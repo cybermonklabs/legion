@@ -1,0 +1,5 @@
+kind: Added
+body: 'runtime.kubernetes.agent_secrets.launcher_service names the broker service the daemon''s token login asks for, `legion-daemon` by default. A daemon whose ServiceAccount the broker''s BROKER_SERVICE_LOGINS lists under another service sets it to that service, and logs in where it was refused 403 ACCOUNT_NOT_LISTED. The token login''s log lines name the service. A daemon release before this key refuses a legion.yaml that sets it.'
+time: 2026-12-28T14:24:59Z
+custom:
+    Issue: daemon-launcher-service

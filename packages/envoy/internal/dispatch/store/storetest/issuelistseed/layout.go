@@ -839,6 +839,16 @@ func scaleLayout(n int) *layout {
 	return l
 }
 
+func sizedLayout(profile Profile) *layout {
+	largest := productionSizes[0] * profile.issues / productionIssues
+	sizes := append([]int{largest}, apportion(profile.issues-largest, productionSizes[1:])...)
+	l, roles, tree := groupedLayout("sized", groupedProjects(sizes), scaleGroups(profile.issues, nil), "priority-", productionSwapEvery)
+	l.corpus.Profile = profile.String()
+	l.derivedInBatches, l.board = true, true
+	l.nameTrees(roles, tree)
+	return l
+}
+
 func scaleGroups(n int, trees map[string]special) []group {
 	groups := make([]group, len(productionGroups))
 	sized, opened := 0, 0

@@ -106,7 +106,7 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool(t *testing
 		_, _ = control.Exec(context.Background(), "drop function if exists "+trigger+"()")
 		_ = control.Close(context.Background())
 	})
-	hold := time.Until(end) + 20*time.Second
+	hold := time.Until(end) + (testwait.Margin()/2+hangGuardPastEnd())/2
 	name := strings.ReplaceAll(adminApplicationName(), "'", "")
 	for _, statement := range []string{
 		fmt.Sprintf("create or replace function %s() returns event_trigger language plpgsql as $f$ begin if current_setting('application_name') = '%s' then perform pg_sleep(%f); end if; end $f$", trigger, name, hold.Seconds()),

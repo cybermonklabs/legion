@@ -16,13 +16,6 @@ type personAccessAnswerQuery struct {
 	Person string `query:"person" required:"true"`
 }
 
-var accessAnswerRoutes = []string{
-	http.MethodGet + " /api/v1/projects/{key}/membership",
-	http.MethodGet + " /api/v2/projects/{key}/membership",
-	http.MethodGet + " /api/v1/access/person",
-	http.MethodGet + " /api/v2/access/person",
-}
-
 func (s *server) getProjectAccessAnswer(w http.ResponseWriter, r *http.Request) {
 	pool, err := s.readyPool()
 	if err != nil {

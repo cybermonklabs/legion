@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/natsconn"
 )
 
 type acquisitionStateKey struct{}
@@ -141,6 +143,21 @@ func (a *acquisitionState) ownSocket(conn net.Conn) error {
 	a.mu.Unlock()
 	closeAcquisitionSocket(superseded, stop)
 	return nil
+}
+
+func (a *acquisitionState) dialer(from net.Dialer) *natsconn.ClientDialer {
+	dial := natsconn.WithHandshakeDeadline(from.DialContext, from.Timeout)
+	return natsconn.NewClientDialer(func(_ context.Context, network, address string) (net.Conn, error) {
+		conn, err := dial(a.ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		if err := a.ownSocket(conn); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+		return conn, nil
+	})
 }
 
 func closeAcquisitionSocket(conn net.Conn, stop func() bool) {

@@ -45,7 +45,7 @@ type Retry struct {
 
 func NewRetry(r *metrics.Registry) *Retry {
 	return &Retry{attempts: r.NewCounter("broker_mint_attempts_total",
-		"Attempts of the calls the minters make upstream, by the secret's type, the outcome (ok, upstream, rate_limited, refused, cancelled) and the attempt's number (1 to 3).")}
+		"Attempts of the calls the minters make upstream, by the secret's type, the GitHub App's id for a GitHub App's mint, the outcome (ok, upstream, rate_limited, refused, cancelled) and the attempt's number (1 to 3).")}
 }
 
 func MintAttempts(err error) int {
@@ -139,6 +139,7 @@ func (r *Retry) take() bool {
 type mintRetry struct {
 	retry      *Retry
 	secretType string
+	app        string
 	waitLeft   time.Duration
 	once       bool
 	uncounted  bool
@@ -148,6 +149,19 @@ func (r *Retry) start(secretType string) *mintRetry {
 	return &mintRetry{retry: r, secretType: secretType, waitLeft: mintWaitBudget}
 }
 
+// startApp counts a GitHub App's mint under its App, and serves that App's rate_limited attempts
+// at 0 from its first mint: a reader of increase() takes a counter's first sample as its baseline,
+// so only an attempt refused after a scrape read that 0 counts.
+func (r *Retry) startApp(secretType, appID string) *mintRetry {
+	if r != nil {
+		for attempt := 1; attempt <= mintAttemptsPerCall; attempt++ {
+			r.attempts.Declare([2]string{"type", secretType}, [2]string{"app", appID},
+				[2]string{"outcome", attemptRateLimited}, [2]string{"attempt", strconv.Itoa(attempt)})
+		}
+	}
+	return &mintRetry{retry: r, secretType: secretType, app: appID, waitLeft: mintWaitBudget}
+}
+
 func (r *Retry) startOnce(secretType string) *mintRetry {
 	return &mintRetry{retry: r, secretType: secretType, once: true}
 }
@@ -155,11 +169,17 @@ func (r *Retry) startOnce(secretType string) *mintRetry {
 func (r *Retry) startUncounted() *mintRetry {
 	return &mintRetry{retry: r, waitLeft: mintWaitBudget, uncounted: true}
 }
+
 func (m *mintRetry) count(outcome string, attempt int) {
 	if m.retry == nil || m.uncounted {
 		return
 	}
-	m.retry.attempts.Inc([2]string{"type", m.secretType}, [2]string{"outcome", outcome}, [2]string{"attempt", strconv.Itoa(attempt)})
+	labels := make([][2]string, 0, 4)
+	labels = append(labels, [2]string{"type", m.secretType})
+	if m.app != "" {
+		labels = append(labels, [2]string{"app", m.app})
+	}
+	m.retry.attempts.Inc(append(labels, [2]string{"outcome", outcome}, [2]string{"attempt", strconv.Itoa(attempt)})...)
 }
 
 func (m *mintRetry) again(ctx context.Context, attempt int, err error) bool {

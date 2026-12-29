@@ -137,6 +137,19 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 			_, _, err := SetVisibility(ctx, tx, broker, "PRIV", model.ProjectPublic, by)
 			return err
 		}},
+		{"ReadPrivacy", func(tx pgx.Tx) error { _, err := ReadPrivacy(ctx, tx, map[string]int64{"PRIV": 1}); return err }},
+		{"RestorePrivate of a project", func(tx pgx.Tx) error {
+			_, err := RestorePrivate(ctx, tx, broker, LostPrivacy{Project: "PRIV", Revision: 1, State: "committed"}, nil)
+			return err
+		}},
+		{"RestorePrivate of a project the database does not have", func(tx pgx.Tx) error {
+			_, err := RestorePrivate(ctx, tx, broker, LostPrivacy{Project: "LOST", Revision: 1, State: "committed"}, []string{hiddenEmail})
+			return err
+		}},
+		{"CreateProject", func(tx pgx.Tx) error {
+			_, _, err := CreateProject(ctx, tx, broker, NewProject{Key: "FRESH", Name: "Fresh", DefaultAssignee: hiddenEmail}, by)
+			return err
+		}},
 		{"SetSlackChannels", func(tx pgx.Tx) error {
 			_, _, err := SetSlackChannels(ctx, tx, broker, "PRIV", []string{"C0123456789"}, by, model.ServerViewer)
 			return err

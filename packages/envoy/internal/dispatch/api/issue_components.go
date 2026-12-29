@@ -172,17 +172,17 @@ var issueComponentsWalk = `comp_chain as (
 		where c.depth < ` + parentDepthCapSQL + `
 	)`
 
-var issueComponentsTermsAtCut = issueComponentsTermsAtCutWith(issueComponentsWalk, false)
+var issueComponentsTermsAtCut = issueComponentsTermsAtCutOver(refs.IssueComponentOwnerTerms(issueComponentsWalk, false))
 
-func issueComponentsTermsAtCutWith(chain string, byteOrder bool) string {
-	return refs.IssueComponentOwnerTerms(chain, byteOrder) + `, comp as (
+func issueComponentsTermsAtCutOver(owners string) string {
+	return owners + `, comp as (
 		select o.key, o.owner_key, o.mode, o.reason, '{}'::text[] as ids, '{}'::text[] as unknown
 		from comp_owner o
 	)`
 }
 
 func issueComponentsTermsAtCutOn(chain string) string {
-	return issueComponentsTermsAtCutWith(refs.IssueComponentChainOn(chain), true)
+	return issueComponentsTermsAtCutOver(refs.IssueComponentOwnerTermsByKey(refs.IssueComponentChainOn(chain), true))
 }
 
 const issueComponentsJoin = `left join comp on comp.key = i.key`

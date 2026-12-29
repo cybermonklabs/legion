@@ -23,5 +23,5 @@
 +		return nil, err
 +	}
  	r.o.seam.beforeAccounts(server)
- 	graphs := make([]AccountGraph, 0, len(p.accounts))
- 	for _, account := range slices.Sorted(slices.Values(p.accounts)) {
+ 	accounts := slices.Sorted(slices.Values(p.accounts))
+ 	answers, errs := make([]answer, len(accounts)), make([]error, len(accounts))

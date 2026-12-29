@@ -1,4 +1,4 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7347
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7486
 package main
 
 import (
@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/roles"
 )
 
@@ -56,13 +57,15 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	deps.Listen = func(ctx context.Context) (*pgx.Conn, error) {
 		return database.Pool.Dedicated(ctx, store.OutboxListenerApplicationName)
 	}
+	deps.RunRankOrders = startup.background.RunRankOrders
 	deps.Intents, deps.IntentStore = startup.background.RelayIntent, database
 	deps.SendTimes = outboxSendTimes
 	if natsClient != nil {
 		deps.UnsentReads = database.Pool
 		deps.Publisher = natsClient
 		deps.KeptLanes = natsClient
-		deps.QueueSystemComment = startup.background.QueueSystemComment
+		deps.QueueUndelivered = startup.background.QueueUndelivered
+		deps.TaskPlanDependents = workflowstore.DependentTaskPlanIssueKeys
 		deps.PostIssueMessage = startup.background.PostSystemMessage
 		deps.PublishFailures = outboxPublishFailures
 		deps.RoleForwardsHeld = outboxRoleForwardsHeld

@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -366,27 +367,33 @@ func (w *keptWorld) refused(statements ...string) {
 
 func (w *keptWorld) dump(args ...string) string {
 	w.t.Helper()
-	program, err := exec.LookPath("pg_dump")
-	if err != nil {
+	if _, err := exec.LookPath("pg_dump"); err != nil {
 		testdb.SkipOutsideCI(w.t, "pg_dump is not on PATH, and this case dumps the database with it: install PostgreSQL 18's client (postgresql-client-18)")
 	}
 	path := filepath.Join(w.t.TempDir(), "dump")
-	output, err := exec.Command(program, append([]string{"--format=custom", "--file=" + path, "--dbname=" + w.pools[0].Config().ConnString()}, args...)...).CombinedOutput()
-	if err != nil {
-		w.t.Fatalf("pg_dump %v: %v: %s", args, err, output)
+	if _, err := dbcompare.Client(w.t.Context(), dbcompare.Command{
+		Program:     "pg_dump",
+		Shown:       strings.Join(append([]string{"--format=custom"}, args...), " "),
+		DatabaseURL: w.pools[0].Config().ConnString(),
+		Args:        append([]string{"--format=custom", "--file=" + path}, args...),
+	}); err != nil {
+		w.t.Fatal(err)
 	}
 	return path
 }
 
 func (w *keptWorld) restore(path string, args ...string) {
 	w.t.Helper()
-	program, err := exec.LookPath("pg_restore")
-	if err != nil {
+	if _, err := exec.LookPath("pg_restore"); err != nil {
 		testdb.SkipOutsideCI(w.t, "pg_restore is not on PATH, and this case restores the database with it: install PostgreSQL 18's client (postgresql-client-18)")
 	}
-	output, err := exec.Command(program, append(append([]string{"--exit-on-error", "--dbname=" + w.pools[0].Config().ConnString()}, args...), path)...).CombinedOutput()
-	if err != nil {
-		w.t.Fatalf("pg_restore %v: %v: %s", args, err, output)
+	if _, err := dbcompare.Client(w.t.Context(), dbcompare.Command{
+		Program:     "pg_restore",
+		Shown:       strings.Join(append([]string{"--exit-on-error"}, args...), " "),
+		DatabaseURL: w.pools[0].Config().ConnString(),
+		Args:        append(append([]string{"--exit-on-error"}, args...), path),
+	}); err != nil {
+		w.t.Fatal(err)
 	}
 	if _, err := os.Stat(path); err != nil {
 		w.t.Fatal(err)
@@ -395,12 +402,16 @@ func (w *keptWorld) restore(path string, args ...string) {
 
 func (w *keptWorld) restoreTolerant(path string, args ...string) {
 	w.t.Helper()
-	program, err := exec.LookPath("pg_restore")
-	if err != nil {
+	if _, err := exec.LookPath("pg_restore"); err != nil {
 		testdb.SkipOutsideCI(w.t, "pg_restore is not on PATH, and this case restores the database with it: install PostgreSQL 18's client (postgresql-client-18)")
 	}
-	output, err := exec.Command(program, append(append([]string{"--dbname=" + w.pools[0].Config().ConnString()}, args...), path)...).CombinedOutput()
-	w.t.Logf("pg_restore %v: %v: %s", args, err, output)
+	_, err := dbcompare.Client(w.t.Context(), dbcompare.Command{
+		Program:     "pg_restore",
+		Shown:       strings.Join(args, " "),
+		DatabaseURL: w.pools[0].Config().ConnString(),
+		Args:        append(slices.Clone(args), path),
+	})
+	w.t.Logf("pg_restore %v: %v", args, err)
 }
 
 func (w *keptWorld) functionDefinition(signature string) string {

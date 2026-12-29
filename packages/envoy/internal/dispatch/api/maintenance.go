@@ -89,30 +89,6 @@ const maintenanceLease = "suggestion-outcomes"
 
 const DeliveryResumeLease = "delivery-resume"
 
-// RunMaintenanceSweep attempts to install the embeddings write-count triggers once per pass
-// until they are in place. It removes request keys past contracts.IdempotencyKeyTTL (sweepRequestKeys)
-// and spent DPoP proofs past their acceptance window (dpopreplay.DPoPProofs.Sweep). It finishes
-// expired answer runs with no terminal event, states runs past their TTL gone, and removes
-// their rows (sweepGoingRequests). It repairs up to 100 queued meaning-vector owners.
-// It then removes up to searchRecordSweepLimit of the oldest searches past searchRecordRetention
-// with their opened hits (sweepSearchRecords), and folds write counts older than two hours and
-// drops expired counts, at most store.EmbeddingsWriteCountsSweepLimit rows a pass
-// (store.SweepEmbeddingsWriteCounts). It starts no statement one interval after a pass begins and
-// stops when ctx ends. Each delete of the key, proof, answer-run and search sweeps removes at most
-// 1,000 rows from its table and commits on its own.
-//
-// No commit announces the passage of a deadline, so the work needs a timer. The sweeps share one
-// timer and lease connection because a separate leased loop for each would need another
-// connection and store.LeasePoolSize has no spare slots.
-//
-// Each pass runs under maintenanceLease and records the tick's period, so one process sweeps
-// per interval however many serve the database. Another process's tick within that period
-// finds it served. The lease pool is required, as it is for every leased loop. The period is
-// the interval the caller supplied, not necessarily MaintenanceSweepInterval. The ticks are
-// duty.RunLeasedOn's, a ticker's: the first one interval after the call, then one each
-// interval; the first tick a pass overran comes at once with the moment it was due, and only the
-// ones after it are dropped. Each pass is maintenancePass. The sweeps fail apart: one's failure is
-// logged and the others still run.
 func RunMaintenanceSweep(ctx context.Context, pool *store.Pool, interval time.Duration, leases duty.Leases) {
 	runMaintenanceSweepOn(ctx, clock.Real(), pool, interval, leases)
 }

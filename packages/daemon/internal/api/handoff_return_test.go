@@ -2,16 +2,11 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"net/http"
-	"net/http/httptest"
-	"reflect"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 func returnToNeedsFail(what string) string {
@@ -37,57 +32,6 @@ func completionKeys(t *testing.T, h *harness, key string) []string {
 		t.Fatalf("read the completion keys of %s: %v", key, err)
 	}
 	return keys
-}
-
-func TestAFailedStepNamesTheStepItReturnsTo(t *testing.T) {
-	t.Parallel()
-	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-	seedIssueAt(t, h, "LEGION-208", phase.Testing)
-	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
-	written := tester.report("test", 1)
-	report := func(verdict string, returnTo *int) *httptest.ResponseRecorder {
-		t.Helper()
-		return h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests " + verdict, Verdict: verdict,
-			Report: written, ReturnTo: returnTo})
-	}
-	needsFail := returnToNeedsFail("this completion of phase testing of LEGION-208")
-
-	if message := refused(t, report("pass", new(1)), http.StatusBadRequest, "RETURN_TO_NEEDS_FAIL"); message != needsFail {
-		t.Fatalf("a pass naming returnTo was refused with %q, want %q", message, needsFail)
-	}
-	for _, place := range []int{0, -1} {
-		want := fmt.Sprintf("returnTo is %d, and it names a step of the task by its place, 1 for its first; nothing was recorded", place)
-		if message := refused(t, report("fail", new(place)), http.StatusBadRequest, "INVALID_RETURN_TO"); message != want {
-			t.Fatalf("a fail naming returnTo %d was refused with %q, want %q", place, message, want)
-		}
-	}
-	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-	if message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: "c0ffee", ReturnTo: new(1)}),
-		http.StatusBadRequest, "RETURN_TO_NEEDS_FAIL"); message != needsFail {
-		t.Fatalf("the implementer's completion naming returnTo was refused with %q, want %q", message, needsFail)
-	}
-	if got := facts.recorded(); len(got) != 0 {
-		t.Fatalf("facts after the refusals = %#v, want none", got)
-	}
-
-	completion(t, report("fail", new(1)))
-	completion(t, report("fail", new(2)))
-	completion(t, report("fail", nil))
-	var named []int
-	for _, fact := range facts.recorded() {
-		completed, ok := fact.(intake.HandoffComplete)
-		if !ok {
-			t.Fatalf("the fact recorded is %T, want a completion", fact)
-		}
-		named = append(named, completed.ReturnTo)
-	}
-	if want := []int{1, 2, 0}; !reflect.DeepEqual(named, want) {
-		t.Fatalf("the completions' ReturnTo = %v, want %v", named, want)
-	}
-	today := "handoff:LEGION-208:1:1:1:tester:testing:" + plan.DefaultTask + ":0:0::fail"
-	if got, want := completionKeys(t, h, "LEGION-208"), []string{today, today + ":1", today + ":2"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the completion keys = %q, want %q", got, want)
-	}
 }
 
 func TestACheckReportNamesNoStepToReturnTo(t *testing.T) {

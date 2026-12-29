@@ -2,12 +2,6 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # keep
 exports_files(
-    ["reader/redpanda-connect.yaml"],
-    visibility = ["//packages/envoy:__pkg__"],
-)
-
-# keep
-exports_files(
     ["testdata/ci-wait-volume/fill.sql"],
     visibility = ["//bazel/clickhouse:__pkg__"],
 )
@@ -34,12 +28,13 @@ go_library(
         "reads.go",
         "run.go",
     ],
-    embedsrcs = glob(["schema/*.up.sql"]) + ["reader/redpanda-connect.yaml"],  # keep
+    embedsrcs = glob(["schema/*.up.sql"]),  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/telemetry",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/telemetry/reader",
         "//packages/envoy/internal/pgmigrate",
     ],
 )
@@ -173,6 +168,9 @@ CONTAINER_PARTS = {
     "telemetry_containers_deliveries_parsed_test": [
         "TestTheParsedDeliveryFieldsEqualTheLiveParse",
     ],
+    "telemetry_containers_deliveries_body_copy_test": [
+        "TestTheTypedDeliveriesLeaveOutTheBodyCopy",
+    ],
     "telemetry_containers_tree_facts_test": [
         "TestTheStoredTreeFactsEqualTheLiveViews",
     ],
@@ -248,6 +246,7 @@ CONTAINER_PARTS = {
     "telemetry_containers_2_test": [
         "TestTheMigrationsApplyBeforeTheCIStreamExists",
         "TestTwoRunnersApplyEachVersionOnceUnderTheKey",
+        "TestARunnerThatLostItsKeySendsNoFurtherStatement",
     ],
     "telemetry_containers_github_use_unclosed_process_test": [
         "TestGithubUseViewsMarkAnUnclosedProcessLastHourIncomplete",
@@ -270,6 +269,7 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_visibility_bootstrap_test": [
         "TestTheViewsKeepAProjectOutUntilItsVisibilityIsKnown",
+        "TestAnEmptyBootStoresTheFirstSnapshotAfterAStreamRow",
     ],
     "telemetry_containers_4_test": [
         "TestALaterBootsSnapshotOutranksAnEarlierOneAtTheSameEventID",
@@ -295,9 +295,6 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_6_test": [
         "TestStoreIngestionAndSchemaLogin",
-    ],
-    "telemetry_containers_reference_columns_test": [
-        "TestTheReferencePageListsEveryColumn",
     ],
     "telemetry_containers_7_test": [
         "TestLegionReaderReadsTheTimelineOfAPublicProjectAlone",
@@ -407,6 +404,12 @@ CONTAINER_PARTS = {
     "telemetry_containers_public_view_isolation_projects_test": [
         "TestAReadersConditionsSeeNoHiddenRowOfAProjectPublicView",
     ],
+    "telemetry_containers_public_view_isolation_derived_test": [
+        "TestADerivedPublicViewReturnsItsPublicRowsAlone",
+    ],
+    "telemetry_containers_public_view_isolation_repository_test": [
+        "TestAPublicViewOfARepositorysCIReturnsItsSourcesRows",
+    ],
 }
 
 # keep
@@ -423,6 +426,8 @@ _PART_BUDGETS = {
     "telemetry_containers_blocker_waits_test": ("small", 60),
     "telemetry_containers_public_view_isolation_test": ("small", 60),
     "telemetry_containers_public_view_isolation_projects_test": ("small", 60),
+    "telemetry_containers_public_view_isolation_derived_test": ("small", 60),
+    "telemetry_containers_public_view_isolation_repository_test": ("small", 60),
     "telemetry_containers_bus_writer_test": ("small", 60),
     "telemetry_containers_check_attempt_request_test": ("small", 60),
     "telemetry_containers_check_attempts_timeline_test": ("small", 60),
@@ -450,6 +455,7 @@ _PART_BUDGETS = {
     "telemetry_containers_claim_visits_mix_test": ("small", 60),
     "telemetry_containers_claim_visits_tl_test": ("small", 60),
     "telemetry_containers_claim_visits_wide_test": ("small", 60),
+    "telemetry_containers_deliveries_body_copy_test": ("small", 60),
     "telemetry_containers_document_versions_test": ("small", 60),
     "telemetry_containers_github_use_anchor_window_test": ("small", 60),
     "telemetry_containers_github_use_copied_message_test": ("small", 60),
@@ -540,6 +546,8 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_blocker_waits_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_public_view_isolation_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_public_view_isolation_projects_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_public_view_isolation_derived_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_public_view_isolation_repository_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_bus_writer_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_attempt_request_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_check_attempts_test": _EXPANDED_MIGRATED_CLICKHOUSE,
@@ -570,6 +578,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_claim_visits_mix_test": ("clickhouse_migrated", 1500),
     "telemetry_containers_claim_visits_tl_test": ("clickhouse_migrated", 1500),
     "telemetry_containers_claim_visits_wide_test": ("clickhouse_migrated", 1500),
+    "telemetry_containers_deliveries_body_copy_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_deliveries_parsed_test": ("clickhouse_before_unknown_intervals", 1500),
     "telemetry_containers_deliveries_projection_test": _TIMELINE_CLICKHOUSE,
     "telemetry_containers_design_gate_test": _MIGRATED_CLICKHOUSE,
@@ -603,7 +612,6 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_project_deploys_public_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_project_deploys_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_prompt_deliveries_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_reference_columns_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_repository_ci_critical_paths_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_repository_ci_public_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_repository_ci_queue_test": _MIGRATED_CLICKHOUSE,
@@ -667,6 +675,7 @@ go_test(
         "dispatch_reads_test.go",
         "dispatch_record_golden_test.go",
         "export_test.go",
+        "github_body_copy_test.go",
         "github_deliveries_parsed_fields_test.go",
         "github_deliveries_public_test.go",
         "github_rate_example_test.go",
@@ -683,6 +692,7 @@ go_test(
         "prerequisite_edges_test.go",
         "project_deploys_test.go",
         "projection_by_kind_time_test.go",
+        "public_view_isolation_derived_test.go",
         "public_view_isolation_test.go",
         "repository_ci_test.go",
         "review_rounds_test.go",
@@ -733,9 +743,9 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrateevents",
-        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
@@ -856,7 +866,6 @@ _CONTAINER_BINARY = "telemetry_containers_acceptance_edges_test"
         ] else []),
         deadline = budget[1],
         env = {"TELEMETRY_GITHUB_USE_REQUIRE_SEED": "1"} if github_use_volume else {},
-        package_test_files = not github_use_volume,
         services = [
             clickhouse[0],
             "nats_event_store",

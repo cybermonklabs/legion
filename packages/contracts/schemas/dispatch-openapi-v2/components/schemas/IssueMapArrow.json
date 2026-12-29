@@ -4,6 +4,9 @@
     "from": {
       "type": "string"
     },
+    "kind": {
+      "type": "string"
+    },
     "links": {
       "type": "integer"
     },

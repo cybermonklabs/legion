@@ -25,6 +25,7 @@ import {
 } from "../ui/Combobox";
 import { CONTROL_FACE, CONTROL_ROW, CONTROL_TARGET } from "../ui/control-size";
 import { Icon } from "../ui/Icon";
+import { KindGlyph, type KindGlyphName } from "../ui/KindGlyph";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/Popover";
 import { useTooltipsOn } from "../ui/TooltipsOff";
 import {
@@ -70,16 +71,7 @@ export type CardHeaderWho =
     }
   | { readonly words: string };
 
-const KIND_GLYPHS = {
-  agent: "✦",
-  approval: "✓",
-  comment: "❝",
-  decision: "◆",
-  message: "✉\uFE0E",
-  question: "?",
-} as const;
-
-export type CardHeaderKind = KindValue & { readonly kind: keyof typeof KIND_GLYPHS };
+export type CardHeaderKind = KindValue & { readonly kind: KindGlyphName };
 
 export type CardHeaderPriorityWrite =
   | { readonly kind: "pending" }
@@ -560,7 +552,7 @@ function CardByline({
                 data-card-avatar=""
               >
                 {author.avatarUrl === undefined || author.kind === "agent" ? (
-                  initials || (author.kind === "agent" ? "✦" : "?")
+                  initials || (author.kind === "agent" ? <KindGlyph kind="agent" /> : "?")
                 ) : (
                   <img alt="" className="size-full object-cover" src={author.avatarUrl} />
                 )}
@@ -771,7 +763,7 @@ export function CardHeader({
                 className="inline-flex size-5 shrink-0 items-center justify-center rounded-md border border-border text-xs font-semibold text-text-muted"
                 data-kind-mark=""
               >
-                {KIND_GLYPHS[kind.kind]}
+                <KindGlyph kind={kind.kind} />
               </span>
               <span
                 {...kind.dataAttributes}

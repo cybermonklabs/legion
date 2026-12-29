@@ -436,7 +436,7 @@ func (sh *renderShadow) writeThenLoad(t *testing.T, ops ...func(ctx context.Cont
 	if !write.cold {
 		t.Fatal("the write forked a room, so nothing here is tested")
 	}
-	if err := ledger.commit(ctx); err != nil {
+	if err := ledger.writes.Commit(ctx); err != nil {
 		t.Fatalf("commit the write: %v", err)
 	}
 	if err := sh.service.warmLiveDocument(ctx, sh.artifactID); err != nil {
@@ -885,7 +885,7 @@ func TestRenderReuseAReloadedRoomNeverTakesTheWritesRendering(t *testing.T) {
 			defer ledger.Discard()
 			write := sh.op(t, joined, applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "delete", Find: "Paragraph 21 opens the section with enough words"}))
 			sh.onForkRead = nil
-			if err := ledger.commit(ctx); err != nil {
+			if err := ledger.writes.Commit(ctx); err != nil {
 				t.Fatalf("commit the write: %v", err)
 			}
 			rendering := write.renderings[0]
@@ -1039,7 +1039,7 @@ func TestRenderReuseAColdWriteAppendedDuringALoadIsRendered(t *testing.T) {
 	if !write.cold {
 		t.Fatal("the write forked the loading room, so nothing here is tested")
 	}
-	if err := ledger.commit(ctx); err != nil {
+	if err := ledger.writes.Commit(ctx); err != nil {
 		t.Fatalf("commit the write: %v", err)
 	}
 	close(release)

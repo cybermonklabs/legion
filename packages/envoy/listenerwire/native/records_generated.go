@@ -158,14 +158,14 @@ var (
 	visibleASCII      = regexp.MustCompile(`^[\x21-\x7e]+$`)
 )
 
-// The bound of each presence field. Generated from ENVOY_PRESENCE_LIMITS, whose comments say where
-// each comes from.
+// The bound of each presence field. Generated from ENVOY_PRESENCE_LIMITS.
 const (
 	PresenceClientInstanceIDMaxBytes = 64
 	PresencePluginMaxBytes           = 214
 	PresencePluginVersionMaxBytes    = 256
 	PresenceMachineIDMaxBytes        = 246
 	PresenceHostMaxBytes             = 253
+	PresenceMachineLabelMaxBytes     = 253
 	PresenceDirMaxBytes              = 4096
 	PresenceTitleMaxBytes            = 1024
 	PresenceCapabilityMaxBytes       = 32

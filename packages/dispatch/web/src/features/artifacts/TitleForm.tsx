@@ -9,7 +9,7 @@ import {
   useState,
 } from "react";
 
-import { RefusableButton } from "../../components/RefusableButton";
+import { armHeldClick } from "../../components/held-press";
 import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
 import { dangerText, inputClasses } from "../../theme/shell-classes";
 
@@ -88,15 +88,19 @@ function TitleFields({
           value={title ?? draft}
         />
       </label>
-      <RefusableButton
-        busy={pending ? busyLabel : undefined}
-        className="min-h-11 shrink-0"
-        refusal={refusal}
-        refusalShownBy={refusalShownBy}
+      <Button
+        onClick={armHeldClick}
+        pending={pending}
+        refused={
+          refusal !== null && refusalShownBy !== undefined
+            ? { id: refusalShownBy, words: refusal }
+            : (refusal ?? undefined)
+        }
         type="submit"
+        variant="primary"
       >
-        {submitLabel}
-      </RefusableButton>
+        {pending ? busyLabel : submitLabel}
+      </Button>
       <Button onClick={onCancel} pending={pending} variant="link">
         Cancel
       </Button>
