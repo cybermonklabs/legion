@@ -119,7 +119,7 @@ func TestTheBootCensusRefusesEverySandboxOfTheTreeVolumeLayout(t *testing.T) {
 	}
 
 	const layout = "it is of the tree-volume layout before per-issue volumes"
-	const upgrade = "so drain and remove it"
+	const upgrade = "so drain and remove it as the header of packages/daemon/internal/store/migrations/0033_tree_lifecycle.up.sql says"
 	controller := map[string]string{labelProject: testProject, labelRole: string(claim.RoleController)}
 	for label, tc := range map[string]struct {
 		object *unstructured.Unstructured
