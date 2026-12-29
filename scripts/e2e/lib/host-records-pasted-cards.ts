@@ -14,7 +14,9 @@ const IDLE_MS = 3_000;
 
 interface Card {
   readonly words: string;
+  /** The parts of the message's envelope that each copy of it shares. */
   readonly event: Json;
+  /** The card as the base release shows it. */
   readonly text: string;
 }
 
@@ -47,6 +49,10 @@ async function idleTerminal(host: Host): Promise<void> {
   );
 }
 
+/**
+ * A person posts the text of a card before the upgrade, and the card's own message comes after it.
+ * One post came during a running turn, and the base release's file names its row; the other came to the idle terminal, and the file no longer does.
+ */
 export async function pastedCards(scenarios: Scenarios, host: Host): Promise<void> {
   const { model, relay, rig } = scenarios;
   const reader = scenarios.host(join(host.dir, "reader"), true);
