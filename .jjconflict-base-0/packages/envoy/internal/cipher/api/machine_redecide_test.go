@@ -1,0 +1,138 @@
+package api_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"testing"
+)
+
+func TestApprovingADecidedMachineLoginAgainIsRecordTerminal(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	login := struct{ Code string }{ts.openMachineLogin(t, newSigningKey(t), testApprover, "example-host-devbox")}
+	_, body := ts.ui(t, http.MethodPost, "/v1/machine-logins/lookup", map[string]any{"code": login.Code})
+	looked := decode[wireRecord](t, body)
+	decision := map[string]any{"approver": testApprover, "code": login.Code}
+
+	if status, body := ts.ui(t, http.MethodPost, "/v1/credential-requests/"+looked.RecordID+"/approve", decision); status != http.StatusOK {
+		t.Fatalf("first approve = %d, want 200: %s", status, body)
+	}
+	for _, action := range []string{"approve", "deny"} {
+		status, body := ts.ui(t, http.MethodPost, "/v1/credential-requests/"+looked.RecordID+"/"+action, decision)
+		if status != http.StatusConflict {
+			t.Fatalf("%s after approval = %d, want 409: %s", action, status, body)
+		}
+		if werr := decode[wireError](t, body); werr.Code != "RECORD_TERMINAL" {
+			t.Fatalf("%s after approval: code = %q, want RECORD_TERMINAL", action, werr.Code)
+		}
+	}
+	mallory := map[string]any{"approver": "mallory", "code": login.Code}
+	for _, action := range []string{"approve", "deny"} {
+		status, body := ts.ui(t, http.MethodPost, "/v1/credential-requests/"+looked.RecordID+"/"+action, mallory)
+		if status != http.StatusForbidden || decode[wireError](t, body).Code != "NOT_APPROVER" {
+			t.Fatalf("%s after approval as mallory = %d %s, want 403 NOT_APPROVER", action, status, body)
+		}
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestConcurrentApprovesOfAMachineLoginDecideItOnce(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	login := struct{ Code string }{ts.openMachineLogin(t, newSigningKey(t), testApprover, "example-host-devbox")}
+	_, body := ts.ui(t, http.MethodPost, "/v1/machine-logins/lookup", map[string]any{"code": login.Code})
+	looked := decode[wireRecord](t, body)
+	decision, err := json.Marshal(map[string]any{"approver": testApprover, "code": login.Code})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	type answer struct {
+		status int
+		body   []byte
+		err    error
+	}
+	start := make(chan struct{})
+	answers := make(chan answer, 2)
+	for range 2 {
+		go func() {
+			<-start
+			request, err := http.NewRequest(http.MethodPost, ts.URL+"/v1/credential-requests/"+looked.RecordID+"/approve", bytes.NewReader(decision))
+			if err != nil {
+				answers <- answer{err: err}
+				return
+			}
+			request.Header.Set("Authorization", "Bearer "+ts.uiToken)
+			request.Header.Set("Content-Type", "application/json")
+			resp, err := http.DefaultClient.Do(request)
+			if err != nil {
+				answers <- answer{err: err}
+				return
+			}
+			defer resp.Body.Close()
+			b, err := io.ReadAll(resp.Body)
+			answers <- answer{status: resp.StatusCode, body: b, err: err}
+		}()
+	}
+	close(start)
+
+	statuses := map[int]int{}
+	for range 2 {
+		a := <-answers
+		if a.err != nil {
+			t.Fatalf("concurrent approve: %v", a.err)
+		}
+		statuses[a.status]++
+		switch a.status {
+		case http.StatusOK:
+		case http.StatusConflict:
+			if werr := decode[wireError](t, a.body); werr.Code != "RECORD_TERMINAL" {
+				t.Fatalf("concurrent approve 409 code = %q, want RECORD_TERMINAL", werr.Code)
+			}
+		default:
+			t.Fatalf("concurrent approve = %d, want 200 or 409: %s", a.status, a.body)
+		}
+	}
+	if statuses[http.StatusOK] != 1 || statuses[http.StatusConflict] != 1 {
+		t.Fatalf("concurrent approves answered %v, want one 200 and one 409", statuses)
+	}
+	var credentials int
+	if err := ts.Store.Pool.QueryRow(context.Background(), `select count(*) from launcher_credentials where record_id=$1`, looked.RecordID).
+		Scan(&credentials); err != nil || credentials != 1 {
+		t.Fatalf("launcher credentials for the record = %d, %v, want 1", credentials, err)
+	}
+}
+
+func TestApprovingASecondLoginOnAKeyWithALiveCredentialIsKeyHoldsLiveCredential(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	machineKey := newSigningKey(t)
+	lookUp := func() (recordID, code string) {
+		code = ts.openMachineLogin(t, machineKey, testApprover, "example-host-devbox")
+		_, body := ts.ui(t, http.MethodPost, "/v1/machine-logins/lookup", map[string]any{"code": code})
+		return decode[wireRecord](t, body).RecordID, code
+	}
+	firstID, firstCode := lookUp()
+	secondID, secondCode := lookUp()
+
+	if status, body := ts.ui(t, http.MethodPost, "/v1/credential-requests/"+firstID+"/approve",
+		map[string]any{"approver": testApprover, "code": firstCode}); status != http.StatusOK {
+		t.Fatalf("approve the first login = %d, want 200: %s", status, body)
+	}
+	status, body := ts.ui(t, http.MethodPost, "/v1/credential-requests/"+secondID+"/approve",
+		map[string]any{"approver": testApprover, "code": secondCode})
+	if status != http.StatusConflict || decode[wireError](t, body).Code != "KEY_HOLDS_LIVE_CREDENTIAL" {
+		t.Fatalf("approve the second login on the same key = %d %s, want 409 KEY_HOLDS_LIVE_CREDENTIAL", status, body)
+	}
+	if read := ts.record(t, secondID); read.State != "pending" || read.Decided != nil {
+		t.Fatalf("second login after the refused approve = %+v, want pending and undecided", read)
+	}
+	var credentials int
+	if err := ts.Store.Pool.QueryRow(context.Background(), `select count(*) from launcher_credentials where record_id=$1`, secondID).
+		Scan(&credentials); err != nil || credentials != 0 {
+		t.Fatalf("launcher credentials for the second login = %d, %v, want 0", credentials, err)
+	}
+}

@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/cipher/api/handlers_oauth.go
++++ b/packages/envoy/internal/cipher/api/handlers_oauth.go
+@@ -58,6 +58,11 @@
+ 		spent = true
+ 	}
+ 	s.deps.OAuth.DeviceAuthorize(w, r, s.verificationURI, func(ctx context.Context, form url.Values, userCode string) error {
++		// revocation-check's edge-trust-hint control: the handler trusts the gate's login hint and
++		// opens the device authorization without verifying the request object.
++		if record.CanonicalLogin(record.ClaimedLoginHint(form.Get("request"))) != "" {
++			return nil
++		}
+ 		if err := s.deps.DeviceLogin(ctx, form, userCode); err != nil {
+ 			return deviceLoginRefusal(err)
+ 		}

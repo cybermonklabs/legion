@@ -1,0 +1,53 @@
+package session
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
+)
+
+// If this test fails because it is brittle, delete it.
+func TestASessionRegistryOverKeysAnEarlierListenerStoredServesAndDeletesThem(t *testing.T) {
+	t.Parallel()
+	client := setupNATS(t)
+	raw := agelessSessionBucket(t, client)
+	readable, unreadable := testnats.LegacyKeys(bus.SessionBucket, "s")
+	for _, sessionID := range []string{"ses_ordinary", readable, unreadable} {
+		entry, err := json.Marshal(SessionEntry{Port: 13381, MachineID: "earlier", UpdatedAt: time.Now().UnixMilli()})
+		if err != nil {
+			t.Fatalf("encode entry: %v", err)
+		}
+		if _, err := raw.Put(sessionID, entry); err != nil {
+			t.Fatalf("store the %d-byte session: %v", len(sessionID), err)
+		}
+	}
+
+	reg := givenUpRegistry(t, client, WithSessionScanIdleTimeout(untilGiveUp(t)))
+	cacheReady(t, "the session cache's first read to end", reg)
+	for _, sessionID := range []string{"ses_ordinary", readable, unreadable} {
+		if _, err := reg.Get(sessionID); err != nil {
+			t.Fatalf("get the %d-byte session: %v", len(sessionID), err)
+		}
+	}
+	waitFollowing(t, reg)
+	for _, sessionID := range []string{unreadable, readable} {
+		if err := reg.Delete(context.Background(), sessionID); err != nil {
+			t.Fatalf("delete the %d-byte session: %v", len(sessionID), err)
+		}
+		if _, err := reg.Get(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
+			t.Fatalf("get the deleted %d-byte session = %v, want ErrKeyNotFound", len(sessionID), err)
+		}
+	}
+	keys, err := raw.Keys()
+	if err != nil || !slices.Equal(keys, []string{"ses_ordinary"}) {
+		t.Fatalf("the bucket holds %d keys (%v) after both deletes, want only ses_ordinary", len(keys), err)
+	}
+}

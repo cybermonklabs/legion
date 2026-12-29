@@ -1,0 +1,34 @@
+diff --git a/packages/dispatch/e2e/collaborators.e2e.ts b/packages/dispatch/e2e/collaborators.e2e.ts
+index 8189fd2933eb001f800f0a1f45bec699c000e7df..9d4e1605a68ad8c89107d8363610e6eab03bdcd0 100644
+--- a/packages/dispatch/e2e/collaborators.e2e.ts
++++ b/packages/dispatch/e2e/collaborators.e2e.ts
+@@ -427,7 +427,7 @@
+   }
+ });
+ 
+-test("a stopped role's mention is stored as a link to the role and kept for its next session", async ({
++test("a stopped role's mention is stored as a link to the role and fails at once, with Retry", async ({
+   browser,
+ }) => {
+   const { issueKey, tokens } = await seedCollaboratorsFixture();
+@@ -462,16 +462,14 @@
+     await expect(card.locator("[data-dispatch-missing]")).toHaveCount(0);
+ 
+     const deliveries = card.getByRole("list", { name: "Mention deliveries" });
+-    await expect(deliveries).toContainText(
+-      `role:${tokens.implementer} · Kept for role:${tokens.implementer}: the role's next session gets it if one takes the role within one hour`
+-    );
+-    await expect(deliveries).not.toContainText("no holder");
+-    await expect(deliveries.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
++    await expect(deliveries).toContainText(`role:${tokens.implementer} · failed`);
++    await expect(deliveries).toContainText(`no holder for role ${tokens.implementer}`);
++    await expect(deliveries.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+     const stored = (await listComments(issueKey)).find((comment) =>
+       comment.body.endsWith("please take the fix")
+     );
+     expect(stored?.deliveries).toMatchObject([
+-      { state: "queued", target: `role:${tokens.implementer}` },
++      { error: `no holder for role ${tokens.implementer}`, state: "failed" },
+     ]);
+   } finally {
+     await alice.close();

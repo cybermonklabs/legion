@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The Codex plugin records a message as taken by its own `codex queue` run when two messages of the same words are queued one after the other. A run's client id names only the millisecond it was made in, and the next run could start within that millisecond, so the first message's row was read as the second message's, and the second message was recorded as taken in its place. The plugin now starts no other run until the clock has left the millisecond the last run ended in.
+time: 2026-12-19T13:55:09Z
+custom:
+    Issue: codex-queue-same-millisecond

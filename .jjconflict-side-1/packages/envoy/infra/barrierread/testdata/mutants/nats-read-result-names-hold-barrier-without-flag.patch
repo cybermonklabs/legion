@@ -1,0 +1,16 @@
+# nats-read-result-names-hold-barrier-without-flag: without --role-lease-keys the barrier read returns the covering result when a static user admits $KV.envoy_role_leases.hold.barrier.
+# package: ./infra/barrierread/
+# must fail: TestTheBarrierReadCoversTheRoleLeaseKeysUnderItsFlag/hold-barrier/without-flag
+# must fail: TestTheBarrierReadCoversTheRoleLeaseKeysUnderItsFlag/hold-barrier-hand-written/without-flag
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -211,6 +211,9 @@
+ 	if err := condition3(ctx, src, in, sts, authConf, callout, rolloutEnded); err != nil {
+ 		return Result{}, err
+ 	}
++	if !in.RoleLeaseKeys && len(admittingUsers(users, func(p *core.Rules) []string { return core.AdmittedSubjects(p, natsgrant.RoleLeaseKeys()[1:2]) })) > 0 {
++		keys = natsgrant.RoleLeaseKeys()
++	}
+ 	return Result{Authority: PrerequisitesOnly, RoleLeaseKeys: keys}, nil
+ }
+ 

@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The Dispatch API descriptions for removing an issue subscription now document that an issue the
+  caller cannot see returns `404 ISSUE_NOT_FOUND` before Envoy is contacted, even with the person scope.
+  For a project-scoped broker token, the project check instead returns `403 PROJECT_SCOPE` for a
+  missing issue or a project the token cannot access.
+time: 2026-12-22T18:46:21Z
+custom:
+  Issue: subscriber-delete-route-text

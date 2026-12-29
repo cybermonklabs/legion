@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/api/task_take_authority.go
++++ b/packages/envoy/internal/dispatch/api/task_take_authority.go
+@@ -416,6 +416,9 @@
+ 		}
+ 		return errorf(apicode.RunReportForbidden, "take the issue's plan task before writing its plan")
+ 	}
++	if planAttempt != "" && planAttempt != held.Attempt && architectSession != "" && writer.provesProjectDaemon(project) {
++		return nil
++	}
+ 	if !held.Current || planAttempt != "" && planAttempt != held.Attempt {
+ 		return errReportStale
+ 	}

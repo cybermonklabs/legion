@@ -1,0 +1,5 @@
+kind: Fixed
+body: The daemon keeps an issue's reserved slot across a restart when the Dispatch admission reply is lost. It checks the same issue revision again before starting work and releases the reservation if the issue was stopped, closed, or refused.
+time: 2026-12-26T17:38:07Z
+custom:
+    Issue: INFRA-3570

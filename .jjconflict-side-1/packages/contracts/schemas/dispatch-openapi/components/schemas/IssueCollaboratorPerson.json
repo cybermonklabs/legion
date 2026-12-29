@@ -1,0 +1,41 @@
+{
+  "properties": {
+    "kind": {
+      "enum": [
+        "user"
+      ],
+      "type": "string"
+    },
+    "last_at": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "login": {
+      "type": "string"
+    },
+    "reasons": {
+      "items": {
+        "enum": [
+          "assignee",
+          "claimed",
+          "posted",
+          "answered"
+        ],
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "kind",
+    "login",
+    "reasons",
+    "last_at"
+  ],
+  "type": "object"
+}

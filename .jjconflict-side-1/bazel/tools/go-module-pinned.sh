@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+sums=${1:?usage: go-module-pinned.sh <sums> <zips>}
+zips=${2:?usage: go-module-pinned.sh <sums> <zips>}
+if ! awk 'substr($3, 1, 3) == "h1:" { found = 1; exit } END { exit !found }' "$sums"; then
+  echo "go-module-pinned: $sums holds no h1: line, so it pins no module; refusing rather than call every zip pinned" >&2
+  exit 1
+fi
+awk '
+  function decode(s,   out, i, c) {
+    out = ""
+    for (i = 1; i <= length(s); i++) {
+      c = substr(s, i, 1)
+      if (c == "!") { i++; out = out toupper(substr(s, i, 1)) } else out = out c
+    }
+    return out
+  }
+  FILENAME == ARGV[1] {
+    if (substr($3, 1, 3) == "h1:" && substr($2, length($2) - 6) != "/go.mod") pinned[$1 " " $2] = 1
+    next
+  }
+  {
+    path = substr($0, 1, 2) == "./" ? substr($0, 3) : $0
+    at = index(path, "/@v/")
+    module = decode(substr(path, 1, at - 1))
+    version = decode(substr(path, at + 4, length(path) - at - 7))
+    if (!((module " " version) in pinned)) {
+      print "go-module-pinned: " module " " version " was downloaded, and no checked-in go.sum or go.work.sum holds its h1: line" > "/dev/stderr"
+      print
+      bad = 1
+    }
+  }
+  END { exit bad }
+' "$sums" "$zips"
