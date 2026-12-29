@@ -45,6 +45,13 @@ func TestAnUnfinishedRepairGoesToTheEndAndBlamesNoTransaction(t *testing.T) {
 	if strings.Contains(logs.String(), "meaning vector owner repair stalled") {
 		t.Errorf("an owner whose repair goes on over several passes is reported as held up by a transaction: %s", logs.String())
 	}
+	if err := open.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	finishRepairs(t, ctx, db)
+	if long, behind := copiesOf(t, db, repairedDocument, "second"), copiesOf(t, db, documentBehind, "second"); long != 8 || behind != 1 {
+		t.Errorf("after several passes %d copies of the long owner and %d of the one behind are repaired, want 8 and 1", long, behind)
+	}
 }
 
 func TestAPassLeavesAnOwnerThatAnotherServerFinished(t *testing.T) {
@@ -103,6 +110,11 @@ func TestAnEntryGoesLastWhenItsTurnEnds(t *testing.T) {
 			}
 			defer func() { _ = holder.Rollback(context.WithoutCancel(ctx)) }()
 			readerSQL(t, holder, `select pg_advisory_xact_lock(`+holdKey+`)`)
+			hidden, err := db.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = hidden.Rollback(context.WithoutCancel(ctx)) }()
 			pass, cancel := context.WithCancel(ctx)
 			defer cancel()
 			ended := make(chan error, 1)
@@ -117,15 +129,9 @@ func TestAnEntryGoesLastWhenItsTurnEnds(t *testing.T) {
 			if cancels {
 				cancel()
 			} else {
-				hidden, err := db.Pool.Begin(ctx)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer func() { _ = hidden.Rollback(context.WithoutCancel(ctx)) }()
 				if _, err := hidden.Exec(ctx, `set local track_activities = off`); err != nil {
 					t.Skipf("cannot disable tracking to make a claim fail: %v", err)
 				}
-				readerSQL(t, hidden, `select 1`)
 				if err := holder.Rollback(ctx); err != nil {
 					t.Fatal(err)
 				}
