@@ -7,7 +7,9 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -99,5 +101,52 @@ func TestDashboardBuildsWithNothingLive(t *testing.T) {
 	}
 	if code, _, _ := getDashboardBuildsAs(t, handler, "anonymous"); code != http.StatusUnauthorized {
 		t.Fatalf("anonymous: %d, want 401", code)
+	}
+}
+
+func TestRetiredPageRefusesBeforeClaimingAWriteKey(t *testing.T) {
+	t.Parallel()
+	const (
+		oldEntry = "/assets/index-old.js"
+		newEntry = "/assets/index-new.js"
+		key      = "retired-page-write"
+	)
+	handler, database, _ := newTestServer(t, testServerOptions{dashboardEntry: newEntry})
+	oneSettledBuild(t, database)
+	served(t, database, "build-old", 3*time.Hour, 12*time.Minute)
+	firstStartedAgo(t, database, "build-new", 12*time.Minute)
+
+	write := func(build, project, sendKey string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := newDispatchRequest(t, http.MethodPost, "/api/v1/projects", map[string]string{
+			"key": project, "name": project,
+		}, "alice")
+		if build != "" {
+			request.Header.Set(contracts.DispatchWebBuildHeader, build)
+		}
+		request.Header.Set(contracts.IdempotencyKeyHeader, `"`+sendKey+`"`)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	refused := write(oldEntry, "BUILD", key)
+	if refused.Code != http.StatusGone || refusalCode(refused.Body.Bytes()) != "BUILD_RETIRED" {
+		t.Fatalf("old page: got %d %s, want 410 BUILD_RETIRED", refused.Code, refused.Body.String())
+	}
+	if refused.Header().Get("Cache-Control") != "no-store" || refused.Header().Get(contracts.IdempotencyKeyHeader) != "" {
+		t.Fatalf("old page: unexpected response headers %v", refused.Header())
+	}
+	if rows := countRows(t, database, `select count(*) from request_keys where idempotency_key = $1`, key); rows != 0 {
+		t.Fatalf("old page: stored %d request keys, want 0", rows)
+	}
+	if response := write(newEntry, "BUILD", key); response.Code != http.StatusCreated {
+		t.Fatalf("live page with original key: got %d %s, want 201", response.Code, response.Body.String())
+	}
+	if response := write("", "CLI", "headerless-write"); response.Code != http.StatusCreated {
+		t.Fatalf("headerless client: got %d %s, want 201", response.Code, response.Body.String())
+	}
+	registerProcess(t, database, "build-old", 0)
+	if response := write(oldEntry, "ROLL", "rolling-write"); response.Code != http.StatusCreated {
+		t.Fatalf("old page during roll: got %d %s, want 201", response.Code, response.Body.String())
 	}
 }

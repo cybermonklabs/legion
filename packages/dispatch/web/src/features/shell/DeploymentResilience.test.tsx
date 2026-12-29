@@ -471,6 +471,25 @@ test("shows a reloadable update notice when one build other than the tab's is li
   }
 });
 
+test("focusing a retired tab offers Reload after Dispatch refuses the build check", async () => {
+  const currentScript = runningPage("/assets/index-current.js");
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(
+    serverAnswering({ status: 410, body: { code: "BUILD_RETIRED", error: "Reload this page" } })
+  );
+  const view = render(<DeploymentResilience />);
+  try {
+    await act(async () => {
+      fireEvent.focus(window);
+    });
+    expect(screen.getByRole("button", { name: "Reload" })).toBeVisible();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    fetch.mockRestore();
+    currentScript.remove();
+  }
+});
+
 test("an unknown event offers Reload without a build check or automatic reload", async () => {
   const user = userEvent.setup();
   const fetch = spyOn(globalThis, "fetch");

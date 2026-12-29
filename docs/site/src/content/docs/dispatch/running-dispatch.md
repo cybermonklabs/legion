@@ -1265,16 +1265,14 @@ What a reader sees while two servers are serving:
   can load the earlier version again, which offers it again at the next such event, and nothing
   is lost. A page that fails to load one of its files reloads itself, at most three times in five
   minutes.
-- Every page names its version to Dispatch. Once every server has run one version for an hour,
-  and no server of another version has run in that hour, Dispatch closes the live connection of a
-  page of another version, which then offers the same notice, even if its reader dismissed it,
-  and receives no live updates until it reloads. The hour counts from when the last server of
-  another version stopped, so a rollout that took longer, a rollback, and a rollout stopped
-  halfway and undone each give open pages their hour. A page in a background tab reloads itself
-  instead, within the same budget of three reloads in five minutes, unless it has a change still
-  being sent, an open dialog or a field with text in it. While two versions are serving, no page
-  is closed for its version. A version's hour starts when its first server registers to serve, not
-  when `migrate` stored its files.
+- Once the fleet has served one version alone for ten minutes, Dispatch retires pages that name a different version.
+  The ten minutes start at the later of the current version's first serving registration and the last time a server served a different version.
+  An attempt to open a live connection from a retired page closes with code `4002`.
+  A retired page's HTTP requests receive `410 BUILD_RETIRED` before Dispatch claims an idempotency key.
+  The page offers **Reload** and retains saved drafts and deliberate pending writes.
+  A page in a background tab can reload itself within the budget of three reloads in five minutes when it has no change still being sent, open dialog, or unsaved text.
+  While two versions are serving, each version's pages can keep using the API.
+  A request that carries no browser version, such as a command-line request, continues on its usual path.
 - Signing in works whichever server each step reaches, and a sign-in made on one server is good on
   the other.
 

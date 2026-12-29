@@ -57,6 +57,7 @@ import {
 } from "../lib/browser-timings";
 import { beginRead, endRead } from "../lib/read-observation";
 import { runningBuild } from "./build";
+import { requireBuildReload } from "./event-compatibility";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -496,12 +497,18 @@ export function isReadRefusal(error: unknown): boolean {
   );
 }
 
+/** Whether Dispatch refused the page's build before handling its request. */
+export function isBuildRetired(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 410 && error.code === "BUILD_RETIRED";
+}
+
 export function isRetryableQueryError(error: unknown): boolean {
   return (
     !isUnauthorized(error) &&
     !isSourceNotFound(error) &&
     !isCredentialFeatureOff(error) &&
     !isArtifactDeleted(error) &&
+    !isBuildRetired(error) &&
     !isDocumentSchemaError(error) &&
     !isDocumentUnloadable(error) &&
     !isReferencesTimeout(error) &&
@@ -1205,7 +1212,11 @@ export class DispatchApiClient {
         answer.ok ? quiet : undefined,
         init.signal
       );
-      if (!response.ok) throw await errorFrom(response);
+      if (!response.ok) {
+        const refusal = await errorFrom(response);
+        if (isBuildRetired(refusal)) requireBuildReload();
+        throw refusal;
+      }
       return response;
     };
     return retryNoRoute(attempt, isNoRoute, {

@@ -213,6 +213,13 @@ export const plainWrite = defineWriteKind<null>({
   name: "write",
 });
 
+function isLegacySearchMessage({ detail, kind, label, presentation, request }: KeptWrite): boolean {
+  if (kind !== plainWrite.name || detail !== null || presentation !== "indicator") return false;
+  if (request?.method !== "POST") return false;
+  const issue = /^\/api\/v1\/issues\/([^/]+)\/messages$/.exec(request.path)?.[1];
+  return issue !== undefined && label === `The first message on ${issue}`;
+}
+
 export type WriteSpec<T, D, K> = WriteSpecBase<D, K> &
   WriteShown &
   (
@@ -900,6 +907,10 @@ export class Writes {
     const held = new Set([...this.#entries.values()].map((entry) => entry.write.key));
     for (const loaded of this.#kept.load(login)) {
       if (held.has(loaded.key)) continue;
+      if (isLegacySearchMessage(loaded)) {
+        this.#kept.forget(loaded.key);
+        continue;
+      }
       const kept = adoptedByItsKind(loaded);
       if (kept.carried !== null) this.#carried.set(kept.key, kept.carried);
       const kind = kinds.get(kept.kind);
@@ -923,10 +934,16 @@ export class Writes {
     let attempt: Attempt<unknown> | undefined;
     if (kind.resume !== undefined) attempt = kind.resume(detail, request);
     else if (request !== null) attempt = (bounds) => api.send(request, bounds);
+    const keptRefusal = kept.state.status === "refused" ? kept.state.refusal : undefined;
+    const retired =
+      keptRefusal?.kind === "api" &&
+      keptRefusal.status === 410 &&
+      keptRefusal.code === "BUILD_RETIRED";
     const refused =
-      kept.state.status === "refused" &&
-      kind.refusalOfAnotherBuild?.(detail, kept.state.refusal) !== true
-        ? kept.state.refusal
+      keptRefusal !== undefined &&
+      !retired &&
+      kind.refusalOfAnotherBuild?.(detail, keptRefusal) !== true
+        ? keptRefusal
         : undefined;
     const out = refused === undefined;
     const checks = kind.checksOnTakeUp?.(detail) === true;

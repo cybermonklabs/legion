@@ -215,6 +215,49 @@ function resuming(
   return writes;
 }
 
+test("recovery drops the legacy Search offer and resends an identical deliberate message", async () => {
+  const tab = keptTab();
+  const kept = tab.page();
+  const key = keyMinted(Date.now());
+  const deliberateKey = keyMinted(Date.now() - 1);
+  const message = {
+    body: { body: "Same message", delivery: "aside", target: "session:controller" },
+    method: "POST",
+    path: "/api/v1/issues/CORE-1/messages",
+  } as const;
+  const saved: KeptWrite = {
+    carried: "POST",
+    detail: null,
+    issue: "CORE-1",
+    key,
+    keyed: true,
+    kind: "write",
+    label: "The first message on CORE-1",
+    login: "alice",
+    made: "saved",
+    presentation: "indicator",
+    pressedAt: Date.now(),
+    request: message,
+    sent: true,
+    state: { status: "sending" },
+    target: null,
+  };
+  kept.keep(saved);
+  kept.keep({ ...saved, key: deliberateKey, label: "New thread" });
+  const sent = recordedKeys(posted);
+  try {
+    const reloaded = new Writes(signedIn(), tab.page(), memoryFiles());
+    reloaded.resume("alice");
+    await settle();
+    expect(sent.keys).toEqual([deliberateKey]);
+    expect(tab.kept(key)).toBeUndefined();
+    expect(reloaded.rows()).toEqual([]);
+  } finally {
+    sent.restore();
+    tab.close();
+  }
+});
+
 test("one key per press, reused by every attempt the store makes", async () => {
   await onFakeClock(async () => {
     const { writes } = storeOf();
