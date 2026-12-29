@@ -157,6 +157,7 @@ func TestAnInFlightHoldAnswerBoundsTheNATSSession(t *testing.T) {
 			session.answer.Person = person
 			var phase atomic.Bool
 			started, replied := make(chan time.Time, 1), make(chan struct{}, 1)
+			var replyAt atomic.Int64
 			dispatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				now := time.Now().UTC()
 				held := false
@@ -185,6 +186,7 @@ func TestAnInFlightHoldAnswerBoundsTheNATSSession(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = fmt.Fprintf(w, `{"person":%q,"member_kind":"full","member_kind_as_of":%[3]q,"held":%[2]t,"as_of":%[3]q}`, person, held, now.Format(time.RFC3339Nano))
 				if fresh {
+					replyAt.Store(time.Now().UnixNano())
 					replied <- struct{}{}
 				}
 			}))
@@ -247,6 +249,12 @@ func TestAnInFlightHoldAnswerBoundsTheNATSSession(t *testing.T) {
 				defer timer.Stop()
 				<-timer.C
 			}
+			dialAt := time.Now()
+			if row.joins {
+				t.Cleanup(func() {
+					t.Logf("TIMING %s dial=%s reply=%s cutoff=%s (after askedAt)", t.Name(), dialAt.Sub(askedAt), time.Unix(0, replyAt.Load()).Sub(askedAt), hold.AskTimeout)
+				})
+			}
 			disconnected, reconnected := make(chan time.Time, 2), make(chan struct{}, 2)
 			conn, err := nats.Connect(url,
 				nats.UserJWT(func() (string, error) { return "-", nil }, func(nonce []byte) ([]byte, error) {
@@ -269,6 +277,9 @@ func TestAnInFlightHoldAnswerBoundsTheNATSSession(t *testing.T) {
 			require.NoError(t, err, "the first CONNECT must succeed even while Dispatch answers")
 			t.Cleanup(conn.Close)
 			first := testwait.Receive(t, "the first NATS admission", decisions)
+			if row.joins {
+				t.Logf("TIMING %s admitted=%s expires=%s (after askedAt)", t.Name(), first.at.Sub(askedAt), first.d.Expires.Sub(askedAt))
+			}
 			if row.short {
 				require.LessOrEqual(t, first.d.Expires.Sub(first.at), 5*time.Second,
 					"a session with no time to ask must not get the normal lifetime")
