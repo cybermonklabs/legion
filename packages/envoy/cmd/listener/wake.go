@@ -397,6 +397,7 @@ func reportRoleWake(d *listenerDeps, logger *logging.Logger, role string, kept b
 	if d == nil || role == "" {
 		return
 	}
+	role = strings.Clone(role)
 	project := roleWakeProject(role)
 	d.wakes.report(logger, wakeReport{Kind: wakeKindRole, Role: role, Kept: kept}, freshWakeID(),
 		func(context.Context, clock.Clock) wakeProject { return project }, d.wakesWithoutProject)
@@ -406,11 +407,16 @@ func reportAgentWake(d *listenerDeps, logger *logging.Logger, sessionID string, 
 	if d == nil || sessionID == "" {
 		return
 	}
-	d.wakes.report(logger, wakeReport{Kind: wakeKindAgent, Session: sessionID}, agentWakeID(sessionID, key),
-		func(ctx context.Context, clk clock.Clock) wakeProject {
-			return agentWakeProject(ctx, clk, d.handoff, sessionID, read)
-		},
-		d.wakesWithoutProject)
+	sessionID = strings.Clone(sessionID)
+	project := func(ctx context.Context, clk clock.Clock) wakeProject {
+		return agentWakeProject(ctx, clk, d.handoff, sessionID, legionEntryRead{})
+	}
+	if read.made {
+		made := read.project()
+		made.token = strings.Clone(made.token)
+		project = func(context.Context, clock.Clock) wakeProject { return made }
+	}
+	d.wakes.report(logger, wakeReport{Kind: wakeKindAgent, Session: sessionID}, agentWakeID(sessionID, key), project, d.wakesWithoutProject)
 }
 
 func startListenerReadyReports(ctx context.Context, keeper *reportKeeper, client *bus.Client, logger *logging.Logger, interval time.Duration) {

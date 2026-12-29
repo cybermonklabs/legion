@@ -2931,6 +2931,7 @@ The smallest listener that the infrastructure components build has 512 MiB, of w
 A report that NATS refused, that found no room, or that was left at the end logs one line with its `kind`, `report_topic`, `dedupe_key`, `cause` and `attempts`, and counts in `envoy_listener_reports_dropped_total`.
 The line is ERROR `listener exception publish failed` for an exception and WARN `legion wake report not published` for a wake, or ERROR where the wake found no room.
 The stop waits for that line within its 10 s, also where NATS refused the report just then.
+A report made after that is tried once, and the listener waits for its end after the drain.
 A fan-out refusal whose exception is dropped so also clears the attempt record that the refusal wrote, and no later one of the same key, so an identical redelivery decides the refusal again and makes a new exception, where it would otherwise be skipped as already attempted.
 An exception that is kept leaves that record.
 

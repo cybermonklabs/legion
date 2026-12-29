@@ -84,6 +84,12 @@ func (f *inflight) Wait() {
 	f.wait(context.Background())
 }
 
+func (f *inflight) none() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.n == 0
+}
+
 func (f *inflight) wait(ctx context.Context) bool {
 	f.mu.Lock()
 	if f.n == 0 {

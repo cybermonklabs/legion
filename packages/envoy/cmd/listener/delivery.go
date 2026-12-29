@@ -291,6 +291,7 @@ func deliveryExceptionEnvelope(item contracts.Envelope, reason, recipientSession
 
 func newExceptionReport(cfg listenerDeliveryHandlerConfig, kind string, item contracts.Envelope, reason, recipientSession string, bound int, lost func()) (*listenerReport, bool) {
 	client, logger, clk := cfg.client, cfg.logger, cfg.reports.clock
+	item.Topic, item.EventID = strings.Clone(item.Topic), strings.Clone(item.EventID)
 	exception, err := deliveryExceptionEnvelope(item, reason, recipientSession, bound)
 	if err != nil {
 		logger.Error(exceptionPublishFailedLine, slog.String("kind", kind), slog.String("topic", item.Topic),
@@ -334,9 +335,8 @@ type deliveryOutcome struct {
 	duration     *metrics.Timer
 	log          func(logger *logging.Logger)
 
-	exceptionReason               string
-	fanoutRefusal                 bool
-	exceptionFailureClearsAttempt bool
+	exceptionReason string
+	fanoutRefusal   bool
 
 	recordAttempt bool
 	clearAttempt  bool
@@ -364,7 +364,7 @@ func applyDeliveryOutcome(cfg listenerDeliveryHandlerConfig, item contracts.Enve
 			cfg.edge.withhold(cfg.logger, item, outcome.exceptionReason)
 		} else {
 			var lost func()
-			if outcome.exceptionFailureClearsAttempt {
+			if outcome.recordAttempt {
 				attempts, sessionID := cfg.attemptCache, outcome.sessionID
 				lost = func() { attempts.ClearTurn(key, sessionID, attempt) }
 			}
@@ -817,10 +817,9 @@ func fanoutRefusalOutcome(sessionID string, item contracts.Envelope, verdict fol
 			log: func(logger *logging.Logger) {
 				logger.DeliveryLog(slog.LevelWarn, "listener delivery mode cannot be read unambiguously", sessionID, item.Topic, item.EventID, "failed")
 			},
-			exceptionReason:               "delivery_failed",
-			fanoutRefusal:                 true,
-			recordAttempt:                 recorded,
-			exceptionFailureClearsAttempt: recorded,
+			exceptionReason: "delivery_failed",
+			fanoutRefusal:   true,
+			recordAttempt:   recorded,
 		}
 	default:
 		return deliveryOutcome{
@@ -829,10 +828,9 @@ func fanoutRefusalOutcome(sessionID string, item contracts.Envelope, verdict fol
 			log: func(logger *logging.Logger) {
 				logger.DeliveryLog(slog.LevelWarn, "listener subscriber does not advertise delivery mode", sessionID, item.Topic, item.EventID, "failed", slog.String("mode", mode))
 			},
-			exceptionReason:               "delivery_failed",
-			fanoutRefusal:                 true,
-			recordAttempt:                 recorded,
-			exceptionFailureClearsAttempt: recorded,
+			exceptionReason: "delivery_failed",
+			fanoutRefusal:   true,
+			recordAttempt:   recorded,
 		}
 	}
 }

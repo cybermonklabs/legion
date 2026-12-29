@@ -94,6 +94,7 @@ type reportKeeper struct {
 	end       context.CancelFunc
 	stopping  chan struct{}
 	unsent    inflight
+	beforeEnd func()
 
 	mu       sync.Mutex
 	reports  map[*listenerReport]struct{}
@@ -124,26 +125,20 @@ func (k *reportKeeper) send(ctx context.Context, report *listenerReport) (waits 
 }
 
 func (k *reportKeeper) start(ctx context.Context, report *listenerReport, after func()) {
-	first := func() {
+	k.open(report)
+	go func() {
 		defer after()
 		k.try(ctx, report)
-	}
-	if !k.open(report) {
-		first()
-		return
-	}
-	go first()
+	}()
 }
 
-func (k *reportKeeper) open(report *listenerReport) (opened bool) {
+func (k *reportKeeper) open(report *listenerReport) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if k.ended {
-		return false
-	}
-	k.reports[report] = struct{}{}
 	k.unsent.Add()
-	return true
+	if !k.ended {
+		k.reports[report] = struct{}{}
+	}
 }
 
 func (k *reportKeeper) keep(report *listenerReport, untried error) {
@@ -178,7 +173,8 @@ func (k *reportKeeper) settle(report *listenerReport, tries int, err error) (wai
 	first := waits && !report.kept
 	if waits {
 		k.keepLocked(report)
-	} else if k.closeLocked(report) {
+	} else {
+		k.closeLocked(report)
 		defer k.unsent.Done()
 	}
 	k.mu.Unlock()
@@ -208,15 +204,13 @@ func (k *reportKeeper) keepLocked(report *listenerReport) {
 	}
 }
 
-func (k *reportKeeper) closeLocked(report *listenerReport) (opened bool) {
+func (k *reportKeeper) closeLocked(report *listenerReport) {
 	report.over = true
 	if report.kept {
 		k.kept--
 		k.bytes -= report.bytes
 	}
-	_, opened = k.reports[report]
 	delete(k.reports, report)
-	return opened
 }
 
 func (k *reportKeeper) retry() {
@@ -286,8 +280,11 @@ func (k *reportKeeper) stop(ctx context.Context) {
 	}
 	close(k.stopping)
 	waited := k.unsent.wait(ctx)
+	if k.beforeEnd != nil {
+		k.beforeEnd()
+	}
 	k.mu.Lock()
-	for waited && len(k.reports) > 0 {
+	for waited && !k.unsent.none() {
 		k.mu.Unlock()
 		waited = k.unsent.wait(ctx)
 		k.mu.Lock()
@@ -306,6 +303,10 @@ func (k *reportKeeper) stop(ctx context.Context) {
 		k.drop(report, reportDroppedStopped, report.err)
 		k.unsent.Done()
 	}
+}
+
+func (k *reportKeeper) await(ctx context.Context) bool {
+	return k == nil || k.unsent.wait(ctx)
 }
 
 func (k *reportKeeper) drop(report *listenerReport, cause string, err error) {

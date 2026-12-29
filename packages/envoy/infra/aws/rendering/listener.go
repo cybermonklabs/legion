@@ -186,7 +186,7 @@ func ListenerContainerDefinitions(c ListenerContainer) (string, error) {
 		{Key: "environment", Value: variables},
 		{Key: "secrets", Value: secrets},
 		{Key: "healthCheck", Value: healthCheck(
-			fmt.Sprintf(`u="http://$(hostname -i | cut -d' ' -f1):%d"; if [ -e /tmp/was-healthy ]; then curl -sf "$u/livez"; else curl -sf "$u/healthz" && touch /tmp/was-healthy; fi || exit 1`, ListenerPort), 30)},
+			fmt.Sprintf(`u="http://$(hostname -i | cut -d' ' -f1):%d"; if [ -e /tmp/was-ready ]; then curl -sf "$u/livez"; elif curl -sf "$u/readyz"; then touch /tmp/was-ready; else curl -sf "$u/healthz"; fi || exit 1`, ListenerPort), 30)},
 		{Key: "logConfiguration", Value: logConfiguration(c.LogGroup, c.Region, ListenerContainerName)},
 	}
 	listener = append(listener, EcsExecLabels(c.EcsExec)...)

@@ -16,11 +16,11 @@ body: |-
   own, so one sent again is stored once. The listener no longer ends itself after 10 minutes
   without a NATS connection, and ERROR `self-health disconnected failure threshold exceeded;
   terminating for restart` is gone: it reconnects for as long as it takes, and a restart would
-  lose what it keeps. The health check of `aws:WebhookListener`'s container asks `/healthz` until
-  it has passed once and `/livez` from then on, so ECS no longer replaces the task for a stop of
-  NATS. A target group that you give it should ask `/livez` too, and take its status `204`. At its
-  stop the listener sends what it still keeps before it closes its NATS connection, inside the
-  time it had.
+  lose what it keeps. The health check of `aws:WebhookListener`'s container goes by `/healthz`
+  until `/readyz` has passed once and asks `/livez` from then on, so ECS no longer replaces the
+  task for a stop of NATS. A target group that you give it should ask `/livez` too, and take its
+  status `204`. At its stop the listener sends what it still keeps before it closes its NATS
+  connection, inside the time it had.
 time: 2026-12-29T06:30:00Z
 custom:
   Issue: INFRA-9626

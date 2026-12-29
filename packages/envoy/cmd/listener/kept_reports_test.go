@@ -8,12 +8,15 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unsafe"
+	"weak"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -131,7 +134,7 @@ func newKeptRig(t *testing.T, client *bus.Client) *keptRig {
 func (r *keptRig) refuseFanout(item contracts.Envelope, sessionID string) {
 	applyDeliveryOutcome(r.cfg, item, deliveryOutcome{
 		sessionID: sessionID, exceptionReason: "delivery_failed", fanoutRefusal: true,
-		recordAttempt: true, exceptionFailureClearsAttempt: true,
+		recordAttempt: true,
 	})
 }
 
@@ -643,37 +646,150 @@ func TestADropClearsTheAttemptOfItsOwnReportAlone(t *testing.T) {
 	}
 }
 
-func TestTheKeepersStopWaitsForTheEndOfADroppedReport(t *testing.T) {
+func TestTheKeepersEndWaitsForTheEndOfEachReport(t *testing.T) {
 	t.Parallel()
-	testwait.Bubble(t, func(t testing.TB) {
-		keeper := newTestReportKeeper(t, clock.Real())
-		ending, release, stopped := make(chan struct{}), make(chan struct{}), make(chan struct{})
-		tries := 0
-		report := &listenerReport{
-			kind: reportKindDelivery, key: id.New(), logger: logging.NewWithWriter("test", io.Discard),
-			send: func(context.Context) error {
-				if tries++; tries == 1 {
-					return errors.New("no answer")
-				}
-				return bus.ErrPublishDenied
-			},
-			lost: func() { close(ending); <-release },
-		}
-		keeper.send(t.Context(), report)
-		go func() {
-			defer close(stopped)
+	for _, row := range []struct {
+		name string
+		end  func(keeper *reportKeeper, report *listenerReport, ending <-chan struct{})
+	}{
+		{"kept before the stop", func(keeper *reportKeeper, report *listenerReport, _ <-chan struct{}) {
+			keeper.keep(report, errors.New("no answer"))
 			keeper.stop(context.Background())
-		}()
-		testwait.Receive(t, "the refused report's end to begin", ending)
-		testwait.Idle(t, time.Second, "the keeper's stop, which waits for that end")
-		select {
-		case <-stopped:
-			t.Fatal("the keeper's stop returned while a report's end still ran, so the listener could exit before its line was written")
-		default:
-		}
-		close(release)
-		testwait.Receive(t, "the keeper's stop to return", stopped)
-	})
+		}},
+		{"made while the stop closes the keeper", func(keeper *reportKeeper, report *listenerReport, ending <-chan struct{}) {
+			keeper.beforeEnd = func() {
+				go keeper.send(context.Background(), report)
+				<-ending
+			}
+			keeper.stop(context.Background())
+		}},
+		{"made after the stop", func(keeper *reportKeeper, report *listenerReport, ending <-chan struct{}) {
+			keeper.stop(context.Background())
+			go keeper.send(context.Background(), report)
+			<-ending
+			keeper.await(context.Background())
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			testwait.Bubble(t, func(t testing.TB) {
+				keeper := newTestReportKeeper(t, clock.Real())
+				ending, release, ended := make(chan struct{}), make(chan struct{}), make(chan struct{})
+				report := &listenerReport{
+					kind: reportKindDelivery, key: id.New(), logger: logging.NewWithWriter("test", io.Discard),
+					send: func(context.Context) error { return bus.ErrPublishDenied },
+					lost: func() { close(ending); <-release },
+				}
+				go func() {
+					defer close(ended)
+					row.end(keeper, report, ending)
+				}()
+				testwait.Receive(t, "the refused report's end to begin", ending)
+				testwait.Idle(t, time.Second, "the keeper's end, which waits for the report's")
+				select {
+				case <-ended:
+					t.Fatal("the keeper ended while a report's end still ran, so the listener could exit before its line was written")
+				default:
+				}
+				close(release)
+				testwait.Receive(t, "the keeper's end", ended)
+			})
+		})
+	}
+}
+
+type reportsAtTheLastDrain struct {
+	kvCache
+	stop func()
+}
+
+func (c reportsAtTheLastDrain) StopWatch() { c.stop() }
+
+func TestTheListenersStopWaitsForAReportMadeAfterItsKeeperStopped(t *testing.T) {
+	t.Parallel()
+	rig := newKeptRig(t, setupPublishTestClientOn(t, testnats.URL(t)))
+	ending, release, stopped := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	report := &listenerReport{
+		kind: reportKindDelivery, key: id.New(), logger: rig.cfg.logger,
+		send: func(context.Context) error { return bus.ErrPublishDenied },
+		lost: func() { close(ending); <-release },
+	}
+	late := reportsAtTheLastDrain{stop: func() {
+		go rig.keeper.send(context.Background(), report)
+		<-ending
+	}}
+	go func() {
+		defer close(stopped)
+		stopListener(rig.cfg.logger, listenerParts{
+			server: &http.Server{}, client: rig.client, lane: roleLane{forwards: newRoleForwarder(rig.cfg)}, reports: rig.keeper,
+			handovers: newRoleKeepGuards(), caches: []listenerCache{{cache: late}},
+		}, listenerLoops{})
+	}()
+	testwait.Receive(t, "the late report's end to begin", ending)
+	testwait.Until(t, "the listener's client to be drained", func() (bool, bool) { return rig.client.Connection().IsClosed(), rig.client.Connection().IsClosed() })
+	select {
+	case <-stopped:
+		t.Fatal("the listener's stop ended while a report's end still ran")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	testwait.Receive(t, "the listener's stop", stopped)
+}
+
+func TestAKeptReportHoldsOnlyItsOwnText(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		untried bool
+		kept    int
+	}{
+		{"after a first try that failed", false, 4},
+		{"queued with no try, since each first try is taken", true, 3},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			server, url := testnats.Start(t)
+			rig := newKeptRig(t, setupPublishTestClientOn(t, url))
+			server.Stop(t)
+			originals := map[string]weak.Pointer[byte]{}
+			cut := func(what, text string) string {
+				original := strings.Repeat(" ", 1<<20) + text
+				originals[what] = weak.Make(unsafe.StringData(original))
+				return strings.TrimSpace(original)
+			}
+			entry := &legionagents.Entry{LegionProject: cut("an agent entry's project", wakeRowProject)}
+			read := weak.Make(entry)
+			key := bus.MsgIDKey(listenerTestEnvelope("notifications.team.cut", "cut"))
+			for range wakeReportsInFlight {
+				if row.untried {
+					rig.deps.wakes.slots <- struct{}{}
+				}
+			}
+			reportAgentWake(rig.deps, rig.cfg.logger, cut("an agent wake's session", "ses_cut"), key, legionEntryRead{made: true, entry: entry})
+			reportAgentWake(rig.deps, rig.cfg.logger, cut("the session of an agent wake whose entry is not read", "ses_cut_unread"), key, legionEntryRead{})
+			reportRoleWake(rig.deps, rig.cfg.logger, cut("a role wake's role", "legion-"+wakeRowProject+"-"+wakeRowProject+"-1-tester"), false)
+			entry = nil
+			if !row.untried {
+				item := listenerTestEnvelope(cut("an exception's topic", "notifications.team.cut"), "cut")
+				item.EventID = cut("an exception's event id", item.EventID)
+				publishRefusalException(rig.cfg, item, roles.Resolution{State: roles.Unclaimed})
+				rig.runClockUntil(t, "each report to be kept", func() bool { return len(keptReports(rig.keeper)) == row.kept })
+			}
+			runtime.GC()
+			for what, original := range originals {
+				if original.Value() != nil {
+					t.Errorf("a kept report holds the whole text that %s was cut from", what)
+				}
+			}
+			if read.Value() != nil {
+				t.Error("a kept report holds the agent entry whose project it already took")
+			}
+			kept := keptReports(rig.keeper)
+			if len(kept) != row.kept || slices.ContainsFunc(kept, func(report *listenerReport) bool { return (report.tries == 0) != row.untried }) {
+				t.Errorf("%d reports are kept, want %d, each with no try: %t", len(kept), row.kept, row.untried)
+			}
+		})
+	}
 }
 
 func TestTheListenersEndNamesTheReportsItHasNotSent(t *testing.T) {
