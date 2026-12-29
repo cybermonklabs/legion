@@ -492,10 +492,11 @@ check a version of the Verification document adds is, carries `quiet: true` too,
 added alone makes no head ready; its fail and its `unknown` do not. Where a version removes a
 check and no check's own event at a head carries the head's new set, Dispatch publishes the set
 form (`check: null`) there. The form is quiet unless the removal can make the head ready.
-Dispatch wakes followers if every remaining check has a pass and a removed check lacked a pass.
-For an unread check, Dispatch uses the last published state when deciding whether to wake
-followers. The results routes still read current evidence. The stream keeps quiet events for
-readers that follow check states, such as the Legion daemon.
+Dispatch wakes followers if a removed check lacked a pass and every remaining check has a pass or
+was last published with one. The last published state counts because a check's CI may be unread, and
+because the check may leave before its new state is published. The results routes still read current
+evidence. The stream keeps quiet events for readers that follow check states, such as the Legion
+daemon.
 
 Every `ask.*` event payload (`ask.opened`, `ask.edited`, `ask.answered`, `ask.resolved`,
 `ask.handed_back`, `ask.asked_of`, `ask.anchor_refreshed`, `ask.follower_added`,
@@ -542,8 +543,8 @@ of the topic, only those of a field that needs a role topic (`keep_for`, `connec
 `dispatch_post`) answer first. Its two exceptions are Dispatch's delivery of a post
 (`dispatch_post`) and a role publish under source `dispatch` that asks for a keep time
 (`keep_for`), each of which it takes from Dispatch's own verified principal (below). It still
-refuses a topic under `notifications.dispatch.`, `notifications.github.`, `notifications.ci.` or
-`notifications.envoy.github_rate.` with `400` naming `topic`, under any other source. The send route refuses sources `github` and
+refuses a topic under `notifications.dispatch.`, `notifications.github.`, `notifications.ci.`,
+`notifications.envoy.github_rate.` or `notifications.envoy.list.` with `400` naming `topic`, under any other source. The send route refuses sources `github` and
 `legion-daemon` with `400` naming `source`, and takes source `dispatch` only from a request whose
 identity token proves Dispatch's principal (`ENVOY_DISPATCH_PRINCIPAL`): any other caller, and
 every caller of a listener that names no principal, is refused `403` naming `source`, before the
@@ -584,10 +585,12 @@ can edit or delete it; any other message from Dispatch, such as an ask's, an iss
 receipt, is named by its event id alone. The listener also sends one when it drops a kept message
 inside its hour because the live holder does not take the message's delivery mode, and when its
 copy fits the server's payload limit only without the `Envoy-Origin-Subject` header, and a reader
-needs that header to tell whose message it is. `envoy_role_dead_letters_total` counts each of these. A
+needs that header to tell who may see the message. `envoy_role_dead_letters_total` counts each of these. A
 message that a listener ends for that last reason before it keeps it, or while it takes over or hands
 over its session's messages, also sends one, which quotes nothing of the message;
-`envoy_origin_copies_too_large_total` counts those. A kept message is dropped one hour after it was first
+`envoy_origin_copies_too_large_total` counts those. Where the session that held the role, or a replaced
+session, may have received the message, the letter names it, and says to look there before you send
+the message again. A kept message is dropped one hour after it was first
 kept, also when a takeover copied it from a holder that did not read it: the copy keeps that time.
 A Legion daemon's role publish on its own broker token, under its own session, unless it sends `keep: false`, also asks for a receipt: once the role
 holder's session answers the message done to the listener that relays it, the listener tries to store an Envoy message on the daemon's report subject,
@@ -1196,12 +1199,16 @@ back on `_INBOX.>`. The stored-message get (`STREAM.MSG.GET`) is how `legion sta
 stored time of a consumer's oldest waiting message where the daemon does not hold that message
 itself, and how the daemon confirms
 its Dispatch consumer has nothing waiting before admission releases the roots it held for that
-consumer to catch up; it only reads, one message at a time. A daemon whose user lacks it still
+consumer to catch up. It is also how the daemon finds the last message on that consumer's subjects
+at a listing, which is as far as the consumer has to come before those roots are released. It only
+reads, one message at a time. A daemon whose user lacks it still
 runs. NATS does not answer a request it refuses, so the daemon's state shows such a consumer
 as `unavailable: read the oldest waiting message: context deadline exceeded`, its
 waiting count still shown and the other consumers unchanged; a reconcile reads the Dispatch
 consumer as not idle and holds the roots its listing shows behind their log, the hold poller
-releases them on the consumer's own count, and the daemon's log names the refused subject. A daemon
+releases them on the consumer's own count, and the daemon's log names the refused subject. Such a
+daemon waits for the last message of the whole stream instead, so one new Dispatch event that keeps
+failing can hold those roots until the daemon applies it or gives it up. A daemon
 with `scoped_nats_intake` sends no such get: it confirms the Dispatch consumer through a short-lived
 probe consumer, its hold poller holds the roots until a probe answers, and its state gives the age
 of a consumer's oldest waiting message only where the daemon holds that message.
