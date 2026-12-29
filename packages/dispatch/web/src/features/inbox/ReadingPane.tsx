@@ -40,11 +40,13 @@ import {
 } from "./ApprovalRequestReview";
 import { AskCard } from "./AskCard";
 import { isDecisionAsk } from "./ask-decision";
+import { useBlockQuestionHeld } from "./block-question";
 import { AnsweredPane } from "./DonePane";
 import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./inbox-open-timing";
 import { type InboxListRow, rowApprovalGate, rowId } from "./list-row";
 import {
   artifactQueryOptions,
+  DocumentLoading,
   DocumentPane,
   PaneFrame,
   useSettledOnDocument,
@@ -559,6 +561,8 @@ function DecisionBody({
   onAnswered,
   viewer,
 }: PaneFlowProps & { artifactId: string; blockId: string }): ReactNode {
+  const wordingHeld = useBlockQuestionHeld(ask);
+  const loadingName = ask.approval?.name ?? ask.document?.name ?? "the document";
   return (
     <DocumentPane
       anchoredThread={undefined}
@@ -568,8 +572,10 @@ function DecisionBody({
           <AskCard
             approvalState={<ApprovalLines gate={rowApprovalGate({ ask, kind: "ask" })} />}
             ask={ask}
-            documentLoading={!at.ready}
-            documentPanel={document}
+            documentLoading={!at.ready || wordingHeld}
+            documentPanel={
+              at.ready && wordingHeld ? <DocumentLoading name={loadingName} /> : document
+            }
             head={{
               ...head,
               actions: {
@@ -590,7 +596,7 @@ function DecisionBody({
       hostedBlockId={blockId}
       issueKey={ask.issue_key}
       item={ask.id}
-      loadingName={ask.approval?.name ?? ask.document?.name ?? "the document"}
+      loadingName={loadingName}
       onAskAnswered={onAnswered}
     />
   );
