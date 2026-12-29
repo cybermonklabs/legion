@@ -905,6 +905,13 @@ const firstPage = (window: Selection["window"]): ListPage => ({
   offset: 0,
 });
 
+/** The paging fields of the list's query key, which a change of window sets back to the first page. */
+const listPaging = [
+  "offset",
+  "generation",
+  "restartedFrom",
+] as const satisfies readonly (keyof ListPage)[];
+
 /**
  * The experiments with sessions in the window, the page's first read when no experiment is chosen:
  * the chooser's query and its read ahead both take these options. The first page sends the paging
@@ -980,7 +987,14 @@ function ExperimentChooser({
   const current = page.of === windowKey(selection.window) ? page : firstPage(selection.window);
   if (current !== page) setPage(current);
   const list = experimentListQuery(selection, role, current);
-  const query = useQuery({ ...list, placeholderData: previousWindow(list.queryKey) });
+  // A change of window reads the new window's first page, and the page the reader was on stays,
+  // marked as old, until it comes. A move to another page, or a restart of a stale list, reads the
+  // same window and shows the loading state.
+  const windowChange = current.generation === undefined && current.restartedFrom === undefined;
+  const query = useQuery({
+    ...list,
+    placeholderData: windowChange ? previousWindow(list.queryKey, listPaging) : undefined,
+  });
   const pending = query.isPlaceholderData;
   markDrawn(query.isSuccess && !pending);
   // The read ahead belongs to the scope, not to the page inside it: it reads the first page of

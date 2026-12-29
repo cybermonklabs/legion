@@ -70,25 +70,41 @@ export function useReadAhead(
   );
 }
 
-/** The query key with only the selection's window omitted. */
-function scopeOf([page, selection, ...rest]: QueryKey): QueryKey {
+/** The query key with the selection's window, and the named fields beside it, omitted. */
+function scopeOf([page, selection, ...rest]: QueryKey, omitted: readonly string[] = []): QueryKey {
   if (!selection || typeof selection !== "object" || !("window" in selection)) {
     return [page, selection, ...rest];
   }
-  const { window: _, ...scope } = selection;
+  const scope = Object.fromEntries(
+    Object.entries(selection).filter(([name]) => name !== "window" && !omitted.includes(name))
+  );
   return [page, scope, ...rest];
+}
+
+/** The selection's window in a query key, or undefined when the key holds no selection. */
+function windowOf([, selection]: QueryKey): unknown {
+  return selection && typeof selection === "object" && "window" in selection
+    ? selection.window
+    : undefined;
 }
 
 /**
  * The `placeholderData` of a page's query whose key holds its selection: while the new window's
  * answer is on its way, the answer of the previous read, when that read differs from this one in
- * its window alone. The page shows it marked as old under `WindowPending`. Any other change, such
- * as a change of scope, has no placeholder, so the page shows its loading state.
+ * its window and in nothing else but the `paging` fields of the key's selection. A list that pages
+ * names its paging fields, because a change of window starts again at the first page. The page
+ * shows the previous answer marked as old under `WindowPending`. Any other change, such as a
+ * change of scope or of page, has no placeholder, so the page shows its loading state.
  */
-export function previousWindow(queryKey: QueryKey) {
-  const kept = hashKey(scopeOf(queryKey));
+export function previousWindow(queryKey: QueryKey, paging: readonly string[] = []) {
+  const kept = hashKey(scopeOf(queryKey, paging));
+  const window = hashKey([windowOf(queryKey)]);
   return <T,>(previous: T | undefined, query: { queryKey: QueryKey } | undefined) =>
-    query && hashKey(scopeOf(query.queryKey)) === kept ? previous : undefined;
+    query &&
+    hashKey(scopeOf(query.queryKey, paging)) === kept &&
+    hashKey([windowOf(query.queryKey)]) !== window
+      ? previous
+      : undefined;
 }
 
 /**

@@ -1,5 +1,9 @@
 import { expect, spyOn, test } from "bun:test";
-import type { Experiment, ExperimentList } from "../../../../server/surfaces/experiment/contract";
+import {
+  type Experiment,
+  type ExperimentList,
+  experimentListParameters,
+} from "../../../../server/surfaces/experiment/contract";
 import {
   type Receipt,
   type Scope,
@@ -26,7 +30,7 @@ import { experimentFirstRead, experimentListLimit } from "./first-read";
 
 // Before the page makes a query client: an answer that no page observes goes after 5 minutes.
 const timers = browserQueryTimers();
-const { render, until } = await registerDom("http://activity.test/experiment");
+const { fireEvent, render, until, within } = await registerDom("http://activity.test/experiment");
 // React DOM and the page must load after the DOM registration.
 const { default: experiment } = await import("./index");
 
@@ -96,25 +100,26 @@ function chosen(id: string, hours: number): Experiment {
   };
 }
 
-/** The list of experiments over `hours`: one page holding one, named after the window. */
-function list(hours: number): ExperimentList {
+/**
+ * The list of experiments over `hours`, one more than a page long: the first page holds one named
+ * after the window, and the page at `offset` past it holds one named after the window and "later".
+ */
+function list(hours: number, offset: number): ExperimentList {
   const answered = receipt({ kind: "all" }, hours);
+  const id = offset === 0 ? `listed-${hours}` : `listed-${hours}-later`;
   return {
-    items: [{ id: `listed-${hours}`, sessions: hours, sessionsReason: null }],
-    total: 1,
+    items: [{ id, sessions: hours, sessionsReason: null }],
+    total: experimentListLimit + 1,
     limit: experimentListLimit,
-    offset: 0,
+    offset,
     window: answered.window,
     generation: answered.generation,
   };
 }
 
-/** The parameters `/api/experiment/list` declares (server/surfaces/experiment/index.ts). */
-const listParameters = [{ name: "limit" }, { name: "offset" }, { name: "generation" }];
-
 const page = windowPage(render, experiment, (url) => {
   // The list read carries the paging parameters the server declares for its route.
-  const { window } = selectionFrom(url.searchParams, listParameters);
+  const { window } = selectionFrom(url.searchParams, experimentListParameters);
   const hours =
     "hours" in window
       ? window.hours
@@ -122,7 +127,7 @@ const page = windowPage(render, experiment, (url) => {
   return Response.json(
     url.pathname === selectedRead
       ? chosen(url.searchParams.get("experiment") ?? "", hours)
-      : list(hours)
+      : list(hours, Number(url.searchParams.get("offset") ?? 0))
   );
 });
 
@@ -424,4 +429,52 @@ test("with no experiment chosen, a change to the window read ahead shows its lis
   // A read the page must not send.
   await flushReadAhead();
   expect(listReads()).toHaveLength(sent);
+});
+
+// Fails if a change to a window that is not in the cache, made on a later page of the list, drops
+// the list for the loading state instead of keeping that page, marked as old and closed to input,
+// or if the new window's read asks for any page but its first; or if a move to the next page of
+// the same window marks the old page as a pending window instead of showing the loading state.
+test("with no experiment chosen, a window change from a later page keeps that page until the new list comes", async () => {
+  const all: Selection = { scope: { kind: "all" }, window: { hours: 24 } };
+  const window = { from: "2026-01-07T12:00:00.000Z", to: "2026-01-08T00:00:00.000Z" };
+  const custom = (url: URL) =>
+    url.pathname === listRead && url.searchParams.get("from") === window.from;
+  const view = page.open(all);
+  try {
+    await until(
+      'view.container.textContent to match "listed-24"',
+      () => view.container.textContent?.includes("listed-24") === true
+    );
+    const later = (url: URL) => url.pathname === listRead && url.searchParams.get("offset") !== "0";
+    page.hold(later);
+    fireEvent.click(within(view.container).getByRole("button", { name: "Next" }));
+    await until("the next page's read to start", () => page.sent.find(later));
+    expect(pendingWindow(view.container)).toBeUndefined();
+    expect(view.container.querySelector(loadingSelector)?.textContent).toBe("Loading experiments…");
+    page.release();
+    await until(
+      'view.container.textContent to match "listed-24-later"',
+      () => view.container.textContent?.includes("listed-24-later") === true
+    );
+    page.hold(custom);
+    view.change({ ...all, window });
+    expect(view.container.querySelector(loadingSelector)?.textContent).toBeUndefined();
+    expect(view.container.textContent).toContain("listed-24-later");
+    expect(pendingWindow(view.container)).toBe(windowKey(window));
+    const drawn = view.container.querySelector("main section");
+    expect(Boolean(drawn?.closest("[inert]"))).toBe(true);
+    const request = await until("the custom list read to start", () => page.sent.find(custom));
+    expect(request.searchParams.get("offset")).toBe("0");
+    page.release();
+    await until(
+      'view.container.textContent to match "listed-12"',
+      () => view.container.textContent?.includes("listed-12") === true
+    );
+    expect(view.container.textContent).not.toContain("listed-24-later");
+    expect(pendingWindow(view.container)).toBeUndefined();
+  } finally {
+    view.unmount();
+    page.release();
+  }
 });

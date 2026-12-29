@@ -499,3 +499,13 @@ export const experimentListSchema = z.strictObject({
 });
 
 export type ExperimentList = z.infer<typeof experimentListSchema>;
+
+/** The query parameters of the list read besides its selection: its page and generation. */
+export const experimentListParameters = [
+  {
+    name: "limit",
+    description: "The most experiments to return, from 1 to 200; 50 by default.",
+  },
+  { name: "offset", description: "The experiments to skip first, 0 or more; 0 by default." },
+  { name: "generation", description: "Require the named read model generation." },
+] as const;

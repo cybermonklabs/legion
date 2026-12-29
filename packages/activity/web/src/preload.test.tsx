@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { z } from "zod";
 import { serveAssets } from "../../server/assets";
+import { experimentListParameters } from "../../server/surfaces/experiment/contract";
 import { overviewFixture } from "../../server/surfaces/overview/claims-fixture";
 import {
   type Receipt,
@@ -131,11 +132,8 @@ async function answer(url: URL): Promise<Response> {
   }
   // The Experiment list read carries the paging parameters its route declares.
   const readSelection =
-    readAddress(timelineFirstRead.path, url.search, [
-      { name: "limit" },
-      { name: "offset" },
-      { name: "generation" },
-    ]).selection ?? expect.unreachable();
+    readAddress(timelineFirstRead.path, url.search, experimentListParameters).selection ??
+    expect.unreachable();
   const count = "hours" in readSelection.window ? readSelection.window.hours : 2;
   const window = pageReceipt(readSelection);
   if (url.pathname === timelinePath) return Response.json(timelineAnswer(window, count, false));

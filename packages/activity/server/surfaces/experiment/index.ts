@@ -3,7 +3,7 @@ import { defineRoute, HttpError } from "../../http";
 import { identifier, param } from "../../pages";
 import type { StoreReader } from "../../sources/store";
 import type { SurfaceDependencies } from "../../surface-modules";
-import { experimentListSchema, experimentSchema } from "./contract";
+import { experimentListParameters, experimentListSchema, experimentSchema } from "./contract";
 import { gradeMigrations, gradesRefresh } from "./grades";
 import { mergeFactsMigrations, mergeFactsRefresh } from "./merge-facts";
 import { experimentMessageMigrations, experimentMessageRefresh } from "./message-presence";
@@ -77,14 +77,7 @@ export function routes({ model }: SurfaceDependencies) {
       fixedWindow: parseExperimentWindow,
       summary:
         "Read one page of the experiments with sessions in the selected window, most sessions first, then by ID, with the exact number of such experiments. The window includes its start and excludes its end, and spans at most 168 hours.",
-      parameters: [
-        {
-          name: "limit",
-          description: "The most experiments to return, from 1 to 200; 50 by default.",
-        },
-        { name: "offset", description: "The experiments to skip first, 0 or more; 0 by default." },
-        { name: "generation", description: "Require the named read model generation." },
-      ],
+      parameters: experimentListParameters,
       handle({ selection, url }) {
         const page = { limit: pageNumber(url, "limit"), offset: pageNumber(url, "offset") };
         return withExperimentSelection(
