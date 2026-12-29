@@ -238,13 +238,12 @@ func TestLeanPlaceholdersCountsStandaloneTokensInCode(t *testing.T) {
 		{"part of a longer name", "sorryAx admitted my_sorry sorry' sorry! sorry₁ sorry_1 αsorry", 0},
 		{"part of a dotted name", "Foo.sorry sorry.foo Foo.admit.bar", 0},
 		{"a dot that ends no name", "exact sorry.\nexact h.1 sorry", 2},
-		{"a field", `(goal).admit h.1.2.sorry f x'.«a».sorry a[0].admit a[0]!.sorry ⟨a⟩.sorry "a".admit {a}.sorry s!"{a}".sorry`, 0},
+		{"a field", `(goal).a h.1.2.b f x'.«a».sorry a[0].c a[0]!.d ⟨a⟩.e "a".f {a}.g s!"{a}".h x |>.i sorry`, 1},
 		{"a dot that is a bullet", "by\n  . sorry\n  . sorry", 2},
 		{"a dot before a modifier's name", "exact .private sorry (x).private sorry", 2},
 		{"a dot before a name that is no placeholder", "by\n  .simp\n  exact .inl sorry", 1},
 		{"a dot that ends a range", "[a..sorry]", 1},
 		{"three dots that end a range", "a...sorry", 1},
-		{"a field after a pipe", "x |>.sorry (x |>.1.2.sorry)", 0},
 		{"each operator that holds a bar", "f <| sorry || sorry ||| sorry <|> sorry |> sorry <||> sorry", 6},
 		{"a match arm", "match x with\n  | a => sorry\n  | _ => sorry", 2},
 		{"a minus that is no erased attribute's", "x - sorry (-sorry) [x - sorry]", 3},
@@ -276,7 +275,6 @@ logNamedError a.b "{"sorry"}" logNamedErrorAt x a.b "{"sorry"}" logNamedWarning 
 		{"a prefixed string after an unclear message", "throwErrorAt (f \"x\")\n  m!\"{sorry} {(\"admit\" : String)}\"", 1},
 		{"a raw string after an unclear message", "throwErrorAt ref\n  r\"{sorry}\" sorry", 1},
 		{"a form in the braces of a clear message", `throwError "{throwErrorAt x "{sorry}"} {sorry}" s!"{throwError "{sorry}"}"`, 3},
-		{"a field named as a form", `(m).throwError "{sorry}" (m).throwErrorAt x "{sorry}" sorry`, 1},
 		{"code in the brackets of a name that is no trace form", "trace[f sorry] + trace[sorry]", 2},
 		{"a letter-like neighbour", "sorry℘ ℘admit", 0},
 		{"each range of letter-like neighbours", "sorryé Āadmit sorryΩ ωsorry sorryϕ ἀsorry sorryℕ 𝒜sorry sorry𝔸 ÿadmit", 0},
@@ -325,8 +323,8 @@ func TestLeanReadsEachLiteralAsTheToolchainDoes(t *testing.T) {
 		{"raw strings", `(r"\", r#"a " sorry "#, r##"a "# sorry "##, sorry)`, 1},
 		{"a raw string left open", `(sorry, r"a`, uncertain},
 		{"a raw string that lacks a mark at its end", `(sorry, r##"a"#`, uncertain},
-		{"a field named r before a string", `n (a).r"\" sorry "`, 0},
-		{"a name r after a dot before a string", `n .r"\" sorry "`, 0},
+		{"a field named r before a string", `n (a).r"\" sorry "`, uncertain},
+		{"a name r after a dot before a string", `n .r"\" sorry "`, uncertain},
 		{"a letter before a string", `(n b"sorry", n c"sorry", n R"sorry", n br"sorry", n rb"sorry", sorry)`, 1},
 		{"a letter before a string with a brace", `(n b"{sorry}", sorry)`, 1},
 		{"each character that holds an escape", `('\\', '\"', '\'', '\r', '\n', '\t', '\x41', '\u03b1', sorry)`, 1},
@@ -357,8 +355,9 @@ func TestLeanReadsEachLiteralAsTheToolchainDoes(t *testing.T) {
 		{"a numeral with a bare dot", `(1., sorry, n 1. sorry)`, 2},
 		{"a numeral before a range", `n 1..sorry`, 1},
 		{"a numeral with a digit too large for it", `(n 0b12, sorry)`, 1},
-		{"a numeral's field", `(1.5.sorry, 0x1.sorry)`, 0},
-		{"a field's number", `(a.1, a.1.2, a.1.2.3, a[0]!.1, ·.1.2.sorry, a |>.1)`, 0},
+		{"a numeral's field", `(1.5.a, 0x1.a)`, 0},
+		{"a numeral's field named sorry", `1.5.sorry`, uncertain},
+		{"a field's number", `(a.1, a.1.2, a.1.2.3, a[0]!.1, ·.1.2.b, a |>.1)`, 0},
 		{"a field's number before another field", `(a.1.sorry)`, uncertain},
 		{"a third field's number before another field", `(a.1.2.3.sorry)`, uncertain},
 		{"a field's number after a pipe and before another field", `(a |>.1.sorry)`, uncertain},
@@ -382,7 +381,7 @@ func TestLeanReadsEachLiteralAsTheToolchainDoes(t *testing.T) {
 		{"an interpolated string left open", `s!"{sorry} a`, uncertain},
 		{"an interpolated string whose code is left open", `s!"{sorry`, uncertain},
 		{"an interpolated string with an escape that Lean lacks", `s!"{sorry} \q"`, uncertain},
-		{"a field named s!", `n (a).s!"{sorry}"`, 0},
+		{"a field named s!", `n (a).s!"{sorry}"`, uncertain},
 		{"a longer name that ends in s!", `n xs!"{sorry}"`, 0},
 		{"Lake's prefix", `n v!"{sorry}"`, uncertain},
 	} {
@@ -552,6 +551,19 @@ func TestLeanPlaceholdersAreUncertainWhenTheMessageIsUnclear(t *testing.T) {
 		"admit after a tactic's arrow":                       "by cases h with | a => admit",
 		"admit in an interpolation":                          `s!"{admit}"`,
 		"admit after a field named by":                       "(x).by admit",
+		"a field named sorry":                                "(f x).sorry",
+		"a field named admit":                                "(f x).admit",
+		"a field after a pipe":                               "x |>.sorry",
+		"a field after a field's numbers":                    "h.1.2.sorry",
+		"an element's field":                                 "a[0].sorry",
+		"a field of an element that must exist":              "a[0]!.admit",
+		"an anonymous constructor's field":                   "⟨a⟩.sorry",
+		"a structure's field":                                "{a}.sorry",
+		"a string's field":                                   `"a".admit`,
+		"an interpolated string's field":                     `s!"{a}".sorry`,
+		"a field named as a form":                            `(m).throwError "{sorry}"`,
+		"a field named as a form with an argument":           `(m).throwErrorAt x "{sorry}"`,
+		"a raw string after an operator that ends in a dot":  `1 /.r"\" + sorry + 1 /. r"\" + 1 /. "\""`,
 		"admit after a constructor named by":                 "(.by admit)",
 		"admit after an escaped by":                          "«by» admit",
 		"admit after a longer name":                          "termination_by admit",
@@ -766,7 +778,6 @@ func TestLeanPlaceholdersNeverReadOnFromAWordInANamesPlace(t *testing.T) {
 	words := []string{"<;>", "fun", "do", "let", "if", "match", "at", "with"}
 	words = slices.AppendSeq(words, maps.Keys(leanNameKinds))
 	words = slices.AppendSeq(words, maps.Keys(leanFormArguments))
-	settled := map[string]bool{"(f x).": true, "x |>.": true}
 	for _, place := range []string{"inductive T where\n| ", "inductive T where\n| /-- a -/ ", "inductive T where\n| protected ", "inductive T where\n| @[simp] ",
 		"attribute [-", "attribute [-simp, -", "`(eraseAttr| -", "(f x).", "x |>.", "(."} {
 		t.Run(place, func(t *testing.T) {
@@ -785,7 +796,7 @@ func TestLeanPlaceholdersNeverReadOnFromAWordInANamesPlace(t *testing.T) {
 					if certain && got != 1 && word != "sorry" {
 						t.Errorf("placeholders of %q = %d, certain; want 1 or an uncertain count", text, got)
 					}
-					if readsOn && (!settled[place] || word == "<;>") && certain {
+					if readsOn && certain {
 						t.Errorf("placeholders of %q, where %s may be a name, = %d, certain; want an uncertain count", text, word, got)
 					}
 					text = place + word + blank + `"{sorry}"`
@@ -828,6 +839,7 @@ func TestGitFactsCountsAProofFileWhoseImportsReadNoNameRaw(t *testing.T) {
 	const path, raw = "Linux/lib/a/A/Proof.lean", "import Lean\nelab \"observe \" rawIdent : command => pure ()\n"
 	const plain, manifest = "import Lean\nelab \"observe \" ident : command => pure ()\n", "lake-manifest.json"
 	const packages = `{"packages": [{"type": "path", "name": "b", "dir": "model/b", "configFile": "lakefile.toml"}]}`
+	const dotted = "import Lean\nmacro \"n \" \"|>.\" x:term:max : term => `($x)\n"
 	const library, linux = "[[lean_lib]]\nname = \"B\"\nsrcDir = \"src\"\n", "[[lean_lib]]\nname = \"Linux\"\n"
 	counted := proofFile{OldPath: path, NewPath: path, Status: "modified", Before: countOf(1), After: countOf(0), Complete: 1}
 	unknown := proofFile{OldPath: path, NewPath: path, Status: "modified"}
@@ -878,6 +890,9 @@ func TestGitFactsCountsAProofFileWhoseImportsReadNoNameRaw(t *testing.T) {
 		{"a module with a name that leads out of its directory", "Linux.«..».Linux.B", map[string]string{"Linux/B.lean": plain}, nil, unknown},
 		{"a toolchain's module with a name that needs no escape", "Std.«Data».HashMap", nil, nil, counted},
 		{"a raw name after a string that has two readings", "Linux.B", map[string]string{"Linux/B.lean": "def a := throwErrorAt (b c) \"{d \"/-\"}\"\n" + raw + "/- -/\n"}, nil, unknown},
+		{"a module that takes a term after a dot", "Linux.B", map[string]string{"Linux/B.lean": dotted}, nil, unknown},
+		{"a module that imports one that takes a term after a dot", "Linux.B", map[string]string{"Linux/B.lean": "import Linux.C\n", "Linux/C.lean": dotted}, nil, unknown},
+		{"a package that imports a module that takes a term after a dot", "B.B", inPackage("", dotted), nil, unknown},
 		{"a raw name in a quotation", "Linux.B", map[string]string{"Linux/B.lean": "def a := `(stx| rawIdent)\n"}, nil, unknown},
 		{"a parser type of the repository's own", "Linux.B", map[string]string{"Linux/B.lean": "inductive Parser (a : Type) | b\ndef c : Parser Head := d\ntheorem e (p : Parser (a × b)) : f := g\n"}, nil, counted},
 		{"a string after an unclear message with one reading", "Linux.B", map[string]string{"Linux/B.lean": "def a := throwErrorAt (b c) \"{d}\"\n"}, nil, counted},
@@ -887,6 +902,8 @@ func TestGitFactsCountsAProofFileWhoseImportsReadNoNameRaw(t *testing.T) {
 		{"a module with such a message that does not import Lean", "Linux.B", map[string]string{"Linux/B.lean": "import Std\ndef a := m!\"{b}\"\n"}, nil, unknown},
 		{"a module with such a message that Lean's importer imports", "Linux.C", map[string]string{"Linux/B.lean": "def a := m!\"{b}\"\n", "Linux/C.lean": "import Lean\nimport Linux.B\n"}, nil, unknown},
 		{"a module with a quote that has two readings", "Linux.B", map[string]string{"Linux/B.lean": "def a := b#'c'\n"}, nil, unknown},
+		{"a module with a string right after a dot that has two readings", "Linux.B", map[string]string{"Linux/B.lean": "def a := (b).r\"c\"\n"}, nil, unknown},
+		{"a module with a field named as a command", "Linux.B", map[string]string{"Linux/B.lean": "def a := (b).syntax\n"}, nil, counted},
 		{"a module with a string that interpolates with no import", "Linux.B", map[string]string{"Linux/B.lean": "def a := s!\"{b}\"\ndef c := throwError \"d\"\n"}, nil, counted},
 		{"a module that is a link", "Linux.B", map[string]string{"Linux/B.lean": linkTo + "C.lean"}, nil, unknown},
 		{"a git package", "Lean", map[string]string{manifest: `{"packages": [{"type": "git", "name": "std", "url": "https://example.com/std4", "rev": "a"}]}`}, nil, unknown},
@@ -1209,8 +1226,8 @@ func TestLeanGivesNoCountForARefusedNumeralAfterADot(t *testing.T) {
 		for numeral, certain := range map[string]bool{
 			"1e": false, "1E": false, "1E+": false, "1e-": false, "1esorry": false, "1_": false, "1__": false, "1_sorry": false,
 			"1.5e": false, "1.2_": false, "1.sorry": false, "1.a": false, "1.«a»": false, "0x": false, "0b2": false, "1e5sorry": false, "1_0": false,
-			"1.2.3.sorry": false, "1.2.3e": false,
-			"1": true, "12": true, "1.2": true, "1.2.a": true, "1.2.3": true, "1.2.3.4.sorry": true,
+			"1.2.3.sorry": false, "1.2.3e": false, "1.2.sorry": false,
+			"1": true, "12": true, "1.2": true, "1.2.a": true, "1.2.3": true, "1.2.3.4.a": true,
 		} {
 			text := fmt.Sprintf(place, numeral)
 			if got, is := leanPlaceholders([]byte(text)); is != certain {
@@ -1226,6 +1243,9 @@ func TestGitFactsRecordsNoFallingCountFromTextThatLeanReadsOtherwise(t *testing.
 	const numeral = "import Lean\nsyntax:max term:max \"~1\" : term\nmacro_rules | `($x~1) => `($x)\nsyntax \"n \" term:max term:max : term\n" +
 		"macro_rules | `(n $x $y) => `(($x : Nat) + $y)\ndef e5sorry : Nat := 2\n"
 	const piped = "import Lean\nmacro \"n \" \"|>.\" x:num y:term:max : term => `(($x : Nat) + $y)\n"
+	const pipe, dot = "import Lean\nmacro \"n \" \"|>.\" x:term:max : term => `($x)\n", "import Lean\nmacro:max x:term:max \".\" noWs y:term:max : term => `(($x : Nat) + $y)\n"
+	const last = "import Lean\nmacro:max \"◇\" \"(\" x:term \")\" \".\" : term => `($x)\nmacro \"n \" x:term:max y:term:max : term => `(($x : Nat) + $y)\n"
+	const bullet = "import Lean\nsyntax \"both\" \"(\" tactic \")\" tactic : tactic\nmacro_rules | `(tactic| both ($s) $t) => `(tactic| ($s; $t))\n"
 	rows := []struct {
 		name, module, after string
 		count               *uint32
@@ -1263,6 +1283,17 @@ func TestGitFactsRecordsNoFallingCountFromTextThatLeanReadsOtherwise(t *testing.
 		{"a numeral with a name after its dot after a tactic's dot", "", "def a : True := by exact.1.sorry\n", nil},
 		{"a numeral after a pipe's dot before a placeholder", "", piped + "def a : Nat := n |>.1_0sorry\n", nil},
 		{"a numeral after a pipe's dot before a placeholder in an imported grammar", piped, "def a : Nat := n |>.1_0sorry\n", nil},
+		{"a term after a pipe's dot", "", pipe + "def a : Nat := n |>.sorry\n", nil},
+		{"a term after a pipe's dot in an imported grammar", pipe, "def a : Nat := n |>.sorry\n", nil},
+		{"a term after a dot", "", dot + "def b : Nat := 1\ndef a : Nat := (b).sorry\n", nil},
+		{"a term after a dot in an imported grammar", dot, "def b : Nat := 1\ndef a : Nat := (b).sorry\n", nil},
+		{"a term of one grammar after the dot that ends another", "", last + "def a : Nat := n ◇(1).sorry\n", nil},
+		{"a term of one imported grammar after the dot that ends another", last, "def a : Nat := n ◇(1).sorry\n", nil},
+		{"a bullet of Lean's in a grammar with no dot", "", bullet + "theorem a : 1 = 2 := by both (skip).sorry\n", nil},
+		{"a bullet of Lean's in an imported grammar with no dot", bullet, "theorem a : 1 = 2 := by both (skip).sorry\n", nil},
+		{"a raw string after an operator of Lean's that ends in a dot", "", "import Lean\nopen Rat\ninstance : Coe String Int := ⟨fun s => s.length⟩\n" +
+			"def a : Rat := 1 /.r\"\\\" + sorry + 1 /. r\"\\\" + 1 /. \"\\\"\"\n", nil},
+		{"an imported grammar with no dot", bullet, "theorem a : 1 = 1 := by both (skip) rfl\n", countOf(0)},
 	}
 	before, after, want := map[string]string{}, map[string]string{}, make([]proofFile, len(rows))
 	for i, row := range rows {
@@ -1571,6 +1602,8 @@ func TestGitFactsCountsAProofFileThatHoldsNoInterpolatingWord(t *testing.T) {
 		{"a brace", forms, "def a := throwIPMError \"{sorry}\"\n", false},
 		{"no brace", forms, "def a := throwIPMErrorAt x \"a\"\n", false},
 		{"the word in a comment, a string and longer names", forms, "/- throwIPMError -/ def a := \"throwIPMError\" ++ throwIPMError' ++ x.throwIPMError ++ «throwIPMError» -- throwIPMErrorAt\n", true},
+		{"the word after a dot", forms, "def a : b := by .throwIPMError \"{sorry}\"\n", false},
+		{"the word after a term's dot", forms, "def a := (b).throwIPMError \"{sorry}\"\n", false},
 		{"no word to start the form", "syntax term interpolatedStr(term) : term\n", "", false},
 		{"a name before the first word", "macro x:term \" a! \" interpolatedStr(term) : term => b\n", "", false},
 		{"a word that is no name", "syntax \"⟪\" interpolatedStr(term) : term\n", "", false},
@@ -1721,6 +1754,44 @@ func TestLakeLibrariesOfALakefile(t *testing.T) {
 				t.Errorf("libraries = %v, known %v; want %v", got, known, row.want)
 			}
 		})
+	}
+}
+
+func TestLeanGrammarThatTakesADotLeavesNoCount(t *testing.T) {
+	t.Parallel()
+	for declaration, want := range map[string]bool{
+		"syntax \"n \" \"|>.\" term : term":                             true,
+		"syntax \"n \" \"|>.\" : term":                                  true,
+		"syntax term:max noWs \".\" noWs term:max : term":               true,
+		"syntax \"n \" \" . \" term : term":                             true,
+		"syntax \"n \" \".\"? term : term":                              true,
+		"syntax \"n \" (\"◆\" <|> \".\") term : term":                   true,
+		"syntax \"n \" unicode(\"· \", \". \") term : term":             true,
+		"syntax \"n \" &\".\" term : term":                              true,
+		"syntax \"(\" term \")\" \".\" : term":                          true,
+		"syntax a := \"(\" term \")\" \".\"":                            true,
+		"syntax (name := a) \"n \" ident \".\" ident : term":            true,
+		"macro \"n \" \"|>.\" x:term:max : term => `($x)":               true,
+		"macro:max x:term:max \".\" noWs y:term:max : term => `($x $y)": true,
+		"elab \"n \" \".\" x:term : term => b":                          true,
+		"notation \"n \" a \" . \" b => a b":                            true,
+		"infix:65 \" . \" => a":                                         true,
+		"infixl:65 \" |>. \" => a":                                      true,
+		"infixr:65 \" . \" => a":                                        true,
+		"prefix:65 \".\" => a":                                          true,
+		"postfix:65 \"|>.\" => a":                                       true,
+		"binder_predicate x \" . \" y:term => `($x $y)":                 true,
+		"local infixl:65 \" . \" => a":                                  true,
+		"open A in\nscoped notation a \" . \" b => a b":                 true,
+		"syntax \"n \" term : term":                                     false,
+		"syntax \"n \" term \"..\" term : term":                         false,
+		"syntax \"n \" term \"...\" term : term":                        false,
+		"def a := \".\" ++ \"|>.\"":                                     false,
+		"/- syntax \"n \" \".\" term : term -/ def a := b.c |>.d":       false,
+	} {
+		if got := readLean([]byte("import Lean\n"+declaration+"\n"), nil); got.raw != want || got.certain == want {
+			t.Errorf("%q takes a dot = %v, certain = %v; want %v, %v", declaration, got.raw, got.certain, want, !want)
+		}
 	}
 }
 

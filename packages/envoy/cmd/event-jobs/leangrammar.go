@@ -74,7 +74,7 @@ func (g *leanGrammar) declare(ended bool) {
 		switch {
 		case token.kind == leanString:
 			atom, plain := leanAtom(token)
-			g.raw = g.raw || !plain || !leanTokenIsListed(atom) && !leanTokenEndsAlone(atom)
+			g.raw = g.raw || !plain || atom == "." || atom == "|>." || !leanTokenIsListed(atom) && !leanTokenEndsAlone(atom)
 		case string(token.text) == "$":
 			g.raw = true
 		case string(leanLastPart(token.text)) == "interpolatedStr":

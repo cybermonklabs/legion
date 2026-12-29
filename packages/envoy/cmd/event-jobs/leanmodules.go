@@ -92,7 +92,7 @@ func (m *leanModules) scope(module string) *leanScope {
 	default:
 		switch {
 		case source.raw:
-			scope.unknown = "module " + module + " may declare a grammar that reads raw text"
+			scope.unknown = "module " + module + " may declare a grammar that reads raw text or takes a dot"
 		case source.rewrites:
 			scope.unknown = "module " + module + " can rewrite the placeholder"
 		}

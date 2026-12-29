@@ -159,9 +159,7 @@ type leanLexer struct {
 	line         int
 	last         leanKind
 	beforeLast   leanKind
-	termEnded    bool
-	afterField   bool
-	afterLoose   bool
+	afterDot     bool
 	readIndex    bool
 	inNumeral    bool
 	openBraces   []int
@@ -187,11 +185,9 @@ func (l *leanLexer) next(interpolated bool) leanToken {
 	l.opensLine = token.text[len(token.text)-1] == '\n'
 	l.line += bytes.Count(token.text, []byte("\n"))
 	isDot := token.kind == leanDot && len(token.text) == 1
-	l.readIndex, l.inNumeral = (l.afterField || l.afterLoose) && !l.inNumeral && leanDigit(token.text[0]), isDot && l.readIndex
-	l.afterField, l.afterLoose = isDot && l.termEnded || token.kind == leanPipeDot, isDot && !l.termEnded
-	last, _ := utf8.DecodeLastRune(token.text)
-	l.termEnded = leanNameRest(last) || strings.ContainsRune(`)]}⟩"`, last)
-	if last == '[' && (l.inAttributes > 0 || token.text[0] == '@') {
+	l.readIndex, l.inNumeral = l.afterDot && !l.inNumeral && leanDigit(token.text[0]), isDot && l.readIndex
+	l.afterDot = isDot || token.kind == leanPipeDot
+	if token.text[len(token.text)-1] == '[' && (l.inAttributes > 0 || token.text[0] == '@') {
 		l.inAttributes++
 	}
 	if token.kind == leanCloseBracket && l.inAttributes > 0 {
@@ -251,7 +247,7 @@ func (l *leanLexer) word() (word string, line int, documented bool) {
 }
 
 func (l *leanLexer) mayBeRawName() bool {
-	return l.afterField || l.afterLoose || l.last == leanBar || l.last == leanModifier ||
+	return l.afterDot || l.last == leanBar || l.last == leanModifier ||
 		l.last == leanMinus && (l.beforeLast == leanListStart || l.beforeLast == leanBar)
 }
 
@@ -313,8 +309,11 @@ func (l *leanLexer) read(interpolated bool) leanToken {
 		}
 		return of(leanBlank, width)
 	}
-	if width, closed := leanRawString(text); width > 0 && !l.afterField && !l.afterLoose {
-		if !closed {
+	if width, closed := leanRawString(text); width > 0 {
+		switch {
+		case l.afterDot:
+			return of(leanRaw, width)
+		case !closed:
 			return of(leanUncertain, width)
 		}
 		return of(leanOther, width)
@@ -344,17 +343,15 @@ func (l *leanLexer) read(interpolated bool) leanToken {
 		return of(leanUncertain, width)
 	case kind == leanRaw:
 		return of(leanRaw, width)
-	case l.afterField:
-		return of(leanOther, width)
-	case kind == leanGrammarCommand && !l.afterLoose:
+	case kind == leanGrammarCommand && !l.afterDot:
 		return of(kind, width)
-	case kind != leanName && kind != leanModifier && l.mayBeRawName():
+	case kind != leanName && kind != leanModifier && l.mayBeRawName(), kind == leanName && l.interpolators[string(text[:width])]:
 		return of(leanUncertain, width)
-	case l.afterLoose:
+	case l.afterDot:
 		return of(leanOther, width)
 	case kind == leanAdmit && l.last == leanTacticStart:
 		return of(leanPlaceholder, width)
-	case kind == leanAdmit, kind == leanName && l.interpolators[string(text[:width])]:
+	case kind == leanAdmit:
 		return of(leanUncertain, width)
 	}
 	return of(kind, width)
@@ -435,7 +432,7 @@ func leanEscape(text []byte, inString bool) (width int, valid bool) {
 
 func (l *leanLexer) number() (width int, valid bool) {
 	width, valid = leanNumber(l.rest)
-	if !l.afterField && !l.afterLoose {
+	if !l.afterDot {
 		return width, valid
 	}
 	plain := valid && len(bytes.Trim(l.rest[:width], "0123456789.")) == 0
