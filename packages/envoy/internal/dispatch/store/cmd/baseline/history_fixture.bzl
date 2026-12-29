@@ -98,7 +98,7 @@ def _baseline_history_impl(ctx):
         command = _BUILD,
         arguments = [
             ctx.file._git.path,
-            ctx.executable._tar.path,
+            ctx.file._tar.path,
             sdk.go.path,
             sdk.root_file.dirname,
             ctx.file.repo.path,
@@ -109,10 +109,10 @@ def _baseline_history_impl(ctx):
             ctx.file._release_driver.path,
         ],
         inputs = depset(
-            ctx.files.proxy + [ctx.file.repo, ctx.file._git, ctx.file._source_driver, ctx.file._release_driver, sdk.root_file, sdk.package_list],
-            transitive = [git.default_runfiles.files, sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
+            ctx.files.proxy + [ctx.file.repo, ctx.file._git, ctx.file._tar, ctx.file._source_driver, ctx.file._release_driver, sdk.root_file, sdk.package_list],
+            transitive = [git.default_runfiles.files, ctx.attr._tar[DefaultInfo].default_runfiles.files, sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
         ),
-        tools = [ctx.attr._tar[DefaultInfo].files_to_run, sdk.go],
+        tools = [sdk.go],
         outputs = [fixture],
         env = {
             "CGO_ENABLED": "0",
@@ -136,7 +136,7 @@ baseline_history = rule(
         "_git": attr.label(default = Label("//bazel/tools:git"), allow_single_file = True, cfg = "exec"),
         "_release_driver": attr.label(default = Label(":release-driver.go.txt"), allow_single_file = True),
         "_source_driver": attr.label(default = Label(":source-driver.go.txt"), allow_single_file = True),
-        "_tar": attr.label(default = Label("@tar//:tar"), executable = True, cfg = "exec"),
+        "_tar": attr.label(default = Label("@tar//:tar"), allow_single_file = True, cfg = "exec"),
     },
     toolchains = ["@rules_go//go:toolchain"],
 )
