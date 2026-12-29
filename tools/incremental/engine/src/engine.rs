@@ -1904,8 +1904,8 @@ impl<'a> Engine<'a> {
     /// The known questions of the plug-in for this unit, and its standpoint, each with what was found before it ran.
     fn known_of_plugin(&self, unit: &str) -> Vec<(Key, Answer)> {
         let Some(held) = self.held.get(unit).filter(|_| self.plugin.is_some()) else { return Vec::new() };
-        let known = held.before.iter().chain(&held.carried).map(|note| (held.asker, note));
-        let notes = known.chain(held.standpoint.iter().map(|one| (None, one)));
+        let notes =
+            held.before.iter().map(|note| (held.asker, note)).chain(held.standpoint.iter().map(|one| (None, one)));
         let notes = notes.map(|(asker, note)| (asker, self.store.facts.notes.get(*note)));
         let is_own = |note: &Note| {
             matches!(self.store.facts.questions.get(note.question), Question::Own(..) | Question::Asks(_))
@@ -2044,13 +2044,13 @@ impl<'a> Engine<'a> {
             }
         }
         let mut notes: Vec<Notes> = std::iter::once(first.into()).chain(shared).collect();
-        // What it carries is known before it runs, as what the plug-in named is, unless its run asked it too.
+        // Its run did not ask what it carries, so its result does not rest on that. Where such an answer changed while it ran,
+        // the next decision finds another one than that of before the run, and runs it again.
         let facts = &self.store.facts;
         let question_of = |note: &NoteNo| facts.notes.get(*note).question;
         let itself: Set<QuestionNo> = notes.iter().flat_map(|list| list.iter()).map(question_of).collect();
         let carried = self.held[&unit].carried.iter().copied();
         let carried: Vec<NoteNo> = carried.filter(|note| !itself.contains(&question_of(note))).collect();
-        let known: Vec<NoteNo> = before.iter().chain(&carried).copied().collect();
         let mut complete = match ran.complete {
             Complete::Unsaid if asks_all => Complete::Yes,
             said => said,
@@ -2070,8 +2070,8 @@ impl<'a> Engine<'a> {
             let own = &notes[0][before.len()..];
             !alone.contains(note) && (own.contains(note) || notes[1..].iter().any(|list| list.contains(note)))
         };
-        for note in alone.iter().chain(&known) {
-            let (question, is_before) = (self.store.facts.notes.get(*note).question, known.contains(note));
+        for note in alone.iter().chain(&before) {
+            let (question, is_before) = (self.store.facts.notes.get(*note).question, before.contains(note));
             match self.doubt(held, *note, is_before, as_of.get(&question).filter(|_| !is_before)) {
                 None => {}
                 // The run says that it got this answer too, so what came and went made no difference to it.
@@ -2091,7 +2091,7 @@ impl<'a> Engine<'a> {
                 miss(format!("{} {why}", text(question)));
             }
         }
-        for note in &known {
+        for note in &before {
             let question = facts.notes.get(*note).question;
             let is_list = matches!(facts.questions.get(question), Question::Asks(_));
             if !is_list && !matches!(facts.questions.get(question), Question::Own(..)) {
