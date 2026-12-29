@@ -2295,7 +2295,7 @@ test("the chart registers its one tab stop and the outline's nine keys under the
   setViewport(1440);
   const view = renderBody(issue([task("t1")]), { sizes: { t1: 30 } });
   try {
-    const enter = treeEnterKey({ moveTo: () => {}, rows: () => [] }).id;
+    const enter = treeEnterKey({ entry: { armed: true }, moveTo: () => {}, rows: () => [] }).id;
     const issueKeys = appKeymap.describe().filter((binding) => binding.scope === "issue");
     const keysOf = (id: string) =>
       issueKeys.filter((binding) => binding.id === id).map((binding) => [...binding.keys]);
