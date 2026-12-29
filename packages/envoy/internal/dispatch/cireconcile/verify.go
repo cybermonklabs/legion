@@ -832,7 +832,7 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 	} else {
 		r.Logger.Warn("ci verify did not read what a held head stands at; it answers the request with no check of the rows before its read", append(fields, "error", err)...)
 	}
-	c := counts{paced: true, calledBefore: r.verifyPassCalls > 0}
+	c := counts{paced: r.verifyPassCalls < 0, calledBefore: r.verifyPassCalls > 0}
 	defer func() { r.verifyPassCalls += c.restRequests }()
 	// The answer is written under the same lock as what GitHub answered (readRequested), once no
 	// check suite of the head holds it (judgeSuites). now was read before the GitHub read, so a read
