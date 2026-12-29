@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -64,15 +66,20 @@ func turnEdits(t *testing.T, handler http.Handler, artifactID string, count int)
 		t.Fatalf("document %s holds %d blocks, want one for each of its %d edits", artifactID, len(blocks), count)
 	}
 	return turnRequests(count, func(i int) turnRequest {
-		edit := turnEdit(artifactID, turnParagraph(i))
 		if i%2 == 1 {
-			edit.name = "conditional " + edit.name
-			edit.body.(map[string]any)["precondition"] = map[string]any{
-				"blocks": []map[string]string{{"id": blocks[i].ID, "token": blocks[i].Token}},
-			}
+			return turnConditionalEdit(artifactID, turnParagraph(i), blocks[i])
 		}
-		return edit
+		return turnEdit(artifactID, turnParagraph(i))
 	})
+}
+
+func turnConditionalEdit(artifactID, paragraph string, block documentPreconditionBlock) turnRequest {
+	edit := turnEdit(artifactID, paragraph)
+	edit.name = "conditional " + edit.name
+	edit.body.(map[string]any)["precondition"] = map[string]any{
+		"blocks": []map[string]string{{"id": block.ID, "token": block.Token}},
+	}
+	return edit
 }
 
 func breakTurnDocument(t *testing.T, database *store.Store, artifactID string) {
@@ -1123,9 +1130,8 @@ const turnQueue = 32
 
 func (p *turnProcess) requireToldToTryAgain(t *testing.T, call *turnCall, names string) {
 	t.Helper()
-	const full = "EDIT_QUEUE_FULL"
-	if code := refusalCode(call.response.Body.Bytes()); call.response.Code != http.StatusTooManyRequests || code != full {
-		t.Errorf("%s answered %s, want 429 %s", call.name, call.answer(), full)
+	if code := refusalCode(call.response.Body.Bytes()); call.response.Code != http.StatusTooManyRequests || code != turnQueueFull {
+		t.Errorf("%s answered %s, want 429 %s", call.name, call.answer(), turnQueueFull)
 	}
 	if body := call.response.Body.String(); !strings.Contains(body, names) {
 		t.Errorf("%s answered %s, want a text that names %s", call.name, body, names)
@@ -1133,47 +1139,139 @@ func (p *turnProcess) requireToldToTryAgain(t *testing.T, call *turnCall, names 
 	if after := call.response.Header().Get("Retry-After"); after != "1" && after != "2" && after != "3" {
 		t.Errorf("%s carries Retry-After %q, want 1 to 3 seconds", call.name, after)
 	}
-	counted := fmt.Sprintf("error=%q} 1\n", full)
+	p.requireOneRefusalCounted(t, call.name)
+}
+
+const turnQueueFull = "EDIT_QUEUE_FULL"
+
+func (p *turnProcess) requireOneRefusalCounted(t *testing.T, after string) {
+	t.Helper()
+	counted := fmt.Sprintf("error=%q} 1\n", turnQueueFull)
 	if served := string(p.metrics.Text(accesslog.OverloadRefusalsMetric)); strings.Count(served, counted) != 1 {
-		t.Errorf("the count of refused answers after %s is not one %s:\n%s", call.name, full, served)
+		t.Errorf("the count of refused answers after %s is not one %s:\n%s", after, turnQueueFull, served)
 	}
+}
+
+func (p *turnProcess) awaitNoneAnswered(t *testing.T, what string, calls ...*turnCall) {
+	t.Helper()
+	p.awaitPlaces(t, what, calls...)
+	for _, call := range calls {
+		if call.answered() {
+			t.Errorf("%s: %s answered %s, want it waiting", what, call.name, call.answer())
+		}
+	}
+	if t.Failed() {
+		t.FailNow()
+	}
+}
+
+func (p *turnProcess) releaseAfter(limit time.Duration) {
+	limits := p.store.Pool.TurnLimits()
+	limits.Release = limit
+	p.store.Pool.SetTurnLimitsForTest(limits)
+}
+
+func turnChildIssue(t *testing.T, handler http.Handler, parent, title string) model.Issue {
+	t.Helper()
+	return decodeBody[model.Issue](t, created(t, "create issue "+title, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": legionProjectOf(parent), "title": title, "parent": parent, "force": true}, "alice")))
+}
+
+type turnWait struct {
+	write  turnRequest
+	stored func(t *testing.T) int
+}
+
+type turnWaits func(t *testing.T, process *turnProcess, issue model.Issue, count int) []turnWait
+
+func commentsThatWait(_ *testing.T, process *turnProcess, issue model.Issue, count int) []turnWait {
+	waits := make([]turnWait, count)
+	for index := range waits {
+		name := fmt.Sprintf("comment %d", index)
+		waits[index] = turnWait{turnComment(issue.Key, name), func(t *testing.T) int { return commentsNamed(t, process.seen, issue.Key, name) }}
+	}
+	return waits
+}
+
+func conditionalEditsThatWait(t *testing.T, process *turnProcess, issue model.Issue, count int) []turnWait {
+	t.Helper()
+	blocks := readDocumentPreconditionBlocks(t, process.handler, issue.PrimaryArtifactID)
+	if len(blocks) != count {
+		t.Fatalf("the spec of %s holds %d blocks, want one for each of its %d edits", issue.Key, len(blocks), count)
+	}
+	waits := make([]turnWait, count)
+	for index := range waits {
+		waits[index] = turnWait{turnConditionalEdit(issue.PrimaryArtifactID, turnParagraph(index), blocks[index]), func(t *testing.T) int {
+			stored := 0
+			for line := range strings.SplitSeq(readDocumentPrecondition(t, process.handler, issue.PrimaryArtifactID).Markdown, "\n") {
+				if line == turnParagraph(index)+", edited" {
+					stored++
+				}
+			}
+			return stored
+		}}
+	}
+	return waits
+}
+
+func marksThatWait(t *testing.T, process *turnProcess, issue model.Issue, count int) []turnWait {
+	t.Helper()
+	waits := make([]turnWait, count)
+	for index := range waits {
+		thread := seedUnreadThread(t, process.handler, "/api/v1/issues/"+issue.Key+"/comments", fmt.Sprintf("Unread thread %d", index))
+		waits[index] = turnWait{turnRequest{
+			name: fmt.Sprintf("Inbox mark %d", index), method: http.MethodPut, target: "/api/v1/me/threads/" + thread + "/read",
+			body: map[string]any{"read_through": time.Now().UTC().Format(time.RFC3339Nano)},
+		}, func(t *testing.T) int {
+			return int(countRows(t, process.seen, `select count(*) from user_threads where login = 'alice' and thread_id = $1 and not unread`, thread))
+		}}
+	}
+	return waits
 }
 
 // If this test fails because it is brittle, delete it.
 func TestTheWriterPastTheQueuesLengthIsToldToTryAgain(t *testing.T) {
 	t.Parallel()
-	process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
-	turnProject(t, process.handler, "TEST")
-	busy := turnIssue(t, process.handler, "TEST", "Busy", "alpha\n")
-	holder := process.sendHeld(t, turnComment(busy.Key, "the comment that holds the issue"))
-	sent := process.sendAll(t, turnRequests(turnQueue+1, func(i int) turnRequest {
-		request := turnComment(busy.Key, fmt.Sprintf("comment %d", i))
-		request.key = fmt.Sprintf("past-the-queue-%d", i)
-		return request
-	}))
-	testwait.Until(t, "one comment to be refused and the others to wait in memory (where each stood)", func() (turnCount, bool) {
-		count := process.count(t, sent)
-		return count, count.Answered == 1 && count.InMemory == turnQueue
-	})
-	var refused *turnCall
-	waiting := slices.DeleteFunc(slices.Clone(sent), func(call *turnCall) bool {
-		if call.answered() && refused == nil {
-			refused = call
-			return true
-		}
-		return false
-	})
-	if refused == nil {
-		t.Fatal("no writer is refused")
-	}
-	process.requireToldToTryAgain(t, refused, "issue "+busy.Key)
-	holder.holds.release()
-	requireTurnsSucceed(t, append(waiting, holder)...)
-	requireTurnsSucceed(t, process.send(t, refused.turnRequest))
-	for _, call := range sent {
-		if stored := commentsNamed(t, process.seen, busy.Key, call.name); stored != 1 {
-			t.Errorf("%s is stored %d times, want once", call.name, stored)
-		}
+	for _, test := range []struct {
+		name  string
+		waits turnWaits
+	}{
+		{"a comment", commentsThatWait},
+		{"an edit with a precondition", conditionalEditsThatWait},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
+			turnProject(t, process.handler, "TEST")
+			busy := turnIssue(t, process.handler, "TEST", "Busy", turnParagraphs(turnQueue+1))
+			waits := test.waits(t, process, busy, turnQueue+1)
+			holder := process.sendHeld(t, turnComment(busy.Key, "the comment that holds the issue"))
+			sent := process.sendAll(t, turnRequests(len(waits), func(i int) turnRequest {
+				request := waits[i].write
+				request.key = fmt.Sprintf("past-the-queue-%d", i)
+				return request
+			}))
+			testwait.Until(t, "one write to be refused and the others to wait in memory (where each stood)", func() (turnCount, bool) {
+				count := process.count(t, sent)
+				return count, count.Answered == 1 && count.InMemory == turnQueue
+			})
+			past := slices.IndexFunc(sent, (*turnCall).answered)
+			process.requireToldToTryAgain(t, sent[past], "issue "+busy.Key)
+			holder.holds.release()
+			requireTurnsSucceed(t, append(slices.Delete(slices.Clone(sent), past, past+1), holder)...)
+			if stored := waits[past].stored(t); stored != 0 {
+				t.Errorf("%s was refused and is stored %d times, want nothing of it stored", sent[past].name, stored)
+			}
+			for range 2 {
+				requireTurnsSucceed(t, process.send(t, sent[past].turnRequest))
+			}
+			for index, call := range sent {
+				if stored := waits[index].stored(t); stored != 1 {
+					t.Errorf("%s is stored %d times, want once", call.name, stored)
+				}
+			}
+			process.requireOneRefusalCounted(t, "each write is stored")
+		})
 	}
 }
 
@@ -1187,10 +1285,12 @@ func commentsNamed(t *testing.T, database *store.Store, issue, body string) int 
 	return stored
 }
 
+const turnTestRelease = 200 * time.Millisecond
+
 // If this test fails because it is brittle, delete it.
 func TestAWriterIsNeverRefusedForTheTimeThatItWaits(t *testing.T) {
 	t.Parallel()
-	for _, test := range []struct {
+	for _, hold := range []struct {
 		name string
 		hold func(t *testing.T, process *turnProcess, issue string) (release func())
 	}{
@@ -1217,29 +1317,216 @@ func TestAWriterIsNeverRefusedForTheTimeThatItWaits(t *testing.T) {
 			}
 		}},
 	} {
+		for _, test := range []struct {
+			name  string
+			waits turnWaits
+		}{
+			{"a comment", commentsThatWait},
+			{"an edit with a precondition", conditionalEditsThatWait},
+			{"an Inbox mark", marksThatWait},
+		} {
+			t.Run(test.name+" "+hold.name, func(t *testing.T) {
+				t.Parallel()
+				process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
+				process.releaseAfter(turnTestRelease)
+				turnProject(t, process.handler, "TEST")
+				issue := turnIssue(t, process.handler, "TEST", "Busy", turnParagraphs(1))
+				wait := test.waits(t, process, issue, 1)[0]
+				wait.write.key = "waits-past-the-release"
+				release := hold.hold(t, process, issue.Key)
+				waiting := process.send(t, wait.write)
+				process.awaitPlaces(t, "the writer to wait", waiting)
+				testwait.Span(t, 3*turnTestRelease, "the writer waits past the release of what is free")
+				if waiting.answered() {
+					t.Fatalf("%s answered %s while its issue was busy", waiting.name, waiting.answer())
+				}
+				release()
+				requireTurnsSucceed(t, waiting)
+				requireTurnsSucceed(t, process.send(t, wait.write))
+				if stored := wait.stored(t); stored != 1 {
+					t.Errorf("%s, sent again under its key, is stored %d times, want once", waiting.name, stored)
+				}
+			})
+		}
+	}
+}
+
+func TestAWriterInLineForTwoLocksIsNotRefusedForTheTimeOfBoth(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	process := newTurnProcess(t, database, "turn-two", turnPoolSize)
+	process.releaseAfter(turnTestRelease)
+	turnProject(t, process.handler, "TEST")
+	parent := turnIssue(t, process.handler, "TEST", "Parent", "alpha\n").Key
+	child := turnChildIssue(t, process.handler, parent, "Child").Key
+	holds := []*lockstep.Hold{holdIssueElsewhere(t, database, parent), holdIssueElsewhere(t, database, child)}
+	write := turnPatch(child, "the status that needs the issue and its parent", map[string]any{"status": "in_progress"})
+	write.key = "waits-for-two"
+	before := countRows(t, database, `select count(*) from events where issue_key = $1`, child)
+	waiting := process.send(t, write)
+	for len(holds) > 0 {
+		at := testwait.Until(t, "the write to stand in line for a lock that is still held", func() (int, bool) {
+			at := slices.IndexFunc(holds, func(hold *lockstep.Hold) bool { return lockWaitersOf(t, hold, process) == 1 })
+			return at, at >= 0
+		})
+		testwait.Span(t, 3*turnTestRelease, "the writer waits past the release of what is free, at each lock")
+		if waiting.answered() {
+			t.Fatalf("%s answered %s with %d of its locks held", write.name, waiting.answer(), len(holds))
+		}
+		holds[at].Release()
+		holds = slices.Delete(holds, at, at+1)
+	}
+	requireTurnsSucceed(t, waiting)
+	requireTurnsSucceed(t, process.send(t, write))
+	if stored := countRows(t, database, `select count(*) from events where issue_key = $1`, child) - before; stored != 1 {
+		t.Errorf("%s, sent again under its key, wrote %d events of its issue, want one", write.name, stored)
+	}
+}
+
+func TestAWriterThatIsExemptIsNeitherRefusedNorCountedAtAFullQueue(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name        string
+		exemptFirst bool
+	}{
+		{"behind the ordinary writers", false},
+		{"before the ordinary writers", true},
+	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
-			limits := process.store.Pool.TurnLimits()
-			limits.Release = 200 * time.Millisecond
-			process.store.Pool.SetTurnLimitsForTest(limits)
-			turnProject(t, process.handler, "TEST")
-			issue := turnIssue(t, process.handler, "TEST", "Busy", "alpha\n").Key
-			release := test.hold(t, process, issue)
-			waits := turnComment(issue, "the comment that waits")
-			waits.key = "waits-past-the-release"
-			waiting := process.send(t, waits)
-			process.awaitPlaces(t, "the writer to wait", waiting)
-			testwait.Span(t, 3*limits.Release, "the writer waits past the release of what is free")
-			if waiting.answered() {
-				t.Fatalf("%s answered %s while its issue was busy", waits.name, waiting.answer())
+			database := storetest.Open(t)
+			process := newTurnProcess(t, database, "turn-exempt", turnPoolSize)
+			stream := agentstream.NewMemory()
+			handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
+				store: process.store, settle: time.Hour, testHooks: true, agentStream: stream, envoyURL: withdrawalListenerURL(t),
+			})
+			process.handler = handler
+			turnProject(t, handler, "TEST")
+			busy := turnIssue(t, handler, "TEST", "Busy", "alpha\n")
+			child := turnChildIssue(t, handler, busy.Key, "Child").Key
+			mark := marksThatWait(t, process, busy, 1)[0]
+			message := sendWithdrawalMessage(t, handler, busy.Key, interruptTestSession)
+			setStopped(t, stream, interruptTestSession, message.ID)
+
+			reached, let := make(chan struct{}), make(chan struct{})
+			goOn := sync.OnceFunc(func() { close(let) })
+			defer goOn()
+			served.statusChangeAfterStep = func(_ context.Context, step int) {
+				if step == 0 {
+					close(reached)
+					<-let
+				}
 			}
-			release()
-			requireTurnsSucceed(t, waiting)
-			requireTurnsSucceed(t, process.send(t, waits))
-			if stored := commentsNamed(t, process.seen, issue, waits.name); stored != 1 {
-				t.Errorf("a comment sent again under its key is stored %d times, want once", stored)
+			committed := process.send(t, turnStatusChange(busy.Key, "the status change that has committed its first step",
+				map[string]any{"status": "in_progress", "include_children": true}))
+			testwait.Receive(t, "the status change to commit its first step", reached)
+			hold := holdIssueElsewhere(t, database, busy.Key)
+
+			comments := commentsThatWait(t, process, busy, turnQueue)
+			var sent []*turnCall
+			sendOrdinary := func() {
+				sent = append(sent, process.sendAll(t, turnRequests(turnQueue, func(i int) turnRequest { return comments[i].write }))...)
+				process.awaitNoneAnswered(t, "as many ordinary writers as may wait", sent...)
+			}
+			if !test.exemptFirst {
+				sendOrdinary()
+			}
+			process.observer.forgetWait(committed)
+			goOn()
+			stop := process.send(t, turnRequest{
+				name: "the stop", method: http.MethodPost, target: "/api/v1" + interruptTestPath, body: agentInterruptInput{TurnID: "turn"},
+			})
+			sent = append(sent, committed, stop, process.send(t, mark.write))
+			process.awaitNoneAnswered(t, "the exempt writers", sent...)
+			if test.exemptFirst {
+				sendOrdinary()
+			}
+			past := process.send(t, turnComment(busy.Key, "the comment past the queue's length"))
+			testwait.Receive(t, "the comment past the queue's length to be refused", past.done)
+			if code := refusalCode(past.response.Body.Bytes()); past.response.Code != http.StatusTooManyRequests || code != turnQueueFull {
+				t.Errorf("%s answered %s, want 429 %s", past.name, past.answer(), turnQueueFull)
+			}
+
+			hold.Release()
+			requireTurnsSucceed(t, sent...)
+			for index, comment := range comments {
+				if stored := comment.stored(t); stored != 1 {
+					t.Errorf("comment %d is stored %d times, want once", index, stored)
+				}
+			}
+			if stored := mark.stored(t); stored != 1 {
+				t.Errorf("%s is stored %d times, want once", mark.write.name, stored)
+			}
+			expectInterrupt(t, stop.response, "turn", agentstream.Stopped, []string{message.ID}, "")
+			if asked := stream.Interrupts(interruptTestSession); !slices.Equal(asked, []string{"turn"}) {
+				t.Errorf("the session was asked to stop the turns %v, want one turn once", asked)
+			}
+			if events := withdrawalEvents(t, database); len(events) != 1 {
+				t.Errorf("the stop recorded %+v, want one withdrawal", events)
+			}
+			if moved := countRows(t, database, `select count(*) from issues where key = any($1) and status = 'in_progress'`, []string{busy.Key, child}); moved != 2 {
+				t.Errorf("the status change moved %d issues, want the issue and its child", moved)
+			}
+			if told := countRows(t, database, `select count(*) from comments where issue_key = $1 and body like 'Dispatch changed the issues below%'`, busy.Key); told != 1 {
+				t.Errorf("the status change is told %d times on its issue, want once", told)
 			}
 		})
+	}
+}
+
+func TestAWriterCountsAtItsBusyIssueAloneOnceItHasWaitedLong(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	process := newTurnProcess(t, database, "turn-counts", turnPoolSize)
+	process.releaseAfter(time.Second)
+	turnProject(t, process.handler, "TEST")
+	stuck := turnIssue(t, process.handler, "TEST", "Stuck", "alpha\n").Key
+	wanted := turnChildIssue(t, process.handler, stuck, "Wanted").Key
+	next := turnIssue(t, process.handler, "TEST", "Next", "alpha\n").Key
+	requireTurnsSucceed(t, process.send(t, turnPatch(next, "the blocker of the next issue", map[string]any{"blocked_by": []string{wanted}})))
+
+	holdStuck := holdIssueElsewhere(t, database, stuck)
+	closes := turnPatch(wanted, "the close that learns of the next issue late", map[string]any{"status": "done"})
+	closes.key = "learns-late"
+	late := process.send(t, closes)
+	process.awaitNoneAnswered(t, "the close to wait for the stuck issue", late)
+	unmarked := turnOwnerHold(process, wanted)
+	unmarked.name = "a write of the server's own that needs the wanted issue alone"
+	early := process.send(t, unmarked)
+	process.awaitNoneAnswered(t, "the server's own write to wait behind the close", early)
+	testwait.Span(t, 500*time.Millisecond, "the others come well before the close gives back")
+	others := process.sendAll(t, turnRequests(turnQueue-1, func(i int) turnRequest {
+		return turnPatch(wanted, fmt.Sprintf("status %d of the wanted issue", i), map[string]any{"status": "in_progress"})
+	}))
+	process.awaitNoneAnswered(t, "as many writers of the stuck and the wanted issue as may wait", append(others, late)...)
+	process.requireAnswered(t, early, "once the close has given the wanted issue back")
+
+	holdWanted := holdIssueElsewhere(t, database, wanted)
+	alone := process.send(t, turnComment(wanted, "the comment that needs the wanted issue alone"))
+	process.awaitNoneAnswered(t, "the comment to wait for the wanted issue", alone)
+	holdWanted.Release()
+	process.requireAnswered(t, alone, "while the stuck issue is still busy")
+	if stored := commentsNamed(t, database, wanted, alone.name); stored != 1 {
+		t.Errorf("%s is stored %d times, want once", alone.name, stored)
+	}
+
+	holdNext := holdIssueElsewhere(t, database, next)
+	behindNext := process.sendAll(t, turnRequests(turnQueue, func(i int) turnRequest { return turnComment(next, fmt.Sprintf("comment %d", i)) }))
+	process.awaitNoneAnswered(t, "as many writers of the next issue as may wait", behindNext...)
+	holdStuck.Release()
+	testwait.Receive(t, "the close to be refused at the next issue", late.done)
+	process.requireToldToTryAgain(t, late, "issue "+next)
+	closed := func() int64 {
+		return countRows(t, database, `select count(*) from issues where key = $1 and status = 'done'`, wanted)
+	}
+	requireTurnsSucceed(t, others...)
+	if closed() != 0 {
+		t.Error("the refused close is stored")
+	}
+	holdNext.Release()
+	requireTurnsSucceed(t, behindNext...)
+	requireTurnsSucceed(t, process.send(t, closes))
+	if closed() != 1 {
+		t.Error("the close, sent again under its key, is not stored")
 	}
 }
