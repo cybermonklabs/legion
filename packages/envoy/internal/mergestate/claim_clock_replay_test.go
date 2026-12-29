@@ -26,7 +26,7 @@ func TestMergeStateClaimClockAgreesWithTheModel(t *testing.T) {
 		}
 	}
 	g := &claimClockReplay{t: t, b: b, states: traces[0].States, epoch: time.Unix(100, 0), now: time.Unix(100, 0)}
-	reader := Reader{Bucket: func() (Bucket, error) { return b, nil }, GitHub: g, Now: func() time.Time { return g.now }}
+	reader := Reader{Bucket: func() (Bucket, error) { return b, nil }, GitHub: g, Installation: byOwner, Now: func() time.Time { return g.now }}
 	for range 3 {
 		reader.Pass(context.Background())
 	}
@@ -45,7 +45,7 @@ type claimClockReplay struct {
 	calls  int
 }
 
-func (g *claimClockReplay) MergeStates(_ context.Context, pulls []PullRequest) (Read, error) {
+func (g *claimClockReplay) MergeStates(_ context.Context, _ int64, pulls []PullRequest) (Read, error) {
 	g.calls++
 	state := g.states[2*g.calls-1]
 	clock := record(record(varOf(state.Vars, "env"))["clock"])

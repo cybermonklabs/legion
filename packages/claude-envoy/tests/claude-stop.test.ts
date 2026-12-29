@@ -690,6 +690,7 @@ function terminalStop(
     readonly sessionId?: () => string
     readonly signal?: AbortSignal
     readonly cancel?: (token: string) => Promise<ModWithdrawal | undefined>
+    readonly stopState?: ModStopSession["stopState"]
   } = {},
 ) {
   const watchers = new Set<(event: ModStopEvent) => void>()
@@ -703,7 +704,7 @@ function terminalStop(
   let state = { interactive: input.interactive ?? true, idle: false, turnId: TURN, unread: [] }
   const mod: ModStopSession = {
     connected: () => input.connected ?? true,
-    stopState: async () => state,
+    stopState: input.stopState ?? (async () => state),
     armStop: async (args) => {
       arms.push(args)
       if (args.turnId !== state.turnId) return false
@@ -830,6 +831,7 @@ test("a stale turn gets no Esc, including a turn that ends during pane verificat
   const terminal = terminalStop()
   expect(await terminal.stop.stopTurn("another-turn")).toEqual({ outcome: "nothing" })
   expect(terminal.keys).toEqual([])
+  expect(terminal.arms).toEqual([])
   const checked = Promise.withResolvers<void>()
   const resume = Promise.withResolvers<void>()
   const raced = terminalStop({
@@ -868,6 +870,28 @@ test("a tmux stop joins another press, sends one Esc, and waits for the exact ab
   terminal.complete({ stopReason: "aborted", stop: { token, withdrawn: [messageId(10)] } })
   expect(await stop).toEqual({ outcome: "stopped", withdrawn: [messageId(10)] })
   expect(terminal.logs[0]).toContain('"path":"tmux"')
+})
+
+test("a tmux stop sends its Esc without waiting for the mod to answer a state call", async () => {
+  const terminal = terminalStop({ stopState: () => new Promise(() => {}) })
+  await settled()
+  const stop = terminal.stop.stopTurn(TURN)
+  await waitSettled("the Esc or the stop's answer", Promise.race([terminal.keyed, stop]))
+  expect(terminal.keys).toEqual(["Escape"])
+  const { token } = await waitSettled("the mod arming the stop", terminal.armed)
+  terminal.complete({ stopReason: "aborted", stop: { token, withdrawn: [] } })
+  expect(await stop).toEqual({ outcome: "stopped", withdrawn: [] })
+})
+
+test("a tmux stop of a session its mod reports not interactive sends no Esc and says why", async () => {
+  const terminal = terminalStop({ interactive: false })
+  await settled()
+  expect(await terminal.stop.stopTurn(TURN)).toEqual({
+    outcome: "cannot_stop",
+    reason: "the Claude Code session is not interactive",
+  })
+  expect(terminal.keys).toEqual([])
+  expect(terminal.arms).toEqual([])
 })
 
 // If this test fails because it is brittle, delete it.
