@@ -449,6 +449,9 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int, parent strin
 		tree, above = parent, &parent
 	}
 	r.board.place(key, "in_progress", parent, root)
+	r.board.mu.Lock()
+	revision := r.board.lastSeq(key)
+	r.board.mu.Unlock()
 	ctx := context.Background()
 	st, err := testpg.OpenStore(ctx, r.cfg.PostgresDSN)
 	if err != nil {
@@ -459,7 +462,7 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int, parent strin
 		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Project: r.cfg.Project,
 			Tree: tree, Parent: above, Title: "An idle pod", Phase: phase.Implementing, Generation: 1, Status: "in_progress",
-			HandedOver: root, Rank: "U",
+			DispatchStatus: "in_progress", HandedOver: root, Rank: "U", LastDispatchSeq: revision,
 		}, phase.Implementing); err != nil {
 			return err
 		}
