@@ -23,6 +23,7 @@ RANKERS = {
         "store_builtin_ranker_test",
         [
             "TestAnEarlierReleasesDatabaseMigratesWithoutPgTextsearch",
+            "TestEachBaselineChosenAloneRunsWithoutPgTextsearch",
             "TestTheRepackLineNamesOnlyVersionsBelow170",
         ],
     ),
@@ -130,6 +131,7 @@ go_test(
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/pgmigrate/gitfs",
