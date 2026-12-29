@@ -20,6 +20,7 @@ const ROLES = [
   ["callout-success-line", "bg-callout-success-line"],
   ["progress", "bg-progress"],
   ["merged", "bg-merged"],
+  ["surface-recessed", "bg-surface-recessed"],
 ] as const;
 
 export const title = "Colour roles";

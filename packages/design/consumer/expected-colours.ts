@@ -20,4 +20,5 @@ export const EXPECTED_COLOURS: Readonly<Record<string, readonly [string, string]
   "callout-success-line": ["oklch(90.5% .093 164.15)", "oklch(37.8% .077 168.94)"],
   progress: ["oklch(68.5% .169 237.323)", "oklch(68.5% .169 237.323)"],
   merged: ["#57534e", "#cad5e2"],
+  "surface-recessed": ["#fff", "oklch(12.9% .042 264.695)"],
 };
