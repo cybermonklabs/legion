@@ -63,6 +63,7 @@ REPLICA_PARTS = {
     "event_jobs_merge_coverage_commits_test": ["TestMergeCoverageCommitsLive"],
     "event_jobs_merge_coverage_proofs_test": ["TestMergeCoverageProofsLive"],
     "event_jobs_merge_coverage_publications_test": ["TestMergeCoveragePublicationsLive"],
+    "event_jobs_merge_coverage_states_test": ["TestMergeCoverageStatesLive"],
 }
 
 CONTAINERS = [test for parts in (CONTAINER_PARTS, REPLICA_PARTS) for tests in parts.values() for test in tests]

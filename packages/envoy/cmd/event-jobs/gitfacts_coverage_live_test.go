@@ -301,14 +301,12 @@ func TestMergeCoverageCommitsLive(t *testing.T) {
 	})
 }
 
-func TestMergeCoveragePublicationsLive(t *testing.T) {
-	repository := func(name string) string { return "example-org/coverage-" + name }
-	l := startLiveCoverage(t, repository("states"), repository("raced"), repository("stray"))
-	ctx := t.Context()
-	const two = "#2 ref_update complete"
+func TestMergeCoverageStatesLive(t *testing.T) {
+	const repository, two = "example-org/coverage-states", "#2 ref_update complete"
+	l := startLiveCoverage(t, repository)
 
 	t.Run("EveryStateIsServedByBothReplicas", func(t *testing.T) {
-		w := l.world(t, repository("states"))
+		w := l.world(t, repository)
 		w.github.activity = nil
 		w.land(1, 10)
 		w.landFiles(2, 20, map[string]string{leanFile: leanText}, provenFile(leanFile, 65536, 4294967295))
@@ -335,11 +333,16 @@ func TestMergeCoveragePublicationsLive(t *testing.T) {
 		w.github.otherRefs = map[string][]refEntry{"refs/heads/dev": {{id: 900, kind: refCreated, before: noCommit, after: w.tip, at: minute(200)}}}
 		w.mustRun(300)
 		l.wantServed(t, w.repo, "5 1 ")
-		w.job.coverage.repositories = []string{w.repo}
 		if got := w.newest(); got.Ref != "refs/heads/dev" || len(got.Segments) < 4 {
 			t.Fatalf("publication %d has ref %s and %d intervals", got.Seq, got.Ref, len(got.Segments))
 		}
 	})
+}
+
+func TestMergeCoveragePublicationsLive(t *testing.T) {
+	repository := func(name string) string { return "example-org/coverage-" + name }
+	l := startLiveCoverage(t, repository("raced"), repository("stray"))
+	ctx := t.Context()
 
 	t.Run("OneOfTwoAttemptsOwnsANumber", func(t *testing.T) {
 		w := l.world(t, repository("raced"))
