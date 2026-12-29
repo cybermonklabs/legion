@@ -128,7 +128,7 @@ func (b *codegraphBackend) ObserveLag(ctx context.Context, chain codegraphsched.
 		}
 		now := time.Now()
 		key := codegraphMetricKey{repo: chain.Source.Repo, engine: chain.Engine.Hash, bucket: buckets[region], test: chain.Source.Test}
-		published := chain.Engine.State == codegraphsched.Active && len(state.Generations) != 0
+		published := chain.Engine.State == codegraphsched.Active && len(state.RunSequences) != 0
 		observation := codegraphLagSample{
 			observed: now, eligibilityKnown: !published || b.queueKnown,
 			eligible: published && b.queueKnown && !b.queueLate[chain.ID],

@@ -2,8 +2,11 @@ package codegraphbases
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"math"
 	"path/filepath"
@@ -61,6 +64,15 @@ func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generat
 	var sequenceFloor int64
 	regions := c.Buckets.Regions()
 	published := make(map[string]bool, len(regions))
+	var existingSequence int64
+	recordPublished := func(region string, sequence int64) error {
+		if existingSequence != 0 && existingSequence != sequence {
+			return fmt.Errorf("%w: generation %s has conflicting index sequences %d and %d in the fixture inventory", ErrObjectIntegrity, generation, existingSequence, sequence)
+		}
+		existingSequence = sequence
+		published[region] = true
+		return nil
+	}
 	for _, region := range regions {
 		index, _, err := c.Objects.ReadIndex(ctx, c.Buckets[region], repo, manifest.RepositoryID, hash)
 		if errors.Is(err, storage.ErrObjectNotExist) {
@@ -80,13 +92,17 @@ func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generat
 				if earlier.Commit != entry.Commit || earlier.Tree != entry.Tree {
 					return FixturePublication{}, fmt.Errorf("generation %s has different published contents in %s", generation, region)
 				}
-				published[region] = true
+				if err := recordPublished(region, earlier.RunSequence); err != nil {
+					return FixturePublication{}, err
+				}
 			}
 		}
 		for _, retired := range index.Retired {
 			sequenceFloor = max(sequenceFloor, retired.RunSequence)
 			if retired.Generation == generation {
-				published[region] = true
+				if err := recordPublished(region, retired.RunSequence); err != nil {
+					return FixturePublication{}, err
+				}
 			}
 		}
 	}
@@ -99,10 +115,13 @@ func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generat
 	if engine.Release == "" || engine.Settings == nil {
 		return FixturePublication{}, errors.New("fixture engine row requires a release and settings object")
 	}
-	if sequenceFloor == math.MaxInt64 {
-		return FixturePublication{}, errors.New("fixture run sequence is exhausted")
+	entry.RunSequence = existingSequence
+	if entry.RunSequence == 0 {
+		if sequenceFloor == math.MaxInt64 {
+			return FixturePublication{}, errors.New("fixture run sequence is exhausted")
+		}
+		entry.RunSequence = sequenceFloor + 1
 	}
-	entry.RunSequence = sequenceFloor + 1
 	publication := FixturePublication{Generation: generation, Engine: hash, Repo: repo, Buckets: make(map[string]string, len(c.Buckets))}
 	archive, err := PrepareGeneration(ctx, dir)
 	if err != nil {
@@ -114,14 +133,18 @@ func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generat
 		bucket := c.Buckets[region]
 		result := "skipped"
 		var err error
-		if !published[region] {
-			result, _, err = c.Objects.PublishPreparedGeneration(ctx, bucket, repo, engine, entry, archive, nil)
+		recordSeed := func(ctx context.Context) error {
+			return c.Objects.writeSeedReceipt(ctx, bucket, repo, entry.RepositoryID, hash, generation)
 		}
-		if err == nil && (result == "ok" || published[region]) {
-			err = c.Objects.writeSeedReceipt(ctx, bucket, repo, entry.RepositoryID, hash, generation)
+		if published[region] {
+			err = recordSeed(ctx)
 			if err != nil {
 				result = "upload"
 			}
+		} else {
+			result, _, err = c.Objects.publishGeneration(ctx, bucket, repo, engine, entry, recordSeed, func() (Entry, error) {
+				return c.Objects.uploadPrepared(ctx, bucket, repo, engine, entry, archive, true)
+			})
 		}
 		publication.Buckets[region] = result
 		if err != nil {
@@ -129,6 +152,38 @@ func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generat
 		}
 	}
 	return publication, errors.Join(failures...)
+}
+
+func (s Store) readMatchingFixtureObject(ctx context.Context, bucket, name string, expected Digest) (_ ObjectRef, err error) {
+	object, err := s.bucketObject(bucket, name)
+	if err != nil {
+		return ObjectRef{}, err
+	}
+	attrs, err := object.Attrs(ctx)
+	if err != nil {
+		return ObjectRef{}, fmt.Errorf("read metadata for fixture gs://%s/%s: %w", bucket, name, err)
+	}
+	if attrs.Name != name || attrs.Size != expected.Size {
+		return ObjectRef{}, fmt.Errorf("%w: fixture gs://%s/%s metadata reports name %q and %d bytes, expected %d bytes", ErrObjectIntegrity, bucket, name, attrs.Name, attrs.Size, expected.Size)
+	}
+	ref := ObjectRef{Object: name, ObjectGeneration: attrs.Generation, Size: expected.Size, SHA256: expected.SHA256}
+	if err := validateObjectRef(ref, name); err != nil {
+		return ObjectRef{}, err
+	}
+	reader, err := s.exactReader(ctx, bucket, ref)
+	if err != nil {
+		return ObjectRef{}, err
+	}
+	defer func() { err = errors.Join(err, reader.Close()) }()
+	hash := sha256.New()
+	size, err := io.Copy(hash, io.LimitReader(reader, expected.Size+1))
+	if err != nil {
+		return ObjectRef{}, fmt.Errorf("read fixture gs://%s/%s generation %d: %w", bucket, name, ref.ObjectGeneration, err)
+	}
+	if err := compareDigest(ref.Object, expected, Digest{Size: size, SHA256: hex.EncodeToString(hash.Sum(nil))}); err != nil {
+		return ObjectRef{}, err
+	}
+	return ref, nil
 }
 
 type seedReceipt struct {

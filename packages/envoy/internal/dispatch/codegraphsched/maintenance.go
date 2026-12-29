@@ -182,7 +182,7 @@ func bothMarked(state [2]BucketState, generation string) bool {
 
 func generationKnown(state [2]BucketState, generation string) bool {
 	for _, bucket := range state {
-		if bucket.Readable && (slices.Contains(bucket.Withdrawn, generation) || slices.Contains(bucket.Generations, generation) ||
+		if bucket.Readable && (slices.Contains(bucket.Withdrawn, generation) || bucket.RunSequences[generation] > 0 ||
 			bucket.Newest != nil && bucket.Newest.Generation == generation) {
 			return true
 		}

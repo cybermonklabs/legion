@@ -249,7 +249,7 @@ func (s Store) PublishGeneration(ctx context.Context, bucket, repo string, engin
 			return Entry{}, err
 		}
 		defer func() { err = errors.Join(err, prepared.Close()) }()
-		return s.uploadPrepared(ctx, bucket, repo, engine, entry, prepared)
+		return s.uploadPrepared(ctx, bucket, repo, engine, entry, prepared, false)
 	})
 }
 
@@ -257,7 +257,7 @@ func (s Store) PublishGeneration(ctx context.Context, bucket, repo string, engin
 // both objects are uploaded and before the first index append attempt, if the entry qualifies.
 func (s Store) PublishPreparedGeneration(ctx context.Context, bucket, repo string, engine Engine, entry Entry, prepared *PreparedGeneration, beforeAppend func(context.Context) error) (string, Entry, error) {
 	return s.publishGeneration(ctx, bucket, repo, engine, entry, beforeAppend, func() (Entry, error) {
-		return s.uploadPrepared(ctx, bucket, repo, engine, entry, prepared)
+		return s.uploadPrepared(ctx, bucket, repo, engine, entry, prepared, false)
 	})
 }
 
@@ -341,7 +341,7 @@ func (s Store) publicationDecision(ctx context.Context, bucket, repo string, ind
 	return "ok", nil
 }
 
-func (s Store) uploadPrepared(ctx context.Context, bucket, repo string, engine Engine, entry Entry, prepared *PreparedGeneration) (Entry, error) {
+func (s Store) uploadPrepared(ctx context.Context, bucket, repo string, engine Engine, entry Entry, prepared *PreparedGeneration, reuseFixtureObjects bool) (Entry, error) {
 	if err := matchManifest(prepared.manifest, repo, engine.Hash, entry); err != nil {
 		return Entry{}, err
 	}
@@ -349,11 +349,11 @@ func (s Store) uploadPrepared(ctx context.Context, bucket, repo string, engine E
 	if err != nil {
 		return Entry{}, err
 	}
-	entry.Manifest, err = s.uploadPublicationFile(ctx, bucket, prefix+"manifest.json", "application/json", prepared.manifestFile)
+	entry.Manifest, err = s.uploadPublicationFile(ctx, bucket, prefix+"manifest.json", "application/json", prepared.manifestFile, reuseFixtureObjects)
 	if err != nil {
 		return Entry{}, err
 	}
-	entry.Database, err = s.uploadPublicationFile(ctx, bucket, prefix+"codegraph.db.zst", "application/zstd", prepared.compressed)
+	entry.Database, err = s.uploadPublicationFile(ctx, bucket, prefix+"codegraph.db.zst", "application/zstd", prepared.compressed, reuseFixtureObjects)
 	if err != nil {
 		return Entry{}, err
 	}
@@ -361,8 +361,11 @@ func (s Store) uploadPrepared(ctx context.Context, bucket, repo string, engine E
 	return entry, nil
 }
 
-func (s Store) uploadPublicationFile(ctx context.Context, bucket, name, contentType string, file publicationFile) (ObjectRef, error) {
+func (s Store) uploadPublicationFile(ctx context.Context, bucket, name, contentType string, file publicationFile, reuseFixtureObjects bool) (ObjectRef, error) {
 	generation, err := s.uploadObject(ctx, bucket, name, generationCondition(0), contentType, io.NewSectionReader(file.file, 0, file.digest.Size), file.digest.Size, file.crc)
+	if reuseFixtureObjects && storePreconditionFailed(err) {
+		return s.readMatchingFixtureObject(ctx, bucket, name, file.digest)
+	}
 	if err != nil {
 		return ObjectRef{}, err
 	}

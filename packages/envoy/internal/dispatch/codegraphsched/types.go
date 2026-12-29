@@ -121,12 +121,12 @@ type Entry struct {
 
 // BucketState distinguishes an answer from an unreachable bucket. Empty requires a
 // completed generation-object listing, and HighestRunSequence includes unusable entries.
-// Generations includes IDs of listed and retired entries.
+// RunSequences includes the authoritative sequence of each listed and retired generation.
 type BucketState struct {
 	Readable           bool
 	Newest             *Entry
 	Withdrawn          []string
-	Generations        []string
+	RunSequences       map[string]int64
 	Empty              bool
 	HighestRunSequence int64
 }

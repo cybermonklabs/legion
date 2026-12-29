@@ -106,13 +106,24 @@ func (b *codegraphBackend) readBucketState(ctx context.Context, bucket string, c
 	}
 	state.Readable = true
 	state.Withdrawn = index.Withdrawn
+	state.RunSequences = make(map[string]int64, len(index.Entries)+len(index.Retired))
+	recordSequence := func(generation string, sequence int64) error {
+		if previous := state.RunSequences[generation]; previous != 0 && previous != sequence {
+			return fmt.Errorf("%w: generation %s has conflicting index sequences %d and %d", codegraphbases.ErrObjectIntegrity, generation, previous, sequence)
+		}
+		state.RunSequences[generation] = sequence
+		state.HighestRunSequence = max(state.HighestRunSequence, sequence)
+		return nil
+	}
 	for _, entry := range index.Entries {
-		state.HighestRunSequence = max(state.HighestRunSequence, entry.RunSequence)
-		state.Generations = append(state.Generations, entry.Generation)
+		if err := recordSequence(entry.Generation, entry.RunSequence); err != nil {
+			return codegraphsched.BucketState{}, err
+		}
 	}
 	for _, retired := range index.Retired {
-		state.HighestRunSequence = max(state.HighestRunSequence, retired.RunSequence)
-		state.Generations = append(state.Generations, retired.Generation)
+		if err := recordSequence(retired.Generation, retired.RunSequence); err != nil {
+			return codegraphsched.BucketState{}, err
+		}
 	}
 	for i := len(index.Entries) - 1; i >= 0; i-- {
 		entry := index.Entries[i]

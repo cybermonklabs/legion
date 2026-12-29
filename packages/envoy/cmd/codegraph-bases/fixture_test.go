@@ -258,6 +258,8 @@ func TestPublishFixtureResumesOneRegionAtTheOriginalSequence(t *testing.T) {
 			}
 			fake.mu.Lock()
 			centralManifest := fake.objects[fixtureCentral+"/"+base+"manifest.json"].version
+			databaseKey := fixtureCentral + "/" + base + "codegraph.db.zst"
+			centralDatabase := fake.objects[databaseKey]
 			centralIndex := fake.objects[fixtureCentral+"/"+prefix+"index.json"].version
 			centralReceipt := fake.objects[fixtureCentral+"/"+prefix+"seed-receipts/"+generation+".json"].version
 			fake.refuseUpload = ""
@@ -267,6 +269,26 @@ func TestPublishFixtureResumesOneRegionAtTheOriginalSequence(t *testing.T) {
 			}
 			if (centralReceipt != "") != (blocked.name == "index") {
 				t.Fatalf("wrong seed receipt before retry for %s: receipt version %q", blocked.name, centralReceipt)
+			}
+			if blocked.name == "index" {
+				corrupt := bytes.Clone(centralDatabase.body)
+				if len(corrupt) == 0 {
+					t.Fatal("interrupted append left no Central database to verify")
+				}
+				corrupt[0] ^= 1
+				fake.mu.Lock()
+				fake.objects[databaseKey] = commandObject{body: corrupt, version: centralDatabase.version}
+				fake.mu.Unlock()
+				if out, err := fake.run(t, "publish", seed...); err == nil || !strings.Contains(err.Error(), "SHA-256") {
+					t.Fatalf("retry accepted a corrupt Central database of the same size: %s, %v", out, err)
+				}
+				fake.mu.Lock()
+				indexAfterRefusal := fake.objects[fixtureCentral+"/"+prefix+"index.json"].version
+				fake.objects[databaseKey] = centralDatabase
+				fake.mu.Unlock()
+				if indexAfterRefusal != "" {
+					t.Fatalf("corrupt database replay wrote Central index version %s", indexAfterRefusal)
+				}
 			}
 			if out, err := fake.run(t, "publish", seed...); err != nil {
 				t.Fatalf("retry did not complete regional publication: %s, %v", out, err)
@@ -278,6 +300,9 @@ func TestPublishFixtureResumesOneRegionAtTheOriginalSequence(t *testing.T) {
 			}
 			if centralManifest != "" && strconv.FormatInt(central.Entries[0].Manifest.ObjectGeneration, 10) != centralManifest {
 				t.Fatalf("retry replaced the original Central manifest version %s", centralManifest)
+			}
+			if centralDatabase.version != "" && strconv.FormatInt(central.Entries[0].Database.ObjectGeneration, 10) != centralDatabase.version {
+				t.Fatalf("retry replaced the original Central database version %s", centralDatabase.version)
 			}
 		})
 	}

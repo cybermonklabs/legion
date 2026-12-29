@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -170,7 +169,11 @@ const seedReceiptUnjoined = "seed-receipt-unjoined"
 func checkSeedReceiptJoins(receipts map[string]string, state [2]BucketState) error {
 	var errs []error
 	for receipt, generation := range receipts {
-		if !slices.Contains(state[0].Generations, generation) && !slices.Contains(state[1].Generations, generation) {
+		west, central := state[0].RunSequences[generation], state[1].RunSequences[generation]
+		switch {
+		case west > 0 && central > 0 && west != central:
+			errs = append(errs, fmt.Errorf("%s: %s names generation %s with conflicting index sequences %d and %d", seedReceiptUnjoined, receipt, generation, west, central))
+		case west == 0 && central == 0:
 			errs = append(errs, fmt.Errorf("%s: %s names generation %s with no listed or retired index entry", seedReceiptUnjoined, receipt, generation))
 		}
 	}
@@ -191,14 +194,14 @@ func (s *Scheduler) startDue(ctx context.Context, now time.Time) error {
 			continue
 		}
 		state, readErr := s.ports.ReadState(ctx, snapshot.Chain)
-		errs = append(errs, readErr)
-		if !state[0].Readable && !state[1].Readable {
-			continue
+		if readErr != nil {
+			errs = append(errs, fmt.Errorf("read regional indexes for chain %s: %w", snapshot.ID, readErr))
 		}
 		initializing := snapshot.lastSequence == 0
 		var unjoined error
 		if initializing {
 			if readErr != nil || !state[0].Readable || !state[1].Readable {
+				errs = append(errs, fmt.Errorf("initialize chain %s: regional index inventory incomplete", snapshot.ID))
 				continue
 			}
 			receipts, err := s.ports.ReadSeedReceipts(ctx, snapshot.Chain)
@@ -207,6 +210,9 @@ func (s *Scheduler) startDue(ctx context.Context, now time.Time) error {
 				continue
 			}
 			unjoined = checkSeedReceiptJoins(receipts, state)
+		}
+		if !state[0].Readable && !state[1].Readable {
+			continue
 		}
 		kind, predecessor := KindFull, ""
 		if entry := bestPredecessor(state); entry != nil {

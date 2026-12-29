@@ -86,11 +86,12 @@ func (f *fakePorts) ReadState(_ context.Context, chain Chain) ([2]BucketState, e
 			continue
 		}
 		state[i].Readable = true
+		state[i].RunSequences = make(map[string]int64)
 		if marks != nil {
 			state[i].Withdrawn = marks[i]
 		}
 		for _, retired := range f.retired[i] {
-			state[i].Generations = append(state[i].Generations, retired.Generation)
+			state[i].RunSequences[retired.Generation] = retired.RunSequence
 			state[i].HighestRunSequence = max(state[i].HighestRunSequence, retired.RunSequence)
 		}
 		if entries == nil {
@@ -99,7 +100,7 @@ func (f *fakePorts) ReadState(_ context.Context, chain Chain) ([2]BucketState, e
 		}
 		state[i].Empty = len(entries[i]) == 0
 		for _, entry := range entries[i] {
-			state[i].Generations = append(state[i].Generations, entry.Generation)
+			state[i].RunSequences[entry.Generation] = entry.RunSequence
 			state[i].HighestRunSequence = max(state[i].HighestRunSequence, entry.RunSequence)
 			if !f.missing[entry.Generation] && !slices.Contains(state[i].Withdrawn, entry.Generation) {
 				state[i].Newest = &entry
@@ -1132,7 +1133,9 @@ func TestSeededChainWaitsForBothBucketsBeforeAllocatingASequence(t *testing.T) {
 	}
 	f.ports.missing["central-missing"] = true
 	f.ports.blind[1] = true
-	f.tick()
+	if err := f.scheduler().Tick(f.ctx); err == nil || !strings.Contains(err.Error(), "regional index inventory incomplete") {
+		t.Fatalf("unreadable index did not explain the initialization delay: %v", err)
+	}
 	var sequence int64
 	requireOK(t, f.db.QueryRow(f.ctx, `select last_run_sequence from codegraph_chains where chain_id = $1`, chainID).Scan(&sequence))
 	if got := f.ports.builds(); len(got) != 0 || sequence != 0 {
@@ -1159,12 +1162,15 @@ func TestSeededChainWaitsForAnUnjoinedReceipt(t *testing.T) {
 	}
 	f.ports.withdrawn[chainID] = &[2][]string{{seed}, {}}
 	f.ports.blind[1] = true
-	f.tick()
+	err := f.scheduler().Tick(f.ctx)
+	if err == nil || !strings.Contains(err.Error(), "regional index inventory incomplete") || strings.Contains(err.Error(), "seed-receipt-unjoined") {
+		t.Fatalf("incomplete index read gave the wrong diagnostic: %v", err)
+	}
 	if got := f.ports.failureSnapshot; len(got) != 1 || got[0].Reason != "" {
 		t.Fatalf("incomplete index read diagnosed a missing join: %+v", got)
 	}
 	f.ports.blind[1] = false
-	err := f.scheduler().Tick(f.ctx)
+	err = f.scheduler().Tick(f.ctx)
 	var sequence int64
 	requireOK(t, f.db.QueryRow(f.ctx, `select last_run_sequence from codegraph_chains where chain_id = $1`, chainID).Scan(&sequence))
 	if got := f.ports.builds(); len(got) != 0 || sequence != 0 {
