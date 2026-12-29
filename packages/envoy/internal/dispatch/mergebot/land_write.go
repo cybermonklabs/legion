@@ -28,6 +28,12 @@ type MergeNotSent struct{ Reason string }
 
 func (e *MergeNotSent) Error() string { return "the merge call did not reach GitHub: " + e.Reason }
 
+// CheckPostNotSent means the failure occurred before the check-create request reached GitHub.
+type CheckPostNotSent struct{ Cause error }
+
+func (e *CheckPostNotSent) Error() string { return e.Cause.Error() }
+func (e *CheckPostNotSent) Unwrap() error { return e.Cause }
+
 type StackMerge struct {
 	Status, Message, Commit string
 }
@@ -44,6 +50,7 @@ type LandReads interface {
 	BranchHead(ctx context.Context, repo, branch string) (string, error)
 	Commit(ctx context.Context, repo, sha string) (Commit, error)
 	MergeBotCheck(ctx context.Context, repo, head string) (string, error)
+	CheckRunForPost(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error)
 }
 
 type HeadCheck struct {
@@ -91,14 +98,24 @@ var RefusalKinds = func() []string {
 }()
 
 type MergeLayer struct {
-	Number        int       `json:"number"`
-	Head          string    `json:"head"`
-	Commit        string    `json:"commit"`
-	DirectReply   string    `json:"direct_reply,omitempty"`
-	DirectPending bool      `json:"direct_pending,omitempty"`
-	Parent        string    `json:"parent,omitempty"`
-	Tree          string    `json:"tree,omitempty"`
-	LandedAt      time.Time `json:"landed_at,omitzero"`
+	Number         int       `json:"number"`
+	Head           string    `json:"head"`
+	Commit         string    `json:"commit"`
+	DirectReply    string    `json:"direct_reply,omitempty"`
+	DirectPending  bool      `json:"direct_pending,omitempty"`
+	Parent         string    `json:"parent,omitempty"`
+	Tree           string    `json:"tree,omitempty"`
+	LandedAt       time.Time `json:"landed_at,omitzero"`
+	ObservedMerged bool      `json:"observed_merged,omitempty"`
+}
+
+// MergeFailurePlan records each planned head and its progress. Posted counts resolved entries, including merged heads with no failure run ID.
+type MergeFailurePlan struct {
+	Heads       []string      `json:"heads,omitempty"`
+	Reason      string        `json:"reason,omitempty"`
+	Posted      int           `json:"posted,omitempty"`
+	AttemptedAt *time.Time    `json:"attempted_at,omitempty"`
+	RunIDs      map[int]int64 `json:"run_ids,omitempty"`
 }
 
 type MergeAction struct {
@@ -109,6 +126,9 @@ type MergeAction struct {
 	IntendedAt, PostedAt, ConfirmedAt time.Time
 	RefusedAt, FailurePostedAt        time.Time
 	RefusedKind, Refused, Request     string
+	DrainID                           string
+	StackCall                         bool
+	FailurePlan                       MergeFailurePlan
 	Layers                            []MergeLayer
 }
 
@@ -117,6 +137,10 @@ func (a MergeAction) settled() bool {
 }
 
 func (a MergeAction) top() MergeLayer { return a.Layers[len(a.Layers)-1] }
+
+func inDoubt(a MergeAction) bool {
+	return a.Request == "" && a.StackCall && a.Refused == "" && !a.settled()
+}
 
 func (a MergeAction) of(unit []Member) bool {
 	return slices.EqualFunc(a.Layers, unit, func(l MergeLayer, m Member) bool { return l.Number == m.Number && l.Head == m.Head })
@@ -127,17 +151,25 @@ type LandStore interface {
 	Merges(ctx context.Context, repo string, staging uuid.UUID) ([]MergeAction, error)
 	UnsettledMerges(ctx context.Context, repo string) ([]MergeAction, error)
 	JournalHeads(ctx context.Context, repo string) ([]MergeLayer, error)
+	MergedHeads(ctx context.Context, repo string, heads []string) ([]string, error)
+	TopHeadMovedAfter(ctx context.Context, repo string, number int, currentHead string, cutoff time.Time) (bool, error)
 	IntendMerge(ctx context.Context, repo string, staging uuid.UUID, unit []Member, main string) (int64, error)
 	IntendRefusedMerge(ctx context.Context, repo string, staging uuid.UUID, unit []Member, main, reason string) error
 	PostedSuccess(ctx context.Context, id int64) error
 	SetDirectMergePending(ctx context.Context, id int64, pending bool) error
 	RecordDirectMerge(ctx context.Context, id int64, commit string) error
+	MarkStackCall(ctx context.Context, id int64, call bool) error
 	RecordStackMerge(ctx context.Context, id int64, request string) error
 	ConfirmMerge(ctx context.Context, id int64, layers []MergeLayer, found bool) error
 	RefuseMerge(ctx context.Context, id int64, kind, reason string) error
+	RecordLayerMerges(ctx context.Context, id int64, layers []MergeLayer) error
+	PlanFailure(ctx context.Context, id int64, layers []MergeLayer, reason string) (MergeAction, error)
+	SetFailurePostAttempt(ctx context.Context, id int64, index int, at *time.Time) error
+	AcknowledgeFailurePost(ctx context.Context, id int64, index int, runID int64) error
+	SkipMergedFailurePost(ctx context.Context, id int64, index int) error
 	PostedFailure(ctx context.Context, id int64, layers []MergeLayer) error
-	Drained(ctx context.Context, repo string) (bool, error)
-	JournalDrained(ctx context.Context, repo string) error
+	Drained(ctx context.Context, repo, drainID string) (bool, error)
+	JournalDrained(ctx context.Context, repo, drainID string) error
 	LandingFailure(context.Context, string, uuid.UUID) (string, error)
 	FailLanding(context.Context, string, uuid.UUID, string) error
 	FinishLanding(context.Context, string, uuid.UUID) (bool, error)

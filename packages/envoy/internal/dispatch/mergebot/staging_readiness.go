@@ -158,11 +158,18 @@ func (b *Bot) readIssueForTester(ctx context.Context, repo string, event bool, p
 			return slices.ContainsFunc(results.GroupTargets, func(check GroupTargetCheck) bool { return check.ID == id })
 		})
 	}
-	if b.OwnCI != nil && issueReadiness(results).Ready {
-		ci := b.OwnCI(githubrate.WithCaller(ctx, GitHubCaller), repo, pr.Number, head, pr.BaseRef)
-		results.CI = &ci
-	}
+	results.CI = b.ownCIFor(ctx, repo, pr, head, results, nil)
 	return results, nil
+}
+
+func (b *Bot) ownCIFor(ctx context.Context, repo string, pr mergewindow.PullRequest, head string, results IssueResults, kept *OwnCI) *OwnCI {
+	if b.OwnCI == nil || !issueReadiness(results).Ready {
+		return nil
+	}
+	if kept != nil {
+		return kept
+	}
+	return new(b.OwnCI(githubrate.WithCaller(ctx, GitHubCaller), repo, pr.Number, head, pr.BaseRef))
 }
 
 func (b *Bot) readIssueResults(ctx context.Context, repo string, event bool, pr mergewindow.PullRequest, head, base string) (IssueResults, error) {

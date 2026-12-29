@@ -153,7 +153,9 @@ func TestMergeBotLandsDirectSettlingAnAutoMergeAfterAStop(t *testing.T) {
 			case "without train trailers":
 				want[1] = "found_done confirmed=true #2@head-2=squash-2-of-2"
 			case "read fails":
-				want[1] = "merge confirmed=false #2@head-2="
+				// The stop already journaled GitHub's report of #2's auto-merge as observed
+				// (recordLayerMerge); the sweep that cannot read the staging confirms nothing.
+				want[1] = "merge confirmed=false #2@head-2=squash-2-of-2"
 				if !strings.Contains(r.logs.String(), "staging read failed") {
 					t.Fatalf("the sweep did not report the staging read error: %s", r.logs.String())
 				}
@@ -200,7 +202,9 @@ func TestMergeBotSettlementChecksLaterJournalRowsWhenGitIsMissing(t *testing.T) 
 	path := os.Getenv("PATH")
 	t.Setenv("PATH", t.TempDir())
 	r.step(t)
-	want := []string{"success_posted confirmed=false #1@head-1=", "failure_posted confirmed=false #2@head-2="}
+	// GitHub's report of #1's merge is journaled as observed (recordLayerMerge), unconfirmed until
+	// the trailers of its squash are read.
+	want := []string{"success_posted confirmed=false #1@head-1=squash-1-of-1", "failure_posted confirmed=false #2@head-2="}
 	if got := journal(t, r); !slices.Equal(got, want) || g.check("head-1") != "success" || g.check("head-2") != "failure" {
 		t.Fatalf("unable to read the first squash prevented the next settlement: journal=%v want=%v calls=%v logs=%s", got, want, g.calls, r.logs.String())
 	}
