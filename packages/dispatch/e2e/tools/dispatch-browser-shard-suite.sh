@@ -225,8 +225,8 @@ projects="--project=chromium --project=iphone --project=webkit --project=webkit-
 stack_projects=()
 for project in ${projects//$'\n'/ }; do
   case "$project" in
-    --project=stub*) [ "$stack" = stub ] || continue ;;
-    *) [ "$stack" = real ] || continue ;;
+    --project=stub*) [ "$stack" = stub ] || [ -n "${SEED_RECORD:-}" ] || continue ;;
+    *) [ "$stack" = real ] && [ -z "${SEED_RECORD:-}" ] || continue ;;
   esac
   stack_projects+=("$project")
 done
