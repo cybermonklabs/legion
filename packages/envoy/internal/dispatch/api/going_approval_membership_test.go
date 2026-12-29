@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -472,6 +473,74 @@ func TestAWorkersApprovedCallWhoseSignInReadFailsCanRunAgain(t *testing.T) {
 			if err != nil || again.Status != http.StatusOK {
 				t.Errorf("the same call again: HTTP %d %s, %v; want 200", again.Status, again.Body, err)
 			}
+		})
+	}
+}
+
+// lapsingStatement runs lapse before the at-th statement holding marker once it is armed.
+type lapsingStatement struct {
+	marker string
+	at     int32
+	seen   atomic.Int32
+	armed  atomic.Bool
+	lapse  func()
+}
+
+func (l *lapsingStatement) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if l.armed.Load() && strings.Contains(data.SQL, l.marker) && l.seen.Add(1) == l.at {
+		l.lapse()
+	}
+	return ctx
+}
+
+func (*lapsingStatement) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestAnApprovedCallWhoseApproverLapsesAfterItsRenewWaitsForTheSignIn(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		outage bool
+	}{{"the_issuer_confirms_at_the_end", false}, {"the_issuer_is_down_after_the_renew", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, issuer := newRenewableCommandWitness(t)
+			lapse := &lapsingStatement{marker: "select p.approver_kind", at: 2}
+			lapse.lapse = func() {
+				if _, err := w.db.Pool.Exec(context.WithoutCancel(t.Context()), `update people set confirmed_at = now() - interval '2 hours' where email = $1`, commandWitnessAlice); err != nil {
+					t.Errorf("lapse the approver's membership: %v", err)
+				}
+				if tc.outage {
+					issuer.FailToken(http.StatusServiceUnavailable, "")
+				}
+			}
+			w.server.deps.Store = storetest.TracedStore(t, w.db, lapse)
+			path, plan, client := w.proposeByToken(t)
+			requireCommandStatus(t, "approve the row", w.approveUnderKey(t, path, plan, "approve"), http.StatusOK)
+			run, step := claimCommandRows(t, client, plan.Run, []int{0})
+			row := run.Rows[0]
+			call := agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
+				Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments}
+			refreshes := issuer.Refreshes()
+			lapse.armed.Store(true)
+			answer, err := client.Call(t.Context(), call)
+			lapse.armed.Store(false)
+			issuer.FailToken(0, "")
+			if got := lapse.seen.Load(); got < 2 {
+				t.Fatalf("the call read the approval %d times, want the renewal and the check in the write", got)
+			}
+			var refusal *agentwire.Error
+			if !errors.As(err, &refusal) || refusal.Code != agentwire.CodeSignInUnavailable {
+				t.Fatalf("the call whose approver lapsed after its renewal: HTTP %d %s, %v; want %s", answer.Status, answer.Body, err, agentwire.CodeSignInUnavailable)
+			}
+			if got := issuer.Refreshes(); got != refreshes+1 && !tc.outage {
+				t.Fatalf("the issuer was asked %d times after the lapse, want once, by the check of the run's grant after the call", got-refreshes)
+			}
+			e4IssueTitle(t, w.alice, plan.Rows[0].Item, "", "Original ferry timetable")
+			again, err := client.Call(t.Context(), call)
+			if err != nil || again.Status != http.StatusOK {
+				t.Fatalf("the same call once the issuer confirms the approver: HTTP %d %s, %v; want 200", again.Status, again.Body, err)
+			}
+			e4IssueTitle(t, w.alice, plan.Rows[0].Item, "", "Approved ferry timetable")
 		})
 	}
 }

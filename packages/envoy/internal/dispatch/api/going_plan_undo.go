@@ -363,6 +363,8 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			case code == apicode.KeyInFlight.Name():
 				refused = errRequestKeyTakenOver
 			case code == apicode.IssueChanged.Name():
+			case goingPassingCodes[code]:
+				refused = fmt.Errorf("the write route refused reversal of row %d for now (HTTP %d %s)", l.Row, answer.Status, code)
 			case goingUndoRefusalPasses(answer.Status, code):
 				refused = errorf(apicode.GoingPlanChanged, "the write route refused reversal of row %d (HTTP %d)", l.Row, answer.Status)
 			default:
@@ -426,8 +428,7 @@ func (s *server) keepUnchangedGoingUndo(ctx context.Context, mutation *goingRout
 }
 
 func goingUndoRefusalPasses(status int, code string) bool {
-	return status == http.StatusUnauthorized || goingPassingCodes[code] ||
-		code == apicode.GoingPlanChanged.Name() || code == apicode.GoingRunNotEnded.Name()
+	return status == http.StatusUnauthorized || code == apicode.GoingPlanChanged.Name() || code == apicode.GoingRunNotEnded.Name()
 }
 
 func goingKeptUndoWords(code, told string) string {

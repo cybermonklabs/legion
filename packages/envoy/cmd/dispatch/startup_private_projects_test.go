@@ -191,6 +191,29 @@ func TestAStartComparesThePrivateProjectsFirst(t *testing.T) {
 		first.require(t, process, http.StatusNotFound)
 		process.waited(t, comparedLine)
 	})
+	t.Run("the change planner starts once the comparison ended", func(t *testing.T) {
+		t.Parallel()
+		const plannerLine = `msg="dispatch: the change planner started"`
+		restored := newRestoredStart(t, "ONE")
+		restored.env = decisionEnvironment(anthropicGroup(commandBarModel, nil))
+		relay := holdConnectionNamed(t, restored.nats, "dispatch-private-projects")
+		process, first := restored.start(t, relay.url)
+		restored.awaitRegistered(t)
+		select {
+		case <-time.After(500 * time.Millisecond):
+		case early := <-first.answered:
+			t.Fatalf("Dispatch answered %d %s before the list's connection came up", early.status, early.body)
+		}
+		if early := process.logLines(plannerLine); len(early) != 0 {
+			t.Fatalf("the change planner started before the list of private projects was compared: %q", early)
+		}
+		relay.release()
+		first.require(t, process, http.StatusNotFound)
+		testwait.Eventually(t, "the change planner to start", func() bool { return len(process.logLines(plannerLine)) == 1 })
+		if planner, compared := process.loggedAt(t, plannerLine), process.loggedAt(t, comparedLine); planner.Before(compared) {
+			t.Errorf("the change planner started at %s, before the comparison ended at %s", planner, compared)
+		}
+	})
 	t.Run("a project created since the backup", func(t *testing.T) {
 		t.Parallel()
 		restored := newRestoredStart(t, "LOST")

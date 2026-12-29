@@ -2,12 +2,14 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 )
@@ -25,19 +27,23 @@ func (w commandWitness) carryOutAll(t *testing.T, words string, changes ...agent
 	return path
 }
 
-func (w commandWitness) refuseWrites(t *testing.T, code apicode.Code) {
-	t.Helper()
-	refused := http.NewServeMux()
-	refused.HandleFunc("/", func(rw http.ResponseWriter, _ *http.Request) {
-		WriteJSON(rw, code.Status(), errorBody{Code: code.Name(), Error: "the write was refused"})
-	})
-	w.server.goingWrites = refused
-}
-
 func (w commandWitness) undo(t *testing.T, path string, status int) goingplan.Undo {
 	t.Helper()
-	res := reverseCommand(w.alice, path)
+	return w.undoKeyed(t, path, "", status)
+}
+
+func (w commandWitness) undoKeyed(t *testing.T, path, key string, status int) goingplan.Undo {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
+	if key != "" {
+		req.Header.Set(contracts.IdempotencyKeyHeader, key)
+	}
+	res := httptest.NewRecorder()
+	w.alice.ServeHTTP(res, req)
 	requireCommandStatus(t, "undo the run", res, status)
+	if replayed(res) {
+		t.Fatalf("the Undo under %q was answered from its key: %s", key, res.Body)
+	}
 	if status != http.StatusOK {
 		return goingplan.Undo{}
 	}
@@ -116,7 +122,8 @@ func TestUndoTriesAgainAReversalWhoseRefusalPassesByItselfAndKeepsOneThatLasts(t
 		code   apicode.Code
 		status int
 	}{
-		{"a contended rank", apicode.RankContended, http.StatusConflict},
+		{"a contended rank", apicode.RankContended, http.StatusInternalServerError},
+		{"a contended parent", apicode.ParentContended, http.StatusInternalServerError},
 		{"a full edit queue", apicode.EditQueueFull, http.StatusInternalServerError},
 		{"an ended sign-in", apicode.NoIdentity, http.StatusConflict},
 		{"a plan that changed", apicode.GoingPlanChanged, http.StatusConflict},
@@ -130,20 +137,24 @@ func TestUndoTriesAgainAReversalWhoseRefusalPassesByItselfAndKeepsOneThatLasts(t
 			issue := createTestIssue(t, w.alice, commandWitnessProject, "Original ferry work")
 			path := w.carryOutAll(t, "rename the ferry work", e4Rename(t, issue, "Renamed ferry work"))
 			routes := w.server.goingWrites
-			w.refuseWrites(t, tc.code)
+			w.answerWritesTo(issue, tc.code.Status(), errorBody{Code: tc.code.Name(), Error: "the write was refused"})
 			if tc.status == http.StatusOK {
-				for range 2 {
-					requireUndoField(t, undoLineOf(t, w.undo(t, path, http.StatusOK), 0), "title", false,
+				for _, key := range []string{"first-undo", "second-undo"} {
+					requireUndoField(t, undoLineOf(t, w.undoKeyed(t, path, key, http.StatusOK), 0), "title", false,
 						"kept; Dispatch refused to reverse it: the write was refused")
 					w.server.goingWrites = routes
 					e4IssueTitle(t, w.alice, issue, "", "Renamed ferry work")
 				}
 				return
 			}
-			w.undo(t, path, tc.status)
+			w.undoKeyed(t, path, "first-undo", tc.status)
 			e4IssueTitle(t, w.alice, issue, "", "Renamed ferry work")
 			w.server.goingWrites = routes
-			requireUndoField(t, undoLineOf(t, w.undo(t, path, http.StatusOK), 0), "title", true, "reversed")
+			again := "first-undo"
+			if tc.status == http.StatusConflict {
+				again = "second-undo"
+			}
+			requireUndoField(t, undoLineOf(t, w.undoKeyed(t, path, again, http.StatusOK), 0), "title", true, "reversed")
 			e4IssueTitle(t, w.alice, issue, "", "Original ferry work")
 		})
 	}
