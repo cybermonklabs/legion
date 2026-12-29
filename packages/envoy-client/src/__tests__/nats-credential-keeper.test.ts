@@ -12,6 +12,7 @@ import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import type { Status } from "@nats-io/nats-core";
 import { ProtocolHandler } from "@nats-io/nats-core/internal";
 import { brokerCredential } from "../broker-credential";
+import { LoggableError } from "../errors";
 import {
 	type BrokerNatsCredential,
 	brokerNatsCredential,
@@ -237,13 +238,13 @@ describe("keepNatsCredential", () => {
 	});
 
 	test("successive failures assert specific causes: sameToken when live, catch when expired, recovery on success", async () => {
-		let expiresAt = Date.now() + 4_000;
+		let expiresAt = Date.now() + 60_000;
 		let generation = 0;
 		let fail: "same" | "throw" | "succeed" = "same";
 		const credential = standIn({
 			ready: async () => {},
 			renew: async () => {
-				if (fail === "throw") throw new Error("broker down");
+				if (fail === "throw") throw new LoggableError("broker down");
 				if (fail === "succeed") {
 					expiresAt = Date.now() + 900_000;
 					generation += 1;
@@ -267,14 +268,14 @@ describe("keepNatsCredential", () => {
 			(text) => logged.push(text),
 		);
 		try {
-			// First failure: sameToken — renewal resolves but token unchanged.
+			// First renewal due at half-life (30 s). sameToken: resolves, token unchanged.
 			fail = "same";
-			jest.advanceTimersByTime(2_000);
+			jest.advanceTimersByTime(30_000);
 			await turnsUntil("first failure", () => logged.length >= 1);
 			expect(logged[0]).toContain("landed no new token");
 			expect(logged[0]).toContain("1 renewal failed since");
 
-			// Second failure: throw — renewal rejects.
+			// Retry after 2 s. throw: rejects with a LoggableError whose text is preserved.
 			fail = "throw";
 			jest.advanceTimersByTime(2_000);
 			await turnsUntil("second failure", () => logged.length >= 2);
@@ -282,9 +283,9 @@ describe("keepNatsCredential", () => {
 			expect(logged[1]).toContain("broker down");
 			expect(logged[1]).toContain("2 renewals failed since");
 
-			// Third: succeed — recovery logged.
+			// Retry after 4 s. succeed: generation changes, recovery logged.
 			fail = "succeed";
-			jest.advanceTimersByTime(2_000);
+			jest.advanceTimersByTime(4_000);
 			await turnsUntil("recovery", () => logged.length >= 3);
 			expect(logged[2]).toContain("renewal recovered after 2 failure");
 
@@ -296,14 +297,14 @@ describe("keepNatsCredential", () => {
 	});
 
 	test("control: operator log stays separate from caller warnings — failures and recovery in log only, terminal refusals in warn only", async () => {
-		let expiresAt = Date.now() + 4_000;
+		let expiresAt = Date.now() + 60_000;
 		let generation = 0;
 		type Mode = "same" | "throw" | "succeed";
 		let mode: Mode = "same";
 		const credential = standIn({
 			ready: async () => {},
 			renew: async () => {
-				if (mode === "throw") throw new Error("transient");
+				if (mode === "throw") throw new LoggableError("transient");
 				if (mode === "succeed") {
 					expiresAt = Date.now() + 900_000;
 					generation += 1;
@@ -328,7 +329,7 @@ describe("keepNatsCredential", () => {
 		try {
 			// 1. Recoverable failure: sameToken → log only.
 			mode = "same";
-			jest.advanceTimersByTime(2_000);
+			jest.advanceTimersByTime(30_000);
 			await turnsUntil("sameToken logged", () => logged.length >= 1);
 			expect(warnings).toEqual([]);
 			expect(logged[0]).toContain("landed no new token");
@@ -340,9 +341,9 @@ describe("keepNatsCredential", () => {
 			expect(warnings).toEqual([]);
 			expect(logged[1]).toContain("could not be renewed");
 
-			// 3. Recovery → log only.
+			// 3. Recovery → log only. Retry after 4 s (retries=2, step=4000).
 			mode = "succeed";
-			jest.advanceTimersByTime(2_000);
+			jest.advanceTimersByTime(4_000);
 			await turnsUntil("recovery logged", () => logged.length >= 3);
 			expect(warnings).toEqual([]);
 			expect(logged[2]).toContain("renewal recovered after");
