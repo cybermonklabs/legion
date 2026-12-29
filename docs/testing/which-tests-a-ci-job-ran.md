@@ -4,6 +4,7 @@ On a GitHub pull request, the required `ci` check runs the changed modules' vets
 When a build or test fails, the required check stops instead of waiting for the remaining tests.
 Only the tests that finished before it stopped have results.
 The nearest `BUILD` or `BUILD.bazel` above a changed path determines its package, including for deletions and both sides of a rename.
+A changelog entry (`.changes/unreleased/<entry>.yaml`) of a package that `.github/changelog-packages` names is the exception: the check runs `//:changelog_fragments_test` for it, and neither the package's tests nor its module's vets.
 The comparison base's `.github/scripts/ci-required.py` lists the module vets and names each test it omits because it fails on `main`.
 For `tools`, `scripts/nats-census`, `scripts/red-at-base`, `packages/envoy/alerts/check` and `packages/envoy/infra/frontdoor-tailscale/servetest`, look for `go list` and `go vet` in the selection step rather than in Bazel's test reports.
 The commands run in the changed module with the workspace disabled, even when there are no Bazel test labels.
