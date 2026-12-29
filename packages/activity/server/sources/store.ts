@@ -409,7 +409,7 @@ export function createReader(
   env: NodeJS.ProcessEnv,
   options: { retry?: StoreRetry } = {}
 ): StoreReader {
-  const url = new URL(env.TRANSCRIPT_STORE_URL ?? env.ACTIVITY_TRANSCRIPT_STORE_URL ?? "");
+  const url = new URL(env.ACTIVITY_TRANSCRIPT_STORE_URL ?? env.TRANSCRIPT_STORE_URL ?? "");
   const tokenFile = env.TRANSCRIPT_STORE_TOKEN_FILE;
   const identityUrl = env.ACTIVITY_TRANSCRIPT_STORE_IDENTITY_URL;
   if (url.username || url.password || !["https:", "http:"].includes(url.protocol)) {
