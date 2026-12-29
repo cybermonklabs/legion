@@ -20,6 +20,41 @@ shape.json's `index_upkeep`, which run.json carries, records what the server's i
 `loadgen shapes-report` posts beside each run's lines (shapes.json's `index_upkeep`, SHAPES.md's index upkeep table) each rebuild the index upkeep started in the run's measured hour, the judge's window of those lines (report.json's `run.window`, the measured step's meta.json `window_start` to `window_end`), with the table, the graph, the pod and the end that pod logged before it started that graph again, if any; a run that names none says why: no rebuild started in that hour, the build has no index upkeep, the run set no upkeep tables, the record was lost, or shape.json holds none.
 Where the run set the tables, the same text says that the check does not show R20's "at a chosen multiple of today's" for the index upkeep, since no copy starts with the work the upkeep owes: the restore carries no pg_stat counters, and each graph is built fresh at the multiple. None of it changes a verdict, a limit or a price.
 `prepare` stops its fill server, dispatch-fill, only once no search index build runs on dispatch (no session holds the build's advisory lock, no index of search_items builds, and dispatch-fill's log holds the background build's end line after its start), at most `--graph-build-timeout` after the fill, or at the first reading whose log holds the build's third failure line after its last end line with no build running, which ends the wait at once (the server tries again a minute after each failure, so one or two failures followed by the end line are a build that ended); prepare posts each failure line, and prepare.json's `search_index_build` records the outcome (built or failed, with the line that decided it, or none) and `failures`, each failure line, its `search_items_search` that index as `pg_get_indexdef` writes it before the freeze, null where dispatch holds none, and its `search_items_search_next` and `search_items_search_old` whether a swap of definitions left those indexes.
+
+For a dump, `prepare` requires the target image's migrate Job to finish before the copy writes.
+It records that proof by image, host, port and database, then uses image-migrated copy mode without running the harness's compiled migrations.
+The separate `restore; copy` workflow runs that migrate Job before any copy write unless the database already has its successful migration record.
+`restore` only loads the dump and clears previous migration records.
+`copy` refuses a dump whose image has no enabled migrate step.
+A failed migrate Job stops `copy` before ranking or multiplication.
+A paused `meaning_vectors_fill` is resumed with `backup_ref` set to the restored dump reference and `paused = false`, before filling at multiple 1 and before starting the multiplied server if its fill is paused again.
+Each resume is recorded in state.json and prepare.json under `fill_resumes`, with the reference and time.
+The immutable seed path retains its paused-fill refusal and its third-search-build-failure record.
+
+After the migrate step and the fill, each readiness wait is bounded by `--graph-build-timeout` and names the work still owed.
+The live catalog determines whether each project's partition needs one HNSW graph or five per-kind graphs; all required graphs and all indexes on those partitions must be valid, ready and live.
+Where residency tables exist, their rows must name the current partition and graph files under the epoch of `pg_postmaster_start_time()`.
+Search indexes must be valid, ready and live, with no `_next` or `_old` twin left; the current GIN key columns must match the live schema.
+The search word count and BM25 waits read their persisted completion state, corresponding to `dispatch: the search word counts walk finished` and `dispatch: BM25 count fill finished`.
+An absent table is reported as absent, never as a measured zero.
+
+The preparation report reads its growing JSON values and name lists through files or standard input, not command arguments.
+An unreadable input or a value that is not one JSON document stops the report with its cause.
+
+Neither supported target server runs the old `search_items` fill loop.
+An old `search_items_fill.done` row does not rebuild multiplied data.
+Before any multiplied server starts, `loadgen copy-fills` rebuilds search_items with the harness's fill and requires each of its five kind counts to equal the saved source census times the multiple.
+It records source, multiple, live, expected and actual counts in copy-fills.json and the copy's progress ledger.
+The shell refuses a missing record, another copy's record, a missing kind or unequal expected and actual counts.
+The target server then drains its count work before readiness succeeds.
+
+`start --reuse-copy` reads image mode from copy.json rather than a version number or an operator flag.
+Full image-mode seed-finish keeps the outbox, block and settlement waits but leaves residency to the bounded graph wait.
+`seed-finish -image-migrated -only meaning_vectors` and `-only server_work` include residency.
+Measured and restart graph waits read the reused copy.json with `-copy-meta`.
+They require fresh residency after a database restart; a previous-start epoch is not warm.
+On a server without residency records, graph-walkable stops at its first reading with exit 5, `gave_up: "unmeasured"` and “not measured: this server keeps no such record”; it records no warm time and starts no measured replay.
+
 `shape --prewarm-past-60 ID` runs that prewarm step, a restart or a stop and start with its settings (`--prewarm stop:NAME=VALUE[,…]`), past `--prewarm-duration` until the prewarm's end, its yield file `/work/steps/<step>/yield`, its fix-room file `/work/steps/<step>/fix-room` (a named fix to the recall check would no longer fit after step 5), the cut of the hub's store watch or the instance's life, and records how it ended in `prewarm-end-<id>.json`; its early end skips the prewarm steps after it.
 Every other prewarm step ends its restart window at `/work/steps/<step>/window-end` and within 10 s of its yield or fix-room file; a yield before its restart fires no restart, and a yield or a fix-room end skips every later prewarm step (`yield_at` or `fix_room_at`, `skip_reason`), as does a hub store whose room below the stop line cannot hold the step's warm-up and restart window at the run's growth so far.
 `--hub-claim-bytes N` makes each hub claim N bytes in whole GiB, of which the store watch stops at 80%; without it the claims hold every byte sent (a past-60 step's over `--prewarm-past-60-size D`), and shape.json's `hub_claim` records the basis and its inputs.

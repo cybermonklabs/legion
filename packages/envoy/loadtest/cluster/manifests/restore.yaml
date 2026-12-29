@@ -5,11 +5,11 @@
 # (dumps/2026-12-19T03:00:00Z) are safe there: the driver takes an option holding "=" as a flag and
 # only one without "=" as a config-file key. Its container is the copy's Postgres image, which
 # carries the pg_restore and psql of production's major; cluster.sh copies the run's loadgen into
-# its /work and runs loadgen restore there. For the copy's Postgres pod the copy's DSN reaches it on
-# the exec's standard input; for a database outside the pod (# @cloudsql) the pod reads the run's
-# login Secret as secretKeyRef env and composes the DSN in its own sh, as the runner does.
+# its /work and runs loadgen restore there. For the copy's Postgres pod loadgen restore receives
+# the DSN on the exec's standard input. The pod reads the run's login Secret as secretKeyRef env
+# for SQL commands on either database mode.
 # Rendered with no dump (# @dump blocks left out, the namespace's default ServiceAccount), the same
-# pod is the SQL pod in which cluster.sh prepare and shape run psql on a database outside the pod.
+# pod runs the copy's readiness queries and prepare and shape's SQL commands.
 # Rendered with no dump as the restore identity, it restores a replay manifest's seed (prepare
 # --seed-manifest): its loadgen restore waits for the seed's parts, which the issue pod's carrier
 # (cluster.sh seed-carry) copies into /work/seed, and joins them in /work, which cluster.sh sizes
@@ -59,9 +59,6 @@ spec:
           image: __PG_IMAGE__
           command: [sleep, "__RESTORE_DEADLINE__"]
           workingDir: /work
-          # @cloudsql
-          # The database outside the pod by address and login: the restore's sh composes its DSN,
-          # and psql reads the login from its own environment, so no part of it is an argument.
           env:
             - name: DSN_HOST
               value: "__DSN_HOST__"
@@ -81,7 +78,6 @@ spec:
               value: __DSN_SSLMODE__
             - name: DSN_INSTANCE
               value: "__DSN_INSTANCE__"
-          # @end
           resources:
             requests:
               cpu: "4"
