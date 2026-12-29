@@ -181,15 +181,6 @@ func (c *rigCase) passes(n int64) {
 	testwait.Eventually(c.t, fmt.Sprintf("%d passes of the owner", n), func() bool { return c.owner.passes.Load() >= from+n })
 }
 
-// counts waits until fan-out has judged this many marks that stand. A wake that must not come cannot come later than
-// that but by a new event.
-func (c *rigCase) counts(standing int) {
-	c.t.Helper()
-	testwait.Eventually(c.t, fmt.Sprintf("fan-out has judged %d marks that stand", standing), func() bool {
-		return strings.Contains(string(c.fanout.served.Text(standingSeries)), fmt.Sprintf("\n%s %d\n", standingSeries, standing))
-	})
-}
-
 func (c *rigCase) mail(owner, session string) *native.Answer {
 	c.t.Helper()
 	ctx, cancel := c.context()

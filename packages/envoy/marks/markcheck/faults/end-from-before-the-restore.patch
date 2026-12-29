@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/marks/work.go
 +++ b/packages/envoy/internal/fanout/marks/work.go
-@@ -308,7 +308,7 @@
+@@ -326,7 +326,7 @@
  		return List{}, false, err
  	}
  	end, err := w.slice.LogEnd(ctx)

@@ -398,7 +398,7 @@ _FAULTS = [
         "read-service-stops-at-an-absent-list",
         ":markcheck",
         "TestSuspend5ASuspendedAgentKeepsItsListAndHearsOfWhatWasLost",
-        "has the last message and hears that mail may be missing",
+        "still stands after twice its life",
     ),
     (
         "read-wake-ends-the-alert",

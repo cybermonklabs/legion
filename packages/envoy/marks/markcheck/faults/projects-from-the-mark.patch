@@ -8,7 +8,7 @@
  	"fmt"
  	"os"
  	"os/exec"
-@@ -467,6 +468,12 @@
+@@ -465,6 +466,12 @@
  
  func (c *rigCase) shown(owner, session string) (native.Mark, []string, bool) {
  	c.t.Helper()

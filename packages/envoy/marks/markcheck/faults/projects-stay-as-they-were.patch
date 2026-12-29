@@ -1,11 +1,11 @@
 --- a/packages/envoy/internal/fanout/marks/work.go
 +++ b/packages/envoy/internal/fanout/marks/work.go
-@@ -428,7 +428,7 @@
+@@ -446,7 +446,7 @@
  			return err
  		}
  	}
--	if next.isShown && bytes.Equal(next.shown, data) {
-+	if next.isShown {
+-	if w.known.isShown && bytes.Equal(w.known.shown, data) {
++	if w.known.isShown {
  		return nil
  	}
  	if err := w.writesProjects(ctx, id, data); err != nil {

@@ -2,6 +2,7 @@ package markcheck
 
 import (
 	"cmp"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -18,6 +19,15 @@ import (
 )
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
+
+// counts waits until fan-out has judged this many marks that stand. A wake that must not come cannot come later than
+// that but by a new event.
+func (c *rigCase) counts(standing int) {
+	c.t.Helper()
+	testwait.Eventually(c.t, fmt.Sprintf("fan-out has judged %d marks that stand", standing), func() bool {
+		return strings.Contains(string(c.fanout.served.Text(standingSeries)), fmt.Sprintf("\n%s %d\n", standingSeries, standing))
+	})
+}
 
 func TestSuspend1AnAgentWhoseMailWaitsIsFrozenOnlyByItsSecondMark(t *testing.T) {
 	t.Parallel()
@@ -194,7 +204,7 @@ func TestSuspend4AMarkUnderAnotherOwnerKeepsNoRole(t *testing.T) {
 
 func TestSuspend5ASuspendedAgentKeepsItsListAndHearsOfWhatWasLost(t *testing.T) {
 	t.Parallel()
-	c := begin(t, func(w *world) { w.ages.log, w.ages.mail, w.ages.renew = 4*time.Second, 4*time.Second, time.Second })
+	c := begin(t, func(w *world) { w.ages.log, w.ages.mail, w.ages.renew = 6*time.Second, 6*time.Second, time.Second })
 	other := c.startFanout("fanout-2", 1)
 	news := statement{topics: []string{"news"}}
 	mail, place, stopped, nothing := c.agent("a1", news), c.agent("a2", news), c.agent("b1", news), c.agent("a3", statement{})
@@ -206,18 +216,25 @@ func TestSuspend5ASuspendedAgentKeepsItsListAndHearsOfWhatWasLost(t *testing.T) 
 	other.ends()
 	c.spoilsPlace("a2")
 	c.publishes(topicPrefix+"news", "early")
-	time.Sleep(time.Until(began.Add(5 * time.Second)))
+	time.Sleep(time.Until(began.Add(7 * time.Second)))
 	c.publishes(topicPrefix+"news", "late")
-	time.Sleep(time.Until(began.Add(8 * time.Second)))
+	time.Sleep(time.Until(began.Add(12 * time.Second)))
 	require.ErrorIs(t, c.softClaim("lead", "a9"), errMarked)
+	for _, session := range []string{"a1", "a2", "b1", "a3"} {
+		entry, err := lastList(testwait.Context(t), c.api, session)
+		require.NoError(t, err)
+		require.NotEmpty(t, entry.ListID, "the list of "+session+" still stands after twice its life")
+		require.False(t, entry.Ended)
+	}
 	c.startFanout("fanout-3", 1)
-	c.publishes(topicPrefix+"news", "last")
 	book := c.owner.book
 	c.owner = c.startOwner("owner-2", ownerA, book)
 	for _, a := range []*agent{mail, place, stopped} {
-		testwait.Eventually(t, a.session+" has the last message and hears that mail may be missing", func() bool {
-			return a.has("last") && a.heardOfGaps() > 0
-		})
+		testwait.Eventually(t, a.session+" hears that mail may be missing", func() bool { return a.heardOfGaps() > 0 })
+	}
+	c.publishes(topicPrefix+"news", "last")
+	for _, a := range []*agent{mail, place, stopped} {
+		testwait.Eventually(t, a.session+" still has its topic", func() bool { return a.has("last") })
 		require.False(t, a.has("early"), "mail ends at its normal age")
 	}
 	require.True(t, nothing.frozen())

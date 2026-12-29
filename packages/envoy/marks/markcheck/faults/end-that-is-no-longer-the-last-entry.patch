@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/marks/work.go
 +++ b/packages/envoy/internal/fanout/marks/work.go
-@@ -304,7 +304,7 @@
+@@ -322,7 +322,7 @@
  // endOfList asks the log whether the session's list has ended. An end counts in the log in which it was written alone:
  // after a restore under another identity the last entry can be the end of an earlier agent.
  func (w *work) endOfList(ctx context.Context) (last List, isEnd bool, err error) {

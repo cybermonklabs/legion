@@ -1,11 +1,11 @@
 --- a/packages/envoy/internal/fanout/marks/work.go
 +++ b/packages/envoy/internal/fanout/marks/work.go
-@@ -422,7 +422,7 @@
+@@ -440,7 +440,7 @@
  // projects still hold is not known.
- func (w *work) shows(ctx context.Context, id string, stores Stores, list List, next *mark) error {
+ func (w *work) shows(ctx context.Context, id string) error {
  	var data []byte
--	if list.IsStated && list.Owner == w.of.Owner && list.Log == stores.Log {
-+	if list.IsStated && list.Log == stores.Log {
+-	if w.list.IsStated && w.list.Owner == w.of.Owner && w.list.Log == w.stores.Log {
++	if w.list.IsStated && w.list.Log == w.stores.Log {
  		var err error
- 		if data, err = native.EncodeProjects(native.Projects{ID: id, Projects: list.Projects}); err != nil {
+ 		if data, err = native.EncodeProjects(native.Projects{ID: id, Projects: w.list.Projects}); err != nil {
  			return err

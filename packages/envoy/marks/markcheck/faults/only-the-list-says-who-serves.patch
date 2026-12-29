@@ -1,7 +1,7 @@
 --- a/packages/envoy/internal/fanout/marks/work.go
 +++ b/packages/envoy/internal/fanout/marks/work.go
-@@ -396,7 +396,7 @@
- 	case record.IsMissing || record.IsUnfinished || record.Store != stores.Records:
+@@ -392,7 +392,7 @@
+ 	case record.IsMissing || record.IsUnfinished || record.Store != w.stores.Records:
  		return true, nil
  	}
 -	isServed, err := w.records.IsServedByListener(ctx, w.of.Session)

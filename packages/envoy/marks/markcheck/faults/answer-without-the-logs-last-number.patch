@@ -1,11 +1,11 @@
 --- a/packages/envoy/internal/fanout/marks/work.go
 +++ b/packages/envoy/internal/fanout/marks/work.go
-@@ -256,7 +256,7 @@
- 		if next.waitsFor, err = w.endFor(ctx, standing.ID, stores); err != nil {
+@@ -271,7 +271,7 @@
+ 		if w.next.waitsFor, err = w.endFor(ctx, standing.ID); err != nil {
  			return err
  		}
--		next.waitsID, next.hasPassed = standing.ID, w.slice.Passed(w.of.Session, next.waitsFor)
-+		next.waitsID, next.hasPassed = standing.ID, true
+-		w.next.waitsID, w.next.hasPassed = standing.ID, w.slice.Passed(w.of.Session, w.next.waitsFor)
++		w.next.waitsID, w.next.hasPassed = standing.ID, true
  	}
- 	list := w.slice.List(w.of.Session)
- 	if list.IsEnded {
+ 	w.list = w.slice.List(w.of.Session)
+ 	if w.list.IsEnded {
