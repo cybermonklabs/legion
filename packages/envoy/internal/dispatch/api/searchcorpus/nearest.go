@@ -36,8 +36,12 @@ func NearestFilled(clock Clock) storetest.Filled {
 			if err != nil {
 				return err
 			}
+			digest, err := Digest(ctx, database, nearestDigestTables)
+			if err != nil {
+				return err
+			}
 			return keepCensus(ctx, database, nearestKey, nearestCensus{
-				Project: project, Issues: issues, Cut: cut.String(), Relations: relations, Buffers: buffers,
+				Project: project, Issues: issues, Cut: cut.String(), Relations: relations, Buffers: buffers, Digest: digest,
 			})
 		},
 	}
@@ -49,6 +53,7 @@ type nearestCensus struct {
 	Cut       string
 	Relations []nearestRelation
 	Buffers   []nearestBufferRead
+	Digest    string
 }
 
 type nearestRelation struct {
@@ -95,6 +100,11 @@ func nearestRelations(ctx context.Context, database *store.Store) ([]nearestRela
 var nearestReadHeaps = []string{
 	"artifacts", "artifact_versions", "asks", "embeddings", "events", "graph_nodes", "issues", "messages", "projects", "search_text_versions",
 }
+
+var nearestDigestTables = slices.Concat(nearestReadHeaps, []string{
+	"artifact_deletions", "comments", "document_blocks", "document_search", "graph_tuples",
+	"search_coverage_issues", "search_text_versions_fill", "search_text_versions_spec",
+})
 
 // Use the scan node's buffers so the check is independent of catalog cache warmth. Sequential
 // scans reach every heap page even if a restored index or different planner statistics change the
@@ -182,6 +192,13 @@ func checkNearestRestored(ctx context.Context, database *store.Store) (string, i
 	}
 	if !slices.Equal(census.Buffers, buffers) {
 		return "", 0, asof.Cut{}, fmt.Errorf("nearest corpus EXPLAIN buffers differ from the census: restored %v; stored %v", buffers, census.Buffers)
+	}
+	digest, err := Digest(ctx, database, nearestDigestTables)
+	if err != nil {
+		return "", 0, asof.Cut{}, err
+	}
+	if digest != census.Digest {
+		return "", 0, asof.Cut{}, fmt.Errorf("nearest corpus content digest differs from the census: restored %s; stored %s", digest, census.Digest)
 	}
 	return census.Project, census.Issues, cut, nil
 }

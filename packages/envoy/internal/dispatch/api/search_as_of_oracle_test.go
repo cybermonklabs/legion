@@ -198,6 +198,9 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	t.Parallel()
 	filled := searchcorpus.NearestFilled(searchcorpus.WaitClock{})
 	database := storetest.OpenFilled(t, filled)
+	if err := searchcorpus.FromArchive(t.Context(), database); err != nil {
+		t.Fatal(err)
+	}
 	project, _, cut, err := searchcorpus.CheckNearestRestored(t.Context(), database)
 	if err != nil {
 		t.Fatal(err)
