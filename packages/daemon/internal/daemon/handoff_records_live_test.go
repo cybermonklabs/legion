@@ -88,7 +88,11 @@ func newHandoffRecordsLive(t *testing.T) *handoffRecordsLive {
 
 func startOnDispatch(t *testing.T, script, prefix, name string) *handoffRecordsLive {
 	t.Helper()
-	proof := newLiveProof(t, script)
+	return startOnDispatchWith(t, newLiveProof(t, script), prefix, name)
+}
+
+func startOnDispatchWith(t *testing.T, proof liveProof, prefix, name string) *handoffRecordsLive {
+	t.Helper()
 	proof.cfg.Project = prefix + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
 	proof.cfg.AdmissionCap = 8

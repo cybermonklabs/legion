@@ -225,6 +225,7 @@ func composedReviewPassSecond(t *testing.T, name string, ciOK, mergeBeforeComple
 			frame := requireOwner("owner-start-after-ci-ok-concludes")
 			if mergeBeforeCompletion {
 				f.reportOwnerAcceptanceAndObserveClose(pull, frame)
+				f.readStepsByIssue(pull.issue)
 			}
 		}
 		f.finish(starts, []report.Receipt{r.implementation, r.failure, second, accepted})
