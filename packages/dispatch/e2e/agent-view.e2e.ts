@@ -763,6 +763,7 @@ function sendRow(page: Page, body: string): Locator {
     .filter({ hasText: body });
 }
 
+// SLOW(>=2s): a stopped session's queued attempt, read back in a freshly opened live view
 test("the live view says a message that waits for a stopped session is queued", async ({
   browser,
 }) => {
