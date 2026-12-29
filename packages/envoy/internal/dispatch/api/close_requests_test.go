@@ -526,7 +526,12 @@ func TestACloseAsksAgainForAWholeReadTheReconcileClearedBetweenItsReads(t *testi
 			served.closeConfirming = func(ctx context.Context, key string) func() {
 				if confirmations.Load() == 0 {
 					storedFirst = ciReadWholeSHA(t, database, closeCheckRepo, 13)
-					if err := delivery.ClearCIWholeRead(t.Context(), database.Pool, closeCheckRepo, 13, head); err != nil {
+					var asks int64
+					if err := database.Pool.QueryRow(t.Context(), `select ci_read_whole_asks from pull_request_heads
+						where repo = $1 and number = 13`, closeCheckRepo).Scan(&asks); err != nil {
+						t.Fatal(err)
+					}
+					if err := delivery.ClearCIWholeRead(t.Context(), database.Pool, closeCheckRepo, 13, head, asks); err != nil {
 						t.Fatalf("the reconcile clears #13's request for a whole read: %v", err)
 					}
 				}

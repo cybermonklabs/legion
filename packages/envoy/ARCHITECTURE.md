@@ -201,7 +201,7 @@ The three share one module, which pins their dependency versions, and one image;
   An ordinary parser failure keeps the keyed layer's claim, failure storage and replay rules, but never grants actor admission or executes an upload.
   Ordinary and discarded inspection share complete request Content-Type, ordinary multipart byte and count eligibility, typed JSON and storable-text validity before establishing an actor, so a key's state cannot change that validity boundary.
   The keyed layer owns original-byte hashing, bounded reads and the decision never to execute a repeat already observed in flight.
-  Such a repeat discards file payloads through a private Go-derived multipart reader paired with one metadata-only standard count parser, retaining or spooling no file payload; ordinary uploads retain the standard parser and its temporary-file lifecycle (`internal/dispatch/api/artifact_upload_multipart.md`).
+  Such a repeat discards file payloads through a private Go-derived multipart reader paired with one metadata-only standard count parser, retaining or spooling no file payload; ordinary uploads retain the standard parser and its temporary-file lifecycle.
 
 - The source issue owns task custody, confirmation, release, reports and failure rounds.
   A write that needs current authority from a different executing issue locks both owners in key order.
@@ -348,7 +348,8 @@ The three share one module, which pins their dependency versions, and one image;
   A mutable stored fact that expired, vanished or changed during confirmation remains a miss even when another alternative passes, and a failed GitHub lookup retains its failed answer.
   Authorized fills reuse the fetched head and its attribution guard, outside every close transaction and lock.
   Open and merged evidence records ordinary attribution changes outside the protected issues, but leaves finalization and settlement to the ordinary writer.
-  A change touching a protected issue, including credit on a spelling an alias collapse would drop, leaves each stored open or merged row's state, credit and attribution completeness intact and clears only `checked_at` for ordinary eventful refresh; no evidence from that change is accepted.
+  A change touching a protected issue, including credit on a spelling an alias collapse would drop, leaves each stored open or merged row's state, credit, attribution completeness, input digest and other evidence intact, clears `checked_at` and takes a fresh `unread_marks` value for ordinary eventful refresh; no evidence from that change is accepted.
+  An already-unread row takes a new value too, so a read that began before this deferral cannot consume its obligation.
   A needed answer affecting a stored closed row instead uses the ordinary eventful writer before the close commits, because scheduled open-head recovery cannot recover that row.
   The verified POST retains the caller's original expected revision; events that move it require a reread and a new request.
   Group discovery remains eventful and retains its external-change and revision rechecks.
@@ -358,8 +359,9 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Except for an authorized PATCH fold or verified cancellation, confirmation permits a close only when every stored check answers yes, no fact it read is missing, and its answers agree with the live read.
   The verified POST first computes blockers from stored pull requests and live check answers, preserving the refusal and reasoned-cancellation order before stored proof or any fill.
-  When a refusal uses a stored open pull request whose held answer changes its state or credit, the close clears only `checked_at`, conditional on the row still being open, and releases rather than completes its claim.
-  That mark creates no event or revision and preserves the open-pull blocker for the current and subsequent requests until the ordinary timer applies the answer with its events.
+  When a refusal uses a stored open pull request whose held answer changes its state or credit, the close clears `checked_at` and takes a fresh `unread_marks` value, conditional on the row still being open and credited to the closing issue, and releases rather than completes its claim.
+  That mark advances even on an already-unread row, so an older GitHub read cannot end the newly owed refresh.
+  It creates no event or revision and preserves the open-pull blocker and all other evidence for the current and subsequent requests until the ordinary timer applies the answer with its events.
   For the verified `POST /close`, a managing parent's reason can cancel unfinished work with 200 and disposition `cancelled` when no child remains open, even when a check fails.
   An authorized PATCH fold by the current parent's proven architect cancels the child into another readable issue with `folded_into`, `fold_reason` and `expected_sequence`; it skips the check read and confirmation and records disposition `cancelled`.
   A refusal is confirmed against the decision over the live read's own branch observations and request-only answers, frozen when the live read ends and before any fill, comparing each answer and its reason.
@@ -668,7 +670,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The package imports neither NATS nor Pulumi, so a recovery runs it, through `envoy-infra roles generation`, with neither the store nor the role service up.
 
 - A lease keeps a singleton loop to one holder but does not stop a late write of a holder that lost it.
-  Some of Dispatch's loops check for such a write, because it does harm there: the merge window, delivery and CI reconciles, the check states settler, and the Legion state and delivery event intakes.
+  Some of Dispatch's loops check for such a write, because it does harm there: the merge window, delivery, CI and reference excerpt reconciles, the check states settler, and the Legion state and delivery event intakes.
   A holder of one of their leases or holds advances its generation (`duty_lease_generations`) before its first write, and each write of these loops that would do harm late goes through the fenced calls of `internal/dispatch/duty`, which check the generation in the write's own transaction.
   A write made through the pool alone lands after the lease is lost, and nothing reports it.
   The check compares generations, never how fresh the fact is, since a guard on freshness needs its own rule for each kind of write and misses some of them.
@@ -682,6 +684,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Other leased writes can run without such a check.
   Write there only what does no harm when it lands late: a claim, a compare-and-set, or a value that the next pass reads again.
   The search items worker takes its lease for one transaction (`duty.TryTransactionLease`), so none of its writes lands late.
+
+- A reader that pulls from JetStream takes only the messages that its own consumer delivered, and answers no other (`natsconn.OwnDeliveries`).
+  A server that serves the pull across accounts can, very rarely, put another consumer's message on its inbox, and an acknowledgement would take that message from its right reader.
+  The one exception is the daemon's scoped read (`packages/daemon/internal/intake/scoped_read.go`): its probe acknowledges nothing, and it fails that one read on a message of another consumer.
+  Nor may a header of a stored message end such a reader or make it publish.
+  nats.go's `NextMsg` and `Fetch` take an empty stored message with `Status: 503` for the server's answer, and `Fetch` takes one with `Status: 100` for a heartbeat and publishes to the subject that its `Nats-Consumer-Stalled` header names, so a reader takes its messages from its inbox as they come (`bus.PullOwn`, `bus.SessionPull`).
+  nats.go's `Consume` ends after a message with a `Nats-Pin-Id` header, so the daemon's readers go on with a new handle of the consumer then, and only then.
 
 - The auth service ends each login it admits after at most 15 minutes, so that a withdrawn right does not outlive it, and a connection it ends publishes and receives nothing until it is back.
   So Dispatch, the listener, the intake receiver and the daemon redial as `natsconn.PromptReconnect` says: at once, and then after waits that grow to 2 seconds.

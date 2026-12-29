@@ -65,9 +65,9 @@ func closeFactsRow(t *testing.T, ctx context.Context, pool *store.Pool, repo str
 func describeCloseHeads(heads []AttributedHead) []string {
 	described := make([]string, len(heads))
 	for index, head := range heads {
-		described[index] = fmt.Sprintf("%s#%d %s ref=%s base=%s merge=%s open=%t inRepo=%t linked=%s pull=%s rule=%d rank=%d whole=%s checked=%s event=%s merged=%s",
+		described[index] = fmt.Sprintf("%s#%d %s ref=%s base=%s merge=%s open=%t inRepo=%t linked=%s pull=%s rule=%d rank=%d whole=%s asks=%d checked=%s event=%s merged=%s",
 			head.Repo, head.Number, head.HeadSHA, head.HeadRef, head.BaseRef, head.MergeCommitSHA, head.Open, head.InRepo,
-			head.LinkedRepo, head.PullRepo, head.AttributionRule, head.MergeRank, head.CIReadWholeSHA,
+			head.LinkedRepo, head.PullRepo, head.AttributionRule, head.MergeRank, head.CIReadWholeSHA, head.CIReadWholeAsks,
 			describeFoldTime(head.CheckedAt), describeFoldTime(head.EventAt), describeFoldTime(head.MergedAt))
 	}
 	return described
@@ -306,7 +306,6 @@ func closeFactHold(facts CloseFacts, repo, commit, merge string) (HoldAnswer, bo
 	return answer, true
 }
 
-// If this test fails because it is brittle, delete it.
 func TestReadCloseFactsAnswersEachKeyAsItsOneKeyReadDoes(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -317,6 +316,10 @@ func TestReadCloseFactsAnswersEachKeyAsItsOneKeyReadDoes(t *testing.T) {
 	closeFactsRow(t, ctx, pool, deliveryRepo, 13, closeFactsClosed, "legion/closed", "main", "closed", "", "", false)
 	closeFactsRow(t, ctx, pool, "acme/tools", 5, closeFactsToolsHead, "legion/tools", "main", "merged", "", closeFactsToolsMrg, true)
 	closeFactsRow(t, ctx, pool, gadgetsRepo, 7, closeFactsGadget, "legion/gadgets", "main", "merged", "", closeFactsGadgetMrg, true)
+	if _, err := pool.Exec(ctx, `update pull_request_heads set ci_read_whole_sha = head_sha, ci_read_whole_asks = 7
+		where repo = $1 and number = 11`, deliveryRepo); err != nil {
+		t.Fatal(err)
+	}
 	for _, landing := range []struct {
 		number                    int
 		head, branch, base, merge string

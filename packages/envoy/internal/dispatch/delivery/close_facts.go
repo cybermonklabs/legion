@@ -418,7 +418,7 @@ var (
 )
 
 const closeHeadsCTE = `close_heads ("Repo", "Number", "HeadSHA", "HeadRef", "BaseRef", "MergeCommitSHA", "Open", "CheckedAt", "EventAt",
-			"LinkedRepo", "PullRepo", "MergedAt", "AttributionRule", "MergeRank", "InRepo", "CIReadWholeSHA") as (
+			"LinkedRepo", "PullRepo", "MergedAt", "AttributionRule", "MergeRank", "InRepo", "CIReadWholeSHA", "CIReadWholeAsks") as (
 			`
 
 var closeLinkedCTE = `close_linked as (

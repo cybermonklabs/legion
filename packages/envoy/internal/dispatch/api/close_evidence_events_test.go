@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestAVerifiedCloseDefersItsAttributionMoveUntilOrdinaryRefresh(t *testing.T) {
@@ -260,8 +263,10 @@ const closeEvidenceHead = "5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f"
 
 type closeEvidenceRig struct {
 	verifiedCloseRig
-	repo, other string
-	answer      *[]byte
+	repo, other     string
+	answer          *[]byte
+	pullAnswer      *atomic.Pointer[http.HandlerFunc]
+	discoveryAnswer *atomic.Pointer[http.HandlerFunc]
 }
 
 func newCloseEvidenceRig(t *testing.T, project, stored, fetched string, parent, moves, needed bool, branchChecks ...string) closeEvidenceRig {
@@ -273,10 +278,15 @@ func newCloseEvidenceRig(t *testing.T, project, stored, fetched string, parent, 
 	var armed atomic.Bool
 	var pullBody []byte
 	var answer []byte
+	var pullAnswer, discoveryAnswer atomic.Pointer[http.HandlerFunc]
 	routes := []gitHubRoute{{
 		pattern: "GET /repos/{owner}/{repo}/commits/{sha}/pulls",
 		handler: func(w http.ResponseWriter, r *http.Request) {
 			if armed.Load() && r.PathValue("sha") == closeEvidenceHead {
+				if handler := discoveryAnswer.Load(); handler != nil {
+					(*handler)(w, r)
+					return
+				}
 				_, _ = w.Write(answer)
 				return
 			}
@@ -289,6 +299,10 @@ func newCloseEvidenceRig(t *testing.T, project, stored, fetched string, parent, 
 				http.NotFound(w, r)
 				return
 			}
+			if handler := pullAnswer.Load(); handler != nil {
+				(*handler)(w, r)
+				return
+			}
 			_, _ = w.Write(pullBody)
 		},
 	}, closeCommitList}
@@ -298,7 +312,10 @@ func newCloseEvidenceRig(t *testing.T, project, stored, fetched string, parent, 
 				testRepositoryIDOf(closeRepo), closeRepo, parityParentRepo)
 		}})
 	}
-	rig := closeEvidenceRig{verifiedCloseRig: newCloseRig(t, project, routes...), repo: repo}
+	rig := closeEvidenceRig{
+		verifiedCloseRig: newCloseRig(t, project, routes...), repo: repo,
+		pullAnswer: &pullAnswer, discoveryAnswer: &discoveryAnswer,
+	}
 	checks := checkStatesBlock("k1", ciCheckOrdinary, "The command exits successfully.")
 	for _, check := range branchChecks {
 		checks += "\n" + checkStatesBlock(check, ciCheckOrdinary+` when="default_branch"`, "The merge is on the default branch.")
@@ -345,7 +362,7 @@ func newCloseEvidenceRig(t *testing.T, project, stored, fetched string, parent, 
 			values ($1, 91, $2, 'legion/work', 'main', $3, $4, 'title_body', true, nullif($5::text, ''),
 				'2026-11-20T10:15:08Z', now(), $6, $7)
 		`, repo, nearHeadCommit, stored, storedIssue, readVia, repositoryID, pullID)
-		if err := delivery.MarkPullRequestHeadChecked(t.Context(), rig.database.Pool, repo, 91, time.Now()); err != nil {
+		if err := delivery.MarkPullRequestHeadChecked(t.Context(), rig.database.Pool, repo, 91, 0, time.Now()); err != nil {
 			t.Fatalf("settle the stored pull request: %v", err)
 		}
 	}
@@ -636,11 +653,21 @@ func closeEvidenceTimerPass(t *testing.T, rig closeEvidenceRig) {
 func closeEvidenceWithoutReadTime(t *testing.T, rig closeEvidenceRig) string {
 	t.Helper()
 	var row string
-	if err := rig.database.Pool.QueryRow(t.Context(), `select (to_jsonb(h) - 'checked_at')::text
+	if err := rig.database.Pool.QueryRow(t.Context(), `select (to_jsonb(h) - 'checked_at' - 'unread_marks')::text
 		from pull_request_heads h where repo = $1 and number = 91`, rig.repo).Scan(&row); err != nil {
 		t.Fatal(err)
 	}
 	return row
+}
+
+func closeEvidenceMarksMade(t *testing.T, rig closeEvidenceRig) int64 {
+	t.Helper()
+	var made int64
+	if err := rig.database.Pool.QueryRow(t.Context(), `select case when is_called then last_value else 0 end
+		from pull_request_unread_marks`).Scan(&made); err != nil {
+		t.Fatal(err)
+	}
+	return made
 }
 
 func TestAVerifiedCloseRefusesAStoredOpenPullBeforeItsTimerRecovery(t *testing.T) {
@@ -664,22 +691,53 @@ func TestAVerifiedCloseRefusesAStoredOpenPullBeforeItsTimerRecovery(t *testing.T
 			expected, otherRevision := rig.revision(t), readMarkedIssueState(t, rig.database, rig.other).lastSeq
 			discovery := "/repos/" + closeRepo + "/commits/" + closeEvidenceHead + "/pulls"
 			for range 2 {
+				began := closeEvidenceMarksMade(t, rig)
+				entered, release := make(chan struct{}), make(chan struct{})
+				letGo := sync.OnceFunc(func() { close(release) })
+				t.Cleanup(letGo)
+				var first sync.Once
+				handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					first.Do(func() {
+						close(entered)
+						<-release
+					})
+					w.WriteHeader(http.StatusNotFound)
+				})
+				rig.pullAnswer.Store(&handler)
+				done := make(chan error, 1)
+				go func() {
+					done <- rig.served.deps.Attributor.RefreshPullRequestHead(t.Context(), rig.database.Pool,
+						rig.served.deps.resultsGitHub(), rig.served.deps.Events, nil, rig.repo, 91, time.Now())
+				}()
+				testwait.Receive(t, "the older refresh at GitHub", entered)
 				fetched := closeRequestGets(rig.github, discovery)
 				refused := wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), expected),
 					apicode.ClosePullRequestOpen, rig.repo+"#91")
 				if refused.Reason != rig.issue+" stays open: its pull requests "+rig.repo+"#91 are still open." {
 					t.Fatalf("the refusal changed main's reason: %q", refused.Reason)
 				}
-				if after := closeEvidenceWithoutReadTime(t, rig); after != before {
-					t.Fatalf("refusal changed evidence:\nbefore %s\nafter %s", before, after)
+				marked := closeEvidenceMarksMade(t, rig)
+				letGo()
+				if err := testwait.Receive(t, "the older refresh after the refusal mark", done); err != nil {
+					t.Fatalf("the older refresh: %v", err)
 				}
-				if got := closeRequestGets(rig.github, discovery) - fetched; got != 1 {
-					t.Fatalf("the refusal fetched its discovery %d times, want once", got)
+				rig.pullAnswer.Store(nil)
+				if after := closeEvidenceMarksMade(t, rig); after != marked {
+					t.Fatalf("the older refresh replaced mark %d with %d", marked, after)
 				}
 				if got := countRows(t, rig.database, `select count(*) from pull_request_heads
 					where repo = $1 and number = 91 and state = 'open' and attribution_complete
 					and checked_at is null and issue_key = $2`, rig.repo, rig.issue); got != 1 {
 					t.Fatalf("the refusal retained %d complete open unread blockers, want one", got)
+				}
+				if marked <= began {
+					t.Fatalf("the refusal left mark %d after read boundary %d, want a newer mark even on the second refusal", marked, began)
+				}
+				if after := closeEvidenceWithoutReadTime(t, rig); after != before {
+					t.Fatalf("refusal changed evidence:\nbefore %s\nafter %s", before, after)
+				}
+				if got := closeRequestGets(rig.github, discovery) - fetched; got != 1 {
+					t.Fatalf("the refusal fetched its discovery %d times, want once", got)
 				}
 				for issue, revision := range map[string]int{rig.issue: expected, rig.other: otherRevision} {
 					if got := readMarkedIssueState(t, rig.database, issue).lastSeq; got != revision {
@@ -722,6 +780,91 @@ func TestAVerifiedCloseRefusesAStoredOpenPullBeforeItsTimerRecovery(t *testing.T
 			wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
 		})
 	}
+}
+
+func TestAVerifiedCloseKeepsANeededAnswerUnreadWhenMarkedDuringItsRead(t *testing.T) {
+	t.Parallel()
+	rig := newCloseEvidenceRig(t, "VCUA", "open", "merged", false, true, true)
+	seedExec(t, rig.database, "the fully read donor credit", `update pull_request_heads
+		set base_sha = $2, base_sha_head = head_sha, base_sha_unordered = false, read_inputs_digest = 'fully-read'
+		where repo = $1 and number = 91`, rig.repo, headCommit)
+	before := closeEvidenceWithoutReadTime(t, rig)
+	expected, otherRevision := rig.revision(t), readMarkedIssueState(t, rig.database, rig.other).lastSeq
+	began := closeEvidenceMarksMade(t, rig)
+	discovery := "/repos/" + closeRepo + "/commits/" + closeEvidenceHead + "/pulls"
+	discovered := closeRequestGets(rig.github, discovery)
+	entered, release := make(chan struct{}), make(chan struct{})
+	letGo := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(letGo)
+	var first sync.Once
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		first.Do(func() {
+			close(entered)
+			<-release
+		})
+		_, _ = w.Write(*rig.answer)
+	})
+	rig.discoveryAnswer.Store(&handler)
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- rig.close(t, rig.daemon, uuid.NewString(), expected) }()
+	testwait.Receive(t, "the verified close's needed discovery at GitHub", entered)
+	if err := rig.served.deps.Attributor.LeaveLinkedHeadsUnread(t.Context(), rig.database.Pool,
+		[]string{"https://github.com/" + rig.repo + "/pull/91"}); err != nil {
+		t.Fatal(err)
+	}
+	during := closeEvidenceMarksMade(t, rig)
+	if during <= began {
+		t.Fatalf("the mark during the GitHub read is %d, want newer than %d", during, began)
+	}
+	letGo()
+	wantCloseError(t, testwait.Receive(t, "the close whose needed answer was marked", done), apicode.IssueChecksChanged)
+	rig.discoveryAnswer.Store(nil)
+	if after := closeEvidenceWithoutReadTime(t, rig); after != before {
+		t.Fatalf("the marked close changed donor evidence:\nbefore %s\nafter %s", before, after)
+	}
+	if marked := closeEvidenceMarksMade(t, rig); marked <= during {
+		t.Fatalf("deferring an already-unread needed answer left mark %d, want newer than %d", marked, during)
+	}
+	if err := delivery.MarkPullRequestHeadChecked(t.Context(), rig.database.Pool, rig.repo, 91, during, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := countRows(t, rig.database, `select count(*) from pull_request_heads
+		where repo = $1 and number = 91 and state = 'open' and issue_key = $2
+			and attribution_complete and checked_at is null`, rig.repo, rig.other); got != 1 {
+		t.Fatalf("the older read left %d complete unread donor rows, want one", got)
+	}
+	for issue, revision := range map[string]int{rig.issue: expected, rig.other: otherRevision} {
+		if got := readMarkedIssueState(t, rig.database, issue).lastSeq; got != revision {
+			t.Fatalf("the marked close changed %s's revision from %d to %d", issue, revision, got)
+		}
+		if got := rig.eventCount(t, issue, delivery.AttributionEventType) + rig.eventCount(t, issue, delivery.FinalizedEventType); got != 0 {
+			t.Fatalf("the marked close wrote %d evidence events on %s, want none", got, issue)
+		}
+	}
+	if rig.status(t) == "done" || rig.closeRecords(t) != 0 || rig.served.commitPulls.Completions() != 0 ||
+		rig.served.commitPulls.Refuses(closeRepo, closeEvidenceHead, rig.served.resultsNow()) {
+		t.Fatal("the unaccepted answer closed the issue, recorded a close, or completed or retained its discovery claim")
+	}
+	if got := closeRequestGets(rig.github, discovery) - discovered; got != 1 {
+		t.Fatalf("the marked close fetched its needed answer %d times, want once", got)
+	}
+	fetched := closeRequestGets(rig.github, "/repos/"+rig.repo+"/pulls/91")
+	closeEvidenceTimerPass(t, rig)
+	if got := closeRequestGets(rig.github, "/repos/"+rig.repo+"/pulls/91") - fetched; got != 1 {
+		t.Fatalf("the recovery timer made %d fresh authenticated pull reads, want one", got)
+	}
+	if got := countRows(t, rig.database, `select count(*) from pull_request_heads
+		where repo = $1 and number = 91 and state = 'merged' and issue_key = $2
+			and head_sha = $3 and attribution_complete and checked_at is not null`,
+		rig.repo, rig.issue, closeEvidenceHead); got != 1 {
+		t.Fatalf("the healthy read stored %d checked needed merged facts, want one", got)
+	}
+	for _, issue := range []string{rig.issue, rig.other} {
+		if got := rig.eventCount(t, issue, delivery.AttributionEventType); got != 1 {
+			t.Fatalf("the healthy read wrote %d attribution events on %s, want one", got, issue)
+		}
+	}
+	wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
 }
 
 func TestARefusalMarkLeavesAConcurrentlyClosedRowChecked(t *testing.T) {
@@ -1134,8 +1277,8 @@ func TestANeededHeldAncestryAnswerIsStoredWithoutAnotherComparison(t *testing.T)
 			live := &liveFacts{server: rig.served, readOnly: true}
 			read := &closeCheckRead{
 				authorize: func(context.Context) error { return nil },
-				copies: closeCopies{holds: map[[3]string]delivery.HoldAnswer{pair: delivery.Holds}},
-				run: &closeRun{live: live},
+				copies:    closeCopies{holds: map[[3]string]delivery.HoldAnswer{pair: delivery.Holds}},
+				run:       &closeRun{live: live},
 			}
 			before := len(rig.github.Requests())
 			misses := closeMisses{holds: []delivery.CloseHoldQuery{{Repo: pair[0], Commit: pair[1], Merge: pair[2]}}}

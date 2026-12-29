@@ -138,11 +138,11 @@ func TestHeadEvidenceCreditsAnUnfencedAbsentHeadExactlyOnce(t *testing.T) {
 func TestHeadEvidenceDefersEveryFencedCreditEndpointUntilRefresh(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name                  string
-		from, to              int
-		fenced                []int
+		name                   string
+		from, to               int
+		fenced                 []int
 		absent, delivery, held bool
-		incomplete            bool
+		incomplete             bool
 	}{
 		{name: "from", from: 94, to: 95, fenced: []int{94}, delivery: true},
 		{name: "to", from: 94, to: 95, fenced: []int{95}},
@@ -202,9 +202,43 @@ func TestHeadEvidenceDefersEveryFencedCreditEndpointUntilRefresh(t *testing.T) {
 			broker := events.NewBroker()
 			published, cancel := broker.Subscribe()
 			defer cancel()
-			for range 2 {
+			evidence := func() string {
+				var row string
+				if err := pool.QueryRow(ctx, `select (to_jsonb(h) - 'checked_at' - 'unread_marks')::text
+					from pull_request_heads h where repo = $1 and number = $2`, old.Repo, old.Number).Scan(&row); err != nil {
+					t.Fatal(err)
+				}
+				return row
+			}
+			var preserved string
+			if !tc.absent {
+				preserved = evidence()
+			}
+			for attempt := range 2 {
+				began, err := unreadMarksMade(ctx, pool)
+				if err != nil {
+					t.Fatal(err)
+				}
 				if accepted, err := StoreHeadEvidence(ctx, pool, broker, CommitPulls{Heads: []PullRequestHead{proposed}}, fenced); err != nil || accepted != 0 {
 					t.Fatalf("fenced evidence = %d, %v; want zero accepted rows", accepted, err)
+				}
+				var mark int64
+				if err := pool.QueryRow(ctx, `select unread_marks from pull_request_heads where repo = $1 and number = $2`,
+					old.Repo, old.Number).Scan(&mark); err != nil || mark <= began {
+					t.Fatalf("deferral %d left mark %d after read boundary %d, %v; want a newer mark even when already unread", attempt+1, mark, began, err)
+				}
+				if err := MarkPullRequestHeadChecked(ctx, pool, old.Repo, old.Number, began, checked); err != nil {
+					t.Fatal(err)
+				}
+				row, found := readParentRow(t, ctx, pool, old.Repo, old.Number)
+				if !found || row.checkedAt != nil {
+					t.Fatalf("a read before deferral %d consumed its mark: %+v, found %t", attempt+1, row, found)
+				}
+				if tc.absent && attempt == 0 {
+					preserved = evidence()
+				}
+				if got := evidence(); got != preserved {
+					t.Fatalf("deferral %d changed protected evidence:\nbefore %s\nafter %s", attempt+1, preserved, got)
 				}
 			}
 			var effects int

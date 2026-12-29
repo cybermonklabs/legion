@@ -1268,7 +1268,6 @@ func TestTheCloseReadsEachCheckAtItsComparedHead(t *testing.T) {
 	closeCheckStatus(t, database, issue, "done", true)
 }
 
-
 func closeCheckHoldDiscovery(t *testing.T, handler http.Handler, served *server, issue, repo, sha string) func() {
 	t.Helper()
 	entered, release := make(chan struct{}), make(chan struct{})

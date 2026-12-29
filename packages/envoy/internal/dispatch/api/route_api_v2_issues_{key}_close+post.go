@@ -30,7 +30,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"The same request's fixed-commit ancestry answer may confirm without a stored row; a stored ancestry answer takes precedence, and a changed or vanished observed row makes that attempt stale. " +
 			"A needed answer affecting a stored closed pull request uses the ordinary eventful writer before the close transaction. " +
 			"The caller's expected_revision is unchanged, so events that move it give CLOSE_REVISION_STALE. " +
-			"When a refusal uses a stored open pull request whose fetched state or credit changed, Dispatch clears only checked_at while the row remains open. " +
+			"When a refusal uses a stored open pull request whose fetched state or credit changed, Dispatch marks the pull request to be read from GitHub again while the row remains open and credited to this issue. " +
 			"That mark changes no credit or issue revision and creates no event. The scheduled refresh applies the answer with its ordinary events. " +
 			"Under the lock, Dispatch answers already_closed for a done issue, then checks the rules in order. " +
 			"A changed revision gives CLOSE_REVISION_STALE. An open child gives CLOSE_CHILD_OPEN. An open attributed pull request " +

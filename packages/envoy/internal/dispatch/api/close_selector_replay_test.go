@@ -103,7 +103,7 @@ func TestAClosePreservesAFrozenRefusalAtAnExistingPullRequestNumber(t *testing.T
 	for _, path := range closeRequestPaths {
 		for _, row := range []struct {
 			name, state, sha string
-			changes         bool
+			changes          bool
 		}{
 			{name: "different_head", state: "open", sha: passed},
 			{name: "different_state", state: "closed", sha: headCommit},

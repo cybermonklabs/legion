@@ -38,14 +38,18 @@ body: |-
   A verified close skips evidence writes when storage already passes every check.
   Needed open or merged evidence records ordinary attribution events outside the
   protected issues. A move touching a protected issue or dropped alias preserves
-  the stored row's state, credit and attribution completeness, clearing only
-  checked_at for ordinary eventful refresh and accepting no evidence.
+  the stored row's state, credit, attribution completeness, input digest and other
+  evidence. It clears checked_at, takes a fresh unread_marks value for ordinary
+  eventful refresh, and accepts no evidence.
   Needed answers affecting a stored closed row use the ordinary eventful writer
   before the close commits, while keeping the caller's original expected revision.
   The verified POST returns main's named blockers before any stored-proof fill.
-  A held answer changing an open blocker's state or credit clears only checked_at
-  while it remains open, keeping the blocker and revision until the timer writes
-  the answer and its events.
+  A held answer changing an open blocker's state or credit clears checked_at and
+  takes a fresh unread_marks value while it remains open and credited to that
+  issue, keeping the blocker and other evidence until the timer writes the answer
+  and its events. Both marks advance on already-unread rows, so an older GitHub
+  read cannot consume the newer refresh obligation. Neither mark creates an event,
+  changes a revision or completes a discovery claim.
   Recovered process default branches replace failed or unseen request answers
   without another GitHub read, preserving read-only spelling and freshness.
 time: 2026-12-27T09:55:00Z
