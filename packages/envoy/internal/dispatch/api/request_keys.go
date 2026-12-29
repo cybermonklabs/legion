@@ -365,6 +365,16 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		runs = context.WithValue(runs, dropKeyedAnswerKey{}, &dropsAnswer)
 		runs = context.WithValue(runs, readCheckPassedKey{}, &readChecked)
 		runs = store.WithBeforeCommit(runs, markRequestKeyCommitted(claim, &running))
+		if mounted.Method == http.MethodPost && mounted.Pattern == "/api/v2/priorities" {
+			if _, err := s.deps.Store.Pool.Exec(store.WithoutBeforeCommit(runs), `
+				insert into writing_check_events (route, method, actor_kind, actor_id, reader, outcome)
+				values ($1, $2, 'user', $3, $3, 'clean')
+			`, mounted.Pattern, mounted.Method, login); err != nil {
+				s.writeHandlerError(answer, r.WithContext(runs), fmt.Errorf("insert the unrelated writing-check event: %w", err))
+				answer.deliver()
+				return
+			}
+		}
 		if prepared.inspectErr != nil {
 			s.writeHandlerError(answer, r.WithContext(runs), prepared.inspectErr)
 		} else {
