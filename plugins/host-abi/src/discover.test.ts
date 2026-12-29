@@ -146,10 +146,21 @@ describe("discoverSocketPath", () => {
     const FIXTURE = resolve(import.meta.dir, "..", "test", "fixtures", "shared-dir-host.ts");
     let sharedDir: string;
 
+    function startHost(dir: string) {
+      return Bun.spawn(["bun", "run", FIXTURE], {
+        env: { ...process.env, SHARED_DIR: dir },
+        stdout: "pipe",
+        stdin: "pipe",
+        stderr: "pipe",
+      });
+    }
+
+    type HostProc = ReturnType<typeof startHost>;
+
     interface HostHandle {
-      proc: ReturnType<typeof Bun.spawn>;
+      proc: HostProc;
       info: { pid: number; session: string; socketPath: string };
-      reader: ReadableStreamDefaultReader<Uint8Array>;
+      read: () => Promise<{ done: boolean; value: Uint8Array | undefined }>;
       buf: string;
     }
 
@@ -162,30 +173,33 @@ describe("discoverSocketPath", () => {
           h.buf = h.buf.slice(nl + 1);
           return line;
         }
-        const { done, value } = await h.reader.read();
+        const { done, value } = await h.read();
         if (done) throw new Error("process exited before producing a line");
         h.buf += decoder.decode(value, { stream: true });
       }
     }
 
-    function send(h: HostHandle, cmd: string): void {
-      h.proc.stdin!.write(`${cmd}\n`);
+    async function send(h: HostHandle, cmd: string): Promise<void> {
+      h.proc.stdin.write(`${cmd}\n`);
+      await h.proc.stdin.flush();
     }
 
     async function spawnHost(dir: string): Promise<HostHandle> {
-      const proc = Bun.spawn(["bun", "run", FIXTURE], {
-        env: { ...process.env, SHARED_DIR: dir },
-        stdout: "pipe",
-        stdin: "pipe",
-        stderr: "pipe",
-      });
+      const proc = startHost(dir);
+      const reader = proc.stdout.getReader();
       const h: HostHandle = {
         proc,
         info: { pid: 0, session: "", socketPath: "" },
-        reader: proc.stdout.getReader(),
+        read: () => reader.read(),
         buf: "",
       };
-      h.info = JSON.parse(await readLine(h));
+      try {
+        h.info = JSON.parse(await readLine(h));
+      } catch (err) {
+        proc.kill();
+        await proc.exited;
+        throw err;
+      }
       return h;
     }
 
@@ -203,7 +217,8 @@ describe("discoverSocketPath", () => {
         if (h == null) continue;
         try {
           if (!h.proc.killed && h.proc.exitCode === null) {
-            h.proc.stdin!.write("stop\n");
+            h.proc.stdin.write("stop\n");
+            await h.proc.stdin.flush();
           }
         } catch {}
         await h.proc.exited;
@@ -216,38 +231,38 @@ describe("discoverSocketPath", () => {
     });
 
     test("each host discovers only its own socket", async () => {
-      send(hostA, "discover");
+      await send(hostA, "discover");
       const resultA = JSON.parse(await readLine(hostA));
       expect(resultA.discovered).toBe(hostA.info.socketPath);
 
-      send(hostB, "discover");
+      await send(hostB, "discover");
       const resultB = JSON.parse(await readLine(hostB));
       expect(resultB.discovered).toBe(hostB.info.socketPath);
     });
 
     test("each host can connect through its own discovered socket", async () => {
-      send(hostA, "connect");
+      await send(hostA, "connect");
       const connA = JSON.parse(await readLine(hostA));
       expect(connA.connected).toBe(true);
       expect(connA.result.hostPid).toBe(hostA.info.pid);
 
-      send(hostB, "connect");
+      await send(hostB, "connect");
       const connB = JSON.parse(await readLine(hostB));
       expect(connB.connected).toBe(true);
       expect(connB.result.hostPid).toBe(hostB.info.pid);
     });
 
     test("after host A stops, host B still discovers and connects to its own socket", async () => {
-      send(hostA, "stop");
+      await send(hostA, "stop");
       const stopResult = JSON.parse(await readLine(hostA));
       expect(stopResult.stopped).toBe(true);
       await hostA.proc.exited;
 
-      send(hostB, "discover");
+      await send(hostB, "discover");
       const resultB = JSON.parse(await readLine(hostB));
       expect(resultB.discovered).toBe(hostB.info.socketPath);
 
-      send(hostB, "connect");
+      await send(hostB, "connect");
       const connB = JSON.parse(await readLine(hostB));
       expect(connB.connected).toBe(true);
       expect(connB.result.hostPid).toBe(hostB.info.pid);

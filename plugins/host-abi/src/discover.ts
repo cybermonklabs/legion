@@ -14,13 +14,6 @@ function parsePointerPid(filename: string): number | undefined {
   return Number(pidStr);
 }
 
-/**
- * Find the validated pointer file for the ancestor host in a single directory.
- *
- * Scans `dir` for `host-abi.<pid>.pointer` files with a canonical PID that is
- * an ancestor of this process, then checks that the pointer's content names a
- * live Unix domain socket. Returns the pointer file path, not the socket path.
- */
 export async function findHostAbiPointerFile(dir: string): Promise<string | undefined> {
   let entries: string[];
   try {
