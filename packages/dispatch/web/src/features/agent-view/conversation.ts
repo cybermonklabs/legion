@@ -483,13 +483,27 @@ export const AGENT_IMAGES_PART = "agent-images";
 export interface AgentImagesData {
   readonly images: readonly AgentStreamImage[];
   readonly omitted?: number;
+  readonly row: string;
 }
 
-function shownImages(images: unknown, imagesOmitted: unknown): AgentImagesData | undefined {
+function shownImages(
+  images: unknown,
+  imagesOmitted: unknown,
+  row: string
+): AgentImagesData | undefined {
   const listed = images === undefined ? [] : readAgentStreamImages(images);
   const omitted = readAgentStreamImagesOmitted(imagesOmitted);
   if (listed === undefined || (listed.length === 0 && omitted === undefined)) return undefined;
-  return { images: listed, ...(omitted !== undefined && { omitted }) };
+  return { images: listed, ...(omitted !== undefined && { omitted }), row };
+}
+
+function drawnImages(message: AgentStreamMessage): AgentImagesData | undefined {
+  const listed = shownImages(message.images, message.imagesOmitted, message.id);
+  const placeholders = placeholdersOf(listed);
+  const throughDispatch = typeof message.dispatchMessageId === "string";
+  return throughDispatch && placeholders > 0 && placeholders === deliveredPictures(message)
+    ? undefined
+    : listed;
 }
 
 function placeholdersOf(data: AgentImagesData | undefined): number {
@@ -607,7 +621,7 @@ function eventParts(message: AgentStreamMessage): ThreadPart[] | undefined {
       }
     }
   }
-  const listed = shownImages(message.images, message.imagesOmitted);
+  const listed = drawnImages(message);
   const placeholders = placeholdersOf(listed);
   const shownData =
     placeholders === 0 ? data : { ...data, body: withoutPlaceholderLines(data.body, placeholders) };
@@ -621,12 +635,9 @@ function threadParts(
   message: AgentStreamMessage,
   results: AgentConversation["results"]
 ): ThreadPart[] {
-  const listed = shownImages(message.images, message.imagesOmitted);
+  const listed = shownImages(message.images, message.imagesOmitted, message.id);
   const placeholders = placeholdersOf(listed);
-  const images =
-    message.role === "user" && placeholders > 0 && placeholders === deliveredPictures(message)
-      ? undefined
-      : listed;
+  const images = message.role === "user" ? drawnImages(message) : listed;
   const hidden = lastPlaceholders(
     message.parts.map((part) => (part.type === "text" ? part.text : undefined)),
     placeholders
@@ -638,7 +649,7 @@ function threadParts(
     if (message.role !== "assistant") return [];
     if (part.type === "reasoning") return [{ text: part.text, type: "reasoning" as const }];
     const result = results[part.toolCallId];
-    const resultImages = shownImages(result?.images, result?.imagesOmitted);
+    const resultImages = shownImages(result?.images, result?.imagesOmitted, part.toolCallId);
     const call: ToolThreadPart = {
       argsText: part.argsText,
       isError: result?.isError ?? false,
