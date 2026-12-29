@@ -1,6 +1,7 @@
 package markcheck
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -44,6 +45,8 @@ func begin(t *testing.T, change ...func(*world)) *rigCase {
 	return c
 }
 
+// describe prints what each part has come to, after every case. It never fails one: a case can end without a server or
+// a store.
 func (c *rigCase) describe() {
 	c.t.Logf("ages: %+v", c.ages)
 	for name, p := range map[string]*process{"the read service": c.reads.process, "fan-out": c.fanout.process, "the role service": c.roles.process} {
@@ -57,10 +60,9 @@ func (c *rigCase) describe() {
 		c.t.Logf("the owner failed with:\n%s", c.owner.failures())
 		for _, session := range c.owner.book.sessions() {
 			entry := c.owner.book.see(session)
-			standing, mark := c.standing(c.owner.owner, session)
-			c.t.Logf("%s: %s under %s, wants %t, froze on %s and %s, started for %q; its mark %v %+v, fan-out answered %s, the role service %s",
-				session, entry.State, entry.MarkID, entry.wants, entry.Mail.Data, entry.Roles.Data, entry.whys, standing, mark,
-				c.answerIn(fanoutStore, native.MailKey, session), c.answerIn(rolesStore, native.RolesKey, session))
+			c.t.Logf("%s: %s under %s, wants %t, froze on %s and %s, started for %q; its mark %s, fan-out answered %s, the role service %s",
+				session, entry.State, entry.MarkID, entry.wants, entry.Mail.Data, entry.Roles.Data, entry.whys, c.valueOf(marksStore, native.MarkKey, session),
+				c.valueOf(fanoutStore, native.MailKey, session), c.valueOf(rolesStore, native.RolesKey, session))
 		}
 	}
 }
@@ -197,13 +199,17 @@ func (c *rigCase) mail(owner, session string) *native.Answer {
 	return &answer
 }
 
-func (c *rigCase) answerIn(store string, keyOf func(owner, session string) (string, error), session string) string {
-	ctx, cancel := c.context()
+func (c *rigCase) valueOf(store string, keyOf func(owner, session string) (string, error), session string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	name, err := keyOf(c.owner.owner, session)
-	require.NoError(c.t, err)
+	if err != nil {
+		return err.Error()
+	}
 	stored, err := bus.LastValue(ctx, c.api, store, key{store, name}.subject(), "markcheck")
-	require.NoError(c.t, err)
+	if err != nil {
+		return err.Error()
+	}
 	return string(stored.Data)
 }
 
@@ -235,6 +241,26 @@ func (c *rigCase) changesRecord(session string, change func(*record)) {
 	change(&stored)
 	_, err = write(ctx, c.admin, recordKey(session), stored, revision)
 	require.NoError(c.t, err)
+}
+
+// renews has the read service write the list of session again, as it does before the log drops it.
+func (c *rigCase) renews(session string) {
+	c.t.Helper()
+	c.changesRecord(session, func(stored *record) { stored.Written = time.Now().Add(-c.ages.renew) })
+	ctx, cancel := c.context()
+	defer cancel()
+	require.NoError(c.t, c.reads.keeps(ctx, session))
+}
+
+// restates writes the list of session again with other projects, as after a change of what its token may see.
+func (c *rigCase) restates(session string, projects ...string) {
+	c.t.Helper()
+	ctx, cancel := c.context()
+	defer cancel()
+	entry, err := lastList(ctx, c.api, session)
+	require.NoError(c.t, err)
+	entry.Projects = projects
+	require.NoError(c.t, c.reads.log(ctx, session, entry))
 }
 
 func (c *rigCase) moves(session, serves string) {

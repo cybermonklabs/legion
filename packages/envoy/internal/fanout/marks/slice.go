@@ -5,14 +5,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"slices"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/marks"
 	"github.com/sjawhar/envoy/marks/markstore"
 )
 
-// ErrChanged is wrapped by the error of a write of Slice whose key is no longer at the revision that it
-// names.
+// ErrChanged is wrapped by the error of Slice.Write where the key is no longer at the revision that it names.
 var ErrChanged = errors.New("the key has changed since it was read")
 
 // Stores are the stores under which a slice copies, each by its identity: the mailbox, the log, and the
@@ -47,6 +46,11 @@ type List struct {
 	IsMove bool
 }
 
+func (l List) equal(other List) bool {
+	return l.IsStated == other.IsStated && l.IsEnded == other.IsEnded && l.IsMove == other.IsMove && l.Owner == other.Owner &&
+		l.Log == other.Log && slices.Equal(l.Projects, other.Projects)
+}
+
 // Record is what the read service has stored of a session.
 type Record struct {
 	// IsMissing is true where there is none. The read service writes one with each list, so a session
@@ -79,19 +83,29 @@ type Name struct {
 	Owner, Session string
 }
 
-// Slice is what Marks reads and writes of the slice of fan-out that calls it. Marks calls it beside the
-// slice's own goroutine, and from several goroutines at once. The methods without a context answer from
-// memory.
+// Slice is what Marks reads and writes of the slice of fan-out that calls it.
+//
+// Marks calls it from several goroutines at once, and under no lock of its own. So a slice may hold its own lock while
+// it calls NewestRose, ListChanged, Progressed or Started. The methods without a context answer from memory, and never
+// wait for a call to NATS. Each call with a context has a deadline. A slice that gets no answer returns the error and
+// tries nothing again by itself: Marks does, within a second.
+//
+// A slice that loses its partition ends the context of Run, and waits until Run has returned before it forgets its
+// state. A write that is under way then can land later. It is harmless, by the condition on its revision and by the
+// comparison of the next owner.
 type Slice interface {
 	// Stores are the present stores. The slice knows them before it calls Marks.Started.
 	Stores() Stores
 	// Passed reports whether the slice has read the log up to end, and has copied for session all that
-	// came before it. A loss turns it false again until the slice has caught up.
+	// came before it. A loss turns it false again until the slice has caught up. Newest and List show what a message
+	// has changed before Passed covers it, else an agent could be frozen over a copy that nobody has compared.
 	Passed(session string, end Position) bool
 	// Newest is the number of the session's newest copy, 0 for none. It is false after a start and after a
 	// loss until the slice has read the mailbox's numbers again.
 	Newest(session string) (uint64, bool)
-	// List is the last entry on the subject of the session's list that the slice has read.
+	// List is the last entry on the subject of the session's list that the slice has read. It is the zero List once the
+	// log's first number has passed that entry's, which the slice sees within a minute, and stands again with the next
+	// entry: the next owner of the slice would find no list.
 	List(session string) List
 
 	// LogEnd is the last message of the log, at its leader.
@@ -100,19 +114,16 @@ type Slice interface {
 	FirstHeld(ctx context.Context) (marks.Copy, error)
 	// LastOfList is the last entry on the subject of the session's list, at the log's leader.
 	LastOfList(ctx context.Context, session string) (List, error)
-	// Answered are the marks to which the slice holds an answer or projects, at its leader.
-	Answered(ctx context.Context) ([]Name, error)
-	// Answer is the stored answer to the owner's mark on session, at its leader, by the guard for a
-	// missing key.
-	Answer(ctx context.Context, owner, session string) (markstore.Value, error)
-	// Projects is the stored projects beside that answer, read in the same way.
-	Projects(ctx context.Context, owner, session string) (markstore.Value, error)
-	// WriteAnswer stores answer, and WriteProjects projects. Each is one message on the condition that its key is at
-	// revision, 0 for a missing one, else ErrChanged. At revision 0 the slice asks the guard again right before it
-	// writes (bus.CreateIfAbsent), and a value that it finds is ErrChanged: a server can take a key that it lists and
-	// cannot read for a missing one. That the slice still has this owner is no condition: a former owner's answer can
-	// land before the present one's, whose own write is then refused, and it looks again. A nil value removes the key
-	// by a delete marker that goes after an hour, and never comes with revision 0.
-	WriteAnswer(ctx context.Context, owner, session string, answer *native.Answer, revision uint64) error
-	WriteProjects(ctx context.Context, owner, session string, projects *native.Projects, revision uint64) error
+	// Stored is what fan-out's bucket holds under key, at its leader, by the guard for a missing key. A key that the
+	// leader lists and does not return is bus.ErrUnreadableSubject, never ErrChanged.
+	Stored(ctx context.Context, key string) (markstore.Value, error)
+	// Write stores data under key on the condition that the key is at revision, 0 for a missing one, else ErrChanged. At
+	// revision 0 it asks the guard again right before it writes (bus.CreateIfAbsent), and a value that it finds is
+	// ErrChanged: a server can take a key that it lists and cannot read for a missing one. Nil data removes the key by a
+	// delete marker that goes after an hour, and never comes with revision 0.
+	//
+	// A write that is refused or gets no answer can still land. Marks reads the key again before it decides anew, so a
+	// write of its own that landed after all counts as written. That the slice still has this owner is no condition: a
+	// former owner's answer can land before the present one's, whose own write is then refused, and it looks again.
+	Write(ctx context.Context, key string, data []byte, revision uint64) error
 }

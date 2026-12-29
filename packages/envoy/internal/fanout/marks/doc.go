@@ -5,9 +5,18 @@
 // Marks answers the marks of the sessions that one slice copies for, and reaches the slice only through
 // Slice. Each event only makes a mark due, and Run works on those beside the slice: a store of marks
 // without a leader holds up no copy. It works on several marks side by side, since a message to a topic can
-// make many due at once.
+// make many due at once, and a call that gets no answer then holds back one mark alone.
 // A mark that a copy wakes goes before all others: a start of the slice makes every mark due, and working on
 // those takes seconds.
+//
+// A Watch follows the store of marks for all slices of a process, and has each of them compare its marks once a
+// minute. That finds what no event tells: a list that has left the log by its age, an answer that the servers have
+// lost, and one that a former owner of the slice has written late.
+//
+// # While the store of marks is silent
+//
+// The slice's own "nothing waits" then counts as a mark that stands, and is judged as every other: it says that an
+// agent may be frozen. So mail wakes that agent all the same. A new mark gets no answer until the store speaks.
 //
 // # The order of the reads
 //
@@ -24,7 +33,8 @@
 // and it looks again. So no late answer stands over waiting mail, and the slice needs no batch.
 //
 // The projects are a message of their own before the answer, also at a removal. No agent is frozen before its
-// projects are shown.
+// projects are shown. They follow the session's list for as long as the mark stands, so a session that leaves a project
+// is no longer shown to those who see that project alone.
 //
 // # What counts as waiting
 //

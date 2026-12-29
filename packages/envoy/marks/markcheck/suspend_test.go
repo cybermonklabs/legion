@@ -224,6 +224,15 @@ func TestSuspend5ASuspendedAgentKeepsItsListAndHearsOfWhatWasLost(t *testing.T) 
 	require.Zero(t, nothing.heardOfGaps())
 }
 
+func TestSuspend5AListThatLeavesTheLogWakesItsAgent(t *testing.T) {
+	t.Parallel()
+	c := begin(t, func(w *world) { w.ages.log, w.comparesEachMinute = 4*time.Second, true })
+	a := c.agent("a1", statement{topics: []string{"news"}})
+	c.owns(a)
+	c.freezes("a1")
+	testwait.Eventually(t, "the agent is started, since the next owner of its slice would know no list of it", func() bool { return a.begun() == 1 })
+}
+
 func TestSuspend6AFullStoreRefusesAMarkAndAnEndAndNoWake(t *testing.T) {
 	t.Parallel()
 	c := begin(t, func(w *world) { w.marksLimit, w.ages.giveUp = 64<<10, 3*time.Second })
@@ -308,8 +317,11 @@ func TestSuspend8AHeldSliceAndAReplacedSessionThatWakes(t *testing.T) {
 	c.publishes(directPrefix+"b1", "later")
 	c.copied("a1")
 	c.copied("b1")
-	passed, _ := c.hold("fanout-1 has passed the list of b1 in slice 0")
+	passed, _ := c.hold("fanout-1 has passed the list of a1 in slice 0")
+	c.hold("fanout-1 writes waits")
 	former.set(func(a *agent) { a.isAway = true })
+	c.mailGoes("b1", "a1")
+	c.renews("a1")
 	passed()
 	c.fanout.ends()
 	require.True(t, next.frozen())
@@ -436,4 +448,40 @@ func TestSuspend12TwoProcessesOfAnOwnerReadSideBySide(t *testing.T) {
 	testwait.Eventually(t, "the agent has the message", func() bool { return first.has("now") })
 	require.True(t, second.frozen())
 	require.GreaterOrEqual(t, other.gaps.Load(), int64(3), "owner-2 looked at marks that its reader had not brought")
+}
+
+func TestWakeOneSlowSessionHoldsNoOtherBack(t *testing.T) {
+	t.Parallel()
+	c := begin(t)
+	slow, other := c.agent("a1", statement{}), c.agent("a2", statement{})
+	c.owns(slow, other)
+	c.freezes("a2")
+	reached, release := c.hold("fanout-1 writes none")
+	c.owner.suspends("a1")
+	reached()
+	c.publishes(directPrefix+"a2", "now")
+	testwait.Eventually(t, "the other agent has its message while the slow one is held", func() bool { return other.has("now") })
+	release()
+	c.freezesAtLast("a1")
+}
+
+func TestWakeNoMarkIsTriedWithoutAPauseWhileItsStoreIsGone(t *testing.T) {
+	t.Parallel()
+	c := begin(t)
+	c.owns(c.agent("a1", statement{topics: []string{"news"}}))
+	c.copied("a1")
+	reached, release := c.hold("fanout-1 copies in slice 0")
+	c.publishes(topicPrefix+"news", "from before the mark")
+	reached()
+	c.owner.suspends("a1")
+	c.stands("a1")
+	c.counts(1)
+	require.NoError(t, c.js.DeleteStream(testwait.Context(t), marksStore))
+	release()
+	c.copied("a1")
+	asked := c.fanout.asked.Load()
+	time.Sleep(time.Second)
+	rounds := c.fanout.asked.Load() - asked
+	t.Logf("fan-out asked %d times for the answer to one mark in a second", rounds)
+	require.Less(t, rounds, int64(10), "the mark is tried once a second")
 }

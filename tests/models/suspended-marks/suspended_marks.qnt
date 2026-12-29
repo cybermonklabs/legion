@@ -413,7 +413,8 @@ module suspended_marks {
     else if (op.at == 3) {
       val verdict = judgeMail(x, op)
       if (verdict != "ended" and (x.passed < op.serial or x.newest.get(op.s) < 0)) x
-      else go(x, f, { ...op, verdict: verdict, newest: x.newest.get(op.s), gen: x.lists.get(op.s).gen })
+      else sees(go(x, f, { ...op, verdict: verdict, newest: x.newest.get(op.s), gen: x.lists.get(op.s).gen }),
+        "markEndsBeforeTheLogIsRead", verdict == "ended" and x.passed < op.serial)
     } else if (op.verdict == "ended") {
       if (op.mark.rev == x.marks.get(op.s).rev)
         drop(breaks(putEnded(x, op.s, op.mark, "session"), "lateEndHarmless", op.gen != op.mark.gen), f)
@@ -984,5 +985,6 @@ module suspended_marks {
   observation lostAll = w.seen.contains("lostAll")
   observation roleTakenAfterOwnerGone = w.seen.contains("roleTakenAfterOwnerGone")
   observation listEndsInOutage = w.seen.contains("listEndsInOutage")
+  observation markEndsBeforeTheLogIsRead = w.seen.contains("markEndsBeforeTheLogIsRead")
   observation secondAgentMarked = w.marks.get("a").st == "stands" and w.marks.get("a").gen == 2
 }

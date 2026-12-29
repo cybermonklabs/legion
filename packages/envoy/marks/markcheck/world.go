@@ -369,6 +369,12 @@ func (h *holds) add(t *testing.T, point string, isForEach bool) (reached, releas
 	return reached, func() { held.once.Do(func() { close(held.released) }) }
 }
 
+// stops is pass for a call with a deadline of its own, which a process that stands still does not notice.
+func (h *holds) stops(p *process, point string) (isHeld bool, err error) {
+	isHeld = h.has(point)
+	return isHeld, h.pass(p.running, point)
+}
+
 func (h *holds) pass(ctx context.Context, point string) error {
 	h.mu.Lock()
 	held := h.at[point]
@@ -389,9 +395,10 @@ func (h *holds) pass(ctx context.Context, point string) error {
 }
 
 type process struct {
-	stop context.CancelFunc
-	done chan struct{}
-	turn sync.Mutex
+	running context.Context
+	stop    context.CancelFunc
+	done    chan struct{}
+	turn    sync.Mutex
 
 	mu     sync.Mutex
 	failed map[string]int
@@ -400,7 +407,7 @@ type process struct {
 // runs starts a loop of the product. It tells failed of each failure.
 func (w *world) runs(loop func(ctx context.Context, failed func(error))) *process {
 	ctx, stop := context.WithCancel(context.Background())
-	p := &process{stop: stop, done: make(chan struct{}), failed: map[string]int{}}
+	p := &process{running: ctx, stop: stop, done: make(chan struct{}), failed: map[string]int{}}
 	go func() {
 		defer close(p.done)
 		loop(ctx, p.fails)
@@ -411,7 +418,7 @@ func (w *world) runs(loop func(ctx context.Context, failed func(error))) *proces
 
 func (w *world) start(every time.Duration, step func(context.Context) error) *process {
 	ctx, stop := context.WithCancel(context.Background())
-	p := &process{stop: stop, done: make(chan struct{}), failed: map[string]int{}}
+	p := &process{running: ctx, stop: stop, done: make(chan struct{}), failed: map[string]int{}}
 	go func() {
 		defer close(p.done)
 		for ctx.Err() == nil {

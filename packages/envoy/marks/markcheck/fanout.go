@@ -45,6 +45,8 @@ type listEntry struct {
 	LeadsTo string `json:"leads_to"`
 	// First is the number of the first writing in an entry that is written again for its age. lastList fills it in.
 	First uint64 `json:"first"`
+	// number is the entry's own.
+	number uint64
 }
 
 type fanout struct {
@@ -71,9 +73,12 @@ func (w *world) startFanout(name string, indexes ...int) *fanout {
 	require.NoError(w.t, err)
 	f.js, err = jetstream.New(f.conn)
 	require.NoError(w.t, err)
-	f.watch = fanoutmarks.NewWatch(f.store, bothOwners, time.Now)
+	f.watch = fanoutmarks.NewWatch(f.store, f, bothOwners, time.Now)
 	f.watch.Register(f.served)
-	f.watch.AskEvery = w.ages.pass
+	f.watch.AskEvery, f.watch.CompareEvery = w.ages.pass, time.Hour
+	if w.comparesEachMinute {
+		f.watch.CompareEvery = w.ages.minute
+	}
 	f.process = w.runs(f.watch.Run)
 	for _, index := range indexes {
 		f.takesOver(index)
@@ -113,9 +118,6 @@ func (f *fanout) takesOver(index int) {
 	}
 	f.watch.Attach(s.marks, func(session string) bool { return sliceOf(session) == index })
 	f.runs = append(f.runs, f.w.runs(s.marks.Run))
-	if f.w.comparesEachMinute {
-		f.runs = append(f.runs, f.w.start(f.w.ages.minute, func(context.Context) error { s.marks.Minute(); return nil }))
-	}
 }
 
 type slice struct {
@@ -131,6 +133,7 @@ type slice struct {
 	savedAt time.Time
 	lists   map[string]listEntry
 	newest  map[string]uint64
+	first   uint64
 	isKnown bool
 	isLost  bool
 }
@@ -281,6 +284,7 @@ func lastList(ctx context.Context, api bus.JetStreamAPI, session string) (entry 
 	if entry.First == 0 {
 		entry.First = stored.Seq
 	}
+	entry.number = stored.Seq
 	return entry, err
 }
 
@@ -333,6 +337,7 @@ func (s *slice) copyNext(ctx context.Context) (bool, error) {
 		if err != nil {
 			return false, err
 		}
+		entry.number = next.Seq
 		s.mu.Lock()
 		s.lists[session] = entry
 		s.mu.Unlock()
@@ -365,7 +370,11 @@ func (s *slice) boundsOfLog(ctx context.Context) (first, last uint64, err error)
 	if err != nil {
 		return 0, 0, err
 	}
-	return log.CachedInfo().State.FirstSeq, log.CachedInfo().State.LastSeq, nil
+	state := log.CachedInfo().State
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.first = state.FirstSeq
+	return state.FirstSeq, state.LastSeq, nil
 }
 
 func (s *slice) tellsOfTheGap(ctx context.Context, first uint64) error {
@@ -493,6 +502,9 @@ func (s *slice) Newest(session string) (uint64, bool) {
 func (s *slice) List(session string) fanoutmarks.List {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.lists[session].number < s.first {
+		return fanoutmarks.List{}
+	}
 	return listOf(s.lists[session])
 }
 
@@ -527,74 +539,44 @@ func (s *slice) LastOfList(ctx context.Context, session string) (fanoutmarks.Lis
 	return listOf(entry), err
 }
 
-func (s *slice) Answered(ctx context.Context) ([]fanoutmarks.Name, error) {
+// Answered serves every slice of the process.
+func (f *fanout) Answered(ctx context.Context) ([]native.MarkKeyName, error) {
 	prefix := key{fanoutStore, ""}.subject()
-	var names []fanoutmarks.Name
+	var names []native.MarkKeyName
 	for _, kind := range []string{native.MarkKindMail, native.MarkKindProjects} {
-		subjects, err := bus.ListSubjects(ctx, s.api, fanoutStore, prefix+kind+".*.*")
+		subjects, err := bus.ListSubjects(ctx, f.api, fanoutStore, prefix+kind+".*.*")
 		if err != nil {
 			return nil, err
 		}
 		for _, subject := range subjects {
-			if name, ok := native.ParseMarkKey(strings.TrimPrefix(subject, prefix)); ok && sliceOf(name.Session) == s.index {
-				names = append(names, fanoutmarks.Name{Owner: name.Owner, Session: name.Session})
+			if name, ok := native.ParseMarkKey(strings.TrimPrefix(subject, prefix)); ok {
+				names = append(names, name)
 			}
 		}
 	}
 	return names, nil
 }
 
-func (s *slice) Answer(ctx context.Context, owner, session string) (markstore.Value, error) {
+func (s *slice) Stored(ctx context.Context, name string) (markstore.Value, error) {
 	s.asked.Add(1)
-	name, err := native.MailKey(owner, session)
-	if err != nil {
-		return markstore.Value{}, err
-	}
 	stored, err := bus.LastValue(ctx, s.api, fanoutStore, key{fanoutStore, name}.subject(), s.name)
 	return markstore.Value{Data: stored.Data, Revision: stored.Seq}, err
 }
 
-func (s *slice) Projects(ctx context.Context, owner, session string) (markstore.Value, error) {
-	name, err := native.ProjectsKey(owner, session)
-	if err != nil {
-		return markstore.Value{}, err
-	}
-	stored, err := bus.LastValue(ctx, s.api, fanoutStore, key{fanoutStore, name}.subject(), s.name)
-	return markstore.Value{Data: stored.Data, Revision: stored.Seq}, err
-}
-
-func (s *slice) WriteAnswer(ctx context.Context, owner, session string, answer *native.Answer, revision uint64) error {
-	name, err := native.MailKey(owner, session)
-	if err != nil {
-		return err
-	}
-	state, data := "removed", []byte(nil)
-	if answer != nil {
-		state = answer.State
-		if data, err = native.EncodeAnswer(*answer); err != nil {
+// Write can be held between the guard and the message, where the message's own condition is all that protects the key.
+// It stands for a process that stands still: its message is sent at its release, however long that takes.
+func (s *slice) Write(ctx context.Context, name string, data []byte, revision uint64) error {
+	step := "removes " + name
+	switch at, _ := native.ParseMarkKey(name); {
+	case at.Kind == native.MarkKindProjects:
+		step = "writes projects"
+	case data != nil:
+		answer, err := native.DecodeAnswer(data)
+		if err != nil {
 			return err
 		}
+		step = "writes " + answer.State
 	}
-	return s.puts(ctx, "writes "+state, name, data, revision)
-}
-
-func (s *slice) WriteProjects(ctx context.Context, owner, session string, projects *native.Projects, revision uint64) error {
-	name, err := native.ProjectsKey(owner, session)
-	if err != nil {
-		return err
-	}
-	var data []byte
-	if projects != nil {
-		if data, err = native.EncodeProjects(*projects); err != nil {
-			return err
-		}
-	}
-	return s.puts(ctx, "writes projects", name, data, revision)
-}
-
-// puts can be held at step between the guard and the message, where the message's own condition is all that protects
-// the key.
-func (s *slice) puts(ctx context.Context, step, name string, data []byte, revision uint64) error {
 	subject := key{fanoutStore, name}.subject()
 	message := nats.NewMsg(subject)
 	if message.Data = data; data == nil {
@@ -602,8 +584,14 @@ func (s *slice) puts(ctx context.Context, step, name string, data []byte, revisi
 		message.Header.Set(jetstream.MsgTTLHeader, "1h")
 	}
 	write := func(ctx context.Context, revision uint64) (*jetstream.PubAck, error) {
-		if err := s.w.holds.pass(ctx, s.name+" "+step); err != nil {
+		isHeld, err := s.w.holds.stops(s.process, s.name+" "+step)
+		if err != nil {
 			return nil, err
+		}
+		if isHeld {
+			late, cancel := s.w.context()
+			defer cancel()
+			ctx = late
 		}
 		return s.js.PublishMsg(ctx, message, jetstream.WithExpectLastSequencePerSubject(revision))
 	}

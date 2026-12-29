@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // Measure is what the marks of a slice are like at one moment. A time is zero where there is none.
@@ -14,7 +13,8 @@ type Measure struct {
 	// Standing is how many marks stand, and Oldest when the oldest of them was set.
 	Standing int
 	Oldest   time.Time
-	// WaitsSince is since when mail has waited for the marked session for which it waits longest.
+	// WaitsSince is since when mail has waited for the marked session for which it waits longest. A mark that cannot be
+	// read counts too: its agent may be frozen.
 	WaitsSince time.Time
 }
 
@@ -25,14 +25,11 @@ func (m *Marks) Measure() Measure {
 	var all Measure
 	for _, of := range m.sessions {
 		for _, known := range of {
-			if !known.stands {
-				continue
+			if known.stands {
+				all.Standing++
+				all.Oldest = earlier(all.Oldest, known.at)
 			}
-			all.Standing++
-			all.Oldest = earlier(all.Oldest, known.at)
-			if known.answer.State == native.AnswerStateWaits {
-				all.WaitsSince = earlier(all.WaitsSince, known.answer.Since)
-			}
+			all.WaitsSince = earlier(all.WaitsSince, known.waitsSince)
 		}
 	}
 	return all
@@ -40,13 +37,13 @@ func (m *Marks) Measure() Measure {
 
 // Register serves the marks of every slice of the process on registry. Each series but the owners' is
 // there from the start, and 0 where no mark stands or no mail waits: a missing one says that fan-out does
-// not report.
+// not report. The owners' is there for as long as the process can read the store of marks.
 func (w *Watch) Register(registry *metrics.Registry) {
 	registry.NewGaugeFunc("envoy_marks_standing", "The marks that stand on the sessions of suspended agents",
 		func() int64 { return int64(w.measure().Standing) })
 	registry.NewFloatGaugeFunc("envoy_marks_oldest_seconds", "How long the oldest mark that stands has stood, 0 for none",
 		func() float64 { return w.since(w.measure().Oldest) })
-	registry.NewFloatGaugeFunc("envoy_marks_mail_waits_seconds", "The longest that mail has waited for a session under a mark that stands, 0 for none",
+	registry.NewFloatGaugeFunc("envoy_marks_mail_waits_seconds", "The longest that mail has waited for a session under a mark, 0 for none",
 		func() float64 { return w.since(w.measure().WaitsSince) })
 	registry.NewGaugeSetFunc("envoy_marks_owner_incomplete", "1 for each owner of ENVOY_MARK_OWNERS whose complete key does not name the present store of marks, 0 for each other",
 		func() []metrics.GaugeSample { return w.incompleteOwners() })

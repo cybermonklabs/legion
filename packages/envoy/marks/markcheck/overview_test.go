@@ -71,6 +71,7 @@ func TestOverview(t *testing.T) {
 			for session, projects := range live {
 				mark, shown, isKnown := c.shown(ownerA, session)
 				require.True(t, isKnown, session)
+				require.ElementsMatch(t, projects, shown, session)
 				require.Equal(t, v.sees(projects), v.sees(shown), session)
 				require.Equal(t, "title of "+session, mark.Title)
 				require.Equal(t, "host", mark.Host)
@@ -111,14 +112,34 @@ func TestOverview(t *testing.T) {
 		require.NoError(t, err)
 		reader, err := markstore.NewOwner(mine, ownerA)
 		require.NoError(t, err)
-		brought := map[string]string{}
+		brought := map[native.MarkKeyName]struct{}{}
 		for looks := []markstore.Look{{}}; len(looks) > 0; {
 			looks, err = reader.Changes(testwait.Context(t), native.MarkKindMail, time.Second)
 			require.NoError(t, err)
 			for _, look := range looks {
-				brought[look.Key.Session] = look.Key.Kind
+				brought[look.Key] = struct{}{}
 			}
 		}
-		require.Equal(t, map[string]string{"a1": native.MarkKindMail, "a2": native.MarkKindMail, "a3": native.MarkKindMail}, brought)
+		want := map[native.MarkKeyName]struct{}{}
+		for session := range live {
+			want[native.MarkKeyName{Kind: native.MarkKindMail, Owner: ownerA, Session: session}] = struct{}{}
+		}
+		require.Equal(t, want, brought, "the reader brings no key of the projects")
 	})
+}
+
+func TestOverviewASessionThatLosesAProjectIsNoLongerShownByIt(t *testing.T) {
+	t.Parallel()
+	c := begin(t)
+	a := c.agent("a1", statement{projects: []string{"ALPHA", "BETA"}})
+	c.owns(a)
+	c.freezes("a1")
+	_, shown, _ := c.shown(ownerA, "a1")
+	require.ElementsMatch(t, []string{"ALPHA", "BETA"}, shown)
+	c.restates("a1", "BETA")
+	testwait.Eventually(t, "who sees ALPHA alone sees the session no longer", func() bool {
+		_, shown, isKnown := c.shown(ownerA, "a1")
+		return isKnown && slices.Equal(shown, []string{"BETA"})
+	})
+	require.True(t, a.frozen())
 }
