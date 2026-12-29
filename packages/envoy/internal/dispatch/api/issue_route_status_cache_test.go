@@ -1673,3 +1673,33 @@ func TestAFetchAheadIsStoredAsSentAtTheClockItsReadSaw(t *testing.T) {
 		})
 	}
 }
+
+func TestAStateReadTakesTheNewestAnswerTheProcessHolds(t *testing.T) {
+	t.Parallel()
+	roster := &fakeRoster{}
+	roster.set("ses-sre", "sre")
+	_, _, served := cachedRouteStatusServer(t, roster)
+	served.rosters.ttl = pastTheRun
+	seedStoredAnswer(t, served, -time.Second)
+	refuseRosterStores(t, served)
+	held := served.sendRouteRoster(t.Context())
+	if got := stateReach(t, served); got != "live ses-sre" {
+		t.Fatalf("the state read behind the held one answered %s, want the listener's live ses-sre", got)
+	}
+	awaitRosterStorage(t, served)
+	execAll(t, served.deps.Store.Pool, "store listener answers again", `drop trigger refuse_roster_store on route_roster`)
+	newest := databaseNow(t, served.deps.Store.Pool)
+	if _, stored := served.storeRouteRoster(t.Context(), newest, buildRouteRoster([]envoy.Session{
+		{SessionID: "ses-new", Title: "worker", Roles: []string{"sre"}, State: envoy.StateLive},
+	})); !stored {
+		t.Fatal("the store refused the newer answer, want it stored beside the older unstored one")
+	}
+	got, err := held.finish(t.Context(), served, false)
+	if err != nil || sreReach(got) != "live ses-new" || !got.sent.Equal(newest) {
+		t.Errorf("the held state read answered %s sent at %s (%v), want the newest answer's live ses-new, sent at %s", sreReach(got), got.sent, err, newest)
+	}
+	awaitRosterStorage(t, served)
+	if calls := roster.lookups.Load(); calls != 1 {
+		t.Errorf("the listener saw %d calls, want the first state read's 1", calls)
+	}
+}
