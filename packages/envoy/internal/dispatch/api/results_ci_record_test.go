@@ -161,6 +161,11 @@ func TestAHeadWhoseRecordLacksANeededSuiteReadsUnread(t *testing.T) {
 func deliverListenerCIRuns(t *testing.T, rig *listenerCIRig, repo string, number int, sha string, runs []map[string]any, workflows ...ciWorkflowRun) {
 	t.Helper()
 	recordListenerCIRuns(t, rig, repo, number, sha, runs)
+	deliverListenerCISuites(t, rig, repo, number, sha, runs, workflows...)
+}
+
+func deliverListenerCISuites(t *testing.T, rig *listenerCIRig, repo string, number int, sha string, runs []map[string]any, workflows ...ciWorkflowRun) {
+	t.Helper()
 	folded := map[int64]bool{}
 	for _, run := range workflows {
 		foldListenerCIWorkflowRun(t, rig, repo, number, sha, run)
@@ -179,7 +184,16 @@ func deliverListenerCIRuns(t *testing.T, rig *listenerCIRig, repo string, number
 
 func recordListenerCIRuns(t *testing.T, rig *listenerCIRig, repo string, number int, sha string, runs []map[string]any) {
 	t.Helper()
+	for _, observation := range listenerCIObservations(repo, number, sha, runs) {
+		if _, err := rig.store.Record(testnats.Context(t), observation); err != nil {
+			t.Fatalf("record %s#%d's check run %d: %v", repo, number, observation.CheckRunID, err)
+		}
+	}
+}
+
+func listenerCIObservations(repo string, number int, sha string, runs []map[string]any) []contracts.CIObservation {
 	owner, name, _ := strings.Cut(repo, "/")
+	observations := make([]contracts.CIObservation, 0, len(runs))
 	for _, run := range runs {
 		runName, _ := run["name"].(string)
 		status, _ := run["status"].(string)
@@ -200,10 +214,9 @@ func recordListenerCIRuns(t *testing.T, rig *listenerCIRig, repo string, number 
 		if suite := ciRunSuiteOf(run); suite != 0 {
 			observation.SuiteID = strconv.FormatInt(suite, 10)
 		}
-		if _, err := rig.store.Record(testnats.Context(t), observation); err != nil {
-			t.Fatalf("record %s#%d's check run %d: %v", repo, number, ciRunIDOf(run), err)
-		}
+		observations = append(observations, observation)
 	}
+	return observations
 }
 
 func foldListenerCIWorkflowRun(t *testing.T, rig *listenerCIRig, repo string, number int, sha string, run ciWorkflowRun) {
@@ -607,6 +620,7 @@ func TestTheResultsReadAndTheSettlerGiveOneAnswerInLegacyMode(t *testing.T) {
 	t.Parallel()
 	github := newLegacyEachHeadGitHub()
 	handler, database, _ := resultsLegacyOfHeads(t, map[string]bool{"acme/widgets": true, "acme/entries": true}, github)
+	writer := github.record.writer()
 	issueInRepository(t, handler, "RESOA", "acme/widgets", "One answer")
 	issueInRepository(t, handler, "RESOE", "acme/entries", "One answer under workflows entries")
 	storeOneAnswerMap(t, database)
@@ -621,10 +635,11 @@ func TestTheResultsReadAndTheSettlerGiveOneAnswerInLegacyMode(t *testing.T) {
 			head, number := fmt.Sprintf("%040x", index+1), 100+index
 			writeHead(t, database, row.repo, number, head, "open", key)
 			github.set(row.repo, head, row.runs...)
-			if row.alone {
-				recordListenerCIRuns(t, github.record, row.repo, number, head, row.runs)
-			} else {
-				deliverListenerCIRuns(t, github.record, row.repo, number, head, row.runs, row.workflows...)
+			if _, err := writer.RecordRuns(testnats.Context(t), listenerCIObservations(row.repo, number, head, row.runs)); err != nil {
+				t.Fatalf("record %s#%d's check runs: %v", row.repo, number, err)
+			}
+			if !row.alone {
+				deliverListenerCISuites(t, github.record, row.repo, number, head, row.runs, row.workflows...)
 			}
 
 			check := checkOf(t, readResults(t, handler, key), "c1")
