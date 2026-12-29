@@ -19,7 +19,6 @@ shape_long_log() {
 }
 
 readonly long_override='copy_is_ours() { :; }'
-long_steps=(stop restart restart-2)
 
 shape_long_run() {
   local from=$1 sessions=$2 rebuilds=$3 code=$long_override$'\n'${4:-} step dir window prewarm=""
@@ -41,7 +40,7 @@ shape_long_run() {
   done
   shape_long_log "$sessions" "$rebuilds" "$from" >"$fake/followlog.dispatch-5d9c"
   run_cluster_override "$code" shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" "${production_flags[@]}" --drop-neighbours --prewarm "$prewarm" \
-    --prewarm-duration 1m --prewarm-at 30s --prewarm-past-60 stop --prewarm-past-60-size 3m --prewarm-scope-bytes 10000000000
+    --prewarm-duration 1m --prewarm-at 30s --prewarm-past-60 "${long_steps[0]}" --prewarm-past-60-size 3m --prewarm-scope-bytes 10000000000
 }
 
 job_log_files() {
@@ -65,13 +64,13 @@ job_log_files() {
 }
 
 shape_long_kept() {
-  local sessions=$1 rebuilds=$2 got=$tmp/long-kept report=$tmp/long-report step id file runner=$fake/runner/work/steps next started line name want="clone stop start"
+  local sessions=$1 rebuilds=$2 got=$tmp/long-kept report=$tmp/long-report step id file runner=$fake/runner/work/steps first=${long_steps[0]} next started line name want=clone
   local -a files
   local -A ended=()
   ((RC == 0)) || fail "shape with $sessions prewarm sessions and $rebuilds rebuilds exited $RC: $(cat "$tmp/out")"
-  for id in "${long_steps[@]:1}"; do want+=" restart"; done
+  for id in "${long_steps[@]}"; do case $id in stop) want+=" stop start" ;; *) want+=" restart" ;; esac; done
   [ "$(scratch_verbs | cut -d' ' -f1 | grep -vx set | paste -sd' ')" = "$want delete" ] ||
-    fail "the run did not stop and start its instance, restart it for each later step and delete it: $(scratch_verbs)"
+    fail "the run did not stop and start its instance for the step stop, restart it for each other step and delete it: $(scratch_verbs)"
   job_log_files "$tmp/out" "$got"
   for file in judge-input.json meta.json summary.json graphs-warm.json prewarm-log.txt prewarm-rate.json instance.json run-measured.json run.json verbs.json shape.json \
     related-checks.json kept-lines.json kept-lines.jsonl.gz server-speed.json round-trip-before.json round-trip-after.json network-limit.json; do
@@ -83,10 +82,11 @@ shape_long_kept() {
   for id in "${long_steps[@]}"; do
     step=prewarm-$id
     files=("judge-input-$id.json" "meta-$id.json" "summary-$id.json" "prewarm-log-$id.txt" "prewarm-rate-$id.json" "graphs-warm-$id.json" "prewarm-$id.json" "prewarm-arm-$id.json")
-    [ "$id" != stop ] || files+=("prewarm-end-$id.json")
+    [ "$id" != "$first" ] || files+=("prewarm-end-$id.json")
     case $id in stop) next=${long_steps[1]:+prewarm-${long_steps[1]}} ;; restart) next=prewarm-restart-2 ;; *) next="" ;; esac
-    started=$(wc -l <"$tmp/out")
-    [ -z "$next" ] || started=$(grep -nF -m1 "replay-mix $next: mix " "$tmp/out" | cut -d: -f1)
+    name="shape: index upkeep: "
+    [ -z "$next" ] || name="replay-mix $next: mix "
+    started=$(grep -nF -m1 "$name" "$tmp/out" | cut -d: -f1)
     for file in "${files[@]}"; do
       cmp "$got/$file" "$runner/$step/$file" || fail "the Job's log lacks the restart step $step's $file, or holds other bytes than the runner's"
       ((${ended[$file]:-999999999} < ${started:-0})) || fail "the restart step $step's $file did not go to the Job's log before the step ${next:-of the end} started"
@@ -99,12 +99,12 @@ shape_long_kept() {
     ((${ended[steps/$step/files.json]:-999999999} < ${started:-0})) || fail "the restart step $step's other files did not go to the Job's log before the step ${next:-of the end} started"
     jq -e --argjson s "$sessions" '.session_totals.lines == $s and (.session_reads | length) == $s and .session_totals.read_bytes > 0' "$got/prewarm-rate-$id.json" >/dev/null ||
       fail "prewarm-rate-$id.json does not hold the $sessions sessions with their bytes: $(jq -c .session_totals "$got/prewarm-rate-$id.json")"
-    jq -e --arg id "$id" '.name == $id and ($id != "stop" or .to_prewarm_end.length_s > 0)' "$got/prewarm-$id.json" >/dev/null ||
+    jq -e --arg id "$id" --arg first "$first" '.name == $id and ($id != $first or .to_prewarm_end.length_s > 0)' "$got/prewarm-$id.json" >/dev/null ||
       fail "prewarm-$id.json is not the step's report: $(jq -c '{name, to_prewarm_end}' "$got/prewarm-$id.json")"
   done
-  jq -e --slurpfile r "$got/prewarm-rate-stop.json" '.ended == "prewarm_end" and .bytes_read > 0 and .bytes_read == $r[0].session_totals.read_bytes
-    and .bytes_left == 10000000000 - .bytes_read and .projected_end == null and (has("bytes_missing") | not)' "$got/prewarm-end-stop.json" >/dev/null ||
-    fail "prewarm-end-stop.json does not hold the bytes that prewarm-rate-stop.json totals: $(cat "$got/prewarm-end-stop.json"), $(jq -c .session_totals "$got/prewarm-rate-stop.json")"
+  jq -e --slurpfile r "$got/prewarm-rate-$first.json" '.ended == "prewarm_end" and .bytes_read > 0 and .bytes_read == $r[0].session_totals.read_bytes
+    and .bytes_left == 10000000000 - .bytes_read and .projected_end == null and (has("bytes_missing") | not)' "$got/prewarm-end-$first.json" >/dev/null ||
+    fail "prewarm-end-$first.json does not hold the bytes that prewarm-rate-$first.json totals: $(cat "$got/prewarm-end-$first.json"), $(jq -c .session_totals "$got/prewarm-rate-$first.json")"
   jq -e --argjson n "$rebuilds" --arg ids "${long_steps[*]}" '($ids | split(" ") | map("prewarm-" + .)) as $steps
     | .index_upkeep.in_build == true and (.index_upkeep.started | length) == $n and (.index_upkeep.rebuilds | length) == $n
     and ([.prewarm_steps[].step] == $steps) and all(.prewarm_steps[]; .restart_to_accepting_s > 5 and (has("skipped") | not))
@@ -123,16 +123,21 @@ shape_long_kept() {
     fail "shapes-report does not read the restart steps ${long_steps[*]} and the $rebuilds rebuilds of the run: $(cat "$report/said"); $(jq -c '.shapes[0].runs[0] | {prewarm, upkeep: (.index_upkeep.rebuilds | length)}' "$report/out/shapes.json" 2>/dev/null)"
 }
 
-part_shape_long_prewarm() {
-
-local from=$EPOCHSECONDS record=$fake/runner/work/steps/prewarm-stop/prewarm-rate-stop.json
+shape_long_sessions() {
+local from=$EPOCHSECONDS record
+long_steps=("$@")
+record=$fake/runner/work/steps/prewarm-$1/prewarm-rate-$1.json
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-long-prewarm
 shape_long_run "$from" 360 2
 [ -s "$record" ] && (($(wc -c <"$record") > argument_bytes)) ||
   fail "loadgen prewarm-rate wrote no record over $argument_bytes bytes, the most that one argument takes: $(wc -c <"$record")"
 shape_long_kept 360 2
-pass "a shape run whose restarts each log 360 prewarm sessions, a prewarm-rate record over $argument_bytes bytes, ends after its three restart steps with prewarm-end-stop.json's bytes_read the record's own total, each step's files byte for byte in the Job's log before the next step starts, the run's last files (shape.json, related checks, kept lines, idle readings) too, and shapes-report reads its three restarts"
+pass "a shape run whose restarts each log 360 prewarm sessions, a prewarm-rate record over $argument_bytes bytes, ends after its restart steps ($*) with prewarm-end-$1.json's bytes_read the record's own total, each step's files byte for byte in the Job's log before the next step or the run's last files start, those files (shape.json, related checks, kept lines, idle readings) too, and shapes-report reads each restart"
 }
+
+part_shape_long_prewarm() { shape_long_sessions stop; }
+
+part_shape_long_restarts() { shape_long_sessions restart restart-2; }
 
 part_shape_long_upkeep() {
 
