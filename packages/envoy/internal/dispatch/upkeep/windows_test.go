@@ -272,14 +272,14 @@ func TestTheEmbeddingTriggerLocksOnlyChangedInputs(t *testing.T) {
 	}
 }
 
+// The older shape is seeded before the activation, because embedding_windows_enqueue does not write
+// it once upkeep is active.
 func TestTheOldScanSettlesBlankTextWithoutASlotWhileTheGateIsOff(t *testing.T) {
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%t", marking), func(t *testing.T) {
 			f := openFixture(t, false)
 			if !marking {
 				registerOlder(t, f)
-			} else {
-				exec(t, f.Pool, `update search_upkeep_state set activated_at = now() where id`)
 			}
 			const kind, id = "document_block", "abbbd8bd-aed7-41e1-9c4c-8e098012643a#b1"
 			slot := upkeep.ItemSlot(kind, id)
@@ -298,6 +298,9 @@ func TestTheOldScanSettlesBlankTextWithoutASlotWhileTheGateIsOff(t *testing.T) {
 				where e.kind = $1 and e.id = $2`, kind, id).Scan(&reachable))
 			if !reachable {
 				t.Fatal("the two writers did not leave the blank old shape with a matched queued text")
+			}
+			if marking {
+				exec(t, f.Pool, `update search_upkeep_state set activated_at = now() where id`)
 			}
 			exec(t, f.Pool, `delete from search_upkeep_marks`)
 			tx := begin(t, f, pgx.ReadCommitted)

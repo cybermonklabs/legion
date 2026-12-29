@@ -2,8 +2,8 @@
 
 SEARCH_MEASURE_TEST_DISPATCH_MIGRATE names a built dispatch-migrate, absolute or repository-relative.
 PGBIN selects PostgreSQL's programs. Restore tests create their future schema fixtures in scratch,
-so they also run before those schemas ship. CorpusServerTest separately requires a real switched
-server and its migration tree; it never substitutes the schema fixtures for that server's migrations.
+so they also run before those schemas ship. CorpusServerTest takes no schema fixture: it restores with
+this tree's own migrations and starts this tree's server, which SEARCH_MEASURE_TEST_DISPATCH names.
 """
 
 import gzip
@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -131,6 +132,10 @@ ALTER TABLE public.embeddings
 DROP TABLE public.embedding_issue_sources;
 """
 DEV_MODEL = "dev:hashed-words-v1"
+# The dev embedder gives each word one of 1536 places; these are the places of "issue" and "example".
+DEV_VECTOR = "577:0.70710677 674:0.70710677"
+# A server that does not finish fails its test, and prints its log, inside the target's 60 seconds.
+SERVING_SECONDS = 25
 
 
 def digest(text):
@@ -156,6 +161,8 @@ VECTORS = [
 ]
 WAITING = [queued("b1", NEWER), queued("b3", "The text of a new window"),
            queued("b4", "A new text that no try embeds", dead=True)]
+CURRENT = "Example issue"
+SKEWED = ["issue", "ACME-1", OLDER, digest(OLDER), digest(OLDER), DEV_MODEL, VECTOR, NULL, "ACME", "f", NULL]
 
 
 def write_dump(night, file, *tables):
@@ -569,26 +576,24 @@ class CorpusMembershipRepairTest(CorpusFixture):
 class CorpusServerTest(CorpusFixture):
     def setUp(self):
         self.assertTrue(os.environ.get("SEARCH_MEASURE_TEST_DISPATCH_MIGRATE"),
-                        "set SEARCH_MEASURE_TEST_DISPATCH_MIGRATE to the real build's migration binary")
+                        "set SEARCH_MEASURE_TEST_DISPATCH_MIGRATE to this tree's dispatch-migrate")
         super().setUp()
+        self.enterContext(patch.object(job.copy_coverage, "RETRY_SECONDS", 1 / 8))
+        self.served = self.build("server", mark=True)
+        self.served.update(identity=DEV_MODEL, rows={"DISPATCH_DEV_SIGNIN": "1", "DISPATCH_DEV_EMBEDDER": "1"})
 
     def prepare_migrations(self):
         binary = os.environ.get("SEARCH_MEASURE_TEST_DISPATCH")
-        tree = os.environ.get("SEARCH_MEASURE_TEST_SERVER_TREE")
-        self.assertTrue(binary and tree,
-                        "set SEARCH_MEASURE_TEST_DISPATCH and SEARCH_MEASURE_TEST_SERVER_TREE to a real B build")
+        self.assertTrue(binary, "set SEARCH_MEASURE_TEST_DISPATCH to this tree's envoy-dispatch")
         self.server_binary = (ROOT / binary).resolve()
-        self.restore_tree = (ROOT / tree).resolve()
         self.assertTrue(self.server_binary.is_file(), str(self.server_binary))
-        self.versions = job.build_migration_versions(self.restore_tree)
+        self.restore_tree = ROOT
+        self.versions = job.build_migration_versions(ROOT)
 
-    def test_a_real_switched_server_embeds_restored_waiting_text_and_finishes_the_copy_coverage_stage(self):
-        current = "Example issue"
-        before = ["issue", "ACME-1", OLDER, digest(OLDER), digest(OLDER), DEV_MODEL, VECTOR,
-                  NULL, "ACME", "f", NULL]
-        pending = ["issue", "ACME-1", current, digest(current), NULL, "ACME", "2", "1",
-                   "2026-12-28 10:05:00+00", "f", NULL, "2026-12-28 10:00:00+00"]
-        night = self.night(self.versions, vectors([before]), queue([pending]), record(True))
+    def restore_skewed(self, *, due="2026-12-28 10:05:00+00"):
+        pending = ["issue", "ACME-1", CURRENT, digest(CURRENT), NULL, "ACME", "2", "1", due, "f", NULL,
+                   "2026-12-28 10:00:00+00"]
+        night = self.night(self.versions, vectors([SKEWED]), queue([pending]), record(True))
         write_dump(night, "embedder_active",
                    ("embedder_active", ("one", "identity", "since"),
                     [["t", DEV_MODEL, "2026-12-01 00:00:00+00"]]))
@@ -599,27 +604,57 @@ class CorpusServerTest(CorpusFixture):
         self.assertEqual(self.waiting(run), [pending])
         self.assertEqual(self.coverage(run), (1, 0, 1))
         run.psql("UPDATE public.search_upkeep_state SET marking = true, activated_at = now(), ages_filled_at = now();")
-        build = self.build("switched", mark=True)
-        build.update(identity=DEV_MODEL, rows={"DISPATCH_DEV_SIGNIN": "1", "DISPATCH_DEV_EMBEDDER": "1"})
-        run.prepare_identity(build, None)
+        return run, pending
+
+    def reset_identity(self, run, pending):
+        run.prepare_identity(self.served, None)
+        sentinel = self.served["sentinel_identity"]
+        self.assertEqual(run.psql("SELECT identity FROM public.embedder_active;"), sentinel)
+        self.assertEqual(run.psql("SELECT text_snapshot, embedded_hash, model FROM public.embeddings;"),
+                         f"{OLDER}|{digest(OLDER)}|{sentinel}")
         self.assertEqual(run.psql("SELECT marking, activated_at IS NULL, public.search_upkeep_has_switched()"
                                   " FROM public.search_upkeep_state WHERE id;"), "t|t|t")
         self.assertEqual(self.waiting(run), [pending])
-        directory = run.work / "real-server"
-        directory.mkdir()
+        self.assertEqual(self.coverage(run), (1, 0, 1))
+
+    @contextmanager
+    def serving(self, run):
+        directory = Path(tempfile.mkdtemp(prefix="server-", dir=run.work))
         log = directory / "server.log"
-        run.deadline = time.monotonic() + 120
+        deadline, run.deadline = run.deadline, time.monotonic() + SERVING_SECONDS
         try:
-            url = run.boot(build, directory, self.restore_tree, self.server_binary, log)
-            answer = run.coverage(build, url, log, "before")
-            self.assertEqual(answer["identity"], DEV_MODEL)
-            self.assertEqual({key: answer["total"][key] for key in ("items", "current", "lacking", "failed")},
-                             {"items": 1, "current": 1, "lacking": 0, "failed": 0})
-            self.assertEqual(run.psql("SELECT text_snapshot, content_hash, embedded_hash, model,"
-                                      " embedding IS NOT NULL FROM public.embeddings WHERE kind = 'issue'"
-                                      " AND id = 'ACME-1';"), f"{current}|{digest(current)}|{digest(current)}|{DEV_MODEL}|t")
-            self.assertEqual(self.waiting(run), [])
-            self.assertEqual(run.psql(job.UPKEEP_COVERAGE_READY_SQL), "t")
+            yield run.boot(self.served, directory, self.restore_tree, self.server_binary, log), log
+        except BaseException:
+            if log.exists():
+                print(log.read_text(encoding="utf-8", errors="replace")[-20_000:], file=sys.stderr)
+            raise
+        finally:
+            if run.server is not None:
+                job.stop_child(run.server)
+                run.server = None
+            run.deadline = deadline
+
+    def assert_covered(self, run, url, log, phase):
+        answer = run.coverage(self.served, url, log, phase)
+        self.assertEqual(answer["identity"], DEV_MODEL)
+        embedded = {"items": 1, "current": 1, "lacking": 0, "failed": 0}
+        self.assertEqual(answer["total"], embedded)
+        self.assertEqual(answer["kinds"]["issue"], embedded)
+        self.assertEqual(run.psql("SELECT kind, id, text_snapshot, content_hash, embedded_hash, model"
+                                  " FROM public.embeddings;"),
+                         f"issue|ACME-1|{CURRENT}|{digest(CURRENT)}|{digest(CURRENT)}|{DEV_MODEL}")
+        self.assertEqual(run.psql("SELECT string_agg(place || ':' || value, ' ' ORDER BY place) FROM public.embeddings,"
+                                  " unnest(embedding::real[]) WITH ORDINALITY AS part(value, place) WHERE value <> 0;"),
+                         DEV_VECTOR)
+        self.assertEqual(self.waiting(run), [])
+        self.assertEqual(self.coverage(run), (1, 1, 0))
+        self.assertEqual(run.psql(job.UPKEEP_COVERAGE_READY_SQL), "t")
+
+    def test_a_real_switched_server_embeds_restored_waiting_text_and_finishes_the_copy_coverage_stage(self):
+        run, pending = self.restore_skewed()
+        self.reset_identity(run, pending)
+        with self.serving(run) as (url, log):
+            self.assert_covered(run, url, log, "before")
             self.assertFalse(job.copy_coverage.counts_ended(log))
             reads = []
             with self.assertRaisesRegex(job.copy_coverage.CoverageError, "deadline spent during the coverage wait"):
@@ -628,11 +663,7 @@ class CorpusServerTest(CorpusFixture):
                     DEV_MODEL, run.server.poll, lambda _: None, time.monotonic() + 0.25,
                     counted=lambda: job.copy_coverage.counts_ended(log))
             self.assertEqual(reads, [])
-            self.assertEqual(run.coverage(build, url, log, "after")["total"]["current"], 1)
-        finally:
-            if run.server is not None:
-                job.stop_child(run.server)
-                run.server = None
+            self.assert_covered(run, url, log, "after")
 
 
 if __name__ == "__main__":

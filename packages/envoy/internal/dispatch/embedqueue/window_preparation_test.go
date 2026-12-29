@@ -162,7 +162,7 @@ func TestPreparedWaitingWindowKeepsIncomingCoversThroughActivation(t *testing.T)
 	pendingSince := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 	nextAttempt := pendingSince.Add(time.Hour)
 	wantHash := fmt.Sprintf("%x", sha256.Sum256([]byte(currentText)))
-	writeWindow := seedPreparedWindowDocument(t, database, "WAIT", "Waiting windows", "waiting-notes", "Waiting notes", owner)
+	writeParagraph := seedPreparedWindowDocument(t, database, "WAIT", "Waiting windows", "waiting-notes", "Waiting notes", owner)
 	var beforeSwitch bool
 	if err := database.Pool.QueryRow(ctx, `select public.search_upkeep_kept_triggers_stand()
 		and activated_at is null and not exists (select from search_upkeep_switched)
@@ -171,7 +171,7 @@ func TestPreparedWaitingWindowKeepsIncomingCoversThroughActivation(t *testing.T)
 	}
 	write := func(secondID string) {
 		t.Helper()
-		writeWindow(secondID, "The waiting paragraph.")
+		writeParagraph(secondID, "The waiting paragraph.")
 	}
 	requireStates := func(stage, secondID, state string) {
 		t.Helper()

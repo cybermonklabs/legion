@@ -57,6 +57,23 @@ func openFixture(t *testing.T, dropped bool) *fixture {
 	return f
 }
 
+const beforeUpkeepSwitch = 20261229174720
+
+func openBeforeUpkeepSwitch(t *testing.T) *fixture {
+	t.Helper()
+	key := fmt.Sprintf("this tree's runner through %d (upkeep)", beforeUpkeepSwitch)
+	return &fixture{Store: storetest.OpenFrom(t, key, func(databaseURL string) error {
+		ctx := context.Background()
+		database, err := store.Open(ctx, databaseURL)
+		if err != nil {
+			return fmt.Errorf("open the database before the upkeep switch: %w", err)
+		}
+		storetest.WithBuildDeadline(database)
+		defer database.Pool.Close()
+		return database.MigrateThrough(ctx, beforeUpkeepSwitch)
+	})}
+}
+
 func (f *fixture) api(t *testing.T, configure ...func(*api.DepsInput)) {
 	t.Helper()
 	f.registerAPI(t, configure...)

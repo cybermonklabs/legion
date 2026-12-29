@@ -445,32 +445,17 @@ func TestNoWriteOfTheQueueWritesAVectorRow(t *testing.T) {
 			if !queuedDead || queuedModel != deps.Embedder.Identity() {
 				t.Fatalf("queue dead mark: dead=%t dead_model=%q, want true and %q", queuedDead, queuedModel, deps.Embedder.Identity())
 			}
-			wantUpdates := 0
-			if schema == "expand" {
-				wantUpdates = 1
-			}
+			const wantUpdates = 0
 			var updates, targetUpdates int
 			if err := db.Pool.QueryRow(t.Context(), `select count(*),
 				count(*) filter (where kind = 'issue' and id = 'NOWR-2') from vector_row_updates`).Scan(&updates, &targetUpdates); err != nil {
 				t.Fatal(err)
 			}
 			if updates != wantUpdates || targetUpdates != wantUpdates {
-				t.Fatalf("dead mark wrote %d vector-row versions, %d for its item; want %d for its item only",
-					updates, targetUpdates, wantUpdates)
+				t.Fatalf("dead mark wrote %d vector-row versions, %d for its item; want no vector-row write after the switch",
+					updates, targetUpdates)
 			}
-			if schema == "contract" {
-				assertUnchanged("dead mark")
-			} else {
-				after := vectorVersions(t, db)
-				key := "issue/NOWR-2"
-				if before[key][1] == after[key][1] || len(before) != len(after) || before["issue/NOWR-1"] != after["issue/NOWR-1"] {
-					t.Fatalf("dead mark changed the wrong row versions: before %v, after %v", before, after)
-				}
-				var marked bool
-				if err := db.Pool.QueryRow(t.Context(), `select dead and dead_model=$1 from embeddings where id='NOWR-2'`, deps.Embedder.Identity()).Scan(&marked); err != nil || !marked {
-					t.Fatalf("kept row dead mark: %t, %v", marked, err)
-				}
-			}
+			assertUnchanged("dead mark")
 		})
 	}
 }

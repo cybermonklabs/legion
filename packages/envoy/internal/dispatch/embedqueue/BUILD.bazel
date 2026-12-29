@@ -86,6 +86,7 @@ go_test(
         "pace_test.go",
         "queue_backoff_test.go",
         "queue_test.go",
+        "removal_fence_test.go",
         "sqlstate_sites_test.go",
         "upkeep_recount_schedule_test.go",
         "vector_versions_test.go",

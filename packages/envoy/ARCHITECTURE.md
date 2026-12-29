@@ -187,10 +187,11 @@ The three share one module, which pins their dependency versions, and one image;
 - Remove a route in the release after its last caller stops using it.
   Expand a schema in one release and contract it in a later one, once no running build uses the old shape (see the [store's rolling release guidance](internal/dispatch/store/README.md#rolling-releases)).
 
-- The first completed search-upkeep activation leaves a permanent database record, because clearing temporary activation state for a restored corpus cannot make the older embedding and coverage shape current again.
-  The activation writes its record in the same transaction, and preparation preserves every older upkeep function and its compatibility probe.
-  Restore tooling must preserve queued text and the record before a schema begins recording activation.
-  The window writer is repaired in a separate deployment before any later compatibility-probe replacement, because an invocation already open can retain the preceding function body.
+- The first completed search-upkeep activation leaves a permanent database record (`search_upkeep_switched`), because clearing temporary activation state for a restored corpus cannot make the older embedding and coverage shape current again.
+  The activation writes its record in the same transaction, and no reset removes it.
+  Until the record exists, the older trigger functions maintain the older embedding shape and coverage counts; once it exists they return without that work, so a trigger's presence does not show which shape is current.
+  Restore tooling must preserve queued text and the record, from one consistent source state, before a schema begins recording activation.
+  The window writer is repaired in a separate deployment before the migration that replaces the compatibility probe, because an invocation already open can retain the preceding function body.
   The block-index worker separately repairs inherited window membership after those earlier transactions drain.
   Its database-local singleton records drain, keyset seed position and completion; independent owner debt survives older writers clearing ordinary markers.
   A successful reconstruction and its debt settlement share the owner-locked read-committed transaction.
@@ -198,6 +199,8 @@ The three share one module, which pins their dependency versions, and one image;
   A retired document can retain an older block index, so its readable latest-version windows need not equal that older index; a never-indexed retirement settles without reading document state or rewriting windows.
   Completion requires every seed range and an empty debt table under the seed lock.
   Corpus restore replays the migration for fresh unfinished progress rather than copying completion from another database.
+  An image rollback keeps the newer schema, so the older release must read queued window text and restore current text and covers before it settles a vector.
+  A server transaction that uses an object of the older upkeep first takes the record's table in `row share` mode (`HoldKeptTriggers` and `HoldUpkeepSwitch` in `internal/dispatch/upkeep/gate.go`), so a removal of those objects that takes it in `exclusive` mode waits for that work.
 
 - Dispatch resolves any listener data a write needs before opening the write transaction (`resolveThenLock` in `internal/dispatch/api/envoy_resolve.go`).
   A transaction appending events for several owners takes all their locks with `events.Broker.LockOwners` before its first `Append`, so concurrent writers take locks in the same order.

@@ -202,6 +202,7 @@ func TestATextThatChangesBetweenEmptyAndRealIsSettledThenEmbedded(t *testing.T) 
 	drain(t, deps)
 
 	mustExec(t, database.Pool, `update issues set title = '' where key = 'FLIP-1'`)
+	enqueueIssueFixture(t, database.Pool, "FLIP-1")
 	drain(t, deps)
 	if len(embedder.calls) != 1 {
 		t.Errorf("embedder calls after the title emptied = %q, want only the first title's", embedder.calls)
@@ -212,6 +213,7 @@ func TestATextThatChangesBetweenEmptyAndRealIsSettledThenEmbedded(t *testing.T) 
 	}
 
 	mustExec(t, database.Pool, `update issues set title = 'Real again' where key = 'FLIP-1'`)
+	enqueueIssueFixture(t, database.Pool, "FLIP-1")
 	drain(t, deps)
 	if len(embedder.calls) != 2 || !slices.Equal(embedder.calls[1], []string{"Real again"}) {
 		t.Errorf("embedder calls = %q, want a second call embedding the new title", embedder.calls)
@@ -261,6 +263,7 @@ func TestSettlingDoesNotStoreTheOldHashAfterAWrite(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	mustExec(t, tx, `update issues set title = 'Written meanwhile' where key = 'RACE-1'`)
+	enqueueIssueFixture(t, tx, "RACE-1")
 	type result struct {
 		stored, failed int
 		err            error
@@ -277,7 +280,6 @@ func TestSettlingDoesNotStoreTheOldHashAfterAWrite(t *testing.T) {
 	if got := testwait.Receive(t, "the old blank attempt to finish", settled); got != (result{}) || len(embedder.calls) != 0 {
 		t.Fatalf("the obsolete settlement returned %+v, with calls %q", got, embedder.calls)
 	}
-	enqueueLegacyFixtures(t, database)
 	succeeded, failed, _, _, err := ProcessBatch(ctx, deps)
 	if err != nil || succeeded != 1 || failed != 0 {
 		t.Fatalf("ProcessBatch after the write = %d, %d, %v; want 1, 0", succeeded, failed, err)
