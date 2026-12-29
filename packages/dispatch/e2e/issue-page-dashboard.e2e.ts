@@ -1187,7 +1187,8 @@ test("when the last entry of a long tile goes away, the tile's own button has th
     const entries = view.getByRole("list", { name: TILES.children }).getByRole("listitem");
     await expect(entries).toHaveCount(20);
     const drawn = await entries.allTextContents();
-    const undrawn = (await getIssue(key)).children.filter(
+    const { children } = await getIssue(key);
+    const undrawn = (children ?? []).filter(
       (child) => !drawn.some((entry) => entry.startsWith(`${child.key} `))
     );
     expect(undrawn, "one child is not drawn in the tile").toHaveLength(1);
