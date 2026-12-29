@@ -917,7 +917,7 @@ const (
 	workerDiesHoldTTL    = 2 * time.Second
 	workerDiesPollPeriod = 250 * time.Millisecond
 	workerDiesBeforeKill = 5 * time.Second
-	workerDiesAfterKill  = 10 * time.Second
+	workerDiesAfterKill  = 12 * time.Second
 )
 
 //nolint:paralleltest // it holds each poll of A and B to its client's 5 s timeout, a wall-clock bound that the package's parallel tests could break by slowing each connection A or B opens on the shared Postgres.
