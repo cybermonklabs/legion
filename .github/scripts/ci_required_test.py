@@ -177,6 +177,11 @@ sh_test rule //pkg:similar
             self.assertEqual({'selection': mode}, full['jobs'][job_id]['with'])
         self.assertIn("format('{0}-', inputs.selection)", required['concurrency']['group'])
         job = required['jobs']['ci']
+        self.assertEqual("${{ inputs.selection == 'larger' && '-larger' || '' }}", job['env']['LEGION_REPORT_SUFFIX'])
+        self.assertEqual('bazel-bep${{ env.LEGION_REPORT_SUFFIX }}', job['steps'][-1]['with']['name'])
+        for name in ('Build and test', 'Record failed targets and how Bazel ended'):
+            step, = [step for step in job['steps'] if step.get('name') == name]
+            self.assertIn('$GITHUB_JOB${LEGION_REPORT_SUFFIX:-}', step['run'])
         self.assertIn("github.event_name == 'pull_request' && inputs.selection != 'affected' && (inputs.selection || 'required')",
                       job['env']['LEGION_PACKAGE_TESTS'])
         inventory, = [step for step in job['steps'] if step.get('name', '').startswith('Check test inventory')]

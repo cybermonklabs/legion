@@ -625,7 +625,7 @@ jobs:
               # Saved now, because a build that fills the disk leaves a later step no room to write it.
               recorder="$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
               if [[ ${phases[-1]} == build && -f "$recorder" ]]; then
-                bash "$recorder" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB" ||
+                bash "$recorder" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB${LEGION_REPORT_SUFFIX:-}" ||
                   echo '::warning::The record of the tests could not be saved before the build.'
               fi
             fi
@@ -635,6 +635,31 @@ jobs:
             # No command starts after an interruption or the deadline. ci-build-and-test.sh reads the same codes.
             case $status in 8 | 12[4-9] | 1[3-9]? | 2??) break ;; esac
           done
+          if [[ $result == 0 && -n ${LEGION_PACKAGE_TESTS:-} ]]; then
+            python3 -I - "$selected" "$BEP_DIR/bep.json" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          expected = set(Path(sys.argv[1]).read_text().splitlines())
+          passed = set()
+          last = False
+          with open(sys.argv[2]) as events:
+              for line in events:
+                  event = json.loads(line)
+                  last = event.get('lastMessage') is True
+                  if 'testSummary' in event:
+                      label = event['id']['testSummary']['label']
+                      status = event['testSummary']['overallStatus']
+                      if status not in ('PASSED', 'FLAKY'):
+                          sys.exit(f'::error::{label} reported {status}')
+                      passed.add(label)
+          if not last:
+              sys.exit('::error::Incomplete Bazel test event file.')
+          if not expected or expected != passed:
+              sys.exit(f'::error::Missing test results: {sorted(expected - passed)}; unexpected: {sorted(passed - expected)}')
+          PY
+          fi
           exit "$result"
 
       - name: Release report disk reserve
@@ -801,7 +826,7 @@ jobs:
           CI_TEST_HEAD: ${{ github.event.pull_request.head.sha || github.event.after }}
         run: |
           if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
-            bash "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB"
+            bash "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB${LEGION_REPORT_SUFFIX:-}"
           elif [[ ! -f "$RUNNER_TEMP/bazel-bep/bep.json" && -f "$RUNNER_TEMP/bazel-bep/build.json" ]]; then
             mv -- "$RUNNER_TEMP/bazel-bep/build.json" "$RUNNER_TEMP/bazel-bep/bep.json"
           fi

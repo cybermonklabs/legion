@@ -157,12 +157,32 @@ class RecorderTest(unittest.TestCase):
 
     def test_required_runs_only_tests_and_preserves_their_exit(self):
         for status in (0, 1, 3, 4):
-            runner, ran = self.build_and_test(f"required-{status}", LEGION_PACKAGE_TESTS="required", BAZEL_EXIT_test=str(status))
+            runner, ran = self.build_and_test(f"required-{status}", LEGION_PACKAGE_TESTS="required", BAZEL_EXIT_test=str(status),
+                                              BAZEL_EVENTS_test=events(summary("//:small", "PASSED")) if not status else "")
             self.assertEqual(ran.returncode, status, ran.stderr)
             self.assertEqual(["test.exit"], [path.name for path in (runner / "ci-build-and-test").glob("*.exit")])
             self.assertIn("--test_size_filters=small", (runner / "test.args").read_text().splitlines())
             self.assertIn("--package_path=%workspace%", (runner / "test.args").read_text().splitlines())
         self.assertIn("--test_size_filters=small", (self.both / "test.args").read_text().splitlines())
+
+    def test_bazel_success_must_account_for_every_selected_package_test(self):
+        passed = summary("//:small", "PASSED")
+        vet = summary("//mod:go_vet", "PASSED")
+        for name, reports, status in (
+            ("all", events(vet, passed), 0),
+            ("flaky", events(vet, summary("//:small", "FLAKY")), 0),
+            ("filtered", events(passed), 1),
+            ("substitute", events(passed, summary("//:other", "PASSED")), 1),
+            ("skipped", events(passed, summary("//mod:go_vet", "NO_STATUS")), 1),
+            ("none", "", 1),
+            ("malformed", events(vet, passed) + "\n{", 1),
+        ):
+            with self.subTest(name):
+                _, ran = self.build_and_test(f"summaries-{name}", LEGION_PACKAGE_TESTS="required",
+                                             labels="//:small\n//mod:go_vet\n", BAZEL_EVENTS_test=reports)
+                self.assertEqual(ran.returncode, status, ran.stderr)
+                if name == "filtered":
+                    self.assertIn("//mod:go_vet", ran.stderr)
 
     def test_larger_package_check_runs_only_the_other_sizes(self):
         runner, ran = self.build_and_test("larger", LEGION_PACKAGE_TESTS="larger", BAZEL_EXIT_test="3")
