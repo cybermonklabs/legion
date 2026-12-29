@@ -295,9 +295,9 @@ func TestTwoPodsLiveSessionsReceiveWhileTheInterestWatchCannotReopen(t *testing.
 			consumerReads := r.watchConsumers(t, sessions)
 			refused := time.Now()
 			granted.Regrant(t, other)
-			if !testwait.Holds(45*time.Second, 20*time.Millisecond, func() bool { return r.allLogged("envoy nats connection closed") }) {
-				t.Fatalf("the refusal closed the main connection of pod-a %t, pod-b %t, want both",
-					r.mainLogged(a, "envoy nats connection closed"), r.mainLogged(b, "envoy nats connection closed"))
+			const refusedRedial, closed = "envoy nats reconnect attempt failed", "envoy nats connection closed"
+			if !testwait.Holds(45*time.Second, 20*time.Millisecond, func() bool { return r.allLogged(refusedRedial) }) {
+				t.Fatalf("the server refused the main connection's login of pod-a %t, pod-b %t, want both", r.mainLogged(a, refusedRedial), r.mainLogged(b, refusedRedial))
 			}
 			admitted := time.Now()
 			granted.Regrant(t, back, other)
@@ -364,6 +364,9 @@ func TestTwoPodsLiveSessionsReceiveWhileTheInterestWatchCannotReopen(t *testing.
 			}
 			if (row.unwatched || row.rolesRefused) && (!r.mainLogged(a, "envoy nats reconnect hook failed") || !r.mainLogged(b, "envoy nats reconnect hook failed")) {
 				t.Fatal("both reconnect hooks must fail, so a successful hook cannot hide the fault")
+			}
+			if r.mainLogged(a, closed) || r.mainLogged(b, closed) {
+				t.Fatalf("a refused login closed the main connection of pod-a %t, pod-b %t, want it kept", r.mainLogged(a, closed), r.mainLogged(b, closed))
 			}
 			if sessionsAgain, publisherAgain := r.serving.conn.Stats().Reconnects, r.publisher.client.Connection().Stats().Reconnects; sessionsAgain != 0 || publisherAgain != 0 {
 				t.Fatalf("the sessions' connection was replaced %d times and the publisher's %d times", sessionsAgain, publisherAgain)
