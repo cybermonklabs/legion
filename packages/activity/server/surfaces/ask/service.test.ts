@@ -1,6 +1,7 @@
 import { expect } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import { askJobSchema } from "../../../shared/ask";
@@ -13,7 +14,9 @@ import type { Sources } from "../../sources/types";
 import { loadSurfaceModules } from "../../surface-modules";
 import { registerSurfaces } from "../../surface-registry";
 
-const temp = temporaryDirectories("activity-ask-service");
+const temp = temporaryDirectories("activity-ask-service", {
+  root: memoryRoot({ need: 1024 * 1024 }),
+});
 const headers = { "Tailscale-User-Login": "operator@example.com" };
 const issues: Sources = {
   async *issues() {
