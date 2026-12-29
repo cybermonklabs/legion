@@ -766,7 +766,9 @@ impl World {
         let looks = self.looks.borrow_mut().take().filter(|looks| !looks.put.is_empty());
         let answers = looks.into_iter().flat_map(|looks| looks.answers);
         answers
-            .filter(|(question, _)| path_of(question).is_some() || matches!(question, Question::Program(_)))
+            .filter(|(question, _)| {
+                path_of(question).is_some() || matches!(question, Question::Program(_) | Question::OnPath(_))
+            })
             .map(|(question, (answer, _))| (question, answer))
             .collect()
     }
