@@ -150,6 +150,6 @@ func RecordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Br
 	if err := certifyCreditOrigin(ctx, tx, number, receipt, creditDirect); err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, followHeadIssue, repo, number, issue, false)
+	_, err = tx.Exec(ctx, followHeadIssue, repo, number, issue, false, nil, nil, nil, nil, nil)
 	return err
 }

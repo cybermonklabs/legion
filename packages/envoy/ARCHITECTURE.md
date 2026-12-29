@@ -718,7 +718,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Every delivery spelling takes the accepted inputs, and a completion completes all partial spellings together; a backfill leaves partial rows partial, and an event whose own body was cut still leaves its head incomplete.
   A head created later can take the delivery's whole keys at that head and base, but a stored pass borrows delivery identity only while the proof holds and no head exists under any spelling.
   A statement naming any delivery attribution input clears proof and IDs even when its value is unchanged; changes to the row's repository or number, or to the proof's head, base or version, also invalidate its identity.
-  An accepted head write separately certifies direct, cut-list or whole-history credit at the identity, head, base and credit its guarded statement returned, after its input and key writes; any statement naming its credit, attribution inputs or coordinates invalidates that certificate, including an older build's same-value write.
+  An accepted whole-history head refresh leaves a matching proven delivery row alone, but marks differing inputs or missing proof for authenticated backfill even when the head digest is unchanged.
+  Legacy delivery rows whose complete-looking inputs lack proof remain eligible for bounded recovery rather than blocking later credit changes permanently.
+  A response under another repository name must first match every positive stored repository or pull-request ID under every head spelling; a missing ID is ignored.
+  With no stored ID, the recorded repository ID decides next, then every delivery row's merge commit or both creation and merge times, or every stored head commit when no delivery row exists.
+  A parent's pull request held through a fork uses the fork's recorded repository ID and its stored head commit, never the fork's own delivery row with the same number.
+  A contradiction refuses that history read; an unidentified delivery stays on its existing retry delay.
+  A refused long-head read certifies no history, but its ordinary head write can store the answer's IDs, so that refusal does not promise to last beyond the pass.
+
+- An accepted head write separately certifies direct, cut-list or whole-history credit at the identity, head, base and credit its guarded statement returned, after its input and key writes; any statement naming its credit, attribution inputs or coordinates invalidates that certificate, including an older build's same-value write.
   Legacy credit remains unknown, not cut: recovery requires matching current payload metadata and the captured head version, and reuses immutable verified history rather than walking it again.
   A credit from the whole history replaces certified cut-list credit whatever their event times, while a genuinely short complete history retains same-kind event ordering.
   A failed history read clears certified cut credit and its affected delivery inputs together, a cut negative included, but never clears unknown legacy credit by guess.

@@ -265,9 +265,6 @@ func (a *Attributor) fetchAttributionFacts(ctx context.Context, waits pageClock,
 	if err != nil {
 		return nil, 1, err
 	}
-	if payload.Number != number || !strings.EqualFold(payload.Base.Repo.FullName, repoFull) {
-		return nil, 1, fmt.Errorf("GitHub did not return the merged delivery pull %s#%d", repoFull, number)
-	}
 	if readBefore && (payload.Merged || payload.MergedAt != nil) {
 		ids := heldIdentity(repoFull, repoFull, payload)
 		keys, err := storedCommitKeys(ctx, pool, repoFull, number, payload.Head.SHA, payload.Base.Ref, true, ids)
@@ -275,15 +272,11 @@ func (a *Attributor) fetchAttributionFacts(ctx context.Context, waits pageClock,
 			return nil, 1, err
 		}
 		if keys != nil {
-			prior, err := readHeadCredit(ctx, pool, repoFull, number)
+			prior, deliveries, err := identifiedPullRequest(ctx, pool, repoFull, number, payload)
 			if err != nil {
 				return nil, 1, err
 			}
-			history, err := newVerifiedHistory(repoFull, number, payloadCommitHead(payload), ids, &payload, nil, keys, historyCached, prior)
-			if err != nil {
-				return nil, 1, err
-			}
-			history.deliveries, err = historyDeliveryRows(ctx, pool, repoFull, number)
+			history, err := newIdentifiedHistory(repoFull, number, payloadCommitHead(payload), ids, &payload, nil, keys, historyCached, prior, deliveries)
 			if err != nil {
 				return nil, 1, err
 			}

@@ -453,12 +453,11 @@ func markHeadNotStored(err error) error {
 // cleared such a credit, and a write that stores the issue the row already held moved nothing — none
 // of the three appends anything else.
 //
-// An applied upsert batches the event appends with the unpark of the owed link read, and a
-// complete one, but a delivery step's, then writes the head row's issue to the pull request's
-// delivery row (followHeadIssue) in a statement of its own, after that batch and every other
-// write, as the last statement before the commit. An issue PATCH locks its owner before writing
-// that same owed row, and RecordDeployedEvents locks its owner before it writes the delivery row,
-// so the head write takes any owner locks before sending the batch.
+// An applied complete upsert, except a delivery step, follows the accepted issue onto every
+// delivery spelling after the event batch. It marks changed attribution inputs or missing
+// whole-history proof for authenticated backfill, but leaves matching proven delivery inputs
+// alone. The owner locks precede that batch because issue PATCH and deployed-event writes
+// acquire their owner before updating the same delivery rows.
 //
 // An event or a results read-through also supplies the attribution inputs it read. After taking
 // the row lock, the write checks those inputs against Dispatch again, with no GitHub call. A
@@ -788,7 +787,18 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	} else if applied && receipt.complete && !head.wholeHistory {
 		changed := receipt.inputs != nil && *receipt.inputs != standsForNoInputs &&
 			!sameText(previousInputs, receipt.inputs)
-		if _, err := tx.Exec(ctx, followHeadIssue, head.Repo, head.Number, receipt.issue, changed); err != nil {
+		refreshDelivery := changed || written.credit.origin == creditWhole
+		var inputs AttributionInputs
+		if refreshDelivery && head.attributionCheck != nil {
+			inputs = attributionInputsFrom(head.attributionCheck.facts)
+			inputs.TitleOnlyKeys = nonNil(inputs.TitleOnlyKeys)
+			inputs.TitleKeys = nonNil(inputs.TitleKeys)
+			inputs.CitedIssues = nonNil(inputs.CitedIssues)
+			inputs.BranchKeys = nonNil(inputs.BranchKeys)
+			inputs.BodyTrailerKeys = nonNil(inputs.BodyTrailerKeys)
+		}
+		if _, err := tx.Exec(ctx, followHeadIssue, head.Repo, head.Number, receipt.issue, refreshDelivery,
+			inputs.TitleOnlyKeys, inputs.TitleKeys, inputs.CitedIssues, inputs.BranchKeys, inputs.BodyTrailerKeys); err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
 	}
@@ -960,13 +970,20 @@ var followHeadIssue = `
 	set issue_key = $3::text, attribution_inputs_stale = true, attribution_gone_since = null, attribution_retry_after = null,
 		updated_at = greatest(clock_timestamp(), pr.updated_at + interval '1 microsecond')
 	from (
-		select stored.repo, stored.number, h.repo as head_repo
+		select stored.repo, stored.number, h.repo as head_repo, h.head_sha, h.base_ref, h.pull_repository_id, h.pull_request_id
 		from delivery_pull_requests stored
 		` + followedHeadJoin("stored") + `
 		where lower(stored.repo) = lower($1) and stored.number = $2
 	) followed
 	where pr.repo = followed.repo and pr.number = followed.number and followed.head_repo = $1
-		and (pr.issue_key is distinct from $3::text or $4::boolean)`
+		and (pr.issue_key is distinct from $3::text or $4::boolean and not coalesce(
+			pr.attribution_title_only_keys = $5::text[] and pr.attribution_title_keys = $6::text[]
+			and pr.attribution_cited_issues = $7::text[] and pr.attribution_branch_keys = $8::text[]
+			and pr.attribution_body_trailer_keys = $9::text[]
+			and pr.attribution_keys_version = ` + strconv.Itoa(wholeHistoryKeysVersion) + `
+			and pr.attribution_keys_head = followed.head_sha and pr.attribution_keys_base = followed.base_ref
+			and pr.attribution_keys_repository_id = followed.pull_repository_id
+			and pr.attribution_keys_pull_request_id = followed.pull_request_id, false))`
 
 func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (issue *string, complete bool, inputs *string, stored bool, err error) {
 	err = tx.QueryRow(ctx, `
@@ -2807,7 +2824,7 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 			}
 		}
 		if read.whole {
-			history, readErr = readHeadHistory(readCtx, waits, logger, client, readToken, owner, repo, number, read.at, facts.ids, prior, listed, read.payload)
+			history, readErr = readHeadHistory(readCtx, waits, logger, pool, client, readToken, facts.Repo, read.keysRepo, owner, repo, number, read.at, facts.ids, prior, listed, read.payload)
 			if readErr == nil {
 				messagesRead = history.messages
 				if elsewhere {

@@ -555,7 +555,8 @@ func (a *Attributor) applyVerifiedHistory(ctx context.Context, pool *store.Pool,
 		}
 		if held.found {
 			_, due := read.legacyRecovery(held, false)
-			if held.ids.repositoryID <= 0 || held.ids.pullID <= 0 || !samePullIdentity(held.ids, read.ids) || due {
+			moved := held.state == "merged" && (held.head != read.at.sha || held.base != read.at.base)
+			if held.ids.repositoryID <= 0 || held.ids.pullID <= 0 || !samePullIdentity(held.ids, read.ids) || moved || due {
 				if _, err := tx.Exec(ctx, leaveHeadsUnread, []string{held.repo}, []int64{int64(read.number)}); err != nil {
 					return headWritten{}, err
 				}
@@ -611,7 +612,7 @@ func (a *Attributor) applyHistoryHead(ctx context.Context, tx pgx.Tx, broker *ev
 		}
 		return written, credit, inputs, nil
 	}
-	if held.head != read.at.sha || held.base != read.at.base || held.state != "merged" {
+	if held.state != "merged" {
 		return headWritten{}, credit, inputs, errWholeReadNotApplied
 	}
 	if held.origin != creditWhole || !held.complete || !sameText(held.issue, attributed.issueKey) {

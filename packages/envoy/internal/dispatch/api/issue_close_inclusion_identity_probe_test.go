@@ -223,21 +223,29 @@ func TestAVerifiedCloseCreditsALegacyReceiptOnlyThroughItsLaunchIDs(t *testing.T
 func (rig *inclusionCloseRig) upgradeLegacyReceipt(t *testing.T, attempt string) string {
 	t.Helper()
 	const version = 20261226044647
-	const downPath = "migrations/20261226044647_workflow_merge_inclusions_attempt.down.sql"
-	down, err := fs.ReadFile(store.Migrations(), downPath)
-	if err != nil {
-		t.Fatal(err)
+	const proofVersion = 20261229030157
+	for _, migration := range []struct {
+		version int
+		path    string
+	}{
+		{proofVersion, "migrations/20261229030157_delivery_pull_requests_whole_keys.down.sql"},
+		{version, "migrations/20261226044647_workflow_merge_inclusions_attempt.down.sql"},
+	} {
+		down, err := fs.ReadFile(store.Migrations(), migration.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seedExec(t, rig.database, "restore the schema that predates identity columns", string(down))
+		seedExec(t, rig.database, "restore the earlier schema migration history", `delete from schema_migrations where version = $1`, int64(migration.version))
 	}
-	seedExec(t, rig.database, "restore the schema that predates identity columns", string(down))
-	seedExec(t, rig.database, "restore the earlier schema migration history", `delete from schema_migrations where version = $1`, int64(version))
 	var receipt string
 	if err := rig.database.Pool.QueryRow(t.Context(), `select id::text from workflow_run_reports
 		where run_id = $1 and state = 'accepted'`, attempt).Scan(&receipt); err != nil {
 		t.Fatal(err)
 	}
-	applied, err := rig.database.MigrateVersions(t.Context(), nil, []int{version})
-	if err != nil || len(applied) != 1 || applied[0] != version {
-		t.Fatalf("identity upgrade applied %v, %v, want version %d", applied, err, version)
+	applied, err := rig.database.MigrateVersions(t.Context(), nil, []int{version, proofVersion})
+	if err != nil || len(applied) != 2 || applied[0] != version || applied[1] != proofVersion {
+		t.Fatalf("identity upgrade applied %v, %v, want versions %d and %d", applied, err, version, proofVersion)
 	}
 	return receipt
 }

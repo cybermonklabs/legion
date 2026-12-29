@@ -1,4 +1,4 @@
--- Whole-history delivery proof and accepted head-credit provenance remain nullable for legacy rows.
+-- Older writers invalidate proof; only an authenticated read may certify legacy rows.
 alter table delivery_pull_requests
     add column attribution_keys_head text,
     add column attribution_keys_base text,

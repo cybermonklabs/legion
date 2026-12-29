@@ -342,7 +342,7 @@ func TestAnEditUnderAnotherSpellingIsNotRevertedByTheWalk(t *testing.T) {
 		Repo: renamed, Number: number, HeadSHA: firstSourceHead(number), HeadRef: pull.branch, BaseRef: "main",
 		State: "merged", IssueKey: &m.issues.own, AttributionSource: string(sourceTitleBody), AttributionComplete: true,
 		AttributionReason: `the body's trailer "Dispatch: ` + m.issues.own + `"`, URL: firstSourceURL(number),
-		EventAt: &edited, CheckedAt: &edited, MergeCommitSHA: firstSourceMerge(number),
+		EventAt: ptrTime(pull.updated), CheckedAt: &edited, MergeCommitSHA: firstSourceMerge(number),
 	})); err != nil {
 		t.Fatalf("write the edit's head row: %v", err)
 	}
@@ -373,10 +373,9 @@ func TestAnEditUnderAnotherSpellingIsNotRevertedByTheWalk(t *testing.T) {
 	if err := ForgetAttributionInputs(m.ctx, m.pool, renamed, number); err != nil {
 		t.Fatalf("mark #%d's inputs stale under %s again: %v", number, renamed, err)
 	}
-	reedited := time.Now()
 	if err := UpsertPullRequestHead(m.ctx, m.pool, m.broker, withTestHeadIDs(PullRequestHead{
 		Repo: renamed, Number: number, HeadSHA: firstSourceHead(number), HeadRef: pull.branch, BaseRef: "main",
-		State: "merged", URL: firstSourceURL(number), EventAt: &reedited, MergeCommitSHA: firstSourceMerge(number),
+		State: "merged", URL: firstSourceURL(number), EventAt: ptrTime(pull.updated), MergeCommitSHA: firstSourceMerge(number),
 	})); err != nil {
 		t.Fatalf("write the second edit's head row, incomplete: %v", err)
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -64,6 +65,8 @@ func historyRefusedForGood(err error) bool {
 var errHistoryDeferred = errors.New("an earlier read of the pull request's history in this pass failed; a later pass reads it")
 
 var errWholeReadNotApplied = errors.New("the pull request's whole history was read, but its write was not applied; a later pass reads it")
+
+var errHistoryUnidentified = errors.New("GitHub's answer names another pull request")
 
 var errHistoryUnread = errors.New("the pull request's whole history could not be read")
 
@@ -236,7 +239,7 @@ func scanHeadCredit(row pgx.Row, extra ...any) (headCredit, error) {
 
 func readHeadCredit(ctx context.Context, db store.Queryer, repo string, number int) (headCredit, error) {
 	return scanHeadCredit(db.QueryRow(ctx, `select `+headCreditColumns+` from pull_request_heads
-		where lower(repo) = lower($1) and number = $2 order by repo collate "C" limit 1`, repo, number))
+		where lower(repo) = lower($1) and number = $2 order by `+spellingOrder("repo", "$1")+` limit 1`, repo, number))
 }
 
 var certifyCreditOriginQuery = `update pull_request_heads set credit_origin = $3
@@ -282,9 +285,16 @@ type verifiedHistory struct {
 
 func newVerifiedHistory(repo string, number int, at commitHead, ids pullIdentity, payload *pullRequestPayload,
 	messages []string, keys *commitKeys, source historySource, prior headCredit) (*verifiedHistory, error) {
+	if payload != nil && (payload.Number != number || !strings.EqualFold(payload.Base.Repo.FullName, repo)) {
+		return nil, fmt.Errorf("%w: the history read does not identify merged %s#%d", errWholeReadNotApplied, repo, number)
+	}
+	return newIdentifiedHistory(repo, number, at, ids, payload, messages, keys, source, prior, nil)
+}
+
+func newIdentifiedHistory(repo string, number int, at commitHead, ids pullIdentity, payload *pullRequestPayload,
+	messages []string, keys *commitKeys, source historySource, prior headCredit, deliveries []DeliveryPullRequest) (*verifiedHistory, error) {
 	if !at.merged || at.sha == "" || at.base == "" ||
-		payload != nil && (payload.Number != number || !strings.EqualFold(payload.Base.Repo.FullName, repo) ||
-			!payload.Merged && payload.MergedAt == nil || payload.Head.SHA != at.sha || payload.Base.Ref != at.base ||
+		payload != nil && (!payload.Merged && payload.MergedAt == nil || payload.Head.SHA != at.sha || payload.Base.Ref != at.base ||
 			payload.Base.Repo.ID != ids.repositoryID || payload.ID != ids.pullID) {
 		return nil, fmt.Errorf("%w: the history read does not identify merged %s#%d", errWholeReadNotApplied, repo, number)
 	}
@@ -292,7 +302,7 @@ func newVerifiedHistory(repo string, number int, at commitHead, ids pullIdentity
 		at = payloadCommitHead(*payload)
 	}
 	read := &verifiedHistory{repo: repo, number: number, at: at, ids: ids, payload: payload,
-		messages: messages, source: source, prior: prior}
+		messages: messages, source: source, prior: prior, deliveries: deliveries}
 	if keys != nil {
 		read.keys = *keys
 	} else {
@@ -306,6 +316,74 @@ func newVerifiedHistory(repo string, number int, at commitHead, ids pullIdentity
 			(prior.eventAt == nil || payload.UpdatedAt != nil && !payload.UpdatedAt.Before(*prior.eventAt))
 	}
 	return read, nil
+}
+
+const storedPullIdentityQuery = `select
+	(select bool_and(held.id = held.answered) from pull_request_heads h
+		cross join lateral (values (h.pull_repository_id, $3::bigint), (h.pull_request_id, $4::bigint)) held(id, answered)
+		where lower(h.repo) = lower($1) and h.number = $2 and held.id > 0),
+	(select bool_and(repository_id = $7) from project_repository_ids
+		where repo = lower($6) and repository_id is not null),
+	(select coalesce(bool_and(head_sha = $5), false) from pull_request_heads
+		where lower(repo) = lower($1) and number = $2)`
+
+func identifiesPullRequest(ctx context.Context, db store.Queryer, heldTo, repo string, number int, payload pullRequestPayload) (bool, error) {
+	if payload.Number != number {
+		return false, nil
+	}
+	if strings.EqualFold(payload.Base.Repo.FullName, repo) {
+		return true, nil
+	}
+	ids := heldIdentity(heldTo, repo, payload)
+	var heldIDsMatch, recordedIDMatches *bool
+	var headCommitMatches bool
+	if err := db.QueryRow(ctx, storedPullIdentityQuery, repo, number, ids.repositoryID, ids.pullID, payload.Head.SHA, heldTo, ids.heldID()).
+		Scan(&heldIDsMatch, &recordedIDMatches, &headCommitMatches); err != nil {
+		return false, fmt.Errorf("read the GitHub ids stored for %s#%d: %w", repo, number, err)
+	}
+	if heldIDsMatch != nil {
+		return *heldIDsMatch, nil
+	}
+	if recordedIDMatches != nil && (!ids.heldToHead || !*recordedIDMatches) {
+		return *recordedIDMatches, nil
+	}
+	deliveries, err := historyDeliveryRows(ctx, db, repo, number)
+	if err != nil {
+		return false, err
+	}
+	if len(deliveries) == 0 || ids.heldToHead {
+		return headCommitMatches, nil
+	}
+	return !slices.ContainsFunc(deliveries, func(row DeliveryPullRequest) bool {
+		return !sameMerge(row, payload)
+	}), nil
+}
+
+func sameMerge(row DeliveryPullRequest, payload pullRequestPayload) bool {
+	if row.MergeCommitSHA != nil && *row.MergeCommitSHA != "" {
+		return payload.MergeCommitSHA != nil && *payload.MergeCommitSHA == *row.MergeCommitSHA
+	}
+	return row.CreatedAt != nil && row.MergedAt != nil && !payload.CreatedAt.IsZero() && payload.MergedAt != nil &&
+		row.CreatedAt.Equal(payload.CreatedAt) && row.MergedAt.Equal(*payload.MergedAt)
+}
+
+func identifiedPullRequest(ctx context.Context, db store.Queryer, repo string, number int, payload pullRequestPayload) (headCredit, []DeliveryPullRequest, error) {
+	prior, err := readHeadCredit(ctx, db, repo, number)
+	if err != nil {
+		return headCredit{}, nil, err
+	}
+	deliveries, err := historyDeliveryRows(ctx, db, repo, number)
+	if err != nil {
+		return headCredit{}, nil, err
+	}
+	identified, err := identifiesPullRequest(ctx, db, repo, repo, number, payload)
+	if err != nil {
+		return headCredit{}, nil, err
+	}
+	if !identified {
+		return headCredit{}, nil, fmt.Errorf("%w: GitHub did not return the merged delivery pull %s#%d", errHistoryUnidentified, repo, number)
+	}
+	return prior, deliveries, nil
 }
 
 func samePullIdentity(left, right pullIdentity) bool {
@@ -337,7 +415,7 @@ func noteVerifiedHistory(ctx context.Context, read *verifiedHistory) {
 
 func (read *verifiedHistory) matches(repo string, number int, payload pullRequestPayload) bool {
 	return read != nil && strings.EqualFold(read.repo, repo) && read.number == number &&
-		payload.Number == number && strings.EqualFold(payload.Base.Repo.FullName, repo) &&
+		payload.Number == number &&
 		(payload.Merged || payload.MergedAt != nil) && read.at.sha == payload.Head.SHA && read.at.base == payload.Base.Ref &&
 		read.ids.repositoryID == payload.Base.Repo.ID && read.ids.pullID == payload.ID &&
 		samePullIdentity(read.ids, heldIdentity(repo, repo, payload)) &&
@@ -376,7 +454,7 @@ func readPullRequestHistory(ctx context.Context, waits pageClock, logger *slog.L
 	return messages, list.Pages + historyCalls, err
 }
 
-func readHeadHistory(ctx context.Context, waits pageClock, logger *slog.Logger, client *githubapp.Client, token func() (string, error), owner, repo string, number int, at commitHead, ids pullIdentity, prior headCredit, list githubapp.CommitList, payload *pullRequestPayload) (read *verifiedHistory, err error) {
+func readHeadHistory(ctx context.Context, waits pageClock, logger *slog.Logger, db store.Queryer, client *githubapp.Client, token func() (string, error), heldTo, keysRepo, owner, repo string, number int, at commitHead, ids pullIdentity, prior headCredit, list githubapp.CommitList, payload *pullRequestPayload) (read *verifiedHistory, err error) {
 	historyCalls := 0
 	defer func() { logHistoryRead(logger, owner+"/"+repo, number, list.Pages, historyCalls, err) }()
 	if payload == nil {
@@ -391,12 +469,21 @@ func readHeadHistory(ctx context.Context, waits pageClock, logger *slog.Logger, 
 		}
 		payload = &fetched
 	}
+	if payload.Number != number || !strings.EqualFold(payload.Base.Repo.FullName, owner+"/"+repo) {
+		identified, err := identifiesPullRequest(ctx, db, heldTo, keysRepo, number, *payload)
+		if err != nil {
+			return nil, err
+		}
+		if !identified {
+			return nil, fmt.Errorf("%w: the history read does not identify merged %s/%s#%d", errWholeReadNotApplied, owner, repo, number)
+		}
+	}
 	messages, compared, err := historyBeyondList(ctx, waits, client, token, owner, repo, number, historyOf(*payload), list, nil)
 	historyCalls += compared
 	if err != nil {
 		return nil, err
 	}
-	return newVerifiedHistory(owner+"/"+repo, number, at, ids, payload, messages, nil, historyCompared, prior)
+	return newIdentifiedHistory(owner+"/"+repo, number, at, ids, payload, messages, nil, historyCompared, prior, nil)
 }
 
 func historyBeyondList(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int, pull pullHistory, list githubapp.CommitList, reserve func(pagesLeft int) error) ([]string, int, error) {
@@ -469,20 +556,13 @@ func (a *Attributor) prepareHistory(ctx context.Context, waits pageClock, logger
 	} else {
 		memo = local
 	}
-	prior, err := readHeadCredit(ctx, pool, repo, number)
-	if err != nil {
-		return nil, 0, err
-	}
-	deliveries, err := historyDeliveryRows(ctx, pool, repo, number)
+	prior, deliveries, err := identifiedPullRequest(ctx, pool, repo, number, payload)
 	if err != nil {
 		return nil, 0, err
 	}
 	if memo.read.matches(repo, number, payload) && memo.read.source != historyCached {
-		read, err := newVerifiedHistory(repo, number, payloadCommitHead(payload), heldIdentity(repo, repo, payload),
-			&payload, memo.read.messages, &memo.read.keys, memo.read.source, prior)
-		if read != nil {
-			read.deliveries = deliveries
-		}
+		read, err := newIdentifiedHistory(repo, number, payloadCommitHead(payload), heldIdentity(repo, repo, payload),
+			&payload, memo.read.messages, &memo.read.keys, memo.read.source, prior, deliveries)
 		return read, 0, err
 	}
 	owner, name, err := refs.SplitGitHubRepo(repo)
@@ -496,13 +576,12 @@ func (a *Attributor) prepareHistory(ctx context.Context, waits pageClock, logger
 		noteWholeReadFailed(ctx, repo, number, err)
 		return nil, calls, err
 	}
-	read, err := newVerifiedHistory(repo, number, payloadCommitHead(payload), heldIdentity(repo, repo, payload),
-		&payload, messages, nil, historyList, prior)
+	read, err := newIdentifiedHistory(repo, number, payloadCommitHead(payload), heldIdentity(repo, repo, payload),
+		&payload, messages, nil, historyList, prior, deliveries)
 	if err != nil {
 		noteWholeReadOutcome(ctx, repo, number, wholeReadNotApplied, err)
 		return nil, calls, err
 	}
-	read.deliveries = deliveries
 	noteVerifiedHistory(ctx, read)
 	return read, calls, nil
 }
