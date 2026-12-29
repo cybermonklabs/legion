@@ -235,7 +235,7 @@ func relayBesideDeps(served *server, publisher outbox.Publisher) outbox.Deps {
 		Broker:     served.deps.Events,
 		Listen:     served.deps.Store.Pool.Listener,
 		RoleClaims: claimedRole{}, Sessions: claimedRole{},
-		Intents: served.background().RelayIntent,
+		Intents: served.background().RelayIntent, QueueUndelivered: served.background().QueueUndelivered,
 	}
 }
 
