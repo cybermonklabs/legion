@@ -351,6 +351,102 @@ func TestAVerifiedCloseRefusesAnOpenChildAndReplaysTheRefusal(t *testing.T) {
 	}
 }
 
+func TestAChainOfMergedIssuesClosesWhenTheLastIssueBeneathItLeaves(t *testing.T) {
+	t.Parallel()
+	root := newCloseRig(t, "VCHN")
+	childOf := func(parent closeRig, title string) closeRig {
+		t.Helper()
+		response := dispatchRequest(t, root.handler, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": root.project, "title": title, "parent": parent.issue, "spec": "A spec\n", "force": true,
+		}, "alice")
+		child := root
+		child.issue = decodeBody[model.Issue](t, wantStatus(t, "create "+title, response, http.StatusCreated)).Key
+		return child
+	}
+	middle := childOf(root, "Delivered parent")
+	leaf := childOf(middle, "Delivered leaf")
+	root.protectedMerge(t, 70)
+	middle.protectedMerge(t, 71)
+	leaf.protectedMerge(t, 72)
+
+	refused := func(parent, child closeRig) issueCloseRefusalBody {
+		t.Helper()
+		answer := wantCloseRefused(t, parent.close(t, parent.daemon, uuid.NewString(), parent.revision(t)),
+			apicode.CloseChildOpen, child.issue)
+		state := parent.closeState(t, parent.daemon)
+		if state.State != "open" || len(state.Blockers) != 1 || state.Blockers[0].Rule != apicode.CloseChildOpen.Name() ||
+			!slices.Equal(state.Blockers[0].Keys, []string{child.issue}) {
+			t.Fatalf("%s close state = %+v, want open with only %s holding it", parent.issue, state, child.issue)
+		}
+		return answer
+	}
+	rootRefusal := refused(root, middle)
+	middleRefusal := refused(middle, leaf)
+	publisher := &recordingOutboxPublisher{}
+	runOutboxBeside(t, root.served.deps, publisher)
+
+	closeVerified := func(issue closeRig, revision int) issueCloseRecord {
+		t.Helper()
+		request := uuid.NewString()
+		answer := wantClosed(t, issue.close(t, issue.daemon, request, revision), closeOutcomeClosed)
+		state := issue.closeState(t, issue.daemon)
+		if state.State != "closed" || state.Disposition == nil || *state.Disposition != model.IssueCloseVerified ||
+			state.CloseRequestID == nil || *state.CloseRequestID != request || answer.RequestID != request {
+			t.Fatalf("%s close state = %+v, want verified by request %s", issue.issue, state, request)
+		}
+		return answer
+	}
+	reconsider := func(parent closeRig, childClose issueCloseRecord, first issueCloseRefusalBody) issueCloseRecord {
+		t.Helper()
+		var eventID int64
+		if err := root.database.Pool.QueryRow(t.Context(), `select id from events
+			where issue_key = $1 and type = 'issue.closed' and payload#>>'{close,request_id}' = $2`,
+			childClose.Issue, childClose.RequestID).Scan(&eventID); err != nil {
+			t.Fatalf("read the verified close event of %s: %v", childClose.Issue, err)
+		}
+		testwait.Until(t, "publication of the verified close of "+childClose.Issue, func() (bool, bool) {
+			var published bool
+			if err := root.database.Pool.QueryRow(t.Context(), "select published_at is not null from events where id = $1", eventID).Scan(&published); err != nil {
+				t.Fatalf("read publication of the verified close of %s: %v", childClose.Issue, err)
+			}
+			return published, published
+		})
+
+		topic := contracts.DispatchIssueSubject(root.project, parent.issue, report.TaskDependencyChangedEvent)
+		for _, item := range publisher.handedOn(topic) {
+			if item.EventID != fmt.Sprintf("dispatch-%d", eventID) {
+				continue
+			}
+			var wake report.TaskDependencyWake
+			if err := json.Unmarshal([]byte(item.Payload), &wake); err != nil {
+				t.Fatalf("decode the close wake on %s: %v", topic, err)
+			}
+			if item.Source != "dispatch" || wake.ID != eventID || wake.IssueKey != parent.issue ||
+				wake.Project != root.project || wake.Type != report.TaskDependencyChangedEvent {
+				t.Fatalf("close wake on %s = %+v, want event %d for %s", topic, wake, eventID, parent.issue)
+			}
+			workflow := taskWorkflowRig{parent.routeTour, tourIssue{Key: wake.IssueKey}, parent.daemon}
+			response := workflow.call(t, http.MethodGet, "/workflow", parent.daemon, nil)
+			snapshot := decodeBody[taskWorkflowSnapshot](t, wantStatus(t, "read the woken workflow", response, http.StatusOK))
+			if snapshot.Issue != parent.issue || snapshot.Revision <= first.ExpectedRevision {
+				t.Fatalf("workflow of %s after %s closed = %s at %d, want the parent at a revision newer than %d",
+					parent.issue, childClose.Issue, snapshot.Issue, snapshot.Revision, first.ExpectedRevision)
+			}
+			return closeVerified(parent, int(snapshot.Revision))
+		}
+		t.Fatalf("verified close of %s published no task dependency wake for %s", childClose.Issue, parent.issue)
+		return issueCloseRecord{}
+	}
+
+	leafClosed := closeVerified(leaf, leaf.revision(t))
+	if state := root.closeState(t, root.daemon); state.State != "open" || len(state.Blockers) != 1 ||
+		state.Blockers[0].Rule != apicode.CloseChildOpen.Name() || !slices.Equal(state.Blockers[0].Keys, []string{middle.issue}) {
+		t.Fatalf("root close state after the leaf closed = %+v, want open with only %s holding it", state, middle.issue)
+	}
+	middleClosed := reconsider(middle, leafClosed, middleRefusal)
+	reconsider(root, middleClosed, rootRefusal)
+}
+
 // The daemon's close_root asks this close and refuses nothing on its own children, so this is the one
 // judge of R41: every child Dispatch shows at a status but done holds the close, whatever work a
 // daemon holds for it. A child a stop parked shows backlog here; icebox and another project's child
