@@ -4,7 +4,10 @@
 package native
 
 import (
+	"fmt"
 	"math"
+	"regexp"
+	"slices"
 	"strconv"
 )
 
@@ -18,7 +21,7 @@ const (
 	RemovalBodyMaxBytes     = 59
 	CopyHeaderBlockMaxBytes = 535
 	FanoutGapHeaderMaxBytes = 419
-	FanoutGapMaxBytes       = 95
+	FanoutGapMaxBytes       = 141
 )
 
 // The headers of a stored copy. Generated from COPY_HEADER_FIELDS.
@@ -155,17 +158,17 @@ var copyPublisherWords = []string{CopyPublisherAgent, CopyPublisherDispatch, Cop
 
 const (
 	FanoutGapStoodStill             = "stood_still"
-	FanoutGapLogLost                = "log_lost"
-	FanoutGapBucketLost             = "bucket_lost"
 	FanoutGapListMissing            = "list_missing"
 	FanoutGapBeforeFirstCopy        = "before_first_copy"
 	FanoutGapListChainBroken        = "list_chain_broken"
 	FanoutGapChainNotReadable       = "chain_not_readable"
 	FanoutGapSubagentMailBeforeList = "subagent_mail_before_list"
+	FanoutGapRowLost                = "row_lost"
 )
 
 // fanoutGapWords is every word, in FanoutGap's reason's order.
-var fanoutGapWords = []string{FanoutGapStoodStill, FanoutGapLogLost, FanoutGapBucketLost, FanoutGapListMissing, FanoutGapBeforeFirstCopy, FanoutGapListChainBroken, FanoutGapChainNotReadable, FanoutGapSubagentMailBeforeList}
+var fanoutGapWords = []string{FanoutGapStoodStill, FanoutGapListMissing, FanoutGapBeforeFirstCopy, FanoutGapListChainBroken, FanoutGapChainNotReadable, FanoutGapSubagentMailBeforeList, FanoutGapRowLost}
+var fanoutGapWordPattern = regexp.MustCompile(`^[a-z0-9_-]{1,64}$`)
 
 // CopyBody is the body of a stored copy of a message or of fan-out's too_large word: the fields of
 // a page's copy that no header carries. A project_removed word's body is a RemovalBody, and a gap
@@ -190,7 +193,7 @@ type CopyBody struct {
 func readCopyBody(r *recordReader) *CopyBody {
 	r.keys([]string{"first_at", "publication_digest", "publisher", "mention_dedupe_keys", "origin_subject", "origin_project", "body"})
 	v := new(CopyBody)
-	v.FirstAt = r.integer("first_at", JSONSequenceMax)
+	v.FirstAt = r.integerWithin("first_at", 0, JSONSequenceMax)
 	v.PublicationDigest = r.digest("publication_digest")
 	v.Publisher = r.word("publisher", copyPublisherWords)
 	v.MentionDedupeKeys = r.mentions("mention_dedupe_keys", 16384)
@@ -234,7 +237,7 @@ type RemovalBody struct {
 func readRemovalBody(r *recordReader) *RemovalBody {
 	r.keys([]string{"first_at", "origin_project"})
 	v := new(RemovalBody)
-	v.FirstAt = r.integer("first_at", JSONSequenceMax)
+	v.FirstAt = r.integerWithin("first_at", 0, JSONSequenceMax)
 	v.OriginProject = r.matching("origin_project", projectKeyPattern.MatchString, "a project key")
 	return v
 }
@@ -261,25 +264,27 @@ func (v RemovalBody) Encode() ([]byte, error) {
 
 // FanoutGap is the body of a gap entry: mail may be missing, and no source copy is named.
 type FanoutGap struct {
-	// Why mail may be missing.
+	// Why mail may be missing: one of fan-out's words when it writes, and any word of 1 to 64 of
+	// [a-z0-9_-] when it is read, so a reader of an older release takes a newer word (calls v77).
 	Reason string
 	// The last log number lost, where fan-out knows it; never beside subagent_mail_before_list.
 	LastLostLogSeq uint64
-	// Since when mail may be missing, in milliseconds since 1970.
+	// Since when mail may be missing, in milliseconds since 1970; for row_lost, 72 hours before the
+	// gap is written (calls v77).
 	Since uint64
 }
 
 func readFanoutGap(r *recordReader) *FanoutGap {
 	r.keys([]string{"reason", "since"}, "last_lost_log_seq")
 	v := new(FanoutGap)
-	v.Reason = r.word("reason", fanoutGapWords)
+	v.Reason = r.matching("reason", fanoutGapWordPattern.MatchString, "a word of 1 to 64 of [a-z0-9_-]")
 	if r.has("last_lost_log_seq") {
 		if r.holds("reason", "subagent_mail_before_list") {
 			r.fail("%s is not held here", "last_lost_log_seq")
 		}
 		v.LastLostLogSeq = r.uintText("last_lost_log_seq", 1, JSONSequenceMax)
 	}
-	v.Since = r.integer("since", JSONSequenceMax)
+	v.Since = r.integerWithin("since", 0, JSONSequenceMax)
 	return v
 }
 
@@ -303,5 +308,8 @@ func DecodeFanoutGap(raw []byte) (FanoutGap, error) {
 
 // Encode writes v in the one text that DecodeFanoutGap reads back to it, and refuses what it refuses.
 func (v FanoutGap) Encode() ([]byte, error) {
+	if !slices.Contains(fanoutGapWords, v.Reason) {
+		return nil, fmt.Errorf("native: FanoutGap: %s %q is no word of its list", "reason", v.Reason)
+	}
 	return checked(writeFanoutGap(&v), DecodeFanoutGap)
 }

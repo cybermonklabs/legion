@@ -26,8 +26,6 @@ test("a row holds its numbers up to their bounds as bigints", () => {
     steps: [9007199254740991n, 0n],
   };
   expect(fanout.decodeFanoutRow(fanout.encodeFanoutRow(row))).toEqual(row);
-  expect(() => fanout.encodeFanoutRow({ ...row, stored_at: 9223372036854775808n })).toThrow();
-  expect(() => fanout.encodeFanoutRow({ ...row, copy: 9007199254740992n })).toThrow();
 });
 
 test("a row before its first copy holds the move note, lists, removal and owed ready", () => {
@@ -88,6 +86,7 @@ test("a place names its log message's time exactly while it names a message", ()
     log_id: store,
     log_seq: 10n,
     log_at: 2n,
+    began: { log_id: store, log_seq: 0n },
     mailbox_id: store,
     mailbox_seq: 11n,
     named_seq: 9n,

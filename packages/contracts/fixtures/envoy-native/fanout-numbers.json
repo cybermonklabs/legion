@@ -259,6 +259,15 @@
     },
     {
       "form": "FanoutPlace",
+      "path": ["began", "log_seq"],
+      "go": ["Began", "LogSeq"],
+      "kind": "uint",
+      "zero": true,
+      "most": "9007199254740991",
+      "past": "9007199254740992"
+    },
+    {
+      "form": "FanoutPlace",
       "path": ["mailbox_seq"],
       "go": ["MailboxSeq"],
       "kind": "uint",
@@ -325,7 +334,7 @@
       "path": ["list_count_from"],
       "go": ["ListCountFrom"],
       "kind": "uint",
-      "zero": false,
+      "zero": true,
       "most": "9007199254740991",
       "past": "9007199254740992"
     },

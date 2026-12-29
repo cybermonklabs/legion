@@ -5,6 +5,7 @@ import {
   type Forms,
   type FormValue,
   formMaxBytes,
+  OPEN_WORD_MAX_BYTES,
   plainTextMaxBytes,
   readFormObject,
 } from "./envoy-native-forms";
@@ -18,13 +19,12 @@ export const COPY_KINDS = ["message", "too_large", "project_removed", "gap"] as 
 export type CopyKind = (typeof COPY_KINDS)[number];
 export const FANOUT_GAP_REASONS = [
   "stood_still",
-  "log_lost",
-  "bucket_lost",
   "list_missing",
   "before_first_copy",
   "list_chain_broken",
   "chain_not_readable",
   "subagent_mail_before_list",
+  "row_lost",
 ] as const;
 export type FanoutGapReason = (typeof FANOUT_GAP_REASONS)[number];
 
@@ -146,12 +146,16 @@ export function copyHeaderLines(header: CopyHeader): NativeHeaders {
   return lines;
 }
 
-const GAP_HOLDING = (COPY_HEADER_FIELDS as readonly HeaderField[]).find(
-  (field) => field.absentWith !== undefined
-)?.absentWith;
+const HEADER_FIELDS: readonly HeaderField[] = COPY_HEADER_FIELDS;
+
+function gapHolding(): readonly [field: string, word: string] {
+  const holding = HEADER_FIELDS.find((field) => field.absentWith !== undefined)?.absentWith;
+  if (holding === undefined) throw new Error("no copy header field is absent with a word");
+  return holding;
+}
 
 function headerBlockMaxBytes(holding?: readonly [field: string, word: string]): number {
-  return (COPY_HEADER_FIELDS as readonly HeaderField[]).reduce((bytes, field) => {
+  return HEADER_FIELDS.reduce((bytes, field) => {
     const absent = field.absentWith;
     if (holding !== undefined && absent?.[0] === holding[0] && absent[1] === holding[1])
       return bytes;
@@ -164,7 +168,7 @@ function headerBlockMaxBytes(holding?: readonly [field: string, word: string]): 
 }
 
 export const COPY_HEADER_BLOCK_MAX_BYTES = headerBlockMaxBytes();
-export const FANOUT_GAP_HEADER_MAX_BYTES = headerBlockMaxBytes(GAP_HOLDING);
+export const FANOUT_GAP_HEADER_MAX_BYTES = headerBlockMaxBytes(gapHolding());
 
 const FIRST_AT = {
   name: "first_at",
@@ -233,8 +237,9 @@ export const COPY_WIRE_FORMS = {
       go: "Reason",
       kind: "word",
       words: FANOUT_GAP_REASONS,
+      openWords: "calls v77",
       wordPrefix: "FanoutGap",
-      doc: "Why mail may be missing.",
+      doc: `Why mail may be missing: one of fan-out's words when it writes, and any word of 1 to ${OPEN_WORD_MAX_BYTES} of [a-z0-9_-] when it is read, so a reader of an older release takes a newer word (calls v77).`,
     },
     {
       name: "last_lost_log_seq",
@@ -248,7 +253,7 @@ export const COPY_WIRE_FORMS = {
       name: "since",
       go: "Since",
       kind: "ms",
-      doc: "Since when mail may be missing, in milliseconds since 1970.",
+      doc: "Since when mail may be missing, in milliseconds since 1970; for row_lost, 72 hours before the gap is written (calls v77).",
     },
   ],
 } as const satisfies Forms;
@@ -292,5 +297,5 @@ export const encodeRemovalBody = (removal: RemovalBody): string =>
 
 export const decodeFanoutGap = (body: string | Uint8Array): FanoutGap =>
   decodeForm(COPY_WIRE_FORMS, "FanoutGap", body, FANOUT_GAP_MAX_BYTES);
-export const encodeFanoutGap = (gap: FanoutGap): string =>
+export const encodeFanoutGap = (gap: FanoutGap & { readonly reason: FanoutGapReason }): string =>
   encodeForm(COPY_WIRE_FORMS, "FanoutGap", gap, FANOUT_GAP_MAX_BYTES);

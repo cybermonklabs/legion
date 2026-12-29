@@ -36,8 +36,6 @@ test("copy headers refuse malformed fields and forbidden transport headers", () 
   for (const [name, value] of [
     ["Envoy-Log-Seq", "01"],
     ["Envoy-Mailbox-Before", "-1"],
-    ["Envoy-Log-Time", "9223372036854775808"],
-    ["Envoy-Change", "18446744073709551616"],
     ["Envoy-Kind", "future"],
   ]) {
     expect(() =>

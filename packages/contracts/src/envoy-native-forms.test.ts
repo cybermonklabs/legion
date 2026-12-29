@@ -42,9 +42,23 @@ test("a table that presence and zero values would read apart is refused", () => 
       "whose presence its zero value does not show",
     ],
     [[{ ...flag, unless: "later" }, count], "does not stand before it"],
-    [[flag, { ...count, when: "flag" }], "no uint"],
+    [[flag, { ...count, when: "flag" }], "stands by flag, which is no uint"],
     [[{ name: "at", go: "At", kind: "ms", zero: "x", doc: "d" }], "no lower bound"],
-    [[{ name: "id", go: "ID", kind: "store", uint64: "x", doc: "d" }], "no uint"],
+    [
+      [{ name: "id", go: "ID", kind: "store", uint64: "x", doc: "d" }],
+      "takes any uint64 on a kind that holds no uint64",
+    ],
+    [
+      [
+        { name: "id", go: "ID", kind: "store", optional: true, doc: "d" },
+        { ...count, zero: "x", zeroUnless: "id" },
+      ],
+      "is 0 by id, which does not always stand",
+    ],
+    [
+      [count, { name: "id", go: "ID", kind: "store", absentWith: ["count", "none"], doc: "d" }],
+      "is absent with count none, which is no word of a word field",
+    ],
   ] as const satisfies readonly (readonly [readonly FormField[], string])[]) {
     expect(() => standingsOf({ Form: fields }, "Form"), JSON.stringify(fields)).toThrow(why);
   }

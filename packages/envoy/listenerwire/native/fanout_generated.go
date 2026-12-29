@@ -34,7 +34,7 @@ const (
 // The most bytes of an encoding of each of fan-out's stored values.
 const (
 	FanoutRowMaxBytes    = 6407
-	FanoutPlaceMaxBytes  = 595
+	FanoutPlaceMaxBytes  = 743
 	FanoutOwnerMaxBytes  = 526
 	FanoutBehindMaxBytes = 82719
 	FanoutSignMaxBytes   = 365
@@ -410,6 +410,29 @@ func writeFanoutStop(v *FanoutStop) []byte {
 	return o.bytes()
 }
 
+// FanoutBegan names the log identity and number of a slice's first place under this bucket.
+type FanoutBegan struct {
+	// The log identity of the slice's first place under this bucket.
+	LogID string
+	// That place's log number.
+	LogSeq uint64
+}
+
+func readFanoutBegan(r *recordReader) *FanoutBegan {
+	r.keys([]string{"log_id", "log_seq"})
+	v := new(FanoutBegan)
+	v.LogID = r.matching("log_id", ValidStoreIdentity, "a store identity")
+	v.LogSeq = r.uintText("log_seq", 0, JSONSequenceMax)
+	return v
+}
+
+func writeFanoutBegan(v *FanoutBegan) []byte {
+	o := newMarkObject()
+	o.text("log_id", v.LogID)
+	o.text("log_seq", strconv.FormatUint(v.LogSeq, 10))
+	return o.bytes()
+}
+
 // FanoutPlace is the value of place.<slice>: the slice's place in the log and in the mailboxes,
 // which one write stores.
 type FanoutPlace struct {
@@ -419,6 +442,9 @@ type FanoutPlace struct {
 	LogSeq uint64
 	// That message's server stored time, in nanoseconds since 1970.
 	LogAt int64
+	// Where the slice began under this bucket: its first place there, which the writer sets once and
+	// never changes (calls v81).
+	Began FanoutBegan
 	// The mailbox identity of mailbox_seq.
 	MailboxID string
 	// The mailbox number through which the rows' copy numbers are right.
@@ -437,7 +463,7 @@ type FanoutPlace struct {
 }
 
 func readFanoutPlace(r *recordReader) *FanoutPlace {
-	r.keys([]string{"log_id", "log_seq", "mailbox_id", "mailbox_seq", "named_seq", "empty_at"}, "log_at", "named_log_id", "named_at", "stopped")
+	r.keys([]string{"log_id", "log_seq", "began", "mailbox_id", "mailbox_seq", "named_seq", "empty_at"}, "log_at", "named_log_id", "named_at", "stopped")
 	v := new(FanoutPlace)
 	v.LogID = r.matching("log_id", ValidStoreIdentity, "a store identity")
 	v.LogSeq = r.uintText("log_seq", 0, JSONSequenceMax)
@@ -450,6 +476,7 @@ func readFanoutPlace(r *recordReader) *FanoutPlace {
 		}
 		v.LogAt = r.timeText("log_at", 1)
 	}
+	v.Began = *readFanoutBegan(r.object("began", r.fields["began"]))
 	v.MailboxID = r.matching("mailbox_id", ValidStoreIdentity, "a store identity")
 	v.MailboxSeq = r.uintText("mailbox_seq", 0, JSONSequenceMax)
 	v.NamedSeq = r.uintText("named_seq", 0, JSONSequenceMax)
@@ -485,6 +512,7 @@ func writeFanoutPlace(v *FanoutPlace) []byte {
 	if v.LogSeq > 0 || v.LogAt != 0 {
 		o.text("log_at", strconv.FormatInt(v.LogAt, 10))
 	}
+	o.raw("began", writeFanoutBegan(&v.Began))
 	o.text("mailbox_id", v.MailboxID)
 	o.text("mailbox_seq", strconv.FormatUint(v.MailboxSeq, 10))
 	o.text("named_seq", strconv.FormatUint(v.NamedSeq, 10))
@@ -634,7 +662,7 @@ func readFanoutBehind(r *recordReader) *FanoutBehind {
 	v.ListLogSeq = r.uintText("list_log_seq", 1, JSONSequenceMax)
 	v.ListLogID = r.matching("list_log_id", ValidStoreIdentity, "a store identity")
 	v.ListWriteID = r.matching("list_write_id", isRandomID, "a random id")
-	v.ListCountFrom = r.uintText("list_count_from", 1, JSONSequenceMax)
+	v.ListCountFrom = r.uintText("list_count_from", 0, JSONSequenceMax)
 	v.Change = r.uintText("change", 0, math.MaxUint64)
 	v.Reason = r.word("reason", fanoutBehindWords)
 	if r.has("new_session") {
@@ -750,13 +778,16 @@ type FanoutLoss struct {
 	Value string
 	// The loss value before it, empty at the first draw.
 	Before string
-	// The store's last number up to which nothing was lost under before, 0 at the first draw.
+	// The store's last number up to which nothing was lost under before, 0 at the first draw and after
+	// a rebuild that lost it.
 	Through uint64
 	// The server stored time of the store's entry at through, or, where that entry no longer stands,
 	// of the nearest lower entry that does, in milliseconds since 1970. Where no entry stands at or
-	// below through, or through is 0, the earlier of 144 hours before the value is drawn and 72 hours
-	// before the oldest writing among fan-out's places, the server's time of each place's key; after a
-	// bucket rebuild no place stands, so the first time alone counts.
+	// below through, or through is 0, 72 hours before the newest time that any of fan-out's places
+	// holds for that store under the lost identity: log_at for the log, named_at for the mailboxes,
+	// where 0 or an absent named_at counts as none and a place that already names the new identity
+	// does not count. Only where no place holds one, as after a bucket rebuild, is it 144 hours before
+	// the draw (calls v73).
 	At uint64
 	// The store's envoy_stream_id.
 	StreamID string

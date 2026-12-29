@@ -1,5 +1,5 @@
 import * as fanout from "../src/envoy-native-fanout";
-import { goImports, renderGoForms } from "./gen-go-envoy-native-forms";
+import { goImports, type Root, renderGoForms } from "./gen-go-envoy-native-forms";
 import { checkListed, goConstBlock, goWordList } from "./gen-go-words";
 
 type Listed = Readonly<Record<string, readonly [string, number]>>;
@@ -52,7 +52,9 @@ const TABLES = [
   "FANOUT_KEYS",
   "FANOUT_WIRE_FORMS",
 ];
-const ROOTS = Object.values(VALUES).map(([go]) => go.replace(/MaxBytes$/, ""));
+const ROOTS: Readonly<Record<string, Root>> = Object.fromEntries(
+  Object.values(VALUES).map(([go]) => [go.replace(/MaxBytes$/, ""), "exported"])
+);
 
 const DOCS = {
   FanoutListEntry:
@@ -64,6 +66,8 @@ const DOCS = {
   FanoutRow:
     "FanoutRow is the value of newest.<slice>.<session>: the session's newest copy or gap entry, the list entries that the slice took, and the notes a takeover needs.",
   FanoutStop: "FanoutStop says why and since when a slice stands still.",
+  FanoutBegan:
+    "FanoutBegan names the log identity and number of a slice's first place under this bucket.",
   FanoutPlace:
     "FanoutPlace is the value of place.<slice>: the slice's place in the log and in the mailboxes, which one write stores.",
   FanoutOwner: "FanoutOwner is the value of owner.<slice>: the process that owns the slice.",
