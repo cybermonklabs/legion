@@ -17,7 +17,52 @@ func v1SameCatalogEquivalent(base, head []byte) bool {
 	return v1SameCatalogDifference(base, head) == ""
 }
 
+func v1SameCatalogHoldsD(raw []byte) bool {
+	catalog, ok := v1SameCatalogObject(raw)
+	if !ok {
+		return false
+	}
+	var routes []json.RawMessage
+	if json.Unmarshal(catalog["routes"], &routes) != nil {
+		return false
+	}
+	var held [len(v1SameCatalogD)]int
+	for _, route := range routes {
+		fields, ok := v1SameCatalogObject(route)
+		if !ok {
+			return false
+		}
+		var method, path string
+		if json.Unmarshal(fields["method"], &method) != nil || json.Unmarshal(fields["path"], &path) != nil {
+			return false
+		}
+		for index, delta := range v1SameCatalogD {
+			if method != "GET" || path != delta.path {
+				continue
+			}
+			prefix, _ := json.Marshal(delta.head)
+			description := fields["description"]
+			if !bytes.HasPrefix(description, prefix[:len(prefix)-1]) || bytes.Count(description, prefix[1:len(prefix)-1]) != 1 {
+				return false
+			}
+			held[index]++
+		}
+	}
+	for _, times := range held {
+		if times != 1 {
+			return false
+		}
+	}
+	return true
+}
+
 func v1SameCatalogDifference(base, head []byte) string {
+	if v1SameCatalogHoldsD(base) {
+		if !bytes.Equal(base, head) {
+			return "the catalog differs from a base that already holds D: " + v1SameDifference(200, head, 200, base)
+		}
+		return ""
+	}
 	catalog, ok := v1SameCatalogObject(base)
 	if !ok {
 		return "the base catalog is not a JSON object with unique fields"
@@ -315,7 +360,9 @@ func TestV1CatalogComparisonPermitsOnlyApprovedPrefixes(t *testing.T) {
 		{name: "approved-prefixes", base: base, head: head, want: true},
 		{name: "reverse-is-not-approved", base: head, head: base},
 		{name: "raw-base-equals-base", base: base, head: base},
-		{name: "raw-head-equals-head", base: head, head: head},
+		{name: "base-that-holds-the-prefixes-equals-head", base: head, head: head, want: true},
+		{name: "base-that-holds-the-prefixes-unrelated-byte", base: head, head: bytes.Replace(head, []byte("An unrelated"), []byte("an unrelated"), 1)},
+		{name: "base-that-holds-the-prefixes-trailing-byte", base: head, head: append(bytes.Clone(head), ' ')},
 		{name: "unrelated-byte", base: base, head: bytes.Replace(head, []byte("An unrelated"), []byte("an unrelated"), 1)},
 		{name: "trailing-byte", base: base, head: append(bytes.Clone(head), ' ')},
 		{name: "html-encoding", base: base, head: bytes.Replace(head, []byte(`\u003cnumber\u003e`), []byte("<number>"), 1)},
@@ -329,7 +376,19 @@ func TestV1CatalogComparisonPermitsOnlyApprovedPrefixes(t *testing.T) {
 			base, head []byte
 			want       bool
 		}{name: "suffix-" + path, base: base, head: body(headRoutes)})
-		for _, side := range []string{"base", "head", "both"} {
+		partBase := v1SameCatalogFixture(true)
+		partBase[index] = v1SameCatalogFixture(false)[index]
+		for _, other := range []struct {
+			name string
+			head []byte
+		}{{"head", head}, {"itself", body(partBase)}} {
+			cases = append(cases, struct {
+				name       string
+				base, head []byte
+				want       bool
+			}{name: "base-without-one-prefix-against-" + other.name + "-" + path, base: body(partBase), head: other.head})
+		}
+		for _, side := range []string{"base", "head", "both", "holding-head", "holding-both"} {
 			for _, mutation := range []string{"third-prefix", "missing-route", "duplicate-route", "wrong-method", "repeated-prefix", "missing-prefix"} {
 				baseRoutes, headRoutes = v1SameCatalogFixture(false), v1SameCatalogFixture(true)
 				mutate := func(routes []v1SameCatalogFixtureRoute) []v1SameCatalogFixtureRoute {
@@ -349,7 +408,10 @@ func TestV1CatalogComparisonPermitsOnlyApprovedPrefixes(t *testing.T) {
 					}
 					return routes
 				}
-				if side != "head" {
+				if strings.HasPrefix(side, "holding-") {
+					baseRoutes = v1SameCatalogFixture(true)
+				}
+				if side != "head" && side != "holding-head" {
 					baseRoutes = mutate(baseRoutes)
 				}
 				if side != "base" {

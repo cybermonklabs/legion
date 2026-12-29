@@ -705,6 +705,8 @@ func (p v1SamePair) compare(t *testing.T, group string, reads []v1SameRead, nega
 		if catalog {
 			if difference := v1SameCatalogDifference(answer.body, headBody); difference != "" {
 				differences = append(differences, cell.describe(p.fixtures.cut)+": "+difference)
+			} else if rawIdentical {
+				identical++
 			} else {
 				permitted++
 			}
