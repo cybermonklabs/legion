@@ -1,11 +1,4 @@
-import {
-  closeSync,
-  constants as fsConstants,
-  openSync,
-  readFileSync,
-  unlinkSync,
-  writeSync,
-} from "node:fs"
+import { createServer as createNetServer, type Server as NetServer } from "node:net"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
@@ -47,46 +40,39 @@ if (socketPath === undefined || socketPath === "") {
 
 const warn = (text: string) => process.stderr.write(`fallback-server: ${text}\n`)
 
-// Exclusive reader lock: only one fallback-server per launcher socket.
-const lockPath = `${socketPath}.fallback-lock`
-function acquireReaderLock(): void {
-  try {
-    const fd = openSync(lockPath, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL)
-    writeSync(fd, `${process.pid}\n`)
-    closeSync(fd)
-  } catch (error: unknown) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
-    // Lock file exists — check if the owner is still alive
-    let ownerPid: number | undefined
-    try {
-      ownerPid = Number.parseInt(readFileSync(lockPath, "utf8").trim(), 10)
-    } catch {}
-    if (ownerPid !== undefined && !Number.isNaN(ownerPid)) {
-      try {
-        process.kill(ownerPid, 0)
-        // Owner is alive — refuse
-        process.stderr.write(
-          `fallback-server: another reader (pid ${ownerPid}) holds ${lockPath}\n`,
-        )
-        process.exit(5)
-      } catch {
-        // Owner is dead — replace the stale lock
-        warn(`replacing stale lock from pid ${ownerPid}`)
-      }
-    }
-    // Replace stale lock
-    unlinkSync(lockPath)
-    const fd = openSync(lockPath, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL)
-    writeSync(fd, `${process.pid}\n`)
-    closeSync(fd)
+// Exclusive reader guard: bind an abstract Unix socket keyed by the launcher socket path.
+// Abstract sockets live in kernel memory (no filesystem path), so the kernel releases
+// them when the process dies (including SIGKILL). No stale cleanup is ever needed.
+// Two simultaneous contenders: one bind succeeds, the other gets EADDRINUSE — atomic.
+const guardName = `\0fallback-guard:${socketPath}`
+let guardServer: NetServer | undefined
+
+async function acquireGuard(): Promise<void> {
+  const server = createNetServer()
+  const code = await new Promise<string | undefined>((resolve) => {
+    server.once("error", (err: NodeJS.ErrnoException) => resolve(err.code))
+    server.listen(guardName, () => {
+      server.removeAllListeners("error")
+      resolve(undefined)
+    })
+  })
+  if (code === undefined) {
+    guardServer = server
+    return
   }
+  if (code === "EADDRINUSE") {
+    process.stderr.write(`fallback-server: another reader holds the guard for ${socketPath}\n`)
+    process.exit(5)
+  }
+  throw new Error(`guard bind failed: ${code}`)
 }
-function releaseReaderLock(): void {
-  try {
-    unlinkSync(lockPath)
-  } catch {}
+
+function releaseGuard(): void {
+  guardServer?.close()
+  guardServer = undefined
 }
-acquireReaderLock()
+
+await acquireGuard()
 
 const envoyUrl = process.env[ENVOY_URL_VARIABLE]
 const sessionId = process.env[ENVOY_SESSION_VARIABLE]
@@ -173,7 +159,7 @@ mcpServer.setRequestHandler(CallToolRequestSchema, async (request) => {
 })
 
 const stop = (): void => {
-  releaseReaderLock()
+  releaseGuard()
   server.shutdown()
   relay?.close().catch(() => {})
   void mcpServer.close()

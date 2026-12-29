@@ -449,16 +449,13 @@ export async function executeFallbackTool(
       const args = parseArguments(spec, input)
       const removed = topicTracker.remove(args.topics)
       const remaining = topicTracker.topics() as string[]
-      await client.subscribe({
-        sessionID: identity.id,
-        topics: remaining,
-        directory: identity.directory,
-        port: 0,
-        title: "envoy-fallback",
-        driving: false,
-        delivery: { consumer: true, epoch: topicTracker.epoch },
-        plugin: { name: "envoy-fallback", version: "1.0.0" },
-      })
+      if (removed.length > 0) {
+        await client.unsubscribe({
+          sessionID: identity.id,
+          topics: removed,
+          exactTopics: true,
+        })
+      }
       return { removed, kept: remaining }
     }
     case EnvoyToolOperation.listInterests: {

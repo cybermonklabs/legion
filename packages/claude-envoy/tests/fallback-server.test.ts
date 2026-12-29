@@ -1,12 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { once } from "node:events"
-import {
-  existsSync,
-  readFileSync as fsReadFileSync,
-  mkdtempSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { createServer, type Server, type Socket } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -1458,7 +1452,10 @@ function relayEnvoy(options?: { requireAuth?: boolean }) {
   const registrations: Array<Record<string, unknown>> = []
   let registrationResolve: ((body: Record<string, unknown>) => void) | undefined
   const sends: unknown[] = []
+  const unsubscribes: Array<Record<string, unknown>> = []
   const unauthorized: string[] = []
+  // Track service-side topic state
+  const serviceTopics = new Set<string>()
   const sessionInfo = {
     session_id: "test-session-1",
     machine_id: "test-machine",
@@ -1489,6 +1486,10 @@ function relayEnvoy(options?: { requireAuth?: boolean }) {
         registrations.push(body)
         registrationResolve?.(body)
         registrationResolve = undefined
+        const topics = body["topics"] as string[] | undefined
+        if (topics) {
+          for (const t of topics) serviceTopics.add(t)
+        }
         return Response.json(sessionInfo)
       }
       if (request.method === "POST" && path === "/v1/messages/send") {
@@ -1512,6 +1513,15 @@ function relayEnvoy(options?: { requireAuth?: boolean }) {
           state: "sent",
         })
       }
+      if (request.method === "POST" && path === "/v1/interests/unsubscribe") {
+        const body = (await request.json()) as Record<string, unknown>
+        unsubscribes.push(body)
+        const topics = body["topics"] as string[] | undefined
+        if (topics) {
+          for (const t of topics) serviceTopics.delete(t)
+        }
+        return new Response(null, { status: 204 })
+      }
       if (request.method === "GET" && path.startsWith("/v1/interests/")) {
         return Response.json(sessionInfo)
       }
@@ -1526,7 +1536,9 @@ function relayEnvoy(options?: { requireAuth?: boolean }) {
     standIn,
     registrations,
     sends,
+    unsubscribes,
     unauthorized,
+    serviceTopics,
     nextRegistration(): Promise<Record<string, unknown>> {
       if (registrations.length > 0)
         return Promise.resolve(registrations[registrations.length - 1] as Record<string, unknown>)
@@ -2560,18 +2572,17 @@ describe("real server process", () => {
     server.shutdown()
   })
 
-  test("lock file exclusivity: second binary exits 5, stale lock replaced after owner death", async () => {
+  test("abstract socket guard: second binary exits 5, simultaneous contenders resolve", async () => {
     const dir = setup()
     const launcher = await syntheticLauncher(dir)
     launchers.push(launcher)
-    const lockPath = `${launcher.socketPath}.fallback-lock`
     const baseEnv = {
       ...process.env,
       ENVOY_LAUNCHER_SOCKET: launcher.socketPath,
       ENVOY_PRIMARY_PLUGIN: "",
     }
 
-    // --- Process A: start, acquire lock, reach conversation open ---
+    // --- Process A: start, bind abstract guard socket ---
     const procA = Bun.spawn(["bun", join(import.meta.dir, "../bin/fallback-server.ts")], {
       env: baseEnv,
       stdin: "pipe",
@@ -2584,17 +2595,10 @@ describe("real server process", () => {
       } catch {}
     })
 
-    // The lock file is created synchronously at startup, before the launcher connection
-    await waitUntil("lock file created by A", () => existsSync(lockPath))
-
-    // Consume A's conversation request (A connected to the launcher)
+    // A connects to the launcher (abstract socket bound before this)
     await launcher.nextRequest("conversation")
 
-    // Confirm A holds the lock
-    const pidA = Number.parseInt(fsReadFileSync(lockPath, "utf8").trim(), 10)
-    expect(pidA).toBe(procA.pid)
-
-    // --- Process B: same socket, should be refused by the lock (exit 5) ---
+    // --- Process B: same launcher socket, refused by abstract guard (exit 5) ---
     const procB = Bun.spawn(["bun", join(import.meta.dir, "../bin/fallback-server.ts")], {
       env: baseEnv,
       stdin: "pipe",
@@ -2606,13 +2610,18 @@ describe("real server process", () => {
     const stderrB = await new Response(procB.stderr).text()
     expect(stderrB).toContain("another reader")
 
-    // --- Kill A with SIGKILL (skips cleanup, leaves stale lock) ---
+    // --- Kill A with SIGKILL: kernel releases the abstract socket immediately ---
     procA.kill("SIGKILL")
     await procA.exited
-    expect(existsSync(lockPath)).toBe(true)
 
-    // --- Process C: should detect stale lock, replace it, and start ---
+    // --- Spawn C and D simultaneously: exactly one acquires the guard ---
     const procC = Bun.spawn(["bun", join(import.meta.dir, "../bin/fallback-server.ts")], {
+      env: baseEnv,
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const procD = Bun.spawn(["bun", join(import.meta.dir, "../bin/fallback-server.ts")], {
       env: baseEnv,
       stdin: "pipe",
       stdout: "pipe",
@@ -2622,37 +2631,43 @@ describe("real server process", () => {
       try {
         procC.kill("SIGKILL")
       } catch {}
-    })
-
-    // C should replace the stale lock with its own PID
-    await waitUntil("lock file replaced by C", () => {
       try {
-        const pid = Number.parseInt(fsReadFileSync(lockPath, "utf8").trim(), 10)
-        return pid === procC.pid
-      } catch {
-        return false
-      }
+        procD.kill("SIGKILL")
+      } catch {}
     })
 
-    // C should proceed to connect to the launcher
+    // One of C or D gets the guard, the other gets EADDRINUSE and exits 5
+    const [exitC, exitD] = await Promise.all([
+      Promise.race([procC.exited, new Promise<null>((r) => setTimeout(() => r(null), 5000))]),
+      Promise.race([procD.exited, new Promise<null>((r) => setTimeout(() => r(null), 5000))]),
+    ])
+
+    // Exactly one exited with 5, the other is still running
+    const exits = [exitC, exitD].filter((e) => e !== null)
+    const running = [exitC, exitD].filter((e) => e === null)
+    expect(exits).toHaveLength(1)
+    expect(exits[0]).toBe(5)
+    expect(running).toHaveLength(1)
+
+    // The winner connects to the launcher
     await launcher.nextRequest("conversation")
     launcher.sendConversationUpdate({
       state: "open",
-      conversation: "conv-lock-c",
+      conversation: "conv-guard-winner",
       cwd: "/work",
     })
 
-    // Verify C is running (the lock belongs to it and it connected to the launcher)
-    const pidC = Number.parseInt(fsReadFileSync(lockPath, "utf8").trim(), 10)
-    expect(pidC).toBe(procC.pid)
-
-    procC.kill("SIGTERM")
-    await procC.exited
+    const winner = exitC === null ? procC : procD
+    winner.kill("SIGTERM")
+    await winner.exited
     try {
       procA.stdin.end()
     } catch {}
     try {
       procC.stdin.end()
+    } catch {}
+    try {
+      procD.stdin.end()
     } catch {}
   })
 })
@@ -2904,14 +2919,14 @@ describe("binary with Envoy integration", () => {
     reader.shutdown()
   })
 
-  test("envoy_unsubscribe sends remaining topics to the service", async () => {
+  test("envoy_unsubscribe partial: service removes alpha, keeps beta", async () => {
     const dir = setup()
     const launcher = await syntheticLauncher(dir)
     launchers.push(launcher)
     const envoy = relayEnvoy()
     cleanups.push(() => envoy.standIn.stop())
 
-    const sessionId = "unsub-service-test"
+    const sessionId = "unsub-partial-test"
 
     const transport = new StdioClientTransport({
       command: process.execPath,
@@ -2919,38 +2934,38 @@ describe("binary with Envoy integration", () => {
       env: {
         ...process.env,
         ...brokerEnv(envoy.standIn, dir),
-        [LAUNCHER_SOCKET_VARIABLE]: launcher.socketPath,
-        [PRIMARY_PLUGIN_VARIABLE]: "",
+        ENVOY_LAUNCHER_SOCKET: launcher.socketPath,
+        ENVOY_PRIMARY_PLUGIN: "",
         ENVOY_URL: envoy.standIn.url,
         ENVOY_SESSION_ID: sessionId,
       },
       stderr: "pipe",
     })
 
-    const client = new Client({ name: "unsub-test-client", version: "0" })
+    const client = new Client({ name: "unsub-partial-client", version: "0" })
     const conversationReady = launcher.nextRequest("conversation")
     const connecting = client.connect(transport)
 
     await conversationReady
     launcher.sendConversationUpdate({
       state: "open",
-      conversation: "conv-unsub-service",
+      conversation: "conv-unsub-partial",
       cwd: "/work",
     })
 
     await connecting
 
     try {
-      // Subscribe to two topics
+      // Subscribe to two topics — service adds them
       await client.callTool({
         name: "envoy_subscribe",
         arguments: { topics: ["notifications.topic.alpha", "notifications.topic.beta"] },
       })
+      await waitUntil("subscribe topics", () => envoy.serviceTopics.size >= 2)
+      expect(envoy.serviceTopics.has("notifications.topic.alpha")).toBe(true)
+      expect(envoy.serviceTopics.has("notifications.topic.beta")).toBe(true)
 
-      // Count registrations so far
-      const regsBefore = envoy.registrations.length
-
-      // Unsubscribe from one topic — the remaining topic must reach the service
+      // Unsubscribe alpha — service removes it via /v1/interests/unsubscribe
       const unsubResult = await client.callTool({
         name: "envoy_unsubscribe",
         arguments: { topics: ["notifications.topic.alpha"] },
@@ -2961,18 +2976,20 @@ describe("binary with Envoy integration", () => {
       expect(unsubContent["removed"]).toContain("notifications.topic.alpha")
       expect(unsubContent["kept"]).toContain("notifications.topic.beta")
 
-      // The service must have received a new registration with just the remaining topic
-      await waitUntil("unsubscribe registration", () => envoy.registrations.length > regsBefore)
-      const lastReg = envoy.registrations[envoy.registrations.length - 1] as Record<string, unknown>
-      const topics = lastReg["topics"] as string[]
-      expect(topics).toContain("notifications.topic.beta")
-      expect(topics).not.toContain("notifications.topic.alpha")
+      // Verify the actual unsubscribe call reached the service
+      await waitUntil("unsubscribe call", () => envoy.unsubscribes.length > 0)
+      const unsub = envoy.unsubscribes[envoy.unsubscribes.length - 1] as Record<string, unknown>
+      expect((unsub["topics"] as string[]) ?? []).toContain("notifications.topic.alpha")
+
+      // Service-side state: alpha removed, beta remains
+      expect(envoy.serviceTopics.has("notifications.topic.alpha")).toBe(false)
+      expect(envoy.serviceTopics.has("notifications.topic.beta")).toBe(true)
     } finally {
       await client.close()
     }
   })
 
-  test("envoy_unsubscribe removes ALL topics: service gets empty list", async () => {
+  test("envoy_unsubscribe ALL topics: service state is empty", async () => {
     const dir = setup()
     const launcher = await syntheticLauncher(dir)
     launchers.push(launcher)
@@ -3014,8 +3031,7 @@ describe("binary with Envoy integration", () => {
         name: "envoy_subscribe",
         arguments: { topics: ["notifications.topic.one", "notifications.topic.two"] },
       })
-
-      const regsBefore = envoy.registrations.length
+      await waitUntil("subscribe topics", () => envoy.serviceTopics.size >= 2)
 
       // Unsubscribe from ALL topics
       const result = await client.callTool({
@@ -3027,11 +3043,11 @@ describe("binary with Envoy integration", () => {
       expect(content["removed"]).toContain("notifications.topic.two")
       expect(content["kept"]).toHaveLength(0)
 
-      // The service receives a registration with empty topics
-      await waitUntil("empty topics registration", () => envoy.registrations.length > regsBefore)
-      const lastReg = envoy.registrations[envoy.registrations.length - 1] as Record<string, unknown>
-      const topics = lastReg["topics"] as string[]
-      expect(topics).toHaveLength(0)
+      // Verify unsubscribe call reached the service
+      await waitUntil("unsubscribe all call", () => envoy.unsubscribes.length > 0)
+
+      // Service-side state: all topics removed
+      expect(envoy.serviceTopics.size).toBe(0)
     } finally {
       await client.close()
     }
@@ -3068,15 +3084,43 @@ describe("binary with Envoy integration", () => {
     expect(standIn.tradesAsked).toBeGreaterThan(0)
   })
 
-  test("registration carries DPoP credential to the Envoy service", async () => {
+  test("credential guard: registration and tool paths return 401 without DPoP, succeed with it", async () => {
     const dir = setup()
     const launcher = await syntheticLauncher(dir)
     launchers.push(launcher)
     const envoy = relayEnvoy({ requireAuth: true })
     cleanups.push(() => envoy.standIn.stop())
 
-    const sessionId = "auth-check-session"
+    // --- Negative: direct HTTP call without DPoP gets 401 ---
+    const noAuthSubscribe = await fetch(`${envoy.standIn.url}/v1/interests/subscribe`, {
+      method: "POST",
+      body: JSON.stringify({ session_id: "no-auth", topics: [] }),
+      headers: { "Content-Type": "application/json" },
+    })
+    expect(noAuthSubscribe.status).toBe(401)
 
+    const noAuthSend = await fetch(`${envoy.standIn.url}/v1/messages/send`, {
+      method: "POST",
+      body: JSON.stringify({ target_session: "x", message: "hello" }),
+      headers: { "Content-Type": "application/json" },
+    })
+    expect(noAuthSend.status).toBe(401)
+
+    const noAuthUnsub = await fetch(`${envoy.standIn.url}/v1/interests/unsubscribe`, {
+      method: "POST",
+      body: JSON.stringify({ session_id: "no-auth", topics: ["t"] }),
+      headers: { "Content-Type": "application/json" },
+    })
+    expect(noAuthUnsub.status).toBe(401)
+
+    // All three paths were rejected without credentials
+    expect(envoy.unauthorized).toContain("/v1/interests/subscribe")
+    expect(envoy.unauthorized).toContain("/v1/messages/send")
+    expect(envoy.unauthorized).toContain("/v1/interests/unsubscribe")
+    expect(envoy.registrations).toHaveLength(0)
+
+    // --- Positive: binary with broker credential succeeds ---
+    const sessionId = "auth-positive-session"
     const transport = new StdioClientTransport({
       command: process.execPath,
       args: [join(import.meta.dir, "../bin/fallback-server.ts")],
@@ -3093,28 +3137,27 @@ describe("binary with Envoy integration", () => {
       stderr: "pipe",
     })
 
-    const client = new Client({ name: "auth-check-client", version: "0" })
+    const client = new Client({ name: "auth-positive-client", version: "0" })
     const conversationReady = launcher.nextRequest("conversation")
     const connecting = client.connect(transport)
 
     await conversationReady
     launcher.sendConversationUpdate({
       state: "open",
-      conversation: "conv-auth-check",
+      conversation: "conv-auth-positive",
       cwd: "/work",
     })
 
     await connecting
 
     try {
-      // The binary starts, the broker trades a token, and the registration
-      // reaches the stand-in with a DPoP Authorization header.
-      // relayEnvoy({ requireAuth: true }) returns 401 on requests without it.
+      // Registration reaches the stand-in with DPoP — succeeds
       const reg = await envoy.nextRegistration()
       expect(reg["session_id"]).toBe(sessionId)
-      // Registration succeeded => no 401 => credential was present
-      expect(envoy.unauthorized).toHaveLength(0)
       expect(envoy.registrations.length).toBeGreaterThanOrEqual(1)
+
+      // The unauthorized list still has only the 3 from the negative test
+      expect(envoy.unauthorized).toHaveLength(3)
     } finally {
       await client.close()
     }
