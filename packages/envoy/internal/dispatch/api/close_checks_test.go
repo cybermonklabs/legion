@@ -1101,9 +1101,9 @@ func TestACloseSnapshotThatLacksAFactAnswersItNotKnown(t *testing.T) {
 			want    predicateAnswer
 		}{
 			{"no live discovery", nil, predicateAnswer{failed: true}},
-			{"a live discovery that failed", &closeRequest{predicates: map[[2]string]predicateAnswer{key: {failed: true}}}, predicateAnswer{failed: true}},
-			{"a live discovery that answered", &closeRequest{predicates: map[[2]string]predicateAnswer{key: {}}}, predicateAnswer{}},
-			{"a live discovery that learned the head", &closeRequest{predicates: map[[2]string]predicateAnswer{key: {learned: true}}}, predicateAnswer{}},
+			{"a live discovery that failed", &closeRequest{closeAnswers: &closeAnswers{predicates: map[[2]string]predicateAnswer{key: {failed: true}}}}, predicateAnswer{failed: true}},
+			{"a live discovery that answered", &closeRequest{closeAnswers: &closeAnswers{predicates: map[[2]string]predicateAnswer{key: {}}}}, predicateAnswer{}},
+			{"a live discovery that learned the head", &closeRequest{closeAnswers: &closeAnswers{predicates: map[[2]string]predicateAnswer{key: {learned: true}}}}, predicateAnswer{}},
 		} {
 			asked := newStoredFacts(issue, askedFacts, closeKeySet{}, &closeCopies{request: row.request}, time.Now())
 			if answer := asked.Predicate(t.Context(), closeCheckRepo, headCommit, issue); answer != row.want {
