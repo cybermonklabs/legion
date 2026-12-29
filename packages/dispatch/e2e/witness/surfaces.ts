@@ -59,6 +59,10 @@ function hookAt(
 ): Promise<Answer> {
   const sent = body === undefined ? undefined : JSON.stringify(body);
   const { promise, reject, resolve } = Promise.withResolvers<Answer>();
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const timedOut = `${method} ${path} on ${label} timed out`;
+  const failed = (error: Error) =>
+    reject(deadline.aborted ? new Error(timedOut, { cause: error }) : error);
   const call = request(
     {
       headers: {
@@ -71,6 +75,7 @@ function hookAt(
       method,
       path,
       port,
+      signal: deadline,
       timeout: timeoutMs,
     },
     (response) => {
@@ -80,11 +85,11 @@ function hookAt(
         text += chunk;
       });
       response.on("end", () => resolve({ body: parsed(text), status: response.statusCode ?? 0 }));
-      response.on("error", reject);
+      response.on("error", failed);
     }
   );
-  call.on("timeout", () => call.destroy(new Error(`${method} ${path} on ${label} timed out`)));
-  call.on("error", reject);
+  call.on("timeout", () => call.destroy(new Error(timedOut)));
+  call.on("error", failed);
   call.end(sent);
   return promise;
 }

@@ -11,12 +11,11 @@ import {
   deploymentEvidence,
   enabledDeleteMode,
   readOrigin,
-  record,
-  releaseCommitPattern,
   type Scenario,
 } from "./production-read-evidence";
-import { verifyServedRelease } from "./production-registry-evidence";
+import { record, releaseCommitPattern, withoutReadCredentials } from "./production-read-receipt";
 import { type ProductionRoute, productionRouteIn } from "./production-route";
+import { verifyServedRelease } from "./production-served-release";
 
 const controls: readonly Control[] = [
   "none",
@@ -49,11 +48,7 @@ function request(origin: string, path: string, init?: RequestInit): Promise<Resp
 async function checkHealth(origin: string, mode: Scenario["mode"]) {
   const response = await request(origin, "/healthz");
   const body: unknown = await response?.json().catch(() => undefined);
-  if (
-    response?.status !== 200 ||
-    !record(body) ||
-    !enabledDeleteMode(body.document_delete, mode)
-  ) {
+  if (response?.status !== 200 || !record(body) || !enabledDeleteMode(body.document_delete, mode)) {
     throw new ScenarioSetupError("/healthz does not report an allowed document-delete mode");
   }
   if (mode === "deployment" && (!Array.isArray(body.fleet_pods) || body.fleet_pods.length === 0)) {
@@ -89,8 +84,7 @@ function readKubernetes(env: NodeJS.ProcessEnv, kube: ProductionRoute["kube"]) {
     container: containerName,
   } = kube;
   const command = ["--context", context, "--namespace", namespace];
-  const childEnv = { ...env };
-  delete childEnv.DISPATCH_CHECK_BEARER;
+  const childEnv = withoutReadCredentials(env);
   function kubectl<T>(args: string[]): T {
     try {
       return JSON.parse(
@@ -257,10 +251,10 @@ export async function prepareSafeDeleteRun(
     control === undefined ||
     (mode !== "test" && control !== "none")
   ) {
-    throw new ScenarioSetupError("Invalid scenario mode or control");
+    throw new ScenarioSetupError("NORESULT: invalid scenario mode or control");
   }
   if (env.DISPATCH_CHECK_TEST_COMPACTION === "1" && mode !== "test") {
-    throw new ScenarioSetupError("Compaction is a control for the test stack only");
+    throw new ScenarioSetupError("NORESULT: compaction is a control for the test stack only");
   }
   const origin = readOrigin(env.DISPATCH_URL, testHarness ? "test" : mode);
   const project = take("DISPATCH_CHECK_PROJECT", PROJECT_KEY_PATTERN);

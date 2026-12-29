@@ -1,7 +1,6 @@
 import { constants } from "node:fs";
 import { lstat, open, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
-import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { productionReadIssue } from "./production-read-issue";
 import {
   digest,
@@ -22,22 +21,6 @@ import {
   type RegistryEvidence,
   registryRequest,
 } from "./production-registry-evidence";
-
-export {
-  checkedOutput,
-  digest,
-  issueKey,
-  maxEvidenceBytes,
-  namesFor,
-  type Receipt,
-  type Request,
-  readReceipt,
-  record,
-  releaseCommitPattern,
-  requireEvidence,
-  schema,
-  UnknownEvidence,
-} from "./production-read-receipt";
 
 export const markerNames = ["A", "B", "C", "D", "E"] as const;
 export type Marker = (typeof markerNames)[number];
@@ -288,10 +271,7 @@ function readSocket(value: unknown, reason: string): SocketEvidence {
   };
 }
 
-export function deploymentEvidence(
-  value: Record<string, unknown>,
-  mode: "deployment" | "staging"
-) {
+export function deploymentEvidence(value: Record<string, unknown>, mode: "deployment" | "staging") {
   const { health, releases, kubernetes } = value;
   function release(entry: unknown): entry is {
     tag: string;
@@ -519,7 +499,7 @@ export function stagingSmokeRecord(
     }
   }
   requireEvidence(
-    matches(otherProject, PROJECT_KEY_PATTERN) &&
+    matches(otherProject, /^[A-Z][A-Z0-9]{1,9}$/u) &&
       otherProject !== scenario.project &&
       matches(smokeProject.artifactId, uuid) &&
       scenario.documents.every(({ artifactId }) => artifactId !== smokeProject.artifactId) &&

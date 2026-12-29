@@ -81,7 +81,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-curl -sS -o /dev/null -c "$work/jar" "$base/auth/_dev/signin?login=$person" 2>"$work/curl" || {
+env -i PATH="$PATH" curl -sS --max-time 15 -o /dev/null -c "$work/jar" "$base/auth/_dev/signin?login=$person" 2>"$work/curl" || {
   printf 'could not sign %s in at %s/auth/_dev/signin: %s\n' "$person" "$base" "$(<"$work/curl")" >&2
   exit 2
 }
@@ -169,7 +169,7 @@ request() {
     *) auth=(-H "@$work/auth") ;;
   esac
   [[ $# -lt 4 ]] || data=(-H 'Content-Type: application/json' --data-binary "$4")
-  status="$(curl -sS -X "$2" -o "$work/body" -w '%{http_code}' "${auth[@]}" "${data[@]}" \
+  status="$(env -i PATH="$PATH" curl -sS --max-time 15 -X "$2" -o "$work/body" -w '%{http_code}' "${auth[@]}" "${data[@]}" \
     "$base$3" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
 }
 

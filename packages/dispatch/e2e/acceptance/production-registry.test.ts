@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readScenario } from "./production-read-evidence";
+import { withoutReadCredentials } from "./production-read-receipt";
 import { runId, scenario } from "./production-read-shell.fixture";
 import type { RegistryEvidence, RegistryPhase } from "./production-registry-evidence";
 
@@ -25,8 +26,10 @@ function runFixture(
     origin: string;
   }) => void
 ) {
+  const toolEnv = withoutReadCredentials(process.env);
   const pgbin =
-    process.env.PGBIN ?? execFileSync("pg_config", ["--bindir"], { encoding: "utf8" }).trim();
+    process.env.PGBIN ??
+    execFileSync("pg_config", ["--bindir"], { encoding: "utf8", env: toolEnv }).trim();
   const directory = mkdtempSync(join(tmpdir(), "safe-delete-registry-"));
   const data = join(directory, "postgres");
   const server = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
@@ -34,7 +37,7 @@ function runFixture(
   server.stop();
   const origin = `http://127.0.0.1:${port}`;
   const command = (tool: string, args: string[]) =>
-    execFileSync(join(pgbin, tool), args, { encoding: "utf8", timeout: 10_000 });
+    execFileSync(join(pgbin, tool), args, { encoding: "utf8", timeout: 10_000, env: toolEnv });
   const sql = (role: string, statement: string) =>
     spawnSync(join(pgbin, "psql"), ["-X", "-v", "ON_ERROR_STOP=1", "-q", "-c", statement], {
       encoding: "utf8",

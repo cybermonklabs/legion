@@ -12,6 +12,7 @@ import type { Priority } from "./api/types";
 import { renderApp } from "./app-sign-out-fixture";
 import { priorityTextWrite } from "./features/priorities/priority-writes";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
+import { SignInChannel } from "./features/shell/sign-in-channel";
 import {
   FIRST_BACKOFF_MS,
   KEYED_SEND_ATTEMPT_MS,
@@ -175,8 +176,8 @@ function recordParity(
   );
 }
 
-function noticeTab(id: string) {
-  const channel = new BroadcastChannel("dispatch-sign-in");
+function noticeTab(id: string, channelName: string) {
+  const channel = new BroadcastChannel(channelName);
   let sequence = 0;
   let answer: string | undefined;
   channel.addEventListener("message", (event: MessageEvent<{ answer?: string } | null>) => {
@@ -262,6 +263,7 @@ function observeWire(): OrdinaryWire {
 
 async function asAlice(
   scenario: (fixture: {
+    channelName: string;
     client: QueryClient;
     initialReads: readonly WireRequest[];
     wire: OrdinaryWire;
@@ -270,20 +272,25 @@ async function asAlice(
 ) {
   jest.useFakeTimers();
   const wire = observeWire();
-  const app = renderApp({ whoAmI: api.whoAmI.bind(api) });
+  const channelName = `dispatch-sign-in:${crypto.randomUUID()}`;
+  const channel = new BroadcastChannel(channelName);
+  const app = renderApp({
+    signIns: new SignInChannel(channel, undefined),
+    whoAmI: api.whoAmI.bind(api),
+  });
   resetRouteAnswers();
   const writes = writesOf(app.queryClient);
   try {
     await screen.findByRole("link", aliceLink);
     await tick(0);
     const initialReads = [...wire.requests];
-    expect(initialReads.length).toBeGreaterThanOrEqual(2);
-    for (const request of initialReads) expect(request).toEqual(identityRead);
+    expect(initialReads).toEqual([identityRead, identityRead]);
     expect(rows(writes)).toEqual([]);
     expect(keptWrites()).toEqual([]);
-    await scenario({ client: app.queryClient, initialReads, wire, writes });
+    await scenario({ channelName, client: app.queryClient, initialReads, wire, writes });
   } finally {
     app.teardown();
+    channel.close();
     writes.clear();
     app.queryClient.clear();
     wire.restore();
@@ -299,8 +306,8 @@ const completionCases = [
 ] as const;
 
 test.each([...completionCases])("sign-out start $start: $first comes first", ({ start, first }) =>
-  asAlice(async ({ client, initialReads, wire, writes }) => {
-    const tab = noticeTab("ordinary-completion");
+  asAlice(async ({ channelName, client, initialReads, wire, writes }) => {
+    const tab = noticeTab("ordinary-completion", channelName);
     const read = Promise.withResolvers<Response>();
     const issueReply = Promise.withResolvers<Response>();
     const priorityReply = Promise.withResolvers<Response>();
@@ -381,9 +388,9 @@ test.each([...completionCases])("sign-out start $start: $first comes first", ({ 
 );
 
 test("older gone-holder 401 under a newer hold hides Alice and prevents a new ordinary issue PATCH", () =>
-  asAlice(async ({ initialReads, wire, writes }) => {
-    const first = noticeTab("ordinary-older-holder");
-    const second = noticeTab("ordinary-newer-holder");
+  asAlice(async ({ channelName, initialReads, wire, writes }) => {
+    const first = noticeTab("ordinary-older-holder", channelName);
+    const second = noticeTab("ordinary-newer-holder", channelName);
     const read = Promise.withResolvers<Response>();
     wire.answerWrites(() => Promise.reject(new TypeError("The network lost the reply")));
     try {
@@ -529,8 +536,8 @@ const transientCases = transientWrites.flatMap((write) => [
 test.each(transientCases)(
   "$kind Stop=$stop after a late transient reply under a sign-out hold",
   ({ kind, pressWrite, request, label, answer, stop }) =>
-    asAlice(async ({ wire, writes }) => {
-      const tab = noticeTab(`late-transient-${kind}`);
+    asAlice(async ({ channelName, wire, writes }) => {
+      const tab = noticeTab(`late-transient-${kind}`, channelName);
       const lost = Promise.withResolvers<Response>();
       const retry = Promise.withResolvers<Response>();
       wire.answerWrites(
@@ -635,8 +642,8 @@ const priorityCases = [
 ] as const;
 
 test.each([...priorityCases])("$name", ({ stop }) =>
-  asAlice(async ({ initialReads, wire, writes }) => {
-    const tab = noticeTab("ordinary-priority-holder");
+  asAlice(async ({ channelName, initialReads, wire, writes }) => {
+    const tab = noticeTab("ordinary-priority-holder", channelName);
     let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
     const body = new ReadableStream<Uint8Array>({
       start: (controller) => {

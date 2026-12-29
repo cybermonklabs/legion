@@ -507,7 +507,8 @@ test.each([
       stored = [];
       return Promise.resolve();
     });
-    const view = renderPage(`${documentPath}?v=1`, false, enabled);
+    const address = "/issues/CORE-1/artifacts/lauch-notes";
+    const view = renderPage(`${address}?v=1`, false, enabled);
 
     try {
       await screen.findByRole("heading", { name: "Lauch notes" });
@@ -520,7 +521,7 @@ test.each([
       await deleteThrough(user);
 
       await waitFor(() => expect(deleteArtifact).toHaveBeenCalledWith("artifact-1", keyedAttempt));
-      await waitFor(() => expect(screen.getByTestId("location").textContent).toBe(documentPath));
+      await waitFor(() => expect(screen.getByTestId("location").textContent).toBe(address));
       await waitFor(() =>
         expect(screen.queryByRole("heading", { name: "Lauch notes" })).toBeNull()
       );

@@ -140,7 +140,7 @@ export async function holdDocumentLock(artifactId: string, deadline: number): Pr
   let open = true;
   let committed = false;
 
-  const close = async (): Promise<void> => {
+  const close = async (afterFailure = false): Promise<void> => {
     if (!open) return;
     open = false;
     if (!committed && child.exitCode === null && child.stdin.writable) {
@@ -149,10 +149,16 @@ export async function holdDocumentLock(artifactId: string, deadline: number): Pr
     }
     child.stdin.end();
     const late = Promise.withResolvers<false>();
-    const timer = setTimeout(() => late.resolve(false), Math.max(0, deadline - Date.now()));
+    const cleanupTimeoutMs = Math.min(2_000, Math.max(0, deadline - Date.now()));
+    const timer = setTimeout(() => late.resolve(false), cleanupTimeoutMs);
     const ended = await Promise.race([exited.promise, late.promise]);
     clearTimeout(timer);
-    if (!ended) child.kill("SIGKILL");
+    if (!ended) {
+      child.kill("SIGKILL");
+      const reason = "the lock's psql did not exit within the cleanup deadline";
+      note("failed", reason);
+      if (!afterFailure) throw new Error(reason);
+    }
   };
 
   const acquired = `witness-lock-acquired-${randomUUID()}`;
@@ -165,7 +171,7 @@ export async function holdDocumentLock(artifactId: string, deadline: number): Pr
     await lines.until(acquired, deadline, "the document's advisory lock");
   } catch (error) {
     note("failed", error instanceof Error ? error.message : String(error));
-    await close();
+    await close(true);
     throw error;
   }
   note("acquired");
@@ -179,7 +185,7 @@ export async function holdDocumentLock(artifactId: string, deadline: number): Pr
         await lines.until(done, deadline, "the commit of the document's lock");
       } catch (error) {
         note("failed", error instanceof Error ? error.message : String(error));
-        await close();
+        await close(true);
         throw error;
       }
       committed = true;
