@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The merge window processes pending Dispatch journal entries in batches and avoids scanning unrelated rows to read issue revisions. The GitHub readiness sweep can record coverage while individual pull requests await a current test merge.
+time: 2026-12-28T11:49:21Z
+custom:
+  Issue: INFRA-7964
