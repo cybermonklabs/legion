@@ -128,7 +128,9 @@ def stop_accepted(case, facts=None):
                 record['version'] != 1 or record['producer'] != 'github-actions' or record['run_id'] != run_id
                 or not isinstance(record['failed_targets'], list) or record['failed_targets'] for record in records.values()):
             return False
-        stopped = [name for name, record in records.items() if record['termination'] == 'timed_out']
+        # A step deadline can end the phase before the workflow writes that command's exit, and the
+        # recorder then says interrupted rather than timed_out for the same stop.
+        stopped = [name for name, record in records.items() if record['termination'] in ('timed_out', 'interrupted')]
         if len(stopped) != 1 or records[stopped[0]]['events_read'] is not True:
             return False
         event = files['event.json']

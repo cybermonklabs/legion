@@ -36,10 +36,14 @@ const (
 	// record can be there where Bazel ended before it opened the stream above.
 	ownCIGuardRecordFile = "ci-failed-targets-guard.json"
 	ownCIEventLimit      = 64 << 10
-	ownCIBaseKind        = "pull-request"
-	ownCIBaseKindOption  = "--repo_env=LEGION_BASE_KIND="
-	ownCIBaseSHAOption   = "--repo_env=LEGION_BASE_SHA="
-	ownCIStreamLineMost  = 64 << 20
+	// An ending record holds a row for each test the invocation judged and each attempt it kept,
+	// so a run of some thousands of tests writes one of some megabytes. One real record of 125
+	// tests was 96,234 bytes, which the event bound above would refuse.
+	ownCIRecordLimit    = 32 << 20
+	ownCIBaseKind       = "pull-request"
+	ownCIBaseKindOption = "--repo_env=LEGION_BASE_KIND="
+	ownCIBaseSHAOption  = "--repo_env=LEGION_BASE_SHA="
+	ownCIStreamLineMost = 64 << 20
 )
 
 const ownCIKeptMost = 4096
@@ -470,7 +474,7 @@ func (o *ownCIRecords) read(archive *zip.Reader) error {
 		if !held(name) {
 			continue
 		}
-		if err := delivery.VisitArtifactEntry(archive, name, ownCIEventLimit, func(input io.Reader) error {
+		if err := delivery.VisitArtifactEntry(archive, name, ownCIRecordLimit, func(input io.Reader) error {
 			data, err := io.ReadAll(input)
 			if err != nil {
 				return err

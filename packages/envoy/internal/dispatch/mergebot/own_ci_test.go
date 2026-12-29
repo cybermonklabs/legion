@@ -261,6 +261,24 @@ func ownCIStoppedRecord(command string, stoppedAt int) []byte {
 		command, stoppedAt)
 }
 
+// ownCILongRecord is an ending record of at least size bytes, as a run of many tests leaves.
+func ownCILongRecord(command string, size int) []byte {
+	var rows []string
+	for i := 0; len(strings.Join(rows, ",")) < size; i++ {
+		rows = append(rows, fmt.Sprintf(`{"label":"//packages/envoy/internal/dispatch/mergebot:case_%d",`+
+			`"configuration":"k8-fastbuild","status":"PASSED"}`, i))
+	}
+	return fmt.Appendf(nil, `{"version":1,"producer":"github-actions","command":%q,"termination":"exited",`+
+		`"exit_code":0,"event_file":"complete","events_read":true,"failed_targets":[],"stopped_at":null,`+
+		`"test_summaries":[%s]}`, command, strings.Join(rows, ","))
+}
+
+// ownCIFailedRecordNone is the ending record of a stopped invocation with no failed target.
+func ownCIFailedRecordNone(command string) []byte {
+	return fmt.Appendf(nil, `{"version":1,"producer":"github-actions","command":%q,"termination":"timed_out",`+
+		`"exit_code":124,"event_file":"incomplete","events_read":true,"stopped_at":null,"failed_targets":[]}`, command)
+}
+
 // ownCIFailedRecord is the ending record of a stopped invocation whose failed target the workflow saw.
 func ownCIFailedRecord(command string) []byte {
 	return fmt.Appendf(nil, `{"version":1,"producer":"github-actions","command":%q,"termination":"timed_out",`+
@@ -1032,6 +1050,15 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 		}},
 		// The record holds what the workflow saw. A stream whose last event lost its newline hides that
 		// event from this reader, so a failed target the record names is not read from the stream.
+		// A record holds a row for each test the invocation judged, so a real one passes 64 KiB: the
+		// recorder wrote 96,234 bytes for the 125 tests of one run, with no failed target in it.
+		{name: "long_record_of_many_tests", want: ownCIReady, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, map[string][]byte{"event.json": event.file(),
+				"bep.json":                     withLines(nil, ownCIStartedTest, ownCIStreamOptions, ownCIBuildSucceeded),
+				"ci-failed-targets.json":       ownCILongRecord("test", 96_234),
+				"ci-failed-targets-build.json": ownCIFailedRecordNone("build"),
+				"build.json":                   withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamInterrupted)})
+		}},
 		{name: "record_names_a_failed_target", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
 			stopped := withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamOptions, ownCIStreamInterrupted)
 			fixture(t, w, map[string][]byte{"event.json": event.file(),

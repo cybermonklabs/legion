@@ -105,7 +105,7 @@
      `ci-failed-targets.json` must be there, but the record of the stopped command can be any of the three.
      Each record must have `version` 1, `producer` `github-actions`, a `failed_targets` list, and a `run_id` of the form `<owner>/<repository>/<run>/<attempt>/<job>` that names this repository, this run, this attempt and the job’s name in the job listing.
      No record may name a failed target.
-     Exactly one record must have `termination` `timed_out`, and that record must have `events_read` `true`.
+     Exactly one record must say its command was stopped: `termination` `timed_out`, or `interrupted` where the step’s deadline ended the phase before the workflow wrote that command’s exit, and that record must have `events_read` `true`.
      Each other record must have `termination` `exited` or `not_started`.
   6. Read `event.json` from the same artifact.
      It must name this pull request in `pull_request`, its base branch in `base_ref`, and full commits in `base_sha` and `head_sha`.
@@ -117,7 +117,7 @@
      Where that record or that stream is there, the record must hold the same fields as each other record, the stream’s `started` event must name the command `test`, and each rule below for a stream applies to it as well.
      The guard’s invocation ends with `SUCCESS` alone: ci.yaml reads Bazel’s `NO_TESTS_FOUND`, code 4, as a pass in its own test phase only, the one that writes `bep.json`.
      A `bep.json` that names the command `test` needs a build stream in the artifact as well, `test-build.json` or `build.json`: a test stream with no build stream of its own does not qualify.
-     The stopped stream is the stream of the record that says `timed_out`.
+     The stopped stream is the stream of the record that says its command was stopped.
      Read each stream line by line, where a line ends with a newline: a last line cut short without one is not read, and is not a failure.
      Where a record states `stopped_at`, read its stream only to that many bytes: ci.yaml snapshots each stream before its cleanup, because Bazel can outlive the step and the cleanup can make it report failures the command did not have, and the record counts to that bound.
      Each line read must be one JSON event, each stream must hold exactly one `started` event and no more than one `finished` event, and each test result and test summary must carry a status.
