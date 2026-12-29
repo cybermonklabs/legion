@@ -1045,7 +1045,10 @@ func searchPrefixWord(word string) bool {
 // the text that hides an issue in a status comment (searchStatusProjectedBodySQL). Whatever the
 // first says, the second is true of every item the whole test admits. read reads the titles;
 // checked reads them only when no item the reader can search holds the last word, every filter of
-// the search applied.
+// the search applied. decide's project test only saves time: without it, an item of a project the
+// reader may not read makes decide answer that an item might hold the word, and checked, which
+// tests the reader's access in full, still reads the titles; with it, read, the cheaper
+// statement, reads them.
 type searchBM25PrefixStatements struct {
 	decide, read, checked string
 }

@@ -1,17 +1,22 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // A caller who has typed only the start of a word gets the issues whose titles start it
@@ -153,14 +158,7 @@ func TestAnUnfinishedLastWordKeepsTheSearchsFilters(t *testing.T) {
 	movement := createSearchIssue(t, handler, "OPENS", "Movement log", "Nothing of note.")
 	hidden := createSearchIssue(t, handler, "HUSH", "The command bar", "Where a person types.")
 	comment := searchComment(t, handler, hidden, "alice", "Check the comman tally, which moved.")
-	by := model.Actor{Kind: "user", ID: "alice"}
-	accessWrite(t, database, "make HUSH private", func(tx pgx.Tx) error {
-		if _, _, err := access.SetOwner(t.Context(), tx, deps.Events, "HUSH", by.ID, by); err != nil {
-			return err
-		}
-		_, _, err := access.SetVisibility(t.Context(), tx, deps.Events, "HUSH", model.ProjectPrivate, by)
-		return err
-	})
+	makeSearchProjectPrivate(t, database, deps, "HUSH")
 	search := func(login string, values url.Values) displaymodel.SearchResponse {
 		t.Helper()
 		values.Set("keywords_only", "true")
@@ -207,4 +205,114 @@ func TestAnUnfinishedLastWordKeepsTheSearchsFilters(t *testing.T) {
 			t.Errorf("bob's page for %s is %v; want %v", row.values.Encode(), hits, row.want)
 		}
 	}
+}
+
+// A last word that an item the reader may read holds starts no title when the read's hits miss
+// that item, and a last word that only an item the reader may not read holds starts titles just
+// as if that item did not exist (dispatch://INFRA-4896, dispatch://INFRA-7302). The read keeps
+// contracts.SearchKindDepth hits of each kind, and 110 short comments that hold "zephyr" beat the
+// long comment that holds "hawsepi" and "hawsepz" once each, so no hit holds either word.
+// "zephyr hawsep", which no item holds, raises the hawsepipe issue to the top; "zephyr hawsepi"
+// must answer as "zephyr hawsepz", which no title starts, does. bob may not read HUSH, so its
+// comment that holds "lanyar" leaves his answer for "quill lanyar" as it was before the comment:
+// the lanyards issue, whose title starts the word, leads the comment that holds quill thrice.
+// alice, who reads HUSH's comment, finds it. The answers compared hold no two rows that score
+// alike, as a write may reorder those.
+func TestALastWordThatTheReadsHitsMissOrTheReaderMayNotReadIsReadAsBefore(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{})
+	createTestProject(t, handler, "MISSES", "HUSH")
+	hawsepipe := createSearchIssue(t, handler, "MISSES", "Zephyr hawsepipe", "Nothing of note.")
+	lanyards := createSearchIssue(t, handler, "MISSES", "Quill lanyards", "Nothing of note.")
+	host := createSearchIssue(t, handler, "MISSES", "Weekly crew log", "Nothing of note.")
+	long := searchComment(t, handler, host, "alice", "Hawsepi hawsepz "+strings.Repeat("filler ", 2000))
+	quill := searchComment(t, handler, host, "alice", "Quill quill quill.")
+	for i := range contracts.SearchKindDepth + 10 {
+		searchComment(t, handler, host, "alice", fmt.Sprintf("Zephyr zephyr zephyr %d.", i))
+	}
+	for i := range 60 {
+		searchComment(t, handler, host, "alice", fmt.Sprintf("Crew rota %d.", i))
+	}
+	sealed := createSearchIssue(t, handler, "HUSH", "Sealed crew log", "Nothing of note.")
+	makeSearchProjectPrivate(t, database, deps, "HUSH")
+	search := func(login, query string) displaymodel.SearchResponse {
+		t.Helper()
+		values := url.Values{"q": {query}, "keywords_only": {"true"}}
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/search?"+values.Encode(), nil, login)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s's search for %s answered %d: %s", login, query, response.Code, response.Body.String())
+		}
+		body := decodeBody[displaymodel.SearchResponse](t, response)
+		body.TookMS, body.SearchID = 0, ""
+		return body
+	}
+
+	viewer, err := access.Resolve(t.Context(), database.Pool, model.BrowserActor("alice"))
+	if err != nil {
+		t.Fatalf("resolve alice: %v", err)
+	}
+	parameters := searchParameters{text: "zephyr hawsepi", who: model.Actor{Kind: "user", ID: "alice"}, viewer: viewer}
+	for path := range searchBM25Paths {
+		read := bm25ReadAnswerOf(t, t.Context(), database, searchKinds(0).statements().bm25Read[path], path, parameters)
+		comments := 0
+		for i, id := range read.ids {
+			if read.kinds[i] == "comment" {
+				comments++
+			}
+			if id == long {
+				t.Fatalf("the %s read for zephyr hawsepi holds the long comment %s; want it missed, below %d better comments", path, long, contracts.SearchKindDepth)
+			}
+		}
+		if comments < contracts.SearchKindDepth {
+			t.Fatalf("the %s read for zephyr hawsepi holds %d comments; want %d, so that it misses the long comment", path, comments, contracts.SearchKindDepth)
+		}
+	}
+	if hits := kindAndIDOf(search("alice", "zephyr hawsep").Results); len(hits) == 0 || hits[0] != "issue/"+hawsepipe {
+		t.Fatalf("the answer for zephyr hawsep is %v; want %s first, whose title starts hawsep, which no item holds", hits, hawsepipe)
+	}
+	if change := searchAnswerChange(search("alice", "zephyr hawsepi"), search("alice", "zephyr hawsepz")); change != "" {
+		t.Errorf("the answer for zephyr hawsepi differs from the answer for zephyr hawsepz, which no title starts: %s; want them alike, as the long comment holds both words", change)
+	}
+
+	before := search("bob", "quill lanyar")
+	if hits := kindAndIDOf(before.Results); !slices.Equal(hits, []string{"issue/" + lanyards, "comment/" + quill}) {
+		t.Fatalf("bob's answer for quill lanyar is %v; want %s, whose title starts lanyar, and then %s", hits, lanyards, quill)
+	}
+	comment := searchComment(t, handler, sealed, "alice", "Check the lanyar tally.")
+	if change := searchAnswerChange(search("bob", "quill lanyar"), before); change != "" {
+		t.Errorf("bob's answer for quill lanyar changed once HUSH's comment holds lanyar: %s; want it as it was, as he may not read HUSH", change)
+	}
+	if hits := kindAndIDOf(search("alice", "quill lanyar").Results); !slices.Contains(hits, "comment/"+comment) {
+		t.Errorf("alice's answer for quill lanyar is %v; want HUSH's comment %s on it, which holds lanyar", hits, comment)
+	}
+}
+
+// searchAnswerChange names the first part in which got differs from want, or is "" when they are
+// alike in full.
+func searchAnswerChange(got, want displaymodel.SearchResponse) string {
+	if len(got.Results) != len(want.Results) {
+		return fmt.Sprintf("its results are %v, not %v", kindAndIDOf(got.Results), kindAndIDOf(want.Results))
+	}
+	for i := range got.Results {
+		if !reflect.DeepEqual(got.Results[i], want.Results[i]) {
+			return fmt.Sprintf("result %d is %+v, not %+v", i, got.Results[i], want.Results[i])
+		}
+	}
+	got.Results, want.Results = nil, nil
+	if !reflect.DeepEqual(got, want) {
+		return fmt.Sprintf("it is %+v, not %+v", got, want)
+	}
+	return ""
+}
+
+func makeSearchProjectPrivate(t *testing.T, database *store.Store, deps Deps, project string) {
+	t.Helper()
+	by := model.Actor{Kind: "user", ID: "alice"}
+	accessWrite(t, database, "make "+project+" private", func(tx pgx.Tx) error {
+		if _, _, err := access.SetOwner(t.Context(), tx, deps.Events, project, by.ID, by); err != nil {
+			return err
+		}
+		_, _, err := access.SetVisibility(t.Context(), tx, deps.Events, project, model.ProjectPrivate, by)
+		return err
+	})
 }
