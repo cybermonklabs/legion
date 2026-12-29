@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var routePostIssuesKeyAsks = declareRow(func(s *server) routeRow {
+var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
 		Method:     http.MethodPost, Pattern: "/issues/{key}/asks", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,

@@ -213,11 +213,15 @@ func (p *Pool) route(ctx context.Context) (*Pool, *viewerSettings, error) {
 	return p, &viewerSettings{PreparedViewer: viewer, form: form}, nil
 }
 
-func beginOn(ctx context.Context, pool *pgxpool.Pool, options pgx.TxOptions, settings *viewerSettings) (pgx.Tx, error) {
-	if settings != nil {
-		options.BeginQuery = settings.beginQuery(options)
+func (s *viewerSettings) begins(options pgx.TxOptions) pgx.TxOptions {
+	if s != nil {
+		options.BeginQuery = s.beginQuery(options)
 	}
-	return pool.BeginTx(ctx, options)
+	return options
+}
+
+func beginOn(ctx context.Context, pool *pgxpool.Pool, options pgx.TxOptions, settings *viewerSettings) (pgx.Tx, error) {
+	return pool.BeginTx(ctx, settings.begins(options))
 }
 
 // CallersStatements excludes SQL that the store adds for viewer installation and owner-role switching.

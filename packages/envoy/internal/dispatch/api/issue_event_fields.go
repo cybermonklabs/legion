@@ -82,7 +82,18 @@ func buildIssueWriteEventPayload(ctx context.Context, tx pgx.Tx, before, after m
 	if err != nil {
 		return model.IssueEventPayload{}, err
 	}
-	return newIssueEventPayload(ctx, tx, after, edges, changed)
+	payload, err := newIssueEventPayload(ctx, tx, after, edges, changed)
+	if err != nil {
+		return model.IssueEventPayload{}, err
+	}
+	wasLabeled, isLabeled := carriesLegion(before.Labels), carriesLegion(after.Labels)
+	switch {
+	case wasLabeled && !isLabeled:
+		payload.LegionLabelChange = "removed"
+	case !wasLabeled && isLabeled:
+		payload.LegionLabelChange = "added"
+	}
+	return payload, nil
 }
 
 func (s *server) ownerIssueRead(ctx context.Context, q store.Queryer, issue model.Issue) (model.Issue, error) {
@@ -120,6 +131,14 @@ func (s *server) queueDerivedIssueEvent(ctx context.Context, q store.Queryer, le
 		}
 		visible = len(seen) != 0
 	}
+	appended, err := s.queueOwnerEvent(ledger, event)
+	if err != nil || !visible {
+		return nil, err
+	}
+	return appended, nil
+}
+
+func (s *server) queueOwnerEvent(ledger *docs.Ledger, event model.Event) (*model.Event, error) {
 	appended := new(model.Event)
 	err := ledger.Queue(func(b *store.WriteBatch) error {
 		var err error
@@ -128,10 +147,17 @@ func (s *server) queueDerivedIssueEvent(ctx context.Context, q store.Queryer, le
 		})
 		return err
 	})
-	if err != nil || !visible {
-		return nil, err
-	}
-	return appended, nil
+	return appended, err
+}
+
+func readEligibilityNotices(ctx context.Context, q store.Queryer, blockers []string) ([]model.Event, error) {
+	var notices []model.Event
+	err := store.AsOwnerIn(ctx, q, store.OwnerDerivesIssueEvents, func(q store.Queryer) error {
+		var err error
+		notices, err = events.IssueEligibilityNotices(ctx, q, blockers, issueEligibilityActor)
+		return err
+	})
+	return notices, err
 }
 
 func issueEdgeChanges(ctx context.Context, tx pgx.Tx, before, after model.Issue, retitled bool) (model.ReferenceChanges, error) {
@@ -191,4 +217,26 @@ func admittedIssueStatus(ctx context.Context, q queryer, key string) (string, bo
 			Scan(&status, &open)
 	})
 	return status, open, err
+}
+
+func (s *server) queueEligibilityNotices(ctx context.Context, q store.Queryer, ledger *docs.Ledger, notices []model.Event) ([]*model.Event, error) {
+	keys := make([]string, len(notices))
+	for i, notice := range notices {
+		keys[i] = *notice.IssueKey
+	}
+	seen, err := seenIssues(ctx, q, keys)
+	if err != nil {
+		return nil, err
+	}
+	var visible []*model.Event
+	for i, notice := range notices {
+		event, err := s.queueOwnerEvent(ledger, notice)
+		if err != nil {
+			return nil, err
+		}
+		if seen[keys[i]] {
+			visible = append(visible, event)
+		}
+	}
+	return visible, nil
 }

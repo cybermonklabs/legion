@@ -564,10 +564,18 @@ func TestAStepAndItsCommentCommitTogether(t *testing.T) {
 			t.Errorf("the %s %s was written by transaction %s, and the comment by %s: want one transaction", row.kind, row.id, row.xmin, comment.xmin)
 		}
 	}
-	last := written.appended[len(written.appended)-1]
-	if last.Type != "comment.created" || strconv.FormatInt(last.ID, 10) != created.id || written.issue.LastSeq != created.seq {
-		t.Errorf("the write answered its last event %s %d and last_seq %d, want the comment.created %s at %d",
-			last.Type, last.ID, written.issue.LastSeq, created.id, created.seq)
+	// The close also takes the parent out of its project's delivery-rank order, so the write appends
+	// the project's quiet rank-order event after the comment (queueRankOrderChanges, R58). That event
+	// is no event of the parent: the parent's last event is the comment.
+	var last *model.Event
+	for _, event := range written.appended {
+		if event.IssueKey != nil && *event.IssueKey == parent {
+			last = event
+		}
+	}
+	if last == nil || last.Type != "comment.created" || strconv.FormatInt(last.ID, 10) != created.id || written.issue.LastSeq != created.seq {
+		t.Errorf("the write answered the last event %+v of %s and last_seq %d, want the comment.created %s at %d",
+			last, parent, written.issue.LastSeq, created.id, created.seq)
 	}
 }
 

@@ -48,6 +48,8 @@ type Policy struct {
 	VariesOnAsks            bool
 	BodyLimit               BodyLimit
 	NoRequestKey            bool
+	RequiresRequestKey      bool
+	NoWriteRecipients       bool
 	Resumes                 bool
 	AnswerHoldsSecret       bool
 	NoSession               bool
@@ -104,7 +106,7 @@ func (p Policy) WithDefaults(defaults Policy) Policy {
 var operationOnlyFields = []string{
 	"Caller", "Sight", "OwnerRules", "AdminsReach", "AccessAccountsReach", "PrivacyStoresReach", "Read", "Scope", "CallerIntrospection", "ResultsScope",
 	"DeploysScope", "Judge", "PublisherReads",
-	"ApproveOnly", "ApproveState", "ApproveApprovalAsks", "NoRequestKey",
+	"ApproveOnly", "ApproveState", "ApproveApprovalAsks", "NoRequestKey", "RequiresRequestKey", "NoWriteRecipients",
 	"Delegation", "DelegationState", "DelegationRead", "HidesRow",
 }
 
@@ -131,6 +133,7 @@ func (row routeRow) policy() Policy {
 		DocumentOwner: row.DocumentOwner, IDs: row.IDs, HidesRow: row.HidesRow, CallerIntrospection: row.CallerIntrospection,
 		CreatesCredential: row.CreatesCredential, CreatesCredentialStates: row.CreatesCredentialStates,
 		VariesOnAsks: row.VariesOnAsks, BodyLimit: row.BodyLimit, NoRequestKey: row.NoRequestKey, NoSession: row.NoSession,
+		RequiresRequestKey: row.RequiresRequestKey, NoWriteRecipients: row.NoWriteRecipients,
 		Resumes: row.Resumes, AnswerHoldsSecret: row.AnswerHoldsSecret, Versions: row.Versions,
 		OfINFRA979: row.OfINFRA979, Resource: row.Resource, Kind: row.Kind, Key: row.Key,
 		TimeFields: row.TimeFields, Position: row.Position, CrossProject: row.CrossProject,
@@ -186,6 +189,7 @@ func routeFromPolicy(method, pattern string, p Policy, query any, body requestBo
 		SessionPath: p.SessionPath, IDs: p.IDs, HidesRow: p.HidesRow, Read: p.Read, CallerIntrospection: p.CallerIntrospection,
 		CLI: p.CLI, NoCommand: p.NoCommand, DataChecks: p.DataChecks, BodyLimit: p.BodyLimit,
 		RefusesClosedOwner: p.RefusesClosedOwner, NoRequestKey: p.NoRequestKey, NoSession: p.NoSession, Resumes: p.Resumes,
+		RequiresRequestKey: p.RequiresRequestKey, NoWriteRecipients: p.NoWriteRecipients,
 		AnswerHoldsSecret: p.AnswerHoldsSecret, DocumentOwner: p.DocumentOwner, Freshness: p.Freshness,
 		Deadline: p.Deadline, StatusChangeForm: p.StatusChangeForm, AnswersLatency: p.AnswersLatency,
 		RefusesCut: p.RefusesCut, AbsentFields: p.AbsentFields, DelegationRead: p.DelegationRead,

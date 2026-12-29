@@ -10,8 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const childReopenRuleText = "In a listed project or below an issue of a listed project, only a person " +
-	"or the child's project controller can request new work by reopening a closed child. Other requests receive 403 STATUS_WRITE_NOT_PERMITTED. "
+const childReopenRuleText = "Only a person or the child's project controller can reopen a cancelled child, " +
+	"or a closed child in or beneath a listed project. Other requests receive 403 STATUS_WRITE_NOT_PERMITTED. "
 
 const acceptanceUndoRuleText = "The issue's proven Legion daemon can use a status-only PATCH with expected_sequence " +
 	"to restore the status that preceded its own current acceptance close. It cannot reopen other closes. " +
@@ -55,6 +55,16 @@ const (
 )
 
 func (rule ParentStatusRule) decidePatchReopen(ctx context.Context, tx pgx.Tx, call issueWriteCall, before model.Issue, chain []string, fields closedIssueFields) (patchReopenDecision, error) {
+	if before.Parent != nil && before.CancelledCloseSeq > 0 && !personOrStatusRepair(call.writer) {
+		matches, err := projectStatusControllerMatches(ctx, tx, call.writer, before.Project)
+		if err != nil {
+			return reopenNoCheck, err
+		}
+		if !matches {
+			return reopenNoCheck, statusWriteRefusal(fmt.Sprintf("%s was closed as cancelled; only a person or its project controller can reopen it.", before.Key))
+		}
+		return reopenAsController, nil
+	}
 	needsController, err := rule.childReopenNeedsController(ctx, tx, call.writer, before, chain)
 	if err != nil {
 		return reopenNoCheck, err

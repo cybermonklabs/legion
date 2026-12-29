@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The list of event types Dispatch writes (`DispatchEventTypes`) holds `issue.stopped`, the stop
+  notice Dispatch writes on each open descendant of a stopped issue. Before, the `eventtypes` check
+  refused the Dispatch server's build, an event feed's `exclude_types` answered 400
+  `INVALID_QUERY` for the type, and a page sent a live notice offered a reload and its log read
+  "recorded event issue.stopped". A page now describes the notice by the stopped issue and the
+  write that stopped it, claims no stop of the issue that holds it, and refreshes that issue's
+  detail and log and its project's lists, and no other issue's reads.
+time: 2026-12-28T04:48:33Z
+custom:
+    Issue: INFRA-3570
