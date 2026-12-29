@@ -5,7 +5,7 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_gazelle_test", "workspace_sources")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/sh:private_names.bzl", "private_name_tests")  # keep
-load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
+load("//bazel/tools:defs.bzl", "tool_harness_test", "tool_step_test")  # keep
 
 # gazelle:go_naming_convention import
 # gazelle:map_kind go_binary go_binary //bazel/go:defs.bzl
@@ -707,29 +707,41 @@ _RELEASE_WORKFLOW_DATA = [
     ]
 ]
 
+# The pack content test runs bun pm pack on eight families, applies source mutations, and
+# compares tarballs.  It needs the checkout's node_modules (bun_checkout) and the full import
+# graph that bun build traverses, so it runs from the checkout via tool_step_test.
 # keep
-tool_harness_test(
+tool_step_test(
     name = "release_pack_content_test",
     size = "large",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        ".github/scripts",
-        "release_pack_content_test",
-    ],
+    command = ["python3", "-B", "-m", "unittest", "-v", "release_pack_content_test"],
+    directory = ".github/scripts",
     data = [
         ".github/release-version-args.json",
         ".github/scripts/release-pack-decision.sh",
         ".github/scripts/release-pack-prebuild-claude.sh",
         ".github/scripts/release-pack-prebuild-codex.sh",
         ".github/scripts/release_pack_content_test.py",
+        "//packages/cipher-client:tree",
+        "//packages/claude-envoy:tree",
+        "//packages/contracts:all_files",
+        "//packages/envoy-client:tree",
+        "//packages/pi-envoy:tree",
+        "//packages/pi-legion:tree",
+        "//packages/pi-shared:tree",
+        "//plugins/claude-code-cipher:tree",
+        "//plugins/codex-cipher:tree",
+        "//plugins/pi-cipher:tree",
+        "//plugins/pi-dispatch:tree",
+        "//scripts:tree",
+        "//skills:tree",
     ],
     tags = ["no-sandbox"],
     tools = [
-        "@bun",
-        "bash",
+        "bun",
+        "bun_checkout",
         "git",
         "jq",
-        "sed",
         "tar",
     ],
 )
