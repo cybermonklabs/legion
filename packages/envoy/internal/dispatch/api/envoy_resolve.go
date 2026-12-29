@@ -64,11 +64,11 @@ func (s *server) resolveDeliveryTarget(ctx context.Context, route model.Route, d
 			sessionID: target.SessionID, title: target.Title, resolveError: contracts.NoLiveSession + " " + target.SessionID,
 		}
 	}
-	if !advertisesDelivery(target, delivery) {
+	if target.HolderEpoch == 0 && !advertisesDelivery(target, delivery) {
 		return deliveryTarget{sessionID: target.SessionID, title: target.Title,
 			resolveError: modeRefusalText(target.SessionID, target.Title, delivery)}
 	}
-	return deliveryTarget{sessionID: target.SessionID, title: target.Title}
+	return deliveryTarget{sessionID: target.SessionID, title: target.Title, holderEpoch: target.HolderEpoch}
 }
 
 func modeRefusalText(sessionID, title, delivery string) string {
@@ -79,6 +79,7 @@ type deliveryTarget struct {
 	sessionID, title, resolveError string
 	redirect                       *handoffRedirect[deliveryTarget]
 	unheldRole                     string
+	holderEpoch                    uint64
 }
 
 type handoffRedirect[A any] struct {

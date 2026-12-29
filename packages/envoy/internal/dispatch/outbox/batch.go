@@ -182,7 +182,8 @@ const (
 	// deliveredGraph), and this copy was sent to nobody. The chain goes on past
 	// it (chainSend.passed).
 	skipped
-	// waiting: the controller feed met no running controller (errNoRunningController), or the batch
+	// waiting: the controller feed met no running controller (errNoRunningController), or a role's copy
+	// that Envoy refused may not go out under its next id yet (errNewIDWaits), or the batch
 	// made no send to this destination because a mention of this comment is
 	// still being sent to that session, and the copy behind it cannot be decided until that
 	// mention settles (decidePostIntentCopy, errIntentCopyWaits, D4). Nothing was offered to
@@ -235,6 +236,7 @@ type chainSend struct {
 	launchedAhead bool
 	published     string
 	triedAt       time.Time
+	newIDWait     time.Duration
 }
 
 func (s *chainSend) envelope() contracts.Envelope {
@@ -589,6 +591,18 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			launchAhead(c)
 			return
 		}
+		if forward := send.dest.forward; forward != nil && forward.service != nil {
+			if send.newIDWait = send.event.newIDWait(send.dest.role, deps.now()); send.newIDWait > 0 {
+				send.answer = failedAnswer(errNewIDWaits)
+				inflight = append(inflight, c)
+				return
+			}
+			sends := send.event.roleSends[send.dest.role]
+			if forward.keepAttempt = sends.Number; sends.PayloadLeftOut && send.standIn == nil {
+				standIn := standInEnvelope(send.envelope())
+				send.standIn = &standIn
+			}
+		}
 		routed := send.envelope()
 		if send.standIn != nil {
 			routed = *send.standIn
@@ -722,6 +736,12 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				break
 			}
 			slog.Error("dispatch outbox: destination refused", "event_id", send.event.event.ID, "topic", send.dest.subject, "error", err)
+			if refused, tooLarge := send.dest.forward.refusedUnderID(err); refused {
+				if err := deps.takeNewID(ctx, send, tooLarge); err != nil {
+					send.state, send.err = failed, err
+					break
+				}
+			}
 			// An event whose payload NATS will not take still has readers waiting on it, so the
 			// same event goes out once more with that payload left out (standInEnvelope): the
 			// reader learns which event it is and reads the item itself. A stand-in refused in
@@ -747,8 +767,17 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			stopped = true
 		case lostToContextEnd(ctx, err):
 			send.state = lost
+		case errors.Is(err, errNewIDWaits):
+			send.state = waiting
 		case errors.Is(err, errNoRunningController):
 			send.state = waiting
+			if refused, tooLarge := send.dest.forward.refusedUnderID(err); refused {
+				if err := deps.takeNewID(ctx, send, tooLarge); err != nil {
+					send.state, send.err = failed, err
+					break
+				}
+				send.newIDWait = send.event.newIDWait(send.dest.role, deps.now())
+			}
 		default:
 			// Counted under the reason the send came to (countPublishFailure): a send the server
 			// refused under this connection's own publish permissions is a denial; a forward NATS

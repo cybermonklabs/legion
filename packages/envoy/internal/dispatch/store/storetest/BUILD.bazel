@@ -28,6 +28,7 @@ go_library(
         "plans.go",
         "question_map_revisions.go",
         "restore.go",
+        "role_epochs.go",
         "rollback.go",
         "runs.go",
         "second.go",

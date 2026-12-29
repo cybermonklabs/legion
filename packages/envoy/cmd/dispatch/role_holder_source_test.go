@@ -1,0 +1,165 @@
+package main
+
+import (
+	"context"
+	"maps"
+	"net/http"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/roleservicetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/testnatscallout"
+)
+
+func roleRecipient(t *testing.T, sent rolePost, role string) (state, session string) {
+	t.Helper()
+	for _, recipient := range sent.recipients {
+		if recipient.Kind == model.RecipientKindRole && recipient.ID == role {
+			if recipient.SessionID != nil {
+				session = *recipient.SessionID
+			}
+			return recipient.State, session
+		}
+	}
+	t.Fatalf("the write names the recipients %+v, want the role %s among them", sent.recipients, role)
+	return "", ""
+}
+
+func TestTheRoleServiceAloneSaysWhoHoldsARole(t *testing.T) {
+	t.Parallel()
+	const present, startsAtOnce = "ses_present", 4
+	dispatchSlots.reserve(t, 1+startsAtOnce)
+	starts := make(chan struct{}, startsAtOnce)
+	p := startRolePrograms(t)
+	p.list(t, formerHolder, present)
+	hold := func(t *testing.T, session, role string) {
+		t.Helper()
+		if _, _, err := p.claims.SetRole(session, servingMachine, role, false); err != nil {
+			t.Fatalf("claim %s for %s at the listener: %v", role, session, err)
+		}
+	}
+	issue := p.issue(t)
+	hold(t, formerHolder, issue.role)
+	p.take(t, present, "process-1", issue.role)
+	p.route(t, issue.key, issue.role)
+	sent := p.sendToRole(t, "comment", issue)
+
+	t.Run("the listener's record names a former holder", func(t *testing.T) {
+		if state, session := roleRecipient(t, sent, issue.role); state != "routed" || session != present {
+			t.Errorf("the write names %q (%s) as the role's session, want %q", session, state, present)
+		}
+		p.awaitSent(t, sent, present)
+		p.requireReply(t, sent, formerHolder, http.StatusForbidden, "REPLY_FORBIDDEN")
+		p.requireReply(t, sent, present, http.StatusCreated, "")
+		want := map[string][]string{formerHolder: {}, present: {issue.role}}
+		testwait.Until(t, "the Agents page to give the role to its holder alone", func() (map[string][]string, bool) {
+			held := p.rolesOfAgents(t)
+			return held, maps.EqualFunc(held, want, slices.Equal)
+		})
+		testwait.Until(t, "the issue to be routed to the holder", func() (string, bool) {
+			answer := string(p.dispatch.call(t, http.MethodGet, "/api/v1/issues/"+issue.key, "", http.StatusOK))
+			return answer, holdsAll(answer, `"route_status":"live"`, `"route_holder":"`+present+`"`)
+		})
+	})
+
+	t.Run("the role service is unavailable", func(t *testing.T) {
+		waiting := p.sendToRole(t, "message", issue)
+		p.awaitSent(t, waiting, present)
+		roleservicetest.Give(t, p.admin, roles.GroupMoving)
+		testwait.Until(t, "a write to name its recipient as unknown", func() (string, bool) {
+			state, session := roleRecipient(t, p.sendToRole(t, "comment", issue), issue.role)
+			if state != "unknown" && (state != "routed" || session != present) {
+				t.Fatalf("while the group moves a write names the role as %s with the session %q", state, session)
+			}
+			return state, state == "unknown"
+		})
+		p.requireReply(t, waiting, formerHolder, http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE")
+	})
+
+	t.Run("each side serves one group", func(t *testing.T) {
+		moved, kept := p.issue(t), p.issue(t)
+		hold(t, formerHolder, moved.role)
+		hold(t, formerHolder, kept.role)
+		rolestoretest.Serve(t, p.admin, roles.Group{Side: roles.GroupService, Roles: []string{moved.role}}, roles.Group{Side: roles.GroupListener})
+		p.take(t, present, "process-1", moved.role)
+		testwait.Until(t, "the Agents page to show the roles of both sides", func() (map[string][]string, bool) {
+			held := p.rolesOfAgents(t)
+			return held, slices.Equal(held[present], []string{moved.role}) && slices.Contains(held[formerHolder], kept.role) && !slices.Contains(held[formerHolder], moved.role)
+		})
+	})
+	p.requireNoRoleRequest(t)
+
+	for _, row := range []struct {
+		name, machine, roles string
+		side                 roles.GroupSide
+		noService            bool
+		refused              bool
+		waits                time.Duration
+		says                 string
+	}{
+		{name: "api where the listener serves every role", machine: servedMachine, roles: "api", side: roles.GroupListener},
+		{name: "worker where the listener serves every role", machine: servedMachine, roles: "worker", side: roles.GroupListener},
+		{name: "api after a move", machine: servedMachine, roles: "api", side: roles.GroupService, refused: true},
+		{name: "worker after a move", machine: servedMachine, roles: "worker", side: roles.GroupService, refused: true},
+		{name: "worker from the start of a move", machine: servedMachine, roles: "worker", side: roles.GroupMoving, refused: true},
+		{name: "worker with a dot in its id after a move", machine: "example.dispatch", roles: "worker", side: roles.GroupService, refused: true},
+		{name: "rooms after a move", machine: servedMachine, roles: "rooms", side: roles.GroupService},
+		{name: "worker while the service is unavailable", machine: servedMachine, roles: "worker", side: "", waits: roleCheckWait, says: "level=ERROR"},
+		{name: "worker with no role service", machine: servedMachine, roles: "worker", noService: true, says: "level=INFO"},
+		{name: "worker with no id", roles: "worker", side: roles.GroupService, says: "level=INFO"},
+	} {
+		t.Run("a start at listener: "+row.name, func(t *testing.T) {
+			t.Parallel()
+			starts <- struct{}{}
+			t.Cleanup(func() { <-starts })
+			entry := row.machine
+			if entry == "" {
+				entry = servedMachine
+			}
+			token, file := testnatscallout.ServiceToken(t, servedAccount, time.Now().Truncate(time.Second))
+			hub := testnatscallout.Start(t, "dispatch/"+entry+"/*="+servedAccount, func(_ context.Context, raw string) (string, bool, time.Time, time.Time, error) {
+				now := time.Now()
+				return servedAccount, false, now, now.Add(50 * time.Minute), requireToken(raw, token)
+			})
+			provisionHub(t, hub.Admin(t))
+			if !row.noService {
+				roleservicetest.Start(t, hub.Admin, row.side)
+			}
+			began := time.Now()
+			process := startDispatchProcessWith(t, databaseURLOf(t, storetest.Open(t)), dispatchOptions{
+				NATSURL: hub.URL(), SkipProvision: true,
+				Env: map[string]string{natscred.ServiceTokenFileEnvVar: file, "DISPATCH_ROLES": row.roles, machineIDSetting: row.machine},
+			})
+			t.Cleanup(func() {
+				if t.Failed() {
+					t.Logf("%s\n%s", dispatchOutputHeading, process.Output)
+				}
+			})
+			if row.refused {
+				process.WaitExit(t, "the check of who serves roles")
+				if code := process.Cmd.ProcessState.ExitCode(); code != 1 || len(process.logLines("level=ERROR", roleDeliverySetting)) != 1 {
+					t.Errorf("the server exited %d, want 1 with one ERROR line that names %s", code, roleDeliverySetting)
+				}
+				return
+			}
+			process.waitHealthy(t)
+			if waited := time.Since(began); waited < row.waits {
+				t.Errorf("the server served after %s, want it to ask for %s first", waited, row.waits)
+			}
+			lines := process.logLines("roles")
+			lines = slices.DeleteFunc(lines, func(line string) bool {
+				return !holdsAll(line, "who serves roles") && !holdsAll(line, "no role service")
+			})
+			if row.says == "" && len(lines) != 0 || row.says != "" && (len(lines) != 1 || !holdsAll(lines[0], row.says)) {
+				t.Errorf("the start wrote %q, want one %q line where it could not learn who serves roles", lines, row.says)
+			}
+		})
+	}
+}
