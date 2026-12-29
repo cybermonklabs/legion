@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/dispatchwire/live"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -125,11 +126,6 @@ func liveEnded(sub, reason string) LiveEnded {
 	return LiveEnded{Type: "ended", Sub: sub, Reason: reason}
 }
 
-// LiveError is live.LiveError: move 20261207223504-dispatch-live-frames put the declaration there.
-//
-//go:fix inline
-type LiveError = live.LiveError
-
 // LiveHeartbeat is live.LiveHeartbeat: move 20261207223504-dispatch-live-frames put the declaration there.
 //
 //go:fix inline
@@ -144,17 +140,17 @@ const (
 	viewReadsLegion
 )
 
-func (r viewReads) refusal(err error) (code, message string, refused bool) {
+func (r viewReads) refusal(err error) (code apicode.Code, message string, refused bool) {
 	var answered *apiError
 	switch {
 	case r == viewReadsDelivery && errors.Is(err, delivery.ErrNoSettings):
-		return apicode.DeliveryNotConfigured.V1Name(), deliveryNotConfigured(apiV2), true
+		return apicode.DeliveryNotConfigured, deliveryNotConfigured(apiV2), true
 	case r == viewReadsLegion && errors.Is(err, legion.ErrNoSettings):
-		return apicode.LegionNotConfigured.V1Name(), legionNotConfigured(apiV2), true
+		return apicode.LegionNotConfigured, legionNotConfigured(apiV2), true
 	case errors.As(err, &answered):
-		return answered.code.V1Name(), answered.message, true
+		return answered.code, answered.message, true
 	}
-	return "", "", false
+	return code, "", false
 }
 
 type deliveryLiveClasses struct {
@@ -168,7 +164,7 @@ type deliveryLiveClasses struct {
 
 	reads     viewReads
 	unownedP0 bool
-	parse     func(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError
+	parse     func(spec *deliveryLiveSpec, view DeliveryLiveView) *dispatchwire.LiveError
 	read      func(h *deliveryHub, ctx context.Context, spec deliveryLiveSpec, now time.Time, into *deliveryViewRead) (any, error)
 }
 

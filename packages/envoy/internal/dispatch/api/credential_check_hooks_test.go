@@ -12,6 +12,7 @@ import (
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -68,7 +69,7 @@ func (rig *refusedSocketRig) refuse(t *testing.T, socket *liveSocket) {
 func TestTheLiveSocketWritesNoDataFrameOnceItsContextIsDone(t *testing.T) {
 	t.Parallel()
 	const rounds = 8
-	hubFrame := liveRefusal("hub", "INVALID_FRAME", "a frame on the hub's queue")
+	hubFrame := liveRefusal("hub", apicode.InvalidFrame, "a frame on the hub's queue")
 	streamFrame := LiveEventFrame{Type: "event", Sub: "stream", ID: "1", Event: json.RawMessage(`{}`)}
 	for _, row := range []struct {
 		name  string

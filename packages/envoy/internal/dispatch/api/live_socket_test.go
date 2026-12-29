@@ -20,6 +20,7 @@ import (
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
@@ -327,10 +328,10 @@ func (c *socketClient) delta(t *testing.T, sub string) DeliveryLiveDelta {
 	return delta
 }
 
-func (c *socketClient) refusal(t *testing.T, sub, code string) LiveError {
+func (c *socketClient) refusal(t *testing.T, sub, code string) dispatchwire.LiveError {
 	t.Helper()
 	frame := c.next(t, code+" for "+strconv.Quote(sub))
-	refusal, ok := frame.(LiveError)
+	refusal, ok := frame.(dispatchwire.LiveError)
 	if !ok || refusal.Sub != sub || refusal.Code != code {
 		t.Fatalf("frame = %+v, want %s for %q", frame, code, sub)
 	}
@@ -346,7 +347,7 @@ func (c *socketClient) refusals(t *testing.T, code string, subs ...string) {
 	for len(waiting) > 0 {
 		switch frame := decodeSocketFrame(t, c.take(t, code+" for each of "+strings.Join(subs, ", "))).(type) {
 		case LiveHeartbeat:
-		case LiveError:
+		case dispatchwire.LiveError:
 			if frame.Code != code || !waiting[frame.Sub] {
 				t.Fatalf("frame = %+v, want %s for one of %v not yet refused", frame, code, subs)
 			}
@@ -453,7 +454,7 @@ func decodeSocketFrame(t *testing.T, data []byte) any {
 	case "freshness":
 		return decodeSocketFrameAs[DeliveryLiveFreshness](t, data)
 	case "error":
-		return decodeSocketFrameAs[LiveError](t, data)
+		return decodeSocketFrameAs[dispatchwire.LiveError](t, data)
 	case "heartbeat":
 		return decodeSocketFrameAs[LiveHeartbeat](t, data)
 	case "events_start":
@@ -1046,10 +1047,10 @@ func TestHubFramesAreWrittenAheadOfAFullStreamQueue(t *testing.T) {
 
 	held.release()
 	client.read()
-	var first LiveError
+	var first dispatchwire.LiveError
 	for {
 		frame := decodeSocketFrame(t, client.take(t, "the first hub frame"))
-		if refusal, ok := frame.(LiveError); ok {
+		if refusal, ok := frame.(dispatchwire.LiveError); ok {
 			first = refusal
 			break
 		}

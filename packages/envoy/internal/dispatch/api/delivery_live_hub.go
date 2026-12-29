@@ -15,7 +15,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -54,7 +56,7 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 	if frame.Resume != nil {
 		seq, err := strconv.ParseInt(frame.Resume.Seq, 10, 64)
 		if err != nil || seq < 0 {
-			conn.Send(liveRefusal(frame.Sub, "INVALID_FRAME", "resume.seq must be a decimal change position"))
+			conn.Send(liveRefusal(frame.Sub, apicode.InvalidFrame, "resume.seq must be a decimal change position"))
 			return false
 		}
 		oldest, err := delivery.OldestChangeSeq(poolguard.WithTransactionTracking(h.lifetime), h.server.deps.Store.Pool)
@@ -259,9 +261,9 @@ type deliveryLiveSpec struct {
 	readerEpoch <-chan struct{}
 }
 
-func (spec *deliveryLiveSpec) seenBy(visible []string) *LiveError {
+func (spec *deliveryLiveSpec) seenBy(visible []string) *dispatchwire.LiveError {
 	if !slices.Contains(visible, spec.project) {
-		return invalidLiveView(apicode.ProjectNotFound.V1Name(), "project not found")
+		return invalidLiveView(apicode.ProjectNotFound, "project not found")
 	}
 	spec.visible = visible
 	spec.key += strings.Join(visible, ",")
@@ -314,7 +316,7 @@ func (h *deliveryHub) holdLegionSubsLocked(g *hubGeneration, view *deliveryView,
 		}
 		switch {
 		case !slices.Contains(check.viewer.Sees, view.spec.project):
-			sub.conn.Send(liveRefusal(sub.id, apicode.ProjectNotFound.V1Name(), "project not found"))
+			sub.conn.Send(liveRefusal(sub.id, apicode.ProjectNotFound, "project not found"))
 			h.dropLocked(sub.conn, sub.id)
 		case !seesAll(check.viewer.Sees, view.spec.visible):
 			h.moveLegionSubLocked(g, sub, check.viewer, now)
@@ -532,8 +534,8 @@ func (h *deliveryHub) catchUpNow() {
 	}
 }
 
-func liveRefusal(sub, code, message string) LiveError {
-	return LiveError{Type: "error", Sub: sub, Code: code, Message: message}
+func liveRefusal(sub string, code apicode.Code, message string) dispatchwire.LiveError {
+	return apirefusal.LiveError(sub, code, message)
 }
 
 func timeOrZero(t *time.Time) time.Time {
