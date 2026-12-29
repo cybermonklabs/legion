@@ -1,0 +1,8 @@
+kind: Removed
+body: >-
+  The `legion` tool no longer offers `set_status`, `release_children`, or `rerun_child`.
+  Change issue status with `dispatch issue-update --issue <KEY> --status <STATUS>`.
+  Add `--expected-sequence <last_seq>` to require that the issue still has the sequence you read.
+time: 2026-12-22T23:53:26Z
+custom:
+  Issue: INFRA-3570

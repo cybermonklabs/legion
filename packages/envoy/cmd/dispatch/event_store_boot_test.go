@@ -482,8 +482,15 @@ func requireRecordRows(t *testing.T, store *telemetrytest.Store, database *pgx.C
 	for i, id := range ids {
 		subject := "notifications.dispatch.record." + project + "." + issue + "." + kinds[i]
 		want[i] = strings.Join([]string{strconv.FormatInt(id, 10), kinds[i], project, issue, subject, records[i].id, records[i].role, records[i].step, "1"}, "\t")
-		if subjects := store.Query(t, telemetrytest.Admin, "SELECT arrayStringConcat(arraySort(groupUniqArray(subject)), ' ') FROM events.bus WHERE stream = 'ENVOY_NOTIFICATIONS' AND JSONExtractString(body, 'source') = 'dispatch' AND JSONExtractString(body, 'source_event_id') = '"+strconv.FormatInt(id, 10)+"'"); subjects != subject {
-			t.Errorf("step 2: record event %d (%s) has copies in events.bus on %q, want one on %s alone", id, kinds[i], subjects, subject)
+		copies := []string{subject}
+		if kinds[i] == model.PlanRecordedEventType {
+			// A plan's record also wakes the plan's own issue, whose daemon follows no record subject:
+			// one workflow.task.dependency_changed on the issue's subject carries the record's event id.
+			copies = append(copies, contracts.DispatchIssueSubject(project, issue, "workflow.task.dependency_changed"))
+		}
+		slices.Sort(copies)
+		if subjects := store.Query(t, telemetrytest.Admin, "SELECT arrayStringConcat(arraySort(groupUniqArray(subject)), ' ') FROM events.bus WHERE stream = 'ENVOY_NOTIFICATIONS' AND JSONExtractString(body, 'source') = 'dispatch' AND JSONExtractString(body, 'source_event_id') = '"+strconv.FormatInt(id, 10)+"'"); subjects != strings.Join(copies, " ") {
+			t.Errorf("step 2: record event %d (%s) has copies in events.bus on %q, want one on each of %v", id, kinds[i], subjects, copies)
 		}
 	}
 	if got != strings.Join(want, "\n") {
