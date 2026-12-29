@@ -417,7 +417,11 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
           repeats: ["message-a"],
         },
       });
-      for (const news of [asked, answered])
+      const { row } = await harness.show(identity(binding), true);
+      const effect = value(await (await harness.open()).confirmRow(binding, row));
+      const gap = (gapId: string) =>
+        optional(binding, gapId, "gap", { gapId, effect, detail: "a loss" });
+      for (const news of [asked, answered, gap("first"), gap("second")])
         expect((await (await harness.open()).append(binding, [news])).kind).toBe("committed");
       const view = value(await (await harness.open()).read(binding));
       expect(savedFollows(view).state).toEqual({ topics: wanted, unfollowed: numbered.topics });
@@ -433,6 +437,10 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
       });
       expect([...native.notices.keys()]).toEqual(["lost:INFRA:4"]);
       expect(native.messageIds).toEqual(new Set(["message-a"]));
+      const over = optional(binding, "over", "native-session", { wholeList: "over" });
+      expect((await (await harness.open()).append(binding, [over])).kind).toBe("committed");
+      const later = value(await (await harness.open()).read(binding));
+      expect(later.native.wholeListAsked).toBe(false);
     });
     register("the list's number exactly as saved", async (harness) => {
       const { binding } = harness;

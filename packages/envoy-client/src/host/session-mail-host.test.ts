@@ -2555,7 +2555,7 @@ describe("what a start gives back", () => {
     expect(next.mail.options.listWasAsked).toBe(true);
     expect(next.mail.options.changes).toEqual(answer);
     expect(await next.mail.host.wholeList()).toEqual(answer);
-    await next.handle(gap({ followsSlept: true }));
+    await next.mail.host.save(news({ listAskIsOver: true }));
     expect((await world.start()).mail.options.listWasAsked).toBe(false);
   });
 
@@ -2738,7 +2738,7 @@ describe("what a start gives back", () => {
     }
   });
 
-  test("a whole list is over by the library's word too, and unknown follows are said to be unknown", async () => {
+  test("a whole list is over by the library's word, and unknown follows are said to be unknown", async () => {
     const world = new World();
     const { host } = (await world.start()).mail;
     expect(await host.wholeList()).toBe("not-known");
@@ -2747,33 +2747,40 @@ describe("what a start gives back", () => {
     expect((await world.view()).native.wholeListAsked).toBe(false);
   });
 
-  test.each([
-    [
-      "a gap of topics that slept",
-      (process: Process) => process.handle(gap({ followsSlept: true })),
-    ],
-    [
-      "the library's word",
-      (process: Process) => process.mail.host.save(news({ listAskIsOver: true })),
-    ],
-  ])(
-    "a remembered list that goes out counts as asked for until %s, also after a kill",
-    async (_which, end) => {
-      const world = new World(follows("alerts", "deploys"));
-      const process = await world.start();
-      world.kill = { at: world.writes + 1, when: "after" };
-      const cut = endOf(process.mail.host.save(news({ listWasAsked: true })));
-      await world.settle();
-      expect(process.isAlive).toBe(false);
-      expect(await cut).toBe("AbortError");
+  test("a remembered list that goes out counts as asked for until the library's word, also after a kill", async () => {
+    const world = new World(follows("alerts", "deploys"));
+    const process = await world.start();
+    world.kill = { at: world.writes + 1, when: "after" };
+    const cut = endOf(process.mail.host.save(news({ listWasAsked: true })));
+    await world.settle();
+    expect(process.isAlive).toBe(false);
+    expect(await cut).toBe("AbortError");
 
-      const next = await world.start();
-      expect(next.mail.options).toMatchObject({ listWasAsked: true, changes: [] });
-      expect(savedFollows(await world.view()).state?.topics).toEqual(["alerts", "deploys"]);
-      await end(next);
-      expect((await world.start()).mail.options.listWasAsked).toBe(false);
+    const next = await world.start();
+    expect(next.mail.options).toMatchObject({ listWasAsked: true, changes: [] });
+    expect(savedFollows(await world.view()).state?.topics).toEqual(["alerts", "deploys"]);
+    await next.mail.host.save(news({ listAskIsOver: true }));
+    expect((await world.start()).mail.options.listWasAsked).toBe(false);
+  });
+
+  test("two own gaps on two pages both name the topics, although the program stops between them", async () => {
+    const world = new World(follows("alerts", "deploys"));
+    await (await world.start()).mail.host.wholeList();
+    for (const [last_lost, since] of [
+      [5n, T0],
+      [6n, T0 + HOUR],
+    ] as const) {
+      const process = await world.start();
+      const followsSlept = process.mail.options.listWasAsked === true;
+      expect(await process.handle(gap({ last_lost, since, followsSlept }))).toBe("handled");
     }
-  );
+    expect(world.read).toEqual(
+      [NOON, ONE].map(
+        (time) =>
+          `Messages of these topics since ${time} may be missing: alerts, deploys. ${LATE_ONES} This session follows them again from now on.`
+      )
+    );
+  });
 
   test("a session is new until its first list is saved, and never where it was not started first", async () => {
     const world = new World();

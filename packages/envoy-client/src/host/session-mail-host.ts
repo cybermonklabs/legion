@@ -1118,9 +1118,9 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       try {
         const effect = effectOf(await work.effect);
         return await append(
-          ...gaps.map(({ gapId, followsSlept }) => ({
+          ...gaps.map(({ gapId }) => ({
             kind: "gap" as const,
-            payload: { gapId, effect, detail, ...(followsSlept ? { followsSlept } : {}) },
+            payload: { gapId, effect, detail },
           }))
         );
       } catch (error) {

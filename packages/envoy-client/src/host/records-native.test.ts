@@ -57,22 +57,17 @@ describe("the changes of topics", () => {
     ]);
   });
 
-  test("a whole list stays asked for until the library or a gap of sleeping topics ends it", () => {
+  test("a whole list stays asked for until the library ends it, and no gap does", () => {
     const asked = news("asked", {
       wholeList: "asked",
       changes: [{ id: "a", topic: "deploys", kind: "follow" }],
     });
-    const gap = (followsSlept?: true): HostRecord<"gap"> =>
-      optional(BINDING, "gap", "gap", {
-        gapId: "loss",
-        effect: EFFECT,
-        detail: "a loss",
-        followsSlept,
-      });
+    const gap = (gapId: string): HostRecord<"gap"> =>
+      optional(BINDING, gapId, "gap", { gapId, effect: EFFECT, detail: "a loss" });
+    const told = [asked, gap("first"), gap("second")];
     expect(nativeOf().wholeListAsked).toBe(false);
-    expect(nativeOf(asked, gap()).wholeListAsked).toBe(true);
-    expect(nativeOf(asked, gap(true)).wholeListAsked).toBe(false);
-    expect(nativeOf(asked, news("over", { wholeList: "over" })).wholeListAsked).toBe(false);
+    expect(nativeOf(...told).wholeListAsked).toBe(true);
+    expect(nativeOf(...told, news("over", { wholeList: "over" })).wholeListAsked).toBe(false);
   });
 });
 

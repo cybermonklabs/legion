@@ -223,9 +223,6 @@ export function createNativeProjection(): NativeProjection {
         case "owed":
           applyFacts(record.payload);
           break;
-        case "gap":
-          if (record.payload.followsSlept === true) native.wholeListAsked = false;
-          break;
         case "notice-shown":
           notices.delete(record.payload.noticeId);
           break;
