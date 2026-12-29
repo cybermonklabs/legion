@@ -100,7 +100,7 @@ func (e *UndecidedError) Unwrap() error { return e.Err }
 
 // NotBefore is the earliest time of another attempt after one that got this answer at now.
 func (e *UndecidedError) NotBefore(now time.Time) time.Time {
-	return time.Unix(now.Unix()+int64(e.AfterMS/1000), int64(now.Nanosecond())+int64(e.AfterMS%1000)*int64(time.Millisecond)).UTC()
+	return now.Add(time.Duration(e.AfterMS) * time.Millisecond).UTC()
 }
 
 type ErrNotDelivered struct {
