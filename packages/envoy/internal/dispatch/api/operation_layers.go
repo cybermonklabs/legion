@@ -45,7 +45,7 @@ func OperationNeeds(facts routing.OperationFacts) routing.HookNeeds {
 // them to the value that WriteJSON is given.
 func answersThroughWriteJSON(next http.Handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		answer := &heldAnswer{ResponseWriter: w}
+		answer := &humaAnswer{ResponseWriter: w}
 		next.ServeHTTP(answer, r)
 		switch {
 		case answer.body.Len() > 0 && w.Header().Get("Content-Type") == "application/json":
@@ -62,24 +62,24 @@ func answersThroughWriteJSON(next http.Handler) http.HandlerFunc {
 	}
 }
 
-type heldAnswer struct {
+type humaAnswer struct {
 	http.ResponseWriter
 	status int
 	body   bytes.Buffer
 }
 
-func (answer *heldAnswer) WriteHeader(status int) {
+func (answer *humaAnswer) WriteHeader(status int) {
 	if answer.status == 0 {
 		answer.status = status
 	}
 }
 
-func (answer *heldAnswer) Write(content []byte) (int, error) {
+func (answer *humaAnswer) Write(content []byte) (int, error) {
 	answer.WriteHeader(http.StatusOK)
 	return answer.body.Write(content)
 }
 
-func (answer *heldAnswer) Unwrap() http.ResponseWriter { return answer.ResponseWriter }
+func (answer *humaAnswer) Unwrap() http.ResponseWriter { return answer.ResponseWriter }
 
 func operationsByName(routes []apiRoute) map[string]apiRoute {
 	operations := map[string]apiRoute{}
