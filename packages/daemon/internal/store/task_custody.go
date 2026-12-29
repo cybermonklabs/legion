@@ -538,7 +538,7 @@ func (s *Store) ClearUnstartedTaskProcess(ctx context.Context, saved SavedTaskLa
 			from claims c where c.token = l.claim_token and c.token = $7 and c.generation = $8 and $8 > 0
 			and c.issue = l.issue and c.locator is null and c.state = any($9)
 			and l.issue = $1 and l.task_key = $2 and l.attempt = $3::uuid and l.launch = $4
-			and l.binding_id = $5::uuid and l.team_run = $6::uuid and l.claim_token = $7
+			and $5::uuid is not null and l.team_run = $6::uuid and l.claim_token = $7
 			and l.process_generation in (0, $8) and l.session = '' and l.process_locator is null and l.ended_at is null`,
 			saved.Issue, saved.Task, saved.Attempt, saved.Launch, saved.BindingID, saved.TeamRun, saved.Claim, generation,
 			claimStateNames(append(supervise.LiveStates(), supervise.RunsNothingStates()...)))
