@@ -48,7 +48,7 @@ func outboxFailedRoleComment(
 			t.Fatalf("create the failed attempt of %s: %v", target, err)
 		}
 		mentions = append(mentions, model.Mention{Target: target, Delivery: "steer", SessionID: new(sessionID)})
-		keys = append(keys, contracts.AgentSendDedupeKey(sessionID, model.CommentMentionIdempotencyKey(commentID, target, "steer")))
+		keys = append(keys, contracts.AgentSendDedupeKey(sessionID, model.CommentMentionIdempotencyKey(commentID, target, "steer", 1)))
 	}
 	event := outboxEvent(t, database, broker, model.Event{
 		IssueKey: new(key), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
