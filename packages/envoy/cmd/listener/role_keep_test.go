@@ -850,11 +850,18 @@ func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) 
 					t.Fatalf("the lapsed claim after the delivery = %q, %v; want %s still holding it", held, err, tc.holder)
 				}
 			}
-			testnats.AwaitConsumed(t, harness.client.JS(), bus.Stream, consumer, "the durable to acknowledge every message on its subjects once the copy is kept")
-			info, err := harness.client.JS().ConsumerInfo(bus.Stream, consumer, natsgo.Context(testwait.Context(t)))
+			ctx := natsgo.Context(testwait.Context(t))
+			stored, err := harness.client.JS().GetLastMsg(bus.Stream, bus.KeptRoleSubject(tc.role), ctx)
 			if err != nil {
-				t.Fatalf("read the durable: %v", err)
+				t.Fatalf("read the kept copy: %v", err)
 			}
+			info := testwait.Until(t, "the durable to acknowledge the kept copy and hold nothing unacknowledged", func() (*natsgo.ConsumerInfo, bool) {
+				info, err := harness.client.JS().ConsumerInfo(bus.Stream, consumer, ctx)
+				if err != nil {
+					t.Fatalf("read the durable: %v", err)
+				}
+				return info, info.AckFloor.Stream >= stored.Sequence && info.NumAckPending == 0
+			})
 			select {
 			case subject := <-handled:
 				if subject != bus.KeptRoleSubject(tc.role) {
