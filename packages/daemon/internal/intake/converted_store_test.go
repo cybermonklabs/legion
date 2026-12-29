@@ -56,12 +56,13 @@ func TestFixedNamesNeverStartOnACutoverMarkerTheyDidNotRead(t *testing.T) {
 		fails  int64
 		marker string
 		want   string
+		limit  time.Duration
 	}{
 		{name: "no table", err: &pgconn.PgError{Code: "42P01", Message: `relation "intake_consumers" does not exist`}, fails: 1 << 30},
-		{name: "a refused read", err: refused, fails: 1 << 30, want: "read the cutover marker"},
+		{name: "a refused read", err: refused, fails: 1 << 30, want: "read the cutover marker", limit: 2 * time.Second},
 		{name: "a read that answers on its third try, a marker done", err: unreachable, fails: 2, marker: consumernames.CutoverDone, want: "consumer_names"},
 		{name: "a read that answers on its third try, no marker", err: unreachable, fails: 2},
-		{name: "a read that never answers", err: context.DeadlineExceeded, fails: 1 << 30, want: "read the cutover marker"},
+		{name: "a read that never answers", err: context.DeadlineExceeded, fails: 1 << 30, want: "read the cutover marker", limit: 2 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -71,8 +72,8 @@ func TestFixedNamesNeverStartOnACutoverMarkerTheyDidNotRead(t *testing.T) {
 			}
 			reads := &failingReads{Pool: pool, err: tc.err, fails: tc.fails}
 			ctx := testwait.Context(t)
-			if tc.want == "read the cutover marker" {
-				expiring, cancel := context.WithTimeout(ctx, 2*time.Second)
+			if tc.limit > 0 {
+				expiring, cancel := context.WithTimeout(ctx, tc.limit)
 				defer cancel()
 				ctx = expiring
 			}
@@ -86,7 +87,7 @@ func TestFixedNamesNeverStartOnACutoverMarkerTheyDidNotRead(t *testing.T) {
 			if tc.fails == 2 && reads.reads.Load() != 3 {
 				t.Fatalf("the boot read the marker %d times, want the two failed reads and the one that answered", reads.reads.Load())
 			}
-			if tc.want == "read the cutover marker" && !errors.Is(err, tc.err) {
+			if tc.limit > 0 && !errors.Is(err, tc.err) {
 				t.Fatalf("refuseConvertedStore = %v, want the last read's error in it", err)
 			}
 			if tc.err == refused && reads.reads.Load() < 2 {

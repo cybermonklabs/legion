@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 func main() {
@@ -106,6 +107,15 @@ func run(ctx context.Context, o options) (uuid.UUID, error) {
 	if _, err := log.Migrate(ctx); err != nil {
 		return uuid.Nil, err
 	}
+	config, err := pg.PoolConfig(dsn)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	conn, err := pgx.ConnectConfig(ctx, config.ConnConfig)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	defer conn.Close(ctx)
 	sid, err := log.Create(ctx, owner, sessionlog.SessionSpec{Agent: o.agent, Workspace: o.workspace})
 	if err != nil {
 		return uuid.Nil, err
@@ -114,11 +124,6 @@ func run(ctx context.Context, o options) (uuid.UUID, error) {
 	if err != nil {
 		return uuid.Nil, err
 	}
-	conn, err := pgx.Connect(ctx, dsn)
-	if err != nil {
-		return uuid.Nil, err
-	}
-	defer conn.Close(ctx)
 	tx, err := conn.Begin(ctx)
 	if err != nil {
 		return uuid.Nil, err
@@ -162,9 +167,6 @@ func run(ctx context.Context, o options) (uuid.UUID, error) {
 		}
 	}
 	if o.compressiblePrefix {
-		if err := w.flush(); err != nil {
-			return uuid.Nil, err
-		}
 		w.rng = rand.New(rand.NewPCG(o.seed, o.seed^0x9e3779b97f4a7c15))
 		w.fillPools()
 	}
@@ -216,10 +218,8 @@ type writer struct {
 
 func (w *writer) fillPools() {
 	letters := []byte("abcdefghijklmnopqrstuvwxyz      .\n")
-	if w.text == nil {
-		w.text = make([]byte, poolSize)
-		w.raw = make([]byte, poolSize)
-	}
+	w.text = make([]byte, poolSize)
+	w.raw = make([]byte, poolSize)
 	for i := range w.text {
 		w.text[i] = letters[w.rng.IntN(len(letters))]
 		w.raw[i] = byte(w.rng.Uint32())
