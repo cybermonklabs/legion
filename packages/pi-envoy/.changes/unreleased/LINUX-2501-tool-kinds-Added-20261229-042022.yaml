@@ -15,7 +15,9 @@ body: |-
   changed lines with a few lines around them, or the to-do list with what changed in it. For a file
   whose texts Oh My Pi did not keep, as for a large file, the changed lines come from Oh My Pi's
   numbered diff. An edit whose files take longer than 50 ms to diff together, or that has a line
-  longer than 2,000 characters, carries no changed lines. Dispatch does not draw these fields yet.
+  longer than 2,000 characters, carries no changed lines. A subagent's page carries the same fields,
+  without start times and without what changed in a to-do list. Dispatch does not draw these fields
+  yet.
 time: 2026-12-29T04:20:22Z
 custom:
   Issue: LINUX-2501
