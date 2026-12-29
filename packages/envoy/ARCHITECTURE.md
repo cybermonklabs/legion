@@ -702,7 +702,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Until its second look, a process remembers that a first one found nothing or an older value, or that the store refused a write, and until its next pass the number of the mark that it wrote last: losing one of them delays an act by a pass and changes none.
   It cannot find a mark whose session none of its records names, so no process of it may leave one: a record owes the end of its mark until the store has taken the owner's own, also where somebody else has ended the mark, and the program keeps the record that long.
   A record holds each thing that is owed in a field of its own, and each one goes only by its own proof: the end of its mark, the way to the last answer, the end of a mark that it did not name, and the agent's next report.
-  No start, report, deletion or later mark takes one of them away.
+  No start, deletion or later mark takes one of them away, but for the report: an agent that its owner deletes gives none.
   The key of a mark holds one end, so the owner writes the one that an answer can wait for, also over another mark that stands there, and the next one only once that answer has gone.
   `marks.Agent.OwnEnd` is the one rule for an end that the owner writes: whether it may go out, and under which mark's name.
   No end goes out while the record waits for a report, whatever a look finds, since the agent can sleep under a mark that the record does not name.

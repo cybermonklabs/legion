@@ -190,6 +190,9 @@ type Records interface {
 	// Then it names each session whose agent may not be at rest (marks.Agent.IsAtRest). It names a session whose row
 	// cannot be read too, and does not fail for it, since one such row would otherwise stop the pass for every agent.
 	// Load of that session fails, which holds complete back and nothing else. Sessions at rest may be among them.
+	//
+	// Where the runtime does not give the state of every agent, Sessions returns what it has with ErrUnknownState: the pass
+	// works on those sessions, and complete stays as it is. With any other error the pass ends.
 	Sessions(ctx context.Context) ([]string, error)
 	// Load reads the record of the agent that has session. One that says that the agent runs or is suspending is compared
 	// with the runtime first, and is an error where the runtime does not say (see "The record and the runtime").

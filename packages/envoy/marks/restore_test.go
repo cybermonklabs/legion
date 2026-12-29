@@ -339,7 +339,8 @@ func TestARecordFromABackupMeetsWhatIsNewer(t *testing.T) {
 			from = append(from, s)
 		}
 	}
-	for _, is := range recordsOf(t) {
+	records, _ := recordsOf(t)
+	for _, is := range records {
 		if is.State != marks.AgentRunning && is.State != marks.AgentStarting {
 			continue
 		}

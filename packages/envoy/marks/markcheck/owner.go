@@ -103,7 +103,7 @@ func (b *book) comesBack(session string, as *marks.Agent) {
 	if as == nil {
 		b.unrecorded[session] = now.agent
 	} else {
-		b.of[session] = &entry{Agent: *as, agent: now.agent, version: now.version + 1}
+		b.of[session] = &entry{Agent: *as, agent: now.agent, version: now.version + 1, since: time.Now()}
 	}
 }
 
@@ -305,7 +305,7 @@ func (o *owner) decides(session string) bool {
 func (o *owner) compares(ctx context.Context, session string) (entry, error) {
 	for ctx.Err() == nil {
 		read := o.book.see(session)
-		if err := o.reaches(ctx, "has read the record of "+session); err != nil {
+		if err := o.reaches(ctx, fmt.Sprintf("has read the record of %s, %s", session, read.State)); err != nil {
 			return entry{}, err
 		}
 		if read.agent == nil || read.isHeld || !read.agent.frozen() {

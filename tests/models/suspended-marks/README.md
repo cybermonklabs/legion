@@ -143,7 +143,7 @@ The owner compares the two in each pass, before it writes `complete`, and before
 While the runtime gives no answer (`isBlind`), it writes no `complete`, and it does nothing by such a record.
 It starts an agent that sleeps against its record, also one that it has started before, and no end of its own goes over a mark before that agent has reported back.
 A report is a step of the agent's own (`report`), and one from before the record asked for it does not count.
-`packages/envoy/marks/walk_test.go` checks that each request for one has an id of its own in the real record.
+`packages/envoy/marks/walk_test.go` checks that a start and a mark that was found each ask for one under a new id in the real record.
 `markedKeepsRole` leaves out one case after a restore: the suspend takes effect after the pass, and nothing compares the two until the next one.
 The model puts no bound on that time, so neither does this proof.
 In production the next pass of a running owner comes within 30 seconds, and the agent's last heartbeat is less than 300 seconds old then.

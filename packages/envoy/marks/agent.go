@@ -99,8 +99,9 @@ func (s *AgentState) UnmarshalText(text []byte) error {
 //   - The way to the last answer. MayHaveAnswers says that an answer to a mark of this agent can be left, whichever mark
 //     that is. Only two looks that find none (Left.Judge) take that away (Rest).
 //   - The end of a mark that stood although the record did not name it. FoundID is that mark, UndecodableMarkID for one
-//     that nobody can decode, which FoundNumber tells from any other by its number in the store. That end waits for the agent's next report (Adopts), whatever else comes to name the mark. It
-//     is no longer owed once the store has taken any own end after that: a key holds one value.
+//     that nobody can decode, which FoundNumber tells from any other by its number in the store. That end waits for the
+//     agent's next report (Adopts), whatever else comes to name the mark. It is no longer owed once the store has taken any
+//     own end after that: a key holds one value.
 //
 // ReportID is the question for which the record waits for a report of the agent, empty for none (ReportBack): each start
 // asks one, and so does a mark that was found. IsDeleted says that the owner deletes the agent (Delete).

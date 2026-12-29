@@ -88,6 +88,9 @@ type knownAnswer struct {
 	revision uint64
 	isStored bool
 	endedID  string
+	// wasEmpty says that the slice has found no answer since it knows of that end. It keeps nothing then, and an answer that comes
+	// back is new to it.
+	wasEmpty bool
 }
 
 // world is everything outside the package: the servers, the agents and their owner. acts decides what happens, and
@@ -130,6 +133,8 @@ type turn struct {
 	ends    func()
 	// ended are the marks that the slice has read as ended, and not as standing since.
 	ended map[string]bool
+	// readings holds what the slice has read last of each mark.
+	readings map[string]markstore.Reading
 	// left are the marks that a session had when the slice read the end of its list in the present log.
 	left map[string]bool
 }
@@ -254,12 +259,16 @@ func (w *world) Read(ctx context.Context, owner, session string) (markstore.Read
 // Read is a reading by the slice, which knows from then on whether the mark has ended.
 func (t *turn) Read(ctx context.Context, owner, session string) (markstore.Reading, error) {
 	reading, err := t.world.Read(ctx, owner, session)
-	if mark, noMark := native.DecodeMark(reading.Mark.Data); err == nil && noMark == nil {
-		t.mu.Lock()
-		defer t.mu.Unlock()
+	if err != nil {
+		return reading, err
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.readings[session] = reading
+	if mark, noMark := native.DecodeMark(reading.Mark.Data); noMark == nil {
 		t.sees(session, mark)
 	}
-	return reading, err
+	return reading, nil
 }
 
 // End is an end by the slice, which knows of it once the store has said so.
@@ -473,7 +482,8 @@ func (t *turn) LastOfList(ctx context.Context, session string) (marks.List, erro
 	last, err := reads(ctx, t.world, func() marks.List {
 		last := t.lastOf(session)
 		if last.IsEnded && last.Log == t.world.stores.Log {
-			under = slices.Clone(t.sleepers[session].ids)
+			answer, _ := native.DecodeAnswer(t.bucket[mailOf(session)].Data)
+			under = append(slices.Clone(t.sleepers[session].ids), answer.ID)
 		}
 		return last
 	})
@@ -528,6 +538,9 @@ func (t *turn) Write(ctx context.Context, text string, data []byte, revision uin
 			if data == nil && t.left[removed.ID] {
 				s.wasAnswered = false
 			}
+			if data == nil && removed.ID != "" && !t.ended[removed.ID] && !t.left[removed.ID] && !t.readings[at.Session].Ends(removed.ID) {
+				t.breaks("the answer of %s to %s goes, and the slice has read no end of that mark or of its list", at.Session, removed.ID)
+			}
 			t.mayFreeze(at.Session, data)
 			t.tellsTheTime(at.Session, data)
 		}
@@ -560,7 +573,7 @@ func (w *world) mayFreeze(session string, data []byte) {
 func (t *turn) learns(session string, value markstore.Value) {
 	s := t.sleepers[session]
 	was := s.known[t]
-	was.isStored = value.Data != nil
+	was.isStored, was.wasEmpty = value.Data != nil, was.wasEmpty || value.Data == nil
 	if value.Revision < was.revision {
 		s.known[t] = was
 		return
@@ -574,7 +587,7 @@ func (t *turn) learns(session string, value markstore.Value) {
 	default:
 		was.endedID = ""
 	}
-	s.known[t] = knownAnswer{answer, value.Revision, was.isStored, was.endedID}
+	s.known[t] = knownAnswer{answer, value.Revision, was.isStored, was.endedID, was.wasEmpty}
 }
 
 // isEarlierThan reports whether mail has waited under the mark of answer since before it says so.
@@ -639,7 +652,7 @@ func (t *turn) relearns(passed int) {
 }
 
 func (w *world) begins(t *testing.T, on *marks.Watch) {
-	next := &turn{world: w, ended: map[string]bool{}, left: map[string]bool{}}
+	next := &turn{world: w, ended: map[string]bool{}, readings: map[string]markstore.Reading{}, left: map[string]bool{}}
 	next.marks = marks.New(next, w, next, rules.Owners{owner: {}}, time.Now)
 	ctx, stop := context.WithCancel(context.Background())
 	ran := make(chan struct{})
@@ -972,8 +985,9 @@ func (w *world) checkMeasure(within time.Duration) {
 			return
 		}
 		answer, err := native.DecodeAnswer(w.bucket[mailOf(session)].Data)
-		hasEnded := answer.ID == s.known[w.turn].endedID
-		if err == nil && !hasEnded && w.turn.ended[answer.ID] {
+		known := s.known[w.turn]
+		hasEnded := answer.ID == known.endedID
+		if err == nil && w.turn.ended[answer.ID] && (!hasEnded || known.wasEmpty) {
 			return
 		}
 		if err == nil && answer.State == native.AnswerStateWaits && !w.isProven(answer, s.held) && !hasEnded && (want.IsZero() || answer.Since.Before(want)) {

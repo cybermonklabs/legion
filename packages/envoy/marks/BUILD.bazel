@@ -21,6 +21,7 @@ go_test(
         "restore_test.go",
         "walk_test.go",
     ],
+    tags = ["cpu:2"],  # keep
     deps = [
         ":marks",
         "//packages/envoy/listenerwire/native",
@@ -52,6 +53,7 @@ _FAULTS = {
     go_control_run_test(
         name = "control_" + fault.replace("-", "_"),
         size = "small",
+        tags = ["cpu:2"],
         deadline = 60,
         filter = test,
         library = ":marks",

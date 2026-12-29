@@ -785,7 +785,7 @@ func TestLoss19ARefusedComparisonIsMadeAgain(t *testing.T) {
 	slept := c.owner.book.see("a1")
 	c.owner.hasNoRoom.Store(true)
 	c.passes(1)
-	hasRead, goesOn := c.hold("owner-1 has read the record of a1")
+	hasRead, goesOn := c.hold("owner-1 has read the record of a1, suspending")
 	c.owner.book.comesBack("a1", &marks.Agent{State: marks.AgentSuspending, MarkID: slept.MarkID, MarkStore: slept.MarkStore, SuspendedAt: slept.SuspendedAt, MayHaveAnswers: true})
 	looked := make(chan error, 1)
 	go func() { looked <- c.owner.loop.Look(t.Context(), "a1") }()

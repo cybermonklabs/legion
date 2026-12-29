@@ -529,11 +529,28 @@ func TestTheWalkTellsEveryFieldApart(t *testing.T) {
 
 func TestNoChangeOfTheRecordDropsWhatIsOwedOrGivesBackWhatIsSpent(t *testing.T) {
 	t.Parallel()
-	recordsOf(t)
+	_, summary := recordsOf(t)
+	t.Log(summary)
 }
 
 // recordsOf goes through the whole walk, and returns every record that it has come to.
-func recordsOf(t *testing.T) (reached []marks.Agent) {
+func recordsOf(t *testing.T) (reached []marks.Agent, summary string) {
+	searched.once.Do(func() { searched.records, searched.summary, searched.wrong = search(t) })
+	require.True(t, searched.summary != "" || searched.wrong != "", "the search has not ended")
+	if searched.wrong != "" {
+		t.Fatal(searched.wrong)
+	}
+	return searched.records, searched.summary
+}
+
+// searched is the one search of this process, which more than one test uses.
+var searched struct {
+	once           sync.Once
+	records        []marks.Agent
+	summary, wrong string
+}
+
+func search(t *testing.T) (reached []marks.Agent, summary, wrong string) {
 	w := newWalk(t)
 	type came struct{ from, by string }
 	start := place{}
@@ -567,7 +584,7 @@ func recordsOf(t *testing.T) (reached []marks.Agent) {
 						trace = append(trace, from[at].by)
 					}
 					slices.Reverse(trace)
-					t.Fatalf("%s:\n  %s\n%+v\n%+v", s.wrong, strings.Join(trace, "\n  "), p, s.to)
+					return nil, "", fmt.Sprintf("%s:\n  %s\n%+v\n%+v", s.wrong, strings.Join(trace, "\n  "), p, s.to)
 				}
 				if isKnown {
 					continue
@@ -587,8 +604,7 @@ func recordsOf(t *testing.T) (reached []marks.Agent) {
 		}
 		next = after
 	}
-	t.Logf("%d states with %d records", len(from), len(records))
-	return reached
+	return reached, fmt.Sprintf("%d states with %d records", len(from), len(records)), ""
 }
 
 // sideBySide calls do for each number below n, on every processor.
