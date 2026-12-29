@@ -17,8 +17,10 @@ LISTED = "# label\tcase\tseconds\tnote\n//pkg:go_test\tTestSlow\t75\tINFRA-0 cut
 
 
 def go_report(suite_seconds, *cases):
+    """A rules_go test.xml of one top-level test, the test of its first case: its suite is named for it."""
     rows = "".join(f'<testcase classname="pkg" name="{name}" time="{took}"></testcase>' for name, took in cases)
-    return (f'<testsuites><testsuite tests="{len(cases)}" time="{suite_seconds}" name="example.com/pkg.TestSlow" '
+    top = cases[0][0].split("/")[0]
+    return (f'<testsuites><testsuite tests="{len(cases)}" time="{suite_seconds}" name="example.com/pkg.{top}" '
             f'timestamp="2026-12-28T00:00:00Z">{rows}</testsuite></testsuites>')
 
 
@@ -120,7 +122,17 @@ class CaseTimes(unittest.TestCase):
                 ("a plain log", "=== RUN   TestSlow\n=== PAUSE TestSlow\n=== CONT  TestSlow\n", 0),
                 # an output line that starts with ^V but is no framing line leaves the log plain, as in test2json
                 ("a plain log with a ^V output line", "=== RUN   TestSlow\n\x16progress\n=== PAUSE TestSlow\n", 0),
-                ("a plain line after a carriage return", "=== RUN   TestSlow\nprogress\r=== PAUSE TestSlow\n", 1)):
+                ("a plain line after a carriage return", "=== RUN   TestSlow\nprogress\r=== PAUSE TestSlow\n", 1),
+                # test2json also ends a line before a ^V inside it, unless ^[ escapes the ^V
+                ("a framed RUN after output with no line end", "output\x16=== RUN   TestSlow\n=== PAUSE TestSlow\n", 1),
+                ("a framed pause after a carriage return",
+                 "\x16=== RUN   TestSlow\nprogress\r\x16=== PAUSE TestSlow\n\x16=== CONT  TestSlow\n", 0),
+                ("an escaped ^V", "\x16=== RUN   TestSlow\nlog \x1b\x16=== PAUSE TestSlow\n", 1),
+                # Go writes a test's PAUSE after its RUN
+                ("a plain pause before the test's RUN", "=== PAUSE TestSlow\n\x16=== RUN   TestSlow\n", 1),
+                # test2json reads a line longer than its 4096-byte buffer as output
+                ("a framed pause in a line over 4096 bytes",
+                 "\x16=== RUN   TestSlow\n\x16=== PAUSE TestSlow" + " " * 4096 + "\n", 1)):
             with self.subTest(name):
                 status, output = self.judge({"logs/pkg/go_test/test.xml": report, "logs/pkg/go_test/test.log": log})
                 self.assertEqual(status, expected, output)
@@ -131,8 +143,8 @@ class CaseTimes(unittest.TestCase):
         # pytest writes a bare <testsuites> root as rules_go does, with one suite of all its tests. Read as
         # rules_go's, the suite's time went to its first case: an unlisted 61 s case passed under the row of
         # the first case (named as that reading named it), and two 31 s cases were refused as one 62 s test.
-        def pytest(first, second, names=("test_first", "test_second")):
-            return ('<testsuites><testsuite name="pytest" tests="2" time="62.000">'
+        def pytest(first, second, names=("test_first", "test_second"), suite="pytest"):
+            return (f'<testsuites><testsuite name="{suite}" tests="2" time="62.000">'
                     f'<testcase classname="t" name="{names[0]}" time="{first}"/>'
                     f'<testcase classname="t" name="{names[1]}" time="{second}"/></testsuite></testsuites>')
         listed = LISTED + "//pkg:py_test\ttest_first\t75\tslow\n"
@@ -144,6 +156,18 @@ class CaseTimes(unittest.TestCase):
                 ("two parameters with a / in their ids, one slow", pytest(1, 61, ids),
                  LISTED + "//pkg:py_test\ttest_lookup[zone\t75\tslow\n", 1, "pytest > test_lookup[zone/eu] took 61.0 s"),
                 ("two parameters with a / in their ids under 60 s", pytest(31, 31, ids), LISTED, 0, None),
+                # names that look like a Go test's subtests, but no case of the test itself, as Go always writes
+                ("Go-looking ids, one slow", pytest(1, 61, ("TestLookup/zone/us", "TestLookup/zone/eu")),
+                 LISTED + "//pkg:py_test\tTestLookup\t75\tslow\n", 1, "pytest > TestLookup/zone/eu took 61.0 s"),
+                ("Go-looking ids under 60 s", pytest(31, 31, ("TestLookup/zone/us", "TestLookup/zone/eu")), LISTED, 0, None),
+                ("Go-looking ids in a suite named for their test, one slow",
+                 pytest(1, 61, ("TestLookup/zone/us", "TestLookup/zone/eu"), "tests.TestLookup"),
+                 LISTED + "//pkg:py_test\tTestLookup\t75\tslow\n", 1, "TestLookup/zone/eu took 61.0 s"),
+                ("a suite named for a test whose name Go does not give, one slow",
+                 pytest(1, 61, ("test_lookup", "test_lookup/eu"), "tests.test_lookup"),
+                 LISTED + "//pkg:py_test\ttest_lookup\t75\tslow\n", 1, "test_lookup/eu took 61.0 s"),
+                # a test and its subtests in a suite that rules_go would name example.com/pkg.TestX
+                ("a test and its subtests in a suite named for no test", pytest(31, 31, ("TestX", "TestX/a")), LISTED, 0, None),
                 ("one test and its subtests stay rules_go's", go_report(62, ("TestX", 0.01), ("TestX/a", 31), ("TestX/b", 31)),
                  LISTED, 1, "TestX took 62.0 s")):
             with self.subTest(name):
@@ -218,11 +242,12 @@ class CaseTimes(unittest.TestCase):
         # subtests partly one after the other, so without the log its suite time stands.
         for seconds, expected in ((61, 1), (59, 0)):
             with self.subTest(seconds=seconds):
-                report = (f'<testsuites><testsuite name="example.com/pkg" tests="3" time="{seconds}">'
-                          '<testcase name="TestSerial" time="0.01"/><testcase name="TestSerial/a" time="35"/>'
-                          '<testcase name="TestSerial/b" time="35"/></testsuite><testsuite name="example.com/pkg" '
-                          'tests="1" time="0.1"><testcase name="TestBroken" time="0.1"><failure>unrelated</failure>'
-                          '</testcase></testsuite></testsuites>')
+                report = (f'<testsuites><testsuite name="example.com/pkg.TestSerial" tests="3" time="{seconds}">'
+                          '<testcase classname="pkg" name="TestSerial" time="0.01"/>'
+                          '<testcase classname="pkg" name="TestSerial/a" time="35"/>'
+                          '<testcase classname="pkg" name="TestSerial/b" time="35"/></testsuite>'
+                          '<testsuite name="example.com/pkg.TestBroken" tests="1" time="0.1"><testcase classname="pkg" '
+                          'name="TestBroken" time="0.1"><failure>unrelated</failure></testcase></testsuite></testsuites>')
                 first = result("//pkg:go_test", status="FAILED", testAttemptDurationMillis=f"{seconds}200")
                 retry = result("//pkg:go_test", attempt=2, status="PASSED", testAttemptDurationMillis="3000",
                                testActionOutput=[{"name": "test.log"}])
@@ -409,9 +434,9 @@ class CaseTimes(unittest.TestCase):
         self.assertIn("//pkg:go_test (TIMEOUT)", output)
 
     def test_a_passing_shard_of_a_failed_target_is_judged_and_the_failure_stays_named(self):
-        broken = ('<testsuites><testsuite tests="1" time="4.2" name="example.com/pkg">'  # a suite for each top-level test
+        broken = ('<testsuites><testsuite tests="1" time="4.2" name="example.com/pkg.TestBroken">'  # a suite for each test
                   '<testcase classname="pkg" name="TestBroken" time="4.2"><failure message="Failed">the fixture is broken'
-                  '</failure></testcase></testsuite><testsuite tests="1" time="0.1" name="example.com/pkg">'
+                  '</failure></testcase></testsuite><testsuite tests="1" time="0.1" name="example.com/pkg.TestFine">'
                   '<testcase classname="pkg" name="TestFine" time="0.1"></testcase></testsuite></testsuites>')
         failed_shard = result("//pkg:go_test", 1, status="FAILED", testAttemptDurationMillis="5000")
         passed_shard = result("//pkg:go_test", 2, status="PASSED", testAttemptDurationMillis="61000")
@@ -458,7 +483,7 @@ class CaseTimes(unittest.TestCase):
         self.assertIn("//pkg:go_test took 61.0 s in one attempt", output)
 
     def test_each_identified_result_of_a_failed_target_is_judged_by_its_own_status(self):
-        broken = ('<testsuites><testsuite tests="1" time="2" name="example.com/pkg">'
+        broken = ('<testsuites><testsuite tests="1" time="2" name="example.com/pkg.TestBroken">'
                   '<testcase classname="pkg" name="TestBroken" time="2"><failure>broken</failure></testcase>'
                   '</testsuite></testsuites>')
         events, files = [], {}
@@ -483,7 +508,7 @@ class CaseTimes(unittest.TestCase):
         self.assertIn("attempt (1, 2, 1) in configuration b FAILED, failing TestBroken", output)
 
     def test_a_report_that_names_no_configuration_keeps_its_attempt_ambiguous_and_names_its_failing_cases(self):
-        errored = ('<testsuites><testsuite tests="1" time="2" name="example.com/pkg">'
+        errored = ('<testsuites><testsuite tests="1" time="2" name="example.com/pkg.TestErrored">'
                    '<testcase classname="pkg" name="TestErrored" time="2"><error>panic</error></testcase>'
                    '</testsuite></testsuites>')
         events = []
@@ -595,7 +620,7 @@ class CaseTimes(unittest.TestCase):
         self.assertIn("never started, so none is judged: //pkg:broken_test (FAILED_TO_BUILD)", output)
 
     def broken_report(self):
-        return ('<testsuites><testsuite tests="1" time="5" name="example.com/pkg">'
+        return ('<testsuites><testsuite tests="1" time="5" name="example.com/pkg.TestBroken">'
                 '<testcase classname="pkg" name="TestBroken" time="5"><failure>broken</failure></testcase>'
                 '</testsuite></testsuites>')
 
@@ -936,7 +961,7 @@ class CaseTimes(unittest.TestCase):
                  "logs/pkg/go_test/run-1-shard-2-attempt-1/test.xml": go_report(61, ("TestSlow", 61))}
         status, output = self.judge(files, bep=bep)
         self.assertEqual(status, 1)
-        self.assertIn("failing TestNestedFailure", output)
+        self.assertRegex(output, r"failing (?:s > ){1200}TestNestedFailure")  # rules_go nests no suite: another runner's
         self.assertIn("//pkg:go_test TestSlow took 61.0 s", output)
 
     def test_a_failed_target_with_a_case_over_60_s_and_no_row_is_refused(self):
@@ -977,7 +1002,8 @@ class CaseTimes(unittest.TestCase):
     def test_raw_reports_of_two_configurations_are_told_apart_by_their_file_uris(self):
         # Raw bazel-testlogs of two configurations hold reports at the same paths below their directories,
         # and each result's file:// URI names its own. opt's shard 1 failed, then passed on its retry.
-        fast = '<testsuites><testsuite name="example/p" tests="1" time="3"><testcase name="TestFast" time="3"/></testsuite></testsuites>'
+        fast = ('<testsuites><testsuite name="example/p.TestFast" tests="1" time="3">'
+                '<testcase classname="p" name="TestFast" time="3"/></testsuite></testsuites>')
         failed = fast.replace('time="3"/>', 'time="3"><failure>first failed</failure></testcase>')
         runs = (("fastbuild", 1, 1, "PASSED", "shard_1_of_2/test.xml"), ("fastbuild", 2, 1, "PASSED", "shard_2_of_2/test.xml"),
                 ("opt", 1, 1, "FAILED", "shard_1_of_2/test_attempts/attempt_1.xml"),
@@ -1091,9 +1117,10 @@ class CaseTimes(unittest.TestCase):
         self.assertIn("a.test.ts > slow took 104.0 s", output)
 
     def test_a_go_case_beside_a_child_without_a_time_is_still_judged(self):
-        report = ('<testsuites><testsuite name="TestTop" time="104.0" tests="3">'
-                  '<testcase name="TestTop" time="103.0"></testcase><testcase name="TestTop/a"></testcase>'
-                  '<testcase name="TestTop/b"></testcase></testsuite></testsuites>')
+        report = ('<testsuites><testsuite name="example.com/pkg.TestTop" time="104.0" tests="3">'
+                  '<testcase classname="pkg" name="TestTop" time="103.0"></testcase>'
+                  '<testcase classname="pkg" name="TestTop/a"></testcase>'
+                  '<testcase classname="pkg" name="TestTop/b"></testcase></testsuite></testsuites>')
         status, output = self.judge({"logs/pkg/go_test/test.xml": report},
                                     bep=[result("//pkg:go_test", status="FAILED"), summary("//pkg:go_test", "FAILED")])
         self.assertEqual(status, 1)
