@@ -202,6 +202,11 @@ def prepare_bazel_test(args, request):
 
 def run(args):
     request = request_at(args.output)
+    if set(request["labels"]) != {
+        "//packages/dispatch:e2e_layout_shard_2",
+        "//packages/dispatch:e2e_layout_shard_20",
+    } or request["evidence"] != "target-exit":
+        raise ValueError("the scratch qualification runs only the two named layout targets")
     for name in (
         "bazel-prerequisite-error", "bazel-exit-code", "bazel-log-size", "bazel.log",
         "command.json", "bep.json", "testlogs-path", "bazel-run-id", "bazel-result.json", "proof.json",
@@ -225,7 +230,11 @@ def run(args):
             f"--build_event_json_file={args.output / 'bep.json'}",
             "--build_event_json_file_path_conversion=false",
             f"--execution_log_compact_file={spawn_log}",
-            "--remote_download_minimal", "--remote_download_regex=.*testlogs/.*/test[.](log|xml|outputs(/.*|_manifest/.*))$", "--jobs=64",
+            "--remote_download_minimal", "--remote_download_regex=.*testlogs/.*/test[.](log|xml|outputs(/.*|_manifest/.*))$",
+            "--remote_upload_local_results=false", "--jobs=8", "--local_resources=cpu=4",
+            "--local_resources=memory=8192", "--test_size_filters=small", "--strategy=TestRunner=linux-sandbox",
+            "--incompatible_use_new_cgroup_implementation", "--experimental_sandbox_limits=cpu=8",
+            "--experimental_sandbox_enforce_resources_regexp=a^",
             *request["labels"],
         ]
         status = launch_bazel_test(args, command)

@@ -39,6 +39,12 @@ jobs:
     env:
       TESTED_SHA: ${{ inputs.tested_sha }}
     steps:
+      - name: Require scratch qualification without shared cache
+        env:
+          SHARED_CACHE: ${{ inputs.shared_cache }}
+        run: |
+          [[ "$GITHUB_REF" == refs/heads/scratch/infra-6469-layout-profile-cegnze0l && "$SHARED_CACHE" == false ]]
+
       - name: Free disk space
         run: |
           printf 'BEP_DIR=%s/bazel-bep\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
@@ -58,7 +64,9 @@ jobs:
           path: workflow-runner
           fetch-depth: 1
           filter: blob:none
-          sparse-checkout: /.github/scripts/test-target.py
+          sparse-checkout: |
+            /.github/scripts/test-target.py
+            /.github/scripts/layout-profile.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
@@ -119,8 +127,13 @@ jobs:
         id: exact-bazel
         timeout-minutes: 20
         run: |
-          python3 "$RUNNER_TEMP/test-target-runner/.github/scripts/test-target.py" run \
-            --tested-checkout "$GITHUB_WORKSPACE" --output "$BEP_DIR"
+          set -euo pipefail
+          timeout --kill-after=5s 30s bazel shutdown
+          scripts="$RUNNER_TEMP/test-target-runner/.github/scripts"
+          XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" \
+            systemd-run --user --scope --quiet --property=Delegate=yes --property=CPUAccounting=yes \
+              python3 "$scripts/layout-profile.py" python3 "$scripts/test-target.py" run \
+                --tested-checkout "$GITHUB_WORKSPACE" --output "$BEP_DIR" 2>&1 | tee "$BEP_DIR/layout-profile.log"
 
       - name: Stop isolated test Docker
         if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
