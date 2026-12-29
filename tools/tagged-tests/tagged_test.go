@@ -102,8 +102,10 @@ func TestTaggedFilterLeavesOutTheTestsTheNegatedTagCompilesOut(t *testing.T) {
 		t.Fatalf("TaggedFilter = %q, want %q", got, want)
 	}
 
-	writeTaggedFile(t, filepath.Join(root, "pkg", "offonly", "off_test.go"), "!multiprocess", "func TestOff(t *testing.T) {}")
-	if _, err := TaggedFilter(root, "multiprocess", []string{"//pkg/offonly:offonly_test"}); err == nil || !strings.Contains(err.Error(), "no tests constrained") {
-		t.Fatalf("a package whose only test file negates the tag = %v, want the refusal of a package with no tagged test", err)
+	offonly := filepath.Join(root, "pkg", "offonly")
+	writeTaggedFile(t, filepath.Join(offonly, "off_test.go"), "!multiprocess", "func TestOff(t *testing.T) {}")
+	_, err = TaggedFilter(root, "multiprocess", []string{"//pkg/offonly:offonly_test"})
+	if err == nil || !strings.Contains(err.Error(), offonly) || strings.Contains(err.Error(), "off_test.go") || strings.Contains(err.Error(), "!multiprocess") {
+		t.Fatalf("a package whose only test file negates the tag = %v, want a refusal of %s itself, not of off_test.go or its constraint", err, offonly)
 	}
 }
