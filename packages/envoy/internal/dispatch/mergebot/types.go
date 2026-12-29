@@ -21,11 +21,12 @@ import (
 
 // The modes of the merge bot of one repository: off, which records nothing, and print, which
 // records the group it would build at each pass that judges and acts on none of it. Group.Mode
-// holds the mode the bot recorded the group in. Drain is the handover out of land: it records no
-// group, starts no staging and merges nothing; it reads each pending stack merge until GitHub
-// resolves it, posts merge-bot failure on each head where a success of the bot's stands and did
-// not merge, and writes the journal's drained row once a read of each such head shows none
-// standing.
+// holds the mode the bot recorded the group in. Drain is the handover out of land, set with a
+// drain id of its own (Drain): it records no group, starts no staging and merges nothing; it reads
+// each pending merge call until it settles, posts merge-bot failure on each head where a success
+// of the bot's stands and did not merge, keeps the success of each head that merged, and writes
+// the journal's drained row with its drain id once no call is pending and a read of each such head
+// shows none standing.
 const (
 	ModeOff   = "off"
 	ModePrint = "print"
@@ -155,7 +156,12 @@ const (
 	// LeftOutHeld is a pull request the merge window holds.
 	LeftOutHeld LeftOutReason = "held"
 	// LeftOutDraft is a pull request its tree turned back to a draft.
-	LeftOutDraft                     LeftOutReason = "draft"
+	LeftOutDraft LeftOutReason = "draft"
+	// LeftOutFromFork is a pull request whose head branch is in a fork, not in the repository
+	// (mergewindow.PullRequest.CrossRepository): the bot stages only code from branches of the
+	// repository, so no group of any mode or tester takes it. It stays the reason of a layer of a
+	// stack in land mode too, in place of LeftOutStackNotProven, so its departure is recorded.
+	LeftOutFromFork                  LeftOutReason = "from_fork"
 	LeftOutDispatchClaimUnknownIssue LeftOutReason = "dispatch_claim_unknown_issue"
 	// LeftOutIssueResultsNotPassed is a pull request whose Dispatch issue's before_merge
 	// results have not passed at its head.
@@ -318,6 +324,10 @@ const (
 	// layer cannot stay in a group without the layer it stands on. The departure's Test names
 	// that layer as "#<number>". It holds no head out of a later group.
 	LeftLayerBelow = "layer_below_left"
+	// LeftFromFork is a pull request from a fork that a stage- or land-mode group left out
+	// (LeftOutFromFork). No staging held it, so its departure names the group that left it out in
+	// StagingLeft.Staging, and it is recorded once for each head.
+	LeftFromFork = string(LeftOutFromFork)
 )
 
 // Reasons for a staging push.

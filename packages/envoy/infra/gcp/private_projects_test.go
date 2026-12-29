@@ -81,7 +81,7 @@ func privateProjectsRefusals() []privateProjectsRefusal {
 		{
 			name: "with a service user granted everything", who: `the service user "example-auth" granted everything`,
 			edit: func(users *[]gcp.NATSUserArgs, _ **gcp.SessionUserArgs, _ **nats.AuthCalloutArgs) {
-				(*users)[0].Permissions = &gcp.PermissionsArgs{Publish: nats.RulesArgs{Allow: []string{">"}}, Subscribe: nats.RulesArgs{Allow: []string{">"}}}
+				(*users)[0].Permissions = &gcp.PermissionsArgs{Publish: nats.RulesArgs{Allow: []string{">"}, Deny: core.RequiredDenySubjects()}, Subscribe: nats.RulesArgs{Allow: []string{">"}}}
 			},
 			want: `privateProjects: callout.serviceUser "example-auth": publish.allow[0] ">" is wider than the auth service's grant`,
 		},

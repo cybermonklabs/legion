@@ -54,6 +54,17 @@ func routeStatusServer(t *testing.T, roster *fakeRoster) (http.Handler, *store.S
 
 func cachedRouteStatusServer(t *testing.T, roster *fakeRoster) (http.Handler, *store.Store, *server) {
 	t.Helper()
+	return cachedRouteStatusServerOn(t, roster, nil)
+}
+
+func cachedRouteStatusServerOn(t *testing.T, roster *fakeRoster, database *store.Store) (http.Handler, *store.Store, *server) {
+	t.Helper()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{store: database, envoyURL: rosterListenerURL(t, roster), clock: clocktest.Held()})
+	return handler, database, served
+}
+
+func rosterListenerURL(t *testing.T, roster *fakeRoster) string {
+	t.Helper()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/sessions" {
 			http.NotFound(w, r)
@@ -77,8 +88,7 @@ func cachedRouteStatusServer(t *testing.T, roster *fakeRoster) (http.Handler, *s
 		_ = json.NewEncoder(w).Encode(rows)
 	}))
 	testcleanup.Add(t, listener.Close)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
-	return handler, database, served
+	return listener.URL
 }
 
 type routedIssue struct {
@@ -234,16 +244,37 @@ func TestRouteStatusIsUnknownWithoutAConfiguredListener(t *testing.T) {
 	requireReach(t, handler, key, "unknown", "", "unreachable")
 }
 
+// An issue with no route has no route_status, whichever way it is read, and the reads that judge
+// no route cost no listener call: the detail and the page of a listing (finishIssueListing reads the
+// roster only for a routed row). The unpaged listings (`?project=TEST`, the pinned list) stream,
+// and a stream resolves the roster once before it holds its connection, whether or not a row is
+// routed (routeRosterOrUnknown; the plan's decision "The roster of a streamed listing",
+// dispatch://INFRA-7548/comment/cf63abcf-596d-4120-b066-ffdedb88b970): each of those
+// two reads makes one listener call, where the TTLs of this server are zero, and shows the issue
+// with a null route_status as before.
 func TestUnroutedIssueHasNoRouteStatusAndCostsNoListenerCall(t *testing.T) {
 	t.Parallel()
 	roster := &fakeRoster{}
 	handler, _ := routeStatusServer(t, roster)
 	key := routedIssueKey(t, handler, "")
-	before := roster.lookups.Load()
 
-	requireReach(t, handler, key, "", "", "")
+	before := roster.lookups.Load()
+	detail := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
+	if detail.Code != http.StatusOK {
+		t.Fatalf("read %s: status=%d body=%s", key, detail.Code, detail.Body.String())
+	}
+	page := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST&limit=50", nil, "alice")
+	if page.Code != http.StatusOK {
+		t.Fatalf("list issues ?project=TEST&limit=50: status=%d body=%s", page.Code, page.Body.String())
+	}
 	if calls := roster.lookups.Load() - before; calls != 0 {
-		t.Fatalf("reading an unrouted issue made %d listener calls, want 0", calls)
+		t.Fatalf("reading an unrouted issue's detail and page made %d listener calls, want 0", calls)
+	}
+
+	before = roster.lookups.Load()
+	requireReach(t, handler, key, "", "", "")
+	if calls := roster.lookups.Load() - before; calls != 2 {
+		t.Fatalf("reading an unrouted issue's detail and its two streamed listings made %d listener calls, want 2: one resolution before each stream", calls)
 	}
 }
 
@@ -558,6 +589,33 @@ func TestAStoredRowFromBeforeSessionStatesReadsItsSessionsLive(t *testing.T) {
 	}
 }
 
+func TestARouteStatusFilterNeedsTheListenerForASessionsClaimAlone(t *testing.T) {
+	t.Parallel()
+	roster := &fakeRoster{}
+	roster.down.Store(true)
+	handler, database := routeStatusServer(t, roster)
+	key := routedIssueKey(t, handler, "")
+	for _, c := range []struct {
+		holder string
+		status int
+		body   string
+	}{
+		{"user", http.StatusOK, "[]"},
+		{"session", http.StatusServiceUnavailable, `"code":"ENVOY_UNAVAILABLE"`},
+	} {
+		if _, err := database.Pool.Exec(t.Context(), `update issues set claimed_by = jsonb_build_object('kind', $2::text, 'id', 'holder-1'), claimed_at = now() where key = $1`, key, c.holder); err != nil {
+			t.Fatalf("claim %s as a %s: %v", key, c.holder, err)
+		}
+		for _, filter := range []string{"live", "holder_unresponsive", "no_holder"} {
+			response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST&route_status="+filter, nil, "alice")
+			if response.Code != c.status || !strings.Contains(response.Body.String(), c.body) {
+				t.Errorf("route_status=%s with the listener down and one issue, which a %s claims and which has no route: status=%d body=%s, want %d %s",
+					filter, c.holder, response.Code, response.Body.String(), c.status, c.body)
+			}
+		}
+	}
+}
+
 // A route is judged against the stored listener answer, the route_roster row. When the database
 // cannot read that row, the failure is the database's: a filter for a judged state answers it as
 // one, never as the listener's silence (503 ENVOY_UNAVAILABLE, whose remedy - route_status=unknown
@@ -713,14 +771,13 @@ func TestAnOlderListenerAnswerNeverReplacesANewerOne(t *testing.T) {
 	first.rosters.ttl = pastTheRun
 	_, second := secondRouteStatusServer(t, first)
 
-	older := make(chan routeRoster, 1)
-	go func() { older <- readRoster(t, first, context.Background()) }()
+	older := startRosterRead(first)
 	awaitCalls(t, &calls, 1)
 	if got := sreReach(readRoster(t, second, context.Background())); got != "live ses-sre" {
 		t.Fatalf("the second server's own fetch reads %s, want live ses-sre", got)
 	}
 	release()
-	if got := sreReach(testwait.Receive(t, "the read waiting on the older fetch to return", older)); got != "live ses-sre" {
+	if got := sreReach(receiveRoster(t, "the read waiting on the older fetch to return", older)); got != "live ses-sre" {
 		t.Fatalf("the read waiting on the older fetch reads %s, want the newer stored live ses-sre", got)
 	}
 	if got := sreReach(readRoster(t, first, context.Background())); got != "live ses-sre" {

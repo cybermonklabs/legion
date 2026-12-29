@@ -43,8 +43,19 @@ var exporterConsumerMetrics = []string{
 	"nats_consumer_num_redelivered", "nats_consumer_num_waiting",
 }
 
-func TestTheHubsScrapeKeepsTheFindIndexConsumersSeriesAloneOnEveryRender(t *testing.T) {
+func TestClusteredNatsHubHealthAndMetrics(t *testing.T) {
 	t.Parallel()
+	server, uri := testnats.Start(t)
+	t.Run("TestTheHubsScrapeKeepsTheFindIndexConsumersSeriesAloneOnEveryRender", func(t *testing.T) {
+		checkHubExporterScrape(t, server)
+	})
+	t.Run("TestClusteredNatsHubListenerAnswersLivez", func(t *testing.T) {
+		checkClusteredNatsHubListenerLivez(t, uri)
+	})
+}
+
+func checkHubExporterScrape(t *testing.T, server *testnats.Server) {
+	t.Helper()
 	exporter := hubFixturePath(t, exporterTool)
 	for _, row := range []struct {
 		name string
@@ -56,7 +67,7 @@ func TestTheHubsScrapeKeepsTheFindIndexConsumersSeriesAloneOnEveryRender(t *test
 		t.Run(row.name, func(t *testing.T) {
 			rendered := stringList(t, dig(t, renderClusteredHubArgs(t, liveHubKeys{}, row.args()).container(t, "prom-exporter"), "args"))
 			require.Contains(t, rendered, "-jsz=all", "the exporter runs the chart's JetStream arguments")
-			served := serveExporter(t, exporter, rendered)
+			served := serveExporter(t, server, exporter, rendered)
 			podMonitoring, rules := hubMetricRelabeling(t, runClusteredHub(t, row.args()))
 
 			unrelabeled := applyRelabeling(nil, served)
@@ -104,17 +115,19 @@ func TestTheHubsScrapeKeepsTheFindIndexConsumersSeriesAloneOnEveryRender(t *test
 	}
 }
 
-func serveExporter(t *testing.T, exporter string, rendered []string) []promSeries {
+func serveExporter(t *testing.T, server *testnats.Server, exporter string, rendered []string) []promSeries {
 	t.Helper()
-	srv, natsURL := testnats.Start(t)
-	conn := testnats.Connect(t, natsURL)
+	conn := testnats.Connect(t, server.URL())
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
+	_, err = js.StreamInfo(exporterTestStream)
+	require.ErrorIs(t, err, natsgo.ErrStreamNotFound, "each render must start without the previous render's stream")
 	_, err = js.AddStream(&natsgo.StreamConfig{
 		Name: exporterTestStream, Subjects: []string{"live.limited.>"}, Storage: natsgo.FileStorage, MaxBytes: exporterTestStreamBytes,
 	})
 	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, js.DeleteStream(exporterTestStream)) })
 	for _, consumer := range exporterTestConsumers {
 		_, err = js.AddConsumer(exporterTestStream, &natsgo.ConsumerConfig{
 			Durable: consumer.name, Description: consumer.description, AckPolicy: natsgo.AckExplicitPolicy,
@@ -132,7 +145,7 @@ func serveExporter(t *testing.T, exporter string, rendered []string) []promSerie
 		require.NoError(t, messages[0].AckSync())
 	}
 
-	monitor, err := url.Parse(srv.MonitorURL())
+	monitor, err := url.Parse(server.MonitorURL())
 	require.NoError(t, err)
 	var served []promSeries
 	startFirstTime(t, "the exporter", func() ([]*cmdtest.Process, error) {

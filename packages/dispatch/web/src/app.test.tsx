@@ -609,7 +609,12 @@ test("project routes render the project page and a project document route", asyn
       proven_sessions: false,
     },
   ]);
-  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockResolvedValue([]);
+  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockResolvedValue({
+    items: [],
+    limit: 200,
+    offset: 0,
+    total: 0,
+  });
   const listProjectArchitectureSources = spyOn(
     api,
     "listProjectArchitectureSources"

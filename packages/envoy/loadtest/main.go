@@ -15,10 +15,39 @@ commands:
   proxy            TCP latency proxy (toward Postgres, or toward the listener for --envoy-rtt)
   seed             seed 4 projects, 1,000 issues and 8,000 comments through Dispatch; writes seed.json
   seed-refs        add production-shaped dispatch:// references to that seed: 1,000 cited documents
+  seed-asks        add census-sized asks, threads and inbound references, or verify the seed
   seed-polls       add the polls run's fixtures to that seed (question blocks, copies, reply chains,
                    asks, messages, session answer windows) through Dispatch; writes polls-seed.json
+  seed-lists       the list seed of dispatch://INFRA-7293 (listseed.Seed: 22,890 roster sessions, people
+                   with 10,000 marks and threads, an issue and a document with 10,000 comments) by SQL,
+                   then one personal agent token for each of person-0 to person-6 through Dispatch;
+                   writes tokens.json (mode 600)
+  seed-issue-lists the issue list's corpus of dispatch://INFRA-7548 (issuelistseed.Seed, Production: 17,502
+                   issues in 25 projects, the largest of 7,558; -profile tenfold, ten times the data:
+                   163,710 issues, the largest project of 75,580) by SQL; writes issue-list-corpus.json
+                   and prints the counts it reads back
+  seed-tokens      one personal agent token for each of person-0 to person-6 through Dispatch, the
+                   token half of seed-lists; writes tokens.json (mode 600)
+  probe            one write of each kind of a step's write mix and one read with each identity, on
+                   the clone the step measures (run-step.sh --probe); exit 1 on a write or read that
+                   was not answered 2xx, or a marked write with no commit row
+  roster-front     the front of the stack's listener that pads GET /v1/sessions with synthetic
+                   sessions up to -pad and passes every other request through
+  accesslog        each route's offered and completed counts, p50, p95 and p99 of its lines' judged
+                   time (first_byte_ms where a line carries one, else elapsed_ms), the count of 1 s
+                   or more and the 5xx count (status 500 or more, or aborted=true) from Dispatch's
+                   access log, or under -issue-list or a mix of its forms the issue list's report;
+                   -judge holds each to the read limits and exits 1 on a route that fails
+  issue-list-forms each scheduled form with nested value paths over the issue-list corpus;
+                   -concrete-values lists each value path separately for counts and EXPLAIN
+  issue-list-totals
+                   c-v2-tenfold's totals after the window: each page's total beside its form's
+                   count by SQL, each form's verdict into -json and their table on stdout
   refs-shape       check the references answers of the LGA issues against production's shape
   refs-fetch       write a TSV of every seeded issue's references answer (status, ETag, sha256, bytes)
+  refs-census      measure ordinary and largest inbound references through Dispatch's API
+  read-limits-verdict
+                   check delivered request counts and server latency against the read limits
   run              one load step against the stack in stack.json; writes summary.json and profiles
   loop-seed-plan   plan the Verified Linux spec loop's own seed, without a stack; writes loopseed.plan.json
   loop-seed-write  write that plan to a Dispatch through its API, resumably
@@ -51,11 +80,17 @@ commands:
                    offered rate of R5 and the unit sessions within 5% of the step's own targets,
                    no proposal past 30 unit sessions at once, every measurement of R6 present and
                    a pass or a fail for each criterion of R8; exit 1 on a failed clause
-  server-latency   the server's time per route from a step's dispatch.log request lines (count,
-                   p50, p95, p99, max, 5xx, mean db_ms) and a verdict per route; exit 1 on a fail
+  server-latency   the server's time per route from a step's dispatch.log request lines, in a time
+                   window or of the requests of its window-requests.txt (count, p50, p95, p99, max,
+                   5xx, mean db_ms, and 429 with the latter) and a verdict per route; exit 1 on a
+                   fail or no verdict
   codepaths        CODEPATHS.md and codepaths.json: a replay step's CPU and memory by code path beside the outage
   backlog          publish envelopes to the sessions' agent subjects (restart-step.sh); writes a JSON summary
   restart-report   the backlog and duplicate report of one restart run (restart-step.sh)
+  listener-census  read a listener's sessions and interests repeatedly; writes counts as JSON
+  route-cost       the server time of seven reads (four required, the comment list, two GET-IF) over
+                   a step's window, from its dispatch.log access lines: each one's count, 304 count,
+                   other non-2xx count and elapsed_ms p95; writes route-cost.json
   series-sessions  print the session count of the series step at a load factor
   open-docs-day    a production day's document-socket lines (Cloud Logging) and pod memory (Cloud
                    Monitoring) as series.json and peak.json, and with -dispatch-url the reading file
@@ -103,12 +138,34 @@ func main() {
 		err = runSeed(os.Args[2:])
 	case "seed-refs":
 		err = runSeedRefs(os.Args[2:])
+	case "seed-asks":
+		err = runSeedAsks(os.Args[2:])
 	case "seed-polls":
 		err = runSeedPolls(os.Args[2:])
+	case "seed-lists":
+		err = runSeedLists(os.Args[2:])
+	case "seed-issue-lists":
+		err = runSeedIssueLists(os.Args[2:])
+	case "seed-tokens":
+		err = runSeedTokens(os.Args[2:])
+	case "probe":
+		err = runProbe(os.Args[2:])
+	case "roster-front":
+		err = runRosterFront(os.Args[2:])
+	case "accesslog":
+		err = runAccessLog(os.Args[2:])
+	case "issue-list-forms":
+		err = runIssueListForms(os.Args[2:])
+	case "issue-list-totals":
+		err = runIssueListTotals(os.Args[2:])
 	case "refs-shape":
 		err = runRefsShape(os.Args[2:])
 	case "refs-fetch":
 		err = runRefsFetch(os.Args[2:])
+	case "refs-census":
+		err = runRefsCensus(os.Args[2:])
+	case "read-limits-verdict":
+		os.Exit(runReadLimitsVerdict(os.Args[2:], os.Stdout, os.Stderr))
 	case "run":
 		err = runLoad(os.Args[2:])
 	case "loop-seed-plan":
@@ -151,6 +208,10 @@ func main() {
 		err = runBacklog(os.Args[2:])
 	case "restart-report":
 		err = runRestartReport(os.Args[2:])
+	case "listener-census":
+		err = runListenerCensus(os.Args[2:])
+	case "route-cost":
+		err = runRouteCost(os.Args[2:])
 	case "series-sessions":
 		err = runSeriesSessions(os.Args[2:])
 	case "open-docs-day":

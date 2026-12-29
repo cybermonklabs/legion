@@ -1,0 +1,9 @@
+{
+  "commit": "2222222222222222222222222222222222222222",
+  "exit": 0,
+  "count": 2,
+  "labels": [
+    "//packages/envoy/cievidence:cievidence_test",
+    "//packages/envoy/cmd/merge-bot-check:merge-bot-check_test"
+  ]
+}

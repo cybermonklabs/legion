@@ -33,6 +33,7 @@ func TestPaneVariableRefusalNamesWhyAndNeverTheValue(t *testing.T) {
 		{"OMP_SESSION_EXCLUSIVE", "1", resumed},
 		{"LEGION_ROLE_IDENTITIES", `{"implementer":{"name":"x","email":"x@example.invalid"}}`, "every launch sets it (the identities of the issue's roles, which the push step reads)"},
 		{"LEGION_ROLE_PROFILE", "legacy", "every launch sets it (the role catalog the agent runs)"},
+		{"LEGION_ROLE_TYPE", "testing", "the launch of a custom plan role sets it (the type of its step, which picks its skills)"},
 		{"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "0", ""},
 		{"ENVOY_TOKEN_FILE", "/etc/acme/envoy", "it points at the launch secret ENVOY_TOKEN, which the runtime hands every launch as a file of the launch's own"},
 		{"LEGION_PRIVATE_NAME_RULES_FILE", "/etc/acme/private-names.toml", "it points at the launch secret LEGION_PRIVATE_NAME_RULES, which the runtime hands every launch as a file of the launch's own"},

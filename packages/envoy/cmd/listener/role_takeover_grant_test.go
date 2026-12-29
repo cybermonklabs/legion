@@ -49,9 +49,7 @@ func answeredBy(holds func(context.Context) (bool, error)) *consumerGrantAnswer 
 
 func (rig *crashRig) dispatchListener(dispatchURL string) listenerDeliveryHandlerConfig {
 	rig.t.Helper()
-	cfg := *rig.depsOn(dispatchURL, rig.cfg().machineID).delivery
-	holdDeliveryBounds(&cfg)
-	return wireTestRoleForwarder(rig.t, cfg)
+	return *rig.depsOn(dispatchURL, rig.cfg().machineID).delivery
 }
 
 func refusedProbes(server *testnats.Server) int {

@@ -9,10 +9,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func TestAStandbysTakeAfterAnotherProcessRecordedAStartKeepsThatStart(t *testing.T) {
@@ -23,12 +24,12 @@ func TestAStandbysTakeAfterAnotherProcessRecordedAStartKeepsThatStart(t *testing
 	publisher := intakeTestClient(t)
 	const acknowledged, unacknowledged = 5, 4
 	durablePartWayThrough(t, ctx, publisher, acknowledged, unacknowledged)
-	floor, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+	floor, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 	if err != nil {
 		t.Fatalf("read the durable's ack floor: %v", err)
 	}
 	start := floor.AckFloor.Stream + 1
-	holdName := intakeHoldName(bus.DispatchDeliveryDurable)
+	holdName := intakeHoldName(consumernames.DispatchDeliveryDurable)
 
 	gate := &heldTake{reached: make(chan struct{}), release: make(chan struct{})}
 	tries := newHoldTries()
@@ -55,7 +56,7 @@ func TestAStandbysTakeAfterAnotherProcessRecordedAStartKeepsThatStart(t *testing
 	if err := other.SetToken(ctx, intakeHoldToken{start: start}.String()); err != nil {
 		t.Fatalf("record the other process's take-over start: %v", err)
 	}
-	if err := publisher.JS().DeleteConsumer(bus.Stream, bus.DispatchDeliveryDurable); err != nil {
+	if err := publisher.JS().DeleteConsumer(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable); err != nil {
 		t.Fatalf("delete the durable as the other process's take-over does: %v", err)
 	}
 	if err := other.Lapse(ctx); err != nil {
@@ -70,7 +71,7 @@ func TestAStandbysTakeAfterAnotherProcessRecordedAStartKeepsThatStart(t *testing
 	if !tries.first(t, "the standby's try as its run started, whose take waited for the other process to stop") {
 		tries.untilDelivering(t, "the standby's tries after its first, until one delivers")
 	}
-	created, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+	created, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 	if err != nil {
 		t.Fatalf("read the durable the standby created: %v", err)
 	}

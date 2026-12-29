@@ -545,6 +545,44 @@ func TestIntakeFailuresBulkSelectorTakesAConsumersOpenRecordsInStreamOrder(t *te
 	}
 }
 
+func TestOpenIntakeFailuresMoveToTheConsumerThatTakesTheirSubjects(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	at := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
+	const from, to, subject = "legion-go-LEGION-dispatch", "legion-go-LEGION-project", "notifications.dispatch.project.ACME.project.updated"
+	message := func(consumer string, seq uint64) IntakeMessage {
+		message := failingMessage("LEGION", seq)
+		message.Consumer, message.Subject, message.StreamCreated = consumer, subject, at.Add(-time.Hour)
+		return message
+	}
+	note := func(message IntakeMessage) IntakeFailure {
+		return noteFailureAt(t, st, message, 1, "the read failed", at)
+	}
+	moved, both, givenUp := note(message(from, 41)), note(message(from, 42)), note(message(from, 43))
+	held := noteFailureAt(t, st, message(to, 42), 3, "the read failed again", at)
+	gaveUp := giveUpAt(t, st, message(to, 43), at)
+	outside := note(func() IntakeMessage {
+		message := message(from, 44)
+		message.Subject = "notifications.dispatch.issue.ACME-1.issue.updated"
+		return message
+	}())
+
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, NewStore().MoveOpenIntakeFailures(context.Background(), tx, "LEGION", from, to,
+			`^notifications\.dispatch\.project\.[^.]+\.project\.updated$`, moved.StreamCreated))
+	})
+
+	moved.Consumer = to
+	for _, want := range []IntakeFailure{moved, held, gaveUp, outside} {
+		holds(t, st, "MoveOpenIntakeFailures", want)
+	}
+	for _, gone := range []IntakeFailure{both, givenUp} {
+		if left, found := failureOf(t, st, gone.ID); found {
+			t.Errorf("message %d keeps a record under both consumers: %#v", gone.StreamSeq, left)
+		}
+	}
+}
+
 func TestIntakeFailuresOfAnotherProjectAreNeitherReadNorWritten(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

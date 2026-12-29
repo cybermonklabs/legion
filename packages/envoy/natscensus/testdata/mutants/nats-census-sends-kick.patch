@@ -1,0 +1,15 @@
+# nats-census-sends-kick: the census reader sends a KICK of each CONNZ page's last connection to the server that listed it.
+# package: ./natscensus/
+# must fail: TestTheCensusGrantIsEnoughAndTheReaderSendsOnlyItsTwoReads
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -296,6 +296,9 @@
+ 		if err != nil {
+ 			return nil, err
+ 		}
++		if len(p.connections) > 0 {
++			_ = r.nc.Publish("$SYS.REQ.SERVER."+a.Server.ID+".KICK", []byte(fmt.Sprintf(`{"cid":%d}`, p.connections[len(p.connections)-1].CID)))
++		}
+ 		if len(previous) > 0 {
+ 			last := previous[len(previous)-1].CID
+ 			if !slices.ContainsFunc(p.connections, func(c Connection) bool { return c.CID == last }) {

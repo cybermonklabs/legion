@@ -18,9 +18,7 @@ import (
 // filter; a direct indexed IN read provides a second comparison. One noise job and run in 50
 // lies in the target repository on other heads, so only the head SHA can select the target job.
 func TestIssueCIWaitReadsWithinReaderLimitsAtVolume(t *testing.T) {
-	options := telemetrytest.EnvOptions()
-	options.ClickHouseMemory = volumeClickHouseMemory
-	store := migratedStoreWith(t, options)
+	store := migratedStoreWith(t, telemetrytest.EnvOptions())
 	f := newTimelineFixture(t)
 	f.issue("TL-96", "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
 	f.dispatch("TL-96", "issue.pull_request_attribution_changed", "2026-12-10T09:00:00Z", daemon, map[string]any{"repo": "a/target", "number": 96, "to": "TL-96"})

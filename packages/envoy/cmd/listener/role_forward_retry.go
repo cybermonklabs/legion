@@ -10,8 +10,10 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/roles"
 )
 
@@ -23,7 +25,7 @@ func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time
 		return false, nil
 	}
 	seq := ack.Sequence
-	readCtx, cancelRead := context.WithTimeout(context.WithoutCancel(ctx), roleForwardTimeout)
+	readCtx, cancelRead := clock.WithShownTimeout(s.d.delivery.clk(), context.WithoutCancel(ctx), roleForwardTimeout)
 	frame, stored, err := readStoredFrame(readCtx, s.d.client, s.d.delivery.takeoverFaults, contracts.LegacyAgentSubject(s.holder), forwarded, seq)
 	cancelRead()
 	if err != nil {
@@ -41,10 +43,10 @@ func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time
 	withdrawn, err := withdrawLateForward(ctx, *s.d.delivery, frameRole(frame, s.role), s.holder, frame, seq, stored.Keep)
 	switch {
 	case err != nil:
-		s.maybeStored(fmt.Errorf("%w: %v, and it could not be withdrawn: %v", errLateFrameUnsettled, late, err))
+		s.maybeStored(fmt.Errorf("%w: %v, and its withdrawal could not be confirmed: %v", errLateFrameUnsettled, late, err))
 		return true, nil
 	case withdrawn:
-		return false, &pastWithdrawn{frame: frame, holder: s.holder, msgID: withdrawnForwardMsgID(msgID, seq), keep: stored.Keep}
+		return false, &pastWithdrawn{frame: frame, holder: s.holder, msgID: withdrawnForwardMsgID(msgID, seq), keep: bus.ForwardKeep(s.item.Topic, stored.Keep)}
 	}
 	return false, nil
 }
@@ -56,14 +58,15 @@ type pastWithdrawn struct {
 	keep   bus.Keep
 }
 
-func (p pastWithdrawn) forward(forwarded contracts.Envelope, holder, subject string) (contracts.Envelope, string) {
+func (p pastWithdrawn) forward(forwarded contracts.Envelope, holder, subject string, resolvedAt time.Time) (contracts.Envelope, string) {
 	if p.msgID == "" {
-		return forwarded, bus.ForwardMsgID(bus.MsgIDKey(forwarded).String(), subject)
+		return forwarded, bus.KeyedMsgID(forwarded, subject)
 	}
+	p.frame.IssuedAt = resolvedAt.UnixMilli()
 	if holder == p.holder {
 		return p.frame, p.msgID
 	}
-	return p.frame, bus.ForwardMsgID(bus.MsgIDKey(p.frame).String(), subject)
+	return p.frame, bus.KeyedMsgID(p.frame, subject)
 }
 
 func (s *roleSend) standing(ctx context.Context, seq uint64) (held contracts.Envelope, stored bus.StoredMessage, withdrawn, answered bool) {
@@ -73,9 +76,11 @@ func (s *roleSend) standing(ctx context.Context, seq uint64) (held contracts.Env
 	}
 	withdrawn, err := lateFrameWithdrawn(ctx, *s.d.delivery, held, stored, s.role)
 	if errors.Is(err, errLateFrameKeyConflict) {
-		s.record.holder = s.holder
-		s.record.refuse(s.w, http.StatusConflict, outcomeForwardKeyConflict, err.Error())
-		s.settle(sendDeliveryFailed)
+		s.refuse(nil, func() {
+			s.record.holder = s.holder
+			s.record.refuse(s.w, http.StatusConflict, outcomeForwardKeyConflict, err.Error())
+			s.settle(sendDeliveryFailed)
+		})
 		return held, stored, false, true
 	}
 	if err != nil {
@@ -112,7 +117,7 @@ func readStoredFrame(ctx context.Context, reader storedReader, hooks *takeoverFa
 }
 
 func frameRole(frame contracts.Envelope, fallback string) string {
-	if role, ok := roleOfLaneTopic(frame.Topic); ok {
+	if role, ok := roleframe.RoleOfTopic(frame.Topic); ok {
 		return role
 	}
 	return fallback
@@ -134,7 +139,7 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			errLateFrameUnsettled, seq, role)
 	}
 	faults := cfg.takeoverFaults.faults()
-	copyCtx, cancelCopy := context.WithTimeout(context.WithoutCancel(ctx), roleForwardTimeout)
+	copyCtx, cancelCopy := clock.WithShownTimeout(cfg.clk(), context.WithoutCancel(ctx), roleForwardTimeout)
 	defer cancelCopy()
 	var ack bus.StoredAck
 	var err error
@@ -142,21 +147,16 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		err = faults.lateCopyPublish(role, seq)
 	}
 	if err == nil {
-		ack, err = keepTakenRoleFrame(copyCtx, cfg, role, frame, seq, takenFrameKeep(stored.Keep, frame, stored.Time))
+		ack, err = keepTakenRoleFrame(copyCtx, cfg, originCopyLate, role, frame, seq, takenFrameKeep(stored.Keep, frame, stored.Time))
 	}
 	if err != nil {
 		return false, fmt.Errorf("%w: %w", errLateFrameUnsettled, err)
 	}
 	withdrawn := false
 	if ack.Duplicate {
-		readCtx, cancelRead := context.WithTimeout(context.WithoutCancel(ctx), roleForwardTimeout)
+		readCtx, cancelRead := clock.WithShownTimeout(cfg.clk(), context.WithoutCancel(ctx), roleForwardTimeout)
 		defer cancelRead()
-		if faults.lateMarkRead != nil {
-			err = faults.lateMarkRead(role, ack.Sequence)
-		}
-		if err == nil {
-			withdrawn, err = keptMarkAt(readCtx, cfg, role, ack.Sequence)
-		}
+		withdrawn, err = lateMarkAt(readCtx, cfg, role, ack.Sequence)
 		if err != nil {
 			return false, fmt.Errorf("%w: %w", errLateFrameUnsettled, err)
 		}

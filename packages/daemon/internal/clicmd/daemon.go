@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -54,12 +55,11 @@ var DaemonClient = sync.OnceValue(func() *http.Client {
 type Operator struct {
 	Base   string
 	Bearer string
-
-	OnSuccess func(http.Header)
 }
 
 // Do is one request to the daemon: body as JSON when it is not nil, the bearer as its
-// Authorization when op carries one. It answers the status and the body the daemon served; only a
+// Authorization when op carries one, and this command's own contract in Legion-Plugin-Contract,
+// which decides the form of the claims it is answered. It answers the status and the body the daemon served; only a
 // request that got no answer is an error, which names the route and its error through
 // redact.RequestError: op.Base is LEGION_DAEMON_URL's when it is set, user name and password and
 // all, and Go's *url.Error quotes the URL with only the password masked.
@@ -80,6 +80,7 @@ func (op Operator) Do(ctx context.Context, method, path string, body any) (int, 
 	if op.Bearer != "" {
 		request.Header.Set("Authorization", "Bearer "+op.Bearer)
 	}
+	request.Header.Set("Legion-Plugin-Contract", strconv.Itoa(api.DaemonAPIVersion()))
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
@@ -91,9 +92,6 @@ func (op Operator) Do(ctx context.Context, method, path string, body any) (int, 
 	answer, err := io.ReadAll(response.Body)
 	if err != nil {
 		return 0, nil, fmt.Errorf("read the answer to %s %w", method, redact.RequestError(DaemonServer, route, err))
-	}
-	if response.StatusCode/100 == 2 && op.OnSuccess != nil {
-		op.OnSuccess(response.Header)
 	}
 	return response.StatusCode, answer, nil
 }

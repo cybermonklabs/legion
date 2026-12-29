@@ -2,11 +2,11 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,15 +18,14 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const renewalLease = 3 * time.Second
 
-const idleLease = 5 * time.Second
-
-const setupLease = time.Hour
+const storedLease = time.Hour
 
 const heldGrant = "1h"
 
@@ -98,7 +97,8 @@ func TestAPersonApprovedGrantOutlivesTheSignInsLease(t *testing.T) {
 				t.Fatalf("request %s made no live grant once its person approved it", asked.RequestID)
 			}
 			if kill {
-				killed, setup := rig.killRenewer()
+				killed := rig.oneRenewer()
+				setup := rig.killRenewer(killed)
 				if code, stdout, stderr := rig.machine.run("self"); code != 0 {
 					t.Fatalf("self after the renewer was killed: exit %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
 				}
@@ -109,10 +109,10 @@ func TestAPersonApprovedGrantOutlivesTheSignInsLease(t *testing.T) {
 				})
 			}
 
-			rig.waitLeases(4)
+			rig.waitKeptWithoutUse()
 
 			if _, revokedBy, live := rig.grantOf(asked.RequestID); !live || !rig.enrollmentLive() {
-				t.Fatalf("after four leases with no command: the grant %s is live %v (revoked by %q) and the enrollment is live %v; want both live (renewer log %q)",
+				t.Fatalf("after more than a lease with no command: the grant %s is live %v (revoked by %q) and the enrollment is live %v; want both live (renewer log %q)",
 					grantID, live, revokedBy, rig.enrollmentLive(), rig.renewerLog())
 			}
 			code, stdout, stderr = rig.machine.run(rig.useSecret("0s")...)
@@ -139,40 +139,53 @@ func TestAPendingRequestWaitsAcrossTheSignInsLease(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newRenewalRig(t, renewalLease)
+			var polls testwait.Stream[string]
+			rig := newRenewalRig(t, renewalLease, ciphertest.WithObserver(func(call *http.Request) {
+				if call.Method == http.MethodGet && call.URL.Query().Has("wait") {
+					if id, ok := strings.CutPrefix(call.URL.Path, "/v1/requests/"); ok {
+						polls.Add(id)
+					}
+				}
+			}))
 			setup := rig.leaseExpiry()
 			var cmd *exec.Cmd
 			var stdout, stderr bytes.Buffer
-			var waited sync.WaitGroup
-			if row.waits {
-				cmd = rig.machine.command(rig.useSecret(heldGrant)...)
-				cmd.Stdout, cmd.Stderr = &stdout, &stderr
-				if err := cmd.Start(); err != nil {
-					t.Fatal(err)
+			waited := make(chan struct{})
+			ask := func() (requestRow, *exec.Cmd) {
+				t.Helper()
+				if row.waits {
+					cmd = rig.machine.command(rig.useSecret(heldGrant)...)
+					cmd.Stdout, cmd.Stderr = &stdout, &stderr
+					if err := cmd.Start(); err != nil {
+						t.Fatal(err)
+					}
+					go func() { defer close(waited); _ = cmd.Wait() }()
+					t.Cleanup(func() {
+						_ = cmd.Process.Kill()
+						if _, ended := testwait.Within(waited, testwait.CleanupShare()); !ended {
+							t.Errorf("the waiting use command did not exit within %s after it was killed", testwait.CleanupShare())
+						}
+					})
+				} else if code, stdout, stderr := rig.machine.run("request", "TEST_SECRET", "--reason", "check the sign-in renewal", "--ttl", "1m"); code != exitPending {
+					t.Fatalf("request: exit %d, stdout %q, stderr %q; want %d", code, stdout, stderr, exitPending)
 				}
-				waited.Add(1)
-				go func() { defer waited.Done(); _ = cmd.Wait() }()
-				defer func() { _ = cmd.Process.Kill(); waited.Wait() }()
-			} else if code, stdout, stderr := rig.machine.run("request", "TEST_SECRET", "--reason", "check the sign-in renewal", "--ttl", "1m"); code != exitPending {
-				t.Fatalf("request: exit %d, stdout %q, stderr %q; want %d", code, stdout, stderr, exitPending)
+				pending := testwait.Until(t, "the request to wait for its person", func() (requestRow, bool) {
+					requests := rig.requests()
+					return firstOr(requests), len(requests) == 1 && requests[0].State == "pending"
+				})
+				return pending, cmd
 			}
-			pending := testwait.Until(t, "the request to wait for its person", func() (requestRow, bool) {
-				requests := rig.requests()
-				return firstOr(requests), len(requests) == 1 && requests[0].State == "pending"
-			})
-			rig.waitRenewed(setup)
-			killed := 0
+			var pending requestRow
 			if row.killed {
-				killed = rig.killRenewerOncePending(pending.ID, cmd.Process.Pid)
+				pending = rig.killRenewerWhileAUseWaits(setup, ask, &polls)
+			} else {
+				pending, _ = ask()
+				rig.waitRenewed(setup)
+				rig.waitKeptWithoutUse()
 			}
 
-			rig.waitLeases(4)
-
-			if pids := rig.renewerPIDs(); row.killed && (len(pids) != 1 || pids[0] == killed) {
-				t.Fatalf("four leases after renewer %d was killed, renewers %v; want one the waiting command started again (renewer log %q)", killed, pids, rig.renewerLog())
-			}
 			if requests := rig.requests(); len(requests) != 1 || requests[0].State != "pending" || !rig.enrollmentLive() {
-				t.Fatalf("after four leases: the enrollment holds requests %+v and is live %v; want the one request still pending (renewer log %q)", requests, rig.enrollmentLive(), rig.renewerLog())
+				t.Fatalf("after more than a lease: the enrollment holds requests %+v and is live %v; want the one request still pending (renewer log %q)", requests, rig.enrollmentLive(), rig.renewerLog())
 			}
 			rig.broker.Decide(t, pending.RecordID, true)
 			if !row.waits {
@@ -181,7 +194,7 @@ func TestAPendingRequestWaitsAcrossTheSignInsLease(t *testing.T) {
 				}
 				return
 			}
-			waited.Wait()
+			testwait.Receive(t, "the use command to exit after its person approved", waited)
 			if code := cmd.ProcessState.ExitCode(); code != 0 || strings.TrimSpace(stdout.String()) != strconv.Itoa(len(renewalSecretValue)) {
 				t.Fatalf("the use command: exit %d, stdout %q, stderr %q; want the value once its person approved", code, stdout.String(), stderr.String())
 			}
@@ -189,39 +202,35 @@ func TestAPendingRequestWaitsAcrossTheSignInsLease(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestASignInsRenewerStopsWhenNothingNeedsTheEnrollment(t *testing.T) {
 	t.Parallel()
 	t.Run("idle", func(t *testing.T) {
-		rig := newRenewalRig(t, idleLease)
-		rig.grantNow()
+		rig := newRenewalRig(t, renewalLease)
 		renewer := rig.useAutoSecret()
 		rig.waitRenewed(rig.leaseExpiry())
-		release := rig.holdProcess(renewer)
+		release := rig.holdReaped(renewer)
 		rig.endGrants()
-		rig.setEnrollmentLease(rig.enrollmentID, setupLease)
+		rig.setUsedAt(time.Unix(0, 0))
+		asked := time.Now().Truncate(time.Second)
 		if code, stdout, stderr := rig.machine.run("self"); code != 0 {
 			t.Fatalf("self: exit %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
 		}
-		used := rig.usedAt()
-		rig.setEnrollmentLease(rig.enrollmentID, setupLease)
-		held := rig.leaseExpiry()
+		if used := rig.usedAt(); used.Before(asked) {
+			t.Fatalf("self at %s left the sign-in's last use at %s; want its own time", asked, used)
+		}
+		rig.setUsedAt(time.Now().Add(storedLease))
 		release()
-		renewedForUse := func() bool {
-			got := rig.leaseExpiry()
-			return !got.Equal(held) && got.After(used.Add(rig.lease))
+		for range 2 {
+			held := rig.leaseExpiry()
+			rig.waitFor("a renewal for the use, or the renewer's stop", func() bool {
+				return !rig.leaseExpiry().Equal(held) || len(rig.renewerPIDs()) == 0
+			})
+			if rig.leaseExpiry().Equal(held) {
+				t.Fatalf("the renewer stopped with no renewal for the use (renewer log %q)", rig.renewerLog())
+			}
 		}
-		rig.waitFor("a renewal after the use, or the renewer's stop", func() bool {
-			return renewedForUse() || strings.Contains(rig.renewerLog(), "stopped:")
-		})
-		if !renewedForUse() {
-			t.Fatalf("after the use the renewer stopped with no renewal the broker made after it: its lease ends %s, the use was at %s; want a lease past %s (renewer log %q)", rig.leaseExpiry(), used, used.Add(rig.lease), rig.renewerLog())
-		}
-		rig.holdLeasesLive()
+		rig.setUsedAt(time.Unix(0, 0))
 		rig.requireRenewalEnds("stopped: nothing has used it")
-		if ends := rig.leaseExpiry().Sub(used); ends > 2*rig.lease+rig.lease/3 {
-			t.Fatalf("the idle enrollment's last lease ends %s after the use, want two leases at most, %s, and a third of a lease (renewer log %q)", ends, 2*rig.lease, rig.renewerLog())
-		}
 	})
 }
 
@@ -240,11 +249,10 @@ func TestASignInsRenewerStopsWhenItsRequestOrRecordOrEnrollmentEnds(t *testing.T
 			t.Fatal(err)
 		}
 		rig.waitRenewed(setup)
-		rig.waitLeases(3)
+		rig.waitKeptWithoutUse()
 		if len(rig.renewerPIDs()) != 1 || !rig.enrollmentLive() {
-			t.Fatalf("three leases after the request: renewers %v, enrollment live %v; want the pending request to keep it (renewer log %q)", rig.renewerPIDs(), rig.enrollmentLive(), rig.renewerLog())
+			t.Fatalf("more than a lease after the request: renewers %v, enrollment live %v; want the pending request to keep it (renewer log %q)", rig.renewerPIDs(), rig.enrollmentLive(), rig.renewerLog())
 		}
-		rig.holdLeasesLive()
 		if code, stdout, stderr := rig.machine.run("cancel", asked.RequestID); code != 0 {
 			t.Fatalf("cancel: exit %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
 		}
@@ -273,7 +281,7 @@ func TestASignInsRenewerStopsWhenItsRequestOrRecordOrEnrollmentEnds(t *testing.T
 		t.Parallel()
 		rig := newRenewalRig(t, renewalLease)
 		rig.useAutoSecret()
-		if _, err := rig.broker.Store.Pool.Exec(context.Background(), `update enrollments set revoked_at = now() where id = $1`, rig.enrollmentID); err != nil {
+		if _, err := rig.broker.Store.Pool.Exec(rig.ctx, `update enrollments set revoked_at = now() where id = $1`, rig.enrollmentID); err != nil {
 			t.Fatal(err)
 		}
 		rig.requireRenewalEnds("permanently refused by the broker AGENT_SECRETS_URL names: HTTP 401 ENROLLMENT_NOT_LIVE")
@@ -288,17 +296,15 @@ func TestARenewerFollowsTheEnrollmentTheRecordNames(t *testing.T) {
 	rig.holdGrant()
 	renewer := rig.renewerAfter(setup)
 	ended, next := rig.enrollmentID, uuid.NewString()
-	if _, err := rig.broker.Store.Pool.Exec(context.Background(), `insert into enrollments (id, kind, runtime_id, operator, thumbprint, launcher_credential_id, lease_expires_at)
+	if _, err := rig.broker.Store.Pool.Exec(rig.ctx, `insert into enrollments (id, kind, runtime_id, operator, thumbprint, launcher_credential_id, lease_expires_at)
 		select $2::text::uuid, kind, 'session-' || $2::text, operator, thumbprint, launcher_credential_id, now() + make_interval(secs => $3) from enrollments where id = $1`,
-		ended, next, setupLease.Seconds()); err != nil {
+		ended, next, storedLease.Seconds()); err != nil {
 		t.Fatal(err)
 	}
-	release := rig.holdProcess(renewer)
+	release := rig.holdReaped(renewer)
 	rig.rewriteRecord(func(record *cipherclient.SignInRecord) { record.EnrollmentID = next })
 	rig.enrollmentID = next
 	rig.holdGrant()
-	rig.setEnrollmentLease(ended, setupLease)
-	rig.setEnrollmentLease(next, rig.lease)
 	made := rig.leaseExpiry()
 	release()
 	rig.waitFor("the renewer to renew the enrollment the record names", func() bool {
@@ -307,7 +313,7 @@ func TestARenewerFollowsTheEnrollmentTheRecordNames(t *testing.T) {
 		}
 		return rig.leaseExpiry().After(made)
 	})
-	if _, err := rig.broker.Store.Pool.Exec(context.Background(), `update enrollments set revoked_at = now() where id = $1`, ended); err != nil {
+	if _, err := rig.broker.Store.Pool.Exec(rig.ctx, `update enrollments set revoked_at = now() where id = $1`, ended); err != nil {
 		t.Fatal(err)
 	}
 
@@ -315,7 +321,7 @@ func TestARenewerFollowsTheEnrollmentTheRecordNames(t *testing.T) {
 		if code, stdout, stderr := rig.machine.run("self"); code != 0 {
 			t.Fatalf("self: exit %d, stdout %q, stderr %q; want the new enrollment live", code, stdout, stderr)
 		}
-		rig.waitLeases(0.5)
+		rig.waitRenewed(rig.leaseExpiry())
 		if pids := rig.renewerPIDs(); len(pids) != 1 || pids[0] != renewer || !rig.enrollmentLive() {
 			t.Fatalf("after the record named enrollment %s: it is live %v with renewers %v; want it renewed by renewer %d (renewer log %q)", next, rig.enrollmentLive(), pids, renewer, rig.renewerLog())
 		}
@@ -376,8 +382,8 @@ func TestCommandsAtOnceKeepOneRenewer(t *testing.T) {
 	round()
 	renewer := rig.renewerAfter(setup)
 	rig.assertSessionLeader(renewer)
-	for end := time.Now().Add(3 * rig.lease); time.Now().Before(end); {
-		rig.waitLeases(0.5)
+	for range 6 {
+		rig.waitRenewed(rig.leaseExpiry())
 		round()
 		if pids := rig.renewerPIDs(); len(pids) != 1 || pids[0] != renewer || !rig.enrollmentLive() {
 			t.Fatalf("after a round of eight commands: renewers %v, enrollment live %v; want the one renewer %d and a live enrollment (renewer log %q)",

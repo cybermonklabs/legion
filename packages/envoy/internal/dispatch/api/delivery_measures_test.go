@@ -3,7 +3,6 @@ package api
 import (
 	"encoding/json"
 	"math"
-	"net/http"
 	"os"
 	"reflect"
 	"strconv"
@@ -162,17 +161,9 @@ func seedMeasuresFixture(t *testing.T, database *store.Store) measuresFixture {
 	return fixture
 }
 
-func getDeliveryMeasures(t *testing.T, handler http.Handler, query string) deliveryMeasuresResponse {
+func getDeliveryMeasures(t *testing.T, database *store.Store, query string) deliveryMeasuresResponse {
 	t.Helper()
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/delivery/measures?"+query, nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET measures?%s: status = %d, body = %s", query, response.Code, response.Body.String())
-	}
-	var body deliveryMeasuresResponse
-	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
-		t.Fatalf("decode measures?%s: %v, body=%s", query, err, response.Body.String())
-	}
-	return body
+	return decodeDeliveryBody[deliveryMeasuresResponse](t, database, deliveryLiveMeasures, query)
 }
 
 func assertMeasuresFloat(t *testing.T, name string, got, want float64) {
@@ -208,84 +199,38 @@ func seedMeasuresSettings(t *testing.T, database *store.Store) {
 	}
 }
 
-func TestGetDeliveryMeasuresWithoutSettingsIs404(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/delivery/measures", nil, "alice")
-	if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), `"code":"DELIVERY_NOT_CONFIGURED"`) {
-		t.Fatalf("status = %d, body = %s, want 404 DELIVERY_NOT_CONFIGURED", response.Code, response.Body.String())
-	}
-}
-
-func TestGetDeliveryMeasuresRejectsMalformedWindow(t *testing.T) {
-	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
-	seedMeasuresSettings(t, database)
-	for _, target := range []string{
-		"/api/v1/delivery/measures?from=not-a-date",
-		"/api/v1/delivery/measures?to=not-a-date",
-		"/api/v1/delivery/measures?from=2024-01-02T00:00:00Z&to=2024-01-01T00:00:00Z",
-		"/api/v1/delivery/measures?from=2020-01-01T00:00:00Z&to=2024-01-01T00:00:00Z",
-	} {
-		response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_QUERY"`) {
-			t.Errorf("GET %s: status = %d, body = %s, want 400 INVALID_QUERY", target, response.Code, response.Body.String())
-		}
-	}
-}
-
-func TestGetDeliveryMeasuresIsAgentReadable(t *testing.T) {
-	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
-	seedMeasuresSettings(t, database)
-	target := "/api/v1/delivery/measures?" + measuresFixtureWindow
-	if response := agentRequest(t, handler, http.MethodGet, target, nil, "agent-token"); response.Code != http.StatusOK {
-		t.Fatalf("agent bearer: status = %d, body = %s, want 200", response.Code, response.Body.String())
-	}
-	if response := dispatchRequest(t, handler, http.MethodGet, target, nil, ""); response.Code != http.StatusUnauthorized {
-		t.Fatalf("anonymous: status = %d, body = %s, want 401", response.Code, response.Body.String())
-	}
-}
-
 func TestGetDeliveryTimelineCarriesTheMeasuresOfItsWindow(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	_, database := newTestHandlerWithStore(t)
 	seedMeasuresFixture(t, database)
 	for _, query := range []string{
 		measuresFixtureWindow,
 		measuresFixtureWindow + "&repo=acme/widgets",
 		measuresFixtureWindow + "&issue=ACME-101&q=facet",
 	} {
-		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/delivery/timeline?"+query, nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET timeline?%s: status = %d, body = %s", query, response.Code, response.Body.String())
-		}
-		var timeline struct {
+		timeline := decodeDeliveryBody[struct {
 			Measures *deliveryMeasuresResponse `json:"measures"`
-		}
-		if err := json.Unmarshal(response.Body.Bytes(), &timeline); err != nil {
-			t.Fatalf("decode timeline?%s: %v", query, err)
-		}
+		}](t, database, deliveryLiveTimeline, query)
 		if timeline.Measures == nil {
 			t.Fatalf("timeline?%s carries no measures", query)
 		}
-		got, want := *timeline.Measures, getDeliveryMeasures(t, handler, query)
+		got, want := *timeline.Measures, getDeliveryMeasures(t, database, query)
 		if got.ComputedAt.IsZero() {
 			t.Errorf("timeline?%s: measures.computed_at is zero", query)
 		}
 		got.ComputedAt, want.ComputedAt = time.Time{}, time.Time{}
 		if !reflect.DeepEqual(got, want) {
-			t.Errorf("timeline?%s measures = %+v, want the measures route's %+v", query, got, want)
+			t.Errorf("timeline?%s measures = %+v, want the measures view's %+v", query, got, want)
 		}
 	}
 }
 
 func TestGetDeliveryMeasuresComputesTheFixture(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	_, database := newTestHandlerWithStore(t)
 	fixture := seedMeasuresFixture(t, database)
 
-	body := getDeliveryMeasures(t, handler, measuresFixtureWindow)
+	body := getDeliveryMeasures(t, database, measuresFixtureWindow)
 	result := body.Measures
 	if f := result.DeployFrequency; f.SuccessfulDeploys != 5 || f.DeploysWithPRs != 5 {
 		t.Errorf("deploy_frequency = %+v, want {5, 5}", f)
@@ -330,7 +275,7 @@ func TestGetDeliveryMeasuresComputesTheFixture(t *testing.T) {
 	if body.Status.ChangeFailureRate == nil {
 		t.Error("status.change_failure_rate = null, want a verdict over 5 deploys")
 	}
-	timeline := getDeliveryTimeline(t, handler, measuresFixtureWindow)
+	timeline := getDeliveryTimeline(t, database, measuresFixtureWindow)
 	if body.Freshness != timeline.Freshness {
 		t.Errorf("freshness = %+v, want the timeline's %+v", body.Freshness, timeline.Freshness)
 	}
@@ -341,21 +286,21 @@ func TestGetDeliveryMeasuresComputesTheFixture(t *testing.T) {
 		t.Error("computed_at is zero")
 	}
 
-	repo := getDeliveryMeasures(t, handler, measuresFixtureWindow+"&repo=acme/widgets").Measures
+	repo := getDeliveryMeasures(t, database, measuresFixtureWindow+"&repo=acme/widgets").Measures
 	assertMeasuresFloat(t, "repo facet rework_share", repo.ReworkShare, 4.0/13)
 	assertMeasuresSpread(t, "repo facet opened_to_merge", repo.LeadTime.OpenedToMerge, 360, 468, 1080)
 	if repo.DeployFrequency.DeploysWithPRs != 5 {
 		t.Errorf("repo facet deploys_with_prs = %d, want 5", repo.DeployFrequency.DeploysWithPRs)
 	}
 
-	deployed := getDeliveryMeasures(t, handler, measuresFixtureWindow+"&deployed=deployed").Measures
+	deployed := getDeliveryMeasures(t, database, measuresFixtureWindow+"&deployed=deployed").Measures
 	assertMeasuresSpread(t, "deployed facet opened_to_merge", deployed.LeadTime.OpenedToMerge, 300, 474, 1080)
 	assertMeasuresFloat(t, "deployed facet rework_share", deployed.ReworkShare, 1.0/3)
 	if deployed.DeployFrequency.SuccessfulDeploys != 5 {
 		t.Errorf("deployed facet successful_deploys = %d, want 5", deployed.DeployFrequency.SuccessfulDeploys)
 	}
 
-	issue := getDeliveryMeasures(t, handler, measuresFixtureWindow+"&issue=ACME-101").Measures
+	issue := getDeliveryMeasures(t, database, measuresFixtureWindow+"&issue=ACME-101").Measures
 	assertMeasuresSpread(t, "issue facet opened_to_merge", issue.LeadTime.OpenedToMerge, 360, 360, 360)
 	assertMeasuresFloat(t, "issue facet rework_share", issue.ReworkShare, 0)
 	if issue.DeployFrequency.DeploysWithPRs != 5 {
@@ -378,16 +323,16 @@ func TestGetDeliveryMeasuresComputesTheFixture(t *testing.T) {
 	}}, delivery.ListedAfterEnd(nil)); err != nil {
 		t.Fatalf("seed run 509's production job: %v", err)
 	}
-	ninth := getDeliveryMeasures(t, handler, measuresFixtureWindow)
+	ninth := getDeliveryMeasures(t, database, measuresFixtureWindow)
 	if !reflect.DeepEqual(ninth.Measures, body.Measures) {
 		t.Errorf("with run 509 on feature/x, measures = %+v, want them unchanged: %+v", ninth.Measures, body.Measures)
 	}
-	for _, pr := range getDeliveryTimeline(t, handler, measuresFixtureWindow).PRs {
+	for _, pr := range getDeliveryTimeline(t, database, measuresFixtureWindow).PRs {
 		if pr.ID == "acme/widgets#113" && pr.DeployedStatus != delivery.DeployedStatusWaiting {
 			t.Errorf("acme/widgets#113 deployed_status = %q with run 509 on feature/x, want waiting", pr.DeployedStatus)
 		}
 	}
-	for _, run := range getDeliveryTimeline(t, handler, measuresFixtureWindow).Runs {
+	for _, run := range getDeliveryTimeline(t, database, measuresFixtureWindow).Runs {
 		if run.ID == 509 {
 			t.Errorf("the timeline's runs[] lists run 509 on feature/x, want only runs on main")
 		}

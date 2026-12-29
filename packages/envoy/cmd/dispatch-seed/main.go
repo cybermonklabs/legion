@@ -1,7 +1,8 @@
-// Command dispatch-seed fills an empty, migrated Dispatch database with a deterministic data set.
-// By default it writes ten times production's row counts at --scale 1, and that shape times
-// --scale at any other. The expert-press profile uses a recent production census for six route
-// traces. Each profile scales independently. Every key, uuid and timestamp comes from one fixed
+// Command dispatch-seed fills an empty Dispatch database, which it first migrates unless
+// --no-migrate is given, with a deterministic data set.
+// By default it writes the row counts of sizes.go at --scale 1, and most of them times --scale at any
+// other. The expert-press profile uses a recent production census. Each profile scales
+// independently. Every key, uuid and timestamp comes from one fixed
 // base time and one fixed random seed. The block ids come from a counter each version's render
 // holds (renderVersion), so two runs of one profile at one scale write the same rows.
 //
@@ -9,9 +10,8 @@
 // document's blocks, refs.IndexItem for a comment's or a message's), runs in its own
 // transaction the plans that PlanBlocks and PlanAskParts return, and settles the state those
 // writes leave owed: the block index, the item blocks, the task counts, the reference excerpts,
-// the search table's queue (drained with the server's own batch, store.DrainSearchItemsQueue),
-// the document_search fill's record (store.FillDocumentSearch, the server's own pass) and the
-// keyword fill's cursor (settleKeywordFill, which runs the batches of the server's own fill with
+// the search table's queue (drained with the server's own batch, store.DrainSearchItemsQueueIn) and
+// the keyword fill's cursor (settleKeywordFill, which runs the batches of the server's own fill with
 // no rest between them, textversions.FillToHorizonUnpaced, to the newest seeded event). A Dispatch
 // server started on the seeded database rewrites none of those; a server that rewrote them would
 // make the two sides of a before-and-after measurement two different data sets. Each asks and
@@ -23,17 +23,23 @@
 // creates each project's partition after creating its projects and before writing vectors, so the
 // server's first partition pass has no seeded vectors to move or owners to repair. The release
 // step (envoy-dispatch migrate, or a step-off boot) still runs, from their start, the release
-// passes the seed does not settle, among them the session_titles fill. A serving process runs the
-// embeddings project_key fill, the text tree fill, the refs forms index and the coverage counts
-// fill. None of them writes a document_search or search table row.
+// passes the seed does not settle. A serving process runs the text tree fill, the refs forms index
+// and the recount of the coverage counts. None of them writes a document_search or search table row.
 //
 // Beside that data set it writes the Legion history of the largest project (write_legion.go): the
 // daemon's setting and its observations, the runs and the plans the daemon recorded, a stored
 // facts row of each issue Legion worked with the project's whole-read record, and the filings
 // Legion's sessions made, whose sessions write their events, titled, in the event log. Those
-// figures are production's own, per issue Legion worked, rather than ten times them: they are
-// sized so that the Legion facts consumer's admission page of the project at --scale 1 is at
-// least production INFRA's (sizes.admissionPage).
+// figures are production's own, per issue Legion worked: they are sized so that the Legion facts
+// consumer's admission page of the project at --scale 1 is at least production INFRA's
+// (sizes.admissionPage).
+//
+// Every connection the seed opens runs with no statement_timeout: the URL it gives store.Open
+// carries statement_timeout=0 as a startup parameter (openSeedStore), which overrides the role's
+// default, and every pool the store opens copies it. The role that migrates the database gets a
+// 30 s default (migration 20261224031500_role_statement_timeout), which bounds a server's
+// statements, while the seed is a one-off bulk load of a database it alone writes, whose
+// statements grow with --scale.
 //
 // Usage:
 //
@@ -50,6 +56,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -180,7 +187,7 @@ func Seed(ctx context.Context, options Options) error {
 	if out == nil {
 		out = io.Discard
 	}
-	database, err := store.Open(ctx, options.DatabaseURL)
+	database, err := openSeedStore(ctx, options.DatabaseURL)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
@@ -199,8 +206,39 @@ func Seed(ctx context.Context, options Options) error {
 			return fmt.Errorf("retire the retired indexes: %w", err)
 		}
 	}
-	_, err = seed(ctx, database, s, out)
-	return err
+	return withBlockHistory(ctx, database, func() error {
+		_, err := seed(ctx, database, s, out)
+		return err
+	})
+}
+
+// withBlockHistory runs fill on a database that holds document_block_history, which the block index
+// reads and a schema from before 20261228084004 has not. It makes the view from that migration's
+// own file and drops it after fill, whatever fill answers: the migration would refuse a database
+// that holds it already.
+func withBlockHistory(ctx context.Context, database *store.Store, fill func() error) (err error) {
+	held, err := schemaCarriesTable(ctx, database, "public.document_block_history")
+	if err != nil {
+		return err
+	}
+	if held {
+		return fill()
+	}
+	view, err := store.MigrationText(20261228084004)
+	if err != nil {
+		return err
+	}
+	if _, err := database.Pool.Exec(ctx, view); err != nil {
+		return fmt.Errorf("make the view document_block_history for the seed: %w", err)
+	}
+	defer func() {
+		dropping, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if _, dropErr := database.Pool.Exec(dropping, `drop view public.document_block_history`); dropErr != nil {
+			err = errors.Join(err, fmt.Errorf("drop the seed's view document_block_history: %w", dropErr))
+		}
+	}()
+	return fill()
 }
 
 func seedSizes(profile string, scale float64) sizes {
@@ -224,6 +262,28 @@ func seed(ctx context.Context, database *store.Store, sizes sizes, out io.Writer
 }
 
 var seedTables = []string{"projects", "issues"}
+
+func openSeedStore(ctx context.Context, databaseURL string) (*store.Store, error) {
+	unbounded, err := withNoStatementTimeout(databaseURL)
+	if err != nil {
+		return nil, err
+	}
+	return store.Open(ctx, unbounded)
+}
+
+func withNoStatementTimeout(databaseURL string) (string, error) {
+	if !strings.HasPrefix(databaseURL, "postgres://") && !strings.HasPrefix(databaseURL, "postgresql://") {
+		return databaseURL + " statement_timeout=0", nil
+	}
+	parsed, err := url.Parse(databaseURL)
+	if err != nil {
+		return "", errors.New("--database-url does not parse as a postgres:// URL")
+	}
+	query := parsed.Query()
+	query.Set("statement_timeout", "0")
+	parsed.RawQuery = query.Encode()
+	return parsed.String(), nil
+}
 
 func refuseFilledDatabase(ctx context.Context, database *store.Store) error {
 	found := make([]string, 0, len(seedTables))

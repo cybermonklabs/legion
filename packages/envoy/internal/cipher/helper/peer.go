@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -147,7 +148,10 @@ func procComm(pid int) (string, error) {
 	return strings.TrimSuffix(string(data), "\n"), nil
 }
 
-const serviceBrokerArg = "__omp_worker_daemon_broker"
+// serviceBrokerArgs are the arguments omp starts its service broker with: one broker per project up
+// to omp 18, and one for all of a user's sessions from omp 19 on. Both run side by side on a machine
+// where sessions of both versions run.
+var serviceBrokerArgs = []string{"__omp_worker_daemon_broker", "__omp_worker_daemon"}
 
 // RequesterVar names, in a service's environment, the process that asked omp's service broker for
 // the service: `<boot id>:<pid>:<start ticks>`, the boot it ran in (readBootID), its pid and its
@@ -195,12 +199,12 @@ func procServiceBroker(pid int) (bool, error) {
 		return false, nil
 	}
 	args := strings.Split(strings.TrimSuffix(string(cmdline), "\x00"), "\x00")
-	if len(args) != 2 || args[1] != serviceBrokerArg {
+	if len(args) != 2 || !slices.Contains(serviceBrokerArgs, args[1]) {
 		return false, nil
 	}
 	exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
 	if err != nil {
-		return false, fmt.Errorf("reading the executable of pid %d, started as %s: %w", pid, serviceBrokerArg, err)
+		return false, fmt.Errorf("reading the executable of pid %d, started as %s: %w", pid, args[1], err)
 	}
 	return ompExecutable(exe), nil
 }

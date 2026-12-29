@@ -21,6 +21,7 @@ import {
   matchesPickerDoor,
   matchesQuery,
   REF_PICKER_DEFAULT_WORDS,
+  REF_PICKER_DOORS,
   REF_PICKER_QUERY_MIN,
   REF_PICKER_SEARCH_LIMIT,
   REF_PICKER_SEARCHED_KINDS,
@@ -49,7 +50,7 @@ import {
   shortForm,
 } from "./routes";
 import { cutScope, EMPTY_CUT } from "./task-comments";
-import { textSourceKind, textSourceOf } from "./text-references";
+import { excerptSource, textSourceKind, textSourceOf } from "./text-references";
 import { bodyWordsOf } from "./tree-fragment";
 
 export { KEYSTROKE_DEBOUNCE_MS as SEARCH_DEBOUNCE_MS } from "../search/useTieredSearch";
@@ -58,6 +59,7 @@ export interface RefPickerOptions {
   readonly text: string;
   readonly caret: number;
   readonly delivers?: boolean;
+  readonly doors?: readonly RefPickerDoor[];
   readonly issueKey?: string;
   readonly project?: string;
   readonly enabled?: boolean;
@@ -96,7 +98,7 @@ function matchedWords(hit: SearchResult): Pick<RefPickerRow, "label" | "prose"> 
     !body ? markdown : tree === undefined ? withoutComments(markdown) : bodyWordsOf(tree)
   );
   const issue = hit.owner.kind === "issue" ? hit.owner.key : undefined;
-  const source = textSourceOf(textSourceKind(hit.kind), hit.id, issue);
+  const source = textSourceOf(textSourceKind(hit.kind), hit.id, issue, hit.question_document);
   if (tree === undefined) return { label };
   const taskComments = cutScope(hit.snippet_tree_task_comments ?? []);
   return { label, prose: { markdown, source, taskComments, tree } };
@@ -239,12 +241,7 @@ function blockRows(
     if (blockRoute === undefined) return [];
     const markdown = edge.excerpt?.text ?? "";
     const tree = edge.excerpt?.text_tree;
-    const parent = edge.node.parent;
-    const source = textSourceOf(
-      textSourceKind(parent?.kind ?? ""),
-      parent?.id,
-      edge.node.issue_key
-    );
+    const source = excerptSource(edge.node);
     return [
       {
         detail: blockDetail(holder, blockRoute),
@@ -276,6 +273,7 @@ function partiesState(live: {
 export function useRefPicker({
   caret,
   delivers = false,
+  doors = REF_PICKER_DOORS,
   enabled = true,
   issueKey,
   links = "markdown",
@@ -283,7 +281,7 @@ export function useRefPicker({
   text,
   words = REF_PICKER_DEFAULT_WORDS,
 }: RefPickerOptions): RefPicker {
-  const trigger = enabled ? readTrigger(text, caret, links) : undefined;
+  const trigger = enabled ? readTrigger(text, caret, links, doors) : undefined;
   const [dismissed, setDismissed] = useState<RefPickerTrigger | undefined>(undefined);
   const dismissedHere =
     dismissed !== undefined &&

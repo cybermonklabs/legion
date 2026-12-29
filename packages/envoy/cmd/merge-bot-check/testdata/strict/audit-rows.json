@@ -1,0 +1,42 @@
+{
+  "cluster": "theorem-multikueue",
+  "project": "theorem-agent-infra",
+  "namespace": "builds",
+  "entries": [
+    {
+      "insertId": "ins-1",
+      "timestamp": "2026-12-24T10:01:30Z",
+      "labels": {
+        "build-jobs/job-name": "mbb-019b0000-1-k9x0qa-plan-q7x2k",
+        "build-jobs/job-uid": "11111111-1111-4111-8111-111111111111"
+      },
+      "protoPayload": {
+        "methodName": "io.k8s.batch.v1.jobs.create",
+        "resourceName": "batch/v1/namespaces/builds/jobs/mbb-019b0000-1-k9x0qa-plan-q7x2k",
+        "authenticationInfo": {
+          "principalEmail": "build-manager@theorem-agent-infra.iam.gserviceaccount.com"
+        },
+        "status": {
+          "code": 0
+        },
+        "response": {
+          "metadata": {
+            "name": "mbb-019b0000-1-k9x0qa-plan-q7x2k",
+            "uid": "11111111-1111-4111-8111-111111111111"
+          }
+        }
+      }
+    },
+    {
+      "insertId": "ins-2",
+      "timestamp": "2026-12-24T10:01:31Z",
+      "protoPayload": {
+        "methodName": "io.k8s.batch.v1.jobs.create",
+        "resourceName": "batch/v1/namespaces/builds/jobs/other-principal-job",
+        "authenticationInfo": {
+          "principalEmail": "someone-else@theorem-agent-infra.iam.gserviceaccount.com"
+        }
+      }
+    }
+  ]
+}

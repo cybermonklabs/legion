@@ -3,6 +3,7 @@ package launcher
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -45,18 +47,31 @@ func requireRoleNamespaces(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	dir := t.TempDir()
+	roleNamespaces.once.Do(func() { roleNamespaces.refusal = probeRoleNamespaces(t, self, dir) })
+	if roleNamespaces.refusal != "" {
+		skipOutsideCI(t, "%s", roleNamespaces.refusal)
+	}
+}
+
+var roleNamespaces struct {
+	once    sync.Once
+	refusal string
+}
+
+func probeRoleNamespaces(t *testing.T, self, dir string) string {
 	attr, err := roleNamespaceAttr(false)
 	var output []byte
 	if err == nil {
 		probe := exec.Command(self, reentry(t, "TestRoleNamespaceProbeHelper")...)
-		probe.Env = append(os.Environ(), roleProbeEnv+"="+t.TempDir())
+		probe.Env = append(os.Environ(), roleProbeEnv+"="+dir)
 		probe.SysProcAttr = attr
 		output, err = probe.CombinedOutput()
 	}
 	if err == nil {
-		return
+		return ""
 	}
-	skipOutsideCI(t, "a role's namespaces: %v: %s", err, output)
+	return fmt.Sprintf("a role's namespaces: %v: %s", err, output)
 }
 
 func skipOutsideCI(t *testing.T, format string, args ...any) {
@@ -107,26 +122,45 @@ func namespaceScratchUnder(t *testing.T, root, socket string) string {
 	return dir
 }
 
-func useRoleLayout(t *testing.T, home, homeMounts, fixed string) {
+// useRoleLayout points the launcher's own cover at a test's layout. The pods' home layers
+// directory is role-homes beside temp, which a cover built by the launcher keys by its pod UID;
+// a test that gives the launcher no pod UID, as Run's validation would refuse, is given one.
+func useRoleLayout(t *testing.T, home, homeMounts, fixed, temp string) {
+	t.Helper()
+	homeLayers := filepath.Join(filepath.Dir(temp), "role-homes")
+	for _, dir := range []string{temp, homeLayers} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	launch := roleInitByTestBinary(t)
+	withLauncher(t, func(cfg *Config) {
+		cfg.roleHome, cfg.roleHomeMounts, cfg.roleFixedRoot, cfg.roleTempDir, cfg.roleInitLaunch = home, homeMounts, fixed, temp, launch
+		cfg.roleHomeLayers = homeLayers
+		if cfg.PodUID == "" {
+			cfg.PodUID = "test-pod"
+		}
+	})
+}
+
+func roleInitByTestBinary(t *testing.T) roleInitLauncher {
 	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	previousHome, previousMounts, previousFixed, previousLaunch := roleHome, roleHomeMounts, roleFixedRoot, roleInitLaunch
-	roleHome, roleHomeMounts, roleFixedRoot = home, homeMounts, fixed
-	roleInitLaunch = roleInitHelperLaunch(t, self, roleInitOwnTemporariesEnv+"=1")
-	t.Cleanup(func() {
-		roleHome, roleHomeMounts, roleFixedRoot, roleInitLaunch = previousHome, previousMounts, previousFixed, previousLaunch
-	})
+	return roleInitHelperLaunch(t, self, roleInitOwnTemporariesEnv+"=1")
 }
 
 func layOutRoles(rolesDir, fixed string, tokens map[string]string) error {
 	for role, token := range tokens {
-		for _, name := range []string{RoleLauncherDir, RoleGHDir, RolePrivateDir, RoleStateDir, RoleAgentSecretsDir} {
+		for _, name := range []string{RoleLauncherDir, RoleGHDir, RolePrivateDir, RoleStateDir} {
 			if err := os.MkdirAll(filepath.Join(rolesDir, role, name), 0o755); err != nil {
 				return err
 			}
+		}
+		if err := os.MkdirAll(brokerKeysForSlot(rolesDir, role), 0o755); err != nil {
+			return err
 		}
 		if err := os.WriteFile(filepath.Join(rolesDir, role, RoleLauncherDir, LauncherTokenFile), []byte(token), 0o400); err != nil {
 			return err
@@ -205,6 +239,9 @@ func TestRoleInitHelper(t *testing.T) {
 			fmt.Println(readRoleLeftovers(cfg.MicroVM))
 		}
 		fmt.Fprintln(os.Stderr, "role-init:", err)
+		if errors.Is(err, ErrRoleLeft) {
+			os.Exit(RoleLeftExit)
+		}
 		os.Exit(RoleInitSetupFailedExit)
 	}
 	exitHelper(t)

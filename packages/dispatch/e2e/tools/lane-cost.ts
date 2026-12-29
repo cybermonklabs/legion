@@ -36,9 +36,6 @@ const REAL_BUDGET_PROJECTS: readonly string[] = ["chromium", "iphone"];
 const ADDRESS_ID =
   /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\b[A-Z]{2,6}-\d+\b|\b\d+\b/gu;
 
-const REQUEST_LINE =
-  /^time=(\S+) level=\S+ msg="dispatch: request" method=(\S+) route=(\S+) .*? status=(\d+) elapsed_ms=(\d+)(?: bytes=\d+)?(?: db_ms=(\d+))?/u;
-
 type Stack = "real" | "stub";
 
 interface Attempt {
@@ -500,20 +497,54 @@ const attemptKey = (attempt: Attempt): string =>
 
 type ServerLog = Request[] | "missing" | "empty";
 
+export function requestOf(line: string): Request | undefined {
+  let request: Record<string, unknown>;
+  if (line.startsWith("{")) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      return undefined;
+    }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+    request = parsed as Record<string, unknown>;
+    if (request.message !== "dispatch: request") return undefined;
+  } else {
+    request = {};
+    for (const [, key, raw] of line.matchAll(/(?:^| )([^ =]+)=("(?:[^"\\]|\\.)*"|[^ ]*)/g)) {
+      if (key === undefined || raw === undefined) continue;
+      try {
+        request[key] = raw.startsWith('"') ? JSON.parse(raw) : raw;
+      } catch {
+        request[key] = raw;
+      }
+    }
+    if (request.msg !== "dispatch: request") return undefined;
+  }
+  if (
+    typeof request.time !== "string" ||
+    typeof request.route !== "string" ||
+    !/^\d+$/.test(String(request.status)) ||
+    !/^\d+$/.test(String(request.elapsed_ms))
+  ) {
+    return undefined;
+  }
+  return {
+    dbMs: /^\d+$/.test(String(request.db_ms)) ? Number(request.db_ms) : 0,
+    elapsedMs: Number(request.elapsed_ms),
+    node: request.user_agent === "node",
+    route: request.route,
+    status: Number(request.status),
+    whenMs: epochMs(request.time),
+  };
+}
+
 function serverLog(path: string): ServerLog {
   if (!existsSync(path)) return "missing";
   const requests: Request[] = [];
   for (const line of readFileSync(path, "utf8").split("\n")) {
-    const match = REQUEST_LINE.exec(line);
-    if (!match) continue;
-    requests.push({
-      dbMs: Number(match[6] ?? 0),
-      elapsedMs: Number(match[5]),
-      node: line.includes("user_agent=node "),
-      route: match[3] ?? "",
-      status: Number(match[4]),
-      whenMs: epochMs(match[1] ?? ""),
-    });
+    const request = requestOf(line);
+    if (request !== undefined) requests.push(request);
   }
   if (requests.length === 0) return "empty";
   return requests.sort((a, b) => a.whenMs - b.whenMs);

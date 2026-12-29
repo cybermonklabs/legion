@@ -91,13 +91,15 @@ func newsAgent(step RunningStep, run Run, open bool) claim.Agent {
 }
 
 type NewsClaims struct {
-	project  string
-	root     Issue
-	members  map[string]Issue
-	openRuns map[string][]Run
-	runs     func(claim.Token) bool
-	owner    func(Issue) string
+	project   string
+	root      Issue
+	members   map[string]Issue
+	openRuns  map[string][]Run
+	ownerRuns OwnerRuns
+	owner     func(Issue) string
 }
+
+type OwnerRuns func(ctx context.Context, tx pgx.Tx, project string, tree map[string]Issue) (func(claim.Token) bool, error)
 
 func NewNewsClaims(root Issue, facts *NewsFacts) *NewsClaims {
 	claims := &NewsClaims{root: root}
@@ -250,19 +252,22 @@ func (c *NewsClaims) owningIssue(ctx context.Context, tx pgx.Tx, records Store, 
 		return "", err
 	}
 	tree := TreeByKey(slices.Collect(maps.Values(c.members)))
-	runs := c.runs
-	if runs == nil {
-		var err error
-		if runs, err = ArchitectRuns(ctx, records, tx, c.project, tree); err != nil {
-			return "", err
+	read := c.ownerRuns
+	if read == nil {
+		read = func(ctx context.Context, tx pgx.Tx, project string, tree map[string]Issue) (func(claim.Token) bool, error) {
+			return ArchitectRuns(ctx, records, tx, project, tree)
 		}
+	}
+	runs, err := read(ctx, tx, c.project, tree)
+	if err != nil {
+		return "", err
 	}
 	c.owner = func(issue Issue) string { return OwningIssue(c.project, tree, issue, false, runs) }
 	return c.owner(member), nil
 }
 
-func (c *NewsClaims) WithLiveView(runs func(claim.Token) bool) *NewsClaims {
-	c.runs = runs
+func (c *NewsClaims) WithOwnerRuns(read OwnerRuns) *NewsClaims {
+	c.ownerRuns = read
 	return c
 }
 
@@ -371,14 +376,13 @@ func HoldsUntakenTask(held *RoleClaim) bool {
 	return held != nil && supervise.HoldsTask(held.Pending) && held.Pending.ConfirmedAt.IsZero()
 }
 
-func NewsClaimTakes(given, entry int64, state supervise.ClaimState, suspensionHolds bool) bool {
-	return given == entry && !ClaimEnded(state) && !suspensionHolds
+func NewsClaimTakes(given, entry int64, state supervise.ClaimState) bool {
+	return given == entry && !ClaimEnded(state)
 }
 
 func RecordedClaimTakesNews(held *RoleClaim, role claim.Role, entry int64) bool {
 	if held == nil {
 		return false
 	}
-	holds := held.State == supervise.StateSuspended && held.SuspendedBy.Holds()
-	return NewsClaimTakes(held.GivenEntryOf(role), entry, held.State, holds)
+	return NewsClaimTakes(held.GivenEntryOf(role), entry, held.State)
 }

@@ -56,7 +56,7 @@ func TestAnEndFromOutsideHoldsItsInvariantsInRandomOrders(t *testing.T) {
 			resultsAfterRead += min(w.resultsAfterRead, 1)
 		})
 	}
-	t.Logf("seeds that walk a running read: %d; a late acknowledgement over a gone process: %d; a report read neither way over displaced's record: %d; an idle turn end: %d; a turn start after a running verdict: %d; a suspension held for a turn: %d; an operator's suspension landing: %d; after a running verdict, a displacement: %d, a death: %d, an end from outside the pod: %d; a running verdict over an earlier launch's end still untold: %d; the task sent again behind that end's words: %d; the sweep's report of the process running: %d",
+	t.Logf("seeds that walk a running read: %d; a late acknowledgement over a gone process: %d; a report read neither way over displaced's record: %d; an idle turn end: %d; a turn start after a running verdict: %d; a suspension held for a turn: %d; a daemon suspension landing: %d; after a running verdict, a displacement: %d, a death: %d, an end from outside the pod: %d; a running verdict over an earlier launch's end still untold: %d; the task sent again behind that end's words: %d; the sweep's report of the process running: %d",
 		reads, acks, displacedReports, turnEnds, turnStarts, held, suspended, liveEnds[0], liveEnds[1], liveEnds[2], earlierReads, earlierSentAgain, sweeps)
 	t.Logf("sweep reports of the process running while a death's relaunch waits in the pacing: %d; while any launch waits: %d; ready or idle: %d; in a turn: %d; after a restart: %d",
 		sweepsAt[0], sweepsAt[1], sweepsAt[2], sweepsAt[3], sweepsAt[4])
@@ -430,15 +430,15 @@ func (w *outsideWalk) idleTurnEnd() {
 func (w *outsideWalk) suspend() {
 	w.suspensions++
 	w.ending = true
-	w.step("an operator's suspension", func() error {
+	w.step("a daemon suspension", func() error {
 		h := w.h
-		err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+		err := h.handle(RequestEnd{Claim: h.token})
 		switch {
-		case errors.Is(err, ErrSuspendHeld):
+		case errors.Is(err, ErrInTurn):
 			w.held++
 			w.ending = false
 			return nil
-		case h.claim().State == StateSuspended:
+		case h.claim().State == StateQueued:
 			w.suspended++
 			w.alive = false
 		}
@@ -589,16 +589,16 @@ func (w *outsideWalk) replay() {
 
 func (w *outsideWalk) relaunch() {
 	h := w.h
-	if c := h.claim(); c.Generation == w.generation && c.State != StateSuspended {
+	if c := h.claim(); c.Generation == w.generation && c.State != StateQueued {
 		if waiting := h.m.View().WakeWaiting; waiting == nil || waiting.Kind != WakeLaunch {
 			w.fail("the claim waits for %+v, want its relaunch waiting its turn", waiting)
 		}
 		w.ending = true
 		w.step("the relaunch's turn", func() error { h.advanceToTurn(h.m); return nil })
 	}
-	if h.claim().State == StateSuspended {
-		w.step("the operator's resume", func() error {
-			return h.handle(RequestResume{Claim: h.token, By: SuspendedByOperator})
+	if h.claim().State == StateQueued {
+		w.step("the operator's start", func() error {
+			return h.handle(RequestSpawn{Claim: h.token, Exempt: true})
 		})
 		if h.m.View().WakeWaiting != nil {
 			w.step("the resumed launch's turn", func() error { h.advanceToTurn(h.m); return nil })

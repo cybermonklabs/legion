@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { focusManager, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, within } from "@testing-library/react";
-
+import { MemoryRouter } from "react-router-dom";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
@@ -9,7 +9,7 @@ import { eventRefreshTargets } from "../../api/event-refresh";
 import { DispatchQueryClient, queryRetry, queryRetryDelay } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import type { DispatchEvent, IssueSteps } from "../../api/types";
-import { StepsTab } from "./StepsTab";
+import { PlanTab } from "../plan/PlanTab";
 import { stepRecord } from "./step-record-fixture";
 
 const NO_STEPS: IssueSteps = { issue: "CORE-1", tasks: [] };
@@ -48,13 +48,15 @@ function renderLiveTab(read: () => IssueSteps | Promise<IssueSteps>, shown = tru
   });
   const tab = (active: boolean) => (
     <QueryClientProvider client={client}>
-      <StepsTab active={active} issueKey="CORE-1" />
+      <MemoryRouter initialEntries={["/issues/CORE-1/steps"]}>
+        <PlanTab active={active} artifact={undefined} issueKey="CORE-1" />
+      </MemoryRouter>
     </QueryClientProvider>
   );
   const view = render(tab(shown));
   return {
-    deliver: () => refreshQueries(client, eventRefreshTargets(released)),
-    deliverAll: () => refreshQueries(client),
+    deliver: () => act(() => refreshQueries(client, eventRefreshTargets(released))),
+    deliverAll: () => act(() => refreshQueries(client)),
     fetchedAt,
     listSteps,
     restore: () => {
@@ -130,7 +132,7 @@ test("a record written 30 seconds after its event shows with no other event and 
       await tick(301_000, 1_000);
       tab.deliver();
       await tick(0);
-      expect(screen.getByRole("region", { name: "Steps empty state" })).toBeDefined();
+      expect(screen.getByRole("region", { name: "Other task runs empty state" })).toBeDefined();
 
       await tick(30_000, 1_000);
       answer = {

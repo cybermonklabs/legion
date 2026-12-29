@@ -522,30 +522,33 @@ func TestPushStepTrustsNoUnlistedDestination(t *testing.T) {
 	t.Parallel()
 	kit := harnessKit(t)
 	stepless := steplessKit(t)
+	seed := newPrepushRig(t, kit)
+	bin := filepath.Join(seed.root, "github-bin")
+	writePrepushGitHubBin(t, bin)
+	kit.trust(t, prepushGURL)
 	eachClient(t, func(t *testing.T, client prepushClient) {
-		r := newPrepushRig(t, kit)
-		g := r.serveGitHub(t)
-		for _, dest := range r.untrustedDestinations(t) {
-			t.Run(dest.name, func(t *testing.T) {
+		for _, destCase := range untrustedPrepushDestinations {
+			t.Run(destCase.name, func(t *testing.T) {
+				t.Parallel()
+				r := seed.destinationRig(t)
+				dest := destCase.setup(r, t, client)
 				clean := r.commit(t, dest.repo, r.tree(map[string]string{dest.label: "x\n"}), "a clean commit", r.main[2])
 				fail := r.commit(t, dest.repo, r.tree(map[string]string{dest.label: "x\n", "FAIL": "x\n"}), "a commit that holds FAIL", r.main[2])
 				branches := map[string]string{dest.label + "-clean": clean, dest.label + "-fail": fail}
-				for name, commit := range branches {
-					r.branch(t, dest.repo, name, commit)
-				}
-				p := prepushPush{args: dest.push(client, dest.label+"-clean", dest.label+"-fail"), env: slices.Concat(dest.env, []string{prepushTrustPath + "=" + dest.trust}), path: []string{g.bin}, protocols: dest.protocols, record: true}
+				r.setDestinationBranches(t, client, dest.repo, branches)
+				p := prepushPush{args: dest.push(client, dest.label+"-clean", dest.label+"-fail"), env: slices.Concat(dest.env, []string{prepushTrustPath + "=" + dest.trust}), path: []string{bin}, protocols: dest.protocols, record: true}
 				untouched := func(t *testing.T, res prepushResult) {
 					t.Helper()
 					r.landed(t, res, dest.bare, dest.label+"-clean", clean, dest.label+"-fail", fail)
 					noStep(t, res)
 					if res.sentinel {
-						t.Errorf("a stand-in check wrote its sentinel for a push to %s, which the list does not hold", dest.name)
+						t.Errorf("a stand-in check wrote its sentinel for a push to %s, which the list does not hold", destCase.name)
 					}
 				}
 				with := r.push(t, dest.repo, p)
 				untouched(t, with)
 				refs := r.refs(t, dest.bare)
-				r.unpush(t, dest.repo, dest.bare, dest.tracking(client), branches)
+				r.unpush(t, client, dest.repo, dest.bare, dest.tracking(client), branches)
 				p.kit = stepless
 				without := r.push(t, dest.repo, p)
 				untouched(t, without)
@@ -963,7 +966,7 @@ func TestPushStepBoundsItsOwnGit(t *testing.T) {
 			p := g.pushing(client.push("left-1", "left-2"), prepushHarnessGit+"=worktree-remove",
 				prepushHarnessGitLog+"="+filepath.Join(r.root, "git-worktree-remove"), prepushHarnessHookStatus+"="+status)
 			p.path = append(p.path, bin)
-			p.others = filepath.Join(r.root, "pushes", strconv.Itoa(r.pushes+1))
+			p.others = r.pushDir(r.pushes.Load() + 1)
 			res := r.push(t, repo, p)
 			r.landed(t, res, g.path, "left-1", clean, "left-2", stall)
 			saysLine(t, res, "prepush "+clean+": pass", res.bound.stoppedLine(stall))
@@ -1168,7 +1171,7 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 				if tc.worktreeLeft {
 					p.others = r.root
 				}
-				tmp := filepath.Join(r.root, "pushes", strconv.Itoa(r.pushes+1), "tmp")
+				tmp := filepath.Join(r.pushDir(r.pushes.Load()+1), "tmp")
 				link := filepath.Join(r.root, "push-tmp")
 				if err := os.Symlink(tmp, link); err != nil {
 					t.Fatal(err)
@@ -1315,6 +1318,27 @@ func TestPushStepEndsADescendantInASessionOfItsOwn(t *testing.T) {
 	})
 }
 
+func TestPushStepEndsTheSessionWherePsNamesAProcessTwice(t *testing.T) {
+	t.Parallel()
+	kit := harnessKit(t)
+	eachClient(t, func(t *testing.T, client prepushClient) {
+		r := newPrepushRig(t, kit)
+		repo := r.repo(t, "repo", r.qURL, true)
+		commit := r.commit(t, repo, r.tree(map[string]string{"WRAPPER": "x\n"}), "a commit whose check leaves a wrapper of an action in a session of its own", r.main[2])
+		r.branch(t, repo, "twice", commit)
+		twice := standInBin(t, filepath.Join(r.root, "ps-twice"), map[string]func(string) string{"ps": func(real string) string {
+			return "#!/bin/sh\n" +
+				"out=$(" + shellprefix.Literal(real) + " \"$@\") || exit\n" +
+				"printf '%s\\n%s\\n' \"$out\" \"$out\"\n"
+		}})
+		res := r.push(t, repo, prepushPush{args: client.push("twice"), path: []string{twice}})
+		r.landed(t, res, r.q, "twice", commit)
+		saysLine(t, res, "prepush "+commit+": pass")
+		if _, err := os.Stat(filepath.Join(res.runs[0].dir, "wrapped")); err != nil {
+			t.Errorf("the stand-in's child started no grandchild in a session of its own: %v", err)
+		}
+	})
+}
 func TestPushStepKeepsAFailItPrinted(t *testing.T) {
 	t.Parallel()
 	kit := boundKit(t)

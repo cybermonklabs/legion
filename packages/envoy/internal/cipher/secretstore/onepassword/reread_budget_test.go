@@ -16,6 +16,7 @@ import (
 
 // If this test fails because it is brittle, delete it.
 func TestOneDayStaysInTheBudgetWithRereads(t *testing.T) {
+	t.Parallel()
 	for _, signed := range []bool{false, true} {
 		name := "unsigned fresh absent name every 10s"
 		if signed {

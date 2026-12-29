@@ -28,12 +28,12 @@ type hookPublisher struct {
 	delivered []outboxPublish
 }
 
-func (p *hookPublisher) Publish(_ context.Context, topic, message string, payload any, key string) (string, error) {
-	return "", p.publish(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload)})
+func (p *hookPublisher) Publish(_ context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+	return notify.Published{}, p.publish(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload)})
 }
 
-func (p *hookPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, string, error) {
-	return false, "", p.publish(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), keep: true})
+func (p *hookPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+	return notify.Published{}, p.publish(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), keep: true})
 }
 
 func (p *hookPublisher) publish(published outboxPublish) error {
@@ -363,7 +363,7 @@ func TestALateReportOfASpentCatchUpNamesWhatItsRowReleased(t *testing.T) {
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records,
 				notices: &hookPublisher{}, supervisor: sup, project: "legion", now: func() time.Time { return now },
 				engine: wakeEngine(records, nil, func() time.Time { return now }), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
-			reported := reportedNotice{issue: "LEGION-1", notice: payload, row: leased.ID, architect: token}
+			reported := reportedNotice{issue: "LEGION-1", notice: payload, key: record.OutboxKey(leased.ID), architect: token}
 			if err := runner.reholdNotice(ctx, reported, notify.ReasonReceiptTimeout, "ses-architect"); err != nil {
 				t.Fatalf("answer the late report of the spent copy: %v", err)
 			}

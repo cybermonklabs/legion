@@ -42,7 +42,7 @@ type repairRig struct {
 	duringRead func()
 }
 
-func newRepairRig(t *testing.T, change func(*nats.StreamConfig)) *repairRig {
+func newRepairRig(t *testing.T, change func(*nats.StreamConfig), mint ...http.HandlerFunc) *repairRig {
 	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
 	if err != nil {
@@ -61,11 +61,15 @@ func newRepairRig(t *testing.T, change func(*nats.StreamConfig)) *repairRig {
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"id":1,"app_slug":"lanerepair-test","permissions":{"checks":"read","metadata":"read"}}`))
 	})
-	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+	mintToken := func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusCreated)
 		_, _ = fmt.Fprintf(w, `{"token":"ghs_lanerepair","expires_at":%q,"permissions":{"checks":"read","metadata":"read"}}`,
 			time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
-	})
+	}
+	if len(mint) != 0 {
+		mintToken = mint[0]
+	}
+	mux.HandleFunc("POST /app/installations/{id}/access_tokens", mintToken)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/check-runs/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		rig.mu.Lock()
@@ -282,6 +286,58 @@ func TestTheRepairPublisherPublishesEachReadUnderItsOwnID(t *testing.T) {
 	}
 	if listed := rig.messages(t, acks[0].Sequence); len(listed) != 3 {
 		t.Fatalf("the listing stored %d messages, want three", len(listed))
+	}
+}
+
+// A token mint GitHub refuses with a 429 whose body it cut off publishes no repair answer: the
+// repair gets GitHub's rate limit, marked incomplete, and the stream is as it was, also when the
+// JSON ends early at a clean end of the transfer. The control: the whole 429 publishes one answer
+// of the token phase with GitHub's status.
+func TestTheRepairPublisherDoesNotPublishACutOffTokenRefusal(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		cutOff bool
+		framed bool
+	}{
+		{"cut off", true, false},
+		{"unfinished JSON at a clean end of the transfer", true, true},
+		{"whole", false, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			body := `{"message":"Too Many Requests"}`
+			if row.framed {
+				body = `{"message":`
+			}
+			rig := newRepairRig(t, nil, func(w http.ResponseWriter, _ *http.Request) {
+				if row.cutOff && !row.framed {
+					w.Header().Set("Content-Length", strconv.Itoa(len(body)+100))
+				}
+				w.Header().Set("Retry-After", "30")
+				w.WriteHeader(http.StatusTooManyRequests)
+				fmt.Fprint(w, body)
+			})
+			rig.seed(t, 1)
+			before, _ := rig.state(t)
+			object := Object{Kind: contracts.GithubCheckRun, Repo: repairRepo, HeadSHA: repairSHA, ID: 7001}
+			acks, err := rig.publisher.Repair(testwait.Context(t), object, Fields{Reason: contracts.RepairOverdue, Need: "1"}, "ci_repair")
+			if row.cutOff {
+				if after, _ := rig.state(t); after != before || len(acks) != 0 {
+					t.Errorf("cut-off token refusal published a repair answer: sequence %d -> %d, acknowledgements %v", before, after, acks)
+				}
+				if limited, ok := githubapp.AsRateLimit(err); !ok || limited.Held || !limited.Incomplete || limited.Status != http.StatusTooManyRequests {
+					t.Fatalf("Repair error = %v, want a fresh rate limit with GitHub's 429, marked incomplete", err)
+				}
+				return
+			}
+			if err != nil || len(acks) != 1 {
+				t.Fatalf("whole token refusal = %v, %v, want one acknowledgement", acks, err)
+			}
+			messages := rig.messages(t, before+1)
+			if len(messages) != 1 || member[int](t, messages[0], "status") != http.StatusTooManyRequests ||
+				member[string](t, messages[0], "phase") != contracts.RepairPhaseToken {
+				t.Fatalf("whole token refusal published %v, want one token-phase 429", messages)
+			}
+		})
 	}
 }
 

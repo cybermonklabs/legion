@@ -10,9 +10,9 @@ body: |-
   and the runtime did not confirm the stop of the stalled process. A failed claim whose stop the
   runtime confirmed reaches the controller as its `worker-died` alone. An escalated `held`, the
   `worker-died` of a tree's architect whose root is not `done`, and `session-store-fault` still
-  reach the controller. A `provider-errors` notice now goes to the issue's architect as well, as a
-  notice that wakes an architect whose pod was released; a run of a child's own architect's claim
-  goes to the architect above that child, and a run of the tree root's architect's claim to the
+  reach the controller. A `provider-errors` notice now goes to the issue's architect as well; a
+  run of a child's own architect's claim goes to the architect above that child, and a run of the
+  tree root's architect's claim to the
   controller alone. An `update-stalled` notice still reaches the controller alone, whatever holds
   the round.
   A store migration deletes the queued controller notices of the two

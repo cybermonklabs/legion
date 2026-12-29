@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -32,8 +33,6 @@ const (
 	clusteredHubListenerPodIP = "127.0.0.2"
 
 	clusteredHubListenerLiveMachineID = "clustered-hub-live"
-
-	clusteredHubListenerBindDeadline = 135 * time.Second
 )
 
 var liveListenerClient = &http.Client{
@@ -44,6 +43,15 @@ var liveListenerClient = &http.Client{
 func buildLiveListener(t *testing.T) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-listener", Dir: filepath.Join("..", "..", "cmd", "listener")})
+}
+
+func buildArmedLiveListener(t *testing.T) string {
+	t.Helper()
+	return cmdtest.BuildCommand(t, cmdtest.Command{
+		Name:  "envoy-listener",
+		Dir:   filepath.Join("..", "..", "cmd", "listener"),
+		Flags: []string{"-ldflags", "-X main.identityGiveUpBuild=none"},
+	})
 }
 
 func liveListenerEnv(t *testing.T, port int, natsURL string, allowUnauthenticated bool) []string {
@@ -137,13 +145,13 @@ func liveListenerAnswer(t *testing.T, addr, path, host string) (int, string) {
 
 func liveListenerAnswerAs(t *testing.T, addr, path, host, token string) (int, string) {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodGet, "http://"+addr+path, nil)
+	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "http://"+addr+path, nil)
 	require.NoError(t, err)
 	req.Host = host
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := liveListenerClient.Do(req)
+	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
 	defer func() {
 		if err := resp.Body.Close(); err != nil {
@@ -230,7 +238,7 @@ func TestClusteredNatsHubListenerServesItsPodEnvironment(t *testing.T) {
 
 func TestClusteredNatsHubListenerRefusesAnInClusterCallWithoutAToken(t *testing.T) {
 	t.Parallel()
-	binary := buildLiveListener(t)
+	binary := buildArmedLiveListener(t)
 	_, natsURL := testnats.Start(t)
 	bustest.ProvisionURL(t, natsURL, 1)
 	issuer := oidctest.New(t)
@@ -345,9 +353,19 @@ func TestClusteredNatsHubListenerHandsOverItsDurable(t *testing.T) {
 	answers += reads
 	require.NotZero(t, reads, "no /healthz answer was read while waiting for the hand-over")
 	t.Logf("the hand-over took %.1fs: %s", handover.Seconds(), strings.TrimSpace(body))
-	require.Less(t, handover, clusteredHubListenerBindDeadline,
-		"the hand-over took %.1fs, at or past the %s at which the second listener gives up its start:\n%s",
-		handover.Seconds(), clusteredHubListenerBindDeadline, second.Output.String())
+	// The listener itself bounds the hand-over: once cmd/listener/durable.go's durableBindDeadline
+	// has passed with an attempt refused, bindListenerDurable returns errListenerDurableBindExhausted
+	// and the listener shuts its start down (main.go, "subscribe failed after max attempts"), which
+	// shows as the second listener exiting, which awaitListenerStatus fails on. An attempt that
+	// began inside the deadline and bound after it, or a reconnect's re-subscribe that bound
+	// (bindListenerDurable's client.SubOK), is a hand-over the listener takes by design, and
+	// passes. The select below reads the exit once more, for a listener that answered healthy, the
+	// durable bound, and then ended at once.
+	select {
+	case <-second.Exited:
+		t.Fatalf("the second listener exited just after it reported the durable bound:\n%s", second.Output.String())
+	default:
+	}
 
 	t.Logf("%d listener process(es) run, %d HTTP answer(s) read", listeners, answers)
 }

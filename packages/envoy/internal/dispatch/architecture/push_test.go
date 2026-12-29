@@ -163,7 +163,7 @@ func TestAPushAfterCloseStartsNothing(t *testing.T) {
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
 	if err := importer.Pushed(cancelled, archRepo, "main"); err != nil {
-		t.Fatalf("Pushed after Close answered %v; want nil, with no read of the sources", err)
+		t.Fatalf("Pushed after Close answered %v; want nil, with the source marked for the next pass", err)
 	}
 	waitForPushWorkers(t, importer)
 	if left := pendingPushes(importer); left != 0 {
@@ -445,9 +445,17 @@ func startPushBus(t *testing.T, importer *Importer, database *store.Store) *push
 		t.Fatalf("reserve the intakes' callers of the lease pool: %v", err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	stop, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, leases, importer.github, events.NewBroker(), nil, importer, delivery.NewAttributor(), nil, nil, nil)
+	stop, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
+		Connect: func(name string) (*bus.Client, error) {
+			return bus.Connect([]string{natsURL}, bus.WithName(name))
+		},
+		Pool:       database.Pool,
+		Leases:     leases,
+		GitHub:     importer.github,
+		Broker:     events.NewBroker(),
+		Pushes:     importer,
+		Attributor: delivery.NewAttributor(),
+	})
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes: %v", err)

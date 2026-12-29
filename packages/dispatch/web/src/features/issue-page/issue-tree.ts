@@ -149,7 +149,8 @@ export interface IssueTreeReads {
   readonly asks?: readonly TreeAsk[];
   readonly coverage?: IssueCoverage;
   readonly decisions?: IssueDecisions;
-  readonly comments?: readonly (Comment & Pick<CommentWithTrees, "body_tree">)[];
+  readonly comments?: readonly (Comment &
+    Pick<CommentWithTrees, "body_tree" | "question_document">)[];
   readonly documents?: readonly DocumentBlocks[];
   readonly issue: IssueDetails;
   readonly messages?: readonly MessageRead[];

@@ -57,7 +57,8 @@ A tree that no longer pins a value the Job reads stops the run in its `tools` st
 
 ## What the Job runs
 
-The Job's container runs `lib/dispatch-spec-job-container.sh`, which the script writes into the manifest, all of it after the header that ends at its first blank line, since a Job holds no checkout.
+The Job's container runs `lib/pinned-toolchain.sh` and then `lib/dispatch-spec-job-container.sh`, both whole, which the script writes into the manifest, since a Job holds no checkout.
+The first defines `install_pinned_toolchain`, which installs Go and Bun as [The toolchain](#the-toolchain) says; the builds Job of `daemon-go-job.sh` installs them for its script steps with the same function.
 From the tree's root, `bun install --frozen-lockfile --ignore-scripts`;
 in `packages/envoy`, `go build -tags testhooks -o ./dispatch-e2e ./cmd/dispatch` and `go build -o /dev/null ./internal/dispatch/store/cmd/connections`, which the harness builds again (`run-server.sh`) and runs with `go run` (`harness-postgres.ts`), so both find their packages in the cache;
 in `packages/dispatch`, `bun run build:contracts` and `DISPATCH_TEST_HOOKS=1 bun --bun run build:web`, the test build (`build:web:test` spelled out, since the commit the Job checks out may predate that script);

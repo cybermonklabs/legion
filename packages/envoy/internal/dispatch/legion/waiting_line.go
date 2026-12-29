@@ -18,6 +18,7 @@ type WaitingLine struct {
 	order    []string
 	places   map[string]int
 	blockers map[string][]string
+	withheld map[string]bool
 	columns  map[string]string
 }
 
@@ -42,6 +43,7 @@ func NewWaitingLine(input WaitingLineInput) *WaitingLine {
 		line.places[key] = index + 1
 	}
 	line.blockers = input.Admission.Blockers()
+	line.withheld = input.Admission.withheldBlockers()
 	return line
 }
 
@@ -58,7 +60,7 @@ func (l *WaitingLine) queued(key string) Queued {
 	switch {
 	case l.input.Admission == nil:
 		return QueuedUnread
-	case l.places[key] > 0 || len(l.blockers[key]) > 0:
+	case l.places[key] > 0 || len(l.blockers[key]) > 0 || l.withheld[key]:
 		return QueuedYes
 	default:
 		return QueuedNo
@@ -75,6 +77,11 @@ func (l *WaitingLine) Place(key string) *int {
 
 func (l *WaitingLine) BlockedBy(key string) []string {
 	return l.blockers[key]
+}
+
+// BlockerWithheld is whether BlockedBy lacks an issue that the reader may not see.
+func (l *WaitingLine) BlockerWithheld(key string) bool {
+	return l.withheld[key]
 }
 
 func (l *WaitingLine) Column(key string) string {
