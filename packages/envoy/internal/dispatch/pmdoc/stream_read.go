@@ -10,7 +10,8 @@ import (
 // ReadBlockInTransaction owns one element's tree, using ReadUnshared's rules
 // inside the transaction holding its document. It does not validate the block.
 // The flag identifies text content the stricter ReadInTransaction refuses, so
-// callers can retain that reader's whole-document refusal behavior.
+// callers can retain that reader's whole-document refusal behavior. A refused
+// read still reports the flag for every text below the element.
 func ReadBlockInTransaction(txn *crdt.Transaction, element *crdt.YXmlElement) (*Node, bool, error) {
 	if txn == nil {
 		return nil, false, fmt.Errorf("%w: ReadBlockInTransaction requires transaction", ErrSchema)
@@ -18,9 +19,12 @@ func ReadBlockInTransaction(txn *crdt.Transaction, element *crdt.YXmlElement) (*
 	if element == nil {
 		return nil, false, fmt.Errorf("%w: ReadBlockInTransaction requires an element", ErrSchema)
 	}
-	refused := TransactionReaderRefuses(element)
-	block, err := readElementInTransaction(txn, element, 1)
-	return block, refused, err
+	texts := newUnsharedTexts()
+	block, err := readElementInTransaction(txn, texts, element, 1)
+	if err != nil {
+		return nil, TransactionReaderRefuses(element), err
+	}
+	return block, texts.walk.strictRefused, nil
 }
 
 // ReadUnsharedInTransaction reads and validates the same owned tree as
@@ -31,14 +35,14 @@ func ReadUnsharedInTransaction(txn *crdt.Transaction, frag *crdt.YXmlFragment) (
 	if txn == nil {
 		return ValidDocument{}, fmt.Errorf("%w: ReadUnsharedInTransaction requires transaction", ErrSchema)
 	}
-	children, err := readChildrenInTransaction(txn, frag, 1)
+	children, err := readChildrenInTransaction(txn, newUnsharedTexts(), frag, 1)
 	if err != nil {
 		return ValidDocument{}, err
 	}
 	return ValidateReadDocument(&Node{Type: "doc", Children: children})
 }
 
-func readElementInTransaction(txn *crdt.Transaction, e *crdt.YXmlElement, depth int) (*Node, error) {
+func readElementInTransaction(txn *crdt.Transaction, texts *unsharedTexts, e *crdt.YXmlElement, depth int) (*Node, error) {
 	if err := treeDepthError(depth); err != nil {
 		return nil, err
 	}
@@ -48,7 +52,7 @@ func readElementInTransaction(txn *crdt.Transaction, e *crdt.YXmlElement, depth 
 		return true
 	})
 	n := readElementNode(e.NodeName, raw, true)
-	children, err := readChildrenInTransaction(txn, &e.YXmlFragment, depth+1)
+	children, err := readChildrenInTransaction(txn, texts, &e.YXmlFragment, depth+1)
 	if err != nil {
 		return nil, err
 	}
@@ -56,20 +60,20 @@ func readElementInTransaction(txn *crdt.Transaction, e *crdt.YXmlElement, depth 
 	return n, nil
 }
 
-func readChildrenInTransaction(txn *crdt.Transaction, frag *crdt.YXmlFragment, depth int) ([]*Node, error) {
+func readChildrenInTransaction(txn *crdt.Transaction, texts *unsharedTexts, frag *crdt.YXmlFragment, depth int) ([]*Node, error) {
 	var out []*Node
 	var err error
 	frag.EachChild(func(_ int, child crdt.XMLNode) bool {
 		switch c := child.(type) {
 		case *crdt.YXmlElement:
 			var node *Node
-			node, err = readElementInTransaction(txn, c, depth)
+			node, err = readElementInTransaction(txn, texts, c, depth)
 			if err == nil {
 				out = append(out, node)
 			}
 		case *crdt.YXmlText:
 			var nodes []*Node
-			nodes, err = readUnsharedText(c, true)
+			nodes, err = texts.read(c, true)
 			if err == nil {
 				out = append(out, nodes...)
 			}
@@ -111,42 +115,13 @@ func TransactionReaderRefuses(element *crdt.YXmlElement) bool {
 }
 
 // TransactionReaderError returns the strict transaction reader's first content
-// refusal in element order, without decoding or retaining the text. It takes no
-// lock; the caller excludes document writes. A block with invalid marks or
-// attributes must still be read before using this content-only refusal.
+// or depth refusal in element order, through the shared strict text walk,
+// without building text. It takes no lock; the caller excludes document
+// writes. A block with invalid marks or attributes must still be read before
+// using this content-only refusal.
 func TransactionReaderError(element *crdt.YXmlElement) error {
-	var visit func(*crdt.YXmlFragment, int) error
-	visit = func(fragment *crdt.YXmlFragment, depth int) error {
-		var err error
-		fragment.EachChild(func(_ int, child crdt.XMLNode) bool {
-			switch node := child.(type) {
-			case *crdt.YXmlElement:
-				err = treeDepthError(depth)
-				if err == nil {
-					err = visit(&node.YXmlFragment, depth+1)
-				}
-			case *crdt.YXmlText:
-				for item := yTextStart(node); item != nil; item = item.Right {
-					if item.Deleted {
-						continue
-					}
-					switch content := item.Content.(type) {
-					case *crdt.ContentString, *crdt.ContentFormat:
-					case *crdt.ContentEmbed:
-						err = fmt.Errorf("%w: unsupported Yjs text embed %T", ErrSchema, content.Val)
-					default:
-						err = fmt.Errorf("%w: unsupported Yjs text content %T", ErrSchema, item.Content)
-					}
-					if err != nil {
-						break
-					}
-				}
-			default:
-				err = fmt.Errorf("%w: unexpected yjs child %T", ErrSchema, child)
-			}
-			return err == nil
-		})
-		return err
-	}
-	return visit(&element.YXmlFragment, 2)
+	walk := liveWalk{strict: true, intoLeaves: true, depth: 1}
+	walk.prepare()
+	walk.children(&element.YXmlFragment)
+	return walk.err
 }

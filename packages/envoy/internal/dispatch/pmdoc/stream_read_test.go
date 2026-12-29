@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"unsafe"
 
 	"github.com/reearth/ygo/crdt"
 )
@@ -71,7 +72,14 @@ func assertTransactionReadersAgree(t *testing.T, doc *crdt.Doc) {
 			t.Fatalf("live positions:\n%v\nwhole-read positions:\n%v", got, whole)
 		}
 	}
+	assertStrictTextsMatchFrozen(t, fragment)
 	doc.Transact(func(txn *crdt.Transaction) {
+		strict, strictErr := ReadInTransaction(txn, fragment)
+		frozen, frozenErr := readDocument(fragment, frozenStrictTextReader, true)
+		assertReaderRefusal(t, strictErr, frozenErr)
+		if strictErr == nil && readerDump(strict) != readerDump(frozen) {
+			t.Fatalf("strict shared reader:\n%s\nfrozen strict reader:\n%s", readerDump(strict), readerDump(frozen))
+		}
 		got, gotErr := ReadUnsharedInTransaction(txn, fragment)
 		assertReaderRefusal(t, gotErr, wantErr)
 		if gotErr == nil && readerDump(got.Node()) != readerDump(want.Node()) {
@@ -82,13 +90,13 @@ func assertTransactionReadersAgree(t *testing.T, doc *crdt.Doc) {
 			element, ok := child.(*crdt.YXmlElement)
 			if !ok {
 				if text, ok := child.(*crdt.YXmlText); ok {
-					nodes, _ := readUnsharedText(text, true)
+					nodes, _ := newUnsharedTexts().read(text, true)
 					next += len(nodes)
 				}
 				return true
 			}
 			block, _, err := ReadBlockInTransaction(txn, element)
-			wholeBlock, wholeErr := readElement(element, readUnsharedText, 1, true)
+			wholeBlock, wholeErr := readElement(element, newUnsharedTexts().read, 1, true)
 			assertReaderRefusal(t, err, wholeErr)
 			if err == nil && readerDump(block) != readerDump(wholeBlock) {
 				t.Fatalf("block %d differs from the whole reader:\n%s\nwant:\n%s", index, readerDump(block), readerDump(wholeBlock))
@@ -243,6 +251,191 @@ func TestTransactionHeldReadersRejectMissingInputs(t *testing.T) {
 	crdt.New().Transact(func(txn *crdt.Transaction) {
 		if _, _, err := ReadBlockInTransaction(txn, nil); !errors.Is(err, ErrSchema) {
 			t.Fatalf("missing element: %v", err)
+		}
+	})
+}
+
+func assertStrictTextsMatchFrozen(t *testing.T, fragment *crdt.YXmlFragment) {
+	t.Helper()
+	var visit func(*crdt.YXmlFragment)
+	visit = func(frag *crdt.YXmlFragment) {
+		frag.EachChild(func(_ int, child crdt.XMLNode) bool {
+			switch node := child.(type) {
+			case *crdt.YXmlElement:
+				visit(&node.YXmlFragment)
+			case *crdt.YXmlText:
+				got, gotErr := yTextDeltaInTransaction(node)
+				want, wantErr := frozenStrictTextDelta(node)
+				if fmt.Sprint(gotErr) != fmt.Sprint(wantErr) || fmt.Sprintf("%#v", got) != fmt.Sprintf("%#v", want) {
+					t.Fatalf("strict delta %#v (%v); frozen strict delta %#v (%v)", got, gotErr, want, wantErr)
+				}
+			}
+			return true
+		})
+	}
+	visit(fragment)
+}
+
+func frozenStrictTextReader(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
+	delta, err := frozenStrictTextDelta(text)
+	if err != nil {
+		return nil, err
+	}
+	return textNodesOfDelta(delta, copyAttrs)
+}
+
+func frozenStrictTextDelta(text *crdt.YXmlText) ([]crdt.Delta, error) {
+	current := make(crdt.Attributes)
+	var delta []crdt.Delta
+	runOpen, attrsDirty := false, false
+	for item := yTextStart(text); item != nil; item = item.Right {
+		if item.Deleted {
+			continue
+		}
+		switch content := item.Content.(type) {
+		case *crdt.ContentString:
+			if runOpen && attrsDirty && !sameYTextRunAttrs(delta[len(delta)-1].Attributes, current) {
+				runOpen = false
+			}
+			attrsDirty = false
+			if content.Str == "" {
+				continue
+			}
+			if runOpen {
+				delta[len(delta)-1].Insert = delta[len(delta)-1].Insert.(string) + content.Str
+				continue
+			}
+			delta = append(delta, crdt.Delta{Op: crdt.DeltaOpInsert, Insert: content.Str, Attributes: cloneYAttributes(current)})
+			runOpen = true
+		case *crdt.ContentFormat:
+			if content.Val == nil {
+				delete(current, content.Key)
+			} else {
+				current[content.Key] = content.Val
+			}
+			attrsDirty = true
+		case *crdt.ContentEmbed:
+			return nil, fmt.Errorf("%w: unsupported Yjs text embed %T", ErrSchema, content.Val)
+		default:
+			return nil, fmt.Errorf("%w: unsupported Yjs text content %T", ErrSchema, item.Content)
+		}
+	}
+	return delta, nil
+}
+
+func firstParagraphText(doc *crdt.Doc) *crdt.YXmlText {
+	return doc.GetXmlFragment("prosemirror").Children()[0].(*crdt.YXmlElement).Children()[0].(*crdt.YXmlText)
+}
+
+func TestStrictTextDeltaKeepsOneChunkRunsUncopied(t *testing.T) {
+	t.Parallel()
+	one := crdt.NewContentString("one")
+	doc := itemsDoc(contentItem(one), formatItem("strong", map[string]any{}), stringItem("tw"), stringItem("o"))
+	delta, err := yTextDeltaInTransaction(firstParagraphText(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(delta) != 2 || delta[0].Insert != "one" || delta[0].Attributes != nil || delta[1].Insert != "two" || len(delta[1].Attributes) != 1 {
+		t.Fatalf("strict delta %#v, want one unmarked and two strong", delta)
+	}
+	if unsafe.StringData(delta[0].Insert.(string)) != unsafe.StringData(one.Str) {
+		t.Fatal("a one-item run copied its string")
+	}
+}
+
+func TestStrictReaderRefusesContentBeforeMarks(t *testing.T) {
+	t.Parallel()
+	doc := itemsDoc(formatItem("strong", true), stringItem("a"), embedItem("x"))
+	fragment := doc.GetXmlFragment("prosemirror")
+	element := fragment.Children()[0].(*crdt.YXmlElement)
+	content := fmt.Errorf("%w: unsupported Yjs text embed string", ErrSchema).Error()
+	mark := fmt.Errorf("%w: mark %q attributes: want object, got bool", ErrSchema, "strong").Error()
+	if _, err := ReadUnshared(fragment); err == nil || err.Error() != mark {
+		t.Fatalf("unshared refusal %v, want %s", err, mark)
+	}
+	doc.Transact(func(txn *crdt.Transaction) {
+		if _, err := ReadInTransaction(txn, fragment); err == nil || err.Error() != content {
+			t.Fatalf("strict refusal %v, want %s", err, content)
+		}
+		if err := TransactionReaderError(element); err == nil || err.Error() != content {
+			t.Fatalf("content refusal %v, want %s", err, content)
+		}
+		if _, flagged, err := ReadBlockInTransaction(txn, element); !flagged || err == nil || err.Error() != mark {
+			t.Fatalf("block read flag %t, refusal %v; want flagged and %s", flagged, err, mark)
+		}
+	})
+}
+
+func TestStrictWalkRefusesEmbedBeforeClosingItsRun(t *testing.T) {
+	t.Parallel()
+	text := firstParagraphText(itemsDoc(stringItem("a"), embedItem("x"), stringItem("b")))
+	for _, strict := range []bool{true, false} {
+		opens, closes := 0, 0
+		walk := liveWalk{
+			strict:        strict,
+			openTextNode:  func(int, crdt.Attributes) error { opens++; return nil },
+			closeTextNode: func(int, int) error { closes++; return nil },
+		}
+		err := walk.text(text)
+		if strict && (err == nil || err.Error() != fmt.Errorf("%w: unsupported Yjs text embed string", ErrSchema).Error() || opens != 1 || closes != 0) {
+			t.Fatalf("strict walk: error %v, opens %d, closes %d; want the embed refusal before the first close", err, opens, closes)
+		}
+		if !strict && (err != nil || opens != 3 || closes != 3 || !walk.strictRefused) {
+			t.Fatalf("shared walk: error %v, opens %d, closes %d, strict content %t", err, opens, closes, walk.strictRefused)
+		}
+	}
+}
+
+func TestStrictAndSharedReadersRefuseTheSameDepth(t *testing.T) {
+	t.Parallel()
+	nested := func(depth int) (*crdt.Doc, *crdt.YXmlFragment, *crdt.YXmlElement) {
+		doc := crdt.New()
+		fragment := doc.GetXmlFragment("prosemirror")
+		var top *crdt.YXmlElement
+		doc.Transact(func(txn *crdt.Transaction) {
+			holder := fragment
+			for range depth {
+				element := crdt.NewYXmlElement("blockquote")
+				holder.InsertElement(txn, 0, element)
+				if top == nil {
+					top = element
+				}
+				holder = &element.YXmlFragment
+			}
+		})
+		return doc, fragment, top
+	}
+	_, fragment, top := nested(MaxTreeDepth)
+	if err := TransactionReaderError(top); err != nil {
+		t.Fatalf("content refusal at the depth bound: %v", err)
+	}
+	if err := (&liveWalk{}).fragment(fragment); err != nil {
+		t.Fatalf("shared walk at the depth bound: %v", err)
+	}
+	doc, fragment, top := nested(MaxTreeDepth + 1)
+	want := fmt.Errorf("%w: a node %d levels deep; a document nests at most %d levels", ErrSchema, MaxTreeDepth+1, MaxTreeDepth).Error()
+	same := func(name string, err error) {
+		t.Helper()
+		if err == nil || err.Error() != want {
+			t.Fatalf("%s refuses %v, want %s", name, err, want)
+		}
+	}
+	_, err := ReadUnshared(fragment)
+	same("ReadUnshared", err)
+	same("shared walk", (&liveWalk{}).fragment(fragment))
+	same("TransactionReaderError", TransactionReaderError(top))
+	if TransactionReaderRefuses(top) {
+		t.Fatal("a block without refused content is flagged")
+	}
+	doc.Transact(func(txn *crdt.Transaction) {
+		_, err := ReadInTransaction(txn, fragment)
+		same("ReadInTransaction", err)
+		_, err = ReadUnsharedInTransaction(txn, fragment)
+		same("ReadUnsharedInTransaction", err)
+		_, flagged, err := ReadBlockInTransaction(txn, top)
+		same("ReadBlockInTransaction", err)
+		if flagged {
+			t.Fatal("a too-deep block without refused content is flagged")
 		}
 	})
 }

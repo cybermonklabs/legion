@@ -68,6 +68,8 @@ type liveWrite struct {
 	writesFragment     bool
 	parked             []byte
 	replayed           int
+	registration       *liveWriteRegistration
+	roomNames          map[string]roomName
 }
 
 type forkReadMark struct {
@@ -121,7 +123,10 @@ func (s *Service) joinLiveWrite(ctx context.Context, ledger *Ledger, artifactID 
 }
 
 func (s *Service) openLiveWrite(ctx context.Context, ledger *Ledger, artifactID string) (*liveWrite, error) {
-	write := &liveWrite{artifactID: artifactID, clientID: crdt.NewClientID(), done: make(chan struct{})}
+	write := &liveWrite{
+		artifactID: artifactID, clientID: crdt.NewClientID(), done: make(chan struct{}),
+		registration: &liveWriteRegistration{touched: map[string]blockTouch{}},
+	}
 	write.scope = &blockWorkScope{service: s, write: write}
 	for {
 		state := s.lockState(artifactID)

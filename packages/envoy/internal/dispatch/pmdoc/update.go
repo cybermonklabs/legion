@@ -41,6 +41,193 @@ func UpdateDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidDo
 	return writeDocument(txn, frag, want.doc, func() *Node { return held })
 }
 
+// UpdateDocumentBlocks is UpdateDocument of want writing only the top-level blocks runs says the
+// change touched: each changed block is written into the element the fragment holds in its place,
+// each inserted block is created there and each deleted one is removed, so a write costs the
+// blocks it changed and not the document's. runs is the change from the document frag holds to
+// want, in document order; the caller guarantees that each block it keeps is what want holds in
+// its place, and a change the runs do not describe - runs of another document, or a want holding
+// other blocks than they count - is refused rather than written. A written block that is a
+// stand-in, holding none of its block's content, is refused (ErrStandIn).
+//
+// It refuses an element this build may not create yet and a `minutes` value it may not set over
+// the blocks it writes, as Update does: the element is looked for first in the blocks the write
+// replaces or deletes and the kept blocks want holds read, and a `minutes` value is paired by its
+// block's place in the whole document the write stores; only those refusals read the document the
+// fragment holds.
+func UpdateDocumentBlocks(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidSparseDocument, runs []BlockRun) error {
+	doc := want.doc.node()
+	if err := updateShape(txn, frag, doc); err != nil {
+		return err
+	}
+	children := doc.Children
+	held := 0
+	frag.EachChild(func(int, crdt.XMLNode) bool {
+		held++
+		return true
+	})
+	blocks, ok := newBlocks(runs, held)
+	if !ok || blocks != len(children) {
+		return fmt.Errorf("%w: the change describes %d blocks of %d, and the document holds %d", ErrSchema, blocks, held, len(children))
+	}
+	written := writtenBlocks(children, runs)
+	if err := standInAmong(written, "a block write"); err != nil {
+		return err
+	}
+	document := heldInFragment(frag)
+	after := sync.OnceValue(func() []*Node { return blocksAfter(document(), children, runs) })
+	if err := refuseSetMinutesIn(written, document, after); err != nil {
+		return err
+	}
+	if refuseUncreatableElements(written, heldNear(frag, children, runs)) != nil {
+		if err := refuseUncreatableElements(written, document); err != nil {
+			return err
+		}
+	}
+	elements := changedElements(frag, runs)
+	var buffers writeBuffers
+	at, next, old := 0, 0, 0
+	for _, run := range runs {
+		switch run.Edit {
+		case BlockKept:
+			at, next, old = at+run.Blocks, next+run.Blocks, old+run.Blocks
+		case BlockDeleted:
+			frag.Delete(txn, at, run.Blocks)
+			old += run.Blocks
+		case BlockChanged:
+			for range run.Blocks {
+				if err := writeBlock(txn, frag, at, elements[old], children[next], &buffers); err != nil {
+					return err
+				}
+				at, next, old = at+1, next+1, old+1
+			}
+		case BlockInserted:
+			if err := insertPChildren(txn, frag, at, appendPNodeContent(nil, children[next:next+run.Blocks]), &buffers); err != nil {
+				return err
+			}
+			at, next = at+run.Blocks, next+run.Blocks
+		}
+	}
+	return nil
+}
+
+func blocksAfter(held *Node, children []*Node, runs []BlockRun) []*Node {
+	var kept []*Node
+	if held != nil {
+		kept = held.Children
+	}
+	blocks := make([]*Node, 0, len(children))
+	old, next := 0, 0
+	for _, run := range runs {
+		switch run.Edit {
+		case BlockKept:
+			blocks = append(blocks, kept[min(old, len(kept)):min(old+run.Blocks, len(kept))]...)
+			old, next = old+run.Blocks, next+run.Blocks
+		case BlockDeleted:
+			old += run.Blocks
+		case BlockChanged:
+			blocks = append(blocks, children[next:next+run.Blocks]...)
+			old, next = old+run.Blocks, next+run.Blocks
+		case BlockInserted:
+			blocks = append(blocks, children[next:next+run.Blocks]...)
+			next += run.Blocks
+		}
+	}
+	return blocks
+}
+
+func writtenBlocks(children []*Node, runs []BlockRun) []*Node {
+	var written []*Node
+	next := 0
+	for _, run := range runs {
+		switch run.Edit {
+		case BlockDeleted:
+		case BlockKept:
+			next += run.Blocks
+		default:
+			written = append(written, children[next:next+run.Blocks]...)
+			next += run.Blocks
+		}
+	}
+	return written
+}
+
+func changedElements(frag *crdt.YXmlFragment, runs []BlockRun) map[int]*crdt.YXmlElement {
+	changing := map[int]bool{}
+	old := 0
+	for _, run := range runs {
+		if run.Edit == BlockChanged {
+			for index := old; index < old+run.Blocks; index++ {
+				changing[index] = true
+			}
+		}
+		if run.Edit != BlockInserted {
+			old += run.Blocks
+		}
+	}
+	if len(changing) == 0 {
+		return nil
+	}
+	elements := make(map[int]*crdt.YXmlElement, len(changing))
+	frag.EachChild(func(index int, child crdt.XMLNode) bool {
+		if changing[index] {
+			if element, ok := child.(*crdt.YXmlElement); ok {
+				elements[index] = element
+			}
+		}
+		return true
+	})
+	return elements
+}
+
+func writeBlock(txn *crdt.Transaction, frag *crdt.YXmlFragment, index int, element *crdt.YXmlElement, want *Node, buffers *writeBuffers) error {
+	if element != nil && element.NodeName == want.Type {
+		return updateElement(txn, element, want, buffers)
+	}
+	frag.Delete(txn, index, 1)
+	return insertPChildren(txn, frag, index, appendPNodeContent(nil, []*Node{want}), buffers)
+}
+
+func heldNear(frag *crdt.YXmlFragment, children []*Node, runs []BlockRun) func() *Node {
+	return sync.OnceValue(func() *Node {
+		replaced := map[int]bool{}
+		var blocks []*Node
+		old, next := 0, 0
+		for _, run := range runs {
+			switch run.Edit {
+			case BlockKept:
+				for _, block := range children[next : next+run.Blocks] {
+					if !block.unfilled() {
+						blocks = append(blocks, block)
+					}
+				}
+				old, next = old+run.Blocks, next+run.Blocks
+			case BlockChanged, BlockDeleted:
+				for index := old; index < old+run.Blocks; index++ {
+					replaced[index] = true
+				}
+				old += run.Blocks
+				if run.Edit == BlockChanged {
+					next += run.Blocks
+				}
+			case BlockInserted:
+				next += run.Blocks
+			}
+		}
+		if len(replaced) > 0 {
+			frag.EachChild(func(index int, child crdt.XMLNode) bool {
+				if element, ok := child.(*crdt.YXmlElement); ok && replaced[index] {
+					if block, err := readElement(element, readTextInTransaction, 1, false); err == nil {
+						blocks = append(blocks, block)
+					}
+				}
+				return true
+			})
+		}
+		return &Node{Type: "doc", Children: blocks}
+	})
+}
+
 func updateShape(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) error {
 	if txn == nil || frag == nil || want == nil {
 		return fmt.Errorf("%w: Update requires transaction, fragment, and document", ErrSchema)
@@ -688,44 +875,42 @@ func TextInTransaction(text *crdt.YXmlText) string {
 }
 
 func yTextDeltaInTransaction(text *crdt.YXmlText) ([]crdt.Delta, error) {
-	current := make(crdt.Attributes)
 	var delta []crdt.Delta
-	runOpen, attrsDirty := false, false
-	for item := yTextStart(text); item != nil; item = item.Right {
-		if item.Deleted {
-			continue
-		}
-		switch content := item.Content.(type) {
-		case *crdt.ContentString:
-			if runOpen && attrsDirty && !sameYTextRunAttrs(delta[len(delta)-1].Attributes, current) {
-				runOpen = false
+	var first string
+	var joined strings.Builder
+	chunks := 0
+	walk := liveWalk{
+		strict: true,
+		openTextNode: func(_ int, attrs crdt.Attributes) error {
+			delta = append(delta, crdt.Delta{Op: crdt.DeltaOpInsert, Attributes: cloneYAttributes(attrs)})
+			chunks = 0
+			return nil
+		},
+		textChunk: func(chunk string) error {
+			switch chunks {
+			case 0:
+				first = chunk
+			case 1:
+				joined.Reset()
+				joined.WriteString(first)
+				joined.WriteString(chunk)
+			default:
+				joined.WriteString(chunk)
 			}
-			attrsDirty = false
-			if content.Str == "" {
-				continue
-			}
-			if runOpen {
-				delta[len(delta)-1].Insert = delta[len(delta)-1].Insert.(string) + content.Str
-				continue
-			}
-			delta = append(delta, crdt.Delta{
-				Op:         crdt.DeltaOpInsert,
-				Insert:     content.Str,
-				Attributes: cloneYAttributes(current),
-			})
-			runOpen = true
-		case *crdt.ContentFormat:
-			if content.Val == nil {
-				delete(current, content.Key)
+			chunks++
+			return nil
+		},
+		closeTextNode: func(int, int) error {
+			if chunks == 1 {
+				delta[len(delta)-1].Insert = first
 			} else {
-				current[content.Key] = content.Val
+				delta[len(delta)-1].Insert = joined.String()
 			}
-			attrsDirty = true
-		case *crdt.ContentEmbed:
-			return nil, fmt.Errorf("%w: unsupported Yjs text embed %T", ErrSchema, content.Val)
-		default:
-			return nil, fmt.Errorf("%w: unsupported Yjs text content %T", ErrSchema, item.Content)
-		}
+			return nil
+		},
+	}
+	if err := walk.text(text); err != nil {
+		return nil, err
 	}
 	return delta, nil
 }
