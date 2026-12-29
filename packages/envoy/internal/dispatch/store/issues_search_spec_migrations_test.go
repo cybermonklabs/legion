@@ -408,6 +408,50 @@ func TestTheSpecTriggersDownFileReadsAgainAfterWaitingForAnIssue(t *testing.T) {
 	}
 }
 
+func TestTheSpecTriggersDownFileDoesNotQueueVersionWritersForFiveSeconds(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store := openMigratedTestStore(t, issuesSearchSpecTriggerOff)
+	seedCoreWithADefaultAssignee(t, store)
+	key := seedIssueWithSpec(t, ctx, store, 1, "Pilot book", "The Tyrrhenian portolan.")
+	holder, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if _, err := holder.Exec(ctx, "lock table artifact_versions in row exclusive mode"); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	ran := make(chan error, 1)
+	text := readMigrationText(t, downCommitsInItsDo)
+	go func() { ran <- runDownFile(ctx, conn, downCommitsInItsDo, text) }()
+	if err, early := awaitBlockedBy(t, store, holder.Conn().PgConn().PID(), conn.PgConn().PID(), ran); early {
+		t.Fatalf("rollback answered before waiting for the version writer: %v", err)
+	}
+	writer, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Rollback(context.Background()) }()
+	// A queued five-second switch would exhaust this writer's shorter lock budget.
+	if _, err := writer.Exec(ctx, "set local lock_timeout = '2s'"); err != nil {
+		t.Fatal(err)
+	}
+	_, writeErr := writer.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors)
+		select id, 2, 'Soundings off the Dalmatian coast.', '[]' from artifacts where issue_key = $1 and is_primary`, key)
+	if err := <-ran; !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+		t.Fatalf("switch answered %v, want lock timeout", err)
+	}
+	if writeErr != nil {
+		t.Fatalf("the switch exhausted another version writer's two-second lock budget: %v", writeErr)
+	}
+}
+
 func TestTheSpecTriggersDownFileNamesTheIssueAWriterKeepsLocked(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -428,7 +472,7 @@ func TestTheSpecTriggersDownFileNamesTheIssueAWriterKeepsLocked(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
-	// Less than the waits for the locked issue take together, so a run under it never reaches their end.
+	// Without the file's timeout reset, this budget ends the DO before its lock retries finish.
 	if _, err := conn.Exec(ctx, "set statement_timeout = '1s'"); err != nil {
 		t.Fatal(err)
 	}
@@ -523,7 +567,8 @@ func TestTheSpecTriggersDownFileInvalidatesAnInsertsPreparedNoOp(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(ctx, "select title from issues where key = $1", key); err != nil {
+	if _, err := tx.Exec(ctx, `select 1 from artifact_versions v join artifacts a on a.id = v.artifact_id
+		where a.issue_key = $1`, key); err != nil {
 		t.Fatal(err)
 	}
 	if err := runDownScript(t, store, strings.TrimSuffix(downCommitsInItsDo, ".down.sql"), psqlStops); err != nil {

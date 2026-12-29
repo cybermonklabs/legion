@@ -98,8 +98,7 @@ const (
 	downCommittedPhases     downRunMode = "commits inside its DO block"
 )
 
-// downCommitsInItsDo is the one down file whose DO block commits. The parser reads a DO body as a
-// string, so any other file that does so counts as one transaction, where PostgreSQL refuses it.
+// The parser treats a DO body as a string, so it cannot see the commits that need this exception.
 const downCommitsInItsDo = "20261228201200_issues_search_spec_trigger_off.down.sql"
 
 func downRunModeOf(name, text string) (downRunMode, error) {
