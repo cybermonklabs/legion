@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    A claim that holds a reserved task launch is offered its task again after the turn that
+    answers the daemon's relaunch sentence. Retiring that sentence reports the claim idle, which
+    the daemon reads to offer the task; before this the claim stayed idle with a live process and
+    was never offered the task.
+time: 2026-12-29T19:18:42Z
+custom:
+    Issue: INFRA-10338
