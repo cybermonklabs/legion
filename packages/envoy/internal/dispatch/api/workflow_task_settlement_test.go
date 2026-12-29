@@ -1110,8 +1110,8 @@ func TestTaskCIActiveFixReceivesEachManualFinding(t *testing.T) {
 		}
 		retried := attempts[0]
 		if intent.EventID == nil || retried.EventID == nil || *retried.EventID != *intent.EventID ||
-			retried.EventSeq != intent.EventSeq || retried.DedupeID != intent.DedupeID {
-			t.Errorf("the mounted retry lost the automatic finding's source or identity: original %+v, retry %+v", intent, retried)
+			retried.EventSeq != intent.EventSeq || retried.DedupeID != retryKeyOf(intent) {
+			t.Errorf("the mounted retry lost the automatic finding's source or goes under no key of its own: original %+v, retry %+v", intent, retried)
 		}
 		relaySeededIntents(t, f.served, f.database, intent.PostID)
 		delivery, err = loadCommentDelivery(t.Context(), f.database.Pool, intent.PostID, intent.Target, retryAttempt.Attempt)
@@ -1144,6 +1144,11 @@ func relayTaskNoticeAtSendTurn(t *testing.T, f taskSettlementFixture, intent mod
 	if err := testwait.Receive(t, "the task notice relay to finish", result); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// retryKeyOf is the key that the second attempt of the post first is an attempt of is sent under.
+func retryKeyOf(first model.DeliveryIntent) string {
+	return model.CommentMentionIdempotencyKey(first.PostID, first.Target, first.Delivery, 2)
 }
 
 func TestTaskCIFindingMailboxRetryRequiresActiveRepair(t *testing.T) {
@@ -1214,8 +1219,8 @@ func TestTaskCIFindingMailboxRetryRequiresActiveRepair(t *testing.T) {
 				t.Fatalf("UNKNOWN: no mounted retry pending for the exact finding: %+v (%v)", retries, err)
 			}
 			if retried := retries[0]; retried.EventID == nil || original.EventID == nil || *retried.EventID != *original.EventID ||
-				retried.EventSeq != original.EventSeq || retried.DedupeID != original.DedupeID {
-				t.Fatalf("UNKNOWN: the retry lost its original finding provenance: original %+v, retry %+v", original, retried)
+				retried.EventSeq != original.EventSeq || retried.DedupeID != retryKeyOf(original) {
+				t.Fatalf("UNKNOWN: the retry lost its original finding provenance or goes under no key of its own: original %+v, retry %+v", original, retried)
 			}
 			expireFindingTakeover(t, f, retries[0].ID)
 			relaySeededIntents(t, f.served, f.database, original.PostID)
@@ -1226,7 +1231,7 @@ func TestTaskCIFindingMailboxRetryRequiresActiveRepair(t *testing.T) {
 			}
 			if control == "active-repair" {
 				if len(published) != 1 || published[0].Topic != contracts.LegacyAgentSubject(fixer.Token) ||
-					published[0].DedupeKey != contracts.AgentSendDedupeKey(fixer.Token, original.DedupeID) ||
+					published[0].DedupeKey != contracts.AgentSendDedupeKey(fixer.Token, retryKeyOf(original)) ||
 					!strings.Contains(published[0].PayloadSummary+published[0].Payload, finding.ID) ||
 					delivery.State != model.DeliveryStateQueued || delivery.EnvelopeID == nil {
 					t.Fatalf("UNKNOWN: the active repair's mailbox control did not publish its exact automatic finding: %+v with delivery %+v", published, delivery)

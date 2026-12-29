@@ -1,7 +1,6 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -892,8 +891,7 @@ func (s *server) commitMentionRetryIntent(
 		addressee:  intentAddressee(target),
 		reason:     model.IntentReasonMention,
 		delivery:   attempt.Delivery,
-		dedupeID: cmp.Or(origin.dedupeID,
-			model.CommentMentionIdempotencyKey(claimed.comment.ID, target, claimed.mentionMode, attempt.Attempt)),
+		dedupeID:   model.CommentMentionIdempotencyKey(claimed.comment.ID, target, claimed.mentionMode, attempt.Attempt),
 	}, origin.eventID, origin.eventSeq, claimed.claimedAt)
 	if err != nil {
 		return model.CommentDelivery{}, retriedIntent{}, err

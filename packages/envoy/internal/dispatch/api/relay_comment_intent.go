@@ -291,14 +291,15 @@ func (c *commentRelay) refuseStale(ctx context.Context, target ResolvedMention) 
 	}, nil
 }
 
-// checkFixFinding refuses the finding of a failed CI run (taskFixFindingIntentPrefix) with errStaleFixFinding
-// once target no longer holds the fix that it is about, and passes every other post.
+// checkFixFinding refuses the finding of a failed CI run (loadFindingOrigin) with errStaleFixFinding
+// once target no longer holds the fix that it is about, and passes every other post. Only the
+// finding's first attempt is sent under the key that names the fix.
 func (c *commentRelay) checkFixFinding(ctx context.Context, target ResolvedMention) error {
-	key := c.intent.DedupeID
-	finding, isFinding := strings.CutPrefix(key, taskFixFindingIntentPrefix)
-	if !isFinding {
-		return nil
+	key, _, err := loadFindingOrigin(ctx, c.s.deps.Store.Pool, c.comment, c.intent.Target)
+	if err != nil || key == "" {
+		return err
 	}
+	finding := strings.TrimPrefix(key, taskFixFindingIntentPrefix)
 	fields := strings.Split(finding, ":")
 	session := c.intent.Addressee
 	if len(fields) != 4 || c.comment.IssueKey == nil || session == "" || target.redirect != nil ||
@@ -306,7 +307,7 @@ func (c *commentRelay) checkFixFinding(ctx context.Context, target ResolvedMenti
 		return errStaleFixFinding
 	}
 	var assigned bool
-	err := pgx.BeginTxFunc(ctx, c.s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err = pgx.BeginTxFunc(ctx, c.s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, *c.comment.IssueKey)
 		if err != nil || !workflow.Open {
 			return err

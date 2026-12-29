@@ -114,6 +114,56 @@ func (f heldFinding) relayCheckedPast(t *testing.T, bound time.Duration) {
 	}
 }
 
+// TestARetryOfAFindingThatArrivedIsSentUnderAKeyOfItsOwn: a finding reached its fixer, and a person
+// sends it again in its mode and in another. Each Retry goes out, under its own key, so the listener
+// drops neither as a repeat of the first send. Once the fix is finished, a Retry is refused.
+func TestARetryOfAFindingThatArrivedIsSentUnderAKeyOfItsOwn(t *testing.T) {
+	t.Parallel()
+	f := newHeldFinding(t)
+	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
+		tourRecipient: {title: "fixer", capabilities: []string{"steer", "aside", "btw"}, answer: readAsBeforeOncePerKey},
+	}, nil)
+	listened := newListenerLog(t, listener.url)
+	f.served.deps.Envoy = dispatchenvoy.New(listened.url, dispatchenvoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, listened.url)))
+	relaySeededIntents(t, f.served, f.database, f.intent.PostID)
+	want := []string{f.intent.DedupeID}
+	retry := func(mode string, number int) model.CommentDelivery {
+		t.Helper()
+		opened := decodeBody[model.CommentDelivery](t, wantStatus(t, "the Retry in "+mode,
+			dispatchRequest(t, f.handler, http.MethodPost, "/api/v2/comments/"+f.intent.PostID+"/deliveries",
+				map[string]string{"target": f.intent.Target, "delivery": mode}, "alice"), http.StatusCreated))
+		if opened.Attempt != number {
+			t.Fatalf("the Retry in %s opened attempt %d, want %d", mode, opened.Attempt, number)
+		}
+		relaySeededIntents(t, f.served, f.database, f.intent.PostID)
+		settled, err := loadCommentDelivery(t.Context(), f.database.Pool, f.intent.PostID, f.intent.Target, number)
+		if err != nil {
+			t.Fatalf("read the attempt of the Retry in %s: %v", mode, err)
+		}
+		return settled
+	}
+	for index, mode := range []string{f.intent.Delivery, "aside"} {
+		number := index + 2
+		want = append(want, model.CommentMentionIdempotencyKey(f.intent.PostID, f.intent.Target, f.intent.Delivery, number))
+		if attempt := retry(mode, number); attempt.State != model.DeliveryStateSent || attempt.Duplicate {
+			t.Errorf("the Retry in %s = %+v, want it sent and no repeat", mode, attempt)
+		}
+	}
+	f.finish()
+	if attempt := retry(f.intent.Delivery, 4); attempt.State != model.DeliveryStateFailed || deref(attempt.Error) != errStaleFixFinding.Error() {
+		t.Errorf("the Retry after the fix = %+v, want it refused as stale", attempt)
+	}
+	var keys []string
+	for _, send := range listened.since(0) {
+		if send.path == "/v1/messages/send" {
+			keys = append(keys, send.idempotencyKey)
+		}
+	}
+	if !slices.Equal(keys, want) {
+		t.Errorf("the listener took sends under %q, want %q", keys, want)
+	}
+}
+
 func TestAFindingGoesOutOnlyWhileItsFixIsHeldAndItsBoundHasNotPassed(t *testing.T) {
 	t.Parallel()
 	const held, ended, checkedPastTheBound = "held", "ended", "held, and checked past the bound"

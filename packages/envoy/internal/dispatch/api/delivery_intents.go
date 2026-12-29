@@ -203,14 +203,31 @@ func (s *server) commitRetryIntent(
 	return committed, s.beforeDeliveryCommit(ctx, tx, committed.write)
 }
 
-// retryOrigin is what a Retry of a mention repeats of the attempts before it: the event that orders it
-// (eventID and eventSeq), and dedupeID, the key of the finding of a failed CI run, which names the fix
-// that the finding is about (commentRelay.checkFixFinding). It is "" for every other post, whose
-// attempts each go under a key of their own.
+// retryOrigin is the event that orders a Retry of a mention.
 type retryOrigin struct {
 	eventID  *int64
 	eventSeq int64
-	dedupeID string
+}
+
+// loadFindingOrigin reads the first attempt of the finding of a failed CI run that comment is: its
+// key, which names the fix that the finding is about (taskFixFindingIntentKey), and the event it
+// waited for. The key is "" for every other post.
+func loadFindingOrigin(ctx context.Context, q queryer, comment model.Comment, target string) (string, retryOrigin, error) {
+	var key string
+	var origin retryOrigin
+	if comment.Author.Kind != "system" || comment.Author.ID != "dispatch-task-workflow" {
+		return key, origin, nil
+	}
+	err := q.QueryRow(ctx, `
+		select dedupe_id, event_id, coalesce(event_seq, 0) from delivery_intents
+		where post_kind = any($1) and post_id = $2 and target = $3 and attempt = 1 and dedupe_id like $4 || '%'
+		order by created_at, id
+		limit 1
+	`, model.IntentPostKinds, comment.ID, target, taskFixFindingIntentPrefix).Scan(&key, &origin.eventID, &origin.eventSeq)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", retryOrigin{}, nil
+	}
+	return key, origin, err
 }
 
 // loadRetryOrigin reads the origin of a Retry of comment's mention of target. The event of a finding is
@@ -219,17 +236,9 @@ type retryOrigin struct {
 // answer or to a carried post; else the event of the message a carried post was; and none where the
 // log holds none of them.
 func (s *server) loadRetryOrigin(ctx context.Context, q queryer, comment model.Comment, target string) (retryOrigin, error) {
-	var origin retryOrigin
-	if comment.Author.Kind == "system" && comment.Author.ID == "dispatch-task-workflow" {
-		err := q.QueryRow(ctx, `
-			select dedupe_id, event_id, coalesce(event_seq, 0) from delivery_intents
-			where post_kind = any($1) and post_id = $2 and target = $3 and attempt = 1 and dedupe_id like $4 || '%'
-			order by created_at, id
-			limit 1
-		`, model.IntentPostKinds, comment.ID, target, taskFixFindingIntentPrefix).Scan(&origin.dedupeID, &origin.eventID, &origin.eventSeq)
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return origin, err
-		}
+	finding, origin, err := loadFindingOrigin(ctx, q, comment, target)
+	if err != nil || finding != "" {
+		return origin, err
 	}
 	created, err := s.loadCommentCreatedEvent(ctx, q, comment)
 	if err == nil {
