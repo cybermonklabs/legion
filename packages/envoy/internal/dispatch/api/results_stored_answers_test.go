@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -461,5 +462,81 @@ func TestTheBackstopReachesEachAccountBeforeItsTurnEnds(t *testing.T) {
 	}
 	if marked != turnEndsAt {
 		t.Errorf("the turn marked %d of acme's answers read again, want the %d it began to read: an answer it never reached keeps its place", marked, turnEndsAt)
+	}
+}
+
+// The backstop takes first, within each place, the accounts it took an answer of longest ago, so
+// an account a turn did not reach comes first at the next turn. Thirty accounts' answers sort before
+// zeta's, and each read of them ends with the turn's bound and stores nothing, as a read that times
+// out does (the test puts each one's answered_at back). A turn bounded at 30 reads misses zeta;
+// the next turn reads it. With 29 such accounts, the first turn reaches zeta (INFRA-3663).
+func TestTheBackstopTakesAnAccountItDidNotReachFirstAtTheNextTurn(t *testing.T) {
+	t.Parallel()
+	const turnBound = 30
+	const gadget = "9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f"
+	for _, row := range []struct {
+		slow, reachedBy int
+	}{{30, 2}, {29, 1}} {
+		t.Run(fmt.Sprintf("%d slow accounts", row.slow), func(t *testing.T) {
+			t.Parallel()
+			var slow []string
+			for index := range row.slow {
+				slow = append(slow, fmt.Sprintf("o%02d/widgets", index))
+			}
+			rig := newHeldRigInstalling(t, "BKSL", true, append(slow, "zeta/gadgets")...)
+			pool, ctx := rig.database.Pool, t.Context()
+			hold := func(repo, sha string) {
+				t.Helper()
+				if err := delivery.RecordCommitPullAnswered(ctx, pool, repo, sha, delivery.CommitPullHeldForGood, rig.stamps.Now(), false); err != nil {
+					t.Fatal(err)
+				}
+				execHeld(t, rig.database, "record a result at the answer's commit", `
+					insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, actor, created_at)
+					select issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, $2, verdict, actor, now() - interval '29 hours'
+					from check_results where commit_sha = $1 limit 1
+				`, headCommit, sha)
+			}
+			for index, repo := range slow {
+				hold(repo, fmt.Sprintf("%040x", 0xb00000+index))
+			}
+			hold("zeta/gadgets", gadget)
+			slowAnswersStay := func() {
+				t.Helper()
+				execHeld(t, rig.database, "leave the slow accounts' answers as a read that timed out leaves them",
+					`update commit_pull_reads set answered_at = now() - interval '48 hours' where repo <> 'zeta/gadgets'`)
+			}
+			slowAnswersStay()
+			execHeld(t, rig.database, "date zeta's answer after the others", `update commit_pull_reads set answered_at = now() - interval '47 hours' where repo = 'zeta/gadgets'`)
+			var mu sync.Mutex
+			var asked int
+			var end context.CancelFunc
+			rig.standIn.fake.answers(func(string, string) string {
+				mu.Lock()
+				defer mu.Unlock()
+				if asked++; asked == turnBound {
+					end()
+				}
+				return `[]`
+			})
+			reached := 0
+			for turn := 1; turn <= 3 && reached == 0; turn++ {
+				turnCtx, cancel := context.WithCancel(ctx)
+				mu.Lock()
+				asked, end = 0, cancel
+				mu.Unlock()
+				before := rig.standIn.fake.asks("zeta/gadgets")
+				rig.served.rereadStoredAnswers(turnCtx, delivery.CommitPullRereadsPerHour)
+				cancel()
+				if rig.standIn.fake.asks("zeta/gadgets") > before {
+					reached = turn
+				}
+				slowAnswersStay()
+				execHeld(t, rig.database, "end the backstop's hour", `update commit_pull_answer_rereads set released_at = released_at - interval '1 hour'`)
+				rig.stamps.Advance(delivery.CommitPullReadStaleAfter)
+			}
+			if reached == 0 || reached > row.reachedBy {
+				t.Fatalf("with %d slow accounts the backstop first asked GitHub about zeta's answer at turn %d (0: none of 3), want by turn %d: an account a turn did not reach comes first at the next", row.slow, reached, row.reachedBy)
+			}
+		})
 	}
 }
