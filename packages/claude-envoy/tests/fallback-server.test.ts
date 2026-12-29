@@ -4316,7 +4316,7 @@ describe("built binary with scripted relay", () => {
     }
     expect(exitCode).not.toBeUndefined()
     expect(subscribeCount).toBe(countBeforeSignal)
-    const fullStderr = stderr + await new Response(proc.stderr).text()
+    const fullStderr = stderr + (await new Response(proc.stderr).text())
     expect(fullStderr).not.toContain("ready")
   }, 10_000)
 })

@@ -74,7 +74,6 @@ export interface FallbackServerOptions {
     readonly connection: InboundConnection
     readonly sessionId: string
   }
-  /** Interval in ms for periodic progress ACKs on in-flight relay messages. Default 20_000. */
   readonly progressIntervalMs?: number
 }
 
