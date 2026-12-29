@@ -4,15 +4,18 @@
 # 4242424242, which no real installation has, so a census reads them apart. Run it by hand after the
 # reader deploys, once with the reader's worker stopped (nothing may show for 4242424242) and once
 # with it running. With it running, the reader's lines for this run must show what each job's
-# comment names (github_job_log_refusal, github_job_log_unread, envoy_dispatch_job_log_reads_total),
-# with refused_at the time of the job's printed line, read with `date -u` beside it.
+# comment names (github_job_log_refusal, github_job_log_unread, github_job_log_alone,
+# envoy_dispatch_job_log_reads_total), with refused_at the time of the job's printed line, read
+# with `date -u` beside it. A job with no receipt step that is read writes github_job_log_alone
+# with its result and records: no receipt confirms its log, so a census counts it apart.
 name: job-log refusal control
 on:
   workflow_dispatch:
 permissions: {}
 jobs:
   # Fails; downloaded for its failure. One github_job_log_refusal: class primary, credential
-  # installation:4242424242, identity request, request the line's ID; result refused.
+  # installation:4242424242, identity request, request the line's ID; result refused; and
+  # github_job_log_alone, records 1.
   failed-refusal:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -24,7 +27,8 @@ jobs:
           exit 1
 
   # Fails; downloaded for its failure. One github_job_log_refusal: class unclassified (a 403 that
-  # names no limit), credential unknown; result refused. That hour reads UNKNOWN.
+  # names no limit), credential unknown; result refused; github_job_log_alone, records 1. That
+  # hour reads UNKNOWN.
   failed-forbidden:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -35,7 +39,8 @@ jobs:
           exit 1
 
   # Fails; downloaded for its failure. Its only rate words are in its run step's script, which the
-  # log prints before the step's output: result clean, no github_job_log_refusal.
+  # log prints before the step's output: no github_job_log_refusal; result log_alone (no receipt
+  # step), and github_job_log_alone, records 0, so its zero is not a complete one.
   failed-script-words:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -241,7 +246,7 @@ jobs:
 
   # Fails; downloaded for its failure. Its one line ends in a bare "HTTP 403", a status shape the
   # reader reads: one github_job_log_refusal, class unclassified, credential unknown, identity
-  # line; result refused. That hour reads UNKNOWN.
+  # line; result refused; github_job_log_alone, records 1. That hour reads UNKNOWN.
   failed-bare-403:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
