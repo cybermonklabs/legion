@@ -1,0 +1,17 @@
+# nats-catchup-info-dropped: CATCHUP_STORE no longer imports $JS.API.INFO from JETSTREAM, so the server gives it its own JetStream API, which answers that JetStream is not enabled.
+# package: ./natslayout/
+# must fail: TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone
+# package: ./infra/core/
+# must fail: TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone
+# must fail: TestTheCatchupStoreReachesItsStorageThroughItsImports
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -228,7 +228,7 @@
+ 	}
+ 
+ 	info := jsAPI + "INFO"
+-	for _, account := range []string{ClickHouseAccount, RoleAccount, FanoutAccount, CatchupStoreAccount, ServingAccount, IntakeAccount} {
++	for _, account := range []string{ClickHouseAccount, RoleAccount, FanoutAccount, ServingAccount, IntakeAccount} {
+ 		b.service(JetStreamAccount, account, info, readResponse)
+ 	}
+ 

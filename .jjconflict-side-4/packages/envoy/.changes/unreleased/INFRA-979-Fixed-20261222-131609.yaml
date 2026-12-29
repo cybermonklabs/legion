@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The event store's reader roles, `legion_reader` and `legion_dispatch_reader`, now read with
+  ClickHouse's query condition cache off (`use_query_condition_cache = 0`). On ClickHouse
+  26.8.34.13 the cache can keep a block as matching no row of an outer `WHERE` above a subquery's
+  `PREWHERE` and `LIMIT`, and the same query then skips a row that a later insert made match
+  (INFRA-9398; fixed by ClickHouse#121946 in 26.12.3.7, not in 26.8). Migration
+  `20261222131609_reader_query_condition_cache`, which Dispatch applies at boot with the store's
+  other migrations, sets it on both roles and keeps their limits; it needs no grant the schema
+  login does not already hold (`ALTER ROLE` on those two roles).

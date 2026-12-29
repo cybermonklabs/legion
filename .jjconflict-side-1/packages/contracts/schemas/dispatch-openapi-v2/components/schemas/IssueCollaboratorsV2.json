@@ -1,0 +1,42 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "issue_key": {
+      "type": "string"
+    },
+    "items": {
+      "items": {
+        "$ref": "#/components/schemas/CollaboratorV2"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "legion_registry": {
+      "enum": [
+        "ok",
+        "unavailable"
+      ],
+      "type": "string"
+    },
+    "limit": {
+      "type": "integer"
+    },
+    "offset": {
+      "type": "integer"
+    },
+    "total": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "items",
+    "total",
+    "limit",
+    "offset",
+    "issue_key",
+    "legion_registry"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,3 @@
+module example.com/trailing // the module path
+
+go 1.27

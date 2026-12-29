@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  On a long controller session, the controller's re-read of open records no longer reads every
+  failed or aborted reply back from Oh My Pi's session store at each model request: where the
+  request ends on the session's branch now reads each such reply's tool calls once per process.
+time: 2026-12-21T21:50:00Z
+custom:
+  Issue: LINUX-4043

@@ -1,0 +1,13 @@
+file	status	content_type	request
+anthropic-text.sse	200	text/event-stream; charset=utf-8	requests/anthropic-text.json
+anthropic-tool-use.sse	200	text/event-stream; charset=utf-8	requests/anthropic-tool-use.json
+anthropic-thinking.sse	200	text/event-stream; charset=utf-8	requests/anthropic-thinking.json
+anthropic-web-search.json	200	application/json	requests/anthropic-web-search.json
+anthropic-tool-use-forced.json	400	application/json	requests/anthropic-tool-use-forced.json
+anthropic-error-401.json	401	application/json	requests/anthropic-text.json
+responses-function-call.sse	200	text/event-stream; charset=utf-8	requests/responses-function-call.json
+responses-reasoning-text.sse	200	text/event-stream; charset=utf-8	requests/responses-reasoning-text.json
+chat-tool-calls.sse	200	text/event-stream; charset=utf-8	requests/chat-tool-calls.json
+chat-text.sse	200	text/event-stream; charset=utf-8	requests/chat-text.json
+responses-incomplete.sse	200	text/event-stream; charset=utf-8	requests/responses-incomplete.json
+responses-cut-function-call.sse	200	text/event-stream; charset=utf-8	requests/responses-cut-function-call.json

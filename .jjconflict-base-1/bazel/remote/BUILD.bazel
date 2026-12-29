@@ -1,0 +1,29 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+platform(
+    name = "linux_x86_64",
+    constraint_values = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:linux",
+    ],
+    exec_properties = {
+        "OSFamily": "linux",
+        "arch": "x86_64",
+    },
+    visibility = ["//visibility:public"],
+)
+
+platform(
+    name = "linux_arm64",
+    constraint_values = [
+        "@platforms//cpu:aarch64",
+        "@platforms//os:linux",
+    ],
+    exec_properties = {
+        "OSFamily": "linux",
+        "arch": "arm64",
+    },
+    visibility = ["//visibility:public"],
+)
+
+all_files()

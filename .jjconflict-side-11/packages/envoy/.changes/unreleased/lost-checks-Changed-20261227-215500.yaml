@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The tests of `internal/session` fail again on faults that they had stopped catching once their fixed
+  time limits were gone: a session registry's default request wait and replica count, its cache gate, a
+  watcher that never completes its first read or does not say so, a delete that `OnChange` misses, a
+  delete marker that leaves its session in the copy, and the wait of a refused move of the
+  known-session store. No product code changes.
+time: 2026-12-27T21:55:00Z
+custom:
+    Issue: INFRA-8445

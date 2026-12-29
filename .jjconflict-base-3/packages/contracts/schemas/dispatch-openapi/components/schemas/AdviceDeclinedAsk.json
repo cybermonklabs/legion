@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "note": {
+      "type": "string"
+    },
+    "question": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "question",
+    "note"
+  ],
+  "type": "object"
+}

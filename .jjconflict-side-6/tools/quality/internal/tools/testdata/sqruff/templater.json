@@ -1,0 +1,11 @@
+{
+  "t.sql": [
+    {
+      "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } },
+      "message": "Failed to template file t.sql: Failed to template file t.sql with error SQLFluffUserError { value: \"Unknown param_style 'nosuchstyle' for templater 'placeholder'\" }",
+      "severity": "Warning",
+      "source": "sqruff",
+      "code": "TMP"
+    }
+  ]
+}

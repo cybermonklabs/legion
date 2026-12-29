@@ -1,0 +1,38 @@
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { compact, type Entry } from "./compaction";
+
+/** The fixture index: its entries, one tombstone in ten, and the memory it needs. */
+const ENTRIES = 40_000_000;
+const NEED_GIB = 64;
+
+/** This container's memory limit in GiB, from its cgroup, or undefined when it reads none. */
+function limitGiB(): number | undefined {
+  for (const file of ["/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"]) {
+    try {
+      const bytes = Number(readFileSync(file, "utf8").trim());
+      if (Number.isFinite(bytes) && bytes > 0) return bytes / 2 ** 30;
+    } catch {}
+  }
+  return undefined;
+}
+
+test("compaction of the fixture index keeps every live entry and drops each old tombstone", () => {
+  const limit = limitGiB();
+  if (limit === undefined || limit < NEED_GIB)
+    throw new Error(
+      `the fixture index needs ${NEED_GIB} GiB of memory, and this container's limit is ${limit === undefined ? "unknown" : `${limit.toFixed(1)} GiB`}`
+    );
+  const day = 24 * 60 * 60 * 1000;
+  const now = Date.UTC(2026, 10, 20);
+  const entries: Entry[] = [];
+  for (let n = 0; n < ENTRIES; n += 1)
+    entries.push(
+      n % 10 === 0
+        ? { key: `k${n}`, at: now - (n % 20) * day, tombstone: true }
+        : { key: `k${n}`, at: now - day, tombstone: false, location: `pack-${n % 97}:${n}` }
+    );
+  const compacted = compact(entries, { now });
+  expect(compacted.filter((entry) => !entry.tombstone)).toHaveLength((ENTRIES / 10) * 9);
+  expect(compacted.some((entry) => entry.tombstone && now - entry.at > 7 * day)).toBe(false);
+});

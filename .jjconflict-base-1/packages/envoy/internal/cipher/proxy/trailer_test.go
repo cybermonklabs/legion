@@ -1,0 +1,70 @@
+package proxy
+
+import (
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
+)
+
+// chunkedWithTrailer is the request the test below sends twice: a PUT whose body is chunked, whose
+// length is unknown, and which declares one trailer carrying value. net/http sends a declared
+// trailer's final value after the last chunk, so a value set here reaches the proxy after the
+// body, as a trailer does on the wire. The request names no X-Amz-Content-Sha256, so the proxy
+// reads the body to hash it (signAWS) and the trailer has reached it by the time the request is
+// about to go upstream.
+func chunkedWithTrailer(t *testing.T, name, value, body string) *http.Request {
+	t.Helper()
+	request, err := http.NewRequest(http.MethodPut, "https://"+boundHost+"/v1/upload", io.NopCloser(strings.NewReader(body)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Trailer = http.Header{name: []string{value}}
+	request.ContentLength = -1
+	request.TransferEncoding = []string{"chunked"}
+	credentials := aws.Credentials{AccessKeyID: awsKeyPlaceholder, SecretAccessKey: awsSecretPlaceholder, SessionToken: awsSessionPlaceholder}
+	if err := v4.NewSigner().SignHTTP(t.Context(), credentials, request, awsUnsignedBody, "s3", awsRegion, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Del("X-Amz-Content-Sha256")
+	return request
+}
+
+// TestAPlaceholderInATrailerIsRefusedWhereTheBodyIsRead: an upload whose body the proxy reads
+// carries its trailers to the proxy before anything goes upstream, so a placeholder in one is
+// refused 403 PLACEHOLDER_NOT_SWAPPED and the service is sent nothing - the same answer as a
+// placeholder in a header. The control, in the same run: the same upload whose trailer carries no
+// placeholder reaches the service, so the refusal is the placeholder's and not the trailer's, and
+// the trailer is no header there. The named revert: proxy-leftover-skips-trailers.
+// If this test fails because it is brittle, delete it.
+func TestAPlaceholderInATrailerIsRefusedWhereTheBodyIsRead(t *testing.T) {
+	r := newAWSRig(t, true)
+	client := r.client(awsKeyPlaceholder)
+
+	answer, body := sendAWS(t, client, chunkedWithTrailer(t, "X-Note", "carried: "+awsSessionPlaceholder, "an upload the proxy hashes"))
+	if answer.StatusCode != http.StatusForbidden || !strings.Contains(body, "placeholder") {
+		t.Fatalf("the upload carrying a placeholder in a trailer answered %d %q; want 403 naming the placeholder left after the swap", answer.StatusCode, body)
+	}
+	if lines := r.logs.refusals(); len(lines) != 1 || lines[0].fields["code"] != codePlaceholderLeft {
+		t.Fatalf("the refusal logged %v; want one line coded %s", lines, codePlaceholderLeft)
+	}
+	if seen := r.requests(); len(seen) != 0 {
+		t.Fatalf("the service was sent %d call(s) carrying a placeholder in a trailer; want none: %v", len(seen), seen)
+	}
+
+	answer, body = sendAWS(t, client, chunkedWithTrailer(t, "X-Note", "nothing of a grant", "an upload the proxy hashes"))
+	if answer.StatusCode != http.StatusOK {
+		t.Fatalf("the control upload answered %d %q; want 200, since its trailer carries no placeholder", answer.StatusCode, body)
+	}
+	seen := r.requests()
+	if len(seen) != 1 {
+		t.Fatalf("the control reached the service as %v; want one call", seen)
+	}
+	if got := seen[0].Header.Get("X-Note"); got != "" {
+		t.Errorf("the control's trailer reached the service as a header %q; a trailer is no header", got)
+	}
+}

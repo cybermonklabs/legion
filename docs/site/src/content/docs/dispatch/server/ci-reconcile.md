@@ -107,12 +107,9 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
 - GitHub answers an installation-token request that names no permission with every permission that the installation holds, so Dispatch must name the permissions in each request.
   GitHub refuses a request for a permission that the installation has lost.
 
-- A binary rollback can leave `ci_head_version`, `ci_read_version`, and the trigger of migration `20261223141033` installed.
-  Run that migration's down SQL only after every Dispatch instance runs a build that does not use the columns, with [the command for every down file](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#migration-guardrails).
-  The migration's version remains recorded, so if you ran the down SQL, run the up SQL before you upgrade again.
-  An existing verify stop outlives a rollback: it ends at its retry time, where it has one, or sooner when a new observation changes the snapshot, a guarded clear succeeds or the record expires.
+- An existing verify stop ends at its retry time, where it has one, or sooner when a new observation changes the snapshot, a guarded clear succeeds or the record expires.
 
-- With `ENVOY_CI_VERIFY=on`, deploy Dispatch before the listener and roll the listener back first: beside a Dispatch that drops claim IDs, the listener settles no head that needs a verify read.
+- With `ENVOY_CI_VERIFY=on`, deploy Dispatch before the listener: beside a Dispatch that drops claim IDs, the listener settles no head that needs a verify read.
 
 - The `records` count on the `ci reconcile pass` line includes writes that are not repairs.
 
@@ -122,3 +119,9 @@ With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can
   A start write that a shutdown cancelled could also lose the id of a row that Postgres had already committed.
   The outcome `cancelled` keeps a later reader from taking a pass that a shutdown cut short for a finished one.
   No one signal shows that a pass with no end still runs: a killed process counts as live for a while, a session that the database has not closed still holds the lease, and neither shows that a later pass has started.
+
+- A pass also records in that row what it owed before it read any head: the event time of the oldest pull request head that still needed a CI read, and the number of such heads with no event time.
+  That read has no limit, so the pass's bounded selection cannot hide the oldest head.
+  `owed_read_at` stays null where a rate limit, an unbound CI record writer or a failed read prevented the measurement, so that such a pass never reads as one that owed nothing.
+  While the legacy readers answer, `envoy_dispatch_ci_oldest_unread_head_seconds` and `envoy_dispatch_ci_unread_undated_heads` come from the newest row that has it.
+  [Missing and stale samples](/legion/dispatch/server/metrics/#missing-and-stale-samples) says when each has no sample.

@@ -102,10 +102,13 @@ envoy_images()
 built_image_loader(
     name = "smoke_image",
     image = ":smoke_image",
-    visibility = [
-        "//packages/envoy/internal/smoke:__pkg__",
-        "//scripts:__pkg__",
-    ],
+)
+
+# keep
+built_image_loader(
+    name = "dispatch_proof_image",
+    image = ":dispatch_proof_image",
+    visibility = ["//scripts:__pkg__"],
 )
 
 # keep
@@ -430,6 +433,7 @@ sh_binary(
     name = "edited_migrations_command",
     srcs = ["//bazel/sh:checkout.sh"],
     data = [
+        "//packages/envoy/internal/cipher/logindb:files_migrations_any",
         "//packages/envoy/internal/cipher/store:files_migrations_any",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
         "//packages/envoy/internal/dispatch/telemetry:files_schema_all",

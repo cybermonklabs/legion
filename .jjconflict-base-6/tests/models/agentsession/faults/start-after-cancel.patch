@@ -1,0 +1,13 @@
+# start-after-cancel: the fenced tool_started write no longer refuses a call whose turn has
+# cancel_applied, so a Run queued before the cancel starts its tool after it: refutes
+# NoStartAfterCancel.
+--- a/tests/models/agentsession/protocol.qnt
++++ b/tests/models/agentsession/protocol.qnt
+@@ -416,7 +416,6 @@
+       not(stale(cmd)),
+       records.get(c) == "none",
+       fenceOk(cmd.epoch),
+-      not(cancelled(turnOf(c))),
+       not(startedIn(c)),
+       not(finished(c)),
+     }

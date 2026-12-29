@@ -1,0 +1,38 @@
+{
+  "batches": [
+    {
+      "run": "mbb-019b0000-1-k9x0qa-p1",
+      "commit": "2222222222222222222222222222222222222222",
+      "reports": [
+        {
+          "target": "//packages/envoy/cmd/merge-bot-check:merge-bot-check_test",
+          "result": "PASSED",
+          "cached": false,
+          "external": false,
+          "cases": [{ "name": "TestStrictDecode", "status": "PASSED" }],
+          "members": [{ "number": 101, "head": "4444444444444444444444444444444444444444" }]
+        },
+        {
+          "target": "//packages/envoy/cievidence:cievidence_test",
+          "result": "FAILED",
+          "cached": false,
+          "external": false,
+          "failure": "one case failed",
+          "cases": [{ "name": "TestConclusion", "status": "FAILED" }],
+          "members": [{ "number": 101, "head": "4444444444444444444444444444444444444444" }]
+        }
+      ],
+      "selection": {
+        "commit": "2222222222222222222222222222222222222222",
+        "base": "1111111111111111111111111111111111111111",
+        "reached": ["//packages/envoy/cmd/merge-bot-check:merge-bot-check_test"],
+        "universe": [
+          "//packages/envoy/cmd/merge-bot-check:merge-bot-check_test",
+          "//packages/envoy/cievidence:cievidence_test"
+        ],
+        "not_selected": [],
+        "members": [{ "number": 101, "head": "4444444444444444444444444444444444444444" }]
+      }
+    }
+  ]
+}
