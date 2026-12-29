@@ -141,6 +141,7 @@ function sameAddress(one: string, other: string): boolean {
   return resolved(one) === resolved(other);
 }
 
+// Editor copies keep unresolved references; comment copies make their resolved paths absolute.
 function anchorLink(anchor: Element, nativePath: NativeLinkPath | undefined): string {
   const href = anchor.getAttribute("href") ?? "";
   const reference = dispatchAddress(anchor, "data-dispatch-href");

@@ -123,10 +123,10 @@ func TestAnElementThisBuildReadsButCannotCreateIsReadAndNeverCreated(t *testing.
 	}
 }
 
-// DocumentSince is the highest since among the declared elements a document holds: the schema
-// version a client needs to represent all of it. A document of version 1 elements is 1, one that
-// also holds an element the staged manifest reads from its own version is that version, and no
-// document is 0. An element the manifest does not declare has no since, and counts for nothing.
+// DocumentSince is the highest since among the declared elements the stored text needs.
+// LiveDocumentSince also counts node attributes a client needs to represent the live document.
+// A document of version 1 elements is 1, one that also holds an element the staged manifest reads
+// from its own version is that version, and no document is 0. An undeclared element counts for nothing.
 func TestDocumentSinceIsTheHighestSinceTheDocumentHolds(t *testing.T) {
 	restore, err := UseStagedBlockForTest("future", true)
 	if err != nil {
