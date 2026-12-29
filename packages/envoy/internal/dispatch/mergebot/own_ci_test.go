@@ -933,6 +933,11 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 		{name: "timeout_step_succeeded", want: ownCIUnreadFact, world: withStep(false, "Build and test", "conclusion", "success")},
 		{name: "timeout_wrong_step_conclusion", want: ownCINotReady, world: withStep(false, "Build and test", "conclusion", "cancelled")},
 		{name: "timeout_other_step_incomplete", want: ownCIUnreadFact, world: withStep(false, "Set up job", "status", "")},
+		// Exactly one step may fail. Bazel's records show a stop at the limit, but a second step
+		// also failed (a slow-test or out-of-memory check, a report collector), so CI did not pass
+		// for the stop alone; the failed step may come after or before the stopped one.
+		{name: "stopped_at_limit_then_collect_reports_failed", want: ownCINotReady, world: withStep(false, "Collect test reports", "conclusion", "failure")},
+		{name: "inventory_failed_then_stopped_at_limit", want: ownCINotReady, world: withStep(false, "Check test inventory against the comparison base", "conclusion", "failure")},
 		{name: "test_failed_summary_passed", want: ownCINotReady, world: withTestOutcomes("FAILED", "PASSED")},
 		{name: "test_passed_summary_failed", want: ownCINotReady, world: withTestOutcomes("PASSED", "FAILED")},
 		{name: "failure_before_timeout", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
