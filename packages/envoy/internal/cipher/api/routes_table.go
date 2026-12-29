@@ -1015,7 +1015,9 @@ func routes() []apiRoute {
 		// without one, or unknown for a word that this release does not know, the path's random id
 		// (link), what the session's program last said that it can run, both paths for an actor, and
 		// each change of the path, with its own from_path_ends and from_path_ended. {session} is the
-		// session's id, percent-encoded, and its capitals count.
+		// session's id, percent-encoded, and its capitals count. The read waits for a login or a change
+		// that holds the path; a wait that lasts as long as the request may, and a store that cannot be
+		// read, are 503 try_again with Retry-After.
 		{http.MethodGet, "/v1/nats/sessions/{session}/path", sessionMoveAuth((*server).readSessionPath)},
 		// Change one session's mail path for the move that the body's transfer names, from the path it
 		// expects to the one it wants. after is the link of the stored path as the move read it at its
@@ -1039,8 +1041,8 @@ func routes() []apiRoute {
 		// finished: it stores the path whatever was stored, and a transfer with a place above the
 		// session's newest one records it as that move's change. Over a stored word that this release
 		// does not know, from any and from none first store the path of the session's newest change.
-		// While that setting stands every other request that is not invalid is 503 try_again with
-		// Retry-After, and so is a store that cannot be read.
+		// While that setting stands, from any with an after is 400 invalid, and every other request that
+		// is not invalid is 503 try_again with Retry-After, and so is a store that cannot be read.
 		{http.MethodPut, "/v1/nats/sessions/{session}/path", sessionMoveAuth((*server).changeSessionPath)},
 		// List each session whose mail path changed at or after ?changed_since= (RFC 3339, by the
 		// database's clock), one page by session id, each with its path now and its newest change; one

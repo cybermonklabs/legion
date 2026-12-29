@@ -655,9 +655,11 @@ that change, as always. A new try takes a new `transfer`. After any other refusa
 
 **A late request.** The `link` is the random id of the stored path. A move reads it once, before its
 first request, and names it in `after`; its way back names the `link` that the answer to its change
-gave. If the path has another `link` by the time a request comes, the answer is `other_path`, and
-nothing changes. So a request that was held up while another move went there and back moves no session.
-The answer to a repeated request shows the `link` of the change that it repeats, never the present one.
+gave. After a new link (below), the way back names the one in the new record: a repeat of the change
+still shows the older one, and a way back with that one is refused for good. If the path has another
+`link` by the time a request comes, the answer is `other_path`, and nothing changes. So a request
+that was held up while another move went there and back moves no session. The answer to a repeated
+request shows the `link` of the change that it repeats, never the present one.
 
 **Give a session's path a new link** when the record of its move is lost and a new record is to be
 written. From then on each older request for the session is late, also one whose `transfer` nobody knows
@@ -667,7 +669,9 @@ any more. A signed-in session notices nothing, and its token stays good.
    has no link, and each request to move it is refused with `no_path`.
 2. As the operator, send `{"from": "any", "to": "<path>", "after": "<link>"}` with `PUT` to the same
    address.
-3. After a 200, write the new record with the `link` of that answer.
+3. After a 200, write the new record with the `link` of that answer. After `no_path`, go on in the same
+   way, without a `link`: the path has lapsed, so no late request can name one, and the session gets a
+   new one when it signs in again.
 4. After `other_path`, or where no answer came, go back to step 1. The request without an answer may have
    been carried out, and then the path has a `link` that nobody was told.
 

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -22,10 +23,11 @@ func (s Store) in(ctx context.Context, options pgx.TxOptions, fn func(pgx.Tx) (c
 // that ends the move is kept, and the same request gets it again whatever has changed since: a run
 // of the tool that hung before it sent its request moves no session after the move was given up.
 //
-// A request whose After is not the stored path's id is late and refused with RefusedOtherPath. So the
-// operator who gives the path a new id ends each request that is under way, also where nobody knows its
-// Transfer any more. The new id is no change: it has no place, and the path's last use, its person and
-// its programs stay. A session on Native whose row is gone has the id of its newest change.
+// A request that names in After another id than the stored path's is late and refused with
+// RefusedOtherPath. FromNone and the requests of a restore name none. So the operator who gives the path
+// a new id ends each request that is under way, also where nobody knows its Transfer any more. The new
+// id is no change: it has no place, and the path's last use, its person and its programs stay. A session
+// on Native whose row is gone has the id of its newest change.
 //
 // While a restore of the database is not finished, only the operator's two steps of it are judged,
 // FromAny and FromNone. Over a stored word that this release does not know, such a step first stores
@@ -428,9 +430,27 @@ func (s Store) storeWhereNone(ctx context.Context, tx pgx.Tx, session string) (C
 }
 
 // Read answers a session's stored path with its id, what its program can run, and each of its changes.
+//
+// It holds the session's row before it judges the row's age, as a login does. So a path that it leaves
+// out has ended, and no login that is under way keeps it with its id. All of the answer is of one moment:
+// Postgres refuses the read as a serialization failure where the row was changed while it waited, and
+// the read begins again.
 func (s Store) Read(ctx context.Context, session string) (State, error) {
+	for {
+		state, err := s.readHeld(ctx, session)
+		var refused *pgconn.PgError
+		if !errors.As(err, &refused) || refused.Code != "40001" {
+			return state, err
+		}
+	}
+}
+
+func (s Store) readHeld(ctx context.Context, session string) (State, error) {
 	var state State
-	err := s.in(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) (bool, error) {
+	err := s.in(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) (bool, error) {
+		if _, err := tx.Exec(ctx, `select 1 from `+s.table("session_paths")+` where session = $1 for share`, session); err != nil {
+			return false, fmt.Errorf("sessionpath: hold the session for the read: %w", err)
+		}
 		row, found, err := s.storedPath(ctx, tx, session, "")
 		if err != nil && !errors.Is(err, ErrUnknownPath) {
 			return false, err
