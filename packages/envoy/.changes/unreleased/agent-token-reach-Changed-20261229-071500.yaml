@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A request made with a personal token reads, changes and revokes, beside its own token, only those of
+  its person's tokens whose listed projects it all sees. So a token that does not list a private
+  project no longer learns the project's key from the list of tokens. The person's own sign-in still
+  reaches every token, and while every project is public nothing changes for a full member.
+time: 2026-12-29T07:15:00Z
+custom:
+  Issue: agent-token-reach
