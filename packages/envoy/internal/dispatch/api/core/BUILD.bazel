@@ -1,0 +1,5 @@
+# keep
+exports_files(
+    ["status_change.go"],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
+)

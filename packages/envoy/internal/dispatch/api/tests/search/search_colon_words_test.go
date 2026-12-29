@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -68,15 +68,15 @@ func TestSearchFindsAURLWrittenWithItsScheme(t *testing.T) {
 	}
 	for _, c := range cases {
 		if len(c.excluded) > 0 {
-			engine, err := api.ReadSearchEngineForTest(t.Context(), database.Pool, c.q)
+			engine, err := core.ReadSearchEngineForTest(t.Context(), database.Pool, c.q)
 			if err != nil {
 				t.Fatalf("read %q: %v", c.q, err)
 			}
-			_, candidates := search(api.SearchEngineRankedForTest(&engine), "true")
+			_, candidates := search(core.SearchEngineRankedForTest(&engine), "true")
 			for _, id := range c.excluded {
 				if !slices.Contains(candidates, id) {
 					t.Fatalf("q=%q ranks by %q, which answered %v without %s, so no condition of the query is what keeps it out",
-						c.q, api.SearchEngineRankedForTest(&engine), candidates, names[id])
+						c.q, core.SearchEngineRankedForTest(&engine), candidates, names[id])
 				}
 			}
 		}

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -148,7 +149,7 @@ func TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld(t *testing.T) {
 	reader := model.BrowserActor(apitest.SnapshotReader)
 	read := func(hold bool) (model.Viewer, model.Viewer) {
 		t.Helper()
-		ctx := api.WithRequestViewerForTest(context.Background(), reader)
+		ctx := core.WithRequestViewerForTest(context.Background(), reader)
 		gate, err := api.ServerRequestViewerForTest(rig.Served, ctx)
 		if err != nil {
 			t.Fatalf("the gate's read of %s: %v", apitest.SnapshotReader, err)
@@ -156,11 +157,11 @@ func TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld(t *testing.T) {
 		if hold {
 			api.HoldListedProjectForTest(ctx, gate, apitest.PrivateTestProject)
 		}
-		ctx, own, err := api.SnapshotViewerOfForTest(ctx, rig.Database.Pool)
+		ctx, own, err := core.SnapshotViewerOfForTest(ctx, rig.Database.Pool)
 		if err != nil {
 			t.Fatalf("the snapshot's read of %s: %v", apitest.SnapshotReader, err)
 		}
-		held, carried := api.ViewerFromForTest(ctx)
+		held, carried := core.ViewerFromForTest(ctx)
 		if !carried {
 			t.Fatalf("the context the snapshot's read answers carries no read")
 		}
@@ -177,14 +178,14 @@ func TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld(t *testing.T) {
 		t.Errorf("control: a request that holds no project reads %v after the snapshot's read, want no %s", unheld.Sees, apitest.PrivateTestProject)
 	}
 	stands := model.Viewer{Sees: []string{apitest.BrokerTestProject}, AnyPrivate: true}
-	if _, viewer, err := api.SnapshotViewerOfForTest(api.WithHeldViewerForTest(context.Background(), stands), nil); err != nil || !slices.Equal(viewer.Sees, stands.Sees) {
+	if _, viewer, err := core.SnapshotViewerOfForTest(core.WithHeldViewerForTest(context.Background(), stands), nil); err != nil || !slices.Equal(viewer.Sees, stands.Sees) {
 		t.Errorf("a held viewer answers %v, %v, want %v as it stands, read on nothing", viewer.Sees, err, stands.Sees)
 	}
-	if _, _, err := api.SnapshotViewerOfForTest(context.Background(), rig.Database.Pool); !errors.Is(err, api.ErrNoRequestViewerForTest) {
-		t.Errorf("a context that carries no read answers %v, want %v", err, api.ErrNoRequestViewerForTest)
+	if _, _, err := core.SnapshotViewerOfForTest(context.Background(), rig.Database.Pool); !errors.Is(err, core.ErrNoRequestViewerForTest) {
+		t.Errorf("a context that carries no read answers %v, want %v", err, core.ErrNoRequestViewerForTest)
 	}
-	mismatched := api.WithRequestViewerForTest(api.WithRequestViewerForTest(context.Background(), reader), model.BrowserActor(apitest.BrokerTestPerson))
-	if _, _, err := api.SnapshotViewerOfForTest(mismatched, rig.Database.Pool); !errors.Is(err, api.ErrViewerCallerMismatchForTest) {
-		t.Errorf("a carried read that failed answers %v, want %v", err, api.ErrViewerCallerMismatchForTest)
+	mismatched := core.WithRequestViewerForTest(core.WithRequestViewerForTest(context.Background(), reader), model.BrowserActor(apitest.BrokerTestPerson))
+	if _, _, err := core.SnapshotViewerOfForTest(mismatched, rig.Database.Pool); !errors.Is(err, core.ErrViewerCallerMismatchForTest) {
+		t.Errorf("a carried read that failed answers %v, want %v", err, core.ErrViewerCallerMismatchForTest)
 	}
 }

@@ -4,13 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math"
+
 	"net/http"
 	"time"
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -18,61 +18,38 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-const (
-	myAnswersDefaultLimit = 50
-	myAnswersMaxLimit     = 200
-)
-
-func parseMyAnswersPage(r *http.Request) (limit, offset int, err error) {
-	query := r.URL.Query()
-	limit = myAnswersDefaultLimit
-	if value, present, valid := parseQueryInt(query, "limit", 1, myAnswersMaxLimit); present {
-		if !valid {
-			return 0, 0, errorf(apicode.InvalidQuery, "limit must be one integer from 1 to %d", myAnswersMaxLimit)
-		}
-		limit = value
-	}
-	if value, present, valid := parseQueryInt(query, "offset", 0, math.MaxInt); present {
-		if !valid {
-			return 0, 0, errorf(apicode.InvalidQuery, "offset must be one non-negative integer")
-		}
-		offset = value
-	}
-	return limit, offset, nil
-}
-
 func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
-	caller, ok := s.actingPerson(w, r)
+	caller, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
-	limit, offset, err := parseMyAnswersPage(r)
+	limit, offset, err := core.ParseMyAnswersPage(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	filters, err := parseHistoryFilters(r)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	response, err := s.readMyAnswers(r, caller, limit, offset, filters)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, response)
+	core.WriteJSON(w, http.StatusOK, response)
 }
 
-var myAnswerScopeColumns = askReaderScopeColumn(4) + `,
+var myAnswerScopeColumns = core.AskReaderScopeColumn(4) + `,
 		       case when m.reply_id is not null then ` + refs.ScopeColumn("comment", "m.reply_id", "$4") + ` end`
 
 func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offset int, filters historyFilters) (displaymodel.MyAnswersResponse, error) {
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset, refs.VisibilityArg(caller)}
 	where := filters.where(&args, "coalesce(i.project_key, ar.project_key)", "coalesce(a.issue_key, ar.issue_key)", "m.act", "m.at")
-	rows, err := s.deps.Store.Pool.Query(r.Context(), `
+	rows, err := s.Deps.Store.Pool.Query(r.Context(), `
 		with answered as (
-		`+answerEventsQuery(`e.created_at as at, 'answer' as kind, e.payload->>'id' as ask_id,
+		`+core.AnswerEventsQuery(`e.created_at as at, 'answer' as kind, e.payload->>'id' as ask_id,
 		       e.payload->'answer' as answer, null::uuid as reply_id, null::text as body, e.id as event_id,
 		       null::timestamptz as reply_edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by,
 		       coalesce(nullif(e.actor->'act', 'null'::jsonb), e.payload->'answer'->'act') as act`, `events e`,
@@ -101,7 +78,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 	}
 	defer rows.Close()
 
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
 	response := displaymodel.MyAnswersResponse{Rows: []displaymodel.MyAnswerRow{}, Limit: limit, Offset: offset}
 	unscoped := map[int]string{}
 	for rows.Next() {
@@ -151,7 +128,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 		); err != nil {
 			return displaymodel.MyAnswersResponse{}, fmt.Errorf("scan my answer: %w", err)
 		}
-		row.EditedAt = timestampPtr(editedAt)
+		row.EditedAt = core.TimestampPtr(editedAt)
 		if waitingOnPerson != nil {
 			row.WaitingOnPerson = *waitingOnPerson
 		}
@@ -195,7 +172,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 			return displaymodel.MyAnswersResponse{}, err
 		}
 		row.AskState = ask.State
-		row.Current = row.Answer != nil && answerIsCurrent(row.Answer.At, ask)
+		row.Current = row.Answer != nil && core.AnswerIsCurrent(row.Answer.At, ask)
 		response.Total = int(total)
 		response.Rows = append(response.Rows, row)
 	}
@@ -207,21 +184,17 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 	}
 	for index := range response.Rows {
 		row := &response.Rows[index]
-		reader.text(&row.QuestionTree, row.Question)
+		reader.Text(&row.QuestionTree, row.Question)
 		if row.Answer != nil {
-			reader.textOf(&row.Answer.TextTree, row.Answer.Text)
-			registerChosenLabels(reader, row.Answer)
+			reader.TextOf(&row.Answer.TextTree, row.Answer.Text)
+			core.RegisterChosenLabels(reader, row.Answer)
 		}
 		if row.Reply != nil {
-			reader.body(&row.Reply.BodyTree, row.Reply.Body)
+			reader.Body(&row.Reply.BodyTree, row.Reply.Body)
 		}
 	}
-	reader.resolve()
+	reader.Resolve()
 	return response, nil
-}
-
-func answerIsCurrent(answeredAt time.Time, ask model.Ask) bool {
-	return ask.State == asks.StateAnswered && ask.Answer != nil && ask.Answer.At.Equal(answeredAt)
 }
 
 type recordedToken struct {
@@ -258,7 +231,7 @@ func (s *server) myAnswerTokens(ctx context.Context, rows []displaymodel.MyAnswe
 	}
 	held := map[string][]string{}
 	if len(ids) > 0 {
-		tokens, err := s.deps.Store.Pool.Query(ctx, `select id::text, scopes from agent_tokens where id = any($1::uuid[])`, ids)
+		tokens, err := s.Deps.Store.Pool.Query(ctx, `select id::text, scopes from agent_tokens where id = any($1::uuid[])`, ids)
 		if err != nil {
 			return fmt.Errorf("read the scopes of the tokens my answers were made through: %w", err)
 		}

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -48,7 +49,7 @@ func TestTheAskListOfASourceAnswersItsQuestionMap(t *testing.T) {
 	if v1.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/references/questions: %d %s", v1.Code, v1.Body.String())
 	}
-	map1 := apitest.DecodeBody[api.ReferenceQuestionsForTest](t, v1)
+	map1 := apitest.DecodeBody[core.ReferenceQuestionsForTest](t, v1)
 	var want []questionRow
 	for _, question := range map1.Questions {
 		want = append(want, questionRow{question.BlockID, question.Ask, question.Reference})

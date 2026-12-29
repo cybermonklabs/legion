@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -32,25 +33,25 @@ import (
 type HubRig struct {
 	Handler  http.Handler
 	Database *store.Store
-	Deps     api.Deps
-	Hub      *api.DeliveryHubForTest
-	Relay    *api.EventStreamRelayForTest
+	Deps     core.Deps
+	Hub      *core.DeliveryHubForTest
+	Relay    *core.EventStreamRelayForTest
 	hubStore *store.Store
 	Clock    *FakeHubClock
 
 	mu    sync.Mutex
-	notes []api.DeliveryHubNoteForTest
+	notes []core.DeliveryHubNoteForTest
 	noted chan struct{}
 	Stop  func()
 }
 
-func NewHubRig(t *testing.T, configure func(*api.DeliveryHubForTest)) *HubRig {
+func NewHubRig(t *testing.T, configure func(*core.DeliveryHubForTest)) *HubRig {
 	t.Helper()
 	handler, database, deps := NewTestServer(t, TestServerOptions{})
 	return HubOn(t, handler, database, deps, newNoonHubClock(), configure)
 }
 
-func NewStillHubRig(t *testing.T, configure func(*api.DeliveryHubForTest)) *HubRig {
+func NewStillHubRig(t *testing.T, configure func(*core.DeliveryHubForTest)) *HubRig {
 	t.Helper()
 	handler, database, deps := NewTestServer(t, TestServerOptions{})
 	return HubOn(t, handler, database, deps, NewStillHubClock(), configure)
@@ -64,7 +65,7 @@ type FakeHubClock struct {
 	beforeArm func() bool
 }
 
-func noonToday() time.Time { return api.NextUTCMidnightForTest(time.Now()).Add(-12 * time.Hour) }
+func noonToday() time.Time { return core.NextUTCMidnightForTest(time.Now()).Add(-12 * time.Hour) }
 
 func newNoonHubClock() *FakeHubClock {
 	offset := time.Until(noonToday())
@@ -90,7 +91,7 @@ func (c *FakeHubClock) Now() time.Time {
 
 func (c *FakeHubClock) StandsStill() bool { return c.Fake != nil }
 
-func (c *FakeHubClock) At(at time.Time, f func()) api.HubTimerForTest {
+func (c *FakeHubClock) At(at time.Time, f func()) core.HubTimerForTest {
 	c.hookMu.Lock()
 	hook := c.beforeArm
 	c.hookMu.Unlock()
@@ -133,12 +134,12 @@ func (c *FakeHubClock) AwaitArmedAt(t *testing.T, what string, at time.Time) []t
 	return c.Fake.AwaitArmedAt(t, what, at)
 }
 
-func HubOn(t *testing.T, handler http.Handler, database *store.Store, deps api.Deps, clock *FakeHubClock, configure func(*api.DeliveryHubForTest)) *HubRig {
+func HubOn(t *testing.T, handler http.Handler, database *store.Store, deps core.Deps, clock *FakeHubClock, configure func(*core.DeliveryHubForTest)) *HubRig {
 	t.Helper()
 	return HubOnStore(t, handler, database, deps, deps.Store, clock, configure)
 }
 
-func HubOnStore(t *testing.T, handler http.Handler, database *store.Store, deps api.Deps, hubStore *store.Store, clock *FakeHubClock, configure func(*api.DeliveryHubForTest)) *HubRig {
+func HubOnStore(t *testing.T, handler http.Handler, database *store.Store, deps core.Deps, hubStore *store.Store, clock *FakeHubClock, configure func(*core.DeliveryHubForTest)) *HubRig {
 	t.Helper()
 	rig := &HubRig{Handler: handler, Database: database, Deps: deps, hubStore: hubStore, Clock: clock}
 	lifetime, cancel := context.WithCancel(context.Background())
@@ -156,15 +157,15 @@ func HubOnStore(t *testing.T, handler http.Handler, database *store.Store, deps 
 	}
 	rig.Stop = func() {
 		cancel()
-		testwait.Returns(t, "the hub's goroutines (each generation's listener, intake, worker and feed subscribe) to return once its lifetime ended", api.DeliveryHubWaitFuncForTest(rig.Hub))
-		testwait.Returns(t, "the relay's goroutines (each generation's listener and run) to return once its lifetime ended", api.EventStreamRelayWaitFuncForTest(rig.Relay))
+		testwait.Returns(t, "the hub's goroutines (each generation's listener, intake, worker and feed subscribe) to return once its lifetime ended", core.DeliveryHubWaitFuncForTest(rig.Hub))
+		testwait.Returns(t, "the relay's goroutines (each generation's listener and run) to return once its lifetime ended", core.EventStreamRelayWaitFuncForTest(rig.Relay))
 	}
 	testcleanup.Add(t, rig.Stop)
 	return rig
 }
 
 func (r *HubRig) observeHub() {
-	(*api.DeliveryHubObserveForTest(r.Hub)) = func(note api.DeliveryHubNoteForTest) {
+	(*core.DeliveryHubObserveForTest(r.Hub)) = func(note core.DeliveryHubNoteForTest) {
 		r.mu.Lock()
 		r.notes = append(r.notes, note)
 		if r.noted != nil {
@@ -178,9 +179,9 @@ func (r *HubRig) observeHub() {
 func (r *HubRig) HubAcquires() int64 { return r.hubStore.Pool.Stat().AcquireCount() }
 
 func (r *HubRig) ChangeCursor() int64 {
-	api.DeliveryHubMuForTest(r.Hub).Lock()
-	defer api.DeliveryHubMuForTest(r.Hub).Unlock()
-	return api.HubGenerationChangeForTest(api.DeliveryHubGenerationForTest(r.Hub)).Seq
+	core.DeliveryHubMuForTest(r.Hub).Lock()
+	defer core.DeliveryHubMuForTest(r.Hub).Unlock()
+	return core.HubGenerationChangeForTest(core.DeliveryHubGenerationForTest(r.Hub)).Seq
 }
 
 func (r *HubRig) Settle(t *testing.T) {
@@ -206,7 +207,7 @@ func (r *HubRig) WaitChangeCursor(t *testing.T, latest int64) {
 func (r *HubRig) PassQuiet(t *testing.T) {
 	t.Helper()
 	r.Settle(t)
-	r.Clock.Advance(api.ViewQuietForTest)
+	r.Clock.Advance(core.ViewQuietForTest)
 }
 
 func (r *HubRig) SettlePastQuiet(t *testing.T) {
@@ -231,40 +232,40 @@ func (r *HubRig) waitNothingOwed(t *testing.T, latest int64) {
 	t.Helper()
 	owed := func() (int64, []string) {
 		now, still := r.Clock.Now(), r.Clock.StandsStill()
-		api.DeliveryHubMuForTest(r.Hub).Lock()
-		defer api.DeliveryHubMuForTest(r.Hub).Unlock()
-		generation := api.DeliveryHubGenerationForTest(r.Hub)
+		core.DeliveryHubMuForTest(r.Hub).Lock()
+		defer core.DeliveryHubMuForTest(r.Hub).Unlock()
+		generation := core.DeliveryHubGenerationForTest(r.Hub)
 		var busy []string
-		for key, view := range api.HubGenerationViewsForTest(generation) {
+		for key, view := range core.HubGenerationViewsForTest(generation) {
 			if what := viewOwes(view, now, still); what != "" {
 				busy = append(busy, key+"("+what+")")
 			}
 		}
 		slices.Sort(busy)
-		return api.HubGenerationChangeForTest(generation).Seq, busy
+		return core.HubGenerationChangeForTest(generation).Seq, busy
 	}
 	testwait.Until(t, fmt.Sprintf("the hub to owe nothing for the delivery changes through %d (what it still owed)", latest), func() (string, bool) {
 		intake := r.IntakeOwes()
-		api.DeliveryHubCatchUpNowForTest(r.Hub)
+		core.DeliveryHubCatchUpNowForTest(r.Hub)
 		changeSeq, busy := owed()
 		return fmt.Sprintf("change cursor %d of %d, views owing work %v, the intake owes %q", changeSeq, latest, busy, intake),
 			intake == "" && changeSeq >= latest && len(busy) == 0
 	})
 }
 
-func viewOwes(view *api.DeliveryViewForTest, now time.Time, still bool) string {
-	if api.DeliveryViewComputingForTest(view) {
+func viewOwes(view *core.DeliveryViewForTest, now time.Time, still bool) string {
+	if core.DeliveryViewComputingForTest(view) {
 		return "computing"
 	}
-	at, _, due := api.DeliveryViewDueAtForTest(view)
+	at, _, due := core.DeliveryViewDueAtForTest(view)
 	switch {
 	case !due:
 		return ""
-	case api.DeliveryViewDirtyForTest(view) && !still:
+	case core.DeliveryViewDirtyForTest(view) && !still:
 		return "dirty"
 	case at.After(now):
 		return ""
-	case api.DeliveryViewDirtyForTest(view):
+	case core.DeliveryViewDirtyForTest(view):
 		return "dirty and due"
 	}
 	return "its answer's expiry reached"
@@ -276,12 +277,12 @@ func (r *HubRig) RequireNothingSent(t *testing.T, conn *FakeLiveConn, after stri
 	conn.Empty(t, after)
 }
 
-func (r *HubRig) WaitFreshnessHeard(t *testing.T, what string, matches func(api.DeliveryFreshnessHeardForTest) bool) {
+func (r *HubRig) WaitFreshnessHeard(t *testing.T, what string, matches func(core.DeliveryFreshnessHeardForTest) bool) {
 	t.Helper()
 	testwait.Until(t, what, func() (apitest.DeliveryFreshnessSnapshot, bool) {
-		api.DeliveryHubMuForTest(r.Hub).Lock()
-		defer api.DeliveryHubMuForTest(r.Hub).Unlock()
-		heard := api.HubGenerationFreshForTest(api.DeliveryHubGenerationForTest(r.Hub))
+		core.DeliveryHubMuForTest(r.Hub).Lock()
+		defer core.DeliveryHubMuForTest(r.Hub).Unlock()
+		heard := core.HubGenerationFreshForTest(core.DeliveryHubGenerationForTest(r.Hub))
 		if matches(heard) {
 			return apitest.DeliveryFreshnessSnapshot{}, true
 		}
@@ -289,31 +290,31 @@ func (r *HubRig) WaitFreshnessHeard(t *testing.T, what string, matches func(api.
 	})
 }
 
-func snapshotFreshness(heard api.DeliveryFreshnessHeardForTest) apitest.DeliveryFreshnessSnapshot {
-	snapshot := apitest.DeliveryFreshnessSnapshot{LastEventAt: "<nil>", LastReconcileAt: "<nil>", LastError: "<nil>", Unfetchable: api.DeliveryFreshnessHeardUnfetchableForTest(&heard)}
-	if api.DeliveryFreshnessHeardLastEventAtForTest(&heard) != nil {
-		snapshot.LastEventAt = api.DeliveryFreshnessHeardLastEventAtForTest(&heard).String()
+func snapshotFreshness(heard core.DeliveryFreshnessHeardForTest) apitest.DeliveryFreshnessSnapshot {
+	snapshot := apitest.DeliveryFreshnessSnapshot{LastEventAt: "<nil>", LastReconcileAt: "<nil>", LastError: "<nil>", Unfetchable: core.DeliveryFreshnessHeardUnfetchableForTest(&heard)}
+	if core.DeliveryFreshnessHeardLastEventAtForTest(&heard) != nil {
+		snapshot.LastEventAt = core.DeliveryFreshnessHeardLastEventAtForTest(&heard).String()
 	}
-	if api.DeliveryFreshnessHeardLastReconcileAtForTest(&heard) != nil {
-		snapshot.LastReconcileAt = api.DeliveryFreshnessHeardLastReconcileAtForTest(&heard).String()
+	if core.DeliveryFreshnessHeardLastReconcileAtForTest(&heard) != nil {
+		snapshot.LastReconcileAt = core.DeliveryFreshnessHeardLastReconcileAtForTest(&heard).String()
 	}
-	if api.DeliveryFreshnessHeardLastErrorForTest(&heard) != nil {
-		snapshot.LastError = *api.DeliveryFreshnessHeardLastErrorForTest(&heard)
+	if core.DeliveryFreshnessHeardLastErrorForTest(&heard) != nil {
+		snapshot.LastError = *core.DeliveryFreshnessHeardLastErrorForTest(&heard)
 	}
 	return snapshot
 }
 
 func (r *HubRig) IntakeOwes() string {
-	api.DeliveryHubMuForTest(r.Hub).Lock()
-	generation := api.DeliveryHubGenerationForTest(r.Hub)
-	api.DeliveryHubMuForTest(r.Hub).Unlock()
-	seeded := func(note api.DeliveryHubNoteForTest) bool {
-		return api.DeliveryHubNoteWhatForTest(&note) == "events seeded"
+	core.DeliveryHubMuForTest(r.Hub).Lock()
+	generation := core.DeliveryHubGenerationForTest(r.Hub)
+	core.DeliveryHubMuForTest(r.Hub).Unlock()
+	seeded := func(note core.DeliveryHubNoteForTest) bool {
+		return core.DeliveryHubNoteWhatForTest(&note) == "events seeded"
 	}
 	switch {
-	case len(api.HubGenerationWakeChangesForTest(generation)) > 0:
+	case len(core.HubGenerationWakeChangesForTest(generation)) > 0:
 		return "a catch-up of the change log"
-	case len(api.HubGenerationConnectedForTest(generation)) > 0:
+	case len(core.HubGenerationConnectedForTest(generation)) > 0:
 		return "the catch-up a connected listener is owed"
 	case r.Count(0, seeded) == 0:
 		return "the relay's feed, whose apply marks every view dirty"
@@ -326,8 +327,8 @@ func (r *HubRig) eventsThrough() int64 {
 	defer r.mu.Unlock()
 	var highest int64
 	for _, note := range r.notes {
-		if api.DeliveryHubNoteWhatForTest(&note) == "events seeded" || api.DeliveryHubNoteWhatForTest(&note) == "event" {
-			highest = max(highest, api.DeliveryHubNoteEventIDForTest(&note))
+		if core.DeliveryHubNoteWhatForTest(&note) == "events seeded" || core.DeliveryHubNoteWhatForTest(&note) == "event" {
+			highest = max(highest, core.DeliveryHubNoteEventIDForTest(&note))
 		}
 	}
 	return highest
@@ -338,8 +339,8 @@ func (r *HubRig) EventsApplied(since int) []int64 {
 	defer r.mu.Unlock()
 	var applied []int64
 	for _, note := range r.notes[since:] {
-		if api.DeliveryHubNoteWhatForTest(&note) == "event" {
-			applied = append(applied, api.DeliveryHubNoteEventIDForTest(&note))
+		if core.DeliveryHubNoteWhatForTest(&note) == "event" {
+			applied = append(applied, core.DeliveryHubNoteEventIDForTest(&note))
 		}
 	}
 	return applied
@@ -357,9 +358,9 @@ func (r *HubRig) WaitForEventCursor(t *testing.T, want int64, what string) {
 }
 
 func (r *HubRig) IsP0(key string) bool {
-	api.DeliveryHubMuForTest(r.Hub).Lock()
-	defer api.DeliveryHubMuForTest(r.Hub).Unlock()
-	_, p0 := api.HubGenerationP0ForTest(api.DeliveryHubGenerationForTest(r.Hub))[key]
+	core.DeliveryHubMuForTest(r.Hub).Lock()
+	defer core.DeliveryHubMuForTest(r.Hub).Unlock()
+	_, p0 := core.HubGenerationP0ForTest(core.DeliveryHubGenerationForTest(r.Hub))[key]
 	return p0
 }
 
@@ -369,7 +370,7 @@ func (r *HubRig) Mark() int {
 	return len(r.notes)
 }
 
-func (r *HubRig) Count(since int, match func(api.DeliveryHubNoteForTest) bool) int {
+func (r *HubRig) Count(since int, match func(core.DeliveryHubNoteForTest) bool) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	n := 0
@@ -381,7 +382,7 @@ func (r *HubRig) Count(since int, match func(api.DeliveryHubNoteForTest) bool) i
 	return n
 }
 
-func (r *HubRig) WaitFor(t *testing.T, since int, what string, match func(api.DeliveryHubNoteForTest) bool) {
+func (r *HubRig) WaitFor(t *testing.T, since int, what string, match func(core.DeliveryHubNoteForTest) bool) {
 	t.Helper()
 	testwait.UntilChanged(t, what+" (a note of the hub's)", func() (string, bool, <-chan struct{}) {
 		r.mu.Lock()
@@ -398,24 +399,24 @@ func (r *HubRig) WaitFor(t *testing.T, since int, what string, match func(api.De
 	})
 }
 
-func notesSince(notes []api.DeliveryHubNoteForTest) string {
+func notesSince(notes []core.DeliveryHubNoteForTest) string {
 	const shown = 12
 	from := max(0, len(notes)-shown)
 	described := make([]string, 0, len(notes)-from)
 	for _, note := range notes[from:] {
-		described = append(described, fmt.Sprintf("%q view=%q cause=%q", api.DeliveryHubNoteWhatForTest(&note), api.DeliveryHubNoteViewForTest(&note), api.DeliveryHubNoteCauseForTest(&note)))
+		described = append(described, fmt.Sprintf("%q view=%q cause=%q", core.DeliveryHubNoteWhatForTest(&note), core.DeliveryHubNoteViewForTest(&note), core.DeliveryHubNoteCauseForTest(&note)))
 	}
 	return fmt.Sprintf("%d notes since the mark, none matching; the last %d: %s", len(notes), len(described), strings.Join(described, "; "))
 }
 
-func (r *HubRig) WaitForEvent(t *testing.T, since int, what string, match func(api.DeliveryHubNoteForTest) bool) {
+func (r *HubRig) WaitForEvent(t *testing.T, since int, what string, match func(core.DeliveryHubNoteForTest) bool) {
 	t.Helper()
 	horizontest.PollInProcess(t, what, r.Database, func() bool { return r.Count(since, match) > 0 })
 }
 
-func RecomputeBegin(cause string) func(api.DeliveryHubNoteForTest) bool {
-	return func(note api.DeliveryHubNoteForTest) bool {
-		return api.DeliveryHubNoteWhatForTest(&note) == "recompute begin" && (cause == "" || api.DeliveryHubNoteCauseForTest(&note) == cause)
+func RecomputeBegin(cause string) func(core.DeliveryHubNoteForTest) bool {
+	return func(note core.DeliveryHubNoteForTest) bool {
+		return core.DeliveryHubNoteWhatForTest(&note) == "recompute begin" && (cause == "" || core.DeliveryHubNoteCauseForTest(&note) == cause)
 	}
 }
 
@@ -458,10 +459,10 @@ func (c *FakeLiveConn) Empty(t *testing.T, after string) {
 	}
 }
 
-func (c *FakeLiveConn) Snapshot(t *testing.T, sub string) api.DeliveryLiveSnapshot {
+func (c *FakeLiveConn) Snapshot(t *testing.T, sub string) core.DeliveryLiveSnapshot {
 	t.Helper()
 	frame := c.Next(t, "the snapshot of "+sub)
-	snapshot, ok := frame.(api.DeliveryLiveSnapshot)
+	snapshot, ok := frame.(core.DeliveryLiveSnapshot)
 	if !ok || snapshot.Sub != sub {
 		raw, _ := json.Marshal(frame)
 		t.Fatalf("frame = %s, want the snapshot of %s", raw, sub)
@@ -469,16 +470,16 @@ func (c *FakeLiveConn) Snapshot(t *testing.T, sub string) api.DeliveryLiveSnapsh
 	return snapshot
 }
 
-func (c *FakeLiveConn) Delta(t *testing.T, sub string) api.DeliveryLiveDelta {
+func (c *FakeLiveConn) Delta(t *testing.T, sub string) core.DeliveryLiveDelta {
 	t.Helper()
 	delta, _ := c.DeltaSent(t, sub)
 	return delta
 }
 
-func (c *FakeLiveConn) DeltaSent(t *testing.T, sub string) (api.DeliveryLiveDelta, time.Time) {
+func (c *FakeLiveConn) DeltaSent(t *testing.T, sub string) (core.DeliveryLiveDelta, time.Time) {
 	t.Helper()
 	sent := testwait.Receive(t, "a delta of "+sub, c.Frames)
-	delta, ok := sent.Frame.(api.DeliveryLiveDelta)
+	delta, ok := sent.Frame.(core.DeliveryLiveDelta)
 	if !ok || delta.Sub != sub {
 		raw, _ := json.Marshal(sent.Frame)
 		t.Fatalf("frame = %s, want a delta of %s", raw, sub)
@@ -486,10 +487,10 @@ func (c *FakeLiveConn) DeltaSent(t *testing.T, sub string) (api.DeliveryLiveDelt
 	return delta, sent.At
 }
 
-func (c *FakeLiveConn) EventDelta(t *testing.T, database *store.Store, sub string) api.DeliveryLiveDelta {
+func (c *FakeLiveConn) EventDelta(t *testing.T, database *store.Store, sub string) core.DeliveryLiveDelta {
 	t.Helper()
 	frame := c.EventNext(t, database, "a delta of "+sub)
-	delta, ok := frame.(api.DeliveryLiveDelta)
+	delta, ok := frame.(core.DeliveryLiveDelta)
 	if !ok || delta.Sub != sub {
 		raw, _ := json.Marshal(frame)
 		t.Fatalf("frame = %s, want a delta of %s", raw, sub)
@@ -497,10 +498,10 @@ func (c *FakeLiveConn) EventDelta(t *testing.T, database *store.Store, sub strin
 	return delta
 }
 
-func (c *FakeLiveConn) Refusal(t *testing.T, sub, code string) api.LiveError {
+func (c *FakeLiveConn) Refusal(t *testing.T, sub, code string) core.LiveError {
 	t.Helper()
 	frame := c.Next(t, code+" for "+sub)
-	refusal, ok := frame.(api.LiveError)
+	refusal, ok := frame.(core.LiveError)
 	if !ok || refusal.Sub != sub || refusal.Code != code {
 		raw, _ := json.Marshal(frame)
 		t.Fatalf("frame = %s, want %s for %s", raw, code, sub)
@@ -508,12 +509,12 @@ func (c *FakeLiveConn) Refusal(t *testing.T, sub, code string) api.LiveError {
 	return refusal
 }
 
-func (c *FakeLiveConn) FirstSnapshots(t *testing.T, subs ...string) map[string]api.DeliveryLiveSnapshot {
+func (c *FakeLiveConn) FirstSnapshots(t *testing.T, subs ...string) map[string]core.DeliveryLiveSnapshot {
 	t.Helper()
-	snapshots := map[string]api.DeliveryLiveSnapshot{}
+	snapshots := map[string]core.DeliveryLiveSnapshot{}
 	for len(snapshots) < len(subs) {
 		frame := c.Next(t, "each view's snapshot")
-		snapshot, ok := frame.(api.DeliveryLiveSnapshot)
+		snapshot, ok := frame.(core.DeliveryLiveSnapshot)
 		if _, twice := snapshots[snapshot.Sub]; !ok || twice || !slices.Contains(subs, snapshot.Sub) {
 			raw, _ := json.Marshal(frame)
 			t.Fatalf("frame = %s, want the first snapshot of one of %v", raw, subs)
@@ -526,32 +527,32 @@ func (c *FakeLiveConn) FirstSnapshots(t *testing.T, subs ...string) map[string]a
 	return snapshots
 }
 
-func TimelineRange(from, to time.Time, query string) api.DeliveryLiveView {
+func TimelineRange(from, to time.Time, query string) core.DeliveryLiveView {
 	f, tt := from.Format(time.RFC3339Nano), to.Format(time.RFC3339Nano)
-	return api.DeliveryLiveView{Kind: api.DeliveryLiveTimelineForTest, Window: &api.DeliveryLiveWindow{From: &f, To: &tt}, Query: &query}
+	return core.DeliveryLiveView{Kind: core.DeliveryLiveTimelineForTest, Window: &core.DeliveryLiveWindow{From: &f, To: &tt}, Query: &query}
 }
 
-func MeasuresRange(from, to time.Time, query string) api.DeliveryLiveView {
+func MeasuresRange(from, to time.Time, query string) core.DeliveryLiveView {
 	view := TimelineRange(from, to, query)
-	view.Kind = api.DeliveryLiveMeasuresForTest
+	view.Kind = core.DeliveryLiveMeasuresForTest
 	return view
 }
 
-func PresetView(kind string, days int, query string) api.DeliveryLiveView {
-	return api.DeliveryLiveView{Kind: kind, Window: &api.DeliveryLiveWindow{Preset: &days}, Query: &query}
+func PresetView(kind string, days int, query string) core.DeliveryLiveView {
+	return core.DeliveryLiveView{Kind: kind, Window: &core.DeliveryLiveWindow{Preset: &days}, Query: &query}
 }
 
-func LivePipelineView(at *time.Time) api.DeliveryLiveView {
+func LivePipelineView(at *time.Time) core.DeliveryLiveView {
 	if at == nil {
-		return api.DeliveryLiveView{Kind: api.DeliveryLivePipelineForTest}
+		return core.DeliveryLiveView{Kind: core.DeliveryLivePipelineForTest}
 	}
 	s := at.Format(time.RFC3339Nano)
-	return api.DeliveryLiveView{Kind: api.DeliveryLivePipelineForTest, At: &s}
+	return core.DeliveryLiveView{Kind: core.DeliveryLivePipelineForTest, At: &s}
 }
 
-func SubscribeFrame(sub string, view api.DeliveryLiveView) api.DeliverySubscriptionForTest {
-	frame := api.DeliverySubscriptionForTest{Sub: sub, View: view}
-	if view.Kind == api.LegionBoardViewForTest && view.Project != nil {
+func SubscribeFrame(sub string, view core.DeliveryLiveView) core.DeliverySubscriptionForTest {
+	frame := core.DeliverySubscriptionForTest{Sub: sub, View: view}
+	if view.Kind == core.LegionBoardViewForTest && view.Project != nil {
 		frame.Visible, frame.Caller = []string{*view.Project}, model.BrowserActor("alice")
 	}
 	return frame
@@ -560,12 +561,12 @@ func SubscribeFrame(sub string, view api.DeliveryLiveView) api.DeliverySubscript
 func FreshViewBody(t *testing.T, handler http.Handler, database *store.Store, kind string, body json.RawMessage, query string) json.RawMessage {
 	t.Helper()
 	switch kind {
-	case api.LegionBoardViewForTest:
+	case core.LegionBoardViewForTest:
 		if query != "" {
 			t.Fatalf("the board's route reads its path alone, so query %q would be read by nothing", query)
 		}
 		return apitest.GetBody(t, handler, "/api/v1/projects/"+apitest.LegionBodyProject(t, body)+"/legion/board")
-	case api.LegionIssueViewForTest:
+	case core.LegionIssueViewForTest:
 		if query != "" {
 			t.Fatalf("one issue's Legion route reads its path alone, so query %q would be read by nothing", query)
 		}
@@ -576,7 +577,7 @@ func FreshViewBody(t *testing.T, handler http.Handler, database *store.Store, ki
 			t.Fatalf("read the legion_issue body's issue: %v", err)
 		}
 		return apitest.GetBody(t, handler, "/api/v1/issues/"+shape.Issue+"/legion")
-	case api.DeliveryLivePipelineForTest:
+	case core.DeliveryLivePipelineForTest:
 		if values, err := url.ParseQuery(query); err != nil || len(values) != 1 || values.Get("at") == "" {
 			t.Fatalf("a pipeline body names no at, so query must be the view's at=, not %q", query)
 		}
@@ -595,7 +596,7 @@ func FreshViewBody(t *testing.T, handler http.Handler, database *store.Store, ki
 	return ReadDeliveryBody(t, database, kind, window)
 }
 
-func RequireLandsOnRead(t *testing.T, handler http.Handler, database *store.Store, kind string, held json.RawMessage, delta api.DeliveryLiveDelta, query string) json.RawMessage {
+func RequireLandsOnRead(t *testing.T, handler http.Handler, database *store.Store, kind string, held json.RawMessage, delta core.DeliveryLiveDelta, query string) json.RawMessage {
 	t.Helper()
 	applied := ApplyLiveDelta(t, kind, held, delta)
 	want := MustEncodeLive(t, kind, FreshViewBody(t, handler, database, kind, applied, query))
@@ -605,7 +606,7 @@ func RequireLandsOnRead(t *testing.T, handler http.Handler, database *store.Stor
 	return applied
 }
 
-func ApplyLiveDelta(t *testing.T, kind string, held json.RawMessage, delta api.DeliveryLiveDelta) json.RawMessage {
+func ApplyLiveDelta(t *testing.T, kind string, held json.RawMessage, delta core.DeliveryLiveDelta) json.RawMessage {
 	t.Helper()
 	applied := LiveApply(t, MustEncodeLive(t, kind, held), delta)
 	raw, err := json.Marshal(applied.Body)
@@ -664,15 +665,15 @@ func AppendHubEvents(t *testing.T, rig *HubRig, count int, event model.Event) mo
 func (r *HubRig) WaitConnected(t *testing.T) {
 	t.Helper()
 	r.WaitFor(t, 0, "the listener's connection", ListenerConnected)
-	r.WaitForEvent(t, 0, "the hub's event feed", func(note api.DeliveryHubNoteForTest) bool {
-		return api.DeliveryHubNoteWhatForTest(&note) == "events seeded"
+	r.WaitForEvent(t, 0, "the hub's event feed", func(note core.DeliveryHubNoteForTest) bool {
+		return core.DeliveryHubNoteWhatForTest(&note) == "events seeded"
 	})
 }
 
-func (c *FakeLiveConn) Freshness(t *testing.T, what string) api.DeliveryLiveFreshness {
+func (c *FakeLiveConn) Freshness(t *testing.T, what string) core.DeliveryLiveFreshness {
 	t.Helper()
 	frame := c.Next(t, what)
-	fresh, ok := frame.(api.DeliveryLiveFreshness)
+	fresh, ok := frame.(core.DeliveryLiveFreshness)
 	if !ok {
 		raw, _ := json.Marshal(frame)
 		t.Fatalf("frame = %s, want %s", raw, what)
@@ -680,6 +681,6 @@ func (c *FakeLiveConn) Freshness(t *testing.T, what string) api.DeliveryLiveFres
 	return fresh
 }
 
-func LegionView(project string) api.DeliveryLiveView {
-	return api.DeliveryLiveView{Kind: api.LegionBoardViewForTest, Project: &project}
+func LegionView(project string) core.DeliveryLiveView {
+	return core.DeliveryLiveView{Kind: core.LegionBoardViewForTest, Project: &project}
 }

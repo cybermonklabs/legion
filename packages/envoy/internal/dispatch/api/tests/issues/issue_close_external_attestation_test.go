@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -47,7 +48,7 @@ func TestExternallyMergedWorkClosesWithItsApprovedChecks(t *testing.T) {
 			}
 			rig.SetPlan(t, tasks...)
 			f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
-			close := testserver.CloseRig{RouteTour: f.RouteTour, Project: api.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
+			close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
 			repoID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
 			pull := delivery.PullRequestHead{
 				Repo: apitest.SettlementRepo, Number: apitest.SettlementPull, HeadSHA: apitest.TaskWorkflowHead, HeadRef: "legion/work", BaseRef: "main",
@@ -146,22 +147,22 @@ func TestExternallyMergedWorkClosesWithItsApprovedChecks(t *testing.T) {
 
 			repoPath := "/repos/" + apitest.SettlementRepo
 			f.Github.Answer(http.MethodGet, fmt.Sprintf("%s/pulls/%d", repoPath, apitest.SettlementPull), func(w http.ResponseWriter, _ *http.Request) {
-				api.WriteJSON(w, http.StatusOK, apitest.AfterMergePull(f.Issue.Key, apitest.SettlementPull, apitest.TaskWorkflowHead, pull.HeadRef, "main", apitest.MergeCommit, mergedAt.Format(time.RFC3339Nano)))
+				core.WriteJSON(w, http.StatusOK, apitest.AfterMergePull(f.Issue.Key, apitest.SettlementPull, apitest.TaskWorkflowHead, pull.HeadRef, "main", apitest.MergeCommit, mergedAt.Format(time.RFC3339Nano)))
 			})
 			f.Github.Answer(http.MethodGet, repoPath+"/compare/main..."+apitest.MergeCommit, func(w http.ResponseWriter, _ *http.Request) {
-				api.WriteJSON(w, http.StatusOK, map[string]string{"status": "identical"})
+				core.WriteJSON(w, http.StatusOK, map[string]string{"status": "identical"})
 			})
 			f.Github.Answer(http.MethodGet, repoPath+"/git/ref/heads/main", func(w http.ResponseWriter, _ *http.Request) {
-				api.WriteJSON(w, http.StatusOK, map[string]any{"ref": "refs/heads/main", "object": map[string]string{"sha": apitest.MergeCommit}})
+				core.WriteJSON(w, http.StatusOK, map[string]any{"ref": "refs/heads/main", "object": map[string]string{"sha": apitest.MergeCommit}})
 			})
 			for _, commit := range []string{apitest.TaskWorkflowHead, apitest.MergeCommit} {
 				f.Github.Answer(http.MethodGet, repoPath+"/commits/"+commit, func(w http.ResponseWriter, _ *http.Request) {
-					api.WriteJSON(w, http.StatusOK, map[string]string{"sha": commit})
+					core.WriteJSON(w, http.StatusOK, map[string]string{"sha": commit})
 				})
 			}
 			for _, comparison := range []string{"main..." + apitest.TaskWorkflowHead, apitest.TaskWorkflowHead + "..." + apitest.MergeCommit} {
 				f.Github.Answer(http.MethodGet, repoPath+"/compare/"+comparison, func(w http.ResponseWriter, _ *http.Request) {
-					api.WriteJSON(w, http.StatusOK, map[string]string{"status": "diverged"})
+					core.WriteJSON(w, http.StatusOK, map[string]string{"status": "diverged"})
 				})
 			}
 			testserver.RecordAfterMerge(t, f.Handler, f.Issue.Key, smoke, "tester", "pass", apitest.MergeCommit)
@@ -207,7 +208,7 @@ func TestExternallyMergedWorkClosesWithItsApprovedChecks(t *testing.T) {
 					t.Fatalf("close blockers = %+v, want only CLOSE_CHECK_PENDING for %s", state.Blockers, integration)
 				}
 			} else {
-				testserver.WantClosed(t, answer, api.CloseOutcomeClosedForTest)
+				testserver.WantClosed(t, answer, core.CloseOutcomeClosedForTest)
 				mark := close.ClosedMark(t)
 				if mark == nil || mark.Disposition != model.IssueCloseVerified || mark.RequestID == nil || *mark.RequestID != request {
 					t.Fatalf("issue.closed mark = %+v, want verified close for %s", mark, request)

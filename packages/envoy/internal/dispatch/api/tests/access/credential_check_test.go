@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -119,7 +120,7 @@ func (p *checkPair) endSignInAsMembershipDoes(t *testing.T) {
 	}
 }
 
-func brokerChecksWhileOpen(t *testing.T, fake *clocktest.Fake, rig *testserver.DocumentSocketTokenRig, socket *api.LiveSocketForTest, first, kept time.Time, n int, check time.Duration, open func() bool, what string) {
+func brokerChecksWhileOpen(t *testing.T, fake *clocktest.Fake, rig *testserver.DocumentSocketTokenRig, socket *core.LiveSocketForTest, first, kept time.Time, n int, check time.Duration, open func() bool, what string) {
 	t.Helper()
 	at := first
 	for range n + 1 {
@@ -147,11 +148,11 @@ func brokerChecksWhileOpen(t *testing.T, fake *clocktest.Fake, rig *testserver.D
 	}
 }
 
-func registeredLiveSocket(t *testing.T, rig *testserver.DocumentSocketTokenRig) *api.LiveSocketForTest {
+func registeredLiveSocket(t *testing.T, rig *testserver.DocumentSocketTokenRig) *core.LiveSocketForTest {
 	t.Helper()
-	var socket *api.LiveSocketForTest
+	var socket *core.LiveSocketForTest
 	apitest.WaitUntil(t, "the live socket to register", func() bool {
-		all := api.LiveSocketSetAllForTest(api.ServerLiveSocketsForTest(rig.Served))
+		all := core.LiveSocketSetAllForTest(api.ServerLiveSocketsForTest(rig.Served))
 		if len(all) == 1 {
 			socket = all[0]
 			return true
@@ -161,14 +162,14 @@ func registeredLiveSocket(t *testing.T, rig *testserver.DocumentSocketTokenRig) 
 	return socket
 }
 
-func awaitSocketKeptEnd(t *testing.T, socket *api.LiveSocketForTest, until time.Time, what string) {
+func awaitSocketKeptEnd(t *testing.T, socket *core.LiveSocketForTest, until time.Time, what string) {
 	t.Helper()
-	kept, ok := api.LiveSocketCtxForTest(socket).Value(api.BrokerSocketKeptKeyForTest{}).(*api.BrokerSocketKeptForTest)
+	kept, ok := core.LiveSocketCtxForTest(socket).Value(core.BrokerSocketKeptKeyForTest{}).(*core.BrokerSocketKeptForTest)
 	if !ok {
 		t.Fatalf("%s: the socket's context carries no brokerSocketKept", what)
 	}
 	apitest.WaitUntil(t, what, func() bool {
-		return apitest.Ended(api.LiveSocketCtxForTest(socket).Done()) || api.BrokerSocketKeptGetForTest(kept).Equal(until)
+		return apitest.Ended(core.LiveSocketCtxForTest(socket).Done()) || core.BrokerSocketKeptGetForTest(kept).Equal(until)
 	})
 }
 
@@ -580,7 +581,7 @@ func TestASocketCheckJoinedToARateLimitedRequestGetsTheBrokersAnswer(t *testing.
 		t.Fatalf("the request from the emptied address: status=%d body=%s, want 429 BROKER_TOKEN_RATE_LIMITED", response.Code, response.Body.String())
 	}
 	awaitSocketKeptEnd(t, socket, keptEnd.Add(apitest.BrokerAnswerHolds()), "the socket's check to take the broker's answer once the flight it joined was refused at the bucket")
-	if apitest.Ended(api.LiveSocketCtxForTest(socket).Done()) {
+	if apitest.Ended(core.LiveSocketCtxForTest(socket).Done()) {
 		code, _ := client.CloseCode(t)
 		t.Fatalf("the socket closed with %d once the request's flight its check joined was refused at the bucket, want it open with the broker's answer", code)
 	}
@@ -596,7 +597,7 @@ func TestTheStreamHeartbeatStaysFifteenSecondsBesideAOneSecondCheck(t *testing.T
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{Clock: checks, LiveSocketClock: clocktest.Held(), LiveSocketPingClock: pings}, nil)
 	check := api.ServerDepsForTest(rig.Served).CredentialCheck
 	client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
-	firstPing := start.Add(api.DefaultStreamHeartbeatForTest)
+	firstPing := start.Add(core.DefaultStreamHeartbeatForTest)
 	pings.AwaitArmedAt(t, "the socket's first ping", firstPing)
 	testserver.SocketChecksResolve(t, rig.Served, checks, nil, start.Add(check), start.Add(16*check), check, client.Open, "the socket")
 	client.SentNothingUnread(t, "the socket across fifteen checks inside its first heartbeat")
@@ -629,12 +630,12 @@ func newPickHold(t *testing.T) *pickHold {
 	return hold
 }
 
-func (h *pickHold) beforePick(socket *api.LiveSocketForTest, takesStream bool) {
+func (h *pickHold) beforePick(socket *core.LiveSocketForTest, takesStream bool) {
 	var state pickState
 	switch {
-	case takesStream && len((*api.LiveSocketStreamForTest(socket))) == 0 && len(api.LiveSocketQueueForTest(socket)) == 0:
+	case takesStream && len((*core.LiveSocketStreamForTest(socket))) == 0 && len(core.LiveSocketQueueForTest(socket)) == 0:
 		state = pickIdle
-	case !takesStream && len((*api.LiveSocketStreamForTest(socket))) == 0 && len(api.LiveSocketQueueForTest(socket)) > 0:
+	case !takesStream && len((*core.LiveSocketStreamForTest(socket))) == 0 && len(core.LiveSocketQueueForTest(socket)) > 0:
 		state = pickTaken
 	default:
 		return
@@ -762,14 +763,14 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 	t.Parallel()
 	const check = time.Second
 
-	openSocket := func(t *testing.T, rig *testserver.DocumentSocketTokenRig, caller *testserver.BrokerCaller, token string) (*testserver.SocketClient, *api.LiveSocketForTest) {
+	openSocket := func(t *testing.T, rig *testserver.DocumentSocketTokenRig, caller *testserver.BrokerCaller, token string) (*testserver.SocketClient, *core.LiveSocketForTest) {
 		t.Helper()
 		presented := caller.Presenting(t, http.MethodGet, "/ws/live", token, nil)
 		client := testserver.OpenLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(rig.Server.URL, "http")+"/ws/live",
 			apitest.PresentedHeaders(presented)).Read()
-		var socket *api.LiveSocketForTest
+		var socket *core.LiveSocketForTest
 		apitest.WaitUntil(t, "the live socket to register", func() bool {
-			all := api.LiveSocketSetAllForTest(api.ServerLiveSocketsForTest(rig.Served))
+			all := core.LiveSocketSetAllForTest(api.ServerLiveSocketsForTest(rig.Served))
 			if len(all) == 1 {
 				socket = all[0]
 				return true
@@ -802,36 +803,36 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 
 		fake.Set(keptEnd.Add(500 * time.Millisecond))
 		writer.holdNext()
-		if !socket.Send(api.LiveRefusalForTest("inside", "INVALID_FRAME", "inside the grace second")) {
+		if !socket.Send(core.LiveRefusalForTest("inside", "INVALID_FRAME", "inside the grace second")) {
 			t.Fatal("the socket refused a frame inside the second after the kept answer ended")
 		}
-		if state := writer.WaitHeld(t); state == pickTaken || len(api.LiveSocketQueueForTest(socket)) > 0 {
+		if state := writer.WaitHeld(t); state == pickTaken || len(core.LiveSocketQueueForTest(socket)) > 0 {
 			t.Logf("the writer was held at %d before it took \"inside\", and is held again at the pick after it", state)
 			writer.holdNext()
 			writer.Release()
-			if after := writer.WaitHeld(t); after != pickIdle || len(api.LiveSocketQueueForTest(socket)) != 0 {
+			if after := writer.WaitHeld(t); after != pickIdle || len(core.LiveSocketQueueForTest(socket)) != 0 {
 				t.Fatalf("the writer was held at %d with %d frames queued, want its idle pick after \"inside\" with none queued",
-					after, len(api.LiveSocketQueueForTest(socket)))
+					after, len(core.LiveSocketQueueForTest(socket)))
 			}
 		}
 		client.Refusal(t, "inside", "INVALID_FRAME")
 
 		writer.holdNext()
-		if !socket.Send(api.LiveRefusalForTest("wake", "INVALID_FRAME", "wake before deadline")) {
+		if !socket.Send(core.LiveRefusalForTest("wake", "INVALID_FRAME", "wake before deadline")) {
 			t.Fatal("the socket refused the wake frame")
 		}
 		writer.Release()
 		client.Refusal(t, "wake", "INVALID_FRAME")
-		if state := writer.WaitHeld(t); state != pickIdle || len(api.LiveSocketQueueForTest(socket)) != 0 {
+		if state := writer.WaitHeld(t); state != pickIdle || len(core.LiveSocketQueueForTest(socket)) != 0 {
 			t.Fatalf("after \"wake\" the writer was held at %d with %d frames queued, want its idle pick with none queued",
-				state, len(api.LiveSocketQueueForTest(socket)))
+				state, len(core.LiveSocketQueueForTest(socket)))
 		}
 		fake.Set(keptEnd.Add(check))
-		testwait.Receive(t, "the socket's context to end at keptEnd + 1 s while the broker is held", api.LiveSocketCtxForTest(socket).Done())
+		testwait.Receive(t, "the socket's context to end at keptEnd + 1 s while the broker is held", core.LiveSocketCtxForTest(socket).Done())
 		if got := rig.Broker.Count() - askedAtOpen; got != 0 {
 			t.Fatalf("the slow broker stand-in had already answered %d times before the close, want 0 (still held)", got)
 		}
-		socket.Send(api.LiveRefusalForTest("late", "INVALID_FRAME", "queued after keptEnd + 1 s"))
+		socket.Send(core.LiveRefusalForTest("late", "INVALID_FRAME", "queued after keptEnd + 1 s"))
 		writer.Release()
 		if code, messages := client.CloseCode(t); code != contracts.LiveSocketMaxAgeClose || messages != 0 {
 			t.Fatalf("slow broker past 1 s closed with %d after %d frames, want %d after 0 frames",
@@ -899,7 +900,7 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		})
 
 		fake.Set(keptEnd.Add(check))
-		testwait.Receive(t, "the socket's context to end at keptEnd + 1 s while the other request's flight is held", api.LiveSocketCtxForTest(socket).Done())
+		testwait.Receive(t, "the socket's context to end at keptEnd + 1 s while the other request's flight is held", core.LiveSocketCtxForTest(socket).Done())
 		if code, messages := client.CloseCode(t); code != contracts.LiveSocketMaxAgeClose || messages != 0 {
 			t.Fatalf("joined slow flight closed with %d after %d frames, want %d after 0 frames",
 				code, messages, contracts.LiveSocketMaxAgeClose)
@@ -970,7 +971,7 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		fake.Set(renewedAt)
 		release()
 		awaitSocketKeptEnd(t, socket, nextKeptEnd, "the renewed live answer to reach the socket's check")
-		if !socket.Send(api.LiveRefusalForTest("still-open", "INVALID_FRAME", "after live renewal")) {
+		if !socket.Send(core.LiveRefusalForTest("still-open", "INVALID_FRAME", "after live renewal")) {
 			t.Fatal("the socket closed after a live answer arrived inside the second")
 		}
 		client.Refusal(t, "still-open", "INVALID_FRAME")
@@ -987,7 +988,7 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		fake.Set(nextKeptEnd)
 		testwait.Receive(t, "the second renewal introspection to reach the slow broker stand-in", started2)
 		fake.Set(nextKeptEnd.Add(check))
-		testwait.Receive(t, "the socket's context to end at the renewed kept end + 1 s while the broker is held", api.LiveSocketCtxForTest(socket).Done())
+		testwait.Receive(t, "the socket's context to end at the renewed kept end + 1 s while the broker is held", core.LiveSocketCtxForTest(socket).Done())
 		if code, messages := client.CloseCode(t); code != contracts.LiveSocketMaxAgeClose || messages != 0 {
 			t.Fatalf("second slow introspection closed with %d after %d frames, want %d after 0 frames",
 				code, messages, contracts.LiveSocketMaxAgeClose)
@@ -1051,7 +1052,7 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		}
 		client := testserver.NewSocketClient(upgrade.conn).Read()
 		socket := registeredLiveSocket(t, rig)
-		if !socket.Send(api.LiveRefusalForTest("admitted", "INVALID_FRAME", "after the held upgrade")) {
+		if !socket.Send(core.LiveRefusalForTest("admitted", "INVALID_FRAME", "after the held upgrade")) {
 			t.Fatal("the socket admitted after the held upgrade refused a frame")
 		}
 		client.Refusal(t, "admitted", "INVALID_FRAME")
@@ -1105,9 +1106,9 @@ func TestARequestJoinedToASocketChecksIntrospectionGetsTheBrokersAnswer(t *testi
 	presented := caller.Presenting(t, http.MethodGet, "/ws/live", token, nil)
 	client := testserver.OpenLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(rig.Server.URL, "http")+"/ws/live",
 		apitest.PresentedHeaders(presented)).Read()
-	var socket *api.LiveSocketForTest
+	var socket *core.LiveSocketForTest
 	apitest.WaitUntil(t, "the live socket to register", func() bool {
-		all := api.LiveSocketSetAllForTest(api.ServerLiveSocketsForTest(rig.Served))
+		all := core.LiveSocketSetAllForTest(api.ServerLiveSocketsForTest(rig.Served))
 		if len(all) == 1 {
 			socket = all[0]
 			return true
@@ -1135,7 +1136,7 @@ func TestARequestJoinedToASocketChecksIntrospectionGetsTheBrokersAnswer(t *testi
 	})
 
 	fake.Set(keptEnd.Add(check))
-	testwait.Receive(t, "the socket's context to end at the kept answer's end + 1 s while the broker is held", api.LiveSocketCtxForTest(socket).Done())
+	testwait.Receive(t, "the socket's context to end at the kept answer's end + 1 s while the broker is held", core.LiveSocketCtxForTest(socket).Done())
 	if code, messages := client.CloseCode(t); code != contracts.LiveSocketMaxAgeClose || messages != 0 {
 		t.Fatalf("the socket closed with %d after %d frames, want %d after 0 frames", code, messages, contracts.LiveSocketMaxAgeClose)
 	}
@@ -1212,8 +1213,8 @@ func TestABrokerSocketWhoseKeptAnswerEndsDuringACheckIsCheckedAtOnceOnce(t *test
 	fake.Set(kept)
 	release()
 	awaitSocketKeptEnd(t, socket, kept.Add(apitest.BrokerAnswerHolds()), "the check at the kept end to take the broker's fresh answer")
-	if apitest.Ended(api.LiveSocketCtxForTest(socket).Done()) {
-		t.Fatalf("the live socket ended (%v) at its kept end, want it open on the broker's fresh answer", context.Cause(api.LiveSocketCtxForTest(socket)))
+	if apitest.Ended(core.LiveSocketCtxForTest(socket).Done()) {
+		t.Fatalf("the live socket ended (%v) at its kept end, want it open on the broker's fresh answer", context.Cause(core.LiveSocketCtxForTest(socket)))
 	}
 	testserver.ChecksReturnAlone(t, rig.Served, "the held check and the one at the kept end to return", checked, 2)
 	apitest.AwaitArmedAt(t, fake, "the check one check after the kept end", kept.Add(check))
@@ -1319,7 +1320,7 @@ func requireUpgradeRefused(t *testing.T, served *api.ServerForTest, upgrade *hel
 	if got := apitest.ResponseCode(t, &httptest.ResponseRecorder{Body: bytes.NewBuffer(body)}); upgrade.response.StatusCode != status || got != code {
 		t.Fatalf("%s was answered %d %s, want %d %s", what, upgrade.response.StatusCode, body, status, code)
 	}
-	if open := api.LiveSocketSetAllForTest(api.ServerLiveSocketsForTest(served)); len(open) != 0 {
+	if open := core.LiveSocketSetAllForTest(api.ServerLiveSocketsForTest(served)); len(open) != 0 {
 		t.Fatalf("%s was refused with %d live sockets registered, want none", what, len(open))
 	}
 }
@@ -1675,11 +1676,11 @@ func TestABrokerSocketWhoseKeptAnswerEndsDuringItsUpgradesSpendIsCheckedAtOnce(t
 			}
 			client := testserver.NewSocketClient(held.upgrade.conn).Read()
 			socket := registeredLiveSocket(t, held.rig)
-			kept, ok := api.LiveSocketCtxForTest(socket).Value(api.BrokerSocketKeptKeyForTest{}).(*api.BrokerSocketKeptForTest)
+			kept, ok := core.LiveSocketCtxForTest(socket).Value(core.BrokerSocketKeptKeyForTest{}).(*core.BrokerSocketKeptForTest)
 			if !ok {
 				t.Fatal("the live socket's context carries no brokerSocketKept")
 			}
-			if got, fresh := api.BrokerSocketKeptGetForTest(kept), held.resolved.Add(apitest.BrokerAnswerHolds()); !got.Equal(fresh) {
+			if got, fresh := core.BrokerSocketKeptGetForTest(kept), held.resolved.Add(apitest.BrokerAnswerHolds()); !got.Equal(fresh) {
 				t.Fatalf("the live socket opened with its kept end at %s, want %s, the end of the broker's fresh answer at the upgrade", got.Format(time.RFC3339Nano), fresh.Format(time.RFC3339Nano))
 			}
 			apitest.AwaitArmedAt(t, held.fake, "the socket's first check, one check after the upgrade", held.resolved.Add(check))
@@ -1711,7 +1712,7 @@ func upgradeAskingAfresh(t *testing.T, check time.Duration, document bool, past 
 		o.HTTP = &http.Client{Transport: transport}
 	}))
 	(*api.ServerSocketCheckBoundForTest(rig.Served)) = time.Hour
-	path := api.LiveSocketPatternForTest
+	path := core.LiveSocketPatternForTest
 	if document {
 		rig.CreateSpec(t)
 		path = "/ws/doc/" + rig.ArtifactID
@@ -1814,9 +1815,9 @@ func TestABrokerSocketsCheckThatFiresLateClosesItOneCheckPastItsKeptEnd(t *testi
 	fake.Set(deadline)
 	armed := testwait.Until(t, "the socket's end at its kept end plus one check, or its check's deadline armed past it (the deadlines armed)", func() ([]time.Time, bool) {
 		armed := fake.Armed()
-		return armed, apitest.Ended(api.LiveSocketCtxForTest(socket).Done()) || slices.ContainsFunc(armed, func(at time.Time) bool { return at.After(deadline) && at.Before(deadline.Add(check)) })
+		return armed, apitest.Ended(core.LiveSocketCtxForTest(socket).Done()) || slices.ContainsFunc(armed, func(at time.Time) bool { return at.After(deadline) && at.Before(deadline.Add(check)) })
 	})
-	if !apitest.Ended(api.LiveSocketCtxForTest(socket).Done()) {
+	if !apitest.Ended(core.LiveSocketCtxForTest(socket).Done()) {
 		t.Fatalf("the live socket is open at its kept end plus one check, %s, with its late check still waiting for the broker (deadlines armed: %v), want it closed there",
 			deadline.Format(time.RFC3339Nano), armed)
 	}
@@ -1877,11 +1878,11 @@ func TestABrokerSocketsCheckThatMissesTheCacheBeforeItsKeptEndWaitsUntilOneCheck
 	fake.Set(answered)
 	armed := testwait.Until(t, "the check's deadline armed for its kept end plus one check, or the socket's end (the deadlines armed)", func() ([]time.Time, bool) {
 		armed := fake.Armed()
-		return armed, apitest.Ended(api.LiveSocketCtxForTest(socket).Done()) || slices.ContainsFunc(armed, deadline.Equal)
+		return armed, apitest.Ended(core.LiveSocketCtxForTest(socket).Done()) || slices.ContainsFunc(armed, deadline.Equal)
 	})
-	if apitest.Ended(api.LiveSocketCtxForTest(socket).Done()) {
+	if apitest.Ended(core.LiveSocketCtxForTest(socket).Done()) {
 		t.Fatalf("the live socket closed (%v) at %s with its check, begun at %s, still waiting for the broker (deadlines armed: %v), want it open until its kept end plus one check, %s",
-			context.Cause(api.LiveSocketCtxForTest(socket)), answered.Format(time.RFC3339Nano), began.Format(time.RFC3339Nano), armed, deadline.Format(time.RFC3339Nano))
+			context.Cause(core.LiveSocketCtxForTest(socket)), answered.Format(time.RFC3339Nano), began.Format(time.RFC3339Nano), armed, deadline.Format(time.RFC3339Nano))
 	}
 	release()
 	awaitSocketKeptEnd(t, socket, kept.Add(apitest.BrokerAnswerHolds()), "the check to take the broker's answer before its kept end plus one check")
@@ -1895,8 +1896,8 @@ func TestABrokerSocketsCheckThatMissesTheCacheBeforeItsKeptEndWaitsUntilOneCheck
 	fake.Set(next)
 	testserver.ChecksReturnAlone(t, rig.Served, "the next scheduled check after the late success to return", checked, 1)
 	apitest.AwaitArmedAt(t, fake, "the check after the next scheduled check", next.Add(check))
-	if apitest.Ended(api.LiveSocketCtxForTest(socket).Done()) {
-		t.Fatalf("the live socket closed (%v) once the broker answered its check before its kept end plus one check, want it open", context.Cause(api.LiveSocketCtxForTest(socket)))
+	if apitest.Ended(core.LiveSocketCtxForTest(socket).Done()) {
+		t.Fatalf("the live socket closed (%v) once the broker answered its check before its kept end plus one check, want it open", context.Cause(core.LiveSocketCtxForTest(socket)))
 	}
 	if !client.Open() {
 		t.Fatalf("the page's live socket closed once the broker answered its check before its kept end plus one check: %v", client.Err)

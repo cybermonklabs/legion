@@ -10,12 +10,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 // If this test fails because it is brittle, delete it.
 func TestAHiddenDocumentWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
-	s := &api.ServerForTest{}
+	s := &api.ServerForTest{Server: &core.Server{}}
 	answered := map[string]string{}
 	for _, route := range api.ServerRoutesForTest(s) {
 		of := testserver.DocumentPathOf(route)
@@ -23,7 +24,7 @@ func TestAHiddenDocumentWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testin
 			continue
 		}
 		ran := 0
-		hidden := api.WithMountedRouteForTest(route, api.LoneCRWarnerForTest{}, api.ServerHiddenDocumentAnswerForTest(s, route, of, func(w http.ResponseWriter, _ *http.Request) {
+		hidden := api.WithMountedRouteForTest(route, core.LoneCRWarnerForTest{}, api.ServerHiddenDocumentAnswerForTest(s, route, of, func(w http.ResponseWriter, _ *http.Request) {
 			ran++
 			w.WriteHeader(http.StatusNoContent)
 		}))

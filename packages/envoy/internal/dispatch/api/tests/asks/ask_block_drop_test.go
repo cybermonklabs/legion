@@ -7,14 +7,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // refuseEdit sends ops to the document and returns the refusal's body, failing the test when the
-func refuseEdit(t *testing.T, handler http.Handler, artifactID string, ops []map[string]any) api.ErrorBodyForTest {
+func refuseEdit(t *testing.T, handler http.Handler, artifactID string, ops []map[string]any) core.ErrorBodyForTest {
 	t.Helper()
 	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
 		"ops": ops,
@@ -22,7 +22,7 @@ func refuseEdit(t *testing.T, handler http.Handler, artifactID string, ops []map
 	if response.Code != http.StatusBadRequest {
 		t.Fatalf("edit %v: status=%d body=%s, want 400", ops, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[api.ErrorBodyForTest](t, response)
+	return apitest.DecodeBody[core.ErrorBodyForTest](t, response)
 }
 
 // R5: a question a person can still answer is not lost to an edit. The batch is refused whatever

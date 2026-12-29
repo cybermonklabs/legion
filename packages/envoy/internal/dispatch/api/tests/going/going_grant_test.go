@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -34,7 +35,7 @@ func TestCommandBarRunGrantResolvesWithAnActingMark(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	actor := api.ResolvedCallerActorForTest(&caller).Recorded()
+	actor := core.ResolvedCallerActorForTest(&caller).Recorded()
 	if actor.Act == nil || actor.Act.Agent != model.ActAgentCommandBar || actor.Act.Run != run {
 		t.Fatalf("recorded act = %+v, want command bar run %s", actor.Act, run)
 	}
@@ -55,7 +56,7 @@ func TestCommandSignInFenceRefusesLapsedMembershipWithoutEndingTheSession(t *tes
 	if !ok {
 		t.Fatal("the fixture's session did not verify")
 	}
-	grant := *api.NewGoingGrantForTest(api.GoingGrantFieldsForTest{Kind: api.GoingGrantSignInForTest, Login: session.Login, Generation: &session.Generation, Expires: &session.Expires})
+	grant := *core.NewGoingGrantForTest(core.GoingGrantFieldsForTest{Kind: core.GoingGrantSignInForTest, Login: session.Login, Generation: &session.Generation, Expires: &session.Expires})
 	if err := api.ServerConfirmGoingSignInOnForTest(w.Server, ctx, pool, grant); err != nil {
 		t.Fatalf("fresh membership: %v", err)
 	}
@@ -65,13 +66,13 @@ func TestCommandSignInFenceRefusesLapsedMembershipWithoutEndingTheSession(t *tes
 	if _, err := pool.Exec(ctx, `update people set sub = null, confirmed_at = now() - interval '2 hours' where email = $1`, session.Login); err != nil {
 		t.Fatal(err)
 	}
-	var refusal *api.ApiErrorForTest
-	if err := api.ServerConfirmGoingSignInOnForTest(w.Server, ctx, pool, grant); !errors.As(err, &refusal) || api.ApiErrorCodeForTest(refusal) != apicode.GoingPlanChanged {
+	var refusal *core.ApiErrorForTest
+	if err := api.ServerConfirmGoingSignInOnForTest(w.Server, ctx, pool, grant); !errors.As(err, &refusal) || core.ApiErrorCodeForTest(refusal) != apicode.GoingPlanChanged {
 		t.Fatalf("lapsed membership: %v, want GOING_PLAN_CHANGED", err)
 	}
 	refusal = nil
-	if _, err := api.ServerKeepGoingReviewForTest(w.Server, ctx, api.GoingCallTimeForTest, plan.Run, model.Actor{Kind: "user", ID: session.Login}, grant,
-		api.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version}); !errors.As(err, &refusal) || api.ApiErrorCodeForTest(refusal) != apicode.GoingPlanChanged {
+	if _, err := api.ServerKeepGoingReviewForTest(w.Server, ctx, core.GoingCallTimeForTest, plan.Run, model.Actor{Kind: "user", ID: session.Login}, grant,
+		api.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version}); !errors.As(err, &refusal) || core.ApiErrorCodeForTest(refusal) != apicode.GoingPlanChanged {
 		t.Fatalf("review of a run whose person's membership lapsed: %v, want GOING_PLAN_CHANGED", err)
 	}
 	generation, found, err := cookieIdentity.Sessions.CurrentSessionGeneration(ctx, session.Login)
@@ -95,7 +96,7 @@ func TestCommandBarRunGrantEndsWhenItsTokenExpires(t *testing.T) {
 	run := apitest.DecodeBody[struct{ ID string }](t, res).ID
 	budgetEnds := time.Now().Add(time.Hour)
 	caller, err := api.ServerGoingGrantCallerOnForTest(served, t.Context(), api.ServerDepsForTest(served).Store.Pool, run, budgetEnds, false)
-	if err != nil || api.ResolvedCallerActorForTest(&caller).Credential == nil || api.ResolvedCallerActorForTest(&caller).Credential.TokenID != token.ID {
+	if err != nil || core.ResolvedCallerActorForTest(&caller).Credential == nil || core.ResolvedCallerActorForTest(&caller).Credential.TokenID != token.ID {
 		t.Fatalf("live token grant did not resolve the run's credential: %v", err)
 	}
 	ctx := t.Context()
@@ -114,7 +115,7 @@ func TestCommandBarRunGrantEndsWhenItsTokenExpires(t *testing.T) {
 		t.Fatalf("expire the token after the transaction began: after=%t (%v)", expiredAfterBegin, err)
 	}
 	_, err = api.ServerGoingGrantCallerOnForTest(served, ctx, tx, run, budgetEnds, true)
-	var heldEnded api.GoingGrantEndedForTest
+	var heldEnded core.GoingGrantEndedForTest
 	if !errors.As(err, &heldEnded) || heldEnded.Reason != "TOKEN_EXPIRED" {
 		t.Fatalf("held token grant: got %v, want TOKEN_EXPIRED", err)
 	}
@@ -122,7 +123,7 @@ func TestCommandBarRunGrantEndsWhenItsTokenExpires(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = api.ServerGoingGrantCallerOnForTest(served, t.Context(), api.ServerDepsForTest(served).Store.Pool, run, budgetEnds, false)
-	var ended api.GoingGrantEndedForTest
+	var ended core.GoingGrantEndedForTest
 	if !errors.As(err, &ended) || ended.Reason != "TOKEN_EXPIRED" {
 		t.Fatalf("expired token grant: got %v, want TOKEN_EXPIRED", err)
 	}
@@ -157,7 +158,7 @@ func TestCommandBarRunGrantEndsWhenItsTokenExpires(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = testwait.Receive(t, "the token grant after the row lock", done)
-	var afterLock api.GoingGrantEndedForTest
+	var afterLock core.GoingGrantEndedForTest
 	if !errors.As(err, &afterLock) || afterLock.Reason != "TOKEN_EXPIRED" {
 		t.Fatalf("token grant after lock wait: got %v, want TOKEN_EXPIRED", err)
 	}

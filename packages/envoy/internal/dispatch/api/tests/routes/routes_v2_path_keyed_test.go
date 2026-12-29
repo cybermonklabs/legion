@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -102,7 +103,7 @@ func TestEveryPathKeyedBehaviourHoldsOnV2(t *testing.T) {
 		apitest.SeedExec(t, tour.Database, "the other project made private", `
 			update projects set owner = 'alice', visibility = 'private' where key = $1
 		`, privateProject)
-		want := api.ApiErrorMessageForTest(api.OutsideProjectScopeErrorForTest(apitest.BrokerTestProject))
+		want := core.ApiErrorMessageForTest(core.OutsideProjectScopeErrorForTest(apitest.BrokerTestProject))
 		for _, write := range privateWrites {
 			response := present(write.method, write.path, write.body)
 			if code, message := testserver.RefusalOf(t, response); response.Code != http.StatusForbidden || code != apicode.ProjectScope.Name() || message != want {
@@ -145,11 +146,11 @@ func TestEveryPathKeyedBehaviourHoldsOnV2(t *testing.T) {
 	t.Run("the markdown round trip is held to its own body limit", func(t *testing.T) {
 		const path = "/api/v2/markdown-round-trips"
 		if above := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, path,
-			map[string]any{"markdown": strings.Repeat("a", int(api.MaxJSONRequestBytesForTest))}, "alice"); above.Code != http.StatusOK {
+			map[string]any{"markdown": strings.Repeat("a", int(core.MaxJSONRequestBytesForTest))}, "alice"); above.Code != http.StatusOK {
 			t.Fatalf("a text past a JSON body's bound answered %d %s, want 200 within the route's own", above.Code, above.Body.String())
 		}
 		past := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, path,
-			map[string]any{"markdown": strings.Repeat("a", int(api.MarkdownRoundTripLimitForTest))}, "alice")
+			map[string]any{"markdown": strings.Repeat("a", int(core.MarkdownRoundTripLimitForTest))}, "alice")
 		if code, _ := testserver.RefusalOf(t, past); past.Code != http.StatusRequestEntityTooLarge || code != "REQUEST_TOO_LARGE" {
 			t.Fatalf("a body past the route's own bound answered %d %s, want 413 REQUEST_TOO_LARGE", past.Code, past.Body.String())
 		}

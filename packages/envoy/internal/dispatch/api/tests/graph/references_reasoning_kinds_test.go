@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -51,7 +52,7 @@ func TestTheReferencesReadAnswersEachNewKindAtItsAddress(t *testing.T) {
 	hiddenConstraint := apitest.DecodeBody[api.ConstraintReadForTest](t, created("write alice's own constraint", rig.Post("/constraints",
 		map[string]any{"standard": "A rule she keeps", "reference": "her notes", "visibility": graphstore.VisibilityAuthor}, "alice")))
 	if pointed := rig.Post(apitest.NodePath(rig.RequirementNode, "pointers"), map[string]any{
-		"kind": graphstore.TupleConstrainedBy, "action": api.PointerAppendForTest, "to": constraint.Address,
+		"kind": graphstore.TupleConstrainedBy, "action": core.PointerAppendForTest, "to": constraint.Address,
 	}, "alice"); pointed.Code != http.StatusOK {
 		t.Fatalf("point the requirement at the constraint: status=%d body=%s", pointed.Code, pointed.Body.String())
 	}
@@ -181,7 +182,7 @@ func TestTheReferencesReadAnswersEachNewKindAtItsAddress(t *testing.T) {
 	}
 	risks, preventions := rig.Counts(graphstore.KindRisk, graphstore.TuplePreventedBy)
 	apitest.RequireRefusedNaming(t, "a prevented_by at the finding", rig.Post(apitest.NodePath("risk/"+risk.ID, "pointers"), map[string]any{
-		"kind": graphstore.TuplePreventedBy, "action": api.PointerAppendForTest, "to": finding.Address,
+		"kind": graphstore.TuplePreventedBy, "action": core.PointerAppendForTest, "to": finding.Address,
 	}, "alice"), http.StatusBadRequest, "INVALID_POINTER", graphstore.TuplePreventedBy, graphstore.KindRisk, graphstore.KindLensBlock)
 	apitest.RequireRefusedNaming(t, "a risk under the finding", rig.Post("/risks", map[string]any{
 		"lens": finding.Address, "heading": "No lens.", "early_warning": "None.", "prevention": "None.",

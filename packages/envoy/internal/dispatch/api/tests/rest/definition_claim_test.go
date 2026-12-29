@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -103,8 +104,8 @@ func TestADefinitionAttemptCountedAsItsCallerLeavesIsRun(t *testing.T) {
 		t.Fatalf("attempt %d of 3 is counted and nothing runs it, because its caller left before the claim's answer: %v",
 			rig.DefinitionAttempts(id), err)
 	}
-	read := rig.CompletedDefinition("alice", api.DefinitionReadForTest{ID: id, State: api.DefinitionDefiningForTest})
-	if read.State != api.DefinitionDefinedForTest || len(read.Definitions) != 1 {
+	read := rig.CompletedDefinition("alice", core.DefinitionReadForTest{ID: id, State: core.DefinitionDefiningForTest})
+	if read.State != core.DefinitionDefinedForTest || len(read.Definitions) != 1 {
 		t.Fatalf("the definition after the recovered run = %+v, want its one meaning", read)
 	}
 	if attempts, calls := rig.DefinitionAttempts(id), rig.DefineCalls(); attempts != 2 || calls != 2 {
@@ -159,7 +160,7 @@ func TestAStoppedDefinitionIsClaimedByOneProcessAndNotAfterItsAnswer(t *testing.
 			t.Fatalf("a claim beside another process's: %v", err)
 		}
 	}
-	rig.CompletedDefinition("alice", api.DefinitionReadForTest{ID: id, State: api.DefinitionDefiningForTest})
+	rig.CompletedDefinition("alice", core.DefinitionReadForTest{ID: id, State: core.DefinitionDefiningForTest})
 	if _, err := rig.Database.Pool.Exec(t.Context(), `
 		update definitions set heartbeat_at = started_at where id = $1::uuid`, id); err != nil {
 		t.Fatalf("lapse the answered definition's heartbeat: %v", err)
@@ -240,7 +241,7 @@ func TestAnOpenDefinitionStreamRecoversARunThatStopsLater(t *testing.T) {
 	if attempts, calls := rig.DefinitionAttempts(id), rig.DefineCalls(); attempts != 2 || calls != 2 {
 		t.Fatalf("%d attempts and %d model calls after the open stream ended, want the first run's and the recovered run's", attempts, calls)
 	}
-	if read := rig.CompletedDefinition("alice", api.DefinitionReadForTest{ID: id, State: api.DefinitionDefiningForTest}); read.State != api.DefinitionDefinedForTest {
+	if read := rig.CompletedDefinition("alice", core.DefinitionReadForTest{ID: id, State: core.DefinitionDefiningForTest}); read.State != core.DefinitionDefinedForTest {
 		t.Fatalf("the definition after the open stream ended = %+v, want defined", read)
 	}
 }
@@ -262,14 +263,14 @@ func TestARepeatedDefineIsAnsweredPendingByAStoppingServer(t *testing.T) {
 	if created.Code != http.StatusCreated {
 		t.Fatalf("the first process answered %d %s, want 201", created.Code, created.Body)
 	}
-	id := apitest.DecodeBody[api.DefinitionReadForTest](t, created).ID
+	id := apitest.DecodeBody[core.DefinitionReadForTest](t, created).ID
 	testwait.Until(t, "the first process to call the held model (the calls last read)", func() (int, bool) {
 		calls := rig.DefineCalls()
 		return calls, calls == 1
 	})
 	if _, err := rig.Database.Pool.Exec(t.Context(), `
 		update definitions set started_at = now() - $2::interval, heartbeat_at = now() - $2::interval where id = $1::uuid`,
-		id, api.IntervalOfForTest(api.RunHeartbeatLapseForTest+5*time.Second)); err != nil {
+		id, core.IntervalOfForTest(core.RunHeartbeatLapseForTest+5*time.Second)); err != nil {
 		t.Fatalf("lapse the first run's heartbeat: %v", err)
 	}
 	mux := http.NewServeMux()
@@ -284,14 +285,14 @@ func TestARepeatedDefineIsAnsweredPendingByAStoppingServer(t *testing.T) {
 	if repeated.Code != http.StatusCreated || !apitest.Replayed(repeated) {
 		t.Fatalf("the stopping server answered the repeat %d %s (replayed %v), want 201 replayed", repeated.Code, repeated.Body, apitest.Replayed(repeated))
 	}
-	if read := apitest.DecodeBody[api.DefinitionReadForTest](t, repeated); read.ID != id || read.State != api.DefinitionDefiningForTest {
+	if read := apitest.DecodeBody[core.DefinitionReadForTest](t, repeated); read.ID != id || read.State != core.DefinitionDefiningForTest {
 		t.Fatalf("the stopping server answered the repeat %+v, want definition %s still pending", read, id)
 	}
 	if attempts := rig.DefinitionAttempts(id); attempts != 1 {
 		t.Fatalf("the stopping server counted attempt %d, which it cannot run", attempts)
 	}
 	release()
-	if read := rig.CompletedDefinition("alice", api.DefinitionReadForTest{ID: id, State: api.DefinitionDefiningForTest}); read.State != api.DefinitionDefinedForTest {
+	if read := rig.CompletedDefinition("alice", core.DefinitionReadForTest{ID: id, State: core.DefinitionDefiningForTest}); read.State != core.DefinitionDefinedForTest {
 		t.Fatalf("the definition after its first run = %+v, want defined", read)
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -25,7 +26,7 @@ import (
 type AnswersFixture struct {
 	Handler  http.Handler
 	Database *store.Store
-	Deps     api.Deps
+	Deps     core.Deps
 	Served   *api.ServerForTest
 	Issue    string
 	title    string

@@ -14,9 +14,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
@@ -73,7 +73,7 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	if len(noCountPlans) == 0 {
 		t.Fatal("no-count read reported no plans")
 	}
-	rowSQL := api.IssueRowStatementAtForTest(ctx, true)
+	rowSQL := core.IssueRowStatementAtForTest(ctx, true)
 	foundRow := false
 	checked := 0
 	for _, plan := range noCountPlans {

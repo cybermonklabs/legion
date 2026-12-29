@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -40,7 +41,7 @@ func planNeededByOf(edges []workflowstore.QualifiedNeedEdge) []model.IssuePlanNe
 // issue the caller could not open. A nil list is one the read did not read, and stays nil. It
 // reads sight once, and only for a caller who does not see every row and a need to check.
 func withoutUnseenPlanNeeds(ctx context.Context, q store.Queryer, lists ...*[]model.IssuePlanNeed) error {
-	if !viewerHidesRows(ctx) {
+	if !core.ViewerHidesRows(ctx) {
 		return nil
 	}
 	var keys []string
@@ -55,7 +56,7 @@ func withoutUnseenPlanNeeds(ctx context.Context, q store.Queryer, lists ...*[]mo
 	if len(keys) == 0 {
 		return nil
 	}
-	hidden, err := hiddenIssueKeys(ctx, q, keys)
+	hidden, err := core.HiddenIssueKeys(ctx, q, keys)
 	if err != nil {
 		return err
 	}

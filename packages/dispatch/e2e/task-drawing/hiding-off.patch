@@ -1,10 +1,7 @@
 diff --git a/packages/dispatch/web/src/features/refs/task-comments.ts b/packages/dispatch/web/src/features/refs/task-comments.ts
-index 8db7245631d8..f3bb97036e78 100644
 --- a/packages/dispatch/web/src/features/refs/task-comments.ts
 +++ b/packages/dispatch/web/src/features/refs/task-comments.ts
-@@ -51,7 +51,8 @@ const cutScopes = new WeakMap<readonly number[], TaskCommentScope>();
-  *  and otherwise one value for each list, since a drawing redraws on a new scope: a row drawn
-  *  again from the same answer, whose list is the same array, keeps its drawing. */
+@@ -22,5 +22,6 @@
  export function cutScope(eligible: readonly number[]): TaskCommentScope {
 -  if (eligible.length === 0) return EMPTY_CUT;
 +  // SCRATCH negative control (INFRA-6469): #8471's hiding reverted, a cut hides no comment.

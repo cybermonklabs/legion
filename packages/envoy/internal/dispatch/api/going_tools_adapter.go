@@ -14,23 +14,24 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func (s *server) goingCandidateRead(ctx context.Context, doer GoingDoer, caller model.Actor, name string, raw json.RawMessage) (agentwire.CallAnswer, error) {
+func (s *server) goingCandidateRead(ctx context.Context, doer core.GoingDoer, caller model.Actor, name string, raw json.RawMessage) (agentwire.CallAnswer, error) {
 	var visibility []byte
 	visible := func(keys []string) (map[string]bool, error) {
 		if visibility == nil {
-			viewer, err := s.viewerOf(ctx, caller)
+			viewer, err := s.ViewerOf(ctx, caller)
 			if err != nil {
 				return nil, err
 			}
 			visibility = access.VisibilityArgument(viewer)
 		}
-		rows, err := s.deps.Store.Pool.Query(ctx, `
+		rows, err := s.Deps.Store.Pool.Query(ctx, `
 			select candidate.key from unnest($1::text[]) as candidate(key)
 			where `+access.IssueProjectClause("candidate.key", "$2"), keys, visibility)
 		if err != nil {
@@ -50,19 +51,19 @@ func (s *server) goingCandidateRead(ctx context.Context, doer GoingDoer, caller 
 	return s.goingReadCandidates(ctx, doer, name, raw, visible)
 }
 
-func (s *server) goingReadCandidates(ctx context.Context, doer GoingDoer, name string, raw json.RawMessage, visible func([]string) (map[string]bool, error)) (agentwire.CallAnswer, error) {
+func (s *server) goingReadCandidates(ctx context.Context, doer core.GoingDoer, name string, raw json.RawMessage, visible func([]string) (map[string]bool, error)) (agentwire.CallAnswer, error) {
 	tool, ok := goingtools.Lookup(name)
 	if !ok {
-		return agentwire.CallAnswer{}, GoingArgumentError{Action: name, Reason: "no candidate read of that name"}
+		return agentwire.CallAnswer{}, core.GoingArgumentError{Action: name, Reason: "no candidate read of that name"}
 	}
 	refuse := func(reason string) (agentwire.CallAnswer, error) {
-		return agentwire.CallAnswer{}, GoingArgumentError{Action: name, Reason: reason}
+		return agentwire.CallAnswer{}, core.GoingArgumentError{Action: name, Reason: reason}
 	}
 	var args map[string]any
 	if err := json.Unmarshal(raw, &args); err != nil || args == nil {
 		return refuse("arguments must be an object")
 	}
-	if reason := checkGoingArguments(tool.Spec.Arguments, args); reason != "" {
+	if reason := core.CheckGoingArguments(tool.Spec.Arguments, args); reason != "" {
 		return refuse(reason)
 	}
 	get := func(pattern string, path map[string]string, query url.Values) (agentwire.CallAnswer, error) {
@@ -128,7 +129,7 @@ func (s *server) goingReadCandidates(ctx context.Context, doer GoingDoer, name s
 	var children bool
 	var pinned int
 	if ref != "" {
-		named, ok := text.ParseRef(ref, s.deps.Origins)
+		named, ok := text.ParseRef(ref, s.Deps.Origins)
 		if !ok || name == "dispatch_read" && named.Kind != "issue" || name == "dispatch_doc_read" && named.Kind != "artifact" || named.Session != "" {
 			return refuse("reference does not name a candidate of this tool")
 		}
@@ -199,7 +200,7 @@ func (s *server) goingReadCandidates(ctx context.Context, doer GoingDoer, name s
 		if artifact == "" && issue != "" {
 			artifact = "spec"
 		}
-		if artifact == "" || artifact == "." || artifact == ".." || strings.ContainsAny(artifact, `/\`) || project != "" && !projectKeyPattern.MatchString(project) {
+		if artifact == "" || artifact == "." || artifact == ".." || strings.ContainsAny(artifact, `/\`) || project != "" && !core.ProjectKeyPattern.MatchString(project) {
 			return refuse("name a document slug within its issue or project")
 		}
 		owner, pattern := issue, goingtools.IssueDocument
@@ -289,7 +290,7 @@ func goingVisibleCandidateChildren(answer agentwire.CallAnswer, visible func([]s
 	return answer, err
 }
 
-func (*server) goingPeopleCandidates(ctx context.Context, doer GoingDoer, query string, limit int) (agentwire.CallAnswer, error) {
+func (*server) goingPeopleCandidates(ctx context.Context, doer core.GoingDoer, query string, limit int) (agentwire.CallAnswer, error) {
 	query = strings.ToLower(strings.TrimSpace(query))
 	if query == "" || limit < 1 || limit > 50 {
 		return agentwire.CallAnswer{}, errors.New("people candidates need a query and a limit from 1 to 50")
@@ -325,7 +326,7 @@ func goingCandidatePath(pattern string, values map[string]string) string {
 	return pattern
 }
 
-func goingGetCandidate(ctx context.Context, doer GoingDoer, path string, query url.Values) (agentwire.CallAnswer, error) {
+func goingGetCandidate(ctx context.Context, doer core.GoingDoer, path string, query url.Values) (agentwire.CallAnswer, error) {
 	if encoded := query.Encode(); encoded != "" {
 		path += "?" + encoded
 	}
