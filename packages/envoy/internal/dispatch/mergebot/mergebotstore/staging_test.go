@@ -94,6 +94,23 @@ func TestIntendPushRefusesAStalePushOrRun(t *testing.T) {
 		}
 	}
 }
+
+// A staging's pushes are numbered from 1. An intent after -1 at n = 0 under the staging's own
+// prefix is refused, and the store keeps no push row for it.
+func TestIntendPushRefusesAPushNumberBelowOne(t *testing.T) {
+	t.Parallel()
+	s, p, g := builtStaging(t)
+	for _, after := range []int{-1, -2} {
+		push := mergebot.StagingPush{N: after + 1, Ref: fmt.Sprintf("automation/merge-bot/%s/%d", g.ID, after+1), Reason: mergebot.PushFirst}
+		if ok, err := s.IntendPush(t.Context(), g.Repo, g.ID, after, 0, push); ok || err == nil || !strings.Contains(err.Error(), "another number or ref") {
+			t.Fatalf("intent after %d at n = %d = %t, %v; want the store's refusal", after, push.N, ok, err)
+		}
+	}
+	var n int
+	if err := p.QueryRow(t.Context(), `select count(*) from merge_bot_staging_pushes where repo=$1 and staging=$2`, g.Repo, g.ID).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("push rows = %d, %v; want none", n, err)
+	}
+}
 func TestObserveCancelsCountsEachWorkOnce(t *testing.T) {
 	t.Parallel()
 	s, _, g := pushStaging(t)

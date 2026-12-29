@@ -8,8 +8,9 @@ on:
         type: string
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-  # The merge bot tests a group by pushing it to automation/merge-bot/<staging>/<n> and judging this
-  # workflow's run at that commit, which must list the ci job alone.
+  # The merge bot's GitHub tester tests a group by pushing it to automation/merge-bot/<staging>/<n>
+  # and judging this workflow's run at that commit, which must list the ci job alone. The
+  # build-service tester's automation/merge-bot-build/ refs start no run.
   push:
     branches: ['automation/merge-bot/**']
 

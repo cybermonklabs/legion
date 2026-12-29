@@ -85,9 +85,7 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 			}
 			r, github, _ := newIssueLandingRig(t, 3)
 			staging := r.first(t)
-			if _, err := r.p.Exec(t.Context(), `update merge_bot_stagings set tester='build' where repo=$1 and id=$2`, stagingRepo, staging.ID); err != nil {
-				t.Fatal(err)
-			}
+			markBuildStaging(t, r, staging.ID)
 			resultsAt := r.b.Results
 			r.b.Results = func(ctx context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
 				results, err := resultsAt(ctx, issue, head, repo, base, number)
@@ -564,6 +562,16 @@ func plantPostRuleReports(t *testing.T, r *stagingRig, alter func(*mergebot.Buil
 	}
 }
 
+// markBuildStaging makes the staging id, which the GitHub tester pushed, a build-service staging:
+// its tester and the refs of its pushes, under the build-service prefix.
+func markBuildStaging(t *testing.T, r *stagingRig, id uuid.UUID) {
+	t.Helper()
+	if _, err := r.p.Exec(t.Context(), `with s as (update merge_bot_stagings set tester='build' where repo=$1 and id=$2 returning repo,id)
+		update merge_bot_staging_pushes p set ref=replace(p.ref,'automation/merge-bot/','automation/merge-bot-build/') from s where p.repo=s.repo and p.staging=s.id`, stagingRepo, id); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func previousPostRuleStaging(t *testing.T, r *stagingRig, staging mergebot.Staging) mergebot.Staging {
 	t.Helper()
 	other := staging
@@ -575,7 +583,7 @@ func previousPostRuleStaging(t *testing.T, r *stagingRig, staging mergebot.Stagi
 		t.Fatal(err)
 	}
 	if _, err := r.p.Exec(t.Context(), `insert into merge_bot_staging_pushes (repo,staging,n,ref,reason,sent_at)
-		values ($1,$2,1,$3,'first',now()-interval '2 days')`, other.Repo, other.ID, "automation/merge-bot/"+other.ID.String()+"/1"); err != nil {
+		values ($1,$2,1,$3,'first',now()-interval '2 days')`, other.Repo, other.ID, "automation/merge-bot-build/"+other.ID.String()+"/1"); err != nil {
 		t.Fatal(err)
 	}
 	return other
@@ -674,9 +682,7 @@ func TestResumedLandingBindsThePreviouslyProvedTargetChecks(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r, github, _ := newIssueLandingRig(t, 3)
 			staging := r.first(t)
-			if _, err := r.p.Exec(t.Context(), `update merge_bot_stagings set tester='build' where repo=$1 and id=$2`, stagingRepo, staging.ID); err != nil {
-				t.Fatal(err)
-			}
+			markBuildStaging(t, r, staging.ID)
 			testCase := "TestSpec"
 			resultsAt := r.b.Results
 			r.b.Results = func(ctx context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {

@@ -4,7 +4,8 @@ body: >-
   tester's prefix, and a GitHub staging under `automation/merge-bot/<staging>/<n>`. A build-service
   staging's push had gone under the GitHub tester's prefix, where it started a run of `ci.yaml`. A
   restart or a retry pushes the same commit to the next number under the same prefix. The store
-  refuses a push intent whose ref is under another tester's prefix or has another number.
+  refuses a push intent whose ref is under another tester's prefix, or whose number is not the next
+  one or is below 1.
 time: 2026-12-29T15:32:07Z
 custom:
   Issue: INFRA-7964

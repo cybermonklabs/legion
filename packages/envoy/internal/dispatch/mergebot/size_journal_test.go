@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -11,15 +12,22 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+// maximumEntriesReads is GitHub with a merge_queue rule whose maximum entries to merge is
+// maximum. It counts each read of that parameter, which the bot never makes (spec R4).
 type maximumEntriesReads struct {
 	*fakeReads
 	maximum int
+	reads   *atomic.Int64
 }
 
-func (r maximumEntriesReads) MaximumEntries() int { return r.maximum }
+func (r maximumEntriesReads) MaximumEntries() int {
+	r.reads.Add(1)
+	return r.maximum
+}
 
 func TestMergeBotGroupSizeStaysNAcrossJournalFailuresAndGitHubCapacity(t *testing.T) {
 	t.Parallel()
@@ -35,13 +43,15 @@ func TestMergeBotGroupSizeStaysNAcrossJournalFailuresAndGitHubCapacity(t *testin
 			pool := storetest.Open(t).Pool
 			s := mergebotstore.New(pool)
 			now := &clock{now: botPassAt}
+			queue := maximumEntriesReads{fakeReads: newFakeReads(t), maximum: row.maximum, reads: &atomic.Int64{}}
 			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: row.n}, Store: s,
-				GitHub: maximumEntriesReads{fakeReads: newFakeReads(t), maximum: row.maximum}, Now: now.Now,
+				GitHub: queue, Now: now.Now,
 				Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
 					return mergebot.IssueResults{Read: true}, nil
 				}}
 			prs := readyPulls(row.heads)
 			in := botInput(prs, row.n)
+			in.Snapshot.Rules = mergewindow.BranchRules{Read: true, MergeQueue: true}
 			for _, failed := range []bool{false, true} {
 				t.Run(fmt.Sprintf("failed_history_%t", failed), func(t *testing.T) {
 					if failed {
@@ -76,6 +86,9 @@ func TestMergeBotGroupSizeStaysNAcrossJournalFailuresAndGitHubCapacity(t *testin
 					}
 					if rows := beyondSize(prs, row.n); !leftOutEqual(g.LeftOut, rows) {
 						t.Fatalf("left out:\n%s\nwant:\n%s", leftOutText(g.LeftOut), leftOutText(rows))
+					}
+					if reads := queue.reads.Load(); reads != 0 {
+						t.Fatalf("the bot read the merge_queue rule's maximum entries to merge %d times; want no read of a queue parameter", reads)
 					}
 				})
 			}

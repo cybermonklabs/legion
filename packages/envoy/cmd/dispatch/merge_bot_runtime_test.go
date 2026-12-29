@@ -70,7 +70,9 @@ var runtimeControls = map[string]runtimeControl{
 		{runtimeBot + "bot.go", "if (mode == ModeStage || finishesLanding(mode)) && b.Stagings != nil {\n\t\t\tclaimed, err := b.Stagings.ClaimStagingStep(", "if (mode == ModeStage || finishesLanding(mode) || mode == ModePrint) && b.Stagings != nil {\n\t\t\tclaimed, err := b.Stagings.ClaimStagingStep("},
 		{runtimeBot + "staging.go", "if mode := b.Modes.Of(repo); mode != ModeStage && !finishesLanding(mode) {", "if mode := b.Modes.Of(repo); mode != ModeStage && !finishesLanding(mode) && mode != ModePrint {"},
 	}},
-	"wrong-staging-ref": {"refs", "", "server", []runtimeMutation{{runtimeBot + "staging.go", `conflicts.StagingRef(StagingRefPrefix(s.Tester), s.ID.String(), after+1)`, `conflicts.StagingRef(StagingRefPrefix(s.Tester), s.ID.String(), after+2)`}}},
+	// The GitHub tester's stagings take the build-service prefix, in the producer and in the store's check alike, so the store
+	// accepts each push and the case reads the wrong ref, which starts no ci.yaml run, at its assertion.
+	"wrong-staging-ref": {"refs", "", "server", []runtimeMutation{{runtimeBot + "staging_refs.go", "return conflicts.GitHubStagingRefs", "return conflicts.BuildStagingRefs"}}},
 	"results-any-app": {"results", "records", "server", []runtimeMutation{{runtimeResultsCI, "if name, ok := wanted[run.Name]; ok {",
 		"if name, ok := wanted[run.Name]; ok {\n\t\t\tapps := map[string]int64{}\n\t\t\tmaps.Copy(apps, ciMap.Apps)\n\t\t\tapps[name] = run.AppID\n\t\t\tciMap.Apps = apps"}}},
 	"results-no-map": {"results", "records", "server", []runtimeMutation{{runtimeResultsCI, "ciSelectRecorded(recorded, ciMaps[refs.RepoKey(head.Repo)], asked",

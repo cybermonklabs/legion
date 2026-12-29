@@ -922,7 +922,7 @@ func recordTesterBuildBase(t *testing.T, r *stagingRig, file *mergebot.FailedTar
 		t.Fatal(err)
 	}
 	_, err = r.p.Exec(t.Context(), `insert into merge_bot_staging_pushes (repo,staging,n,ref,reason,sent_at)
-		values ($1,$2,1,$3,'first',now()-interval '2 days')`, stagingRepo, id, "automation/merge-bot/"+id.String()+"/1")
+		values ($1,$2,1,$3,'first',now()-interval '2 days')`, stagingRepo, id, "automation/merge-bot-build/"+id.String()+"/1")
 	if err != nil {
 		t.Fatal(err)
 	}
