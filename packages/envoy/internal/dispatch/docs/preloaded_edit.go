@@ -67,7 +67,7 @@ func (s *Service) preloaded(ctx context.Context, write *liveWrite) (*LoadedDocum
 }
 
 func editLoadError(err error) error {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, ErrServiceUnavailable) {
+	if !blamesDocument(err) || errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, ErrServiceUnavailable) {
 		return err
 	}
 	return fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
