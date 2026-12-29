@@ -259,6 +259,46 @@ func TestTheOldestUnsentAgeCountsADeliveryStillOwed(t *testing.T) {
 	})
 }
 
+// The gauge leaves out each delivery that a later release sends, however old: one of a post that
+// release wrote or carried, and both intents of an attempt that an intent of each side names. This
+// build's own delivery beside them counts.
+func TestTheOldestUnsentAgeLeavesOutALaterReleasesDeliveries(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rig := newRelayRig(t, newStandInListener(t, map[string]string{laterRaced: answersStored}, nil))
+	unsent := newOldestUnsent(clocktest.New(time.Now()))
+	requireAge := func(state string, want int64, at time.Time) {
+		t.Helper()
+		if _, err := rig.database.Pool.Exec(ctx, `update events set published_at = now() where published_at is null`); err != nil {
+			t.Fatalf("publish the events: %v", err)
+		}
+		fake := clocktest.New(at)
+		unsent.clock = fake
+		unsent.readAt(ctx, rig.database.Pool, fake.Now())
+		requireOldestUnsent(t, unsent, want, true, state)
+	}
+
+	laterExec(t, rig.database, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+	direct := seedLaterDirectPost(t, rig.database)
+	carried := seedLaterCarriedPost(t, rig.database)
+	paired, _ := seedLaterMirroredPair(t, rig.database, rig, carried, laterRaced)
+	kinds := map[string]int{}
+	for _, post := range []string{direct.post, direct.abandonedPost, carried, paired} {
+		for _, intent := range intentsOfPost(t, rig.database, post) {
+			if intent.State == model.IntentPending {
+				kinds[intent.PostKind]++
+			}
+		}
+	}
+	if kinds[model.IntentPostComment] < 2 || kinds[model.IntentPostMessage] == 0 {
+		t.Fatalf("the later release's posts hold the pending intents %v, want some of comments and one of a message", kinds)
+	}
+	requireAge("only the later release's deliveries pending", 0, time.Now())
+
+	own := requireCommittedIntents(t, rig.database, rig.directMessage(t, "s-own", "A message of this build."), 1)[0]
+	requireAge("this build's delivery owed for 7 s beside them", 7, own.CreatedAt.Add(7*time.Second))
+}
+
 // An event for a role nobody holds is published by its copy on the role's lane. Once that copy's hour
 // ends the outbox owes another keep, which outlasts the event. While NATS is unavailable for it the
 // gauge reads the age of that debt, from its own row, and 0 once a later pass has kept the copy.

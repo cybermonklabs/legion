@@ -1879,11 +1879,19 @@ func TestSendThatFailedBeforeLandingStillDeliversOnRetry(t *testing.T) {
 // history lie. The stranded attempt is settled failed as superseded, with its own message.delivery
 // receipt, and the new mode gets a row pinned to the session the stranded row named. A role:
 // message takes the same path without a 409: the new attempt's route is that pinned session, not
-// whoever holds the role now.
+// whoever holds the role now. An attempt whose send named no session yet is superseded the same way,
+// and the new one resolves the role itself.
 func TestRetryInAnotherModeSupersedesTheStrandedAttempt(t *testing.T) {
 	t.Parallel()
-	for _, target := range []string{"session:s1", "role:planner"} {
-		t.Run(target, func(t *testing.T) {
+	for _, row := range []struct {
+		name, target string
+		unnamed      bool
+	}{
+		{name: "session:s1", target: "session:s1"},
+		{name: "role:planner", target: "role:planner"},
+		{name: "role:planner, whose attempt names no session", target: "role:planner", unnamed: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			var listenerState struct {
 				sync.Mutex
 				sends []struct{ key, session string }
@@ -1919,9 +1927,9 @@ func TestRetryInAnotherModeSupersedesTheStrandedAttempt(t *testing.T) {
 			handler, database := newTargetedMessageHandler(t, listener.URL)
 			issue := createInteractionIssue(t, handler, "TEST", "A retry in another mode", "before")
 
-			body := "Steer first, then ask about it instead (" + target + ")."
+			body := "Steer first, then ask about it instead (" + row.target + ")."
 			created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
-				"body": body, "target": target, "delivery": "steer",
+				"body": body, "target": row.target, "delivery": "steer",
 			}, "alice")
 			if created.Code != http.StatusCreated {
 				t.Fatalf("create targeted message: status=%d body=%s", created.Code, created.Body.String())
@@ -1929,6 +1937,11 @@ func TestRetryInAnotherModeSupersedesTheStrandedAttempt(t *testing.T) {
 			message := decodeBody[model.Message](t, created)
 
 			strandMessageAttempt(t, database, message.ID)
+			if row.unnamed {
+				seedExec(t, database, "the attempt before its send named a session", `
+					update message_deliveries set session_id = '' where message_id = $1
+				`, message.ID)
+			}
 
 			retry := dispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+message.ID+"/deliveries", map[string]any{
 				"delivery": "btw",
@@ -1941,7 +1954,7 @@ func TestRetryInAnotherModeSupersedesTheStrandedAttempt(t *testing.T) {
 				t.Fatalf("mode-change retry = %#v, want a second attempt sent as btw", opened)
 			}
 			if opened.SessionID != "s1" {
-				t.Fatalf("mode-change retry session = %q, want the session the stranded attempt named", opened.SessionID)
+				t.Fatalf("mode-change retry session = %q, want s1, which the stranded attempt named or the role resolves to", opened.SessionID)
 			}
 
 			superseded := readMessageDelivery(t, database, message.ID, 1)
@@ -1971,7 +1984,7 @@ func TestRetryInAnotherModeSupersedesTheStrandedAttempt(t *testing.T) {
 				t.Fatalf("send keys = %#v, want one key per mode", sends)
 			}
 			if sends[1].session != "s1" {
-				t.Fatalf("mode-change send went to %q, want the stranded attempt's own session", sends[1].session)
+				t.Fatalf("mode-change send went to %q, want s1, which the stranded attempt named or the role resolves to", sends[1].session)
 			}
 		})
 	}
