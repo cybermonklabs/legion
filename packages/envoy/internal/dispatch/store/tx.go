@@ -162,7 +162,10 @@ func (s *transactionState) holdsWrite() bool {
 	return false
 }
 
-func (s *transactionState) sent() { s.sending = false }
+func (s *transactionState) send() (sent func()) {
+	s.sending = true
+	return func() { s.sending = false }
+}
 
 func (s *transactionState) end() {
 	s.root.closed = true
@@ -291,52 +294,50 @@ func (t *classedTx) sendsOn() (*pgx.Conn, error) {
 	return conn, refuseTextSettings(conn)
 }
 
-func (t *classedTx) record(sql string, args []any) error {
+func (t *classedTx) record(sql string, args []any) (sent func(), err error) {
 	conn, err := t.sendsOn()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := refuseWrittenArguments(conn, args); err != nil {
-		return err
+		return nil, err
 	}
 	class, err := t.state.admittedClass(sql, args)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	t.state.record(sql, class)
-	t.state.sending = true
-	return nil
+	return t.state.send(), nil
 }
 
-func (t *classedTx) recordBatch(batch *pgx.Batch, unnamed bool) (*pgx.Batch, error) {
+func (t *classedTx) recordBatch(batch *pgx.Batch, unnamed bool) (recorded *pgx.Batch, sent func(), err error) {
 	conn, err := t.sendsOn()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := refuseBatchBegin(batch); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if unnamed && !t.state.readOnly {
-		return nil, &RefusedMethodError{Method: "an unnamed batch in a transaction that did not begin read-only"}
+		return nil, nil, &RefusedMethodError{Method: "an unnamed batch in a transaction that did not begin read-only"}
 	}
 	if !unnamed {
 		if err := refuseBatchMode(conn, batch); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	classes := make([]Class, len(batch.QueuedQueries))
 	for i, item := range batch.QueuedQueries {
 		class, err := t.state.admittedClass(item.SQL, item.Arguments)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		classes[i] = class
 	}
 	for i, item := range batch.QueuedQueries {
 		t.state.record(item.SQL, classes[i])
 	}
-	t.state.sending = true
-	return batchOver(batch, refusingResults), nil
+	return batchOver(batch, refusingResults), t.state.send(), nil
 }
 
 func writesRows(class Class) bool { return class == Write || class == Copy }
@@ -381,36 +382,39 @@ func admittedClass(sql string, args []any) (Class, error) {
 }
 
 func (t *classedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	if err := t.record(sql, args); err != nil {
+	sent, err := t.record(sql, args)
+	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
-	defer t.state.sent()
+	defer sent()
 	return t.inner.Exec(ctx, sql, args...)
 }
 
 func (t *classedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	if err := t.record(sql, args); err != nil {
+	sent, err := t.record(sql, args)
+	if err != nil {
 		return failedRows(err), err
 	}
-	defer t.state.sent()
+	defer sent()
 	rows, err := t.inner.Query(ctx, sql, args...)
 	return refusingRows(rows), err
 }
 
 func (t *classedTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	if err := t.record(sql, args); err != nil {
+	sent, err := t.record(sql, args)
+	if err != nil {
 		return errRow{err: err}
 	}
-	defer t.state.sent()
+	defer sent()
 	return classedRow{t.inner.QueryRow(ctx, sql, args...)}
 }
 
 func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	recorded, err := t.recordBatch(batch, false)
+	recorded, sent, err := t.recordBatch(batch, false)
 	if err != nil {
 		return pgx.FailedBatchResults(&pgx.Batch{}, err)
 	}
-	defer t.state.sent()
+	defer sent()
 	return refusingResults(t.inner.SendBatch(ctx, recorded))
 }
 
@@ -422,8 +426,7 @@ func (t *classedTx) CopyFrom(ctx context.Context, table pgx.Identifier, columns 
 		return 0, &SnapshotError{Class: Copy}
 	}
 	t.state.record("copy", Copy)
-	t.state.sending = true
-	defer t.state.sent()
+	defer t.state.send()()
 	return t.inner.CopyFrom(ctx, table, columns, source)
 }
 

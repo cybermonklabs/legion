@@ -205,7 +205,7 @@ func TestThePoolReplacesAConnectionThatReadsTextOtherwise(t *testing.T) {
 		_, err := pool.CopyFrom(ctx, pgx.Identifier{"copied_rows"}, []string{"note"}, pgx.CopyFromRows([][]any{{"copied"}}))
 		return err
 	}
-	if _, err := pool.Exec(t.Context(), `create table copied_rows (note text)`); err != nil {
+	if _, err := pool.Exec(t.Context(), `create table copied_rows (note text, backend integer default pg_backend_pid())`); err != nil {
 		t.Fatal(err)
 	}
 	for setting, hidden := range map[string]string{
@@ -225,8 +225,9 @@ func TestThePoolReplacesAConnectionThatReadsTextOtherwise(t *testing.T) {
 				if err := send(ctx, hidden); err != nil {
 					t.Errorf("the send: %v, want it to run on another connection", err)
 				}
-				if err := pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&after); err != nil || after == before {
-					t.Errorf("backend %d follows %d, %v; want another one", after, before, err)
+				var copied bool
+				if err := pool.QueryRow(ctx, `select pg_backend_pid(), exists (select from copied_rows where backend = $1)`, before).Scan(&after, &copied); err != nil || after == before || copied {
+					t.Errorf("backend %d follows %d, %v, and that one took the copy: %t; want another one for both", after, before, err, copied)
 				}
 			})
 		}

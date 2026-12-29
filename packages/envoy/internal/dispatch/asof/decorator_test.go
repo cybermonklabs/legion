@@ -541,6 +541,9 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 		if _, err := traced.CopyFrom(cancelled, pgx.Identifier{"asof_copied"}, []string{"n"}, pgx.CopyFromRows([][]any{{1}})); !refusedAtCut(err, "CopyFrom") {
 			t.Errorf("a copy at the cut: %v, want it refused", err)
 		}
+		if _, err := traced.BeginSet(cancelled, pgx.TxOptions{}, "set local statement_timeout = 5000"); !refusedAtCut(err, "BeginSet") {
+			t.Errorf("a transaction at the cut that begins with settings: %v, want it refused", err)
+		}
 		if _, err := traced.BeginTx(cancelled, pgx.TxOptions{BeginQuery: "begin"}); !refusedAtCut(err, "BeginTx with BeginQuery") {
 			t.Errorf("a transaction at the cut that names its begin query: %v, want it refused", err)
 		}
@@ -608,6 +611,10 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 			}},
 			{"Begin", func() error { _, err := traced.Begin(held); return err }},
 			{"BeginTx", func() error { _, err := traced.BeginTx(held, pgx.TxOptions{BeginQuery: "begin"}); return err }},
+			{"BeginSet", func() error {
+				_, err := traced.BeginSet(held, pgx.TxOptions{}, "set local statement_timeout = 5000")
+				return err
+			}},
 			{"Acquire", func() error { _, err := traced.Acquire(held); return err }},
 			{"AcquireJudged", func() error { _, err := traced.AcquireJudged(held); return err }},
 			{"AcquireFunc", func() error { return traced.AcquireFunc(held, func(*pgxpool.Conn) error { return nil }) }},

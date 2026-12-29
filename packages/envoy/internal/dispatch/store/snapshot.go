@@ -12,8 +12,6 @@ import (
 
 var snapshotOptions = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 
-type snapshotKey struct{}
-
 func newSnapshotState() *transactionState {
 	return &transactionState{readOnly: true, snapshot: true, release: func() {}, releaseConn: func() {}}
 }
@@ -28,7 +26,10 @@ type Snapshots interface {
 // but Read and a setting that asof.Bind does not admit (SnapshotError), alone or in a batch. A
 // savepoint of a Snapshot is a Snapshot.
 func (p *Pool) Snapshot(ctx context.Context) (pgx.Tx, error) {
-	return p.BeginTx(context.WithValue(ctx, snapshotKey{}, true), snapshotOptions)
+	if err := p.guard(ctx); err != nil {
+		return nil, err
+	}
+	return p.conn.BeginTx(ctx, BeginOptions{TxOptions: snapshotOptions, Snapshot: true})
 }
 
 // InSnapshot runs read in a Snapshot, which it commits where read succeeds and rolls back where it fails.
