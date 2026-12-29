@@ -275,6 +275,12 @@ The three share one module, which pins their dependency versions, and one image;
   A boot that finds the extension, or creates it, ranks with BM25 at once, and an answer is marked `indexes_building` while a search index is not built, unless the question holds stop words alone or the answer's meaning half already marked it.
   So a database moves from one ranking to the other with no state of its own: the mark says what an answer can miss, as in every other index build.
   Both rankings read one table, `search_items`, and differ in one statement, so a move copies no data; what follows the candidate read does not know which ranking ran.
+  On the shared BM25 path, an all-kind search reads one unfiltered score-ordered pass, then checks each kind's access before taking its 100 candidates.
+  Separate constants set the scanned batch (48,000) and the live rows taken (28,000), leaving room for dead index entries without another scoring pass.
+  The scanned batch scales with the inverse of the requested readable projects' estimated share of all table rows, clamped at 67,000; the taken count scales in the constants' proportion.
+  Each kind's literal filtered arm runs when a full pass leaves fewer than 101 readable matches or when the scores at its cut lie within the rounding bound of the index's sums, in the same statement and snapshot.
+  Hidden rows can change whether that fallback runs, but cannot supply an answered candidate.
+  The statement marks any fallback, including an empty one, and the server records `wide-fallback` instead of `wide` without naming the kind or project.
 
 - Each function that a trigger runs to keep `priority_members`, and each function it calls, runs as its owner, with `search_path` set to `pg_catalog, public, pg_temp` (`pg_temp` last, so a caller's temporary schema names no type or table a body reads) and every table named with its schema, so a writer whose row security shows it some projects still computes the projection from every issue.
   Those triggers are on `issues` and `priority_tuples`, except the one that keeps `newest_event_hour`, which is on `priority_members` itself.

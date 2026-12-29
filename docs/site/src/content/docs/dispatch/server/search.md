@@ -90,6 +90,27 @@ On production the wide index lost at a share of 4.4% and won at shares of 9.2% t
 A search with a condition took 4.8 s at the median over the wide index there, against 1.9 s over the kinds' own, so the first ranked text read of a search with a condition never takes the wide one.
 Nor does one with a status, author or time filter: those were not measured apart, but hold back rows that the scan hands back.
 Neither does a restricted member's search of every project, whose label names every project while the owner tests keep few rows, nor a search of projects of which the caller can read none, which would walk its words' postings to the end.
+On the shared path, a search over all five kinds reads one score-ordered pass of the shared index, with no access or project filter under its literal limit.
+`searchBM25PassScanned` (48,000) sets the scan's batch, and `searchBM25PassTaken` (28,000) sets how many live rows the statement takes from it.
+The scan limit is the ceiling of the scanned constant divided by the estimated share of table rows held by the searched readable projects, clamped at `searchBM25PassCap` (67,000).
+The taken limit scales with the chosen scan limit in the proportion of the two constants.
+pg_textsearch 1.5.1 takes a `LIMIT` as its scan's batch only where the limit is a constant directly above a scan with no filter.
+A second literal `LIMIT` above it takes fewer live rows, leaving room for dead index entries without another scoring pass.
+Both limits count rows of every kind and every project; `searchBM25WideShare` stays 0.08.
+A search of every project uses a share of one.
+The estimate sums those projects' frequencies in `pg_stats.most_common_vals`; the table includes readable and unreadable rows of every kind.
+Sampling and stale statistics can make it too large or too small, and a project outside the most-common values contributes nothing.
+A zero or unknown share keeps the narrow path.
+A scan limit above `searchBM25PassCap` (67,000) is clamped to that cap; a short kind after a full taken pass still runs its fallback.
+The server substitutes both chosen limits as literals into two cached statement shapes, rather than caching a statement for every share.
+The estimate chooses only the pass depth, never the rows that pass access checks.
+Each kind tests the gathered addresses in index order until it has 101 readable matches, and only its first 100 become candidates.
+The kind's ordinary filtered shared-index arm runs with its literal kind if a full pass leaves fewer than 101 matches, or if scores 100 and 101 are close enough for floating-point rounding to change the cut.
+`searchBM25SharedTie` uses `(n + 9) * 2^-22 * abs(score100)`, where `n` is the number of distinct English lexemes in the query, to cover rounding of both scans' sums and the index's rounded skipping bounds.
+The tie rule also applies to one-word queries because a tied batch boundary can select different segment-local document numbers.
+With fewer than 101 matches and a pass that was not full, the kind has seen every match and needs no fallback.
+Searches that ask for fewer than all five kinds keep the separate scans: a pass over every kind would gather rows that those searches do not use.
+
 Keep the rescore (`searchBM25RescoreDepth`) below pg_textsearch 1.7.0: a repack of `search_items` removes the HOT-chain defect that can corrupt multi-word index scores only until the next `bm25` build over rows that have such chains.
 Measure from 1.7.0 on whether it is still needed.
 Rescoring cannot recover a candidate that an incorrect index score leaves outside the scan's limit.
@@ -252,6 +273,11 @@ Replace invalid UTF-8 and NUL in recorded text because PostgreSQL text cannot st
 Keep result text out of the record and bound its query text so a record stays within its storage budget.
 When paging search records to a window's end, keep that end at least the search's duration plus `searchRecordStoreTimeout` before the read, because records are inserted after answers.
 Keep `searchRecordsWindowMax` small, because each page tests every record of its window.
+The keyword read's `path` is `wide` or `wide-fallback` for the shared index, and `narrow` for the kinds' own indexes.
+`wide-fallback` means at least one kind ran the shared pass's fallback, including one that returned no row.
+The statement reports that fact with a marker that the server removes before it counts or ranks candidates.
+Neither shared-path value names a kind or a project.
+
 Retry an opened-hit report that arrived before its search record under a new key so a stored `404` is not replayed.
 
 ### Snippets
