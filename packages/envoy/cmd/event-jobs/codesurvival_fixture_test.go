@@ -83,6 +83,8 @@ func dated(when time.Time) []string {
 	return []string{"GIT_AUTHOR_DATE=" + date, "GIT_COMMITTER_DATE=" + date}
 }
 
+const linkTo = "\x00link:"
+
 func (r *survivalRemote) commit(when time.Time, message string, files map[string]string) string {
 	r.t.Helper()
 	for name, text := range files {
@@ -91,7 +93,11 @@ func (r *survivalRemote) commit(when time.Time, message string, files map[string
 		if text == "" {
 			err = os.Remove(file)
 		} else if err = os.MkdirAll(filepath.Dir(file), 0o755); err == nil {
-			err = os.WriteFile(file, []byte(text), 0o644)
+			if target, link := strings.CutPrefix(text, linkTo); link {
+				err = os.Symlink(target, file)
+			} else {
+				err = os.WriteFile(file, []byte(text), 0o644)
+			}
 		}
 		if err != nil {
 			r.t.Fatal(err)

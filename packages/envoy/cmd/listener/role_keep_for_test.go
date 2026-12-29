@@ -411,6 +411,12 @@ func TestARolePublishWithConnectedOnlyRefusesWith409WhenNoLiveHolder(t *testing.
 			}
 			return bus.ErrUnacknowledged
 		})
-		assertStopped(t, liveRole, publish(contracts.RoleTopicPrefix+liveRole, true))
+		answer := publish(contracts.RoleTopicPrefix+liveRole, true)
+		var got listenerwire.APIError
+		if err := json.Unmarshal(answer.Body.Bytes(), &got); err != nil || answer.Code != http.StatusServiceUnavailable || got.Code != listenerwire.CodeMaybeStored {
+			t.Fatalf("publish = %d %s (%v), want 503 with code %q: the forward was not acknowledged", answer.Code, answer.Body.String(), err, listenerwire.CodeMaybeStored)
+		}
+		assertNothingKept(t, client, liveRole)
+		requireNoWake(t, d.wakes, wakes, wakeKindRole, liveRole)
 	})
 }

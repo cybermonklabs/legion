@@ -68,6 +68,16 @@ func askRoles(ctx context.Context, roles *envoybus.RoleService, body string, res
 	results <- rolesResult{body, answer, err}
 }
 
+type reachedContext struct {
+	context.Context
+	reached func()
+}
+
+func (c reachedContext) Done() <-chan struct{} {
+	c.reached()
+	return c.Context.Done()
+}
+
 func requireReplyState(t *testing.T, roles *envoybus.RoleService, want envoybus.ReplyState, when string) {
 	t.Helper()
 	state, words := roles.ReplyState()
@@ -621,8 +631,15 @@ func TestCloseEndsEachWaitingRoleRequest(t *testing.T) {
 	require.ErrorIs(t, unconnected.AwaitReplies(ended), context.Canceled)
 
 	results, awaited := make(chan rolesResult, 2), make(chan error, 1)
-	go askRoles(ctx, unconnected, "unconnected", results)
-	go func() { awaited <- unconnected.AwaitReplies(ctx) }()
+	waiting := make(chan struct{}, 2)
+	reporting := func() context.Context {
+		return reachedContext{ctx, sync.OnceFunc(func() { waiting <- struct{}{} })}
+	}
+	go askRoles(reporting(), unconnected, "unconnected", results)
+	go func() { awaited <- unconnected.AwaitReplies(reporting()) }()
+	for range 2 {
+		testwait.Receive(t, "the request and the wait for the replies to wait for the first connection", waiting)
+	}
 	go askRoles(ctx, connected, "connected", results)
 	require.Equal(t, "connected", testwait.Receive(t, "the role service to hear the request on the connection", heard))
 	testwait.Returns(t, "the close of the connection to return", connected.Close)

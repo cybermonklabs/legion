@@ -27,25 +27,26 @@ func (d PriorityMemberDifference) censusFields() string {
 }
 
 type PriorityMemberFields struct {
-	Project        *string
-	Status         *string
-	ClosedAt       *time.Time
-	Claimed        *bool
-	LastSeq        *int64
-	LastEventAt    *time.Time
-	LastEventAtSeq *int64
-	Rank           *string
-	CreatedAt      *time.Time
+	Project         *string
+	Status          *string
+	ClosedAt        *time.Time
+	Claimed         *bool
+	LastSeq         *int64
+	LastEventAt     *time.Time
+	LastEventAtSeq  *int64
+	NewestEventHour *time.Time
+	Rank            *string
+	CreatedAt       *time.Time
 }
 
 func (f PriorityMemberFields) String() string {
-	return fmt.Sprintf("project=%s status=%s closed_at=%s claimed=%s last_seq=%s last_event_at=%s last_event_at_seq=%s rank=%s created_at=%s",
+	return fmt.Sprintf("project=%s status=%s closed_at=%s claimed=%s last_seq=%s last_event_at=%s last_event_at_seq=%s newest_event_hour=%s rank=%s created_at=%s",
 		fieldText(f.Project), fieldText(f.Status), fieldText(f.ClosedAt), fieldText(f.Claimed),
-		fieldText(f.LastSeq), fieldText(f.LastEventAt), fieldText(f.LastEventAtSeq), fieldText(f.Rank), fieldText(f.CreatedAt))
+		fieldText(f.LastSeq), fieldText(f.LastEventAt), fieldText(f.LastEventAtSeq), fieldText(f.NewestEventHour), fieldText(f.Rank), fieldText(f.CreatedAt))
 }
 
 func (f *PriorityMemberFields) scanTargets() []any {
-	return []any{&f.Project, &f.Status, &f.ClosedAt, &f.Claimed, &f.LastSeq, &f.LastEventAt, &f.LastEventAtSeq, &f.Rank, &f.CreatedAt}
+	return []any{&f.Project, &f.Status, &f.ClosedAt, &f.Claimed, &f.LastSeq, &f.LastEventAt, &f.LastEventAtSeq, &f.NewestEventHour, &f.Rank, &f.CreatedAt}
 }
 
 func fieldText[T any](p *T) string {
@@ -116,14 +117,19 @@ members_seed as (
 	sample: `priority_id, issue_key, own, inherited`,
 }
 
+const issueNewestEventHour = `case when i.last_seq > 0 and i.last_event_at_seq = i.last_seq
+	            then date_bin('1 hour', i.last_event_at, timestamptz '2000-01-01 00:00:00+00') end`
+
 const priorityMemberFieldsDifferingQuery = `
 	select m.priority_id, m.issue_key,
-	       m.project_key, m.status, m.closed_at, m.claimed, m.last_seq::bigint, m.last_event_at, m.last_event_at_seq, m.rank, m.created_at,
-	       i.project_key, i.status, i.closed_at, i.claimed_by is not null, i.last_seq::bigint, i.last_event_at, i.last_event_at_seq, i.rank, i.created_at
+	       m.project_key, m.status, m.closed_at, m.claimed, m.last_seq::bigint, m.last_event_at, m.last_event_at_seq, m.newest_event_hour, m.rank, m.created_at,
+	       i.project_key, i.status, i.closed_at, i.claimed_by is not null, i.last_seq::bigint, i.last_event_at, i.last_event_at_seq,
+	       ` + issueNewestEventHour + `, i.rank, i.created_at
 	from priority_members m
 	join issues i on i.key = m.issue_key
-	where (m.project_key, m.status, m.closed_at, m.claimed, m.last_seq, m.last_event_at, m.last_event_at_seq, m.rank, m.created_at)
-	      is distinct from (i.project_key, i.status, i.closed_at, i.claimed_by is not null, i.last_seq, i.last_event_at, i.last_event_at_seq, i.rank, i.created_at)`
+	where (m.project_key, m.status, m.closed_at, m.claimed, m.last_seq, m.last_event_at, m.last_event_at_seq, m.newest_event_hour, m.rank, m.created_at)
+	      is distinct from (i.project_key, i.status, i.closed_at, i.claimed_by is not null, i.last_seq, i.last_event_at, i.last_event_at_seq,
+	                        ` + issueNewestEventHour + `, i.rank, i.created_at)`
 
 func CensusPriorityMembers(ctx context.Context, database *store.Store) (*PriorityMembersReport, error) {
 	tx, err := beginCensus(ctx, database, priorityMembersCensus.table)

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -149,4 +151,121 @@ func TestADecisionsDocumentIsRefusedByNameAndOneThatStandsTakesItsNextVersion(t 
 		"/api/v1/artifacts/"+standing+"/edits", ops, "alice"))
 	refused("an edit of the retired decisions document by its slug", dispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/issues/"+other.Key+"/artifacts/decisions-md/edits", ops, "alice"))
+}
+
+func TestEachReadNamesAnIssuesVerificationAndPlan(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	ctx := t.Context()
+	seedExec(t, database, "the projects", `
+		insert into projects (key, name, default_assignee) values ('NAMED', 'Named', 'alice'), ('HIDE', 'Hide', 'alice')`)
+
+	const otherSlug = "chosen"
+	type document struct {
+		otherSlug, noRole, file, deleted, retired bool
+	}
+	const none = -1
+	kinds := []struct {
+		name        string
+		oldestFirst []document
+		named       int
+	}{
+		{name: "no document", named: none},
+		{name: "the role", oldestFirst: []document{{}}},
+		{name: "the role under another slug", oldestFirst: []document{{otherSlug: true}}},
+		{name: "no role, the role's slug", oldestFirst: []document{{noRole: true}}},
+		{name: "no role, another slug", oldestFirst: []document{{noRole: true, otherSlug: true}}, named: none},
+		{name: "a file with no role under the role's slug", oldestFirst: []document{{noRole: true, file: true}}},
+		{name: "the role, deleted", oldestFirst: []document{{deleted: true}}},
+		{name: "retired", oldestFirst: []document{{noRole: true, retired: true}}, named: none},
+		{name: "the role under another slug, beside a newer one with no role under the slug", oldestFirst: []document{{otherSlug: true}, {noRole: true}}},
+		{name: "the role under another slug, beside an older one with no role under the slug", oldestFirst: []document{{noRole: true}, {otherSlug: true}}, named: 1},
+	}
+	type names struct{ verification, plan string }
+	want := make([]names, len(kinds))
+	for index, kind := range kinds {
+		key := fmt.Sprintf("NAMED-%d", index+1)
+		seedExec(t, database, "the issue of "+kind.name, `
+			insert into issues (key, project_key, number, title, created_by, rank)
+			values ($1, 'NAMED', $2::int, 'Issue', '{"kind":"user","id":"alice"}', 'U' || $2::int)`, key, index+1)
+		for _, role := range []struct {
+			name string
+			want *string
+		}{{model.ArtifactRoleVerification, &want[index].verification}, {model.ArtifactRolePlan, &want[index].plan}} {
+			for age, held := range kind.oldestFirst {
+				slug, holds, stored := model.RoleDocumentSlugs[role.name], &role.name, "doc"
+				if held.otherSlug {
+					slug = otherSlug + "-" + role.name
+				}
+				if held.noRole {
+					holds = nil
+				}
+				if held.file {
+					stored = "file"
+				}
+				var id string
+				if err := database.Pool.QueryRow(ctx, `
+					insert into artifacts (issue_key, project_key, slug, name, kind, role, created_by, created_at)
+					values ($1, 'NAMED', $2, $2, $3, $4, '{"kind":"user","id":"alice"}', timestamptz '2026-01-01T00:00:00Z' + make_interval(hours => $5::int))
+					returning id::text`, key, slug, stored, holds, age).Scan(&id); err != nil {
+					t.Fatalf("%s: store the %s: %v", kind.name, role.name, err)
+				}
+				if held.deleted {
+					seedExec(t, database, "a deletion", `
+						insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
+						values ($1, now(), '{"kind":"user","id":"alice"}', 1)`, id)
+				}
+				if held.retired {
+					seedExec(t, database, "a retirement", `
+						insert into artifact_retirements (artifact_id, retired_at, last_retired_at) values ($1, now(), now())`, id)
+				}
+				if age == kind.named {
+					*role.want = id
+				}
+			}
+		}
+	}
+
+	for _, private := range []bool{false, true} {
+		statement := "no private project"
+		if private {
+			statement = "another project private"
+			seedExec(t, database, "a private project", `update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'`)
+			handler, _, _, served = newRegisteredTestServer(t, testServerOptions{store: database})
+		}
+		for index, kind := range kinds {
+			key := fmt.Sprintf("NAMED-%d", index+1)
+			read := readIssueRoleDocuments(t, handler, key)
+			if got := (names{read.VerificationArtifactID, read.PlanArtifactID}); got != want[index] {
+				t.Errorf("%s, %s: the issue read names %+v, want %+v", kind.name, statement, got, want[index])
+			}
+		}
+	}
+
+	for index, kind := range kinds {
+		key := fmt.Sprintf("NAMED-%d", index+1)
+		covered := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/coverage", nil, "alice")
+		if covered.Code != http.StatusOK {
+			t.Fatalf("%s: read the coverage: status=%d body=%s", kind.name, covered.Code, covered.Body.String())
+		}
+		if got := decodeBody[displaymodel.IssueCoverage](t, covered).HasPlan; got != (want[index].plan != "") {
+			t.Errorf("%s: the coverage answers has_plan %t", kind.name, got)
+		}
+		for reader, read := range map[string]func() (model.Artifact, bool, error){
+			"the results read": func() (model.Artifact, bool, error) {
+				artifact, held, _, err := served.verificationDocumentOfRead(ctx, key)
+				return artifact, held, err
+			},
+			"the gates' read": func() (model.Artifact, bool, error) {
+				return served.verificationDocument(ctx, database.Pool, key, "")
+			},
+			"the check states' read": func() (model.Artifact, bool, error) {
+				return verificationOf(ctx, database.Pool, key)
+			},
+		} {
+			if artifact, held, err := read(); err != nil || held != (want[index].verification != "") || artifact.ID != want[index].verification {
+				t.Errorf("%s: %s names %q (held %t, %v), want %q", kind.name, reader, artifact.ID, held, err, want[index].verification)
+			}
+		}
+	}
 }
