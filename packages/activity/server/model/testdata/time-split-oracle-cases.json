@@ -834,6 +834,58 @@
       "fields": { "sums_ns.merge_queue_wait": "0", "sums_ns.cause_unknown": "2000000000" }
     },
     {
+      "id": "C-REF17-non-ascii-repository-token",
+      "rows": {
+        "repository": "example/project-k",
+        "intervals": {
+          "classifier_version": "r6-2026-12-22.2",
+          "classified_from": 0,
+          "classified_to": 2000,
+          "in_window": [
+            [
+              "message_wait",
+              0,
+              2000,
+              "envoy",
+              [["envoy", "github.example.project-\u212a.pr.7.>", ""]]
+            ]
+          ]
+        },
+        "pullRequestSpans": [{ "pr": 7, "queue": [[0, 1250]] }]
+      },
+      "points": [["0", "idle", "10", []]],
+      "fields": { "sums_ns.merge_queue_wait": "0", "sums_ns.idle": "2000000000" }
+    },
+    {
+      "id": "C-REF18-resource-marker-after-wildcard",
+      "rows": {
+        "intervals": {
+          "classifier_version": "r6-2026-12-22.2",
+          "classified_from": 0,
+          "classified_to": 2000,
+          "in_window": [
+            [
+              "message_wait",
+              0,
+              2000,
+              "envoy",
+              [["envoy", "github.example.project.pr.7.*.pr.8", ""]]
+            ]
+          ]
+        },
+        "pullRequestSpans": [{ "pr": 7, "queue": [[0, 1250]] }]
+      },
+      "points": [
+        [
+          "0",
+          "cause_unknown",
+          "gap",
+          [["intervals", "github.example.project.pr.7.*.pr.8", "corrupt"]]
+        ]
+      ],
+      "fields": { "sums_ns.merge_queue_wait": "0", "sums_ns.cause_unknown": "2000000000" }
+    },
+    {
       "id": "C-MODEL1-failed-request",
       "rows": {
         "intervals": {

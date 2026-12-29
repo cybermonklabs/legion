@@ -294,20 +294,23 @@ def exit_mark(row):
 
 
 def pr_topic(topic, repository):
-    subject = topic_key(topic)
-    lower = subject.lower()
-    boundary = lower.rfind('.pr.')
-    if not lower.startswith('github.') or boundary < len('github.'):
+    fields = topic_key(topic).split('.', 2)
+    if len(fields) != 3:
         return None
-    owner, _, name = lower[len('github.'):boundary].partition('.')
-    if not re.fullmatch('[a-z0-9-]+', owner) or not re.fullmatch('[a-z0-9_.-]+', name):
+    prefix, owner, resource = fields
+    if prefix.lower() != 'github' or not re.fullmatch('[A-Za-z0-9-]+', owner):
         return None
-    identity = f'{owner}/{name}'
+    repository_token = re.match('[A-Za-z0-9_.-]*', resource)[0]
+    boundary = repository_token.lower().rfind('.pr.')
+    if boundary < 1:
+        return None
+    name = repository_token[:boundary].lower()
+    identity = f'{owner.lower()}/{name}'
     assigned = repository.lower()
     encoded = assigned.replace('.', '_')
     if identity not in (assigned, encoded):
         return None
-    fields = subject[boundary+len('.pr.'):].split('.')
+    fields = resource[boundary+len('.pr.'):].split('.')
     if len(fields) > 1 and fields[-1] in ('*', '>'):
         fields.pop()
     number, *events = fields
