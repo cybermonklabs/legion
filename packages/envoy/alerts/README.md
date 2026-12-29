@@ -58,6 +58,8 @@ The table gives each expression for reading; the rules file holds its exact text
 
 ## The read service's rules
 
+agent-infra's alert policies link to these headings.
+
 Both rules have the owner `catchup`.
 
 ### envoy_catchup_away
