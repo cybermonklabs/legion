@@ -49,7 +49,7 @@ func requireTheApprovalListsTheAsksDocuments(t *testing.T, answer *httptest.Resp
 	}
 	asked, _ := answered.Ask.Approval["documents"].([]any)
 	if len(asked) != listed || !reflect.DeepEqual(documents, any(asked)) {
-		t.Errorf("the request answers the approval %s beside the ask's %s, want the same %d documents in both", asJSON(t, answered.Approval), asJSON(t, answered.Ask.Approval), listed)
+		t.Fatalf("the request answers the approval %s beside the ask's %s, want the same %d documents in both", asJSON(t, answered.Approval), asJSON(t, answered.Ask.Approval), listed)
 	}
 }
 
@@ -177,8 +177,12 @@ func TestARequestBesideAnApprovedSpecListsBothDocumentsEachTime(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "VER", "The spec stands approved", "A spec\n")
-	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n")
-	reviewDocument(t, handler, issue.PrimaryArtifactID, "alice", "approved", "")
+	owner := "/api/v1/issues/" + issue.Key
+	verification := uploadDocument(t, handler, owner, "verification.md", "# Verification\n\nOne.\n")
+	for _, document := range []string{issue.PrimaryArtifactID, verification.Artifact.ID} {
+		reviewDocument(t, handler, document, "alice", "approved", "")
+	}
+	uploadDocument(t, handler, owner, "verification.md", "# Verification\n\nTwo.\n")
 
 	for _, status := range []int{http.StatusCreated, http.StatusOK} {
 		requested := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
@@ -187,6 +191,10 @@ func TestARequestBesideAnApprovedSpecListsBothDocumentsEachTime(t *testing.T) {
 			t.Fatalf("request approval of both beside an approved spec: status=%d body=%s, want %d", requested.Code, requested.Body.String(), status)
 		}
 		requireTheApprovalListsTheAsksDocuments(t, requested, 2)
+		if asked := decodeBody[approvalRequestAsk](t, requested).Ask.Approval.Documents; asked[0].Version != 1 || asked[0].RequestedVersion != 1 ||
+			asked[1].Version != 2 || asked[1].RequestedVersion != 2 {
+			t.Errorf("the request that answered %d asks about %s, want version 1 of the spec and version 2 of the Verification document", status, asJSON(t, asked))
+		}
 	}
 }
 
