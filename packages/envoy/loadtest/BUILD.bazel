@@ -123,6 +123,7 @@ _PART_CASES = (
 
 # gazelle:build_tags e2e
 # gazelle:exclude accept_test.go
+# gazelle:exclude lost_session_test.go
 # gazelle:exclude recovery_test.go
 # keep
 go_test(
@@ -131,9 +132,15 @@ go_test(
     srcs = [
         "accept_test.go",
         "api_connections_test.go",
+        "lost_session_test.go",
         "recovery_test.go",
     ],
     embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/loadtest/listenerclient",
+    ],
 )
 
 go_library(
