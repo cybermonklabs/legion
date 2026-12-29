@@ -3,21 +3,32 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type retainedLaunch struct {
@@ -27,118 +38,212 @@ type retainedLaunch struct {
 	launch  uint64
 }
 
-func (r *lateCompletionLive) retainTheStepPlan(held api.OperatorClaim) {
+const lateRetainedProvider = "retainedpane"
+
+const lateRetainedTurn = "Say ok."
+
+var lateRetainedSteps = []string{"implementer", "tester", "reviewer"}
+
+func (r *lateCompletionLive) retainedEntryTask() string {
+	places := make([]string, 0, len(lateRetainedSteps))
+	for i, role := range lateRetainedSteps {
+		places = append(places, fmt.Sprintf("%d %s", i+1, role))
+	}
+	return fmt.Sprintf("Working copy: branch %s, directory %s.\nContinue %s. Issue: %s. Phase: %s. Task: %s. Step 1 of %d: implementer. Steps: %s then Legion's retro and merge. Resume the existing phase work.",
+		claim.IssueBranch(r.key), r.workspace, r.title, r.key, phase.Implementing, stepplan.DefaultTask, len(lateRetainedSteps), strings.Join(places, ", "))
+}
+
+func (r *lateCompletionLive) seedTheReleaseBeforeLeft() {
 	t := r.t
 	t.Helper()
 	ctx := context.Background()
-	exec := func(what, statement string, args ...any) {
+	pool := r.st.Pool()
+	write := func(what, statement string, args ...any) {
 		t.Helper()
-		if _, err := r.st.Pool().Exec(ctx, statement, args...); err != nil {
-			t.Fatalf("write %s of %s in the columns the release before left: %v", what, r.key, err)
+		if _, err := pool.Exec(ctx, statement, args...); err != nil {
+			t.Fatalf("write %s in the columns of the release before: %v", what, err)
 		}
 	}
-	branch := claim.IssueBranch(r.key)
-	var version int
-	if err := r.st.Pool().QueryRow(ctx, `select coalesce(max(version), -1) from issue_plans where issue = $1 and generation = 1`, r.key).
-		Scan(&version); err != nil {
-		t.Fatalf("read the plan versions of %s: %v", r.key, err)
+	if _, err := pool.Exec(ctx, "select branch from plan_tasks"); err == nil || !strings.Contains(err.Error(), "does not exist") {
+		t.Fatalf("a read of plan_tasks.branch before the migration = %v, want the column unknown: the store is not the release before's", err)
 	}
-	if version < 0 {
-		exec("the plan of the project's default steps", `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
-			values ($1, 1, 0, 'default', '', '', now() - interval '1 hour')`, r.key)
-		version = 0
+	key, listed := r.key, r.dispatch.issue(r.key)
+	write("the root "+key, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
+		handed_over, dispatch_status, repo, default_branch, github_repo)
+		values ($1, $1, $2, $3, $4, 1, $5, $6, $7, true, $5, $8, 'main', $8)`,
+		key, r.cfg.Project, listed.Title, string(phase.Implementing), "in_progress", listed.Rank, listed.LastSeq, liveRepo)
+	write("the tree of "+key, `insert into tree_lifecycles (project, tree, epoch, authority) values ($1, $2, 1, 'workflow')`, r.project, key)
+	if record.MainRule.PhaseKeepsSlot(phase.Implementing) {
+		write("the slot of "+key, `insert into slots (issue, index, admitted_at) values ($1, 1, now() - interval '1 day')`, key)
 	}
-	task := stepplan.DefaultTask
-	if err := r.st.Pool().QueryRow(ctx, `select coalesce(min(task), '') from plan_tasks where issue = $1 and generation = 1`, r.key).
-		Scan(&task); err != nil {
-		t.Fatalf("read the plan tasks of %s: %v", r.key, err)
+	write("the plan of "+key, `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+		values ($1, 1, 0, $2, '', '', now() - interval '1 day')`, key, record.PlanSourceDefault)
+	write("task "+stepplan.DefaultTask+" of "+key, `insert into plan_tasks (issue, generation, task, plan_version, block_text,
+		steps_by_default, state, running_kind, position) values ($1, 1, $2, 0, '', true, 'running', 'step', 1)`, key, stepplan.DefaultTask)
+	for i, role := range lateRetainedSteps {
+		write(fmt.Sprintf("step %d of %s", i+1, key), `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
+			values ($1, 1, $2, $3, $4, $5, '', $4)`, key, stepplan.DefaultTask, i+1, role, string(stepTypes[role]))
 	}
-	if task == "" {
-		task = stepplan.DefaultTask
-		exec("the task its implementer runs", `insert into plan_tasks (issue, generation, task, plan_version, block_text, steps_by_default,
-			state, running_kind, position, branch) values ($1, 1, $2, $3, $4, true, 'running', 'step', 1, $5)`,
-			r.key, task, version, "The project's default steps.", branch)
-	}
-	exec("the branch of that task", `insert into plan_branches (issue, generation, branch, one_task) values ($1, 1, $2, true)
-		on conflict do nothing`, r.key, branch)
-	place := 0
-	if err := r.st.Pool().QueryRow(ctx, `select coalesce(min(position), 0) from plan_steps
-		where issue = $1 and generation = 1 and task = $2 and role = 'implementer'`, r.key, task).Scan(&place); err != nil {
-		t.Fatalf("read the steps of task %s of %s: %v", task, r.key, err)
-	}
-	if place == 0 {
-		exec("the steps of that task", `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent) values
-			($1, 1, $2, 1, 'implementer', 'implementation', '', 'implementer'),
-			($1, 1, $2, 2, 'tester', 'testing', '', 'tester'),
-			($1, 1, $2, 3, 'reviewer', 'review', '', 'reviewer')`, r.key, task)
-		place = 1
-	}
-	exec("the step the task stands on", `update plan_tasks set state = 'running', running_kind = 'step', position = $3,
-		branch = $4 where issue = $1 and generation = 1 and task = $2`, r.key, task, place, branch)
-	exec("the step the implementer's row runs", `update phases set step_task = $2, step_place = $3,
-		entry_raised_at = coalesce(entry_raised_at, now() - interval '1 minute')
-		where issue = $1 and role = 'implementer'`, r.key, task, place)
+	write("the pull request of "+key, `insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at,
+		failing, fix_attempts, blocked_attempts, check_runs, generation, snapshot, head_counted, state, mergeability, merge_sha)
+		values ($1, $2, $3, $4, $5, now() - interval '3 hours', '[]', 0, 0, '[]', 1, '', '', 'open', 'MERGEABLE', '')`,
+		key, liveRepo, r.number, claim.IssueBranch(key), r.head)
 
-	token := r.token(claim.RoleImplementer)
-	var entry int64
-	var holder string
-	if err := r.st.Pool().QueryRow(ctx, `select entry, claim from phases where issue = $1 and role = 'implementer'`, r.key).
-		Scan(&entry, &holder); err != nil {
-		t.Fatalf("read the implementer's phases row of %s: %v", r.key, err)
+	implementer := r.token(claim.RoleImplementer)
+	session, file := r.sessionTheReleaseBeforeLeft(implementer)
+	write("the implementer's row of "+key, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, summary,
+		last_handoff, entry, entry_task, entry_raised_at, step_task, step_place)
+		values ($1, $2, $3, '', 0, '', '', '', 1, $4, now() - interval '1 hour', $5, 1)`,
+		key, string(claim.RoleImplementer), string(implementer), r.retainedEntryTask(), stepplan.DefaultTask)
+	contract := releaseBeforeContract(t)
+	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer} {
+		token, held, transcript := r.token(role), "", ""
+		if role == claim.RoleImplementer {
+			held, transcript = session, file
+		}
+		write("the "+string(role)+"'s claim on "+key, `insert into claims (token, project, tree, issue, role, generation, session,
+			session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, boot_token_hash,
+			serving_generation, tree_epoch, plugin_contract, failure)
+			values ($1, $2, $3, $3, $4, 1, $5, $6, $7, 0, 0, 0, 0, $8, 1, 1, $9, '')`,
+			string(token), r.project, key, string(role), held, transcript, string(supervise.StateLaunching),
+			supervise.HashBootToken("interrupted-"+string(token)), contract)
 	}
-	if entry < 1 || holder != string(token) {
-		t.Fatalf("the implementer's phases row of %s stands at entry %d for claim %q, want the entry its own claim %s was given",
-			r.key, entry, holder, token)
+	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger, claim.RoleArchitect} {
+		writePrompt(t, r.cfg, r.token(role))
 	}
-	var serving, generation int64
-	var session string
-	if err := r.st.Pool().QueryRow(ctx, `select serving_generation, generation, session from claims where token = $1 and issue = $2`,
-		string(token), r.key).Scan(&serving, &generation, &session); err != nil {
-		t.Fatalf("read the implementer's claim row of %s: %v", r.key, err)
+	r.note("the release before left %s in %s at step 1 of %d of task %s, its implementer's claim serving generation 1 in session %s, with the pull request #%d at head %s and no counted start of the step",
+		key, phase.Implementing, len(lateRetainedSteps), stepplan.DefaultTask, session, r.number, r.head)
+	if _, err := r.st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate the store the release before left to this release's schema: %v", err)
 	}
-	if session != held.Session || generation != int64(held.Generation) {
-		t.Fatalf("the implementer's claim row of %s holds session %q at generation %d, want the registered session %q at process generation %d",
-			r.key, session, generation, held.Session, held.Generation)
-	}
-	if serving != 1 {
-		exec("the generation the implementer's claim serves", `update claims set serving_generation = 1 where token = $1 and issue = $2`,
-			string(token), r.key)
-	}
-	r.note("the plan rows of %s: version %d, task %s running at step %d, its implementer's row at entry %d for claim %s, serving generation %d",
-		r.key, version, task, place, entry, holder, serving)
-	for _, row := range textRows(t, r.st.Pool(), `select position || ' ' || role || ' ' || type from plan_steps
-		where issue = $1 and generation = 1 and task = $2 order by position`, r.key, task) {
-		r.note("  step %s", row)
-	}
-	if _, err := r.st.Pool().Exec(ctx, `select capture_task_workflow_imports()`); err != nil {
-		t.Fatalf("capture the retained workflow of %s, as the upgrade's migration captures it: %v", r.key, err)
-	}
-	stage, err := store.ReadTaskWorkflowImport(ctx, r.st.Pool(), r.key)
-	if err != nil || stage.ID == "" || stage.Imported {
-		t.Fatalf("the capture staged %+v for %s (%v), want an unimported stage of the retained work", stage, r.key, err)
-	}
-	r.note("the upgrade's capture staged import %s of %s at generation %d, with %d bytes of steps", stage.ID, r.key, stage.Generation, len(stage.Tasks))
+	r.retainedImportStands(implementer, session)
 }
 
-func (r *lateCompletionLive) importTheRetainedLaunch(held api.OperatorClaim) retainedLaunch {
+func (r *lateCompletionLive) retainedImportStands(token claim.Token, session string) {
 	t := r.t
 	t.Helper()
-	w := &workflowRuntime{pool: r.st.Pool(), dispatch: r.taskDispatch(), outbox: &outbox{}, engine: new(workflow.Engine),
-		dispatchProject: r.cfg.Project, log: quietLogger()}
-	if err := w.prepareTaskWorkflow(context.Background(), r.key); err != nil {
-		t.Fatalf("import the retained workflow of %s, as the boot of this release imports it: %v", r.key, err)
+	stage, err := store.ReadTaskWorkflowImport(context.Background(), r.st.Pool(), r.key)
+	if err != nil || stage.ID == "" || stage.Imported || len(stage.Tasks) == 0 {
+		t.Fatalf("the upgrade staged %+v (%v) for %s, want the import it has not run yet", stage, err, r.key)
 	}
-	return r.retainedLaunchOf(held)
+	var source store.LegacyTaskSource
+	if err := json.Unmarshal(stage.Legacy, &source); err != nil {
+		t.Fatalf("decode what the upgrade retained of %s: %v", r.key, err)
+	}
+	if !slices.ContainsFunc(source.Claims, func(c store.LegacyTaskClaim) bool {
+		return c.Token == string(token) && c.Session == session && c.Generation == 1 && c.ServingGeneration == 1
+	}) {
+		t.Fatalf("the upgrade retained the claims %+v of %s, want the implementer's claim serving generation 1 in session %s",
+			source.Claims, r.key, session)
+	}
+	gaps, err := source.UncountedRunGaps(r.key, stage.Generation, stage.Tasks)
+	if err != nil || len(gaps) != 0 {
+		t.Fatalf("the steps the release before left running with no counted start are %+v (%v), want every one of them a run the import can open", gaps, err)
+	}
+	var steps []struct {
+		Role  string `json:"role"`
+		Place int    `json:"legacy_place"`
+	}
+	if err := json.Unmarshal(stage.Tasks, &steps); err != nil {
+		t.Fatalf("decode the staged steps of %s: %v", r.key, err)
+	}
+	if len(steps) != len(lateRetainedSteps) {
+		t.Fatalf("the upgrade staged %d steps of %s, want the %d the release before left", len(steps), r.key, len(lateRetainedSteps))
+	}
+	r.note("the upgrade's own capture staged the import %s of %s: %d steps, the implementer's claim live in session %s, and no step it left running lacks a run",
+		stage.ID, r.key, len(steps), session)
+}
+
+func (r *lateCompletionLive) sessionTheReleaseBeforeLeft(token claim.Token) (string, string) {
+	r.t.Helper()
+	if pane := r.panes[token]; pane != nil && pane.harness == runtime.BackendClaude {
+		return r.claudeSessionLeft(token)
+	}
+	return r.ompSessionLeft(token)
+}
+
+func (r *lateCompletionLive) claudeSessionLeft(token claim.Token) (string, string) {
+	t := r.t
+	t.Helper()
+	configDir := tmux.ClaudeConfigDir(r.cfg.StateDir, token)
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatalf("make the claim's Claude Code configuration directory %s: %v", configDir, err)
+	}
+	session := claudelaunch.NewSessionID()
+	stand := newCompletionStandin(t, lateRetainedProvider, runtime.BackendClaude)
+	cmd := exec.CommandContext(testwait.Context(t), r.rt.claude.Binary, "-p", "--input-format", "stream-json",
+		"--output-format", "stream-json", "--verbose", "--permission-mode", "bypassPermissions", "--session-id", session)
+	cmd.Dir = r.workspace
+	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + r.home, "TMPDIR=" + os.Getenv("TMPDIR"), "LANG=C.UTF-8"},
+		claudelaunch.Environment(configDir)...)
+	cmd.Env = append(cmd.Env, claudeStandinEnvironment(stand.url)...)
+	cmd.Stdin = strings.NewReader(`{"type":"user","message":{"role":"user","content":"` + lateRetainedTurn + `"}}` + "\n")
+	var out, failed bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &failed
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("the turn the release before left in Claude Code session %s: %v\nstdout: %s\nstderr: %s", session, err, out.String(), failed.String())
+	}
+	found, err := filepath.Glob(filepath.Join(configDir, "projects", "*", session+".jsonl"))
+	if err != nil || len(found) != 1 {
+		t.Fatalf("Claude Code wrote the transcripts %q under %s (%v), want the one of session %s its turn in %s left",
+			found, configDir, err, session, r.workspace)
+	}
+	r.note("the release before left %s in Claude Code session %s, the transcript Claude Code itself wrote at %s", token, session, found[0])
+	return session, found[0]
+}
+
+func (r *lateCompletionLive) ompSessionLeft(token claim.Token) (string, string) {
+	t := r.t
+	t.Helper()
+	agent := filepath.Join(r.home, ".omp", "profiles", r.profile, "agent")
+	before := ompSessionsUnder(t, agent)
+	cmd := exec.CommandContext(testwait.Context(t), r.omp, "-p", lateRetainedTurn)
+	cmd.Dir = r.workspace
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + r.home, "OMP_PROFILE=" + r.profile,
+		"PI_CONFIG_FILES=" + strings.Join(r.spareOverlays, ":"), "TMPDIR=" + os.Getenv("TMPDIR"), "LANG=C.UTF-8"}
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("the turn the release before left in an Oh My Pi session: %v\n%s", err, out.String())
+	}
+	var written []string
+	for _, file := range ompSessionsUnder(t, agent) {
+		if !slices.Contains(before, file) {
+			written = append(written, file)
+		}
+	}
+	if len(written) != 1 {
+		t.Fatalf("the turn in %s wrote the session files %q, want the one the release before left", r.workspace, written)
+	}
+	name := strings.TrimSuffix(filepath.Base(written[0]), ".jsonl")
+	session := name[strings.LastIndex(name, "_")+1:]
+	if session == "" {
+		t.Fatalf("the session file %s names no session", written[0])
+	}
+	r.note("the release before left %s in Oh My Pi session %s, the session file Oh My Pi itself wrote at %s", token, session, written[0])
+	return session, written[0]
+}
+
+func ompSessionsUnder(t *testing.T, agent string) []string {
+	t.Helper()
+	found, err := filepath.Glob(filepath.Join(agent, "sessions", "*", "*.jsonl"))
+	if err != nil {
+		t.Fatalf("read the session files under %s: %v", agent, err)
+	}
+	slices.Sort(found)
+	return found
 }
 
 func (r *lateCompletionLive) retainedLaunchOf(held api.OperatorClaim) retainedLaunch {
 	t := r.t
 	t.Helper()
 	ctx := context.Background()
-	stage, err := store.ReadTaskWorkflowImport(ctx, r.st.Pool(), r.key)
-	if err != nil || !stage.Imported || len(stage.Payload) == 0 {
-		t.Fatalf("the staged import of %s = %+v (%v), want it imported with the payload Dispatch received", r.key, stage, err)
-	}
+	var stage store.TaskWorkflowImportStage
+	r.await("the boot to import the launch the release before left", 2*time.Minute, func() bool {
+		var err error
+		stage, err = store.ReadTaskWorkflowImport(ctx, r.st.Pool(), r.key)
+		return err == nil && stage.Imported && len(stage.Payload) > 0
+	})
 	var input dispatch.TaskWorkflowImport
 	if err := json.Unmarshal(stage.Payload, &input); err != nil {
 		t.Fatalf("decode the import payload of %s: %v", r.key, err)
@@ -176,8 +281,8 @@ func (r *lateCompletionLive) retainedLaunchOf(held api.OperatorClaim) retainedLa
 		t.Fatalf("Dispatch holds %+v for attempt %s of %s, want the current attempt whose launch is the implementer's registered session %q at process generation %d",
 			attempt, served.ID, r.key, held.Session, held.Generation)
 	}
-	if view.Plan == nil || len(view.Plan.Tasks) != 3 {
-		t.Fatalf("Dispatch holds plan %+v for %s, want the three steps the release before left", view.Plan, r.key)
+	if view.Plan == nil || len(view.Plan.Tasks) != len(lateRetainedSteps) {
+		t.Fatalf("Dispatch holds plan %+v for %s, want the %d steps the release before left", view.Plan, r.key, len(lateRetainedSteps))
 	}
 	r.note("Dispatch received the import of %s: plan %s of %d tasks, attempt %s current on task %s, its launch %d in session %s, agent %s; the daemon wrote that launch with no end",
 		r.key, view.Plan.ID, len(view.Plan.Tasks), attempt.ID, attempt.Task, held.Generation, held.Session, token)

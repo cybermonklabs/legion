@@ -89,13 +89,13 @@ type lateCompletionLive struct {
 	spareOverlays                   []string
 	workspace, testerCommit         string
 	run                             fixturegit.Runner
-	implementerCall, importedCall   *paneCall
-	testerCall                      *paneCall
+	implementerCall                 *paneCall
+	testerCall, testerReportCall    *paneCall
 	taskClient                      *dispatch.HTTPClient
 	retained, testerRetained        retainedLaunch
 	implementRecord, testRecord     handoffRecord
 	implementReceipt, testReceipt   report.Receipt
-	implementerRefusal              lateAnswer
+	testerRefusal                   lateAnswer
 	implementerRepeat, testerRepeat lateAnswer
 }
 
@@ -161,12 +161,14 @@ func proveLateCompletionPairing(t *testing.T, backend runtime.Backend, homeRoot 
 }
 
 func (r *lateCompletionLive) proveLateCompletions() {
-	r.step("step1-the-implementers-completion-is-refused-while-no-imported-launch-serves-its-claim", r.unimportedClaimIsRefused)
-	r.step("step2-the-same-turn-completes-implementing-through-the-real-tool-at-its-pushed-head-once-its-launch-is-imported", r.implementerCompletes)
-	r.step("step3-the-finished-implementer-calls-handoff-complete-again-over-the-testers-commit-in-the-shared-workspace", r.finishedImplementerRepeats)
+	r.step("step1-the-implementer-whose-retained-launch-the-upgrade-imported-completes-implementing-through-the-real-tool-at-its-pushed-head", r.implementerCompletes)
+	r.step("step2-the-finished-implementer-calls-handoff-complete-again-over-the-testers-commit-in-the-shared-workspace", r.finishedImplementerRepeats)
+	if r.twoTreeInputs == nil {
+		r.step("step3-the-testers-completion-is-refused-while-no-imported-launch-serves-its-claim", r.unimportedClaimIsRefused)
+	}
 	r.step("step4-the-tester-the-task-engine-launched-completes-testing-through-the-real-tool-naming-its-own-test-report", r.testerCompletes)
 	r.step("step5-the-finished-tester-calls-handoff-complete-again-and-writes-no-second-report", r.finishedTesterRepeats)
-	r.step("step6-each-repeat-is-refused-at-the-branchs-head-in-one-request", r.eachAnswerIsTheBranchs)
+	r.step("step6-each-answer-is-the-branchs-head-in-one-request", r.eachAnswerIsTheBranchs)
 }
 
 func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTreeInputs, subcase, homeRoot string) *lateCompletionLive {
@@ -206,6 +208,10 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 		proof = newLiveProofOn(t, testnats.InProcessURL(t))
 	} else {
 		proof = newLiveProof(t, "scripts/e2e/late-completion.sh")
+	}
+	if inputs == nil {
+		st, dsn := storeOfTheReleaseBefore(t)
+		proof.st, proof.cfg.PostgresDSN = st, dsn
 	}
 	proof.cfg.Project = "LC" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
@@ -324,16 +330,14 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	r.serveGitHub()
 
 	r.implementerCall = r.panes[r.token(claim.RoleImplementer)].arm("Phase: implementing.", r.implementation(), true)
-	if inputs == nil {
-		r.importedCall = r.implementerCall.then(r.implementation(), true)
-	}
 	testerMarker := handoffReportMarker
 	if inputs != nil {
 		testerMarker = "Phase: testing."
 	}
-	r.testerCall = r.panes[r.token(claim.RoleTester)].arm(testerMarker,
-		map[string]any{"op": "handoff_complete", "summary": lateTestSummary, "verdict": "pass",
-			"report": r.report("test")}, true)
+	r.testerCall = r.panes[r.token(claim.RoleTester)].arm(testerMarker, r.testing(), true)
+	if inputs == nil {
+		r.testerReportCall = r.testerCall.then(r.testing(), true)
+	}
 	r.seedLateCompletionFixture()
 	r.daemon = newRecordingLog(r.log())
 	if inputs == nil {
@@ -477,34 +481,30 @@ func (r *lateCompletionLive) testFacts() report.Facts {
 	return report.Facts{Summary: lateTestSummary, Verdict: "pass", Commit: r.head, Body: r.report("test")}
 }
 
+func (r *lateCompletionLive) testing() map[string]any {
+	return map[string]any{"op": "handoff_complete", "summary": lateTestSummary, "verdict": "pass", "report": r.report("test")}
+}
+
 func (r *lateCompletionLive) unimportedClaimIsRefused() {
 	t := r.t
-	implementer := r.token(claim.RoleImplementer)
-	held := r.heldTurn(claim.RoleImplementer, phase.Implementing, r.implementerCall)
-	if r.twoTreeInputs != nil {
-		r.retained = r.retainedLaunchOf(held)
-		r.note("the release before left the implementer's launch and this boot imported it, so this run holds no unimported claim: attempt %s, launch %d in session %s",
-			r.retained.attempt, r.retained.launch, r.retained.session)
-		return
-	}
+	tester := r.token(claim.RoleTester)
+	r.heldTurn(claim.RoleTester, phase.Testing, r.testerCall)
 	mark := time.Now()
-	r.implementerCall.release()
-	result := r.implementerCall.awaitResult(t, 2*time.Minute)
-	r.note("the stand-in's turn called legion %s; the tool answered (error %t): %s", inputOf(r.implementerCall), result.isError, result.text)
-	line := r.answerInTurn("the unimported implementer's completion", mark, implementer)
+	r.testerCall.release()
+	result := r.testerCall.awaitResult(t, 2*time.Minute)
+	r.note("the stand-in's turn called legion %s; the tool answered (error %t): %s", inputOf(r.testerCall), result.isError, result.text)
+	line := r.answerInTurn("the unimported tester's completion", mark, tester)
 	r.note("daemon: %s", answeredLine(line))
 	if !result.isError || line.Attrs["status"] != float64(http.StatusConflict) || line.Attrs["code"] != "HANDOFF_NO_RUN" ||
 		line.Attrs["commit"] != r.head || !strings.Contains(result.text, "HANDOFF_NO_RUN") {
 		t.Fatalf("the completion of a claim that serves no imported launch was answered %v %v at commit %v, and its tool answered %q; want 409 HANDOFF_NO_RUN at its pushed head %s",
 			line.Attrs["status"], line.Attrs["code"], line.Attrs["commit"], result.text, r.head)
 	}
-	if kept := r.keptReports(); kept != 0 {
-		t.Fatalf("the refused completion of %s left %d staged reports, want none", r.key, kept)
+	if kept := r.keptReports(); kept != 1 {
+		t.Fatalf("the refused completion of %s left %d staged reports, want only the implementer's", r.key, kept)
 	}
-	r.implementerRefusal = lateAnswer{result: result, lines: []loggedRecord{line}}
-	r.note("read back: the refusal staged no report of %s, which is still in %s", r.key, r.issue(r.key).Phase)
-	r.retainTheStepPlan(held)
-	r.retained = r.importTheRetainedLaunch(held)
+	r.testerRefusal = lateAnswer{result: result, lines: []loggedRecord{line}}
+	r.note("read back: the refusal wrote no report of %s, which is still in %s", r.key, r.issue(r.key).Phase)
 }
 
 func (r *lateCompletionLive) implementerCompletes() {
@@ -512,9 +512,8 @@ func (r *lateCompletionLive) implementerCompletes() {
 	implementer := r.token(claim.RoleImplementer)
 	call := r.implementerCall
 	held := r.heldTurn(claim.RoleImplementer, phase.Implementing, call)
-	if r.importedCall != nil {
-		call = r.importedCall
-		r.note("the pane's turn went on to its second legion call: %q", call.awaitReached(t, 2*time.Minute))
+	if r.twoTreeInputs == nil {
+		r.retained = r.retainedLaunchOf(held)
 	}
 	mark := time.Now()
 	call.release()
@@ -564,14 +563,16 @@ func (r *lateCompletionLive) testerCompletes() {
 		r.legacyTesterCompletes(held)
 		return
 	}
-	binding := handoffTaskReport(t, r.testerCall)
+	call := r.testerReportCall
+	r.note("the pane's turn went on to its second legion call: %q", call.awaitReached(t, 2*time.Minute))
+	binding := handoffTaskReport(t, call)
 	if binding == nil {
-		t.Fatalf("the task the engine gave the tester of %s carried no report identity: %q", r.key, r.testerCall.task)
+		t.Fatalf("the task the engine gave the tester of %s carried no report identity: %q", r.key, call.task)
 	}
 	mark := time.Now()
-	r.testerCall.release()
-	result := r.testerCall.awaitResult(t, 2*time.Minute)
-	r.note("the stand-in's turn called legion %s; the tool answered (error %t): %s", inputOf(r.testerCall), result.isError, result.text)
+	call.release()
+	result := call.awaitResult(t, 2*time.Minute)
+	r.note("the stand-in's turn called legion %s; the tool answered (error %t): %s", inputOf(call), result.isError, result.text)
 	if result.isError {
 		t.Fatalf("the tester's completion of testing on launch %d of attempt %s answered %q; want the receipt Dispatch wrote",
 			binding.Launch, binding.Run, result.text)
@@ -589,7 +590,7 @@ func (r *lateCompletionLive) finishedTesterRepeats() {
 	t := r.t
 	repeat := map[string]any{"op": "handoff_complete", "summary": "Testing is done; reporting it again.", "verdict": "pass",
 		"report": r.report("test")}
-	if identity := r.testerCall.input["task_report"]; identity != nil {
+	if identity := r.testerReportCall.input["task_report"]; identity != nil {
 		repeat["task_report"] = identity
 	}
 	result, mark := r.repeatCompletion(claim.RoleTester, lateTesterRepeat, repeat)
@@ -610,8 +611,8 @@ func (r *lateCompletionLive) eachAnswerIsTheBranchs() {
 	t := r.t
 	var wrong []string
 	if r.twoTreeInputs == nil {
-		if problem := answeredAsRefused("the implementer's completion before its launch was imported",
-			r.implementerRefusal, r.head, "HANDOFF_NO_RUN"); problem != "" {
+		if problem := answeredAsRefused("the tester's completion, whose claim serves no imported launch",
+			r.testerRefusal, r.head, "HANDOFF_NO_RUN"); problem != "" {
 			wrong = append(wrong, problem)
 		}
 	}
@@ -625,7 +626,7 @@ func (r *lateCompletionLive) eachAnswerIsTheBranchs() {
 	if len(wrong) > 0 {
 		t.Fatal(strings.Join(wrong, "; "))
 	}
-	r.note("the implementer's completion before the import: 409 HANDOFF_NO_RUN at its head %s, nothing staged", r.head)
+	r.note("the tester's completion through the route the legacy claims use: 409 HANDOFF_NO_RUN at its head %s, no report written", r.head)
 	r.note("the finished implementer's repeat: %v at its head %s, not the tester's commit %s its workspace stands on, in one request, no report written beside receipt %s",
 		r.implementerRepeat.lines[0].Attrs["code"], r.head, r.testerCommit, r.implementReceipt.ID)
 	r.note("the finished tester's repeat: refused by the route its task named, no report written beside receipt %s", r.testReceipt.ID)
