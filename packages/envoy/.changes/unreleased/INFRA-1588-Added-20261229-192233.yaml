@@ -1,0 +1,5 @@
+kind: Added
+body: "The command bar now writes the records a person keeps beside the work: a check result and its retraction, a carried result, a deploy, a priority, a reasoning record, a mark of the person own Inbox, a correction, a deletion, an answer or a new delivery of a message, the end of an agent turn, and agreement with a decision. It also changes how a project is set up: what a new issue carries, the repositories whose architecture a project reads, and the address its Legion daemon reads its state from. Every change of how Dispatch or a project is set up waits for the person, whatever the approval mode."
+time: 2026-12-29T19:22:33Z
+custom:
+  Issue: INFRA-1588

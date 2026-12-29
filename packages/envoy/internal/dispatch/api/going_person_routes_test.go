@@ -131,45 +131,7 @@ var goingPersonRoutesNotBuiltYet = map[string]string{
 	"POST /api/v2/asks/{id}/rewrites":            "asks",
 	"POST /api/v2/asks/{id}/instructed-rewrites": "asks",
 
-	"PATCH /api/v2/me/marks":             "Inbox marks",
-	"PATCH /api/v2/me/marks/{kind}/{id}": "Inbox marks",
-
-	"POST /api/v2/priorities":        "priorities",
-	"PATCH /api/v2/priorities/{id}":  "priorities",
-	"DELETE /api/v2/priorities/{id}": "priorities",
-
-	"POST /api/v2/agents/{session_id}/interrupts": "stop an agent's turn",
-
-	"PUT /api/v2/issues/{key}/decisions/{block_id}/state": "agree with a decision",
-
-	"PUT /api/v2/settings/new-issue":                                    "projects and their settings",
-	"DELETE /api/v2/settings/new-issue":                                 "projects and their settings",
-	"PUT /api/v2/settings/delivery":                                     "projects and their settings",
-	"PUT /api/v2/projects/{key}/legion/daemon":                          "projects and their settings",
-	"DELETE /api/v2/projects/{key}/legion/daemon":                       "projects and their settings",
-	"POST /api/v2/projects/{key}/architecture-syncs":                    "projects and their settings",
-	"PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}":    "projects and their settings",
-	"DELETE /api/v2/projects/{key}/architecture-sources/{owner}/{repo}": "projects and their settings",
-
-	"POST /api/v2/issues/{key}/results":        "check results",
-	"POST /api/v2/issues/{key}/result-carries": "check results",
-	"PUT /api/v2/results/{id}/state":           "check results",
-	"POST /api/v2/deploys":                     "check results",
-
 	"POST /api/v2/broadcasts": "a broadcast as one row",
-
-	"POST /api/v2/issues/{key}/lenses":   "the reasoning records",
-	"POST /api/v2/definitions":           "the reasoning records",
-	"POST /api/v2/issues/{key}/handoffs": "the reasoning records",
-
-	"POST /api/v2/messages/{id}/replies":                   "messages",
-	"PATCH /api/v2/messages/{id}":                          "messages",
-	"DELETE /api/v2/messages/{id}":                         "messages",
-	"POST /api/v2/messages/{id}/deliveries":                "messages",
-	"PUT /api/v2/messages/{id}/deliveries/{attempt}/state": "messages",
-
-	"DELETE /api/v2/issues/{key}/subscribers/{session_id}":   "follows and subscriptions",
-	"DELETE /api/v2/artifacts/{id}/subscribers/{session_id}": "follows and subscriptions",
 }
 
 // goingPersonRefused is each caller kind whose gate refuses every credential of a person's own, a
