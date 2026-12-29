@@ -1136,6 +1136,8 @@ To go back to a release from before the role service, go in this order:
 4. `BROKER_NATS_SERVICES`: take the `role-service` entry out.
 5. The auth service.
    An earlier release does not know the kind `role-service`, and refuses to start on it.
+   Where `BROKER_NATS_LOGIN_DATABASE_URL` is set, stop at the release that knows this setting
+   ([The login's own database](nats-hub.md#the-logins-own-database)).
 
 ## Release and stream compatibility
 
