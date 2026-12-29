@@ -156,6 +156,28 @@ func TestCommandBarAnswersNothingFromAProjectThePersonMayNotSee(t *testing.T) {
 	}
 }
 
+func TestTheCommandBarReadsOnlyTheRoutesItIsGiven(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	key := createTestIssue(t, w.alice, commandWitnessProject, "Ferry timetable for the winter")
+	var listener *AgentListener
+	startChangePlanner(t, w.server, &scriptedDecisions{}, "", func(a *AgentListener) { listener = a })
+	for _, read := range []struct {
+		path    string
+		mounted bool
+	}{
+		{"/api/v2/issues/" + key, true},
+		{"/api/v2/asks?limit=200&offset=0&state=all", true},
+		{"/api/v2/issues/" + key + "/comments?limit=100", true},
+		{"/api/v2/going-runs", false},
+		{"/api/v2/issues/" + key + "/no-such-read", false},
+	} {
+		if mounted := listener.readsMounted(t.Context(), read.path); mounted != read.mounted {
+			t.Errorf("the command bar reads %s: %t, want %t", read.path, mounted, read.mounted)
+		}
+	}
+}
+
 const commandBarLines = "/api/v2/going-lines"
 
 func TestTheFirstLineIsWhatTheTypedDecisionsReadInTheWords(t *testing.T) {

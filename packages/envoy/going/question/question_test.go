@@ -1,8 +1,10 @@
 package question
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,13 +19,16 @@ type shownFrame struct {
 }
 
 type fakeRun struct {
-	reads   map[string]string
-	yes     map[string]bool
-	written []string
-	pieces  int
-	frames  []shownFrame
-	inputs  []string
-	step    int
+	reads    map[string]string
+	statuses map[string]int
+	yes      map[string]bool
+	written  []string
+	pieces   int
+	frames   []shownFrame
+	inputs   []string
+	step     int
+	drawn    []going.RunBlock
+	nouls    map[string]float64
 }
 
 func (r *fakeRun) Get(_ context.Context, label, path string) (Read, error) {
@@ -33,7 +38,7 @@ func (r *fakeRun) Get(_ context.Context, label, path string) (Read, error) {
 	if !held {
 		return Read{Step: r.step, Status: 404, Body: []byte(`{"code":"NOT_FOUND"}`)}, nil
 	}
-	return Read{Step: r.step, Status: 200, Body: []byte(body)}, nil
+	return Read{Step: r.step, Status: cmp.Or(r.statuses[path], 200), Body: []byte(body)}, nil
 }
 
 func (r *fakeRun) Decide(_ context.Context, _ json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
@@ -42,6 +47,9 @@ func (r *fakeRun) Decide(_ context.Context, _ json.RawMessage, questions map[str
 		answer := agentloop.Decision{Type: question.Type}
 		if question.Type == "noul" && r.yes[id] {
 			answer.Noul = 1
+		}
+		if noul, held := r.nouls[id]; held && question.Type == "noul" {
+			answer.Noul = noul
 		}
 		if question.Type == "choice" {
 			var options map[string]string
@@ -74,7 +82,8 @@ func (r *fakeRun) Write(_ context.Context, _, input string, onText func(string) 
 	return written, nil
 }
 
-func (r *fakeRun) Draw(context.Context, going.RunBlock) (going.BlockData, error) {
+func (r *fakeRun) Draw(_ context.Context, block going.RunBlock) (going.BlockData, error) {
+	r.drawn = append(r.drawn, block)
 	return going.BlockData{}, BlockRefusal{Reason: "no block in this test"}
 }
 
@@ -118,7 +127,7 @@ func ferryRun(written ...string) *fakeRun {
 			"/api/v2/issues/FERRY-7/comments?limit=100":       `{"items":[{"id":"c1","author":{"kind":"user","id":"ana@example.com"},"body":"The winter timetable starts with 3 sailings a day.","created_at":"2026-11-02T09:00:00Z"}],"total":1}`,
 			"/api/v2/projects?limit=200":                      `{"items":[{"key":"FERRY","name":"Ferry"}],"total":1}`,
 			"/api/v2/issues?limit=250&parent=FERRY-7":         `{"items":[],"total":0}`,
-			"/api/v2/issues?limit=250&offset=0&project=FERRY": `{"items":[` + ferryIssue + `],"total":1}`,
+			"/api/v2/issues?limit=200&offset=0&project=FERRY": `{"items":[` + ferryIssue + `],"total":1}`,
 		},
 		written: written,
 	}
@@ -299,6 +308,143 @@ func TestADayTheWordsNameIsASpanTheListingCanPick(t *testing.T) {
 	}
 	if days := namedDays("since 30 December", now); len(days) != 1 || days[0].Year() != 2025 {
 		t.Errorf("30 December with no year, asked on 29 December 2026, is %v, want the one in 2025", days)
+	}
+}
+
+func TestABlocksTitleHoldsNoNumberWhileItsFactKeepsTheDaysAndTheParent(t *testing.T) {
+	a := newAnswer(nil, Request{Words: "weekly closed issues from 26 October to 22 November 2025", Now: time.Date(2026, 12, 29, 1, 0, 0, 0, time.UTC)})
+	for _, c := range []struct {
+		name, parent, scope string
+		found               decisions
+		described, title    string
+	}{
+		{name: "a span of named days", scope: "OPS", found: decisions{pickShape: {Choice: shapeTable}, pickGroup: {Choice: "closed_week"},
+			pickSpan: {Choice: "from_2025-10-26_to_2025-11-22"}, pickStatus: {Choice: "done"}, pickWhen: {Choice: "closed"}},
+			described: "issues closed from 26 October 2025 to 22 November 2025 of OPS", title: "Issues from October to November of OPS per week"},
+		{name: "the sub-issues of an issue", parent: "DEMO-1", found: decisions{pickShape: {Choice: shapeTable}, pickGroup: {Choice: "status"}, pickStatus: {Choice: "any"}},
+			described: "issues under DEMO-1", title: "Sub-issues by status"},
+	} {
+		l := a.shapeListing(c.found, false, c.scope, c.parent)
+		spec, err := json.Marshal(going.RunBlock{Kind: going.BlockTable, Title: l.title, Steps: []going.StepRef{{Step: 1, Call: 1}}, Chain: l.chain})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := going.ParseRunBlock(spec); err != nil {
+			t.Errorf("%s: the block titled %q is refused: %v", c.name, l.title, err)
+		}
+		if l.title != c.title {
+			t.Errorf("%s: the block's title is %q, want %q", c.name, l.title, c.title)
+		}
+		if l.described[0] != c.described {
+			t.Errorf("%s: the fact counts %q, want %q", c.name, l.described[0], c.described)
+		}
+	}
+}
+
+func TestAListingKeepsToAProjectOnlyWhenTheWordsOrThePageNameIt(t *testing.T) {
+	projects := []projectRead{{Key: "DEMO", Name: "Demo board"}, {Key: "OPS", Name: "Operations"}}
+	for _, c := range []struct {
+		words, project, earlier, want string
+	}{
+		{words: "open issues assigned to femi", want: ""},
+		{words: "open issues assigned to femi in demo", want: "DEMO"},
+		{words: "open issues on the Demo board", want: "DEMO"},
+		{words: "open issues assigned to femi", project: "DEMO", want: "DEMO"},
+		{words: "and the P1s?", earlier: "open issues in DEMO", want: "DEMO"},
+		{words: "is DEMO-12 done", want: ""},
+	} {
+		request := Request{Words: c.words, Project: c.project}
+		if c.earlier != "" {
+			request.Earlier = []Turn{{Words: c.earlier}}
+		}
+		a := newAnswer(nil, request)
+		a.projects, a.look.scope = projects, "DEMO"
+		if got := a.scope(); got != c.want {
+			t.Errorf("%q on project %q: scope %q, want %q", c.words, c.project, got, c.want)
+		}
+	}
+}
+
+func TestAnAskListingReadsTheAsksOfTheProjectInPagesTheRouteTakes(t *testing.T) {
+	run := ferryRun("There is one ask, [on FERRY-7](2).")
+	run.nouls = map[string]float64{aspectAskListing: 0.9, aspectListing: 0.6}
+	run.reads["/api/v2/asks?limit=200&offset=0&state=all"] = `{"items":[{"id":"a1","issue_key":"FERRY-7","state":"open","question":"Which day does the winter timetable start?","waiting_on_person":"ana@example.com","created_at":"2026-11-03T09:00:00Z"}],"total":1}`
+	if _, err := Answer(t.Context(), run, Request{Words: "open asks", Now: time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)}); err != nil {
+		t.Fatal(err)
+	}
+	if len(run.inputs) == 0 || !strings.Contains(run.inputs[0], "Number of asks: 1.") {
+		t.Errorf("the writer was given %q, want the number of asks", run.inputs)
+	}
+}
+
+func TestAReadThatIsRefusedEndsTheAnswerAndAReadOfNothingDoesNot(t *testing.T) {
+	refused := ferryRun("unused")
+	refused.reads["/api/v2/projects?limit=200"] = `{"code":"INVALID_LIMIT","error":"limit must be one integer from 1 to 200"}`
+	refused.statuses = map[string]int{"/api/v2/projects?limit=200": 400}
+	_, err := Answer(t.Context(), refused, Request{Words: "what is FERRY-7 about", Now: time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)})
+	if err == nil || !strings.Contains(err.Error(), "answered status 400") {
+		t.Errorf("a read refused with 400 gives the error %v, want the answer to end with the refusal", err)
+	}
+	gone := ferryRun(NoAnswer + ".")
+	gone.reads["/api/v2/issues/FERRY-9"] = `{"code":"ISSUE_NOT_FOUND"}`
+	gone.statuses = map[string]int{"/api/v2/issues/FERRY-9": 404}
+	if _, err := Answer(t.Context(), gone, Request{Words: "what is FERRY-9 about", Now: time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)}); err != nil {
+		t.Errorf("an issue that is not there ends the answer with %v, want an answer that says so", err)
+	}
+}
+
+func TestAGroupingOfOneGroupIsTheItemsThemselves(t *testing.T) {
+	rows := []map[string]any{
+		{"key": "DEMO-13", "title": "Quote commas", "status": "todo", "assignee": "femi@example.com", "priority": 2.0, "created_at": "2026-11-02T09:00:00Z"},
+		{"key": "OPS-4", "title": "Nightly backup", "status": "in_progress", "assignee": "femi@example.com", "priority": 0.0, "created_at": "2026-11-20T09:00:00Z",
+			"claim": map[string]any{"actor": map[string]any{"origin": map[string]any{"session_title": "Implementer of OPS-4"}}}},
+	}
+	for _, c := range []struct {
+		name, shape, group string
+		grouped            bool
+		title              string
+	}{
+		{name: "a table of one assignee", shape: shapeTable, group: "assignee", title: "Issues assigned to femi@example.com"},
+		{name: "a table by status", shape: shapeTable, group: "status", grouped: true},
+		{name: "a chart of one assignee", shape: shapeChart, group: "assignee", grouped: true},
+		{name: "a table of two projects", shape: shapeTable, group: "project", grouped: true},
+		{name: "a table of one month", shape: shapeTable, group: "created_month"},
+		{name: "a chart of one month", shape: shapeChart, group: "created_month", grouped: true},
+		{name: "a table of one claim holder or none", shape: shapeTable, group: "claim", grouped: true},
+	} {
+		run := &fakeRun{}
+		a := newAnswer(run, Request{Words: "open issues assigned to femi", Now: time.Date(2026, 12, 29, 1, 0, 0, 0, time.UTC)})
+		l := a.shapeListing(decisions{pickShape: {Choice: c.shape}, pickGroup: {Choice: c.group}, pickStatus: {Choice: "any"},
+			pickAssignee: {Choice: "femi@example.com"}}, false, "", "")
+		l.rows, l.steps = rows, []int{1}
+		if err := a.show(t.Context(), l); err != nil {
+			t.Fatal(err)
+		}
+		grouped := slices.ContainsFunc(run.drawn, func(block going.RunBlock) bool {
+			return slices.ContainsFunc(block.Chain, func(step going.Transform) bool { return step.Op == going.TransformGroup })
+		})
+		if grouped != c.grouped {
+			t.Errorf("%s: a grouped block is drawn: %t, want %t (%+v)", c.name, grouped, c.grouped, run.drawn)
+		}
+		if c.title != "" && (len(run.drawn) != 1 || run.drawn[0].Title != c.title || !slices.Contains(run.drawn[0].Columns, "key")) {
+			t.Errorf("%s: drew %+v, want one table of the items titled %q", c.name, run.drawn, c.title)
+		}
+	}
+}
+
+func TestAsksAreListedWhenTheirReadingIsTheStrongerOne(t *testing.T) {
+	for _, c := range []struct {
+		look firstLook
+		want bool
+	}{
+		{firstLook{askListing: true, askListingNoul: 0.9}, true},
+		{firstLook{askListing: true, askListingNoul: 0.9, listing: true, listingNoul: 0.6}, true},
+		{firstLook{askListing: true, askListingNoul: 0.6, listing: true, listingNoul: 0.9}, false},
+		{firstLook{listing: true, listingNoul: 0.9}, false},
+	} {
+		if got := c.look.listsAsks(); got != c.want {
+			t.Errorf("%+v lists asks: %t, want %t", c.look, got, c.want)
+		}
 	}
 }
 
