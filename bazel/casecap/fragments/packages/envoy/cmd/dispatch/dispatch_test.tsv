@@ -25,7 +25,6 @@
 ["TestALockedKeywordFillTableEndsItsReadAtTheServerAndTheBootGoesOn"]	120
 ["TestALostStreamShowsByNameAndItsEventWaitsInTheOutbox"]	120
 ["TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRoute"]	120
-["TestAMergeWindowWithABrokerRefusesToStartWithoutItsServiceAccount"]	120
 ["TestAMigrateKilledAfterACommittedFillBatchEndsAsOneUninterruptedRun"]	120
 ["TestAMinutesQuotaNoCallFitsRefusesBoot"]	120
 ["TestAModelGroupSetInPartRefusesBootNamingTheMissingSetting"]	120
@@ -220,7 +219,6 @@
 ["TestMaxConnAgeHandlerPassesARequestWithNoAcceptTime"]	120
 ["TestMaxConnAgeKeepsAYoungConnection"]	120
 ["TestMergeBotBootBarrierIsScopedToEnabledModes"]	120
-["TestMergeBotBrokerNeedsItsServiceAccount"]	120
 ["TestMergeBotBrokerSettings"]	120
 ["TestMergeBotGroupSizesSetting"]	120
 ["TestMergeBotLoopStartsOnlyForConfiguredEnabledRepos"]	120

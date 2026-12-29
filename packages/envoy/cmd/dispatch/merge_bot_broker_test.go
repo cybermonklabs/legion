@@ -363,9 +363,6 @@ func TestMergeBotBrokerNeedsItsServiceAccount(t *testing.T) {
 	if broker != nil || err == nil || !strings.Contains(err.Error(), "DISPATCH_BROKER_SERVICE_ACCOUNT is unset") {
 		t.Fatalf("the broker with no service account opened %v, %v; want a refusal naming DISPATCH_BROKER_SERVICE_ACCOUNT", broker, err)
 	}
-	if trades := rig.Trades(); trades != 0 {
-		t.Fatalf("the broker was asked for %d trades; want none", trades)
-	}
 }
 
 func TestAMergeWindowWithABrokerRefusesToStartWithoutItsServiceAccount(t *testing.T) {

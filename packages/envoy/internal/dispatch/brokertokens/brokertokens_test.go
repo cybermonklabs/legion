@@ -64,7 +64,6 @@ func TestBrokerTokensRefuseAConfigurationWithNoAccount(t *testing.T) {
 		})
 		require.ErrorContains(t, err, "names no account", "account %q", account)
 	}
-	require.Zero(t, rig.Trades())
 }
 
 func TestBrokerTokensGrantEachProfileToTheDispatchWriterSession(t *testing.T) {

@@ -99,7 +99,7 @@ Set it only with all three broker inputs, and use a nonblank value.
 The component trims surrounding whitespace and sets `DISPATCH_BROKER_SERVICE_ACCOUNT` in the app container, not the migration job.
 Omit it to leave that variable unset.
 It grants no permissions.
-The input stays optional for the component, but Dispatch names no default account: a merge window's startup refuses to open the broker without `DISPATCH_BROKER_SERVICE_ACCOUNT`, naming the setting, so a deployment that sets the three broker inputs sets this one too, on its current image, before it pins an image that requires it.
+The input stays optional for the component, but Dispatch names no default account: a merge window that writes with the GitHub App's key refuses to start without `DISPATCH_BROKER_SERVICE_ACCOUNT`, naming the setting, so a deployment that sets the three broker inputs sets this one too, on its current image, before it pins an image that requires it.
 `dispatch migrate` never opens the broker, so the migration job needs no account.
 The component refuses any broker input with `clusterOnly` and reports invalid inputs by name, without their values.
 Dispatch reads and checks the three settings at startup, and the merge bot writes to GitHub only with the broker's profiles: a repository in stage, drain or land mode needs them, and Dispatch refuses to start while a profile its mode needs is not served (the merge bot site guide describes the profiles).
