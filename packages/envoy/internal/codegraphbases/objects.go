@@ -61,14 +61,19 @@ func (s Store) ReadRunResult(ctx context.Context, bucket, repo, engineHash, job 
 	if err != nil {
 		return RunResult{}, err
 	}
-	result, _, err := readStoreJSON[RunResult](ctx, s, bucket, name)
+	result, _, err := s.readRunResultObject(ctx, bucket, name, job)
+	return result, err
+}
+
+func (s Store) readRunResultObject(ctx context.Context, bucket, name, job string) (RunResult, int64, error) {
+	result, generation, err := readStoreJSON[RunResult](ctx, s, bucket, name)
 	if err != nil {
-		return RunResult{}, err
+		return RunResult{}, 0, err
 	}
 	if result.Job != job {
-		return RunResult{}, fmt.Errorf("read gs://%s/%s: result Job is %q, expected %q", bucket, name, result.Job, job)
+		return RunResult{}, 0, fmt.Errorf("read gs://%s/%s: result Job is %q, expected %q", bucket, name, result.Job, job)
 	}
-	return result, nil
+	return result, generation, nil
 }
 
 func readStoreJSON[T any](ctx context.Context, s Store, bucket, name string) (result T, generation int64, err error) {

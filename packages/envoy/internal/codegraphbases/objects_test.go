@@ -176,7 +176,7 @@ func (f *objectTestServer) serveLocked(w http.ResponseWriter, r *http.Request) {
 		storageTestHTTPError(w, http.StatusForbidden, "write refused")
 		return
 	}
-	if (match == "" && !strings.HasPrefix(name, "runs/")) || (match != "" && match != strconv.FormatInt(f.live[name], 10)) {
+	if match != strconv.FormatInt(f.live[name], 10) {
 		storageTestHTTPError(w, http.StatusPreconditionFailed, "generation changed")
 		return
 	}
@@ -314,7 +314,7 @@ func TestRunResultFetchProbeRecordsWholeJobFailure(t *testing.T) {
 		t.Fatalf("ReadRunResult = %+v, %v", got, err)
 	}
 	name := "runs/v1/" + objectTestRepo + "/fetch-probe/" + job + ".json"
-	want := []storageTestRequest{{"upload", name, ""}, {"media", name, ""}}
+	want := []storageTestRequest{{"media", name, ""}, {"upload", name, "0"}, {"media", name, ""}}
 	if got := fake.history(); fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("Cloud Storage requests = %v, want %v", got, want)
 	}

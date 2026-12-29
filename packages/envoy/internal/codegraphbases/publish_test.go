@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -205,6 +207,74 @@ func TestPublishSourcesChecksRevisionAgainAfterPrecondition(t *testing.T) {
 	if fmt.Sprint(uploads) != fmt.Sprint(want) {
 		t.Fatalf("uploads = %v, want %v", uploads, want)
 	}
+}
+
+func TestWriteRunResultKeepsReplacingPodOutcomeAndHistory(t *testing.T) {
+	preempted := RunResult{
+		Job: "cgb-replaced", Attempt: 1, Cluster: "first-worker",
+		Pods: []string{objectTestGeneration}, Outcome: "preempted", Reason: "node drained",
+	}
+	replacement := RunResult{
+		Job: preempted.Job, Attempt: preempted.Attempt, Cluster: "second-worker",
+		KubernetesServiceAccount: "builds/example-builder", GoogleAccount: "builder@example.invalid",
+		Pods:    []string{objectTestOtherGeneration},
+		Buckets: map[string]BucketResult{"region-west": {Result: "ok", Entry: objectTestOtherGeneration}},
+		Phases:  []RunPhase{}, Bytes: 42,
+	}
+	want := replacement
+	want.Pods = []string{objectTestGeneration, objectTestOtherGeneration}
+
+	t.Run("replacement and repeated receipt", func(t *testing.T) {
+		_, store := newObjectTestStore(t)
+		for _, result := range []RunResult{preempted, replacement, replacement} {
+			if err := store.WriteRunResult(t.Context(), objectTestBucket, objectTestRepo, objectTestEngineHash, result); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := store.ReadRunResult(t.Context(), objectTestBucket, objectTestRepo, objectTestEngineHash, replacement.Job)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("durable replacement receipt = %+v, %v, want %+v", got, err, want)
+		}
+	})
+
+	t.Run("late preemption loses create precondition", func(t *testing.T) {
+		fake, store := newObjectTestStore(t)
+		name, err := RunResultObjectName(objectTestRepo, objectTestEngineHash, replacement.Job)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := json.Marshal(replacement)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var raceGeneration int64
+		fake.mu.Lock()
+		fake.beforeUpload = func(object string) {
+			if object == name && raceGeneration == 0 {
+				raceGeneration = fake.putLocked(name, body)
+			}
+		}
+		fake.mu.Unlock()
+		if err := store.WriteRunResult(t.Context(), objectTestBucket, objectTestRepo, objectTestEngineHash, preempted); err != nil {
+			t.Fatal(err)
+		}
+		got, err := store.ReadRunResult(t.Context(), objectTestBucket, objectTestRepo, objectTestEngineHash, replacement.Job)
+		slices.Sort(got.Pods)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("durable receipt after late preemption = %+v, %v, want %+v", got, err, want)
+		}
+		requests := fake.history()
+		wantRequests := []storageTestRequest{
+			{"media", name, ""},
+			{"upload", name, "0"},
+			{"media", name, ""},
+			{"upload", name, strconv.FormatInt(raceGeneration, 10)},
+			{"media", name, ""},
+		}
+		if !slices.Equal(requests, wantRequests) {
+			t.Fatalf("Cloud Storage requests = %v, want %v", requests, wantRequests)
+		}
+	})
 }
 
 func TestWithdrawRecordsAbsentGenerationAndPreservesConcurrentEntries(t *testing.T) {

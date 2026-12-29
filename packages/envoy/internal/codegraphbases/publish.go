@@ -123,22 +123,40 @@ func (s Store) Withdraw(ctx context.Context, bucket, repo string, engine Engine,
 	})
 }
 
-// WriteRunResult records the builder Job's result at its attempt-specific object name.
+// WriteRunResult retains the generation of every reporting pod at the Job's result key.
+// A late preemption report leaves a previously recorded terminal result in place.
 func (s Store) WriteRunResult(ctx context.Context, bucket, repo, engineHash string, result RunResult) error {
 	name, err := RunResultObjectName(repo, engineHash, result.Job)
 	if err != nil {
 		return err
 	}
-	if result.Pods == nil {
-		result.Pods = []string{}
-	}
-	if result.Buckets == nil {
-		result.Buckets = map[string]BucketResult{}
-	}
-	if result.Phases == nil {
-		result.Phases = []RunPhase{}
-	}
-	return s.writeStoreJSON(ctx, bucket, name, storage.Conditions{}, result)
+	return retryStoreCAS(func() error {
+		current, generation, err := s.readRunResultObject(ctx, bucket, name, result.Job)
+		if err != nil && !errors.Is(err, storage.ErrObjectNotExist) {
+			return err
+		}
+		merged := result
+		if generation != 0 && result.Outcome == "preempted" && current.Outcome != "preempted" {
+			merged = current
+		}
+		merged.Pods = make([]string, 0, len(current.Pods)+len(result.Pods))
+		seen := make(map[string]struct{}, cap(merged.Pods))
+		for _, pods := range [][]string{current.Pods, result.Pods} {
+			for _, pod := range pods {
+				if _, exists := seen[pod]; !exists {
+					seen[pod] = struct{}{}
+					merged.Pods = append(merged.Pods, pod)
+				}
+			}
+		}
+		if merged.Buckets == nil {
+			merged.Buckets = map[string]BucketResult{}
+		}
+		if merged.Phases == nil {
+			merged.Phases = []RunPhase{}
+		}
+		return s.writeStoreJSON(ctx, bucket, name, generationCondition(generation), merged)
+	})
 }
 
 func retryStoreCAS(apply func() error) error {
