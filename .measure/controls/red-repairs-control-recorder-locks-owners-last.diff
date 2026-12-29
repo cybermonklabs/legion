@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/delivery/deploys.go
++++ b/packages/envoy/internal/dispatch/delivery/deploys.go
+@@ -311,9 +311,6 @@
+ 	for index, project := range projects {
+ 		owners[index] = store.ProjectOwner(project)
+ 	}
+-	if err := store.LockOwners(ctx, tx, owners...); err != nil {
+-		return 0, err
+-	}
+ 	if candidates, err = productionDeployCandidates(ctx, tx, settings); err != nil || len(candidates) == 0 {
+ 		return 0, err
+ 	}

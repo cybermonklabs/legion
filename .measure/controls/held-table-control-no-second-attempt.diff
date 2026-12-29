@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/dispatch/store/request_role_rights.go
++++ b/packages/envoy/internal/dispatch/store/request_role_rights.go
+@@ -52,7 +52,7 @@
+ // finishRequestRoles ends each run, also one with nothing to apply, so that it repairs a right that was given or taken by
+ // hand. The run that makes OpenRole has no other call.
+ func (s *Store) finishRequestRoles(ctx context.Context, locking pgmigrate.Locking) error {
+-	return locking.RetryTableLockTimeouts(ctx, "the runner's step on the rights of "+OpenRole, "pg_policy", func(ctx context.Context) error {
++	return locking.RetryLockTimeouts(ctx, "the rights of "+OpenRole, func(ctx context.Context) error {
+ 		return s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+ 			if err := locking.Pin(ctx, tx); err != nil {
+ 				return fmt.Errorf("pin the runner's settings: %w", err)
+--- a/packages/envoy/internal/dispatch/store/store.go
++++ b/packages/envoy/internal/dispatch/store/store.go
+@@ -929,7 +929,7 @@
+ 		}
+ 		if equalRoles && changesRights.MatchString(migration.SQL) {
+ 			if err := equalRequestRoles(ctx, tx); err != nil {
+-				if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
++				if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) && err == nil {
+ 					return &pgmigrate.LockTimeoutError{Migration: migration.Name, Timeout: s.lockTimeout(), Err: err}
+ 				}
+ 				return err

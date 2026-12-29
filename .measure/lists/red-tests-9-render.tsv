@@ -1,0 +1,2 @@
+./internal/dispatch/store	TestEveryTriggerFunctionNamesWhatTheMigrationsBeforeItMade|TestTheSourceRuleIsAddedToTheRuleOfEveryEvent	20m
+./internal/dispatch/store	TestEveryDownFileRestoresTheSchemaBeforeItsUp	30m

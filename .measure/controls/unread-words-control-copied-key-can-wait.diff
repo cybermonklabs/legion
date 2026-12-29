@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/results_carry.go
++++ b/packages/envoy/internal/dispatch/api/results_carry.go
+@@ -248,7 +248,7 @@
+ 		return err
+ 	}
+ 	from, to := *input.CarriedFrom, input.Commit
+-	if slices.Contains(source, store.EveryProjectTarget) {
++	if check == "" && slices.Contains(source, store.EveryProjectTarget) {
+ 		return errorf(apicode.CheckCannotBeCarried,
+ 			"the pass of check %s at %s was itself carried before Dispatch had read all of its pull request from GitHub, so it cannot be carried to %s; run the check at %s and record a new result",
+ 			check, from, to, to)

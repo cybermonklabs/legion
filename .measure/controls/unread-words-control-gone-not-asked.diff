@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/results_carry.go
++++ b/packages/envoy/internal/dispatch/api/results_carry.go
+@@ -261,7 +261,7 @@
+ 	}); err != nil {
+ 		return err
+ 	}
+-	if gone {
++	if gone && check == "" {
+ 		return errorf(apicode.CheckCannotBeCarried,
+ 			"the pass of check %s at %s cannot be carried to %s, because Dispatch could not read all of their pull request from GitHub; run the check at %s and record a new result",
+ 			check, from, to, to)

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/issue_queries.go
++++ b/packages/envoy/internal/dispatch/api/issue_queries.go
+@@ -105,7 +105,7 @@
+ // textsForViewer chooses before the statement's snapshot, so a project made in between can hide a parent from a reader who
+ // saw every project. Only while nothing can be hidden is the text that looks past no hidden parent safe.
+ func textsForViewer[T any](ctx context.Context, everyRow, limited T) T {
+-	if access.SeesEveryRow(viewerFrom(ctx)) {
++	if !viewerHidesIssues(ctx) {
+ 		return everyRow
+ 	}
+ 	return limited
