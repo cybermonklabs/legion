@@ -159,8 +159,10 @@ A connection that never opened reached nothing: the host refused it, its name di
 So did a tunnel that a proxy refused to open, which Bun reports as `ERR_PROXY_TUNNEL`.
 So did a TLS handshake that refused the server's certificate, such as `UNABLE_TO_GET_ISSUER_CERT_LOCALLY`, since a request goes out only after its handshake.
 `EPROTO` is not one of them: Bun 1.4 also reports it for a TLS session that failed after its request went out.
-Those transport failures prove nothing for a GET, HEAD, PUT or DELETE: Bun 1.4 sends such a request again on a new connection when a kept-alive one closes before the answer, so a refused or failed retry can follow a request Dispatch read.
-Only a POST or a PATCH reads them as reaching nothing.
+With connection reuse enabled, a GET, HEAD, PUT or DELETE can fail on a retry after an earlier copy reached Dispatch.
+Bun 1.4 sends those methods again when a kept-alive connection closes before the answer.
+POST and PATCH have no such resend.
+Dispatch's read retry uses fresh connections, so it reports a failure to establish one immediately and retries a read whose connection breaks after it opens.
 A request that Dispatch's check of its broker token turned away before any handler ran reached nothing too.
 Those answers are `429 BROKER_TOKEN_RATE_LIMITED`, `503 BROKER_UNAVAILABLE` and `503 PROOF_STORE_UNAVAILABLE` (`tokenNotChecked`).
 Dispatch's own `503 CHECK_STATES_UNSETTLED` is no unknown outcome either: it is a test handoff's definite refusal, which recorded nothing, and Dispatch's keyed layer stores it as the key's answer (`isStoredKeyAnswer`).

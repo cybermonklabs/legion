@@ -183,6 +183,7 @@ import { type ApproveRoute, credentialDeadline, type RequestCredential } from ".
 import { type IssueNeedsAnswer, rowStores, WRITE_ROWS } from "./dispatch-write-rows";
 import {
   certificateRefused,
+  connectionSentNothing,
   fetchFailed,
   LoggableError,
   reachedNothing,
@@ -1586,7 +1587,9 @@ export class DispatchClient {
           if (fetchFailed(error)) {
             throw new DispatchUnreachableError(
               `Dispatch at ${shown} is unreachable: ${errorClass(error)}. If the Dispatch URL changed, restart this agent process so it picks up the new configuration.`,
-              reachedNothing(error, init?.method ?? "GET"),
+              init?.keepalive === false
+                ? connectionSentNothing(error)
+                : reachedNothing(error, init?.method ?? "GET"),
               errorClass(error)
             );
           }
