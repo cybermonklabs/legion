@@ -1,7 +1,8 @@
 /** @stack real the Conversation outline on a touch screen 800 px wide: the Contents pane cuts a
  *  long entry with an ellipsis, an answer keeps the question drawn and moves no row, a letter the
- *  tree does not use stays in the tree, the act buttons are drawn as in the prototype, and an
- *  arriving or saved row is drawn at its full height at once */
+ *  tree does not use stays in the tree, the act buttons are drawn as in the prototype, a waiting
+ *  row keeps its words beside them, and an arriving or saved row is drawn at its full height at
+ *  once */
 
 import { setLiveSessions } from "./agents";
 import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
@@ -343,6 +344,66 @@ test("tree-touch-keys: a tap at the start of a row's words takes the row, and a 
     page.getByRole("dialog").or(page.getByRole("combobox")).first(),
     "the search key still reaches the app"
   ).toBeVisible();
+});
+
+/** The fit steps a status or by line took to fit its row. */
+async function fitSteps(holder: Locator): Promise<readonly string[]> {
+  return holder.evaluate((element) =>
+    [...element.attributes].flatMap((each) =>
+      each.name.startsWith("data-fit-") ? [each.name.slice("data-fit-".length)] : []
+    )
+  );
+}
+
+// SLOW(>=2s): one page load with a requirement and a check that wait.
+test("tree-touch-waits-fit: on a touch screen a waiting requirement and a waiting check keep their waits word and their kind word beside Accept, Edit and Reject, and a by line keeps its name and time", async ({
+  page,
+}) => {
+  const key = await newIssue("Waiting rows that keep their words");
+  const post = await comment(key, `dispatch://${key}`, "A post that holds a proposal.");
+  const rule = await propose(
+    key,
+    `dispatch://${key}/comment/${post}`,
+    "The store keeps one order."
+  );
+  const check = await operate(
+    key,
+    {
+      fields: { negative_control: "Swap the two writes." },
+      kind: "check",
+      op: "create",
+      serves: [rule.address],
+      text: "Two writes read back in the order they were made.",
+      under: rule.address,
+    },
+    "session"
+  );
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  for (const [written, kind] of [
+    [rule, "requirement"],
+    [check, "check"],
+  ] as const) {
+    const row = rowOf(page, nodeRow(written.address));
+    const holder = row.locator("[data-tree-field]:has([data-tree-act])");
+    await expect(holder.locator("[data-tree-act]")).toHaveCount(3);
+    expect
+      .soft(
+        (await fitSteps(holder)).filter((step) => step !== "label"),
+        `${kind}: the status line fits with its waits word and its kind word`
+      )
+      .toEqual([]);
+    const mark = row.locator("[data-tree-narrow-kind]");
+    await expect.soft(mark, `${kind}: the kind word stands in the margin`).toBeVisible();
+    await expect.soft(mark).toHaveText(kind);
+  }
+  const by = rowOf(page, `comment/${post}`).locator('[data-tree-field="by"]');
+  await expect(by).toContainText("alice");
+  expect
+    .soft(
+      (await fitSteps(by)).filter((step) => step !== "label"),
+      "the by line keeps its name and its time"
+    )
+    .toEqual([]);
 });
 
 // SLOW(>=2s): one page load with a proposal that waits.

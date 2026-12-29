@@ -194,14 +194,19 @@ function Field({
 
 const FIT_STEPS = ["label", "dot", "tight", "kind", "when", "who"] as const;
 
+/** Whether a line's parts pass its right edge, or a part that shrinks cuts its own words. A part
+    that does not shrink is as wide as its words, so its scroll width says nothing of a cut: on a
+    touch screen an act button's press area reaches past it and would read as one. */
 function overflows(line: HTMLElement): boolean {
   const right = line.getBoundingClientRect().right;
   for (const child of line.children) {
     const style = getComputedStyle(child);
     if (style.display === "none") continue;
     if (child.getBoundingClientRect().right > right + 0.5) return true;
-    const spills = style.overflowX === "visible" && child.clientWidth > 0;
-    if (spills && child.scrollWidth > child.clientWidth + 0.5) return true;
+    const shrinks = style.flexShrink !== "0" && style.overflowX === "visible";
+    if (shrinks && child.clientWidth > 0 && child.scrollWidth > child.clientWidth + 0.5) {
+      return true;
+    }
   }
   return false;
 }
