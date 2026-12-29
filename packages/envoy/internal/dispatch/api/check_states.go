@@ -942,7 +942,7 @@ func checkStateSubjects(ctx context.Context, q queryer, heads []delivery.Attribu
 		if head.Open {
 			branch, rowRepo := head.ApplicabilityBranch(), head.Repo
 			add(head.CommitRepo(), head.HeadSHA, checkStatePullRequest{number: head.Number, branch: branch, headRef: head.HeadRef, rowRepo: rowRepo,
-				wholeRead: head.CIReadWholeSHA})
+				wholeRead: head.CIReadWholeSHA, wholeAsks: head.CIReadWholeAsks})
 			repos, numbers = append(repos, head.CommitRepo()), append(numbers, head.Number)
 			branches, rowRepos, headRefs = append(branches, branch), append(rowRepos, rowRepo), append(headRefs, head.HeadRef)
 		}
@@ -1135,18 +1135,6 @@ func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *check
 	return nil
 }
 
-func (c *checkStatesSettler) writeFenced(ctx context.Context, write func(tx pgx.Tx) error) error {
-	tx, err := duty.BeginFenced(ctx, c.pool, pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if err := write(tx); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
-}
-
 func (c *checkStatesSettler) askWholeReads(ctx context.Context, wholeReads []checkStateWholeReads) error {
 	var asks []delivery.CIWholeRead
 	pending := make(map[delivery.CIWholeRead]bool)
@@ -1161,7 +1149,9 @@ func (c *checkStatesSettler) askWholeReads(ctx context.Context, wholeReads []che
 		}
 	}
 	if len(asks) > 0 {
-		if err := c.writeFenced(ctx, func(tx pgx.Tx) error { return delivery.RequestCIWholeReads(ctx, tx, asks) }); err != nil {
+		if err := duty.WriteFenced(ctx, c.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+			return delivery.RequestCIWholeReads(ctx, tx, asks)
+		}); err != nil {
 			return err
 		}
 	}
@@ -1170,8 +1160,8 @@ func (c *checkStatesSettler) askWholeReads(ctx context.Context, wholeReads []che
 			if pending[delivery.CIWholeRead{Repo: row.repo, Number: row.number, SHA: subject.head}] {
 				continue
 			}
-			if err := c.writeFenced(ctx, func(tx pgx.Tx) error {
-				return delivery.ClearCIWholeRead(ctx, tx, row.repo, row.number, subject.head)
+			if err := duty.WriteFenced(ctx, c.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+				return delivery.ClearCIWholeRead(ctx, tx, row.repo, row.number, subject.head, row.asks)
 			}); err != nil {
 				return fmt.Errorf("clear the request for a whole read of %s#%d at %s: %w", row.repo, row.number, subject.head, err)
 			}

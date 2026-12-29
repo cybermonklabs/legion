@@ -30,6 +30,7 @@ type unreadHead struct {
 	expiresAt   pgtype.Timestamptz
 	readCarried bool
 	wholeAsked  bool
+	wholeAsks   int64
 	expired     bool
 	via         string
 	installed   bool
@@ -49,7 +50,7 @@ const (
 	wholeReadVia     = `(h.ci_read_whole_sha = h.head_sha and lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)) <> lower(h.repo))`
 	headsQuerySelect = `
 	select h.repo, h.number, h.head_sha, h.ci_head_version, ` + currentCIStamp + `, h.ci_record_expires_at,
-	  h.ci_read_whole_sha is not distinct from h.head_sha, coalesce(h.ci_record_expires_at <= now(), false),
+	  h.ci_read_whole_sha is not distinct from h.head_sha, h.ci_read_whole_asks, coalesce(h.ci_record_expires_at <= now(), false),
 	  case when ` + wholeReadVia + ` then pull_request_head_repository(h.repo, h.head_repo, h.read_via) else '' end,
 	  h.read_via is null
 	from pull_request_heads h
@@ -100,7 +101,7 @@ func (r *Reconciler) unreadHeads(ctx context.Context, grace time.Duration, limit
 	var heads []unreadHead
 	for rows.Next() {
 		var head unreadHead
-		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.headVersion, &head.stamped, &head.expiresAt, &head.wholeAsked, &head.expired, &head.via, &head.installed); err != nil {
+		if err := rows.Scan(&head.repo, &head.number, &head.sha, &head.headVersion, &head.stamped, &head.expiresAt, &head.wholeAsked, &head.wholeAsks, &head.expired, &head.via, &head.installed); err != nil {
 			return nil, err
 		}
 		heads = append(heads, head)
@@ -466,28 +467,18 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 }
 
 func (r *Reconciler) answerWholeRead(ctx context.Context, head unreadHead) error {
-	return r.endWholeRead(ctx, head, func(tx pgx.Tx) error {
+	return duty.WriteFenced(ctx, r.Pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if err := delivery.ClearCIWholeRead(ctx, tx, head.repo, head.number, head.sha, head.wholeAsks); err != nil {
+			return err
+		}
 		return r.markPullRequest(ctx, tx, head.repo, head.number, head.sha)
 	})
 }
 
-func (r *Reconciler) endWholeRead(ctx context.Context, head unreadHead, beside func(pgx.Tx) error) error {
-	tx, err := duty.BeginFenced(ctx, r.Pool, pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := delivery.ClearCIWholeRead(ctx, tx, head.repo, head.number, head.sha); err != nil {
-		return err
-	}
-	if err := beside(tx); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
-}
-
 func (r *Reconciler) clearWholeRead(ctx context.Context, head unreadHead) {
-	if err := r.endWholeRead(ctx, head, func(pgx.Tx) error { return nil }); err != nil {
+	if err := duty.WriteFenced(ctx, r.Pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		return delivery.ClearCIWholeRead(ctx, tx, head.repo, head.number, head.sha, head.wholeAsks)
+	}); err != nil {
 		r.Logger.Warn("ci reconcile did not clear the whole-read request of a head it read whole", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 	}
 }

@@ -714,37 +714,70 @@ func registerLiveProcess(t *testing.T, ctx context.Context, pool *store.Pool, co
 
 func TestAMoveOntoAStoredParentRowMarksTheSurvivingRowsIssue(t *testing.T) {
 	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	forkIssue, parentIssue := seedHeadIssue(t, ctx, pool, 61), seedHeadIssue(t, ctx, pool, 62)
-	readAt := time.Now().Add(-48 * time.Hour)
-	storeForkKeyedRow(t, ctx, pool, 93, parentURL(93), "open", forkIssue, readAt)
-	if _, err := pool.Exec(ctx, `
-		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
-			title, url, event_at, checked_at, attribution_rule)
-		values ($1, 93, $2, 'legion/work', 'main', 'open', $3, 'branch', 'the work', $4, $5, $5, $6)
-	`, parentRepo, fmt.Sprintf("%040x", 93), parentIssue, parentURL(93), readAt, AttributionRuleVersion); err != nil {
-		t.Fatalf("store (%s, 93): %v", parentRepo, err)
-	}
-	if _, err := pool.Exec(ctx, `delete from check_states_owed`); err != nil {
-		t.Fatalf("clear the marks: %v", err)
-	}
-	reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor())
-	if moved, err := reconcile.moveParentRow(ctx, parentRowCandidate{repo: forkRepo, number: 93, urlRepo: parentRepo}, false, pullRequestPayload{}); err != nil || !moved {
-		t.Fatalf("move (%s, 93) onto (%s, 93) = %v, %v; want a move", forkRepo, parentRepo, moved, err)
-	}
-	marks := func(issue string) int {
-		t.Helper()
-		var count int
-		if err := pool.QueryRow(ctx, `select count(*) from check_states_owed where issue_key = $1`, issue).Scan(&count); err != nil {
-			t.Fatalf("count the marks of %s: %v", issue, err)
-		}
-		return count
-	}
-	if got := marks(forkIssue); got == 0 {
-		t.Fatalf("control: the move marked %s, the dropped row's issue, 0 times; want at least once", forkIssue)
-	}
-	if got := marks(parentIssue); got == 0 {
-		t.Errorf("the move onto (%s, 93) marked %s, the issue the surviving row holds, 0 times; want at least once", parentRepo, parentIssue)
+	for _, tc := range []struct {
+		name     string
+		credited bool
+	}{
+		{name: "credited survivor", credited: true},
+		{name: "uncredited survivor"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			forkIssue := seedHeadIssue(t, ctx, pool, 61)
+			var parentIssue *string
+			source := string(sourceNone)
+			if tc.credited {
+				issue := seedHeadIssue(t, ctx, pool, 62)
+				parentIssue, source = &issue, string(sourceBranch)
+			}
+			readAt := time.Now().Add(-48 * time.Hour)
+			storeForkKeyedRow(t, ctx, pool, 93, parentURL(93), "open", forkIssue, readAt)
+			var before int64
+			if err := pool.QueryRow(ctx, `
+				insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
+					title, url, event_at, checked_at, attribution_rule, unread_marks)
+				values ($1, 93, $2, 'legion/work', 'main', 'open', $3, $4, 'the work', $5, $6, $6, $7,
+					nextval('pull_request_unread_marks'))
+				returning unread_marks
+			`, parentRepo, fmt.Sprintf("%040x", 93), parentIssue, source, parentURL(93), readAt, AttributionRuleVersion).Scan(&before); err != nil {
+				t.Fatalf("store (%s, 93): %v", parentRepo, err)
+			}
+			if _, err := pool.Exec(ctx, `delete from check_states_owed`); err != nil {
+				t.Fatalf("clear the marks: %v", err)
+			}
+			reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor())
+			if moved, err := reconcile.moveParentRow(ctx, parentRowCandidate{repo: forkRepo, number: 93, urlRepo: parentRepo}, false, pullRequestPayload{}); err != nil || !moved {
+				t.Fatalf("move (%s, 93) onto (%s, 93) = %v, %v; want a move", forkRepo, parentRepo, moved, err)
+			}
+			marks := func(issue string) int {
+				t.Helper()
+				var count int
+				if err := pool.QueryRow(ctx, `select count(*) from check_states_owed where issue_key = $1`, issue).Scan(&count); err != nil {
+					t.Fatalf("count the marks of %s: %v", issue, err)
+				}
+				return count
+			}
+			if got := marks(forkIssue); got == 0 {
+				t.Fatalf("control: the move marked %s, the dropped row's issue, 0 times; want at least once", forkIssue)
+			}
+			if parentIssue != nil {
+				if got := marks(*parentIssue); got == 0 {
+					t.Errorf("the move onto (%s, 93) marked %s, the issue the surviving row holds, 0 times; want at least once", parentRepo, *parentIssue)
+				}
+				return
+			}
+			var after int64
+			var checkedAt *time.Time
+			if err := pool.QueryRow(ctx, `select unread_marks, checked_at from pull_request_heads where repo = $1 and number = 93`,
+				parentRepo).Scan(&after, &checkedAt); err != nil {
+				t.Fatal(err)
+			}
+			if after <= before || checkedAt != nil {
+				t.Errorf("the surviving uncredited row has mark %d and checked_at %v, want a mark after %d and the row unread",
+					after, checkedAt, before)
+			}
+		})
 	}
 }
 
@@ -830,6 +863,8 @@ func TestTheMoveLeavesARowOfASiblingFork(t *testing.T) {
 	}
 }
 
+// A link can mark a row while its read fails. The failed read's stamp must not end that mark: the
+// next pass reads the row, an hour before its timer would.
 func TestAParentRowWhoseReadFailsIsReadAgainInAnHour(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -839,13 +874,22 @@ func TestAParentRowWhoseReadFailsIsReadAgainInAnHour(t *testing.T) {
 	storeParentRow(t, ctx, pool, 31, headOf(31), issue, now.Add(-2*time.Hour))
 	storeParentRow(t, ctx, pool, 32, headOf(32), issue, now.Add(-2*time.Hour))
 	storeParentRow(t, ctx, pool, 33, headOf(33), issue, now.Add(-90*time.Minute))
+	storeParentRow(t, ctx, pool, 34, headOf(34), issue, now.Add(-2*time.Hour))
 	fake := newFakeGitHub(t)
 	reads := &parentReads{}
+	var linked sync.Once
 	fake.handle("GET /repos/upstream/widgets/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
 		number, _ := strconv.Atoi(r.PathValue("number"))
 		reads.add(fmt.Sprintf("%s#%d", parentRepo, number), installationIDFromToken(r))
 		switch number {
-		case 31:
+		case 31, 34:
+			if number == 34 {
+				linked.Do(func() {
+					if err := NewAttributor().LeaveLinkedHeadsUnread(ctx, pool, []string{"https://github.com/" + parentRepo + "/pull/34"}); err != nil {
+						t.Errorf("mark #34 during its read: %v", err)
+					}
+				})
+			}
 			w.WriteHeader(http.StatusInternalServerError)
 			fmt.Fprint(w, `{"message":"Server Error"}`)
 		case 32:
@@ -859,9 +903,9 @@ func TestAParentRowWhoseReadFailsIsReadAgainInAnHour(t *testing.T) {
 		fmt.Fprint(w, `{"message":"Service Unavailable"}`)
 	})
 	reconcile := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor())
-	readCounts := func() [3]int {
-		var counts [3]int
-		for index, number := range []int{31, 32, 33} {
+	readCounts := func() [4]int {
+		var counts [4]int
+		for index, number := range []int{31, 32, 33, 34} {
 			counts[index] = len(reads.of(fmt.Sprintf("%s#%d", parentRepo, number)))
 		}
 		return counts
@@ -870,17 +914,17 @@ func TestAParentRowWhoseReadFailsIsReadAgainInAnHour(t *testing.T) {
 	for _, pass := range []struct {
 		name  string
 		at    time.Time
-		reads [3]int
+		reads [4]int
 	}{
-		{"the first pass", now, [3]int{1, 1, 1}},
-		{"a pass 5 minutes on", now.Add(5 * time.Minute), [3]int{1, 1, 1}},
-		{"a pass 61 minutes on", now.Add(61 * time.Minute), [3]int{2, 2, 2}},
+		{"the first pass", now, [4]int{1, 1, 1, 1}},
+		{"a pass 5 minutes on", now.Add(5 * time.Minute), [4]int{1, 1, 1, 2}},
+		{"a pass 61 minutes on", now.Add(61 * time.Minute), [4]int{2, 2, 2, 2}},
 	} {
 		if err := reconcile.ReadParentPullRequests(ctx, pass.at); err != nil {
 			t.Fatalf("%s: read the parent pull requests: %v", pass.name, err)
 		}
 		if got := readCounts(); got != pass.reads {
-			t.Fatalf("after %s #31, #32 and #33 were read %v times, want %v", pass.name, got, pass.reads)
+			t.Fatalf("after %s #31, #32, #33 and #34 were read %v times, want %v", pass.name, got, pass.reads)
 		}
 		if pass.at != now {
 			continue

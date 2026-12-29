@@ -78,6 +78,11 @@ func (r *Reconcile) ReadParentPullRequests(ctx context.Context, now time.Time) e
 			r.parentStatesOwed = true
 		}
 	}
+	marks, err := unreadMarksMade(ctx, r.pool)
+	if err != nil {
+		r.logPass(moved, 0, nil)
+		return errors.Join(moveErr, err)
+	}
 	due, err := listDueParentPullRequests(ctx, r.pool, now.Add(-r.parentReadPeriod()), ParentPullRequestBatch)
 	if err != nil {
 		r.logPass(moved, 0, nil)
@@ -87,14 +92,14 @@ func (r *Reconcile) ReadParentPullRequests(ctx context.Context, now time.Time) e
 	fanErr := boundedFanOut(ctx, reconcilePartialConcurrency, due, func(ctx context.Context, row PullRequestHead) error {
 		read, err := r.attributor.freshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, nil, row.Repo, row.Number, now, headReadMode{})
 		if err == nil && read.answered && !read.applied {
-			err = stampRefusedParentAnswer(ctx, r.pool, row, read.head.State, now)
+			err = stampRefusedParentAnswer(ctx, r.pool, row, read.head.State, marks, now)
 		}
 		if err != nil {
 			if limited, ok := githubapp.AsRateLimit(err); ok {
 				return limited
 			}
 			counts.failed.Add(1)
-			if stampErr := stampHeadChecked(ctx, r.pool, row.Repo, row.Number, now, nil); stampErr != nil {
+			if stampErr := stampHeadChecked(ctx, r.pool, row.Repo, row.Number, marks, now, nil); stampErr != nil {
 				err = errors.Join(err, stampErr)
 			}
 			r.logger().Warn("dispatch delivery: read a parent's pull request", "repo", row.Repo, "number", row.Number, "error", err)
@@ -152,13 +157,13 @@ func (r *Reconcile) logPass(moved, due int, counts *parentReadCounts) {
 		"unreadable", counts.unreadable.Load(), "refused", counts.refused.Load(), "failed", counts.failed.Load())
 }
 
-func stampRefusedParentAnswer(ctx context.Context, pool *store.Pool, row PullRequestHead, answered string, now time.Time) error {
+func stampRefusedParentAnswer(ctx context.Context, pool *store.Pool, row PullRequestHead, answered string, unreadMarks int64, now time.Time) error {
 	var rule *int
 	if row.State == "merged" && answered != "merged" {
 		rule = new(AttributionRuleVersion)
 	}
 	if err := execDiscoveryWrite(ctx, pool, stampPullRequestHeadChecked+`
-		and read_via is not null and checked_at is not distinct from $5`, row.Repo, row.Number, now, rule, row.CheckedAt); err != nil {
+		and read_via is not null and checked_at is not distinct from $6`, row.Repo, row.Number, now, rule, unreadMarks, row.CheckedAt); err != nil {
 		return fmt.Errorf("stamp the refused answer of %s#%d: %w", row.Repo, row.Number, err)
 	}
 	return nil
@@ -438,7 +443,7 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, i
 		return false, failed(err)
 	}
 	repos := []string{row.repo, row.urlRepo}
-	if err := lockRepositoryHeadWrites(ctx, tx, repos); err != nil {
+	if err := LockRepositoryHeadWrites(ctx, tx, repos); err != nil {
 		return false, failed(err)
 	}
 	if err := lockStoredPullRequestHeads(ctx, tx, repos, []int{row.number, row.number}); err != nil {
@@ -514,7 +519,8 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, i
 			update pull_request_heads set read_via = case when read_via is null then nullif($3, '') else read_via end,
 				head_repo = coalesce(nullif($4, ''), head_repo),
 				head_repo_id = case when $4 <> '' then nullif($5::bigint, 0) else head_repo_id end,
-				checked_at = case when $6 then null else checked_at end
+				checked_at = case when $6 then null else checked_at end,
+				unread_marks = case when $6 then nextval('pull_request_unread_marks') else unread_marks end
 			where repo = $1 and number = $2
 		`, survivor, row.number, readVia, out.writeName, out.writeID, leftUnread); err != nil {
 			return false, failed(err)

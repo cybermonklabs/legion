@@ -438,9 +438,21 @@ func firstShipCompletion(repo, jobNames, applyStep, created string) string {
 			limit 1`
 }
 
-func DeletePullRequest(ctx context.Context, pool *store.Pool, repo string, number int) error {
-	_, err := duty.ExecFenced(ctx, pool, `delete from delivery_pull_requests where repo = $1 and number = $2`, repo, number)
-	return err
+// DeletePullRequest deletes the delivery row of repo's pull request number, which a read of GitHub
+// begun at readFrom, by the database's clock, judged outside the population of settings. It leaves
+// a row that was written since readFrom, and any row once newer settings are saved: it can hold
+// newer facts than that judgment. It reports whether it left one, for the caller to judge again.
+func DeletePullRequest(ctx context.Context, pool *store.Pool, settings DeliverySettings, repo string, number int, readFrom time.Time) (left bool, err error) {
+	found, err := duty.CollectFenced(ctx, pool, pgx.RowTo[bool], `
+		with deleted as (
+			delete from delivery_pull_requests
+			where repo = $1 and number = $2 and updated_at < $3
+				and not exists (select from delivery_settings where updated_at > $4)
+			returning 1
+		)
+		select exists (select from delivery_pull_requests where repo = $1 and number = $2) and not exists (select from deleted)
+	`, repo, number, readFrom, settings.UpdatedAt)
+	return slices.Contains(found, true), err
 }
 
 func MarkPullRequestUnfetchable(ctx context.Context, pool *store.Pool, repo string, number int, reason string) error {

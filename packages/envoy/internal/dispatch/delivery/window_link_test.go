@@ -43,9 +43,13 @@ func seedLinkIssues(t *testing.T, ctx context.Context, pool *store.Pool, count i
 func seedReadHead(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, state, issue string) {
 	t.Helper()
 	read := time.Now()
+	marks, err := unreadMarksMade(ctx, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
 	head := PullRequestHead{Repo: repo, Number: number, HeadSHA: fmt.Sprintf("head-%d", number), HeadRef: fmt.Sprintf("branch-%d", number),
 		BaseRef: "main", State: state, AttributionSource: "none", AttributionComplete: true,
-		URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, number), CheckedAt: &read}
+		URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, number), CheckedAt: &read, unreadMarks: marks}
 	if issue != "" {
 		head.IssueKey, head.AttributionSource, head.Title = &issue, string(sourceTitleBody), issue+": the work"
 	}
@@ -859,7 +863,7 @@ func TestACloseBeforeAnUnlinksMarkCommitsEndsOnTheIssueThatDecidesThen(t *testin
 				t.Fatal(err)
 			}
 			defer rollbackOnItsOwnContext(ctx, mark)
-			if tag, err := mark.Exec(ctx, leaveHeadsUnread, []string{gadgetsRepo}, []int64{number}); err != nil || tag.RowsAffected() != 1 {
+			if tag, err := mark.Exec(ctx, leaveHeadUnread, gadgetsRepo, number); err != nil || tag.RowsAffected() != 1 {
 				t.Fatalf("leave #%d unread, uncommitted: %v (%v)", number, err, tag)
 			}
 			pull := headReadPullJSON(number, false)

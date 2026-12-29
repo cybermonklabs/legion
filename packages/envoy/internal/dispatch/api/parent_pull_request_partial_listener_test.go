@@ -108,7 +108,10 @@ func TestASecondSettleKeepsAStandingWholeReadRequestOfAnIncompleteParentRecord(t
 				t.Fatalf("the second settle's read at %.7s: %v", eachHeadH1, err)
 			}
 			row70 := checkStatePRRow{repo: matrixParent, number: 70}
-			if cleared := slices.Contains(whole.clear, row70); cleared != row.cleared {
+			cleared := slices.ContainsFunc(whole.clear, func(answer checkStateAnsweredRead) bool {
+				return answer.checkStatePRRow == row70
+			})
+			if cleared != row.cleared {
 				t.Errorf("the second settle clears the standing request of %+v: %v, want %v (clears %+v)", row70, cleared, row.cleared, whole.clear)
 			}
 		})

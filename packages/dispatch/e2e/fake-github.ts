@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+import { hashedId, pullRequestIdOf } from "./fake-github-ids";
 import {
   accessToken,
   addHold,
@@ -217,11 +218,6 @@ interface FakeRepo {
   readonly parent?: string;
 }
 
-function hashedId(name: string): number {
-  const digest = createHash("sha256").update(name).digest();
-  return 100_000_000 + (digest.readUInt32BE(0) % 900_000_000);
-}
-
 function databaseIdOf(fullName: string, repo: FakeRepo | undefined): number {
   return repo?.database_id ?? hashedId(fullName);
 }
@@ -231,7 +227,7 @@ function repositoryIdOf(fullName: string): number {
 }
 
 function pullIdOf(baseName: string, number: number): number {
-  return hashedId(`${repositoryIdOf(baseName)}#${number}`);
+  return pullRequestIdOf(repositoryIdOf(baseName), number);
 }
 
 function nodeIdOf(fullName: string, repo: FakeRepo): string {

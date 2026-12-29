@@ -412,7 +412,7 @@ var issuesAwaitingRepositoryID = `subjects as (
 	)`
 
 var headAwaitsRepositoryID = `(attribution_rule = ` + strconv.Itoa(attributionRuleUnidentified) + ` and issue_key is not null and issue_key in (select key from awaiting)
-	or attribution_rule = ` + strconv.Itoa(attributionRuleUncredited) + ` and issue_key is null and pull_repository_id is not null and not exists (
+	or attribution_rule = ` + strconv.Itoa(attributionRuleUncredited) + ` and issue_key is null and coalesce(held_repository_id, pull_repository_id) is not null and not exists (
 		select from project_repository_ids b
 		where b.repository_id = coalesce(held_repository_id, pull_repository_id)
 			and coalesce(b.recorded_at > facts_at - interval '1 minute', true)))`

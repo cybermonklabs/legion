@@ -187,6 +187,16 @@ func TestAReadThatNamesTheRepositorysOwnPullRequestDoesNotFollowTheParentsURL(t 
 			}); err != nil {
 				t.Fatalf("store (%s, 22417): %v", forkRepo, err)
 			}
+			if tc.wantRefusal {
+				if err := leaveLinkedHeadUnread(ctx, pool, forkRepo, 22417); err != nil {
+					t.Fatalf("mark (%s, 22417) unread before the read: %v", forkRepo, err)
+				}
+				var mark int64
+				if err := pool.QueryRow(ctx, `select unread_marks from pull_request_heads where repo = $1 and number = 22417`,
+					forkRepo).Scan(&mark); err != nil || mark == 0 {
+					t.Fatalf("the row's mark is %d, %v, want a positive mark before the read", mark, err)
+				}
+			}
 			fake := newFakeGitHub(t)
 			var mu sync.Mutex
 			var read []string
@@ -217,7 +227,8 @@ func TestAReadThatNamesTheRepositorysOwnPullRequestDoesNotFollowTheParentsURL(t 
 					mustEncode(t, w, []any{})
 				})
 			}
-			got, err := NewAttributor().freshPullRequestHead(ctx, clock.Real(), pool, fake.newTestClient(), nil, nil, forkRepo, 22417, time.Now(), tc.mode)
+			now := time.Now().Truncate(time.Microsecond)
+			got, err := NewAttributor().freshPullRequestHead(ctx, clock.Real(), pool, fake.newTestClient(), nil, nil, forkRepo, 22417, now, tc.mode)
 			if err != nil {
 				t.Fatalf("read (%s, 22417): %v", forkRepo, err)
 			}
@@ -232,6 +243,9 @@ func TestAReadThatNamesTheRepositorysOwnPullRequestDoesNotFollowTheParentsURL(t 
 				}
 				if slices.Contains(read, forkRepo) {
 					t.Errorf("the read asked %v for #22417, want no read of %s: its own pull request of the number is another pull request", read, forkRepo)
+				}
+				if row, stored := readParentRow(t, ctx, pool, forkRepo, 22417); !stored || row.checkedAt == nil || !row.checkedAt.Equal(now) {
+					t.Errorf("after the refusal the marked row is stored %t, read at %v, want it stamped at %s", stored, row.checkedAt, now)
 				}
 				return
 			}

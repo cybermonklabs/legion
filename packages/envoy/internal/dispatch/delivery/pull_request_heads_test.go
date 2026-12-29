@@ -352,6 +352,50 @@ func TestCommitReadThroughLeavesAnUnverifiedForkUnread(t *testing.T) {
 	rig.check("the fork has a verified ID", pull, writerWant{issue: rig.issue, headRepo: forkRepo, headRepoID: writerForkID})
 }
 
+func TestAnOvertakenCommitReadThroughMarksTheRowUnread(t *testing.T) {
+	t.Parallel()
+	rig := newWriterRig(t, true)
+	pull := rig.serve(writerPull{number: 10, headRepo: forkRepo, headID: writerForkID, headRef: "work", title: "Fix the popup"})
+	seedProjectRepositoryID(t, rig.ctx, rig.pool, deliveryProject, forkRepo, writerForkID)
+	rig.seed(pull, writerSeed{headRepo: forkRepo, headRepoID: writerForkID, pullRepoID: testRepositoryID(parentRepo)})
+	rig.fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d/commits", parentRepo, pull.number), func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "the commits could not be read", http.StatusInternalServerError)
+	})
+
+	now := time.Now()
+	pulls, err := NewAttributor().ReadCommitPulls(rig.ctx, rig.pool, rig.client, nil, forkRepo, pull.sha(), now)
+	if err != nil || !pulls.AtHead || len(pulls.Heads) != 1 {
+		t.Fatalf("read through the fork: got %+v, %v, want one parent head", pulls, err)
+	}
+	head := pulls.Heads[0]
+	if head.Repo != pull.repo || head.identity == nil || head.identity.judge != nil || head.attributionCheck != nil || head.AttributionComplete {
+		t.Fatalf("read-through of %s: complete %t, identity %v, attribution check %v; want incomplete with identity and no attribution check",
+			pull.key(), head.AttributionComplete, head.identity, head.attributionCheck)
+	}
+	if _, err := rig.pool.Exec(rig.ctx, `update pull_request_heads set issue_key = $3, attribution_source = 'branch' where repo = $1 and number = $2`,
+		pull.repo, pull.number, rig.issue); err != nil {
+		t.Fatal(err)
+	}
+	written, err := upsertPullRequestHead(rig.ctx, rig.pool, events.NewBroker(), head)
+	if err != nil || !written.applied || !written.overtaken {
+		t.Fatalf("store the incomplete read: applied %t, overtaken %t, error %v; want an applied overtaken write", written.applied, written.overtaken, err)
+	}
+	var mark int64
+	if err := rig.pool.QueryRow(rig.ctx, `select unread_marks from pull_request_heads where repo = $1 and number = $2`,
+		pull.repo, pull.number).Scan(&mark); err != nil {
+		t.Fatal(err)
+	}
+	if mark <= head.unreadMarks {
+		t.Errorf("the overtaken write recorded mark %d, want a new mark after %d", mark, head.unreadMarks)
+	}
+	if err := MarkPullRequestHeadChecked(rig.ctx, rig.pool, pull.repo, pull.number, head.unreadMarks, now.Add(time.Minute)); err != nil {
+		t.Fatalf("stamp a read begun before the overtaken write: %v", err)
+	}
+	if row := rig.row(pull.repo, pull.number); !row.found || row.read || row.issue != rig.issue {
+		t.Errorf("after the earlier read tried to stamp the row: %+v; want it unread and credited to %s", row, rig.issue)
+	}
+}
+
 func TestHeadStoredAtFindsARowWrittenUnderGitHubsOwnSpelling(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -1555,13 +1599,13 @@ func TestAnIncompleteObservationKeepsOnlyAProvenPullIdentity(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			head := PullRequestHead{Repo: "acme/widgets", Number: 71 + i, HeadSHA: "same-head",
 				HeadRef: "topic", BaseRef: "main", State: "open", PullRepositoryID: 31, PullRequestID: 7171}
-			if _, _, err := upsertHeadRow(ctx, pool, head); err != nil {
+			if _, _, _, err := upsertHeadRow(ctx, pool, head); err != nil {
 				t.Fatal(err)
 			}
 			requirePullProviderIDs(t, ctx, pool, head.Repo, head.Number, 31, 7171)
 			head.State = "merged"
 			head.PullRepositoryID, head.PullRequestID = tc.repository, tc.pull
-			applied, _, err := upsertHeadRow(ctx, pool, head)
+			applied, _, _, err := upsertHeadRow(ctx, pool, head)
 			if err != nil || !applied {
 				t.Fatalf("write the incomplete merge = %v, %v, want applied", applied, err)
 			}

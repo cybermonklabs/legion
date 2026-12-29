@@ -49,6 +49,7 @@ type checkStatePullRequest struct {
 	isFormer  bool
 	rowRepo   string
 	wholeRead string
+	wholeAsks int64
 }
 
 type ciRecordPullRequests map[ciHeadKey][]checkStatePullRequest
@@ -104,7 +105,13 @@ type prExpiry struct {
 // clear the one that stands, or keep it (keep), where the request that stands is still the repair
 // of a record this read found incomplete.
 type ciWholeReads struct {
-	ask, clear, keep []checkStatePRRow
+	ask, keep []checkStatePRRow
+	clear     []checkStateAnsweredRead
+}
+
+type checkStateAnsweredRead struct {
+	checkStatePRRow
+	asks int64
 }
 
 type checkStatesRead struct {
@@ -298,8 +305,8 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
 		maps.Copy(answers, answersAtRecord)
 		whole = whole.with(groupWhole)
 	}
-	whole.clear = slices.DeleteFunc(whole.clear, func(row checkStatePRRow) bool {
-		return slices.Contains(whole.ask, row) || slices.Contains(whole.keep, row)
+	whole.clear = slices.DeleteFunc(whole.clear, func(row checkStateAnsweredRead) bool {
+		return slices.Contains(whole.ask, row.checkStatePRRow) || slices.Contains(whole.keep, row.checkStatePRRow)
 	})
 	return answers, expiry, whole, overflowed
 }
@@ -430,7 +437,7 @@ func checkStatesListenerRecordAt(ctx context.Context, records delivery.CIRecords
 		row := checkStatePRRow{repo: pr.rowRepo, number: pr.number}
 		switch {
 		case settled && pr.wholeRead == head.sha:
-			whole.clear = append(whole.clear, row)
+			whole.clear = append(whole.clear, checkStateAnsweredRead{checkStatePRRow: row, asks: pr.wholeAsks})
 		case !settled && needsRead && pr.wholeRead != head.sha:
 			whole.ask = append(whole.ask, row)
 		case !settled && needsRead:

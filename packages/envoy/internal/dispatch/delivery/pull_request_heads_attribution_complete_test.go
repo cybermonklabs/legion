@@ -70,7 +70,7 @@ func TestAnUpsertStoresWhetherItsAttributionIsComplete(t *testing.T) {
 	write("the refused complete write", complete(180, &other, sourceBranch, first))
 	expect("the complete write the event-time guard refused", 180, row{complete: false, issue: issue, source: string(sourceTitleBody)})
 
-	if err := MarkPullRequestHeadChecked(ctx, pool, "acme/widgets", 180, time.Now()); err != nil {
+	if err := MarkPullRequestHeadChecked(ctx, pool, "acme/widgets", 180, 0, time.Now()); err != nil {
 		t.Fatalf("stamp #180 checked: %v", err)
 	}
 	expect("the stamp of the incomplete row", 180, row{complete: false, checked: true, issue: issue, source: string(sourceTitleBody)})
@@ -81,7 +81,7 @@ func TestAnUpsertStoresWhetherItsAttributionIsComplete(t *testing.T) {
 	write("the refused incomplete write", incomplete(180, second))
 	expect("the incomplete write the event-time guard refused", 180, row{complete: true, issue: other, source: string(sourceBranch)})
 
-	if err := MarkPullRequestHeadChecked(ctx, pool, "acme/widgets", 180, time.Now()); err != nil {
+	if err := MarkPullRequestHeadChecked(ctx, pool, "acme/widgets", 180, 0, time.Now()); err != nil {
 		t.Fatalf("stamp #180 checked again: %v", err)
 	}
 	expect("the stamp of the complete row", 180, row{complete: true, checked: true, issue: other, source: string(sourceBranch)})
