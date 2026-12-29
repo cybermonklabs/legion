@@ -214,6 +214,28 @@ async function withTree(
   }
 }
 
+/** The pause before a line saves itself, as a test waits it: short, so the file stays inside its time limit. */
+const SHORT_PAUSE_MS = 1_000;
+
+/** Runs a test with each timer the page sets for POST_PAUSE_MS firing after SHORT_PAUSE_MS.
+    A plain function, not a mock: Testing Library reads a mocked setTimeout as fake timers. */
+async function onShortPause(body: () => Promise<void>): Promise<void> {
+  const original = window.setTimeout;
+  const realTimeout = original.bind(window);
+  let paused = 0;
+  window.setTimeout = ((handler: TimerHandler, delay?: number, ...rest: unknown[]) => {
+    if (delay !== POST_PAUSE_MS) return realTimeout(handler, delay, ...rest);
+    paused += 1;
+    return realTimeout(handler, SHORT_PAUSE_MS, ...rest);
+  }) as typeof window.setTimeout;
+  try {
+    await body();
+  } finally {
+    window.setTimeout = original;
+  }
+  expect(paused, "the line armed no pause").toBeGreaterThan(0);
+}
+
 const drawnRows = () =>
   [...document.querySelectorAll("[data-tree-row]")].map(
     (each) => each.getAttribute("data-tree-row") ?? ""
@@ -631,11 +653,10 @@ test("[[ in a tree row offers this tree's requirements and checks, and the picke
   });
 });
 
-test(
-  "a line that saved itself while the caret stayed in it moves its stored row with Tab, through the server",
-  async () => {
-    const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
-    await withTree(store, async ({ row, user }) => {
+test("a line that saved itself while the caret stayed in it moves its stored row with Tab, through the server", async () => {
+  const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
+  await onShortPause(() =>
+    withTree(store, async ({ row, user }) => {
       const check = row(`check/${IDS.c2}`);
       act(() => check.focus());
       await waitFor(() => expect(check.getAttribute("aria-selected")).toBe("true"));
@@ -646,8 +667,8 @@ test(
         return found;
       });
       await user.keyboard("A thought that saves itself after the pause.");
-      /** The line saves itself after POST_PAUSE_MS and keeps the caret, so it stays a line. */
-      await waitFor(() => expect(store.sent).toHaveLength(1), { timeout: POST_PAUSE_MS + 10_000 });
+      /** The line saves itself after the pause and keeps the caret, so it stays a line. */
+      await waitFor(() => expect(store.sent).toHaveLength(1), { timeout: SHORT_PAUSE_MS + 5_000 });
       await waitFor(() => expect(store.nodes.some((node) => node.id === "c-new-0")).toBe(true));
       expect(document.querySelector("[data-tree-line]")).toBe(line);
       await user.keyboard("{Shift>}{Tab}{/Shift}");
@@ -660,16 +681,14 @@ test(
           },
         ])
       );
-    });
-  },
-  POST_PAUSE_MS + 30_000
-);
+    })
+  );
+});
 
-test(
-  "a line holding only the kind a writer is choosing waits through the pause and is stored as the kind, never as a post whose words are #",
-  async () => {
-    const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
-    await withTree(store, async ({ row, user }) => {
+test("a line holding only the kind a writer is choosing waits through the pause and is stored as the kind, never as a post whose words are #", async () => {
+  const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
+  await onShortPause(() =>
+    withTree(store, async ({ row, user }) => {
       const rule = row(`requirement/${IDS.r3}`);
       act(() => rule.focus());
       await waitFor(() => expect(rule.getAttribute("aria-selected")).toBe("true"));
@@ -681,7 +700,7 @@ test(
       });
       await user.keyboard("#");
       /** The writer reads the two choices for longer than the pause. */
-      await new Promise((rest) => setTimeout(rest, POST_PAUSE_MS + 2_000));
+      await new Promise((rest) => setTimeout(rest, SHORT_PAUSE_MS + 1_000));
       expect(store.sent, "nothing is stored while the writer chooses a kind").toEqual([]);
       expect(document.querySelector("[data-tree-line]")).toBe(line);
 
@@ -700,19 +719,17 @@ test(
           text: "The map holds every row.",
         },
       ]);
-    });
-  },
-  POST_PAUSE_MS + 30_000
-);
+    })
+  );
+});
 
-test(
-  "a line that saved itself as a post offers no kind, so no row shows a kind the store does not hold",
-  async () => {
-    const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
-    await withTree(store, async ({ row, user }) => {
-      const check = row(`check/${IDS.c2}`);
-      act(() => check.focus());
-      await waitFor(() => expect(check.getAttribute("aria-selected")).toBe("true"));
+test("a line that saved itself as a post offers no kind, so no row shows a kind the store does not hold", async () => {
+  const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
+  await onShortPause(() =>
+    withTree(store, async ({ row, user }) => {
+      const post = row(`comment/${IDS.post}`);
+      act(() => post.focus());
+      await waitFor(() => expect(post.getAttribute("aria-selected")).toBe("true"));
       await user.keyboard("{Enter}");
       const line = await waitFor(() => {
         const found = document.querySelector<HTMLElement>("[data-tree-line]");
@@ -720,19 +737,22 @@ test(
         return found;
       });
       await user.keyboard("A thought that saves itself after the pause.");
-      await waitFor(() => expect(store.sent).toHaveLength(1), { timeout: POST_PAUSE_MS + 10_000 });
+      await waitFor(() => expect(store.sent).toHaveLength(1), { timeout: SHORT_PAUSE_MS + 5_000 });
+      await waitFor(() => expect(store.nodes.some((node) => node.id === "c-new-0")).toBe(true));
       expect(line.getAttribute("data-tree-kind")).toBe("post");
 
-      await user.keyboard(" #check ");
+      /** Under the reader's post a line may be a question, so #q offers one on a line not yet
+          saved. */
+      await user.keyboard(" #q");
       expect(line.querySelector("[data-tree-kinds]"), "a saved line offers no kind").toBeNull();
+      await user.keyboard("uestion ");
       expect(line.getAttribute("data-tree-kind"), "and it stays the post the store holds").toBe(
         "post"
       );
       expect(store.sent).toHaveLength(1);
-    });
-  },
-  POST_PAUSE_MS + 30_000
-);
+    })
+  );
+});
 
 test("a check line is not sent until it says how its run could fail: Enter at the end of its words goes to that field, and the line says what it needs", async () => {
   const store: Store = { held: undefined, nodes: nodesWithBareCheck(), sent: [] };
