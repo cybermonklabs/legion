@@ -1837,11 +1837,10 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   is terminating where the cluster counts those), is one too when
   `lib/legacy-subjects-gate-callout-publishers.json` marks its kind as publishing, by the name the
   service gives its user (`<kind>/<machine id>`). That list classifies every kind config declares,
-  and a session's token; natscallout's
-  `TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject` holds it to those kinds
-  and to the grants the service answers (`dispatch`, `edge-listener`, `listener`, `operator`, whose
-  held grant publishes the stream barriers, and `webhook-listener` publish today). Nothing the gate
-  reads links a user to the stack that runs it, so the operator maps each
+  and a session's token (`dispatch`, `edge-listener`, `listener`, `operator`, whose held grant
+  publishes the stream barriers, and `webhook-listener` publish today); an entry whose kind the list
+  lacks makes the reading `UNKNOWN`. Nothing the gate reads links a user to the stack that runs it,
+  so the operator maps each
   with `--publisher <identity>=<pin key>`, repeated for a user more than one process runs, to a key
   of `daemon-release-gate.sh --listeners`, run beside the gate: `envoy` (the VM hub's listener),
   `envoy-cluster`, `dispatch` (Dispatch's listener), `dispatch-server` or `envoy-infra`. The
@@ -2330,7 +2329,7 @@ lets a later reader check a fact.
 ## build-dispatch-build.sh
 
 Builds one Dispatch build from a commit of this repository into a directory, for the two-build
-test (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild`), which runs it beside this tree
+test (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild,testhooks`), which runs it beside this tree
 on one Postgres and one NATS, and for the browser suite's cross-build run
 (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`), which drives one build's page against
 the other build's server. It extracts `git archive <commit>` into `<dir>/src`, so it makes no
