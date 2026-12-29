@@ -324,16 +324,10 @@ type TableCounts struct {
 
 type CaseCounts map[string]TableCounts
 
-// A case holds the first insert of each message (ackHold) so that the stream delivers the message
-// again (ackWait) before the reader acknowledges it. What the hold must beat is the acknowledgement,
-// which cannot come before the insert the hold blocks, so the stream delivers again whenever
-// ackHold is longer than ackWait; the margin is ackHold - ackWait plus the time from the delivery to
-// the insert. The two are as short as that margin allows, because a case pays the hold once for each
-// of its publishes and the reader inserts them one after another: the github-rate case holds 14.
 const (
 	redeliveryDeadline = 3 * time.Minute
-	ackWait            = 100 * time.Millisecond
-	ackHold            = 400 * time.Millisecond
+	redeliveryWait     = 10 * time.Second
+	ackWait            = 250 * time.Millisecond
 )
 
 func (c Case) DeliverTwice(t testing.TB, s *Store, send Sender) CaseCounts {
@@ -393,18 +387,20 @@ func (c Case) redeliver(t testing.TB, s *Store, views map[string]string, subject
 	began := s.Query(t, Admin, "SELECT now64(3, 'UTC')")
 	stored := s.storedOn(t, subjects)
 	baseline := s.deliveryBaseline(t, subjects)
-	release := func() {}
+	var hold *AckHold
 	if len(subjects) > 0 {
-		release = s.HoldAcks(t, subjects, ackWait, ackHold)
+		hold = s.HoldAcksUntilDeliveredAgain(t, subjects, ackWait)
+		defer hold.Release(t)
 	}
-	defer release()
 	var held [][]Message
 	for _, publish := range c.Publishes {
-		again := c.deliveredAgain(t, s, publish, send)
+		again := c.deliveredAgain(t, s, publish, send, hold)
 		stored = s.storedSince(t, c.publishName(publish)+": first way", subjects, stored, again)
 		held = append(held, again)
 	}
-	release()
+	if hold != nil {
+		hold.Release(t)
+	}
 	s.awaitEveryDelivery(t, name, subjects, baseline)
 	s.Settle(t)
 	s.storedSince(t, name+": first way, after the last publish", subjects, stored, nil)
@@ -412,11 +408,14 @@ func (c Case) redeliver(t testing.TB, s *Store, views map[string]string, subject
 	return slices.Concat(held...)
 }
 
-func (c Case) deliveredAgain(t testing.TB, s *Store, publish Publish, send Sender) []Message {
+func (c Case) deliveredAgain(t testing.TB, s *Store, publish Publish, send Sender, hold *AckHold) []Message {
 	t.Helper()
 	name := c.publishName(publish)
 	subjects := c.heldSubjects(t, s, publish)
 	baseline := s.deliveryBaseline(t, subjects)
+	if hold != nil {
+		hold.Arm(t)
+	}
 	sent := send(t, s, publish)
 	if sent.Duplicate || sent.Stored != len(sent.Messages) {
 		t.Fatalf("%s: first way: the route stored %d of the %d messages it holds for the publish (duplicate %t), want each stored anew", name, sent.Stored, len(sent.Messages), sent.Duplicate)
@@ -424,6 +423,9 @@ func (c Case) deliveredAgain(t testing.TB, s *Store, publish Publish, send Sende
 	held := s.read(sent.Messages)
 	for _, message := range held {
 		requireUniqueHeld(t, s.caseMessages, message)
+	}
+	if hold != nil {
+		hold.OpenWhenDeliveredAgain(t, name, held, time.Now().Add(redeliveryWait))
 	}
 	deadline := time.Now().Add(redeliveryDeadline)
 	for _, message := range held {

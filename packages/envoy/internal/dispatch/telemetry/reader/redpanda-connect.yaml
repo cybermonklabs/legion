@@ -63,8 +63,9 @@ pipeline:
 # sets the connection's read deadline to read_timeout once it starts to read the server's answer
 # (conn_process.go line 61, conn.go lines 472-473; the DSN parameter at clickhouse_options.go
 # lines 297-302, 300 s when unset at lines 445-446). The server answers only once every view under
-# events.bus_in has run, and a test holds one insert 2.5 s on purpose (telemetrytest's HoldAcks),
-# so 60 s is a server that stopped answering: the batch fails, and the bus delivers it again.
+# events.bus_in has run, and a test holds one insert on purpose (telemetrytest's HoldAcks, 2.5 s,
+# and HoldAcksUntilDeliveredAgain, which ends of itself after 8.4 s), so 60 s is a server that
+# stopped answering: the batch fails, and the bus delivers it again.
 output:
   sql_insert:
     driver: clickhouse

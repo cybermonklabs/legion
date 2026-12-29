@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -410,9 +411,66 @@ func (s *Store) CreateControlDatabase(t testing.TB) {
 	s.execOnEach(t, "CREATE DATABASE IF NOT EXISTS control ENGINE = Atomic")
 }
 
+type AckHold struct {
+	store    *Store
+	durables map[durable]nats.ConsumerConfig
+	first    string
+	views    []string
+	tables   []string
+	released bool
+}
+
+var ackHoldStages = []time.Duration{
+	25 * time.Millisecond, 25 * time.Millisecond, 25 * time.Millisecond, 25 * time.Millisecond,
+	50 * time.Millisecond, 50 * time.Millisecond, 100 * time.Millisecond, 100 * time.Millisecond,
+	200 * time.Millisecond, 400 * time.Millisecond, 800 * time.Millisecond, 1600 * time.Millisecond,
+	2500 * time.Millisecond, 2500 * time.Millisecond,
+}
+
+const (
+	heldColumns       = "(subject String, body String, slept UInt8)"
+	ackHoldCopiesPace = 200 * time.Millisecond
+)
+
+func ackHoldCap() time.Duration {
+	var total time.Duration
+	for _, stage := range ackHoldStages {
+		total += stage
+	}
+	return total
+}
+
 func (s *Store) HoldAcks(t testing.TB, subjects []string, wait, hold time.Duration) (release func()) {
 	t.Helper()
-	held := map[durable]nats.ConsumerConfig{}
+	h := s.newAckHold(t, subjects)
+	h.createView(t, "hold_acks", "held", fmt.Sprintf("SELECT subject, body, sleep(%g) AS slept FROM events.bus WHERE %s", hold.Seconds(), h.first))
+	h.shortenFirstWait(t, subjects, wait)
+	return func() { h.Release(t) }
+}
+
+func (s *Store) HoldAcksUntilDeliveredAgain(t testing.TB, subjects []string, wait time.Duration) *AckHold {
+	t.Helper()
+	h := s.newAckHold(t, subjects)
+	h.createTable(t, "hold_open", "(opened DateTime64(3, 'UTC') DEFAULT now64(3, 'UTC')) ENGINE = Memory")
+	h.createTable(t, "hold_0", heldColumns+" ENGINE = Null")
+	h.createView(t, "hold_acks", "hold_0", "SELECT subject, body, toUInt8(0) AS slept FROM events.bus WHERE "+h.first)
+	for stage, sleep := range ackHoldStages {
+		into := fmt.Sprintf("hold_%d", stage+1)
+		if stage == len(ackHoldStages)-1 {
+			into = "held"
+		} else {
+			h.createTable(t, into, heldColumns+" ENGINE = Null")
+		}
+		h.createView(t, fmt.Sprintf("hold_wait_%d", stage+1), into,
+			fmt.Sprintf("SELECT subject, body, sleep(if((SELECT count() FROM control.hold_open) = 0, %g, 0)) AS slept FROM control.hold_%d", sleep.Seconds(), stage))
+	}
+	h.shortenFirstWait(t, subjects, wait)
+	return h
+}
+
+func (s *Store) newAckHold(t testing.TB, subjects []string) *AckHold {
+	t.Helper()
+	h := &AckHold{store: s, durables: map[durable]nats.ConsumerConfig{}}
 	quoted := make([]string, 0, len(subjects))
 	for _, subject := range subjects {
 		stream, name, ok := testnatsstream.DurableOf(s.Carried, subject)
@@ -421,23 +479,33 @@ func (s *Store) HoldAcks(t testing.TB, subjects []string, wait, hold time.Durati
 		}
 		quoted = append(quoted, quote(subject))
 		d := durable{stream, name}
-		if _, ok := held[d]; ok {
+		if _, ok := h.durables[d]; ok {
 			continue
 		}
-		info, err := s.JS.ConsumerInfo(stream, name)
-		if err != nil {
-			t.Fatalf("read durable %s of %s: %v", name, stream, err)
-		}
-		held[d] = info.Config
+		h.durables[d] = s.consumerInfo(t, d).Config
 	}
+	h.first = fmt.Sprintf("subject IN (%s) AND (subject, body) NOT IN (SELECT subject, body FROM control.held)", strings.Join(quoted, ", "))
 	s.CreateControlDatabase(t)
-	for _, statement := range []string{
-		"CREATE TABLE control.held (subject String, body String, slept UInt8) ENGINE = Memory",
-		fmt.Sprintf("CREATE MATERIALIZED VIEW control.hold_acks TO control.held DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT subject, body, sleep(%g) AS slept FROM events.bus WHERE subject IN (%s) AND (subject, body) NOT IN (SELECT subject, body FROM control.held)", hold.Seconds(), strings.Join(quoted, ", ")),
-	} {
-		s.execOnEach(t, statement)
-	}
-	for d, before := range held {
+	h.createTable(t, "held", heldColumns+" ENGINE = Memory")
+	return h
+}
+
+func (h *AckHold) createTable(t testing.TB, name, definition string) {
+	t.Helper()
+	h.store.execOnEach(t, "CREATE TABLE control."+name+" "+definition)
+	h.tables = append(h.tables, name)
+}
+
+func (h *AckHold) createView(t testing.TB, name, into, selected string) {
+	t.Helper()
+	h.store.execOnEach(t, "CREATE MATERIALIZED VIEW control."+name+" TO control."+into+" DEFINER = CURRENT_USER SQL SECURITY DEFINER AS "+selected)
+	h.views = append(h.views, name)
+}
+
+func (h *AckHold) shortenFirstWait(t testing.TB, subjects []string, wait time.Duration) {
+	t.Helper()
+	s := h.store
+	for d, before := range h.durables {
 		config := before
 		config.BackOff = []time.Duration{wait, before.AckWait}
 		if _, err := s.JS.UpdateConsumer(d.stream, &config); err != nil {
@@ -451,23 +519,104 @@ func (s *Store) HoldAcks(t testing.TB, subjects []string, wait, hold time.Durati
 	if s.heldMessages == nil {
 		s.heldMessages = make(map[heldMessageKey]bool)
 	}
-	released := false
-	return func() {
-		t.Helper()
-		if released {
-			return
-		}
-		released = true
-		s.heldSubjects = nil
-		for d, before := range held {
-			if _, err := s.JS.UpdateConsumer(d.stream, &before); err != nil {
-				t.Fatalf("restore the acknowledgement wait for %s: %v", d.name, err)
+}
+
+func (h *AckHold) Arm(t testing.TB) {
+	t.Helper()
+	h.store.execOnEach(t, "TRUNCATE TABLE control.hold_open")
+}
+
+func (h *AckHold) OpenWhenDeliveredAgain(t testing.TB, name string, held []Message, deadline time.Time) {
+	t.Helper()
+	s := h.store
+	byDurable := map[durable][]Message{}
+	for _, message := range held {
+		d := durableOf(s, message.Subject)
+		byDurable[d] = append(byDurable[d], message)
+	}
+	order := make([]durable, 0, len(byDurable))
+	for d := range byDurable {
+		order = append(order, d)
+	}
+	slices.SortFunc(order, func(a, b durable) int { return strings.Compare(a.name, b.name) })
+	for _, d := range order {
+		messages := byDurable[d]
+		want := len(messages)
+		read := time.Now()
+		info := testwait.Until(t, fmt.Sprintf("%s: the stream to deliver again the %d held messages of %s, which the hold on the reader's first insert makes it do", name, want, d.name), func() (*nats.ConsumerInfo, bool) {
+			info := s.consumerInfo(t, d)
+			if info.NumRedelivered >= want {
+				return info, true
 			}
-		}
-		for _, statement := range []string{"DROP VIEW control.hold_acks SYNC", "DROP TABLE control.held SYNC"} {
-			s.execOnEach(t, statement)
+			if now := time.Now(); !now.Before(read.Add(ackHoldCopiesPace)) {
+				read = now
+				if s.everyCopied(t, messages) {
+					return info, true
+				}
+			}
+			return info, !time.Now().Before(deadline)
+		})
+		if info.NumRedelivered < want && !s.everyCopied(t, messages) {
+			t.Fatalf("%s: the stream delivered again %d of the %d held messages of %s by %s, and events.bus holds no second copy of each, so opening the hold now would let the reader acknowledge a message the stream never delivered twice; the hold ends of itself %s after the insert it blocks began\n%s",
+				name, info.NumRedelivered, want, d.name, deadline.Format(time.RFC3339), ackHoldCap(), s.readerState(t, subjectsOf(messages)))
 		}
 	}
+	h.open(t)
+}
+
+func (h *AckHold) open(t testing.TB) {
+	t.Helper()
+	h.store.execOnEach(t, "INSERT INTO control.hold_open (opened) VALUES (now64(3, 'UTC'))")
+}
+
+func (h *AckHold) Release(t testing.TB) {
+	t.Helper()
+	if h.released {
+		return
+	}
+	h.released = true
+	s := h.store
+	s.heldSubjects = nil
+	for d, before := range h.durables {
+		if _, err := s.JS.UpdateConsumer(d.stream, &before); err != nil {
+			t.Fatalf("restore the acknowledgement wait for %s: %v", d.name, err)
+		}
+	}
+	for i := len(h.views) - 1; i >= 0; i-- {
+		s.execOnEach(t, "DROP VIEW control."+h.views[i]+" SYNC")
+	}
+	for i := len(h.tables) - 1; i >= 0; i-- {
+		s.execOnEach(t, "DROP TABLE control."+h.tables[i]+" SYNC")
+	}
+}
+
+func (s *Store) consumerInfo(t testing.TB, d durable) *nats.ConsumerInfo {
+	t.Helper()
+	info, err := s.JS.ConsumerInfo(d.stream, d.name)
+	if err != nil {
+		t.Fatalf("read durable %s of %s: %v", d.name, d.stream, err)
+	}
+	return info
+}
+
+func (s *Store) everyCopied(t testing.TB, messages []Message) bool {
+	t.Helper()
+	for _, message := range messages {
+		if s.copies(t, message) < 2 {
+			return false
+		}
+	}
+	return true
+}
+
+func subjectsOf(messages []Message) []string {
+	var subjects []string
+	for _, message := range messages {
+		if !slices.Contains(subjects, message.Subject) {
+			subjects = append(subjects, message.Subject)
+		}
+	}
+	return subjects
 }
 
 func (s *Store) execOnEach(t testing.TB, statement string) {
