@@ -203,6 +203,7 @@ go_test(
         "pipe_test.go",
         "release_test.go",
         "shutdown_ownership_live_test.go",
+        "snapshot_test.go",
         "stamp_test.go",
     ],
     data = [
@@ -227,6 +228,7 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",
+        "@com_github_stretchr_testify//require",
     ] + select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/internal/goroutinetest",

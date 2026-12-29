@@ -428,7 +428,7 @@ the CONNECT fails, naming that and the setting to undo for that hub (`unset NATS
 reconnects the connection with each new token, so no CONNECT presents a lapsed token. It reconnects
 once the server has taken what the connection published, or after 5 s (`reconnectAfterFlush`,
 `src/nats-reconnect.ts`), since nats.js destroys the socket of a forced reconnect with all that
-still waits in it; a session switch does the same within a quarter of the time that it has left. It
+still waits in it; a session switch does the same. It
 flushes at most three times, so what a stream publishes during the last flush can still be lost. A renewal
 that fails is retried at 2 s doubling to a minute, while the token in hand is live no more than
 half of what is left of it apart, and warned about once, then every 30 minutes, never naming the
@@ -447,7 +447,8 @@ that is not the token the connection presented, reconnects and returns only once
 is back admitted with it, so a caller subscribes the new session's subjects after it, never
 before (the server refuses a subscribe the old session's user was not granted, and nats.js
 closes that subscription). It takes at most `boundMs`, `FOLLOW_DEADLINE_MS` (28 s) by default:
-the trade all of it but the connection's share, 8 s or half the bound.
+the trade all of it but the connection's share, 8 s or half the bound. A reconnect that waits for
+its flush when the bound ends still goes, unless the connection has closed or no longer needs it.
 The module imports nats.js's types alone, since every bundle that reads `envoySettings` imports it.
 
 The plugins run nats.js 3 (`@nats-io/transport-node` and `@nats-io/nats-core`). The tests and the
