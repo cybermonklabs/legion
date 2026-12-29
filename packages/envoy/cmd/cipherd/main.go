@@ -598,6 +598,8 @@ func main() {
 			stopNotify()
 		}
 	}()
+	wakes, err := openWakes(cfg, st)
+	fatal(err)
 	if cfg.NATS.Enabled() {
 		slog.Info("NATS auth service", "state", "on", "services", len(cfg.NATS.Services), "edge_listeners", len(edgeListeners), "account", cfg.NATS.Account,
 			"clickhouse", cfg.NATS.ClickHouseIssuer != "", "legion_projects", cfg.NATS.Protected.Projects(),
@@ -631,8 +633,14 @@ func main() {
 		slog.Info("NATS auth service", "state", "off", "edge_listeners", len(edgeListeners),
 			"detail", "BROKER_NATS_URLS is unset, so the broker answers no hub; GET /v1/project-repositories reads the edge-listener entries of BROKER_NATS_SERVICES")
 	}
-	wakes, err := openWakes(cfg, st)
-	fatal(err)
+	closeCallout := func() {
+		if service := callout.Load(); service != nil {
+			service.Close()
+		}
+	}
+	if wakes.Lane != nil {
+		fatal(wakes.Lane.Dial())
+	}
 	defer wakes.Close()
 	reqMachine.Wakes = wakes
 	replica.serving = serving
@@ -647,6 +655,7 @@ func main() {
 		}
 	}
 	if err := current.Activate(serving, ctx); err != nil {
+		closeCallout()
 		started.EndServing()
 		replica.Ended()
 		if errors.Is(err, policy.ErrActivationStopped) {
@@ -695,9 +704,7 @@ func main() {
 	}
 
 	<-ctx.Done()
-	if service := callout.Load(); service != nil {
-		service.Close()
-	}
+	closeCallout()
 	var airlockShutdown, edgeShutdown func(ctx context.Context) error
 	if proxyServer != nil {
 		airlockShutdown = proxyServer.Shutdown
@@ -971,7 +978,7 @@ func openWakes(cfg config.Config, st *store.Store) (*wake.Wakes, error) {
 		wakes.Listener = wake.NewEnvoy(cfg.EnvoyURL, "BROKER_ENVOY_ACCOUNT_TOKEN_FILE", cfg.EnvoyAccountTokenFile)
 	}
 	if cfg.EnvoyWakeTokenFile != "" {
-		lane, err := wake.OpenLane(cfg.NATS.URLs, cfg.EnvoyWakeTokenFile, "BROKER_ENVOY_WAKE_TOKEN_FILE")
+		lane, err := wake.NewLane(cfg.NATS.URLs, cfg.EnvoyWakeTokenFile, "BROKER_ENVOY_WAKE_TOKEN_FILE")
 		if err != nil {
 			return nil, err
 		}

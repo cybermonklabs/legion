@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
@@ -204,14 +205,33 @@ func TestTheBrokerTellsASessionThatItsRequestExpired(t *testing.T) {
 			t.Fatalf("the hub's first login is %q; want the auth service's, which can be the one that admits the wake lane", first)
 		}
 	})
-	t.Run("a lane whose token file is missing stops the start", func(t *testing.T) {
+	t.Run("a lane whose token file is missing stops the start before the auth service asks the hub", func(t *testing.T) {
 		t.Parallel()
+		hub, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { hub.Close() })
+		var asked atomic.Int32
+		go func() {
+			for {
+				conn, err := hub.Accept()
+				if err != nil {
+					return
+				}
+				asked.Add(1)
+				conn.Close()
+			}
+		}()
 		missing := filepath.Join(t.TempDir(), "wake-token")
 		broker := startBroker(t, brokerOptions{NoWaitForListening: true, Env: append(append(wakingBrokerEnv(t, storetest.URL(t)), calloutSeedEnv(t, testnats.NewCalloutKeys(t))...),
-			"BROKER_NATS_URLS=nats://127.0.0.1:1", "BROKER_ENVOY_WAKE_LANE=brokerwake", "BROKER_ENVOY_WAKE_TOKEN_FILE="+missing)})
+			"BROKER_NATS_URLS=nats://"+hub.Addr().String(), "BROKER_ENVOY_WAKE_LANE=brokerwake", "BROKER_ENVOY_WAKE_TOKEN_FILE="+missing)})
 		testwait.Receive(t, "the broker to exit", broker.Exited)
 		if log := broker.Log(); !strings.Contains(log, "BROKER_ENVOY_WAKE_TOKEN_FILE") {
 			t.Fatalf("the broker stopped without naming the setting:\n%s", log)
+		}
+		if got := asked.Load(); got != 0 {
+			t.Fatalf("the broker connected to the hub %d times before it stopped; want none, since the hub can hand a login to an auth service that is about to end", got)
 		}
 	})
 }

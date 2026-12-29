@@ -93,7 +93,7 @@ func (w *Wakes) SendOwed(ctx context.Context, now time.Time) error {
 	if err := w.giveUp(ctx, now); err != nil {
 		return err
 	}
-	stored, failed := 0, 0
+	failed := 0
 	var first error
 	for {
 		owed, err := w.claim(ctx, now)
@@ -106,7 +106,9 @@ func (w *Wakes) SendOwed(ctx context.Context, now time.Time) error {
 		var refused refusedError
 		switch err := w.send(ctx, owed); {
 		case err == nil:
-			stored++
+			if failed == 0 {
+				w.unsent = nil
+			}
 		case errors.As(err, &refused):
 			w.logger().Warn("broker: a wake was refused, so its session is not woken", "session", owed.SessionID,
 				"request", owed.RequestID, "state", owed.State, "error", err)
@@ -122,11 +124,8 @@ func (w *Wakes) SendOwed(ctx context.Context, now time.Time) error {
 			return errors.Join(first, fmt.Errorf("end the wake of request %s: %w", owed.RequestID, err))
 		}
 	}
-	switch {
-	case failed > 0:
+	if failed > 0 {
 		return fmt.Errorf("%d wakes were not sent and are sent again, the first: %w", failed, first)
-	case stored > 0:
-		w.unsent = nil
 	}
 	return w.unsent
 }

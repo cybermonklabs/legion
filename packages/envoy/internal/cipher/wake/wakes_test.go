@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -84,9 +86,12 @@ func openLane(t *testing.T, url string) *Lane {
 	if err := os.WriteFile(token, []byte(hubToken+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	lane, err := OpenLane([]string{url}, token, "BROKER_ENVOY_WAKE_TOKEN_FILE")
+	lane, err := NewLane([]string{url}, token, "BROKER_ENVOY_WAKE_TOKEN_FILE")
 	if err != nil {
-		t.Fatalf("open the lane: %v", err)
+		t.Fatalf("make the lane: %v", err)
+	}
+	if err := lane.Dial(); err != nil {
+		t.Fatalf("dial the lane: %v", err)
 	}
 	t.Cleanup(lane.conn.Close)
 	testwait.Until(t, "the lane's connection to stand", func() (natsgo.Status, bool) { return lane.conn.Status(), lane.conn.IsConnected() })
@@ -375,7 +380,7 @@ func TestARepeatTakesThePathOfTheFirstSend(t *testing.T) {
 	}
 }
 
-// A broker leaves a wake that it has no connection for to a broker that has one: its own pass moves
+// A broker leaves a wake whose path it is not set up for to a broker that is: its own pass moves
 // nothing of the wake's next send.
 func TestABrokerLeavesAWakeItCannotSendToOneThatCan(t *testing.T) {
 	t.Parallel()
@@ -475,6 +480,39 @@ func TestAWakeThatCannotBeSentWaitsAndIsGivenUp(t *testing.T) {
 	}
 	if lines := linesAt(capture, slog.LevelWarn); len(lines) != 1 || lines[0]["session"] != "ses-stuck" || lines[0]["request"] != requestID {
 		t.Fatalf("the broker's warnings are %v; want one naming the wake it gave up", lines)
+	}
+}
+
+func TestAStoredWakeEndsTheFailureEvenWhereItsPassThenLosesTheDatabase(t *testing.T) {
+	t.Parallel()
+	pool, now := storetest.Open(t).Pool, time.Now()
+	rename := func(from, to string) {
+		if _, err := pool.Exec(context.Background(), "alter table "+from+" rename to "+to); err != nil {
+			t.Errorf("rename %s: %v", from, err)
+		}
+	}
+	var sends atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+		if sends.Add(1) == 1 {
+			rw.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		rename("session_wakes", "session_wakes_away")
+		_, _ = rw.Write([]byte(`{"event_id":"stored"}`))
+	}))
+	t.Cleanup(server.Close)
+	w := &Wakes{Pool: pool, Listener: &Envoy{URL: server.URL, Account: staticAccount("account-token"), HTTP: server.Client()}, Log: slog.New(slog.DiscardHandler)}
+	record(t, w, "ses-late", requestID, "expired", now)
+	if err := w.SendOwed(t.Context(), now); err == nil {
+		t.Fatal("the pass whose send failed answered no failure")
+	}
+	later := now.Add(shortestPause)
+	if err := w.SendOwed(t.Context(), later); err == nil {
+		t.Fatal("the pass that lost the database answered no failure")
+	}
+	rename("session_wakes_away", "session_wakes")
+	if err := w.SendOwed(t.Context(), later); err != nil {
+		t.Fatalf("with the wake stored and the database back, a pass answers %v; want no failure", err)
 	}
 }
 
