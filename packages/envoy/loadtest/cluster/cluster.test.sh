@@ -10061,8 +10061,8 @@ in_order "reuse=$(kline 'copy -check-complete')" "settings=$(kline 'from pg_sett
 ! grep -q 'variant' "$fake/pod-calls" "$fake/job-files-runs" || fail "shape ran or shipped a variant"
 jq -e '.tier == "db-custom-N4-48-393216"' "$fake/runner/work/steps/shape/instance.json" >/dev/null ||
   fail "the shape step's instance.json is not the set's answer: $(cat "$fake/runner/work/steps/shape/instance.json" 2>/dev/null)"
-grep -qE '^replay-mix-shape .* -duration 15m -warmup 30m ' "$fake/runner-starts" || fail "the measured replay is not -duration 15m -warmup 30m: $(grep '^replay-mix-' "$fake/runner-starts")"
-! grep -qF -- '-warmup-end-file' "$fake/runner-starts" || fail "a run with no data cache gave the warm-up an end file: $(grep -- '-warmup-end-file' "$fake/runner-starts")"
+grep -qE '^replay-mix-shape .* -duration 15m -warmup 7200s -warmup-min 1800s -warmup-end-file /work/steps/shape/warmup-done ' "$fake/runner-starts" ||
+  fail "the measured replay has no bounded warm-up end file: $(grep '^replay-mix-' "$fake/runner-starts")"
 grep -qF -- '-hot-set-relations /work/steps/shape/hot-set-relations.txt' "$fake/runner-starts" || fail "pg-statements was given no -hot-set-relations"
 grep -qF -- 'set env deployment/dispatch DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_ROUTE_DELAY=GET /api/v1/search=2s' "$fake/kubectl.log" ||
   fail "shape did not hand --fault-delay to replay-mix: $(grep -F 'set env' "$fake/kubectl.log")"
@@ -10125,7 +10125,7 @@ jq -e --slurpfile c "$reuse" '.void_step == null
   and .dispatch_env == {DISPATCH_MEANING_VECTOR_ARMS: "on", DISPATCH_ARMS_NOTE: "a=b"}
   and .graph_bound == ["ask_part>10000", "comment_block>10000", "document_block>10000", "issue>=5100", "message_block>10000"] and (has("graph_start_bound") | not)
   and .neighbour_conns == 64 and .merges_per_day == null and .github_fake == null and .schedule == null and .settings.track_io_timing == "on" and (.settings.show_all_sha256 | test("^[0-9a-f]{64}$"))
-  and .warmup == {data_cache: false, end_file: null, min_s: 1800, max_s: 1800, replay: null}
+  and .warmup.end_file == "/work/steps/shape/warmup-done" and .warmup.min_s == 1800 and .warmup.max_s == 7200
   and all(.steps[]; (.started_at | test("^[0-9]{4}-")) and (.ended_at | test("^[0-9]{4}-")))
   and .late == false
   and .copy_build_started_at == $c[0].source.build_started_at and .copy_ready_at == $c[0].ready_at and .start_by == null and .run_started_at == null' \
@@ -10607,9 +10607,8 @@ grep -qE '^replay-mix-shape .* -duration 2m -warmup 7200s -warmup-min 1800s -war
   fail "the measured replay and the neighbour load do not warm up for at least --warmup and at most 2 hours, ending at the runner's warmup-done: $(grep -E '^(replay-mix|neighbour)-shape ' "$fake/runner-starts")"
 grep -qE '^replay-mix-headroom-1.2 .* -warmup 30m ' "$fake/runner-starts" && [ "$(grep -c -- '-warmup-end-file' "$fake/runner-starts")" = 2 ] ||
   fail "a headroom step's warm-up ends at the cache's file: $(grep -- '-warmup' "$fake/runner-starts")"
-grep -qF "The campaign touches it once the cache settled: Cloud Monitoring's data_cache/bytes_used of $inst, which moves in steps of 15 GiB, took no step for 15,000 minutes over its size in GiB" "$tmp/out" &&
-  grep -qF "For a run without a campaign, touch it then by hand: kubectl -n $ns exec $runner_pod -c runner -- touch /work/steps/shape/warmup-done" "$tmp/out" ||
-  fail "shape did not say when the campaign ends the cache's warm-up, or how to end it by hand in the runner pod: $(cat "$tmp/out")"
+grep -qF "The campaign touches it when the last 10 minutes' mean disk reads are under 5% of the highest minute since load began and their mean CPU is within 5 points of the preceding 10 minutes" "$tmp/out" ||
+  fail "shape did not state its disk-read and CPU warm-up rule: $(cat "$tmp/out")"
 jq -e '.prewarm == ["restart", "restart:DISPATCH_MEANING_VECTOR_ARMS=off,DISPATCH_MEANING_PREWARM_SESSIONS=3", "stop:DISPATCH_MEANING_PREWARM_SCOPE=rerank"] and .search_request_line_p95_s == 1.6 and .prewarm_skipped == true and .void_step == "headroom-1.5"
   and .neighbour_conns == 96
   and .warmup == {data_cache: true, end_file: "/work/steps/shape/warmup-done", min_s: 1800, max_s: 7200,
@@ -11704,7 +11703,8 @@ jq -e --arg d "$mountdir" --arg i "$image" '.spec.template.spec as $p | $p.conta
   and ([$c.args[] | select(. == "-v" or . == "sessions=4")] == ["-v", "sessions=4"])
   and $p.volumes[0].configMap.items == [{key: "instance-file", path: "instance-file/rj-instance.json"}, {key: "command-file", path: "command-file/meaning-recall-check.sh"},
     {key: "check-input", path: "check-input/meaning-recall-check.sql"}, {key: "check-input-2", path: "check-input-2/meaning-recall-worker.sql"}]
-  and ([$c.env[] | select(.name == "LOADTEST_IMAGE")] == [{name: "LOADTEST_IMAGE", value: $i}])' <<<"$job" >/dev/null ||
+  and ([$c.env[] | select(.name == "LOADTEST_IMAGE")] == [{name: "LOADTEST_IMAGE", value: $i}])
+  and ([$c.env[] | select(.name == "LOADTEST_IMAGE_REF")] == [{name: "LOADTEST_IMAGE_REF", value: $i}])' <<<"$job" >/dev/null ||
   fail "the Job's recall args are not each its mounted path, the script and its files under their own names, or the Job does not carry its image as LOADTEST_IMAGE: $(jq -c '.spec.template.spec | {args: .containers[0].args, volumes, env: .containers[0].env}' <<<"$job")"
 head -c 2048 /dev/zero >"$tmp/rj-recall.test"
 run_cluster run-job --name lt-20261222t010101-ab12 --namespace dispatch-scratch --image "$image" --active-deadline-seconds 14400 -- \
