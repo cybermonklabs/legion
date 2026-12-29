@@ -96,11 +96,12 @@ function takeChanged(
     };
   }
   const { due, ...adopted } = adopt(state, list, false);
+  const isRecovering = call.whole || (call.start && call.base === null && isAskMarked(before));
   const news = {
-    ...differences(before, list, { addsBack: call.whole && call.base === null }),
+    ...differences(before, list, { addsBack: isRecovering && call.base === null }),
     ...listNews(before, list),
   };
-  if (due === undefined || !call.whole)
+  if (due === undefined || !isRecovering)
     return queueNews(due === undefined ? adopted : { ...adopted, due }, news);
   return afterList({ ...adopted, due: "start" }, list, news);
 }
@@ -267,8 +268,9 @@ function differences(
     ...state.saved,
     ...state.news.flatMap(({ news }) => news.takenOff.map(({ topic }) => topic)),
   ]);
+  const told = new Set(state.news.flatMap(({ news }) => news.takenOn.map(({ topic }) => topic)));
   const again = [...(addsBack ? state.changes : [])]
-    .filter(([topic, word]) => word.kind === "follow" && !now.has(topic))
+    .filter(([topic, word]) => word.kind === "follow" && !now.has(topic) && !told.has(topic))
     .filter(([topic, word]) => before.has(topic) || chain(word).some((one) => one.wasFollowed))
     .map(([topic]) => topic);
   const isAdding = (topic: string): boolean => {

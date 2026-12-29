@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type { TopicChange } from "../../src/native/session-news";
+import type { SessionEvent } from "../../src/native/session-state";
 import { list, page, STORED } from "../../test/native/session-bench";
 import { SessionRecord } from "../../test/native/session-record";
 
@@ -92,6 +93,47 @@ for (const cut of ["before", "after"] as const) {
     expect(host.told()).toEqual({ on: ["T"], off: [] });
   });
 }
+
+test("FO6: a stop before that save repeats the recovery, though the program that starts asks with a null base", () => {
+  const { host } = race(marked);
+  expect(host.options.listWasAsked).toBe(true);
+  const rig = host.start();
+  expect(rig.last("list").request).toMatchObject({ request: { base: null, whole: false } });
+  rig.answer("list", changed);
+  const lists = rig.calls("list").length;
+  expect(host.save(rig)).toMatchObject({ takenOn: [restored], takenOff: [] });
+  expect(rig.calls("list")).toHaveLength(lists + 1);
+  finish(host, rig);
+  expect(host.told()).toEqual({ on: ["T"], off: [] });
+});
+
+test("FO6: the same answer to a repeated whole list tells the restored topic no second time", () => {
+  const host = new SessionRecord({ changes: [], isNew: false });
+  const rig = host.start().answer("list", { status: "no_list" });
+  host.whole(rig, [marked]);
+  const older = rig.last("list").call;
+  rig.advance(5000);
+  const newer = rig.last("list").call;
+  expect(newer).toBeGreaterThan(older);
+  for (const call of [older, newer]) {
+    const answer = { request_id: `${call}`, result: changed };
+    rig.event({ kind: "answer", call, answer } as SessionEvent).run();
+  }
+  host.saveAll(rig);
+  finish(host, rig);
+  expect(host.told()).toEqual({ on: ["T"], off: [] });
+});
+
+test("FO6: once that save has ended, a list of another program holds no sign-in back", () => {
+  const { host, rig } = race(marked);
+  host.saveAll(rig);
+  expect(rig.last("list").request).toMatchObject({ request: { start: true, add: [] } });
+  rig.answer("list", { ...changed, list: { ...winner, list_seq: 6n, topics: ["U", "V"] } });
+  expect(rig.state.saving).toBeDefined();
+  expect(rig.last("list").request).toMatchObject({
+    request: { start: true, base: { log_id: "l2", list_seq: 6n } },
+  });
+});
 
 test("FO17: the mark tells nothing on a later stored list while its topic still waits", () => {
   const host = new SessionRecord({ changes: [], isNew: false });
