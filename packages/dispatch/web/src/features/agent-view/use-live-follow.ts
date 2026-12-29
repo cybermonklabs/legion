@@ -59,7 +59,7 @@ function replaceScrollLanding(landing: Landing, current: ScrollLanding): Landing
   return landing.kind === "captured" ? { ...landing, current } : current;
 }
 
-export type LineHold = () => () => void;
+export type LineHold = (() => () => void) | undefined;
 
 export interface LiveFollowControl {
   atEnd: boolean;
@@ -249,6 +249,16 @@ export function useLiveFollow({
     if (viewport !== null) moveToLiveEnd(viewport);
   }, [moveToLiveEnd, viewport]);
 
+  const keepLine = useCallback((element: HTMLElement): boolean => {
+    const held = line.current;
+    if (held === null || held === THE_TOP) return false;
+    const kept = held.find(({ element: on }) => on.isConnected && element.contains(on));
+    if (kept === undefined) return false;
+    line.current = holdTheLine(element, held, kept);
+    heldAt.current = element.scrollTop;
+    return true;
+  }, []);
+
   const holdPlace = useCallback(
     (element: HTMLElement) => {
       const place = remembered.current;
@@ -265,12 +275,8 @@ export function useLiveFollow({
       ) {
         return;
       }
-      const held = line.current;
-      if (held === THE_TOP) return;
-      const kept = held?.find(({ element: on }) => on.isConnected && element.contains(on));
-      if (held != null && kept !== undefined) {
-        line.current = holdTheLine(element, held, kept);
-        heldAt.current = element.scrollTop;
+      if (line.current === THE_TOP) return;
+      if (keepLine(element)) {
         const now = rememberTurn(element);
         if (now?.id !== place.id || now.top !== place.top) remember(now);
         return;
@@ -281,7 +287,7 @@ export function useLiveFollow({
       moveTheBox(element, turn.getBoundingClientRect().top - wanted);
       heldAt.current = element.scrollTop;
     },
-    [remember]
+    [keepLine, remember]
   );
 
   const observe = useCallback(
@@ -366,15 +372,17 @@ export function useLiveFollow({
           landing.current = replaceScrollLanding(landing.current, { kind, padded });
         }
       } else {
-        moveTheBox(element, delta);
-        heldAt.current = element.scrollTop;
-        takeLine(element);
+        if (lineHolds.current === 0 || !keepLine(element)) {
+          moveTheBox(element, delta);
+          heldAt.current = element.scrollTop;
+          takeLine(element);
+        }
         observe(element);
       }
       if (!following.current) countUnseen();
       setPlaced(true);
     },
-    [countUnseen, moveToLiveEnd, observe, takeAsSeen, takeLine]
+    [countUnseen, keepLine, moveToLiveEnd, observe, takeAsSeen, takeLine]
   );
 
   const holdLine = useCallback((): (() => void) => {
@@ -634,5 +642,12 @@ export function useLiveFollow({
     viewport,
   ]);
 
-  return { atEnd, holdLine, jumpToEnd, keepPlaceForPrepend, newCount, placed };
+  return {
+    atEnd,
+    holdLine: placed ? holdLine : undefined,
+    jumpToEnd,
+    keepPlaceForPrepend,
+    newCount,
+    placed,
+  };
 }
