@@ -389,8 +389,25 @@ var followsEachChangeParts = map[string]struct{ first, end int }{
 	"TestTheStoredTimelineFollowsEachChangeOnItsSchedule":       {18, 19},
 }
 
+// followsEachChangePartTests names the test function of each part in followsEachChangeParts. It
+// holds the function itself, not its name, so a part whose declaration is deleted or renamed does
+// not compile: the tiling of the steps is checked by the test below, and this is what ties that
+// tiling to the tests the target actually runs.
+var followsEachChangePartTests = map[string]func(*testing.T){
+	"TestTheStoredTimelineFollowsEachChangeOfACredit":           TestTheStoredTimelineFollowsEachChangeOfACredit,
+	"TestTheStoredTimelineFollowsEachChangeOfLateDeliveries":    TestTheStoredTimelineFollowsEachChangeOfLateDeliveries,
+	"TestTheStoredTimelineFollowsEachChangeOfAMoveBack":         TestTheStoredTimelineFollowsEachChangeOfAMoveBack,
+	"TestTheStoredTimelineFollowsEachChangeOfRepairedCredits":   TestTheStoredTimelineFollowsEachChangeOfRepairedCredits,
+	"TestTheStoredTimelineFollowsEachChangeOfADeletion":         TestTheStoredTimelineFollowsEachChangeOfADeletion,
+	"TestTheStoredTimelineFollowsEachChangeOfRepairedDeletions": TestTheStoredTimelineFollowsEachChangeOfRepairedDeletions,
+	"TestTheStoredTimelineFollowsEachChangeOfADefault":          TestTheStoredTimelineFollowsEachChangeOfADefault,
+	"TestTheStoredTimelineFollowsEachChangeOfAsksAndAnOpenEnd":  TestTheStoredTimelineFollowsEachChangeOfAsksAndAnOpenEnd,
+	"TestTheStoredTimelineFollowsEachChangeBehindItsMark":       TestTheStoredTimelineFollowsEachChangeBehindItsMark,
+	"TestTheStoredTimelineFollowsEachChangeOnItsSchedule":       TestTheStoredTimelineFollowsEachChangeOnItsSchedule,
+}
+
 // TestFollowsEachChangePartsTileTheSteps checks that followsEachChangeParts run every step of
-// followsEachChangeSteps once and in order.
+// followsEachChangeSteps once and in order, and that each part is a test the target runs.
 func TestFollowsEachChangePartsTileTheSteps(t *testing.T) {
 	if problem := followsEachChangeTiling(followsEachChangeParts, len(followsEachChangeSteps)); problem != "" {
 		t.Error(problem)
@@ -400,6 +417,30 @@ func TestFollowsEachChangePartsTileTheSteps(t *testing.T) {
 	if followsEachChangeTiling(gap, len(followsEachChangeSteps)) == "" {
 		t.Error("control: parts that skip step 1 tile the steps")
 	}
+	if problem := followsEachChangeDeclared(followsEachChangeParts, followsEachChangePartTests); problem != "" {
+		t.Error(problem)
+	}
+	unrun := maps.Clone(followsEachChangeParts)
+	unrun["TestTheStoredTimelineFollowsEachChangeOfAThirdTesterVisit"] = struct{ first, end int }{19, 20}
+	if followsEachChangeDeclared(unrun, followsEachChangePartTests) == "" {
+		t.Error("control: a part no test of this file declares is a part the target runs")
+	}
+}
+
+// followsEachChangeDeclared says how parts and the tests that run them differ. A part with no test
+// runs none of its steps, and a test with no part fails in runFollowsEachChange.
+func followsEachChangeDeclared(parts map[string]struct{ first, end int }, tests map[string]func(*testing.T)) string {
+	for name := range parts {
+		if _, ok := tests[name]; !ok {
+			return fmt.Sprintf("the parts hold %s, which no test of this file declares", name)
+		}
+	}
+	for name := range tests {
+		if _, ok := parts[name]; !ok {
+			return fmt.Sprintf("%s is declared, and the parts hold no steps for it", name)
+		}
+	}
+	return ""
 }
 
 func followsEachChangeTiling(parts map[string]struct{ first, end int }, steps int) string {
