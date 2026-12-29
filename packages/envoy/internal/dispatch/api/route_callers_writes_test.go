@@ -61,6 +61,21 @@ func callerWrites() map[string]callerRequest {
 	}
 	now := func() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 
+	add("POST /api/v2/issues/{key}/search-intake", func(t *testing.T, tour *routeTour) callerSend {
+		if _, err := tour.database.Pool.Exec(t.Context(), `
+			insert into new_issue_settings (label, session, updated_by) values ('', $1, '{}')
+			on conflict (singleton) do update set session = excluded.session`, tourRecipient); err != nil {
+			t.Fatalf("configure the search intake session: %v", err)
+		}
+		if _, err := tour.database.Pool.Exec(t.Context(), `
+			insert into duty_holds (name, holder, token, expires_at) values ('dispatch-outbox', gen_random_uuid(), $1, now() + interval '1 day')
+			on conflict (name) do update set token = excluded.token, expires_at = excluded.expires_at`,
+			model.SearchIntakeRelayTokenPrefix+"callers"); err != nil {
+			t.Fatalf("hold the outbox as a relay that reads search intakes: %v", err)
+		}
+		return callerSend{target: "/api/v2/issues/" + tour.issue(t).Key + "/search-intake",
+			body: map[string]any{"body": "A search the tour captures.", "session": tourRecipient}}
+	})
 	reported := callerTourWrites()[reportWriteRow]
 	add(reportWriteRow, func(t *testing.T, tour *routeTour) callerSend {
 		t.Helper()

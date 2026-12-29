@@ -266,9 +266,10 @@ func (c *Claim) Holder() string {
 }
 
 type IssueResults struct {
-	Issue                  string       `json:"issue"`
-	VerificationArtifactID string       `json:"verification_artifact_id"`
-	Checks                 []CheckBlock `json:"checks"`
+	Issue                       string       `json:"issue"`
+	VerificationArtifactID      string       `json:"verification_artifact_id"`
+	ApprovedVerificationVersion int          `json:"approved_verification_version,omitempty"`
+	Checks                      []CheckBlock `json:"checks"`
 }
 
 type CheckBlock struct {

@@ -9,6 +9,7 @@ import (
 type issuesTestOptions struct {
 	newIssueLabel            string
 	newIssueSession          string
+	controllerHolders        func(context.Context) (map[string]struct{}, error)
 	duplicateBound           time.Duration
 	issueMapWalkLimit        int
 	claimWalkStatement       string
@@ -23,6 +24,7 @@ func issuesTestInput(options issuesTestOptions) IssuesDepsInput {
 	return IssuesDepsInput{
 		NewIssueLabel:       options.newIssueLabel,
 		NewIssueSession:     options.newIssueSession,
+		ControllerHolders:   options.controllerHolders,
 		IssueCreateScope:    options.issueCreateScope,
 		OutageIssueProjects: options.outageIssueProjects,
 		ParentStatusRule:    ParentStatusRule{projects: slices.Sorted(slices.Values(options.parentStatusRuleProjects))},

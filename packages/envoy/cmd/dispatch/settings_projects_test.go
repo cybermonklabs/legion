@@ -142,6 +142,15 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("unset: NewIssueLabel = %q, want the issue to carry no label", boot.NewIssueLabel)
 		}
 	},
+	"DISPATCH_CONTROLLER_FEED_WRITES": func(t *testing.T) {
+		if resolveWith(t, nil).ControllerFeedWrites || resolveWith(t, map[string]string{"DISPATCH_CONTROLLER_FEED_WRITES": "off"}).ControllerFeedWrites {
+			t.Fatal("the controller feed writer is enabled without the on setting")
+		}
+		if !resolveWith(t, map[string]string{"DISPATCH_CONTROLLER_FEED_WRITES": "on"}).ControllerFeedWrites {
+			t.Fatal("the controller feed writer is disabled with the on setting")
+		}
+		refusedWith(t, map[string]string{"DISPATCH_CONTROLLER_FEED_WRITES": "true"}, "DISPATCH_CONTROLLER_FEED_WRITES")
+	},
 	"DISPATCH_NEW_ISSUE_SESSION": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_NEW_ISSUE_SESSION": " 0199e2a0-1111-7000-8000-000000000001 "}); boot.NewIssueSession != "0199e2a0-1111-7000-8000-000000000001" {
 			t.Errorf("NewIssueSession = %q", boot.NewIssueSession)

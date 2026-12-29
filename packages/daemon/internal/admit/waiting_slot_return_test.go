@@ -41,11 +41,14 @@ func slotFreeNow(t *testing.T, pool *pgxpool.Pool, admission *Admission) bool {
 	t.Helper()
 	var free bool
 	inTx(t, pool, func(tx pgx.Tx) {
-		judged, err := (&operation{Admission: admission}).finalJudgement(context.Background(), tx)
-		if err != nil {
-			t.Fatalf("read whether a slot stands free: %v", err)
+		ctx := context.Background()
+		read, err := admission.tickRead(ctx, tx, func() (*passJudgement, error) {
+			return (&operation{Admission: admission}).finalJudgement(ctx, tx)
+		})
+		if err != nil || read.slots == nil {
+			t.Fatalf("read whether a slot stands free: %v, %v", err, read.unread)
 		}
-		free = admission.slotFree(judged)
+		free = read.slots.InUse < read.slots.Cap
 	})
 	return free
 }
@@ -167,7 +170,7 @@ func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
 		}
 	})
 
-	t.Run("the controller is told of the slot a waiting issue freed", func(t *testing.T) {
+	t.Run("the slot a waiting issue freed is readable without a controller notice", func(t *testing.T) {
 		const (
 			waiter  = "LEGION-40"
 			atWork  = "LEGION-41"
@@ -190,8 +193,7 @@ func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
 		if !slotFreeNow(t, pool, admission) {
 			t.Fatalf("a slot stands free = false, want true: the waiting issue is no taker for the row it gave back, so the capacity it freed is the project's")
 		}
-		assertControllerNotices(t, pool, []effect{{kind: record.OutboxKindControllerNotice, issue: waiter,
-			payload: record.ControllerNotice{Kind: record.SlotFreeNotice}}})
+		assertControllerNotices(t, pool, nil)
 	})
 
 	t.Run("an issue that waits and owes its next worker a start", func(t *testing.T) {

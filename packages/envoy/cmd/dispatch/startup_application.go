@@ -36,8 +36,14 @@ func (startup *startupState) buildAppContext() bool {
 		built.CheckStatesCurrentHeadExpiry = !ciPollingAvailable
 	}
 	built.ParentStatusRule = parentStatusRule
+	built.ControllerFeedWrites = boot.ControllerFeedWrites
 	built.StagedCI = true
 	recipientDeps := startup.roleHolderDeps(database)
+	if reader, ok := recipientDeps.RoleClaims.(interface {
+		ReadControllerHolders(context.Context) (map[string]struct{}, error)
+	}); ok {
+		built.ControllerHolders = reader.ReadControllerHolders
+	}
 	built.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, recipientDeps, ids)
 	}

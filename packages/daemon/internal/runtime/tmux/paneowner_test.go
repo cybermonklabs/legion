@@ -1,10 +1,12 @@
 package tmux
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -119,6 +121,16 @@ func newPaneUserServer(t *testing.T, paneUser bool, procs map[int]paneProc) *pan
 		}
 		return nil, fs.ErrNotExist
 	}
+	f.listProc = func(dir string) ([]string, error) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		head, entry, _ := strings.Cut(strings.TrimPrefix(dir, "/proc/"), "/")
+		pid, err := strconv.Atoi(head)
+		if _, ok := s.procs[pid]; err != nil || !ok || entry != "task" {
+			return nil, fs.ErrNotExist
+		}
+		return []string{head}, nil
+	}
 	return s
 }
 
@@ -229,6 +241,81 @@ func TestPaneUserCutoverKeepsAPaneBehindRootSudo(t *testing.T) {
 	if got := s.swept(t); len(got) != 1 || got[0].Kind != runtime.Alive || got[0].Displaced {
 		t.Errorf("the sweep over the confirmed pane reported %+v, want it alive", got)
 	}
+}
+
+func TestPaneShimCallersFindTheRealChild(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "worker-shim"), []byte("echo $$\nread _\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pane := exec.Command("/bin/sh", "-c", "/bin/sh worker-shim; :", "omp")
+	pane.Dir = dir
+	hold, err := pane.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	said, err := pane.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pane.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = hold.Close()
+		_ = pane.Wait()
+	})
+	line, err := bufio.NewReader(said).ReadString('\n')
+	if err != nil {
+		t.Fatalf("read the shim PID below pane PID %d: %v", pane.Process.Pid, err)
+	}
+	shim, err := strconv.Atoi(strings.TrimSpace(line))
+	if err != nil {
+		t.Fatal(err)
+	}
+	panePID := pane.Process.Pid
+	_, err = os.Stat(fmt.Sprintf("/proc/%d/task/%d/children", panePID, panePID))
+	t.Logf("pane PID %d, shim PID %d, kernel children file: %v", panePID, shim, err)
+
+	account := paneuser.Account{Name: "legion-pane", UID: os.Getuid(), GID: os.Getgid(), Home: "/var/lib/legion-pane"}
+	f := newFakeServerRuntimeWith(t, nil, quietLog(), func(o *Options) {
+		o.PaneUser = paneUserOf(t, account, &recordingSwitch{}, "/usr/bin/sudo")
+	})
+	f.run = func(_ context.Context, argv []string) (result, error) {
+		if verb(argv) == "list-panes" && slices.Contains(argv, "-t") {
+			return result{stdout: fmt.Sprintf("%%1 %d\n", panePID)}, nil
+		}
+		return result{exitCode: 1, stderr: "no server running on /tmp/tmux/legion-omp"}, nil
+	}
+	f.readProc = os.ReadFile
+	ticks, alive, err := f.startTicks(panePID)
+	if err != nil || !alive {
+		t.Fatalf("read start time of pane PID %d: alive=%t, %v", panePID, alive, err)
+	}
+	loc := paneLocator()
+	loc.Incarnation = fmt.Sprintf("%d:%d", panePID, ticks)
+	ctx := context.Background()
+
+	t.Run("retained pane", func(t *testing.T) {
+		if err := f.ReconcileOrphans(ctx, []runtime.Known{{Claim: paneToken, Locator: &loc}}, 0); err != nil {
+			t.Fatalf("reconcile pane with shim PID %d and UID %d: %v", shim, account.UID, err)
+		}
+		if err := f.CheckPaneUserHello(paneToken); err != nil {
+			t.Fatalf("confirmed pane refused its hello: %v", err)
+		}
+		if got := (&paneUserServer{fakeServerRuntime: f}).swept(t); len(got) != 1 || got[0].Kind != runtime.Alive || got[0].Displaced {
+			t.Errorf("sweep after reconciliation = %+v, want one alive pane", got)
+		}
+	})
+	t.Run("task scope peer", func(t *testing.T) {
+		if err := f.VerifyTaskScopePeer(ctx, loc, shim); err != nil {
+			t.Errorf("verify peer PID %d: %v", shim, err)
+		}
+		if err := f.VerifyTaskScopePeer(ctx, loc, panePID); err == nil || !strings.Contains(err.Error(), "another process") {
+			t.Errorf("verify wrapper PID %d = %v, want a different-process refusal", panePID, err)
+		}
+	})
 }
 
 func TestPaneUserCutoverReadsNoLaunchOfItsOwnAndNothingWithoutAPaneUser(t *testing.T) {

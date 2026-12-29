@@ -41,6 +41,10 @@ const eventFrom = `
 
 const eventSelect = eventColumns + eventFrom
 
+const publicEventCondition = ` and e.type <> '` + model.ControllerFeedEventType + `'`
+
+const controllerFeedLogDescription = " This log does not include automatic controller feed copies."
+
 const workflowRecordTypesSQL = `('` + model.StepRecordedEventType + `', '` + model.PlanRecordedEventType + `')`
 const workflowRecordProjectSQL = `(case when e.issue_key is null then
 	(select project_key from issues where key = e.payload->>'issue')
@@ -363,7 +367,7 @@ func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, 
 		return nil, err
 	}
 	return s.readEventRows(ctx, who, prefix+eventSelect+`
-		where e.id > $1 and e.id <= $2`+visible+`
+		where e.id > $1 and e.id <= $2`+visible+publicEventCondition+`
 		order by e.id asc limit $3
 	`, arguments...)
 }

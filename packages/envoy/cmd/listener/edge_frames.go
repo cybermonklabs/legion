@@ -252,7 +252,7 @@ func cutFrame(text frameprojects.Text, sees func(string) bool, seesUnknownReplyS
 var (
 	directMessageEventKeys = []string{"id", "issue_key", "artifact_id", "project", "seq", "type", "actor", "notify", "created_at", "payload"}
 	directMessageKeys      = []string{"id", "issue_key", "author", "body", "target", "in_reply_to", "broadcast_id",
-		"created_at", "edited_at", "deleted_at", "deleted_by", "deliveries", "reply_block", "body_truncated", "reply_body", "thread_target"}
+		"created_at", "edited_at", "deleted_at", "deleted_by", "deliveries", "reply_block", "body_truncated", "reply_body", "thread_target", "inherited_target"}
 )
 
 func directMessageSession(event map[string]json.RawMessage, delivery json.RawMessage) (string, error) {

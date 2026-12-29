@@ -281,30 +281,31 @@ func TestALateChangesRequestLeavesTheNewerParkedDecision(t *testing.T) {
 	}
 }
 
-func TestAParkedDecisionIsPublishedOnTheControllersRoleTopic(t *testing.T) {
+func TestAnOldParkedDecisionRowIsRetiredWithoutSendingItToTheController(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := t.Context()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	noticeTree(t, pool, records, true)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	architectClaim(t, sup, "LEGION-1", supervise.StateQueued)
 	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
 	publisher := &holderPublisher{}
 	publisher.holds(legionController, "ses_controller")
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	decision := record.Notice{Kind: "design-approved", Version: 3, Actor: "user:alice", Ref: "dispatch://LEGION-1/spec"}
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
+		project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	decision := record.ControllerNotice{Kind: record.ParkedDecisionNotice, Decision: record.DecisionDesignApproved,
+		Root: "LEGION-1", Ref: "dispatch://LEGION-1/spec", Actor: "user:alice", Version: 3}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", decision, time.Now()))
-	for run := range 2 {
-		if err := runner.RunOnce(ctx); err != nil {
-			t.Fatalf("run %d: %v", run, err)
-		}
+	if queued := parkedDecisions(t, pool); len(queued) != 1 || queued[0].Kind != record.ParkedDecisionNotice {
+		t.Fatalf("the old controller row was not queued: %+v", queued)
 	}
-	_, delivered := publisher.snapshot()
-	want := record.Notice{Kind: record.ParkedDecisionNotice, Decision: record.DecisionDesignApproved, Root: "LEGION-1", Ref: "dispatch://LEGION-1/spec", Actor: "user:alice", Version: 3}
-	if len(delivered) != 1 || delivered[0].topic != controllerRoleTopic || delivered[0].message != "parked-decision on LEGION-1" ||
-		!reflect.DeepEqual(delivered[0].payload, want) {
-		t.Fatalf("delivered %+v, want one %#v on %s as parked-decision on LEGION-1", delivered, want, controllerRoleTopic)
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, delivered := publisher.snapshot(); len(delivered) != 0 {
+		t.Errorf("the controller received a parked decision: %+v", delivered)
+	}
+	if queued := parkedDecisions(t, pool); len(queued) != 0 {
+		t.Errorf("the old controller row remains pending: %+v", queued)
 	}
 }
 

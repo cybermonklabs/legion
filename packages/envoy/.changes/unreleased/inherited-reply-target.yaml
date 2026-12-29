@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch marks replies that keep the thread's target, and the edge listener passes those replies in the recipient's own conversation.
+time: 2026-12-29T07:26:22Z
+custom:
+  Issue: INFRA-9487

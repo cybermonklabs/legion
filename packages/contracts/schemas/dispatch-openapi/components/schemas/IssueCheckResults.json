@@ -1,5 +1,8 @@
 {
   "properties": {
+    "approved_verification_version": {
+      "type": "integer"
+    },
     "checks": {
       "items": {
         "$ref": "#/components/schemas/CheckBlock"

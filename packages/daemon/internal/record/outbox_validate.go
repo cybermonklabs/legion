@@ -526,6 +526,18 @@ func validateNotice(issue string, value Notice) error {
 	if err := value.validateObligation(); err != nil {
 		return err
 	}
+	if value.Kind == EventGivenUpNotice {
+		if !claim.IsRole(value.Role) || value.Reason == "" || (value.Claim == "" && value.Role != claim.RoleArchitect) {
+			return fmt.Errorf("an event give-up notice requires its reason and an issue architect or an exact claim")
+		}
+		project, err := claim.ProjectToken(claim.ProjectOfKey(issue))
+		if err != nil {
+			return err
+		}
+		if _, err := ClaimOrOwn(project, issue, value.Role, value.Claim); err != nil {
+			return err
+		}
+	}
 	if value.Kind == RefreshHeldNotice {
 		if value.HeldSince == nil || value.HeldSince.IsZero() || !claim.IsRole(value.Role) || value.Reason == "" {
 			return fmt.Errorf("a refresh-held notice requires the hold's start, role and reason")
@@ -641,7 +653,7 @@ func validateNoticeGiveUps(kind NoticeKind, role claim.Role, count int, giveUps 
 	if count < 1 {
 		return fmt.Errorf("an intake-gave-up notice counts one give-up or more, not %d", count)
 	}
-	if most := min(count, giveUpNoticeNames); len(giveUps) < 1 || len(giveUps) > most {
+	if most := min(count, 100); len(giveUps) < 1 || len(giveUps) > most {
 		return fmt.Errorf("an intake-gave-up notice that counts %d names between 1 and %d of them, not %d", count, most, len(giveUps))
 	}
 	for _, giveUp := range giveUps {

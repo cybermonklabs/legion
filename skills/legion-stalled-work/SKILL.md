@@ -44,11 +44,11 @@ The advice sets no limit, count or gate.
 | A finding comes back after its repair. | Find why the repair failed. Change the approach that failed before starting another round. |
 | The same blocker is reported again. | Ask what changed since the last report and what evidence shows the blocker is real. Diagnose it and assign its repair before starting work outside the path to the goal. |
 | A blocker on the path to the goal has no one fixing it, including a stuck P0 in that position. | Diagnose it and assign its repair before starting work outside the path to the goal. Ask the person only for a decision or access the team cannot provide. |
-| Someone stops a task to pause its work. | A task stop does not free an admission slot its phase holds. Have the project's controller move the issue to `backlog`. An architect can instead move a child it owns to `backlog` or `icebox` only at a person's request or to start that child's restart. |
+| Someone stops a task to pause its work. | A task stop does not free an admission slot its phase holds. The architect opens a Dispatch ask if a person needs to move the issue to `backlog`. |
 | Work waits for Legion to admit another issue. | Do the needed work in this pod or team within the person's approval and security boundaries. Coordinate overlapping files through Envoy. |
 | CI or repeated reviews limit how fast work merges. | Make the slow part fast, and keep each useful check. |
 | One round runs for hours. | Read the worker's progress before deciding it is idle. Look for a case that takes minutes and gives the same feedback as the full run. Use `skill://legion-fast-feedback` for that loop. |
-| A step keeps failing in the same way. | The architect uses the `legion` tool's `escalate` to request a fresh session for the exact agent. The controller passes the agent token from `read_state` as `claim` to `fresh_session`. An operator can use `legion claims retry --fresh-session --claim <token>`. |
+| A step keeps failing in the same way. | Diagnose the failure and give the issue's architect the evidence. If a fresh session needs a person's action, the architect opens a Dispatch ask naming the claim token and `legion claims retry --fresh-session --claim <token>`. |
 
 ## A pull request at its third round
 
