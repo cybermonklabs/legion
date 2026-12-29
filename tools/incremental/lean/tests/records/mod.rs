@@ -324,6 +324,8 @@ pub struct Module {
     pub readers: Vec<String>,
     /// Its import lines: 1 for `all`, 2 for `public`, 4 for `meta`.
     pub imports: Vec<(String, u8)>,
+    /// The digest of the olean that the compile wrote. A real one is of its bytes, so another source gives another record.
+    pub olean: [u8; 32],
     pub views: BTreeMap<u8, Rows>,
 }
 
@@ -332,7 +334,14 @@ pub fn plain(name: &str, give: impl FnOnce(&mut Rows)) -> Module {
     let mut rows = Rows::default();
     give(&mut rows);
     let views = BTreeMap::from([(view::PLAIN, rows)]);
-    Module { name: name.to_owned(), flags: flag::COMPLETE, readers: Vec::new(), imports: Vec::new(), views }
+    Module {
+        name: name.to_owned(),
+        flags: flag::COMPLETE,
+        readers: Vec::new(),
+        imports: Vec::new(),
+        olean: [7; 32],
+        views,
+    }
 }
 
 /// A file with the `module` header, by what it has in all and by what the interpreter reads of it. It exports nothing.
@@ -342,7 +351,7 @@ pub fn with_header(name: &str, give: impl FnOnce(&mut Rows), code: impl FnOnce(&
     code(&mut of_code);
     let views = BTreeMap::from([(view::EXPORTED, Rows::default()), (view::PRIVATE, rows), (view::IR, of_code)]);
     let flags = flag::COMPLETE | flag::MODULE;
-    Module { name: name.to_owned(), flags, readers: Vec::new(), imports: Vec::new(), views }
+    Module { name: name.to_owned(), flags, readers: Vec::new(), imports: Vec::new(), olean: [7; 32], views }
 }
 
 /// What the start of a record says of the names that it declares, and what the import compares of each.
@@ -361,6 +370,12 @@ impl Module {
 
     pub fn imports(mut self, imports: &[(&str, u8)]) -> Self {
         self.imports = imports.iter().map(|(name, flags)| ((*name).to_owned(), *flags)).collect();
+        self
+    }
+
+    /// The digest that the record gives for the olean of this compile.
+    pub fn olean(mut self, olean: [u8; 32]) -> Self {
+        self.olean = olean;
         self
     }
 
@@ -434,7 +449,7 @@ impl Module {
         for (module, flags) in &self.imports {
             to.name(module).byte(*flags);
         }
-        to.number(1).text("olean").bytes(&[7; 32]);
+        to.number(1).text("olean").bytes(&self.olean);
         to.number(self.views.len() as u64);
         for (view, rows) in &self.views {
             to.byte(*view).digest(rows.digest(*view));

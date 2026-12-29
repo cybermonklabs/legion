@@ -15,6 +15,9 @@ use std::path::Path;
 /// The size of each shared library.
 const LIBRARY: u64 = 1 << 20;
 
+/// The line of a source whose compile leaves a record that does not say all that it read.
+const NOT_ALL: &str = "-- not all";
+
 fn sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -54,7 +57,15 @@ fn lean(args: &[String]) {
     fs::write(given("--qtimes="), "").unwrap();
     fs::write(given("--reads="), json!({"version": 10, "reads": []}).to_string()).unwrap();
     let imports: Vec<(&str, u8)> = imports(&source).into_iter().map(|module| (module, 2)).collect();
-    fs::write(given("--qcontrib="), records::plain(name, |_| ()).imports(&imports).encode()).unwrap();
+    // As a real record has it: the digest of the olean that this compile wrote, which is the source here. Another source
+    // gives another record, so a module that imports this one and cannot be kept on its keys compiles again.
+    let olean = Sha256::digest(source.as_bytes()).into();
+    let mut record = records::plain(name, |_| ()).imports(&imports).olean(olean);
+    // A source that says so leaves a record that does not say all that its compile read.
+    if source.contains(NOT_ALL) {
+        record.flags = 0;
+    }
+    fs::write(given("--qcontrib="), record.encode()).unwrap();
     // The record of the tests is of another compile: here is the identity of this one.
     let mut keys = records::Asked::default().encode();
     let at = keys.windows(32).position(|part| part == [1; 32]).unwrap();
