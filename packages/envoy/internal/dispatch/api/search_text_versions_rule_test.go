@@ -393,15 +393,18 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	copied := storetest.CopyOf(t, keywordless)
 	a, b := r3Open(t, keywordless, "A"), r3Open(t, copied, "B")
 	step("to dump W without its keyword tables, restore the dump as A and copy A as B")
-	filledA := make(chan error, 1)
-	go func() { filledA <- r3FillPast(ctx, a, last.cut) }()
+	var fillingA sync.WaitGroup
+	var fillA error
+	fillingA.Go(func() { fillA = r3FillPast(ctx, a, last.cut) })
+	t.Cleanup(fillingA.Wait)
 	fillTextVersionsPast(t, b, last.cut)
 	swept, err := textversions.SweepToEnd(ctx, b)
 	if err != nil {
 		t.Fatalf("B's sweep: %v", err)
 	}
-	if err := <-filledA; err != nil {
-		t.Fatalf("A's fill: %v", err)
+	fillingA.Wait()
+	if fillA != nil {
+		t.Fatalf("A's fill: %v", fillA)
 	}
 	step("to fill A beside B's fill and sweep")
 	if swept.Narrowed == 0 || swept.KeptWhole == 0 || swept.Left != 0 {
@@ -543,7 +546,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	}
 	t.Logf("%d statements of B, C and D compared with A's at %d cuts, and %d route requests; %d (cut, query) pairs answered from a narrowed version and %d from a whole latest one",
 		statements, len(cuts), routed, narrowed, latest)
-	t.Logf("the test took %s: %s to write the fixture, %s to fill, sweep, dump and restore, start the servers and read the queries, %s for the statements and the route's requests on the four databases, D's from %s in, once its dump and restore, which took %s, ended, and %s to compare their answers",
+	t.Logf("the test took %s: %s to write the fixture, %s to fill C, A and B, sweep C and B, dump W, restore the dump as A and copy it as B, start A's and B's servers and read the queries, %s for the statements and the route's requests on the four databases, D's from %s in, once its dump and restore, which took %s, ended, and %s to compare their answers",
 		time.Since(began).Round(time.Millisecond), written.Round(time.Millisecond), (built - written).Round(time.Millisecond),
 		readsRan.Round(time.Millisecond), readsOfD.Round(time.Millisecond), restoringD.Round(time.Millisecond),
 		time.Since(readsFrom.Add(readsRan)).Round(time.Millisecond))
@@ -716,21 +719,35 @@ func newR3Reads(t *testing.T, databases int, cuts []r3Cut, queries []r3Query, ro
 func (r *r3Reads) start(ctx context.Context, index int, world *searchAtCutWorld) {
 	for first := 0; first < len(r.requests[index]); first += len(r3RouteQueries) {
 		r.running.Go(func() {
-			r.slots <- struct{}{}
+			if !r.take(ctx) {
+				return
+			}
 			defer func() { <-r.slots }()
 			for n := first; n < first+len(r3RouteQueries); n++ {
 				response := httptest.NewRecorder()
-				world.handler.ServeHTTP(response, r.requests[index][n].request)
+				world.handler.ServeHTTP(response, r.requests[index][n].request.WithContext(ctx))
 				r.responses[index][n] = response
 			}
 		})
 	}
 	for cut, at := range r.cuts {
 		r.running.Go(func() {
-			r.slots <- struct{}{}
+			if !r.take(ctx) {
+				r.failures[index][cut] = ctx.Err()
+				return
+			}
 			defer func() { <-r.slots }()
 			r.answered[index][cut], r.failures[index][cut] = r3ReadAtCut(ctx, world.database, at, r.queries, r.storedRank)
 		})
+	}
+}
+
+func (r *r3Reads) take(ctx context.Context) bool {
+	select {
+	case r.slots <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
 	}
 }
 
