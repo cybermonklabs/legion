@@ -23,7 +23,6 @@ import {
 } from "@legion/contracts/launcher";
 import { until } from "@legion/test-fixtures/wait";
 import type { Subprocess } from "bun";
-import { brokerCredential } from "../broker-credential";
 import { brokerStandIns } from "./broker-stand-ins";
 import { type DispatchCliIo, runDispatchCli, startTask } from "../dispatch-cli";
 import {
@@ -226,7 +225,13 @@ describe("start-task reads task text after may-start", () => {
           binding_id: fields?.binding_id ?? "bind-xyz",
         };
       }
-      return { id: "", state: "ok", ...IDENTITY, saved: dir };
+      return {
+        id: "",
+        state: "ok",
+        role: IDENTITY.role,
+        session: IDENTITY.session,
+        saved: dir,
+      };
     });
   }
 
@@ -1308,7 +1313,13 @@ describe("startTask typed public API", () => {
           binding_id: fields?.binding_id ?? "bind-xyz",
         };
       }
-      return { id: "", state: "ok", ...IDENTITY, saved: dir };
+      return {
+        id: "",
+        state: "ok",
+        role: IDENTITY.role,
+        session: IDENTITY.session,
+        saved: dir,
+      };
     });
   }
 
@@ -4485,13 +4496,8 @@ describe("broker credential loopback in startTask", () => {
               answer = {
                 id: "",
                 state: "ok",
-                issue: "INFRA-100",
-                task_issue: "INFRA-100",
                 role: "implementer",
                 session: "broker-test-session",
-                attempt: "attempt-abc",
-                launch: 1,
-                binding_id: "bind-xyz",
                 saved: dir,
               };
             }

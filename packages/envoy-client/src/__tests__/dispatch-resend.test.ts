@@ -3,6 +3,9 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { closeSync, mkdtempSync, openSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { bearerCredential } from "../bearer";
+import { brokerCredential } from "../broker-credential";
+import { brokerStandIns } from "./broker-stand-ins";
 import { IDEMPOTENCY_REPLAYED_HEADER } from "@legion/contracts/dispatch-api-constants";
 import {
   parseResendArgv,
@@ -138,7 +141,7 @@ describe("resendSavedRequest", () => {
     let sentUrl = "";
 
     const result = await resendSavedRequest(filePath, {
-      credential: "test-token",
+      credential: bearerCredential("test-token"),
       dispatchUrl: "http://dispatch.test",
       fetchImpl: async (input, init) => {
         sentUrl = String(input);
@@ -171,7 +174,7 @@ describe("resendSavedRequest", () => {
     const { filePath } = sampleWait(dir);
 
     const result = await resendSavedRequest(filePath, {
-      credential: "test-token",
+      credential: bearerCredential("test-token"),
       dispatchUrl: "http://dispatch.test",
       fetchImpl: async () => {
         throw new Error("should not be called");
@@ -192,7 +195,7 @@ describe("resendSavedRequest", () => {
     });
 
     const result = await resendSavedRequest(filePath, {
-      credential: "test-token",
+      credential: bearerCredential("test-token"),
       dispatchUrl: "http://dispatch.test",
       fetchImpl: async () => {
         throw new Error("should not be called");
@@ -211,7 +214,7 @@ describe("resendSavedRequest", () => {
     });
 
     const result = await resendSavedRequest(filePath, {
-      credential: "test-token",
+      credential: bearerCredential("test-token"),
       dispatchUrl: "http://dispatch.test",
     });
 
@@ -224,7 +227,7 @@ describe("resendSavedRequest", () => {
     const { filePath, fields } = sampleReport(dir);
 
     await resendSavedRequest(filePath, {
-      credential: "test-token",
+      credential: bearerCredential("test-token"),
       dispatchUrl: "http://dispatch.test",
       fetchImpl: async () => new Response(JSON.stringify({ code: "UNAVAILABLE" }), { status: 503 }),
     });
@@ -237,7 +240,7 @@ describe("resendSavedRequest", () => {
     const { filePath, fields } = sampleReport(dir);
 
     const result = await resendSavedRequest(filePath, {
-      credential: "expired-token",
+      credential: bearerCredential("expired-token"),
       dispatchUrl: "http://dispatch.test",
       fetchImpl: async () =>
         new Response(JSON.stringify({ code: "UNAUTHORIZED" }), { status: 401 }),
@@ -253,7 +256,7 @@ describe("resendSavedRequest", () => {
     const { filePath, fields } = sampleReport(dir);
 
     await resendSavedRequest(filePath, {
-      credential: "test-token",
+      credential: bearerCredential("test-token"),
       dispatchUrl: "http://dispatch.test",
       fetchImpl: async () =>
         new Response(JSON.stringify({ code: "KEY_IN_FLIGHT" }), {
@@ -271,7 +274,7 @@ describe("resendSavedRequest", () => {
 
     let callCount = 0;
     const result = await resendSavedRequest(filePath, {
-      credential: "test-token",
+      credential: bearerCredential("test-token"),
       dispatchUrl: "http://dispatch.test",
       fetchImpl: async (input, init) => {
         callCount++;
@@ -301,7 +304,7 @@ describe("resendSavedRequest", () => {
 
     let callCount = 0;
     const result = await resendSavedRequest(filePath, {
-      credential: "test-token",
+      credential: bearerCredential("test-token"),
       dispatchUrl: "http://dispatch.test",
       fetchImpl: async (_input, init) => {
         callCount++;
@@ -330,7 +333,7 @@ describe("resendSavedRequest", () => {
     const { filePath, fields } = sampleReport(dir);
 
     await resendSavedRequest(filePath, {
-      credential: "test-token",
+      credential: bearerCredential("test-token"),
       dispatchUrl: "http://dispatch.test",
       fetchImpl: async () => new Response(JSON.stringify({ code: "KEY_REUSED" }), { status: 422 }),
     });
@@ -341,7 +344,7 @@ describe("resendSavedRequest", () => {
 
   test("refuses when the file cannot be read", async () => {
     const result = await resendSavedRequest("/nonexistent/file.json", {
-      credential: "test-token",
+      credential: bearerCredential("test-token"),
       dispatchUrl: "http://dispatch.test",
     });
 
@@ -359,7 +362,7 @@ describe("resendSavedRequest", () => {
 
     let capturedBody = "";
     await resendSavedRequest(filePath, {
-      credential: "test-token",
+      credential: bearerCredential("test-token"),
       dispatchUrl: "http://dispatch.test",
       fetchImpl: async (_input, init) => {
         capturedBody = typeof init?.body === "string" ? init.body : "";
@@ -380,7 +383,7 @@ describe("resendSavedRequest", () => {
     try {
       let httpHits = 0;
       const lockedResult = await resendSavedRequest(filePath, {
-        credential: "test-token",
+        credential: bearerCredential("test-token"),
         dispatchUrl: "http://dispatch.test",
         fetchImpl: async () => {
           httpHits++;
@@ -404,7 +407,7 @@ describe("resendSavedRequest", () => {
     closeSync(lockFd);
 
     const result = await resendSavedRequest(filePath, {
-      credential: "test-token",
+      credential: bearerCredential("test-token"),
       dispatchUrl: "http://dispatch.test",
       fetchImpl: async () => new Response(JSON.stringify({ receipt: "r-3" }), { status: 200 }),
     });
@@ -418,14 +421,14 @@ describe("resendSavedRequest", () => {
     const { filePath } = sampleReport(dir);
 
     await resendSavedRequest(filePath, {
-      credential: "test-token",
+      credential: bearerCredential("test-token"),
       dispatchUrl: "http://dispatch.test",
       fetchImpl: async () => new Response(JSON.stringify({ receipt: "r-final" }), { status: 200 }),
     });
 
     let httpHits = 0;
     const result = await resendSavedRequest(filePath, {
-      credential: "test-token",
+      credential: bearerCredential("test-token"),
       dispatchUrl: "http://dispatch.test",
       fetchImpl: async () => {
         httpHits++;
@@ -449,7 +452,7 @@ describe("resendSavedRequest", () => {
 
     let sentKey = "";
     const result = await resendSavedRequest(filePath, {
-      credential: "current-token",
+      credential: bearerCredential("current-token"),
       dispatchUrl: "http://dispatch.test",
       fetchImpl: async (_input, init) => {
         const headers = init?.headers;
@@ -469,7 +472,7 @@ describe("resendSavedRequest", () => {
     const { filePath, fields } = sampleReport(dir);
 
     await resendSavedRequest(filePath, {
-      credential: "test-token",
+      credential: bearerCredential("test-token"),
       dispatchUrl: "http://dispatch.test",
       fetchImpl: async () =>
         new Response(JSON.stringify({ code: "CHECK_STATES_UNSETTLED" }), { status: 503 }),
@@ -491,7 +494,7 @@ describe("resendSavedRequest", () => {
     let sentKey = "";
     let sentMethod = "";
     const result = await resendSavedRequest(filePath, {
-      credential: "test-token",
+      credential: bearerCredential("test-token"),
       dispatchUrl: "http://dispatch.test",
       fetchImpl: async (input, init) => {
         sentUrl = String(input);
@@ -521,7 +524,7 @@ describe("resendSavedRequest", () => {
     let callCount = 0;
     let receiptUrl = "";
     const result = await resendSavedRequest(filePath, {
-      credential: "test-token",
+      credential: bearerCredential("test-token"),
       dispatchUrl: "http://dispatch.test",
       fetchImpl: async (input, init) => {
         callCount++;
@@ -549,7 +552,7 @@ describe("resendSavedRequest", () => {
     });
 
     const result = await resendSavedRequest(filePath, {
-      credential: "test-token",
+      credential: bearerCredential("test-token"),
       dispatchUrl: "http://dispatch.test",
     });
 
@@ -569,7 +572,7 @@ describe("resendSavedRequest", () => {
       expect(flockSyscall(lockFd, LOCK_EX | LOCK_NB)).toBe(0);
 
       const result = await resendSavedRequest(filePath, {
-        credential: "test-token",
+        credential: bearerCredential("test-token"),
         dispatchUrl: "http://dispatch.test",
       });
 
@@ -588,7 +591,7 @@ describe("resendSavedRequest", () => {
 
     try {
       await resendSavedRequest(filePath, {
-        credential: "test-token",
+        credential: bearerCredential("test-token"),
         dispatchUrl: "http://dispatch.test",
         fetchImpl: async () => {
           throw new Error("connection reset");
@@ -601,5 +604,139 @@ describe("resendSavedRequest", () => {
     expect(savedAfter.body).toBe(fields.body);
     expect(savedAfter.path).toBe("/api/v2/issues/INFRA-100/runs/attempt-1/report");
     expect(readSavedAnswer(dir, fields.key)).toBeUndefined();
+  });
+});
+
+describe("broker credential loopback in resend", () => {
+  const { podEnvironment, stubBroker, stubDispatch, tempDir: brokerTempDir } =
+    brokerStandIns("resend-broker");
+
+  function brokerSampleReport(dir: string): {
+    filePath: string;
+    fields: SavedReportFields;
+  } {
+    const fields: SavedReportFields = {
+      key: newIdempotencyKey(),
+      kind: "report",
+      method: "PUT",
+      path: "/api/v2/issues/INFRA-100/runs/attempt-1/reports",
+      body: JSON.stringify({ status: "DONE", text: "Broker test." }),
+      issue: "INFRA-100",
+      attempt: "attempt-1",
+      launch: 1,
+      binding_id: "bind-broker",
+      session: "broker-session",
+      saved_at: new Date().toISOString(),
+    };
+    saveRequest(dir, fields);
+    return { filePath: join(dir, `${fields.key}.json`), fields };
+  }
+
+  test("DPoP proof sent on PUT report", async () => {
+    const dir = brokerTempDir();
+    const { filePath } = brokerSampleReport(dir);
+    const broker = stubBroker(300);
+    const dispatch = stubDispatch();
+    const env = podEnvironment(broker.url, dispatch.url);
+    const credential = brokerCredential(env, "broker-session");
+
+    let receivedAuth = "";
+    let receivedDPoP = "";
+    const result = await resendSavedRequest(filePath, {
+      credential,
+      dispatchUrl: dispatch.url,
+      fetchImpl: async (input, init) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        const headers = init?.headers as Record<string, string> | undefined;
+        receivedAuth = headers?.Authorization ?? "";
+        receivedDPoP = headers?.DPoP ?? "";
+        if (method === "PUT") {
+          return new Response(JSON.stringify({ receipt: "r-dpop" }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ receipt: "r-dpop-get" }), { status: 200 });
+      },
+    });
+
+    expect(result.sent).toBe(true);
+    expect(receivedAuth).toMatch(/^DPoP /);
+    expect(receivedAuth).not.toMatch(/^Bearer /);
+    expect(receivedDPoP.length).toBeGreaterThan(0);
+    expect(broker.trades.length).toBeGreaterThanOrEqual(1);
+  });
+
+  test("DPoP proof sent on GET receipt", async () => {
+    const dir = brokerTempDir();
+    const { filePath } = brokerSampleReport(dir);
+    const broker = stubBroker(300);
+    const dispatch = stubDispatch();
+    const env = podEnvironment(broker.url, dispatch.url);
+    const credential = brokerCredential(env, "broker-session");
+
+    const receivedMethods: string[] = [];
+    const receivedAuths: string[] = [];
+    const receivedDPoPs: string[] = [];
+    const result = await resendSavedRequest(filePath, {
+      credential,
+      dispatchUrl: dispatch.url,
+      fetchImpl: async (input, init) => {
+        const method = init?.method ?? "GET";
+        const headers = init?.headers as Record<string, string> | undefined;
+        receivedMethods.push(method);
+        receivedAuths.push(headers?.Authorization ?? "");
+        receivedDPoPs.push(headers?.DPoP ?? "");
+        if (method === "PUT") {
+          return new Response(
+            JSON.stringify({ code: "KEY_COMMITTED", receipt: "pending" }),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify({ receipt: "r-fetched" }),
+          { status: 200 }
+        );
+      },
+    });
+
+    expect(result.sent).toBe(true);
+    expect(result.receiptFetched).toBe(true);
+    expect(receivedMethods).toContain("PUT");
+    expect(receivedMethods).toContain("GET");
+    for (const auth of receivedAuths) {
+      expect(auth).toMatch(/^DPoP /);
+    }
+    for (const dpop of receivedDPoPs) {
+      expect(dpop.length).toBeGreaterThan(0);
+    }
+  });
+
+  test("broker secret redacted from resend error", async () => {
+    const dir = brokerTempDir();
+    const { filePath } = brokerSampleReport(dir);
+    const broker = stubBroker(300);
+    const dispatch = stubDispatch();
+    const env = podEnvironment(broker.url, dispatch.url);
+    const credential = brokerCredential(env, "broker-session");
+
+    const result = await resendSavedRequest(filePath, {
+      credential,
+      dispatchUrl: dispatch.url,
+      fetchImpl: async (_input, init) => {
+        const headers = init?.headers as Record<string, string> | undefined;
+        const auth = headers?.Authorization ?? "";
+        const secret = auth.replace("DPoP ", "");
+        return new Response(
+          JSON.stringify({ code: "FORBIDDEN", error: `bad token ${secret}` }),
+          { status: 403 }
+        );
+      },
+    });
+
+    expect(result.sent).toBe(true);
+    if (result.answer !== undefined) {
+      for (const trade of broker.trades) {
+        expect(result.answer.body).not.toContain(trade.token);
+      }
+    }
   });
 });

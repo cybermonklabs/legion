@@ -1,4 +1,4 @@
-import { type RequestCredential, bearerCredential } from "./bearer";
+import type { RequestCredential } from "./bearer";
 import { join } from "node:path";
 import { LauncherWaitBodySchema } from "@legion/contracts/launcher";
 import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
@@ -49,6 +49,9 @@ async function resolveWorkerCredential(
     { session, tokenFiles: true }
   );
   if (resolution.enabled) return { config: resolution };
+  if (env.DISPATCH_TOKEN === "") {
+    return { reason: "no credential (DISPATCH_TOKEN is not set or empty)" };
+  }
   return {
     reason:
       env.DISPATCH_URL === undefined
@@ -136,7 +139,7 @@ async function authenticatedTaskRead(
 
   const url = `${dispatchUrl}${taskTextPath(issue, attempt, launch)}`;
   const fetchFn = fetchImpl ?? fetch;
-
+  let retriedAfterStale = false;
   for (let attempt_i = 0; attempt_i <= TASK_TEXT_MAX_RETRIES; attempt_i++) {
     if (attempt_i > 0) {
       const delay = TASK_TEXT_BASE_DELAY_MS * 2 ** (attempt_i - 1);
@@ -214,6 +217,10 @@ async function authenticatedTaskRead(
 
     if (response.status === 401) {
       credential.stale?.(undefined, headers);
+      if (!retriedAfterStale && attempt_i < TASK_TEXT_MAX_RETRIES) {
+        retriedAfterStale = true;
+        continue;
+      }
     }
 
     const v2 = parseV2Error(responseBody);
