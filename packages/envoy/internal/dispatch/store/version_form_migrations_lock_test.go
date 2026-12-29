@@ -83,10 +83,7 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 					_, err := tx.Exec(ctx, migration.Down)
 					return err
 				})
-				if err := pgx.BeginFunc(t.Context(), read.Pool, func(tx pgx.Tx) error {
-					_, err := tx.Exec(t.Context(), migration.Down)
-					return err
-				}); err != nil {
+				if err := runInOneTransaction(t, read, migration.Down); err != nil {
 					t.Fatalf("apply the rollback after the reader releases its lock: %v", err)
 				}
 				if _, err := read.Pool.Exec(t.Context(), `select task_run_starts from artifact_version_forms`); !ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
