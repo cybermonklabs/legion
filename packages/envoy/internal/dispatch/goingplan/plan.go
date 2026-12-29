@@ -114,13 +114,10 @@ var registeredWrites = func() map[string]goingtools.Tool {
 // separate rows, and checks the person's permission for each resulting operation.
 // On refusal it returns no plan. All rows wait, irrespective of the run's mode.
 func Build(ctx context.Context, run goingrun.Run, proposal agentwire.PlanProposal, backend Backend) (Plan, error) {
-	if count := len(proposal.Changes); count < 1 || count > maxRows {
-		return Plan{}, refusal("a plan needs 1 to %d changes; got %d", maxRows, count)
-	}
 	if backend == nil {
 		return Plan{}, errors.New("plan building needs a person-bound backend")
 	}
-	inputs, err := proposalInputs(proposal.Changes)
+	inputs, err := checkedInputs(proposal)
 	if err != nil {
 		return Plan{}, err
 	}
@@ -153,6 +150,19 @@ func Build(ctx context.Context, run goingrun.Run, proposal agentwire.PlanProposa
 		return Plan{}, err
 	}
 	return plan, nil
+}
+
+// CheckProposal answers the refusal that Build gives a proposal before it reads anything.
+func CheckProposal(proposal agentwire.PlanProposal) error {
+	_, err := checkedInputs(proposal)
+	return err
+}
+
+func checkedInputs(proposal agentwire.PlanProposal) ([]proposalInput, error) {
+	if count := len(proposal.Changes); count < 1 || count > maxRows {
+		return nil, refusal("a plan needs 1 to %d changes; got %d", maxRows, count)
+	}
+	return proposalInputs(proposal.Changes)
 }
 
 // Version identifies the shown state, ordered rows and the preceding revision.

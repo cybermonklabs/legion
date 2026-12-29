@@ -1,12 +1,21 @@
 package delivery
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
 	"testing"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func TestAWindowSettlementSharesItsTransactionAndRespectsServingMode(t *testing.T) {
@@ -80,4 +89,125 @@ func TestAWindowSettlementSharesItsTransactionAndRespectsServingMode(t *testing.
 			}
 		})
 	}
+}
+
+func TestAnEventModeWindowSettlementReadsNoLegacyRecords(t *testing.T) {
+	t.Parallel()
+	for _, stopsServing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stops serving before the transaction %t", stopsServing), func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			const repo = "acme/widgets"
+			head := sha("e")
+			seedWindowLanePull(t, ctx, pool, []string{repo}, repo, 7, head, "lint")
+			fields := map[string]json.RawMessage{"check_runs": json.RawMessage(`[{"name":"lint","id":700,"conclusion":"failure","app_id":15368}]`)}
+			p := map[string]string{"kind": "checks", "repo": repo, "number": "7", "sha": head}
+			cieventstest.ServeForTest(t, pool)
+			runs, err := windowLegacyCheckRuns(ctx, pool, unreadCIRecords{t}, slog.Default(), p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stopsServing {
+				if _, err := pool.Exec(ctx, `update ci_lane_controls set serving = false`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			source := windowSource{repo: repo, number: 7, p: p, fields: fields}
+			since := journalLastID(t, ctx, pool)
+			err = applyWindowSourceTx(ctx, pool, runs, mergewindow.ApprovalCheck{}, source, nil)
+			if stopsServing {
+				if !errors.Is(err, errWindowServingMoved) || !errors.Is(err, errWindowNotRecorded) {
+					t.Fatalf("the write after event CI stopped serving = %v, want it handed back", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if got := journalRowsSince(t, ctx, pool, since); got != "" {
+				t.Fatalf("the unread settlement journalled %q, want no row", got)
+			}
+		})
+	}
+}
+
+func TestALegacySettlementReadsItsRecordsWithNoTransactionOpen(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo = "acme/widgets"
+	head := sha("e")
+	seedWindowLanePull(t, ctx, pool, []string{repo}, repo, 7, head, "lint")
+	listener, records := openJournalCIStore(t, ctx)
+	run := contracts.CIObservation{Owner: "acme", Repo: "widgets", Number: "7", SHA: head, CheckName: "lint",
+		CheckRunID: 700, AppID: "15368", Status: "completed", Conclusion: "failure", ObservedAt: "2026-01-01T00:17:00Z"}
+	if _, err := listener.Record(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	state, found, err := records.Head(ctx, "acme", "widgets", "7", head)
+	if err != nil || !found {
+		t.Fatalf("read the settlement's records: found=%t, err=%v", found, err)
+	}
+	raw, err := json.Marshal(map[string]any{"kind": "checks", "repo": repo, "number": "7", "sha": head, "check_runs": cirecord.SummaryOf(state).CheckRuns})
+	if err != nil {
+		t.Fatal(err)
+	}
+	since := journalLastID(t, ctx, pool)
+	probe := &transactionProbe{t: t, pool: pool, records: records}
+	in := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: []string{repo}, windowCI: probe, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	if _, err := in.route(ctx, nil, &contracts.Envelope{SourceEventID: "legacy-check-700", Payload: string(raw)}); err != nil {
+		t.Fatalf("the settlement answered %v", err)
+	}
+	if probe.asked == 0 {
+		t.Fatal("the settlement read no CI records")
+	}
+	want := repo + " #7 check_run head=" + head + " github:700 at=2026-01-01T00:17:00Z"
+	if got := journalRowsSince(t, ctx, pool, since); got != want {
+		t.Fatalf("the settlement journalled %q, want %q", got, want)
+	}
+}
+
+type transactionProbe struct {
+	t       *testing.T
+	pool    *store.Pool
+	records CIRecords
+	asked   int
+}
+
+func (p *transactionProbe) Head(ctx context.Context, owner, repo, number, sha string) (cirecord.State, bool, error) {
+	p.asked++
+	var open int
+	if err := p.pool.QueryRow(ctx, `select count(*) from pg_stat_activity
+		where datname = current_database() and backend_type = 'client backend'
+			and pid <> pg_backend_pid() and xact_start is not null`).Scan(&open); err != nil {
+		p.t.Errorf("look for an open transaction: %v", err)
+	}
+	if open != 0 {
+		p.t.Errorf("open transactions while the CI records are read = %d, want 0", open)
+	}
+	return p.records.Head(ctx, owner, repo, number, sha)
+}
+
+func TestAServingModeMoveIsHandedBackPastItsDeliveries(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	tuning := tuningFor(t)
+	in := &Intake{pool: pool, windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuning}}
+	msg := &natsgo.Msg{Subject: contracts.GithubTopicPrefix + "acme.widgets.pr.7", Sub: &natsgo.Subscription{},
+		Reply: fmt.Sprintf("$JS.ACK.%s.%s.%d.1.1.1767225600000000000.0", bus.Stream, bus.DispatchDeliveryDurable, tuning.headWriteMaxDeliveries)}
+	moved := fmt.Errorf("%w: %w", errWindowNotRecorded, errWindowServingMoved)
+	if !in.windowNotRecorded(withDeliveryID(ctx, "delivery-moved"), msg, moved) {
+		t.Error("the serving-mode move was not handed back on its last delivery")
+	}
+	var owed int
+	if err := pool.QueryRow(ctx, `select count(*) from merge_window_repairs where repo = 'acme/widgets'`).Scan(&owed); err != nil {
+		t.Fatal(err)
+	}
+	if owed != 0 {
+		t.Errorf("repairs owed after the hand-back = %d, want none", owed)
+	}
+}
+
+type unreadCIRecords struct{ t *testing.T }
+
+func (r unreadCIRecords) Head(context.Context, string, string, string, string) (cirecord.State, bool, error) {
+	r.t.Error("the legacy CI records were read while event CI served")
+	return cirecord.State{}, false, nil
 }

@@ -191,6 +191,14 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch resolves any listener data a write needs before opening the write transaction (`resolveThenLock` in `internal/dispatch/api/envoy_resolve.go`).
   A transaction appending events for several owners takes all their locks with `events.Broker.LockOwners` before its first `Append`, so concurrent writers take locks in the same order.
+  A command plan and its approval resolve claim holders outside their transactions and check that the holders still match when they build the plan again.
+  A plan's grant check measures a membership confirmation's age at the read, not at the transaction's start, so a wait cannot keep an expired confirmation valid.
+
+- The merge window reads a legacy CI settlement's completion times before its write transaction and checks the CI serving mode again inside it.
+  If event CI stopped serving after the legacy read was skipped, the delivery returns to NATS without writing.
+
+- Build announcements publish under a session advisory lock that excludes the announcing transactions of every process.
+  The publisher holds no transaction during a bus call and marks each acknowledgement on the connection that holds that lock.
 
 - A route that returns a credential declares `AnswerHoldsSecret` (`internal/dispatch/api/routes_table.go`), so the keyed-write layer keeps the credential out of the cached answer (`internal/dispatch/api/request_keys.go`).
 
@@ -392,6 +400,8 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A Dispatch process whose roles include `worker` runs the push sender, under one renewable hold, woken by event commits and a timer.
   It records waiting asks and their deliveries together, then checks the Inbox rule again before sending to a device.
+  It claims a delivery in one transaction, calls the push service with no transaction open, and records the outcome in another only while its claim stands.
+  A sign-out never waits on the push service, and a sender that stops mid-send leaves the delivery to be sent again once the claim lapses.
   First-device enrollment records the asks already waiting on that person without sending them.
   Enrollment and the sender's comparison take the same transaction lock, so asks that begin waiting after enrollment are not mistaken for that baseline.
   The notification's data carries the waiting list and its read timestamp, so the worker can use them whether a browser delivers raw push data or a proposed notification.

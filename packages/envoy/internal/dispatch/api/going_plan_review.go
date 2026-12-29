@@ -167,6 +167,12 @@ func (s *server) withinReviewLimit(ctx context.Context, limit time.Duration, rev
 }
 
 func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id string, person model.Actor, signIn goingGrant, input goingReviewInput) (*goingplan.Plan, error) {
+	return withClaimHolders(ctx, s, askNoClaimHolder, func(ctx context.Context, holders map[string]planHolder) (*goingplan.Plan, error) {
+		return s.keepGoingReviewOn(ctx, limit, id, person, signIn, input, holders)
+	}, errPlanClaimContended)
+}
+
+func (s *server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id string, person model.Actor, signIn goingGrant, input goingReviewInput, holders map[string]planHolder) (*goingplan.Plan, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return nil, err
@@ -201,6 +207,7 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 	if err != nil {
 		return nil, err
 	}
+	reader.holders, reader.unjudged = holders, make(map[string]model.IssueClaim)
 	if err := reader.release(ctx, plan); err != nil {
 		return nil, err
 	}
@@ -218,6 +225,9 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 	}
 	if err != nil {
 		return nil, err
+	}
+	if len(reader.unjudged) != 0 {
+		return nil, planClaimsUnjudged{claims: reader.unjudged}
 	}
 	if err := goingplan.UpdateReview(ctx, tx, next); err != nil {
 		return nil, err

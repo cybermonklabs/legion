@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
@@ -20,16 +19,10 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/push/pushstore"
 	"github.com/sjawhar/envoy/internal/dispatch/push/webpush"
 	"github.com/sjawhar/envoy/internal/dispatch/push/webpush/webpushtest"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
-	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -374,6 +367,7 @@ func TestARepeatedPushKeepsItsTagAndTopic(t *testing.T) {
 	if n := f.number(`select count(*) from push_deliveries where sent_at is null`); n != 1 {
 		t.Fatalf("deliveries still due after cancellation = %d, want 1", n)
 	}
+	f.clock.Advance(claimLapse)
 	f.sender = NewSender(f.config())
 	f.pass()
 	wantTopic := uuid.MustParse(id)
@@ -585,6 +579,7 @@ func TestSenderMeetsItsDelayUnderLoad(t *testing.T) {
 	hub, listen := f.hub()
 	cfg := f.config()
 	cfg.Events = hub.Wake(api.EventsChannel)
+	cfg.Clock = clocktest.TimeoutsAtGiveUp(t, f.clock)
 	type receipt struct {
 		ask string
 		at  time.Time
@@ -796,32 +791,7 @@ func TestSignOutStopsPushes(t *testing.T) {
 
 func (f *senderTest) logout(sessions *peoplestore.PgSessionStore, generation int64) {
 	f.t.Helper()
-	signing := auth.SingleSigningKey("push-test-signing-key")
-	people := peoplestore.NewPgPeopleStore(f.db, signing, nil)
-	browser := identity.CookieIdentity{SigningKey: signing, Sessions: sessions, RecordRequest: people.RecordRequest}
-	database, broker := &store.Store{Pool: f.db}, events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Events: broker, Identity: browser})
-	f.t.Cleanup(func() { checkTest(f.t, docstest.Shutdown(f.t, context.WithoutCancel(f.ctx), documents)) })
-	ctx, cancel := context.WithCancel(f.ctx)
-	app, err := routes.BuildAppContext(routes.AppContextOptions{
-		SigningKey: signing, People: people, Sessions: sessions, Identity: browser, Store: database,
-		Events: broker, Docs: documents, Lifetime: ctx, ServerURL: canonical,
-	})
-	if err != nil {
-		cancel()
-		f.t.Fatal(err)
-	}
-	handler, background := routes.New(app, api.Register, roles.All)
-	f.t.Cleanup(func() { cancel(); testwait.Returns(f.t, "router background stopped", background.Wait) })
-	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(subscriberLogin, generation, signing, true))
-	checkTest(f.t, err)
-	req := httptest.NewRequest(http.MethodPost, canonical+"/auth/logout", nil)
-	req.Header.Set("Origin", canonical)
-	req.Header.Set("Sec-Fetch-Site", "same-origin")
-	req.AddCookie(cookie)
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, req)
-	if response.Code != http.StatusOK {
+	if response := f.signOut(sessions, generation)(); response.Code != http.StatusOK {
 		f.t.Fatalf("POST /auth/logout = %d: %s", response.Code, response.Body.String())
 	}
 }
