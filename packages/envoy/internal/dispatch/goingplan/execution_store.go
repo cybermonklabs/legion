@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 )
 
 // UpdateReview replaces only the server-validated review of the locked plan.
@@ -69,9 +70,11 @@ func Landings(ctx context.Context, q planQueryer, run string) ([]Landing, error)
 	})
 }
 
-// KeepLanding and the canonical route's write commit together. The caller
-// holds the live run lock and has checked the approved row and its dependencies.
-func KeepLanding(ctx context.Context, tx pgx.Tx, run string, landing Landing, state string) error {
+// KeepLanding and the canonical route's write commit together, with the row
+// event that tells the run's reader what became of the change; reason is what
+// the plan read shows for a change that was not made. The caller holds the live
+// run lock and has checked the approved row and its dependencies.
+func KeepLanding(ctx context.Context, tx pgx.Tx, run string, landing Landing, state, reason string) error {
 	if _, err := tx.Exec(ctx, `insert into going_plan_landings (run_id, plan, row, step, call, answer, effect)
 		values ($1::uuid, $2, $3, $4, $5, $6, $7)`, run, landing.Plan, landing.Row, landing.Step, landing.Call, landing.Answer, landing.Effect); err != nil {
 		return err
@@ -84,17 +87,32 @@ func KeepLanding(ctx context.Context, tx pgx.Tx, run string, landing Landing, st
 	if tag.RowsAffected() != 1 {
 		return errors.New("the plan row is no longer approved")
 	}
-	_, err = tx.Exec(ctx, `update going_plans p set state = 'done'
+	if _, err = tx.Exec(ctx, `update going_plans p set state = 'done'
 		where p.run_id = $1::uuid and p.plan = $2 and p.state = 'approved'
-		and not exists (select from going_plan_rows r where r.run_id = p.run_id and r.plan = p.plan and r.state = 'approved')`, run, landing.Plan)
-	return err
+		and not exists (select from going_plan_rows r where r.run_id = p.run_id and r.plan = p.plan and r.state = 'approved')`, run, landing.Plan); err != nil {
+		return err
+	}
+	return goingrun.RowFrame(ctx, tx, run, landing.Plan, landing.Row, state, reason)
 }
 
+// KeepReversal stores what an Undo did to one change and announces it: the
+// change is reversed when every field went back, and kept otherwise, with the
+// first kept field's words as the reason. The caller holds the run row lock.
 func KeepReversal(ctx context.Context, tx pgx.Tx, run string, l Landing, line UndoLine) error {
 	tag, err := tx.Exec(ctx, `update going_plan_landings set reversal = $4
 		where run_id = $1::uuid and plan = $2 and row = $3 and reversal is null`, run, l.Plan, l.Row, line)
 	if err == nil && tag.RowsAffected() != 1 {
 		return errors.New("the change already has a reversal")
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	state, reason := "reversed", ""
+	for _, field := range line.Fields {
+		if !field.OK {
+			state, reason = "kept", field.Message
+			break
+		}
+	}
+	return goingrun.RowFrame(ctx, tx, run, l.Plan, l.Row, state, reason)
 }

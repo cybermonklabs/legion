@@ -51,12 +51,9 @@ func (b *planBackend) tell(ctx context.Context, plan *goingplan.Plan) error {
 			name(landing.Effect.Item)
 			continue
 		}
-		var told struct{ Message string }
-		if json.Unmarshal(landing.Answer.Body, &told) != nil || told.Message == "" {
-			told.Message = goingRowRefusedWords
-		}
-		reasons[landing.Row] = told.Message
-		for _, key := range goingWordsKey.FindAllString(told.Message, -1) {
+		words := goingLandingWords(landing)
+		reasons[landing.Row] = words
+		for _, key := range goingWordsKey.FindAllString(words, -1) {
 			name(key)
 		}
 	}
@@ -66,12 +63,7 @@ func (b *planBackend) tell(ctx context.Context, plan *goingplan.Plan) error {
 	}
 	for i := range plan.Rows {
 		if reason, refused := reasons[plan.Rows[i].Number]; refused && plan.Rows[i].State != "done" {
-			plan.Rows[i].Reason = reason
-			for _, key := range goingWordsKey.FindAllString(reason, -1) {
-				if _, visible := plan.Titles[key]; !visible {
-					plan.Rows[i].Reason = goingRowRefusedWords
-				}
-			}
+			plan.Rows[i].Reason = goingToldReason(reason, plan.Titles)
 		}
 	}
 	for _, landing := range landings {
@@ -83,6 +75,32 @@ func (b *planBackend) tell(ctx context.Context, plan *goingplan.Plan) error {
 		}
 	}
 	return nil
+}
+
+func goingLandingWords(landing goingplan.Landing) string {
+	var told struct{ Message string }
+	if json.Unmarshal(landing.Answer.Body, &told) != nil || told.Message == "" {
+		return goingRowRefusedWords
+	}
+	return told.Message
+}
+
+func goingToldReason(words string, titles map[string]string) string {
+	for _, key := range goingWordsKey.FindAllString(words, -1) {
+		if _, visible := titles[key]; !visible {
+			return goingRowRefusedWords
+		}
+	}
+	return words
+}
+
+func (b *planBackend) rowReason(ctx context.Context, landing goingplan.Landing) (string, error) {
+	words := goingLandingWords(landing)
+	titles, err := b.visibleTitles(ctx, goingWordsKey.FindAllString(words, -1))
+	if err != nil {
+		return "", err
+	}
+	return goingToldReason(words, titles), nil
 }
 
 func (b *planBackend) visibleTitles(ctx context.Context, keys []string) (map[string]string, error) {
