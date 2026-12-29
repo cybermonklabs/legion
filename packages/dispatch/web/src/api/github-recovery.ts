@@ -157,6 +157,7 @@ function recoveryReason(client: QueryClient, query: Query): "checks" | "unsettle
   const [kind] = query.queryKey;
   if (kind === "github-link-checks" && data?.whole !== true) return "checks";
   if (state.status === "error" || data?.kept === true) return "unsettled";
+  if (kind === "github-link-checks") return undefined;
   const notice = pullNotice(client, query.queryKey);
   if (data === undefined) return undefined;
   const expected = notice?.expected;

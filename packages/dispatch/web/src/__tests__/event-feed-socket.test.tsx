@@ -579,12 +579,14 @@ test("a failed first check read revalidates conditionally at the next recovery d
   const checkPath = `repos/Acme/Widgets/commits/${PULL_HEAD}/check-runs?per_page=100&page=1`;
   const workflowPath = `repos/Acme/Widgets/actions/runs?head_sha=${PULL_HEAD}&per_page=100&page=1`;
   let checksReads = 0;
+  let firstRetryAt: number | undefined;
   const githubRest = spyOn(api, "githubRest").mockImplementation(async (path) => {
     if (path === pullPath) {
       return Response.json({ head: { sha: PULL_HEAD }, state: "open", title: "Ship the header" });
     }
     if (path === checkPath) {
       if (++checksReads === 1) return heldChecks.promise;
+      firstRetryAt ??= Date.now();
       return Response.json({
         check_runs: [{ id: 1, name: "build", status: "completed", conclusion: "success" }],
       });
@@ -612,9 +614,12 @@ test("a failed first check read revalidates conditionally at the next recovery d
     await act(async () => {
       heldChecks.reject(new Error("The first check-runs request failed"));
     });
-    await advance(299_999);
+    const failedAt = client.getQueryState(["github-link-checks", PULL_URL, PULL_HEAD])?.errorUpdatedAt;
+    expect(failedAt).toBeGreaterThan(0);
+    await advance(299_000);
     expect(listReads().map(([path]) => path)).toEqual([checkPath]);
-    await advance(101);
+    await advance(2_000);
+    expect(firstRetryAt).toBeGreaterThanOrEqual((failedAt ?? 0) + 299_999);
     const recoveryReads = listReads()
       .slice(1)
       .map(([path, init]) => [path, init?.headers?.["Cache-Control"]]);
