@@ -109,17 +109,20 @@ var oneFileOfEachKind = []uploadFile{
 // the file.
 func (s *server) judgeFileUpload(ctx context.Context, q queryer, caller ruleCaller, step ruleStep, target artifactTarget) (*ruleAtCall, error) {
 	body := step.decoded.body.(jsonArtifactUpload)
-	writer, err := issueWriterOf(ctx, q, caller, body.Actor)
-	if err != nil {
-		return nil, err
-	}
+	var writer issueWriter
 	var refused error
 	var answers []handlerRefusal
 	for index := range oneFileOfEachKind {
 		input, err := formUploadInput(body, &oneFileOfEachKind[index])
-		if err == nil {
-			err = s.fileUploadRefusal(ctx, q, writer, target, input)
+		if err != nil {
+			return nil, err
 		}
+		if index == 0 {
+			if writer, err = issueWriterOf(ctx, q, caller, input.supplied); err != nil {
+				return nil, err
+			}
+		}
+		err = s.fileUploadRefusal(ctx, q, writer, target, input)
 		if err == nil {
 			continue
 		}

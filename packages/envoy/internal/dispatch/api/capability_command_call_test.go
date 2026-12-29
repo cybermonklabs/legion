@@ -334,6 +334,12 @@ func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsItOfAnUpload(t *testing
 	t.Parallel()
 	rig, person := newHiddenPairRig(t, fixture, "person-broker")
 	uploaded := matrixUpload(matrixUploadOverAFile)
+	proveCapabilitySessions(t, rig)
+	personal := rig.class(t, "writing-personal")
+	otherActor, err := json.Marshal(namedSession(sessionPersonOtherSession))
+	if err != nil {
+		t.Fatal(err)
+	}
 	requireCommandFormsJudged(t, rig, []commandForm{
 		{name: "a file over a file", command: "dispatch_artifact", class: person,
 			targets: map[string]string{"issue": uploaded}, policy: map[string]any{"name": matrixUploadedFile, "path": "./" + matrixUploadedFile, "force": true},
@@ -360,6 +366,13 @@ func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsItOfAnUpload(t *testing
 			want: wantDenied("ARTIFACT_DELETED"),
 			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + matrixUpload(matrixUploadDeleted) + "/artifacts",
 				file: &commandFile{fields: map[string]string{"name": matrixDeletedDocument}, contentType: "text/markdown", content: "# Back\n"}}},
+		{name: "a file beside content before a foreign actor", command: "dispatch_artifact", class: personal,
+			targets: map[string]string{"issue": uploaded},
+			policy:  map[string]any{"name": "shape.txt", "path": "shape.txt", "content": "Inline text.", "actor": namedSession(sessionPersonOtherSession)},
+			want:    wantDenied("ARTIFACT_INPUT"),
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + uploaded + "/artifacts",
+				file: &commandFile{fields: map[string]string{"name": "shape.txt", "content": "Inline text.", "actor": string(otherActor)},
+					contentType: "text/plain", content: "File text.\n"}}},
 		{name: "an upload that names no owner", command: "dispatch_artifact", class: person,
 			policy: map[string]any{"name": "matrix-unowned.md", "content": "# Unowned\n"},
 			want:   wantInputNotResolved("issue"),
