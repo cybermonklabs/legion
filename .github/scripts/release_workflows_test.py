@@ -1608,6 +1608,28 @@ class ReleaseWorkflowTestCase(unittest.TestCase):
 
 
 class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
+    def test_listener_contract_generation_uses_checked_out_scripts(self):
+        job = load_workflow("release.yaml")["jobs"]["envoy_image_build"]
+        [step] = [s for s in job["steps"] if s.get("name") == "Generate Go contracts"]
+        historical = "printf 'historical\\n' >> generated"
+        web = "printf 'web\\n' >> generated"
+        for name, scripts, status, generated in (
+            ("historical", {"gen:go": historical}, 0, "historical\n"),
+            ("current", {"gen:go": historical, "gen:go:envoy-web": web}, 0, "web\n"),
+            ("current-failure", {"gen:go": historical, "gen:go:envoy-web": web + "; exit 23"}, 23, "web\n"),
+        ):
+            with self.subTest(source=name):
+                source = self.work / name
+                contracts = source / "packages/contracts"
+                contracts.mkdir(parents=True)
+                (contracts / "package.json").write_text(json.dumps({"scripts": scripts}))
+                output = contracts / "generated"
+                output.touch()
+                result = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", step["run"]],
+                                        cwd=source / step["working-directory"], capture_output=True, text=True)
+                self.assertEqual(result.returncode, status, result)
+                self.assertEqual(output.read_text(), generated, result)
+
     def test_frozen_plan_order_and_artifact_isolation(self):
         world = self.world("frozen")
         replaced = b'#!/bin/sh\nprintf "replaced\\t%s\\n" "$1" >> "$EVENTS"\n'
