@@ -1,10 +1,14 @@
-export function rememberBounded(remembered: Set<string>, value: string, max: number): void {
-  remembered.add(value)
+export function trimBounded(remembered: Set<string>, max: number): void {
   while (remembered.size > max) {
     const oldest = remembered.values().next().value
     if (oldest === undefined) break
     remembered.delete(oldest)
   }
+}
+
+export function rememberBounded(remembered: Set<string>, value: string, max: number): void {
+  remembered.add(value)
+  trimBounded(remembered, max)
 }
 
 export function rememberBoundedEntry<T>(

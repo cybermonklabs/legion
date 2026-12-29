@@ -16,7 +16,7 @@ import {
   recordQueued,
   takeInbox,
 } from "../src/codex/codex-inbox"
-import { codexTakes } from "../src/codex/codex-takes"
+import { codexTakes, settleTakes } from "../src/codex/codex-takes"
 import { type CodexUserTurnOptions, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import type { UserTurnRouter } from "../src/user-turn-router"
 import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
@@ -160,6 +160,7 @@ async function codexHost(
     warnings,
     start,
     read: () => follower.read(),
+    settle: () => settleTakes(follower, receipts, warn),
     stop: () => follower.stop(),
     idle: () => start().idle(),
     async route(raw: string): Promise<void> {
@@ -489,6 +490,25 @@ test("a kept accept asks again for the receipt its first send asked for, and the
     await write(turnEndedRow("turn-1"))
     await host.read()
     await host.idle()
+    expect(dispatch.receipts).toEqual([RECEIPT])
+  } finally {
+    host.stop()
+  }
+})
+
+test("a post's row that reaches the rollout after the last read is receipted as the thread ends", async () => {
+  const directory = scratch()
+  const write = await rollout(directory)
+  const dispatch = standInDispatch(true)
+  const host = await codexHost(directory, dispatch)
+  try {
+    await host.route(postFrame())
+    await host.read()
+    await host.idle()
+    expect(dispatch.receipts).toEqual([])
+    await write(queuedRow("post-row", BODY))
+    expect(dispatch.receipts).toEqual([])
+    await host.settle()
     expect(dispatch.receipts).toEqual([RECEIPT])
   } finally {
     host.stop()

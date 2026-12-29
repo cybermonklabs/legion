@@ -12,7 +12,22 @@ import {
   queueMessage,
 } from "./codex-cli"
 import { type CodexInboxItem, codexInboxDirectory, recordQueued } from "./codex-inbox"
-import type { CodexTranscriptEvent } from "./codex-transcript"
+import type { CodexTranscriptEvent, TranscriptFollower } from "./codex-transcript"
+
+const LAST_READ_MS = 5_000
+
+export async function settleTakes(
+  follower: Pick<TranscriptFollower, "read"> | undefined,
+  receipts: WriteReceipts | undefined,
+  warn: (text: string) => void,
+): Promise<void> {
+  try {
+    await follower?.read(AbortSignal.timeout(LAST_READ_MS))
+  } catch (error) {
+    warn(`could not read the rollout's last rows as this thread ends — ${messageFor(error)}`)
+  }
+  await receipts?.idle()
+}
 
 export interface CodexTakes {
   queue(

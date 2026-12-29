@@ -5,7 +5,7 @@ import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import { USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/pi-shared/accept-user-turn"
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { z } from "zod"
-import { rememberBounded } from "./bounded-set"
+import { rememberBounded, trimBounded } from "./bounded-set"
 import { writeAtomicStateFile } from "./session-state"
 
 export interface PromisedReceipt {
@@ -52,6 +52,7 @@ const PromisedRecordSchema = z.object({
 interface OpenReceipt {
   readonly promised: PromisedReceipt
   seen: boolean
+  kept: boolean
 }
 
 function promisedReceiptsDirectory(stateDirectory: string, sessionId: string): string {
@@ -78,10 +79,12 @@ export function writeReceipts(stateDirectory: string, warn: (text: string) => vo
   const open = new Map<string, OpenReceipt>()
   const rows = new Set<string>()
   const sending = new Set<string>()
+  const saving = new Set<string>()
   const pending = new Set<Promise<void>>()
   let serving: { readonly sessionId: () => string; readonly dispatch: ReceiptDispatch } | undefined
   let retryMs = RETRY_FIRST_MS
   let later: ReturnType<typeof setTimeout> | undefined
+  let restored = false
 
   const track = (work: Promise<void>): Promise<void> => {
     pending.add(work)
@@ -92,9 +95,13 @@ export function writeReceipts(stateDirectory: string, warn: (text: string) => vo
     return work
   }
 
-  const keep = (promised: PromisedReceipt): void => {
+  const keep = (promised: PromisedReceipt, kept: boolean): string => {
     const key = JSON.stringify([promised.sessionId, promised.commentId, promised.attempt])
-    if (!open.has(key)) open.set(key, { promised, seen: rows.has(promised.commentId) })
+    const held = open.get(key)
+    if (held === undefined) {
+      open.set(key, { promised, seen: rows.has(promised.commentId), kept })
+    } else if (kept) held.kept = true
+    return key
   }
 
   const retryLater = (): void => {
@@ -140,12 +147,53 @@ export function writeReceipts(stateDirectory: string, warn: (text: string) => vo
     })
   }
 
+  const save = async (key: string): Promise<void> => {
+    const held = open.get(key)
+    if (held === undefined || held.kept) return
+    const { promised } = held
+    const file = recordFile(stateDirectory, promised)
+    try {
+      await writeAtomicStateFile(
+        file,
+        `${JSON.stringify({ comment_id: promised.commentId, attempt: promised.attempt })}\n`,
+      )
+    } catch (error) {
+      warn(
+        `could not keep the write receipt of the direct post ${promised.commentId}, attempt ${promised.attempt}, so a restart before it is kept again sends none — ${messageFor(error)}`,
+      )
+      retryLater()
+      return
+    }
+    if (open.has(key)) {
+      held.kept = true
+      return
+    }
+    await rm(file, { force: true }).catch((error: unknown) => {
+      warn(
+        `could not drop the kept write receipt of the direct post ${promised.commentId}, which a restart sends again — ${messageFor(error)}`,
+      )
+    })
+  }
+
+  const saveOnce = (key: string): Promise<void> => {
+    if (saving.has(key)) return Promise.resolve()
+    saving.add(key)
+    return track(
+      save(key).finally(() => {
+        saving.delete(key)
+      }),
+    )
+  }
+
   const retry = (commentId?: string): void => {
     if (serving === undefined) return
     const sessionId = serving.sessionId()
-    for (const [key, { promised, seen }] of open) {
-      if (!seen || promised.sessionId !== sessionId || sending.has(key)) continue
+    for (const [key, held] of open) {
+      const { promised, seen } = held
+      if (promised.sessionId !== sessionId) continue
       if (commentId !== undefined && promised.commentId !== commentId) continue
+      if (!held.kept) void saveOnce(key)
+      if (!seen || sending.has(key)) continue
       sending.add(key)
       void track(
         send(key, promised, serving.dispatch).finally(() => {
@@ -170,7 +218,7 @@ export function writeReceipts(stateDirectory: string, warn: (text: string) => vo
         const kept = PromisedRecordSchema.parse(
           JSON.parse(await readFile(join(directory, name), "utf8")),
         )
-        keep({ sessionId, commentId: kept.comment_id, attempt: kept.attempt })
+        keep({ sessionId, commentId: kept.comment_id, attempt: kept.attempt }, true)
       } catch (error) {
         warn(
           `could not read the kept write receipt ${join(directory, name)}, so it is not sent — ${messageFor(error)}`,
@@ -179,31 +227,30 @@ export function writeReceipts(stateDirectory: string, warn: (text: string) => vo
     }
   }
 
+  const restoredRows = (): void => {
+    restored = true
+    trimBounded(rows, WRITTEN_POSTS_MAX)
+  }
+
   return {
     serve(sessionId, dispatch) {
       serving = { sessionId, dispatch }
       return track(
         restore(sessionId()).then(
-          () => retry(),
+          () => {
+            restoredRows()
+            retry()
+          },
           (error: unknown) => {
             warn(`could not read this session's kept write receipts — ${messageFor(error)}`)
+            restoredRows()
             retry()
           },
         ),
       )
     },
     async promise(promised) {
-      await track(
-        writeAtomicStateFile(
-          recordFile(stateDirectory, promised),
-          `${JSON.stringify({ comment_id: promised.commentId, attempt: promised.attempt })}\n`,
-        ).catch((error: unknown) => {
-          warn(
-            `could not keep the write receipt of the direct post ${promised.commentId}, so a restart before its row is written sends none — ${messageFor(error)}`,
-          )
-        }),
-      )
-      keep(promised)
+      await saveOnce(keep(promised, false))
       retry(promised.commentId)
     },
     awaiting() {
@@ -214,7 +261,8 @@ export function writeReceipts(stateDirectory: string, warn: (text: string) => vo
       return [...posts]
     },
     written(commentId) {
-      rememberBounded(rows, commentId, WRITTEN_POSTS_MAX)
+      if (restored) rememberBounded(rows, commentId, WRITTEN_POSTS_MAX)
+      else rows.add(commentId)
       for (const receipt of open.values()) {
         if (receipt.promised.commentId === commentId) receipt.seen = true
       }

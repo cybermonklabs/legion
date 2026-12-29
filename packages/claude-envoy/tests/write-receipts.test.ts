@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { readdir } from "node:fs/promises"
+import { readdir, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import {
   type DispatchClient,
@@ -158,4 +158,48 @@ test("a written row stays known to its open receipt however many other rows foll
     { id: POST, attempt: 1, actor: "ses_a" },
   ])
   expect(ledger.awaiting()).toEqual([])
+})
+
+test("a promise whose record cannot be written is written again, so a restart still sends it", async () => {
+  const directory = scratch()
+  const dispatch = standInDispatch()
+  const warnings: string[] = []
+  const ledger = writeReceipts(directory, (text) => warnings.push(text))
+  await ledger.serve(() => "ses_a", dispatch.dispatch)
+  await writeFile(join(directory, "turns"), "a file where the records' directory goes\n")
+  await ledger.promise({ sessionId: "ses_a", commentId: POST, attempt: 1 })
+  expect(warnings).toEqual([expect.stringContaining(`the direct post ${POST}`)])
+  expect(await keptReceipts(directory, "ses_a")).toEqual([])
+
+  await rm(join(directory, "turns"))
+  ledger.retry()
+  await until("the record written again", async () => {
+    await ledger.idle()
+    return (await keptReceipts(directory, "ses_a")).length === 1
+  })
+  expect(await keptReceipts(directory, "ses_a")).toEqual([
+    `${encodeURIComponent(`${POST}#1`)}.json`,
+  ])
+
+  const restarted = writeReceipts(directory, () => undefined)
+  await restarted.serve(() => "ses_a", dispatch.dispatch)
+  restarted.written(POST)
+  await restarted.idle()
+  expect(dispatch.sent).toEqual([{ id: POST, attempt: 1, actor: "ses_a" }])
+})
+
+test("a row seen before this session's kept receipts are restored still sends its receipt, however many rows follow", async () => {
+  const directory = scratch()
+  const dispatch = standInDispatch()
+  const kept = writeReceipts(directory, () => undefined)
+  await kept.serve(() => "ses_a", dispatch.dispatch)
+  await kept.promise({ sessionId: "ses_a", commentId: POST, attempt: 1 })
+  expect(dispatch.sent).toEqual([])
+
+  const restarted = writeReceipts(directory, () => undefined)
+  restarted.written(POST)
+  for (let row = 0; row < 1_200; row++) restarted.written(`row-${row}`)
+  await restarted.serve(() => "ses_a", dispatch.dispatch)
+  await restarted.idle()
+  expect(dispatch.sent).toEqual([{ id: POST, attempt: 1, actor: "ses_a" }])
 })

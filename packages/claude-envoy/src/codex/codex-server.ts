@@ -91,7 +91,7 @@ import { SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
 import { StartupDeferral } from "../startup-deferral"
 import { gatedStderr } from "../stop-gates"
-import { writeReceipts } from "../write-receipts"
+import { type WriteReceipts, writeReceipts } from "../write-receipts"
 import { type CodexAgentStream, startCodexAgentStream } from "./codex-agent-stream"
 import {
   askSideQuestion,
@@ -156,7 +156,7 @@ import {
   spawnCodexEnvoyStandby,
 } from "./codex-standby"
 import { ThreadStartBackoff } from "./codex-start-backoff"
-import { codexTakes } from "./codex-takes"
+import { codexTakes, settleTakes } from "./codex-takes"
 import { threadIdShape } from "./codex-thread-id"
 import { callSharedCodexTool, serveSharedCodexTools } from "./codex-tool-link"
 import { findTranscript, latestTurnCwd, type TranscriptFollower } from "./codex-transcript"
@@ -1439,6 +1439,7 @@ function startCodexThreadRuntime(
   let stopNatsKeeper: () => void = () => undefined
   let stopWatchingRecord: () => void = () => undefined
   let follower: TranscriptFollower | undefined
+  let receipts: WriteReceipts | undefined
   let delivery: ReturnType<typeof createCodexDelivery> | undefined
   const stopping = new AbortController()
   const stopped = Promise.withResolvers<void>()
@@ -1542,7 +1543,7 @@ function startCodexThreadRuntime(
     })
     const clientInstanceID = newClientInstanceID()
     const runningSession = (): string => record.session_id
-    const receipts = writeReceipts(stateDirectory, warn)
+    receipts = writeReceipts(stateDirectory, warn)
     const takes = codexTakes(stateDirectory, warn, receipts)
     let following: string | undefined
     const managedSession =
@@ -2042,6 +2043,7 @@ function startCodexThreadRuntime(
     .finally(async () => {
       stop()
       stopWatchingRecord()
+      await settleTakes(follower, receipts, warn)
       follower?.stop()
       stream?.stop()
       stopNatsKeeper()
