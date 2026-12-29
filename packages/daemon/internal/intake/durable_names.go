@@ -252,7 +252,6 @@ func (d *durableNames) open(ctx context.Context, config jetstream.ConsumerConfig
 		Create: d.create(config), First: first, ExactFirst: config.OptStartSeq != 0,
 	})
 	if err != nil {
-		d.drop(sel.Record)
 		return nil, d.failed(logical, sel, consumernames.OperationCreate, err)
 	}
 	defer d.keep(logical, sel.Record.Current)
