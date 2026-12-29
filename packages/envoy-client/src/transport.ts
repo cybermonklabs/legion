@@ -28,7 +28,11 @@ import { taskSubagentOwner } from "./task-subagent-address";
 import type { TmuxPlace } from "./tmux-place";
 import { tradeFailureReason } from "./trade-failure";
 
-export { isTaskSubagentAddress, taskSubagentAddress } from "./task-subagent-address";
+export {
+  isTaskSubagentAddress,
+  taskSubagentAddress,
+  taskSubagentParts,
+} from "./task-subagent-address";
 
 const ENVOY_URL_SETTING = "the configured Envoy URL";
 
@@ -53,13 +57,21 @@ const InterestWireSchema = z.object({
   warnings: z.array(z.string()).optional(),
 });
 
-const DeliveryAnswerWireSchema = z.object({
-  mode: z.literal("consumer"),
-  subject: z.string().min(1),
-  stream_id: z.string(),
-  gap: z.boolean(),
-  consumer_start: z.number().int().nonnegative().optional(),
+const GapKeyWireSchema = z.object({
+  stream_id: z.string().min(1),
+  sequence: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
 });
+
+const DeliveryAnswerWireSchema = z
+  .object({
+    mode: z.literal("consumer"),
+    subject: z.string().min(1),
+    stream_id: z.string(),
+    gap: z.boolean(),
+    consumer_start: z.number().int().nonnegative().optional(),
+    gap_key: GapKeyWireSchema.optional(),
+  })
+  .refine((answer) => answer.gap_key === undefined || answer.gap);
 
 const StringListWireSchema = z
   .array(z.string())
@@ -241,10 +253,17 @@ export interface ResumePoint {
   readonly seq: number;
 }
 
+export type EnvoyGapKey = {
+  readonly stream_id: string;
+  readonly sequence: number;
+};
+
 export interface DeliveryRequest {
   readonly consumer: true;
   readonly epoch: string;
   readonly resume?: ResumePoint;
+  readonly confirms_gap?: boolean;
+  readonly confirmed_gap?: EnvoyGapKey;
 }
 
 const DeliveryRefusalSchema = /* @__PURE__ */ lazySchema("DeliveryRefusalSchema", () =>
@@ -850,6 +869,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         ...init,
         headers,
         signal: deadline,
+        keepalive: false,
         redirect: "manual",
       });
     } catch (error) {

@@ -663,6 +663,26 @@ lock_root() {
   die "$held. One run at a time per root ($file): wait for that run to end, or use another LOADTEST_ROOT"
 }
 
+in_tree_go_module() {
+  local root=$1 commit=$2 mod=$1/go.mod sum resolved_root resolved_mod resolved_sum
+  if [ -e "$root/packages/envoy/go.mod" ] || [ -L "$root/packages/envoy/go.mod" ]; then
+    mod=$root/packages/envoy/go.mod
+  fi
+  if ! resolved_root=$(readlink -f -- "$root") || ! resolved_mod=$(readlink -f -- "$mod") ||
+    [ ! -f "$resolved_mod" ] || [[ $resolved_mod != "$resolved_root/"* ]]; then
+    printf 'selected commit %s has no in-tree Go module for packages/envoy\n' "$commit" >&2
+    return 1
+  fi
+  sum=${mod%.mod}.sum
+  if [ -e "$sum" ] || [ -L "$sum" ]; then
+    if ! resolved_sum=$(readlink -f -- "$sum") || [ ! -f "$resolved_sum" ] || [[ $resolved_sum != "$resolved_root/"* ]]; then
+      printf 'selected commit %s has no in-tree Go module for packages/envoy: its %s is no regular file inside the export\n' \
+        "$commit" "${sum#"$root"/}" >&2
+      return 1
+    fi
+  fi
+}
+
 build_migration_versions() {
   local file
   for file in "$1"/[0-9]*.up.sql; do
@@ -778,7 +798,7 @@ prepare_stack() {
   stack=$(dirname -- "${BASH_SOURCE[0]}")/stack.sh
   "$stack" setup
   "$stack" start
-  "$stack" seed
+  "$stack" seed "$@"
   local build_json=$ROOT/bin/envoy-dispatch.json build_versions build_what only_highest=""
   if [ -f "$build_json" ]; then
     build_what="Dispatch $(jq -r .dispatch_commit "$build_json")"
@@ -942,24 +962,92 @@ run_dispatch_seed() {
 }
 
 seed_writes() {
-  local corpus=$1 polls=$2 tree
-  seed_step start-dispatch
-  if [ "$corpus" = dispatch-seed ]; then
+  local corpus=$1 polls=$2 asks_census=$3 tree boot dump_in=${LOADTEST_CORPUS_DUMP_IN:-} dump_out=${LOADTEST_CORPUS_DUMP_OUT:-}
+  if [ -n "$dump_in" ]; then
+    boot=$(corpus_boot_seconds) || exit 1
+    seed_step restore-corpus "$dump_in"
+    corpus_boot "$boot"
+  else
+    seed_step start-dispatch
+  fi
+  if [ "$corpus" = dispatch-seed ] && [ -z "$dump_in" ]; then
     tree=$(dispatch_seed_tree "$ROOT/bin/envoy-dispatch.json") || exit 1
+    boot=$(corpus_boot_seconds) || exit 1
     seed_step stop-dispatch
-    note "filling the database with cmd/dispatch-seed --scale 1 --no-migrate from $tree (about 80 minutes, cmd/dispatch/README.md); log $ROOT/logs/dispatch-seed-corpus.log"
+    note "filling the database with cmd/dispatch-seed --scale 1 --no-migrate from $tree (about 80 minutes, docs/site/src/content/docs/dispatch/server/large-test-database.md); log $ROOT/logs/dispatch-seed-corpus.log"
     run_dispatch_seed "$tree" "$(seed_database_url)" "$ROOT/logs/dispatch-seed-corpus.log" ||
       die "cmd/dispatch-seed failed; see $ROOT/logs/dispatch-seed-corpus.log"
-    seed_step start-dispatch
+    [ -z "$dump_out" ] || seed_step dump-corpus "$dump_out"
+    corpus_boot "$boot"
+    if [ -n "$dump_out" ]; then
+      seed_step stop-dispatch
+      seed_step dump-corpus "$dump_out" after-boot
+      seed_step start-dispatch
+    fi
   fi
   [ "$corpus" != issue-lists ] || seed_step seed-issue-lists
   seed_step seed
   seed_step seed-refs
   [ "$polls" != true ] || seed_step seed-polls
-  [ "$corpus" != dispatch-seed ] || seed_step seed-lists
+  [ -z "$asks_census" ] || seed_step seed-asks "$asks_census"
+  if [ "$corpus" = dispatch-seed ]; then
+    seed_step seed-lists
+    list_seed_boot "$boot"
+  fi
   [ "$corpus" != issue-lists ] || seed_step seed-tokens
   seed_step seed-finish
   seed_step stop-dispatch
+}
+
+corpus_boot() {
+  local began=$SECONDS
+  seed_step start-dispatch "$1"
+  note "the first boot on the corpus reported /healthz ok after $((SECONDS - began)) s"
+}
+
+list_seed_boot() {
+  local began=$SECONDS
+  seed_step stop-dispatch
+  seed_step start-dispatch "$1"
+  note "the boot after the list seed reported /healthz ok after $((SECONDS - began)) s"
+}
+
+corpus_options_check() {
+  local corpus=$1 dump_in=${LOADTEST_CORPUS_DUMP_IN:-} dump_out=${LOADTEST_CORPUS_DUMP_OUT:-}
+  if [ "$corpus" != dispatch-seed ] && [ -n "$dump_in$dump_out" ]; then
+    die "LOADTEST_CORPUS_DUMP_IN and LOADTEST_CORPUS_DUMP_OUT are a corpus's; seed --corpus dispatch-seed takes them"
+  fi
+  [ -z "$dump_in" ] || [ -z "$dump_out" ] ||
+    die "LOADTEST_CORPUS_DUMP_IN restores a corpus and LOADTEST_CORPUS_DUMP_OUT keeps one cmd/dispatch-seed made; set one"
+  if [ -n "$dump_in" ]; then
+    [[ $dump_in != */ ]] || die "LOADTEST_CORPUS_DUMP_IN must not end with '/': $dump_in"
+    [ -d "$dump_in" ] || die "LOADTEST_CORPUS_DUMP_IN directory $dump_in does not exist"
+    [ -f "$dump_in/toc.dat" ] || die "LOADTEST_CORPUS_DUMP_IN requires $dump_in/toc.dat from pg_dump -Fd"
+    [ -f "$dump_in.json" ] && jq -es 'length == 1' "$dump_in.json" >/dev/null ||
+      die "LOADTEST_CORPUS_DUMP_IN requires valid JSON in $dump_in.json"
+  fi
+  if [ -n "$dump_out" ]; then
+    [[ $dump_out != */ ]] || die "LOADTEST_CORPUS_DUMP_OUT must not end with '/': $dump_out"
+    local parent target
+    parent=$(dirname -- "$dump_out")
+    [ -d "$parent" ] || die "LOADTEST_CORPUS_DUMP_OUT parent directory $parent does not exist"
+    [ -w "$parent" ] || die "LOADTEST_CORPUS_DUMP_OUT parent directory $parent is not writable"
+    for target in "$dump_out" "$dump_out.json" "$dump_out.booted" "$dump_out.booted.json"; do
+      [ ! -e "$target" ] && [ ! -L "$target" ] ||
+        die "corpus output path $target is occupied. Set LOADTEST_CORPUS_DUMP_OUT to an unused path."
+    done
+  fi
+  if [ "$corpus" = dispatch-seed ]; then
+    corpus_boot_seconds >/dev/null
+  fi
+}
+
+corpus_boot_seconds() {
+  local seconds=${LOADTEST_CORPUS_BOOT_SECONDS:-10800}
+  if ! [[ $seconds =~ ^[1-9][0-9]{0,4}$ ]] || ((seconds > 86400)); then
+    die "LOADTEST_CORPUS_BOOT_SECONDS must be a whole number of seconds from 1 to 86400, not '$seconds'"
+  fi
+  printf '%s\n' "$seconds"
 }
 
 replay_download() {

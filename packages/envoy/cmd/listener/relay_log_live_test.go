@@ -236,7 +236,17 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 		s.beat = startHeartbeat(t)
 	}
 
-	before := streamLastSeq(t, publisher)
+	bounded := map[any]bool{}
+	bound := func(start map[string]any, from, to uint64) {
+		t.Helper()
+		requireSeqBetween(t, start, "last_seq", from, to)
+		bounded[start["relay_id"]] = true
+	}
+	reading := func() uint64 {
+		t.Helper()
+		return publishSeq(t, publisher, "ses_relay_log_reading", "a reading of the stream's end")
+	}
+	before := reading()
 	for _, s := range sessions {
 		s.beat.register(t, a.Port, consumerRegistration(s.id, "epoch-1"))
 	}
@@ -249,7 +259,7 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 		if start["move_kind"] != relayMoveNone {
 			t.Errorf("%s's first relay start %v, want move_kind none: no listener relayed the session before", s.id, start)
 		}
-		requireSeqBetween(t, start, "last_seq", before, streamLastSeq(t, publisher))
+		bound(start, before, streamLastSeq(t, publisher))
 	}
 
 	for _, s := range sessions {
@@ -324,8 +334,10 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 	if machineBefore != 0 {
 		t.Errorf("A counted %g machine moves before the return, want none: no session reached it from another machine", machineBefore)
 	}
+	before = reading()
 	returned.beat.register(t, a.Port, consumerRegistration(returned.id, "epoch-2"))
 	back := awaitLogRecords(t, a, relayEventStart, map[string]any{"session_id": returned.id}, 2)[1]
+	bound(back, before, streamLastSeq(t, publisher))
 	if back["relay_id"] == returned.relayID || back["cause"] != string(relayStartRegistration) || back["move_kind"] != moveMachine {
 		t.Errorf("A's relay start of %s back from B %v, want a relay other than %s, made by its registration, with move_kind machine", returned.id, back, returned.relayID)
 	}
@@ -349,13 +361,18 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 	c.WaitForOutput(t, `"msg":"subscribe failed, retrying"`)
 	afterRead := serverNow(t, publisher)
 	thirdStandIn := listenertest.StartStandIn(t, testnats.Connect(t, uri), third, listenertest.Done)
+	before = reading()
 	registerAsTheClientDoes(t, c.Port, consumerRegistration(third, "epoch-1"))
+	bound(awaitLogRecords(t, a, relayEventStart, map[string]any{"session_id": third}, 1)[0], before, streamLastSeq(t, publisher))
 	requireFrameOf(t, thirdStandIn, publisher, third, "the third session through A, which holds the binding")
 	aMoves := processSeries(t, a, moveSeries(moveBinding))
 	aMachine := processSeries(t, a, moveSeries(moveMachine))
+	before = reading()
 	a.Terminate(t)
 	a.WaitExit(t, "SIGTERM")
 	c.WaitForOutput(t, readyLine)
+	thirdStart := awaitLogRecords(t, c, relayEventStart, map[string]any{"session_id": third}, 1)[0]
+	bound(thirdStart, before, streamLastSeq(t, publisher))
 	requireFrameOf(t, thirdStandIn, publisher, third, "the third session through C")
 	cBind := awaitLogRecords(t, c, relayEventBind, nil, 1)[0]
 	cProcess := cBind["process_id"]
@@ -363,7 +380,6 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 		t.Errorf("C's bind record %v, want A's machine id %s and a process id other than A's %v", cBind, machineA, aProcess)
 	}
 	requireLiveBindRecord(t, cBind, bindBranchHolder, held, time.Time{}, time.Time{}, beforeC, afterRead, bindReadConsumerInfo)
-	thirdStart := awaitLogRecords(t, c, relayEventStart, map[string]any{"session_id": third}, 1)[0]
 	if thirdStart["bind_id"] != cBind["bind_id"] || thirdStart["move_counted"] != true || thirdStart["cause"] != string(relayStartBinding) {
 		t.Errorf("C's gain start of %s %v, want C's bind %v and a counted move", third, thirdStart, cBind["bind_id"])
 	}
@@ -373,8 +389,11 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 
 	fourthStandIn := listenertest.StartStandIn(t, testnats.Connect(t, uri), fourth, listenertest.Done)
 	listenertest.StartStandIn(t, testnats.Connect(t, uri), fifth, listenertest.Done)
-	registerAsTheClientDoes(t, c.Port, consumerRegistration(fourth, "epoch-1"))
-	registerAsTheClientDoes(t, c.Port, consumerRegistration(fifth, "epoch-1"))
+	for _, id := range []string{fourth, fifth} {
+		before = reading()
+		registerAsTheClientDoes(t, c.Port, consumerRegistration(id, "epoch-1"))
+		bound(awaitLogRecords(t, c, relayEventStart, map[string]any{"session_id": id}, 1)[0], before, streamLastSeq(t, publisher))
+	}
 	requireFrameOf(t, fourthStandIn, publisher, fourth, "the fourth session's one delivery through C")
 	awaitSessionConsumerStored(t, publisher.Conn, fourth)
 	cMoves := processSeries(t, c, moveSeries(moveBinding))
@@ -388,6 +407,7 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 	registerMoveSession(t, d, fourth)
 	registerMoveSession(t, d, fifth)
 	delayed := d.Control.Arm(t, barrierRelayStartAfterJudgmentBeforeRecord, listenertest.Selector{SessionID: fifth, Acquisition: 1})
+	beforeFirst := reading()
 	bindFrom := serverNow(t, publisher)
 	d.Control.Release(t, initialBindHold(t, d).ID)
 	firstBind := awaitLogRecords(t, d, relayEventBind, nil, 1)[0]
@@ -401,6 +421,9 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 	fourthStart := awaitLogRecords(t, d, relayEventStart, map[string]any{"session_id": fourth}, 1)[0]
 	requireGainStart(t, fourthStart, firstBind["bind_id"], fourthInfo, true)
 	reached := d.Control.AwaitReached(t, 0, delayed)
+	afterFirst := streamLastSeq(t, publisher)
+	bound(fourthStart, beforeFirst, afterFirst)
+	bound(awaitLogRecords(t, d, relayEventStart, map[string]any{"session_id": third, "bind_id": firstBind["bind_id"]}, 1)[0], beforeFirst, streamLastSeq(t, publisher))
 	if reached.BindID != firstBind["bind_id"] || reached.SessionID != fifth || reached.Acquisition != 1 {
 		t.Fatalf("the held start reached %+v, want the fifth session's start of acquisition 1 by bind %v", reached, firstBind["bind_id"])
 	}
@@ -418,6 +441,7 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 		t.Errorf("the fourth session's old relay ended %v, want binding_lost", fourthEnd)
 	}
 	d.Control.AwaitReached(t, seq, rebindHold)
+	before = reading()
 	rebindFrom := serverNow(t, publisher)
 	d.Control.Release(t, rebindHold.ID)
 	secondBind := awaitLogRecords(t, d, relayEventBind, nil, 2)[1]
@@ -429,9 +453,13 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 
 	fifthNew := awaitLogRecords(t, d, relayEventStart, map[string]any{"session_id": fifth, "bind_id": secondBind["bind_id"]}, 1)[0]
 	requireGainStart(t, fifthNew, secondBind["bind_id"], nil, false)
-	awaitLogRecords(t, d, relayEventStart, map[string]any{"session_id": fourth, "bind_id": secondBind["bind_id"]}, 1)
+	bound(fifthNew, before, streamLastSeq(t, publisher))
+	for _, id := range []string{third, fourth} {
+		bound(awaitLogRecords(t, d, relayEventStart, map[string]any{"session_id": id, "bind_id": secondBind["bind_id"]}, 1)[0], before, streamLastSeq(t, publisher))
+	}
 	d.Control.Release(t, delayed.ID)
 	fifthHeld := awaitLogRecords(t, d, relayEventStart, map[string]any{"relay_id": reached.RelayID}, 1)[0]
+	bound(fifthHeld, beforeFirst, afterFirst)
 	requireGainStart(t, fifthHeld, firstBind["bind_id"], fifthInfo, true)
 	if fifthHeld["run_id"] != reached.RunID {
 		t.Errorf("the held start %v names a run other than the held %s", fifthHeld, reached.RunID)
@@ -446,14 +474,28 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 	for _, process := range []struct {
 		name     string
 		listener *listenertest.Listener
+		id       any
 		binds    int
 		moves    float64
 		machine  float64
 	}{
-		{"A", a, 1, aMoves, aMachine},
-		{"C", c, 1, cMoves, cMachine},
-		{"D", d, 2, processSeries(t, d, moveSeries(moveBinding)), processSeries(t, d, moveSeries(moveMachine))},
+		{"A", a, aProcess, 1, aMoves, aMachine},
+		{"C", c, cProcess, 1, cMoves, cMachine},
+		{"D", d, dProcess, 2, processSeries(t, d, moveSeries(moveBinding)), processSeries(t, d, moveSeries(moveMachine))},
 	} {
+		for _, record := range linesIn(process.listener.Output.String(), relayLogRecord, nil) {
+			if record["machine_id"] != machineA || record["process_id"] != process.id {
+				t.Errorf("%s's record %v, want machine %s and process %v", process.name, record, machineA, process.id)
+			}
+			for _, key := range []string{"session_id", "relay_id", "run_id"} {
+				if named, _ := record[key].(string); named == "" && record["event"] != relayEventBind {
+					t.Errorf("%s's record %v names no %s", process.name, record, key)
+				}
+			}
+			if record["event"] == relayEventStart && !bounded[record["relay_id"]] {
+				t.Errorf("%s's relay start %v was not read between two reads of the stream's end", process.name, record)
+			}
+		}
 		binds := listenerRecords(process.listener, relayEventBind, nil)
 		if len(binds) != process.binds {
 			t.Errorf("%s wrote %d bind records, want one for each of its %d binds: %v", process.name, len(binds), process.binds, binds)
@@ -541,6 +583,7 @@ func requireSessionSplit(t *testing.T, a *listenertest.Listener, s *splitSession
 		t.Errorf("%s's pause forgets name %v, want %v: the pause's of the open message, then the probe's retirement's of the second", s.id, pauses, want)
 	}
 	requireSeqBetween(t, recreated, "last_seq", s.recreationSeqs[0], s.recreationSeqs[1])
+	requireSeqBetween(t, recreated, "boundary", s.recreationSeqs[0], s.recreationSeqs[1])
 	requireSeqBetween(t, raised, "last_seq", s.raiseSeqs[0], s.raiseSeqs[1])
 	requireSeqBetween(t, raised, "boundary", s.raiseSeqs[0], s.raiseSeqs[1])
 }

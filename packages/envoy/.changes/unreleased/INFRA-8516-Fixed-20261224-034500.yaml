@@ -85,11 +85,12 @@ body: |-
   400 or above that the registration route writes with no cause counted counts once under `other`,
   with a WARN naming the route and the status. An oversized chunked registration receives its 413
   before the client finishes uploading, with one `body_too_large` refusal and no fallback `other`.
-  Under interest retention
-  of `ENVOY_NOTIFICATIONS`, which the listener reads from the stream's own configuration, the
-  presence observer reads no single stored message: an owed message that a `DeleteMsg` or a subject
-  purge removes from inside the stream counts `expired{reason="stream_removed"}` once the stream's
-  first sequence passes it.
+  The presence
+  observer goes through the owed messages in sweeps, each cycle where the one before it stopped. So
+  an owed message that a `DeleteMsg` or a subject purge removes from inside the stream counts
+  `expired{reason="stream_removed"}` also where more messages are owed than a cycle reads, new ones
+  keep coming and the stream gets new holes before every cycle, as it can under interest retention.
+  A message whose read gets no answer keeps no other from its proof.
   A read of the stream that began before a relay started on the stream made again in its place
   no longer drops that relay's messages, so their retries and done sequences stay. Once a stream is
   made again, a copy of an old message that a relay had already pulled counts as one more copy of
@@ -117,7 +118,9 @@ body: |-
   where the relay's pull failed or ended before it.
   A stream read that ends after its relay moved to another stream no longer replaces the floor the
   relay holds for that stream, which lost the role receipt of a completed message removed since.
-  A first-handling proof write that fails logs its storage error with the session and event.
+  A listener that stops just as the write of a session's answer fails tries that write once more, and
+  it settles an answer to a pause probe before it ends. So the message is acknowledged, and the next
+  listener does not send it again.
 time: 2026-12-24T03:45:00Z
 custom:
   Issue: INFRA-8516

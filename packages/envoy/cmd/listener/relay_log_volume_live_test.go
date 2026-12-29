@@ -48,7 +48,7 @@ func TestTheRelayLifecycleLogsAsMainWithTheRelayLogOff(t *testing.T) {
 		compareVolume(t, "ordinary lifecycle", baseline[0].ordinary, got.ordinary)
 		compareVolume(t, "rebind", baseline[0].rebind, got.rebind)
 	})
-	var ordered, coalesced map[string]int
+	var ordered, coalesced volumeCounts
 	t.Run("main ordered loss", func(t *testing.T) {
 		ordered = runVolumeOwnership(t, mainBinary, false)
 	})
@@ -58,32 +58,35 @@ func TestTheRelayLifecycleLogsAsMainWithTheRelayLogOff(t *testing.T) {
 	compareVolume(t, "coalesced loss versus main's ordered loss", ordered, coalesced)
 }
 
-type volumeLifecycle struct{ ordinary, rebind map[string]int }
+type volumeLifecycle struct{ ordinary, rebind volumeCounts }
+
+// volumeCounts holds each listener's lines by message, in the order of the window's listeners.
+type volumeCounts []map[string]int
 
 type volumeWindow struct {
 	listeners []*listenertest.Listener
 	starts    []int
+	late      []int
 }
 
 func openVolumeWindow(listeners ...*listenertest.Listener) volumeWindow {
 	w := volumeWindow{listeners: listeners}
 	for _, l := range listeners {
-		w.starts = append(w.starts, len(l.Output.String()))
+		w.starts, w.late = append(w.starts, len(l.Output.String())), append(w.late, 0)
 	}
 	return w
 }
 
-// volumeTimedLines are the lines that either build writes only where an answer or a message takes
-// longer than its wait, so neither build's count of them says anything of the relay's lifecycle.
-var volumeTimedLines = []string{
-	"WARN envoy nats stream request unanswered; sending it again",
-	"session relay restarts again: none of the unconfirmed messages its restart had the server put back came",
-}
+// volumeRestartsAgain is the line that a restart which keeps its consumer writes for each second that
+// the unconfirmed message it had put back does not come, so its count says how long the server took.
+const volumeRestartsAgain = "session relay restarts again: none of the unconfirmed messages its restart had the server put back came"
 
-func (w volumeWindow) close(t *testing.T) map[string]int {
+// close counts the window's lines, but for late's of volumeRestartsAgain at each listener.
+func (w volumeWindow) close(t *testing.T) volumeCounts {
 	t.Helper()
-	counts := map[string]int{}
+	counts := make(volumeCounts, len(w.listeners))
 	for i, l := range w.listeners {
+		counts[i] = map[string]int{}
 		window := l.Output.String()[w.starts[i]:]
 		t.Logf("complete measured log window, port %d:\n%s", l.Port, window)
 		for _, record := range linesIn(l.Output.String(), relayLogRecord, nil) {
@@ -97,7 +100,10 @@ func (w volumeWindow) close(t *testing.T) map[string]int {
 			if message == legacySubjectsLogLine {
 				t.Error("volume fixture crossed the next one-minute legacy-subjects reading")
 			}
-			counts[message]++
+			counts[i][message]++
+		}
+		if counts[i][volumeRestartsAgain] -= w.late[i]; w.late[i] > 0 {
+			t.Logf("port %d: not compared: %d of %q", l.Port, w.late[i], volumeRestartsAgain)
 		}
 	}
 	return counts
@@ -125,7 +131,17 @@ func volumeMessage(t *testing.T, line string) string {
 	return plain
 }
 
-func compareVolume(t *testing.T, row string, main, head map[string]int) {
+func compareVolume(t *testing.T, row string, main, head volumeCounts) {
+	t.Helper()
+	if len(main) != len(head) {
+		t.Fatalf("%s: main's window holds %d listeners and head's %d", row, len(main), len(head))
+	}
+	for i := range main {
+		compareListenerVolume(t, fmt.Sprintf("%s, listener %c", row, 'A'+i), main[i], head[i])
+	}
+}
+
+func compareListenerVolume(t *testing.T, row string, main, head map[string]int) {
 	t.Helper()
 	union := map[string]struct{}{}
 	for name := range main {
@@ -141,10 +157,7 @@ func compareVolume(t *testing.T, row string, main, head map[string]int) {
 			}
 		}
 	}) {
-		switch {
-		case slices.Contains(volumeTimedLines, name):
-			t.Logf("%s: not compared, since either build writes it where an answer or a message comes late: message %q: head=%d main=%d", row, name, head[name], main[name])
-		case head[name] != main[name]:
+		if head[name] != main[name] {
 			t.Errorf("%s: message %q: head=%d main=%d", row, name, head[name], main[name])
 		}
 	}
@@ -205,11 +218,18 @@ func runVolumeLifecycle(t *testing.T, binary string) volumeLifecycle {
 	for earlier, again := range []bool{false, true} {
 		for _, s := range sessions {
 			awaitSessionConsumerStored(t, publisher.Conn, s.id)
+			restartsAgain := func() int {
+				return len(linesIn(a.Output.String(), volumeRestartsAgain, map[string]any{"session_id": s.id}))
+			}
+			before := restartsAgain()
 			restarts(s, "a new epoch's restart", again, func() {
 				registerAsTheClientDoes(t, a.Port, consumerRegistration(s.id, fmt.Sprintf("epoch-%d", earlier+2)))
 				awaitVolumeLines(t, a, whole, map[string]any{"session_id": s.id, "reason": relayCancelNewEpoch.String()}, earlier+1)
 				s.nextOf(t, s.first)
 			})
+			if !again {
+				window.late[0] += restartsAgain() - before
+			}
 		}
 	}
 	for _, s := range sessions {
@@ -258,7 +278,7 @@ func awaitVolumeSettled(t *testing.T, publisher *bus.Client, sessionID string) {
 	})
 }
 
-func runVolumeOwnership(t *testing.T, binary string, coalesced bool) map[string]int {
+func runVolumeOwnership(t *testing.T, binary string, coalesced bool) volumeCounts {
 	uri := testnats.URL(t)
 	publisher := connectPublisher(t, uri)
 	const machine = "volume-ownership"
