@@ -366,6 +366,7 @@ func unstoredSources(tables []string) []unstoredSource {
 			if at := fmt.Sprint(table, ".", columns[2], "=", value); found && !named[at] {
 				named[at] = true
 				source := add(table, columns[2], with(homesOf[table], columnValues{columns[2]: value}), edge.Table)
+				source.reason = taskWorkflowKeyReasons[table+"."+columns[2]]
 				switch table + "." + columns[2] {
 				case "events.project_key", "going_runs.continues":
 					source.reason = heldByKey
@@ -375,6 +376,7 @@ func unstoredSources(tables []string) []unstoredSource {
 			}
 		}
 	}
+	rows = append(rows, taskWorkflowUnstoredSources()...)
 	slices.SortStableFunc(rows, func(a, b unstoredSource) int { return strings.Compare(a.name, b.name) })
 	return rows
 }
