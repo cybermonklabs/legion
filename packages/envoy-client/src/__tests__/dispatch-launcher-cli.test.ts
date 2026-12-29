@@ -201,30 +201,182 @@ describe("command classification", () => {
   });
 });
 
-describe("start-task refuses after may-start (task read endpoint not available)", () => {
-  test("on may-start, refuses because task read endpoint does not exist", async () => {
-    const dir = tempDir();
-    const { socketPath } = mockLauncherSocket(dir);
+describe("start-task reads task text after may-start", () => {
+  function mayStartSocket(dir: string, fields?: Partial<{ issue: string; task: string; attempt: string; launch: number; binding_id: string }>) {
+    return mockLauncherSocket(dir, (kind) => {
+      if (kind === "start-task") {
+        return {
+          id: "",
+          state: "may-start",
+          issue: fields?.issue ?? "INFRA-200",
+          task: fields?.task ?? "dispatch-identity",
+          attempt: fields?.attempt ?? "attempt-abc",
+          launch: fields?.launch ?? 1,
+          binding_id: fields?.binding_id ?? "bind-xyz",
+        };
+      }
+      return { id: "", state: "ok", ...IDENTITY, saved: dir };
+    });
+  }
 
-    let httpCalled = false;
-    const { io, stderr } = collectIo();
-    io.fetchImpl = async () => {
-      httpCalled = true;
-      return new Response("{}", { status: 200 });
+  test("200 with valid task text: exits 0 and prints task_text", async () => {
+    const dir = tempDir();
+    const { socketPath } = mayStartSocket(dir);
+
+    let receivedUrl = "";
+    let receivedMethod = "";
+    const { io, stdout } = collectIo();
+    io.fetchImpl = async (input, init) => {
+      receivedUrl = String(input);
+      receivedMethod = init?.method ?? "GET";
+      return new Response(JSON.stringify({ text: "do the task", read_at: "2026-12-29T10:00:00Z" }), { status: 200 });
     };
 
     const code = await runStartTaskCommand(
-      {
-        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
-        DISPATCH_URL: "http://localhost:9999",
-        DISPATCH_TOKEN: "tok",
-      },
+      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      io
+    );
+
+    expect(code).toBe(0);
+    expect(receivedMethod).toBe("POST");
+    expect(receivedUrl).toContain("/api/v2/issues/INFRA-200/runs/attempt-abc/launches/1/task-text");
+    const output = JSON.parse(stdout.join(""));
+    expect(output.state).toBe("may-start");
+    expect(output.task_text).toEqual({ text: "do the task", read_at: "2026-12-29T10:00:00Z" });
+    expect(output.issue).toBe("INFRA-200");
+    expect(output.attempt).toBe("attempt-abc");
+    expect(output.launch).toBe(1);
+  });
+
+  test("404 + TASK_TEXT_NOT_FOUND: exits 0 with task_text null (old-way start)", async () => {
+    const dir = tempDir();
+    const { socketPath } = mayStartSocket(dir);
+
+    const { io, stdout } = collectIo();
+    io.fetchImpl = async () => {
+      return new Response(JSON.stringify({ code: "TASK_TEXT_NOT_FOUND", message: "no saved text" }), { status: 404 });
+    };
+
+    const code = await runStartTaskCommand(
+      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      io
+    );
+
+    expect(code).toBe(0);
+    const output = JSON.parse(stdout.join(""));
+    expect(output.state).toBe("may-start");
+    expect(output.task_text).toBeNull();
+    expect(output.issue).toBe("INFRA-200");
+  });
+
+  test("generic 404 without TASK_TEXT_NOT_FOUND code: exits 1", async () => {
+    const dir = tempDir();
+    const { socketPath } = mayStartSocket(dir);
+
+    const { io, stderr } = collectIo();
+    io.fetchImpl = async () => {
+      return new Response(JSON.stringify({ code: "NOT_FOUND", message: "gone" }), { status: 404 });
+    };
+
+    const code = await runStartTaskCommand(
+      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
       io
     );
 
     expect(code).toBe(1);
-    expect(httpCalled).toBe(false);
-    expect(stderr.join("")).toContain("task read route not available");
+    expect(stderr.join("")).toContain("not a recognized old-way answer");
+  });
+
+  test("404 with no code at all: exits 1", async () => {
+    const dir = tempDir();
+    const { socketPath } = mayStartSocket(dir);
+
+    const { io, stderr } = collectIo();
+    io.fetchImpl = async () => {
+      return new Response("Not Found", { status: 404 });
+    };
+
+    const code = await runStartTaskCommand(
+      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      io
+    );
+
+    expect(code).toBe(1);
+    expect(stderr.join("")).toContain("404");
+    expect(stderr.join("")).toContain("not a recognized old-way answer");
+  });
+
+  test("403 forbidden: exits 1", async () => {
+    const dir = tempDir();
+    const { socketPath } = mayStartSocket(dir);
+
+    const { io, stderr } = collectIo();
+    io.fetchImpl = async () => {
+      return new Response(JSON.stringify({ code: "RUN_REPORT_FORBIDDEN" }), { status: 403 });
+    };
+
+    const code = await runStartTaskCommand(
+      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      io
+    );
+
+    expect(code).toBe(1);
+    expect(stderr.join("")).toContain("403");
+    expect(stderr.join("")).toContain("RUN_REPORT_FORBIDDEN");
+  });
+
+  test("409 conflict: exits 1", async () => {
+    const dir = tempDir();
+    const { socketPath } = mayStartSocket(dir);
+
+    const { io, stderr } = collectIo();
+    io.fetchImpl = async () => {
+      return new Response(JSON.stringify({ code: "RUN_REPORT_CONFLICT" }), { status: 409 });
+    };
+
+    const code = await runStartTaskCommand(
+      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      io
+    );
+
+    expect(code).toBe(1);
+    expect(stderr.join("")).toContain("409");
+  });
+
+  test("200 with invalid response (missing text): exits 1", async () => {
+    const dir = tempDir();
+    const { socketPath } = mayStartSocket(dir);
+
+    const { io, stderr } = collectIo();
+    io.fetchImpl = async () => {
+      return new Response(JSON.stringify({ wrong: "shape" }), { status: 200 });
+    };
+
+    const code = await runStartTaskCommand(
+      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      io
+    );
+
+    expect(code).toBe(1);
+    expect(stderr.join("")).toContain("missing text or read_at");
+  });
+
+  test("200 with non-JSON response: exits 1", async () => {
+    const dir = tempDir();
+    const { socketPath } = mayStartSocket(dir);
+
+    const { io, stderr } = collectIo();
+    io.fetchImpl = async () => {
+      return new Response("not json", { status: 200 });
+    };
+
+    const code = await runStartTaskCommand(
+      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      io
+    );
+
+    expect(code).toBe(1);
+    expect(stderr.join("")).toContain("not valid JSON");
   });
 
   test("on wait, returns REFUSED without any HTTP call", async () => {
@@ -278,7 +430,7 @@ describe("start-task refuses after may-start (task read endpoint not available)"
     expect(stderr.join("")).toContain("not in a managed session");
   });
 
-  test("contradictory agent answer cannot change identity fields used in start-task", async () => {
+  test("may-start uses start-task fields, not contradictory agent fields", async () => {
     const dir = tempDir();
     const { socketPath } = mockLauncherSocket(dir, (kind) => {
       if (kind === "agent") {
@@ -308,13 +460,73 @@ describe("start-task refuses after may-start (task read endpoint not available)"
       return { id: "", state: "refused", code: "unknown" };
     });
 
+    let receivedUrl = "";
+    const { io, stdout, stderr } = collectIo();
+    io.fetchImpl = async (input) => {
+      receivedUrl = String(input);
+      return new Response(JSON.stringify({ text: "task text", read_at: "2026-12-29T10:00:00Z" }), { status: 200 });
+    };
+
+    const code = await runStartTaskCommand(
+      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+      io
+    );
+
+    expect(code).toBe(0);
+    expect(receivedUrl).toContain("/INFRA-200/");
+    expect(receivedUrl).toContain("/correct-attempt/");
+    expect(receivedUrl).not.toContain("different-attempt");
+    expect(receivedUrl).not.toContain("INFRA-999");
+    const output = JSON.parse(stdout.join(""));
+    expect(output.issue).toBe("INFRA-200");
+    expect(output.attempt).toBe("correct-attempt");
+  });
+
+  test("no DISPATCH_URL: exits 1", async () => {
+    const dir = tempDir();
+    const { socketPath } = mayStartSocket(dir);
+
     const { io, stderr } = collectIo();
-    const code = await runStartTaskCommand({ [LAUNCHER_SOCKET_VARIABLE]: socketPath }, io);
+    const code = await runStartTaskCommand(
+      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_TOKEN: "tok" },
+      io
+    );
 
     expect(code).toBe(1);
-    expect(stderr.join("")).toContain("task read route not available");
-    expect(stderr.join("")).not.toContain("different-attempt");
-    expect(stderr.join("")).not.toContain("no current task launch");
+    expect(stderr.join("")).toContain("DISPATCH_URL is not set");
+  });
+
+  test("no DISPATCH_TOKEN: exits 1", async () => {
+    const dir = tempDir();
+    const { socketPath } = mayStartSocket(dir);
+
+    const { io, stderr } = collectIo();
+    const code = await runStartTaskCommand(
+      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999" },
+      io
+    );
+
+    expect(code).toBe(1);
+    expect(stderr.join("")).toContain("DISPATCH_TOKEN");
+  });
+
+  test("credential is sent as Bearer token", async () => {
+    const dir = tempDir();
+    const { socketPath } = mayStartSocket(dir);
+
+    let receivedAuth = "";
+    const { io } = collectIo();
+    io.fetchImpl = async (_input, init) => {
+      receivedAuth = (init?.headers as Record<string, string>)?.Authorization ?? "";
+      return new Response(JSON.stringify({ text: "t", read_at: "2026-12-29T10:00:00Z" }), { status: 200 });
+    };
+
+    await runStartTaskCommand(
+      { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "my-secret-token" },
+      io
+    );
+
+    expect(receivedAuth).toBe("Bearer my-secret-token");
   });
 
   test("malformed may-start (missing launch triple) causes Zod validation error", async () => {
@@ -333,31 +545,7 @@ describe("start-task refuses after may-start (task read endpoint not available)"
     expect(stderr.join("").length).toBeGreaterThan(0);
   });
 
-  test("positive: valid may-start with all five fields is accepted by parser", async () => {
-    const dir = tempDir();
-    const { socketPath } = mockLauncherSocket(dir, (kind) => {
-      if (kind === "start-task") {
-        return {
-          id: "",
-          state: "may-start",
-          issue: "PROJ-42",
-          task: "verify-identity",
-          attempt: "att-valid-1",
-          launch: 3,
-          binding_id: "bind-valid-1",
-        };
-      }
-      return { id: "", state: "ok", ...IDENTITY, saved: dir };
-    });
-
-    const { io, stderr } = collectIo();
-    const code = await runStartTaskCommand({ [LAUNCHER_SOCKET_VARIABLE]: socketPath }, io);
-
-    expect(code).toBe(1);
-    expect(stderr.join("")).toContain("task read route not available");
-  });
-
-  test("negative: may-start with launch as string fails Zod validation", async () => {
+  test("may-start with launch as string fails Zod validation", async () => {
     const dir = tempDir();
     const { socketPath } = mockLauncherSocket(dir, (kind) => {
       if (kind === "start-task") {
@@ -378,10 +566,10 @@ describe("start-task refuses after may-start (task read endpoint not available)"
     const code = await runStartTaskCommand({ [LAUNCHER_SOCKET_VARIABLE]: socketPath }, io);
 
     expect(code).toBe(1);
-    expect(stderr.join("")).not.toContain("task read route not available");
+    expect(stderr.join("").length).toBeGreaterThan(0);
   });
 
-  test("negative: may-start with launch=0 fails Zod validation (min 1)", async () => {
+  test("may-start with launch=0 fails Zod validation (min 1)", async () => {
     const dir = tempDir();
     const { socketPath } = mockLauncherSocket(dir, (kind) => {
       if (kind === "start-task") {
@@ -402,7 +590,31 @@ describe("start-task refuses after may-start (task read endpoint not available)"
     const code = await runStartTaskCommand({ [LAUNCHER_SOCKET_VARIABLE]: socketPath }, io);
 
     expect(code).toBe(1);
-    expect(stderr.join("")).not.toContain("task read route not available");
+    expect(stderr.join("").length).toBeGreaterThan(0);
+  });
+
+  test("repeated read for the same launch can succeed", async () => {
+    const dir = tempDir();
+    const { socketPath } = mayStartSocket(dir);
+
+    let callCount = 0;
+    const { io, stdout } = collectIo();
+    io.fetchImpl = async () => {
+      callCount++;
+      return new Response(JSON.stringify({ text: "stable text", read_at: "2026-12-29T10:00:00Z" }), { status: 200 });
+    };
+
+    const env = { [LAUNCHER_SOCKET_VARIABLE]: socketPath, DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" };
+    const code1 = await runStartTaskCommand(env, io);
+    expect(code1).toBe(0);
+
+    const code2 = await runStartTaskCommand(env, io);
+    expect(code2).toBe(0);
+    expect(callCount).toBe(2);
+
+    const outputs = stdout.join("").trim().split("\n").map((l) => JSON.parse(l));
+    expect(outputs[0].task_text.text).toBe("stable text");
+    expect(outputs[1].task_text.text).toBe("stable text");
   });
 });
 
@@ -1777,7 +1989,7 @@ describe("spawned dispatch command integration", () => {
     expect(parsed.success).toBe(true);
   });
 
-  test("start-task read refusal: authenticatedTaskRead refuses explicitly", async () => {
+  test("start-task through spawned process: 200 task text printed to stdout", async () => {
     const dir = tempDir();
     const savedDir = join(dir, "saved");
     mkdirSync(savedDir, { recursive: true });
@@ -1796,17 +2008,117 @@ describe("spawned dispatch command integration", () => {
       return { id: "", state: "ok", ...IDENTITY, saved: savedDir };
     });
 
+    let receivedUrl = "";
+    const httpServer = createServer((req, res) => {
+      receivedUrl = req.url ?? "";
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ text: "do the work", read_at: "2026-12-29T12:00:00Z" }));
+    });
+    const { promise: listening, resolve: onListening } = Promise.withResolvers<void>();
+    httpServer.listen(0, "127.0.0.1", onListening);
+    await listening;
+    servers.push(httpServer);
+    const addr = httpServer.address() as { port: number };
+
     const result = await spawnDispatch(["start-task"], {
       [LAUNCHER_SOCKET_VARIABLE]: socketPath,
-      DISPATCH_URL: "http://127.0.0.1:1",
+      DISPATCH_URL: `http://127.0.0.1:${addr.port}`,
+      DISPATCH_TOKEN: "tok",
+      HOME: dir,
+      PATH: process.env.PATH ?? "",
+    });
+
+    expect(result.code).toBe(0);
+    expect(receivedUrl).toContain("/api/v2/issues/INFRA-100/runs/run-1/launches/1/task-text");
+    const output = JSON.parse(result.stdout);
+    expect(output.task_text).toEqual({ text: "do the work", read_at: "2026-12-29T12:00:00Z" });
+    expect(output.issue).toBe("INFRA-100");
+    expect(output.attempt).toBe("run-1");
+    expect(output.launch).toBe(1);
+  });
+
+  test("start-task through spawned process: 404 TASK_TEXT_NOT_FOUND gives old-way start", async () => {
+    const dir = tempDir();
+    const savedDir = join(dir, "saved");
+    mkdirSync(savedDir, { recursive: true });
+    const { socketPath } = mockLauncherSocket(savedDir, (kind) => {
+      if (kind === "start-task") {
+        return {
+          id: "",
+          state: "may-start",
+          issue: "INFRA-100",
+          task: "some-task",
+          attempt: "run-1",
+          launch: 1,
+          binding_id: "bind-1",
+        };
+      }
+      return { id: "", state: "ok", ...IDENTITY, saved: savedDir };
+    });
+
+    const httpServer = createServer((_req, res) => {
+      res.writeHead(404, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ code: "TASK_TEXT_NOT_FOUND", message: "no saved text" }));
+    });
+    const { promise: listening, resolve: onListening } = Promise.withResolvers<void>();
+    httpServer.listen(0, "127.0.0.1", onListening);
+    await listening;
+    servers.push(httpServer);
+    const addr = httpServer.address() as { port: number };
+
+    const result = await spawnDispatch(["start-task"], {
+      [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+      DISPATCH_URL: `http://127.0.0.1:${addr.port}`,
+      DISPATCH_TOKEN: "tok",
+      HOME: dir,
+      PATH: process.env.PATH ?? "",
+    });
+
+    expect(result.code).toBe(0);
+    const output = JSON.parse(result.stdout);
+    expect(output.task_text).toBeNull();
+    expect(output.state).toBe("may-start");
+  });
+
+  test("start-task through spawned process: generic 404 refuses", async () => {
+    const dir = tempDir();
+    const savedDir = join(dir, "saved");
+    mkdirSync(savedDir, { recursive: true });
+    const { socketPath } = mockLauncherSocket(savedDir, (kind) => {
+      if (kind === "start-task") {
+        return {
+          id: "",
+          state: "may-start",
+          issue: "INFRA-100",
+          task: "some-task",
+          attempt: "run-1",
+          launch: 1,
+          binding_id: "bind-1",
+        };
+      }
+      return { id: "", state: "ok", ...IDENTITY, saved: savedDir };
+    });
+
+    const httpServer = createServer((_req, res) => {
+      res.writeHead(404, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ code: "NOT_FOUND", message: "gone" }));
+    });
+    const { promise: listening, resolve: onListening } = Promise.withResolvers<void>();
+    httpServer.listen(0, "127.0.0.1", onListening);
+    await listening;
+    servers.push(httpServer);
+    const addr = httpServer.address() as { port: number };
+
+    const result = await spawnDispatch(["start-task"], {
+      [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+      DISPATCH_URL: `http://127.0.0.1:${addr.port}`,
       DISPATCH_TOKEN: "tok",
       HOME: dir,
       PATH: process.env.PATH ?? "",
     });
 
     expect(result.code).not.toBe(0);
-    const combined = result.stdout + result.stderr;
-    expect(combined).toContain("task read route not available");
+    expect(result.stderr).toContain("not a recognized old-way answer");
   });
 
   test("first-send through spawned process: report saved with correct path and attribution", async () => {

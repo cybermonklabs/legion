@@ -39,21 +39,97 @@ function validateIdentityStrings(
   return true;
 }
 
-function authenticatedTaskRead(
-  _issue: string,
+const TASK_TEXT_NOT_FOUND = "TASK_TEXT_NOT_FOUND";
+
+type TaskReadResult =
+  | { readonly ok: true; readonly text: string; readonly readAt: string }
+  | { readonly ok: true; readonly oldWay: true }
+  | { readonly ok: false; readonly reason: string };
+
+function taskTextPath(issue: string, attempt: string, launch: number): string {
+  return `/api/v2/issues/${issue}/runs/${attempt}/launches/${launch}/task-text`;
+}
+
+function extractErrorCode(body: string): string | undefined {
+  try {
+    const parsed = JSON.parse(body);
+    if (typeof parsed === "object" && parsed !== null && typeof parsed.code === "string") {
+      return parsed.code;
+    }
+  } catch {}
+  return undefined;
+}
+
+async function authenticatedTaskRead(
+  issue: string,
   _task: string,
-  _attempt: string,
-  _launch: number,
+  attempt: string,
+  launch: number,
   _bindingId: string,
-  _env: Readonly<Record<string, string | undefined>>,
-  _io: LauncherCliIo
-): { ok: false; reason: string } {
+  env: Readonly<Record<string, string | undefined>>,
+  io: LauncherCliIo
+): Promise<TaskReadResult> {
+  const dispatchUrl = env.DISPATCH_URL;
+  const credential = env.DISPATCH_TOKEN;
+  if (dispatchUrl === undefined) {
+    return { ok: false, reason: "DISPATCH_URL is not set" };
+  }
+  if (credential === undefined) {
+    return { ok: false, reason: "no credential (DISPATCH_TOKEN is not set)" };
+  }
+
+  const url = `${dispatchUrl}${taskTextPath(issue, attempt, launch)}`;
+  const fetchFn = io.fetchImpl ?? fetch;
+
+  let response: Response;
+  try {
+    response = await fetchFn(url, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${credential}` },
+    });
+  } catch (error) {
+    return {
+      ok: false,
+      reason: `task-text request failed: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+
+  const responseBody = await response.text();
+
+  if (response.status === 200) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(responseBody);
+    } catch {
+      return { ok: false, reason: "task-text response is not valid JSON" };
+    }
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      typeof (parsed as Record<string, unknown>).text !== "string" ||
+      typeof (parsed as Record<string, unknown>).read_at !== "string"
+    ) {
+      return { ok: false, reason: "task-text response missing text or read_at" };
+    }
+    const { text, read_at } = parsed as { text: string; read_at: string };
+    return { ok: true, text, readAt: read_at };
+  }
+
+  if (response.status === 404) {
+    const code = extractErrorCode(responseBody);
+    if (code === TASK_TEXT_NOT_FOUND) {
+      return { ok: true, oldWay: true };
+    }
+    return {
+      ok: false,
+      reason: `task-text 404${code !== undefined ? ` (${code})` : ""}: not a recognized old-way answer`,
+    };
+  }
+
+  const code = extractErrorCode(responseBody);
   return {
     ok: false,
-    reason:
-      "task read route not available: Dispatch has no route for the authenticated " +
-      "task read yet (connection-v9 point 7). start-task stops after may-start " +
-      "until the route exists.",
+    reason: `task-text HTTP ${response.status}${code !== undefined ? ` (${code})` : ""}`,
   };
 }
 
@@ -197,7 +273,7 @@ export async function runStartTaskCommand(
     const result = await queryStartTask(socket);
     switch (result.state) {
       case "may-start": {
-        const read = authenticatedTaskRead(
+        const read = await authenticatedTaskRead(
           result.issue,
           result.task,
           result.attempt,
@@ -209,6 +285,15 @@ export async function runStartTaskCommand(
         if (!read.ok) {
           io.stderr(`dispatch start-task: ${read.reason}\n`);
           return REFUSED;
+        }
+        if ("oldWay" in read) {
+          io.stdout(
+            `${JSON.stringify({ state: "may-start", issue: result.issue, task: result.task, attempt: result.attempt, launch: result.launch, binding_id: result.binding_id, task_text: null })}\n`
+          );
+        } else {
+          io.stdout(
+            `${JSON.stringify({ state: "may-start", issue: result.issue, task: result.task, attempt: result.attempt, launch: result.launch, binding_id: result.binding_id, task_text: { text: read.text, read_at: read.readAt } })}\n`
+          );
         }
         return OK;
       }
