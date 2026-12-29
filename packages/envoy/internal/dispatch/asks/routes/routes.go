@@ -42,6 +42,10 @@ type Kit interface {
 	// Viewer is what the caller may see.
 	Viewer(ctx context.Context, caller model.Actor) (model.Viewer, error)
 
+	// RequireRead says whether the caller may read the ask that the path names. Where they may not, it
+	// has refused the request, as it refuses with missing an ask that is not there.
+	RequireRead(w http.ResponseWriter, r *http.Request, missing error) bool
+
 	// MayBeAsked returns the canonical login of a person whom the caller may ask something in a
 	// project, and refuses any other. project is read only where the answer needs it.
 	MayBeAsked(ctx context.Context, login string, project func() (string, error)) (string, error)
@@ -140,6 +144,12 @@ func (h *Routes) askID(w http.ResponseWriter, r *http.Request) (string, bool) {
 		return "", false
 	}
 	return id, true
+}
+
+// mayRead comes before each write of an ask, and before any rule about what the ask holds: a caller
+// who may not read it learns nothing of it.
+func (h *Routes) mayRead(w http.ResponseWriter, r *http.Request) bool {
+	return h.Kit.RequireRead(w, r, asks.ErrNone)
 }
 
 func (h *Routes) decode(w http.ResponseWriter, r *http.Request, input any) bool {

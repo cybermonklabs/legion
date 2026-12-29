@@ -84,6 +84,9 @@ func (h *Routes) answer(w http.ResponseWriter, r *http.Request, person model.Act
 		return asking.Written{}, false
 	}
 	answer.ApproveOnly = caller.Credential.ApproveOnly
+	if !h.mayRead(w, r) {
+		return asking.Written{}, false
+	}
 	written, err := h.Asks.Answer(r.Context(), id, answer, person, read)
 	if err != nil {
 		return refused(err)
@@ -131,9 +134,15 @@ func (h *Routes) Resolve(w http.ResponseWriter, r *http.Request) {
 	if !h.decode(w, r, &input) {
 		return
 	}
-	closer, ok := h.closer(w, r, input.Actor, func() (model.Actor, error) {
+	closer, ok := h.closer(w, r, input.Actor, func() (model.Actor, bool) {
+		if !h.mayRead(w, r) {
+			return model.Actor{}, false
+		}
 		ask, err := h.Asks.Reads.AskUnchecked(r.Context(), id)
-		return ask.Author, err
+		if err != nil {
+			h.Kit.Refuse(w, r, err)
+		}
+		return ask.Author, err == nil
 	})
 	if !ok {
 		return
@@ -145,7 +154,7 @@ func (h *Routes) Resolve(w http.ResponseWriter, r *http.Request) {
 	h.Kit.Answer(w, http.StatusOK, h.shaped(r, ask))
 }
 
-func (h *Routes) closer(w http.ResponseWriter, r *http.Request, supplied *model.Actor, author func() (model.Actor, error)) (model.Actor, bool) {
+func (h *Routes) closer(w http.ResponseWriter, r *http.Request, supplied *model.Actor, author func() (model.Actor, bool)) (model.Actor, bool) {
 	writer, ok := h.writer(w, r, supplied)
 	if !ok {
 		return model.Actor{}, false
@@ -154,9 +163,8 @@ func (h *Routes) closer(w http.ResponseWriter, r *http.Request, supplied *model.
 	if !ok || writer.Kind != "session" || !caller.Credential.IsPerson() {
 		return writer, ok
 	}
-	asker, err := author()
-	if err != nil {
-		h.Kit.Refuse(w, r, err)
+	asker, ok := author()
+	if !ok {
 		return model.Actor{}, false
 	}
 	if asker.SameAs(writer) {
@@ -187,6 +195,9 @@ func (h *Routes) resolve(w http.ResponseWriter, r *http.Request, closer model.Ac
 	}
 	caller, ok := h.caller(w, r)
 	if !ok {
+		return asks.Ask{}, false
+	}
+	if !h.mayRead(w, r) {
 		return asks.Ask{}, false
 	}
 	written, err := h.Asks.Resolve(r.Context(), id, kind, reason, closer, caller.Credential.PersonPod, read)
@@ -237,6 +248,9 @@ func (h *Routes) decline(w http.ResponseWriter, r *http.Request, person model.Ac
 		h.Kit.Refuse(w, r, apiform.CapExceeded("note", length, contracts.DispatchEventBodyMax))
 		return asks.Ask{}, false
 	}
+	if !h.mayRead(w, r) {
+		return asks.Ask{}, false
+	}
 	written, err := h.Asks.Decline(r.Context(), id, note, person, read)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
@@ -269,7 +283,7 @@ type (
 // PutStateV2 answers, closes or declines an ask on /api/v2, by the type of body. A body that says
 // again what the ask holds already changes nothing.
 func (h *Routes) PutStateV2(w http.ResponseWriter, r *http.Request, body any) {
-	id, ok := h.heldAsk(w, r)
+	id, ok := h.readableAsk(w, r)
 	if !ok {
 		return
 	}
@@ -333,7 +347,7 @@ func (h *Routes) putAnswer(w http.ResponseWriter, r *http.Request, ask asks.Ask,
 }
 
 func (h *Routes) putResolution(w http.ResponseWriter, r *http.Request, ask asks.Ask, body ResolveAskStateInput, written *Written) (unchanged, ok bool) {
-	closer, ok := h.closer(w, r, body.Actor, func() (model.Actor, error) { return ask.Author, nil })
+	closer, ok := h.closer(w, r, body.Actor, func() (model.Actor, bool) { return ask.Author, true })
 	if !ok {
 		return false, false
 	}

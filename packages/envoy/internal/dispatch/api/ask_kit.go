@@ -137,6 +137,10 @@ func (k askKit) Viewer(ctx context.Context, caller model.Actor) (model.Viewer, e
 	return k.viewerAt(ctx, caller)
 }
 
+func (k askKit) RequireRead(w http.ResponseWriter, r *http.Request, missing error) bool {
+	return k.requireCallerReads(w, r, missing, projectPathAsk)
+}
+
 func (k askKit) MayBeAsked(ctx context.Context, login string, project func() (string, error)) (string, error) {
 	return k.allowedProjectLogin(ctx, login, project)
 }

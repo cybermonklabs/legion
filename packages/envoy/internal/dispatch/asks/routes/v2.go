@@ -100,6 +100,18 @@ func (h *Routes) heldAsk(w http.ResponseWriter, r *http.Request) (string, bool) 
 	return id, held
 }
 
+func (h *Routes) readableAsk(w http.ResponseWriter, r *http.Request) (string, bool) {
+	id := r.PathValue("id")
+	if !h.Kit.RequireRead(w, r, NoAsk(id)) {
+		return "", false
+	}
+	if _, err := uuid.Parse(id); err != nil {
+		h.Kit.Refuse(w, r, NoAsk(id))
+		return "", false
+	}
+	return id, true
+}
+
 // NoAsk refuses an ask that is not there on /api/v2.
 func NoAsk(id string) *apicode.Refused {
 	return apicode.Refuse(apicode.AskNotFound, "no ask has the id %s", id)

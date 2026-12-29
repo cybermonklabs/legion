@@ -25,7 +25,7 @@ var routePatchCommentsId = declareRow(func(s *server) routeRow {
 		Resource: "comments", Kind: kindItem, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: editCommentInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: displaymodel.ShapedComment{}},
-		Scope: scopeProject, ProjectOf: projectPathComment,
+		Scope: scopeProject, ProjectOf: projectPathComment, HidesRow: missingCommentV2,
 		IDs:    v2CommentIDs(),
 		Reread: (*server).rereadComment,
 		Refusals: documentRefusals(

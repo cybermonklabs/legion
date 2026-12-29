@@ -47,7 +47,7 @@ func (h *Routes) Edit(w http.ResponseWriter, r *http.Request) {
 
 // EditV2 rewords an ask or hands it on, on /api/v2.
 func (h *Routes) EditV2(w http.ResponseWriter, r *http.Request, input EditAskV2Input) {
-	id, ok := h.heldAsk(w, r)
+	id, ok := h.readableAsk(w, r)
 	if !ok {
 		return
 	}
@@ -109,6 +109,9 @@ func (h *Routes) reword(w http.ResponseWriter, r *http.Request, input EditAskInp
 			return asks.Ask{}, false
 		}
 		editor.AsPerson = &person
+	}
+	if !h.mayRead(w, r) {
+		return asks.Ask{}, false
 	}
 	reworded, err := h.Asks.Reword(r.Context(), id, edit, editor, read)
 	if err != nil {
@@ -179,6 +182,9 @@ func (h *Routes) handTo(w http.ResponseWriter, r *http.Request, person model.Act
 	login, err := h.Kit.MayBeAsked(r.Context(), named, func() (string, error) { return h.Asks.Reads.ProjectUnchecked(r.Context(), id) })
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
+		return false
+	}
+	if !h.mayRead(w, r) {
 		return false
 	}
 	written, err := h.Asks.HandTo(r.Context(), id, login, person, read)

@@ -31,7 +31,7 @@ var routePatchAsksId = declareRow(func(s *server) routeRow {
 		Body:        requestBody{Kind: bodyJSON, Type: askroutes.EditAskV2Input{}},
 		Shape:       routeShape{Status: http.StatusOK, Response: displaymodel.AskWriteV2{}},
 		Authorities: []authorityRule{askAskedOfAuthority},
-		Scope:       scopeProject, ProjectOf: projectPathAsk,
+		Scope:       scopeProject, ProjectOf: projectPathAsk, HidesRow: missingAskV2,
 		WritesContent: true,
 		IDs:           v2AskIDs(),
 		Refusals: documentRefusals(

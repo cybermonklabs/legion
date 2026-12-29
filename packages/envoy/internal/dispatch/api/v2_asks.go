@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -52,6 +53,8 @@ var (
 const askRowText = "The ask's own fields at top level, ref (its dispatch:// address, " +
 	"\"\" for an ask no address names); include=thread adds its thread and include=mark (the person scope) the " +
 	"caller's mark on it."
+
+func missingAskV2(id string) error { return askroutes.NoAsk(id) }
 
 func v2AskIDs() *idRoute { return &idRoute{Kind: "ask", NotFound: apicode.AskNotFound} }
 
