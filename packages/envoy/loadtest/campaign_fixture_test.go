@@ -727,7 +727,9 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Ti
 			write(shapeGraphsWarmFile, map[string]any{"walkable_at": j.createdAt.Add(20 * time.Minute), "seconds_from_start": 1200, "graphs": []any{}})
 		default:
 			write(shapeGraphsWarmFile, map[string]any{"walkable_at": j.createdAt.Add(20 * time.Minute), "seconds_from_start": 1200, "graphs": []any{}})
-			write(judgeInputFile, map[string]any{})
+			if j.outcome != "input-after-mark" || j.fetchedOnce {
+				write(judgeInputFile, map[string]any{})
+			}
 		}
 		if argAfter(a, "--run-kind") != string(shapeKindControl) {
 			write(campaignPrewarmRateFile, map[string]any{"rate_bytes_per_s": testStepOneRate})
@@ -748,6 +750,10 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Ti
 				"servers": size(cmp.Or(argAfter(a, "--sql-proxy-cpu"), "12")), "driver": size(cmp.Or(argAfter(a, "--driver-sql-proxy-cpu"), "16"))}
 		}
 		write(campaignMeasuredFile, rec)
+		if j.outcome == "input-after-mark" && !j.fetchedOnce {
+			j.fetchedOnce = true
+			return errors.New("the file " + judgeInputFile + " lacks a chunk")
+		}
 		if !j.ended || j.outcome == "ends-paused" || strings.HasSuffix(j.outcome, "ends-after-measured") {
 			return nil
 		}
@@ -782,23 +788,24 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Ti
 }
 
 type fakeCampaignJob struct {
-	args       []string
-	role       string
-	shape      string
-	kind       shapeRunKind
-	outcome    string
-	reads      int
-	createdAt  time.Time
-	snapshot   time.Time
-	copy       string
-	ended      bool
-	endedAt    time.Time
-	pausedAt   time.Time
-	resumed    bool
-	swapAsked  bool
-	swapAnswer string
-	swapPolls  int
-	swapEnded  string
+	args        []string
+	role        string
+	shape       string
+	kind        shapeRunKind
+	outcome     string
+	reads       int
+	createdAt   time.Time
+	snapshot    time.Time
+	copy        string
+	ended       bool
+	endedAt     time.Time
+	pausedAt    time.Time
+	resumed     bool
+	swapAsked   bool
+	swapAnswer  string
+	swapPolls   int
+	swapEnded   string
+	fetchedOnce bool
 }
 
 func (j *fakeCampaignJob) claim() (float64, int) {

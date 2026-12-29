@@ -1,11 +1,16 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/token"
+	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -170,6 +175,100 @@ func TestTheSweepReadingReadsTheLineTheServersSweepLogs(t *testing.T) {
 	for _, keys := range logged["Error"] {
 		if !slices.Equal(keys, []string{"error"}) {
 			t.Errorf("%s logs a failed pass %q with %v, want its error alone", path, compactionSweepMessage, keys)
+		}
+	}
+}
+
+func gzipMembers(t *testing.T, texts ...string) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	for _, text := range texts {
+		w := gzip.NewWriter(&b)
+		if _, err := w.Write([]byte(text)); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return b.Bytes()
+}
+
+func TestEachReaderOfAPodLogReadsItsMembersWholeAndRefusesACutOne(t *testing.T) {
+	t.Parallel()
+	const log = finalLogPrefix + "dispatch-a" + finalLogSuffix
+	requests := strings.Join(searchAnswers(winStart.Add(time.Minute), 4, markMeaningTimeout), "\n") + "\n"
+	others := strings.Join([]string{
+		strings.TrimSpace(sentBatchLine(4990, 5100, 850, 5100)),
+		`time=2026-12-01T12:02:00Z level=INFO msg="dispatch: document compaction sweep" candidates=5 compacted=3 rows_deleted=40 left_to_queue=1 forgotten=1`,
+		`time=2026-12-01T12:02:10Z level=INFO msg="dispatch: index upkeep started" table=public.meaning_vectors_p_acme statement=rebuild index=i busy_cores=2`,
+		`time=2026-12-01T12:02:30Z level=INFO msg="dispatch: committed a searchable write" kind=issue id=LGA-1 committed_at=2026-12-01T12:02:30Z`,
+		`time=2026-12-01T12:02:31Z level=INFO msg="dispatch: live delivery unstamped" total=7`,
+		`time=2026-12-01T12:02:40Z level=INFO msg="dispatch: final metrics envoy_dispatch_outbox_oldest_unsent_seconds 3"`,
+		`time=2026-12-01T12:02:41Z level=INFO msg="dispatch: final metrics end" lines=1 complete=true`,
+		`time=2026-12-01T12:02:42Z level=INFO msg="dispatch: roles" roles=all shared=32 rooms=4 connections=87`,
+	}, "\n") + "\n"
+	window := reportWindow{From: winStart, To: winStart.Add(time.Hour)}
+	type reading struct {
+		values []any
+		err    error
+	}
+	readings := func(t *testing.T, content []byte) map[string]reading {
+		t.Helper()
+		dir := t.TempDir()
+		path := filepath.Join(dir, log)
+		if err := os.WriteFile(path, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		writeJudgeStepJSON(t, dir, judgeProcessesFile, judgeProcessRecord{Address: "10.0.0.1:8080", Pod: "dispatch-a", FinalLog: log})
+		requests, sweep, batches, requestsErr := readStepPodLogs(dir, window)
+		procs, procsErr := readEnvoyProcesses(dir)
+		connections, sizes, found, bootErr := readRolesBootLine(path)
+		search, searchErr := readStepFamilyLines(dir, familySearch)
+		kept, keptErr := keepLines(dir, []keptPeriod{{Name: "hour", From: window.From, To: window.To, Logs: finalLogPrefix, GapAfterS: 60}}, filepath.Join(dir, keptLinesGzFile))
+		upkeep, upkeepErr := summarizeUpkeep([]string{path})
+		return map[string]reading{
+			"judge-input's lines":         {[]any{requests, sweep, batches}, requestsErr},
+			"judge-input's final metrics": {[]any{procs}, procsErr},
+			"the sizing's boot line":      {[]any{connections, sizes, found}, bootErr},
+			"prewarm-report":              {[]any{search}, searchErr},
+			"kept-lines":                  {[]any{kept}, keptErr},
+			"upkeep-lines":                {[]any{upkeep}, upkeepErr},
+		}
+	}
+
+	plain := readings(t, []byte(requests+others))
+	if procs := plain["judge-input's final metrics"].values[0].([]dispatchProcess); len(procs) != 1 || procs[0].Final == nil || !procs[0].Final.Complete || procs[0].Unstamped != 7 {
+		t.Fatalf("the plain log's final metrics are %+v, want them complete with 7 unstamped", procs)
+	}
+	if search := plain["prewarm-report"].values[0].([]requestLine); len(search) != 4 {
+		t.Fatalf("the plain log gives %d search lines, want 4", len(search))
+	}
+	for name, content := range map[string][]byte{"one member": gzipMembers(t, requests+others), "two members": gzipMembers(t, requests, others)} {
+		got := readings(t, content)
+		for reader, want := range plain {
+			if want.err != nil || !reflect.DeepEqual(got[reader], want) {
+				t.Errorf("of a log in %s, %s reads %+v, want the plain log's %+v", name, reader, got[reader], want)
+			}
+		}
+	}
+
+	whole := gzipMembers(t, requests, others)
+	first := len(gzipMembers(t, requests))
+	for name, content := range map[string][]byte{
+		"its last member's middle": whole[:(first+len(whole))/2],
+		"its last member's end":    whole[:len(whole)-1],
+		"its last member's head":   whole[:first+5],
+		"its first member's head":  whole[:5],
+	} {
+		for reader, got := range readings(t, content) {
+			// It reads no further than its line.
+			if found := got.values[len(got.values)-1]; reader == "the sizing's boot line" && found == true {
+				continue
+			}
+			if !errors.Is(got.err, io.ErrUnexpectedEOF) || !strings.Contains(got.err.Error(), log) {
+				t.Errorf("of a log cut at %s, %s gave the error %v, want one that names the log and its unexpected end", name, reader, got.err)
+			}
 		}
 	}
 }

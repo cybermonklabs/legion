@@ -1521,14 +1521,13 @@ run_requests() {
     esac
   done >"$dir/docs.jsonl" || die "$CMD: reading the requests of the run's manifests failed (above)"
   # The listener is rendered at no replica and started as one; derive starts neither it nor Dispatch.
-  # Autopilot raises a pod of less to 500m and 512Mi (its autopilot.gke.io/resource-adjustment annotation),
-  # and gives run-job's pod, which names no ephemeral storage, 1Gi.
+  # Autopilot raises a pod of less to 500m and 512Mi (its autopilot.gke.io/resource-adjustment annotation).
   # shellcheck disable=SC2016 # jq's variables
-  jq -cs --arg servers "$servers" --arg jc "$RUNJOB_CPU_REQUEST" --arg jm "$RUNJOB_MEM_REQUEST" '
+  jq -cs --arg servers "$servers" --arg jc "$RUNJOB_CPU_REQUEST" --arg jm "$RUNJOB_MEM_REQUEST" --arg je "$RUNJOB_EPHEMERAL" '
     def raised: .cpu = ([.cpu, 0.5] | max) | .memory = ([.memory, 536870912] | max);
     def sum(f): map(f) | add // 0;
     ($servers == "servers") as $up
-    | {cpu: ($jc | rtrimstr("m") | tonumber / 1000), memory: ($jm | rtrimstr("Mi") | tonumber * 1048576), ephemeral: 1073741824} as $job
+    | {cpu: ($jc | rtrimstr("m") | tonumber / 1000), memory: ($jm | rtrimstr("Mi") | tonumber * 1048576), ephemeral: ($je | rtrimstr("Gi") | tonumber * 1073741824)} as $job
     | [.[] | select(.kind != "Service") | raised
         | if .manifest == "listener" then .replicas = (if $up then 1 else 0 end) elif .manifest == "dispatch" and ($up | not) then .replicas = 0 else . end] as $work
     | [$work[] | select($up and .manifest == "dispatch")] as $rolled

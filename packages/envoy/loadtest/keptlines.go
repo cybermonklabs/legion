@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -126,7 +125,7 @@ type keptLinesRecord struct {
 	ByPeriod          map[string]int   `json:"by_period"`
 }
 
-var openKeptLog = func(path string) (io.ReadCloser, error) { return os.Open(path) }
+var openKeptLog = openStepLog
 
 type keptLog struct {
 	path        string
@@ -215,7 +214,10 @@ func (l *keptLog) scan(periods []keptPeriod, keep func(period int, at time.Time,
 			}
 		}
 	}
-	return sc.Err()
+	if err := sc.Err(); err != nil {
+		return fmt.Errorf("%s: %w", l.path, err)
+	}
+	return nil
 }
 
 func keptFieldsOf(f map[string]string) (map[string]string, bool) {

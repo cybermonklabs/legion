@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -129,7 +128,7 @@ func summarizeUpkeep(logs []string) (upkeepSummary, error) {
 	for _, path := range logs {
 		pod := upkeepPodOf(path)
 		s.Pods = addPod(s.Pods, pod)
-		f, err := os.Open(path)
+		f, err := openStepLog(path)
 		if err != nil {
 			return s, err
 		}

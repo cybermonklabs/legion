@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -518,7 +517,7 @@ func readStepFamilyLines(step string, family routeFamily) ([]requestLine, error)
 	}
 	var out []requestLine
 	for _, path := range logs {
-		f, err := os.Open(path)
+		f, err := openStepLog(path)
 		if err != nil {
 			return nil, err
 		}

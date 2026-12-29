@@ -592,7 +592,7 @@ func readEnvoyProcesses(step string) ([]dispatchProcess, error) {
 		unstamped := r.Unstamped
 		if r.FinalLog != "" {
 			logPath := filepath.Join(step, r.FinalLog)
-			lf, oerr := os.Open(logPath)
+			lf, oerr := openStepLog(logPath)
 			if oerr != nil {
 				return nil, fmt.Errorf("the final metrics log of the process at %s: %w", r.Address, oerr)
 			}

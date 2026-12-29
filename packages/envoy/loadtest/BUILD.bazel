@@ -337,6 +337,7 @@ go_library(
         "sql_proxy.go",
         "sse.go",
         "standins.go",
+        "step_log.go",
         "stepcheck.go",
         "stub_request_lines.go",
         "stubbroker.go",
@@ -1859,6 +1860,7 @@ go_test(
 # gazelle:exclude campaign_degraded_test.go
 # gazelle:exclude campaign_fixture_test.go
 # gazelle:exclude campaign_clones_test.go
+# gazelle:exclude campaign_order_test.go
 # gazelle:exclude campaign_load_test.go
 # gazelle:exclude campaign_marked_recall_test.go
 # gazelle:exclude campaign_plan_test.go
@@ -2075,6 +2077,7 @@ go_test(
         "campaign_clones_test.go",
         "campaign_fixture_test.go",
         "campaign_marked_recall_test.go",
+        "campaign_order_test.go",
         "campaign_records_fixture_test.go",
         "campaign_store_flow_test.go",
         "campaign_store_test.go",

@@ -386,7 +386,7 @@ func readRoleBootLines(role *sizingRoleReading, step string, pods []layoutPod) e
 }
 
 func readRolesBootLine(path string) (connections int, sizes map[string]int, found bool, err error) {
-	f, err := os.Open(path)
+	f, err := openStepLog(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, nil, false, nil
 	} else if err != nil {
@@ -423,7 +423,10 @@ func readRolesBootLine(path string) (connections int, sizes map[string]int, foun
 		}
 		return connections, sizes, true, nil
 	}
-	return 0, nil, false, sc.Err()
+	if err := sc.Err(); err != nil {
+		return 0, nil, false, fmt.Errorf("%s: %w", path, err)
+	}
+	return 0, nil, false, nil
 }
 
 type reportSizing struct {

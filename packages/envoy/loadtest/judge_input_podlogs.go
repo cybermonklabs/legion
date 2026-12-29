@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -47,7 +46,7 @@ func readStepPodLogs(step string, window reportWindow) (*requestLines, *compacti
 	}
 	var unread string
 	for _, path := range logs {
-		f, err := os.Open(path)
+		f, err := openStepLog(path)
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("the Dispatch pods' logs: %w", err)
 		}

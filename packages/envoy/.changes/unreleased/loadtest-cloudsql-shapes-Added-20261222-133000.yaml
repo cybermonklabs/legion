@@ -244,6 +244,14 @@ body: |-
   The copy of a seed ends at the seed's newest event and not at its manifest's snapshot, the GitHub stand-in titles each pull
   request with the issue its head row holds, and `loadgen pr-heads` gives each issue of a seed its head's repository, so a
   Dispatch that reads the pull requests keeps their issues.
+  Each step keeps the Dispatch pods' logs compressed, and starts the follow of a log again, from its last line, where it falls silent
+  while its pod logs on.
+  `loadgen campaign -first-alone SHAPE` holds every other run until `-first-passed`, a case waits for a judged run of each of its
+  shapes, a ladder tier that passes gets its second run, and a dry run takes its restart steps even where the search limit is missed.
+  The copy's hub and listener have production's CPU, memory and `GOMEMLIMIT`, and the watch of a run's deleted pods asks the API
+  itself, since `kubectl get` takes no resource version.
+  A long step of `cluster.sh` in a pod runs apart from the `kubectl exec` that starts it and records its own exit status, since
+  that exec ends with 0 where its connection drops; a lost connection leads to another look and stops nothing.
 time: 2026-12-22T13:30:00Z
 custom:
   Issue: INFRA-9502

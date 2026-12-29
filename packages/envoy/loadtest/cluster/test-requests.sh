@@ -25,7 +25,7 @@ def pod(spec):
     for c in spec["containers"] + spec.get("initContainers", []):
         asks = c["resources"]["requests"]
         for line in out:
-            out[line] += quantity(asks.get(line.removeprefix("requests."), "1Gi" if c["name"] == "cluster" else None))
+            out[line] += quantity(asks[line.removeprefix("requests.")])
     out["requests.cpu"], out["requests.memory"] = max(out["requests.cpu"], 0.5), max(out["requests.memory"], 512 * 1024**2)
     return out
 
