@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/testpool"
 )
@@ -397,7 +398,7 @@ func TestAPathThatCannotBeToldRefusesUntilItCanBeRead(t *testing.T) {
 				t.Fatalf("Read = %+v, want an error", state)
 			}
 			there := change("example-program", 1, Legacy, Native)
-			there.After = newLink()
+			there.After = logindb.NewID()
 			for _, r := range []ChangeRequest{there, forANewLink("example-program", Legacy, there.After)} {
 				if changed, refused, err := s.Change(t.Context(), offered, r); err == nil {
 					t.Fatalf("Change(%+v) = %+v, refused %+v; want an error", r, changed, refused)
