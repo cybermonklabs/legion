@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -184,6 +185,128 @@ func TestFailedTargetsUsesTheSetupInventoryForTheWholeJobLayout(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestTheStagingReadTakesTheSingleJobBesideOtherJobs: a run of the one-job workflow can list other
+// jobs beside its configured single job, such as a job that builds nothing and only reports. The
+// read takes the single job by its configured name, so the single job's failure reads as in a run of
+// that job alone: a failed test from the build-event artifact, beside a passed job (1) or a skipped
+// one (2), or a setup failure with no artifact (3). A failed job beside a passed single job has no
+// evidence the bot reads, even when it failed in a step that the setup inventory names: the evidence
+// is missing, and the group splits (4).
+func TestTheStagingReadTakesTheSingleJobBesideOtherJobs(t *testing.T) {
+	t.Parallel()
+	const beside = "report"
+	const counts = `{"vmstat":{"before":4,"after":4},"cgroup":{"before":null,"after":null},"control":"ran"}`
+	zipped := stagingZip(t, "bep.json", []byte(oneJobTestBEP), stagingZipMember{"oom-kills.json", []byte(counts)})
+	step := func(name, conclusion string) map[string]any {
+		return map[string]any{"name": name, "status": "completed", "conclusion": conclusion}
+	}
+	job := func(name string, checkRun int, conclusion string, steps ...map[string]any) map[string]any {
+		return map[string]any{"name": name, "head_sha": head, "status": "completed", "conclusion": conclusion,
+			"check_run_url": fmt.Sprintf("https://api.github.com/repos/%s/check-runs/%d", repo, checkRun), "steps": steps}
+	}
+	single := stagingNames.SingleJob
+	testFailed := job(single, 502, "failure", step("Set up job", "success"), step(stagingNames.BuildStep, "failure"),
+		step("Run actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a", "success"))
+	setupFailed := job(single, 502, "failure", step("Set up job", "success"), step("Run ./.github/actions/setup-bazel", "failure"),
+		step(stagingNames.BuildStep, "skipped"))
+	passed := job(single, 502, "success", step("Set up job", "success"), step(stagingNames.BuildStep, "success"))
+	besideRan := func(conclusion string) map[string]any {
+		return job(beside, 503, conclusion, step("Set up job", "success"), step("Send the test report", conclusion))
+	}
+	besideSetupFailed := job(beside, 503, "failure", step("Set up job", "failure"), step("Send the test report", "skipped"))
+	read := func(t *testing.T, jobs []map[string]any, bep bool) ([]mergebot.RunJob, mergebot.RunFailures) {
+		t.Helper()
+		reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/repos/" + repo + "/actions/runs/100":
+				_, _ = fmt.Fprint(w, `{"id":100,"run_attempt":1}`)
+			case "/repos/" + repo + "/actions/runs/100/attempts/1/jobs":
+				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(jobs), "jobs": jobs})
+			case "/repos/" + repo + "/actions/runs/100/artifacts":
+				if !bep {
+					_, _ = fmt.Fprint(w, `{"total_count":0,"artifacts":[]}`)
+					return
+				}
+				_, _ = fmt.Fprintf(w, `{"total_count":1,"artifacts":[{"id":1,"name":"bazel-bep","size_in_bytes":%d,"digest":"sha256:%x"}]}`, len(zipped), sha256.Sum256(zipped))
+			case "/repos/" + repo + "/actions/artifacts/1/zip":
+				w.Header().Set("Location", githubtest.URL(r, "/storage/1"))
+				w.WriteHeader(http.StatusFound)
+			case "/storage/1":
+				_, _ = w.Write(zipped)
+			default:
+				githubtest.Unexpected(t, w, r)
+			}
+		})
+		staging := reads.ForStaging(nil)
+		listed, err := staging.RunJobs(t.Context(), repo, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		failures, err := staging.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 100, Attempt: 1, Completed: true, Conclusion: "failure"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return listed, failures
+	}
+	changes := []mergebot.MemberChange{{Number: 2, Files: []string{"pkg/source.go"}}}
+	for _, tc := range []struct {
+		name           string
+		single, beside map[string]any
+		bep, setup     bool
+	}{
+		{name: "1 a test failure beside a passed job", single: testFailed, beside: besideRan("success"), bep: true},
+		{name: "2 a test failure beside a skipped job", single: testFailed, beside: besideRan("skipped"), bep: true},
+		{name: "3 a setup failure beside a passed job", single: setupFailed, beside: besideRan("success"), setup: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			aloneJobs, aloneFailures := read(t, []map[string]any{tc.single}, tc.bep)
+			jobs, failures := read(t, []map[string]any{tc.single, tc.beside}, tc.bep)
+			if len(jobs) != 2 || !reflect.DeepEqual(jobs[0], aloneJobs[0]) || jobs[1].FailedInGroupsStep || jobs[1].FailedInSetupStep {
+				t.Fatalf("the run's jobs read %+v; want the single job read as alone (%+v) and the job beside it in no groups or setup step", jobs, aloneJobs)
+			}
+			if !reflect.DeepEqual(failures, aloneFailures) {
+				t.Fatalf("the run's failures are %+v; the single job's run alone gives %+v", failures, aloneFailures)
+			}
+			cause := failures.StagingCause(changes, nil)
+			if tc.setup {
+				if len(failures.Jobs) != 1 || !failures.Jobs[0].SetupOnly || !jobs[0].FailedInSetupStep || !cause.Cancelled {
+					t.Fatalf("failures %+v, jobs %+v, cause %+v; want the single job's setup-only failure", failures, jobs, cause)
+				}
+				return
+			}
+			if len(failures.Jobs) != 1 || failures.Jobs[0].Name != single || failures.Jobs[0].Evidence.File == nil ||
+				len(cause.Targets) != 1 || cause.Targets[0].Label != "//pkg:x_test" {
+				t.Fatalf("failures %+v, cause %+v; want the single job's build-event evidence naming //pkg:x_test", failures, cause)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name   string
+		beside map[string]any
+		bep    bool
+	}{
+		{name: "4 a passed single job beside a job that failed in its work", beside: besideRan("failure"), bep: true},
+		{name: "4 a passed single job beside a job that failed in setup", beside: besideSetupFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			jobs, failures := read(t, []map[string]any{passed, tc.beside}, tc.bep)
+			if len(jobs) != 2 || jobs[1].FailedInGroupsStep || jobs[1].FailedInSetupStep {
+				t.Fatalf("the run's jobs read %+v; want the job beside the single job in no groups or setup step", jobs)
+			}
+			if len(failures.Jobs) != 1 || failures.Jobs[0].Name != beside || failures.Jobs[0].SetupOnly || failures.Jobs[0].Evidence.Present() {
+				t.Fatalf("failures %+v; want the job beside the single job as one failure with no evidence", failures)
+			}
+			cause := failures.StagingCause(changes, nil)
+			if verdict, named := cause.Verdict(); verdict != mergebot.CauseSplits || len(named) != 0 || cause.Cancelled ||
+				!strings.Contains(cause.Unknown, "wrote no failed-target file") {
+				t.Fatalf("cause %+v gives %s naming %v; want a split for missing evidence", cause, verdict, named)
+			}
+		})
 	}
 }
 

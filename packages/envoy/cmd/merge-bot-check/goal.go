@@ -544,7 +544,7 @@ func goalRunVerdict(e runEvidence, actions mergebot.StagingConfig) (string, bool
 	}
 	name, single := runVerdictJob(e.Jobs, actions)
 	if name == "" {
-		return "", false, fmt.Errorf("run %d does not have %q as its sole job (it is missing or not the only job), or a %q verdict job", e.Run.ID, actions.SingleJob, actions.VerdictJob)
+		return "", false, fmt.Errorf("run %d does not list the configured job %q exactly once, and has no %q verdict job", e.Run.ID, actions.SingleJob, actions.VerdictJob)
 	}
 	seen := make(map[string]bool, len(e.Jobs))
 	for _, j := range e.Jobs {
@@ -562,22 +562,50 @@ func goalRunVerdict(e runEvidence, actions mergebot.StagingConfig) (string, bool
 	return name, single, nil
 }
 
-func knownFailedCI(e runEvidence, actions mergebot.StagingConfig) bool {
-	_, single, err := goalRunVerdict(e, actions)
-	if err != nil || !single || e.Run.Status != "completed" || !cievidence.Conclusion(e.Run.Conclusion).IsExactFailure() {
-		return false
-	}
-	j := e.Jobs[0]
-	return j.ID > 0 && j.Status == "completed" && cievidence.Conclusion(j.Conclusion).IsExactFailure()
+// singleJobOf returns the job named name, the single job of a one-job run that goalRunVerdict read.
+func singleJobOf(jobs []job, name string) job {
+	return jobs[slices.IndexFunc(jobs, func(j job) bool { return j.Name == name })]
 }
 
+// knownFailedCI reports whether e is a completed one-job run that the bot reads as red: its single
+// job failed exactly, or a job beside it failed, timed out or was cancelled
+// (mergebot.StagingConfig.JudgeRun).
+func knownFailedCI(e runEvidence, actions mergebot.StagingConfig) bool {
+	name, single, err := goalRunVerdict(e, actions)
+	run := cievidence.Conclusion(e.Run.Conclusion)
+	if err != nil || !single || e.Run.Status != "completed" || !run.Ended() || run.Class() == cievidence.ClassPass {
+		return false
+	}
+	ci := singleJobOf(e.Jobs, name)
+	if ci.ID <= 0 || ci.Status != "completed" {
+		return false
+	}
+	if cievidence.Conclusion(ci.Conclusion).IsExactFailure() {
+		return run.IsExactFailure()
+	}
+	return slices.ContainsFunc(e.Jobs, func(j job) bool {
+		class := cievidence.Conclusion(j.Conclusion).Class()
+		return j.Name != name && j.ID > 0 && j.Status == "completed" && j.Conclusion != "" &&
+			(actions.ExemptJob == "" || j.Name != actions.ExemptJob) && class != cievidence.ClassPass && class != cievidence.ClassNoResult
+	})
+}
+
+// failedMainCacheArtifacts names the build-event artifacts of the failed jobs of main's run: the
+// run's one artifact for the job named name, when the run lists that job once, or one artifact for
+// each failed leg named "name (leg)". Other jobs build nothing.
 func failedMainCacheArtifacts(jobs []job, name string) []string {
+	named := 0
+	for _, j := range jobs {
+		if j.Name == name {
+			named++
+		}
+	}
 	var artifacts []string
 	for _, j := range jobs {
 		if j.ID <= 0 || j.Status != "completed" || !cievidence.Conclusion(j.Conclusion).IsExactFailure() {
 			continue
 		}
-		if len(jobs) == 1 && j.Name == name {
+		if named == 1 && j.Name == name {
 			return []string{runner.BazelBEPArtifact}
 		}
 		partName, matches := strings.CutPrefix(j.Name, name+" (")
@@ -637,12 +665,18 @@ func (c *apiClient) mainBazelContext(ctx context.Context, repo, workflow, name s
 	return nil, nil
 }
 
-func goalCIFailure(e runEvidence, buildStep string) (bool, error) {
-	j := e.Jobs[0]
+// goalCIFailure reports whether the single job named single of the one-job run e failed its test
+// work. The run's conclusion must be the job's, or, for a passed job, the exact conclusion of
+// another completed job of the run, which explains it.
+func goalCIFailure(e runEvidence, single, buildStep string) (bool, error) {
+	j := singleJobOf(e.Jobs, single)
 	if j.ID <= 0 || j.Status != "completed" || j.Conclusion == "" {
 		return false, fmt.Errorf("job %s is not completed with a readable ID and conclusion", j.Name)
 	}
-	if e.Run.Conclusion != j.Conclusion {
+	explained := cievidence.Conclusion(j.Conclusion).Class() == cievidence.ClassPass && slices.ContainsFunc(e.Jobs, func(other job) bool {
+		return other.Name != j.Name && other.ID > 0 && other.Status == "completed" && other.Conclusion == e.Run.Conclusion
+	})
+	if e.Run.Conclusion != j.Conclusion && !explained {
 		return false, fmt.Errorf("job %s concluded %s but its run concluded %q", j.Name, j.Conclusion, e.Run.Conclusion)
 	}
 	switch {
@@ -744,7 +778,7 @@ func (c *apiClient) evidence(ctx context.Context, repo string, run int64, action
 	}
 	e.FailedTargets = map[string]*mergebot.FailedTargetsFile{}
 	if single {
-		failed, err := goalCIFailure(e, actions.BuildStep)
+		failed, err := goalCIFailure(e, verdict, actions.BuildStep)
 		if err != nil {
 			return e, fmt.Errorf("evidence run %d: %w", run, err)
 		}
@@ -753,7 +787,7 @@ func (c *apiClient) evidence(ctx context.Context, repo string, run int64, action
 			if err != nil {
 				return e, fmt.Errorf("evidence run %d job %s: %w", run, verdict, err)
 			}
-			e.FailedTargets[strconv.FormatInt(e.Jobs[0].ID, 10)] = file
+			e.FailedTargets[strconv.FormatInt(singleJobOf(e.Jobs, verdict).ID, 10)] = file
 			if e.Run.Event == "push" && stagingRef.MatchString(e.Run.HeadBranch) && !e.Run.CreatedAt.IsZero() {
 				e.MainCI, err = c.mainBazelContext(ctx, repo, mainCacheWorkflow, mainCacheJob, e.Run, file.Targets)
 				if err != nil {

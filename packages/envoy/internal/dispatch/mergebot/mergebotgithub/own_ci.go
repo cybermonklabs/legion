@@ -90,7 +90,8 @@ func (k *ownCIKept) keep(key ownCIKey, fact ownCIRunRead) {
 // job, every job of that attempt at head is completed and skipped, and none is the configured job.
 // If every run was skipped this way, the newest gives no_ci_job. The first other run decides the
 // fact, and an older run never counts in place of it. Its latest completed attempt and configured
-// job must agree on the result.
+// job must agree on the result (ciJobAgrees): another job of the run, such as one that only sends a
+// report, can explain a run that did not pass beside a configured job that passed.
 //
 // A failed job is a stop at the limit only where every fact holds, each read from that run:
 //
@@ -211,6 +212,23 @@ func draftSkippedRun(run delivery.FetchedRun, jobs []delivery.FetchedJob, job st
 	})
 }
 
+// ciJobAgrees reports whether the run's conclusion agrees with its completed ci job's. A failed ci
+// job agrees only with the same conclusion. A passed ci job agrees with a passed run, and with a run
+// that did not pass when another completed job of the same attempt at the same head has exactly the
+// run's conclusion: that job explains the run.
+func ciJobAgrees(run delivery.FetchedRun, ci delivery.FetchedJob, jobs []delivery.FetchedJob) bool {
+	if *ci.Conclusion == *run.Conclusion {
+		return true
+	}
+	if cievidence.Conclusion(*ci.Conclusion) != cievidence.ConclusionSuccess {
+		return false
+	}
+	return slices.ContainsFunc(jobs, func(j delivery.FetchedJob) bool {
+		return j.Name != ci.Name && j.RunAttempt == *run.RunAttempt && j.HeadSHA == run.HeadSHA &&
+			j.Status == "completed" && j.Conclusion != nil && *j.Conclusion == *run.Conclusion
+	})
+}
+
 func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.FetchedRun, jobs []delivery.FetchedJob, number int, head, baseRef string) (mergebot.OwnCI, error) {
 	attempt := *run.RunAttempt
 	fact := func(state mergebot.OwnCIState, why string) mergebot.OwnCI { return r.ownCIFact(state, run.RunID, why) }
@@ -225,7 +243,7 @@ func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.F
 		return fact(mergebot.OwnCINotPassed, "no_ci_job"), nil
 	case len(ci) > 1 || ci[0].RunAttempt != attempt || ci[0].HeadSHA != head:
 		return fact(mergebot.OwnCIUnread, "jobs_of_other_attempt"), errors.New("the attempt does not have one matching job of that attempt at the head")
-	case ci[0].Status != "completed" || ci[0].Conclusion == nil || *ci[0].Conclusion != *run.Conclusion:
+	case ci[0].Status != "completed" || ci[0].Conclusion == nil || !ciJobAgrees(run, ci[0], jobs):
 		return fact(mergebot.OwnCIUnread, "job_conclusion"), errors.New("the run and its matching job have no matching completed result")
 	}
 	job := ci[0]

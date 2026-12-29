@@ -488,8 +488,12 @@ const oneJobFailureHead = "90d9faa641dc8bfcc06b3d80a61106bd11ebc583"
 
 func oneJobFailedTestServer(t *testing.T) *httptest.Server {
 	t.Helper()
+	return oneJobFailedTestServerListing(t, `{"total_count":1,"jobs":[{"id":157289092452,"name":"ci","status":"completed","conclusion":"failure","steps":[{"name":"Build and test","number":6,"status":"completed","conclusion":"failure"}]}]}`)
+}
+
+func oneJobFailedTestServerListing(t *testing.T, jobs string) *httptest.Server {
+	t.Helper()
 	const artifactID = "17501867181"
-	const jobs = `{"total_count":1,"jobs":[{"id":157289092452,"name":"ci","status":"completed","conclusion":"failure","steps":[{"name":"Build and test","number":6,"status":"completed","conclusion":"failure"}]}]}`
 	const artifacts = `{"total_count":1,"artifacts":[{"id":17501867181,"name":"bazel-bep","size_in_bytes":4232955,"expired":false,"workflow_run":{"id":50950708441,"head_sha":"90d9faa641dc8bfcc06b3d80a61106bd11ebc583"}}]}`
 	return oneJobEvidenceServer(t, "50950708441", oneJobFailureHead, artifactID, jobs, artifacts,
 		[2]string{"bep.json", oneJobFailedTestBEP},
@@ -498,18 +502,116 @@ func oneJobFailedTestServer(t *testing.T) *httptest.Server {
 	)
 }
 
-func TestStagingReadsCompletedOneJobBazelEvidence(t *testing.T) {
-	server := oneJobFailedTestServer(t)
-	defer server.Close()
-	c := &apiClient{http: server.Client(), github: server.URL}
-	o := options{repo: "cybermonklabs/legion", run: oneJobFailureRun, sha: oneJobFailureHead, actions: fixtureActions(t)}
-	var evidence stagingRecord
-	if err := collectStaging(t.Context(), c, o, &evidence); err != nil {
-		t.Fatal(err)
+// TestGoalReadsTheSingleJobBesideOtherJobs: a run of the one-job workflow can list other jobs beside
+// its configured single job. The goal check reads the single job by name: its failed test is the
+// run's evidence beside a passed or skipped job, and a landing on a run whose single job passed
+// beside a failed job is a landing despite a failed run.
+func TestGoalReadsTheSingleJobBesideOtherJobs(t *testing.T) {
+	const label = "//tools/tagged-tests:ci_acceptance_failure"
+	const failedCI = `{"id":157289092452,"name":"ci","status":"completed","conclusion":"failure","steps":[{"name":"Build and test","number":6,"status":"completed","conclusion":"failure"}]}`
+	const passedCI = `{"id":157289092452,"name":"ci","status":"completed","conclusion":"success","steps":[{"name":"Build and test","number":6,"status":"completed","conclusion":"success"}]}`
+	report := func(conclusion string) string {
+		return fmt.Sprintf(`{"id":157289092453,"name":"report","status":"completed","conclusion":%q,"steps":[]}`, conclusion)
 	}
-	out := checkStaging(&evidence, o)
-	if len(out.unknown) != 0 || !strings.Contains(strings.Join(out.failures, "\n"), "required job ci (157289092452) completed with failure") {
-		t.Fatalf("failures = %q, unknown = %q; want a failed ci job with readable cache evidence", out.failures, out.unknown)
+	listing := func(jobs ...string) string {
+		return fmt.Sprintf(`{"total_count":%d,"jobs":[%s]}`, len(jobs), strings.Join(jobs, ","))
+	}
+	for _, tc := range []struct {
+		name, jobs string
+		target     bool
+		// ended, when set, is the conclusion of the run and of its job report, in place of the
+		// served failure.
+		ended string
+		clean bool
+	}{
+		{name: "a failed test beside a passed job", jobs: listing(report("success"), failedCI), target: true},
+		{name: "a failed test beside a skipped job", jobs: listing(failedCI, report("skipped")), target: true},
+		{name: "a passed single job beside a failed job", jobs: listing(passedCI, report("failure"))},
+		{name: "a passed single job beside a cancelled job", jobs: listing(passedCI, report("failure")), ended: "cancelled"},
+		{name: "a passed single job beside a timed-out job", jobs: listing(passedCI, report("failure")), ended: "timed_out"},
+		{name: "a passed single job beside a passed job", jobs: listing(passedCI, report("failure")), ended: "success", clean: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := oneJobFailedTestServerListing(t, tc.jobs)
+			defer server.Close()
+			c := &apiClient{http: server.Client(), github: server.URL}
+			e, err := c.evidence(t.Context(), "cybermonklabs/legion", oneJobFailureRun, *fixtureActions(t), "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.ended != "" {
+				e.Run.Conclusion = tc.ended
+				e.Jobs[slices.IndexFunc(e.Jobs, func(j job) bool { return j.Name == "report" })].Conclusion = tc.ended
+			}
+			got := e.FailedTargets["157289092452"]
+			if tc.target != (got != nil) || len(e.FailedTargets) > 1 || got != nil && (len(got.Targets) != 1 || got.Targets[0].Label != label) {
+				t.Fatalf("evidence = %+v; want the single job's failed target %s: %t", e.FailedTargets, label, tc.target)
+			}
+			r := goalWeekRecord(t)
+			land := r.Landed[0]
+			land.Evidence = e
+			var out result
+			goalCheckEvidence(r, land, "staging run", nil, &out)
+			summary := strings.Join(out.summary, "\n")
+			if tc.clean {
+				if len(out.failures) != 0 || len(out.unknown) != 0 {
+					t.Fatalf("failures = %q, unknown = %q; want a clean landing on a passed run", out.failures, out.unknown)
+				}
+				return
+			}
+			if len(out.failures) != 1 || !strings.Contains(out.failures[0], "despite failed one-job CI run 50950708441") || len(out.unknown) != 0 ||
+				strings.Contains(summary, label) != tc.target {
+				t.Fatalf("failures = %q, unknown = %q, summary = %q; want a landing despite the failed run, naming %s: %t", out.failures, out.unknown, out.summary, label, tc.target)
+			}
+		})
+	}
+}
+
+func TestMainCacheContextReadsTheJobBesideOtherJobs(t *testing.T) {
+	t.Parallel()
+	ended := func(name, conclusion string) job {
+		return job{ID: 1, Name: name, Status: "completed", Conclusion: conclusion}
+	}
+	for _, tc := range []struct {
+		name string
+		jobs []job
+		want []string
+	}{
+		{"the job alone failed", []job{ended("ci", "failure")}, []string{"bazel-bep"}},
+		{"the job failed beside a passed job", []job{ended("report", "success"), ended("ci", "failure")}, []string{"bazel-bep"}},
+		{"the job passed beside a failed job", []job{ended("ci", "success"), ended("report", "failure")}, nil},
+		{"the job listed twice", []job{ended("ci", "failure"), ended("ci", "failure")}, nil},
+		{"legs of the job failed", []job{ended("ci (1)", "failure"), ended("ci (2)", "failure"), ended("report", "failure")}, []string{"bazel-bep-1", "bazel-bep-2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := failedMainCacheArtifacts(tc.jobs, "ci"); !slices.Equal(got, tc.want) {
+				t.Fatalf("artifacts = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestStagingReadsCompletedOneJobBazelEvidence(t *testing.T) {
+	const failedCI = `{"id":157289092452,"name":"ci","status":"completed","conclusion":"failure","steps":[{"name":"Build and test","number":6,"status":"completed","conclusion":"failure"}]}`
+	for _, tc := range []struct{ name, jobs string }{
+		{"the single job alone", `{"total_count":1,"jobs":[` + failedCI + `]}`},
+		{"the single job beside a passed job", `{"total_count":2,"jobs":[{"id":157289092453,"name":"report","status":"completed","conclusion":"success","steps":[]},` + failedCI + `]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := oneJobFailedTestServerListing(t, tc.jobs)
+			defer server.Close()
+			c := &apiClient{http: server.Client(), github: server.URL}
+			o := options{repo: "cybermonklabs/legion", run: oneJobFailureRun, sha: oneJobFailureHead, actions: fixtureActions(t)}
+			var evidence stagingRecord
+			if err := collectStaging(t.Context(), c, o, &evidence); err != nil {
+				t.Fatal(err)
+			}
+			out := checkStaging(&evidence, o)
+			if len(out.unknown) != 0 || !strings.Contains(strings.Join(out.failures, "\n"), "required job ci (157289092452) completed with failure") {
+				t.Fatalf("failures = %q, unknown = %q; want a failed ci job with readable cache evidence", out.failures, out.unknown)
+			}
+		})
 	}
 }
 
@@ -577,12 +679,12 @@ func TestStagingRetainsLegEvidenceWhenCIOKIsPresent(t *testing.T) {
 }
 
 func TestGoalDoesNotReadAnAmbiguousCIJobLayout(t *testing.T) {
-	jobs := `{"total_count":2,"jobs":[{"id":1,"name":"ci","status":"completed","conclusion":"success"},{"id":2,"name":"other","status":"completed","conclusion":"success"}]}`
+	jobs := `{"total_count":2,"jobs":[{"id":1,"name":"ci","status":"completed","conclusion":"success"},{"id":2,"name":"ci","status":"completed","conclusion":"success"}]}`
 	server := oneJobEvidenceServer(t, oneJobFixtureRun, oneJobFixtureSHA, "17502006780", jobs, "")
 	defer server.Close()
 	c := &apiClient{http: server.Client(), github: server.URL}
 	e, err := c.evidence(t.Context(), "cybermonklabs/legion", 50944622511, *fixtureActions(t), "", "")
-	if err == nil || !strings.Contains(err.Error(), "not the only job") || len(e.Jobs) != 2 {
+	if err == nil || !strings.Contains(err.Error(), `does not list the configured job "ci" exactly once`) || len(e.Jobs) != 2 {
 		t.Fatalf("evidence = %+v, error = %v; want an ambiguous ci layout error", e, err)
 	}
 }

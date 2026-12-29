@@ -239,7 +239,7 @@ func goalCheckEvidence(r *goalRecord, land landedRecord, who string, bases []mer
 			if e.BazelReadError != "" {
 				out.summary = append(out.summary, e.BazelReadError)
 			}
-			if file := e.FailedTargets[strconv.FormatInt(e.Jobs[0].ID, 10)]; file != nil {
+			if file := e.FailedTargets[strconv.FormatInt(singleJobOf(e.Jobs, verdict).ID, 10)]; file != nil {
 				for _, target := range file.Targets {
 					out.summary = append(out.summary, fmt.Sprintf("staging CI run %d: %s %s", e.Run.ID, target.Label, target.Status))
 				}
@@ -258,7 +258,7 @@ func goalCheckEvidence(r *goalRecord, land landedRecord, who string, bases []mer
 			}
 			return
 		}
-		failed, err := goalCIFailure(e, r.BuildStep)
+		failed, err := goalCIFailure(e, verdict, r.BuildStep)
 		if err != nil {
 			out.unread("landed commit %s evidence: %v", land.Commit, err)
 			return
@@ -266,7 +266,7 @@ func goalCheckEvidence(r *goalRecord, land landedRecord, who string, bases []mer
 		if !failed {
 			return
 		}
-		file := e.FailedTargets[strconv.FormatInt(e.Jobs[0].ID, 10)]
+		file := e.FailedTargets[strconv.FormatInt(singleJobOf(e.Jobs, verdict).ID, 10)]
 		if file == nil || file.Version != mergebot.FailedTargetsVersion || len(file.Targets) == 0 {
 			out.unread("landed commit %s evidence job %s has no readable failed Bazel test", land.Commit, verdict)
 			return

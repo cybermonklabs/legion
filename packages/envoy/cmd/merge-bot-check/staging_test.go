@@ -72,15 +72,52 @@ func TestStagingNamedFixtures(t *testing.T) {
 	}
 }
 
-func TestStagingRejectsExtraJobsWhenOnlyTheSingleJobIsConfigured(t *testing.T) {
-	r := readFixture[stagingRecord](t, "staging", "synthetic-pass")
-	r.Actions.SingleJob = r.Actions.VerdictJob
-	r.Actions.VerdictJob = ""
-
-	out := checkStaging(&r, options{})
-	want := "run 101 must contain only the configured job ci-ok"
-	if !slices.Equal(out.failures, []string{want}) || len(out.unknown) != 0 {
-		t.Fatalf("failures %q, unknown %q; want %q and no unknowns", out.failures, out.unknown, want)
+// TestStagingReadsTheSingleJobBesideOtherJobs: a push run of the one-job workflow can list other jobs
+// beside its configured single job. The check reads the single job by name, so a job beside it that
+// passed or was skipped leaves a clean run, and a failed one fails the run's conclusion. A run that
+// does not list the single job exactly once has no single job to read.
+func TestStagingReadsTheSingleJobBesideOtherJobs(t *testing.T) {
+	t.Parallel()
+	base := readFixture[stagingRecord](t, "staging", "synthetic-pass")
+	single := base.Jobs[slices.IndexFunc(base.Jobs, func(j job) bool { return j.Name == "ci-ok" })]
+	single.Name = "ci"
+	cache := base.Caches["bazel-bep-test-arm64-1"]
+	cache.Invocations[0].BEPComplete = true
+	base.Caches = map[string]stagingCache{"bazel-bep": cache}
+	beside := func(conclusion string) job {
+		return job{ID: single.ID + 1, Name: "report", Status: "completed", Conclusion: conclusion}
+	}
+	for _, tc := range []struct {
+		name              string
+		jobs              []job
+		run               string
+		onlySingle        bool
+		failures, unknown []string
+	}{
+		{name: "beside a passed job", jobs: []job{single, beside("success")}, run: "success"},
+		{name: "beside a skipped job", jobs: []job{beside("skipped"), single}, run: "success"},
+		{name: "beside a failed job", jobs: []job{single, beside("failure")}, run: "failure",
+			failures: []string{"run 101 completed with failure, not success"}},
+		{name: "only the single job configured, beside a passed job", jobs: []job{single, beside("success")}, run: "success", onlySingle: true},
+		{name: "only the single job configured, and it is missing", jobs: []job{beside("success")}, run: "success", onlySingle: true,
+			failures: []string{"run 101 does not list the configured job ci exactly once"}},
+		{name: "only the single job configured, and it is listed twice", jobs: []job{single, single}, run: "success", onlySingle: true,
+			failures: []string{"run 101 does not list the configured job ci exactly once"}, unknown: []string{"run has duplicate job ci"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := base
+			r.Jobs, r.Run.Conclusion = tc.jobs, tc.run
+			actions := *base.Actions
+			if tc.onlySingle {
+				actions.VerdictJob = ""
+			}
+			r.Actions = &actions
+			out := checkStaging(&r, options{})
+			if !slices.Equal(out.failures, tc.failures) || !slices.Equal(out.unknown, tc.unknown) {
+				t.Fatalf("failures %q, unknown %q; want failures %q and unknowns %q", out.failures, out.unknown, tc.failures, tc.unknown)
+			}
+		})
 	}
 }
 

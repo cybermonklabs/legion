@@ -90,8 +90,12 @@ func checkBotActor(out *result, subject string, actor *runActor) bool {
 
 const cacheArtifact = "bazel-bep-"
 
+func jobName(j job) string { return j.Name }
+
+// runVerdictJob names the job that gives the run's verdict: the configured single job of a one-job
+// run (mergebot.SingleJobRun), which other jobs can run beside, or else the configured verdict job.
 func runVerdictJob(jobs []job, actions mergebot.StagingConfig) (string, bool) {
-	if len(jobs) == 1 && actions.SingleJob != "" && jobs[0].Name == actions.SingleJob {
+	if mergebot.SingleJobRun(actions, jobs, jobName) {
 		return actions.SingleJob, true
 	}
 	for _, j := range jobs {
@@ -268,7 +272,7 @@ func checkStaging(r *stagingRecord, o options) result {
 	verdict, singleJob := runVerdictJob(r.Jobs, *actions)
 	if verdict == "" {
 		if actions.VerdictJob == "" {
-			out.fail("run %d must contain only the configured job %s", r.Run.ID, actions.SingleJob)
+			out.fail("run %d does not list the configured job %s exactly once", r.Run.ID, actions.SingleJob)
 		} else {
 			out.fail("missing job %s", actions.VerdictJob)
 		}

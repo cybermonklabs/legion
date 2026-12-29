@@ -25,8 +25,16 @@ func stagingRunOf(run delivery.FetchedRun) mergebot.StagingRun {
 	return s
 }
 
-func onlyCIJob(jobs []delivery.FetchedJob, single string) bool {
-	return single != "" && len(jobs) == 1 && jobs[0].Name == single
+// singleJobRun reports whether config reads jobs as a run of the one-job workflow
+// (mergebot.SingleJobRun).
+func singleJobRun(jobs []delivery.FetchedJob, config mergebot.StagingConfig) bool {
+	return mergebot.SingleJobRun(config, jobs, func(j delivery.FetchedJob) string { return j.Name })
+}
+
+// besideSingleJob reports whether job runs beside the configured single job of a one-job run. Its
+// steps are not the single job's work or setup, so its failure names no failed step the bot reads.
+func besideSingleJob(job delivery.FetchedJob, oneJob bool, config mergebot.StagingConfig) bool {
+	return oneJob && job.Name != config.SingleJob
 }
 
 func (r Reads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.RunJob, error) {
@@ -38,7 +46,7 @@ func (r Reads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.
 	if err != nil {
 		return nil, err
 	}
-	oneJob := onlyCIJob(jobs, r.stagingConfig.SingleJob)
+	oneJob := singleJobRun(jobs, r.stagingConfig)
 	out := make([]mergebot.RunJob, len(jobs))
 	for i, job := range jobs {
 		j := mergebot.RunJob{CheckRunID: job.CheckRunID, Name: job.Name, HeadSHA: job.HeadSHA, Status: job.Status, Steps: len(job.Steps)}
@@ -53,8 +61,10 @@ func (r Reads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.
 				j.FailedSteps++
 			}
 		}
-		j.FailedInGroupsStep = explains(job, r.stagingConfig)
-		j.FailedInSetupStep = failedInSetup(job, oneJob, r.stagingConfig)
+		if !besideSingleJob(job, oneJob, r.stagingConfig) {
+			j.FailedInGroupsStep = explains(job, r.stagingConfig)
+			j.FailedInSetupStep = failedInSetup(job, oneJob, r.stagingConfig)
+		}
 		out[i] = j
 	}
 	return out, nil

@@ -161,7 +161,7 @@ func (c *apiClient) windowRuns(ctx context.Context, repo string, actions mergebo
 		if out[i].Jobs, out[i].JobsTotal, err = c.windowJobs(ctx, repo, run.ID); err != nil {
 			return nil, nil, err
 		}
-		if out[i].JobsTotal == nil || *out[i].JobsTotal != 1 || len(out[i].Jobs) != 1 || out[i].Jobs[0].Name != actions.SingleJob {
+		if out[i].JobsTotal == nil || *out[i].JobsTotal != len(out[i].Jobs) || !mergebot.SingleJobRun(actions, out[i].Jobs, jobName) {
 			continue
 		}
 		artifacts, err := c.artifacts(ctx, repo, run.ID)
@@ -374,7 +374,7 @@ func checkStagingWindow(w *stagingWindowRecord, o options) result {
 		if at.staging != nil {
 			add(at.staging)
 		}
-		ciRuns += checkWindowPush(&out, p, at, workflow, actions.SingleJob, buildStep)
+		ciRuns += checkWindowPush(&out, p, at, workflow, *actions, buildStep)
 	}
 	verdicts := map[string]int{}
 	for _, s := range stagings {
@@ -390,7 +390,7 @@ func checkStagingWindow(w *stagingWindowRecord, o options) result {
 	return out
 }
 
-func checkWindowPush(out *result, p windowPush, at windowJournalPush, workflow, singleJob, buildStep string) int {
+func checkWindowPush(out *result, p windowPush, at windowJournalPush, workflow string, actions mergebot.StagingConfig, buildStep string) int {
 	subject := fmt.Sprintf("push of %s at %s", p.branch(), stamp(p.Timestamp))
 	switch {
 	case p.Runs == nil:
@@ -414,7 +414,7 @@ func checkWindowPush(out *result, p windowPush, at windowJournalPush, workflow, 
 			continue
 		}
 		n++
-		checkWindowRun(out, p, r, at, workflow, singleJob, buildStep)
+		checkWindowRun(out, p, r, at, workflow, actions, buildStep)
 	}
 	switch {
 	case n == 0:
@@ -425,7 +425,7 @@ func checkWindowPush(out *result, p windowPush, at windowJournalPush, workflow, 
 	return n
 }
 
-func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush, workflow, singleJob, buildStep string) {
+func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush, workflow string, actions mergebot.StagingConfig, buildStep string) {
 	id, s := r.Run.ID, at.staging
 	expected, whose := p.After, "the pushed commit"
 	lost, evidence := false, false
@@ -474,14 +474,18 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 		out.unread("run %d's attempt-1 jobs record no total_count, so the list may be partial", id)
 	case *r.JobsTotal != len(r.Jobs):
 		out.unread("run %d's attempt-1 jobs list %d of their total_count %d", id, len(r.Jobs), *r.JobsTotal)
-	case len(r.Jobs) != 1 || r.Jobs[0].Name != singleJob:
+	case !mergebot.SingleJobRun(actions, r.Jobs, jobName):
 		names := make([]string, len(r.Jobs))
 		for i, j := range r.Jobs {
 			names[i] = j.Name
 		}
-		out.fail("run %d lists the jobs %v, not one job named %s", id, names, singleJob)
+		if actions.VerdictJob != "" && slices.Contains(names, actions.VerdictJob) && slices.Contains(names, actions.SingleJob) {
+			out.fail("run %d lists the jobs %v, and the verdict job %s makes it a run of the split workflow, not of the one job %s", id, names, actions.VerdictJob, actions.SingleJob)
+		} else {
+			out.fail("run %d lists the jobs %v, not one job named %s", id, names, actions.SingleJob)
+		}
 	default:
-		ci = &r.Jobs[0]
+		ci = &r.Jobs[slices.IndexFunc(r.Jobs, func(j job) bool { return j.Name == actions.SingleJob })]
 		steps := 0
 		for _, step := range ci.Steps {
 			if step.Name == buildStep {
@@ -514,13 +518,13 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 		if !slices.ContainsFunc(bep.Invocations, func(i cacheInvocation) bool { return i.Command == "build" }) {
 			out.unread("the %s artifact of run %d holds no build invocation, so the cache settings of the build before its test are unread", runner.BazelBEPArtifact, id)
 		}
-		if windowStepConclusion(r.Jobs, buildStep) == cievidence.ConclusionSuccess && !slices.ContainsFunc(bep.Invocations, func(i cacheInvocation) bool { return i.Command == "test" }) {
+		if windowStepConclusion([]job{*ci}, buildStep) == cievidence.ConclusionSuccess && !slices.ContainsFunc(bep.Invocations, func(i cacheInvocation) bool { return i.Command == "test" }) {
 			out.unread("run %d's %q step succeeded, and its %s artifact holds no test invocation, so the cache settings of its bazel test are unread", id, buildStep, runner.BazelBEPArtifact)
 		}
 		checkNativeCache(fmt.Sprintf("%s of run %d", runner.BazelBEPArtifact, id), bep.Invocations, out)
 	} else {
-		build := windowStepConclusion(r.Jobs, buildStep)
-		stepless := slices.ContainsFunc(r.Jobs, func(j job) bool { return j.Steps == nil })
+		build := windowStepConclusion([]job{*ci}, buildStep)
+		stepless := ci.Steps == nil
 		switch {
 		case evidence:
 			out.fail("run %d is the run staging %s ended on with verdict %s, and it has no %s artifact of that run and commit", id, s.ID, s.Verdict, runner.BazelBEPArtifact)
@@ -533,18 +537,35 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 				note = " (the journal records it lost)"
 			}
 			out.fail("run %d's %q step concluded %s, and the run has no %s artifact of that run and commit%s", id, buildStep, build, runner.BazelBEPArtifact, note)
-		case lost && !windowLossShown(r.Jobs, buildStep):
-			out.fail("the journal records run %d lost and it has no %s artifact, but its attempt-1 job record shows no failed step before %q, no cancelled job and no lost runner", id, runner.BazelBEPArtifact, buildStep)
+		case lost && !windowLossShown([]job{*ci}, buildStep):
+			out.fail("the journal records run %d lost and it has no %s artifact, but its attempt-1 record of job %s shows no failed step before %q, no cancellation and no lost runner", id, runner.BazelBEPArtifact, ci.Name, buildStep)
 		}
 	}
 	if evidence {
+		// As the bot judges the run (mergebot.StagingConfig.JudgeRun), a job beside the single job
+		// that is not exempt and failed or was cancelled makes the run red.
+		var besideRed, besideFailed *job
+		for i := range r.Jobs {
+			j := &r.Jobs[i]
+			if j == ci || actions.ExemptJob != "" && j.Name == actions.ExemptJob {
+				continue
+			}
+			switch cievidence.Conclusion(j.Conclusion).Class() {
+			case cievidence.ClassPass, cievidence.ClassNoResult:
+			case cievidence.ClassFail:
+				besideRed, besideFailed = cmp.Or(besideRed, j), cmp.Or(besideFailed, j)
+			default:
+				besideRed = cmp.Or(besideRed, j)
+			}
+		}
 		concluded := cmp.Or(ci.Conclusion, ci.Status)
 		class := cievidence.Conclusion(ci.Conclusion).Class()
-		if mergebot.StagingVerdict(s.Verdict) == mergebot.StagingPassed {
-			if class != cievidence.ClassPass {
-				out.fail("the journal records staging %s's verdict %s, but run %d's %s job concluded %s, not success", s.ID, s.Verdict, id, ci.Name, concluded)
-			}
-		} else if class != cievidence.ClassFail {
+		switch {
+		case mergebot.StagingVerdict(s.Verdict) == mergebot.StagingPassed && class != cievidence.ClassPass:
+			out.fail("the journal records staging %s's verdict %s, but run %d's %s job concluded %s, not success", s.ID, s.Verdict, id, ci.Name, concluded)
+		case mergebot.StagingVerdict(s.Verdict) == mergebot.StagingPassed && besideRed != nil:
+			out.fail("the journal records staging %s's verdict %s, but run %d's %s job concluded %s, which makes the run red", s.ID, s.Verdict, id, besideRed.Name, cmp.Or(besideRed.Conclusion, besideRed.Status))
+		case mergebot.StagingVerdict(s.Verdict) != mergebot.StagingPassed && class != cievidence.ClassFail && besideFailed == nil:
 			out.fail("the journal records staging %s's verdict %s, but run %d's %s job concluded %s, not a failure", s.ID, s.Verdict, id, ci.Name, concluded)
 		}
 	}

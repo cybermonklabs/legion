@@ -195,7 +195,8 @@ func (h *mergeBotRuntime) sawStagedJob(s mergebot.Staging, name, conclusion stri
 		var listing struct {
 			Jobs []runtimeCheck `json:"jobs"`
 		}
-		if json.Unmarshal([]byte(call.Answer), &listing) != nil || (name == contracts.CIJob && len(listing.Jobs) != 1) {
+		if json.Unmarshal([]byte(call.Answer), &listing) != nil ||
+			(name == contracts.CIJob && len(slices.DeleteFunc(slices.Clone(listing.Jobs), func(job runtimeCheck) bool { return job.Name != name })) != 1) {
 			continue
 		}
 		for _, job := range listing.Jobs {

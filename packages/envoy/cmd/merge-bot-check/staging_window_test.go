@@ -98,6 +98,11 @@ func TestStagingWindowFromFile(t *testing.T) {
 		{"lost-run-runner-lost", func(t *testing.T, w *stagingWindowRecord) {
 			setSteps(windowRunOf(t, w, 9002), "failure", map[string]string{"Run actions/checkout": "success", "Run ./.github/actions/setup-bazel": "success", "Build and test": ""})
 		}, 0, "PASS: staging"},
+		{"lost-run-job-cancelled-beside-a-passed-job", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9002)
+			setSteps(r, "cancelled", map[string]string{"Run actions/checkout": "success", "Run ./.github/actions/setup-bazel": "success", "Build and test": "cancelled"})
+			r.Jobs, r.JobsTotal = append(r.Jobs, job{ID: 79201, Name: "report", Status: "completed", Conclusion: "success", Steps: []runStep{}}), new(2)
+		}, 0, "PASS: staging"},
 
 		{"no-push", func(_ *testing.T, w *stagingWindowRecord) {
 			w.Pushes, w.Journal = []windowPush{}, w.Journal[:1]
@@ -134,7 +139,12 @@ func TestStagingWindowFromFile(t *testing.T) {
 		}, 1, `run 9002's "Build and test" step concluded success, and the run has no bazel-bep artifact of that run and commit (the journal records it lost)`},
 		{"lost-run-without-cause-in-job-record", func(t *testing.T, w *stagingWindowRecord) {
 			setSteps(windowRunOf(t, w, 9002), "failure", map[string]string{"Run actions/checkout": "success", "Run ./.github/actions/setup-bazel": "success", "Run actions/upload-artifact": "failure"})
-		}, 1, `the journal records run 9002 lost and it has no bazel-bep artifact, but its attempt-1 job record shows no failed step before "Build and test", no cancelled job and no lost runner`},
+		}, 1, `the journal records run 9002 lost and it has no bazel-bep artifact, but its attempt-1 record of job ci shows no failed step before "Build and test", no cancellation and no lost runner`},
+		{"lost-run-with-only-a-cancelled-job-beside-ci", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9002)
+			setSteps(r, "failure", map[string]string{"Run actions/checkout": "success", "Run ./.github/actions/setup-bazel": "success", "Run actions/upload-artifact": "failure"})
+			r.Jobs, r.JobsTotal = append(r.Jobs, job{ID: 79201, Name: "report", Status: "completed", Conclusion: "cancelled", Steps: []runStep{}}), new(2)
+		}, 1, `the journal records run 9002 lost and it has no bazel-bep artifact, but its attempt-1 record of job ci shows no failed step before "Build and test", no cancellation and no lost runner`},
 		{"ended-run-without-journal-verdict", func(_ *testing.T, w *stagingWindowRecord) {
 			w.Journal = slices.DeleteFunc(w.Journal, func(s stagingRead) bool { return s.ID == windowS1 })
 		}, 1, "run 9001 ended, and the bot's journal holds no staging that pushed " + ref(windowS1, 1)},
@@ -151,11 +161,48 @@ func TestStagingWindowFromFile(t *testing.T) {
 		}, 1, "staging " + windowS2 + " has not settled by the window's end: it pushed " + ref(windowS2, 3) + " at 2026-12-20T12:30:05Z, after 2026-12-20T12:00:00Z"},
 		{"run-lists-job-other-than-ci", func(t *testing.T, w *stagingWindowRecord) { windowRunOf(t, w, 9001).Jobs[0].Name = "ci-ok" }, 1,
 			"run 9001 lists the jobs [ci-ok], not one job named ci"},
-		{"run-lists-second-job", func(t *testing.T, w *stagingWindowRecord) {
+		{"run-lists-a-job-beside-ci", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9001)
 			r.Jobs = append(r.Jobs, job{ID: 79101, Name: "main-cache", Status: "completed", Conclusion: "success"})
 			r.JobsTotal = new(2)
-		}, 1, "run 9001 lists the jobs [ci main-cache], not one job named ci"},
+		}, 0, "PASS: staging"},
+		{"run-lists-ci-beside-a-skipped-job", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9001)
+			r.Jobs = append([]job{{ID: 79101, Name: "report", Status: "completed", Conclusion: "skipped"}}, r.Jobs...)
+			r.JobsTotal = new(2)
+		}, 0, "PASS: staging"},
+		{"run-lists-ci-twice", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9001)
+			r.Jobs = append(r.Jobs, r.Jobs[0])
+			r.JobsTotal = new(2)
+		}, 1, "run 9001 lists the jobs [ci ci], not one job named ci"},
+		{"run-lists-the-verdict-job-beside-ci", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9001)
+			r.Jobs = append(r.Jobs, job{ID: 79101, Name: "ci-ok", Status: "completed", Conclusion: "success"})
+			r.JobsTotal = new(2)
+		}, 1, "run 9001 lists the jobs [ci ci-ok], and the verdict job ci-ok makes it a run of the split workflow, not of the one job ci"},
+		{"passed-run-with-a-failed-job-beside-ci", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9001)
+			r.Jobs = append(r.Jobs, job{ID: 79101, Name: "report", Status: "completed", Conclusion: "failure"})
+			r.JobsTotal, r.Run.Conclusion = new(2), "failure"
+		}, 1, "the journal records staging " + windowS1 + "'s verdict passed, but run 9001's report job concluded failure"},
+		{"split-run-with-ci-failed-beside-a-passed-job", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9003)
+			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "success"})
+			r.JobsTotal = new(2)
+		}, 0, "splits 1"},
+		{"split-run-with-ci-passed-beside-a-failed-job", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9003)
+			r.Jobs[0].Conclusion = "success"
+			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "failure"})
+			r.JobsTotal = new(2)
+		}, 0, "splits 1"},
+		{"split-run-with-ci-passed-beside-a-passed-job", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9003)
+			r.Jobs[0].Conclusion = "success"
+			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "success"})
+			r.JobsTotal = new(2)
+		}, 1, "the journal records staging " + windowS2 + "'s verdict splits, but run 9003's ci job concluded success, not a failure"},
 		{"failed-run-recorded-as-passed", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "passed" }, 1,
 			"the journal records staging " + windowS2 + "'s verdict passed, but run 9003's ci job concluded failure, not success"},
 		{"passed-run-recorded-as-splits", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS1).Verdict = "splits" }, 1,
@@ -464,34 +511,48 @@ func sscan(path, format string, id *int64) bool {
 }
 
 func TestStagingWindowLiveRecordsWhatItReads(t *testing.T) {
-	fixture := readFixture[stagingWindowRecord](t, "staging", "window-pass")
 	config := writeAuditActions(t, `{"workflow":"verify-group.yml","singleJob":"Verify group","buildStep":"Run group tests"}`)
-	for i := range fixture.Pushes {
-		for j := range fixture.Pushes[i].Runs {
-			run := &fixture.Pushes[i].Runs[j]
-			run.Run.Path = ".github/workflows/verify-group.yml"
-			run.Jobs[0].Name = "Verify group"
-			for k := range run.Jobs[0].Steps {
-				if run.Jobs[0].Steps[k].Name == "Build and test" {
-					run.Jobs[0].Steps[k].Name = "Run group tests"
+	// fixtureOf renames the window fixture for config. With beside, each run also lists a passed job
+	// that builds nothing beside the single job.
+	fixtureOf := func(beside bool) stagingWindowRecord {
+		fixture := readFixture[stagingWindowRecord](t, "staging", "window-pass")
+		for i := range fixture.Pushes {
+			for j := range fixture.Pushes[i].Runs {
+				run := &fixture.Pushes[i].Runs[j]
+				run.Run.Path = ".github/workflows/verify-group.yml"
+				run.Jobs[0].Name = "Verify group"
+				for k := range run.Jobs[0].Steps {
+					if run.Jobs[0].Steps[k].Name == "Build and test" {
+						run.Jobs[0].Steps[k].Name = "Run group tests"
+					}
+				}
+				if beside {
+					run.Jobs = append(run.Jobs, job{ID: run.Jobs[0].ID + 1, Name: "report", Status: "completed", Conclusion: "success",
+						Steps: []runStep{{Name: "Send the test report", Status: "completed", Conclusion: new("success")}}})
+					run.JobsTotal = new(len(run.Jobs))
 				}
 			}
 		}
+		return fixture
 	}
 	for _, tc := range []struct {
 		name, fail, fault string
 		code              int
 		buildOff          bool
 		hiddenRuns        int
+		beside            bool
 	}{
-		{"pass", "", "PASS: staging", 0, false, 0},
-		{"run-list-reports-a-run-it-does-not-return", "", "list 1 of their total_count 2", 3, false, 1},
-		{"build-json-without-shared-cache", "", "artifact bazel-bep of run 9003 invocation invocation-9003-build has no remote cache", 1, true, 0},
-		{"journal-unreadable", "/api/v2/merge-bot/staging", "Dispatch merge-bot/staging: HTTP 503", 3, false, 0},
-		{"activity-unreadable", "/repos/acme/widgets/activity", "GitHub GET /repos/acme/widgets/activity", 3, false, 0},
-		{"runs-unreadable", "/repos/acme/widgets/actions/runs", "HTTP 403", 3, false, 0},
+		{"pass", "", "PASS: staging", 0, false, 0, false},
+		{"pass-with-a-job-beside-the-single-job", "", "PASS: staging", 0, false, 0, true},
+		{"run-list-reports-a-run-it-does-not-return", "", "list 1 of their total_count 2", 3, false, 1, false},
+		{"build-json-without-shared-cache", "", "artifact bazel-bep of run 9003 invocation invocation-9003-build has no remote cache", 1, true, 0, false},
+		{"build-json-without-shared-cache-beside-another-job", "", "artifact bazel-bep of run 9003 invocation invocation-9003-build has no remote cache", 1, true, 0, true},
+		{"journal-unreadable", "/api/v2/merge-bot/staging", "Dispatch merge-bot/staging: HTTP 503", 3, false, 0, false},
+		{"activity-unreadable", "/repos/acme/widgets/activity", "GitHub GET /repos/acme/widgets/activity", 3, false, 0, false},
+		{"runs-unreadable", "/repos/acme/widgets/actions/runs", "HTTP 403", 3, false, 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			fixture := fixtureOf(tc.beside)
 			standIn := &windowStandIn{fail: tc.fail, buildOff: tc.buildOff, hiddenRuns: tc.hiddenRuns}
 			server := httptest.NewServer(standIn.handler(t, fixture))
 			defer server.Close()

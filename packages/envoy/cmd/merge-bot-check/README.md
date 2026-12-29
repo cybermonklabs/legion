@@ -27,14 +27,14 @@ Supply `--actions-config` to `staging`, `cause`, `untouched` and `goal` for live
 Use the Actions settings in effect for the runs being audited.
 `workflow` is the filename under `.github/workflows/`, such as `verify.yml`.
 The JSON file also takes `verdictJob`, `singleJob`, `exemptJob`, `failedTargetsStep` and `buildStep` as display names, and `setupSteps` and `singleSetupSteps` as arrays of display names.
-If a run records exactly one job and it matches `singleJob`, that job is the work job even when its name also matches `verdictJob`.
+A run that lists the job named `singleJob` exactly once and no job named `verdictJob` is a one-job run, and that job is its work job. Other jobs can run beside it: a failure of one fails the run, and its evidence is missing. When `singleJob` and `verdictJob` name the same job, a run that lists that job alone is a one-job run, and a run that lists other jobs too is a split run.
 
 New records keep their selectors.
 For older records, use the same selector flags with `--from-file`.
 In a staging window, `buildStep` supplies the work step. Use `--build-step` for a historical record when neither the record nor the configuration names it.
 For `goal`, `--main-record-workflow` identifies the publisher of the main records.
-`--main-cache-workflow` and `--main-cache-job` identify the workflow and job that publish main-branch Bazel evidence for a failed sole staging job.
-Pass the sole job's display name if it publishes `bazel-bep`.
+`--main-cache-workflow` and `--main-cache-job` identify the workflow and job that publish main-branch Bazel evidence for a failed single staging job.
+Pass the single job's display name if it publishes `bazel-bep`; main's run must list that job once, and other jobs beside it publish no evidence.
 For matrix jobs named `<job> (<part>)` that publish `bazel-bep-<part>`, pass the display name before the part suffix.
 For `private-names`, `--check-name` is the exact name used in Dispatch omissions and GitHub check runs.
 Replay reports UNKNOWN when a supplied selector conflicts with the recording or necessary evidence is unreadable.
@@ -140,10 +140,10 @@ Both help forms accept `-h` and exit successfully without reading an API.
   `branches: ['automation/merge-bot/**']` as the push trigger's whole filter; under
   `trigger-removed` any push trigger fails. The merge bot tests a group by pushing it to
   `automation/merge-bot/<staging>/<n>` and judging that push's run, so a workflow with no such
-  trigger fails, and so does a push trigger for any other branch, tag or path. GitHub lists a
-  skipped job in a run, and the bot judges a staging run only when it lists `ci` alone, so `ci`
-  is the workflow's one job: a workflow with no `ci` job fails, and `main-cache` and `ci-ok`
-  fail like any other job. `ci` waits for no job and runs on every staging push and every pull
+  trigger fails, and so does a push trigger for any other branch, tag or path. Other jobs
+  may run beside `ci`: the bot reads `ci` among a staging run's jobs and counts a failure of
+  another job as missing evidence. A workflow with no `ci` job fails, and so does another job
+  that takes the check name `ci`, since its run would list `ci` twice. `ci` waits for no job and runs on every staging push and every pull
   request that is not a draft, at each of its heads:
   - Under the name `ci`, or with no name, it has no `if`. Its `pull_request` trigger's `types`
     include `opened`, `synchronize` and `reopened`, GitHub's default when `types` is left out.
@@ -181,8 +181,8 @@ Both help forms accept `-h` and exit successfully without reading an API.
   The window fails when it holds no push, when a push started zero or multiple runs of the
   configured workflow or a run of another workflow, or when the push moved its ref to another
   commit than its staging's. A run of the configured workflow fails the check when it tests
-  another commit, has an event other than `push`, has an actor other than the bot user, or lists
-  any job besides the configured `singleJob`. It also fails when a run ended and no
+  another commit, has an event other than `push`, has an actor other than the bot user, or does
+  not list the configured `singleJob` exactly once, or lists the configured `verdictJob`. It also fails when a run ended and no
   journal staging pushed its ref; and when the journal names another run for a push, or no run
   for the push a staging ended on. The stagings of the window are those with activity in it:
   they started in it, or a push of them was intended or sent in it, also a first push still
@@ -190,16 +190,17 @@ Both help forms accept `-h` and exit successfully without reading an API.
   `--until`: a verdict and an `ended_at` no later than `--until`, and no push after it, as a
   window that ends at the cutover needs while a GitHub staging or its restart is in flight.
   The run of a staging's last push is its evidence when the verdict is one a run gives: `passed`
-  needs the configured sole job's success, and `lands`, `leaves`, `splits` and `unknown` (a failed run whose
-  evidence names no member, or is incomplete) need its failure. The other verdicts,
+  needs the configured single job's success and no failed or cancelled job beside it that is not
+  exempt, and `lands`, `leaves`, `splits` and `unknown` (a failed run whose evidence names no
+  member, or is incomplete) need a failure of the single job or of a job beside it. The other verdicts,
   `cancelled_three_times`, `conflict`, `build_changed`, `not_ready`, `stalled` and
   `retry_unproven`, end a staging on a cause, and the check compares no run with them. An evidence
   run with no `bazel-bep` artifact of that run and commit fails. So does any ended run whose
   configured work step concluded `success` or `failure` with no such artifact, also where the
   journal records it lost: a later push of the same staging has the reason `outside_cancel` or
-  `retry`. A lost run with no artifact passes only where its attempt-1 job record shows why: a
-  step before the configured work step failed, a job was cancelled, or a job failed with no failed step,
-  the lost runner. Each Bazel invocation in a run's `bazel-bep` must use the shared cache, as
+  `retry`. A lost run with no artifact passes only where the attempt-1 record of its single job shows why:
+  a step before the configured work step failed, the job was cancelled, or it failed with no failed
+  step, the lost runner. Each Bazel invocation in a run's `bazel-bep` must use the shared cache, as
   above. The artifact must hold the build invocation before the test. Where the configured work
   step succeeded, the artifact must hold the test invocation too. A red run's artifact may
   hold the build invocation alone. UNKNOWN: a read that fails; a record whose activity, runs,
@@ -392,7 +393,7 @@ Both help forms accept `-h` and exit successfully without reading an API.
   bot judged. A later attempt can replace its artifacts and makes the failed-test rule UNKNOWN.
   A group the bot stopped part way uses that run's evidence alone. The report names its merged members.
 
-  For a recorded one-job staging push, a failed configured work job makes the check fail.
+  For a recorded one-job staging push, a failed configured work job, or a failed job beside it, makes the check fail.
   When its configured build step failed, the checker reads root `bep.json` in `bazel-bep` from the
   same run and head and reports any named targets. With both main-cache selectors, the report
   can also show the named targets on the selected main-branch workflow and job. This context

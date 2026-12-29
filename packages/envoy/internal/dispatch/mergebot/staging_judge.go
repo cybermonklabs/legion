@@ -17,12 +17,38 @@ const (
 
 const StagingRunEvent = "push"
 
-// JudgeRun reads the staging's exact head and the configured verdict job.
+// SingleJobRun reports whether config reads jobs as a run of the one-job workflow: exactly one job
+// is the configured single job, and no job is the configured verdict job, which makes a run of the
+// split workflow. When the two settings name the same job, only a run that lists that job alone is
+// a one-job run. Other jobs can run beside the single job. The run's failures read a failure of one
+// as a failed job with no evidence, so its group splits.
+func SingleJobRun[J any](config StagingConfig, jobs []J, name func(J) string) bool {
+	switch {
+	case config.SingleJob == "":
+		return false
+	case config.SingleJob == config.VerdictJob:
+		return len(jobs) == 1 && name(jobs[0]) == config.SingleJob
+	}
+	single := 0
+	for _, job := range jobs {
+		switch n := name(job); {
+		case n == config.SingleJob:
+			single++
+		case config.VerdictJob != "" && n == config.VerdictJob:
+			return false
+		}
+	}
+	return single == 1
+}
+
+// JudgeRun reads the staging's exact head and the configured verdict job, or the single job of a
+// one-job run (SingleJobRun). Any job that is not exempt and failed or was cancelled makes the run
+// red.
 func (c StagingConfig) JudgeRun(jobs []RunJob, head string) RunState {
 	verdict := c.VerdictJob
 	if verdict == "" || !slices.ContainsFunc(jobs, func(j RunJob) bool { return j.Name == verdict }) {
 		verdict = ""
-		if c.SingleJob != "" && len(jobs) == 1 && jobs[0].Name == c.SingleJob {
+		if SingleJobRun(c, jobs, func(j RunJob) string { return j.Name }) {
 			verdict = c.SingleJob
 		}
 	}

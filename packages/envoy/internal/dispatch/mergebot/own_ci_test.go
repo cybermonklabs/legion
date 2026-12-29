@@ -559,6 +559,29 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 					fmt.Sprintf(`{"id":{"testSummary":{"label":"//:x","configuration":{"id":"k8"}}},"testSummary":{"overallStatus":%q}}`, summary))})
 		}
 	}
+	// withBeside lists a job named report beside a passed ci job: report ran at the given attempt and
+	// head and concluded beside, and the run concluded run.
+	withBeside := func(run, beside string, attempt int, head string) func(*testing.T, *ownCIWorld) {
+		return func(t *testing.T, w *ownCIWorld) {
+			w.finished(ownCIRunOf(ownCIRun, 1, ownCIHead, ownCIHeadBranch, "completed", run, ownCIStart, ownCINumber),
+				ciJobs(1, ownCIHead, "success", ownCICheckRun, passedSteps...))
+			jobs := w.jobs[fmt.Sprintf("%d/1", ownCIRun)].(map[string]any)
+			jobs["jobs"] = append(jobs["jobs"].([]any), map[string]any{
+				"name": "report", "run_attempt": attempt, "head_sha": head, "status": "completed", "conclusion": beside,
+				"check_run_url": fmt.Sprintf("https://api.github.com/repos/%s/check-runs/%d", ownCIRepo, ownCICheckRun+1),
+				"steps":         []any{map[string]any{"name": "Send the test report", "status": "completed", "conclusion": beside}},
+			})
+			jobs["total_count"] = 2
+		}
+	}
+	// besideFact checks the fact a second read of the same run answers.
+	besideFact := func(state mergebot.OwnCIState, why string) func(*testing.T, *ownCIWorld, mergebotgithub.Reads, mergewindow.PullRequest) {
+		return func(t *testing.T, _ *ownCIWorld, reads mergebotgithub.Reads, pr mergewindow.PullRequest) {
+			if fact := reads.OwnCI(t.Context(), ownCIRepo, pr.Number, pr.Head, pr.BaseRef); fact.State != state || fact.Why != why {
+				t.Fatalf("the read answered %+v; want state %v and why %q", fact, state, why)
+			}
+		}
+	}
 	type row struct {
 		name     string
 		world    func(*testing.T, *ownCIWorld)
@@ -627,6 +650,20 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 		{name: "annotation_malformed_relation", want: ownCIUnreadFact, world: withLinks(timeout, failure, `<{url}?page=2>; rel="next`)},
 		{name: "annotation_other_origin", want: ownCIUnreadFact, world: withLinks(timeout, failure, `<https://other.invalid/?page=2>; rel=next`)},
 		{name: "run_failed_job_passed", want: ownCIUnreadFact, world: withJob(true, func(run, _ map[string]any) { run["conclusion"] = "failure" })},
+		{name: "report_failed_ci_passed", want: ownCIReady, world: withBeside("failure", "failure", 1, ownCIHead),
+			check: besideFact(mergebot.OwnCIPassed, "")},
+		{name: "report_cancelled_ci_passed", want: ownCIReady, world: withBeside("cancelled", "cancelled", 1, ownCIHead),
+			check: besideFact(mergebot.OwnCIPassed, "")},
+		{name: "report_timed_out_ci_passed", want: ownCIReady, world: withBeside("timed_out", "timed_out", 1, ownCIHead),
+			check: besideFact(mergebot.OwnCIPassed, "")},
+		{name: "run_failed_ci_passed_report_passed", want: ownCIUnreadFact, world: withBeside("failure", "success", 1, ownCIHead),
+			check: besideFact(mergebot.OwnCIUnread, "job_conclusion")},
+		{name: "run_cancelled_ci_passed_report_failed", want: ownCIUnreadFact, world: withBeside("cancelled", "failure", 1, ownCIHead),
+			check: besideFact(mergebot.OwnCIUnread, "job_conclusion")},
+		{name: "report_of_other_attempt_failed", want: ownCIUnreadFact, world: withBeside("failure", "failure", 2, ownCIHead),
+			check: besideFact(mergebot.OwnCIUnread, "job_conclusion")},
+		{name: "report_at_other_head_failed", want: ownCIUnreadFact, world: withBeside("failure", "failure", 1, ownCIOtherHead),
+			check: besideFact(mergebot.OwnCIUnread, "job_conclusion")},
 		{name: "run_passed_job_failed", want: ownCIUnreadFact, world: withJob(false, func(run, _ map[string]any) { run["conclusion"] = "success" })},
 		{name: "run_missing_conclusion", want: ownCIUnreadFact, world: withJob(false, func(run, _ map[string]any) { delete(run, "conclusion") })},
 		{name: "latest_run_contradicts_timeout", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {

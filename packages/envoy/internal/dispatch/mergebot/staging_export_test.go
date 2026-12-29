@@ -131,6 +131,36 @@ func TestMergeBotStagingRequestRejectsMissingLower(t *testing.T) {
 	}
 }
 
+func TestSingleJobRunReadsTheLayout(t *testing.T) {
+	t.Parallel()
+	split := StagingConfig{SingleJob: "ci", VerdictJob: "ci-ok"}
+	same := StagingConfig{SingleJob: "V", VerdictJob: "V"}
+	for _, tc := range []struct {
+		name   string
+		config StagingConfig
+		jobs   []string
+		want   bool
+	}{
+		{"the single job alone", split, []string{"ci"}, true},
+		{"the single job beside another job", split, []string{"report", "ci"}, true},
+		{"the single job beside the verdict job", split, []string{"ci", "ci-ok"}, false},
+		{"the single job twice", split, []string{"ci", "ci"}, false},
+		{"no single job", split, []string{"report"}, false},
+		{"no single job configured", StagingConfig{VerdictJob: "ci-ok"}, []string{"ci"}, false},
+		{"only the single job configured, beside another job", StagingConfig{SingleJob: "ci"}, []string{"ci", "report"}, true},
+		{"the same name for both, alone", same, []string{"V"}, true},
+		{"the same name for both, beside a leg", same, []string{"test (1)", "V"}, false},
+		{"the same name for both, twice", same, []string{"V", "V"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := SingleJobRun(tc.config, tc.jobs, func(name string) string { return name }); got != tc.want {
+				t.Fatalf("SingleJobRun(%+v, %v) = %t, want %t", tc.config, tc.jobs, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 	job := func(name, conclusion string) RunJob {
 		return RunJob{Name: name, HeadSHA: "sha", Status: "completed", Conclusion: conclusion}
@@ -152,7 +182,15 @@ func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 		{"one-job workflow skipped", []RunJob{job(contracts.CIJob, "skipped")}, RunIncomplete},
 		{"one-job verdict at another head", []RunJob{{Name: contracts.CIJob, HeadSHA: "other", Status: "completed", Conclusion: "success"}}, RunIncomplete},
 		{"one-job verdict with no head", []RunJob{{Name: contracts.CIJob, Status: "completed", Conclusion: "success"}}, RunIncomplete},
-		{"ci from another workflow layout", []RunJob{job("ci", "success"), job("lint", "success")}, RunIncomplete},
+		{"ci beside another job", []RunJob{job("ci", "success"), job("lint", "success")}, RunGreen},
+		{"ci passed beside a skipped job", []RunJob{job("ci", "success"), job("report", "skipped")}, RunGreen},
+		{"ci failed beside a passed job", []RunJob{job("ci", "failure"), job("report", "success")}, RunRed},
+		{"ci failed beside a skipped job", []RunJob{job("ci", "failure"), job("report", "skipped")}, RunRed},
+		{"ci passed beside a failed job", []RunJob{job("ci", "success"), job("report", "failure")}, RunRed},
+		{"ci skipped beside a passed job", []RunJob{job("ci", "skipped"), job("report", "success")}, RunIncomplete},
+		{"ci beside a running job", []RunJob{job("ci", "success"), {Name: "report", HeadSHA: "sha", Status: "in_progress"}}, RunIncomplete},
+		{"two ci jobs", []RunJob{job("ci", "success"), job("ci", "success")}, RunIncomplete},
+		{"ci beside the verdict job reads the verdict job", []RunJob{job("ci", "success"), job(contracts.CIOKJob, "failure")}, RunRed},
 		{"legacy verdict cannot be replaced by ci", []RunJob{job(contracts.CIOKJob, "skipped"), job("ci", "success")}, RunIncomplete},
 		{"failed private names", []RunJob{job(contracts.CIOKJob, "success"), job("private-names", "failure")}, RunGreen},
 		{"failed ci-ok", []RunJob{job(contracts.CIOKJob, "failure"), job("private-names", "success")}, RunRed},

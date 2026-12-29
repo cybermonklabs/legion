@@ -30,7 +30,8 @@ func TestGoalReadsMainPushBEPAsContextForRedCI(t *testing.T) {
 		{name: "a run whose selection failed", mainRun: mainCacheRun, jobs: `{"total_count":2,"jobs":[{"id":881,"name":"select","status":"completed","conclusion":"failure"},{"id":882,"name":"Verify trunk (rest)","status":"completed","conclusion":"skipped"}]}`},
 		{name: "a run with an unrelated failed matrix job", mainRun: mainCacheRun, jobs: strings.Replace(matrixJobs, "Verify trunk (rest)", "Unrelated (rest)", 1)},
 		{name: "a run with an unrelated sole job", mainRun: mainCacheRun, jobs: strings.Replace(singleJob, "Verify trunk", "Unrelated", 1)},
-		{name: "a run with the exact job and another job", mainRun: mainCacheRun, jobs: strings.Replace(singleJob, `"total_count":1,"jobs":[`, `"total_count":2,"jobs":[{"id":882,"name":"Other","status":"completed","conclusion":"skipped"},`, 1)},
+		{name: "a failed exact job beside another job", mainRun: mainCacheRun, jobs: strings.Replace(singleJob, `"total_count":1,"jobs":[`, `"total_count":2,"jobs":[{"id":882,"name":"Other","status":"completed","conclusion":"skipped"},`, 1), artifacts: singleArtifact, read: true},
+		{name: "a run that lists the exact job twice", mainRun: mainCacheRun, jobs: strings.Replace(singleJob, `"total_count":1,"jobs":[`, `"total_count":2,"jobs":[{"id":882,"name":"Verify trunk","status":"completed","conclusion":"failure"},`, 1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := oneJobEvidenceServer(t, oneJobFixtureRun, oneJobFixtureSHA, "17502006780", oneJobFixtureJobs, oneJobFixtureArtifacts, [2]string{"bep.json", oneJobFailedTestBEP})

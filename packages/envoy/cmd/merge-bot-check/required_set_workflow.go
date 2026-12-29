@@ -83,7 +83,13 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 	for _, job := range jobs.Keys() {
 		fields := jobs.Field(job)
 		if job != contracts.CIJob {
-			out.fail("%s has unexpected job %q; a staging push's run must list ci alone, since GitHub lists a skipped job too", target.Workflow, job)
+			// Other jobs can run beside ci; the bot reads ci among a staging run's jobs. A job that
+			// takes ci's check name would make a run list ci twice.
+			judgeEvidence(out, func() {
+				if name := fields.Field("name").OptionalText(); name == contracts.CIJob || name == ciReadyName {
+					out.fail("%s job %q takes the check name %s, so a run would list two jobs named %s", target.Workflow, job, contracts.CIJob, contracts.CIJob)
+				}
+			})
 			continue
 		}
 		judgeEvidence(out, func() {

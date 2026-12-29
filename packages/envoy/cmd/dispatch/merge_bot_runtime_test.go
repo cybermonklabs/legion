@@ -164,7 +164,7 @@ var runtimeControls = map[string]runtimeControl{
 				}
 				verdict := contracts.CIVerdictJob(
 					slices.ContainsFunc(jobs, func(job mergebot.RunJob) bool { return job.Name == contracts.CIOKJob }),
-					len(jobs) == 1 && jobs[0].Name == contracts.CIJob,
+					mergebot.SingleJobRun(mergebot.StagingConfig{SingleJob: contracts.CIJob, VerdictJob: contracts.CIOKJob}, jobs, func(job mergebot.RunJob) string { return job.Name }),
 				)
 				for _, job := range jobs {
 					if verdict == "" || job.Name != verdict || job.HeadSHA != staged.SHA || job.CheckRunID <= 0 ||
@@ -284,6 +284,13 @@ func TestMergeBotOperatorStaging(t *testing.T) {
 	failedSole := slices.Clone(sole)
 	failedSole[0].FailsFirstPush = true
 
+	// A job that builds nothing runs beside the single job and only sends a report.
+	report := runtimeStagingJob{Name: "Send report", Step: "Send the test report"}
+	soleBesideReport := append(slices.Clone(sole), report)
+	failedSoleBesideReport := append(slices.Clone(failedSole), report)
+	failedReport := report
+	failedReport.FailsFirstPush = true
+	soleBesideFailedReport := append(slices.Clone(sole), failedReport)
 	for _, tc := range []struct {
 		name, setting, wrongValue string
 		jobs                      []runtimeStagingJob
@@ -300,6 +307,9 @@ func TestMergeBotOperatorStaging(t *testing.T) {
 		{name: "wrong_failed_targets_step", jobs: failedAggregate, failed: true, setting: stagingFailedTargetsStep, wrongValue: "Judge this leg", want: mergebot.StagingSplits, cause: "unknown"},
 		{name: "build_step", jobs: failedSole, oneJob: true, failed: true, want: mergebot.StagingLeaves, cause: "splits", label: runtimeBEPFailedLabel},
 		{name: "wrong_build_step", jobs: failedSole, oneJob: true, failed: true, setting: stagingBuildStep, wrongValue: "Build and test", want: mergebot.StagingUnknown, cause: "unknown"},
+		{name: "sole_job_beside_a_report_job", jobs: soleBesideReport, oneJob: true, want: mergebot.StagingPassed},
+		{name: "build_step_beside_a_report_job", jobs: failedSoleBesideReport, oneJob: true, failed: true, want: mergebot.StagingLeaves, cause: "splits", label: runtimeBEPFailedLabel},
+		{name: "failed_report_job_beside_a_passed_sole_job", jobs: soleBesideFailedReport, oneJob: true, failed: true, want: mergebot.StagingUnknown, cause: "unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

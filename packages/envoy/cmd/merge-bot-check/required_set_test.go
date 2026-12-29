@@ -384,7 +384,7 @@ func TestRequiredSetMatchesOneJobWorkflow(t *testing.T) {
 		{"missing pull request", strings.Replace(workflow, "  pull_request:\n", "", 1), nil, 1, "has no pull_request trigger"},
 		{"missing staging push", strings.Replace(workflow, stagingPush, "", 1), nil, 1, "has no push trigger for automation/merge-bot/**"},
 		{"old queue trigger", strings.Replace(workflow, "  pull_request:\n", "  pull_request:\n  merge_group:\n", 1), nil, 1, "has a merge_group trigger"},
-		{"a second pull-request job fails", workflow + "  other: {runs-on: ubuntu-24.04}\n", nil, 1, `unexpected job "other"`},
+		{"a second pull-request job beside ci", workflow + "  other: {runs-on: ubuntu-24.04}\n", nil, 0, ""},
 		{"renaming the pull-request check fails", strings.Replace(workflow, "  ci:\n", "  ci:\n    name: other\n", 1), nil, 1, `job "ci" must keep the check name "ci"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -402,8 +402,9 @@ func TestRequiredSetMatchesOneJobWorkflow(t *testing.T) {
 	}
 }
 
-// The merge bot judges a staging push's run of ci.yaml by its jobs, and GitHub lists a skipped job
-// too: the workflow runs on pushes to automation/merge-bot/** alone, and ci is its one job.
+// The merge bot judges a staging push's run of ci.yaml by its job ci, which runs on pull requests
+// and on pushes to automation/merge-bot/** alone. Other jobs may run beside ci; none may take its
+// check name, since a run that lists ci twice has no one job ci to read.
 func TestRequiredSetRunsCIOnStagingPushes(t *testing.T) {
 	t.Parallel()
 	const workflow = `
@@ -438,9 +439,12 @@ jobs:
 		{"tag pushes", strings.Replace(workflow, push, push+"    tags: ['*']\n", 1), 1, notStaging},
 		{"a path filter on staging pushes", strings.Replace(workflow, push, push+"    paths: ['docs/**']\n", 1), 1, notStaging},
 		{"a push trigger with no filter", strings.Replace(workflow, push, "  push:\n", 1), 1, notStaging},
-		{"main cache job beside ci", workflow + mainCache, 1, `unexpected job "main-cache"`},
-		{"additional unguarded job", workflow + "  extra: {runs-on: ubuntu-24.04}\n", 1, `unexpected job "extra"`},
-		{"old report job is no longer accepted", workflow + "  ci-ok:\n    if: always() && github.event_name == 'push'\n", 1, `unexpected job "ci-ok"`},
+		{"main cache job beside ci", workflow + mainCache, 0, ""},
+		{"additional unguarded job", workflow + "  extra: {runs-on: ubuntu-24.04}\n", 0, ""},
+		{"a report job beside ci", workflow + "  report:\n    if: always() && github.event_name == 'push'\n    runs-on: ubuntu-24.04\n", 0, ""},
+		{"ci listed twice", workflow + "  ci: {runs-on: ubuntu-24.04}\n", 3, `repeats the key "ci"`},
+		{"another job takes the check name ci", workflow + "  report:\n    name: ci\n    runs-on: ubuntu-24.04\n", 1, `job "report" takes the check name ci`},
+		{"another job takes the draft check name of ci", workflow + "  report:\n    name: \"" + ciReadyName + "\"\n    runs-on: ubuntu-24.04\n", 1, `job "report" takes the check name ci`},
 		{"required check limited to pull requests", strings.Replace(workflow, "  ci:\n", "  ci:\n    if: github.event_name == 'pull_request'\n", 1), 1, `job "ci" must run on every pull request and every push to automation/merge-bot/**`},
 		{"required check waits for another job", strings.Replace(workflow, "  ci:\n", "  ci:\n    needs: [main-cache]\n", 1) + mainCache, 1, `job "ci" must not depend on other jobs`},
 	} {
@@ -455,9 +459,9 @@ jobs:
 }
 
 // The repository's own ci.yaml. Any change to it that this check refuses fails here, in the pull
-// request that makes it, and not later in an operator's reading of main: a new job or trigger, needs
-// on a job, a ci job that a ready pull request can skip, rename or never start, or a workflow that no
-// merge bot staging push runs.
+// request that makes it, and not later in an operator's reading of main: a new trigger, needs on
+// ci, a job beside ci that takes its check name, a ci job that a ready pull request can skip,
+// rename or never start, or a workflow that no merge bot staging push runs.
 func TestRequiredSetAcceptsTheRepositorysCIWorkflow(t *testing.T) {
 	t.Parallel()
 	text, err := os.ReadFile(filepath.Join("..", "..", "..", "..", ".github", "workflows", "ci.yaml"))
