@@ -179,7 +179,6 @@ go_test(
         "carry_block_ids_test.go",
         "change_request_release_test.go",
         "code_held_lines_test.go",
-        "core_attrs_inventory_test.go",
         "core_attrs_test.go",
         "core_number_bounds_test.go",
         "counted_std_test.go",
@@ -204,7 +203,6 @@ go_test(
         "display_test.go",
         "display_tree_version_test.go",
         "edit_quote_finder_test.go",
-        "editor_node_names_test.go",
         "elements_test.go",
         "email_readback_test.go",
         "engine_answers_test.go",
@@ -341,7 +339,6 @@ go_test(
     ],
     deadline = 300,  # keep
     embed = [":pmdoc"],
-    embedsrcs = ["schema/editor-node-names.json"],
     shared_inner = True,  # keep
     tags = ["resources:memory:1600"],  # keep
     visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],  # keep
