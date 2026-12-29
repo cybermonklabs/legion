@@ -61,6 +61,24 @@ defaults target the devbox; set `REPO`, `COMPOSE_PROJECT`, or `BACKUPS` to run
 against another checkout, Compose project, or dump directory.
 It skips a deployment when fetching fails or origin's `main` bookmark is missing or conflicted.
 
+The newest image drops the tables of the one-time fills, and the deployer starts it without asking.
+Where [the upgrade guide](../../../docs/site/src/content/docs/dispatch/running-dispatch.md#migrations) asks for `legion-envoy-v51.1.1` first, for a late upgrade or on an old backup, take these steps from `packages/envoy/deploy`, with your own `COMPOSE_PROJECT` in place of `envoy-dispatch` if you set one:
+
+1. Stop the deployer's service, and keep it from starting with the host.
+
+2. Set `ENVOY_IMAGE_TAG=51.1.1` in `compose/.env`, and unset it in the shell, which overrides the file.
+   A release's image has the version alone as its tag, not `legion-envoy-v51.1.1`.
+
+3. On an old backup, now restore the database and raise its event ids, as the upgrade guide says.
+
+4. Start `legion-envoy-v51.1.1` with `docker compose -p envoy-dispatch -f compose/dispatch.compose.yml pull dispatch` and then `docker compose -p envoy-dispatch -f compose/dispatch.compose.yml up -d --no-deps dispatch`.
+
+5. Once the guide's query answers `0`, start the deployer's service again, and let it start with the host.
+   `compose/.env` names another image than the newest one, so the deployer takes a dump, replaces `legion-envoy-v51.1.1` and records the new image.
+
+The deployer compares the newest image with `compose/.env`, never with the container that runs.
+While that file names the newest image, a pass starts nothing, so after a restore start Dispatch yourself with the second command of step 4, and with `ENVOY_IMAGE_TAG` unset in the shell.
+
 Both the deployer and `scripts/up-dispatch.sh` need a running Docker daemon, the Compose plugin
 (`docker compose version` must succeed), and `python3`. The deployer also needs `docker buildx`
 to read `latest`'s digest and revision with `imagetools inspect`.

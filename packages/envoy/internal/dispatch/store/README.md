@@ -247,6 +247,7 @@ A physical streaming replica replays the primary's write-ahead log in order.
 It replays each covering index build before the corresponding narrow index drop, so no separate replica step is needed.
 
 A rollback to a release that serves from the covering indexes does not require rebuilding either narrow index.
+The down files of `20261221100612` and `20261221120305`, which drop the covering indexes, serve only a rollback below the rollback floor, which is not supported.
 
 ## Repacking search_items after a bm25 index build
 
