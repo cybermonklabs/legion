@@ -40,7 +40,7 @@ function leafOf(entry: Entry, id: string): string | null {
 }
 
 class SessionRecord {
-  #key: string;
+  readonly #key: string;
   readonly #store: SessionStore;
   #read = 0;
   #lastLine = "";
@@ -69,9 +69,7 @@ class SessionRecord {
     if (storage === undefined) return undefined;
     for (const key of this.#places()) {
       try {
-        const messages = await this.#readAt(storage, key);
-        this.#key = key;
-        return messages;
+        return await this.#readAt(storage, key);
       } catch (error) {
         if (!missing(error)) throw error;
       }

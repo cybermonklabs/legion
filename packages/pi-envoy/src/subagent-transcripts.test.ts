@@ -336,6 +336,29 @@ describe("a subagent's record in the session store", () => {
     expect(words((await read(children, late)).frames)).toHaveLength(3);
   });
 
+  test("a subagent that goes on writing at its old path after its session moved is read there, whether or not a page was read in between", async () => {
+    for (const readAfterMove of [true, false]) {
+      let parent = PARENT;
+      const { key, sessions } = storedChild("Scout", rowsOf(1));
+      const { children, cursor } = reader(sessions, () => parent);
+      const scout = cursor(key);
+      const replies = async () => words((await read(children, scout)).frames).length - 1;
+      const written = (count: number) => sessions.write(key, lines([header, ...rowsOf(count)]));
+      expect(await replies()).toBe(1);
+      written(2);
+      expect(await replies()).toBe(2);
+
+      parent = `/stored-sessions/elsewhere/${path.basename(PARENT)}`;
+      sessions.move(key, path.join(parent.replace(/\.jsonl$/u, ""), "Scout.jsonl"));
+      if (readAfterMove) expect(await replies()).toBe(2);
+
+      written(3);
+      expect(await replies()).toBe(3);
+      written(4);
+      expect(await replies()).toBe(4);
+    }
+  });
+
   test("a path or a made-up cursor reads nothing", async () => {
     const { key, sessions } = storedChild("Scout", rowsOf(1));
     const { children, cursor } = reader(sessions);
