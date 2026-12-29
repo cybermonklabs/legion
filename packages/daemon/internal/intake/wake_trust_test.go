@@ -707,7 +707,11 @@ func givesUpAWakeWhoseStreamStaysUnverified(t *testing.T, subject string, privat
 	trust.Private = private
 	writeWakeTrustRecord(t, spec.WakeTrustFile, trust)
 	applied := make(chan string, 2)
-	defer startConsume(t, js, spec, pool, wakeTestHandler(applied))()
+	consumers, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runConsumers(t, consumers, wakeTestHandler(applied))()
 	config.Metadata[consumernames.StreamIdentityMetadataKey] = "unverified-wake-stream"
 	if _, err := js.UpdateStream(ctx, config); err != nil {
 		t.Fatal(err)
@@ -731,19 +735,39 @@ func givesUpAWakeWhoseStreamStaysUnverified(t *testing.T, subject string, privat
 	if failure.noticeID == 0 {
 		t.Errorf("the unverified wake was given up with no notice: %+v", failure)
 	}
+	if failure.wakeStreamID != "" {
+		t.Errorf("the unverified wake's record names stream identity %q, want none: operator replay must refuse it", failure.wakeStreamID)
+	}
 	assertAcknowledgedThrough(t, stream, wakeTestProject, wake)
 	select {
 	case got := <-applied:
 		t.Fatalf("unverified wake applied: %q", got)
 	default:
 	}
+	if _, err := js.UpdateStream(ctx, wakeTestConfig()); err != nil {
+		t.Fatal(err)
+	}
+	replay, err := NewGiveUps(consumers.Records(), wakeTestHandler(applied))
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, err := replay.Replay(ctx, record.IntakeSelector{ID: failure.id}, "operator")
+	if err != nil || len(answer.Replayed) != 1 || answer.Replayed[0].Outcome != ReplayFailed ||
+		!strings.Contains(answer.Replayed[0].Error, "above the committed boundary") {
+		t.Errorf("replay of the given-up wake once its stream verifies = %+v, %v; want it refused above the committed boundary", answer, err)
+	}
+	select {
+	case got := <-applied:
+		t.Fatalf("replay applied the unverified wake: %q", got)
+	default:
+	}
 }
 
 type unverifiedFailure struct {
-	lastError, reason, eventSource, eventID string
-	deliveries                              int
-	noticeID                                int64
-	givenUp                                 bool
+	lastError, reason, eventSource, eventID, wakeStreamID string
+	id, noticeID                                          int64
+	deliveries                                            int
+	givenUp                                               bool
 }
 
 func unverifiedWakeFailure(t *testing.T, pool *pgxpool.Pool, seq uint64) unverifiedFailure {
@@ -751,10 +775,11 @@ func unverifiedWakeFailure(t *testing.T, pool *pgxpool.Pool, seq uint64) unverif
 	ctx := testwait.Context(t)
 	var failure unverifiedFailure
 	if !testwait.Holds(15*time.Second, testwait.Poll, func() bool {
-		err := pool.QueryRow(ctx, `select last_error, coalesce(give_up_reason, ''), coalesce(event_source, ''), coalesce(event_id, ''),
-			deliveries, coalesce(notice_id, 0), given_up_at is not null
+		err := pool.QueryRow(ctx, `select id, last_error, coalesce(give_up_reason, ''), coalesce(event_source, ''), coalesce(event_id, ''),
+			coalesce(wake_stream_id, ''), deliveries, coalesce(notice_id, 0), given_up_at is not null
 			from intake_failures where consumer = $1 and stream_seq = $2`, wakeTestProject, int64(seq)).Scan(
-			&failure.lastError, &failure.reason, &failure.eventSource, &failure.eventID, &failure.deliveries, &failure.noticeID, &failure.givenUp)
+			&failure.id, &failure.lastError, &failure.reason, &failure.eventSource, &failure.eventID, &failure.wakeStreamID,
+			&failure.deliveries, &failure.noticeID, &failure.givenUp)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			t.Fatal(err)
 		}
