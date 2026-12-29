@@ -41,10 +41,6 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		e.NeedsTaskRootReopen(*issue) && fact.Status != record.DoneStatus && !intake.TaskRootReopened(ctx, fact.Key, fact.Seq) {
 		return intake.Result{}, nil
 	}
-	listedMove := fact
-	listedMove.StatusChanged = fact.StatusChanged || fact.StatusMoveSeq == fact.Seq
-	listedResume := !taskSynchronize && fact.Seq == issue.LastDispatchSeq && issue.DispatchStatus == fact.Status &&
-		authorizedStoppedTodo(*issue, listedMove) && record.FirstDispatchEventAt(ctx, fact.Key, fact.Seq)
 	if !issue.Outdates(record.EventSeq, fact.Seq) {
 		previousParent := ""
 		if issue.Parent != nil {
@@ -67,7 +63,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if consumed, err := e.rejectStaleHandover(ctx, tx, *issue, fact); err != nil || consumed {
 		return intake.Result{}, err
 	}
-	if issue.Outdates(record.EventSeq, fact.Seq) && !listedResume {
+	if issue.Outdates(record.EventSeq, fact.Seq) {
 		return intake.Result{}, nil
 	}
 	if !fact.DaemonActor && !fact.ResolvedOnly {
@@ -112,7 +108,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 		}
 	}
-	taskClose := taskSynchronize && fact.Type == "issue.closed" && fact.Status == record.DoneStatus
+	taskClose := fact.Type == "issue.closed" && fact.Status == record.DoneStatus
 	taskRootClose := taskClose && claim.IsTreeRoot(issue.Key, issue.Tree)
 	verifiedTaskClose := taskClose && fact.VerifiedCloseAt != nil
 	verifiedTaskRootClose := verifiedTaskClose && taskRootClose
@@ -128,17 +124,8 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if left, err := e.labelRemoved(ctx, tx, *issue, fact); err != nil || left {
 		return intake.Result{}, err
 	}
-	resumed := false
-	if issue.StoppedBy != "" {
-		if listedResume || !taskSynchronize && authorizedStoppedTodo(*issue, fact) {
-			if _, err := e.store.ResumeStopped(ctx, tx, issue.Key); err != nil {
-				return intake.Result{}, err
-			}
-			issue.StoppedBy = ""
-			resumed = true
-		} else if fact.Status != "" && !record.OutOfWorkflow(fact.Status) {
-			return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
-		}
+	if issue.StoppedBy != "" && fact.Status != "" && !record.OutOfWorkflow(fact.Status) {
+		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
 	if reopen := intake.TaskChildReopenOf(ctx, fact); reopen != nil {
 		retained, err := e.retainTaskChildReopen(ctx, tx, *issue, reopen)
@@ -154,7 +141,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// A child left at done whose record already reads todo re-enters on its own authorized move back to
 	// todo, as one whose hold the custody write cleared on that move.
 	childMovesBack := !claim.IsTreeRoot(issue.Key, issue.Tree) && issue.Phase == phase.Done && TodoMoveClearsStop(*issue, fact)
-	if !resumed && fact.Status == issue.Status && !closedAgain && !childMovesBack {
+	if fact.Status == issue.Status && !closedAgain && !childMovesBack {
 		if parkedVerificationRoot(*issue) && fact.Status != issue.DispatchStatus {
 			return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 		}
@@ -166,13 +153,13 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// and a root is left to admission, which re-admits it on that move. Kept status would record the
 	// move's sequence, and admission would read the fact as outdated.
 	moveBack := TodoMoveClearsStop(*issue, fact) || parkedVerificationRoot(*issue) && personMovesToTodo(*issue, fact)
-	if !resumed && fact.Status == issue.DispatchStatus && !statusMoved(issue, fact) && !moveBack {
+	if fact.Status == issue.DispatchStatus && !statusMoved(issue, fact) && !moveBack {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
 	if staleOwnEcho(fact) {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
-	if kept, err := e.sessionStatusWrite(ctx, tx, *issue, fact, resumed); err != nil || kept {
+	if kept, err := e.sessionStatusWrite(ctx, tx, *issue, fact); err != nil || kept {
 		return intake.Result{}, err
 	}
 	if taken, err := e.verificationPark(ctx, tx, *issue, fact); err != nil || taken {
@@ -229,13 +216,6 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	}
 	if fact.Status == "todo" && !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return intake.Result{}, e.ReenterChild(ctx, tx, *issue, fact)
-	}
-	if listedResume && resumed {
-		runs, err := factRunsOf(ctx)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		runs.listedResumeIssue, runs.listedResumeSeq = issue.Key, fact.Seq
 	}
 	return intake.Result{}, nil
 }
@@ -449,8 +429,8 @@ func personMovesToTodo(issue record.Issue, fact intake.DispatchIssue) bool {
 	return fact.Status == "todo" && fact.DispatchUser() != "" && (fact.StatusChanged || statusMoved(&issue, fact))
 }
 
-func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue, resumed bool) (bool, error) {
-	if fact.ActorSession == "" || record.OutOfWorkflow(fact.Status) || resumed || todoOnDoneChild(issue, fact) {
+func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
+	if fact.ActorSession == "" || record.OutOfWorkflow(fact.Status) || todoOnDoneChild(issue, fact) {
 		return false, nil
 	}
 	agent, err := e.store.SessionClaimsTree(ctx, tx, issue.Tree, fact.ActorSession)

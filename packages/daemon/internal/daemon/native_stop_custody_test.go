@@ -41,7 +41,7 @@ func (b *nativeStopBoard) ListChildren(_ context.Context, parent string) ([]disp
 	return b.children[parent], nil
 }
 
-// nativeStopQueue is the native issue worker with taskSynchronize's lifecycle handlers. A read it
+// nativeStopQueue is the issue worker with the daemon's lifecycle handlers. A read it
 // wakes for another issue waits until the test ends, so only the lifecycle under test applies.
 func nativeStopQueue(t *testing.T, pool *store.Pool, records record.Store, board dispatch.Client, handlers ...intake.Handler) *taskIssueQueue {
 	t.Helper()
@@ -71,8 +71,8 @@ func nativeLifecycleHint(key string, seq int64) intake.IssueHint {
 }
 
 // TestTheNativeRouteClearsAStopOnlyForTheCurrentPrimarySpecApproval is the native route's
-// TestOnlyTheCurrentPrimarySpecApprovalAuthorizesADaemonTodo. With taskSynchronize on, the workflow
-// does not clear a stop (engine_dispatch.go), so the issue worker's custody write must: the daemon's
+// TestOnlyTheCurrentPrimarySpecApprovalAuthorizesADaemonTodo. The workflow engine
+// leaves the stop to the issue worker's custody write: the daemon's
 // own todo, written for the person's current approval of the root's primary spec, clears the root's
 // stop. Its event names the daemon's session, not the person; the person comes from the write's own
 // asker row. The daemon's todo that no approval asked for, an approval of another document, a

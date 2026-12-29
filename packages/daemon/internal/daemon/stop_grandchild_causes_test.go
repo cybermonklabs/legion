@@ -64,7 +64,7 @@ import (
 // and release the grandchild; the move-only cases measure that walk by itself.
 //
 // Each case goes through the issue worker as production feeds it (taskIssueQueue.offer, then
-// reconcile), with the workflow engine as its lifecycle handler under taskSynchronize. The worker's
+// reconcile), with the workflow engine as its lifecycle handler. The worker's
 // own wakes run live and every step waits for them to settle. Only the snapshot apply (task custody)
 // is left out, so a grandchild's stop is read from its record: its stop mark, its leave, and the
 // release of its working claim.
