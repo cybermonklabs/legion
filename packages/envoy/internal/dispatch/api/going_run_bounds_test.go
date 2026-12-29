@@ -475,12 +475,14 @@ func TestARunThatDoesNotEndFreesItsPlace(t *testing.T) {
 
 func TestEachBoundOfABackgroundRun(t *testing.T) {
 	t.Parallel()
+	// R16's numbers. The test names them itself, so that a change of the code's constants fails it.
+	const specRunPlaces, specCallSlots = 4, 16
 	started := func(t *testing.T, mux http.Handler, login string) {
 		t.Helper()
 		res := dispatchRequest(t, mux, http.MethodPost, commandBarRuns, goingRunInput{Words: "tidy the ferry work", Line: "do"}, login)
 		requireCommandStatus(t, "start a run for "+login, res, http.StatusCreated)
 	}
-	twoServers := func(t *testing.T, logins ...string) (http.Handler, commandWitness, *heldDecisions) {
+	twoServers := func(t *testing.T, logins ...string) (http.Handler, commandWitness, *heldDecisions, []*server) {
 		t.Helper()
 		mux, db, _, one := newRegisteredTestServer(t, testServerOptions{})
 		_, _, _, two := newRegisteredTestServer(t, testServerOptions{store: db})
@@ -489,7 +491,7 @@ func TestEachBoundOfABackgroundRun(t *testing.T) {
 		slow := func(a *AgentListener) { a.decisionTime = time.Hour }
 		runPlanner(t, one, slow)
 		runPlanner(t, two, slow)
-		return mux, commandWitness{db: db, server: one}, model
+		return mux, commandWitness{db: db, server: one}, model, []*server{one, two}
 	}
 	working := func(t *testing.T, w commandWitness, by string) map[string]int {
 		t.Helper()
@@ -510,23 +512,29 @@ func TestEachBoundOfABackgroundRun(t *testing.T) {
 		}
 		return counts
 	}
-	settle := func(t *testing.T, model *heldDecisions, calls int) {
+	// settle waits for the calls that the runs at work make, and then for a span with no further
+	// call. Each wake sends a planner that waits for its claim back to the database at once, so
+	// the span does not pass only because a planner still sleeps in its claim wait.
+	settle := func(t *testing.T, model *heldDecisions, servers []*server, calls int) {
 		t.Helper()
 		for range calls {
 			testwait.Receive(t, "a run's decision call", model.entered)
 		}
-		testwait.Quiet(t, "another decision call", model.entered, 2*time.Second,
+		for _, s := range servers {
+			s.goingRunEvents.Wake()
+		}
+		testwait.Quiet(t, "another decision call", model.entered, 3*time.Second,
 			"a run that waits for a place makes no call, so only its absence over a span shows it waits")
 	}
 
 	t.Run("one person's runs", func(t *testing.T) {
 		t.Parallel()
 		const alice = "alice@bounds.example"
-		mux, w, model := twoServers(t, alice)
+		mux, w, model, servers := twoServers(t, alice)
 		for range 5 {
 			started(t, mux, alice)
 		}
-		settle(t, model, 3)
+		settle(t, model, servers, 3)
 		if got := working(t, w, "author_login")[alice]; got != 3 {
 			t.Fatalf("on two servers %d of one person's 5 runs work, want 3", got)
 		}
@@ -548,19 +556,19 @@ func TestEachBoundOfABackgroundRun(t *testing.T) {
 		for i := range 6 {
 			people = append(people, fmt.Sprintf("person-%d@bounds.example", i))
 		}
-		mux, w, model := twoServers(t, people...)
+		mux, w, model, servers := twoServers(t, people...)
 		for _, login := range people {
 			started(t, mux, login)
 			started(t, mux, login)
 		}
-		settle(t, model, 2*changeRunSlots)
+		settle(t, model, servers, 2*specRunPlaces)
 		by := working(t, w, "lease_owner")
 		if len(by) != 2 {
 			t.Fatalf("the runs work on %d servers, want 2: %v", len(by), by)
 		}
 		for owner, n := range by {
-			if n != changeRunSlots {
-				t.Errorf("server %s works on %d runs, want %d", owner, n, changeRunSlots)
+			if n != specRunPlaces {
+				t.Errorf("server %s works on %d runs, want %d", owner, n, specRunPlaces)
 			}
 		}
 	})
@@ -604,9 +612,9 @@ func TestEachBoundOfABackgroundRun(t *testing.T) {
 				started(t, mux, login)
 			}
 		}
-		settle(t, model, goingCallSlots)
-		if peak, slots := model.peak.Load(), len(planner.slots); peak != goingCallSlots || slots != goingCallSlots {
-			t.Fatalf("%d decision calls ran at once and %d call slots are in use, want %d", peak, slots, goingCallSlots)
+		settle(t, model, []*server{served}, specCallSlots)
+		if peak, slots := model.peak.Load(), len(planner.slots); peak != specCallSlots || slots != specCallSlots {
+			t.Fatalf("%d decision calls ran at once and %d call slots are in use, want %d", peak, slots, specCallSlots)
 		}
 		if runs := working(t, w, "lease_owner"); len(runs) != 1 || sumOf(runs) != 20 {
 			t.Fatalf("the server works on %v runs, want 20 in its 20 places, 4 of them waiting for a call slot", runs)
