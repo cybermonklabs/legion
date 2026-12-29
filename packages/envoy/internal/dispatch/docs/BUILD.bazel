@@ -213,14 +213,16 @@ _RENDER_STORMS = [
 ]
 
 # keep
-_EDIT_REBUILD = ["TestAnEditPastTheDecodeCapRebuildsTheDocument"]
+_EDIT_REBUILD = [
+    "TestACatchUpPastTheDecodeCapIsRefusedWithoutChangingHistory",
+    "TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision",
+    "TestAnEditPastTheDecodeCapRebuildsTheDocument",
+    "TestTheColdCapFallbackKeepsARefusalWithParkedItems",
+]
 
 # keep
 _EDIT_REBUILD_REFUSALS = [
     "TestAColdEditOfAHistoryAlreadyPastTheDecodeCapIsRefused",
-    "TestACatchUpPastTheDecodeCapIsRefusedWithoutChangingHistory",
-    "TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision",
-    "TestTheColdCapFallbackKeepsARefusalWithParkedItems",
     "TestAnEditsRebuildIsRefusedByAMemberSilentPastTheWait",
     "TestAnEditsRebuildIsRefusedByARoomLoadingInAnotherProcess",
     "TestAnEditsRebuildRefusesWhereARoomMayBeOpen",

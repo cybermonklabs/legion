@@ -7,6 +7,7 @@ body: |-
   Conditional edits count toward the shared queue of 32; edits without a precondition wait without a counted place and are never refused as busy.
   A load that fails or panics releases the turn and its conditional queue place; a failure returns its refusal or cancellation without a silent retry, and a panic goes on unchanged, so a recovered panic leaves later edits of the document free to take their turn. Empty unconditional edits skip the preload.
   After commit, a cold edit reuses its written document for the loss check only when it was never installed as a room shadow and the stored generation, head and delete count still match, so a refused page flush cannot report committed text as lost even after a later shadow apply fails.
+  A cold edit installs its shadow only for a room that is open or still loading; the load record that a closed room keeps until its document is collected counts as neither, so such an edit judges its loss on the document it wrote without decoding the stored history again.
   The decode-cap check encodes and decodes only when the stored and parked struct bound can exceed the cap, including skip entries around parked updates.
 time: 2026-12-29T04:00:00Z
 custom:
