@@ -217,8 +217,9 @@ func applySessionSettings(config *pgx.ConnConfig) {
 // runs (accesslog.ClientEnded), each connection cancels that statement and keeps the connection by
 // the rule of AbortedStatementBound; any other ended context closes the connection, as pgx does.
 // The health pool, whose probes are short reads under bounds of their own, the room-appends pool,
-// which holds a room's session lock that closing the connection frees, and the listen and lease
-// pools, which hand their connections out (Hijack) so that no acquire passes them again, keep pgx's close.
+// whose writer leaves its transaction to that close where a canceled context ends the batch that
+// opens it (docs' appendRoomTx), and the listen and lease pools, which hand their connections out
+// (Hijack) so that no acquire passes them again, keep pgx's close.
 func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 	config, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
