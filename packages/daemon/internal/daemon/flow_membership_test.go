@@ -3,7 +3,10 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"maps"
+	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,11 +67,27 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	p.seedPhase("FP-11", phase.Implementing)
 	p.board.place("FP-99", "in_progress", "", false)
 	p.move(11, "in_progress", "FP-99")
-	testwait.Eventually(t, "FP-11 waits on FP-99 with no slot", func() bool {
-		state := p.state()
+	routes, asks := p.board.countedRoutes(), p.board.rankAskCount()
+	reads, failed := 0, 0
+	seen := map[string]int{}
+	began := time.Now()
+	held := testwait.Holds(60*time.Second, 50*time.Millisecond, func() bool {
+		reads++
+		state, err := p.d.readSettledState(5 * time.Second)
+		if err != nil {
+			failed++
+			return false
+		}
 		waits, listed := blockedOn(state, "FP-11")
-		return listed && slices.Equal(waits, []string{"FP-99"}) && !holdsSlot(state, "FP-11")
+		holds := holdsSlot(state, "FP-11")
+		seen[fmt.Sprintf("listed=%t blockedBy=%v slot=%t waiting=%t active=%t", listed, waits, holds,
+			slices.Contains(state.Admission.Waiting, "FP-11"), slices.Contains(state.Admission.Active, "FP-11"))]++
+		return listed && slices.Equal(waits, []string{"FP-99"}) && !holds
 	})
+	p.reportWait(began, routes, asks, reads, failed, seen)
+	if !held {
+		t.Fatalf("diag: FP-11 did not wait on FP-99 with no slot within 60s")
+	}
 	p.wantInFlight("slot released for a wait", r11, r12, r13, r14)
 	p.wantDelivered("slot released for a wait", initial...)
 	p.move(11, "in_progress")
@@ -257,6 +276,39 @@ func (r *flowLive) move(n int, status string, blockers ...string) {
 		}
 	})
 	r.publishEnvelope("notifications.dispatch.issue."+key+"."+kind, "dispatch", eventID, string(stored))
+}
+
+func (r *flowLive) reportWait(began time.Time, before map[string]int, asks, reads, failed int, seen map[string]int) {
+	r.t.Helper()
+	r.t.Logf("diag: the wait read the state %d times in %s; %d reads met only 503s for 5s", reads, time.Since(began), failed)
+	for _, reading := range slices.Sorted(maps.Keys(seen)) {
+		r.t.Logf("diag: state reading %s: %d", reading, seen[reading])
+	}
+	after := r.board.countedRoutes()
+	for _, route := range slices.Sorted(maps.Keys(after)) {
+		if n := after[route] - before[route]; n > 0 {
+			r.t.Logf("diag: Dispatch route in the wait %s: %d", route, n)
+		}
+		if strings.Contains(route, "/plans") || strings.Contains(route, "FP-11/workflow") {
+			r.t.Logf("diag: Dispatch route over the whole test %s: %d", route, after[route])
+		}
+	}
+	made := r.board.rankAsksSince(asks)
+	r.t.Logf("diag: %d rank asks in the wait", len(made))
+	tally := map[string]int{}
+	for _, ask := range made {
+		tally[ask]++
+	}
+	for _, ask := range slices.Sorted(maps.Keys(tally)) {
+		r.t.Logf("diag: rank ask %s: %d", ask, tally[ask])
+	}
+	for i, ask := range made[:min(len(made), 12)] {
+		r.t.Logf("diag: rank ask %d in order: %s", i+1, ask)
+	}
+	r.t.Logf("diag: Dispatch's workflow answer of FP-11: %s", r.board.workflowAnswer("FP-11"))
+	r.t.Logf("diag: Dispatch's workflow answer of FP-99: %s", r.board.workflowAnswer("FP-99"))
+	status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, true)
+	r.t.Logf("diag: the state at the wait's end = %d; body %s", status, body)
 }
 
 func (r *flowLive) seedPhase(key string, at phase.Phase) {

@@ -82,6 +82,8 @@ type liveDispatch struct {
 	taskPlans         map[string][]dispatch.TaskPlanWrite
 	runLaunches       map[string]map[string][]liveRunLaunch
 	refusesWorkflow   map[string]bool
+	routeCounts       map[string]int
+	rankAsks          []string
 }
 
 func (b *liveDispatch) refuseNextStatusWrite(key string) {
@@ -431,6 +433,7 @@ func (b *liveDispatch) serveLog(key string, req *http.Request, w http.ResponseWr
 }
 
 func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	b.countRoute(req)
 	if !b.waitHeld(w, req) {
 		return
 	}
@@ -1411,6 +1414,7 @@ func (b *liveDispatch) serveRank(w http.ResponseWriter, req *http.Request) bool 
 		decision.ReadSet.Projects[project] = seq
 	}
 	b.rankRequests++
+	b.rankAsks = append(b.rankAsks, fmt.Sprintf("returned=%v starting=%v holding=%v waiting=%v", ask.Returned, ask.Starting, ask.Holding, ask.Waiting))
 	b.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(decision); err != nil && !clientGone(req, err) {
@@ -1423,6 +1427,49 @@ func (b *liveDispatch) rankReadCount() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.rankRequests
+}
+
+func (b *liveDispatch) countRoute(req *http.Request) {
+	route := req.Method + " " + req.URL.Path
+	if req.URL.Query().Has("after") {
+		route += "?after"
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.routeCounts == nil {
+		b.routeCounts = map[string]int{}
+	}
+	b.routeCounts[route]++
+}
+
+func (b *liveDispatch) countedRoutes() map[string]int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return maps.Clone(b.routeCounts)
+}
+
+func (b *liveDispatch) rankAskCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.rankAsks)
+}
+
+func (b *liveDispatch) rankAsksSince(from int) []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.rankAsks[from:])
+}
+
+func (b *liveDispatch) workflowAnswer(key string) string {
+	b.mu.Lock()
+	snapshot, held := b.workflowLocked(key)
+	b.mu.Unlock()
+	if !held {
+		return "not held"
+	}
+	shown, _ := json.Marshal(map[string]any{"revision": snapshot["revision"], "status": snapshot["status"], "labeled": snapshot["labeled"],
+		"admission": snapshot["admission"], "plan": snapshot["plan"]})
+	return string(shown)
 }
 
 func (b *liveDispatch) deliveryRankPath() string {
