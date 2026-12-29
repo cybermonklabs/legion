@@ -1,4 +1,5 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
+import { replaceEqualDeep } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
@@ -65,7 +66,10 @@ export function MarkdownPreview({
     const element = root.current;
     const drawn = paint.current;
     const mark =
-      drawn?.markdown === markdown && drawn.tree === tree && drawn.lead === lead && drawn.hasWords
+      drawn?.markdown === markdown &&
+      replaceEqualDeep(drawn.tree, tree) === drawn.tree &&
+      drawn.lead === lead &&
+      drawn.hasWords
         ? (elementTiming ?? null)
         : null;
     if (element === null || element.getAttribute("elementtiming") === mark) return;

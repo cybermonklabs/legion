@@ -6,6 +6,7 @@ import {
   type RefObject,
   useContext,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -468,7 +469,7 @@ class PreservingPaintRunner {
 export function useRenderedMarkdown(
   root: RefObject<HTMLElement | null>,
   markdown: string,
-  tree: DisplayTree | undefined,
+  incomingTree: DisplayTree | undefined,
   paint: PaintMarkdown,
   {
     pictures = "block",
@@ -487,6 +488,11 @@ export function useRenderedMarkdown(
     transformReferences,
   }: RenderedMarkdownOptions
 ): RenderedMarkdown {
+  const previousTree = useRef(incomingTree);
+  const tree = useMemo(() => replaceEqualDeep(previousTree.current, incomingTree), [incomingTree]);
+  useLayoutEffect(() => {
+    previousTree.current = tree;
+  }, [tree]);
   const preserving = buildInSlices !== undefined;
   const onRenderedRef = useRef(onRendered);
   const onPaintFailedRef = useRef(onPaintFailed);

@@ -4,7 +4,8 @@ import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import type { ComponentProps, ReactNode } from "react";
 
-import { snippetSource } from "../../__tests__/display-trees";
+import { snippetSource, snippetTree } from "../../__tests__/display-trees";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { api } from "../../api/client";
 import type { DisplayTree, IssueReferenceSummary } from "../../api/types";
 import fixtures from "./__fixtures__/display-trees.json";
@@ -516,6 +517,68 @@ test.each([
     }
   }
 );
+
+test("an equal tree keeps a preview's timing mark without another paint notification", async () => {
+  const paints: boolean[] = [];
+  const props: PreviewProps = {
+    elementTiming: "first",
+    lines: 2,
+    markdown: "Deploy safely.",
+    onTextPaint: (hasWords) => {
+      paints.push(hasWords);
+    },
+    tree: snippetTree("Deploy safely."),
+  };
+  const { preview, rerender, view } = renderPreview(props);
+  try {
+    await afterFrameAndTasks();
+    expect(preview().getAttribute("elementtiming")).toBe("first");
+    expect(paints).toEqual([true]);
+
+    rerender({ ...props, elementTiming: "current", tree: structuredClone(props.tree) });
+    await afterFrameAndTasks();
+
+    expect(preview().textContent).toBe("Deploy safely.");
+    expect(preview().getAttribute("elementtiming")).toBe("current");
+    expect(paints).toEqual([true]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a preview reports changed trees and decoration paints under unchanged Markdown", async () => {
+  const paints: boolean[] = [];
+  const props: PreviewProps = {
+    elementTiming: "current",
+    lines: 2,
+    markdown: "Deploy safely.",
+    onTextPaint: (hasWords) => {
+      paints.push(hasWords);
+    },
+    tree: snippetTree("Deploy safely."),
+  };
+  const empty = snippetTree("");
+  const { preview, rerender, view } = renderPreview(props);
+  try {
+    await afterFrameAndTasks();
+    expect(preview().getAttribute("elementtiming")).toBe("current");
+    expect(paints).toEqual([true]);
+
+    rerender({ ...props, tree: empty });
+    await afterFrameAndTasks();
+    expect(preview().textContent).toBe("");
+    expect(preview()).not.toHaveAttribute("elementtiming");
+    expect(paints).toEqual([true, false]);
+
+    rerender({ ...props, lead: "Reply — ", tree: structuredClone(empty) });
+    await afterFrameAndTasks();
+    expect(preview().textContent).toBe("Reply — ");
+    expect(preview().getAttribute("elementtiming")).toBe("current");
+    expect(paints).toEqual([true, false, true]);
+  } finally {
+    view.unmount();
+  }
+});
 
 test("a body the engine cannot parse shows its literal text, led, and never as HTML", async () => {
   const source = '<span data-dispatch="bogus">alert(1)</span> astrolabe <mark>x</mark>';

@@ -1,5 +1,5 @@
 import { Button } from "@legion/design/ui";
-import { hashKey, type MutationKey } from "@tanstack/react-query";
+import { hashKey, type MutationKey, replaceEqualDeep } from "@tanstack/react-query";
 import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { Actor, Suggestion } from "../../api/types";
@@ -416,7 +416,8 @@ export function ThreadCard({
     tree: ThreadComment["body_tree"];
   }>();
   const proseIsWordless =
-    wordlessProse?.body === root.body && wordlessProse.tree === root.body_tree;
+    wordlessProse?.body === root.body &&
+    replaceEqualDeep(wordlessProse.tree, root.body_tree) === wordlessProse.tree;
   const onTextPaint = (hasWords: boolean) => {
     if (hasWords) {
       if (wordlessProse !== undefined) setWordlessProse(undefined);
