@@ -11,5 +11,6 @@
 # TYPE envoy_role_service_roles_held_back gauge
 # TYPE envoy_role_service_sends_total counter
 # TYPE envoy_role_service_suspended_oldest_unread_seconds gauge
+# TYPE envoy_role_service_unplaced_messages_total counter
 # TYPE envoy_role_service_unreadable_copies gauge
 # TYPE envoy_role_service_unreadable_records_total counter

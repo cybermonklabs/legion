@@ -60,6 +60,15 @@ rules:
         value: 3600
         reason: The owner of a suspended agent hears within two seconds that role mail waits, and starts the agent. A message that has waited an hour shows an owner that does not. It ends unread after 72 hours, so people have almost three days left.
 
+  - name: envoy_role_message_unplaced
+    summary: A role message was stored whose projects cannot be read, so nobody gets it.
+    expr: sum(increase(envoy_role_service_unplaced_messages_total[10m])) > ${messages}
+    for: 0s
+    params:
+      messages:
+        value: 0
+        reason: Such a message is a fault of the program that wrote it or of the rule that reads it. Without the alert its sender hears of it only when it ends, after 72 hours.
+
   - name: envoy_catchup_away
     owner: catchup
     summary: The read service has not written its own record for 90 seconds, so a missing presence of a session of the native path says nothing.

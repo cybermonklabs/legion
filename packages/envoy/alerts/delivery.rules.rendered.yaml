@@ -32,6 +32,11 @@ groups:
         annotations:
           owner: marks
           summary: A role message has waited an hour at a suspended agent.
+      - alert: envoy_role_message_unplaced
+        expr: sum(increase(envoy_role_service_unplaced_messages_total[10m])) > 0
+        for: 0s
+        annotations:
+          summary: A role message was stored whose projects cannot be read, so nobody gets it.
       - alert: envoy_catchup_away
         expr: time() - max(max_over_time(envoy_catchup_own_record_timestamp_seconds[10m]) or 0 * (kube_deployment_spec_replicas{deployment=~".+-catchup"} > 0)) > 90
         for: 0s

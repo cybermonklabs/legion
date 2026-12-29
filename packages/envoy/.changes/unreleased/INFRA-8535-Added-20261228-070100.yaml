@@ -2,6 +2,8 @@ kind: Added
 body: |-
   The alert rule `envoy_suspended_role_mail_waits`, with the owner `marks`, fires once a role message that
   a suspended agent may read has waited an hour. `alerts/README.md` says where to look first.
+  The alert rule `envoy_role_message_unplaced` fires at once when the role service has stored a message whose
+  projects cannot be read, since nobody gets such a message. The service's log names it without its text.
 time: 2026-12-28T07:01:00Z
 custom:
   Issue: INFRA-8535
