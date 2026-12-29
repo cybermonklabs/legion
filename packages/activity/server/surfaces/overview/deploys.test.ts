@@ -112,6 +112,18 @@ beforeAll(async () => {
   ]);
 });
 
+const systemMirrorRead = systemGit(process.env);
+const mirrorReadResults = new Map<string, Awaited<ReturnType<Git>>>();
+const readImmutableMirror: Git = async (args, signal, input) => {
+  signal.throwIfAborted();
+  const key = JSON.stringify([args, input]);
+  const cached = mirrorReadResults.get(key);
+  if (cached !== undefined) return cached;
+  const result = await systemMirrorRead(args, signal, input);
+  if (result.code === 0) mirrorReadResults.set(key, result);
+  return result;
+};
+
 type Deploy = { repo: string; program: string; commit: string; deployedAt: number };
 type Merge = { repo: string; number: number; commit: string; receivedAt: number };
 
@@ -169,7 +181,7 @@ async function refresh(
 ) {
   const step = deploysStep({
     store: storeOf(options.deploys, options.merges),
-    git: systemGit(process.env),
+    git: readImmutableMirror,
     root: options.mirrors,
     repository: options.repository,
     ...(options.pathReads === undefined ? {} : { pathReads: options.pathReads }),
