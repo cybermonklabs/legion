@@ -662,6 +662,14 @@ func issueKeyBodyRows() []issueKeyRow {
 			answered("POST /api/"+version+"/delivery-rank", "issues[]", http.StatusOK, "", fromStep("", noProject), setting(map[string]any{"issues": []any{"$"}})),
 			answered("POST /api/"+version+"/search-records/{id}/opened-hits", "id", http.StatusConflict, "OPENED_HIT_NOT_AT_RANK", fromStep("", noProject),
 				setting(map[string]any{"kind": "issue", "id": "$"})),
+			answered("POST /api/"+version+"/issues/{key}/asks", "under", http.StatusBadRequest, "UNDER_INPUT", fromStep("", pathIssueProject),
+				setting(map[string]any{"under": "dispatch://$"})),
+			answered("POST /api/"+version+"/issues/{key}/comments", "under", http.StatusBadRequest, "UNDER_INPUT", fromStep("", pathIssueProject),
+				setting(map[string]any{"under": "dispatch://$"})),
+			answered("POST /api/"+version+"/artifacts/{id}/asks", "under", http.StatusBadRequest, "INVALID_ASK", fromStep("", noProject),
+				setting(map[string]any{"under": "dispatch://$"})),
+			answered("POST /api/"+version+"/artifacts/{id}/comments", "under", http.StatusBadRequest, "INVALID_COMMENT", fromStep("", noProject),
+				setting(map[string]any{"under": "dispatch://$"})),
 		)
 	}
 	for _, route := range []string{"POST /api/v1/projects/{key}/related", "POST /api/v2/projects/{key}/related-searches"} {

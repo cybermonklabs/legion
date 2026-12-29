@@ -279,8 +279,9 @@ func TestACommentUnderACommentOrAnAskIsTheReplyItWouldBeToday(t *testing.T) {
 	refused := dispatchRequest(t, f.handler, http.MethodPost, "/api/v2/issues/"+f.issue+"/comments", map[string]any{
 		"body": "A reply.", "under": f.messageRef,
 	}, "alice")
-	if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), "/api/v2/messages/"+f.message+"/replies") {
-		t.Errorf("a comment under a message: status=%d body=%s, want 400 naming the message's reply route", refused.Code, refused.Body.String())
+	if want := "POST /api/v2/issues/" + f.issue + "/messages and in_reply_to " + f.message; refused.Code != http.StatusBadRequest ||
+		!strings.Contains(refused.Body.String(), want) {
+		t.Errorf("a comment under a message: status=%d body=%s, want 400 naming the message's reply route, %q", refused.Code, refused.Body.String(), want)
 	}
 }
 

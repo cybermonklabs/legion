@@ -590,6 +590,15 @@ To answer one block rather than the whole item, pass its reference to
 answering that block, and `dispatch read` of the reply prints `Re: block <id>:` and the block's
 text before its body, or `Re: block <id> (removed)` once an edit removed it.
 
+An issue's conversation tree puts each ask and comment under the item it answers. To write one
+there, pass that item's reference to `dispatch ask --under` or `dispatch comment --under`. The
+issue itself, `dispatch://KEY`, puts the ask or comment at the top of the tree. An ask, a comment or
+a message of the issue puts it under that item. A comment under an ask or a comment is the reply to
+it, and a comment under a message is sent as that message's reply, so you need not know which kind
+of item you answer. The result, and the `ask.opened` or `comment.created` event, name the item in
+`under`. A reference that names no item of the issue you can read is refused with
+`400 UNDER_INPUT`, and the words are the same whatever the cause.
+
 ## The HTTP API
 
 The `dispatch` commands cover everyday work. For anything else, the [HTTP API reference](/legion/dispatch/reference/api/)
