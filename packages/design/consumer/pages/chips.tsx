@@ -63,6 +63,10 @@ export function Page() {
           </div>
         </section>
       ))}
+      <fieldset disabled>
+        <legend className="font-semibold">Disabled group</legend>
+        <Chip label="Off" onClick={press} size="compact" />
+      </fieldset>
     </div>
   );
 }
