@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Dispatch's CI intake makes `dispatch-ci` on `ENVOY_CI_COPIES` or `dispatch-ci-receipts` on
+  `ENVOY_CI_RECEIPTS` again when the hub has lost it, instead of failing every bind until the
+  topology Job runs again. While a lane holds its hold and its stream exists, it makes the durable
+  from its topology row as the row declares it and resets it to the sequence after the last one
+  it fetched, so it does not deliver again what it applied or skip what came after, and
+  `topology check` reads no difference. It logs one line naming the durable and its start sequence; the copy
+  lane records the change of durable as a gap. It never makes a stream. This needs the release
+  whose Dispatch grant holds the create and reset of these two durables.
+custom:
+  Issue: INFRA-3663
