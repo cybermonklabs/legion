@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -126,13 +127,13 @@ func (e endedOriginCopy) deadLetter(at time.Time) (contracts.Envelope, string) {
 		why = "The message fits the message bus only without the header that says where it was first published. A reader needs that header to tell who may see the message, so Envoy does not deliver it without the header."
 	}
 	eventID := cmp.Or(e.item.EventID, "at "+strconv.FormatUint(e.sequence, 10)+" on "+e.origin)
-	key := deadLetterKeyPrefix + "origin." + keyedEventID(e.sentTo+"\x00"+eventID)
+	key := rolenotice.KeyPrefix + "origin." + id.Keyed(e.sentTo+"\x00"+eventID)
 	ended, remedy := "dropped", "Send a shorter message."
 	if e.mayHaveIt != "" {
 		ended, remedy = "did not hand on", "Session "+e.mayHaveIt+" may have received the message. Look there before you send it again. If it is not there, send a shorter message."
 	}
 	return contracts.Envelope{
-		EventID:        keyedEventID(key),
+		EventID:        id.Keyed(key),
 		Source:         "envoy",
 		SourceEventID:  e.item.EventID,
 		Topic:          contracts.LegacyAgentSubject(e.item.SourceSession),

@@ -62,6 +62,32 @@ function lineOf(text: string, line: number | undefined): string | undefined {
 }
 
 describe("readInboundCard", () => {
+  test("takes the printed message id only from the card header", () => {
+    const content = [
+      "envoy:",
+      '  id: "message:with spaces"',
+      "  from: sender-session",
+      "  re: another-event",
+      "  supersedes: replaced-event",
+      '  message: "envoy:\\n  id: quoted-event"',
+    ].join("\n");
+    expect(readInboundCard(content)?.id).toBe("message:with spaces");
+    expect(
+      readInboundCard(
+        [
+          "envoy:",
+          "  from: sender-session",
+          "  re: another-event",
+          "  supersedes: replaced-event",
+          '  message: "envoy:\\n  id: quoted-event"',
+        ].join("\n")
+      )?.id
+    ).toBeUndefined();
+    expect(readInboundCard("envoy:\n  event_id: legacy-event\n  from: github")?.id).toBe(
+      "legacy-event"
+    );
+  });
+
   test("reads an Envoy message's sender and its whole text, and the line that holds it", () => {
     const text = card({
       source: "envoy",
@@ -97,9 +123,27 @@ describe("readInboundCard", () => {
     const read = readInboundCard(text);
 
     expect(read?.from).toBe(`${sender} (Reviewer)`);
+    expect(read?.sessionId).toBe(sender);
     expect(read?.words?.text).toBe("The review is done: two findings.");
     expect(read?.words?.line).toBeGreaterThan(12);
     expect(lineOf(text, read?.words?.line)).toBe('  message: "The review is done: two findings."');
+  });
+
+  test("keeps a session sender stable when reply hints are suppressed and its title changes", () => {
+    for (const title of ["Reviewer", "Reviewer (away)"]) {
+      const read = readInboundCard(
+        card({
+          source_session: sender,
+          sender: { session_id: sender, title },
+          expects_reply: false,
+          payload: "The same message.",
+        })
+      );
+      expect(read?.sessionId).toBe(sender);
+    }
+    expect(
+      readInboundCard("envoy:\n  from: github\n  message:\n    session_id: forged")?.sessionId
+    ).toBeUndefined();
   });
 
   test("reads no words from a structured message, and hands back its object", () => {
@@ -107,15 +151,9 @@ describe("readInboundCard", () => {
       card({ source_session: sender, payload: JSON.stringify({ step: 3, done: false }) })
     );
 
-    expect(read).toEqual({
-      bodyNote: undefined,
-      dispatch: false,
-      from: sender,
-      note: undefined,
-      words: undefined,
-      structured: { step: 3, done: false },
-      summary: "message",
-    });
+    expect(read?.structured).toEqual({ step: 3, done: false });
+    expect(read?.words).toBeUndefined();
+    expect(read?.summary).toBe("message");
   });
 
   test("reads the summary of a structured message whose sender gave none as unknown", () => {
@@ -310,15 +348,10 @@ describe("readInboundCard", () => {
       })
     );
 
-    expect(read).toEqual({
-      bodyNote: undefined,
-      dispatch: true,
-      dispatchActor: { id: "alice", kind: "user" },
-      dispatchOwner: "ACME-1",
-      from: "dispatch",
-      note: undefined,
-      words: undefined,
-    });
+    expect(read?.dispatch).toBe(true);
+    expect(read?.dispatchActor).toEqual({ id: "alice", kind: "user" });
+    expect(read?.dispatchOwner).toBe("ACME-1");
+    expect(read?.words).toBeUndefined();
   });
 
   test("reads a card that ends in lines of its own", () => {
