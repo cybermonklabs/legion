@@ -69,6 +69,8 @@ It digests the body itself: `pgmigrate.WithoutComments` and `pgmigrate.Statement
 PostgreSQL ends a `--` comment at a carriage return too, so the digest treats what follows one as SQL.
 PostgreSQL checks a deferred constraint at commit, after the apply-order test's seed has released its savepoints, so a seed that such a constraint refuses loses the whole table and not one row.
 
+A migration that creates, replaces, renames or drops a function can change which functions write or lock: run `go generate ./internal/dispatch/store` from `packages/envoy` and commit `sqlfunctions_generated.go` ([Statement classes](#statement-classes)).
+
 `go run` exits 1 whenever the program it runs fails, so under `go run` the pre-merge check `edited-migrations` reports its exit 2, a check it could not make, as 1.
 
 Keep a landed Dispatch migration's statements and `-- pgmigrate:` directive lines unchanged; a replaces line accepts an existing schema and cannot supply a changed statement's effects.
@@ -393,6 +395,21 @@ The queue worker and a search's own drain must each take the same exclusive tran
 The queue's trigger signals `dispatch_events` with the empty payload, as each event insert does: Postgres folds equal notifications of one transaction into one, so a channel of its own would add a second one to each write that both appends an event and queues a row.
 Keep an issue's status and `updated_at`, and graph visibility and `made_by`, out of `search_items` and read them live, so changing them does not rewrite the item's row.
 For each partial event index serving a shadow, keep a predicate the shadow's condition implies; PostgreSQL otherwise cannot use that partial index.
+
+## Statement classes
+
+`ClassOf` says from a statement's text alone what the statement does to rows: it reads, locks, writes, copies in, or writes only the tables of a request's own bookkeeping.
+It reads the text with the lexer that `asof.Bind` uses, and a text that it cannot read, or a statement that it does not know, is a write.
+
+A select of a function that writes is a write, and one of a function that locks is a lock.
+`cmd/sqlfunctions` lists both kinds from the `create`, `alter ... rename` and `drop function` statements of the migrations, and passes over the baselines, whose files it reads.
+A function that a migration makes in any other way, such as an `EXECUTE` of a built string, fails `TestTheFunctionListHoldsEachFunctionOfTheMigratedDatabase`.
+
+A bookkeeping table (`sqlclass.BookkeepingTables`) has no trigger whose function writes, and no delete or update of its rows cascades to another table: such a write would not show in the statement's class.
+
+`testdata/classof_sent.tsv.zst` holds the statements that the server sent while its tests ran, each with its class, and a test holds `ClassOf` to the class and to libpg_query's parse of each one.
+Where that test and `ClassOf` disagree, change the reader and not the record.
+`cmd/classcorpus` writes the file from a list of statements and names the statements that it lacks.
 
 ## Statement bounds
 
