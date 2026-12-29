@@ -22,7 +22,7 @@ import (
 )
 
 func init() {
-	callerRuleChecks = &callerRuleCheck{judge: callerJudge,
+	callerRuleChecks = &callerRuleCheck{decided: callerDecided, judge: callerJudge,
 		witnesses: callerWitnesses, unreached: callerWitnessUnreached, passes: []string{passGate, passMalformed, passRuleTable}}
 }
 
@@ -31,6 +31,102 @@ const (
 	passMalformed = "pass (c): a caller the router refuses before reading its request is refused whatever its query, body and path ids"
 	passRuleTable = "pass (d): each route's rule admits and refuses each caller as callerRuleTable states"
 )
+
+const (
+	decisionBeforeSight = "decided difference at point 4 of dispatch://INFRA-7328/comment/1ab99368-fa98-42ea-a453-4dfe23f33cbc: " +
+		"the caller gate answers a member before the sight gate"
+	decisionFollowerHidden = "decided difference in class 1 of R1 of spec v11, at dispatch://INFRA-7328/comment/a38bc0d2-13ac-4fdd-9e65-305ba71f0504: " +
+		"the follower rule refuses an ask that E1 marked hidden as it refuses a missing one"
+	decisionDaemonPerson = "decided difference in class 2 of R1 of spec v11 (dispatch://INFRA-7328/spec#b-r-declared), " +
+		"for the reason of dispatch://INFRA-7328/comment/34617589-2345-432c-9cc5-f5ea40a93c36: a Legion daemon's rule refuses " +
+		"a credential that holds person before E1's layers"
+	decisionBeforeActorCheck = "decided difference in class 2 of R1 of spec v11 (dispatch://INFRA-7328/spec#b-r-declared): " +
+		"an early check of the rule refuses before the base's actor check"
+	decisionNodeHidden = "decided difference in R1 of dispatch://INFRA-9882/spec: " +
+		"the whole references read and the list of a node's lenses answer a node the caller may not read as one nobody holds"
+	decisionUnkeyed = "decided difference at dispatch://INFRA-7328/comment/9c6bc8d8-141c-4c4c-98ac-8d83f33fb022: " +
+		"a request with no credential gets the rule's 401 whether or not it carries an Idempotency-Key"
+	decisionKeyUnnamed = "decided difference at dispatch://INFRA-7328/comment/0a781c73-b398-4c8a-aac7-f7e1500fd7e7: " +
+		"the router's refusal of a keyed write names no key and stores nothing under it"
+	decisionSessionOfAnotherPerson = "decided difference at dispatch://INFRA-3905/comment/6bb1fdba-62f7-4d72-aa11-0959c8916838: " +
+		"a credential without the person scope reads no answers of a session that a secrets-broker token proved last for another person"
+)
+
+func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, got callerReply, base, public, backlinks func(string) (callerAnswer, bool)) (string, callerReply, bool) {
+	rule := mount.rule()
+	if slices.Contains(readsOfANamedNode, mount.name()) && want.Status == http.StatusOK {
+		if issue, ok := backlinks(kind.id); ok && issue.Status == http.StatusNotFound {
+			missing := want.reply().refusedAs(callerReply{status: http.StatusNotFound, code: mount.codeName(apicode.NotFound)})
+			missing.cacheControl = ""
+			return decisionNodeHidden, missing, true
+		}
+	}
+	switch kind.id {
+	case "restricted", "outsider":
+		sight := want.Status == http.StatusNotFound ||
+			want.Status == http.StatusForbidden && want.Code == mount.codeName(apicode.RestrictedMember)
+		if browser, refused := mount.refusesAlicesBrowser(base); sight && refused {
+			return decisionBeforeSight, want.reply().refusedAs(browser), true
+		}
+	case "personal-person", "personal-person-login", "personal-person-approve", "person-elsewhere":
+		decision := ""
+		switch {
+		case want.Status == http.StatusForbidden && want.Code == mount.codeName(apicode.ActorSessionMismatch):
+			decision = decisionBeforeActorCheck
+		case want.Status == http.StatusNotFound && want.Code == mount.codeName(apicode.IssueNotFound):
+			decision = decisionDaemonPerson
+		}
+		if browser, refused := mount.refusesAlicesBrowser(base); decision != "" && refused &&
+			(daemonRule(rule.Kind) || rule.Kind == callerIssuePlan && slices.Contains(callerIssuePlanMounts, mount.name())) {
+			return decision, want.reply().refusedAs(browser), true
+		}
+	case "none-unkeyed":
+		if keyed, ok := base("none"); ok && keyed.Status == http.StatusUnauthorized && keyed.reply() != want.reply() {
+			return decisionUnkeyed, want.reply().refusedAs(keyed.reply()), true
+		}
+	case "personal-noscope":
+		refused := got.status == http.StatusForbidden && got.code == mount.codeName(apicode.ActorSessionMismatch)
+		if refused && want.Status == http.StatusOK && slices.Contains(callerSessionAnswersMounts, mount.name()) {
+			return decisionSessionOfAnotherPerson, want.reply().refusedAs(got), true
+		}
+	}
+	if rule.Kind == CallerResultSupersession {
+		// Supersession keeps hidden results missing and echoes keys on caller refusals.
+		return "", callerReply{}, false
+	}
+	if code := callerRuleRefusalCode(rule); want.Status == http.StatusNotFound && want.Projects == "" && !code.IsZero() && new(server).heldByTheHiddenTargetCheck(mount.route) {
+		if seen, ok := public(kind.id); ok && seen.Status == http.StatusForbidden && seen.Code == mount.codeName(code) {
+			if rule.Kind == callerFollower {
+				return decisionFollowerHidden, want.reply().refusedAs(seen.reply()), true
+			}
+			return decisionBeforeSight, want.reply().refusedAs(seen.reply()), true
+		}
+	}
+	if expected := want.reply(); expected.namesKey && expected.status >= http.StatusBadRequest {
+		expected.namesKey = false
+		if got == expected {
+			return decisionKeyUnnamed, expected, true
+		}
+	}
+	return "", callerReply{}, false
+}
+
+var readsOfANamedNode = []string{"GET /api/v1/references", "GET /api/v2/references", "GET /api/v1/lenses", "GET /api/v2/lenses"}
+
+func (reply callerReply) refusedAs(refusal callerReply) callerReply {
+	reply.status, reply.code, reply.namesKey = refusal.status, refusal.code, false
+	return reply
+}
+
+func (mount callerMount) refusesAlicesBrowser(base func(string) (callerAnswer, bool)) (callerReply, bool) {
+	rule := mount.rule()
+	code := callerRuleRefusalCode(rule)
+	browser, ok := base("cookie")
+	if !ok || code.IsZero() || refusalIsLate(rule, true) || browser.Status != http.StatusForbidden || browser.Code != mount.codeName(code) {
+		return callerReply{}, false
+	}
+	return browser.reply(), true
+}
 
 func (mount callerMount) codeName(code apicode.Code) string {
 	name, _, _ := codePair(cmp.Or(mount.route.Version, apiV1), code)
@@ -284,7 +380,7 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 		}
 		run.fail(passGate, "%s: the base answered %s to a caller %s, which is neither a refusal of the router's "+
 			"(the limited-token gate, the login and sign-in checks of a write, the route's caller rule %s, the project check, the sight gate), "+
-			"nor a check that callerValueChecks or callerHandlerChecks names", where, want, whose, callerKindName(rule.Kind))
+			"nor a check that callerValueChecks or callerHandlerChecks names, nor a decided difference", where, want, whose, callerKindName(rule.Kind))
 		return
 	}
 	reply, ran, _ := probe()
