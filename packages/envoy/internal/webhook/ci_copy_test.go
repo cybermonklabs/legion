@@ -262,6 +262,26 @@ func TestCICopyPublishErrorRefreshesEpoch(t *testing.T) {
 	}
 }
 
+// The read after a failed copy publish is shared only while it runs. Once it ends, the next failed
+// publish sends its own read, so two failed publishes in a row read the copy stream's epoch twice.
+func TestCICopyPublishFailuresInARowEachReadTheEpoch(t *testing.T) {
+	t.Parallel()
+	publisher := &copyFailingPublisher{copyErr: errors.New("CI copy publish unavailable")}
+	reads := 0
+	handler := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{},
+		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(true, func() int64 { return 12345 }, func(context.Context) (int64, error) {
+			reads++
+			return 12345, nil
+		}))
+	for n := 1; n <= 2; n++ {
+		post := serveSigned(handler, "workflow_job", uuid.NewString(), recordedJob(t, "completed"), "", "")
+		if post.Code != http.StatusServiceUnavailable || reads != n {
+			t.Fatalf("failed copy publish %d answered HTTP %d after %d reads of the epoch; want 503 and %d reads, one for each failed publish",
+				n, post.Code, reads, n)
+		}
+	}
+}
+
 // A failed copy publish can follow a replacement of ENVOY_CI_COPIES, so the webhook reads the
 // stream's epoch again before it answers 503. The answer waits for that read, so the read keeps
 // to the request's deadline. While NATS is unreachable every publish fails and each read waits

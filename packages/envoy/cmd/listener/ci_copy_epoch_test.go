@@ -113,3 +113,33 @@ func TestAReadOfAReplacedStreamsEpochIsReported(t *testing.T) {
 		})
 	}
 }
+
+// The witness keeps the latest send time of the requests answered with the newest epoch it has
+// seen. A repeated answer of that epoch moves the time forward and never back. So when the old
+// epoch answers a request sent after the newer stream was created, and then a read answers the
+// newer epoch, that stale answer is counted, whichever of the old epoch's answers came last.
+func TestARepeatedEpochAnswerKeepsTheLatestSendTime(t *testing.T) {
+	t.Parallel()
+	old := time.Date(2026, 12, 28, 21, 36, 48, 123456000, time.UTC)
+	replaced := old.Add(10 * time.Second) // The newer stream's creation time.
+	e1, e2 := old.UnixMicro(), replaced.UnixMicro()
+	for _, tc := range []struct {
+		name    string
+		answers []epochAnswer
+		stale   int64
+	}{
+		{name: "both old answers were asked before the newer stream was created",
+			answers: []epochAnswer{{e1, old.Add(time.Second)}, {e1, old.Add(2 * time.Second)}, {e2, replaced.Add(time.Second)}}},
+		{name: "the repeated old answer was asked later, after the newer stream was created",
+			answers: []epochAnswer{{e1, old.Add(time.Second)}, {e1, replaced.Add(time.Second)}, {e2, replaced.Add(2 * time.Second)}}, stale: 1},
+		{name: "the repeated old answer was asked earlier, before the newer stream was created",
+			answers: []epochAnswer{{e1, replaced.Add(time.Second)}, {e1, old.Add(time.Second)}, {e2, replaced.Add(2 * time.Second)}}, stale: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if counted := staleAnswersCounted(tc.answers); counted != tc.stale {
+				t.Fatalf("the answers %v counted %d stale answers; want %d", tc.answers, counted, tc.stale)
+			}
+		})
+	}
+}
