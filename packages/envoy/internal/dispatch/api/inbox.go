@@ -150,7 +150,10 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	rows, err := tx.Query(ctx, `
+	if ctx, _, err = snapshotViewerOf(ctx, tx); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, priorityStatement(ctx, `
 		with recursive ask_visibility as materialized (select `+access.ResolveArgumentSQL("$4")+` as arg), subjects as (
 			select distinct i.key
 			from asks a
@@ -169,7 +172,7 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 		       or ($2 = 'login' and `+inboxsql.AskedOfPersonExpression+` = $3))
 		order by `+refs.IssuePriorityResolved+` asc nulls last, waiting_on desc,
 		         coalesce(lr.created_at, a.created_at) desc, a.id desc
-	`, args...)
+	`), args...)
 	if err != nil {
 		return nil, err
 	}

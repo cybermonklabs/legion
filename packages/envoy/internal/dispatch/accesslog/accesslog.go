@@ -1586,6 +1586,9 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if spent := rec.timing.accessCheck.Load(); spent > 0 {
 		attrs = append(attrs, fieldAccessCheckMS, time.Duration(spent).Milliseconds(), fieldAccessCheckNS, spent)
 	}
+	if spent := rec.timing.accessCheck.Load(); spent > 0 {
+		attrs = append(attrs, fieldAccessCheckMS, time.Duration(spent).Milliseconds(), fieldAccessCheckNS, spent)
+	}
 	if readShape != "" {
 		attrs = append(attrs, fieldReadShape, readShape)
 	}

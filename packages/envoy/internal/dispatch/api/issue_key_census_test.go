@@ -313,7 +313,7 @@ func (u *unbornIssues) run(t *testing.T, served *server, row issueKeyRow, route 
 	if row.status >= http.StatusBadRequest && row.code == "" {
 		t.Fatalf("the row of %s names no code for its %d refusal", row.name(), row.status)
 	}
-	call, handler, pid := oneConnectionServerOn(t, served.deps, served.deps.Store.Pool.Config())
+	call, handler, pid := oneConnectionServerOn(t, served.deps, served.deps.System.Pool.Config())
 	window := openKeyWindow(t, unborn, row.writes, served, call)
 	defer window.hold.Release()
 	sending := u.tour.request(t, route, request, "")

@@ -17,6 +17,51 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
+type routeTour struct {
+	handler                     http.Handler
+	database                    *store.Store
+	served                      *server
+	routes                      map[string]apiRoute
+	listener                    *fakeListener
+	agentStream                 *agentstream.Memory
+	github                      *tourGitHub
+	secrets                     *tourSecretsBroker
+	brokerTokens                *ciphertokentest.StubBroker
+	brokerAnswersMu             sync.Mutex
+	brokerAnswers               map[string]ciphertoken.Introspection
+	serviceTokens               *serviceTokenIssuer
+	personToken, scopelessToken string
+	rewriteModel                *modeltest.Model
+	statements                  *statementCounter
+	compatibilityPremortem      *compatibilityPremortemFixture
+	keys                        atomic.Int32
+}
+
+func (tour *routeTour) brokerSays(token string, answer ciphertoken.Introspection) {
+	tour.brokerTokens.Says(token, answer)
+	tour.brokerAnswersMu.Lock()
+	defer tour.brokerAnswersMu.Unlock()
+	if tour.brokerAnswers == nil {
+		tour.brokerAnswers = make(map[string]ciphertoken.Introspection)
+	}
+	tour.brokerAnswers[token] = answer
+}
+
+func (tour *routeTour) brokerAnswer(token string) (ciphertoken.Introspection, bool) {
+	tour.brokerAnswersMu.Lock()
+	defer tour.brokerAnswersMu.Unlock()
+	answer, told := tour.brokerAnswers[token]
+	return answer, told
+}
+
+func (tour *routeTour) expectedTie(token string) string {
+	answer, told := tour.brokerAnswer(token)
+	if !told || answer.Person == "" || answer.ProjectScope == ciphertoken.ProjectScopeResults {
+		return ""
+	}
+	return answer.Session + " " + answer.Person
+}
+
 const (
 	tourExclusionProject = "TOURROSTER"
 	tourExclusionService = "roster-reader"

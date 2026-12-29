@@ -166,6 +166,19 @@ func withoutViewerResolves(t *testing.T, statements []storetest.SentStatement, r
 	})
 }
 
+func callersStatements(trips, batched []string) []string {
+	statements := slices.DeleteFunc(slices.Clone(trips), func(trip string) bool { return strings.HasPrefix(trip, "batch of ") })
+	sent := &pgx.Batch{}
+	for _, statement := range batched {
+		sent.Queue(statement)
+	}
+	callers, _ := store.CallersStatements(sent)
+	for _, statement := range callers {
+		statements = append(statements, statement.SQL)
+	}
+	return statements
+}
+
 type sentQuestionMapServer struct {
 	handler  http.Handler
 	counted  http.Handler
@@ -422,7 +435,7 @@ func questionMapReadOf(ctx context.Context) *questionMapRead {
 func (r *questionMapRead) sql() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return slices.Clone(r.statements)
+	return callersStatements(nil, r.statements)
 }
 
 func (r *questionMapRead) ran(sql string) {
@@ -496,15 +509,15 @@ type questionMapReadShape struct {
 func questionMapReadShapeOf(kind string, copied, visible bool) questionMapReadShape {
 	switch {
 	case kind == "artifact" && copied && visible:
-		return questionMapReadShape{data: 5, control: 2, trips: 5, acquires: 3}
+		return questionMapReadShape{data: 5, control: 2, trips: 8, acquires: 3}
 	case kind == "artifact":
 		return questionMapReadShape{data: 2, control: 0, trips: 2, acquires: 2}
 	case !visible:
-		return questionMapReadShape{data: 3, control: 2, trips: 4, acquires: 2}
+		return questionMapReadShape{data: 3, control: 2, trips: 6, acquires: 2}
 	case copied:
-		return questionMapReadShape{data: 5, control: 2, trips: 5, acquires: 2}
+		return questionMapReadShape{data: 5, control: 2, trips: 8, acquires: 2}
 	default:
-		return questionMapReadShape{data: 4, control: 2, trips: 5, acquires: 2}
+		return questionMapReadShape{data: 4, control: 2, trips: 7, acquires: 2}
 	}
 }
 

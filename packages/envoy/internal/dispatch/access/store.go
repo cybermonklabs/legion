@@ -485,16 +485,6 @@ func SharedSlackChannel(ctx context.Context, q store.Queryer, key string, channe
 	return channel, other, nil
 }
 
-// AnyProjectPrivate answers whether any project is private, read live through q: the GitHub
-// client's question before it follows a redirect (githubapp.WithPrivateProjects).
-func AnyProjectPrivate(ctx context.Context, q store.Queryer) (bool, error) {
-	var private bool
-	if err := q.QueryRow(ctx, `select exists (select 1 from projects where visibility = 'private')`).Scan(&private); err != nil {
-		return false, fmt.Errorf("read whether any project is private: %w", err)
-	}
-	return private, nil
-}
-
 // PrivateProjects answers every private project's Slack channels and when they last changed, by
 // key, read live: the list a later slice serves to the secrets broker. It is [] when no project is
 // private, never nil, since a reader takes anything but an array for the answer being down.
@@ -607,7 +597,7 @@ func AddPrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, 
 // RemovePrincipal takes a person or a group off project key's access list; one the list does not
 // name leaves it as it was. It appends project.access_changed in tx. Each person the list admitted
 // through the principal who no longer sees the project leaves it on every session tied to them as
-// a project it reached (recordReachedProjects).
+// a project it reached (accessrule.RecordReachedProjects).
 func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, principal string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	name, err := principalOf(kind, principal)
 	if err != nil {
@@ -881,7 +871,7 @@ func ListGroups(ctx context.Context, q store.Queryer, after string, limit int) (
 // when that owner holds model.MaxGroupsPerOwner groups already (roomForAGroup); a write that keeps
 // the owner is not. Each member it takes out of the group who no longer sees a project whose list
 // names the group leaves that project on every session tied to them as a project it reached
-// (recordReachedProjects).
+// (accessrule.RecordReachedProjects).
 func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner string, members []string, by model.Actor) (model.AccessGroup, model.Event, error) {
 	if !ValidGroupName(name) {
 		return model.AccessGroup{}, model.Event{}, fmt.Errorf("%w: %q is no group name", ErrPrincipalInput, name)
@@ -996,7 +986,7 @@ func groupChangeEvent(name, change string, by model.Actor) model.Event {
 // ordered first, and appends one project.access_changed for each project, in key order, and then
 // access_group.changed, all in tx. Who may delete the group is the caller's to decide first. Each
 // member the group admitted to those projects who no longer sees one leaves it on every session
-// tied to them as a project it reached (recordReachedProjects); the members are read
+// tied to them as a project it reached (accessrule.RecordReachedProjects); the members are read
 // before the delete, which takes them with the group.
 func DeleteGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name string, by model.Actor) ([]model.Event, error) {
 	if err := LockGroupName(ctx, tx, name); err != nil {

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -70,7 +71,12 @@ func requirePlannedForItsValues(t *testing.T, database *store.Store, target stri
 	began := time.Now()
 	_, statement := requestStatement(t, forced.handler, forced.trace, target, texts)
 	runs := forced.warm(t, target, began, planStableWarmBudget)
-	generic, custom := plannedRuns(t, forced.store.Pool, statement)
+	tx, err := beginAsRequest(forced.server)
+	if err != nil {
+		t.Fatalf("begin on the one connection the forced plan's requests run on: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	generic, custom := plannedRuns(t, tx, statement)
 	t.Logf("%s on a connection that forces the generic plan: %d runs under plans made for their values, %d under the generic plan", target, custom, generic)
 	if generic != 0 || custom < int64(runs) {
 		t.Errorf("%s ran %d times under the generic plan and %d under plans made for their values on a connection that forces the generic plan, want all of its %d runs planned for their values",

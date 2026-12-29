@@ -33,7 +33,7 @@ var errDeliveryRankCutoverRefused = errors.New("the check of project_rank_orders
 const deliveryRankCutoverLockWait = "500ms"
 
 func DeliveryRankCutover(deps Deps, commit string) func(ctx context.Context, tx pgx.Tx) (func(), error) {
-	s := &server{deps: deps}
+	s := &server{deps: deps.systemWork()}
 	return func(ctx context.Context, tx pgx.Tx) (func(), error) { return s.cutDeliveryRankOver(ctx, tx, commit) }
 }
 

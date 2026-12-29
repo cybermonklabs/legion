@@ -1,16 +1,37 @@
-"""The server's test of the build before it beside the issue policy."""
+"""The server's tests of the request role: its refusal to start, and the build before it beside the issue policy."""
 
-load("//bazel/go:defs.bzl", "go_tagged_inner")
+load("//bazel/go:defs.bzl", "anchored", "go_tagged_inner", "go_test_part")
 load("//packages/envoy/scripts:defs.bzl", "dispatch_build_test")
 
-def request_role_tests(data, declare, env):
-    """Declares the target and its inner test.
+REQUEST_ROLE_TESTS = ["TestTheServerRefusesToStartWhereTheRequestRoleHoldsAnOwnersPrivileges"]
+
+def request_role_tests(binary, data, declare, env):
+    """Declares both targets.
 
     Args:
+      binary: the entry of ENVOY_TEST_BINARIES that names the server of this build.
       data: what a scenario of this build beside another reads.
       declare: the variables that name its files.
       env: its environment.
     """
+    go_test_part(
+        name = "dispatch_request_role_boot_test",
+        size = "small",
+        timeout = "short",
+        of = "dispatch_openapi_document_test",
+        args = [
+            "-test.run",
+            anchored(REQUEST_ROLE_TESTS),
+        ],
+        data = [":dispatch_test_plain"],
+        deadline = 60,
+        env = {
+            "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+            "ENVOY_TEST_BINARIES": json.encode([binary]),
+        },
+        services = ["postgres"],
+        shared = True,
+    )
     go_tagged_inner(
         name = "dispatch_issue_rls_previous_inner",
         of = "dispatch_test",

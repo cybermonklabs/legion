@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -40,29 +41,29 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"OwnProjectOnly": true, "CacheControl": true,
 	}
 	excluded := map[string]string{
-		"Description":            "the declaration's prose",
-		"Handler":                "the declaration's own, bound to the server",
-		"Shape":                  "the declaration's answer types, of which the success answer's type is compared below",
-		"Replay":                 "a keyed hook bound to the server",
-		"Reread":                 "a keyed hook that takes the server",
-		"RefuseKey":              "a keyed hook that takes the server",
-		"KeyedFor":               "a keyed hook of the row",
-		"Successor":              "where the route moves, which the mount decides",
-		"ApproveOnly":            "stamped by applyApprovePolicy",
-		"ApproveStates":          "stamped by applyApprovePolicy",
-		"ApproveApprovalAsks":    "stamped by applyApprovePolicy",
-		"Delegation":             "stamped by applyDelegationPolicy",
-		"DelegationState":        "stamped by applyDelegationPolicy",
-		"storesNothing":          "computed by routes() across rows",
-		"columns":                "which kind of declaration mounted the route",
-		"ref":                    "the declaration's reference",
-		"handlerKey":             "the declaration's handler key, which binds its handler",
-		"DecisionBlockExempt":    "the reason the route leaves an ask block unrefused, which the decisionblock code rule reads off the declaration and no layer reads",
-		"GoingExempt":            "why the going catalogue leaves the route's write out, which the going test reads and no layer reads",
-		"ProjectScopedCallers":   "that every caller holds a project-scoped credential, which the route tour reads and no layer reads",
-		"WritesContent":          "that the route writes a document's content, which the document emitter reads for the request body's delete count and no layer reads",
-		"AuthorizeRequestKey":    "a keyed hook bound to the server",
-		"AuthorizeStoredSuccess": "a keyed hook bound to the server",
+		"Description":           "the declaration's prose",
+		"Handler":               "the declaration's own, bound to the server",
+		"Shape":                 "the declaration's answer types, of which the success answer's type is compared below",
+		"Replay":                "a keyed hook bound to the server",
+		"Reread":                "a keyed hook that takes the server",
+		"RefuseKey":             "a keyed hook that takes the server",
+		"KeyedFor":              "a keyed hook of the row",
+		"Successor":             "where the route moves, which the mount decides",
+		"ApproveOnly":           "stamped by applyApprovePolicy",
+		"ApproveStates":         "stamped by applyApprovePolicy",
+		"ApproveApprovalAsks":   "stamped by applyApprovePolicy",
+		"Delegation":            "stamped by applyDelegationPolicy",
+		"DelegationState":       "stamped by applyDelegationPolicy",
+		"storesNothing":         "computed by routes() across rows",
+		"columns":               "which kind of declaration mounted the route",
+		"ref":                   "the declaration's reference",
+		"handlerKey":            "the declaration's handler key, which binds its handler",
+		"DecisionBlockExempt":   "the reason the route leaves an ask block unrefused, which the decisionblock code rule reads off the declaration and no layer reads",
+		"GoingExempt":           "why the going catalogue leaves the route's write out, which the going test reads and no layer reads",
+		"ProjectScopedCallers":  "that every caller holds a project-scoped credential, which the route tour reads and no layer reads",
+		"WritesContent":         "that the route writes a document's content, which the document emitter reads for the request body's delete count and no layer reads",
+		"AuthorizeRequestKey":   "a keyed hook bound to the server",
+		"AuthorizeStoredAnswer": "a keyed hook bound to the server",
 	}
 	var undecided []string
 	for _, field := range routeFieldsOf(reflect.TypeFor[apiRoute]()) {
@@ -133,10 +134,11 @@ func TestAModuleDefaultSetsNoFactOnlyADeclarationStates(t *testing.T) {
 		return registries
 	}
 	refusal := registerRefusalOf(t, withDefaults(Policy{
-		Caller: callerRule{Kind: callerSignedIn}, Sight: sightOpenOnly, NoRequestKey: true, VariesOnAsks: true, Freshness: 1,
+		Caller: callerRule{Kind: callerSignedIn}, Sight: sightOpenOnly, OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree},
+		NoRequestKey: true, VariesOnAsks: true, Freshness: 1,
 		Delegation: delegationResolve, DelegationState: "resolved", DelegationRead: true,
 	}))
-	for _, field := range []string{"Caller", "Sight", "NoRequestKey", "Delegation", "DelegationState", "DelegationRead"} {
+	for _, field := range []string{"Caller", "Sight", "OwnerRules", "NoRequestKey", "Delegation", "DelegationState", "DelegationRead"} {
 		if want := "module v1legacy: its default policy sets " + field + ", which only a route's own declaration states"; !strings.Contains(refusal, want) {
 			t.Errorf("Register refused a default setting operation-only fields with %q, want it to name %q", refusal, want)
 		}

@@ -8,7 +8,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var defaultSharedPoolSize = *store.DefaultPoolSizes(roles.All).Shared
+var (
+	defaultSharedPoolSize    = *store.DefaultPoolSizes(roles.All).Shared
+	_, defaultSystemPart     = store.SharedPartsFor(roles.All, store.DefaultPoolSizes(roles.All))
+	defaultWorkersRequest, _ = store.SharedPartsFor(roles.Of(roles.Worker), store.DefaultPoolSizes(roles.Of(roles.Worker)))
+)
 
 var _ = declareSettingGroup(settingGroup{
 	Order: 30,
@@ -16,7 +20,7 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_ROLES", Default: "`all`", Required: "no",
 			Description: "Run one or more of `api`, `rooms` and `worker`, separated by commas, or `all` for all three. Any other word refuses startup and is named in the error."},
 		{Name: "DISPATCH_POOL_SIZE_SHARED", Default: fmt.Sprintf("`%d`", defaultSharedPoolSize), Required: "no",
-			Description: fmt.Sprintf("Shared pool size, default %d and minimum 2: the decision step holds one shared connection for its lock while its statements take another. A size for a pool the process's roles do not open refuses startup.", defaultSharedPoolSize)},
+			Description: fmt.Sprintf("Shared pool size, default %d and minimum 4. The server divides it into the request pool, which runs callers' statements under row security, and the system pool, which runs the server's own work: %d of each %d connections go to the system pool. A process that runs `worker` alone keeps %d for the request pool. Each part has at least 2, since the decision step holds one connection for its lock while its statements take another. A size for a pool the process's roles do not open refuses startup.", defaultSharedPoolSize, defaultSystemPart, defaultSharedPoolSize, defaultWorkersRequest)},
 		{Name: "DISPATCH_POOL_SIZE_ROOMS", Default: "`4`", Required: "no",
 			Description: "Document rooms pool size, default 4 and minimum 1. A size for a pool the process's roles do not open refuses startup."},
 		{Name: "DISPATCH_POOL_SIZE_ROOM_APPENDS", Default: "`8`", Required: "no",

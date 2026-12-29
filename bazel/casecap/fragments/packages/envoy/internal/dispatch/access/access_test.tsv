@@ -40,5 +40,4 @@
 ["TestTheMembershipAnswerReadsTheRule"]	900
 ["TestTheReadsNameWhoHasNotSignedInYet"]	900
 ["TestTheRuleFunctionsReadTheirTablesWhateverTheCallersSearchPath"]	900
-["TestTheRuleOverTheSeededCallers"]	900
 ["TestTheSlackChannelsColumnRefusesABadList"]	900

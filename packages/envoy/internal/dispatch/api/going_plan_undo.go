@@ -23,7 +23,10 @@ func (s *server) authorizeGoingReversalKey(w http.ResponseWriter, r *http.Reques
 	return s.authorizeGoingPlanKey(w, r) && requireAbsentReversalBody(w, r)
 }
 
-func (s *server) authorizeStoredGoingReversal(w http.ResponseWriter, r *http.Request, body []byte) bool {
+func (s *server) authorizeStoredGoingReversal(w http.ResponseWriter, r *http.Request, status int, body []byte) bool {
+	if status < http.StatusOK || status >= http.StatusMultipleChoices {
+		return true
+	}
 	id, reader, ok := s.goingReplayReader(w, r)
 	if !ok {
 		return false

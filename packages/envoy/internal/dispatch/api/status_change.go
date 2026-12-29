@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -59,7 +60,6 @@ func answeredStatusChangeEntry(issue model.Issue, previousLastSeq int) statusCha
 	return statusChangeEntry{Key: issue.Key, Status: issue.Status, Parent: issue.Parent, PreviousLastSeq: previousLastSeq, Issue: &issue}
 }
 
-// and its request key's (refuseStatusChangeKey): its code and its message, and the entries of the
 type statusChangeRefusal struct {
 	Code    string              `json:"code"`
 	Error   string              `json:"error"`
@@ -160,6 +160,7 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 	}
 	var ran []statusChangeEntry
 	if err == nil {
+		run.project = plan.named.Project
 		ran, err = run.steps(ctx, plan.steps)
 	}
 	run.answer(w, r, ran, err)
@@ -201,7 +202,16 @@ type statusChangeRead struct {
 
 func readStatusChange(ctx context.Context, q queryer, key string, change statusChange) (statusChangeRead, error) {
 	read := statusChangeRead{named: ruleIssue{key: key}}
-	if err := q.QueryRow(ctx, `select status, parent_key from issues where key = $1`, key).Scan(&read.named.status, &read.named.parent); err != nil {
+	err := q.QueryRow(ctx, `select status, parent_key from issues where key = $1`, key).Scan(&read.named.status, &read.named.parent)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if listed := admittedIssueWriteProject(ctx); listed != "" {
+			err = store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+				return q.QueryRow(ctx, `select status, parent_key from issues where key = $1 and project_key = $2`, key, listed).
+					Scan(&read.named.status, &read.named.parent)
+			})
+		}
+	}
+	if err != nil {
 		return statusChangeRead{}, err
 	}
 	if change.includeChildren || change.unlinkChildren {
@@ -328,6 +338,10 @@ func (s *server) planStatusChangeUnderLocks(
 	if err != nil {
 		return statusChangePlan{}, nil, err
 	}
+	named, err = s.ownerIssueRead(ctx, tx, named)
+	if err != nil {
+		return statusChangePlan{}, nil, err
+	}
 	if change.expectedSeq != nil {
 		if resumed != nil {
 			if err := resumed.fence(*change.expectedSeq).refuseForeignEvents(ctx, tx, key); err != nil {
@@ -348,8 +362,8 @@ func (s *server) planStatusChangeUnderLocks(
 	if !locksHeld(held, steps) {
 		return statusChangePlan{}, &again, nil
 	}
-	viewer, _ := viewerFrom(ctx)
-	hides := viewerHidesRows(ctx)
+	viewer := viewerFrom(ctx)
+	hides := !access.SeesEveryRow(viewer)
 	var keys []string
 	if callerProject != "" || hides {
 		keys = again.walked()
@@ -419,6 +433,7 @@ func (s *server) planStatusChangeUnderLocks(
 type statusChangeRun struct {
 	server      *server
 	key         string
+	project     string
 	adviceRoute string
 	change      statusChange
 	writer      issueWriter
@@ -531,8 +546,8 @@ type statusChangeMove struct {
 	To     string `json:"to,omitempty"`
 }
 
-func (move statusChangeMove) line(named string) string {
-	key := issueBelowForComment(legionProjectOf(named), move.Key)
+func (move statusChangeMove) line(named string, projects map[string]string) string {
+	key := issueBelowForComment(projects[named], projects[move.Key], move.Key)
 	if move.Option == optionUnlinkChildren {
 		return fmt.Sprintf("- %s removed from %s (`%s`)", key, named, move.Option)
 	}
@@ -551,7 +566,7 @@ func (run *statusChangeRun) because(named string, options ...string) string {
 		run.callerName, named, strings.Join(options, "` and `"), statusChangeRuleSentence)
 }
 
-func (run *statusChangeRun) namedComment() string {
+func (run *statusChangeRun) namedComment(projects map[string]string) string {
 	var moves []statusChangeMove
 	if run.resumed != nil {
 		moves = append(moves, run.resumed.Moved...)
@@ -570,7 +585,7 @@ func (run *statusChangeRun) namedComment() string {
 	var lines strings.Builder
 	units, left := 0, 0
 	for index, move := range moves {
-		line := "\n" + move.line(run.key)
+		line := "\n" + move.line(run.key, projects)
 		bound := contracts.DispatchBlockUnits
 		if index < len(moves)-1 {
 			bound -= room
@@ -589,8 +604,16 @@ func (run *statusChangeRun) namedComment() string {
 
 func (run *statusChangeRun) finish(issue model.Issue) error {
 	s, ctx := run.server, run.outliving
-	body := run.namedComment()
-	if body == "" && !run.pointed {
+	keys := []string{run.key}
+	if run.resumed != nil {
+		for _, move := range run.resumed.Moved {
+			keys = append(keys, move.Key)
+		}
+	}
+	for _, move := range run.moved {
+		keys = append(keys, move.Key)
+	}
+	if len(keys) == 1 && !run.pointed {
 		return nil
 	}
 	tx, err := s.begin(ctx)
@@ -598,6 +621,14 @@ func (run *statusChangeRun) finish(issue model.Issue) error {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	var body string
+	if len(keys) > 1 {
+		projects, err := readIssueProjects(ctx, tx, keys)
+		if err != nil {
+			return err
+		}
+		body = run.namedComment(projects)
+	}
 	if body == "" {
 		if err := markStatusChangeFinished(ctx, tx, issue); err != nil {
 			return err
@@ -647,9 +678,7 @@ func (run *statusChangeRun) call(step statusChangeStep, fence *issueWriteFence, 
 		return call
 	}
 	call.comment = &issueComment{author: parentStatusRuleActor}
-	named := issueBelowForComment(legionProjectOf(step.key), run.key)
 	status := run.change.status
-	because := run.because(named, step.option)
 	call.step.moved = func(before model.Issue) statusChangeMove {
 		move := statusChangeMove{Key: step.key, Option: step.option}
 		if !step.reparent {
@@ -663,11 +692,13 @@ func (run *statusChangeRun) call(step statusChangeStep, fence *issueWriteFence, 
 			return statusGroup(before.Status) == groupDone || statusGroup(before.Status) == statusGroup(status), nil
 		}
 		call.comment.words = func(before model.Issue) string {
-			return fmt.Sprintf("Dispatch moved this issue from `%s` to `%s` with %s, %s", before.Status, status, named, because)
+			named := issueBelowForComment(before.Project, run.project, run.key)
+			return fmt.Sprintf("Dispatch moved this issue from `%s` to `%s` with %s, %s", before.Status, status, named, run.because(named, step.option))
 		}
 	case optionUnlinkChildren:
-		call.comment.words = func(model.Issue) string {
-			return fmt.Sprintf("Dispatch removed this issue from %s, %s", named, because)
+		call.comment.words = func(before model.Issue) string {
+			named := issueBelowForComment(before.Project, run.project, run.key)
+			return fmt.Sprintf("Dispatch removed this issue from %s, %s", named, run.because(named, step.option))
 		}
 	}
 	return call

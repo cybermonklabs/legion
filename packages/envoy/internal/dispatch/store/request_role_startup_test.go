@@ -151,6 +151,9 @@ func openStartupProbe(t *testing.T) *startupProbe {
 					return fmt.Errorf("%s: %w", statement, err)
 				}
 			}
+			if probe.observe == nil {
+				return nil
+			}
 			return probe.observe(ctx, conn)
 		}
 	})

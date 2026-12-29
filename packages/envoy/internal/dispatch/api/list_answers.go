@@ -154,11 +154,8 @@ func listAnswerKeyFor(r *http.Request, route, owner, etag string) listAnswerKey 
 }
 
 func listAnswerSight(ctx context.Context) string {
-	viewer, held := viewerFrom(ctx)
-	switch {
-	case !held:
-		return "unresolved"
-	case access.SeesEveryRow(viewer):
+	viewer := viewerFrom(ctx)
+	if access.SeesEveryRow(viewer) {
 		return ""
 	}
 	digest := sha256.New()

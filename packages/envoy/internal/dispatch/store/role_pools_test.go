@@ -172,7 +172,7 @@ func TestATestBudgetHoldsEachPoolOfARoleSetToTheLesserSize(t *testing.T) {
 	}{
 		{roles.All, PoolSizes{}},
 		{roles.Of(roles.Rooms), PoolSizes{}},
-		{roles.Of(roles.Worker), PoolSizes{Shared: new(2), Leases: new(40)}},
+		{roles.Of(roles.Worker), PoolSizes{Shared: new(4), Leases: new(40)}},
 		{roles.Of(roles.API), PoolSizes{Rooms: new(1)}},
 	} {
 		t.Run(tc.set.String(), func(t *testing.T) {
@@ -213,34 +213,18 @@ func TestEachPoolOpensAtTheSizeItsSettingGives(t *testing.T) {
 			if size == nil || *size == row.Default {
 				t.Fatal("the test must override the default size")
 			}
-			if got := openTestPool(t, pc.open).Stat().MaxConns(); int(got) != *size {
-				t.Errorf("MaxConns = %d, want %d", got, *size)
+			want := *size
+			if pc.kind == sharedPool {
+				request, system := p.SharedParts()
+				if request+system != *size {
+					t.Errorf("the request pool of %d and the system pool of %d are not the %d the setting gives", request, system, *size)
+				}
+				want = system
+			}
+			if got := openTestPool(t, pc.open).Stat().MaxConns(); int(got) != want {
+				t.Errorf("MaxConns = %d, want %d", got, want)
 			}
 		})
-	}
-}
-
-func TestOpenGivesThePoolOfEveryRequestTheWholeSharedSize(t *testing.T) {
-	t.Parallel()
-	dsn := testDatabaseURL(t)
-	api, rooms, worker := roles.Of(roles.API), roles.Of(roles.Rooms), roles.Of(roles.Worker)
-	for _, set := range []roles.Set{api, rooms, worker, api | rooms, api | worker, rooms | worker, roles.All} {
-		for _, tc := range []struct {
-			name  string
-			sizes PoolSizes
-			want  int32
-		}{
-			{"default", PoolSizes{}, 51},
-			{"smallest", PoolSizes{Shared: new(2)}, 2},
-		} {
-			t.Run(set.String()+"/"+tc.name, func(t *testing.T) {
-				pool := openRolePoolStore(t, dsn, WithRoles(set), WithPoolSizes(tc.sizes)).Pool
-				stats := pool.Stats()
-				if len(stats) != 1 || stats[0].Name != "requests" || stats[0].Stat.MaxConns() != tc.want {
-					t.Errorf("Stats = %+v, want the pool %q alone, of %d connections", stats, "requests", tc.want)
-				}
-			})
-		}
 	}
 }
 
@@ -273,7 +257,7 @@ func TestAPoolSizeBelowItsFloorOrForAPoolTheRolesDoNotOpenIsRefused(t *testing.T
 		set   roles.Set
 		floor int
 	}{
-		{sharedPool, roles.All, 2},
+		{sharedPool, roles.All, 4},
 		{roomsPool, roles.All, 1},
 		{roomAppendsPool, roles.All, 1},
 		{compactionPool, roles.All, 1},
