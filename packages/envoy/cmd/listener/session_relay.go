@@ -248,12 +248,16 @@ type sessionRelays struct {
 	reMarking         map[string]bool
 	reMarkAgain       map[string]bool
 
-	ctx        context.Context
-	cancel     context.CancelCauseFunc
-	owned      atomic.Bool
-	stopChange func()
-	runs       inflight
-	loopDone   chan struct{}
+	ctx              context.Context
+	cancel           context.CancelCauseFunc
+	owned            atomic.Bool
+	stopChange       func()
+	runs             inflight
+	loopDone         chan struct{}
+	stopOnce         sync.Once
+	handOverTimer    clock.Timer
+	handOverEnded    error
+	closeRepliesOnce sync.Once
 
 	eventsMu             sync.Mutex
 	events               map[string]relayNotice
@@ -283,6 +287,7 @@ type sessionRelays struct {
 	restarts chan struct{}
 
 	framesMu                       sync.Mutex
+	repliesClosed                  bool
 	frames                         map[string]*relayFrame
 	noticeFrames                   map[string]string
 	refusedLoggedAt                time.Time
@@ -1001,21 +1006,58 @@ func (m *sessionRelays) signal() {
 	}
 }
 
-func (m *sessionRelays) stop(ctx context.Context) {
-	if m == nil {
+func (m *sessionRelays) beginStop() {
+	m.stopOnce.Do(func() {
+		if m.stopChange != nil {
+			m.stopChange()
+		}
+		m.eventsMu.Lock()
+		m.events = nil
+		m.eventsMu.Unlock()
+		ended := fmt.Errorf("the listener's stop gave its relays' hand-overs %s", m.handOverWait)
+		m.handOverEnded = ended
+		m.handOverTimer = m.clk().AfterFunc(m.handOverWait, func() { m.handOverEnd(ended) })
+		m.cancel(relayCancelListenerStopping)
+	})
+}
+
+func (m *sessionRelays) closeRepliesAndRetryHeld() {
+	m.closeRepliesOnce.Do(func() {
+		m.framesMu.Lock()
+		m.repliesClosed = true
+		m.framesMu.Unlock()
+		m.retryHeldAnswers()
+	})
+}
+
+func (m *sessionRelays) waitCleanStopWrites(ctx context.Context) {
+	if m == nil || m.cancel == nil {
 		return
 	}
-	m.stopChange()
-	m.eventsMu.Lock()
-	m.events = nil
-	m.eventsMu.Unlock()
-	ended := fmt.Errorf("the listener's stop gave its relays' hand-overs %s", m.handOverWait)
-	end := m.clk().AfterFunc(m.handOverWait, func() { m.handOverEnd(ended) })
+	m.beginStop()
+	if !closedWithin(ctx, m.loopDone) {
+		m.logger.Warn("session relay loop still running before lease release")
+		return
+	}
+	if !m.runs.wait(ctx) {
+		m.logger.Warn("session relays still running before lease release")
+		return
+	}
+	m.closeRepliesAndRetryHeld()
+	if !m.lines.wait(ctx) {
+		m.logger.Warn("session relay writes still in flight before lease release")
+	}
+}
+
+func (m *sessionRelays) stop(ctx context.Context) {
+	if m == nil || m.cancel == nil {
+		return
+	}
+	m.beginStop()
 	defer func() {
-		end.Stop()
-		m.handOverEnd(ended)
+		m.handOverTimer.Stop()
+		m.handOverEnd(m.handOverEnded)
 	}()
-	m.cancel(relayCancelListenerStopping)
 	if !closedWithin(ctx, m.loopDone) {
 		m.logger.Warn("session relay loop still running at shutdown")
 		return
@@ -1023,7 +1065,7 @@ func (m *sessionRelays) stop(ctx context.Context) {
 	if !m.runs.wait(ctx) {
 		m.logger.Warn("session relays still running at shutdown")
 	}
-	m.retryHeldAnswers()
+	m.closeRepliesAndRetryHeld()
 	if !m.lines.wait(ctx) {
 		m.logger.Warn("session relay lines still being written at shutdown")
 	}
@@ -2988,8 +3030,10 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	if proofToken, proof := relayProofToken(token); proof {
 		if key, ok := relayFirstHandling(msg.Data); ok {
 			m.framesMu.Lock()
-			if proof := m.settleProofLocked(sessionID, proofToken); proof != nil {
-				m.recordFirstHandlingLocked(proof.key.attempt, proof.key.publication, key, proofToken)
+			if !m.repliesClosed {
+				if proof := m.settleProofLocked(sessionID, proofToken); proof != nil {
+					m.recordFirstHandlingLocked(proof.key.attempt, proof.key.publication, key, proofToken)
+				}
 			}
 			m.framesMu.Unlock()
 		}
@@ -3016,6 +3060,10 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		}
 	}
 	m.framesMu.Lock()
+	if m.repliesClosed {
+		m.framesMu.Unlock()
+		return
+	}
 	awaited, notice := token, false
 	if frameToken, ok := m.noticeFrames[token]; ok {
 		awaited, notice = frameToken, true

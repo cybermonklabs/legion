@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A listener that stops cleanly finishes the record of each session's answer, and each role
+  receipt it owes, before it releases its delivery lease. Before, the next pod could take the
+  lease first and send a message that its session had already answered once more. The stop waits
+  250 ms at most for these writes, so one that hangs does not delay the take-over; its message
+  can then still come once more.
+time: 2026-12-29T16:00:00Z
+custom:
+  Issue: INFRA-557

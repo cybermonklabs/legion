@@ -709,3 +709,43 @@ func TestAMessageThatACrashedListenerNeverHandedOverComesOnce(t *testing.T) {
 	next.noneThroughMarker(t, rig.standIn, rig.sessionID)
 	next.requireConsumerKept(t)
 }
+
+func TestACleanStopWaitsForAnAnswerWriteBeforeReleasingTheLease(t *testing.T) {
+	t.Parallel()
+	rig := newToldRig(t, answerSettings{})
+	answered, writing, resume := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	finish := sync.OnceFunc(func() { close(resume) })
+	defer finish()
+	released := make(chan bool, 1)
+	receiver := receiverForStopWrites(t, rig.relayRig, func() {
+		select {
+		case <-answered:
+			released <- true
+		default:
+			released <- false
+		}
+	})
+	frame := answerPaths[0].handOver(t, rig)
+	withHeldRelayFrame(t, rig.relayRig, frame, func(held *relayFrame) {
+		held.acker = stopAnswerAcker{SessionAcker: held.acker, answered: sync.OnceFunc(func() { close(answered) })}
+	})
+	entered := sync.OnceFunc(func() { close(writing) })
+	rig.probe.set(func() {
+		rig.probe.beforeSend = func(_, key string) error {
+			if key == rig.sessionID {
+				entered()
+				<-resume
+			}
+			return nil
+		}
+	})
+	rig.standIn.reply(frame, bus.RelayReplyDone)
+	testwait.Receive(t, "the answer to reach its blocked known-session writer", writing)
+	stopped := startStopWrites(t, receiver)
+	finishStopWriteBeforeRelease(t, rig.relays, released, finish)
+	testwait.Receive(t, "the clean stop to finish after the recorded answer", stopped)
+	rig.awaitAnsweredByTheListener(t, frame.seq)
+	if rig.marked(t) {
+		t.Fatal("the clean stop left the session marked as told after its recorded answer")
+	}
+}

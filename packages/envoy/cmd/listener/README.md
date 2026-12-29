@@ -187,7 +187,7 @@ it fails with messages missing on v2.10.29.
 
 - **Graceful stop** (SIGTERM on the active pod):
   the stopping pod stops handing messages to the handler, gives the message in hand its grace, and hands back everything it has not handled:
-  it NAKs those messages with a 2 s delay (`handBackDelay`), as one batch in stream order, and releases the lease marked `unsettled`.
+  it NAKs those messages with a 2 s delay (`handBackDelay`), as one batch in stream order, stops the session relays and waits up to 250 ms (`handBackRelayWritesWait`) for in-flight answer writes and owed role receipts to finish, and then releases the lease marked `unsettled`.
   A message in hand whose grace runs out has its handling cancelled.
   A retry uses the same hand-back delay (`handBackCancel`).
   A message for a session with no record still reaches its decision: it either returns to the next pod or stores its wake report before acknowledgement.
@@ -293,9 +293,8 @@ On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
    A retry NAKs with the 2 s hand-back delay, while a delivery call already under way runs to its own time limit.
    A no-record delivery still decides whether to return the message or store its wake report, including on the last delivery.
    A message on the broker's lane or the notice lane is read again first: if that read fails on the handler's last try, the listener ends the message with no wake report.
-   Every message not handled (queued, or held by a settle hold) is NAKed with the 2 s hand-back delay in stream order, the lease is marked released and `unsettled` (2 s at most), and the subscription drains (2 s at most):
-   the stop budget bounds the release, the post-drain durable read (250 ms at most) and the post-drain lease clear (250 ms at most), while the flush and drain use their own bounds.
-   The session relays are not in `handBackMax`: the term's end only cancels them.
+   Every message not handled (queued, or held by a settle hold) is NAKed with the 2 s hand-back delay in stream order; the session relays then stop and wait up to 250 ms (`handBackRelayWritesWait`, inside `handBackMax`) for in-flight answer writes and owed role receipts before the lease is marked released and `unsettled` (2 s at most), and the subscription drains (2 s at most):
+   the stop budget bounds the pre-release relay write wait, the release, the post-drain durable read (250 ms at most) and the post-drain lease clear (250 ms at most), while the flush and drain use their own bounds.
    The budget also bounds how long the shutdown waits for the receive stop.
    Past it the shutdown goes on to the relays and the HTTP stop with no time left, then to the NATS drains and `os.Exit(1)`, while the hand-back may still be running.
    The listener's own shutdown, not the runtime's kill, cuts that hand-back off:
