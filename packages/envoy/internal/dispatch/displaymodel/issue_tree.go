@@ -37,17 +37,16 @@ import (
 // with `comments_before=<made_at>,<id>` answers the next comment page, the comments older than it and
 // no other node of the tree.
 //
-// View is conversation on a read of the issue's exchange (view=conversation): Nodes is then a flat
-// list in pre-order of the asks, the root comments and messages and the constraints under the
-// issue, by when each was made, each followed by its replies and then its requirement and check
-// nodes, at most 200 nodes a page. A root comment or message stands there only where a person
-// wrote it or a reply under it, or a requirement or check stands under it; a root comment on a
-// document's text only where a requirement or check stands under it. AgentThreads counts the root
-// threads the reader sees that this leaves out, but those on a document's text, the same on every
-// page. MayWrite is whether
-// the issue is open and the reader's credential would be admitted by a write of the issue's
-// project; MaySettle is MayWrite and the credential holds approve. The three are absent on every
-// other read.
+// View is conversation on a read of the exchange that writes the issue's spec (view=conversation):
+// Nodes is then a flat list in pre-order, at most 200 nodes a page, of the tree one reaches from
+// the issue. Its roots, by when each was made, are each ask, comment, message and constraint that
+// stands under the issue by a current part_of, and each ask, root comment or root message with no
+// part_of of its own that a requirement or check stands under. Below a node stand, by when each
+// was made, its replies (reply_to, answers, ask_id, in_reply_to) and the asks, comments and
+// messages its current part_of names, and then its requirements and checks. A thread no such
+// place reaches is not in the read. MayWrite is whether the issue is open and the reader's
+// credential would be admitted by a write of the issue's project; MaySettle is MayWrite and the
+// credential holds approve. Both are absent on every other read.
 type IssueTreeRead struct {
 	Issue          string                  `json:"issue"`
 	View           string                  `json:"view,omitempty" enum:"plan,conversation"`
@@ -59,7 +58,6 @@ type IssueTreeRead struct {
 	Cursor         *string                 `json:"cursor"`
 	Remaining      *int                    `json:"remaining"`
 	CommentsBefore *string                 `json:"comments_before"`
-	AgentThreads   *int                    `json:"agent_threads,omitempty"`
 	MayWrite       *bool                   `json:"may_write,omitempty"`
 	MaySettle      *bool                   `json:"may_settle,omitempty"`
 }
@@ -121,10 +119,17 @@ type IssueTreeDocumentNode struct {
 //
 // The conversation view adds, only where they apply: Answer on an answered ask; Revision on a
 // requirement or a check, the revision a write of the node names (graphstore.NodeRevision);
-// Serves on a check, the address of each requirement it serves; and On on a comment written on a
-// document's text. A requirement's or a check's
-// Attributes are its current values but its text, its rank and its node's state, visibility,
-// project and parties: a check's are its check fields.
+// Serves on a check, the address of each requirement it serves; On on a comment written on a
+// document's text; and Under on an ask or a comment that a current part_of places, the canonical
+// dispatch:// address of the node it names (`dispatch://<ISSUE>`, `dispatch://<ISSUE>/ask/<id>`,
+// `dispatch://<ISSUE>/comment/<id>`, `dispatch://<ISSUE>/message/<id>`,
+// `dispatch://requirement/<id>` or `dispatch://check/<id>`), absent on a reply and where the reader
+// may not see that node. A requirement or a check that is gone has State rejected, with RejectedBy
+// and RejectedAt from the write that made it gone, and keeps its place and what stands under it;
+// one that the session or personal token that wrote it made gone itself, a withdrawal, is not in
+// the read, and what stands under it stands under the nearest node above it. A requirement's
+// or a check's Attributes are its current values but its text, its rank and its node's state,
+// visibility, project and parties: a check's are its check fields.
 type IssueTreeNode struct {
 	ChildCount     int                 `json:"child_count"`
 	ChildrenCursor *string             `json:"children_cursor,omitempty"`
@@ -138,13 +143,15 @@ type IssueTreeNode struct {
 	RepliesToBlock *IssueTreeEnd       `json:"replies_to_block,omitempty"`
 	Rank           *string             `json:"rank"`
 	Author         []model.Actor       `json:"author" nullable:"false"`
-	State          string              `json:"state" enum:"live,gone,proposed,settled,overtaken"`
+	State          string              `json:"state" enum:"live,gone,proposed,settled,overtaken,rejected"`
 	Visibility     string              `json:"visibility" enum:"project,author"`
 	MadeAt         *time.Time          `json:"made_at"`
 	PlacementSeq   *int64              `json:"placement_seq,omitempty"`
 	EditedAt       *time.Time          `json:"edited_at,omitempty"`
 	DeletedAt      *time.Time          `json:"deleted_at,omitempty"`
 	DeletedBy      *model.Actor        `json:"deleted_by,omitempty"`
+	RejectedAt     *time.Time          `json:"rejected_at,omitempty"`
+	RejectedBy     *model.Actor        `json:"rejected_by,omitempty"`
 	Attributes     map[string]string   `json:"attributes" nullable:"false"`
 	Text           string              `json:"text"`
 	TextTree       DisplayTree         `json:"text_tree,omitempty"`
@@ -160,6 +167,7 @@ type IssueTreeNode struct {
 	Revision       string              `json:"revision,omitempty"`
 	Serves         []string            `json:"serves,omitempty"`
 	On             *IssueTreeOn        `json:"on,omitempty"`
+	Under          string              `json:"under,omitempty"`
 }
 
 // IssueTreeOn is the place in a document's text a comment was written on: the document's address
