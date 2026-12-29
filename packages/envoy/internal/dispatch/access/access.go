@@ -14,7 +14,7 @@
 // every caller did before.
 //
 // One home. The rule is written once in SQL (accessrule.PersonSeesProjectSQL, which
-// accessrule.RecordReachedProjects reads too, and VisibleProjectsSQL) and once in Go over a person already
+// recordReachedProjects reads too, and VisibleProjectsSQL) and once in Go over a person already
 // resolved (CredentialCovers, Credential.Sees), and a test holds the two equal over every
 // combination. The outside sign-in's question, whether some project names an email directly, is
 // listed.go's, the same rule's direct arm read from the other side. Every SQL fragment this
@@ -376,7 +376,7 @@ const RosterSessionsSQL = Marker + "SessionClause */ " + `
 //     viewer of a deployment that holds no private project (R9).
 //   - Every other viewer is relayed no session that acted in or reached a project it does not
 //     see: a session_projects pair, or a session_reached_projects pair, which a change that took
-//     the project from a person the session is tied to wrote (accessrule.RecordReachedProjects: an
+//     the project from a person the session is tied to wrote (recordReachedProjects: an
 //     access change; a switch to private writes the same
 //     pairs through its trigger, projectMadePrivateFunctionBody), since the transcript keeps what
 //     the session read while its person saw the project, and the rules below judge the session's

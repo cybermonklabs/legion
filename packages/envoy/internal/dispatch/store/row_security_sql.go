@@ -46,6 +46,11 @@ var requestRowViewer = RowSecurityViewer{
 	AllPublic: "(select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))",
 }
 
+func (v RowSecurityViewer) forFewRows() RowSecurityViewer {
+	v.FewRows = true
+	return v
+}
+
 func (v RowSecurityViewer) whileAllPublic(column string) string {
 	if v.AllPublic == "" {
 		return ""
