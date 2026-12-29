@@ -89,17 +89,11 @@ type producerRun struct {
 	log     string
 }
 
-// runProducer runs gh_wait_reset in a job whose RUNNER_TEMP is temp: one call that meets the case's
-// answer, or, with requests, one call for each, each meeting the case's answer under that request
-// ID. The job's environment file (GITHUB_ENV) passes what the calls set to the count step, as the
-// runner does.
+// runProducer runs gh_wait_reset in a job whose RUNNER_TEMP is temp (runJob): one call that meets
+// the case's answer, or, with requests, one call for each, each meeting the case's answer under that
+// request ID.
 func runProducer(t *testing.T, c refusalCase, temp string, requests ...string) producerRun {
 	t.Helper()
-	root := testcheckout.RepositoryRoot(t)
-	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(standInGH), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	// gh's words are the row's line, one line of the log a line of gh's stderr (gh api prints a
 	// GraphQL answer's errors refused with a 403 one message a line).
 	route, status, words, answer := "repos/example/widgets", c.status, strings.ReplaceAll(c.line, `\n`, "\n"), ""
@@ -129,17 +123,32 @@ func runProducer(t *testing.T, c refusalCase, temp string, requests ...string) p
 	} else {
 		script = `source "$1"; status=0; for call in ` + strings.Repeat("x ", len(requests)) + `; do gh_wait_reset ` + command + ` || status=$?; done; exit "$status"`
 	}
+	return runJob(t, temp, standInGH, script, "source .github/scripts/gh-read.sh\ngh_wait_reset "+command,
+		"STAND_IN_ROUTE="+route, "STAND_IN_STATUS="+status, "STAND_IN_REMAINING="+c.remaining,
+		"STAND_IN_RETRY_AFTER="+c.retryAfter, "STAND_IN_WORDS="+words, "STAND_IN_ANSWER="+answer,
+		"STAND_IN_REQUESTS="+strings.Join(requests, " "))
+}
+
+// runJob runs script (bash -e -o pipefail, its first argument gh-read.sh) as a job's step whose
+// RUNNER_TEMP is temp, with gh first on PATH the stand-in gh and env the stand-in's environment,
+// then the job's refusal count, and answers the run with the job's log as GitHub writes it, the
+// step's script shown as shown. The job's environment file (GITHUB_ENV) passes what the step set
+// to the count step, as the runner does.
+func runJob(t *testing.T, temp, gh, script, shown string, env ...string) producerRun {
+	t.Helper()
+	root := testcheckout.RepositoryRoot(t)
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(gh), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	environment := filepath.Join(t.TempDir(), "github-env")
 	call := exec.Command("bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c",
 		script, "_", filepath.Join(root, ".github/scripts/gh-read.sh"))
-	call.Env = []string{
+	call.Env = append([]string{
 		"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"HOME=" + t.TempDir(), "TMPDIR=" + t.TempDir(), "RUNNER_TEMP=" + temp, "GITHUB_ENV=" + environment,
 		"GITHUB_ACTIONS=true", "GH_TOKEN=fixture-actions-token", "STAND_IN=" + bin,
-		"STAND_IN_ROUTE=" + route, "STAND_IN_STATUS=" + status, "STAND_IN_REMAINING=" + c.remaining,
-		"STAND_IN_RETRY_AFTER=" + c.retryAfter, "STAND_IN_WORDS=" + words, "STAND_IN_ANSWER=" + answer,
-		"STAND_IN_REQUESTS=" + strings.Join(requests, " "),
-	}
+	}, env...)
 	stepOutput, err := call.CombinedOutput()
 	run := producerRun{}
 	var exit *exec.ExitError
@@ -194,7 +203,7 @@ func runProducer(t *testing.T, c refusalCase, temp string, requests ...string) p
 			}
 		}
 	}
-	step("source .github/scripts/gh-read.sh\ngh_wait_reset "+command, stepOutput)
+	step(shown, stepOutput)
 	if run.status != 0 {
 		stamp(fmt.Sprintf("##[error]Process completed with exit code %d.", run.status))
 	}
@@ -411,6 +420,78 @@ func TestAMarkGhReadCannotKeepFailsTheStepAndItsLogScansAsLost(t *testing.T) {
 			}
 			if result := owedResult(t, run, "success"); result != ResultMarksLost {
 				t.Errorf("the passing job's log reads %q, want %s (\"\" is no row)\n%s", result, ResultMarksLost, run.log)
+			}
+		})
+	}
+}
+
+// pagesGH is a gh whose `gh api --paginate` reads its first page and fails on its second, as gh
+// does: the page it read on stdout, then the failed page's body (PAGE_ANSWER), then gh's words for
+// that page on stderr (PAGE_WORDS), and exit 1. gh-read.sh asks no GH_DEBUG log of a paginated call
+// it runs alone, and pagesGH writes none. GET /rate_limit shows no budget at 0: the core budget is
+// left.
+const pagesGH = `#!/usr/bin/env bash
+if [ "$1 $2" = "api rate_limit" ]; then echo 0; exit 0; fi
+printf '%s\n' '{"total_count":101,"workflow_runs":[]}'
+[ -z "$PAGE_ANSWER" ] || printf '%s\n' "$PAGE_ANSWER"
+printf '%s\n' "$PAGE_WORDS" >&2
+exit 1
+`
+
+// frontDoorList is front-door's read of its earlier runs (frontdoor-tailscale-image.yaml, job ref,
+// step cancel-older), which passes whatever gh_wait_reset answers.
+const frontDoorList = `gh api repos/example/widgets/actions/workflows/frontdoor-tailscale-image.yaml/runs --method GET --paginate -f event=pull_request -f branch=feature -F per_page=100`
+
+// gh-read.sh reads no answer of a paginated call it runs alone (front-door's list of its runs), so
+// a failed page is read from gh's own line of it, its status and message, by the one rule with no
+// headers: a secondary limit's 403 on page 2, with the core budget left, is marked secondary, the
+// passing job's receipt counts it, and the reader reads the log as refused (round 11's red team:
+// it was marked nothing, the receipt said 0 whole and the job was owed no row). A failed page gh's
+// line names no status of (no answer) leaves the loss token lost=unread, so the receipt says lost
+// and the log reads marks_lost, unknown. A page gh's line shows as no refusal (a 403 whose own
+// message is one of the six, a 500) leaves neither, and the passing job is owed no row. Mutants:
+// m-PAGEp (a failed page's status is not read from gh's line): the secondary 403 is not marked;
+// fails. m-UNREADp (a failed page with no status leaves no token): the receipt is 0 whole; fails.
+func TestAPaginatedReadsFailedPageIsMarkedOrItsReceiptSaysLost(t *testing.T) {
+	const secondary = "You have exceeded a secondary rate limit. Please wait a few minutes before you try again."
+	for _, c := range []struct {
+		name, words, answer string
+		class               string // the mark's class, "" for none
+		receipt, result     string // result "" is no row
+	}{
+		{"a secondary limit's 403 on page 2", "gh: " + secondary + " (HTTP 403)",
+			`{"message":"` + secondary + `","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits","status":"403"}`,
+			Secondary, "1 whole", ResultRefused},
+		{"page 2 not answered", "error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com", "",
+			"", "0 lost", ResultMarksLost},
+		{"a 403 on page 2 whose own message is one of the six", "gh: Resource not accessible by integration (HTTP 403)",
+			`{"message":"Resource not accessible by integration","documentation_url":"https://docs.github.com/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow","status":"403"}`,
+			"", "0 whole", ""},
+		{"a server error on page 2", "gh: Server Error (HTTP 500)", `{"message":"Server Error"}`, "", "0 whole", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			script := `source "$1"; if ! gh_wait_reset ` + frontDoorList + ` > /dev/null; then echo "::warning::Could not list older front-door runs; none were cancelled."; fi`
+			run := runJob(t, t.TempDir(), pagesGH, script, "source .github/scripts/gh-read.sh\ngh_wait_reset "+frontDoorList,
+				"PAGE_WORDS="+c.words, "PAGE_ANSWER="+c.answer)
+			if run.status != 0 {
+				t.Fatalf("the step exited %d, want 0 (front-door passes)\n%s", run.status, run.log)
+			}
+			kept := strings.Count(run.marks, "github-rate-refusal class=")
+			if c.class == "" && kept != 0 || c.class != "" && (kept != 1 || !strings.HasPrefix(run.marks, "github-rate-refusal class="+c.class+" ")) {
+				t.Errorf("gh-read.sh kept the marks %q; want %q\n%s", run.marks, c.class, run.log)
+			}
+			if run.receipt != c.receipt {
+				t.Errorf("the count step's receipt is %q, want %q\n%s", run.receipt, c.receipt, run.log)
+			}
+			if c.class != "" {
+				records, err := Scan(strings.NewReader(run.log))
+				if err != nil || len(records) != 1 || records[0].Class != c.class {
+					t.Errorf("the job's log scans to %+v (%v); want one record of class %s\n%s", records, err, c.class, run.log)
+				}
+			}
+			if result := owedResult(t, run, "success"); result != c.result {
+				t.Errorf("the passing job's log reads %q, want %q (\"\" is no row)\n%s", result, c.result, run.log)
 			}
 		})
 	}
