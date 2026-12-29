@@ -1,0 +1,245 @@
+import type { MutationKey } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+
+import type { Actor } from "../../api/types";
+import { quoteAccentBorder, quoteBodyText } from "../../theme/classes";
+import {
+  dangerText,
+  linkHoverText,
+  linkText,
+  textMutedOnSurfaceMuted,
+} from "../../theme/shell-classes";
+import { SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
+import type { AgentNames } from "./CachedAuthor";
+import type { ComposerKind, ReplyTarget } from "./composer-model";
+import { composerNameOf } from "./composer-names";
+import {
+  CHANGED_EDIT_LEAD,
+  KEPT_EDIT_WORDS,
+  KEPT_REPLY_NOTE,
+  OFFER_LABELS,
+} from "./composer-words";
+import { useHeldSend, useHeldSends } from "./held-sends";
+import { GoneReply, type GoneReplyWords } from "./KeptReply";
+import type { SentDraft } from "./send-request";
+import { useUnsentDrafts } from "./unsent-drafts";
+import type { GoneReplyDraft, KeptDrafts, OfferedDraft } from "./useKeptDrafts";
+
+export const KIND_WORDS: Record<ComposerKind, string> = {
+  ask: "an ask",
+  comment: "a comment",
+  suggestion: "a suggestion",
+};
+
+interface OfferPress {
+  readonly label: string;
+  readonly press: () => void;
+}
+
+export function DraftOffer({
+  body,
+  drop,
+  lead,
+  note,
+  replacement = "",
+  take,
+}: {
+  readonly body: string;
+  readonly drop: OfferPress;
+  readonly lead: ReactNode;
+  readonly note?: string;
+  readonly replacement?: string;
+  readonly take?: OfferPress;
+}): ReactNode {
+  return (
+    <div className="space-y-2">
+      <div className={`space-y-1 text-sm ${textMutedOnSurfaceMuted}`} role="status">
+        <p>{lead}</p>
+        <blockquote
+          className={`border-l-2 pl-2 whitespace-pre-wrap ${quoteAccentBorder} ${quoteBodyText}`}
+        >
+          {}
+          {body}
+        </blockquote>
+        {replacement === "" ? null : (
+          <>
+            <p>Replace with:</p>
+            <blockquote
+              className={`border-l-2 pl-2 whitespace-pre-wrap ${quoteAccentBorder} ${quoteBodyText}`}
+            >
+              {replacement}
+            </blockquote>
+          </>
+        )}
+        {note === undefined ? null : <p className={dangerText}>{note}</p>}
+      </div>
+      <div className="flex flex-wrap gap-3">
+        {take === undefined ? null : (
+          <button
+            className={`text-sm font-medium ${linkText} ${linkHoverText}`}
+            onClick={take.press}
+            type="button"
+          >
+            {take.label}
+          </button>
+        )}
+        <button
+          className={`text-sm font-medium underline ${dangerText}`}
+          onClick={drop.press}
+          type="button"
+        >
+          {drop.label}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function KeptReplyOffer({
+  lead,
+  mutationKey,
+}: {
+  readonly lead: ReactNode;
+  readonly mutationKey: MutationKey;
+}): ReactNode {
+  const store = useHeldSends();
+  const unsent = useUnsentDrafts();
+  const name = composerNameOf(mutationKey);
+  const held = useHeldSend(mutationKey);
+  const typed = unsent.useUnsent(name);
+  const refused = held?.status === "refused" ? held : undefined;
+  const draft = refused?.draft.draft ?? typed;
+  if (draft === undefined) return null;
+  return (
+    <div className="mt-2">
+      <DraftOffer
+        body={draft.body}
+        drop={{
+          label: OFFER_LABELS.dropDraft,
+          press: () => {
+            if (refused !== undefined) store.discard(mutationKey);
+            else unsent.write(name, undefined);
+          },
+        }}
+        lead={lead}
+        note={
+          refused?.refusal instanceof SendInterruptedError
+            ? KEPT_REPLY_NOTE.interrupted
+            : refused?.refusal instanceof SendStoppedError
+              ? KEPT_REPLY_NOTE.unconfirmed
+              : undefined
+        }
+        replacement={draft.replacement}
+      />
+    </div>
+  );
+}
+
+export function KeptReplyToDeleted({
+  actor,
+  agentNames = "live",
+  mutationKey,
+  parentKind,
+}: {
+  readonly actor: Actor;
+  readonly agentNames?: AgentNames;
+  readonly mutationKey: MutationKey;
+  readonly parentKind: ReplyTarget["parentKind"];
+}): ReactNode {
+  return (
+    <KeptReplyOffer
+      lead={<GoneReply actor={actor} agentNames={agentNames} deleted parentKind={parentKind} />}
+      mutationKey={mutationKey}
+    />
+  );
+}
+
+export function KeptDraftOffers({
+  changed,
+  gone,
+  goneTakes,
+  keptEdit,
+  kind,
+  offered,
+  onDiscardChanged,
+  onDropGone,
+  onDropOffered,
+  onTakeChanged,
+  onTakeGone,
+  onTakeOffered,
+  words,
+}: {
+  readonly changed: SentDraft | undefined;
+  readonly gone: readonly GoneReplyDraft[];
+  readonly goneTakes: KeptDrafts["awayTakes"];
+  readonly keptEdit?: "notHeld" | "unchecked";
+  readonly kind: ComposerKind;
+  readonly offered: OfferedDraft | undefined;
+  readonly onDiscardChanged: () => void;
+  readonly onDropGone: (away: GoneReplyDraft) => void;
+  readonly onDropOffered: () => void;
+  readonly onTakeChanged: (() => void) | undefined;
+  readonly onTakeGone: (away: GoneReplyDraft) => void;
+  readonly onTakeOffered: (() => void) | undefined;
+  readonly words?: { readonly changedLead: string; readonly goneReply: GoneReplyWords };
+}): ReactNode {
+  return (
+    <>
+      {}
+      {changed === undefined ? null : (
+        <DraftOffer
+          body={changed.body}
+          drop={{ label: OFFER_LABELS.dropEdit, press: onDiscardChanged }}
+          lead={
+            keptEdit === undefined
+              ? (words?.changedLead ?? CHANGED_EDIT_LEAD)
+              : KEPT_EDIT_WORDS[keptEdit]
+          }
+          take={
+            onTakeChanged === undefined
+              ? undefined
+              : { label: OFFER_LABELS.takeEdit, press: onTakeChanged }
+          }
+        />
+      )}
+      {}
+      {offered === undefined ? null : (
+        <DraftOffer
+          body={offered.draft.body}
+          drop={{ label: "Discard my draft", press: onDropOffered }}
+          lead={`You wrote this draft${offered.kind === undefined || offered.kind === kind ? "" : ` as ${KIND_WORDS[offered.kind]},`} for other words: “${offered.anchor.quote}”. It is kept here:`}
+          note={offered.note}
+          replacement={offered.draft.replacement}
+          take={
+            onTakeOffered === undefined
+              ? undefined
+              : { label: "Use my draft", press: onTakeOffered }
+          }
+        />
+      )}
+      {}
+      {gone.map((away) => (
+        <DraftOffer
+          body={away.draft.body}
+          drop={{ label: OFFER_LABELS.dropDraft, press: () => onDropGone(away) }}
+          key={away.replyTo.id}
+          lead={
+            <GoneReply
+              actor={away.replyTo.actor}
+              deleted={away.listing === "deleted"}
+              parentKind={away.replyTo.parentKind}
+              waits={goneTakes === "once empty"}
+              words={words?.goneReply}
+            />
+          }
+          replacement={away.draft.replacement}
+          take={
+            goneTakes === "here"
+              ? { label: OFFER_LABELS.takeHere, press: () => onTakeGone(away) }
+              : undefined
+          }
+        />
+      ))}
+    </>
+  );
+}
