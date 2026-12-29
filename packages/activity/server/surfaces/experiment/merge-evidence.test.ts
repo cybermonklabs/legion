@@ -18,7 +18,7 @@ const repo = "example/current";
 const earlierName = "example/Alpha";
 const laterName = "example/Zed";
 const revisionTime = "2026-12-26 01:00:00.000";
-const experiment = "linux-exp-a";
+const experiment = "forest-exp-a";
 const secondExperiment = "linux-exp-b";
 const window = { from: "2026-12-26T00:00:00.000Z", to: "2026-12-27T00:00:00.000Z" };
 

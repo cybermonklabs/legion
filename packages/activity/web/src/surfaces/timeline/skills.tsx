@@ -3,10 +3,18 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import type { Receipt, Selection } from "../../../../shared/contract";
 import {
+  readableSessionSkillsSchema,
   type SkillRead,
-  sessionSkillsSchema,
+  skillCallTimeUnknownSource,
+  skillOfferInventoryUnknownSource,
+  skillSubagentsLoadingSource,
+  skillSubagentsReplacedSource,
   skillSubagentsSchema,
+  skillTranscriptCoverage,
+  skillTranscriptCoverageUnknownDetail,
   unmatchedSkillOffers,
+  workflowSkillSessionsLoadingSource,
+  workflowSkillSessionsReplacedSource,
   workflowSkillSessionsSchema,
 } from "../../../../shared/skills";
 import { ActivityReadError, isStaleGeneration, readActivity } from "../../api";
@@ -86,16 +94,34 @@ export function WorkflowSkillsPanel({
       </>
     );
   }
-  if (query.data.sessions.length === 0)
-    return <p>No additional sessions with transcripts were found in this window.</p>;
+  const { receipt: workflowReceipt, sessions, truncated } = query.data;
+  const workflowNotices = workflowReceipt.coverage
+    .filter(
+      ({ source, detail }) =>
+        detail &&
+        (source === workflowSkillSessionsReplacedSource ||
+          source === workflowSkillSessionsLoadingSource)
+    )
+    .map(({ source, host, detail }) => (
+      <p key={`${source}:${host}`} className="ins-note" role="status">
+        {detail}
+      </p>
+    ));
+  if (sessions.length === 0)
+    return workflowNotices.length > 0 ? (
+      workflowNotices
+    ) : (
+      <p>No additional sessions with transcripts were found in this window.</p>
+    );
   return (
     <>
       <p className="ins-note">
         Sessions recorded by workflow visits outside the issue session map.
       </p>
-      {query.data.truncated && <p>Narrow the time window to see more sessions.</p>}
+      {workflowNotices}
+      {truncated && <p>Narrow the time window to see more sessions.</p>}
       <ul className="space-y-2">
-        {query.data.sessions.map((session) => (
+        {sessions.map((session) => (
           <li key={JSON.stringify([session.host, session.sessionId])}>
             <Button variant="secondary-compact" onClick={() => setSelected(session)}>
               {`${session.role ?? "Unknown role"} · ${session.host} · ${session.sessionId}`}
@@ -123,6 +149,13 @@ export function SkillsPanel(props: SkillsPanelProps) {
   const selected = branch.at(-1);
   const session = selected?.sessionId ?? props.session;
   const parent = selected ? (branch.at(-2)?.sessionId ?? props.session) : undefined;
+  const params = {
+    [props.group.kind === "issue" ? "issue" : "experimentId"]: props.group.key,
+    host: props.host,
+    session,
+    generation: props.receipt.generation,
+    ...(parent ? { parent } : {}),
+  };
   return (
     <>
       {parent && (
@@ -130,54 +163,53 @@ export function SkillsPanel(props: SkillsPanelProps) {
           Back to parent session
         </Button>
       )}
-      <SkillEvidence
-        key={session}
-        {...props}
-        session={session}
-        parent={parent}
-        role={selected?.role}
-        open={(child) => setBranch([...branch, child])}
-      />
+      <div key={session} className="space-y-4">
+        <SkillEvidence
+          selection={props.selection}
+          host={props.host}
+          session={session}
+          reload={props.reload}
+          params={params}
+          parent={parent}
+          role={selected?.role}
+        />
+        <SkillSubagents
+          selection={props.selection}
+          params={params}
+          open={(child) => setBranch([...branch, child])}
+        />
+      </div>
     </>
   );
 }
 
 function SkillEvidence({
   selection,
-  receipt,
-  group,
   host,
   session,
   reload,
+  params,
   parent,
   role,
-  open,
-}: SkillsPanelProps & {
+}: Pick<SkillsPanelProps, "selection" | "host" | "session" | "reload"> & {
+  params: Record<string, string>;
   parent: string | undefined;
   role: string | null | undefined;
-  open: (subagent: Subagent) => void;
 }) {
   const path = "/api/timeline/skills";
-  const params = {
-    [group.kind === "issue" ? "issue" : "experimentId"]: group.key,
-    host,
-    session,
-    generation: receipt.generation,
-    ...(parent ? { parent } : {}),
-  };
   const query = useQuery({
     queryKey: [path, selection, params],
     retry: false,
     async queryFn({ signal }) {
       try {
-        return await readActivity(path, sessionSkillsSchema, selection, signal, params);
+        return await readActivity(path, readableSessionSkillsSchema, selection, signal, params);
       } catch (error) {
         if (
           !(error instanceof ActivityReadError) ||
           !["skills_timeout", "skills_unavailable", "busy"].includes(error.code)
         )
           throw error;
-        return readActivity(path, sessionSkillsSchema, selection, signal, {
+        return readActivity(path, readableSessionSkillsSchema, selection, signal, {
           ...params,
           period: "window",
         });
@@ -200,98 +232,127 @@ function SkillEvidence({
   }
   const [{ reads, earlierReads, offered, callsObserved, appended, workerRole }] =
     query.data.sessions;
+  const { coverage } = query.data.receipt;
+  const transcriptCoverage =
+    callsObserved === null ? skillTranscriptCoverage(coverage, host) : undefined;
+  const hostCoverage = coverage.find((row) => row.source === "transcripts" && row.host === host);
+  const hostState = hostCoverage?.state ?? "unknown";
+  const hostIssue =
+    hostState === "complete"
+      ? null
+      : hostCoverage?.detail ||
+        (hostState === "partial" && hostCoverage?.through
+          ? `Transcripts are complete through ${stamp(hostCoverage.through)} UTC.`
+          : skillTranscriptCoverageUnknownDetail);
+  const inventoryIssue = coverage.find(
+    (row) => row.source === skillOfferInventoryUnknownSource && row.host === host
+  )?.detail;
+  const transcriptIssue =
+    callsObserved === null
+      ? (transcriptCoverage?.detail ??
+        "The transcript evidence could not be verified for this generation.")
+      : null;
   const historyChecked = earlierReads !== null;
   const priorReads = earlierReads ?? [];
   const unread = unmatchedSkillOffers(
     offered ?? [],
     [...reads, ...priorReads],
-    historyChecked && !appended
+    historyChecked && callsObserved !== null && !appended && hostState === "complete"
   );
   const notObserved = unread[0]?.state === "not_observed";
+  const unknownOfferReason =
+    transcriptCoverage?.source === skillCallTimeUnknownSource
+      ? transcriptCoverage.detail
+      : transcriptIssue
+        ? "transcript evidence is incomplete"
+        : hostIssue
+          ? "selected host transcript coverage is incomplete"
+          : !historyChecked
+            ? "earlier reads unverified"
+            : appended
+              ? "transcript grew after this generation"
+              : "offered with no successful read to compare";
   return (
-    <div className="space-y-4">
-      <section className="space-y-1">
-        <h3 className="font-semibold">
-          {parent ? "Subagent" : "Selected session"} · {role ?? workerRole ?? "Role unknown"}
-        </h3>
-        <p className="ins-note break-all">{session}</p>
-        {parent && <p className="ins-note break-all">Parent session {parent}</p>}
-        {!historyChecked && callsObserved !== null && (
-          <p className="ins-note">Earlier reads could not be checked.</p>
-        )}
-        {appended && (
-          <p className="ins-note">
-            This transcript grew after the selected generation. Confirmed reads are shown. Unmatched
-            offers stay unknown until the newer records are included.
-          </p>
-        )}
-        {reads.length === 0 && (
-          <p>
-            {callsObserved === null ? (
-              <>
-                <strong className={tones.unknown}>Unknown.</strong> This transcript changed after
-                the selected Timeline generation.
-              </>
-            ) : callsObserved === 0 ? (
-              <>
-                <strong className={tones.unknown}>Unknown.</strong> No tool-call records were
-                available in this window.
-              </>
-            ) : (
-              <>
-                <strong className={tones.unknown}>Unknown.</strong> No successful skill read was
-                recorded for this session in this window.
-              </>
-            )}
-          </p>
-        )}
-        {callsObserved !== null && offered === null && (
-          <p className="ins-note">
-            Unknown which skills were offered. No usable skill list was captured.
-          </p>
-        )}
-        {offered !== null &&
-          (offered.length > 0 ? (
-            <details>
-              <summary>Captured offer inventory ({offered.length})</summary>
-              <ul>
-                {offered.map((name) => (
-                  <li key={name}>{name}</li>
-                ))}
-              </ul>
-            </details>
-          ) : (
-            <p className="ins-note">The captured inventory listed no skills.</p>
-          ))}
-        {unread.length > 0 && (
+    <section className="space-y-1">
+      <h3 className="font-semibold">
+        {parent ? "Subagent" : "Selected session"} · {role ?? workerRole ?? "Role unknown"}
+      </h3>
+      <p className="ins-note break-all">{session}</p>
+      {parent && <p className="ins-note break-all">Parent session {parent}</p>}
+      {!historyChecked && callsObserved !== null && (
+        <p className="ins-note">Earlier reads could not be checked.</p>
+      )}
+      {appended && !transcriptIssue && (
+        <p className="ins-note">
+          This transcript grew after the selected generation. Confirmed reads are shown. Unmatched
+          offers stay unknown until the newer records are included.
+        </p>
+      )}
+      {transcriptIssue || hostIssue ? (
+        <p
+          role="status"
+          aria-label="Skill read coverage"
+          data-state={transcriptIssue ? "unknown" : hostState}
+        >
+          <strong className={tones.unknown}>
+            {transcriptIssue || hostState === "unknown" ? "Unknown." : "Partial coverage."}
+          </strong>{" "}
+          {hostIssue && transcriptIssue?.includes(hostIssue)
+            ? transcriptIssue
+            : [transcriptIssue, hostIssue].filter(Boolean).join(" ")}
+        </p>
+      ) : reads.length === 0 && callsObserved === 0 ? (
+        <p role="status" aria-label="Skill read coverage" data-state="empty">
+          No tool calls were recorded in this window.
+        </p>
+      ) : reads.length === 0 ? (
+        <p role="status" aria-label="Skill read coverage" data-state="unknown">
+          <strong className={tones.unknown}>Unknown.</strong> No successful skill read was recorded
+          for this session in this window.
+        </p>
+      ) : null}
+      {offered === null && (inventoryIssue || callsObserved !== null) && (
+        <p className="ins-note">
+          {inventoryIssue ??
+            "The offer inventory could not be verified through the end of this window."}
+        </p>
+      )}
+      {offered !== null &&
+        (offered.length > 0 ? (
           <details>
-            <summary>
-              {notObserved
-                ? "Not observed · offered with no recorded read through the end of this window"
-                : !historyChecked
-                  ? "Unknown · earlier reads unverified"
-                  : appended
-                    ? "Unknown · transcript grew after this generation"
-                    : "Unknown · offered with no successful read to compare"}{" "}
-              ({unread.length})
-            </summary>
+            <summary>Captured offer inventory ({offered.length})</summary>
             <ul>
-              {unread.map(({ name }) => (
+              {offered.map((name) => (
                 <li key={name}>{name}</li>
               ))}
             </ul>
           </details>
-        )}
-        {priorReads.length > 0 && (
-          <details>
-            <summary>Reads before this window ({priorReads.length})</summary>
-            <SkillReadList reads={priorReads} />
-          </details>
-        )}
-        <SkillReadList reads={reads} />
-      </section>
-      <SkillSubagents selection={selection} params={params} open={open} />
-    </div>
+        ) : (
+          <p className="ins-note">The captured inventory listed no skills.</p>
+        ))}
+      {unread.length > 0 && (
+        <details>
+          <summary>
+            {notObserved
+              ? "Not observed · offered with no recorded read through the end of this window"
+              : `Unknown · ${unknownOfferReason}`}{" "}
+            ({unread.length})
+          </summary>
+          <ul>
+            {unread.map(({ name }) => (
+              <li key={name}>{name}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {priorReads.length > 0 && (
+        <details>
+          <summary>Reads before this window ({priorReads.length})</summary>
+          <SkillReadList reads={priorReads} />
+        </details>
+      )}
+      <SkillReadList reads={reads} />
+    </section>
   );
 }
 
@@ -319,12 +380,35 @@ function SkillSubagents({
         Loading subagents…
       </p>
     );
-  if (query.error) return <p className="ins-note">The subagent list could not be checked.</p>;
-  const { subagents, total, next } = query.data;
+  if (query.error)
+    return (
+      <p className="ins-note">
+        {query.error instanceof ActivityReadError
+          ? `Subagents unknown. ${query.error.message}`
+          : "The subagent list could not be checked."}
+      </p>
+    );
+  const { receipt, subagents, total, next } = query.data;
+  const parentCoverage = params.host
+    ? skillTranscriptCoverage(receipt.coverage, params.host)
+    : undefined;
+  const childCoverage = receipt.coverage.filter(
+    (row) =>
+      (row.source === skillSubagentsLoadingSource || row.source === skillSubagentsReplacedSource) &&
+      row.host === params.host &&
+      row.state === "partial" &&
+      row.detail
+  );
   if (total === 0) return null;
   return (
     <section className="space-y-1">
       <h3 className="font-semibold">Subagents ({total})</h3>
+      {parentCoverage && <p className="ins-note">{parentCoverage.detail}</p>}
+      {childCoverage.map(({ source, detail }) => (
+        <p key={source} className="ins-note">
+          {detail}
+        </p>
+      ))}
       <ul className="space-y-1">
         {subagents.map((child) => (
           <li key={child.sessionId}>

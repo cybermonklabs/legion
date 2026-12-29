@@ -117,6 +117,11 @@ const hostCoverage = z.object({
   hostlessIssueLinks: integer.optional(),
 });
 
+export const transcriptCoverageDetails = {
+  held: "A transcript load has not committed.",
+  noCommit: "No committed transcript load.",
+} as const;
+
 function decoder<S extends z.ZodType>(name: string, schema: S): (raw: unknown) => z.output<S> {
   return (raw) => {
     const result = schema.safeParse(raw);
@@ -829,9 +834,9 @@ export function createSources(
                 : "partial",
           detail:
             row.heldSince !== null
-              ? "A transcript load has not committed."
+              ? transcriptCoverageDetails.held
               : row.loaded === null
-                ? "No committed transcript load."
+                ? transcriptCoverageDetails.noCommit
                 : null,
         });
         const through =
@@ -866,7 +871,7 @@ export function createSources(
                   row.invalidations === 0
                     ? ""
                     : `${row.invalidations} invalidation${row.invalidations === 1 ? "" : "s"} above the classifier cut.`,
-                  row.heldSince === null ? "" : "A transcript load has not committed.",
+                  row.heldSince === null ? "" : transcriptCoverageDetails.held,
                 ]
                   .filter((part) => part !== "")
                   .join(" ") || null,
