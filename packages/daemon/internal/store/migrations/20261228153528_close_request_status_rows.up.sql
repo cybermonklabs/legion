@@ -17,8 +17,8 @@
 -- deleted row back: a set-back undid a status write of its time, and the release before queues a
 -- next change's todo again when it starts one. A close row this release queued stays a close row
 -- that release writes as done, so let the queued close rows run before the rollback and, after it,
--- release each issue that release keeps in the workflow while Dispatch shows it done
--- (docs/rollbacks/20261228153528_close_request_status_rows.md). Stop the daemons first.
+-- release each issue that release keeps in the workflow while Dispatch shows it done.
+-- Stop the daemons first.
 -- internal/store's TestTheCloseRequestMigrationAndItsWayBack runs this block.
 --
 -- begin;

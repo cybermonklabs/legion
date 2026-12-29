@@ -1,5 +1,4 @@
 -- The records stay for roll-forward. Older outbox readers do not know the task key.
--- See docs/rollbacks/20261228153500_task_retros.md.
 --
 -- begin;
 -- drop view if exists retro_lifecycles;

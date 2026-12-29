@@ -31,7 +31,7 @@ The two nonempty lists build each user's protected-consumer denies; the [hub inp
 - [`envoy-infra barrier-read` and `step-read`](docs/barrier-read.md): check a clustered hub stack, read-only, before a barrier capture or a layout step.
 - [`envoy-infra census read`](#census-read): start one UID-fenced census and report a reading or a no-reading reason.
 - [Role holder generation](docs/roles-generation.md): advance or read the generation in Cloud Storage before recovery.
-- <a name="envoy-infra-fanout"></a>[`envoy-infra fanout marks`](docs/fanout-marks.md): end the mark of a suspended session, or close the wait for an owner that is gone, where the owner does not do it itself.
+- <a name="envoy-infra-fanout"></a>`envoy-infra fanout marks`: end the mark of a suspended session, or close the wait for an owner that is gone, where the owner does not do it itself.
 - <a name="nats-seeds"></a>[NATS seeds](docs/nats-seeds.md): create a seed in a secret store and verify the stored key.
 - <a name="envoy-infra-render"></a>[`envoy-infra render`](docs/render.md): print AWS startup scripts, listener environment or metric filters without Pulumi.
 - <a name="nats-authorization"></a>[NATS authorization](docs/nats-authorization.md) and <a name="permission-sets"></a>[permission sets](docs/nats-permissions.md): configure static users and the broker's authorization callout.

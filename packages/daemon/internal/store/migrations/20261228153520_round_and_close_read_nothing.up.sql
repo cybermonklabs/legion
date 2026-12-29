@@ -11,7 +11,7 @@
 --
 -- The release before cannot decode an end_session row that names its pod (podUid), which this
 -- release queues, so the way back refuses to run while one is queued. Run it with every daemon of
--- the database stopped, after the steps of docs/rollbacks/20261228153520_round_and_close_read_nothing.md.
+-- the database stopped.
 -- It puts back the earlier predicate of outbox_project_kind_due and deletes this migration's version
 -- row; the retired rows, hold streaks and record fields do not come back.
 --
