@@ -262,12 +262,21 @@ or dropped-run note, or the listener's repair of a dropped run and its job attem
 the suite's `trimmed_through` changes nothing, so a late or
 repeated delivery cannot put a dropped run back; a whole listing read from GitHub can, and the
 write trims again if it must. A later attempt of a trimmed suite, or a completion that counts
-more runs, is checked for its runs again. Where nothing is left to trim,
+more runs, is checked for its runs again. A trimmed suite that runs again holds only the new
+attempt's runs. Until the record holds that attempt's start, from its `workflow_run` delivery or a
+listing of the head's workflow runs, a check can read the new run's conclusion where a record
+that kept every run reads `ambiguous`, since that record cannot yet place the dropped run and the
+new one in their attempts. Once the record holds the start, the two read alike where the suite
+ran the job once in each attempt. Where nothing is left to trim,
 the record keeps none of the delivery's observation and is marked overflowed; where the mark
 itself would pass the bound, the record also drops its run history, which no reader reads from an
 overflowed record, and a record with no run history to drop may pass the bound by the mark's 18
-bytes, to at most 393,234 bytes: the bucket sets no value limit of its own, and the NATS server's
-`max_payload` is 1,048,576 bytes. The refusal logs `github ci record refused` (or its `suite`, `suite event` or
+bytes. The writes that claim a record's settlement, mark it settled or overflowed, or stop or
+hold its verify are not held to the bound; their fields add at most 1 KiB, the overflow mark's 18
+bytes among them, so a stored record stays within 385 KiB (394,240 bytes). That is far below the
+NATS server's `max_payload` of 1,048,576 bytes, nats-server's default, since the hub's
+configuration sets none; the bucket sets
+no value limit of its own. The refusal logs `github ci record refused` (or its `suite`, `suite event` or
 `status` form), the line the webhook-refused alarm counts, whose error names the record's key,
 `<owner>.<repo>.pr<number>.<sha>`. The delivery goes on and is answered `200`, as a redelivery
 of it would meet the same full record. A redelivery that meets the refusal again logs the line
