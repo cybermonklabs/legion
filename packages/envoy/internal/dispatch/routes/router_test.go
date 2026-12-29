@@ -1890,10 +1890,6 @@ func scriptSources(scripts ...string) string {
 	return sources.String()
 }
 
-// policyAt is the policy of an answer of the server at host, as the spec writes it: scripts from
-// the sources scripts names, the build's assets and push-label.js, which a page and the service
-// worker both load, workers from those assets and the service worker's file alone, no other origin
-// for anything, and the report route named by report-uri alone.
 func policyAt(host, scripts string) string {
 	return "default-src 'self'; script-src" + scripts + " " + host + "/assets/ " + host + "/push-label.js" +
 		"; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'" +
@@ -1912,15 +1908,11 @@ func policyDirective(policy, name string) string {
 	return ""
 }
 
-// pageFrame is the frame protection a page carries: the frame-ancestors directive of its policy and
-// its X-Frame-Options, "" for a page that carries none.
 type pageFrame struct{ policy, options string }
 
 // framedByNoSite is the frame protection of every page but an issue's conversation page.
 var framedByNoSite = pageFrame{policy: "frame-ancestors 'none'", options: "DENY"}
 
-// requireFrame fails unless response, the page what names, carries one policy whose
-// frame-ancestors is frame's, and frame's X-Frame-Options or none where frame leaves it "".
 func requireFrame(t *testing.T, what string, response *httptest.ResponseRecorder, frame pageFrame) {
 	t.Helper()
 	policies := response.Header().Values("Content-Security-Policy")
@@ -1936,10 +1928,6 @@ func requireFrame(t *testing.T, what string, response *httptest.ResponseRecorder
 	}
 }
 
-// requirePageHeaders fails unless response, the page what names that host served, carries the
-// headers of every page exactly once and exactly - its policy, policyAt's for the hash of each of
-// scripts, with frame's frame-ancestors, HSTS and nosniff - no policy that only reports, no
-// Reporting-Endpoints, and frame's X-Frame-Options (requireFrame).
 func requirePageHeaders(t *testing.T, what, host string, response *httptest.ResponseRecorder, frame pageFrame, scripts ...string) {
 	t.Helper()
 	for _, header := range []struct{ name, want string }{
@@ -2094,7 +2082,8 @@ func TestAPolicyNamesTheAddressItsPageWasAskedAt(t *testing.T) {
 // A worker follows the policy of its own script and not that of its page, so every file it can
 // start from carries one: each of the build's assets, one that only the asset store still holds
 // too, lets WebAssembly compile, which colours Go, C++ and Markdown code and which no page's policy
-// allows, and the service worker's file lets it import push-label.js, the one script it loads.
+// allows, and the service worker's file lets it import push-label.js, the one script it loads. No
+// site may frame one either, since the store can still hold a page of an earlier build.
 func TestTheFilesAWorkerStartsFromCarryThePolicy(t *testing.T) {
 	t.Parallel()
 	webDist := t.TempDir()
@@ -2110,12 +2099,12 @@ func TestTheFilesAWorkerStartsFromCarryThePolicy(t *testing.T) {
 	context.WebDistDir = webDist
 	context.AssetStore = &fakeAssetStore{assets: map[string]string{"assets/previous-build.worker.js": "self.onmessage = null;\n"}}
 	const host = "dispatch.example:8443"
-	asset := policyAt(host, " 'wasm-unsafe-eval'")
+	asset := policyAt(host, " 'wasm-unsafe-eval'") + "; frame-ancestors 'none'"
 	for _, file := range []struct{ path, encoding, policy string }{
 		{"/assets/app.worker.js", "", asset},
 		{"/assets/app.worker.js", "br", asset},
 		{"/assets/previous-build.worker.js", "", asset},
-		{"/sw.js", "", policyAt(host, "")},
+		{"/sw.js", "", policyAt(host, "") + "; frame-ancestors 'none'"},
 	} {
 		request := httptest.NewRequest(http.MethodGet, "https://"+host+file.path, nil)
 		request.Header.Set("Accept-Encoding", file.encoding)

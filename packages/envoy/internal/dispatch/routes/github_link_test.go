@@ -106,9 +106,6 @@ var (
 	onwardLink    = regexp.MustCompile(`<a href="([^"]+)">`)
 )
 
-// onwardAddress is where start, the answer of host to a link start's form, sends the browser: a page
-// that goes on by itself and links the same address. It is no redirect, since a browser holds the
-// redirect of a form post to the form-action of the page the form is on, 'self' on every page.
 func onwardAddress(t *testing.T, start *httptest.ResponseRecorder, host string) *url.URL {
 	t.Helper()
 	requirePageHeaders(t, "the link start's page", host, start, framedByNoSite)

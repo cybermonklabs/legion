@@ -85,12 +85,14 @@ func servedFile(host, path string) string {
 }
 
 func setWorkerPolicy(h http.Header, host, path string) {
+	scripts := ""
 	switch {
 	case isReservedPath(path, assetRoots):
-		h.Set("Content-Security-Policy", contentPolicy(host, compileWebAssembly))
-	case path == serviceWorkerPath:
-		h.Set("Content-Security-Policy", contentPolicy(host, ""))
+		scripts = compileWebAssembly
+	case path != serviceWorkerPath:
+		return
 	}
+	h.Set("Content-Security-Policy", contentPolicy(host, scripts)+"; "+framedByNone)
 }
 
 type pageScripts struct {

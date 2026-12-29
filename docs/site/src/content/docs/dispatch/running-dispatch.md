@@ -272,7 +272,8 @@ A worker follows the policy that its own script came with, so every file below `
 Below `/assets/` it also lets WebAssembly compile (`'wasm-unsafe-eval'`), which colours Go, C++ and Markdown code; no page's policy allows that.
 
 The policy names the build's files at the address that the browser asked, its `Host`, so a page works at an address that no setting names.
-A policy can name no IP address but `127.0.0.1`: opened at another one, a page gets a policy with `'self'` in place of the build's files, under which an uploaded script that the browser stored in the past could still run.
+A proxy in front of Dispatch must pass the browser's `Host` on unchanged: with another one, the browser refuses the page's own scripts, and the page stays empty.
+A policy can name no IP address but `127.0.0.1`, and no host name with an underscore or a final dot: opened at such an address, a page gets a policy with `'self'` in place of the build's files, under which an uploaded script that the browser stored in the past could still run.
 
 A browser sends each thing that the policy refused to `POST /api/csp-reports`, and Dispatch logs the report's directive, the blocked origin and the page path, never a whole address, and counts it ([Metrics](#metrics)).
 

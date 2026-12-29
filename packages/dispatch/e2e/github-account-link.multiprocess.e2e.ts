@@ -1317,9 +1317,10 @@ test("a shared authorization address links no other browser's account", async ({
     const unguarded = await page
       .context()
       .request.get(`${dispatchOrigin()}/auth/github/start`, { maxRedirects: 0 });
-    expect(unguarded.headers().location ?? "", "GET /auth/github/start").not.toContain(
+    expect(await unguarded.text(), "GET /auth/github/start").not.toContain(
       "/login/oauth/authorize"
     );
+    expect(unguarded.status(), "GET /auth/github/start").toBeGreaterThanOrEqual(400);
     expect(unguarded.status(), "GET /auth/github/start").toBeLessThan(500);
     expect((await fakeGithubOAuth()).counts.authorize ?? 0, "authorizations either started").toBe(
       authorizations

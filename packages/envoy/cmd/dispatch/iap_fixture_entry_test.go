@@ -90,8 +90,8 @@ func TestTheIAPFixtureRouterKeepsEveryIAPCheckAndNamesAVerifiedPrincipal(t *test
 	if start := ask(http.MethodPost, "/auth/github/start", "https://elsewhere.example", valid, nil); start.Code != http.StatusForbidden || startsGitHub(start) {
 		t.Errorf("a cross-site POST /auth/github/start with a valid assertion: %d to %q, want 403 and no link started", start.Code, onwardAddress(start))
 	}
-	if start := ask(http.MethodGet, "/auth/github/start", "", valid, nil); startsGitHub(start) || start.Code >= http.StatusInternalServerError {
-		t.Errorf("GET /auth/github/start with a valid assertion: %d to %q, want no link started: a start is a same-origin POST", start.Code, onwardAddress(start))
+	if start := ask(http.MethodGet, "/auth/github/start", "", valid, nil); start.Code != http.StatusNotFound && start.Code != http.StatusMethodNotAllowed {
+		t.Errorf("GET /auth/github/start with a valid assertion: %d to %q, want 404 or 405: a start is a same-origin POST", start.Code, onwardAddress(start))
 	}
 	refused := map[string]struct {
 		assertion string

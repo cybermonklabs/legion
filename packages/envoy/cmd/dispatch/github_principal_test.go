@@ -178,8 +178,6 @@ func requirePrincipal(t *testing.T, what string, handler http.Handler, b browser
 
 var onwardLink = regexp.MustCompile(`<a href="([^"]+)">`)
 
-// onwardAddress is where start, the answer to a GitHub link's start, sends the browser: the address its
-// page links and goes on to, or "" for an answer that sends it nowhere.
 func onwardAddress(start *httptest.ResponseRecorder) string {
 	link := onwardLink.FindStringSubmatch(start.Body.String())
 	if start.Code != http.StatusOK || link == nil {

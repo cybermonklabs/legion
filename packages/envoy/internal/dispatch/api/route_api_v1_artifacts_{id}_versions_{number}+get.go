@@ -22,8 +22,8 @@ var _ = declareRoute(routeDecl{
 		".env-v1.\n\n" +
 		"The response keeps the stored bytes and stored type unchanged, but versionAnswerType answers any " +
 		"JavaScript MIME type as text/plain; charset=utf-8. This includes every JavaScript type in the MIME " +
-		"Sniffing standard, even one part of a comma-separated list. With nosniff, a browser cannot run the " +
-		"upload as a script under the page policy's script-src 'self'.\n\n" +
+		"Sniffing standard, even one part of a comma-separated list. With nosniff, a browser runs the " +
+		"upload as no script, and the page policy admits no script from this address.\n\n" +
 		"For file or image bytes without ?download=true, Dispatch sends Cache-Control: " + versionCacheControl +
 		" and the bytes' SHA-256 as ETag. The bytes of a version do not change and " +
 		"the route requires authentication. Document JSON and error responses carry no version cache header." +
