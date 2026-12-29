@@ -1,14 +1,16 @@
-# nats-verify-catchup-live-pattern-unread: catchup-live-export judges stream exports against envoy.catchup.v1.> alone, not the live-subject patterns the layout was declared with.
+# nats-verify-catchup-live-pattern-unread: the verifier does not judge the source of session live frames.
 # package: ./natslayout/verify/
-# must fail: TestTheVerifierRefuses/catchup-live-pattern-export
+# must fail: TestTheVerifierRefuses/catchup_live_pattern_export
+# must fail: TestTheVerifierRefuses/catchup_live_from_serving
+# must fail: TestTheVerifierRefuses/catchup_live_mapped_from_serving
+# must fail: TestTheVerifierRefuses/catchup_live_prefixed_from_serving
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -1040,7 +1040,7 @@
- func catchupLiveExport(j *judge) {
+@@ -1042,7 +1042,6 @@
  	sessions := placeOf(j.l, natslayout.Occupant{Kind: natslayout.KindSession})
- 	catchup := func(subject string) bool {
--		return slices.ContainsFunc(append([]string{native.CatchupPrefix + ">"}, j.l.CatchupLiveSubjects...), func(p string) bool { return natsgrant.SubjectsOverlap(subject, p) })
-+		return slices.ContainsFunc([]string{native.CatchupPrefix + ">"}, func(p string) bool { return natsgrant.SubjectsOverlap(subject, p) })
+ 	sources := [...]struct{ pattern, account string }{
+ 		{native.CatchupPrefix + ">", natslayout.ServingAccount},
+-		{native.SessionLivePrefix + ">", j.holder(native.MailboxStream)},
  	}
  	for _, a := range j.l.Accounts {
  		for _, e := range a.StreamExports {

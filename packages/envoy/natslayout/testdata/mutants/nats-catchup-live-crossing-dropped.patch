@@ -1,0 +1,16 @@
+# nats-catchup-live-crossing-dropped: CLIENTS imports no stored mailbox republish frames.
+# package: ./natslayout/
+# must fail: TestOnlyTheMailboxHolderExportsSessionLiveFrames
+# package: ./infra/core/
+# must fail: TestOnlyStoredMailboxFramesReachTheirSession/first-hold/production
+# must fail: TestOnlyStoredMailboxFramesReachTheirSession/containment/production
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -293,7 +293,6 @@
+ 		b.service(holder(kvStream+bucket), ClientsAccount, kvKeys+bucket+".>", Response{})
+ 	}
+ 	b.service(ServingAccount, ClientsAccount, bus.CatchupSessionSubjects, Response{Type: topology.ResponseSingleton, Threshold: CatchupSessionResponseThreshold})
+-	b.stream(holder(native.MailboxStream), ClientsAccount, native.SessionLivePrefix+">")
+ 
+ 	roots := []string{strings.TrimSuffix(nats.InboxPrefix, "."), natsgrant.ReplyRoot}
+ 	for _, machine := range in.EdgeMachines {

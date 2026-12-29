@@ -158,7 +158,7 @@ var whys = map[string]string{
 	CatchupStoreAccount: "Catch-up's storage identity alone, the only account the visibility record crosses from, " +
 		"since any requester beside it could aim an answer at that subject.",
 	ServingAccount: "Catch-up's answering and census identities, which write no protected family: they stand apart from catch-up's storage " +
-		"and from CLIENTS, and serve catch-up's session and live subjects to CLIENTS.",
+		"and from CLIENTS, and serve catch-up's session calls from CLIENTS.",
 	IntakeAccount: "The intake receiver alone, the only account its deliveries and bodies cross from: a forged delivery or body " +
 		"would skip the receiver's webhook verification, so no other identity reaches its stores.",
 	BrokerWakeAccount:     "The broker's wake publisher alone, so no other identity can publish its wake lane. It has no JetStream and imports only that lane.",
@@ -294,9 +294,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 		b.service(holder(kvStream+bucket), ClientsAccount, kvKeys+bucket+".>", Response{})
 	}
 	b.service(ServingAccount, ClientsAccount, bus.CatchupSessionSubjects, Response{Type: topology.ResponseSingleton, Threshold: CatchupSessionResponseThreshold})
-	for _, live := range in.CatchupLiveSubjects {
-		b.stream(ServingAccount, ClientsAccount, live)
-	}
+	b.stream(holder(native.MailboxStream), ClientsAccount, native.SessionLivePrefix+">")
 
 	roots := []string{strings.TrimSuffix(nats.InboxPrefix, "."), natsgrant.ReplyRoot}
 	for _, machine := range in.EdgeMachines {
@@ -433,7 +431,6 @@ func declare(step Step, in Inputs) (Layout, error) {
 		ContextSourceServices: slices.Clone(in.ContextSourceServices),
 		ContextSourceStreams:  slices.Clone(in.ContextSourceStreams),
 		FanoutReaders:         slices.Clone(in.FanoutReaders),
-		CatchupLiveSubjects:   slices.Clone(in.CatchupLiveSubjects),
 	}, nil
 }
 
@@ -697,11 +694,6 @@ func checkInputs(in Inputs) error {
 			return err
 		}
 	}
-	for _, live := range in.CatchupLiveSubjects {
-		if live == "" {
-			return errors.New("natslayout: a catch-up live subject is empty")
-		}
-	}
 	return checkCatchupStorage(in)
 }
 
@@ -847,15 +839,18 @@ func validate(l Layout) error {
 	return nil
 }
 
-// TopologyInputs are the declaration's inputs from topology's own table and context-source rows,
-// for the edge machines edgeMachines (topologyInputs): the one converter of those rows, which
-// infra/core's Render takes.
+// TopologyInputs derives the declaration's inputs from topology's stores and context-source rows,
+// catch-up's storage grant, and the edge machines whose inbox prefixes the delivery exports name.
 func TopologyInputs(edgeMachines []string) (Inputs, error) {
 	return topologyInputs(topology.Declared(), topology.ContextSourceCrossing(), edgeMachines)
 }
 
 func topologyInputs(stores []topology.Store, rows topology.ContextSourceRows, edgeMachines []string) (Inputs, error) {
-	in := Inputs{EdgeMachines: slices.Clone(edgeMachines)}
+	in, err := catchupStorageInputs()
+	if err != nil {
+		return Inputs{}, err
+	}
+	in.EdgeMachines = slices.Clone(edgeMachines)
 	for _, row := range rows.Services {
 		service := ContextService{Subject: row.Subject, Local: row.Local, Response: Response{Type: row.Response}}
 		if err := checkContextService(service); err != nil {

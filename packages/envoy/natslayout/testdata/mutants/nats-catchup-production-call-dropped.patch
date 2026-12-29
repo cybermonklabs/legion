@@ -1,0 +1,14 @@
+# nats-catchup-production-call-dropped: the production input omits the storage grant's first call.
+# package: ./natslayout/
+# must fail: TestTopologyInputsDerivesCatchupStorageCallsFromTheProductionGrant
+--- a/packages/envoy/natslayout/catchup.go
++++ b/packages/envoy/natslayout/catchup.go
+@@ -21,7 +21,7 @@
+ 	}
+ 	captures := declaredCaptures(Inputs{})
+ 	targets := catchupTargets()
+-	for _, subject := range publish {
++	for _, subject := range publish[1:] {
+ 		stream, _ := jsNames(subject)
+ 		switch {
+ 		case strings.HasPrefix(subject, kvKeys):

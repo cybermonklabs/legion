@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/verify"
@@ -216,52 +215,14 @@ func contextInputs() natslayout.Inputs {
 	}
 }
 
-const (
-	catchupRequestsFixture = "layout.catchup.requests.>"
-	catchupRetirements     = "notifications.envoy.retire.*"
-)
-
-var (
-	catchupFamilies = []string{"notifications.envoy.catchup.visibility", "notifications.envoy.catchup.witness", "notifications.envoy.deadletter.*.*", native.SessionListPrefix + "*"}
-	catchupBuckets  = []string{"KV_" + native.ContextRecordsBucket, "KV_" + native.TransfersBucket, "KV_" + topology.SessionRecordsBucket}
-	catchupDurables = []struct{ name, stream string }{
-		{"fixture-catchup-requests", native.MailboxStream},
-		{"fixture-catchup-retirements", bus.Stream},
-	}
-)
-
-func catchupStoreStreams() []string {
-	return append([]string{native.MailboxStream, bus.Stream}, catchupBuckets...)
-}
-
 func catchupInputs(t *testing.T, edgeMachines []string) natslayout.Inputs {
 	t.Helper()
-	single, streamed := topology.ResponseSingleton, topology.ResponseStream
 	in := productionInputs(t, edgeMachines)
-	for _, family := range catchupFamilies {
-		in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: family, Target: bus.Stream, Response: single})
-	}
-	in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: catchupRequestsFixture, Target: native.MailboxStream, Response: single})
-	for _, stream := range catchupStoreStreams() {
-		in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: "$JS.API.STREAM.INFO." + stream, Target: stream, Response: single})
-		if bucket, ok := strings.CutPrefix(stream, "KV_"); ok {
-			in.CatchupStorageCalls = append(in.CatchupStorageCalls,
-				natslayout.CatchupStorageCall{Call: "$KV." + bucket + ".>", Target: stream, Response: single},
-				natslayout.CatchupStorageCall{Call: "$JS.API.DIRECT.GET." + stream + ".$KV." + bucket + ".>", Target: stream, Response: single},
-			)
-		}
-	}
-	for _, d := range catchupDurables {
-		consumer := d.stream + "." + d.name
-		in.CatchupStorageCalls = append(in.CatchupStorageCalls,
-			natslayout.CatchupStorageCall{Call: "$JS.API.CONSUMER.INFO." + consumer, Target: d.stream, Response: single},
-			natslayout.CatchupStorageCall{Call: "$JS.API.CONSUMER.MSG.NEXT." + consumer, Target: d.stream, Response: streamed},
-			natslayout.CatchupStorageCall{Call: "$JS.ACK." + consumer + ".>", Target: d.stream, Response: single},
-		)
-	}
-	in.CatchupStreamSubjects = map[string][]string{
-		native.MailboxStream: {catchupRequestsFixture},
-		bus.Stream:           slices.Clone(catchupFamilies),
+	for _, family := range []string{"notifications.envoy.catchup.visibility", "notifications.envoy.catchup.witness"} {
+		in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{
+			Call: family, Target: bus.Stream, Response: topology.ResponseSingleton,
+		})
+		in.CatchupStreamSubjects[bus.Stream] = append(in.CatchupStreamSubjects[bus.Stream], family)
 	}
 	return in
 }

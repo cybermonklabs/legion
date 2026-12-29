@@ -1,0 +1,15 @@
+# nats-verify-catchup-call-source-unread: the verifier accepts session calls exported by the mailbox holder instead of SERVING.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/catchup_calls_from_mailbox_holder
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -1053,9 +1053,6 @@
+ 			}
+ 		}
+ 		for _, e := range a.ServiceExports {
+-			if natsgrant.SubjectsOverlap(e.Subject, bus.CatchupSessionSubjects) && a.Name != natslayout.ServingAccount {
+-				j.refuse(RuleCatchupLiveExport, a.Name, e.Subject, "only %s exports catch-up's session calls", natslayout.ServingAccount)
+-			}
+ 			if natsgrant.SubjectsOverlap(e.Subject, bus.CatchupSessionSubjects) && e.Response.Threshold != natslayout.CatchupSessionResponseThreshold {
+ 				j.refuse(RuleCatchupLiveExport, a.Name, e.Subject, "the session export's response threshold is %s, not %s", e.Response.Threshold, natslayout.CatchupSessionResponseThreshold)
+ 			}

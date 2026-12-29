@@ -827,31 +827,20 @@ func TestTheContainmentRenderPassesItsVerifierWithContextRows(t *testing.T) {
 	})
 }
 
-// The catch-up storage input adds imports to CATCHUP_STORE alone. Rendered through the verified
-// path at each step with the fixture calls (catchupInputs) and with none, the verifier passes
-// both; in the parsed render with the calls, CATCHUP_STORE imports exactly each call, same-name
-// from the account that holds its target's stream, and $JS.API.INFO from JETSTREAM, and each
-// call's export carries a stream response for a pull and no response type, nats-server's one
-// answer, for every other call; every other account imports the same as in the render with none.
-// refused-row: a row of the role service's dead letters, which the family table gives the role
-// account alone, is refused by the verifier's classification. control-leader-reads: rows of the
-// control store's leader info and stored-message get render at each step, and CATCHUP_STORE
-// imports each same-name from the account that holds the store. control-direct-get: at the first
-// hold, where no import rule refuses it, a row of the control store's direct get fails the render
-// on the declaration's refusal, which names the row, with no refusal of the verifier's.
 func TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone(t *testing.T) {
 	t.Parallel()
 	for _, step := range layoutSteps {
 		t.Run(string(step), func(t *testing.T) {
 			t.Parallel()
 			a := stepRenderInput(t, step)
-			in := catchupInputs(t, a.EdgeMachines)
+			in := productionInputs(t, a.EdgeMachines)
 			with, err := core.RenderStep(a, in)
 			require.NoError(t, err, "the render with catch-up's storage calls")
-			without, err := core.RenderStep(a, productionInputs(t, a.EdgeMachines))
-			require.NoError(t, err, "the render with none")
+			empty := in
+			empty.CatchupStorageCalls = nil
+			without, err := core.RenderStep(a, empty)
+			require.NoError(t, err, "the render with no catch-up storage calls")
 			got, bare := renderedAccounts(t, with), renderedAccounts(t, without)
-
 			l := declaredStep(t, step, in)
 			holder := func(stream string) string {
 				i := slices.IndexFunc(l.Accounts, func(a natslayout.Account) bool {
@@ -880,6 +869,22 @@ func TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone(t *testing.T) {
 			}
 		})
 	}
+	t.Run("streamed_fixture", func(t *testing.T) {
+		t.Parallel()
+		const next = "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.fixture-reader"
+		for _, step := range layoutSteps {
+			a := stepRenderInput(t, step)
+			in := productionInputs(t, a.EdgeMachines)
+			in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: next, Target: "ENVOY_MAILBOXES", Response: topology.ResponseStream})
+			text, err := core.RenderStep(a, in)
+			require.NoError(t, err)
+			holder := natslayout.JetStreamAccount
+			if step == natslayout.StepContainment {
+				holder = natslayout.MailboxesAccount
+			}
+			require.Equal(t, "stream", renderedAccounts(t, text)[holder].serviceExports[next])
+		}
+	})
 
 	t.Run("refused-row", func(t *testing.T) {
 		t.Parallel()

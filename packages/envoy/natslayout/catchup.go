@@ -13,6 +13,38 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
+func catchupStorageInputs() (Inputs, error) {
+	publish := natsgrant.CatchupStore().Publish
+	in := Inputs{
+		CatchupStorageCalls:   make([]CatchupStorageCall, 0, len(publish)),
+		CatchupStreamSubjects: map[string][]string{},
+	}
+	captures := declaredCaptures(Inputs{})
+	targets := catchupTargets()
+	for _, subject := range publish {
+		stream, _ := jsNames(subject)
+		switch {
+		case strings.HasPrefix(subject, kvKeys):
+			bucket, _, _ := strings.Cut(strings.TrimPrefix(subject, kvKeys), ".")
+			stream = kvStream + bucket
+		case strings.HasPrefix(subject, native.SessionListPrefix),
+			strings.HasPrefix(subject, native.DeadLetterPrefix),
+			strings.HasPrefix(subject, native.NoticePrefix):
+			stream = bus.Stream
+			if !slices.ContainsFunc(captures[stream], func(capture string) bool { return bus.SubjectContains(capture, subject) }) {
+				in.CatchupStreamSubjects[stream] = append(in.CatchupStreamSubjects[stream], subject)
+			}
+		}
+		if _, ok := targets[stream]; !ok {
+			return Inputs{}, fmt.Errorf("natslayout: catch-up's storage grant permits %s, which names no catch-up store", subject)
+		}
+		in.CatchupStorageCalls = append(in.CatchupStorageCalls, CatchupStorageCall{
+			Call: subject, Target: stream, Response: topology.ResponseSingleton,
+		})
+	}
+	return in, checkCatchupStorage(in)
+}
+
 func catchupTargets() map[string]string {
 	targets := map[string]string{}
 	for _, stream := range []string{
