@@ -1,0 +1,10 @@
+# nats-people-follower-suppresses-contradiction: an alerting answer is not reported to the operator.
+# package: ./internal/login/people/
+# must fail: TestAnAnswerThatContradictsIsToldAtOnceAndChangesNothing
+--- a/packages/envoy/internal/login/people/follower.go
++++ b/packages/envoy/internal/login/people/follower.go
+@@ -92,3 +92,3 @@
+-		if !f.contradicted {
++		if false {
+ 			f.Log.Error("people: Dispatch's answer contradicts the applied access list, which stays: an operator has to look", "outcome", string(outcome))
+ 		}

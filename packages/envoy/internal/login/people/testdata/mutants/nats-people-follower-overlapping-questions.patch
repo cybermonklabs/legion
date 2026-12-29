@@ -1,0 +1,10 @@
+# nats-people-follower-overlapping-questions: a second request starts beside the open question.
+# package: ./internal/login/people/
+# must fail: TestTheFollowerAsksOneFreshQuestionAtATime
+--- a/packages/envoy/internal/login/people/follower.go
++++ b/packages/envoy/internal/login/people/follower.go
+@@ -62,3 +62,4 @@
+ 	asking, cancel := f.Clock.WithTimeout(ctx, askLasts)
+ 	defer cancel()
++	go f.Ask(asking, pending.Question)
+ 	answer, err := f.Ask(asking, pending.Question)

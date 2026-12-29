@@ -1,0 +1,9 @@
+# nats-people-follower-question-never-ends: an unanswered question prevents every later question.
+# package: ./internal/login/people/
+# must fail: TestAQuestionThatHangsLeavesTimeForTheNextOne
+--- a/packages/envoy/internal/login/people/follower.go
++++ b/packages/envoy/internal/login/people/follower.go
+@@ -14,2 +14,2 @@
+-	askLasts   = 3 * time.Second
++	askLasts   = time.Hour
+ 	storeLasts = 5 * time.Second

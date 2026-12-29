@@ -1,0 +1,9 @@
+# nats-people-follower-never-expires-contact: unanswered questions never store contact loss.
+# package: ./internal/login/people/
+# must fail: TestTheFollowerStoresALostContactOnce
+--- a/packages/envoy/internal/login/people/follower.go
++++ b/packages/envoy/internal/login/people/follower.go
+@@ -85,2 +85,2 @@
+-	_, err := f.Store.ExpireContact(storing)
++	_, err := []int64(nil), storing.Err()
+ 	return err

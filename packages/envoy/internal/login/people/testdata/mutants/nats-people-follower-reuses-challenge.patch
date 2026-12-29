@@ -1,0 +1,10 @@
+# nats-people-follower-reuses-challenge: every request repeats one challenge.
+# package: ./internal/login/people/
+# must fail: TestTheFollowerAsksOneFreshQuestionAtATime
+--- a/packages/envoy/internal/login/people/follower.go
++++ b/packages/envoy/internal/login/people/follower.go
+@@ -61,3 +61,4 @@
+ 	}
++	pending.Question.Challenge = "one-challenge-for-every-question"
+ 	asking, cancel := f.Clock.WithTimeout(ctx, askLasts)
+ 	defer cancel()

@@ -1,0 +1,17 @@
+# nats-people-follower-network-under-lock: an access-state row lock is held while Dispatch answers.
+# package: ./internal/login/people/
+# must fail: TestTheFollowerHoldsNoDatabaseLockWhileItAsks
+--- a/packages/envoy/internal/login/people/follower.go
++++ b/packages/envoy/internal/login/people/follower.go
+@@ -62,3 +62,11 @@
+ 	asking, cancel := f.Clock.WithTimeout(ctx, askLasts)
+ 	defer cancel()
++	tx, err := f.Store.Pool.Begin(ctx)
++	if err != nil {
++		return Applied{}, err
++	}
++	defer tx.Rollback(context.Background())
++	if _, err := tx.Exec(ctx, `select one from `+f.Store.table()+` for update`); err != nil {
++		return Applied{}, err
++	}
+ 	answer, err := f.Ask(asking, pending.Question)

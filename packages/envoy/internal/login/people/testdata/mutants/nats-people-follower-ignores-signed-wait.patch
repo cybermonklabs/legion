@@ -1,0 +1,10 @@
+# nats-people-follower-ignores-signed-wait: the next question ignores Dispatch's shorter signed wait.
+# package: ./internal/login/people/
+# must fail: TestTheFollowerAsksOneFreshQuestionAtATime
+--- a/packages/envoy/internal/login/people/follower.go
++++ b/packages/envoy/internal/login/people/follower.go
+@@ -47,3 +47,3 @@
+-		wait := applied.Wait
++		wait := accesswire.MaxWait
+ 		if err != nil {
+ 			wait = accesswire.MaxWait

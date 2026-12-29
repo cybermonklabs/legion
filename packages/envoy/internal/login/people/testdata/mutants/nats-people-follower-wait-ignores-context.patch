@@ -1,0 +1,10 @@
+# nats-people-follower-wait-ignores-context: stopping the process context leaves the follower asleep.
+# package: ./internal/login/people/
+# must fail: TestTheFollowerEndsWithItsContext/while_it_waits
+--- a/packages/envoy/internal/login/people/follower.go
++++ b/packages/envoy/internal/login/people/follower.go
+@@ -51,3 +51,3 @@
+-		if f.Clock.Sleep(ctx, wait) != nil {
++		if f.Clock.Sleep(context.Background(), wait) != nil {
+ 			return
+ 		}

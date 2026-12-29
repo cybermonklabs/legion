@@ -1,0 +1,12 @@
+# nats-people-follower-stops-with-cut-off: a process without a cut stops asking Dispatch.
+# package: ./internal/login/people/
+# must fail: TestTheFollowerGoesOnWithTheCutOff
+--- a/packages/envoy/internal/login/people/follower.go
++++ b/packages/envoy/internal/login/people/follower.go
+@@ -37,3 +37,6 @@
+ func (f *Follower) Run(ctx context.Context) {
++	if !f.Store.CutOn {
++		return
++	}
+ 	for {
+ 		applied, err := f.round(ctx)

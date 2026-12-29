@@ -1,0 +1,9 @@
+# nats-people-follower-expiry-every-round: an expired contact writes another row at every poll.
+# package: ./internal/login/people/
+# must fail: TestTheFollowerStoresALostContactOnce
+--- a/packages/envoy/internal/login/people/store.go
++++ b/packages/envoy/internal/login/people/store.go
+@@ -212,2 +212,2 @@
+ 		err := tx.QueryRow(ctx, `select epoch + 1 from `+s.table()+`
+-			where not lost and signed_record is not null and `+contact+` <= clock_timestamp() - `+contactLasts+` for update`).Scan(&epoch)
++			where signed_record is not null and `+contact+` <= clock_timestamp() - `+contactLasts+` for update`).Scan(&epoch)
