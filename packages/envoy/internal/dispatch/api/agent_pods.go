@@ -79,6 +79,8 @@ func (s *server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(visibility.bindingErr, podview.ErrNoLocations) {
 			message = "this Dispatch reads no pods: DISPATCH_POD_VIEW_LOCATIONS names no cluster/namespace pair"
 		}
+		s.log().WarnContext(r.Context(), "dispatch: cannot read the pod bindings for the pods' series",
+			refusalConversionFields(r, visibility.bindingErr, apicode.PodViewUnavailable.Name(), apicode.PodViewUnavailable.Status())...)
 		writeError(w, r, apicode.PodViewUnavailable, message)
 		return
 	}

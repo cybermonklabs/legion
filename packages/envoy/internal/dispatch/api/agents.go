@@ -211,8 +211,7 @@ func (s *server) agentRosterVisibility(ctx context.Context, ids []string, withPo
 	if result.bindingErr != nil {
 		if !errors.Is(result.bindingErr, podview.ErrNoLocations) {
 			s.log().WarnContext(ctx, "dispatch: cannot read the recorded pod bindings",
-				append([]any{"code", apicode.PodViewUnavailable.Name(), "status", apicode.PodViewUnavailable.Status(),
-					"operation", routeName(ctx)}, apirefusal.LogFields(result.bindingErr)...)...)
+				append([]any{"operation", routeName(ctx)}, apirefusal.LogFields(result.bindingErr)...)...)
 		}
 		return result, nil
 	}
