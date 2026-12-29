@@ -123,7 +123,7 @@ func (h Head) Judge(r Records, p Placement) []Finding {
 		case err != nil:
 			add(RuleCutRecordIncomplete, "%v", err)
 		case recordsErr == nil:
-			line := lineOf(h.Release)
+			line := LineOf(h.Release)
 			first := firstFixed(r.Asks, line)
 			switch {
 			case first == "" && record.Base:

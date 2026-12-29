@@ -18,7 +18,8 @@ import (
 // of "two_holders", "skipped" and "lost". A NATS release that carries the fix stands where an
 // answered patch does once the services' check takes it as its minimum: its record, the shipped-fix
 // record of its release line, holds AnswerMinimum, all three kinds, Build, that release as its INFO
-// names it, Line and FirstFixed, and a line has one such record at most (Invalid). A patch or a
+// names it, Line and FirstFixed, and a line has one such record at most (Invalid). It answers for
+// harm on a nats-server of its own line alone. A patch or a
 // minimum record holds a service only through a row a service writes (Declaration.Writer): in such
 // a row a patch declares nothing while the hub's rule does not check that service
 // (natsversion.CurrentHubRule, HubRule.SetFor), and a minimum record nothing unless the rule's

@@ -140,7 +140,7 @@ func (h Head) Plan(r Records) (Plan, error) {
 	if err := r.Hub.Invalid(); err != nil {
 		return Plan{}, fmt.Errorf("the hub's rule is one no release may carry: %w", err)
 	}
-	p := Plan{Linked: module.Version{Path: NATSServer, Version: h.Require}, Release: h.Release, Line: lineOf(h.Release)}
+	p := Plan{Linked: module.Version{Path: NATSServer, Version: h.Require}, Release: h.Release, Line: LineOf(h.Release)}
 	p.FirstFixed = firstFixed(r.Asks, p.Line)
 	if h.Replace != nil {
 		cut, record, err := h.cut()
@@ -238,13 +238,14 @@ func (p Plan) RefuseWithoutFix(m module.Version) error {
 		return nil
 	case m.Path == NATSServer && semver.Prerelease(m.Version) != "":
 		return fmt.Errorf("%s is a pre-release, which is never a build without the fix", m)
-	case m.Path == NATSServer && p.FirstFixed != "" && lineOf(strings.TrimPrefix(m.Version, "v")) == p.Line && atOrAbove(strings.TrimPrefix(m.Version, "v"), p.FirstFixed):
+	case m.Path == NATSServer && p.FirstFixed != "" && LineOf(strings.TrimPrefix(m.Version, "v")) == p.Line && atOrAbove(strings.TrimPrefix(m.Version, "v"), p.FirstFixed):
 		return fmt.Errorf("%s is at or above %s, line %s's first fixed release, so it carries the fix", m, p.FirstFixed, p.Line)
 	}
 	return fmt.Errorf("%s is not the plan's build without the fix, %s (%s)", m, p.WithoutFixModule, p.WithoutFix)
 }
 
-func lineOf(release string) string {
+// LineOf is release's release line, its major and minor version, such as "2.15".
+func LineOf(release string) string {
 	return strings.TrimPrefix(semver.MajorMinor("v"+release), "v")
 }
 
@@ -257,7 +258,7 @@ func atOrAbove(release, first string) bool {
 // is below it or its line has no such record: a release's fix is judged by its own line's record
 // alone, never by another line's or by the release a record's Build names.
 func FixedRelease(release string, records map[string]asks.Ask) string {
-	first := firstFixed(records, lineOf(release))
+	first := firstFixed(records, LineOf(release))
 	if first == "" || !atOrAbove(release, first) {
 		return ""
 	}
