@@ -44,6 +44,11 @@ const TICK: Duration = Duration::from_millis(50);
 pub struct World {
     places: Places,
     seen: RefCell<Stamps>,
+    /// Of each file that nobody may write, by device and inode: the first stamp that this process saw and that still holds
+    /// ([`Stamp::holds`]), and the most links that it saw the file with since then: the one that is left when the last other
+    /// link is removed says nothing of the removal. [`World::seen`] has the last stamp, which says nothing of a moment
+    /// before it.
+    first: RefCell<HashMap<(u64, u64), (Stamp, u64)>>,
     accepted: Vec<String>,
     /// The variables that the plug-in gets beside `PATH`, or `None` where it gets all.
     given: Option<Vec<String>>,
@@ -129,6 +134,14 @@ impl Stamp {
     fn since(&self, time: SystemTime) -> bool {
         let since = time.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
         self.changed >= (since.as_secs().cast_signed(), i64::from(since.subsec_nanos()))
+    }
+
+    /// Whether a file whose stamp is now `now`, with `links` links, has the content that it had with this stamp: the stamp is
+    /// the same, or only the time of a change moved, of a file that nobody may write and that has more than one link. A link
+    /// that is made to it elsewhere moves that time: a cache that links its objects into several places. Named limit: who
+    /// gives the file the right to write, edits it, sets its times back and takes the right away again hides the edit.
+    pub(crate) fn holds(&self, now: &Self, links: u64) -> bool {
+        self == now || (links > 1 && now.mode & 0o222 == 0 && Self { changed: now.changed, ..*self } == *now)
     }
 }
 
@@ -233,8 +246,10 @@ impl Walk<'_> {
         self.is = self.is.max(is);
     }
 
+    /// Whether what is there changed since the moment. For a file that the process saw before it, a link to it that was made
+    /// or removed is no change ([`Stamp::holds`]).
     fn changed(&self, there: &Metadata) -> bool {
-        Stamp::of(there).since(self.moment.time)
+        Stamp::of(there).since(self.moment.time) && !(there.is_file() && self.world.held_since(there, self.moment.time))
     }
 
     /// Where the path ends, if something is there. A link at the end is followed where `to_the_end` says so.
@@ -325,6 +340,7 @@ impl World {
         Self {
             places: Places::new(root.into()),
             seen: RefCell::default(),
+            first: RefCell::default(),
             accepted: Vec::new(),
             given: None,
             command: Vec::new(),
@@ -999,6 +1015,7 @@ impl World {
             return Ok(kind(there.file_type()).to_owned());
         }
         let stamp = Stamp::of(&there);
+        self.see_first(&stamp, there.nlink());
         if let Some((_, content)) = self.seen.borrow().get(path).filter(|(seen, _)| *seen == stamp) {
             return Ok(content.clone());
         }
@@ -1011,6 +1028,28 @@ impl World {
             self.learned.set(true);
         }
         Ok(content)
+    }
+
+    /// Notes this look at a file in [`World::first`].
+    fn see_first(&self, stamp: &Stamp, links: u64) {
+        if stamp.mode & 0o222 != 0 {
+            return;
+        }
+        let mut first = self.first.borrow_mut();
+        let (then, most) = first.entry(stamp.file).or_insert((*stamp, links));
+        *most = links.max(*most);
+        if !then.holds(stamp, *most) {
+            (*then, *most) = (*stamp, links);
+        }
+    }
+
+    /// Whether this process saw this file before the moment, and it still holds what it held then ([`Stamp::holds`]).
+    fn held_since(&self, there: &Metadata, moment: SystemTime) -> bool {
+        let now = Stamp::of(there);
+        self.first
+            .borrow()
+            .get(&now.file)
+            .is_some_and(|(then, most)| !then.since(moment) && then.holds(&now, there.nlink().max(*most)))
     }
 
     /// The digest of one object of a directory: a file's as for a question about that file alone, from what was seen of it
