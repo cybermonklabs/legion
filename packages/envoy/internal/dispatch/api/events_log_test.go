@@ -356,12 +356,33 @@ func TestEventLogAnswersEachReaderWhatItMaySeeOnEveryPage(t *testing.T) {
 	records := []struct{ owner, named string }{
 		{private, ""}, {public, ""}, {"", private}, {"", public}, {"", ""}, {public, private}, {private, public},
 	}
+	recordIDs := make([][]int64, len(records))
 	for index, record := range records {
-		seedExec(t, rig.database, "a record of each kind and an event after them", `
+		rows, err := rig.database.Pool.Query(t.Context(), `
 			insert into events (issue_key, seq, type, actor, payload, notify)
 			select nullif($1, ''), 1000 + $3 * 3 + n, kind, '{"kind":"user","id":"alice"}', jsonb_strip_nulls(jsonb_build_object('issue', nullif($2, ''))), false
 			from unnest($4::text[]) with ordinality as written(kind, n) order by n
+			returning id, type
 		`, record.owner, record.named, index, []string{model.StepRecordedEventType, model.PlanRecordedEventType, "seeded"})
+		if err != nil {
+			t.Fatalf("seed the event log: %v", err)
+		}
+		for rows.Next() {
+			var id int64
+			var kind string
+			if err := rows.Scan(&id, &kind); err != nil {
+				rows.Close()
+				t.Fatalf("read the seeded event: %v", err)
+			}
+			if kind != "seeded" {
+				recordIDs[index] = append(recordIDs[index], id)
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			t.Fatalf("read the seeded events: %v", err)
+		}
 	}
 	const directSession = "ses_event_log_other_person"
 	seedExec(t, rig.database, "the direct conversation's session owner",
@@ -433,16 +454,23 @@ func TestEventLogAnswersEachReaderWhatItMaySeeOnEveryPage(t *testing.T) {
 		return events
 	}
 
-	seen := map[string]struct{ records, direct int }{
-		"the server":                           {14, 1},
-		"the private project's owner":          {12, 1},
-		"a member outside the private project": {6, 1},
-		"a token cut to one project":           {6, 0},
+	seen := map[string]struct {
+		records []int
+		direct  int
+	}{
+		"the server":                           {[]int{0, 1, 2, 3, 4, 5, 6}, 1},
+		"the private project's owner":          {[]int{0, 1, 2, 3, 5, 6}, 1},
+		"a member outside the private project": {[]int{1, 3, 5}, 1},
+		"a token cut to one project":           {[]int{1, 3, 5}, 0},
 	}
 	for _, reader := range readers {
 		want := seen[reader.name]
+		var wantIDs []int64
+		for _, index := range want.records {
+			wantIDs = append(wantIDs, recordIDs[index]...)
+		}
 		whole := read(rig.served.readEventsAfterID(reader.ctx, reader.who, 0, head, maxEventReplay))
-		if hidden := 2*len(records) - want.records + 1 - want.direct; len(whole) != len(logged)-hidden {
+		if hidden := 2*(len(records)-len(want.records)) + 1 - want.direct; len(whole) != len(logged)-hidden {
 			t.Errorf("%s reads %d of the %d events in the log, want every event but the %d it may not see", reader.name, len(whole), len(logged), hidden)
 		}
 		pages(func(after, through int64, limit int) {
@@ -470,9 +498,18 @@ func TestEventLogAnswersEachReaderWhatItMaySeeOnEveryPage(t *testing.T) {
 			}
 		}
 		for when, answer := range answers {
-			held := strings.Count(answer, `"type":"`+model.StepRecordedEventType+`"`) + strings.Count(answer, `"type":"`+model.PlanRecordedEventType+`"`)
-			if held != want.records {
-				t.Errorf("%s %s reads %d of the %d records in the log, want %d", reader.name, when, held, 2*len(records), want.records)
+			var events []eventLogRow
+			if err := json.Unmarshal([]byte(answer), &events); err != nil {
+				t.Fatalf("decode %s %s: %v", reader.name, when, err)
+			}
+			var gotIDs []int64
+			for _, event := range events {
+				if event.Type == model.StepRecordedEventType || event.Type == model.PlanRecordedEventType {
+					gotIDs = append(gotIDs, event.ID)
+				}
+			}
+			if fmt.Sprint(gotIDs) != fmt.Sprint(wantIDs) {
+				t.Errorf("%s %s reads workflow records %v, want seeded visible records %v", reader.name, when, gotIDs, wantIDs)
 			}
 			if held := strings.Count(answer, `"type":"message.created"`); held != want.direct {
 				t.Errorf("%s %s reads %d direct conversation events, want %d", reader.name, when, held, want.direct)
