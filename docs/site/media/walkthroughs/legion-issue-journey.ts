@@ -10,11 +10,9 @@ import {
   finish,
   linkPullRequest,
   markRequirements,
-  PHASE_STATUSES,
   requestSpecApproval,
   SAVED_CART,
   seedProject,
-  setStatus,
   statusOf,
   type Tracked,
   writeDesign,
@@ -190,7 +188,7 @@ const legionIssueJourney: Walkthrough<Seeded> = {
     },
     {
       id: "phases",
-      narration: [{ at: "phases", text: "The status follows each phase, with no click from you." }],
+      narration: [{ at: "phases", text: "The status follows the work, with no click from you." }],
       open: async (page, seeded) => {
         await linkPullRequest(seeded.next, DELIVERY_DATE);
         await page.goto(`/issues/${seeded.next.key}`);
@@ -208,15 +206,10 @@ const legionIssueJourney: Walkthrough<Seeded> = {
       act: async (page, seeded, cue) => {
         await linger(page, 0.4);
         const pill = statusOf(page);
-        for (const [index, status] of PHASE_STATUSES.entries()) {
-          await setStatus(seeded.next, status);
-          await expect(pill).toHaveAttribute("data-issue-status", status);
-          if (index === 0) cue("phases");
-          await linger(page, 1.1);
-        }
         await accept(seeded.next, DELIVERY_DATE);
         await expect(pill).toHaveAttribute("data-issue-status", "retro");
-        await linger(page, 1.7);
+        cue("phases");
+        await linger(page, 4.2);
       },
     },
   ],
