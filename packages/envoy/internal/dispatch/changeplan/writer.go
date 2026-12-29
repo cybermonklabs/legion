@@ -12,15 +12,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 )
 
-const (
-	writeTokens = 1500
-	writeTime   = 45 * time.Second
-)
+const writeTime = 45 * time.Second
 
 // Writer writes the words of a plan that a person did not give, such as a new issue's title.
 type Writer struct {
 	Model agentloop.Model
 	Pace  *modelpace.Caller
+}
+
+// Bound is what one call of the text model may spend under its run's level (R10): the most
+// output tokens it writes and the reasoning effort it asks for.
+type Bound struct {
+	OutputTokens int
+	Effort       string
 }
 
 // Written is one call to the text model: the words it answered, the tokens the provider
@@ -40,14 +44,14 @@ type ModelFault struct {
 
 func (f ModelFault) Error() string { return "the model: " + string(f.Fault) + ": " + f.Detail }
 
-// Write answers the model's reply to input under system, the tokens the call spent, and the
-// time it waited for the pacer.
-func (w *Writer) Write(ctx context.Context, system, input string) (Written, error) {
+// Write answers the model's reply to input under system, within bound, the tokens the call
+// spent, and the time it waited for the pacer.
+func (w *Writer) Write(ctx context.Context, bound Bound, system, input string) (Written, error) {
 	messages := []agentloop.Message{{Role: agentloop.User, Blocks: []agentloop.Block{{Kind: agentloop.TextBlock, Text: input}}}}
 	var held *modelpace.Reservation
 	if w.Pace != nil {
 		var err error
-		if held, err = w.Pace.Reserve(ctx, going.PromptChars(system, messages, nil), writeTokens); err != nil {
+		if held, err = w.Pace.Reserve(ctx, going.PromptChars(system, messages, nil), bound.OutputTokens); err != nil {
 			var refused *modelpace.ReserveError
 			if errors.As(err, &refused) {
 				return Written{Paced: refused.Waited}, err
@@ -59,8 +63,10 @@ func (w *Writer) Write(ctx context.Context, system, input string) (Written, erro
 	if held != nil {
 		written.Paced = held.Waited()
 	}
+	model := w.Model
+	model.Effort = bound.Effort
 	result, err := agentloop.Call(ctx, agentloop.CallRequest{
-		Model: w.Model, System: system, Input: messages, NoCache: true, OutputTokens: writeTokens, Time: writeTime,
+		Model: model, System: system, Input: messages, NoCache: true, OutputTokens: bound.OutputTokens, Time: writeTime,
 	})
 	if err != nil {
 		return written, err
