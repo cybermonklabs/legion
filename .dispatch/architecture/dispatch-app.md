@@ -1,7 +1,42 @@
 ---
 title: Dispatch application assembly
 parent: dispatch-server
-depends_on: {dispatch-lib: build, dispatch-platform: build, dispatch-projects: build, dispatch-identity: build, dispatch-github: build, dispatch-graph: build, dispatch-issues: build, dispatch-documents: build, dispatch-architecture: build, dispatch-priorities: build, dispatch-deploys: build, dispatch-delivery: build, dispatch-store: build, dispatch-push: build, dispatch-legion: build, dispatch-asks: build, dispatch-posts: build, dispatch-checks: build, dispatch-agents: build, dispatch-search: build, dispatch-going: build, dispatch-usecases: build, dispatch-api: build, dispatch-model: build, envoy-listener: build, clock: build, contracts: build, weborigin: build, dispatch-web: runtime, envoy: build, envoy-ci-evidence: build, dispatch-refs: build, dispatch-versions: build, dispatch-telemetry: build, envoy-eventline: build}
+depends_on:
+  clock: build
+  contracts: build
+  dispatch-agents: build
+  dispatch-api: build
+  dispatch-architecture: build
+  dispatch-asks: build
+  dispatch-checks: build
+  dispatch-delivery: build
+  dispatch-deploys: build
+  dispatch-documents: build
+  dispatch-github: build
+  dispatch-going: build
+  dispatch-graph: build
+  dispatch-identity: build
+  dispatch-issues: build
+  dispatch-legion: build
+  dispatch-lib: build
+  dispatch-model: build
+  dispatch-platform: build
+  dispatch-posts: build
+  dispatch-priorities: build
+  dispatch-projects: build
+  dispatch-push: build
+  dispatch-refs: build
+  dispatch-search: build
+  dispatch-store: build
+  dispatch-telemetry: build
+  dispatch-usecases: build
+  dispatch-versions: build
+  dispatch-web: runtime
+  envoy: build
+  envoy-ci-evidence: build
+  envoy-eventline: build
+  envoy-listener: build
+  weborigin: build
 paths:
   - packages/envoy/cmd/dispatch
   - packages/envoy/cmd/dispatch-migrate

@@ -1260,7 +1260,7 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 			!route.authorizeStoredSuccess(w, r, held.response) {
 			return
 		}
-		body, projected, err := projectKeptIssueKeys(r.Context(), s.deps.Store.Pool, *held.status, held.response)
+		body, projected, err := projectKeptIssueAnswer(r.Context(), s.deps.Store.Pool, *held.status, held.response)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return

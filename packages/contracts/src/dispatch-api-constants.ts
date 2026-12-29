@@ -452,15 +452,14 @@ export const REFERENCE_TARGETS_MAX = 256;
 
 /**
  * The request header that names one write's intent: the same on every retry of that write, and
- * different for every new press. Dispatch accepts it, optionally, on `POST` and `PATCH` routes
- * and v2-bound `PUT` and `DELETE` routes, unless declared with `NoRequestKey`. Each `/api/v1`
- * `DELETE` of a subscriber stores an unsubscribe request of its own, so a caller that repeats one
- * uses `/api/v2` and a key. A repeat with the
- * same key and request, once the first has finished and subject to the read checks below, is
- * answered with the first's stored status and body and `IDEMPOTENCY_REPLAYED_HEADER`, and runs
- * nothing again; the same key with a different request is `422 IDEMPOTENCY_KEY_REUSED`; the same key while the
- * first is still running (within `IDEMPOTENCY_LEASE_MS`) is
- * `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client
+ * different for every new press. Dispatch accepts it, optionally, on every `POST` and `PATCH`
+ * route (`PUT` and `DELETE` are idempotent already, except the `DELETE` of a subscriber: without
+ * a key each call stores an unsubscribe request of its own, so a caller that repeats one uses
+ * `/api/v2` and a key): a repeat with the same key and the same request, once the first has
+ * finished, is answered with the first's stored status and body and
+ * `IDEMPOTENCY_REPLAYED_HEADER`, and runs nothing again; the same key with a different request is
+ * `422 IDEMPOTENCY_KEY_REUSED`; the same key while the first is still running (within
+ * `IDEMPOTENCY_LEASE_MS`) is `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client
  * asks again after. A 5xx, 401, 408 or 429 is not stored, so the next attempt runs the request
  * again - unless the first attempt's write committed before its answer was lost, which a repeat
  * is answered `409 IDEMPOTENCY_KEY_COMMITTED` for. A repeat of a `POST /api/v1/definitions` that
@@ -485,18 +484,8 @@ export const REFERENCE_TARGETS_MAX = 256;
  * only the steps the point does not hold.
  * A repeat of a `PUT /api/v2/going-runs/{id}/reversal` that answered a 5xx reverses the rows that
  * still stand, and is never `409 IDEMPOTENCY_KEY_COMMITTED`.
- * On the comment, message, ask and result writes that
- * hide unreadable rows, a repeat must pass the caller credential's current read check before
- * replaying an answer kept after that check, recovering a key or answering a committed key.
- * An unreadable row receives exactly the route's missing-row answer instead. A kept refusal
- * made before the read check may replay without it because it reveals nothing of the row;
- * `KEY_REUSED`, in-flight, expired and abandoned keys keep their ordinary handling. These rules
- * apply only once the request reaches the keyed layer. An outer sight or approve-only gate may
- * answer before looking up the key, with no key echo or replay header. Keys an older build kept
- * without a read-check marker are treated as kept after the check. Thus a legacy kept refusal
- * for a missing id can become the missing-row answer for the rest of its 24-hour key window.
- * Where a first answer was a comment or an issue message, eight routes answer its repeat with
- * that post read afresh, under the first answer's status, subject to those read checks: a
+ * Where a first answer was a comment or an issue message,
+ * eight routes answer its repeat with that post read afresh, under the first answer's status: a
  * comment's edit, resolve, reopen, accept and reject, an issue message's edit, and a session's
  * reply to a comment or a message. Any other stored success is not replayed once it holds a
  * comment or an issue message that is deleted (an object whose own id is the post, such as a
@@ -504,11 +493,9 @@ export const REFERENCE_TARGETS_MAX = 256;
  * first answer's status with `IDEMPOTENCY_ANSWER_NOT_KEPT`, and where one of the five routes above
  * answers a repeat of an answer a delete so ended from what it made, that replay keeps none of the
  * first answer's other members, such as its `advice`. A post named only in a text, a citation,
- * holds no part of it and ends nothing. Stored refusals replay unchanged only where the read
- * rules above permit them. Every replay leaves out the stored `Dispatch-Token-Expires`, so the
- * answer names the current personal token's expiry, or none for another credential. The
- * read-check refusal path normalizes `Vary` as the stored replay does. A write without the
- * header is run as it always was, with no replay (the IETF `Idempotency-Key` draft; Google AIP-155).
+ * holds no part of it and ends nothing, and a stored refusal is replayed as it was. A write
+ * without the header is run as it always was, with no replay (the IETF `Idempotency-Key` draft;
+ * Google AIP-155).
  */
 export const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
 
@@ -614,13 +601,13 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  * stated; every other place that relies on it points here.
  *
  * Dispatch keys a targeted message's send by message and mode (`<message>:<mode>`) and a comment
- * mention's by comment, target and the mode the comment recorded on that mention
- * (`<comment>:<target>:<the mention's mode>`, whatever mode each attempt went in), the same for
- * every attempt, and the listener makes that key, scoped to the recipient
- * (`agent.<session>.<key>`), the envelope's `dedupe_key`. A Retry of a send that already landed -
- * in the same mode, or in any mode at all for a mention - therefore repeats that frame's dedupe
- * key, and only that: the listener mints a new
- * `event_id` for every send. Two things recognise the repeat inside this window. The notification
+ * mention's by comment, target, the mode the comment recorded on that mention and, from the
+ * second attempt on, the attempt's number (`<comment>:<target>:<the mention's mode>[:<attempt>]`,
+ * whatever mode the attempt went in), and the listener makes that key, scoped to the recipient
+ * (`agent.<session>.<key>`), the envelope's `dedupe_key`. A Retry of a message in the mode of a
+ * send that already landed, and a resend of any one attempt, therefore repeat that frame's dedupe
+ * key, and only that: the listener mints a new `event_id` for every send. A Retry of a mention
+ * has a key of its own and reaches the session again. Two things recognise the repeat inside this window. The notification
  * stream recognises a repeat of every send or publish that names its `idempotency_key` on the
  * listener's routes, whatever the key's form, and of every key that names its event
  * (`dedupeKeyNamesItsEvent` in `envelope.ts`, which every Dispatch key does). Each host recognises
@@ -650,10 +637,9 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  * one a session runs. The stream stores a re-send of an attempt the session answered with an
  * error no more than any other repeat, so a session the listener pushes to never receives it, and
  * its attempt reads as a duplicate. The dashboard therefore offers no same-mode Retry for such an
- * attempt and points at a mode change, which is a new key for a targeted message - a comment
- * mention's mode change repeats the mention's one key, so it delivers nothing once an attempt of
- * that mention reached the session; sending that Retry under a new key is
- * LEGION-431. And a host keeps at most `DELIVERY_DEDUPE_KEY_LIMIT` keys, forgetting the oldest
+ * attempt and points at a mode change, which is a new key for a targeted message. A Retry of a
+ * comment's mention is an attempt with a key of its own in every mode, so it reaches the session
+ * again. And a host keeps at most `DELIVERY_DEDUPE_KEY_LIMIT` keys, forgetting the oldest
  * past it, so a re-send of a key it was handed before that many later ones reaches the agent
  * again. The limit is two and a half times what the whole stream stored in
  * one window when it was set, so a host reaches it only once traffic grows past that or a
@@ -938,10 +924,11 @@ export const DISPATCH_DELEGATION_ONLY_TOKEN = "DELEGATION_ONLY_TOKEN";
  * read that holds no past answer, except `GET /api/v1/whoami`, `GET /api/v2/me` and the
  * caller-introspection routes. A route that answers `as_of` answers such a token as of its cut,
  * whatever `as_of` the request sends. `GET /api/v1/whoami` and `GET /api/v2/me` name the cut;
- * caller-introspection routes answer with no cut. Dispatch refuses the request before the handler
- * runs and names the cut rather than answering with the present. Outside the read class and the
- * caller-introspection routes, it refuses the same token with `DISPATCH_READ_ONLY_TOKEN`, except
- * on `GET /ws/live` and `GET /ws/doc/{room}` as above.
+ * caller-introspection routes, currently `GET /api/v2/openapi`, answer with no cut. No `/api/v2`
+ * route answers `as_of`. Dispatch refuses the request before the handler runs and names the cut
+ * rather than answering with the present. Outside the read class and the caller-introspection
+ * routes, it refuses the same token with `DISPATCH_READ_ONLY_TOKEN`, except on `GET /ws/live` and
+ * `GET /ws/doc/{room}` as above.
  */
 export const DISPATCH_AS_OF_TOKEN_NOT_SERVED = "AS_OF_TOKEN_NOT_SERVED";
 
