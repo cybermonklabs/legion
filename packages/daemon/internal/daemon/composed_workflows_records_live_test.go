@@ -217,6 +217,13 @@ func (f *composedOutside) walkRecordDelivery(row *composedRecordsIssue, listener
 	retroReport := report.Facts{Summary: "Considered the selected plan", Commit: pull.head, Rating: delivery.rating, RatingReason: delivery.reason}
 	if delivery.rating != nil {
 		row.record(f, retro, "retro", "retro", "passed", 1, retroReport, false, false)
+	} else {
+		// The merge can retire the retro's claim. The merger report still precedes the retro report.
+		retro.observedModel = fmt.Sprintf("retro-%d", len(row.attempts)+2)
+		if err := retro.input.Encode(composedWorkerReportInput{ObserveModelOnly: retro.observedModel}); err != nil {
+			t.Fatal(err)
+		}
+		f.waitForRecordedModel(retro.start, retro.observedModel, "before-merge")
 	}
 	landed := f.landDeliveryPull(listener, "protected-"+work.start.Attempt, pull, true)
 	row.deliveries = append(row.deliveries, landed)
@@ -236,6 +243,12 @@ func (row *composedRecordsIssue) record(f *composedOutside, worker composedWorke
 	path := "/api/v2/issues/" + row.key + "/runs/" + worker.start.Attempt + "/reports"
 	mark := f.proxy.count()
 	input := composedWorkerReportInput{Facts: facts, Replay: replay, AwaitNextTask: awaitNext, ObservedModel: model, ObserveReportRefusal: true}
+	if worker.observedModel != "" {
+		if worker.observedModel != model {
+			t.Fatalf("%s/%s: observed model %q for this launch, want %q", row.key, worker.start.Attempt, worker.observedModel, model)
+		}
+		input.ObservedModel = ""
+	}
 	if role == "reviewer" && result == "failed" {
 		other := f.registerRole(f.home, worker.start.Session+"-wrong", worker.start.Generation)
 		input.OtherSession, input.OtherSubject, input.OtherKeyDir = other.session, other.subject, other.keyDir
@@ -271,24 +284,43 @@ func (row *composedRecordsIssue) record(f *composedOutside, worker composedWorke
 		composedCapture(t, f.name+"-report-replay-"+receipt.ID+".json", again)
 	}
 	f.assertSingleWorkerReport("records-"+receipt.ID, *receipt)
-	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "Dispatch to record the execution model of "+worker.start.Attempt, func() bool {
-		for _, raw := range f.workflow("model-"+worker.start.Attempt, row.key).Attempts {
-			var attempt report.TaskAttempt
-			if err := json.Unmarshal(raw, &attempt); err != nil {
-				t.Fatal(err)
-			}
-			if attempt.ID == worker.start.Attempt {
-				return slices.ContainsFunc(attempt.Launches, func(launch report.AttemptLaunch) bool {
-					return uint64(launch.Number) == worker.start.Launch && launch.ExecutionModel != nil && *launch.ExecutionModel == composedRecordModel+"/"+model
-				})
-			}
-		}
-		return false
-	})
+	f.waitForRecordedModel(worker.start, model, "after-report")
 	row.attempts = append(row.attempts, composedAuthoredRecord{
 		start: worker.start, receipt: *receipt, role: role, kind: kind, model: composedRecordModel + "/" + model,
 		result: result, ordinal: ordinal, replayed: replay,
 	})
+}
+
+func (f *composedOutside) waitForRecordedModel(start composedWorkerStart, model, stage string) {
+	t := f.t
+	t.Helper()
+	want := composedRecordModel + "/" + model
+	var launches []report.AttemptLaunch
+	found := testwait.Holds(30*time.Second, testwait.Poll, func() bool {
+		launches = nil
+		for _, raw := range f.workflow("model-"+stage+"-"+start.Attempt, start.Issue).Attempts {
+			var attempt report.TaskAttempt
+			if err := json.Unmarshal(raw, &attempt); err != nil {
+				t.Fatal(err)
+			}
+			if attempt.ID == start.Attempt {
+				launches = attempt.Launches
+				break
+			}
+		}
+		return slices.ContainsFunc(launches, func(launch report.AttemptLaunch) bool {
+			return uint64(launch.Number) == start.Launch && launch.Session == start.Session &&
+				launch.ExecutionModel != nil && *launch.ExecutionModel == want
+		})
+	})
+	if !found {
+		observed, err := json.Marshal(launches)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Fatalf("%s %s/%s launch %d session %s did not record model %q. Observed launches %s",
+			stage, start.Issue, start.Attempt, start.Launch, start.Session, want, observed)
+	}
 }
 
 func (f *composedOutside) waitRecordedClose(row composedRecordsIssue) string {

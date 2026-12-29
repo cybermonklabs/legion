@@ -63,11 +63,12 @@ type composedWorkerStart struct {
 }
 
 type composedWorker struct {
-	start      composedWorkerStart
-	input      *json.Encoder
-	output     *json.Decoder
-	stdoutPath string
-	reused     bool
+	start         composedWorkerStart
+	input         *json.Encoder
+	output        *json.Decoder
+	stdoutPath    string
+	reused        bool
+	observedModel string
 }
 
 type composedWorkerOutput struct {
@@ -89,6 +90,7 @@ type composedWorkerReportInput struct {
 	OtherSession, OtherSubject, OtherKeyDir string
 	Review                                  *api.ReviewSubmitRequest
 	ObservedModel                           string
+	ObserveModelOnly                        string
 	ObserveReportRefusal                    bool
 }
 
@@ -752,6 +754,15 @@ func composedWorkerProcess(t *testing.T) error {
 		if err := output.Encode(composedWorkerMessage{Start: &start}); err != nil {
 			return err
 		}
+		observeModel := func(model string) error {
+			frame, err := json.Marshal(map[string]any{"type": "message_end", "message": map[string]string{
+				"role": "assistant", "provider": composedRecordModel, "model": model,
+			}})
+			if err != nil {
+				return err
+			}
+			return stream.writer.WriteFrame(shimwire.Raw{Type: "message_end", JSON: frame})
+		}
 		var submission composedWorkerReportInput
 		for {
 			submission = composedWorkerReportInput{}
@@ -759,6 +770,12 @@ func composedWorkerProcess(t *testing.T) error {
 				return nil
 			} else if err != nil {
 				return err
+			}
+			if submission.ObserveModelOnly != "" {
+				if err := observeModel(submission.ObserveModelOnly); err != nil {
+					return err
+				}
+				continue
 			}
 			if submission.Review == nil {
 				break
@@ -779,13 +796,7 @@ func composedWorkerProcess(t *testing.T) error {
 			}
 		}
 		if submission.ObservedModel != "" {
-			frame, err := json.Marshal(map[string]any{"type": "message_end", "message": map[string]string{
-				"role": "assistant", "provider": composedRecordModel, "model": submission.ObservedModel,
-			}})
-			if err != nil {
-				return err
-			}
-			if err := stream.writer.WriteFrame(shimwire.Raw{Type: "message_end", JSON: frame}); err != nil {
+			if err := observeModel(submission.ObservedModel); err != nil {
 				return err
 			}
 		}
