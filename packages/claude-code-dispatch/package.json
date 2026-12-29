@@ -22,7 +22,7 @@
     "build": "bun scripts/build.ts",
     "prepack": "bash scripts/dispatch-pack-skills.sh",
     "postpack": "bash scripts/dispatch-pack-skills.sh --restore",
-    "typecheck": "bun x --no-install tsgo --noEmit",
+    "typecheck": "bun ../contracts/scripts/gen-api.ts && bun x --no-install tsgo --noEmit",
     "test": "bun test",
     "lint": "bunx biome check src/ hooks/"
   },

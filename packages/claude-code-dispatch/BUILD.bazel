@@ -36,7 +36,9 @@ bun_test(
 bun_script_test(
     name = "typecheck",
     size = "small",
-    data = _PACKAGE + glob(["**/*.test.ts"]) + _WORKSPACE_DEPS + _TEST_DEPS,
+    data = _PACKAGE + glob(["**/*.test.ts"]) + _WORKSPACE_DEPS + _TEST_DEPS + [
+        "//packages/contracts:api_documents",
+    ],
     tools = ["node"],
 )
 
