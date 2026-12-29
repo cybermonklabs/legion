@@ -207,6 +207,8 @@ type planner struct {
 	shut           map[string][]string
 	settled        map[string]bool
 	agentsUnread   bool
+	describedOnly  bool
+	searched       bool
 }
 
 func (p *planner) plan() (*agentwire.PlanProposal, error) {
