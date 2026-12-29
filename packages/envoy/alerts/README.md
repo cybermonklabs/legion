@@ -1,7 +1,6 @@
 # Alert rules
 
 `delivery.rules.yaml` holds the rule expression of each alert on the listener's registration and consumer series, on the delivery probe's series and on the read service's.
-`docs/architecture.md` ("Delivery and traffic series", "Registration refusals") describes each series.
 Each rule names its threshold as a parameter, with its production value and the reason for that value, so a test sets a threshold while the expression stays one.
 The cluster deployment builds its alert policies from this file, and a load harness's rule evaluator reads the same file at a named commit: both can import `github.com/sjawhar/envoy/alertrules`, which loads and renders it.
 
@@ -34,7 +33,6 @@ The file is one YAML document.
 `alertrules` refuses a file in which a placeholder names no parameter of its rule, a parameter is used by no placeholder of its rule, a parameter's `reason` is empty, or an `owner` string is explicitly empty or whitespace-only, and a file with anything after its one document.
 
 Every expression aggregates away the labels of the scrape's target (`pod`, `instance`), so one alert stands for the whole fleet.
-A rule on the probe reads a stopped probe in a way that holds with staleness, as a plain Prometheus and promtool mark a series that is gone, and without it, as a managed Prometheus that keeps the last sample for its lookback reads one.
 
 ## The render
 
@@ -57,41 +55,6 @@ The render with the production values is committed beside the file as `delivery.
 | `envoy_catchup_heartbeats_refused` | `(sum(increase(envoy_catchup_heartbeats_total{outcome=~"unavailable\|no_place\|not_sent\|bad_request\|no_request_id"}[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(increase(envoy_catchup_heartbeats_total[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) > ${heartbeats}) > ${ratio}` | `0s` | `ratio`: 0.05; `heartbeats`: 19 | A session that hears nothing or `unavailable` asks again within seconds, so single refusals cost nothing, and above 5 percent the store is slow or full, the limit of writes at one time is too small, or a library sends what the service does not understand, and each of its sessions then looks gone; a library reaches the sessions one by one, so a higher ratio would hide the first of them; a ratio of fewer than 20 heartbeats would fire for one that failed |
 
 The table gives each expression for reading; the rules file holds its exact text.
-
-The probe sends each path every 15 seconds and judges an overdue message by its own clock, so a receipt that arrives before 60 seconds never fires `envoy_probe_delivery_overdue`, whatever the phase of the scrape.
-With a scrape of at most 10 seconds and an evaluation every 30 seconds, a stop of delivery on one path or on both fires within 15 + 60 + 10 + 30 = 115 seconds.
-`envoy_probe_stopped` compares each path's last send time with the time of the evaluation, and fires within 120 + 30 = 150 seconds of a stop just after a send, whether the probe's process still runs or has ended.
-Neither probe rule has a `for`, since a wait there would add to these bounds.
-
-The stopped-probe rule selects `{path=~"direct|role"}` in both of its selectors, the two paths the probe sends.
-The probe's series take their `path` label from a fixed list, and a fixed list always holds `other` (`internal/metrics`), so the probe also serves `envoy_probe_last_send_timestamp_seconds{path="other"}` at 0 from its start, a series no send ever moves.
-Read with no selector, that series is a last send at the epoch, more than 120 s before any evaluation, and the rule would fire for `other` however well both real paths send.
-The selector in the absent clause keeps that zero-valued series from counting as a probe that is present.
-The other probe rule needs no selector: `other`'s overdue counter stays at 0, so its increase is never above 0.
-
-## The read service's rules
-
-Both rules have the owner `catchup`.
-
-### envoy_catchup_away
-
-The rule also fires while the first replica of a first deploy starts, until that replica has written the record, about 41 seconds after its start.
-After a planned stop of all replicas it fires for up to 10 minutes, for as long as the old times of the record are in its range.
-The Deployment's series comes from kube-state-metrics, and its name ends in `-catchup`.
-While the alert fires, a missing or old presence of a session of the native path is unknown, and the sessions keep asking.
-It can fire although the service is up, where a NATS server hangs with all replicas on it: they need up to 15 seconds to find that, and attend for 41 seconds on another server before they write again.
-A slow store fires it too: while heartbeats find no place, no replica writes the record.
-After 90 seconds of that the record counts anew, so every absence stays unknown until 300 seconds after the store has recovered.
-Look at `/readyz` of each replica, and in its log for `catch-up does not write its own record`, which names the reason (`cmd/catchup/README.md`).
-
-### envoy_catchup_heartbeats_refused
-
-Look at `envoy_catchup_heartbeats_total` by `outcome`.
-`no_place` with a high `envoy_catchup_write_seconds` is a slow store, `unavailable` one that refuses or does not confirm.
-Many `bad_request` at once mean that a library is newer than the service: it sends a `protocol` number that the service does not know, and its sessions look gone while they work.
-Roll the service forward.
-`no_request_id` is a heartbeat with no valid `request_id`, which gets no answer; for both, the log names the session and the reason (`catch-up refuses a heartbeat`).
-With `envoy_catchup_answers_refused_total` above 0, the answering login lacks its right to publish answers, and the log says so once: the presences are stored, and no session hears of it.
 
 ## The rule tests
 
