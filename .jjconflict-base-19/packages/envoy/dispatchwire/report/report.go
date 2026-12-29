@@ -1,0 +1,190 @@
+package report
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/sjawhar/envoy/internal/contracts"
+)
+
+const (
+	Accepted = "accepted"
+	Applied  = "applied"
+	Returned = "returned"
+	Event    = "workflow.report.accepted"
+)
+
+type Facts struct {
+	Summary      string   `json:"summary" required:"true"`
+	Verdict      string   `json:"verdict,omitempty"`
+	Commit       string   `json:"commit,omitempty"`
+	Body         string   `json:"body"`
+	Rating       *int     `json:"rating,omitempty" nullable:"true" minimum:"1" maximum:"5"`
+	RatingReason *string  `json:"rating_reason,omitempty" nullable:"true" minLength:"1" maxLength:"2000"`
+	ReturnTo     *int     `json:"return_to,omitempty"`
+	FailedTasks  []string `json:"failed_tasks,omitempty"`
+}
+
+func (f Facts) SameAs(other Facts) bool {
+	return f.Summary == other.Summary && f.Verdict == other.Verdict && f.Commit == other.Commit &&
+		f.Body == other.Body && slices.Equal(f.FailedTasks, other.FailedTasks) &&
+		sameOptional(f.ReturnTo, other.ReturnTo) && sameOptional(f.Rating, other.Rating) &&
+		sameOptional(f.RatingReason, other.RatingReason)
+}
+
+func sameOptional[T comparable](left, right *T) bool {
+	return left == right || left != nil && right != nil && *left == *right
+}
+
+type Binding struct {
+	Session   string `json:"session" required:"true"`
+	Start     int64  `json:"start" required:"true" minimum:"1"`
+	BindingID string `json:"binding_id" required:"true"`
+}
+
+type LaunchExecution struct {
+	BindingID      string     `json:"binding_id" required:"true"`
+	TeamRun        string     `json:"team_run" required:"true"`
+	ExecutionModel *string    `json:"execution_model,omitempty"`
+	EndedAt        *time.Time `json:"ended_at,omitempty"`
+}
+
+type Submission struct {
+	Launch       uint64 `json:"launch" required:"true" minimum:"1"`
+	BindingID    string `json:"binding_id" required:"true"`
+	AfterReceipt string `json:"after_receipt,omitempty"`
+	Session      string `json:"session,omitempty"`
+	Facts
+}
+
+type Receipt struct {
+	ID             string `json:"id"`
+	Issue          string `json:"issue"`
+	Run            string `json:"run"`
+	Launch         uint64 `json:"launch"`
+	Session        string `json:"session"`
+	HandoffID      string `json:"handoff_id,omitempty"`
+	HandoffVersion int    `json:"handoff_version,omitempty"`
+	Status         string `json:"status" enum:"accepted,returned,applied"`
+	Reason         string `json:"reason,omitempty"`
+	Facts
+}
+
+func (r Receipt) ForLaunch(issue, run string, launch uint64, session string) bool {
+	return r.ID != "" && r.Issue == issue && r.Run == run && r.Launch == launch && r.Session == session
+}
+
+type Retirement struct {
+	Receipt *Receipt `json:"receipt,omitempty"`
+	Retired bool     `json:"retired,omitempty"`
+}
+
+type Wake struct {
+	Run     string `json:"run"`
+	Receipt string `json:"receipt"`
+}
+
+type Refusal struct {
+	Code    string
+	Message string
+}
+
+func HandoffPhase(role string) string {
+	switch role {
+	case "planner":
+		return "plan"
+	case "implementer":
+		return "implement"
+	case "tester":
+		return "test"
+	case "reviewer":
+		return "review"
+	default:
+		return ""
+	}
+}
+
+func Validate(role string, planRole bool, facts Facts) *Refusal {
+	if refusal := ValidateFields(role, planRole, facts); refusal != nil {
+		return refusal
+	}
+	if refusal := ValidateReturnTo(facts.ReturnTo, facts.Verdict == "fail", "this report"); refusal != nil {
+		return refusal
+	}
+	word := HandoffPhase(role)
+	if facts.Body == "" && word != "" {
+		return &Refusal{"HANDOFF_REPORT_REQUIRED", fmt.Sprintf("the %s's completion requires its %s report as one JSON object", role, word)}
+	}
+	if facts.Body != "" && word == "" {
+		return &Refusal{"HANDOFF_REPORT_UNEXPECTED", fmt.Sprintf("a %s completion does not carry handoff text", role)}
+	}
+	if facts.Body == "" {
+		return nil
+	}
+	return ValidateBody(facts.Body)
+}
+
+func ValidateFields(role string, planRole bool, facts Facts) *Refusal {
+	switch {
+	case strings.TrimSpace(facts.Summary) == "":
+		return &Refusal{"MISSING_FIELD", "summary is required"}
+	case (role == "implementer" || role == "merger" || planRole) && strings.TrimSpace(facts.Commit) == "":
+		return &Refusal{"MISSING_FIELD", "commit is required"}
+	case role == "tester" && facts.Verdict != "pass" && facts.Verdict != "fail":
+		return &Refusal{"TESTER_VERDICT_REQUIRED", "tester verdict must be pass or fail"}
+	case planRole && facts.Verdict != "pass" && facts.Verdict != "fail":
+		return &Refusal{"STEP_VERDICT_REQUIRED", fmt.Sprintf("a step of the role %s reports the verdict pass or fail; nothing was recorded", role)}
+	case role != "tester" && !planRole && facts.Verdict != "":
+		return &Refusal{"VERDICT_ROLE_FORBIDDEN", "only a tester or a role of the issue's plan reports a verdict"}
+	default:
+		return nil
+	}
+}
+
+func ValidateRating(retro bool, facts Facts) *Refusal {
+	switch {
+	case facts.Rating == nil && facts.RatingReason == nil:
+		return nil
+	case !retro:
+		return &Refusal{"PLAN_RATING_ROLE_FORBIDDEN", "only a retro report carries rating and rating_reason"}
+	case facts.Rating == nil || facts.RatingReason == nil:
+		return &Refusal{"PLAN_RATING_INPUT", "rating and rating_reason must come together"}
+	}
+	switch contracts.CheckPlanRating(*facts.Rating, *facts.RatingReason) {
+	case contracts.PlanRatingOffScale:
+		return &Refusal{"PLAN_RATING_INPUT", fmt.Sprintf("rating must be a whole number from %d to %d", contracts.PlanRatingLeast, contracts.PlanRatingMost)}
+	case contracts.PlanReasonBlank:
+		return &Refusal{"PLAN_RATING_INPUT", "rating_reason must not be blank"}
+	case contracts.PlanReasonLong:
+		return &Refusal{"PLAN_RATING_INPUT", fmt.Sprintf("rating_reason must hold at most %d Unicode code points", contracts.PlanReasonMax)}
+	}
+	return nil
+}
+
+func ValidateReturnTo(place *int, fail bool, what string) *Refusal {
+	if place == nil {
+		return nil
+	}
+	if *place < 1 {
+		return &Refusal{"INVALID_RETURN_TO", fmt.Sprintf("returnTo is %d, and it names a step of the task by its place, 1 for its first; nothing was recorded", *place)}
+	}
+	if !fail {
+		return &Refusal{"RETURN_TO_NEEDS_FAIL", what + " names returnTo, and only the completion of a step that failed, with the verdict fail, names the step its task returns to: send it again without returnTo; nothing was recorded"}
+	}
+	return nil
+}
+
+func ValidateBody(body string) *Refusal {
+	body = lineending.ToLF(body)
+	if len(body) > contracts.DispatchHandoffBodyMax {
+		return &Refusal{"HANDOFF_REPORT_INVALID", fmt.Sprintf("the report is %d bytes, over the %d-byte limit of a handoff: shorten it and complete again; nothing was recorded", len(body), contracts.DispatchHandoffBodyMax)}
+	}
+	if !strings.HasPrefix(strings.TrimLeft(body, " \t\n"), "{") || !json.Valid([]byte(body)) {
+		return &Refusal{"HANDOFF_REPORT_INVALID", "the report is not one JSON object: send the handoff as one JSON object written as text and complete again; nothing was recorded"}
+	}
+	return nil
+}

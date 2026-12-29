@@ -1,0 +1,19 @@
+# nats-read-empty-users-pass: the barrier read passes an auth.conf that declares no user, where condition 1 holds no user to the four subjects, though every hub's render declares one.
+# package: ./infra/barrierread/
+# must fail: TestTheReadRefusesAnAuthConfWithNoUser/empty
+# must fail: TestTheReadRefusesAnAuthConfWithNoUser/empty-users-list
+# must fail: TestTheReadRefusesAnAuthConfWithNoUser/callout-alone
+# must fail: TestTheReadRefusesAnAuthConfWithNoUser/account-without-users
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -185,10 +185,6 @@
+ 	if err != nil {
+ 		return Result{}, invalidAuthConf(in, err)
+ 	}
+-	if len(users) == 0 {
+-		return Result{}, &Refusal{Rule: RuleAuthConfNoUser, Object: in.HubConfigMap,
+-			message: "the hub's auth.conf declares no user, in its authorization block or in any account, where every hub's render declares one"}
+-	}
+ 	if err := condition1("the hub's auth.conf", in.HubConfigMap, users); err != nil {
+ 		return Result{}, err
+ 	}

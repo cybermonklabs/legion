@@ -1,0 +1,703 @@
+package tmux
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+)
+
+type paneUserSessions struct {
+	find      func(wanted paneuser.FindSessionRequest) paneuser.FindSessionAnswer
+	afterFind error
+	carry     func(wanted paneuser.CarrySessionRequest) paneuser.ActLine
+	ops       []string
+	searches  []paneuser.FindSessionRequest
+	carries   []paneuser.CarrySessionRequest
+}
+
+var _ paneuser.Switch = (*paneUserSessions)(nil)
+
+func (s *paneUserSessions) Host(_ context.Context, op string, request any, answer func(line []byte) error) error {
+	s.ops = append(s.ops, op)
+	switch op {
+	case paneuser.OpFindSession:
+		wanted, ok := request.(paneuser.FindSessionRequest)
+		if !ok {
+			return fmt.Errorf("the find-session op was sent a %T", request)
+		}
+		s.searches = append(s.searches, wanted)
+		search := s.find
+		if search == nil {
+			search = FindSession
+		}
+		if err := answered(answer, search(wanted)); err != nil {
+			return err
+		}
+		return s.afterFind
+	case paneuser.OpCarrySession:
+		wanted, ok := request.(paneuser.CarrySessionRequest)
+		if !ok {
+			return fmt.Errorf("the carry-session op was sent a %T", request)
+		}
+		s.carries = append(s.carries, wanted)
+		if s.carry == nil {
+			return errors.New("this row's helper was sent a carry-session op, and it carries nothing")
+		}
+		return answered(answer, s.carry(wanted))
+	}
+	return fmt.Errorf("this row's helper was sent the op %q", op)
+}
+
+func answered(answer func(line []byte) error, v any) error {
+	line, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return answer(line)
+}
+
+func nothingFound(wanted paneuser.FindSessionRequest) paneuser.FindSessionAnswer {
+	return paneuser.FindSessionAnswer{Searched: wanted.Dirs}
+}
+
+type paneUserRuntime struct {
+	*fakeServerRuntime
+	account paneuser.Account
+	host    *paneUserSessions
+}
+
+func newPaneUserRuntime(t *testing.T, host *paneUserSessions, log *slog.Logger) *paneUserRuntime {
+	t.Helper()
+	return newPaneUserRuntimeWith(t, host, log, nil)
+}
+
+func newPaneUserRuntimeWith(t *testing.T, host *paneUserSessions, log *slog.Logger, change func(o *Options, account paneuser.Account)) *paneUserRuntime {
+	t.Helper()
+	account := thisAccount(t)
+	account.Home = t.TempDir()
+	f := newFakeServerRuntimeWith(t, staticCredential, log, func(o *Options) {
+		o.Environ = append(slices.Clone(o.Environ), "HOME="+filepath.Join(o.StateDir, "daemon-home"))
+		o.PaneUser = paneUserOf(t, account, host, "")
+		if change != nil {
+			change(o, account)
+		}
+	})
+	return &paneUserRuntime{fakeServerRuntime: f, account: account, host: host}
+}
+
+func (p *paneUserRuntime) paneSessions() string {
+	return filepath.Join(p.account.Home, ".omp", "agent", "sessions")
+}
+
+func (p *paneUserRuntime) daemonSessions() string {
+	return filepath.Join(p.stateDir, "daemon-home", ".omp", "agent", "sessions")
+}
+
+func (p *paneUserRuntime) theDaemonsOwnSessions() []string {
+	return []string{p.daemonSessions(), filepath.Join(p.stateDir, "home", ".local", "share", "omp", "sessions")}
+}
+
+func (p *paneUserRuntime) searchesItsOwnDirectories(t *testing.T) {
+	t.Helper()
+	p.host.find = func(wanted paneuser.FindSessionRequest) paneuser.FindSessionAnswer {
+		for _, daemons := range p.theDaemonsOwnSessions() {
+			if err := os.MkdirAll(daemons, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(daemons, 0); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if err := os.Chmod(daemons, 0o700); err != nil {
+					t.Error(err)
+				}
+			}()
+			if _, err := os.ReadDir(daemons); err == nil {
+				t.Fatalf("%s reads at mode 000, so this row would prove nothing (is the test running as root?)", daemons)
+			}
+		}
+		return FindSession(wanted)
+	}
+}
+
+func (p *paneUserRuntime) shutToTheDaemon(t *testing.T, dir string) {
+	t.Helper()
+	unreadable(t, dir)
+	p.host.find = func(wanted paneuser.FindSessionRequest) paneuser.FindSessionAnswer {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := os.Chmod(dir, 0); err != nil {
+				t.Error(err)
+			}
+		}()
+		return FindSession(wanted)
+	}
+}
+
+func (p *paneUserRuntime) resume(t *testing.T, file, id string) error {
+	t.Helper()
+	spec := p.spec(t, claim.RoleTester)
+	spec.ResumeSessionFile, spec.ResumeSession = file, id
+	_, err := p.Resume(context.Background(), nil, spec)
+	return err
+}
+
+func (p *paneUserRuntime) resumeRecorded(t *testing.T, file, id string) error {
+	t.Helper()
+	spec := p.spec(t, claim.RoleTester)
+	spec.ResumeSessionFile, spec.ResumeSessionID = file, id
+	_, err := p.Resume(context.Background(), nil, spec)
+	return err
+}
+
+func warningLog(logs *strings.Builder) *slog.Logger {
+	return slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
+}
+
+func TestAResumeUnderAPaneUserSearchesThroughTheSwitch(t *testing.T) {
+	t.Parallel()
+	name := "2026-11-19T22-12-27-829Z_" + resumeSessionID + ".jsonl"
+
+	t.Run("a recorded session the pane user's search finds", func(t *testing.T) {
+		host := &paneUserSessions{}
+		p := newPaneUserRuntime(t, host, nil)
+		carried := filepath.Join(p.paneSessions(), "--pod-work--", name)
+		writeSession(t, carried, time.Now())
+		recorded := filepath.Join(t.TempDir(), "sessions", resumeFolder, name)
+
+		if err := p.resume(t, recorded, ""); err != nil {
+			t.Fatalf("Resume of the session recorded at %s = %v; want it resumed from %s", recorded, err, carried)
+		}
+
+		if !slices.Equal(host.ops, []string{paneuser.OpFindSession}) {
+			t.Errorf("the launch sent the ops %q, want the one search", host.ops)
+		}
+		asked := host.searches[0]
+		if asked.Recorded != recorded || asked.ID != "" {
+			t.Errorf("the search asked for %+v, want the recorded path %s and no id", asked, recorded)
+		}
+		if paths := searchedPaths(asked.Dirs); !slices.Equal(paths, []string{p.paneSessions()}) {
+			t.Errorf("the search was given the directories %q, want the pane's own %s", paths, p.paneSessions())
+		}
+		if command := openedCommand(p.fakeServerRuntime); !strings.Contains(command, "--resume="+carried) {
+			t.Errorf("the pane's command = %q, want it to resume %s", command, carried)
+		}
+	})
+
+	t.Run("a session named by its id alone", func(t *testing.T) {
+		host := &paneUserSessions{}
+		p := newPaneUserRuntime(t, host, nil)
+		file := filepath.Join(p.paneSessions(), resumeFolder, name)
+		writeSession(t, file, time.Now())
+
+		if err := p.resume(t, "", resumeSessionID); err != nil {
+			t.Fatalf("Resume of session %s = %v; want it resumed from %s", resumeSessionID, err, file)
+		}
+
+		if !slices.Equal(host.ops, []string{paneuser.OpFindSession}) {
+			t.Errorf("the launch sent the ops %q, want the one search", host.ops)
+		}
+		if asked := host.searches[0]; asked.ID != resumeSessionID || asked.Recorded != "" {
+			t.Errorf("the search asked for %+v, want the id %s and no recorded path", asked, resumeSessionID)
+		}
+		if command := openedCommand(p.fakeServerRuntime); !strings.Contains(command, "--resume="+file) {
+			t.Errorf("the pane's command = %q, want it to resume %s", command, file)
+		}
+	})
+
+	t.Run("the daemon makes no search of its own", func(t *testing.T) {
+		theirs := "/home/legion-pane/.omp/agent/sessions"
+		host := &paneUserSessions{find: func(paneuser.FindSessionRequest) paneuser.FindSessionAnswer {
+			return paneuser.FindSessionAnswer{Searched: []paneuser.SearchedDir{{Dir: theirs, What: thePanesOwnSessions}}}
+		}}
+		p := newPaneUserRuntime(t, host, nil)
+		writeSession(t, filepath.Join(p.paneSessions(), "--pod-work--", name), time.Now())
+		recorded := filepath.Join(t.TempDir(), "sessions", resumeFolder, name)
+
+		err := p.resume(t, recorded, "")
+
+		if !errors.Is(err, runtime.ErrSessionFileMissing) || !strings.Contains(err.Error(), thePanesOwnSessions+" "+theirs) {
+			t.Errorf("Resume = %v, want runtime.ErrSessionFileMissing naming %s %s", err, thePanesOwnSessions, theirs)
+		}
+		if opened(p.argvs) {
+			t.Error("a resume of a session the pane user's search found nowhere opened a pane")
+		}
+	})
+
+	t.Run("what the helper skipped, and a search that could not look", func(t *testing.T) {
+		shut := "/home/legion-pane/.omp/agent/sessions/--pod-work--"
+		var logs strings.Builder
+		host := &paneUserSessions{find: func(paneuser.FindSessionRequest) paneuser.FindSessionAnswer {
+			return paneuser.FindSessionAnswer{Skipped: []string{denied(shut)}, Error: "read " + shut + ": permission denied"}
+		}}
+		p := newPaneUserRuntime(t, host, warningLog(&logs))
+
+		err := p.resume(t, "", resumeSessionID)
+
+		if err == nil || errors.Is(err, runtime.ErrSessionFileMissing) || !strings.Contains(err.Error(), "permission denied") {
+			t.Errorf("Resume whose search could not look = %v; want the search's own error and no runtime.ErrSessionFileMissing", err)
+		}
+		warned := logLines(logs.String(), "tmux runtime: the session search skipped what it could not read")
+		if len(warned) != 1 || !strings.Contains(warned[0], denied(shut)) {
+			t.Errorf("the launch warned %q, want one line naming %q; log: %s", warned, denied(shut), logs.String())
+		}
+		if opened(p.argvs) {
+			t.Error("a resume whose search could not look opened a pane")
+		}
+	})
+
+	t.Run("a search whose run failed after its helper answered", func(t *testing.T) {
+		shut := "/home/legion-pane/.omp/agent/sessions/--pod-work--"
+		var logs strings.Builder
+		killed := errors.New("find-session as the pane user legion-pane: signal: killed")
+		host := &paneUserSessions{find: func(paneuser.FindSessionRequest) paneuser.FindSessionAnswer {
+			return paneuser.FindSessionAnswer{Skipped: []string{denied(shut)}, Error: "read " + shut + ": permission denied"}
+		}, afterFind: killed}
+		p := newPaneUserRuntime(t, host, warningLog(&logs))
+
+		err := p.resume(t, "", resumeSessionID)
+
+		if !errors.Is(err, killed) {
+			t.Errorf("Resume whose search's run failed after its helper answered = %v, want that failure", err)
+		}
+		if warned := logLines(logs.String(), "tmux runtime: the session search skipped what it could not read"); len(warned) != 0 {
+			t.Errorf("the launch warned %q of what a search whose run failed skipped, want no such line; log: %s", warned, logs.String())
+		}
+		if opened(p.argvs) {
+			t.Error("a resume whose search's run failed opened a pane")
+		}
+	})
+
+	t.Run("a Claude Code transcript a launch with no pane user left", func(t *testing.T) {
+		host := &paneUserSessions{}
+		p := newPaneUserRuntimeWith(t, host, nil, func(o *Options, _ paneuser.Account) {
+			o.Launchers[runtime.BackendClaude] = NewClaudeLauncher(testClaude)
+		})
+		spec := p.spec(t, claim.RoleTester)
+		spec.Backend = runtime.BackendClaude
+		configDir := ClaudeConfigDir(p.stateDir, spec.Claim)
+		projects := filepath.Join(configDir, "projects")
+		folder := filepath.Join(projects, resumeFolder)
+		transcript := filepath.Join(folder, resumeSessionID+".jsonl")
+		writeSession(t, transcript, time.Now())
+		elsewhere := t.TempDir()
+		if err := os.Symlink(elsewhere, filepath.Join(projects, "elsewhere")); err != nil {
+			t.Fatal(err)
+		}
+		key := filepath.Join(t.TempDir(), "a-key-of-the-daemons")
+		if err := os.WriteFile(key, []byte("the daemon's own"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(key, filepath.Join(folder, "second-name.jsonl")); err != nil {
+			t.Fatal(err)
+		}
+		for path, mode := range map[string]os.FileMode{configDir: 0o700, projects: 0o700, folder: 0o700, transcript: 0o600, elsewhere: 0o700} {
+			if err := os.Chmod(path, mode); err != nil {
+				t.Fatal(err)
+			}
+		}
+		shared := map[string]os.FileMode{
+			configDir: os.ModeDir | os.ModeSetgid | 0o770, projects: os.ModeDir | os.ModeSetgid | 0o770,
+			folder: os.ModeDir | os.ModeSetgid | 0o770, transcript: 0o660,
+		}
+		host.find = func(wanted paneuser.FindSessionRequest) paneuser.FindSessionAnswer {
+			for path, want := range shared {
+				switch info, err := os.Stat(path); {
+				case err != nil:
+					t.Errorf("stat %s when the pane user searches: %v", path, err)
+				case info.Mode() != want:
+					t.Errorf("%s stands at %v when the pane user searches, want %v", path, info.Mode(), want)
+				}
+			}
+			return FindSession(wanted)
+		}
+		spec.ResumeSessionFile, spec.ResumeSessionID = transcript, resumeSessionID
+
+		if _, err := p.Resume(context.Background(), nil, spec); err != nil {
+			t.Fatalf("Resume of the Claude Code transcript %s = %v, want it resumed", transcript, err)
+		}
+
+		if !slices.Equal(host.ops, []string{paneuser.OpFindSession}) {
+			t.Errorf("the launch sent the ops %q, want the one search", host.ops)
+		}
+		for path, want := range map[string]os.FileMode{elsewhere: os.ModeDir | 0o700, key: 0o600} {
+			switch info, err := os.Stat(path); {
+			case err != nil:
+				t.Errorf("stat %s: %v", path, err)
+			case info.Mode() != want:
+				t.Errorf("%s stands at %v, want %v as it was: the daemon changes nothing through a symlink or a second name", path, info.Mode(), want)
+			}
+		}
+	})
+}
+
+func TestAResumeUnderAPaneUserCarriesASessionTheDaemonRecorded(t *testing.T) {
+	t.Parallel()
+	const warning = "tmux runtime: the session stands where the pane user cannot read it; carried into the pane's own sessions directory and resumed there"
+	name := "2026-11-19T22-12-27-829Z_" + resumeSessionID + ".jsonl"
+	written := time.Date(2026, 11, 19, 22, 12, 27, 0, time.UTC)
+	writesTheCopy := func(t *testing.T) func(paneuser.CarrySessionRequest) paneuser.ActLine {
+		return func(wanted paneuser.CarrySessionRequest) paneuser.ActLine {
+			path := filepath.Join(wanted.Dir, wanted.Name)
+			writeSession(t, path, wanted.Modified)
+			return paneuser.ActLine{Kind: paneuser.LineDone, Path: path}
+		}
+	}
+	carriedInto := func(t *testing.T, p *paneUserRuntime, logs *strings.Builder, mine, sessions string) {
+		t.Helper()
+		copied := filepath.Join(sessions, filepath.Base(filepath.Dir(mine)), filepath.Base(mine))
+		if !slices.Equal(p.host.ops, []string{paneuser.OpCarrySession}) {
+			t.Fatalf("the launch sent the ops %q, want the carry alone", p.host.ops)
+		}
+		if command := openedCommand(p.fakeServerRuntime); !strings.Contains(command, "--resume="+copied) {
+			t.Errorf("the pane's command = %q, want it to resume the copy %s", command, copied)
+		}
+		lines := logLines(logs.String(), warning)
+		if len(lines) != 1 || !strings.Contains(lines[0], mine) || !strings.Contains(lines[0], copied) {
+			t.Errorf("the launch warned %q, want one line naming %s and %s; log: %s", lines, mine, copied, logs.String())
+		}
+	}
+	carriedAndResumed := func(t *testing.T, p *paneUserRuntime, logs *strings.Builder, mine string) {
+		t.Helper()
+		carriedInto(t, p, logs, mine, p.paneSessions())
+	}
+	refusedWithNoCarry := func(t *testing.T, p *paneUserRuntime, err error) {
+		t.Helper()
+		if !errors.Is(err, runtime.ErrSessionFileMissing) {
+			t.Errorf("Resume = %v, want runtime.ErrSessionFileMissing", err)
+		}
+		if !slices.Equal(p.host.ops, []string{paneuser.OpFindSession}) {
+			t.Errorf("the launch sent the ops %q and carried %+v, want the search alone: this is no session of this daemon's own panes", p.host.ops, p.host.carries)
+		}
+		if opened(p.argvs) {
+			t.Error("a resume of what is no session of this daemon's own panes opened a pane")
+		}
+	}
+
+	t.Run("a recorded session this daemon's own panes kept", func(t *testing.T) {
+		var logs strings.Builder
+		host := &paneUserSessions{carry: writesTheCopy(t)}
+		p := newPaneUserRuntime(t, host, warningLog(&logs))
+		p.searchesItsOwnDirectories(t)
+		recorded := filepath.Join(p.daemonSessions(), resumeFolder, name)
+		writeSession(t, recorded, written)
+
+		if err := p.resumeRecorded(t, recorded, resumeSessionID); err != nil {
+			t.Fatalf("Resume of the session recorded at %s = %v; want it carried and resumed", recorded, err)
+		}
+
+		carriedAndResumed(t, p, &logs, recorded)
+		copied := filepath.Join(p.paneSessions(), resumeFolder, name)
+		if asked := host.carries[0]; asked.Dir != filepath.Dir(copied) || asked.Name != name || !asked.Modified.Equal(written) {
+			t.Errorf("the carry asked for %+v, want %s, %s and the file's own modification time %s", asked, filepath.Dir(copied), name, written)
+		}
+	})
+
+	t.Run("a recorded session this daemon cannot read either", func(t *testing.T) {
+		host := &paneUserSessions{carry: writesTheCopy(t)}
+		p := newPaneUserRuntime(t, host, nil)
+		p.searchesItsOwnDirectories(t)
+		recorded := filepath.Join(p.daemonSessions(), resumeFolder, name)
+		writeSession(t, recorded, written)
+		unreadable(t, recorded)
+
+		refusedWithNoCarry(t, p, p.resumeRecorded(t, recorded, resumeSessionID))
+	})
+
+	t.Run("a claim that records only a session id", func(t *testing.T) {
+		for where, directory := range map[string]func(p *paneUserRuntime) string{
+			"this daemon's own user's sessions directory": (*paneUserRuntime).daemonSessions,
+			"the sessions directory under the state directory's home": func(p *paneUserRuntime) string {
+				return filepath.Join(p.stateDir, "home", ".local", "share", "omp", "sessions")
+			},
+		} {
+			t.Run(where, func(t *testing.T) {
+				var logs strings.Builder
+				host := &paneUserSessions{carry: writesTheCopy(t)}
+				p := newPaneUserRuntime(t, host, warningLog(&logs))
+				p.searchesItsOwnDirectories(t)
+				mine := filepath.Join(directory(p), resumeFolder, name)
+				writeSession(t, mine, written)
+
+				if err := p.resume(t, "", resumeSessionID); err != nil {
+					t.Fatalf("Resume of session %s left in %s = %v; want it carried and resumed", resumeSessionID, directory(p), err)
+				}
+
+				carriedAndResumed(t, p, &logs, mine)
+			})
+		}
+	})
+
+	t.Run("a session id this host holds no file of", func(t *testing.T) {
+		host := &paneUserSessions{}
+		p := newPaneUserRuntime(t, host, nil)
+		p.searchesItsOwnDirectories(t)
+		writeSession(t, filepath.Join(p.daemonSessions(), resumeFolder, "2026-11-19T22-12-27-829Z_"+resumeSessionID[:30]+"28aa01.jsonl"), written)
+
+		err := p.resume(t, "", resumeSessionID)
+
+		if err == nil || !strings.Contains(err.Error(), p.paneSessions()) {
+			t.Errorf("Resume of session %s = %v, want it to name %s", resumeSessionID, err, p.paneSessions())
+		}
+		refusedWithNoCarry(t, p, err)
+	})
+
+	for _, tc := range []struct {
+		what    string
+		records func(t *testing.T, p *paneUserRuntime) (recorded, id string)
+	}{
+		{what: "a file under no sessions directory of this daemon's own panes", records: func(t *testing.T, p *paneUserRuntime) (string, string) {
+			recorded := filepath.Join(t.TempDir(), "sessions", resumeFolder, name)
+			writeSession(t, recorded, written)
+			return recorded, resumeSessionID
+		}},
+		{what: "a file whose name holds another session's id", records: func(t *testing.T, p *paneUserRuntime) (string, string) {
+			another := filepath.Join(p.daemonSessions(), resumeFolder, "2026-11-19T22-12-27-829Z_"+resumeSessionID[:30]+"28aa01.jsonl")
+			writeSession(t, another, written)
+			return another, resumeSessionID
+		}},
+		{what: "a claim that recorded no session id", records: func(t *testing.T, p *paneUserRuntime) (string, string) {
+			recorded := filepath.Join(p.daemonSessions(), resumeFolder, name)
+			writeSession(t, recorded, written)
+			return recorded, ""
+		}},
+		{what: "a symlink where the session file stands", records: func(t *testing.T, p *paneUserRuntime) (string, string) {
+			elsewhere := filepath.Join(t.TempDir(), "legion.yaml")
+			writeSession(t, elsewhere, written)
+			recorded := filepath.Join(p.daemonSessions(), resumeFolder, name)
+			if err := os.MkdirAll(filepath.Dir(recorded), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(elsewhere, recorded); err != nil {
+				t.Fatal(err)
+			}
+			return recorded, resumeSessionID
+		}},
+		{what: "a symlink where the folder above the session file stands", records: func(t *testing.T, p *paneUserRuntime) (string, string) {
+			return symlinkedFolder(t, p, name), resumeSessionID
+		}},
+		{what: "a second link to a file of the daemon's own, named for the session", records: func(t *testing.T, p *paneUserRuntime) (string, string) {
+			return linkedKey(t, p, name), resumeSessionID
+		}},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			host := &paneUserSessions{carry: writesTheCopy(t)}
+			p := newPaneUserRuntime(t, host, nil)
+			p.searchesItsOwnDirectories(t)
+			recorded, id := tc.records(t, p)
+
+			refusedWithNoCarry(t, p, p.resumeRecorded(t, recorded, id))
+		})
+	}
+
+	t.Run("a session the search by the id reaches through a symlinked folder", func(t *testing.T) {
+		host := &paneUserSessions{carry: writesTheCopy(t)}
+		p := newPaneUserRuntime(t, host, nil)
+		p.searchesItsOwnDirectories(t)
+		symlinkedFolder(t, p, name)
+
+		refusedWithNoCarry(t, p, p.resume(t, "", resumeSessionID))
+	})
+
+	t.Run("a second link to a file of the daemon's own that the search by the id finds", func(t *testing.T) {
+		host := &paneUserSessions{carry: writesTheCopy(t)}
+		p := newPaneUserRuntime(t, host, nil)
+		p.searchesItsOwnDirectories(t)
+		linkedKey(t, p, name)
+
+		refusedWithNoCarry(t, p, p.resume(t, "", resumeSessionID))
+	})
+
+	t.Run("a file under the pane's own HOME that is not there, whose id this daemon's own sessions hold", func(t *testing.T) {
+		host := &paneUserSessions{carry: writesTheCopy(t)}
+		p := newPaneUserRuntime(t, host, nil)
+		p.searchesItsOwnDirectories(t)
+		for _, daemons := range p.theDaemonsOwnSessions() {
+			writeSession(t, filepath.Join(daemons, resumeFolder, name), written)
+		}
+		recorded := filepath.Join(p.paneSessions(), resumeFolder, name)
+
+		refusedWithNoCarry(t, p, p.resumeRecorded(t, recorded, resumeSessionID))
+	})
+
+	t.Run("a recorded file of this daemon's that is gone, whose session its own directories still hold", func(t *testing.T) {
+		host := &paneUserSessions{carry: writesTheCopy(t)}
+		p := newPaneUserRuntime(t, host, nil)
+		p.searchesItsOwnDirectories(t)
+		for _, daemons := range p.theDaemonsOwnSessions() {
+			writeSession(t, filepath.Join(daemons, resumeFolder, "2026-11-20T09-30-00-000Z_"+resumeSessionID+".jsonl"), written)
+		}
+		recorded := filepath.Join(p.daemonSessions(), resumeFolder, name)
+
+		refusedWithNoCarry(t, p, p.resumeRecorded(t, recorded, resumeSessionID))
+	})
+
+	type paneDataWay struct {
+		what     string
+		options  func(o *Options, account paneuser.Account, data string)
+		built    func(p *paneUserRuntime)
+		sessions func(p *paneUserRuntime, data string) string
+	}
+	xdgInPaneEnv := paneDataWay{
+		what: "pane_env names XDG_DATA_HOME, the pane user's own data directory",
+		options: func(o *Options, _ paneuser.Account, data string) {
+			o.PaneEnv = map[string]string{"XDG_DATA_HOME": data}
+		},
+		sessions: func(_ *paneUserRuntime, data string) string { return filepath.Join(data, "omp", "sessions") },
+	}
+	homeInPaneEnv := paneDataWay{
+		what:     "pane_env names HOME, the pane user's home",
+		built:    func(p *paneUserRuntime) { p.operatorEnv = map[string]string{"HOME": p.account.Home} },
+		sessions: func(p *paneUserRuntime, _ string) string { return p.paneSessions() },
+	}
+	ways := []paneDataWay{xdgInPaneEnv, homeInPaneEnv, {
+		what: "the daemon's own HOME is the pane user's home",
+		options: func(o *Options, account paneuser.Account, _ string) {
+			o.Environ = append(slices.DeleteFunc(slices.Clone(o.Environ), func(entry string) bool { return strings.HasPrefix(entry, "HOME=") }), "HOME="+account.Home)
+		},
+		sessions: func(p *paneUserRuntime, _ string) string { return p.paneSessions() },
+	}, {
+		what: "the daemon's own XDG_DATA_HOME is the one pane_env gives the pane",
+		options: func(o *Options, _ paneuser.Account, data string) {
+			o.Environ = append(o.Environ, "XDG_DATA_HOME="+data)
+			o.PaneEnv = map[string]string{"XDG_DATA_HOME": data}
+		},
+		sessions: func(_ *paneUserRuntime, data string) string { return filepath.Join(data, "omp", "sessions") },
+	}}
+	paneDataRuntime := func(t *testing.T, way paneDataWay, host *paneUserSessions, log *slog.Logger, data string) *paneUserRuntime {
+		t.Helper()
+		p := newPaneUserRuntimeWith(t, host, log, func(o *Options, account paneuser.Account) {
+			if way.options != nil {
+				way.options(o, account, data)
+			}
+		})
+		if way.built != nil {
+			way.built(p)
+		}
+		return p
+	}
+
+	t.Run("a sessions directory of the pane user's own", func(t *testing.T) {
+		for _, way := range ways {
+			for _, tc := range []struct {
+				what       string
+				held, shut bool
+			}{
+				{what: "holding the session", held: true},
+				{what: "holding the session, unreadable to the daemon", held: true, shut: true},
+				{what: "holding no file of the session, unreadable to the daemon", shut: true},
+			} {
+				t.Run(way.what+", "+tc.what, func(t *testing.T) {
+					host := &paneUserSessions{carry: writesTheCopy(t)}
+					data := t.TempDir()
+					p := paneDataRuntime(t, way, host, nil, data)
+					sessions := way.sessions(p, data)
+					theirs := filepath.Join(sessions, resumeFolder, name)
+					if tc.held {
+						writeSession(t, theirs, written)
+					} else if err := os.MkdirAll(sessions, 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if tc.shut {
+						p.shutToTheDaemon(t, sessions)
+					}
+
+					err := p.resume(t, "", resumeSessionID)
+
+					if !slices.Equal(host.ops, []string{paneuser.OpFindSession}) {
+						t.Errorf("the launch sent the ops %q and carried %+v, want the pane user's search alone: %s is that user's own", host.ops, host.carries, sessions)
+					}
+					if !tc.held {
+						if !errors.Is(err, runtime.ErrSessionFileMissing) {
+							t.Errorf("Resume of session %s, which no directory holds = %v, want runtime.ErrSessionFileMissing", resumeSessionID, err)
+						}
+						if opened(p.argvs) {
+							t.Error("a resume of a session found nowhere opened a pane")
+						}
+						return
+					}
+					if err != nil {
+						t.Fatalf("Resume of session %s, which the pane's own %s holds = %v; want it resumed from %s", resumeSessionID, sessions, err, theirs)
+					}
+					if command := openedCommand(p.fakeServerRuntime); !strings.Contains(command, "--resume="+theirs) {
+						t.Errorf("the pane's command = %q, want it to resume %s", command, theirs)
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("this daemon's own user's sessions directory, whatever pane_env names", func(t *testing.T) {
+		for _, way := range []paneDataWay{xdgInPaneEnv, homeInPaneEnv} {
+			for _, by := range []string{"file", "id"} {
+				t.Run(way.what+", recorded by its "+by, func(t *testing.T) {
+					var logs strings.Builder
+					host := &paneUserSessions{carry: writesTheCopy(t)}
+					data := t.TempDir()
+					p := paneDataRuntime(t, way, host, warningLog(&logs), data)
+					for _, root := range []string{filepath.Join(p.stateDir, "home", ".local", "share", "omp"), filepath.Join(data, "omp")} {
+						if err := os.MkdirAll(root, 0o700); err != nil {
+							t.Fatal(err)
+						}
+					}
+					p.searchesItsOwnDirectories(t)
+					mine := filepath.Join(p.daemonSessions(), resumeFolder, name)
+					writeSession(t, mine, written)
+
+					var err error
+					if by == "file" {
+						err = p.resumeRecorded(t, mine, resumeSessionID)
+					} else {
+						err = p.resume(t, "", resumeSessionID)
+					}
+
+					if err != nil {
+						t.Fatalf("Resume of the session %s, which this daemon's own panes kept = %v; want it carried and resumed", mine, err)
+					}
+					carriedInto(t, p, &logs, mine, way.sessions(p, data))
+				})
+			}
+		}
+	})
+}
+
+func symlinkedFolder(t *testing.T, p *paneUserRuntime, name string) string {
+	t.Helper()
+	elsewhere := t.TempDir()
+	writeSession(t, filepath.Join(elsewhere, name), time.Date(2026, 11, 19, 22, 12, 27, 0, time.UTC))
+	if err := os.MkdirAll(p.daemonSessions(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, filepath.Join(p.daemonSessions(), resumeFolder)); err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(p.daemonSessions(), resumeFolder, name)
+}
+
+func linkedKey(t *testing.T, p *paneUserRuntime, name string) string {
+	t.Helper()
+	key := filepath.Join(p.stateDir, "daemon-home", ".config", "legion", "legion.yaml")
+	writeSession(t, key, time.Date(2026, 11, 19, 22, 12, 27, 0, time.UTC))
+	linked := filepath.Join(p.daemonSessions(), resumeFolder, name)
+	if err := os.MkdirAll(filepath.Dir(linked), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(key, linked); err != nil {
+		t.Fatal(err)
+	}
+	return linked
+}

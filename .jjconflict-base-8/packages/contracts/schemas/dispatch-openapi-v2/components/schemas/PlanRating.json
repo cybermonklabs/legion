@@ -1,0 +1,28 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "ended_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "rating": {
+      "type": "integer"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "step_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "rating",
+    "reason",
+    "step_id",
+    "ended_at"
+  ],
+  "type": "object"
+}

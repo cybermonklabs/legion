@@ -1,0 +1,125 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+const subjectChecks = ":::check{#k5 when=\"after_merge\" subject=\"production\" program=\"dispatch\"}\n" +
+	"Production answers at the deploy's commit.\n" +
+	":::\n\n" +
+	":::check{#k6 when=\"default_branch\" subject=\"graph\"}\n" +
+	"The graph answers at the default branch.\n" +
+	":::\n\n" +
+	":::check{#k1}\n" +
+	"The server builds.\n" +
+	":::\n"
+
+func TestACheckBlockServesItsSubjectAndProgram(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "RESSP", "Subject and program", "A spec\n")
+	owner := "/api/v1/issues/" + issue.Key
+
+	uploadDocument(t, handler, owner, "verification.md", subjectChecks)
+	staging := dispatchRequest(t, handler, http.MethodPost, owner+"/artifacts", map[string]any{
+		"name": "staging.md", "content": ":::check{#k7 subject=\"staging\"}\nA subject outside the three.\n:::\n",
+	}, "alice")
+	requireMarkdownRefused(t, staging, "a subject outside the three")
+
+	checks := servedCheckMembers(t, handler, issue.Key)
+	requireCheckMember(t, checks, "k5", "subject", `"production"`)
+	requireCheckMember(t, checks, "k5", "program", `"dispatch"`)
+	requireCheckMember(t, checks, "k6", "subject", `"graph"`)
+	requireCheckMember(t, checks, "k6", "program", "")
+	requireCheckMember(t, checks, "k1", "subject", "")
+	requireCheckMember(t, checks, "k1", "program", "")
+}
+
+func TestAnAuthorWritesACheckSubjectAndProgram(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "RESAW", "An author's marks", twoRequirements)
+	owner := "/api/v1/issues/" + issue.Key
+	opening := `:::check{#k8 serves="dispatch://` + issue.Key + `/spec#b-r1" surface="cli"` +
+		` run="go test ./internal/dispatch/api" when="after_merge" negative_control="Stop the server and watch the read fail."`
+	words := "\nProduction answers the results read at the deploy's commit.\n:::\n"
+	uploadDocument(t, handler, owner, "verification.md", opening+"}"+words)
+	kept := []struct{ name, want string }{
+		{"serves", `["dispatch://` + issue.Key + `/spec#b-r1"]`},
+		{"surface", `"cli"`},
+		{"run", `"go test ./internal/dispatch/api"`},
+		{"when", `"after_merge"`},
+		{"negative_control", `"Stop the server and watch the read fail."`},
+	}
+	before := servedCheckMembers(t, handler, issue.Key)
+	requireCheckMember(t, before, "k8", "subject", "")
+	requireCheckMember(t, before, "k8", "program", "")
+	for _, member := range kept {
+		requireCheckMember(t, before, "k8", member.name, member.want)
+	}
+
+	pass := recordStored(t, handler, issue.Key, "k8", mergeCommit)
+	uploadDocument(t, handler, owner, "verification.md", opening+` subject="production" program="dispatch"}`+words)
+
+	after := servedCheckMembers(t, handler, issue.Key)
+	requireCheckMember(t, after, "k8", "subject", `"production"`)
+	requireCheckMember(t, after, "k8", "program", `"dispatch"`)
+	for _, member := range kept {
+		requireCheckMember(t, after, "k8", member.name, member.want)
+	}
+	switch moved := resultRead(t, readResults(t, handler, issue.Key), "k8", pass.ID).CheckWordsMoved; {
+	case moved == nil:
+		t.Errorf("the pass recorded at k8's version %d carries no check_words_moved after the edit, want true", pass.CheckVersion)
+	case !*moved:
+		t.Errorf("the pass recorded at k8's version %d reads check_words_moved false after the edit, want true: a check's digest covers its opening line",
+			pass.CheckVersion)
+	}
+}
+
+func requireMarkdownRefused(t *testing.T, response *httptest.ResponseRecorder, what string) {
+	t.Helper()
+	answer := decodeBody[struct {
+		Code string `json:"code"`
+	}](t, response)
+	if response.Code != http.StatusBadRequest || answer.Code != "INVALID_MARKDOWN" {
+		t.Errorf("%s: status=%d body=%s, want 400 INVALID_MARKDOWN", what, response.Code, response.Body.String())
+	}
+}
+
+func servedCheckMembers(t *testing.T, handler http.Handler, issue string) map[string]map[string]json.RawMessage {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read the results of %s: status=%d body=%s", issue, response.Code, response.Body.String())
+	}
+	read := decodeBody[struct {
+		Checks []map[string]json.RawMessage `json:"checks"`
+	}](t, response)
+	checks := map[string]map[string]json.RawMessage{}
+	for _, check := range read.Checks {
+		var id string
+		if err := json.Unmarshal(check["block_id"], &id); err != nil {
+			t.Fatalf("read a check's block id from %s: %v", response.Body.String(), err)
+		}
+		checks[id] = check
+	}
+	return checks
+}
+
+func requireCheckMember(t *testing.T, checks map[string]map[string]json.RawMessage, blockID, name, want string) {
+	t.Helper()
+	check, ok := checks[blockID]
+	if !ok {
+		t.Fatalf("the results read serves no check %s", blockID)
+	}
+	held, present := check[name]
+	switch {
+	case want == "" && present:
+		t.Errorf("check %s serves %s = %s, want the key left out", blockID, name, held)
+	case want != "" && string(held) != want:
+		t.Errorf("check %s serves %s = %s (present %t), want %s", blockID, name, held, present, want)
+	}
+}

@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A search hit found through a word inside a joined name has that word marked in its snippet.
+  Postgres keeps `R:DS-wq-queue.slub-flushwq-fallible.1`, `users:read.email` and
+  `packages/envoy/internal/search.go` as one host, file or URL token, and marks no part of one, so
+  a hit for `slub`, `read` or `search` showed its text with nothing marked. Where the snippet's
+  headline marks nothing, the text joins two letters or digits with a `.`, `:` or `/`, and the
+  text holds a word of the query, the search now cuts a second headline from the text with those
+  characters read as spaces and marks the word where the text writes it. A snippet that marks a
+  word is unchanged. A word whose stem is neither the word's start nor that stem with a final
+  `i` written back as `y`, such as `dying`, leaves its part unmarked as before.
+time: 2026-12-17T23:38:55Z
+custom:
+  Issue: search-snippet-parts

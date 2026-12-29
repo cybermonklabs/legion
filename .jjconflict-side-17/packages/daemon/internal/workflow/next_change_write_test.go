@@ -1,0 +1,841 @@
+package workflow
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"log/slog"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+func (r *waitRig) keepWrite(key string) string {
+	r.t.Helper()
+	row := r.newestNextChangeRow(key)
+	writeID := uuid.NewString()
+	if _, err := r.pool.Exec(r.t.Context(), `insert into status_write_ids (write_id, issue, outbox_row, read_seq) values ($1, $2, $3, $4)`,
+		writeID, key, row, r.issue(key).LastDispatchSeq); err != nil {
+		r.t.Fatalf("keep the identity of %s's next change todo row %d: %v", key, row, err)
+	}
+	return writeID
+}
+
+func (r *waitRig) newestNextChangeRow(key string) int64 {
+	r.t.Helper()
+	var row *int64
+	if err := r.pool.QueryRow(r.t.Context(), `select max(id) from outbox where issue = $1 and kind = 'dispatch_status' and payload->>'kind' = $2`,
+		key, string(record.NextChangeStatusRow)).Scan(&row); err != nil {
+		r.t.Fatalf("read %s's next change todo row: %v", key, err)
+	}
+	if row == nil {
+		r.t.Fatalf("%s holds no next change todo row, want the one its change queued", key)
+	}
+	return *row
+}
+
+func (r *waitRig) matchedAt(writeID string) int64 {
+	r.t.Helper()
+	var matched *int64
+	err := r.pool.QueryRow(r.t.Context(), `select coalesce(matched_seq, 0) from status_write_ids where write_id = $1`, writeID).Scan(&matched)
+	if err == pgx.ErrNoRows {
+		return -1
+	}
+	if err != nil {
+		r.t.Fatalf("read the identity %s: %v", writeID, err)
+	}
+	return *matched
+}
+
+func (r *waitRig) markedEvent(key, writeID string, seq int64) intake.DispatchIssue {
+	r.t.Helper()
+	issue := r.issue(key)
+	parent := ""
+	if issue.Parent != nil {
+		parent = *issue.Parent
+	}
+	return intake.DispatchIssue{Key: key, Seq: seq, Type: "issue.updated", Status: "todo", Title: issue.Title, Parent: parent, Rank: issue.Rank,
+		HandedOver: issue.HandedOver, ResolvedRepo: waitRepo, DaemonActor: true, ClaimKnown: true, WriteID: writeID, WriteSeq: seq}
+}
+
+type changeStanding struct {
+	generation, nextChange uint64
+	changes                int
+	phase                  phase.Phase
+	status                 string
+	hold                   *record.Hold
+	gates                  map[record.DesignStep]record.DesignGate
+	notices, statusRows    int
+}
+
+func (r *waitRig) standing(key string) changeStanding {
+	r.t.Helper()
+	issue := r.issue(key)
+	return changeStanding{generation: issue.Generation, nextChange: issue.NextChange, changes: issue.NextChanges, phase: issue.Phase,
+		status: issue.Status, hold: issue.Hold, gates: gatesOf(r.t, r.pool, key), notices: r.rows(key, string(record.OutboxKindNotice)),
+		statusRows: r.rows(key, string(record.OutboxKindDispatchStatus))}
+}
+
+func (r *waitRig) movedNothing(key string, before changeStanding, event intake.DispatchIssue) {
+	r.t.Helper()
+	if after := r.standing(key); !reflect.DeepEqual(after, before) {
+		r.t.Fatalf("%s after the event of its change's own todo = %+v, want it as it stood, %+v", key, after, before)
+	}
+	reentry := ChildReenteredNotice(key, waitRoot)
+	if slices.ContainsFunc(noticesOfKind(r.t, r.pool, key, "child-status"), func(n record.Notice) bool { return reflect.DeepEqual(n, reentry) }) {
+		r.t.Fatalf("the child-status notices of %s hold its re-entry, want none: nothing re-entered", key)
+	}
+	if got := r.issue(key); got.DispatchStatus != "todo" || got.LastDispatchSeq != event.Seq {
+		r.t.Fatalf("%s records Dispatch's %s at sequence %d, want the event's todo at %d", key, got.DispatchStatus, got.LastDispatchSeq, event.Seq)
+	}
+	if got := r.matchedAt(event.WriteID); got != event.Seq {
+		r.t.Fatalf("the identity %s is matched at %d, want the event's sequence %d", event.WriteID, got, event.Seq)
+	}
+}
+
+func startedChange(t *testing.T, rig *waitRig, key string) {
+	t.Helper()
+	merge := waitRootMerge
+	if key == waitChild {
+		merge = waitChildMerge
+		mergedChild(t, rig)
+	} else {
+		mergedRoot(t, rig)
+	}
+	approvedGate(t, rig, key)
+	rig.read(key, answerOf(key, nil, failing("c-after", merge)))
+	rig.started(key, changeGeneration, 1)
+}
+
+func TestTheMarkedEventAfterTheChangeEndedLeavesTheIssueVerifying(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	startedChange(t, rig, waitChild)
+	write := rig.keepWrite(waitChild)
+	rig.readAt(waitChild, changeGeneration, answerOf(waitChild, nil, passing("c-after", waitChildMerge)))
+	rig.stands(waitChild, phase.Verifying, "testing")
+	before := rig.standing(waitChild)
+
+	event := rig.markedEvent(waitChild, write, rig.issue(waitChild).LastDispatchSeq+1)
+	rig.fact(event)
+
+	rig.movedNothing(waitChild, before, event)
+	if stored := rig.stored(waitChild); stored.Ended == nil || stored.Ended.Generation != changeGeneration || stored.Closed != nil {
+		t.Fatalf("%s's stored wait = %+v, want its change %d ended and its close still waiting", waitChild, stored, changeGeneration)
+	}
+	rig.readAt(waitChild, changeGeneration, answerOf(waitChild, nil, passing("c-after", waitChildMerge)))
+	closedOnChecks(t, rig, waitChild)
+}
+
+func TestTheMarkedEventOnAHeldRootReleasesNoHold(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	startedChange(t, rig, waitRoot)
+	write := rig.keepWrite(waitRoot)
+	firstStep(t, rig.pool, rig.engine, waitRoot)
+	rig.stands(waitRoot, phase.Planning, "in_progress")
+	if result := rig.fact(ownersStop(t, rig.issue(waitRoot), plan.DefaultTask)); result.Refusal != nil {
+		t.Fatalf("the owner's stop of the change's task = %+v, want it taken", result.Refusal)
+	}
+	before := rig.standing(waitRoot)
+	if before.phase != phase.Held || before.hold == nil || before.hold.Reason != record.HoldTaskStopped || before.hold.From != phase.Planning {
+		t.Fatalf("%s after the stop stands in %s with hold %+v, want held from planning for its stopped task", waitRoot, before.phase, before.hold)
+	}
+
+	event := rig.markedEvent(waitRoot, write, rig.issue(waitRoot).LastDispatchSeq+1)
+	rig.fact(event)
+
+	rig.movedNothing(waitRoot, before, event)
+	if task := taskOf(t, rig.pool, rig.engine, waitRoot); task.State != record.TaskStopped {
+		t.Fatalf("the change's task after the event = %+v, want it still stopped", task)
+	}
+
+	kept := givenTask(t, "Build the widget.", "implementer", "reviewer")
+	kept.ID = plan.DefaultTask
+	mustTake(t, "a version giving the stopped task new steps", rig.fact(ownersPlan(t, waitRoot, changeGeneration, 1, kept)))
+	released := rig.issue(waitRoot)
+	if released.Generation != changeGeneration || released.NextChange != changeGeneration || released.Phase != phase.Implementing || released.Hold != nil {
+		t.Fatalf("%s after the version stands at generation %d (change %d) in %s with hold %+v, want its change %d in implementing, unheld",
+			waitRoot, released.Generation, released.NextChange, released.Phase, released.Hold, changeGeneration)
+	}
+	starts := roleStartsOf(t, rig.pool, waitRoot, claim.RoleImplementer)
+	if len(starts) != 1 || starts[0].Phase != phase.Implementing || starts[0].Generation != changeGeneration {
+		t.Fatalf("the implementer's starts of %s = %+v, want the one of the task's first step at generation %d", waitRoot, starts, changeGeneration)
+	}
+}
+
+func TestTheMarkedEventOfTheFirstOfTwoChangesMovesNothing(t *testing.T) {
+	t.Parallel()
+	for _, key := range []string{waitChild, waitRoot} {
+		t.Run(map[string]string{waitChild: "child", waitRoot: "root"}[key], func(t *testing.T) {
+			t.Parallel()
+			merge := map[string]string{waitChild: waitChildMerge, waitRoot: waitRootMerge}[key]
+			rig := newWaitRig(t, "")
+			startedChange(t, rig, key)
+			first := rig.keepWrite(key)
+			rig.ranOut(key, string(record.OutboxKindDispatchStatus))
+			rig.readAt(key, changeGeneration, answerOf(key, nil, passing("c-after", merge)))
+			rig.stands(key, phase.Verifying, "testing")
+			rig.readAt(key, changeGeneration, answerOf(key, nil, failingAt("c-after", merge, "result-2")))
+			rig.started(key, changeGeneration+1, 2)
+			second := rig.keepWrite(key)
+			rig.ranOut(key, string(record.OutboxKindDispatchStatus))
+			firstStep(t, rig.pool, rig.engine, key)
+			rig.stands(key, phase.Planning, "in_progress")
+			before := rig.standing(key)
+
+			early := rig.markedEvent(key, first, rig.issue(key).LastDispatchSeq+1)
+			rig.fact(early)
+			rig.movedNothing(key, before, early)
+
+			own := rig.markedEvent(key, second, early.Seq+1)
+			rig.fact(own)
+			rig.movedNothing(key, before, own)
+
+			rig.readAt(key, changeGeneration+1, answerOf(key, nil, passing("c-after", merge)))
+			rig.stands(key, phase.Verifying, "testing")
+			if got := rig.issue(key); got.Generation != changeGeneration+1 || got.NextChange != 0 {
+				t.Fatalf("%s after the read stands at generation %d with change %d open, want its change %d ended", key, got.Generation,
+					got.NextChange, changeGeneration+1)
+			}
+			if ended := rig.stored(key).Ended; ended == nil || ended.Generation != changeGeneration+1 || ended.PullRequest != 0 {
+				t.Fatalf("the stored wait's end = %+v, want change %d ended with no pull request", ended, changeGeneration+1)
+			}
+		})
+	}
+}
+
+func promotedChild(t *testing.T, rig *waitRig) string {
+	t.Helper()
+	startedChange(t, rig, waitChild)
+	write := rig.keepWrite(waitChild)
+	firstStep(t, rig.pool, rig.engine, waitChild)
+	rig.stands(waitChild, phase.Planning, "in_progress")
+	return write
+}
+
+func (r *waitRig) handOverFence(stale bool) record.Handover {
+	r.t.Helper()
+	fence := record.Handover{Issue: waitChild, Tree: waitRoot, Generation: waitGeneration}
+	root := r.issue(waitRoot)
+	if stale {
+		root.Generation, root.TreeGeneration, root.LingerUntil = waitGeneration+1, waitGeneration+1, nil
+		root.Phase, root.Status, root.DispatchStatus = phase.Admitted, "todo", "todo"
+		seedAt(r.t, r.pool, root, phase.Admitted)
+	} else {
+		until := r.now
+		root.Phase, root.Status, root.DispatchStatus, root.LingerUntil = phase.Done, record.DoneStatus, record.DoneStatus, &until
+		seedIssue(r.t, r.pool, root)
+	}
+	applyInTx(r.t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.engine.store.PutHandover(ctx, tx, fence); err != nil {
+			return err
+		}
+		if stale {
+			if err := r.engine.store.CancelTreeHandovers(ctx, tx, waitRoot, waitGeneration); err != nil {
+				return err
+			}
+			fence.Cancelled = true
+		}
+		return r.engine.enqueue(ctx, tx, waitChild, record.HandOverStatusWrite("todo", "in_progress", waitRoot, waitGeneration))
+	})
+	if root := r.issue(waitRoot); root.LingersAt(waitGeneration) == stale {
+		r.t.Fatalf("%s lingers at generation %d = %t, want %t: the fence's own premise", waitRoot, waitGeneration, root.LingersAt(waitGeneration), !stale)
+	}
+	return fence
+}
+
+func (r *waitRig) fenceStands(want record.Handover) {
+	r.t.Helper()
+	var got *record.Handover
+	seedRecord(r.t, r.pool, func(tx pgx.Tx) error {
+		var err error
+		got, err = r.engine.store.Handover(r.t.Context(), tx, waitChild)
+		return err
+	})
+	if got == nil || *got != want {
+		r.t.Fatalf("the hand-over fence of %s = %+v, want it standing, %+v", waitChild, got, want)
+	}
+	if reasserts := r.reasserts(waitChild); reasserts != 0 {
+		r.t.Fatalf("%s's re-assert rows = %d, want none", waitChild, reasserts)
+	}
+	if rows := r.rows(waitChild, string(record.OutboxKindDispatchStatus)); rows == 0 {
+		r.t.Fatalf("%s holds no status row, want the hand-over's still waiting", waitChild)
+	}
+}
+
+func (r *waitRig) reasserts(key string) int {
+	r.t.Helper()
+	var count int
+	if err := r.pool.QueryRow(r.t.Context(), `select count(*) from outbox where issue = $1 and kind = 'dispatch_status' and payload->>'kind' = $2`,
+		key, string(record.ReassertStatusRow)).Scan(&count); err != nil {
+		r.t.Fatalf("count %s's re-assert rows: %v", key, err)
+	}
+	return count
+}
+
+func TestTheMarkedEventLeavesAWaitingHandOver(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		stale bool
+	}{
+		{name: "valid fence"},
+		{name: "stale fence", stale: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			write := promotedChild(t, rig)
+			fence := rig.handOverFence(tc.stale)
+			before := rig.standing(waitChild)
+
+			event := rig.markedEvent(waitChild, write, rig.issue(waitChild).LastDispatchSeq+1)
+			event.HandedOver = true
+			rig.fact(event)
+
+			rig.movedNothing(waitChild, before, event)
+			rig.fenceStands(fence)
+		})
+	}
+}
+
+func TestARedeliveredMarkedEventMovesNothing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		swept bool
+	}{
+		{name: "identity matched"},
+		{name: "identity swept", swept: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			write := promotedChild(t, rig)
+			event := rig.markedEvent(waitChild, write, rig.issue(waitChild).LastDispatchSeq+1)
+			event.HandedOver = true
+			rig.fact(event)
+			if tc.swept {
+				rig.ranOut(waitChild, string(record.OutboxKindDispatchStatus))
+				applyInTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+					swept, err := rig.engine.store.SweepStatusWrites(ctx, tx, "LEGION")
+					if err == nil && swept != 1 {
+						t.Errorf("the sweep retired %d identities, want the child's one", swept)
+					}
+					return err
+				})
+				if got := rig.matchedAt(write); got != -1 {
+					t.Fatalf("the identity %s after the sweep is matched at %d, want it retired", write, got)
+				}
+			}
+			fence := rig.handOverFence(true)
+			recorded := rig.issue(waitChild)
+			before := rig.standing(waitChild)
+
+			rig.fact(event)
+
+			if after := rig.issue(waitChild); !reflect.DeepEqual(withoutMovedAt(after), withoutMovedAt(recorded)) {
+				t.Fatalf("%s after the delivery again = %+v, want it as it stood, %+v", waitChild, after, recorded)
+			}
+			if after := rig.standing(waitChild); !reflect.DeepEqual(after, before) {
+				t.Fatalf("%s after the delivery again = %+v, want it as it stood, %+v", waitChild, after, before)
+			}
+			rig.fenceStands(fence)
+			if want := map[bool]int64{false: event.Seq, true: -1}[tc.swept]; rig.matchedAt(write) != want {
+				t.Fatalf("the identity %s after the delivery again is matched at %d, want %d", write, rig.matchedAt(write), want)
+			}
+		})
+	}
+}
+
+func withoutMovedAt(issue record.Issue) record.Issue {
+	issue.MovedAt = time.Time{}
+	return issue
+}
+
+func TestALaterEditThatStillShowsTodoIsAnEditAfterTheMarkedEvent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		edit func(event intake.DispatchIssue) intake.DispatchIssue
+		took func(issue record.Issue) bool
+	}{
+		{name: "rank", edit: func(e intake.DispatchIssue) intake.DispatchIssue { e.Rank, e.PersonActor = "W", "a-person"; return e },
+			took: func(issue record.Issue) bool { return issue.Rank == "W" }},
+		{name: "label", edit: func(e intake.DispatchIssue) intake.DispatchIssue {
+			e.HandedOver, e.PersonActor = true, "a-person"
+			return e
+		},
+			took: func(issue record.Issue) bool { return issue.HandedOver }},
+		{name: "claim", edit: func(e intake.DispatchIssue) intake.DispatchIssue {
+			e.ClaimedBy, e.ActorSession = "ses-elsewhere", "ses-elsewhere"
+			return e
+		}, took: func(record.Issue) bool { return true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			write := promotedChild(t, rig)
+			before := rig.standing(waitChild)
+			event := rig.markedEvent(waitChild, write, rig.issue(waitChild).LastDispatchSeq+1)
+			rig.fact(event)
+			rig.movedNothing(waitChild, before, event)
+
+			edit := event
+			edit.WriteID, edit.DaemonActor, edit.Seq = "", false, event.Seq+1
+			edit = tc.edit(edit)
+			rig.fact(edit)
+
+			if after := rig.standing(waitChild); !reflect.DeepEqual(after, before) {
+				t.Fatalf("%s after the %s edit = %+v, want it as it stood, %+v", waitChild, tc.name, after, before)
+			}
+			got := rig.issue(waitChild)
+			if got.DispatchStatus != "todo" || got.LastDispatchSeq != edit.Seq || !tc.took(got) {
+				t.Fatalf("%s after the %s edit records Dispatch's %s at sequence %d (%+v), want the edit taken at %d with todo kept",
+					waitChild, tc.name, got.DispatchStatus, got.LastDispatchSeq, got, edit.Seq)
+			}
+		})
+	}
+}
+
+func TestAMarkedEventTheDaemonKeepsNoIdentityForTakesMainsPath(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	var logged bytes.Buffer
+	rig.engine.log = slog.New(slog.NewJSONHandler(&logged, nil))
+	startedChange(t, rig, waitChild)
+	firstStep(t, rig.pool, rig.engine, waitChild)
+	rig.stands(waitChild, phase.Planning, "in_progress")
+	lost := uuid.NewString()
+	before := rig.issue(waitChild)
+	told := noticesOfKind(t, rig.pool, waitChild, "child-status")
+	queued := statusWrites(t, rig.pool, waitChild)
+
+	event := rig.markedEvent(waitChild, lost, before.LastDispatchSeq+1)
+	rig.fact(event)
+
+	got := rig.issue(waitChild)
+	if got.Generation != changeGeneration || got.NextChange != changeGeneration || got.NextChanges != before.NextChanges || got.Phase != phase.Planning ||
+		got.Status != "in_progress" || got.DispatchStatus != "todo" || got.LastDispatchSeq != event.Seq ||
+		got.ReadmittedGeneration != before.ReadmittedGeneration || got.ReadmittedSeq != before.ReadmittedSeq {
+		t.Fatalf("%s after the unmatched event = %+v, want the guard's kept change: change %d in planning with in_progress, Dispatch's todo at %d, "+
+			"its re-admission as it stood (%d at %d)", waitChild, got, changeGeneration, event.Seq, before.ReadmittedGeneration, before.ReadmittedSeq)
+	}
+	if notices := noticesOfKind(t, rig.pool, waitChild, "child-status"); !reflect.DeepEqual(notices, told) {
+		t.Fatalf("the child-status notices of %s = %+v, want the start's alone, %+v: nothing re-entered", waitChild, notices, told)
+	}
+	want := append(queued, record.ReassertStatusWrite("in_progress", "todo", event.Seq))
+	if writes := statusWrites(t, rig.pool, waitChild); !reflect.DeepEqual(writes, want) {
+		t.Fatalf("the status writes of %s = %+v, want those before the event and the guard's one write of in_progress back over the todo, %+v",
+			waitChild, writes, want)
+	}
+	warned := logLines(t, &logged, slog.LevelWarn, "keeps no identity")
+	if len(warned) != 1 || warned[0]["issue"] != waitChild || warned[0]["write"] != lost || warned[0]["seq"] != float64(event.Seq) {
+		t.Fatalf("the Warn lines of the unmatched event = %+v, want one naming %s, the write %s and sequence %d:\n%s", warned, waitChild, lost,
+			event.Seq, logged.String())
+	}
+}
+
+func TestTheMarkedEventAsksTheVerifyingParentToReadAsMainsEchoDoes(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	rig.seedRoot(phase.Merging, "retro")
+	rig.mergeRoot()
+	rig.stands(waitRoot, phase.Verifying, "testing")
+	rig.seedChild(waitChild, phase.Merging, "retro")
+	rig.mergeChild()
+	rig.read(waitChild, answerOf(waitChild, nil, failing("c-after", waitChildMerge)))
+	rig.started(waitChild, changeGeneration, 1)
+	write := rig.keepWrite(waitChild)
+	rig.ranOut(waitRoot, string(record.OutboxKindCloseRead))
+	before := rig.standing(waitChild)
+
+	event := rig.markedEvent(waitChild, write, rig.issue(waitChild).LastDispatchSeq+1)
+	rig.fact(event)
+
+	rig.movedNothing(waitChild, before, event)
+	if got := rig.rows(waitRoot, string(record.OutboxKindCloseRead)); got != 1 {
+		t.Fatalf("%s's close_read rows after its child's event = %d, want one: the root in verifying reads its children again", waitRoot, got)
+	}
+}
+
+func TestTheSweepRetiresOnlyIdentitiesTheRecordPassedWhoseRowIsGone(t *testing.T) {
+	t.Parallel()
+	const passed, running, notPassed, other = "LEGION-301", "LEGION-302", "LEGION-303", "ACME-304"
+	for _, tc := range []struct {
+		trigger string
+		fact    intake.Fact
+	}{
+		{trigger: "boot", fact: intake.DaemonBooted{Boot: 1}},
+		{trigger: "tick", fact: intake.ControllerTick{}},
+	} {
+		t.Run(tc.trigger, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			var logged bytes.Buffer
+			rig.engine.log = slog.New(slog.NewJSONHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			ids := map[string]string{}
+			for _, key := range []string{passed, running, notPassed, other} {
+				project := "LEGION"
+				if key == other {
+					project = "ACME"
+				}
+				seedIssue(t, rig.pool, record.Issue{Key: key, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: key, Project: project,
+					Title: key, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 5})
+				row := int64(900000 + len(ids))
+				if key == running {
+					applyInTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+						return rig.engine.enqueue(ctx, tx, key, record.NextChangeStatusWrite("todo", "testing"))
+					})
+					row = rig.newestNextChangeRow(key)
+				}
+				readSeq := int64(4)
+				if key == notPassed {
+					readSeq = 5
+				}
+				ids[key] = uuid.NewString()
+				if _, err := rig.pool.Exec(t.Context(), `insert into status_write_ids (write_id, issue, outbox_row, read_seq) values ($1, $2, $3, $4)`,
+					ids[key], key, row, readSeq); err != nil {
+					t.Fatalf("keep the identity of %s: %v", key, err)
+				}
+			}
+
+			rig.fact(tc.fact)
+
+			for key, id := range ids {
+				if kept := rig.matchedAt(id) != -1; kept != (key != passed) {
+					t.Errorf("the identity of %s kept = %t after the %s, want %t", key, kept, tc.trigger, key != passed)
+				}
+			}
+			swept := logLines(t, &logged, slog.LevelDebug, "retired the identities")
+			if len(swept) != 1 || swept[0]["trigger"] != tc.trigger || swept[0]["swept"] != float64(1) {
+				t.Fatalf("the sweep's Debug lines = %+v, want one at the %s naming one identity retired", swept, tc.trigger)
+			}
+		})
+	}
+}
+
+func (r *waitRig) matchedThenMovedOn() (string, intake.DispatchIssue) {
+	r.t.Helper()
+	write := promotedChild(r.t, r)
+	if seq := r.issue(waitChild).LastDispatchSeq; seq >= 20 {
+		r.t.Fatalf("%s records sequence %d before its change's own todo, want one below 20", waitChild, seq)
+	}
+	event := r.markedEvent(waitChild, write, 20)
+	event.HandedOver = true
+	r.fact(event)
+	if got := r.matchedAt(write); got != 20 {
+		r.t.Fatalf("the identity %s is matched at %d after its event, want 20", write, got)
+	}
+	edit := event
+	edit.WriteID, edit.WriteSeq, edit.DaemonActor, edit.Seq, edit.Rank, edit.PersonActor = "", 0, false, 40, "W", "a-person"
+	r.fact(edit)
+	if got := r.issue(waitChild); got.LastDispatchSeq != 40 || got.Rank != "W" {
+		r.t.Fatalf("%s after the person's re-rank records rank %s at sequence %d, want W at 40", waitChild, got.Rank, got.LastDispatchSeq)
+	}
+	return write, event
+}
+
+func logLines(t *testing.T, logged *bytes.Buffer, level slog.Level, text string) []map[string]any {
+	t.Helper()
+	var lines []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("decode the log line %q: %v", line, err)
+		}
+		if entry["level"] == level.String() && strings.Contains(entry["msg"].(string), text) {
+			lines = append(lines, entry)
+		}
+	}
+	return lines
+}
+
+func copiedWarned(t *testing.T, logged *bytes.Buffer, write string, seq int64) {
+	t.Helper()
+	lines := logLines(t, logged, slog.LevelWarn, "is not that write's matched event")
+	if len(lines) != 1 || lines[0]["issue"] != waitChild || lines[0]["write"] != write || lines[0]["matched_seq"] != float64(20) ||
+		lines[0]["write_seq"] != float64(seq) || lines[0]["seq"] != float64(seq) {
+		t.Fatalf("the Warn lines of the copy = %+v, want one naming %s, the write %s matched at 20, and the copy's write_seq and seq %d:\n%s",
+			lines, waitChild, write, seq, logged.String())
+	}
+}
+
+func TestTheRedeliveredMarkedEventAfterTheRecordMovedOnMovesNothing(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	write, event := rig.matchedThenMovedOn()
+	fence := rig.handOverFence(true)
+	recorded, before := rig.issue(waitChild), rig.standing(waitChild)
+
+	rig.fact(event)
+
+	if after := rig.issue(waitChild); !reflect.DeepEqual(withoutMovedAt(after), withoutMovedAt(recorded)) {
+		t.Fatalf("%s after the delivery again = %+v, want it as it stood, %+v", waitChild, after, recorded)
+	}
+	if after := rig.standing(waitChild); !reflect.DeepEqual(after, before) {
+		t.Fatalf("%s after the delivery again = %+v, want it as it stood, %+v", waitChild, after, before)
+	}
+	rig.fenceStands(fence)
+	if got := rig.matchedAt(write); got != 20 {
+		t.Fatalf("the identity %s after the delivery again is matched at %d, want 20", write, got)
+	}
+}
+
+func TestACopiedMatchedUUIDBelowTheRecordMeetsTheStaleHandOverFence(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	var logged bytes.Buffer
+	rig.engine.log = slog.New(slog.NewJSONHandler(&logged, nil))
+	write, event := rig.matchedThenMovedOn()
+	rig.handOverFence(true)
+	recorded := rig.issue(waitChild)
+	copied := event
+	copied.Seq, copied.WriteSeq = 30, 30
+
+	rig.fact(copied)
+
+	var fence *record.Handover
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		var err error
+		fence, err = rig.engine.store.Handover(t.Context(), tx, waitChild)
+		return err
+	})
+	if fence != nil {
+		t.Fatalf("the hand-over fence of %s after the copy = %+v, want it deleted by main's rejectStaleHandover", waitChild, fence)
+	}
+	if reasserts := rig.reasserts(waitChild); reasserts != 1 {
+		t.Fatalf("%s's re-assert rows after the copy = %d, want main's one", waitChild, reasserts)
+	}
+	if after := rig.issue(waitChild); !reflect.DeepEqual(withoutMovedAt(after), withoutMovedAt(recorded)) {
+		t.Fatalf("%s after the copy = %+v, want what the record took at 40, %+v", waitChild, after, recorded)
+	}
+	if got := rig.matchedAt(write); got != 20 {
+		t.Fatalf("the identity %s after the copy is matched at %d, want 20", write, got)
+	}
+	copiedWarned(t, &logged, write, 30)
+}
+
+type doneOutcome struct {
+	issue  record.Issue
+	queued []string
+}
+
+func (r *waitRig) doneAfterMatch(copies bool) (string, doneOutcome) {
+	r.t.Helper()
+	write := promotedChild(r.t, r)
+	event := r.markedEvent(waitChild, write, 20)
+	r.fact(event)
+	if got := r.matchedAt(write); got != 20 {
+		r.t.Fatalf("the identity %s is matched at %d after its event, want 20", write, got)
+	}
+	var mark int64
+	if err := r.pool.QueryRow(r.t.Context(), `select coalesce(max(id), 0) from outbox`).Scan(&mark); err != nil {
+		r.t.Fatalf("read the newest outbox row: %v", err)
+	}
+	done := event
+	done.Seq, done.Type, done.Status, done.DaemonActor, done.PersonActor = 30, "issue.closed", record.DoneStatus, false, "a-person"
+	done.WriteID, done.WriteSeq = "", 0
+	if copies {
+		done.WriteID, done.WriteSeq = write, 30
+	}
+	r.fact(done)
+	rows, err := r.pool.Query(r.t.Context(), `select issue, kind, payload from outbox where id > $1 order by id`, mark)
+	if err != nil {
+		r.t.Fatalf("read the outbox after row %d: %v", mark, err)
+	}
+	defer rows.Close()
+	outcome := doneOutcome{issue: withoutMovedAt(r.issue(waitChild)), queued: []string{}}
+	for rows.Next() {
+		var issue, kind string
+		var payload []byte
+		if err := rows.Scan(&issue, &kind, &payload); err != nil {
+			r.t.Fatalf("scan an outbox row: %v", err)
+		}
+		outcome.queued = append(outcome.queued, issue+" "+kind+" "+string(payload))
+	}
+	if err := rows.Err(); err != nil {
+		r.t.Fatalf("read the outbox after row %d: %v", mark, err)
+	}
+	return write, outcome
+}
+
+func TestALaterWriteThatCopiesAMatchedUUIDActsAsOnMain(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	var logged bytes.Buffer
+	rig.engine.log = slog.New(slog.NewJSONHandler(&logged, nil))
+	write, got := rig.doneAfterMatch(true)
+	_, want := newWaitRig(t, "").doneAfterMatch(false)
+
+	if got.issue.Phase != phase.Done || len(got.queued) == 0 {
+		t.Fatalf("%s after the copy stands in %s with %d rows queued, want it out of the workflow at done, its leave's rows queued", waitChild,
+			got.issue.Phase, len(got.queued))
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("%s after the done that copies the UUID = %+v\nwant main's, the same done with no write id: %+v", waitChild, got, want)
+	}
+	if matched := rig.matchedAt(write); matched != 20 {
+		t.Fatalf("the identity %s after the copy is matched at %d, want 20", write, matched)
+	}
+	copiedWarned(t, &logged, write, 30)
+}
+
+func TestAMarkedNextChangeWriteKeepsTheLinksItsFreshObservationShows(t *testing.T) {
+	t.Parallel()
+	marked := func(rig *waitRig, write string, seq int64) intake.DispatchIssue {
+		event := rig.markedEvent(waitChild, write, seq)
+		event.Links, event.LinksKnown = []intake.PullRequestLink{deployLink}, true
+		return event
+	}
+	linksTaken := func(t *testing.T, rig *waitRig, after string) {
+		t.Helper()
+		if links := storedLinks(t, rig.pool, waitChild); len(links) != 1 || links[0].Repo != deployLink.Repo || links[0].Number != deployLink.Number {
+			t.Fatalf("the links of %s after %s are %+v, want %s alone, as the marked event names them", waitChild, after, links, linkedPR)
+		}
+	}
+
+	t.Run("promoted into planning", func(t *testing.T) {
+		t.Parallel()
+		rig := newWaitRig(t, "")
+		write := promotedChild(t, rig)
+		before := rig.standing(waitChild)
+		shown := rig.issue(waitChild)
+		event := marked(rig, write, shown.LastDispatchSeq+3)
+		rig.fact(event)
+		rig.movedNothing(waitChild, before, event)
+		linksTaken(t, rig, "the marked event")
+
+		late := event
+		late.Seq, late.Status, late.WriteID, late.WriteSeq, late.DaemonActor, late.PersonActor = event.Seq-2, shown.DispatchStatus, "", 0, false, "a-person"
+		late.Links = nil
+		rig.fact(late)
+		rig.movedNothing(waitChild, before, event)
+		linksTaken(t, rig, "the person's late event")
+
+		rig.fact(linkRead(waitChild, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/kept"))
+		if pr := storedPullRequest(t, rig.pool, deployLink.Repo, deployLink.Number); pr == nil || pr.Issue != waitChild || !pr.Linked {
+			t.Fatalf("%s after the read of its link is %+v, want it recorded as %s's, linked", linkedPR, pr, waitChild)
+		}
+		if set := pullRequestSetOf(t, rig.pool, waitChild); !slices.Contains(set, linkedPR) {
+			t.Fatalf("the set of %s after the read of its link is %v, want it to hold %s", waitChild, set, linkedPR)
+		}
+		if got := rig.issue(waitChild); got.Generation != before.generation || got.NextChange != before.nextChange || got.Phase != phase.Planning ||
+			got.Status != "in_progress" {
+			t.Fatalf("%s after the read of its link stands at generation %d (change %d) in %s with %s, want change %d in planning with in_progress",
+				waitChild, got.Generation, got.NextChange, got.Phase, got.Status, before.nextChange)
+		}
+	})
+
+	t.Run("in verifying after the change ended", func(t *testing.T) {
+		t.Parallel()
+		rig := newWaitRig(t, "")
+		startedChange(t, rig, waitChild)
+		write := rig.keepWrite(waitChild)
+		rig.readAt(waitChild, changeGeneration, answerOf(waitChild, nil, passing("c-after", waitChildMerge)))
+		rig.stands(waitChild, phase.Verifying, "testing")
+		before := rig.standing(waitChild)
+		entered := rig.stored(waitChild).Entered
+		event := marked(rig, write, rig.issue(waitChild).LastDispatchSeq+1)
+		rig.fact(event)
+
+		linksTaken(t, rig, "the marked event")
+		before.notices = rig.standing(waitChild).notices
+		rig.movedNothing(waitChild, before, event)
+		held := rig.stored(waitChild)
+		if !held.Entered.Equal(entered) || held.Closed != nil || len(held.PullRequests) != 1 || held.PullRequests[0].Repo != deployLink.Repo ||
+			held.PullRequests[0].Number != deployLink.Number || held.PullRequests[0].Hold != record.PullRequestHoldUnread {
+			t.Fatalf("%s's stored wait after the marked event = %+v, want its entry at %s kept and its close held by %s, its read owed", waitChild, held,
+				entered, linkedPR)
+		}
+
+		rig.readAt(waitChild, changeGeneration, answerOf(waitChild, nil, passing("c-after", waitChildMerge)))
+		rig.stands(waitChild, phase.Verifying, "testing")
+		if closed := rig.stored(waitChild).Closed; closed != nil {
+			t.Fatalf("%s closed at %s on a passing read while %s, which it links, is unread", waitChild, closed, linkedPR)
+		}
+	})
+}
+
+func TestATodoSourceRechecksTheCurrentCommittedClose(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		current func(*record.Issue)
+		source  func(*intake.TodoSource)
+		kept    bool
+	}{
+		{name: "a consumed source needs no retired identity", kept: true},
+		{name: "a source made current before application is consumed", current: func(issue *record.Issue) {
+			issue.LastDispatchSeq = 2
+		}, source: func(source *intake.TodoSource) { source.Change.Seq = 2 }, kept: true},
+		{name: "a fresh no-ID person's or route's todo holds", source: func(source *intake.TodoSource) { source.Change.Seq = 2 }},
+		{name: "a fresh daemon actor alone is not a witness", source: func(source *intake.TodoSource) {
+			source.Change.Seq, source.Change.DaemonActor = 2, true
+		}},
+		{name: "a fresh missing identity holds", source: func(source *intake.TodoSource) {
+			source.Change.Seq, source.Change.WriteID = 2, uuid.NewString()
+		}},
+		{name: "no change is inconclusive", source: func(source *intake.TodoSource) { source.Change = nil }},
+		{name: "sequence zero is never consumed", source: func(source *intake.TodoSource) { source.Change.Seq = 0 }},
+		{name: "a future source is not this reading's proof", source: func(source *intake.TodoSource) { source.Change.Seq = 4 }},
+		{name: "an edit is no actual change", source: func(source *intake.TodoSource) { source.Change.Changed = false }},
+		{name: "the current status reopened after preparation", current: func(issue *record.Issue) { issue.Status = "in_progress" }},
+		{name: "the current phase is no close", current: func(issue *record.Issue) { issue.Phase = phase.Verifying }},
+		{name: "the child now runs as its own root", current: func(issue *record.Issue) { issue.Tree = issue.Key }},
+		{name: "the child was handed over", current: func(issue *record.Issue) { issue.HandedOverFrom = waitRoot }},
+		{name: "the record already passed this whole reading", current: func(issue *record.Issue) { issue.LastDispatchSeq = 4 }},
+		{name: "link coverage prepared past the deciding record is inconclusive", source: func(source *intake.TodoSource) { source.LinksAfter = 2 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newWaitRig(t, "")
+			startedChange(t, rig, waitChild)
+			rig.readAt(waitChild, changeGeneration, answerOf(waitChild, nil, passing("c-after", waitChildMerge)))
+			rig.readAt(waitChild, changeGeneration, answerOf(waitChild, nil, passing("c-after", waitChildMerge)))
+			closedOnChecks(t, rig, waitChild)
+			current := rig.issue(waitChild)
+			source := intake.TodoSource{Reading: intake.DispatchIssue{Key: waitChild, Seq: 3, Status: "todo",
+				Title: "the actual reading's title", Rank: "new-rank", Parent: waitRoot, Priority: record.P2,
+				Resolved: record.Resolved{Known: true, Priority: record.P2, From: waitChild}},
+				LinksAfter: current.LastDispatchSeq, Change: &intake.StatusChange{Seq: 1, Changed: true}}
+			if tc.current != nil {
+				tc.current(&current)
+				seedAt(t, rig.pool, current, current.Phase)
+			}
+			if tc.source != nil {
+				tc.source(&source)
+			}
+			before := rig.standing(waitChild)
+			factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+				return rig.engine.keepStaleTodo(ctx, tx, []intake.IssueStatus{{Key: waitChild, Status: "todo", Seq: 3, Source: &source}})
+			})
+			after := rig.issue(waitChild)
+			if after.Generation != current.Generation || after.Phase != current.Phase || after.Status != current.Status || after.NextChange != current.NextChange {
+				t.Fatalf("a mirror-only todo gained workflow authority: before %+v, after %+v", current, after)
+			}
+			if tc.kept {
+				if after.LastDispatchSeq != 3 || after.DispatchStatus != "todo" || after.Title != source.Reading.Title ||
+					after.Rank != source.Reading.Rank || after.Priority != record.P2 || after.Resolved != source.Reading.Resolved {
+					t.Fatalf("the consumed source lost the committed decision or full observation: %+v", after)
+				}
+			} else if after.LastDispatchSeq != current.LastDispatchSeq || after.DispatchStatus != current.DispatchStatus || after.Title != current.Title {
+				t.Fatalf("a failed todo witness advanced an observation: before %+v, after %+v", current, after)
+			}
+			if got := rig.standing(waitChild); !reflect.DeepEqual(got, before) {
+				t.Fatalf("the todo reading moved standing or queued an effect: got %+v, want %+v", got, before)
+			}
+		})
+	}
+}

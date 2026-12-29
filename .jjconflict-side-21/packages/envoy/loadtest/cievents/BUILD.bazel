@@ -1,0 +1,9 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+filegroup(
+    name = "rates",
+    srcs = ["rates-e1-intake.json"],
+    visibility = ["//packages/envoy/loadtest/cmd/ci-webhook-replay:__pkg__"],
+)
+
+all_files()

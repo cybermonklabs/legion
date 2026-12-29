@@ -1,0 +1,114 @@
+{
+  "amd64": [
+    {
+      "name": "wget",
+      "version": "1.21.4-1ubuntu4.6",
+      "urls": [
+        "https://archive.ubuntu.com/ubuntu/pool/main/w/wget/wget_1.21.4-1ubuntu4.6_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/wget_1.21.4-1ubuntu4.6_amd64.deb"
+      ],
+      "sha256": "2789f3ed752ecb402b9318b3e94799d87324678b6877ffb8c6d6f098c1fd1694"
+    },
+    {
+      "name": "libpsl5t64",
+      "version": "0.21.2-1.1build1",
+      "urls": [
+        "https://archive.ubuntu.com/ubuntu/pool/main/libp/libpsl/libpsl5t64_0.21.2-1.1build1_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libpsl5t64_0.21.2-1.1build1_amd64.deb"
+      ],
+      "sha256": "a6c85d1303ae90b6a3209d73c4f047f82c27cdc963c48adfd95dd7abca64f039"
+    },
+    {
+      "name": "libidn2-0",
+      "version": "2.3.7-2build1.1",
+      "urls": [
+        "https://archive.ubuntu.com/ubuntu/pool/main/libi/libidn2/libidn2-0_2.3.7-2build1.1_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libidn2-0_2.3.7-2build1.1_amd64.deb"
+      ],
+      "sha256": "46bfd10df095a23b65f58115de47a547c9a2d14627749bd0423ae78c14be77d3"
+    },
+    {
+      "name": "libunistring5",
+      "version": "1.1-2build1.1",
+      "urls": [
+        "https://archive.ubuntu.com/ubuntu/pool/main/libu/libunistring/libunistring5_1.1-2build1.1_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libunistring5_1.1-2build1.1_amd64.deb"
+      ],
+      "sha256": "203d7657b5f54633fba1a9c9b784d556ef83c9f6787b3185ba55a88e07b865a3"
+    },
+    {
+      "name": "libpcre2-8-0",
+      "version": "10.42-4ubuntu2.2",
+      "urls": [
+        "https://archive.ubuntu.com/ubuntu/pool/main/p/pcre2/libpcre2-8-0_10.42-4ubuntu2.2_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libpcre2-8-0_10.42-4ubuntu2.2_amd64.deb"
+      ],
+      "sha256": "f41da7cb7e979d6b037ea92650c72ec8ec532ec3c93aa8d5b997207de56695ea"
+    },
+    {
+      "name": "libssl3t64",
+      "version": "3.0.13-0ubuntu3.18",
+      "urls": [
+        "https://archive.ubuntu.com/ubuntu/pool/main/o/openssl/libssl3t64_3.0.13-0ubuntu3.18_amd64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libssl3t64_3.0.13-0ubuntu3.18_amd64.deb"
+      ],
+      "sha256": "c2c941886904b537c1ce781eb0f6a4ff212c57daa699a1c721863693422049b9"
+    }
+  ],
+  "arm64": [
+    {
+      "name": "wget",
+      "version": "1.21.4-1ubuntu4.6",
+      "urls": [
+        "https://ports.ubuntu.com/ubuntu-ports/pool/main/w/wget/wget_1.21.4-1ubuntu4.6_arm64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/wget_1.21.4-1ubuntu4.6_arm64.deb"
+      ],
+      "sha256": "52ba509bb4823a335bd541a06198d56e631ea9d8c648542732080048bf06d345"
+    },
+    {
+      "name": "libpsl5t64",
+      "version": "0.21.2-1.1build1",
+      "urls": [
+        "https://ports.ubuntu.com/ubuntu-ports/pool/main/libp/libpsl/libpsl5t64_0.21.2-1.1build1_arm64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libpsl5t64_0.21.2-1.1build1_arm64.deb"
+      ],
+      "sha256": "886d485c74567b855bcd19b6f353a769a08b58c111b2d8275a908a469c15d4bf"
+    },
+    {
+      "name": "libidn2-0",
+      "version": "2.3.7-2build1.1",
+      "urls": [
+        "https://ports.ubuntu.com/ubuntu-ports/pool/main/libi/libidn2/libidn2-0_2.3.7-2build1.1_arm64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libidn2-0_2.3.7-2build1.1_arm64.deb"
+      ],
+      "sha256": "5d21e1ff26d44b762efc8f94df2e1e1944c1d288a29059b3cf5e76e3bfdf2968"
+    },
+    {
+      "name": "libunistring5",
+      "version": "1.1-2build1.1",
+      "urls": [
+        "https://ports.ubuntu.com/ubuntu-ports/pool/main/libu/libunistring/libunistring5_1.1-2build1.1_arm64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libunistring5_1.1-2build1.1_arm64.deb"
+      ],
+      "sha256": "faa0cea6bf19c57cace839f7184c070f2f0f4efc41258b39625b0ed988f68100"
+    },
+    {
+      "name": "libpcre2-8-0",
+      "version": "10.42-4ubuntu2.2",
+      "urls": [
+        "https://ports.ubuntu.com/ubuntu-ports/pool/main/p/pcre2/libpcre2-8-0_10.42-4ubuntu2.2_arm64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libpcre2-8-0_10.42-4ubuntu2.2_arm64.deb"
+      ],
+      "sha256": "3209171ab2f528843351af0cb51fced4eab5b5f3456f3f2b025c40bec70bf7a0"
+    },
+    {
+      "name": "libssl3t64",
+      "version": "3.0.13-0ubuntu3.18",
+      "urls": [
+        "https://ports.ubuntu.com/ubuntu-ports/pool/main/o/openssl/libssl3t64_3.0.13-0ubuntu3.18_arm64.deb",
+        "https://launchpad.net/ubuntu/+archive/primary/+files/libssl3t64_3.0.13-0ubuntu3.18_arm64.deb"
+      ],
+      "sha256": "c32cf1b23fd72bce119ddd73f742cbc988fab9cb72d183b6838f53e022eb0e61"
+    }
+  ]
+}

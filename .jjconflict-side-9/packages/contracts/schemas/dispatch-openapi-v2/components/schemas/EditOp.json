@@ -1,0 +1,43 @@
+{
+  "properties": {
+    "after": {
+      "type": "string"
+    },
+    "attributes": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "before": {
+      "type": "string"
+    },
+    "block": {
+      "type": "string"
+    },
+    "find": {
+      "type": "string"
+    },
+    "index": {},
+    "into": {
+      "type": "string"
+    },
+    "markdown": {
+      "type": "string"
+    },
+    "occurrence": {
+      "type": "integer"
+    },
+    "op": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string"
+    },
+    "with": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "op"
+  ],
+  "type": "object"
+}

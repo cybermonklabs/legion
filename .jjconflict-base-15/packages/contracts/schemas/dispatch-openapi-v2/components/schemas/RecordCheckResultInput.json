@@ -1,0 +1,62 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "check": {
+      "type": "string"
+    },
+    "commit": {
+      "type": "string"
+    },
+    "excluded": {
+      "type": "integer"
+    },
+    "failed": {
+      "type": "integer"
+    },
+    "negative_control": {
+      "type": "string"
+    },
+    "observed": {
+      "type": "string"
+    },
+    "role": {
+      "type": "string"
+    },
+    "run": {
+      "type": "string"
+    },
+    "screenshots": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "skipped": {
+      "type": "integer"
+    },
+    "surface": {
+      "type": "string"
+    },
+    "verdict": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "check",
+    "commit",
+    "verdict"
+  ],
+  "type": "object"
+}

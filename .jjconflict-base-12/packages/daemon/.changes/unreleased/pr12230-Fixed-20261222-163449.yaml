@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  When a worker switches between Oh My Pi and Claude Code, or a Claude Code worker changes roles, Legion starts a fresh session instead of resuming the incompatible transcript. It leaves the old transcript in place and sends one session-forgotten notice to the issue's architect.
+time: 2026-12-22T16:34:49Z
+custom:
+  Issue: pr12230

@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  The Dispatch measurements that read a seeded database or a server of their own are `bazel run` entries, not test
+  targets: `//packages/envoy/internal/dispatch/refs:refs_measurements`,
+  `//packages/envoy/internal/dispatch/sessionanswers:sessionanswers_measurements` and
+  `//packages/envoy/internal/dispatch/embedqueue:embedqueue_measurements` replace the `manual` test targets
+  `refs_measurements_test`, `sessionanswers_measurements_test` and `embedqueue_measurements_test` and take their
+  database or server from the shell's environment, while `refs_test`, `sessionanswers_test` and `embedqueue_test`
+  leave those tests out.
+  The statement timing and event insert cost measurements of `internal/dispatch/legion/metrics`
+  (`TestStatementTimings` and `TestEventInsertCost`), their target `metrics_measurements_test` and the test of their
+  buffer gate are removed, with what only they read in `benchtime`: `Runner.ReadBuffers`, and the top node's row count
+  and execution time in `PlanBuffers`.
+  The daemon Go Job reports an Envoy test that only a by-hand entry runs as not run by CI, with that entry as its
+  target, as it does for a test of a `ci-excluded` target, and a test of either kind that a step names and that skips
+  fails the step.
+time: 2026-12-28T01:38:34Z
+custom:
+  Issue: INFRA-8747

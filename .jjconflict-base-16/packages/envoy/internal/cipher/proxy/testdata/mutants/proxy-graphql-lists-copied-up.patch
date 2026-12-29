@@ -1,0 +1,101 @@
+# proxy-graphql-lists-copied-up: argument lists are read by a call per list that answers its nested
+# lists to the one around it, which copies them on, so nested lists cost the square of their depth.
+# must fail: TestGraphQLArgumentsReadNestedListsOnce
+# Applied with patch -p1 from a copy.
+
+diff --git a/packages/envoy/internal/cipher/proxy/github_account.go b/packages/envoy/internal/cipher/proxy/github_account.go
+index ae3add66b50..21c930b583b 100644
+--- a/packages/envoy/internal/cipher/proxy/github_account.go
++++ b/packages/envoy/internal/cipher/proxy/github_account.go
+@@ -640,61 +640,53 @@ func graphQLTokens(document string) []graphQLToken {
+ // it, which copied them on, took 6 s on a dev box for a body of 40,000 nested lists (80 KB,
+ // 2026-12-20), and grows as the square of the depth up to the mebibyte the proxy reads.
+ func graphQLArguments(tokens []graphQLToken) []map[string]string {
+-	type list struct {
+-		closing string
+-		fields  map[string]string
+-	}
++	// MUTANT: a call per list, which answers its nested lists to the one around it.
+ 	var lists []map[string]string
+-	var open []list
+ 	for i := 0; i < len(tokens); i++ {
+-		token := tokens[i]
+-		closing := ""
+-		if token.kind == 'p' {
+-			switch token.text {
+-			case "(":
+-				closing = ")"
+-			case "{":
+-				closing = "}"
+-			case "[":
+-				closing = "]"
+-			}
+-		}
+-		if len(open) == 0 {
+-			if token.kind == 'p' && token.text == "(" {
+-				lists = append(lists, map[string]string{})
+-				open = append(open, list{closing, lists[len(lists)-1]})
+-			}
+-			continue
+-		}
+-		top := open[len(open)-1]
+-		if token.kind == 'p' && token.text == top.closing {
+-			open = open[:len(open)-1]
+-			continue
++		if tokens[i].kind == 'p' && tokens[i].text == "(" {
++			var held []map[string]string
++			held, i = graphQLList(tokens, i)
++			lists = append(lists, held...)
+ 		}
++	}
++	return lists
++}
++
++// graphQLList reads the argument list or input object opening at tokens[open], an opening "(" or
++// "{", and answers its scalar fields and those of each object it holds, and the index of its
++// closing token.
++func graphQLList(tokens []graphQLToken, open int) ([]map[string]string, int) {
++	closing := map[string]string{"(": ")", "{": "}", "[": "]"}[tokens[open].text]
++	fields := map[string]string{}
++	lists := []map[string]string{fields}
++	i := open + 1
++	for i < len(tokens) && !(tokens[i].kind == 'p' && tokens[i].text == closing) {
++		token := tokens[i]
+ 		isArgument := token.kind == 'n' && i+2 < len(tokens) && tokens[i+1].kind == 'p' && tokens[i+1].text == ":" &&
+ 			!(tokens[i-1].kind == 'p' && tokens[i-1].text == "$")
+ 		if !isArgument {
+-			if closing != "" {
+-				lists = append(lists, map[string]string{})
+-				open = append(open, list{closing, lists[len(lists)-1]})
++			if token.kind == 'p' && (token.text == "(" || token.text == "{" || token.text == "[") {
++				var held []map[string]string
++				held, i = graphQLList(tokens, i)
++				lists = append(lists, held...)
+ 			}
++			i++
+ 			continue
+ 		}
+ 		value := tokens[i+2]
+ 		switch {
+ 		case value.kind == 's':
+-			if _, set := top.fields[token.text]; !set {
+-				top.fields[token.text] = "\"" + value.text
++			if _, set := fields[token.text]; !set {
++				fields[token.text] = "\"" + value.text
+ 			}
+ 		case value.kind == 'p' && value.text == "$" && i+3 < len(tokens) && tokens[i+3].kind == 'n':
+-			if _, set := top.fields[token.text]; !set {
+-				top.fields[token.text] = "$" + tokens[i+3].text
++			if _, set := fields[token.text]; !set {
++				fields[token.text] = "$" + tokens[i+3].text
+ 			}
+ 		}
+-		// The value is read next, as a list it may open.
+-		i++
++		i += 2
+ 	}
+-	return lists
++	return lists, i
+ }
+ 
+ // nodeIDNames is the repositories the node ids of a GraphQL request hold, by id and each once: in

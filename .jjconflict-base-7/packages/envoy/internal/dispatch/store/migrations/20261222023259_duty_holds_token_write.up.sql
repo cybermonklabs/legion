@@ -1,0 +1,31 @@
+-- token_write is the id of the write that last set a hold's token: the take's, or a SetToken's
+-- (duty.Hold.SetToken). A token write lands only while the row records the id of a write of its own
+-- hold that it expects, the last one it saw land or one that got no answer, so a statement the
+-- holder gave up on that the database runs after a later write or a later take finds another id
+-- and changes nothing, whatever token that later write recorded. A compare on the token's value
+-- alone would let such a statement in where the later write puts back the very token it expected,
+-- as a delivery intake's take-over can, and its late record of a deliver subject would then erase
+-- the start that take-over recorded. A row written before this column has none (null); a holder
+-- writes the token only of a row it took, and its take sets the column.
+--
+-- A nullable column with no default: adding it rewrites no row and holds ACCESS EXCLUSIVE on
+-- duty_holds only for the catalog write. While it waits for that lock, at most pgmigrate's
+-- LockTimeout on each attempt (the store tries again after a pause, within
+-- pgmigrate.LockTimeoutRetryBudget), later statements on duty_holds queue behind it, and a hold
+-- whose renewals that wait holds past its loss deadline, as the events outbox's can (a 6 s TTL, a
+-- 2 s margin), hands off to a standby, which loses no message. The release before this one names
+-- its columns in every statement on the table, so it neither reads nor writes token_write, which is
+-- what a rolling update requires of a migration (internal/dispatch/store/README.md, "Rolling
+-- releases"); a holder of that release and a holder of this one are different holders, which the
+-- holder guard keeps apart. During the rolling release that ships it, a holder still on the
+-- release before writes its token as before, guarded by the holder alone, so the fix holds once
+-- every process runs this release.
+--
+-- Rolling Dispatch back past it is an image rollback alone. By hand, with no process of a release
+-- that carries it serving, the column goes with
+--   alter table duty_holds drop column token_write;
+--   delete from schema_migrations where version = 20261222023259;
+-- after which a late token write of a hold can land on a later write of the same hold again. With
+-- the version row deleted, the next boot of a release that carries this migration adds the column
+-- again, empty.
+alter table duty_holds add column token_write uuid;

@@ -1,0 +1,14 @@
+# nats-hub-clickhouse-kind-unset: the hub builds a clickHouse user with kind "", as main does, so the held render refuses it and a layout step does not see it as a static reader.
+# package: ./infra/gcp/
+# must fail: TestTheHubSetsEachUsersKind
+--- a/packages/envoy/infra/gcp/natshub.go
++++ b/packages/envoy/infra/gcp/natshub.go
+@@ -595,7 +595,7 @@
+ 		builder("listenerMachineId", core.KindListenerHost, u.ListenerMachineID, u.ListenerMachineID != nil, nil),
+ 		builder("dispatchMachineId", core.KindDispatch, u.DispatchMachineID, u.DispatchMachineID != nil, core.DispatchReservedDurables()),
+ 		builder("daemon", core.KindDaemon, nil, u.Daemon, nil),
+-		builder("clickHouse", core.KindClickHouse, nil, u.ClickHouse, nil),
++		{input: "clickHouse", set: u.ClickHouse, grant: func(string) core.Permissions { return core.ClickHousePermissions() }},
+ 		{input: "permissions", kind: core.KindPermissions, set: u.Permissions != nil, grant: func(string) core.Permissions {
+ 			return core.Permissions{Publish: *u.Permissions.Publish.Core(), Subscribe: *u.Permissions.Subscribe.Core()}
+ 		}},

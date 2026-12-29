@@ -1,0 +1,20 @@
+# A long turn must still compact while its model call is open. Input 1
+# started the turn, and the reply at 3 held it, so the inputs that started the turn stop being
+# unanswered there. The window fills while call-3 is planned, and the compaction covers up to 14,
+# the whole exchange below the open call. A core that counts the starting inputs for the whole
+# turn skips this compaction, and the turn could never compact.
+input 1 wake
+turn_started 2 1
+reply 3 1 1 more none "call-1" executor
+tool_planned 4 "call-1"
+tool_started 5 "call-1"
+tool_result 6 "call-1" ok
+reply 7 1 2 more none "call-2" executor
+tool_planned 8 "call-2"
+tool_started 9 "call-2"
+tool_result 10 "call-2" ok
+reply 11 1 3 more none "call-3" executor
+tool_planned 12 "call-3"
+tool_started 13 "call-3"
+tool_result 14 "call-3" ok
+context_full "shake"

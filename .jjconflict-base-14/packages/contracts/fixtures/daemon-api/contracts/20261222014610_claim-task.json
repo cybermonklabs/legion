@@ -1,0 +1,42 @@
+{
+  "answers": [
+    {
+      "answer": "claim-task",
+      "change": "add",
+      "noBody": false,
+      "addKeyPaths": [
+        "deliveryId",
+        "task"
+      ]
+    }
+  ],
+  "routes": [
+    {
+      "route": "POST /legion/v1/claims/task",
+      "change": "add",
+      "addFieldPaths": [
+        "carried",
+        "claimToken",
+        "forget",
+        "secret",
+        "sessionId"
+      ]
+    },
+    {
+      "route": "POST /legion/v1/claims/turn-outcome",
+      "addFieldPaths": [
+        "carried"
+      ]
+    }
+  ],
+  "answerRows": [
+    {
+      "id": "claim-task",
+      "routes": [
+        "POST /legion/v1/claims/task"
+      ],
+      "noBody": false
+    }
+  ],
+  "enumeratedRows": []
+}

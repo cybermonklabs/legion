@@ -1,0 +1,35 @@
+<!--
+  What each server of a store of two replicas takes beside legion.xml, merged after it: the
+  deployment's shape, two servers and a Keeper of their own. The server embeds no Keeper and keeps
+  its replicated tables, its Replicated database and its access entities in the store's one Keeper,
+  which runs at keeper on the store's network and outlives a stop or a kill of either server. Each
+  server reads its name from LEGION_REPLICA, which the store image helper sets to its name on the
+  network and its host name: its replica macro, so the two are two replicas of one shard, and its
+  interserver host, the name the other replica fetches its parts from.
+
+  Logins and roles are kept in the Keeper (a <replicated> entry of <user_directories>), as
+  REFERENCE.md says a deployment keeps them, so a user made on one server is a user of both and
+  the reader logs in to whichever server it reaches; the administrator alone stays in users.xml.
+-->
+<clickhouse>
+    <keeper_server remove="1"/>
+    <zookeeper replace="1">
+        <node>
+            <host>keeper</host>
+            <port>9181</port>
+        </node>
+    </zookeeper>
+    <macros replace="1">
+        <shard>01</shard>
+        <replica from_env="LEGION_REPLICA"/>
+    </macros>
+    <interserver_http_host from_env="LEGION_REPLICA"/>
+    <user_directories replace="1">
+        <users_xml>
+            <path>users.xml</path>
+        </users_xml>
+        <replicated>
+            <zookeeper_path>/clickhouse/access/</zookeeper_path>
+        </replicated>
+    </user_directories>
+</clickhouse>

@@ -1,0 +1,50 @@
+-- 20261120222733_drop_block_refs_to.up.sql
+-- replaces: 20261120222733_drop_block_refs_to.up.sql sha256:7c07a67953717c3bfb41f56e20266f836218a49b77d28ac8dbda246ce54bba16
+-- replaces: 20261120222733_drop_block_refs_to.up.sql sha256:e549afe00bcdd8cd92a6ab6ebf591283ba7ca244c6bf2725048f5c535cbf9aa0
+-- replaces: 20261120222733_drop_block_refs_to.up.sql sha256:e5031b2f1854d9a610b2f1534336f195741333e4b30dca574acc8ee67c0d5644
+-- block_refs_to, `block_refs (to_kind, to_id)` (0121), was block_refs' index of targets until
+-- block_refs_to_source (20261120222732), `block_refs (to_kind, to_id, ((artifact_id)::text))`, took
+-- its place. Its whole key is the new index's first two columns, so every read it served reads
+-- through the new one, and it serves nothing now and is write cost on every block link Dispatch
+-- records.
+--
+-- Dropping it in the same release as the new index is safe while the release before this one
+-- still serves: that build reads block_refs by to_kind and to_id, which the new index's first two
+-- columns key as block_refs_to did. An index is not a shape the running code reads, so neither
+-- release loses an answer, only a plan choice.
+--
+-- `drop index` takes ACCESS EXCLUSIVE on block_refs for the instant it unlinks the index, inside
+-- the runner's transaction; it reads and rewrites no row. RESTRICT, the default, drops no dependent
+-- object, and the catalog unlink's work does not grow with the table.
+--
+-- ACCESS EXCLUSIVE waits for every reader, so this drop sets its own statement-local lock_timeout
+-- in the SQL below. pgmigrate.RetryLockTimeouts retries lock failures within the run's shared
+-- budget, with capped pauses and no migration lock held during them. The run's lock watch can
+-- cancel a reader-holding wait at the attempt's budget cut; internal/pgmigrate/doc.go owns that
+-- policy and its qualifications.
+-- The original override was chosen above the longest call measured on production on 2026-11-20,
+-- 22.3 s for refs.Edges' graph_edges read. A stopped caller can leave a statement running at
+-- PostgreSQL after Dispatch's shutdown. The drop waits only while a conflicting holder runs.
+--
+-- The bound has a cost. Under Recreate nothing serves while the drop waits. Where two builds
+-- serve at once, the drop's queued lock holds off the earlier build's reads and writes of
+-- block_refs during its waits, under the SQL's own bound and the run's selective lock watch. A fleet
+-- whose deploys run deploy/scripts/autodeploy.sh waits at most 60 s for the migration key
+-- (store.go's comment on migrationLockKey), which the boot holds while the drop waits, so a
+-- schema read of that deployer's that meets a drop waiting longer fails, and the deployer refuses
+-- to deploy. That deployer also gives a new image 90 s to answer /healthz, which the boot serves
+-- only once it has migrated, so a drop that waits out what the boot leaves of those 90 s has the
+-- deployer stop the image; the build before the drop has applied by then, so the deployer refuses
+-- to roll back, and recovery is forward. Lowering a per-wait bound does not eliminate retry
+-- time or that failed-roll cost. The original override was chosen for a one-pod Recreate rollout.
+--
+-- After this drop, `block_refs` keeps one index of targets, with the same target-and-source key
+-- shape as the indexes of `comment_block_refs`, `message_block_refs` and `ask_block_refs`. Where
+-- two builds serve, the preceding build holds off the earlier build's writes to `block_refs` for
+-- its scan; this drop holds back reads and writes as described above. Its `120s` applies to the
+-- drop statement after the runner's separate first lock, which is bounded by
+-- `pgmigrate.FirstLockTimeout` and does not block ordinary reads or writes.
+--
+-- Neither index operation refuses or rewrites a row.
+set local lock_timeout = '120s';
+drop index block_refs_to;

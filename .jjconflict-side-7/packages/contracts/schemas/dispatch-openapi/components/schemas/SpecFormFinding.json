@@ -1,0 +1,43 @@
+{
+  "properties": {
+    "artifact_id": {
+      "type": "string"
+    },
+    "detail": {
+      "type": "string"
+    },
+    "document": {
+      "type": "string"
+    },
+    "excerpt": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "node": {
+      "type": "string"
+    },
+    "rule": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer"
+    },
+    "where": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "document",
+    "artifact_id",
+    "version",
+    "node",
+    "kind",
+    "where",
+    "rule",
+    "detail",
+    "excerpt"
+  ],
+  "type": "object"
+}

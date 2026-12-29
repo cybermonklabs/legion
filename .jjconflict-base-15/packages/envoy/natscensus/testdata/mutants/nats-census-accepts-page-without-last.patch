@@ -1,0 +1,14 @@
+# nats-census-accepts-page-without-last: a page that does not hold the previous page's last connection is accepted.
+# package: ./natscensus/
+# must fail: TestAPageWithoutThePreviousLastConnectionRestartsThePass
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -296,7 +296,7 @@
+ 		if err != nil {
+ 			return nil, err
+ 		}
+-		if len(previous) > 0 {
++		if false {
+ 			last := previous[len(previous)-1].CID
+ 			if !slices.ContainsFunc(p.connections, func(c Connection) bool { return c.CID == last }) {
+ 				return nil, fmt.Errorf("%w: %q's page at %d does not hold connection %d, the last of the page before", errRestarted, server, offset, last)

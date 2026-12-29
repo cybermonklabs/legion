@@ -1,0 +1,27 @@
+# Two high-rate Dispatch polls at ten times production's mean rates:
+#   GET /api/v1/references/questions:          641.7/s (baseline 5,544,362/day; 10x mean)
+#   GET /api/v1/agents/{session_id}/answers:   374.1/s (baseline 3,232,221/day; 10x mean)
+#   total:                                    1015.8/s
+#
+# Question-map source split (assumption chosen toward the costly side, since the request log
+# records the path without the query string):
+#   70% kind=artifact (449.19/s): 60% on documents with blocks (269.514/s, split 300:60 across
+#       seeded specs with blocks and copy documents with copied_from tuples) and 40% plain docs (179.676/s)
+#   20% kind=comment  (128.34/s): across seeded reply chains of depths 1, 5 and 50
+#    5% kind=ask      (32.085/s): unanchored and spec-anchored asks
+#    5% kind=message  (32.085/s): issue messages
+#
+# Answers poll: ?max_chars=8000 with server-default since (now - 72h), 90% empty windows (336.69/s)
+# and 10% populated windows (37.41/s). No line sends If-None-Match.
+#
+# Format: <weight> <caller> <person|agent> GET <path template>
+
+224.595 browser person GET /api/v1/references/questions?kind=artifact&id={qmap_doc_blocks}
+44.919  browser person GET /api/v1/references/questions?kind=artifact&id={qmap_doc_copies}
+179.676 browser person GET /api/v1/references/questions?kind=artifact&id={qmap_doc_plain}
+128.34  browser person GET /api/v1/references/questions?kind=comment&id={qmap_comment}
+32.085  browser person GET /api/v1/references/questions?kind=ask&id={qmap_ask}
+32.085  browser person GET /api/v1/references/questions?kind=message&id={qmap_message}
+
+336.69  host    agent  GET /api/v1/agents/{answers_session_empty}/answers?max_chars=8000
+37.41   host    agent  GET /api/v1/agents/{answers_session_full}/answers?max_chars=8000

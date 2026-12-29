@@ -1,0 +1,11 @@
+{
+  "properties": {
+    "text_sha256": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "text_sha256"
+  ],
+  "type": "object"
+}

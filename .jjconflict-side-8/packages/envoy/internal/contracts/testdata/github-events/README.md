@@ -1,0 +1,67 @@
+# Webhook bodies and delivery headers for repository, installation and authorization events
+
+No body here is a live delivery, and no signature here proves who sent anything.
+No authorized delivery record exists to read: the Dispatch App (`legion-envoy`, App 5341305) is not subscribed to `repository` events (`../app-config/apps-legion-envoy.live.json`), and its delivery log, `GET /app/hook/deliveries`, takes the App's own JWT, which no instruction names a broker secret for.
+
+## Bodies
+
+Each `*.provider-example.json` is a byte-for-byte copy of a payload example of octokit/webhooks, pinned at commit `aa80c24a3f55354465b8b1438d33dd5602956d0d` (its `main` when read, 2026-12-08T18:00:38Z):
+
+```sh
+git ls-remote https://github.com/octokit/webhooks refs/heads/main      # aa80c24a3f55354465b8b1438d33dd5602956d0d
+curl -sS -o <file> "https://raw.githubusercontent.com/octokit/webhooks/aa80c24a3f55354465b8b1438d33dd5602956d0d/payload-examples/api.github.com/<event>/<action>.payload.json"
+```
+
+| Plan event | File | Source path under `payload-examples/api.github.com/` |
+| --- | --- | --- |
+| privatized | `repository.privatized.provider-example.json` | `repository/privatized.payload.json` |
+| privatized | `repository.privatized.with-organization.provider-example.json` | `repository/privatized.with-organization.payload.json` |
+| publicized | `repository.publicized.provider-example.json` | `repository/publicized.payload.json` |
+| publicized | `repository.publicized.with-organization.provider-example.json` | `repository/publicized.with-organization.payload.json` |
+| renamed | `repository.renamed.provider-example.json` | `repository/renamed.payload.json` |
+| transferred | `repository.transferred.provider-example.json` | `repository/transferred.payload.json` |
+| transferred | `repository.transferred.with-installation.provider-example.json` | `repository/transferred.with-installation.payload.json` |
+| transferred | `repository.transferred.with-organization.provider-example.json` | `repository/transferred.with-organization.payload.json` |
+| deleted | `repository.deleted.mutated.json` | **none published**: see below |
+| installation coverage removed | `installation_repositories.removed.provider-example.json` | `installation_repositories/removed.payload.json` |
+| installation coverage removed | `installation.deleted.provider-example.json` | `installation/deleted.payload.json` |
+| installation coverage suspended | `installation.suspend.provider-example.json` | `installation/suspend.payload.json` |
+| authorization revoked | `github_app_authorization.revoked.provider-example.json` | `github_app_authorization/revoked.payload.json` |
+
+`repository.deleted.mutated.json` is **made by hand**: `jq '.action = "deleted"' repository/privatized.payload.json`.
+octokit/webhooks has never held a `repository/deleted` example (`gh api 'repos/octokit/webhooks/commits?path=payload-examples/api.github.com/repository/deleted.payload.json'` lists no commit), and GitHub's REST description (`x-webhooks["repository-deleted"]`, commit `b92256ce`) gives its schema, `webhook-repository-deleted`, with no example: required `action` (`deleted`), `repository` and `sender`, and optional `enterprise`, `installation` and `organization`.
+The mutated body keeps the privatized example's `repository` and `sender` and changes nothing else.
+
+What the examples show, for the normalizer:
+
+- `repository.privatized.provider-example.json` carries `repository.private` true but `repository.visibility` `"public"`, so a payload's `visibility` is no authority; the action is.
+- `github_app_authorization.revoked` carries only `action` and `sender`: no `repository` and no `installation`. Its key is `sender.id`, the GitHub numeric user id.
+- `repository.renamed` carries `changes.repository.name.from`; `repository.transferred` carries `changes.owner.from` (a `user` or an `organization`).
+- An App's delivery carries `installation` (`renamed`, `transferred.with-installation`); the privatized and publicized examples have none.
+- `installation_repositories.removed` lists `repositories_removed` (`id`, `node_id`, `name`, `full_name`, `private`); `installation.deleted` lists the installation's `repositories`.
+- Every repository id in these bodies is octokit's example data (`186853002`, `186853261`, `1296269`), not a real repository of any Theorem account.
+
+## Delivery headers: generated
+
+Beside each body, `<body>.delivery-headers.generated.json` holds the headers of one delivery of that body, **all generated**:
+
+| Header | Value | From |
+| --- | --- | --- |
+| `Content-Type` | `application/json` | GitHub's "Example webhook delivery" |
+| `Content-Length` | the body file's byte count | computed |
+| `User-Agent` | `GitHub-Hookshot/044aadd` | GitHub's "Example webhook delivery" |
+| `X-GitHub-Event` | `repository`, `installation`, `installation_repositories` or `github_app_authorization` | the event |
+| `X-GitHub-Delivery` | `00000000-3130-4000-8000-0000000000NN`, unique per file | generated |
+| `X-GitHub-Hook-ID` | `100000001` | generated |
+| `X-GitHub-Hook-Installation-Target-Type` | `integration` | an App's webhook, as `packages/envoy/internal/webhook/github.go:143-144` says |
+| `X-GitHub-Hook-Installation-Target-ID` | `100000002` | generated, standing for an App id |
+| `X-Hub-Signature-256` | `sha256=` and the HMAC-SHA256 of the body file's exact bytes | generated with the throwaway secret below |
+
+GitHub's "Delivery headers" and "Example webhook delivery" are at https://docs.github.com/en/webhooks/webhook-events-and-payloads (read 2026-12-08T18:00:02Z).
+The throwaway webhook secret is `linux-3130-throwaway-webhook-secret-not-for-production`; it was never a deployment's secret.
+A test must send the body file's bytes unchanged for its signature to verify.
+`repository.privatized.provider-example.delivery-headers.wrong-secret.generated.json` signs the same body with another throwaway secret (`linux-3130-another-throwaway-secret`), for the refusal row.
+GitHub's signature covers the body alone, not `X-GitHub-Delivery`, `X-GitHub-Event` or the two target headers, so no header here says which App sent a delivery.
+
+`../tools/mkevents.sh` copied the bodies from a scratch fetch of the pinned files, made the mutated body and wrote the 13 `delivery-headers.generated.json` files; its last loop recomputed each signature from the file and printed `signature ok` for all 13. The wrong-secret file was made after it, with `openssl dgst -sha256 -hmac 'linux-3130-another-throwaway-secret' -r repository.privatized.provider-example.json`.
+That check shows only that each body file is the one its signature was made over.

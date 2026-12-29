@@ -1,0 +1,14 @@
+# nats-verify-store-service-import-undeclared: jetstream-account-import admits every service import from the account that holds the context records into the account that holds the notification stream, so a service that neither the JetStream API nor the declared context-source crossing names passes.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/context-source-unnamed-service
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -771,7 +771,7 @@
+ 			continue
+ 		}
+ 		for _, i := range a.ServiceImports {
+-			if !subjectUnder(i.Subject, jsAPI+">") && !j.contextService(a.Name, i) {
++			if !subjectUnder(i.Subject, jsAPI+">") && (a.Name != j.holder(bus.Stream) || i.From != j.holder(contextStream)) {
+ 				j.refuse(RuleJetStreamAccountImport, a.Name, i.Subject, "a store account imports from %s a service that is neither the JetStream API nor the declared context-source crossing", i.From)
+ 			}
+ 		}
