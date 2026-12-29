@@ -126,19 +126,19 @@ type AgentSecretsTokenResult struct {
 }
 
 type LauncherHello struct {
-	Token              string `json:"token"`
-	Sandbox            string `json:"sandbox"`
-	Role               string `json:"role"`
-	PodUID             string `json:"podUid"`
-	LauncherID         string `json:"launcherId"`
-	LeakCheckTag       string `json:"leakCheckTag,omitempty"`
-	LeakCheckInstalled bool   `json:"leakCheckInstalled,omitempty"`
-	ResumesBySession   bool   `json:"resumesBySession,omitempty"`
-	ReadsWorkspace     bool   `json:"readsWorkspace,omitempty"`
-	CredentialWait     bool   `json:"credentialWait,omitempty"`
-	ActsAfterGiveUp    bool   `json:"actsAfterGiveUp,omitempty"`
-	Pool               bool   `json:"pool,omitempty"`
-	AgentPrograms []string `json:"agentPrograms,omitempty"`
+	Token              string   `json:"token"`
+	Sandbox            string   `json:"sandbox"`
+	Role               string   `json:"role"`
+	PodUID             string   `json:"podUid"`
+	LauncherID         string   `json:"launcherId"`
+	LeakCheckTag       string   `json:"leakCheckTag,omitempty"`
+	LeakCheckInstalled bool     `json:"leakCheckInstalled,omitempty"`
+	ResumesBySession   bool     `json:"resumesBySession,omitempty"`
+	ReadsWorkspace     bool     `json:"readsWorkspace,omitempty"`
+	CredentialWait     bool     `json:"credentialWait,omitempty"`
+	ActsAfterGiveUp    bool     `json:"actsAfterGiveUp,omitempty"`
+	Pool               bool     `json:"pool,omitempty"`
+	AgentPrograms      []string `json:"agentPrograms,omitempty"`
 }
 
 // LauncherAdopt binds a warm pod to Issue and hands its launcher what the issue's pod would
@@ -196,12 +196,12 @@ type LauncherRefreshGitHubResult struct {
 }
 
 type LauncherHelloAck struct {
-	MemoryGuard *LauncherMemoryGuard `json:"memoryGuard,omitempty"`
-	VolumeTrim  *LauncherVolumeTrim  `json:"volumeTrim,omitempty"`
-	KernelKills bool                 `json:"kernelKills,omitempty"`
-	AgentKills  bool                 `json:"agentKills,omitempty"`
-	AgentRuns bool `json:"agentRuns,omitempty"`
-	DeclaredWaits bool `json:"declaredWaits,omitempty"`
+	MemoryGuard   *LauncherMemoryGuard `json:"memoryGuard,omitempty"`
+	VolumeTrim    *LauncherVolumeTrim  `json:"volumeTrim,omitempty"`
+	KernelKills   bool                 `json:"kernelKills,omitempty"`
+	AgentKills    bool                 `json:"agentKills,omitempty"`
+	AgentRuns     bool                 `json:"agentRuns,omitempty"`
+	DeclaredWaits bool                 `json:"declaredWaits,omitempty"`
 }
 
 type LauncherMemoryGuard struct {
@@ -322,9 +322,9 @@ const (
 )
 
 type LauncherChild struct {
-	Generation uint64 `json:"generation"`
-	PID        int    `json:"pid"`
-	Agent *LauncherAgent `json:"agent,omitempty"`
+	Generation   uint64             `json:"generation"`
+	PID          int                `json:"pid"`
+	Agent        *LauncherAgent     `json:"agent,omitempty"`
 	AgentSecrets *AgentSecretsHello `json:"agentSecrets,omitempty"`
 }
 
