@@ -198,6 +198,37 @@ test("a delivery a stop withdrew says so in place of taken as a turn", () => {
   }
 });
 
+test("an accepted attempt stored as failed reads out its failure, and promises no safe retry", () => {
+  const attempts = deliveryAttempts(
+    [
+      {
+        ...messageDeliveryFields(),
+        accepted_as: "user_turn",
+        accepted_at: "2026-10-12T01:00:05Z",
+        attempt: 1,
+        created_at: "2026-10-12T01:00:00Z",
+        delivery: "steer",
+        envelope_id: null,
+        error: "The session refused the turn",
+        message_id: "message-1",
+        reply_id: null,
+        session_id: "planner",
+        state: "failed",
+      },
+    ],
+    "planner",
+    "planner"
+  );
+  const view = render(card({ attempts }));
+  try {
+    expect(screen.getByText(/Failed: The session refused the turn/)).toBeInTheDocument();
+    expect(screen.queryByText(/not yet confirmed in its conversation/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/won't deliver it twice/)).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a failed attempt inside the duplicate window promises a safe retry and offers it", () => {
   const failure = `${NO_LIVE_SESSION} s1`;
   const view = render(card({ attempts: [attempt({ error: failure })] }));

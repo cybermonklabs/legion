@@ -291,7 +291,8 @@ test("an Agent row's card draws the message, the session's reply and the compose
 function readReplyAcceptedAsTurn(
   withdrawnAt?: string,
   answer?: "the attempt's stored reply" | "a session reply to it",
-  refused?: string
+  refused?: string,
+  envelopeId: string | null = "envelope-1"
 ): void {
   listed([session]);
   const answered = message("reply-2", "The build is green.", {
@@ -313,7 +314,7 @@ function readReplyAcceptedAsTurn(
               attempt: 1,
               created_at: "2026-10-12T01:00:01Z",
               delivery: "steer",
-              envelope_id: "envelope-1",
+              envelope_id: envelopeId,
               error: refused ?? null,
               message_id: "reply-1",
               reply_id: answer === "the attempt's stored reply" ? answered.id : null,
@@ -379,6 +380,15 @@ test("a reply the session accepted as a user turn and then answered with an erro
     "href",
     "/agents/planner/live"
   );
+});
+
+test("a reply whose accepted attempt failed before Dispatch stored its receipt shows the stored error", async () => {
+  readReplyAcceptedAsTurn(undefined, undefined, "The session refused the turn", null);
+
+  expect(await screen.findByTestId("agent-reply-refused")).toHaveTextContent(
+    "Accepted as a turn of the live conversation. The attempt failed: The session refused the turn"
+  );
+  expect(screen.queryByTestId("agent-reply-accepted")).not.toBeInTheDocument();
 });
 
 test("a session the live list no longer holds says so and offers no composer", async () => {
