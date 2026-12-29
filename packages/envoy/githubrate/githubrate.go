@@ -104,6 +104,7 @@ type Counter struct {
 
 type registration struct {
 	installation string
+	app          string
 	at           time.Time
 
 	credential string
@@ -142,6 +143,13 @@ func NewCounterWithClock(now func() time.Time) *Counter {
 }
 
 func (c *Counter) Register(token, installation string) {
+	c.RegisterInstallation(token, installation, "")
+}
+
+// RegisterInstallation names the installation a token was minted on and the App that minted it,
+// so each answer to a call that carries it is counted under that installation and observed under
+// both (QuotaSource).
+func (c *Counter) RegisterInstallation(token, installation, app string) {
 	if token == "" || installation == "" {
 		return
 	}
@@ -149,7 +157,7 @@ func (c *Counter) Register(token, installation string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
-	c.register(hash, registration{installation: installation, at: now})
+	c.register(hash, registration{installation: installation, app: app, at: now})
 }
 
 func (c *Counter) register(hash [sha256.Size]byte, fresh registration) {
@@ -276,6 +284,7 @@ type callSpan struct {
 	quotaAt        time.Time
 	quotaDigest    bearerDigest
 	installation   string
+	app            string
 }
 
 type callSpanKey struct{}
@@ -317,7 +326,7 @@ func (c *Counter) captureQuotaArrival(span *callSpan, request *http.Request) {
 	held, registered := c.tokens[span.quotaDigest.sum]
 	c.mu.Unlock()
 	if registered && held.credential == "" && !held.at.After(at) && at.Sub(held.at) <= tokenLife {
-		span.installation = held.installation
+		span.installation, span.app = held.installation, held.app
 	}
 }
 
@@ -408,6 +417,7 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 		answer = answerBucket(headers)
 	}
 	app, _ := ctx.Value(appKey{}).(string)
+	quotaInstallation, quotaApp := span.installation, span.app
 	c.mu.Lock()
 	now := c.now()
 	held, registered := c.tokens[digest.sum]
@@ -419,6 +429,9 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 		}
 	case app != "":
 		call.Installation = app
+		if quotaInstallation == "" {
+			quotaInstallation, quotaApp = app, strings.TrimPrefix(app, AppKey(""))
+		}
 		if paid && headers != nil {
 			c.appJWT[call.Caller]++
 		}
@@ -427,7 +440,8 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 	var source QuotaSource
 	observe := span.quota != nil && digest.present && response != nil && response.StatusCode != http.StatusNotModified
 	if observe {
-		source = quotaSource(span.installation, call.Resource)
+		source = quotaSource(quotaInstallation, call.Resource)
+		source.App = quotaApp
 		if paid {
 			span.quota.observeWindow(source, answer, headers, span.quotaAt)
 		}
