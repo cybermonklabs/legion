@@ -919,7 +919,7 @@ func (s *scanner) decideGroup(group []int, how joined) (Record, bool) {
 	if markCredential != "" {
 		record.Credential = markCredential
 	}
-	if all := e | quoted; all&permissionWords != 0 && all&status429 == 0 {
+	if all := e | quoted&^permissionWords; all&permissionWords != 0 && all&status429 == 0 {
 		return Record{}, false
 	}
 	class, ok := markClass, markClass != ""
