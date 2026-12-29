@@ -159,8 +159,27 @@ var countedBuild struct {
 }
 
 func TestMain(m *testing.M) {
-	if os.Getenv(countedModeEnv) == "" {
-		testwait.SkipChildTests("TestHeavyBodiesCountedHelper")
+	_, noDiffBase := os.LookupEnv("PMDOC_DIFF_NO_BASE")
+	anchorCorpus := os.Getenv("PMDOC_ANCHOR_CORPUS") != ""
+	var children []string
+	for name, runs := range map[string]bool{
+		"TestDifferentialCompare":                       noDiffBase || os.Getenv("PMDOC_DIFF_BASE") != "",
+		"TestDifferentialDump":                          os.Getenv("PMDOC_DIFF_OUT") != "",
+		"TestFindMarksMatchesFindMarkOnAnchorCorpus":    anchorCorpus,
+		"TestHeavyBodiesCountedHelper":                  os.Getenv(countedModeEnv) != "",
+		"TestIncrementalRenderCorpus":                   os.Getenv("DISPATCH_RENDER_CORPUS") != "",
+		"TestReanchorReuseMatchesPerCallOnAnchorCorpus": anchorCorpus,
+		"TestRenderBlocks":                              os.Getenv("PMDOC_RENDER_BLOCKS_IN") != "" && os.Getenv("PMDOC_RENDER_BLOCKS_OUT") != "",
+		"TestWalkMatchesTheReferenceWalkOnACorpus":      os.Getenv("PMDOC_WALK_CORPUS") != "",
+		"TestYTextRangesMatchesFrozenOnAnchorCorpus":    anchorCorpus,
+	} {
+		if !runs {
+			children = append(children, name)
+		}
+	}
+	if len(children) > 0 {
+		slices.Sort(children)
+		testwait.SkipChildTests(children...)
 	}
 	code := testwait.Run(m)
 	if countedBuild.dir != "" {

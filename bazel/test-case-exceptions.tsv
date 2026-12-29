@@ -436,7 +436,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/cmd/legion:legion_test	go	["TestModelTokenPrintsTheAccessTokenOrExitsWithTheReason"]	300	["//packages/daemon/cmd/legion:legion_test_shard_11","go",["TestModelTokenPrintsTheAccessTokenOrExitsWithTheReason"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestModelTokenRefusesAMissingFlagBeforeCallingCognito"]	300	-
 //packages/daemon/cmd/legion:legion_test	go	["TestNoRefusalPathPrintsACanary"]	300	["//packages/daemon/cmd/legion:legion_test_shard_9","go",["TestNoRefusalPathPrintsACanary"]]
-//packages/daemon/cmd/legion:legion_test	go	["TestNumberedPullRequestsWithTheInstalledLeakChecker"]	300	["//packages/daemon/cmd/legion:legion_test_shard_6","go",["TestNumberedPullRequestsWithTheInstalledLeakChecker"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestOnlyAPipeIsOpenedAsTheContainersLog"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestOnlyAPipeIsOpenedAsTheContainersLog"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestOnlyTheDeploymentsOwnOwnersAreKeyed"]	300	["//packages/daemon/cmd/legion:legion_test_shard_3","go",["TestOnlyTheDeploymentsOwnOwnersAreKeyed"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestP0BoundCommands"]	300	["//packages/daemon/cmd/legion:legion_test_shard_2","go",["TestP0BoundCommands"]]
@@ -617,7 +616,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/cmd/legion:legion_test	go	["TestTheRankLineKeepsTheLastDecisionBesideItsUnreadReason"]	300	-
 //packages/daemon/cmd/legion:legion_test	go	["TestTheRealSwitchEndsAHelperThatWillNotStop"]	300	["//packages/daemon/cmd/legion:legion_test_shard_6","go",["TestTheRealSwitchEndsAHelperThatWillNotStop"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestTheRealSwitchEndsAWaitForAHeldClonesLockAtTheActsDeadline"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestTheRealSwitchEndsAWaitForAHeldClonesLockAtTheActsDeadline"]]
-//packages/daemon/cmd/legion:legion_test	go	["TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails"]	300	["//packages/daemon/cmd/legion:legion_test_shard_7","go",["TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestTheRealSwitchRoundTripsEachOpWithTheHost"]	300	["//packages/daemon/cmd/legion:legion_test_shard_11","go",["TestTheRealSwitchRoundTripsEachOpWithTheHost"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestTheRelayCannotResendARefusedBodyPastItsReplayBound"]	300	["//packages/daemon/cmd/legion:legion_test_shard_6","go",["TestTheRelayCannotResendARefusedBodyPastItsReplayBound"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestTheRelayDirectoryIsRemovedWhenTheCallEnds"]	300	["//packages/daemon/cmd/legion:legion_test_shard_10","go",["TestTheRelayDirectoryIsRemovedWhenTheCallEnds"]]
@@ -22077,9 +22075,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestDeleteTextblockRefusesABulletWithOtherContentAndNamesTheItem"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestDeleteTextblockRemovesTheBlockWhoseWholeTextIsDeleted"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestDelimitersInsideACodeSpanAreNeverCounted"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestDifferentialCompare"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestDifferentialCompareWithNoBase"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestDifferentialDump"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestDirectiveLikeReadingsAgree"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestDirectiveLikeTextReadsBackFromEitherWriter"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestDisplayBodyDrawsAnHTMLCommentAsNothingAndOtherRawHTMLAsText"]	300	-
@@ -22144,7 +22140,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestFindHeadingMatchesTitleAcrossLevels"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestFindMarkReadsEachOfTwoMarksOfOneTypeOnOneRun"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestFindMarkSpansTextblocks"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestFindMarksMatchesFindMarkOnAnchorCorpus"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestFindMarksMatchesFindMarkOnCorpus"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestFindMarksMatchesFindMarkOnHandBuiltTrees"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestFindMarksMatchesFindMarkOnRealSizeDocuments"]	300	-
@@ -22167,7 +22162,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestGeneratedEscapesAndReferencesReadAsTheEngineReadsThem"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestHardBreaksWeighAsTheirTextAndABlock"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestHoldsWaitingOpenerFindsAnOpenerWhereverTheRendererWritesOne"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestIncrementalRenderCorpus"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestIncrementalRenderGuards"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestIncrementalRenderLayoutRecordsBlocksAndSize"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument"]	300	-
@@ -22313,14 +22307,12 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestReadUnsharedTextOwnsItsString"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestReadsInAViewEqualTheLockingReads"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestReanchorReuseMatchesPerCall"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestReanchorReuseMatchesPerCallOnAnchorCorpus"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestReferenceSpellingsThatReadBackRenderUnchanged"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestReferencesInEveryValueRenderAndReadBackInBothParsers"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRefuseMisreadWriteReadsStoredSpansBackOnABudgetOfTheirOwn"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderAndReadBackLeaveTheirInputUntouched"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderAutolinkBackslash"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderBareURLLinkAsAutolinkLiteral"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderBlocks"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderBoundsAbsurdTableSpans"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderDoesNotEscapeExplicitURLLinkLabel"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestRenderEmphasisAndEmoji"]	300	-
@@ -22532,12 +22524,10 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestWaitingOpenersFindTheBlockAsItsMarkdownIsWrittenAndRendered"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestWaitingTypeRefusalListsRequiredAndReadableChoices"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestWalkMatchesTheReferenceWalk"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestWalkMatchesTheReferenceWalkOnACorpus"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestWalkMatchesTheReferenceWalkOnHandBuiltShapes"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestWriteBackKeepsABackslashBeforeWhiteSpaceInAFootnoteLabel"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestWriteBackKeepsCarriageReturnsInLinksAndImages"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestWrittenMarksDoesNotAliasABareURLsMarks"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestYTextRangesMatchesFrozenOnAnchorCorpus"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestYTextRangesMatchesFrozenOnDocuments"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestYTextRangesMatchesFrozenOnRefusals"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestYattrToMarkNameDropsARecordMarksDigest"]	300	-
@@ -27194,7 +27184,6 @@ public_target	runner	case_id	cap_seconds	from
 //tools/models/internal/runner:runner_test	go	["TestModelLimitsAreIndependent"]	120	-
 //tools/models/internal/runner:runner_test	go	["TestNoopFixtureFaultEscapesAtCI"]	120	-
 //tools/models/internal/runner:runner_test	go	["TestNotRunSearchHasNoTimeAndExitsThree"]	120	-
-//tools/models/internal/runner:runner_test	go	["TestOneApalacheServerTranspilesTheBytesOfAServerPerTranspile"]	120	-
 //tools/models/internal/runner:runner_test	go	["TestOnlySameEntrySimulationBacksTLC"]	120	-
 //tools/models/internal/runner:runner_test	go	["TestPostgresCheckNeedsDSNBeforeRunningGo"]	120	-
 //tools/models/internal/runner:runner_test	go	["TestPostgresFuzzWithoutDSNDoesNotStartGo"]	120	-
