@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"strings"
 	"sync"
@@ -509,7 +510,9 @@ func (a *issueSandboxAPI) putLocked(resource, name string, object map[string]any
 			owner, _ := ref.(map[string]any)
 			pod, _ := owner["name"].(string)
 			if slot, ok := slotOfSecret(pod, name); owner["kind"] == "Sandbox" && ok {
+				began := time.Now()
 				a.onSecret(pod, slot, secretData(stored))
+				fmt.Fprintf(os.Stderr, "rig kube API probe: projected %s/%s with the API lock held in %s\n", pod, slot, time.Since(began))
 				break
 			}
 		}
