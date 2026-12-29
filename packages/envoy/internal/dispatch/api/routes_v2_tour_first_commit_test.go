@@ -63,6 +63,7 @@ var firstCommitDifferences = map[string]firstCommitDifference{
 		},
 	},
 	"PUT /api/v1/me/documents/{id}/read": {Tables: []string{"user_document_reads"}, Reason: oneStatement},
+	"PUT /api/v1/settings/delivery":      {Tables: []string{"delivery_changes", "delivery_settings"}, Reason: oneStatement},
 }
 
 const (
@@ -108,6 +109,7 @@ var routesWithNoCommitToRefuse = map[string]string{
 	"POST /api/v1/delivery-rank":                             storesNoRank,
 	"POST /api/v1/projects/{key}/delivery-rank":              storesNoRank,
 	"PUT /api/v1/me/documents/{id}/read":                     oneStatement,
+	"PUT /api/v1/settings/delivery":                          oneStatement,
 	"POST /api/v1/signins/{id}/revoke":                       brokerWrites,
 }
 

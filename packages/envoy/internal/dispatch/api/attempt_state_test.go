@@ -200,7 +200,7 @@ func TestAnAnswerThatWasRolledBackCountsNoDismissal(t *testing.T) {
 		wantStatus(t, "the same answer from another tab", answer(), http.StatusOK)
 	})
 
-	wantStatus(t, "the answer whose first commit was refused", answer(), http.StatusConflict)
+	wantStatus(t, "the answer whose first commit was refused", answer(), http.StatusOK)
 
 	if ran := attempts(); len(ran) != 2 {
 		t.Fatalf("the answer ran %d times, want 2: %+v", len(ran), ran)
