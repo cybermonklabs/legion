@@ -1337,10 +1337,11 @@ func otherWriterRows() []answersWriterRow {
 			rig.requireOutcome(t, asBTW, model.SessionAnswerCommandNotKnown)
 			rig.lapseClaim(t, asCommand)
 			rig.lapseClaim(t, asBTW)
+			replaced := model.DeliveryStateFailed + ": " + sessionanswers.MessageReplacedUntried
 			rig.retry(t, asCommand, "steer")
 			rig.retry(t, asBTW, "btw")
-			rig.requireAttempts(t, asCommand.id, model.DeliveryStatePending)
-			rig.requireAttempts(t, asBTW.id, model.DeliveryStatePending)
+			rig.requireAttempts(t, asCommand.id, replaced, model.DeliveryStatePending)
+			rig.requireAttempts(t, asBTW.id, replaced, model.DeliveryStatePending)
 			rig.requireOutcome(t, asCommand, model.SessionAnswerCommandNotKnown)
 			rig.requireOutcome(t, asBTW, "")
 			rig.runOutbox(t, "the relay to send both in their new modes", rig.settled(t, asCommand.id, asBTW.id))
