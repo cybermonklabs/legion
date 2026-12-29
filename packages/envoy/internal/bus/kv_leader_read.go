@@ -28,13 +28,23 @@ func kvOperation(header nats.Header) nats.KeyValueOp {
 	return nats.KeyValuePut
 }
 
+// newestOf reads key's newest message in bucket. A server can, very rarely, give one request the
+// answer of another, so an answer on another subject is a failed read and never key's message.
+func newestOf(js nats.JetStreamContext, bucket, key string, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
+	subject := "$KV." + bucket + "." + key
+	message, err := js.GetLastMsg("KV_"+bucket, subject, opts...)
+	if err == nil && message.Subject != subject {
+		return nil, fmt.Errorf("the read of %s was answered with the newest message of %s", subject, message.Subject)
+	}
+	return message, err
+}
+
 func (kv KeyValue) newestMessage(key string, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
 	js, err := JetStreamOn(kv.streams.Conn())
 	if err != nil {
 		return nil, err
 	}
-	bucket := kv.Bucket()
-	message, err := js.GetLastMsg("KV_"+bucket, "$KV."+bucket+"."+key, opts...)
+	message, err := newestOf(js, kv.Bucket(), key, opts...)
 	family := "DIRECT.GET"
 	if kv.owner != nil && kv.owner.streamMessageReads {
 		family = "STREAM.MSG.GET"
@@ -191,9 +201,8 @@ type LeaderReads interface {
 	NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error)
 }
 
-// NewestFromLeader reads key's newest message from the leader of the bucket's stream. A server can,
-// very rarely, give one request the answer of another, so an answer on another subject is a failed
-// read and never a value.
+// NewestFromLeader reads key's newest message from the leader of the bucket's stream. An answer on
+// another subject is a failed read.
 func (kv KeyValue) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
 	if err := kv.RefusesRead(key); err != nil {
 		return nil, err
@@ -201,13 +210,9 @@ func (kv KeyValue) NewestFromLeader(ctx context.Context, key string) (nats.KeyVa
 	if reads, ok := kv.legacy.(LeaderReads); ok {
 		return reads.NewestFromLeader(ctx, key)
 	}
-	subject := "$KV." + kv.Bucket() + "." + key
-	message, err := kv.leaderMessage(ctx, key, 0, func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error) {
-		message, err := js.GetLastMsg(stream, subject, opt)
+	message, err := kv.leaderMessage(ctx, key, 0, func(js nats.JetStreamContext, _ string, opt nats.JSOpt) (*nats.RawStreamMsg, error) {
+		message, err := newestOf(js, kv.Bucket(), key, opt)
 		eventline.APIError("KeyValue.NewestFromLeader", "STREAM.MSG.GET", err)
-		if err == nil && message.Subject != subject {
-			return nil, fmt.Errorf("the answer is the newest message of %s", message.Subject)
-		}
 		return message, err
 	})
 	if err != nil {

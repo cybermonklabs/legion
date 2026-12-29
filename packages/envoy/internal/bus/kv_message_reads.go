@@ -76,17 +76,11 @@ func (kv streamMessageReads) read(key string, revision uint64) (nats.KeyValueEnt
 	stream, subject := "KV_"+bucket, "$KV."+bucket+"."+key
 	message, err := leaderGet(kv.owner, context.Background(), kv.owner.jetStreamWait(), stream, func(opt nats.JSOpt) (*nats.RawStreamMsg, error) {
 		if revision == 0 {
-			return kv.js.GetLastMsg(stream, subject, opt)
+			return newestOf(kv.js, bucket, key, opt)
 		}
 		return kv.js.GetMsg(stream, revision, opt)
 	})
-	if err == nil && message.Subject != subject {
-		if revision == 0 {
-			return nil, 0, fmt.Errorf("the read of %s was answered with the newest message of %s", subject, message.Subject)
-		}
-		return nil, 0, nats.ErrKeyNotFound
-	}
-	if errors.Is(err, nats.ErrMsgNotFound) {
+	if errors.Is(err, nats.ErrMsgNotFound) || (err == nil && message.Subject != subject) {
 		return nil, 0, nats.ErrKeyNotFound
 	}
 	if err != nil {

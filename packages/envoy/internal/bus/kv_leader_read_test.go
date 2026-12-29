@@ -336,30 +336,37 @@ func TestALeaderReadRefusesTheMessageOfAnotherKey(t *testing.T) {
 		}
 		return request, nil
 	})
-	client, err := Connect([]string{relay.URL()})
-	if err != nil {
-		t.Fatalf("connect through the relay: %v", err)
+	open := func(opts ...ConnectOption) KeyValue {
+		t.Helper()
+		client, err := Connect([]string{relay.URL()}, opts...)
+		if err != nil {
+			t.Fatalf("connect through the relay: %v", err)
+		}
+		t.Cleanup(client.Close)
+		js, err := client.Conn.JetStream(testnats.MaxWait(t))
+		if err != nil {
+			t.Fatalf("jetstream: %v", err)
+		}
+		kv, err := OpenKeyValue(t.Context(), client.Conn, js, bucket)
+		if err != nil {
+			t.Fatalf("open bucket %s through the relay: %v", bucket, err)
+		}
+		return kv
 	}
-	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("jetstream: %v", err)
-	}
-	kv, err := OpenKeyValue(t.Context(), client.Conn, js, bucket)
-	if err != nil {
-		t.Fatalf("open bucket %s through the relay: %v", bucket, err)
-	}
+	kv, edge := open(), open(WithStreamMessageReads())
 	fromLeader, err := kv.ReadingFromLeader()
 	if err != nil {
 		t.Fatalf("read bucket %s from its leader: %v", bucket, err)
 	}
 	ctx := testwait.Context(t)
 	for name, read := range map[string]func() (any, error){
-		"NewestFromLeader":    func() (any, error) { return kv.NewestFromLeader(ctx, "ses_asked") },
-		"GetFromLeader":       func() (any, error) { return kv.GetFromLeader(ctx, "ses_asked") },
-		"GetLatestFromLeader": func() (any, error) { return kv.GetLatestFromLeader(ctx, "ses_asked") },
-		"ReadFromLeader":      func() (any, error) { return kv.ReadFromLeader(ctx, "ses_asked") },
-		"Get":                 func() (any, error) { return fromLeader.Get("ses_asked") },
+		"NewestFromLeader":                func() (any, error) { return kv.NewestFromLeader(ctx, "ses_asked") },
+		"GetFromLeader":                   func() (any, error) { return kv.GetFromLeader(ctx, "ses_asked") },
+		"GetLatestFromLeader":             func() (any, error) { return kv.GetLatestFromLeader(ctx, "ses_asked") },
+		"ReadFromLeader":                  func() (any, error) { return kv.ReadFromLeader(ctx, "ses_asked") },
+		"Get":                             func() (any, error) { return fromLeader.Get("ses_asked") },
+		"an edge listener's Get":          func() (any, error) { return edge.Get("ses_asked") },
+		"an edge listener's newestMarker": func() (any, error) { return edge.newestMarker("ses_asked") },
 	} {
 		crossed.Store(false)
 		if _, err := read(); err != nil {
