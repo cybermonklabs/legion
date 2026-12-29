@@ -438,6 +438,11 @@ func copyReplicatedTables(meta map[string]*copyTableMeta) (order []string, defer
 	return order, deferred
 }
 
+// copyFunctionsSQL writes a replica's columns from its source's. evbound writes an order boundary
+// (EventBoundaryCols): what stood before it in the source stands before it in the replica, and what
+// stood after it, after it. It takes the source's newest event at or below the boundary from events,
+// where every replica's id is above each number drawn before the maps, so that a map that lacks the
+// event's replica is an error rather than an earlier boundary.
 const copyFunctionsSQL = `
 create function loadtest_copy.key(text, integer) returns text language sql stable as $f$
 	select coalesce((select m.new_key from loadtest_copy.issue_map m where m.old_key = $1 and m.r = $2), $1)
@@ -455,6 +460,25 @@ create function loadtest_copy.uids(uuid[], integer) returns uuid[] language sql 
 $f$;
 create function loadtest_copy.ev(bigint, integer) returns bigint language sql stable as $f$
 	select coalesce((select m.new_id from loadtest_copy.event_map m where m.old_id = $1 and m.r = $2), $1)
+$f$;
+create function loadtest_copy.evbound(bound bigint, rr integer) returns bigint language plpgsql stable as $f$
+declare
+	source bigint;
+	image bigint;
+begin
+	if bound is null or bound = 0 then
+		return bound;
+	end if;
+	select e.id into source from public.events e where e.id <= bound order by e.id desc limit 1;
+	if source is null then
+		return 0;
+	end if;
+	select m.new_id into image from loadtest_copy.event_map m where m.old_id = source and m.r = rr;
+	if image is null then
+		raise exception 'the event map holds no event % for replica %, which is the newest at or below the boundary %', source, rr, bound;
+	end if;
+	return image;
+end
 $f$;
 create function loadtest_copy.vec(vector, integer) returns vector language sql immutable as $f$
 	select case when $1 is null then null else (
@@ -655,6 +679,7 @@ type copyMultiplier struct {
 	writeWorkers  int
 	serverCommit  string
 	imageMigrated bool
+	boundaries    []string
 }
 
 type copyStopper struct{ left int }
@@ -701,6 +726,12 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 	}
 	tables, deferred := copyReplicatedTables(meta)
 	mp.deferred = deferred
+	if rec.Multiple > 1 {
+		mp.boundaries = copyBoundaryTables(meta)
+	}
+	if err := mp.refuseStepsWithoutBoundaries(ctx); err != nil {
+		return err
+	}
 
 	if err := mp.maps(ctx, tables); err != nil {
 		return err
@@ -819,6 +850,70 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 	return nil
 }
 
+// copyBoundaryMark names the form in which the multiply keeps an order boundary (evbound), with a
+// version that a change of that form moves. Each step that the boundaries of the replicas rest on
+// records it with its work, so that a resume tells such a step of another multiply from its own.
+const copyBoundaryMark = `{"event_boundaries": "newest-event-at-or-below/1"}`
+
+func copyBoundaryTables(meta map[string]*copyTableMeta) []string {
+	var tables []string
+	for name, rule := range copyRules {
+		if table := meta[name]; table != nil && slices.ContainsFunc(rule.EventBoundaryCols, func(c string) bool { return table.column(c).UDT == "int8" }) {
+			tables = append(tables, name)
+		}
+	}
+	slices.Sort(tables)
+	return tables
+}
+
+// boundariesRestOn says whether the order boundaries of the replicas rest on a step: on the maps, on
+// the pause of the triggers that would compute them, or on the rows of a table that has one.
+func (mp *copyMultiplier) boundariesRestOn(step, table string) bool {
+	if len(mp.boundaries) == 0 {
+		return false
+	}
+	switch step {
+	case copyStepMaps, copyStepPause:
+		return true
+	case copyStepReplicate, copyStepReplicate + " shard":
+		name, _, _ := strings.Cut(table, "#")
+		return slices.Contains(mp.boundaries, name)
+	}
+	return false
+}
+
+// refuseStepsWithoutBoundaries refuses to resume a copy that holds a step made without
+// copyBoundaryMark. Its replicas' boundaries are wrong or would come out so, and the resume, which
+// skips each step that is done, would pass them on.
+func (mp *copyMultiplier) refuseStepsWithoutBoundaries(ctx context.Context) error {
+	if len(mp.boundaries) == 0 {
+		return nil
+	}
+	rows, err := mp.db.Pool.Query(ctx, `select step, table_name, replica from public.loadtest_copy_progress
+		where copy_id = $1 and not coalesce(record @> $2::jsonb, false) order by done_at, step, table_name, replica`, mp.progress.copyID, copyBoundaryMark)
+	if err != nil {
+		return fmt.Errorf("read the copy's steps made without order boundaries: %w", err)
+	}
+	var step, table, made string
+	var replica int
+	if _, err := pgx.ForEachRow(rows, []any{&step, &table, &replica}, func() error {
+		if made == "" && mp.boundariesRestOn(step, table) {
+			made = step
+			if table != "" {
+				made += fmt.Sprintf(" of %s, replica %d", table, replica)
+			}
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("read the copy's steps made without order boundaries: %w", err)
+	}
+	if made != "" {
+		return fmt.Errorf("the copy's step %s was made by a multiply that does not keep the order boundaries of %s as this one does, and no later step sets them right: copy the dump again from its start",
+			made, strings.Join(mp.boundaries, ", "))
+	}
+	return nil
+}
+
 func (mp *copyMultiplier) runStep(ctx context.Context, step, table string, replica int, fn func(tx pgx.Tx) error) (bool, error) {
 	done, err := mp.progress.done(ctx, step, table, replica)
 	if err != nil || done {
@@ -832,7 +927,11 @@ func (mp *copyMultiplier) runStep(ctx context.Context, step, table string, repli
 	if err := fn(tx); err != nil {
 		return false, err
 	}
-	if err := mp.progress.mark(ctx, tx, step, table, replica, nil); err != nil {
+	var record []byte
+	if mp.boundariesRestOn(step, table) {
+		record = []byte(copyBoundaryMark)
+	}
+	if err := mp.progress.markRaw(ctx, tx, step, table, replica, record); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -1288,6 +1387,8 @@ func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
 	}
 	textual := c.UDT == "text" || c.UDT == "varchar"
 	switch {
+	case in(rule.EventBoundaryCols) && c.UDT == "int8":
+		return fmt.Sprintf("loadtest_copy.evbound(%s, $1)", col), true
 	case in(rule.EventIDCols) && c.UDT == "int8":
 		return fmt.Sprintf("loadtest_copy.ev(%s, $1)", col), true
 	case in(rule.KeyCols) || c.Name == rule.IssueKeyCol:
