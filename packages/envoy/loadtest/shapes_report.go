@@ -261,14 +261,19 @@ func readRecalls(args shapeRecallArgs, judged []judgedRun, dryRun bool) ([]shape
 			return nil, fmt.Errorf("-recall %s=%s needs instance and server_commit: recall.json's fields with the server commit the check ran on", a.copy, a.file)
 		}
 		var hosts []judgedRun
+		clone := ""
 		for _, j := range judged {
-			if j.run.Instance.Name == r.Instance && j.run.Record.Copy == a.copy && j.run.Record.Kind != shapeKindControl {
+			switch {
+			case j.run.Instance.Name != r.Instance || j.run.Record.Kind == shapeKindControl:
+			case j.run.Record.checkedCopy() == a.copy:
 				hosts = append(hosts, j)
+			default:
+				clone = fmt.Sprintf("; a run of copy %s ran there: if %s is a clone of %s, give -clone-of %s=%s", j.run.Record.Copy, j.run.Record.Copy, a.copy, j.run.Record.Copy, a.copy)
 			}
 		}
 		switch {
 		case len(hosts) == 0:
-			return nil, fmt.Errorf("-recall %s=%s: no -run of copy %s at the head's build (any kind but the base's control) ran on instance %s: give the run that hosted the check", a.copy, a.file, a.copy, r.Instance)
+			return nil, fmt.Errorf("-recall %s=%s: no -run of copy %s at the head's build (any kind but the base's control) ran on instance %s: give the run that hosted the check%s", a.copy, a.file, a.copy, r.Instance, clone)
 		case slices.ContainsFunc(hosts, func(j judgedRun) bool { return !j.run.Record.DumpSnapshot.Equal(hosts[0].run.Record.DumpSnapshot) }):
 			return nil, fmt.Errorf("-recall %s=%s: runs of copy %s on more than one dump ran on instance %s, so the check's dump is unknown", a.copy, a.file, a.copy, r.Instance)
 		}
