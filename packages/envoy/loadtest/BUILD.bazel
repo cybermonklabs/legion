@@ -213,6 +213,7 @@ go_library(
         "mix.go",
         "mix_bodies.go",
         "mix_changes.go",
+        "mix_content.go",
         "mix_credentials.go",
         "mix_credentials_mint.go",
         "mix_draws.go",
@@ -1176,6 +1177,7 @@ go_test(
 # gazelle:exclude mix_replay_test.go
 # gazelle:exclude mix_targets_test.go
 # gazelle:exclude mix_target_identity_test.go
+# gazelle:exclude mix_write_content_test.go
 # gazelle:exclude sender_dispatch_test.go
 # gazelle:exclude sender_transport_test.go
 # gazelle:exclude seed_test.go
@@ -1214,6 +1216,7 @@ go_test(
         "mix_replay_test.go",
         "mix_target_identity_test.go",
         "mix_targets_test.go",
+        "mix_write_content_test.go",
         "oidc_subjects_test.go",
         "seed_test.go",
         "sender_dispatch_test.go",

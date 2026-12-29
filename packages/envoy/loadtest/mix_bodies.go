@@ -97,7 +97,26 @@ func loadMixForcedCreates(ctx context.Context, conn *pgx.Conn, p *mixPools, s *m
 }
 
 func genComment(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
-	return mixActor(map[string]any{"body": s.text(r, in.marker, answerSize(e, r))}, in.session), ""
+	source, replica := s.sourceIssue(in.issue)
+	day, own, held := s.pools.content.comments.draw(r, source)
+	if !held {
+		return mixActor(map[string]any{"body": s.text(r, in.marker, answerSize(e, r))}, in.session), ""
+	}
+	if replica < len(day.replicas) && day.replicas[replica] != "" {
+		day.body = day.replicas[replica]
+	}
+	text, mentions := day.nameSessions(in.sessions, r.IntN(max(1, len(in.sessions))))
+	body := map[string]any{"body": in.marker + "\n\n" + text}
+	if len(mentions) > 0 {
+		body["mentions"] = mentions
+		if day.delivery != "" {
+			body["delivery"] = day.delivery
+		}
+	}
+	if own && day.replyTo != "" {
+		body["reply_to"] = copyReplicaID(day.replyTo, replica)
+	}
+	return mixActor(body, in.session), ""
 }
 
 func genAsk(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
@@ -126,7 +145,12 @@ func genIssueMessage(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any,
 }
 
 func genPatchIssue(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
-	return mixActor(map[string]any{"title": s.text(r, in.marker, 40)}, in.session), ""
+	body := map[string]any{"title": s.text(r, in.marker, 40)}
+	source, _ := s.sourceIssue(in.issue)
+	if change, _, held := s.pools.content.changes.draw(r, source); held {
+		s.changeIssue(body, change, in.issue)
+	}
+	return mixActor(body, in.session), ""
 }
 
 func genUploadArtifact(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
@@ -134,16 +158,38 @@ func genUploadArtifact(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (an
 	if in.session != "" {
 		up.Actor = sessionActor(in.session)
 	}
+	if e.Method+" "+e.Route == mixUploadRoute {
+		source, replica := s.sourceIssue(in.issue)
+		if day, own, held := s.pools.content.uploads.draw(r, source); held {
+			return s.uploadAsTheDay(up, day, day.again && own, replica, in.marker), ""
+		}
+	}
 	if sizes := s.pools.uploadSizes; len(sizes) > 0 {
 		up.Size = sizes[r.IntN(len(sizes))]
 	}
 	return up, ""
 }
 
+func (s *mixSetup) uploadAsTheDay(up mixUpload, day mixRecordedUpload, again bool, replica int, marker string) any {
+	if day.document {
+		doc := &mixDocumentUpload{walks: s.edits, id: copyReplicaID(day.artifact, replica), name: marker + ".md", marker: marker, actor: up.Actor, again: again}
+		if again {
+			doc.name = day.name
+		}
+		return doc
+	}
+	up.Size = day.size
+	if again {
+		up.Name, up.Summary = day.name, marker
+	}
+	return up
+}
+
 type mixUpload struct {
-	Name  string
-	Actor map[string]any
-	Size  int
+	Name    string
+	Summary string
+	Actor   map[string]any
+	Size    int
 }
 
 func requestPayload(body any) (string, []byte, error) {
@@ -154,6 +200,9 @@ func requestPayload(body any) (string, []byte, error) {
 		var buf bytes.Buffer
 		mw := multipart.NewWriter(&buf)
 		_ = mw.WriteField("name", body.Name)
+		if body.Summary != "" {
+			_ = mw.WriteField("summary", body.Summary)
+		}
 		if body.Actor != nil {
 			actor, err := json.Marshal(body.Actor)
 			if err != nil {
@@ -271,7 +320,9 @@ func genArtifactEdit(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any,
 	if in.target != nil {
 		id, refused = in.target.id, in.target.refused
 	}
-	return newMixEdit(s.edits, id, in.marker, actor, refused), ""
+	edit := newMixEdit(s.edits, id, in.marker, actor, refused)
+	edit.guarded = r.Float64() < mixGuardedEdits
+	return edit, ""
 }
 
 func genPlanReview(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {

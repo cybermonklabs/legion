@@ -133,6 +133,9 @@ func (s *mixSetup) planHoles() {
 			if pool := s.pools.targets[e.Method+" "+e.Route]; pool != nil && hole == correlatedPoolHole(e) {
 				h.rest, h.poolRest = pool.sources.tail, true
 			}
+			if issues := s.pools.content.issuesOf(e.Method + " " + e.Route); hole == "key" && len(issues) > 0 {
+				h.nameIssues(issues, holeSpread(e.source.Keys, hole))
+			}
 			s.holes[e.Name] = append(s.holes[e.Name], h)
 		}
 	}
@@ -146,6 +149,21 @@ func correlatedPoolHole(e *mixEntry) string {
 		return mixVersionSpec.hole
 	}
 	return ""
+}
+
+// nameIssues draws the keys that the mix does not name, and those of its own that the copy cannot
+// write to, from the issues that hold the day's writes of the route.
+func (h *mixHoleDraw) nameIssues(issues []string, spread mixKeySpread) {
+	src := mixSources{list: issues}
+	src.spread(spread)
+	for i, key := range h.top {
+		if stand, ok := src.stand[key]; ok {
+			h.top[i] = stand
+		}
+	}
+	if h.rest = src.tail; len(h.rest) == 0 && spreadRest(spread) > 0 {
+		h.rest = issues
+	}
 }
 
 func holeSpread(keys []mixKeySpread, hole string) mixKeySpread {
