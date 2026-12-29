@@ -192,12 +192,22 @@ impl Shared {
                     ran.outputs = linked.outputs;
                     ran.asked = linked.asked;
                     ran.asked.push(Asked::Got(own("native", &step_of.name), native));
-                    ran.complete = Complete::Yes;
+                    let mut missing = linked.missing;
+                    missing.extend(native::unbound(&self.project, step_of));
+                    ran.complete = if missing.is_empty() { Complete::Yes } else { Complete::No(missing.join("; ")) };
                     ran.observed_by = Some(Observer::PlugIn);
                 }
             }
         }
         ran
+    }
+
+    /// Why no record of this step, or of a step that made one of its inputs, can hold all that made its output, where that
+    /// is so ([`native::unbound`]).
+    fn unbound(&self, step: usize) -> Option<String> {
+        let of = &self.steps[step];
+        let made = of.needs.iter().filter_map(|need| self.step_of.get(need)).filter(|need| **need != step);
+        native::unbound(&self.project, of).or_else(|| made.copied().find_map(|need| self.unbound(need)))
     }
 
     /// Why this module can not be compiled here, where that is so.
@@ -253,11 +263,24 @@ impl Shared {
     }
 
     fn asks(&self, node: usize) -> Asks {
+        let at = node;
         let node = &self.graph.nodes[node];
         let mut asks = vec![own("toolchain", ""), own("inputs", &node.name), own("below", &node.name)];
         if let Some(module) = node.module {
             let source = self.project.name(&self.project.modules[module].source);
             asks.push(Question::File(source.to_string_lossy().into_owned()));
+            // Native code that the compile runs can read what its library, or the library of that code, needs, and no
+            // record says so (`needs` of Lake)
+            if let Some(loads) = self.loads.get(&at) {
+                let libs = loads.iter().filter_map(|load| Some(self.steps[*self.step_of.get(&load.step)?].lib));
+                let mut libs: Vec<usize> = std::iter::once(self.project.modules[module].lib).chain(libs).collect();
+                libs.sort_unstable();
+                libs.dedup();
+                for (path, is_dir) in libs.into_iter().flat_map(|lib| &self.project.libs[lib].needs) {
+                    let name = self.project.name(path).to_string_lossy().into_owned();
+                    asks.push(if *is_dir { Question::Tree(name) } else { Question::File(name) });
+                }
+            }
         }
         Asks { asks, complete: Complete::No("what a compile reads is known only when it ended".to_owned()) }
     }
@@ -305,6 +328,11 @@ impl Shared {
             return (ran, None);
         }
         let mut missing = compiled.missing;
+        for load in self.loads.get(&node).into_iter().flat_map(|loads| loads.iter()) {
+            if let Some(why) = self.step_of.get(&load.step).and_then(|step| self.unbound(*step)) {
+                missing.push(format!("it loads the native code of {}, and {why}", load.step));
+            }
+        }
         let mut less = None;
         ran.used = match self.used(node, &below[0], compiled.keys.as_deref(), &mut missing) {
             Ok(Uses::Keys(used)) => Some(used),
@@ -632,6 +660,13 @@ impl Plugin for Lake {
     }
 
     fn vouch(&mut self, ended: &[&str]) -> Option<String> {
+        // A step that ended after a program of its C compiler or linker changed may have run another one than its identity
+        // says. One look for all that ended, and only where a step did.
+        if ended.iter().any(|unit| self.shared.step_of.contains_key(*unit))
+            && let Some(why) = native::replaced()
+        {
+            return Some(why);
+        }
         let file = self.shared.project.toolchain_files.written()?.display();
         self.unrecorded += ended.iter().filter(|unit| self.shared.node(unit).is_some()).count();
         Some(format!("{file} of the toolchain was written while that build ran, so another Lean may have made it"))

@@ -10,6 +10,7 @@
 
 use super::Tools;
 use crate::project::hex;
+use crate::toolchain::{Stamp, stamp_of};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::Read as _;
@@ -30,6 +31,26 @@ fn memo(key: String, find: impl FnOnce() -> Res<String>) -> Res<String> {
     let found = find();
     MEMO.lock().unwrap_or_else(PoisonError::into_inner).insert(key, found.clone());
     found
+}
+
+/// The stamp of each program and shared library whose bytes an identity holds, as it was before they were read.
+type Stamps = Vec<(PathBuf, Option<Stamp>)>;
+
+static STAMPS: LazyLock<Mutex<Stamps>> = LazyLock::new(|| Mutex::new(Vec::new()));
+
+fn stamp(file: &Path) {
+    let mut stamps = STAMPS.lock().unwrap_or_else(PoisonError::into_inner);
+    if !stamps.iter().any(|(known, _)| known == file) {
+        stamps.push((file.to_path_buf(), stamp_of(file)));
+    }
+}
+
+/// A program or shared library of a C compiler or a linker that is not as it was when this process read its bytes for an
+/// identity. Each identity is found once for each process, so an output that a tool made after that is not of the tool
+/// that its identity says.
+pub(super) fn replaced() -> Option<PathBuf> {
+    let stamps = STAMPS.lock().unwrap_or_else(PoisonError::into_inner);
+    stamps.iter().find(|(file, then)| stamp_of(file) != *then).map(|(file, _)| file.clone())
 }
 
 fn real(path: &Path) -> PathBuf {
@@ -138,13 +159,18 @@ fn loaded_libraries(tools: &Tools, file: &Path) -> Vec<String> {
 }
 
 /// The hash of a program: its bytes, those of every shared library it loads, and for a script, its interpreter's
-/// (`programHash`).
+/// (`programHash`). The stamp of each such file is kept first, by its path as given and as it is resolved ([`replaced`]).
 fn program_hash(tools: &Tools, file: &Path) -> Res<String> {
+    stamp(file);
     let file = real(file);
     memo(format!("program {}", file.display()), || {
         let binary = |file: &Path| -> Res<String> {
+            stamp(file);
             let mut text = file_hash(file)?;
             for lib in loaded_libraries(tools, file) {
+                if lib.starts_with('/') {
+                    stamp(Path::new(&lib));
+                }
                 text.push('\n');
                 text.push_str(&if lib.starts_with('/') { file_hash(Path::new(&lib))? } else { lib });
             }
@@ -199,7 +225,7 @@ fn tree_hash(dir: &Path) -> Res<String> {
 }
 
 /// Whether `path` is `root` or below it, both with their links resolved where they exist (`isUnder`).
-fn is_under(path: &Path, root: &Path) -> bool {
+pub(super) fn is_under(path: &Path, root: &Path) -> bool {
     if root.as_os_str().is_empty() {
         return false;
     }
@@ -313,10 +339,12 @@ fn driver_commands(
 }
 
 /// The hash of a command of a `-###` output: its program, its normalized arguments, and each plugin it loads
-/// (`commandHash`, `pluginArgs`).
-fn command_hash(tools: &Tools, argv: &[String], args: &[String]) -> Res<String> {
+/// (`commandHash`, `pluginArgs`). The files that it hashed go to `found`: they are the command's tools.
+fn command_hash(tools: &Tools, argv: &[String], args: &[String], found: &mut Vec<PathBuf>) -> Res<String> {
     let prog = argv.first().ok_or("an empty command")?;
-    let mut text = program_hash(tools, &driver_program(tools, prog)?)?;
+    let file = driver_program(tools, prog)?;
+    let mut text = program_hash(tools, &file)?;
+    found.push(file);
     text.push('\n');
     text.push_str(&args.join("\n"));
     let mut at = 1;
@@ -334,11 +362,13 @@ fn command_hash(tools: &Tools, argv: &[String], args: &[String]) -> Res<String> 
             }
             text.push('\n');
             text.push_str(&program_hash(tools, Path::new(&plugin))?);
+            found.push(PathBuf::from(plugin));
         } else if let Some(opt) = arg.strip_prefix("-plugin-opt=").filter(|opt| opt.starts_with('/'))
             && is_file(Path::new(opt))
         {
             text.push('\n');
             text.push_str(&program_hash(tools, Path::new(opt))?);
+            found.push(PathBuf::from(opt));
         }
         at += 1;
     }
@@ -415,35 +445,59 @@ fn driver_hash(tools: &Tools, cwd: &Path) -> Res<String> {
     })
 }
 
-/// The include directories of a `-v` report, in their order (`parseSearchDirs`).
-fn search_dirs(report: &str) -> Vec<PathBuf> {
-    let (mut dirs, mut inside) = (Vec::new(), false);
+/// The include directories of a `-v` report, in their order (`parseSearchDirs`), and those that it skipped because they
+/// are not there.
+fn search_dirs(report: &str) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let (mut dirs, mut gone, mut inside) = (Vec::new(), Vec::new(), false);
     for line in report.lines().map(str::trim) {
         if line.starts_with("#include") && line.ends_with("search starts here:") {
             inside = true;
         } else if line == "End of search list." {
             inside = false;
+        } else if let Some(dir) =
+            line.strip_prefix("ignoring nonexistent directory \"").and_then(|rest| rest.strip_suffix('"'))
+        {
+            gone.push(PathBuf::from(dir));
         } else if inside && !line.is_empty() {
             dirs.push(PathBuf::from(line.split(" (framework directory)").next().unwrap_or(line)));
         }
     }
-    dirs
+    (dirs, gone)
+}
+
+/// The directories in which the C compiler with `args` searches for headers, in their order, and those that it skips
+/// because they are not there, once for each process.
+pub(super) fn search_list(tools: &Tools, args: &[String], cwd: &Path) -> Res<(Vec<PathBuf>, Vec<PathBuf>)> {
+    let text = memo(format!("search {}\n{}", cwd.display(), args.join("\n")), || {
+        let mut probe = args.to_vec();
+        probe.extend(["-E", "-v", "-x", "c", "-"].map(str::to_owned));
+        let (dirs, gone) = search_dirs(&text(&run(tools, &probe, None, cwd)?));
+        if dirs.is_empty() {
+            return Err(format!("'{} {}' reports no include search list", tools.cc, probe.join(" ")));
+        }
+        let lines =
+            |dirs: Vec<PathBuf>, mark: char| dirs.into_iter().map(move |dir| format!("{mark}{}", dir.display()));
+        Ok(lines(dirs, '+').chain(lines(gone, '-')).collect::<Vec<_>>().join("\n"))
+    })?;
+    let of = |mark: char| text.lines().filter_map(|line| line.strip_prefix(mark)).map(PathBuf::from).collect();
+    Ok((of('+'), of('-')))
 }
 
 /// Each directory that the compiler searches for headers outside the toolchain and the project, with every file in it
 /// (`searchDirsHash`).
 fn search_dirs_hash(tools: &Tools, args: &[String], sysroot: &Path, cwd: &Path) -> Res<String> {
-    let mut probe = args.to_vec();
-    probe.extend(["-E", "-v", "-x", "c", "-"].map(str::to_owned));
-    let dirs = search_dirs(&text(&run(tools, &probe, None, cwd)?));
-    if dirs.is_empty() {
-        return Err(format!("'{} {}' reports no include search list", tools.cc, probe.join(" ")));
-    }
+    let (dirs, _) = search_list(tools, args, cwd)?;
     let mut text = String::new();
-    for dir in dirs.iter().filter(|dir| !is_under(dir, sysroot) && !is_under(dir, cwd)) {
+    for dir in dirs.iter().filter(|dir| is_hashed(dir, sysroot, cwd)) {
         text.push_str(&format!("{}\t{}\n", dir.display(), tree_hash(dir)?));
     }
     Ok(text)
+}
+
+/// Whether the identity of a compile holds every file below this directory of its search list: one outside the
+/// toolchain and the project.
+pub(super) fn is_hashed(dir: &Path, sysroot: &Path, cwd: &Path) -> bool {
+    !is_under(dir, sysroot) && !is_under(dir, cwd)
 }
 
 /// The macros that the compiler predefines for `args` without its `-D` and `-U` (`computeMacrosHash`).
@@ -545,45 +599,96 @@ fn link_inputs_hash(argv: &[String], sysroot: &Path, input: &Path, cwd: &Path) -
     Ok(text)
 }
 
+/// What a C compiler or a linker is: the hash of all that its identity holds, and the files of the programs that it runs
+/// and the plugins that they load, the driver first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Identity {
+    pub hash: String,
+    pub tools: Vec<PathBuf>,
+}
+
+impl Identity {
+    fn text(&self) -> String {
+        std::iter::once(self.hash.clone())
+            .chain(self.tools.iter().map(|tool| tool.display().to_string()))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn of(text: &str) -> Self {
+        let mut lines = text.split('\n');
+        let hash = lines.next().unwrap_or_default().to_owned();
+        Self { hash, tools: lines.map(PathBuf::from).collect() }
+    }
+}
+
+fn driver_file(tools: &Tools) -> Res<PathBuf> {
+    find_program(&tools.cc).ok_or_else(|| format!("cannot tell which file the driver '{}' runs", tools.cc))
+}
+
 /// The identity of the C compiler for a compile of C with `args`, all but its input and output files
 /// (`computeCompilerHash` and `computeMacrosHash`).
-pub(super) fn compiler(tools: &Tools, args: &[String], sysroot: &Path, cwd: &Path) -> Res<String> {
-    memo(format!("compiler {}\n{}", cwd.display(), args.join("\n")), || {
+pub(super) fn compiler(tools: &Tools, args: &[String], sysroot: &Path, cwd: &Path) -> Res<Identity> {
+    let found = memo(format!("compiler {}\n{}", cwd.display(), args.join("\n")), || {
         let mut text = driver_hash(tools, cwd)?;
+        let mut found = vec![driver_file(tools)?];
         let mut probe = args.to_vec();
         probe.extend(["-x", "c", "-c", "-"].map(str::to_owned));
         let roots = [(sysroot.display().to_string(), "<sysroot>")];
         for (argv, args) in driver_commands(tools, &probe, &roots, cwd)? {
-            text.push_str(&format!("\ncommand\n{}", command_hash(tools, &argv, &args)?));
+            text.push_str(&format!("\ncommand\n{}", command_hash(tools, &argv, &args, &mut found)?));
         }
         text.push_str(&format!("\nheaders\n{}", search_dirs_hash(tools, args, sysroot, cwd)?));
         text.push_str(&format!("\nmacros\n{}", macros(tools, args, cwd)?));
-        Ok(hex(&Sha256::digest(text.as_bytes())))
-    })
+        Ok(Identity { hash: hex(&Sha256::digest(text.as_bytes())), tools: found }.text())
+    })?;
+    Ok(Identity::of(&found))
 }
 
 /// The identity of what the driver runs to link with `opts`, all of the link's arguments but its inputs and output
 /// (`computeLinkerHash`).
-pub(super) fn linker(tools: &Tools, opts: &[String], sysroot: &Path, cwd: &Path) -> Res<String> {
-    memo(format!("linker {}\n{}", cwd.display(), opts.join("\n")), || {
+pub(super) fn linker(tools: &Tools, opts: &[String], sysroot: &Path, cwd: &Path) -> Res<Identity> {
+    let found = memo(format!("linker {}\n{}", cwd.display(), opts.join("\n")), || {
         let input = probe_dir()?.join("input.o");
         if !input.exists() {
             std::fs::write(&input, b"").map_err(|error| format!("failed to make '{}': {error}", input.display()))?;
         }
         let mut text = driver_hash(tools, cwd)?;
+        let mut found = vec![driver_file(tools)?];
         let mut probe = opts.to_vec();
         probe.push(input.display().to_string());
         let roots = [(input.display().to_string(), "<input>"), (sysroot.display().to_string(), "<sysroot>")];
         for (argv, args) in driver_commands(tools, &probe, &roots, cwd)? {
-            text.push_str(&format!("\ncommand\n{}", command_hash(tools, &argv, &args)?));
+            text.push_str(&format!("\ncommand\n{}", command_hash(tools, &argv, &args, &mut found)?));
             text.push_str(&format!("\ninputs\n{}", link_inputs_hash(&argv, sysroot, &input, cwd)?));
             let is_collect2 = Path::new(&argv[0]).file_name().is_some_and(|name| name == "collect2");
             if is_collect2 {
                 for (role, file) in collect2_linkers(tools, opts, &argv, cwd)? {
                     text.push_str(&format!("\n{role}\t{}", program_hash(tools, &file)?));
+                    found.push(file);
                 }
             }
         }
-        Ok(hex(&Sha256::digest(text.as_bytes())))
-    })
+        Ok(Identity { hash: hex(&Sha256::digest(text.as_bytes())), tools: found }.text())
+    })?;
+    Ok(Identity::of(&found))
+}
+
+/// Whether the file starts as machine code does: ELF, Mach-O (of one architecture or of several) or PE
+/// (`isMachineCodeProgram`). A file that can not be read is not.
+fn is_machine_code(file: &Path) -> bool {
+    const MAGICS: [&[u8]; 6] =
+        [b"\x7fELF", b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf", b"MZ"];
+    let mut head = [0u8; 4];
+    let read = std::fs::File::open(file).and_then(|mut from| from.read(&mut head)).unwrap_or(0);
+    MAGICS.iter().any(|magic| head[..read].starts_with(magic))
+}
+
+/// Why no record can hold what these tools of a step run and read, where that is so (`Internal.nativeReuse`): one of
+/// them is no machine code and is not the toolchain's own, a script. The programs that a script runs and the files that it
+/// reads are in its text alone, and nothing here reads that text as the shell does. The output of such a step is made in
+/// each build.
+pub(super) fn script(found: &[PathBuf], sysroot: &Path) -> Option<String> {
+    let script = found.iter().find(|tool| !is_machine_code(tool) && !is_under(tool, sysroot))?;
+    Some(format!("'{}' is a script outside the toolchain, and nobody can tell what it runs or reads", script.display()))
 }
