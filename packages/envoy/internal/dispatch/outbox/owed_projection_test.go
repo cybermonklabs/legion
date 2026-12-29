@@ -171,3 +171,244 @@ func TestCountProjectionKeepsNonObjectAndMalformedPayloadFailures(t *testing.T) 
 	}
 	requireUnsent(t, Deps{Store: database}, "with original non-object and overflowing payloads", map[string]int64{sendOwnerTopic: 3, "other": 1})
 }
+
+func TestCountProjectionPreservesEveryNonStringBody(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	cases := []struct {
+		payload, projected string
+	}{
+		{`{"body":"detail","reply_to":"thread"}`, `{"reply_to":"thread"}`},
+		{`{"body":"","value":1}`, `{"value":1}`},
+		{`{"body":null}`, `{"body":null}`},
+		{`{"body":42}`, `{"body":42}`},
+		{`{"body":true}`, `{"body":true}`},
+		{`{"body":{"body":"nested"}}`, `{"body":{"body":"nested"}}`},
+		{`{"body":["body","nested"]}`, `{"body":["body","nested"]}`},
+		{`{"reply_to":"thread"}`, `{"reply_to":"thread"}`},
+		{`["body",{"body":"nested"},1]`, `["body",{"body":"nested"},1]`},
+		{`null`, `null`},
+		{`"body"`, `"body"`},
+		{`42`, `42`},
+		{`false`, `false`},
+	}
+	ids := make(map[int64]int, len(cases))
+	for index, row := range cases {
+		var id int64
+		if err := database.Pool.QueryRow(t.Context(), `insert into events (issue_key, seq, type, actor, payload, notify)
+			values ('T-1', $1, 'comment.created', '{"kind":"user","id":"alice"}', $2::jsonb, true) returning id`,
+			index+1, row.payload).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		ids[id] = index
+	}
+	if err := readOwed(t.Context(), Deps{Store: database}, ampleBudget, func(ctx context.Context, reader *owedReader) error {
+		reader.counting = true
+		if err := reader.open(ctx); err != nil {
+			return err
+		}
+		counted, err := reader.fetch(ctx, owedReadPage)
+		if err != nil {
+			return err
+		}
+		if len(counted) != len(cases) {
+			t.Fatalf("projected %d rows, want %d", len(counted), len(cases))
+		}
+		seen := make(map[int64]bool, len(counted))
+		for _, row := range counted {
+			index, found := ids[row.event.ID]
+			if !found || seen[row.event.ID] {
+				t.Fatalf("unexpected or repeated count event %d", row.event.ID)
+			}
+			seen[row.event.ID] = true
+			var want any
+			if err := json.Unmarshal([]byte(cases[index].projected), &want); err != nil {
+				t.Fatal(err)
+			}
+			if row.failure != nil || row.fullCountPayload || !reflect.DeepEqual(row.event.Payload, want) {
+				t.Fatalf("payload %s projected as %#v, want %#v; failure=%v fallback=%v",
+					cases[index].payload, row.event.Payload, want, row.failure, row.fullCountPayload)
+			}
+		}
+		rows, err := reader.tx.Query(ctx, owedEventsSQL, model.RecordEventTypes)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		clear(seen)
+		for rows.Next() {
+			row, scanned := scanEvent(rows)
+			index, found := ids[row.event.ID]
+			if !found || seen[row.event.ID] {
+				t.Fatalf("unexpected or repeated publisher event %d", row.event.ID)
+			}
+			seen[row.event.ID] = true
+			var want any
+			if err := json.Unmarshal([]byte(cases[index].payload), &want); err != nil {
+				t.Fatal(err)
+			}
+			if !scanned || row.failure != nil || !reflect.DeepEqual(row.event.Payload, want) {
+				t.Fatalf("publisher payload %s became %#v: %v", cases[index].payload, row.event.Payload, row.failure)
+			}
+		}
+		if len(seen) != len(cases) {
+			t.Fatalf("publisher read %d rows, want %d", len(seen), len(cases))
+		}
+		return rows.Err()
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCountProjectionKeepsPublisherOwnerAndRecordRows(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", new("session:s1"))
+	document := seedDocument(t, database, new("T-1"), "spec", backlogAlice)
+	cases := []struct {
+		issue, artifact, project *string
+		kind, payload, owner     string
+		record                   bool
+	}{
+		{issue: new("T-1"), kind: "plan.recorded", payload: `{"issue":"missing","body":"detail"}`, owner: "T-1"},
+		{artifact: &document, kind: "plan.recorded", payload: `{"issue":"T-1","body":"detail"}`, owner: document},
+		{project: new("TT"), kind: "plan.recorded", payload: `{"issue":"T-1","body":"detail"}`, owner: "TT"},
+		{kind: "plan.recorded", payload: `{"issue":"T-1","body":"detail","generation":1}`, owner: "T-1", record: true},
+		{kind: "plan.recorded", payload: `{"issue":"missing","body":"detail"}`},
+		{kind: "comment.created", payload: `{"issue":"T-1","body":"detail"}`},
+	}
+	ids := make(map[int64]int, len(cases))
+	for index, row := range cases {
+		var id int64
+		if err := database.Pool.QueryRow(t.Context(), `insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify)
+			values ($1, $2::uuid, $3, $4, $5, '{"kind":"user","id":"alice"}', $6::jsonb, true) returning id`,
+			row.issue, row.artifact, row.project, index+1, row.kind, row.payload).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		ids[id] = index
+	}
+	if err := readOwed(t.Context(), Deps{Store: database}, ampleBudget, func(ctx context.Context, reader *owedReader) error {
+		reader.counting = true
+		if err := reader.open(ctx); err != nil {
+			return err
+		}
+		counted, err := reader.fetch(ctx, owedReadPage)
+		if err != nil {
+			return err
+		}
+		if len(counted) != len(cases) {
+			t.Fatalf("count read %d owner rows, want %d", len(counted), len(cases))
+		}
+		byID := make(map[int64]pendingEvent, len(counted))
+		for _, row := range counted {
+			index, found := ids[row.event.ID]
+			if !found {
+				t.Fatalf("unexpected owner event %d", row.event.ID)
+			}
+			want := cases[index]
+			if row.failure != nil || row.ownerName() != want.owner || (row.record != nil) != want.record {
+				t.Fatalf("event %d owner=%q record=%+v failure=%v, want owner=%q record=%v",
+					row.event.ID, row.ownerName(), row.record, row.failure, want.owner, want.record)
+			}
+			if want.record && (row.record.key != "T-1" || row.record.project != "TT") {
+				t.Fatalf("record lost its issue or project: %+v", row.record)
+			}
+			byID[row.event.ID] = row.pendingEvent
+		}
+		rows, err := reader.tx.Query(ctx, owedEventsSQL, model.RecordEventTypes)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			full, scanned := scanEvent(rows)
+			projected, found := byID[full.event.ID]
+			if !found || !scanned || full.failure != nil {
+				t.Fatalf("publisher owner row %d is missing or failed: %v", full.event.ID, full.failure)
+			}
+			if !full.event.CreatedAt.Equal(projected.event.CreatedAt) {
+				t.Fatalf("event %d was created at %v for the publisher and %v for the count", full.event.ID, full.event.CreatedAt, projected.event.CreatedAt)
+			}
+			full.event.CreatedAt, projected.event.CreatedAt = time.Time{}, time.Time{}
+			full.event.Payload, projected.event.Payload = nil, nil
+			if !reflect.DeepEqual(full, projected) {
+				t.Fatalf("event %d publisher/count row metadata differ:\npublisher=%+v\ncount=%+v", full.event.ID, full, projected)
+			}
+			delete(byID, full.event.ID)
+		}
+		if len(byID) != 0 {
+			t.Fatalf("publisher missed %d owner rows", len(byID))
+		}
+		return rows.Err()
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCountProjectionReadsEachStoredBodyOnce(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	const count = 12
+	if _, err := database.Pool.Exec(t.Context(), `insert into events (issue_key, seq, type, actor, payload, notify)
+		select 'T-1', n, 'comment.created', '{"kind":"user","id":"alice"}',
+		       jsonb_build_object('body', (select string_agg(md5(n::text || ':' || part::text), '' order by part)
+		                                  from generate_series(1, 256) part)), true
+		from generate_series(1, $1::integer) n`, count); err != nil {
+		t.Fatal(err)
+	}
+	if err := readOwed(t.Context(), Deps{Store: database}, ampleBudget, func(ctx context.Context, reader *owedReader) error {
+		var tracking string
+		if err := reader.tx.QueryRow(ctx, "show track_counts").Scan(&tracking); err != nil {
+			return err
+		}
+		if tracking != "on" {
+			t.Fatalf("TOAST read control requires track_counts=on, got %q", tracking)
+		}
+		var external int
+		if err := reader.tx.QueryRow(ctx, `select count(*) from events where pg_column_toast_chunk_id(payload) is not null`).Scan(&external); err != nil {
+			return err
+		}
+		if external != count {
+			t.Fatalf("TOAST read control stored %d external payloads, want %d", external, count)
+		}
+		reads := func() (int64, error) {
+			var scans int64
+			err := reader.tx.QueryRow(ctx, `select coalesce(sum(idx_scan), 0)::bigint from pg_stat_xact_all_tables
+				where relid = (select reltoastrelid from pg_class where oid = 'events'::regclass)`).Scan(&scans)
+			return scans, err
+		}
+		before, err := reads()
+		if err != nil {
+			return err
+		}
+		reader.counting = true
+		if err := reader.open(ctx); err != nil {
+			return err
+		}
+		rows, err := reader.fetch(ctx, owedReadPage)
+		if err != nil {
+			return err
+		}
+		after, err := reads()
+		if err != nil {
+			return err
+		}
+		if len(rows) != count {
+			t.Fatalf("TOAST read control fetched %d events, want %d", len(rows), count)
+		}
+		for _, row := range rows {
+			if row.failure != nil || row.fullCountPayload || payloadString(row.event.Payload, "body") != "" {
+				t.Fatalf("event %d retained a body or required fallback: failure=%v fallback=%v",
+					row.event.ID, row.failure, row.fullCountPayload)
+			}
+		}
+		if fetched := after - before; fetched < count || fetched > 2*count {
+			t.Fatalf("count fetched stored payloads %d times for %d events; want one projection read plus at most one pending-filter read per event", fetched, count)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
