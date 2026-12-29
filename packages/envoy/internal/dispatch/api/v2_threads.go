@@ -33,15 +33,14 @@ var (
 var notAuthorRefusal = apicode.Refusal{Condition: apicode.NotTheAuthor, Code: apicode.NotAuthor}
 
 var (
-	commentInvalidRefusal        = apicode.Refusal{Condition: apicode.CommentInvalid, Code: apicode.InvalidComment}
-	bodyDecisionBlockRefusal     = apicode.Refusal{Condition: apicode.BodyHoldsDecisionBlock, Code: apicode.DecisionBlockInBody}
-	messageInvalidRefusal        = apicode.Refusal{Condition: apicode.MessageInvalid, Code: apicode.InvalidMessage}
-	messageInputRefusal          = apicode.Refusal{Condition: apicode.MessageInputRefused, Code: apicode.MessageInput}
-	mentionInvalidRefusal        = apicode.Refusal{Condition: apicode.MentionInvalid, Code: apicode.MentionInput}
-	deleteRacedSendRefusal       = apicode.Refusal{Condition: apicode.DeleteRacedSend, Code: apicode.DeleteContended}
-	replyNotRecipientRefusal     = apicode.Refusal{Condition: apicode.ReplyNotTheRecipient, Code: apicode.ReplyForbidden}
-	correctionOfDirectRefusal    = apicode.Refusal{Condition: apicode.CorrectionOfDirectMessage, Code: apicode.NotAnIssueMessage}
-	sessionOutsideProjectRefusal = apicode.Refusal{Condition: apicode.SessionCannotSeeItem, Code: apicode.SessionOutsideProject}
+	commentInvalidRefusal     = apicode.Refusal{Condition: apicode.CommentInvalid, Code: apicode.InvalidComment}
+	bodyDecisionBlockRefusal  = apicode.Refusal{Condition: apicode.BodyHoldsDecisionBlock, Code: apicode.DecisionBlockInBody}
+	messageInvalidRefusal     = apicode.Refusal{Condition: apicode.MessageInvalid, Code: apicode.InvalidMessage}
+	messageInputRefusal       = apicode.Refusal{Condition: apicode.MessageInputRefused, Code: apicode.MessageInput}
+	mentionInvalidRefusal     = apicode.Refusal{Condition: apicode.MentionInvalid, Code: apicode.MentionInput}
+	deleteRacedSendRefusal    = apicode.Refusal{Condition: apicode.DeleteRacedSend, Code: apicode.DeleteContended}
+	replyNotRecipientRefusal  = apicode.Refusal{Condition: apicode.ReplyNotTheRecipient, Code: apicode.ReplyForbidden}
+	correctionOfDirectRefusal = apicode.Refusal{Condition: apicode.CorrectionOfDirectMessage, Code: apicode.NotAnIssueMessage}
 )
 
 var (
@@ -54,7 +53,7 @@ func commentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(anchorRefusals([]apicode.Refusal{
 		undeclaredKeyRefusal, commentInvalidRefusal, valuePastBoundRefusal, bodyDecisionBlockRefusal,
 		anchorInvalidRefusal, artifactNotDocumentRefusal, postDeletedRefusal,
-		mentionInvalidRefusal, sessionOutsideProjectRefusal, envoyUnreachableRefusal,
+		mentionInvalidRefusal,
 		{Condition: apicode.AskIDShort, Code: apicode.AskIDInput},
 		{Condition: apicode.RouteMoved, Code: apicode.RouteChanged},
 		{Condition: apicode.TurnWithoutAsk, Code: apicode.TurnRequiresAsk},
@@ -67,7 +66,6 @@ func messageWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{
 		undeclaredKeyRefusal, messageInvalidRefusal, messageInputRefusal, valuePastBoundRefusal,
 		bodyDecisionBlockRefusal, postDeletedRefusal, targetMissingRefusal, quoteAmbiguousRefusal,
-		sessionOutsideProjectRefusal, envoyUnreachableRefusal,
 	}, more...)
 }
 

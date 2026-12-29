@@ -472,11 +472,11 @@ func (w *driveWorld) publishPersonWords(t *testing.T) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		outbox.New(withRecipientAccess(outbox.Deps{
+		outbox.New(outbox.Deps{
 			Store: w.raw, Publisher: acceptingPublisher{}, Broker: events.NewBroker(),
 			Listen: w.raw.Pool.Listener, RoleClaims: unclaimedRoles{}, Sessions: unclaimedRoles{},
 			Intents: w.rig.served.background().RelayIntent,
-		})).Run(ctx)
+		}).Run(ctx)
 	}()
 	defer func() {
 		cancel()

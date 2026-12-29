@@ -33,7 +33,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals: documentRefusals(
 			undeclaredKeyRefusal, commentMissingRefusal, notAuthorRefusal, commentInvalidRefusal, valuePastBoundRefusal,
 			bodyDecisionBlockRefusal, postDeletedRefusal, documentPastSizeBoundRefusal,
-			sessionOutsideProjectRefusal, envoyUnreachableRefusal,
 		),
 	}
 })

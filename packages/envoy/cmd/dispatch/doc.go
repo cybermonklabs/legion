@@ -258,8 +258,7 @@
 // envoy_dispatch_outbox_role_forwards_held_total{holder_state} counts a role forward that waits
 // for its holder without sending. unresponsive means the holder is past the live window. undated
 // means the holder has no date. unresolved means the role claim or the holder’s session could not
-// be read. unclaimed-controller means no live session holds the project's controller role.
-// ineligible-controller means the controller role's live holder may not read the project.
+// be read.
 //
 // A role hold waits for a session. It does not count as a publish failure.
 //
@@ -644,10 +643,9 @@
 //     the row of the parent a reply names a block of (queueReplyParentMessageLock), the root of
 //     the Agent thread a person's own reply marks read (queueOwnAgentReplyRootLock), a session's
 //     moves (lockSessionMoves), and the row of the attempt the delivery relay checks its claim on, a
-//     message's (lockMessageAttemptTx) or a mention's (lockCommentAttemptTx). Also the source events
-//     of an undelivered summary (validateUndeliveredMessageSources) and the Inbox's rows under its
-//     own 10 s: the Agent threads' roots (lockInboxAgentRoots), the caller's dismissals of them
-//     (lockInboxAgentThreads) and the caller's threads (lockInboxThreads).
+//     message's (lockMessageAttemptTx) or a mention's (lockCommentAttemptTx). Also the Inbox's rows,
+//     under its own 10 s: the Agent threads' roots (lockInboxAgentRoots), the caller's dismissals of
+//     them (lockInboxAgentThreads) and the caller's threads (lockInboxThreads).
 //   - In boardrank: a project's board rank (Lock) and a contended rank key a move waits for alone
 //     (WaitKey's lockKey).
 //   - In access: a group's name, the Slack channels and an owner's groups. Also a person's
@@ -668,11 +666,11 @@
 //     share lock that fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
 //     snippet cache's publication (lockSnippetCachePublication); a
 //     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); a
-//     session's first use, which waits for each open row that names the session (lockFirstUse);
-//     copied rows and their message and source rows (lockCopiedRows, lockCopiedMessages,
-//     lockCopiedRowSources); and a GitHub GraphQL lane's slot, a session-level lock on the lane's
-//     own connection (Pool.TakeGraphQLSlot). In privacyanswer: the lock that a restriction holds to
-//     its commit (Guard.Restrict).
+//     session's first use, which waits for each open row that names the session (lockFirstUse); and
+//     a GitHub GraphQL lane's slot, a session-level lock on the lane's own connection
+//     (Pool.TakeGraphQLSlot).
+//     Copied-source maintenance's item, message and parent rows use lockCopiedRows,
+//     lockCopiedMessages and lockCopiedRowSources.
 //   - In refs: an item's block state row (ItemIndexing.queueStateLock) and a document's mention rows
 //     that an owe of its excerpts takes (ClearExcerpts). In graphstore: the nodes a scope fill fills
 //     (lockScopeNodes), a run's interaction node (LockInteraction), the node whose pointer a
@@ -685,7 +683,8 @@
 //     under the counts transaction's own bound (lockCounts). In legion: the observations' lock
 //     (QueueLockObservations). In legionfacts: the cursors' table lock (lockCursors). In
 //     textversions: the keyword restore's cursor row lock, under the restore transaction's own 10 s
-//     statement_timeout and 1 s lock_timeout (lockCursorRow).
+//     statement_timeout and 1 s lock_timeout (lockCursorRow). In cmd/dispatch-seed: the release
+//     before's term statistics row lock (lockSearchTermTotalsBeforeSnapshots).
 //   - In mergewindow: an installation's post budget (lockPostBudget), and the heads and
 //     journal rows of a decision or unchanged-input fill (decide, fillDecided). In goingrun:
 //     an instance's working runs and a person's runs, which claims, creates and renewals take
@@ -714,10 +713,9 @@
 // statements; lockwaits.LockFunctions names each installed wrapper.
 //
 // Go writes the text of some triggers and functions for a migration to install
-// (internal/dispatch/store, row_security_*.go), and the analyzer lockwaits (below) does not read
-// those files. A lock in such a text waits inside the statement that calls it, and that statement's
-// own bounds end the wait, a migration's among them. Two of those files also send SQL from Go, and
-// review holds them to this section: row_security_copy_refresh.go and row_security_live_fill.go.
+// (internal/dispatch/store, row_security_*.go) and never sends it, so the analyzer lockwaits (below)
+// does not read those files. A lock in one waits inside the statement that calls it, and that
+// statement's own bounds end the wait.
 //
 // Tests hold each rule. TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack and its kind
 // read each bound inside its statement's transaction. TestTheOwnerLocksWaitPastTheRolesDefault and

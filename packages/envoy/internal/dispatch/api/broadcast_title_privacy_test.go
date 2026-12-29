@@ -153,7 +153,7 @@ func TestAKeptBroadcastRefusalFollowsTheTitlesProject(t *testing.T) {
 			}
 			accessWrite(t, rig.database, "make the title public again", func(tx pgx.Tx) error {
 				_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, privateTestProject, model.ProjectPublic,
-					model.Actor{Kind: "user", ID: brokerTestPerson}, nil)
+					model.Actor{Kind: "user", ID: brokerTestPerson})
 				return err
 			})
 		})

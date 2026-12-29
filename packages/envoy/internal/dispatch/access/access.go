@@ -84,8 +84,6 @@ var VisibleProjectsSQL = visibleProjectsMarker + `
 		cross join lateral (` + visibleProjectsForCredential + `) as resolved`
 
 // Both callers bind a typed row as credential so the SQL rule does not depend on parameter numbers.
-// ResolveArgumentSQL runs under the request role, whose projects hold no hidden one, so the owner's
-// function answers whether any project is private.
 var visibleProjectsForCredential = `
 		with deployment as (
 			select public.dispatch_privacy_active() as private
@@ -341,9 +339,8 @@ func sessionClauseFunctionBody() string {
 // any credential used with it could read. A name that no project has counts from the moment on
 // which a project takes it. A limited viewer must also be the person that the
 // session's complete history names as its only one. Proof of the session itself opens no content,
-// because another person can have used it, and neither does the report of an edge listener. The
-// function that decides runs as the tables' owner: to the caller, a hidden project would look like
-// a name that no project has.
+// because another person can have used it. The function that decides runs as the tables' owner: to
+// the caller, a hidden project would look like a name that no project has.
 func SessionContentClause(sessionExpr, viewerParam string) string {
 	return clause("SessionContentClause", fmt.Sprintf(`(%[3]s or (%[4]s and not %[5]s)
 		or public.session_content_visible((%[1]s), %[2]s::jsonb))`,
@@ -362,8 +359,7 @@ func SessionContentClause(sessionExpr, viewerParam string) string {
 // function.
 func sessionContentFunctionBody() string {
 	return `select coalesce((
-		select not held.placed_by_edge
-			and (coalesce(($2->>'open')::boolean, false)
+		select (coalesce(($2->>'open')::boolean, false)
 				or held.person = $2->>'person' and public.dispatch_session_reader_person(held.person, held.first_at, held.seen_before) is not null)
 			and (held.project_key is null or ($2->'sees') ? held.project_key)
 			and not exists (
