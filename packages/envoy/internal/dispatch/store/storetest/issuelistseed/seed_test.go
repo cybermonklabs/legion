@@ -604,11 +604,12 @@ func TestTheScaleProfileHoldsOneProjectOfItsSize(t *testing.T) {
 	}
 }
 
-// Scale's seed fills issue_resolved, priority_members and session_titles in batches, and the
-// issues' embeddings and search coverage in one statement, with their triggers off
-// (layout.fillDerived). It leaves every row of every table as the triggers do (storetest.EveryRow,
-// which reads a timestamp or a transaction id the seed left against the others it left, and any
-// other value as itself), and every trigger in the state it had.
+// Scale's seed copies its rows with the per-row triggers of derivedTriggers off, then fills
+// issue_resolved, priority_members and session_titles in batches and the issues' embeddings in one
+// insert, whose statement trigger refreshes their search coverage (layout.fillDerived). It leaves
+// every row of every table as the triggers do (storetest.EveryRow, which reads a timestamp or a
+// transaction id the seed left against the others it left, and any other value as itself), and
+// every trigger in the state it had.
 func TestAScaleSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
 	t.Parallel()
 	const scaleIssues = 2*derivedBatch + derivedBatch/2

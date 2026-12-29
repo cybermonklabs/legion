@@ -6,7 +6,9 @@
 // streamed listing (Scale). The api package's issue list tests and the built-server tests of
 // cmd/dispatch seed it into a database of their own, the load test's seed of the stack (`loadgen
 // seed-issue-lists`) calls the same body on its pool, and a copy of the package builds in the tree
-// of the base commit, whose tests run against it there.
+// of the base commit, whose tests run against it there; that copy needs a base schema that holds
+// each trigger of derivedTriggers (meaning_vectors_issue_insert since migration
+// 20261212052522_meaning_vectors_issues).
 //
 // It writes every row by COPY or by set-based SQL (insert ... select over the rows it copied), in
 // the shapes the server's own writers write those rows, and through no Go writer of the server, so
@@ -17,7 +19,9 @@
 // progress as the boot's reconciliation leaves it (issueColumns). Scale and AccessTree fill
 // issue_resolved and priority_members through the functions their triggers call, in batches,
 // session_titles in one statement, and the issues' embeddings, whose insert refreshes their search
-// coverage, in one statement; the four hold the rows the triggers would write. The
+// coverage, in one statement; the four hold the rows the triggers would write. (On a database
+// whose server already installed the write-count triggers of embeddings, that insert counts as one
+// statement of all its rows, not one statement for each issue.) The
 // fixture freezes the SQL and JSON shapes shared with the base server, without importing its
 // domain packages, so the same corpus builds against both versions.
 //
@@ -300,11 +304,12 @@ const derivedBatch = 500
 
 // derivedTriggers are the triggers a seed in batches turns off while it writes and then does the
 // work of for all its rows at once (layout.fillDerived). The issue_resolved and priority_members
-// ones run once for each row; issues_embeddings_enqueue writes one row of embeddings for each
-// issue with its own insert, whose statement trigger then refreshes that issue's row of
-// search_coverage_issues; search_coverage_issues_rows refreshes the issue's row of
-// search_coverage_issues again; meaning_vectors_issue_insert queues an owner repair only where the
-// issue's embedding is already made, which no seeded issue's is.
+// ones run once for each row they take (issues_priority_members_insert only for an issue with a
+// parent); issues_embeddings_enqueue writes one row of embeddings for each issue with its own
+// insert, whose statement trigger then refreshes that issue's row of search_coverage_issues;
+// search_coverage_issues_rows refreshes the issue's row of search_coverage_issues again;
+// meaning_vectors_issue_insert queues an owner repair only where the issue's embedding is already
+// made, which no seeded issue's is.
 var derivedTriggers = []struct{ table, name string }{
 	{"issues", "issues_issue_resolved_insert"},
 	{"issues", "issues_priority_members_insert"},

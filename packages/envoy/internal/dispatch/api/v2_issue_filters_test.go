@@ -3140,12 +3140,13 @@ const changedAfterCoverageInsert = `
 // Scale does, the issues' rows of embeddings in one insert, the row embeddings_enqueue writes for
 // each, with the statement trigger of embeddings that would refresh their search coverage one issue
 // at a time off, and then their rows of search_coverage_issues in one insert
-// (changedAfterCoverageInsert), as search_coverage_issues_rows and that trigger leave them. Each key must be in neither issues nor embeddings before: an
-// issue with no embedding yet makes meaning_vectors_issue_insert queue no owner repair, and a key
-// already in either table fails the insert on that key rather than write what embeddings_enqueue's
-// update would. The other triggers of issues run as they do for any insert.
-// TestTheChangedAfterFixtureWritesWhatItsInsertWrites holds it to the rows the same insert writes
-// with every trigger on.
+// (changedAfterCoverageInsert), as search_coverage_issues_rows and that trigger leave them. Each key
+// must be in none of issues, embeddings and search_coverage_issues before: an issue with no
+// embedding yet makes meaning_vectors_issue_insert queue no owner repair, and a key already in one
+// of them fails an insert on that key rather than write what embeddings_enqueue's update or the
+// refresh's update of an existing row would. The other triggers of issues run as they do for any
+// insert. TestTheChangedAfterFixtureWritesWhatItsInsertWrites holds it to the rows the same insert
+// writes with every trigger on.
 func writeChangedAfterIssues(ctx context.Context, database *store.Store, keys []string, insert string, arguments ...any) error {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
