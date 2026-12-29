@@ -62,7 +62,7 @@ func queueDocumentAskOwner(b *pgx.Batch, r *http.Request) (string, error) {
 		if err != nil {
 			return err
 		}
-		return refuseNoProjectDocument(r, artifact)
+		return refuseNoProjectDocument(requestAPIVersion(r), artifact)
 	})
 	return id, nil
 }
