@@ -205,7 +205,8 @@ func (c Consumer) tryRemote(ctx context.Context, checkout, repo, engine string, 
 	stageName := filepath.Join(repoDir, "staging", best.id)
 	if _, err := os.Stat(stageName); err == nil {
 		result, err := c.waitForStage(ctx, checkout, repo, engine, stageName, lock)
-		return result, false, err
+		recovery := usage.recovery != nil && usage.recovery.dir == stageName
+		return result, !recovery && errors.Is(err, ErrBaseMissing), err
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return Prepared{}, false, err
 	}

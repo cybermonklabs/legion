@@ -9,10 +9,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -448,4 +450,154 @@ func TestPrepareConcurrentEnginesShareFetchLockAndCountSlots(t *testing.T) {
 	assertPrepareContractBase(t, filepath.Join(oneRepo, "bases", stageCandidate.entry.Generation), stageCandidate)
 	assertPrepareContractRegistration(t, twoRepo, otherCheckout, local)
 	assertPrepareContractNoStaging(t, oneRepo)
+}
+
+func TestPrepareContinuesAfterOrdinaryStageFails(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("checking the staging lock handoff requires Linux procfs")
+	}
+	for _, held := range []bool{true, false} {
+		name := "next remote base"
+		if held {
+			name = "held local base"
+		}
+		t.Run(name, func(t *testing.T) {
+			fake, objects := newObjectTestStore(t)
+			checkout, revision := prepareContractCheckout(t)
+			otherCheckout := t.TempDir()
+			prepareContractGit(t, checkout, "-c", "core.hooksPath=/dev/null", "worktree", "add", "--quiet", "--detach", otherCheckout)
+			engine := prepareContractIdentity(1000)
+			c := prepareContractConsumer(t, objects)
+			repoDir := prepareContractRepo(c, engine.index.Hash)
+			fallbackRevision := revision
+			if held {
+				fallbackRevision = prepareContractRevision{commit: objectTestCommit, tree: objectTestTree}
+				for i := range 2000 {
+					fallbackRevision.files = append(fallbackRevision.files, ManifestFile{Path: fmt.Sprintf("old/%04d.go", i)})
+				}
+			}
+			fallback := seedPrepareContractBase(t, fake, engine, 1, fallbackRevision, []byte("fallback"))
+			remote := seedPrepareContractBase(t, fake, engine, 2, revision, []byte("new base"))
+			indexName := prepareContractIndexName(engine.index.Hash)
+			entries := []Entry{fallback.entry, remote.entry}
+			wantBytes := fallback.entry.Database.Size
+			if held {
+				base := filepath.Join(repoDir, "bases", fallback.entry.Generation)
+				if err := os.MkdirAll(base, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := objects.Download(t.Context(), objectTestBucket, objectTestRepo, engine.index.Hash, fallback.entry, base); err != nil {
+					t.Fatal(err)
+				}
+				lifecycleFlock(t, filepath.Join(base, "lease"), unix.LOCK_SH)
+				entries = []Entry{remote.entry}
+				wantBytes = 0
+			}
+			fake.putJSON(indexName, Index{Engine: engine.index, Entries: entries})
+			downloadStarted, releaseDownload := make(chan struct{}), make(chan struct{})
+			indexRead := make(chan struct{})
+			var signalIndex sync.Once
+			var downloads atomic.Int32
+			fake.handleRequest = func(w http.ResponseWriter, r *http.Request) bool {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/o/"+indexName) && r.URL.Query().Get("alt") == "media":
+					signalIndex.Do(func() { close(indexRead) })
+				case strings.HasSuffix(r.URL.Path, "/o/"+remote.entry.Database.Object) && r.URL.Query().Get("alt") == "media":
+					if downloads.Add(1) == 1 {
+						close(downloadStarted)
+						select {
+						case <-releaseDownload:
+						case <-r.Context().Done():
+						}
+					}
+					storageTestHTTPError(w, http.StatusForbidden, "ordinary stage owner download failed")
+					return true
+				}
+				return false
+			}
+
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			var consumers sync.WaitGroup
+			defer func() {
+				cancel()
+				consumers.Wait()
+			}()
+			ownerLock, err := lockRepo(ctx, c.Root, objectTestRepo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			type outcome struct {
+				prepared Prepared
+				resume   bool
+				err      error
+			}
+			owner, waiter := make(chan outcome, 1), make(chan outcome, 1)
+			consumers.Go(func() {
+				defer ownerLock.Close()
+				best := candidate{id: remote.entry.Generation, entry: remote.entry, bucket: objectTestBucket}
+				prepared, resume, err := c.tryRemote(ctx, checkout, objectTestRepo, engine.index.Hash, best, candidate{}, ownerLock)
+				owner <- outcome{prepared, resume, err}
+			})
+			select {
+			case <-downloadStarted:
+			case got := <-owner:
+				t.Fatalf("owner exited before starting its ordinary stage: %+v", got)
+			case <-ctx.Done():
+				t.Fatal("owner never began downloading")
+			}
+			stage := filepath.Join(repoDir, "staging", remote.entry.Generation)
+			lifecycleExists(t, filepath.Join(stage, "recovery"), false)
+			consumers.Go(func() {
+				prepared, err := c.prepareRepo(ctx, otherCheckout, objectTestRepo, engine.index.Hash, []string{objectTestBucket})
+				waiter <- outcome{prepared: prepared, err: err}
+			})
+			select {
+			case <-indexRead:
+			case <-ctx.Done():
+				t.Fatal("waiter never read the index")
+			}
+			waitLock, err := lockRepo(ctx, c.Root, objectTestRepo)
+			if err != nil {
+				t.Fatalf("waiter did not release the repository lock: %v", err)
+			}
+			stageLock := filepath.Join(stage, "staging.lock")
+			assertPrepareContractStageWaiter(t, waitLock, stageLock)
+			close(releaseDownload)
+			if got := <-owner; !got.resume || got.err == nil || !strings.Contains(got.err.Error(), "ordinary stage owner download failed") {
+				t.Fatalf("owner returned resume=%t, error=%v after its download failed", got.resume, got.err)
+			}
+			if got := <-waiter; got.err != nil || got.prepared.Generation != fallback.entry.Generation || got.prepared.DownloadedBytes != wantBytes {
+				t.Fatalf("waiter returned %+v, %v, want generation %s with %d downloaded bytes", got.prepared, got.err, fallback.entry.Generation, wantBytes)
+			}
+			if got := downloads.Load(); got != 1 {
+				t.Fatalf("failed generation had %d media requests, want one request from the owner", got)
+			}
+			assertPrepareContractRegistration(t, repoDir, otherCheckout, fallback)
+			assertPrepareContractBase(t, filepath.Join(repoDir, "bases", fallback.entry.Generation), fallback)
+			lifecycleExists(t, filepath.Join(repoDir, "bases", remote.entry.Generation), false)
+			assertPrepareContractNoStaging(t, repoDir)
+		})
+	}
+}
+
+func assertPrepareContractStageWaiter(t *testing.T, repoLock *os.File, stagingLock string) {
+	t.Helper()
+	defer repoLock.Close()
+	info, err := os.Stat(stagingLock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	descriptors, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var opens int
+	for _, descriptor := range descriptors {
+		if file, err := os.Stat(filepath.Join("/proc/self/fd", descriptor.Name())); err == nil && os.SameFile(info, file) {
+			opens++
+		}
+	}
+	if opens != 2 {
+		t.Fatalf("staging lock has %d open descriptors, want one for the owner and one for the waiting prepare", opens)
+	}
 }

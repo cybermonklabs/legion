@@ -295,15 +295,19 @@ func detachGenerationForDeletion(dir string) error {
 	return finishGenerationDeletion(detached)
 }
 
-func finishGenerationDeletion(detached string) error {
-	parent := filepath.Dir(detached)
-	if err := syncDirectory(parent); err != nil {
+func finishGenerationDeletion(detached string) (err error) {
+	parent, err := os.Open(filepath.Dir(detached))
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, parent.Close()) }()
+	if err := parent.Sync(); err != nil {
 		return err
 	}
 	if err := os.RemoveAll(detached); err != nil {
 		return err
 	}
-	return syncDirectory(parent)
+	return parent.Sync()
 }
 
 func tryGenerationLock(filename string) (int, error) {
