@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  `loadgen continuation-cost` times the continued issue lists of `/api/v2` against a Dispatch on the
+  same machine: first and later pages, each filter and sort, as an ordinary and as a restricted
+  reader. It fails a group over p95 300 ms or p99 1 s, and a later page that reads more as its place
+  grows. `loadtest/job/continuation-run.sh` runs it in a Kubernetes Job, on a seed or on a copy of
+  production's data, with a negative control. `stack.sh seed --corpus issue-list-scale` seeds
+  production's shape at any number of issues (`loadgen seed-issue-lists --issues`), and
+  `LOADTEST_DISPATCH_HEALTHZ_SECONDS` sets how long the stack waits for Dispatch to serve.
+  `stack.sh loadgen` replaces itself with `loadgen`, so a stop reaches it, and `stack.sh seed
+  --corpus dispatch-seed` refuses a Dispatch tree without migration `20261224144057` before it drops
+  the old seed.
+time: 2026-12-28T19:36:00Z
+custom:
+    Issue: INFRA-7641
