@@ -101,6 +101,37 @@ test.each([
     selected: ["red"],
     expected: null,
   },
+  {
+    comment: "Do not choose red. Example to avoid: 'First sentence. Choose red. Last sentence'",
+    selected: ["red"],
+    expected: null,
+  },
+  {
+    comment: "Do not choose red. Example to avoid: ‘First sentence.\nSelect: red\nLast sentence’",
+    selected: ["red"],
+    expected: null,
+  },
+  {
+    comment: 'Do not choose red. Example to avoid: “First sentence. Choose red. Last sentence"',
+    selected: ["red"],
+    expected: null,
+  },
+  {
+    comment: 'The 5" cable note is wrong. Example to avoid: "First. Choose red. Last"',
+    selected: ["red"],
+    expected: null,
+  },
+  {
+    comment: 'Do not choose red. Example to avoid: "A 5" cable. Choose red. Last"',
+    selected: ["red"],
+    expected: null,
+  },
+  {
+    comment: 'The 5" cable note is wrong.\n\nSelect: green\n\nSee the "Cables" document.',
+    selected: ["red"],
+    expected: ["green"],
+  },
+  { comment: "I'd choose 'green'.", selected: ["green"], expected: ["green"] },
   { comment: 'I would choose "green".', selected: ["green"], expected: ["green"] },
   { comment: "Do not choose red.", selected: ["red"], expected: null },
   { comment: "Select: yellow", selected: ["red"], expected: null },

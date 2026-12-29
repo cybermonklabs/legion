@@ -17,11 +17,50 @@ function reviewProse(comment: string, maskCode = false): string {
   });
 }
 
+const quoteClosers: Record<string, string | undefined> = {
+  '"': '"',
+  "'": "'",
+  "“": "”",
+  "‘": "’",
+  "„": "“",
+  "‚": "‘",
+  "«": "»",
+  "‹": "›",
+};
+
 function proseBoundaries(comment: string): string {
-  // Preserve offsets so quoted text can be read as a choice label without splitting it into prose.
-  return reviewProse(comment, true).replace(/"[^"]*"|“[^”]*”/g, (quote) =>
-    "_".repeat(quote.length)
+  const prose = reviewProse(comment, true);
+  const beforeWord = /^[\p{L}\p{M}\p{N}]/u;
+  const afterWord = /[\p{L}\p{M}\p{N}]$/u;
+  const closers: string[] = [];
+  const parts: string[] = [];
+  let start = 0;
+  let quoteStart = 0;
+  for (const mark of prose.matchAll(/["'“”‘’„‚«»‹›]/gu)) {
+    const at = mark.index;
+    const previous = prose.slice(Math.max(0, at - 2), at);
+    if (mark[0] === '"' && /\d$/.test(previous) && /^[ \t]+\p{L}/u.test(prose.slice(at + 1)))
+      continue;
+    if (closers.at(-1) === mark[0] && !beforeWord.test(prose.slice(at + 1, at + 3))) {
+      closers.pop();
+      if (!closers.length) {
+        parts.push(prose.slice(start, quoteStart), "_".repeat(at + 1 - quoteStart));
+        start = at + 1;
+      }
+    } else {
+      const closer = quoteClosers[mark[0]];
+      if (!closer || afterWord.test(previous)) continue;
+      if (!closers.length) quoteStart = at;
+      closers.push(closer);
+    }
+  }
+  // Keep offsets for labels in real choices. An unclosed quote cannot supply an instruction.
+  parts.push(
+    closers.length
+      ? prose.slice(start, quoteStart) + "_".repeat(prose.length - quoteStart)
+      : prose.slice(start)
   );
+  return parts.join("");
 }
 
 function reviewSentences(comment: string, prose = reviewProse(comment)): string[] {
