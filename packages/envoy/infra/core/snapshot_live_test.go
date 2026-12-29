@@ -34,6 +34,8 @@ var hostWithheld = []string{
 	"$JS.API.STREAM.PURGE.KV_envoy_merge_state",
 	"$JS.API.STREAM.INFO.KV_envoy_consumer_repairs",
 	"$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
+	"$JS.API.STREAM.INFO.KV_envoy_presence",
+	"$JS.API.STREAM.MSG.GET.KV_envoy_presence",
 	"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES",
 	"$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS",
 }
@@ -114,12 +116,18 @@ func parseAPIRequest(t *testing.T, subject string) apiRequest {
 	return apiRequest{}
 }
 
+const fixtureKey = "fixture"
+
 func (r apiRequest) body() []byte {
 	switch r.verb {
 	case "STREAM.MSG.GET.":
 		return []byte(`{"seq":1}`)
 	case "CONSUMER.MSG.NEXT.":
 		return []byte(`{"batch":1,"no_wait":true}`)
+	case "DIRECT.GET.":
+		if bucket, ok := strings.CutPrefix(r.stream, "KV_"); ok && r.rest == "" {
+			return fmt.Appendf(nil, `{"multi_last":[%q]}`, "$KV."+bucket+"."+fixtureKey)
+		}
 	case "CONSUMER.CREATE.":
 		filter := ""
 		if r.rest != "" {
@@ -161,7 +169,7 @@ func provideReviewedStores(t *testing.T, conn *natsgo.Conn, requests []apiReques
 		if _, ok := keys[r.stream]; !ok {
 			keys[r.stream] = nil
 		}
-		if r.verb == "DIRECT.GET." && isBucket {
+		if r.verb == "DIRECT.GET." && isBucket && r.rest != "" {
 			key, ok := strings.CutPrefix(r.rest, "$KV."+bucket+".")
 			require.True(t, ok, "%s reads no key of %s", r.subject, bucket)
 			keys[r.stream] = append(keys[r.stream], key)
@@ -181,7 +189,7 @@ func provideReviewedStores(t *testing.T, conn *natsgo.Conn, requests []apiReques
 		if bucket, ok := strings.CutPrefix(stream, "KV_"); ok {
 			kv, err := js.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: bucket, Storage: jetstream.MemoryStorage})
 			require.NoError(t, err, "the bucket %s", bucket)
-			for _, key := range append([]string{"fixture"}, keys[stream]...) {
+			for _, key := range append([]string{fixtureKey}, keys[stream]...) {
 				_, err := kv.Put(ctx, key, []byte("value of "+key))
 				require.NoError(t, err, "the key %s of %s", key, bucket)
 			}
