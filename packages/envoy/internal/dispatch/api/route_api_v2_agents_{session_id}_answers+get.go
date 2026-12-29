@@ -2,11 +2,16 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
+
+var sessionAnswersWindowRefusal = apicode.Refusal{Condition: apicode.SessionAnswersWindowInvalid, Code: apicode.InvalidQuery}
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/agents/{session_id}/answers", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		RefusalForm: RefusalProblem,
+		Method:      http.MethodGet, Pattern: "/agents/{session_id}/answers", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightUntilPrivate,
 		Read:  s.declaredRead("GET /api/v1/agents/{session_id}/answers"),
 		Description: "What people wrote that Dispatch delivered to one session, newest first by at, then by id: " +
@@ -39,6 +44,6 @@ var _ = declareRow(func(s *server) routeRow {
 				"and its window's from defaults to 72 hours before the clock " +
 				"(sessionAnswersWindow, listSessionAnswersV2).",
 		},
-		Refusals: listRefusals(sessionIDMalformedRefusal),
+		Refusals: listRefusals(sessionIDMalformedRefusal, sessionAnswersWindowRefusal),
 	}
 })

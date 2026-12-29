@@ -10,7 +10,8 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/me/inbox", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
+		RefusalForm: RefusalProblem,
+		Method:      http.MethodGet, Pattern: "/me/inbox", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
 		Sight: sightUntilPrivate,
 		Read:  readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: meInboxAtACut},
 		Description: "The caller's whole Inbox (the person scope) in one read: each open ask that waits on them, with " +

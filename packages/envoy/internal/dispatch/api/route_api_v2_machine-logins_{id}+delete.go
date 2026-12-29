@@ -8,7 +8,8 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodDelete, Pattern: "/machine-logins/{id}", Caller: callerRule{Kind: callerPersonApprove}, Versions: onlyV2,
+		RefusalForm: RefusalProblem,
+		Method:      http.MethodDelete, Pattern: "/machine-logins/{id}", Caller: callerRule{Kind: callerPersonApprove}, Versions: onlyV2,
 		Sight: sightOwn,
 		Description: "Revoke a machine login, expired or not, ending the sessions it enrolled, a service's pods " +
 			"and a person's pod included: anyone signed in revokes a service's login, only the person who approved " +

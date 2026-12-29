@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -48,6 +49,7 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 	"GET /api/v2/agents/{session_id}/answers": {
 		{Name: "a session_id that is no session id", Change: refusalPath("session_id", "no session"), Code: apicode.InvalidSessionID},
+		{Name: "a to that is not after its from", Change: refusalReversedWindow, Code: apicode.InvalidQuery},
 	},
 	"GET /api/v2/agents/{session_id}/artifacts": {
 		{Name: "the list, on a person's broker token, naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
@@ -196,6 +198,7 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 	"POST /api/v2/agents/{session_id}/artifacts": {
 		{Name: "a precondition behind the file it replaces", Change: refusalStaleFileUpload("/api/v2/agents/{session_id}/artifacts"), Code: apicode.PreconditionFailed},
+		{Name: "a file whose Content-Type is not UTF-8", Change: refusalUploadedFile("tour-blob.bin", "application/octet-stream; x=\"a\xffb\"", "blob"), Code: apicode.InvalidUTF8},
 	},
 	"POST /api/v2/agents/{session_id}/interrupts": {
 		{Name: "an id that is no uuid", Change: refusalPath("session_id", "not-a-uuid"), Code: apicode.SessionIDInput},
@@ -240,6 +243,17 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "If-Match: *", Change: refusalHeader("If-Match", "*"), Code: apicode.PreconditionRequired},
 		{Name: "an If-Match naming a body another save replaced", Change: refusalCommentSavedSince, Code: apicode.PreconditionFailed},
 		{Name: "another person's comment", Change: refusalAsBob, Code: apicode.NotAuthor},
+	},
+	"GET /api/v2/me/threads": {
+		{Name: "an after outside the dismissed threads", Change: refusalQuery("after", "1"), Code: apicode.InvalidQuery},
+	},
+	"PATCH /api/v2/me/marks": {
+		{Name: "a mark whose members are not its kind's", Change: refusalBody("items", []map[string]any{{"kind": "issue", "id": "TOUR-1", "pinned": "yes"}}), Code: apicode.InvalidJSON},
+	},
+	"POST /api/v2/session-moves": {
+		{Name: "a body that is no JSON", Change: refusalAsUpload, Code: apicode.JSONContentType},
+		{Name: "a sandbox_uid that is no string", Change: refusalBody("sandbox_uid", 1), Code: apicode.InvalidJSON},
+		{Name: "a body past its byte bound", Change: refusalBody("registration_proof", strings.Repeat("a", contracts.JSONRequestMaxBytes)), Code: apicode.RequestTooLarge},
 	},
 }
 
@@ -364,6 +378,18 @@ func refusalQuery(name, value string) func(*testing.T, *routeTour, tourRequest) 
 		request.Query = withQueryValue(request.Query, name, value)
 		return request
 	}
+}
+
+func refusalReversedWindow(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+	query := url.Values{}
+	for key, values := range request.Query {
+		query[key] = slices.Clone(values)
+	}
+	now := time.Now().UTC()
+	query.Set("from", now.Add(-time.Hour).Format(time.RFC3339))
+	query.Set("to", now.Add(-2*time.Hour).Format(time.RFC3339))
+	request.Query = query
+	return request
 }
 
 func refusalQueryReplaced(name, value string) func(*testing.T, *routeTour, tourRequest) tourRequest {
@@ -499,4 +525,16 @@ func refusalStoredVersion(markdown string) func(*testing.T, *routeTour, tourRequ
 		request.Query = withQueryValue(request.Query, "include", "blocks")
 		return request
 	}
+}
+
+func refusalUploadedFile(name, contentType, content string) func(*testing.T, *routeTour, tourRequest) tourRequest {
+	return func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+		request.Body = tourUpload{Fields: map[string]string{"name": name}, Filename: name, ContentType: contentType, Content: []byte(content)}
+		return request
+	}
+}
+
+func refusalAsUpload(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+	request.Body = tourUpload{Filename: "body.json", ContentType: "application/json", Content: []byte("{}")}
+	return request
 }

@@ -64,6 +64,7 @@ type keyedReplay func(w http.ResponseWriter, r *http.Request, held heldRequestKe
 type keyedRoute struct {
 	replay                 keyedReplay
 	resumes                bool
+	brokerRelay            bool
 	refuse                 func(*server, http.ResponseWriter, *http.Request, error, json.RawMessage)
 	reread                 keyedReread
 	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
@@ -226,6 +227,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		run = s.slowedByTestHook(handler)
 	}
 	base := mounted.keyed()
+	base.brokerRelay = mounted.BrokerRelay
 	return func(w http.ResponseWriter, r *http.Request) {
 		prepared := preparedKeyedRequestOf(r)
 		key, present, err := "", prepared != nil, error(nil)
@@ -789,6 +791,14 @@ func takeFilePickerUpload(headers http.Header) filePickerUpload {
 	return filePickerUpload{artifactID: values[0], version: version}
 }
 
+const storedOwnRefusal = storedSuccessorValue + "own refusal"
+
+func takeOwnRefusal(headers http.Header) bool {
+	_, marked := headers[storedOwnRefusal]
+	delete(headers, storedOwnRefusal)
+	return marked
+}
+
 const storedProblemRepresentation = storedSuccessorValue + "problem representation"
 
 func takeProblemRepresentation(headers http.Header) (*apirefusal.ProblemRepresentation, error) {
@@ -814,6 +824,7 @@ type heldRequestKey struct {
 	filePickerUpload filePickerUpload
 	recipients       *model.WriteRecipients
 	response         []byte
+	ownRefusal       bool
 	problem          *apirefusal.ProblemRepresentation
 	kept             bool
 	recovery         json.RawMessage
@@ -1034,6 +1045,7 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 			return held, false, fmt.Errorf("read a kept problem: %w", err)
 		}
 	}
+	held.ownRefusal = takeOwnRefusal(held.headers)
 	held.recipients = takeStoredWriteRecipients(held.headers)
 	held.linkValues = takeSuccessorValues(held.headers)
 	held.filePickerUpload = takeFilePickerUpload(held.headers)
@@ -1247,17 +1259,29 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 			headers.Del("Content-Length")
 		}
 		body = s.refreshWriteRecipients(r.Context(), body)
-		var problem bool
-		if body, problem, err = replayedAnswer(requestRefusalForm(r), *held.status, body, held.problem); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+		if !held.ownRefusal {
+			form := requestRefusalForm(r)
+			if held.problem != nil {
+				form = form.Names()
+			}
+			if replayed := replayedBody(form, route, *held.status, body); !bytes.Equal(replayed, body) {
+				headers = headers.Clone()
+				headers.Del("Content-Length")
+				headers.Set("Content-Type", form.ContentType())
+				body = replayed
+			}
 		}
-		if problem {
+		if held.problem != nil {
+			body, err = held.problem.Restore(*held.status, body)
+			if err != nil {
+				s.writeHandlerError(w, r, fmt.Errorf("restore a kept problem: %w", err))
+				return
+			}
 			headers = headers.Clone()
 			headers.Del("Content-Length")
 			headers.Set("Content-Type", apirefusal.ProblemContentType)
-		}
-		if problem || *held.status/100 != 2 {
+			apirefusal.NoteBodyCode(w, body)
+		} else if *held.status/100 != 2 {
 			apirefusal.NoteBodyCode(w, body)
 		}
 		recipients := held.recipients
@@ -1448,6 +1472,10 @@ func (s *server) settleRequestKey(
 		}
 		if artifactID, version := accesslog.FilePickerUpload(r.Context()); artifactID != "" && version > 0 {
 			headers[storedFilePickerUpload] = []string{artifactID, strconv.Itoa(version)}
+		}
+		if route, mounted := mountedRoute(r.Context()); status/100 != 2 && mounted &&
+			(route.refusalForm() == apirefusal.V2Problem || route.BrokerRelay) {
+			headers[storedOwnRefusal] = []string{}
 		}
 	}
 	if _, err := s.deps.Store.Pool.Exec(bookkeeping, `

@@ -9,7 +9,8 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/snippet", Caller: callerRule{Kind: callerSignedIn},
+		RefusalForm: RefusalProblem,
+		Method:      http.MethodGet, Pattern: "/repositories/{owner}/{repo}/snippet", Caller: callerRule{Kind: callerSignedIn},
 		Sight: sightFiltered,
 		Read: readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory,
 			WriteNote: "Writes only GitHub file/ref caches, visibility decisions, reader proofs and finite read claims, which cache GitHub state and change no Dispatch project or document, " +
@@ -43,6 +44,9 @@ var _ = declareRow(func(s *server) routeRow {
 				contracts.GitHubSnippetValidityMSHeader:   "Present with lines. Remaining authority in milliseconds, rounded down. Measure from request start, not response arrival.",
 			},
 		},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, repositoryPathInvalidRefusal},
+		Refusals: []apicode.Refusal{
+			undeclaredKeyRefusal, repositoryPathInvalidRefusal,
+			{Condition: apicode.GitHubSnippetLinkInvalid, Code: apicode.InvalidQuery},
+		},
 	}
 })

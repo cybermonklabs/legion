@@ -8,7 +8,8 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodDelete, Pattern: "/me/agent-tokens/{id}", Caller: callerRule{Kind: callerPersonApprove}, Versions: onlyV2,
+		RefusalForm: RefusalProblem,
+		Method:      http.MethodDelete, Pattern: "/me/agent-tokens/{id}", Caller: callerRule{Kind: callerPersonApprove}, Versions: onlyV2,
 		Sight: sightOwn,
 		Description: "Revoke one of the caller's personal agent tokens: it is marked revoked, keeping its first " +
 			"revoked_at and staying listed, and fails authentication with 401 TOKEN_REVOKED from then on. 204, a " +

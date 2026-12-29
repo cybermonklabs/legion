@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -39,7 +40,7 @@ const tourSession = "session-tour-0123456789"
 
 const tourRecipient = "session-tour-recipient"
 
-func tourDeliveryListener(t *testing.T, upstream string) string {
+func tourDeliveryListener(t *testing.T, upstream string, moves *tourMoveRegistrations) string {
 	t.Helper()
 	target, err := url.Parse(upstream)
 	if err != nil {
@@ -50,6 +51,9 @@ func tourDeliveryListener(t *testing.T, upstream string) string {
 		`"roles":[],"capabilities":["aside","btw","steer"]}]`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") &&
+			r.URL.Query().Get("view") == listenerwire.LiveMoveRegistrationView:
+			moves.answer(w, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
 			writeSessionRecord(t, w, recipients, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
@@ -131,4 +135,26 @@ func (b *tourSecretsBroker) callsTo(method, path string) int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.calls[method+" "+path]
+}
+
+type tourMoveRegistrations struct {
+	mu   sync.Mutex
+	live map[string]listenerwire.LiveMoveRegistration
+}
+
+func (moves *tourMoveRegistrations) register(registration listenerwire.LiveMoveRegistration) {
+	moves.mu.Lock()
+	defer moves.mu.Unlock()
+	moves.live[registration.SessionID] = registration
+}
+
+func (moves *tourMoveRegistrations) answer(w http.ResponseWriter, session string) {
+	moves.mu.Lock()
+	registration, live := moves.live[session]
+	moves.mu.Unlock()
+	if !live {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	WriteJSON(w, http.StatusOK, registration)
 }

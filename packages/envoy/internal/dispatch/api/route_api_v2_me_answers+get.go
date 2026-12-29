@@ -8,7 +8,8 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/me/answers", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
+		RefusalForm: RefusalProblem,
+		Method:      http.MethodGet, Pattern: "/me/answers", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
 		Sight: sightUntilPrivate,
 		Read:  s.declaredRead("GET /api/v1/me/answers"),
 		Description: "The caller's own answers and replies on asks across issues and project documents, newest " +

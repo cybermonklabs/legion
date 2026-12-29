@@ -8,7 +8,8 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/credential-requests", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
+		RefusalForm: RefusalProblem,
+		Method:      http.MethodGet, Pattern: "/credential-requests", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
 		Sight: sightOpenOnly,
 		Read:  s.declaredRead("GET /api/v1/credential-requests"),
 		Description: "The credential requests waiting on the caller, from the secrets broker: those still pending, newest " +

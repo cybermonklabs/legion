@@ -6,7 +6,8 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/me/marks", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
+		RefusalForm: RefusalProblem,
+		Method:      http.MethodGet, Pattern: "/me/marks", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
 		Sight: sightUntilPrivate,
 		Read:  readNoHistory,
 		Description: "The caller's stored marks, of the kind kind= names (issue, agent, document, thread, message " +

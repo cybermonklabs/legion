@@ -76,6 +76,8 @@ func TestAppInstallationWithoutAnAppKeyAnswers503(t *testing.T) {
 	}
 }
 
+const installationUnreadable = "GitHub could not be read for the GitHub App installation on acme/widgets"
+
 func TestAppInstallationGitHubFailureAnswers502(t *testing.T) {
 	t.Parallel()
 	handler := appInstallationServer(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -84,57 +86,42 @@ func TestAppInstallationGitHubFailureAnswers502(t *testing.T) {
 	})
 	response := agentRequest(t, handler, http.MethodGet, "/api/v1/github/app-installation/acme/widgets", nil, "agent-token")
 	body := decodeBody[map[string]string](t, response)
-	if response.Code != http.StatusBadGateway || body["code"] != "GITHUB_UNREADABLE" ||
-		!strings.Contains(body["error"], "acme/widgets") || !strings.Contains(body["error"], "status 500") {
-		t.Fatalf("GitHub 500: status=%d body=%s", response.Code, response.Body.String())
+	if response.Code != http.StatusBadGateway || body["code"] != "GITHUB_UNREADABLE" || body["error"] != installationUnreadable {
+		t.Fatalf("GitHub 500: status=%d body=%s, want 502 GITHUB_UNREADABLE saying %q", response.Code, response.Body.String(), installationUnreadable)
 	}
 }
 
-func TestAppInstallationGitHubFailureWithAPageIsCutToTheBound(t *testing.T) {
+func TestAppInstallationGitHubFailureWithAPageAnswersAFixedMessage(t *testing.T) {
 	t.Parallel()
-	page := "<html>" + strings.Repeat("x", 4*gitHubReasonBytes) + "</html>"
+	page := "<html>" + strings.Repeat("x", 4096) + "</html>"
 	handler := appInstallationServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
 		fmt.Fprint(w, page)
 	})
 	response := agentRequest(t, handler, http.MethodGet, "/api/v1/github/app-installation/acme/widgets", nil, "agent-token")
 	body := decodeBody[map[string]string](t, response)
-	if response.Code != http.StatusBadGateway || body["code"] != "GITHUB_UNREADABLE" {
-		t.Fatalf("GitHub 502 page: status=%d body=%.300s", response.Code, response.Body.String())
+	if response.Code != http.StatusBadGateway || body["code"] != "GITHUB_UNREADABLE" || body["error"] != installationUnreadable {
+		t.Fatalf("GitHub 502 page: status=%d body=%.300s, want 502 GITHUB_UNREADABLE saying %q", response.Code, response.Body.String(), installationUnreadable)
 	}
-	said := body["error"]
-	if !strings.Contains(said, "acme/widgets") || !strings.Contains(said, "<html>xxxx") ||
-		!strings.Contains(said, fmt.Sprintf("… (%d bytes)", len(page))) {
-		t.Fatalf("the refusal reads %.300q, want the repository, the start of the page and its size named", said)
-	}
-	if longest := gitHubReasonBytes + 512; len(said) > longest {
-		t.Fatalf("the refusal is %d bytes, want at most %d: GitHub's page went in whole", len(said), longest)
+	if strings.Contains(response.Body.String(), "<html>") || strings.Contains(response.Body.String(), "xxxx") {
+		t.Fatalf("the refusal holds GitHub's page: %.300s", response.Body.String())
 	}
 }
 
-func TestAppInstallationGitHubFailureWithALongMessageIsCutToTheBound(t *testing.T) {
+func TestAppInstallationGitHubFailureWithARateLimitAnswersAFixedMessage(t *testing.T) {
 	t.Parallel()
-	message := "API rate limit exceeded for installation ID 77. " + strings.Repeat("y", 4*gitHubReasonBytes)
+	const message = "API rate limit exceeded for installation ID 77."
 	handler := appInstallationServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusTooManyRequests)
 		fmt.Fprint(w, `{"message":"`+message+`"}`)
 	})
 	response := agentRequest(t, handler, http.MethodGet, "/api/v1/github/app-installation/acme/widgets", nil, "agent-token")
 	body := decodeBody[map[string]string](t, response)
-	if response.Code != http.StatusBadGateway || body["code"] != "GITHUB_UNREADABLE" {
-		t.Fatalf("GitHub 429 with a long message: status=%d body=%.300s", response.Code, response.Body.String())
+	if response.Code != http.StatusBadGateway || body["code"] != "GITHUB_UNREADABLE" || body["error"] != installationUnreadable {
+		t.Fatalf("GitHub 429: status=%d body=%.300s, want 502 GITHUB_UNREADABLE saying %q", response.Code, response.Body.String(), installationUnreadable)
 	}
-	said := body["error"]
-	if !strings.Contains(said, "acme/widgets") || !strings.Contains(said, "status 429") ||
-		!strings.Contains(said, "API rate limit exceeded for installation ID 77. yyyy") ||
-		!strings.Contains(said, "(GitHub's error, cut to its first") {
-		t.Fatalf("the refusal reads %.300q, want the repository, the status, the start of the message and the cut named", said)
-	}
-	if strings.Contains(said, message) {
-		t.Fatalf("the refusal holds GitHub's %d-byte message whole", len(message))
-	}
-	if longest := gitHubReasonBytes + 512; len(said) > longest {
-		t.Fatalf("the refusal is %d bytes, want at most %d: GitHub's message went in whole", len(said), longest)
+	if strings.Contains(response.Body.String(), "rate limit") {
+		t.Fatalf("the refusal holds GitHub's message: %.300s", response.Body.String())
 	}
 }
 

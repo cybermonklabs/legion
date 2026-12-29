@@ -300,6 +300,7 @@ type apiRoute struct {
 	Delegation          delegationWrite
 	DelegationState     string
 	storesNothing       bool
+	BrokerRelay         bool
 	columns             bool
 	ref                 RouteRef
 	handlerKey          HandlerKey

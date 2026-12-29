@@ -9,7 +9,8 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/agents/pods", Caller: callerRule{Kind: callerSignedIn},
+		RefusalForm: RefusalProblem,
+		Method:      http.MethodGet, Pattern: "/agents/pods", Caller: callerRule{Kind: callerSignedIn},
 		Sight:       sightUntilPrivate,
 		Read:        readEntry{Writes: readWritesState, AsOf: asOfNoHistory, WriteNote: "Records demand in podview_metric_cache and, when a refresh is due, leases it through podview_metric_refreshes and stores the result in podview_metric_cache."},
 		Description: agentPodsDescription,
@@ -25,6 +26,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals: listRefusals(envoyListenerRefusals(
 			apicode.Refusal{Condition: apicode.PodViewNotConfigured, Code: apicode.PodViewUnavailable},
 			apicode.Refusal{Condition: apicode.PodSeriesUnreadable, Code: apicode.PodViewUnavailable},
+			apicode.Refusal{Condition: apicode.AgentStatesNamesInvalid, Code: apicode.InvalidQuery},
 		)...),
 	}
 })

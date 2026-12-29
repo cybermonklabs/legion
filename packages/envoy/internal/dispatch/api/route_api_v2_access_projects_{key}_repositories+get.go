@@ -9,7 +9,8 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/access/projects/{key}/repositories", Caller: callerRule{Kind: callerProjectRepositoryReader}, Versions: onlyV2,
+		RefusalForm: RefusalProblem,
+		Method:      http.MethodGet, Pattern: "/access/projects/{key}/repositories", Caller: callerRule{Kind: callerProjectRepositoryReader}, Versions: onlyV2,
 		Sight: sightOpenOnly,
 		Read:  readNoHistory,
 		Description: "The repositories of the project, which the secrets broker holds a GitHub credential's " +

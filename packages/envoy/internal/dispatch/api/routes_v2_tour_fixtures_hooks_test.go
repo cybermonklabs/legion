@@ -13,11 +13,13 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type routeTour struct {
@@ -33,6 +35,7 @@ type routeTour struct {
 	brokerAnswersMu             sync.Mutex
 	brokerAnswers               map[string]ciphertoken.Introspection
 	serviceTokens               *serviceTokenIssuer
+	moves                       *tourMoveRegistrations
 	personToken, scopelessToken string
 	rewriteModel                *modeltest.Model
 	statements                  *statementCounter
@@ -69,7 +72,8 @@ const tourContentWriteInstructions = "Shorten the route probe question."
 func newRouteTour(t *testing.T) *routeTour {
 	t.Helper()
 	fakeURL, listener := newFakeListener(t, nil, nil)
-	listenerURL := tourDeliveryListener(t, fakeURL)
+	moves := &tourMoveRegistrations{live: map[string]listenerwire.LiveMoveRegistration{}}
+	listenerURL := tourDeliveryListener(t, fakeURL, moves)
 	github := &tourGitHub{answers: map[string]http.HandlerFunc{}}
 	githubURL := githubtest.Server(t, githubtest.Spec{Handle: github.serve})
 	secrets := newTourSecretsBroker(t)
@@ -103,6 +107,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		accessAccounts:           []ServiceSubject{{Subject: tourAccessAccount}},
 		privacyStores:            privacyTestStores(),
 		exclusionRosterReaders:   map[string]string{tourExclusionProject: tourExclusionService, "NOROSTER": tourExclusionService},
+		sessionMoveConsumers:     []ServiceSubject{{Subject: tourSessionMoveWatch}},
 		agentStream:              agentStream,
 		podView:                  &fakePodReader{},
 		rewriteDefine:            NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
@@ -112,12 +117,14 @@ func newRouteTour(t *testing.T) *routeTour {
 		tracer:                   statements,
 		ciStamps:                 stampedCIStamps{},
 		pushPublicKey:            pushTestPublicKey,
+		files:                    filestest.NewMemory(),
 	})
 	principals.header = headerIdentity(database)
 	tour := &routeTour{
 		handler: handler, database: database, served: served, routes: tourRouteIndex(served),
 		listener: listener, github: github, secrets: secrets, brokerTokens: brokerTokens,
 		serviceTokens:  serviceTokens,
+		moves:          moves,
 		agentStream:    agentStream,
 		personToken:    personalTokenOwnedBy(t, database, "alice", model.ScopePerson),
 		scopelessToken: personalTokenOwnedBy(t, database, "alice"),

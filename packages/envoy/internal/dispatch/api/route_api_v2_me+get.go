@@ -8,7 +8,8 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/me", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		RefusalForm: RefusalProblem,
+		Method:      http.MethodGet, Pattern: "/me", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight:        sightOwn,
 		Read:         s.declaredRead(asOfCallerRow),
 		DeploysScope: true,

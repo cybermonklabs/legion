@@ -8,7 +8,8 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/agents/{session_id}/artifacts", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		RefusalForm: RefusalProblem,
+		Method:      http.MethodGet, Pattern: "/agents/{session_id}/artifacts", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightUntilPrivate,
 		Read:  readNoHistory,
 		Description: "List the files and images of an agent's conversation, oldest first. " + artifactRowText +

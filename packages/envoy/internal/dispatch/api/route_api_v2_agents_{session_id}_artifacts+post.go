@@ -2,11 +2,14 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 var routePostAgentsSessionIdArtifacts = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/agents/{session_id}/artifacts", Caller: callerRule{Kind: callerOwnSession}, Versions: onlyV2,
+		RefusalForm: RefusalProblem,
+		Method:      http.MethodPost, Pattern: "/agents/{session_id}/artifacts", Caller: callerRule{Kind: callerOwnSession}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Upload a file or image to an agent's conversation: ref_key agent/<session_id>/<slug>, addressed " +
 			"dispatch://agent/<session_id>/artifact/<slug>. " + artifactUploadText + " A conversation holds files and " +
@@ -25,7 +28,8 @@ var routePostAgentsSessionIdArtifacts = declareRow(func(s *server) routeRow {
 			Refusals: uploadPreconditionRefusalAnswers(),
 		},
 		Scope: scopeSession, SessionPath: "session_id",
-		Replay:   replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV2)),
-		Refusals: uploadBodyRefusals(sessionIDMalformedRefusal, documentPreconditionRefusal),
+		Replay: replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV2)),
+		Refusals: uploadBodyRefusals(sessionIDMalformedRefusal, documentPreconditionRefusal,
+			apicode.Refusal{Condition: apicode.UploadTextNotUTF8, Code: apicode.InvalidUTF8}),
 	}
 })

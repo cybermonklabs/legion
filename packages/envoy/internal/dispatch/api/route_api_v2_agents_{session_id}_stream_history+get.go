@@ -9,7 +9,8 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/agents/{session_id}/stream/history", Caller: callerRule{Kind: callerPerson},
+		RefusalForm: RefusalProblem,
+		Method:      http.MethodGet, Pattern: "/agents/{session_id}/stream/history", Caller: callerRule{Kind: callerPerson},
 		Sight: sightUntilPrivate,
 		Read:  readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory, RefuseReadOnly: true},
 		Description: "Relay one page of earlier conversation frames from the named session, oldest first. " +

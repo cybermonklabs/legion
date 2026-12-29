@@ -9,7 +9,8 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/machine-login-lookups", Caller: callerRule{Kind: callerPersonApprove}, Versions: onlyV2,
+		RefusalForm: RefusalProblem,
+		Method:      http.MethodPost, Pattern: "/machine-login-lookups", Caller: callerRule{Kind: callerPersonApprove}, Versions: onlyV2,
 		Sight: sightOpenOnly,
 		Description: "Read a machine login by its typed confirmation code: " +
 			"a direct link can never approve a machine login. Writes nothing. Answers 200 the request as the secrets " +

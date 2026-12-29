@@ -6,7 +6,8 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/me/definitions", Caller: callerRule{Kind: callerPerson},
+		RefusalForm: RefusalProblem,
+		Method:      http.MethodGet, Pattern: "/me/definitions", Caller: callerRule{Kind: callerPerson},
 		Sight: sightOwn,
 		Read:  readNoHistory,
 		Description: "The caller's own definitions (POST /definitions), one page of them, the newest first: {items, total, " +
