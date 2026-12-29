@@ -261,11 +261,6 @@ describe("Codex dispatch tool subcommand classification", () => {
     ).toContain("prints this machine's live Envoy credential")
   })
 
-  // Allowed commands outside the generated specs have no DispatchToolSpec, so the
-  // spec-based flag audits below skip them. Their safety is proved behaviorally in
-  // dispatch-launcher-cli.test.ts through a fake launcher fixture that captures wire
-  // messages and verifies dangerous flags cannot create files, alter the identity, or
-  // leak credentials.
   const BEHAVIORAL_LAUNCHER_COVERAGE: Record<string, true> = {
     agent: true,
     "start-task": true,
@@ -919,9 +914,6 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
         childSpawned: true,
       })
       expect(runs[0]?.args[0]).toBe(subcommand)
-      // The child may fail at runtime because ENVOY_LAUNCHER_SOCKET is not set in the
-      // test environment. The test verifies the Codex tool allows the command and spawns
-      // the child rather than refusing it.
       expect({ subcommand, toolRefused: result.text.includes("not supported by Codex") }).toEqual({
         subcommand,
         toolRefused: false,
