@@ -206,7 +206,7 @@ Prometheus supplies pending/firing alerts through `/api/v1/alerts` and the inact
 
 ## Running a run
 
-The harness is on the branch `legion/INFRA-8500.rig` and not on `main`, so check out that branch, or a branch of your own from it.
+The harness is on the branch `rigs/envoy-load` and not on `main`, so check out that branch, or a branch of your own from it.
 No `ci` watches it: where `main` changed something that the harness reads, merge `main` into the branch and run this package's tests once before you trust a run.
 A run names the harness's commit and each build under test apart, so a run file can measure any build of the listener and of Dispatch, by `commit` or `digest` ("Builds"), without a change of the harness.
 
