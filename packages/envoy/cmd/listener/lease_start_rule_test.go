@@ -53,8 +53,9 @@ func leaseStartChild(t *testing.T, wait time.Duration) bool {
 		}
 	}
 	logger := logging.NewWithWriter(leaseTestMachine, os.Stderr)
-	if l := openDeliveryLease(context.Background(), []string{uri}, 1, leaseTestMachine, "pod-child", logger, newNATSStart(wait)); l != nil {
-		fmt.Println("lease opened")
+	start := newNATSStart(wait)
+	if l := openDeliveryLease(context.Background(), []string{uri}, 1, leaseTestMachine, "pod-child", logger, start); l != nil {
+		fmt.Printf("lease opened, credential still refused: %t\n", start.refusal.Load() != nil)
 	}
 	return true
 }
@@ -180,20 +181,15 @@ func leaseAccountConfig(users ...string) string {
 	return fmt.Sprintf("jetstream {}\naccounts {\n  LISTENER: {\n    jetstream: { max_streams: 1 }\n    users: [ %s ]\n  }\n}\n", strings.Join(entries, ", "))
 }
 
-// A connection nats.go closes for good while the open of the listener state bucket is still
-// failing is dialled again at the open's next try. Here the open waits out an account whose one
-// stream slot is taken, and the server meanwhile stops admitting the lease's nkey, as a hub that
-// reloads a rotated key does: it closes the connection, and nats.go, refused again as it
-// reconnects, closes it for good after the second refusal in a row. The next try dials again, meets
-// the refusal and waits it out at WARN under the start's bound; once the server admits the nkey
-// again and the slot is free, the lease opens. Before, the start tried the open again on the closed
-// connection, a WARN every 2 s that named the closed connection for as long as the pod ran: it never
-// dialled again, never waited the refusal out and never became ready.
-func TestAListenerStateBucketOpenWhoseConnectionClosesForGoodDialsItAgain(t *testing.T) {
-	t.Parallel()
-	if leaseStartChild(t, 10*time.Minute) {
-		return
-	}
+type refusedMeanwhile struct {
+	child  *leaseStartChildRun
+	server *testnats.Server
+	admit  string
+	filler natsgo.JetStreamContext
+}
+
+func leaseCredentialRefusedMeanwhile(t *testing.T) refusedMeanwhile {
+	t.Helper()
 	seed, user := testnats.User(t)
 	adminSeed, admin := testnats.User(t)
 	_, rotated := testnats.User(t)
@@ -210,7 +206,6 @@ func TestAListenerStateBucketOpenWhoseConnectionClosesForGoodDialsItAgain(t *tes
 	if _, err := js.AddStream(&natsgo.StreamConfig{Name: "FILLER", Subjects: []string{"filler"}}); err != nil {
 		t.Fatalf("take the account's one stream slot: %v", err)
 	}
-
 	child := startLeaseStartChild(t, uri, leaseStartChildSeedEnv+"="+seed)
 	child.await(t, 30*time.Second, "the open to wait out the account's stream limit", func(output string) bool {
 		return len(linesIn(output, listenerStateAccountStateLine, map[string]any{"level": "ERROR"})) > 0
@@ -218,17 +213,48 @@ func TestAListenerStateBucketOpenWhoseConnectionClosesForGoodDialsItAgain(t *tes
 	if err := server.Reload(t, leaseAccountConfig(rotated, admin)); err != nil {
 		t.Fatalf("stop admitting the lease's nkey: %v", err)
 	}
-	child.await(t, time.Minute, "the start to dial its closed connection again and wait out the refusal of its nkey", func(output string) bool {
+	child.await(t, time.Minute, "the start to wait out the refusal of its nkey", func(output string) bool {
 		return len(linesIn(output, listenerStateCredentialRefusedLine, map[string]any{"level": "WARN"})) > 0
 	})
-	if err := js.DeleteStream("FILLER"); err != nil {
+	return refusedMeanwhile{child: child, server: server, admit: leaseAccountConfig(user, admin), filler: js}
+}
+
+func TestAListenerStateBucketOpenWaitsOutACredentialRefusedMeanwhile(t *testing.T) {
+	t.Parallel()
+	if leaseStartChild(t, 10*time.Minute) {
+		return
+	}
+	refused := leaseCredentialRefusedMeanwhile(t)
+	if err := refused.filler.DeleteStream("FILLER"); err != nil {
 		t.Fatalf("free the account's stream slot: %v", err)
 	}
-	if err := server.Reload(t, leaseAccountConfig(user, admin)); err != nil {
+	if err := refused.server.Reload(t, refused.admit); err != nil {
 		t.Fatalf("admit the lease's nkey again: %v", err)
 	}
-	output, took, err := child.wait(90 * time.Second)
-	if err != nil || !strings.Contains(output, "lease opened") {
-		t.Fatalf("the start ended %v after %s, want the lease opened once the server admitted its nkey again:\n%s", err, took, output)
+	output, took, err := refused.child.wait(90 * time.Second)
+	if err != nil || !strings.Contains(output, "lease opened, credential still refused: false") {
+		t.Fatalf("the start ended %v after %s, want the lease opened and no refusal named once the server admitted its nkey again:\n%s", err, took, output)
+	}
+}
+
+func TestAListenerStateBucketOpenWhoseCredentialStaysRefusedEndsTheStart(t *testing.T) {
+	t.Parallel()
+	const bound = 12 * time.Second
+	if leaseStartChild(t, bound) {
+		return
+	}
+	refused := leaseCredentialRefusedMeanwhile(t)
+	began := time.Now()
+	output, _, err := refused.child.wait(90 * time.Second)
+	took := time.Since(began)
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		t.Fatalf("the start whose credential stays refused ended %v %s after the first refusal, want exit 1:\n%s", err, took, output)
+	}
+	if took < bound-5*time.Second {
+		t.Fatalf("the start whose credential stays refused ended %s after the first refusal, inside its %s bound:\n%s", took, bound, output)
+	}
+	if ended := linesIn(output, listenerStateEndedLine, map[string]any{"level": "ERROR"}); len(ended) != 1 || ended[0]["nats_credential"] == nil {
+		t.Fatalf("the start ended with %v, want one ERROR naming the refused credential:\n%s", ended, output)
 	}
 }

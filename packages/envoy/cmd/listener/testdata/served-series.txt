@@ -278,6 +278,7 @@ envoy_session_delivery_refusals_total{reason="other"}
 envoy_session_delivery_refusals_total{reason="private_project_not_named"}
 envoy_session_delivery_refusals_total{reason="project_not_held"}
 envoy_session_delivery_refusals_total{reason="prototype_key"}
+envoy_session_delivery_refusals_total{reason="session_list"}
 envoy_session_delivery_refusals_total{reason="too_large"}
 envoy_session_relay_moves_total{kind="binding"}
 envoy_session_relay_moves_total{kind="machine"}

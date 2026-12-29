@@ -9,17 +9,6 @@ An operator gives any project to another full member with the database credentia
 envoy-dispatch project-owner <KEY> <email>
 ```
 
-Migration `20261116015736_project_access` gives each project its default assignee as owner where that person has signed in.
-An insert that names no owner, every project create included, takes its default assignee as owner (`projects_owner_from_default`).
-A project whose default assignee had never signed in when the migration ran keeps no owner.
-Before deployment, give each such project a default assignee who has signed in with `PUT /api/v1/projects/{key}/default-assignee`.
-This query lists them:
-
-```sql
-select key, default_assignee from projects p
-where not exists (select 1 from people where email = p.default_assignee);
-```
-
 Keep the ownerless-project refusal free of people's emails because the release pass writes it to the log.
 To repair a project with no owner, use this command or set `DISPATCH_PROJECT_OWNER_FALLBACK` to a full member's lowercase email before running `envoy-dispatch migrate`.
 
