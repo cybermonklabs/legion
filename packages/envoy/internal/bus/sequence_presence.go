@@ -13,6 +13,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/eventline"
 )
 
 // SequenceBinding identifies the notification stream by metadata ID or CI epoch, but not both.
@@ -134,6 +136,7 @@ func decodeExactSequence(data []byte, seq uint64) (present, notFound bool, err e
 		return false, false, fmt.Errorf("unexpected exact GET response type %q", response.Type)
 	}
 	if response.Error != nil {
+		eventline.APIErrorCode("decodeExactSequence", "STREAM.MSG.GET", int(response.Error.ErrorCode))
 		if response.Message == nil && response.Error.Code == 404 && response.Error.ErrorCode == nats.JSErrCodeMessageNotFound {
 			return false, true, nil
 		}
@@ -195,6 +198,7 @@ func decodeSequenceSnapshot(data []byte, binding SequenceBinding) (sequenceSnaps
 		return sequenceSnapshot{}, fmt.Errorf("decode detailed stream info: %w", err)
 	}
 	if response.Error != nil {
+		eventline.APIErrorCode("decodeSequenceSnapshot", "STREAM.INFO", int(response.Error.ErrorCode))
 		return sequenceSnapshot{}, response.Error
 	}
 	if response.Type != "io.nats.jetstream.api.v1.stream_info_response" || response.Config == nil || response.Config.Name != Stream {
