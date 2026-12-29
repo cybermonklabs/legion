@@ -18,7 +18,7 @@ func (k *claudeKeeper) captureSources(files ompsessions.KeeperFiles, transcript 
 		comparison = k.transcript.compare(transcript.Content, local.content)
 	}
 	return ompsessions.KeeperSourceEvidence{KeeperRow: ompsessions.KeeperRow{Content: list.content, Written: list.written},
-		Comparison: comparison, Unreadable: list.err != nil}
+		Comparison: comparison}
 }
 
 func (f *keptFile) compare(row, local []byte) ompsessions.KeeperTranscriptComparison {
