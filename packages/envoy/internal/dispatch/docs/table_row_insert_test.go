@@ -272,6 +272,7 @@ func TestGeneratedRowInsertsReadBackAsTheLiveDocument(t *testing.T) {
 	started := time.Now()
 	misread, refused, refusedOtherwise, storedAll, inserts := 0, 0, 0, 0, 0
 	for _, host := range rowInsertHosts {
+		bases := make(map[string]*pmdoc.Node)
 		stored := 0
 		for range insertsPerHost {
 			inserts++
@@ -309,9 +310,14 @@ func TestGeneratedRowInsertsReadBackAsTheLiveDocument(t *testing.T) {
 				op.After = quote
 			}
 			document := host.write(table)
-			tree, err := parseInput(document)
-			if err != nil {
-				t.Fatalf("seed %d: the document %q does not parse: %v", seed, document, err)
+			tree := bases[document]
+			if tree == nil {
+				var err error
+				tree, err = parseInput(document)
+				if err != nil {
+					t.Fatalf("seed %d: the document %q does not parse: %v", seed, document, err)
+				}
+				bases[document] = tree
 			}
 			out, err := applyAlone(tree, op)
 			var invalid *ErrInvalidOp

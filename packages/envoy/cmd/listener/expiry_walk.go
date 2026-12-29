@@ -169,9 +169,21 @@ type expiryWalker struct {
 	marks      atomic.Pointer[[2]expiryMark]
 }
 
+type expiryTerm struct {
+	owned   bool
+	binding uint64
+}
+
+func (term expiryTerm) current(m *sessionRelays) bool {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	return term.owned && m.owned.Load() && term.binding == m.receiptBinding
+}
+
 type expiryCycle struct {
 	now       time.Time
 	until     time.Time
+	term      expiryTerm
 	stream    bus.ExpiryStreamState
 	walk      session.ExpiryWalk
 	savedFrom uint64
@@ -191,8 +203,15 @@ func (c *expiryCycle) behind() bool {
 	return !c.read || c.due()
 }
 
-func (c *expiryCycle) spent(clk clock.Clock) bool {
-	return !clk.Now().Before(c.until)
+func (c *expiryCycle) spent(m *sessionRelays) bool {
+	return !c.term.current(m) || !m.clk().Now().Before(c.until)
+}
+
+func (m *sessionRelays) newExpiryCycle(now time.Time) *expiryCycle {
+	m.framesMu.Lock()
+	term := expiryTerm{owned: m.owned.Load(), binding: m.receiptBinding}
+	m.framesMu.Unlock()
+	return &expiryCycle{now: now, until: m.clk().Now().Add(expiryWalkTime), term: term}
 }
 
 func (c *expiryCycle) take(read expiryRead) error {
@@ -204,6 +223,7 @@ func (c *expiryCycle) take(read expiryRead) error {
 }
 
 func (m *sessionRelays) walkExpiry(ctx context.Context, now time.Time) error {
+	c := m.newExpiryCycle(now)
 	m.cfg.client.ResumeStoredReads()
 	known := m.cfg.known
 	if known == nil {
@@ -211,18 +231,17 @@ func (m *sessionRelays) walkExpiry(ctx context.Context, now time.Time) error {
 	}
 	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, expiryWalkBudget)
 	defer cancel()
-	place, walkErr := m.moveExpiryPlace(ctx, now)
+	place, walkErr := m.moveExpiryPlace(ctx, c)
 	if place.StreamID == "" {
 		place, _ = known.CachedExpiryWalk()
 	}
 	if place.StreamID == "" {
 		return walkErr
 	}
-	return errors.Join(walkErr, m.reconcileRunning(ctx, place.StreamID))
+	return errors.Join(walkErr, m.reconcileRunning(ctx, place.StreamID, c.term))
 }
 
-func (m *sessionRelays) moveExpiryPlace(ctx context.Context, now time.Time) (place session.ExpiryWalk, err error) {
-	c := &expiryCycle{now: now, until: m.clk().Now().Add(expiryWalkTime)}
+func (m *sessionRelays) moveExpiryPlace(ctx context.Context, c *expiryCycle) (place session.ExpiryWalk, err error) {
 	calls, cancel := clock.WithShownTimeout(m.clk(), ctx, expiryWalkCalls)
 	defer cancel()
 	leads, err := m.leadExpiryWalk(calls, c)
@@ -267,7 +286,7 @@ func (m *sessionRelays) leadExpiryWalk(ctx context.Context, c *expiryCycle) (boo
 			c.savedFrom = held.KnownFrom
 		}
 		owned := found && revision == m.expiry.revision
-		c.walks = !placed || owned || c.now.Sub(time.UnixMilli(held.StoredAt)).Abs() >= expiryWalkLease
+		c.walks = c.term.current(m) && (!placed || owned || c.now.Sub(time.UnixMilli(held.StoredAt)).Abs() >= expiryWalkLease)
 		if err := m.readBehindExpiry(ctx, c); err != nil || !c.walks {
 			return false, err
 		}
@@ -327,6 +346,9 @@ func (m *sessionRelays) readExpiryFront(ctx context.Context, c *expiryCycle) err
 // nextExpiry reads from the place to the next message that the stream holds, or through one batch of numbers that hold
 // none, and moves the place over the numbers that are gone.
 func (m *sessionRelays) nextExpiry(ctx context.Context, c *expiryCycle, ahead *expiryReadAhead) error {
+	if c.spent(m) {
+		return nil
+	}
 	if c.walk.Through >= c.stream.Last {
 		c.read = true
 		return nil
@@ -336,10 +358,13 @@ func (m *sessionRelays) nextExpiry(ctx context.Context, c *expiryCycle, ahead *e
 	read := ahead.next(ctx, missed)
 	for errors.Is(read.err, nats.ErrMsgNotFound) {
 		missed = read.asked
-		if missed == c.stream.Last || missed-c.walk.Through == expiryWalkBatch || c.spent(m.clk()) {
+		if missed == c.stream.Last || missed-c.walk.Through == expiryWalkBatch || c.spent(m) {
 			break
 		}
 		read = ahead.next(ctx, missed)
+	}
+	if !c.term.current(m) {
+		return nil
 	}
 	if read.err != nil && !errors.Is(read.err, nats.ErrMsgNotFound) {
 		return read.err
@@ -537,6 +562,9 @@ func (m *sessionRelays) passExpiryMessages(ctx, calls context.Context, c *expiry
 	saved := c.walk
 	var walkErr error
 	for walkErr == nil {
+		if c.spent(m) {
+			break
+		}
 		if c.walk.Through-saved.Through >= expiryWalkBatch {
 			if stored, err := m.saveExpiryWalk(ctx, c, m.expiry.revision); err != nil || !stored {
 				return err
@@ -544,9 +572,6 @@ func (m *sessionRelays) passExpiryMessages(ctx, calls context.Context, c *expiry
 			saved = c.walk
 		}
 		if !c.read {
-			if c.spent(m.clk()) {
-				break
-			}
 			walkErr = m.nextExpiry(readCtx, c, ahead)
 			continue
 		}
