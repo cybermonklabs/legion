@@ -106,6 +106,18 @@ class BunTimeoutMoveTest(TestCase):
         }
         jest = 'import {jest, test} from "bun:test";\nconst setTimeout = "setTimeout" as const;\n'
         jest_default = jest + "jest[setTimeout](5_000);\n" + row("existing")
+        jest_call_key = (
+            'import {jest, test} from "bun:test";\n'
+            'function pick() { return "setTimeout" as const }\n'
+            'const setTimeout = pick();\njest[setTimeout](5_000);\n'
+            'test("existing", async () => { await Bun.sleep(5500) });\n'
+        )
+        spec = 'import {test as spec} from "bun:test";\n'
+        slow_row = '("two", async () => { await Bun.sleep(5500) }, 5_000);\n'
+        inline_if = spec + "spec.serial.if(true)" + slow_row
+        parenthesized_each = (
+            header + '(test.serial.each([(setDefaultTimeout(5_000), 1)]))("two", () => {});\n'
+        )
         namespace_row = 'import * as bun from "bun:test";\nconst test = "test" as const;\nbun[test]("two", () => {}, 5_000);\n'
         describe_table = (
             'import {beforeEach, describe, setDefaultTimeout, test} from "bun:test";\n'
@@ -311,6 +323,27 @@ class BunTimeoutMoveTest(TestCase):
             ("a reset before registration inside the last each table",
              {"one.test.ts": source("60_000", each_reset)}, {"one.test.ts": source("60_000", each)}, {}, [
                 rose("one.test.ts", 4, "row", '["nested %s","each",1]', 5000, 60000),
+            ]),
+            ("an edited default through a Jest member returned by a function",
+             {"one.test.ts": jest_call_key}, {"one.test.ts": jest_call_key.replace("5_000", "60_000")}, {}, [
+                "test/one.test.ts:4: computed Bun test method is not allowed: jest[setTimeout](60_000)",
+            ]),
+            *((name, {"one.test.ts": registration}, {"one.test.ts": registration.replace("5_000", "60_000")},
+               {}, [rose("one.test.ts", 3, "row", key, 5000, 60000)])
+              for name, factory, key in (
+                  ("an edited row registered by an aliased serial.if", "serial.if(true)", two),
+                  ("an edited row registered by an aliased serial.each", "serial.each([1])", '["two","each",1]'),
+                  ("an edited row registered by an aliased concurrent.if", "concurrent.if(true)", two),
+              )
+              for registration in [spec + f"const register = spec.{factory};\nregister" + slow_row]),
+            ("an edited row registered by an inline serial.if",
+             {"one.test.ts": inline_if}, {"one.test.ts": inline_if.replace("5_000", "60_000")}, {}, [
+                rose("one.test.ts", 2, "row", two, 5000, 60000),
+            ]),
+            ("a reset inside a parenthesized each table before registration",
+             {"one.test.ts": parenthesized_each},
+             {"one.test.ts": parenthesized_each.replace("(setDefaultTimeout(5_000), 1)", "1")}, {}, [
+                rose("one.test.ts", 3, "row", '["two","each",1]', 5000, 60000),
             ]),
         ]
         parsed = {}

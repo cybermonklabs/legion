@@ -97,7 +97,11 @@ function scan(file, text) {
           (left === "*" && ts.isElementAccessExpression(expr) && !ts.isStringLiteralLike(expr.argumentExpression)),
       };
     }
-    if (ts.isCallExpression(expr)) return calleeBinding(expr.expression);
+    if (ts.isCallExpression(expr)) {
+      const binding = calleeBinding(expr.expression);
+      if (!factories.has(binding?.name?.split(".").at(-1))) return binding;
+      return binding.factoryApplied ? undefined : { ...binding, factoryApplied: true };
+    }
     if (
       ts.isParenthesizedExpression(expr) ||
       ts.isAsExpression(expr) ||
@@ -107,6 +111,10 @@ function scan(file, text) {
     )
       return calleeBinding(expr.expression);
     return undefined;
+  }
+  function modifierArguments(node) {
+    const head = ts.skipOuterExpressions(node.expression);
+    return ts.isCallExpression(head) ? head.arguments : [];
   }
   function collect(node) {
     if (ts.isImportDeclaration(node)) {
@@ -375,8 +383,7 @@ function scan(file, text) {
       }
       return !!ts.forEachChild(child, (grand) => refused(grand, direct) || undefined);
     };
-    const table = ts.isCallExpression(node.expression) ? node.expression.arguments : [];
-    const read = operands ?? [...node.arguments, ...table];
+    const read = operands ?? [...node.arguments, ...modifierArguments(node)];
     return read.some((argument) => refused(argument, true)) ? null : roots;
   }
   const stops = (statement) => {
@@ -469,8 +476,10 @@ function scan(file, text) {
       computedNames = true;
     }
     const unresolved = root === computedMember || members.includes(computedMember);
-    if (binding?.computedNamespace || unresolved)
-      problems.push(`${file}:${lineOf(node)}: computed Bun test method is not allowed`);
+    if (binding?.computedNamespace || unresolved) {
+      const call = unresolved ? `: ${node.getText(source).replace(/\s+/g, " ")}` : "";
+      problems.push(`${file}:${lineOf(node)}: computed Bun test method is not allowed${call}`);
+    }
     if (!roots.has(root) || (root === "jest" && jestHelpers.has(modifier)))
       return ts.forEachChild(node, (child) => inspect(child, scopes, dirty));
     if (
@@ -483,7 +492,7 @@ function scan(file, text) {
       problems.push(`${file}:${lineOf(node)}: unknown Bun test method: ${call}`);
       return ts.forEachChild(node, (child) => inspect(child, scopes, dirty));
     }
-    if (factories.has(members.at(-1)) && !ts.isCallExpression(node.expression)) {
+    if (factories.has(members.at(-1)) && !binding.factoryApplied) {
       return ts.forEachChild(node, (child) => inspect(child, scopes, dirty));
     }
     const [title, body, third] = node.arguments;
@@ -551,7 +560,7 @@ function scan(file, text) {
       }
       operand = found;
     }
-    const modifiers = ts.isCallExpression(node.expression) ? node.expression.arguments : [];
+    const modifiers = modifierArguments(node);
     modifiers.forEach((arg) => {
       inspect(arg, scopes, dirty);
     });
