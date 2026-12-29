@@ -1,0 +1,509 @@
+// Package journal keeps on the disk what the launcher must still know about one agent after the
+// launcher, the agent program or the machine ended.
+//
+// The launcher is the ACP client of the agent program. ACP is the protocol between a client and an
+// agent program, and one turn is one prompt and its answer. The launcher starts each turn. After a
+// restart it reads here which turn was open, which ends of turns the daemon has not confirmed, and
+// what it owes to each message.
+//
+// One agent has one journal, in a directory of its own, and one process has it open at a time. The
+// journal is one file. Each change writes all of it: to a temporary name in the same directory,
+// which is synced and renamed, and then the directory is synced. A method that changes the journal
+// returns nil only after its change is on the disk. When the save fails, it returns the error, and
+// the journal answers as before the call. A process that is killed during a save leaves the state
+// before the change or the state after it.
+//
+// The journal holds IDs, times, and the model, the cost and the error of a turn. It holds no text of
+// a message, a prompt or a task, and no credential.
+package journal
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/launcherwire"
+)
+
+var (
+	// ErrTurnOpen refuses to start a turn while another one is open.
+	ErrTurnOpen = errors.New("a turn is open")
+	// ErrNotOpen refuses a change of a turn that is not the open one.
+	ErrNotOpen = errors.New("the turn is not open")
+	// ErrNoConversation refuses to start a turn before the conversation is recorded.
+	ErrNoConversation = errors.New("no conversation is recorded")
+	// ErrStarted refuses to start a turn for a message that has its proof.
+	ErrStarted = errors.New("the message already had its turn, or a model read it")
+	// ErrOtherMessage refuses to mark a message as shown when the turn was not started for it.
+	ErrOtherMessage = errors.New("the turn was not started for this message")
+	// ErrUnknownTurn refuses to confirm the end of a turn that the journal does not have.
+	ErrUnknownTurn = errors.New("the journal has no end of this turn")
+	// ErrNoNewTry says that a turn saved a report or a wait, so its end is recorded without the new
+	// try that the caller asked for. After each other refusal, nothing has changed.
+	ErrNoNewTry = errors.New("no new try after a turn that saved a report or a wait")
+)
+
+// Conversation is the conversation of the agent, and the directory that it works in.
+type Conversation struct {
+	ID        string `json:"id"`
+	Directory string `json:"cwd"`
+}
+
+// Launch is the launch of a task that the agent has: the values of its last may-start. Issue is the
+// issue of the task, and Number counts the starts of the agent for the attempt from 1.
+type Launch struct {
+	Issue     string `json:"issue"`
+	Task      string `json:"task"`
+	Attempt   string `json:"attempt"`
+	Number    uint64 `json:"launch"`
+	BindingID string `json:"binding_id"`
+}
+
+// Kind says what a turn is.
+type Kind string
+
+const (
+	// KindWork is a turn that the launcher started with a prompt.
+	KindWork Kind = "work"
+	// KindCompact is a compaction, which a new try sends again as a compaction.
+	KindCompact Kind = "compact"
+	// KindProgram is a turn that the agent program started itself.
+	KindProgram Kind = "program"
+)
+
+// Turn is the open turn. Message is the ID that Envoy gave the message that the turn was started
+// for, and is empty for a turn without one. Stopped says that a person stopped the turn. Busy has the
+// messages that the launcher answered busy for during the turn, and Saved the keys of the reports
+// and waits that the agent saved during it.
+type Turn struct {
+	ID           string    `json:"id"`
+	Conversation string    `json:"conversation"`
+	Started      time.Time `json:"started"`
+	Kind         Kind      `json:"kind"`
+	Message      string    `json:"message,omitempty"`
+	Stopped      bool      `json:"stopped,omitempty"`
+	Busy         []string  `json:"busy,omitempty"`
+	Saved        []string  `json:"saved,omitempty"`
+}
+
+// TurnError is the error of a failed turn. Retryable is nil when the program did not say whether a
+// new try can help, and RetryAt is zero when it named no time for one.
+type TurnError struct {
+	Code      string    `json:"code,omitempty"`
+	Message   string    `json:"message,omitempty"`
+	Retryable *bool     `json:"retryable,omitempty"`
+	RetryAt   time.Time `json:"retry_at,omitzero"`
+}
+
+// Ending is what the launcher knows of how a turn ended. CostUSD is the cost of this turn alone, and
+// is zero when the program gave none. NextTry is when the launcher tries again after a failed turn,
+// and is zero when it does not. It counts only for a turn that ends as failed.
+type Ending struct {
+	Reason  launcherwire.EndReason `json:"reason"`
+	Model   string                 `json:"model,omitempty"`
+	CostUSD float64                `json:"cost_usd,omitempty"`
+	Error   TurnError              `json:"error,omitzero"`
+	NextTry time.Time              `json:"next_try,omitzero"`
+}
+
+// End is the recorded end of a turn. Number counts the ends of this agent from 1. Launch is the one
+// that the agent had when the turn ended, and is zero when it had none. Saved has the keys of the
+// reports and waits of the turn. Confirmed says that the daemon has confirmed the end.
+type End struct {
+	Turn   string `json:"turn"`
+	Number uint64 `json:"number"`
+	Ending
+	At        time.Time `json:"at"`
+	Launch    Launch    `json:"launch,omitzero"`
+	Saved     []string  `json:"saved,omitempty"`
+	Confirmed bool      `json:"confirmed,omitempty"`
+}
+
+// Retry is what the launcher knows of its new tries after a model error. Failures is how many turns
+// failed since one completed or was stopped, and Kind is the kind of the last of them. Due is when
+// the next try is due, and is zero when the launcher does not try again.
+type Retry struct {
+	Failures int       `json:"failures"`
+	Kind     Kind      `json:"kind"`
+	Due      time.Time `json:"due,omitzero"`
+}
+
+// MessageState is what the launcher owes to a message.
+type MessageState string
+
+const (
+	// MessageUnknown is a message that the journal does not know.
+	MessageUnknown MessageState = ""
+	// MessageOwed is a message that still gets a turn: the launcher started one for it or answered
+	// busy, and there is no proof yet.
+	MessageOwed MessageState = "owed"
+	// MessageStarted is a message with a proof. It stays so, also after a person stops the turn.
+	MessageStarted MessageState = "started"
+	// MessageStopped is a message that a person's stop holds back until the next turn starts.
+	MessageStopped MessageState = "stopped"
+)
+
+// Message is what the journal knows of a message. For a started message, Turn is the turn of the
+// proof. For another one, it is the last turn that was started for the message, if there was one.
+type Message struct {
+	State MessageState
+	Turn  string
+	Proof launcherwire.Proof
+}
+
+// Journal is the journal of one agent. Its methods are safe for goroutines, and each one checks and
+// changes the journal in one step.
+type Journal struct {
+	path string
+	now  func() time.Time
+	disk disk
+
+	mu    sync.Mutex
+	state state
+	data  []byte
+	saved bool
+}
+
+// Open opens the journal in the directory dir, and makes the directory when it is absent. Its parent
+// must exist. A directory without a journal gives an empty one. A file that Open cannot read, or that
+// has another version, is an error that names the file. Open removes what a killed save left behind.
+// now gives the times that the journal records.
+func Open(dir string, now func() time.Time) (*Journal, error) {
+	j := &Journal{
+		path: filepath.Join(dir, fileName),
+		now:  now,
+		disk: disk{create: createPrivate, sync: (*os.File).Sync, rename: os.Rename},
+	}
+	if err := j.load(dir); err != nil {
+		return nil, fmt.Errorf("open the journal %s: %w", j.path, err)
+	}
+	return j, nil
+}
+
+// Conversation gives the recorded conversation, or false when there is none.
+func (j *Journal) Conversation() (Conversation, bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.state.Conversation, j.state.Conversation != Conversation{}
+}
+
+// SetConversation records the conversation that the agent is in now. An open turn keeps the
+// conversation that it started in.
+func (j *Journal) SetConversation(conversation Conversation) error {
+	return j.change(func(s *state, _ time.Time) error {
+		s.Conversation = conversation
+		return nil
+	})
+}
+
+// Launch gives the launch that the agent has, or false when it has none.
+func (j *Journal) Launch() (Launch, bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.state.Launch, j.state.Launch != Launch{}
+}
+
+// SetLaunch records the launch of the agent's last may-start.
+func (j *Journal) SetLaunch(launch Launch) error {
+	return j.change(func(s *state, _ time.Time) error {
+		s.Launch = launch
+		return nil
+	})
+}
+
+// ClearLaunch records that the agent has no launch. NewRun does not do this: the caller knows
+// whether the program starts again for the launch that the agent has.
+func (j *Journal) ClearLaunch() error { return j.SetLaunch(Launch{}) }
+
+// NewRun records, before the agent program starts, that a new run of it begins. run is the caller's
+// key for the run, and the key of the present run changes nothing. The confirmed ends of the earlier
+// runs go, except those of the launch that the agent still has. An open turn stays open: the caller
+// reads it first, and ends it as interrupted.
+func (j *Journal) NewRun(run string) error {
+	return j.change(func(s *state, now time.Time) error {
+		if s.Run == run {
+			return nil
+		}
+		s.Run = run
+		s.Ends = slices.DeleteFunc(s.Ends, func(end End) bool {
+			return end.Confirmed && (s.Launch == Launch{} || end.Launch != s.Launch)
+		})
+		maps.DeleteFunc(s.Messages, func(_ string, m entry) bool { return m.old(now) })
+		return nil
+	})
+}
+
+// OpenTurn gives the open turn, or false when none is open. A turn that is open when the launcher
+// starts was interrupted.
+func (j *Journal) OpenTurn() (Turn, bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.state.Open == nil {
+		return Turn{}, false
+	}
+	open := *j.state.Open
+	open.Busy, open.Saved = slices.Clone(open.Busy), slices.Clone(open.Saved)
+	return open, true
+}
+
+// BeginTurn records a new open turn before the launcher starts it, with an ID that no other turn
+// has. message is the ID of the Envoy message that the turn is for, or empty. From then on the
+// message is owed, until Shown or Read gives its proof. Each message that a stop held back is owed
+// again too. BeginTurn refuses a message that has its proof with ErrStarted, also while a turn is
+// open. While one is open, it refuses each other turn with ErrTurnOpen.
+func (j *Journal) BeginTurn(kind Kind, message string) (Turn, error) {
+	var begun Turn
+	err := j.change(func(s *state, now time.Time) error {
+		switch {
+		case message != "" && s.Messages[message].Proof != "":
+			return ErrStarted
+		case s.Open != nil:
+			return ErrTurnOpen
+		case s.Conversation == Conversation{}:
+			return ErrNoConversation
+		}
+		begun = Turn{ID: uuid.NewString(), Conversation: s.Conversation.ID, Started: now, Kind: kind, Message: message}
+		s.Open = &begun
+		for id, m := range s.Messages {
+			m.Stopped = false
+			s.Messages[id] = m
+		}
+		if message != "" {
+			s.Messages[message] = entry{Turn: begun.ID, At: now}
+		}
+		return nil
+	})
+	if err != nil {
+		return Turn{}, err
+	}
+	return begun, nil
+}
+
+// Shown records that the conversation shows the message that turn was started for. Together with the
+// turn, that is the proof that the message has started. The turn can have ended before: after a
+// restart, the launcher can find the message in the conversation. Shown refuses each other message
+// with ErrOtherMessage.
+func (j *Journal) Shown(turn, message string) error {
+	return j.change(func(s *state, now time.Time) error {
+		if m := s.Messages[message]; m.Turn == "" || m.Turn != turn {
+			return ErrOtherMessage
+		}
+		s.prove(message, launcherwire.ProofTurn, turn, now)
+		return nil
+	})
+}
+
+// Read records that a model request of turn contained the message. That is a proof for each message,
+// also for one that the journal does not know yet. A message keeps its first proof.
+func (j *Journal) Read(turn, message string) error {
+	return j.change(func(s *state, now time.Time) error {
+		s.prove(message, launcherwire.ProofRead, turn, now)
+		return nil
+	})
+}
+
+// Busy records that the launcher answers busy for the message, and gives the ID of the open turn for
+// that answer. With no open turn it returns ErrNotOpen, and the launcher can start one.
+func (j *Journal) Busy(message string) (string, error) {
+	var open string
+	err := j.change(func(s *state, now time.Time) error {
+		if s.Open == nil {
+			return ErrNotOpen
+		}
+		open = s.Open.ID
+		s.Open.Busy = with(s.Open.Busy, message)
+		if m := s.Messages[message]; m.Proof == "" {
+			m.Deferred, m.At = true, now
+			s.Messages[message] = m
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return open, nil
+}
+
+// Saved records that the agent saved a report or a wait with this key during the open turn.
+func (j *Journal) Saved(key string) error {
+	return j.change(func(s *state, _ time.Time) error {
+		if s.Open == nil {
+			return ErrNotOpen
+		}
+		s.Open.Saved = with(s.Open.Saved, key)
+		return nil
+	})
+}
+
+// Stop records that a person stopped the open turn, before the launcher sends the stop to the
+// program. It holds back the message that the turn was started for, and each one that the launcher
+// answered busy for or that an earlier stop held back, unless the message has its proof. The same
+// stop again changes nothing, so a message that came after the first one is not held back.
+func (j *Journal) Stop(turn string) error {
+	return j.change(func(s *state, now time.Time) error {
+		if s.Open == nil || s.Open.ID != turn {
+			return ErrNotOpen
+		}
+		if s.Open.Stopped {
+			return nil
+		}
+		s.Open.Stopped = true
+		for id, m := range s.Messages {
+			if m.Proof == "" && (m.Turn == turn || m.Deferred) {
+				s.Messages[id] = entry{Turn: m.Turn, Deferred: true, Stopped: true, At: now}
+			}
+		}
+		return nil
+	})
+}
+
+// EndTurn closes the open turn and adds its end, in one save. A turn with a saved stop ends as
+// stopped, whatever reason the caller gives. A turn that completed or was stopped clears the count
+// of failed tries, a failed one adds to it, and an interrupted one leaves it.
+//
+// After a turn that saved a report or a wait there is no new try. When ending asks for one, EndTurn
+// records the end without it, and returns that end with ErrNoNewTry.
+func (j *Journal) EndTurn(turn string, ending Ending) (End, error) {
+	var end End
+	var refused error
+	err := j.change(func(s *state, now time.Time) error {
+		if s.Open == nil || s.Open.ID != turn {
+			return ErrNotOpen
+		}
+		open := s.Open
+		if open.Stopped {
+			ending.Reason = launcherwire.EndReasonStopped
+		}
+		if ending.Reason != launcherwire.EndReasonFailed {
+			ending.NextTry = time.Time{}
+		}
+		if !ending.NextTry.IsZero() && len(open.Saved) > 0 {
+			ending.NextTry = time.Time{}
+			refused = ErrNoNewTry
+		}
+		switch ending.Reason {
+		case launcherwire.EndReasonCompleted, launcherwire.EndReasonStopped:
+			s.Retry = Retry{}
+		case launcherwire.EndReasonFailed:
+			s.Retry = Retry{Failures: s.Retry.Failures + 1, Kind: open.Kind, Due: ending.NextTry}
+		}
+		s.Ended++
+		end = End{Turn: turn, Number: s.Ended, Ending: ending, At: now, Launch: s.Launch, Saved: open.Saved}
+		s.Ends = append(s.Ends, end)
+		s.Open = nil
+		return nil
+	})
+	if err != nil {
+		return End{}, err
+	}
+	return end, refused
+}
+
+// Confirm records that the daemon has confirmed the end of turn, and can come again. The journal
+// keeps the newest 1,000 confirmed ends. It returns ErrUnknownTurn for a turn that has not ended, and
+// for one whose confirmed end it has dropped.
+func (j *Journal) Confirm(turn string) error {
+	return j.change(func(s *state, _ time.Time) error {
+		i := slices.IndexFunc(s.Ends, func(end End) bool { return end.Turn == turn })
+		if i < 0 {
+			return ErrUnknownTurn
+		}
+		s.Ends[i].Confirmed = true
+		surplus := -confirmedEnds
+		for _, end := range s.Ends {
+			if end.Confirmed {
+				surplus++
+			}
+		}
+		s.Ends = slices.DeleteFunc(s.Ends, func(end End) bool {
+			if !end.Confirmed || surplus <= 0 {
+				return false
+			}
+			surplus--
+			return true
+		})
+		return nil
+	})
+}
+
+// Unconfirmed gives the ends that the daemon has not confirmed, oldest first. The journal never
+// drops one of them.
+func (j *Journal) Unconfirmed() []End {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return slices.DeleteFunc(copied(j.state.Ends), func(end End) bool { return end.Confirmed })
+}
+
+// LastEnd gives the end of the newest turn that ended, or false when there is none or the journal
+// has dropped it.
+func (j *Journal) LastEnd() (End, bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	last := len(j.state.Ends) - 1
+	if last < 0 || j.state.Ends[last].Number != j.state.Ended {
+		return End{}, false
+	}
+	return copied(j.state.Ends[last:])[0], true
+}
+
+// EndsAfter gives all ends after the end of turn, oldest first. known is false when the journal does
+// not have the end of turn, or has dropped a later one: the gap of the launcher's contract.
+func (j *Journal) EndsAfter(turn string) (later []End, known bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	i := slices.IndexFunc(j.state.Ends, func(end End) bool { return end.Turn == turn })
+	if i < 0 {
+		return nil, false
+	}
+	later = j.state.Ends[i+1:]
+	if j.state.Ended-j.state.Ends[i].Number != uint64(len(later)) {
+		return nil, false
+	}
+	return copied(later), true
+}
+
+// Message gives what the journal knows of the message with this ID.
+func (j *Journal) Message(id string) Message {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	m, known := j.state.Messages[id]
+	switch {
+	case !known:
+		return Message{}
+	case m.Proof != "":
+		return Message{State: MessageStarted, Turn: m.ProofTurn, Proof: m.Proof}
+	case m.Stopped:
+		return Message{State: MessageStopped, Turn: m.Turn}
+	default:
+		return Message{State: MessageOwed, Turn: m.Turn}
+	}
+}
+
+// Retry gives the failed tries in a row and the next one, or false when no turn has failed since one
+// completed or was stopped.
+func (j *Journal) Retry() (Retry, bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.state.Retry, j.state.Retry.Failures > 0
+}
+
+func copied(ends []End) []End {
+	ends = slices.Clone(ends)
+	for i := range ends {
+		ends[i].Saved = slices.Clone(ends[i].Saved)
+	}
+	return ends
+}
+
+func with(list []string, item string) []string {
+	if slices.Contains(list, item) {
+		return list
+	}
+	return append(list, item)
+}
