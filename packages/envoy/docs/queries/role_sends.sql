@@ -1,6 +1,6 @@
 -- Role sends by caller.
 --
--- Parameters: window_start and window_end, the window; entries, the copy (schemas.md).
+-- Parameters: window_start and window_end, the window; entries, the copy.
 -- Answers one row for each path, role, caller class and caller of the `envoy.role_send` lines: the
 -- sends whose first line's own timestamp lies in the window.
 --

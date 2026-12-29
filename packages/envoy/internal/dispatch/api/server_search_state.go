@@ -7,8 +7,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"golang.org/x/sync/singleflight"
-
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -18,6 +16,8 @@ type serverSearchState struct {
 	searchLogKey           []byte
 	searchPipeline         string
 	searchRecordFailures   *metrics.Counter
+	searchDegraded         *metrics.Counter
+	hedgeFailing           atomic.Bool
 	beforeSearchAskStates  func(ctx context.Context) error
 	searchScanned          func(displaymodel.SearchResponse)
 	meaningSlots           meaningSlots
@@ -26,13 +26,15 @@ type serverSearchState struct {
 	beforeCrossProjectRead func(ctx context.Context) error
 	crossProjectWait       time.Duration
 	meaningBound           time.Duration
+	writeSearchBudget      time.Duration
 	keepLosingKeywordRead  bool
 	searchFallbackBudget   time.Duration
 	slotWait               time.Duration
 	searchBound            time.Duration
+	embedBudget            time.Duration
 	searchCutKeywordBudget time.Duration
 	cutStatementBound      time.Duration
-	termStats              singleflight.Group
+	meaningStatementBound  time.Duration
 	relatedRecordRetrying  atomic.Int32
 	// searchReadSettled is how a search of the present finds its keyword candidates, once a search
 	// has read that no index of the database's ranking is missing (searchRead): nothing drops one
@@ -47,10 +49,13 @@ func registerSearchState(s *server, deps Deps) {
 	s.searchLogKey = make([]byte, 32)
 	_, _ = rand.Read(s.searchLogKey)
 	// Every input of the search pipeline's version is fixed for the process's life, so it is
-	// computed once here; it reads the embedder's identity, a string, and nothing else of Deps.
+	// computed once here; it reads the build's commit, the identities of the embedder and of the
+	// hedge deployment, and the keep-warm's interval and the identity of the deployment it calls,
+	// and nothing else of Deps (searchPipelineInputsOf).
 	s.searchPipeline = searchPipelineVersion(searchPipelineInputsOf(deps))
 }
 
 func registerSearchMetrics(s *server, deps Deps) {
 	s.searchRecordFailures = registerSearchRecordFailures(deps.Metrics)
+	s.searchDegraded = registerSearchDegraded(deps.Metrics)
 }
