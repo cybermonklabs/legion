@@ -526,6 +526,18 @@ fn a_directory_that_the_plug_in_answers_for_has_to_be_accepted() {
     assert!(record.contains(r#"{"accepted":"plug-in: it answers for all below gone"}"#), "{record}");
 }
 
+/// A reader has to see of a kept unit that it did nothing the last time either.
+#[test]
+fn a_unit_that_skipped_itself_is_kept_and_the_report_says_that_it_did() {
+    let project = Project::new(&["skips=read:a.txt", "one=read:a.txt"], &["--watch"]);
+    project.scratch.write("a.txt", "one");
+    project.run();
+    let again = project.run();
+    assert!(again["one"].starts_with("kept") && again["skips (skip)"].starts_with("kept"), "{again:?}");
+    project.scratch.write("a.txt", "two");
+    assert_eq!(project.ran(), ["one", "skips"]);
+}
+
 /// The memory of some programs is no input where only they used it, and each other use of it counts.
 #[test]
 fn the_memory_of_a_program_counts_for_a_unit_in_which_another_program_used_it() {
@@ -553,6 +565,7 @@ fn the_memory_of_a_program_counts_for_a_unit_in_which_another_program_used_it() 
     );
 
     project.options.extend(["--accept", "plug-in"]);
+    project.scratch.write("store/x", "one\n");
     // The first time each file is new that a unit writes, and `handed` finds its own the second time.
     (0..3).for_each(|_| drop(project.run()));
     assert_eq!(project.ran(), NONE);

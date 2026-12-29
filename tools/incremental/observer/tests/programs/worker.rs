@@ -74,8 +74,10 @@ fn main() {
                     let mut program = std::process::Command::new(&program);
                     panic!("{}", std::os::unix::process::CommandExt::exec(program.args(rest)));
                 });
-                for number in 0_u64.. {
+                let mut number = 0_u64;
+                loop {
                     let _ = read(&format!("{what}/{number}"));
+                    number += 1;
                 }
             }
             // The same program once more in this very process. It answers in the place of this one.

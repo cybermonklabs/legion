@@ -258,6 +258,10 @@ fn main() {
                 let programs = what.split(':').next().expect("the programs").split(',').collect::<Vec<_>>();
                 ran["parts"] = json!([{"files": ["store"], "asked": [], "by": programs}]);
             }
+            // One that found nothing to do.
+            if name == "skips" {
+                ran["outputs"] = json!({"word": {"text": "skip"}});
+            }
             // One that knows of something that nobody can see.
             if name == "claims" {
                 (ran["complete"], ran["observed_by"]) = (json!(true), json!("plug-in"));

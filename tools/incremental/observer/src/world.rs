@@ -1998,7 +1998,7 @@ impl World {
                 seen.gaps.push(format!("{kind}: {what}"));
             }
         }
-        if target != SHARED {
+        if let Some(target) = unit.and_then(|unit| state.spans.span_of(unit)) {
             state.spans.is_told(target);
         }
         seen

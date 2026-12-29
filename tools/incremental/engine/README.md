@@ -141,7 +141,8 @@ Your program lives until the engine ends, so it can keep workers warm between re
 
 - `ended` is `done`, `failed`, `not_run` if another unit ended the process first, or `again` if another run in the project may have changed what the unit reads or makes since you got it.
   After `again`, the engine looks at everything anew and decides the unit once more.
-  A unit that skipped itself is `done`, and not complete.
+  A unit that skipped itself is `done`. It is complete only if the engine watched it: then the record holds what made it skip.
+  Give it a text output with the name `word`, such as `"outputs": {"word": {"text": "skip"}}`. The engine then says that word beside the unit when it keeps it: `kept      demo/clean (skip): nothing that it used changed; …`.
 
 - `asked` holds each question that the run asked, with the answer that the run got: `[question, answer]`.
   Give the answer that the run got wherever you can, also for a known question.
