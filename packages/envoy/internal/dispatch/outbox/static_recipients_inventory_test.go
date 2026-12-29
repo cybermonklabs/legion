@@ -403,6 +403,8 @@ func seedAskComment(t *testing.T, database *store.Store, issueKey, askID string,
 func worldPayloads(eventType string, w worldIssue) []namedPayload {
 	inTheAsk := map[string]any{"id": w.askComment, "ask_id": w.ask}
 	switch eventType {
+	case "workflow.task.dependency_changed":
+		return []namedPayload{{"pending target reconciliation", map[string]any{"pending": true}}}
 	case "comment.created", "comment.edited", "comment.deleted":
 		return []namedPayload{
 			{"a reply in the thread", map[string]any{"id": w.reply, "reply_to": w.root}},

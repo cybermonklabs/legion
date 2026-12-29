@@ -1397,6 +1397,7 @@ type planNode struct {
 	NodeType         string     `json:"Node Type"`
 	Relation         string     `json:"Relation Name"`
 	Index            string     `json:"Index Name"`
+	ActualLoops      float64    `json:"Actual Loops"`
 	RemovedByFilter  float64    `json:"Rows Removed by Filter"`
 	RemovedByRecheck float64    `json:"Rows Removed by Index Recheck"`
 	SharedHit        int64      `json:"Shared Hit Blocks"`
@@ -1405,7 +1406,9 @@ type planNode struct {
 }
 
 func (n planNode) walk(visit func(planNode)) {
-	visit(n)
+	if n.ActualLoops > 0 {
+		visit(n)
+	}
 	for _, child := range n.Plans {
 		child.walk(visit)
 	}
@@ -1832,8 +1835,8 @@ func TestTheClaimSkipsPendingCommandsAndBackedOffRows(t *testing.T) {
 					return
 				}
 				if node.NodeType == "Seq Scan" || node.RemovedByFilter != 0 || node.RemovedByRecheck != 0 {
-					t.Fatalf("the claim's %s of events (%s) removed %.0f rows by filter and %.0f by recheck, want none:\n%s",
-						node.NodeType, node.Index, node.RemovedByFilter, node.RemovedByRecheck, explained.body)
+					t.Fatalf("the claim's %s of %s (%s) removed %.0f rows by filter and %.0f by recheck, want none:\n%s",
+						node.NodeType, node.Relation, node.Index, node.RemovedByFilter, node.RemovedByRecheck, explained.body)
 				}
 			})
 		}

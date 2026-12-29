@@ -1,6 +1,7 @@
 package outbox
 
 import (
+	"encoding/json"
 	"io/fs"
 	"slices"
 	"testing"
@@ -133,6 +134,52 @@ func TestDeliveryStateFallbackReadsMixedRowsInBothPlanModes(t *testing.T) {
 			position, err = sessionanswers.PositionAt(t.Context(), database.Pool, *model.ServerViewer, publishedEvent.ID, at.Add(-time.Hour))
 			if err != nil || !position.Unsettled.Equal(at) {
 				t.Fatalf("uncursored legacy publication = %v, want %v: %v", position.Unsettled, at, err)
+			}
+		})
+	}
+}
+
+func TestDeliveryStateUnfinishedRolloutExecutesLegacyClaimArm(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			database = storetest.Reopened(t, database, func(config *pgxpool.Config) {
+				config.ConnConfig.RuntimeParams["plan_cache_mode"] = mode
+			})
+			seedIssue(t, database, "T-1", nil)
+			ids := seedUnpublishedEvents(t, database, events.NewBroker(), 2)
+			leaveDeliveryRowsUnseeded(t, database, ids[:1])
+			box := holding(t, Deps{Store: database})
+			for _, seeded := range []bool{false, true} {
+				if seeded {
+					if complete, err := events.SeedDeliveryState(t.Context(), database, events.NewHorizon(database.Pool), 32); err != nil || !complete {
+						t.Fatalf("finish the two-event rollout: complete=%t, %v", complete, err)
+					}
+				}
+				pending, stopped, err := readRows(t.Context(), box.deps, box.instance, []string{})
+				if err != nil || stopped || !slices.Equal(pendingIDs(pending), ids) {
+					t.Fatalf("seeded=%t: claimed %v, stopped=%t, %v; want %v", seeded, pendingIDs(pending), stopped, err, ids)
+				}
+				var body []byte
+				if err := database.Pool.QueryRow(t.Context(), `explain (analyze, buffers, format json)
+					select id from event_delivery_outstanding order by id`).Scan(&body); err != nil {
+					t.Fatal(err)
+				}
+				var plans []struct {
+					Plan planNode `json:"Plan"`
+				}
+				if err := json.Unmarshal(body, &plans); err != nil || len(plans) != 1 {
+					t.Fatalf("decode outstanding plan: %v\n%s", err, body)
+				}
+				legacyExecuted := false
+				plans[0].Plan.walk(func(node planNode) {
+					legacyExecuted = legacyExecuted || node.Relation == "events"
+				})
+				if legacyExecuted == seeded {
+					t.Fatalf("seeded=%t: legacy events arm executed=%t, want %t:\n%s", seeded, legacyExecuted, !seeded, body)
+				}
 			}
 		})
 	}

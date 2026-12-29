@@ -771,6 +771,7 @@ var streamSubjects = []string{
 	"notifications.agent.>",
 	DispatchTopicPrefix + ">",
 	contracts.PrivateDispatchIssueSubjects,
+	contracts.PrivateSubject("*", contracts.DispatchRecordTopicPrefix+">"),
 	"notifications.github.>",
 	"notifications.slack.>",
 	"notifications.legion.>",

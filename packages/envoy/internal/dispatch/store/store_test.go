@@ -438,6 +438,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"outbox_task_reconciliation_queue_retry",
 		"outbox_task_reconciliation_queue_owner",
 		"outbox_task_reconciliation_queue_oldest",
+		"outbox_task_reconciliation_queue_due",
+		"outbox_task_reconciliation_queue_owner_covering",
 		"issues_search",
 		"comments_search",
 		"asks_search",

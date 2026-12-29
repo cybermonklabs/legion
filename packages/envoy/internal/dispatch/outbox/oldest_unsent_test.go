@@ -337,7 +337,7 @@ func TestReadsSlowerThanTheirTickKeepTheOldestUnsentSample(t *testing.T) {
 			}
 		}
 	}
-	const readWaiting, lockWaiting = "%min(created_at) from events%", "lock table events%"
+	const readWaiting, lockWaiting = "%from event_delivery_outstanding%", "lock table events%"
 
 	began := time.Now()
 	fake := clocktest.New(began)

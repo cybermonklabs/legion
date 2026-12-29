@@ -63,12 +63,16 @@ func TestEveryDispatchSubjectParsesUnderAContractsRow(t *testing.T) {
 	}
 	for _, eventType := range contracts.DispatchEventTypes {
 		for _, owner := range owners {
-			if slices.Contains(model.RecordEventTypes, eventType) && (owner.event.IssueKey == nil || owner.event.Project == "") {
+			if (slices.Contains(model.RecordEventTypes, eventType) || eventType == "workflow.task.dependency_changed") &&
+				(owner.event.IssueKey == nil || owner.event.Project == "") {
 				continue
 			}
 			event := owner.event
 			event.ID, event.Type, event.CreatedAt = 1, eventType, fixtureTime
 			event.Payload = map[string]any{"id": "00000000-0000-0000-0000-000000000030", "issue": "ACME-7"}
+			if eventType == "workflow.task.dependency_changed" {
+				event.Payload = map[string]any{"pending": true}
+			}
 			_, subjects, err := Envelope(event, "spec", model.ProjectPublic)
 			if err != nil {
 				t.Fatalf("the envelope of a %s on %s: %v", eventType, owner.name, err)
