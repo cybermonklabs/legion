@@ -8,14 +8,23 @@ import {
   useRef,
   useState,
 } from "react";
+import { Link } from "react-router-dom";
 import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import type { Artifact, AskApproval, InboxRow } from "../../api/types";
+import type { Artifact, Ask, AskApproval, InboxRow } from "../../api/types";
 import { dsGhostControl } from "../../components/design-controls";
+import { Timestamp } from "../../components/list/age";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { textMutedOnSurface } from "../../theme/shell-classes";
+import { textMutedOnCanvas } from "../../theme/classes";
+import {
+  linkHoverText,
+  linkText,
+  textMutedOnSurface,
+  textSecondaryOnCanvas,
+} from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
+import { askApprovalPath } from "../ask-body/AskApprovalLink";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
 import { documentPlace } from "../doc/document-define";
@@ -144,7 +153,7 @@ function QuestionCard({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
 
 function CardBody(flow: PaneFlowProps): ReactNode {
   return (
-    <PaneFrame head={null}>
+    <PaneFrame dock={{ document: false }} head={null}>
       <QuestionCard {...flow} />
     </PaneFrame>
   );
@@ -171,39 +180,76 @@ function useMarkedBlocks(content: RefObject<HTMLDivElement | null>): number {
   return marked;
 }
 
+/** What changed since the approved version, on the document's line; nothing where no version
+ *  was approved before. */
 function MarkingLine({
   approved,
   marked,
-  name,
   onNextChange,
-  version,
 }: {
   approved: AskApproval["approved"];
   marked: number;
-  name: string;
   onNextChange: (() => void) | undefined;
-  version: number;
 }): ReactNode {
   const agentText = useAgentText(approved?.by);
-  const changes = `${marked} ${marked === 1 ? "change" : "changes"} since v${approved?.version}`;
+  if (approved === undefined || approved === null) return null;
+  const changes = `${marked} ${marked === 1 ? "change" : "changes"} since v${approved.version}`;
   return (
-    <p
-      className={`mb-2 flex flex-wrap items-center gap-x-2 text-xs ${textMutedOnSurface}`}
-      data-approval-marking=""
-    >
-      {approved === undefined || approved === null
-        ? `No change is marked: no earlier version of ${name} was approved`
-        : `${name} v${version}: ${
-            approved.by === undefined || approved.by === null
-              ? changes
-              : `${changes}, which ${agentText.label(approved.by)} approved`
-          }`}
+    <>
+      <span className={textMutedOnSurface} data-approval-marking="">
+        {`· ${
+          approved.by === undefined || approved.by === null
+            ? changes
+            : `${changes}, which ${agentText.label(approved.by)} approved`
+        }`}
+      </span>
       {onNextChange === undefined ? null : (
         <button className={dsGhostControl} onClick={onNextChange} type="button">
           Next change
         </button>
       )}
-    </p>
+    </>
+  );
+}
+
+/** PROTOTYPE: the request's document on one line beside its state: the name and version as the
+ *  link that opens it, its age, and what changed since an approved version, if any. */
+function DocumentLine({
+  ask,
+  createdAt,
+  marking,
+  name,
+  version,
+}: {
+  ask: InboxRow;
+  createdAt: string | undefined;
+  marking: ReactNode;
+  name: string;
+  version: number;
+}): ReactNode {
+  const route = askApprovalPath(ask as Ask);
+  return (
+    <span
+      className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs"
+      data-dock-document-line=""
+    >
+      {route === undefined ? (
+        <span className={`font-medium ${textSecondaryOnCanvas}`}>
+          {name} v{version}
+        </span>
+      ) : (
+        <Link className={`font-medium underline ${linkText} ${linkHoverText}`} to={route}>
+          {name} v{version}
+        </Link>
+      )}
+      {createdAt === undefined ? null : (
+        <span className={textMutedOnCanvas}>
+          {"· "}
+          <Timestamp at={createdAt} />
+        </span>
+      )}
+      {marking}
+    </span>
   );
 }
 
@@ -322,7 +368,7 @@ function ApprovalBody({
   const head = columnHead({ ask, onAnswered, viewer });
 
   return (
-    <PaneFrame content={content} head={null} scroller={scroller}>
+    <PaneFrame content={content} dock={{ document: true }} head={null} scroller={scroller}>
       <AskCard
         approvalFoot={
           artifact === undefined && !failed
@@ -332,8 +378,26 @@ function ApprovalBody({
         approvalState={
           <ApprovalLines
             after={
-              failed || documents.length === 0 ? null : (
+              failed || documents.length === 0 ? null : documents.length > 1 ? (
                 <RequestDocumentList documents={documents} />
+              ) : (
+                <DocumentLine
+                  ask={ask}
+                  createdAt={
+                    (artifact?.versions ?? []).find(
+                      (version) => version.number === (latestVersion ?? approval.version)
+                    )?.created_at
+                  }
+                  marking={
+                    <MarkingLine
+                      approved={approval.approved}
+                      marked={marked}
+                      onNextChange={marked > 0 ? nextChange : undefined}
+                    />
+                  }
+                  name={approval.name}
+                  version={latestVersion ?? approval.version}
+                />
               )
             }
             gate={gate}
@@ -349,36 +413,27 @@ function ApprovalBody({
                     <LoadingSkeleton label={`Opening ${approval.name}`} />
                   </div>
                 ) : (
-                  <>
-                    <MarkingLine
-                      approved={approval.approved}
-                      marked={marked}
-                      name={approval.name}
-                      onNextChange={marked > 0 ? nextChange : undefined}
-                      version={latestVersion}
-                    />
-                    <VersionView
-                      artifactId={artifact.id}
-                      asks={[]}
-                      changeBaseline={changeBaseline}
-                      createdAt={
-                        (artifact.versions ?? []).find(
-                          (version) => version.number === latestVersion
-                        )?.created_at
-                      }
-                      definePlace={documentPlace(artifact)}
-                      highlight={undefined}
-                      issueKey={artifact.issue_key}
-                      keyScope="inbox"
-                      owner={
-                        artifact.issue_key === null
-                          ? { project: artifact.project, slug: artifact.slug }
-                          : undefined
-                      }
-                      servedAsk={servedAsk}
-                      version={latestVersion}
-                    />
-                  </>
+                  <VersionView
+                    artifactId={artifact.id}
+                    asks={[]}
+                    changeBaseline={changeBaseline}
+                    createdAt={
+                      (artifact.versions ?? []).find((version) => version.number === latestVersion)
+                        ?.created_at
+                    }
+                    heading={false}
+                    definePlace={documentPlace(artifact)}
+                    highlight={undefined}
+                    issueKey={artifact.issue_key}
+                    keyScope="inbox"
+                    owner={
+                      artifact.issue_key === null
+                        ? { project: artifact.project, slug: artifact.slug }
+                        : undefined
+                    }
+                    servedAsk={servedAsk}
+                    version={latestVersion}
+                  />
                 )}
               </ApprovalDocumentFloor>
             </div>

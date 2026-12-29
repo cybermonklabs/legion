@@ -13,6 +13,7 @@ import { DismissControl } from "../inbox/DismissControl";
 import type { InboxListRow } from "../inbox/list-row";
 import { ThreadMarkCheckbox } from "../inbox/MarkCheckbox";
 import { ReadingViewSlotsContext } from "../inbox/reading-view-slots";
+import { ListToggle } from "../inbox/pane-dock";
 import { issuePriority, type PriorityView } from "../issue/issue-priority";
 import { buildProjectPath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
@@ -147,6 +148,7 @@ export function ThreadHead({
                   : { id: session.id, title: session.name || undefined }
               }
             />
+            <ListToggle />
           </span>
         </span>
         <span

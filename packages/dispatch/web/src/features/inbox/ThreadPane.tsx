@@ -16,6 +16,7 @@ import { type DocumentAtBlock, DocumentPane, PaneFrame } from "./PaneDocument";
 import { ApprovalLines } from "./ReadingPaneHead";
 import { FramedThread, replyAskIssueHead, ThreadBody } from "./ThreadBody";
 import { ThreadPaneHead, threadPagePath } from "./ThreadPaneHead";
+import { DOCKED_CARD_FRAME, usePaneDock } from "./pane-dock";
 
 type ThreadPaneBody = "agent" | "ask" | "document" | "issue";
 
@@ -61,7 +62,10 @@ function ThreadPaneCard({
   thread: MyReplyRow;
 }): ReactNode {
   return (
-    <article className={ASK_CARD_FRAME} data-inbox-thread-card={thread.thread_id}>
+    <article
+      className={usePaneDock() === null ? ASK_CARD_FRAME : DOCKED_CARD_FRAME}
+      data-inbox-thread-card={thread.thread_id}
+    >
       <ThreadPaneHead thread={thread} />
       <div className="px-4 pt-3 pb-4 max-md:px-3">
         <FramedThread value={true}>{children}</FramedThread>
@@ -75,7 +79,7 @@ function ThreadBodyPane({
   ...pane
 }: ThreadBodyProps & { frame?: AskThreadFrame }): ReactNode {
   return (
-    <PaneFrame head={null} label={frame?.label ?? "Selected thread"}>
+    <PaneFrame dock={{ document: false }} head={null} label={frame?.label ?? "Selected thread"}>
       {pane.carded === true ? (
         <ThreadBodyContent {...pane} />
       ) : (
@@ -247,7 +251,7 @@ export function ThreadPane({ thread }: { thread: MyReplyRow }): ReactNode {
           markId: anchor.mark_id,
         }}
         around={(document, at) => (
-          <article className={ASK_CARD_FRAME}>
+          <article className={DOCKED_CARD_FRAME}>
             <ThreadPaneHead
               sectionBlockId={row.document === undefined ? undefined : at.sectionBlockId}
               thread={row}

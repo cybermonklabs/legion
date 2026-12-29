@@ -91,6 +91,7 @@ import { ApprovalLines } from "./ReadingPaneHead";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { replyDraft } from "./reply-drafts";
 import { ThreadOn } from "./ThreadOn";
+import { DockConversation, DockSlot, usePaneDock } from "./pane-dock";
 
 interface ThreadTurn {
   readonly id: string;
@@ -277,6 +278,7 @@ function ThreadTurns({
   unread: ReadonlySet<string>;
 }): ReactNode {
   const framed = useContext(FramedThread);
+  const dock = usePaneDock();
   const [order, setOrder] = useThreadOrder();
   const firstUnread = useRef<HTMLDivElement>(null);
   const { composerFirst, folded, shown } = threadLayout({
@@ -316,6 +318,28 @@ function ThreadTurns({
   const fold = (
     <ThreadEarlierReplies folded={folded} key={`earlier-replies:${threadId}`} turnView={turnView} />
   );
+  if (dock !== null && framed) {
+    return (
+      <div className="space-y-4" data-inbox-thread={threadId}>
+        {root === undefined ? null : (
+          <div data-inbox-reply={root.id} ref={replies.length === 0 ? markNewest : undefined}>
+            <ThreadTurnView threadOn={threadOn} turn={root} unread={unread.has(root.id)} />
+          </div>
+        )}
+        <DockConversation
+          markNewest={markNewest}
+          render={(turn) => (
+            <div data-inbox-reply={turn.id}>
+              <ThreadTurnView threadOn={threadOn} turn={turn} unread={unread.has(turn.id)} />
+            </div>
+          )}
+          replies={replies}
+          unread={unread}
+        />
+        <DockSlot slot="box">{composer}</DockSlot>
+      </div>
+    );
+  }
   return (
     <div className={framed ? "space-y-4" : "mt-2 space-y-2"} data-inbox-thread={threadId}>
       {framed ? (

@@ -82,7 +82,7 @@ import { UnsentText } from "./UnsentText";
 
 export type AskReplyBody = (comment: CommentWithTrees, words: ReactNode) => ReactNode;
 
-const AskReply = memo(function AskReply({
+export const AskReply = memo(function AskReply({
   comment,
   current = false,
   framed = false,

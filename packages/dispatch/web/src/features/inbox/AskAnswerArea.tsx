@@ -34,6 +34,7 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
   onDraftChange,
   readOnly = false,
   reasonMark,
+  reasonsInField = false,
   refusals,
   shownAtOnce = [],
   upload,
@@ -42,11 +43,13 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
 }: {
   readonly actions: (state: AskAnswerActions<Name>) => ReactNode;
   readonly draft: string;
-  readonly field: (props: AskAnswerFieldProps) => ReactNode;
+  /** `reasons` is set when `reasonsInField` is: the field draws the shown refusals itself. */
+  readonly field: (props: AskAnswerFieldProps, reasons?: ReactNode) => ReactNode;
   readonly keySends?: Name;
   readonly onDraftChange: (text: string) => void;
   readonly readOnly?: boolean;
   readonly reasonMark?: Readonly<Record<string, string>>;
+  readonly reasonsInField?: boolean;
   readonly refusals: Readonly<Record<Name, string | null>>;
   readonly shownAtOnce?: readonly Name[];
   readonly upload: DraftUpload<UploadDraft>;
@@ -77,34 +80,11 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
     refusedPress[name] = () => answer(name);
   }
 
-  return (
-    <div className="space-y-2">
-      {field({
-        body: draft,
-        onChange: (change) => onDraftChange(change.body),
-        onDrop:
-          uploadOwner === undefined
-            ? undefined
-            : (event) => {
-                if (!readOnly) upload.drop(event, uploadOwner, uploadDraft);
-              },
-        onKeyDown: (event) => {
-          const sent = submitOnModifiedEnter(event, { disabled: uploading || readOnly });
-          if (sent && keySends !== undefined) answer(keySends);
-        },
-        onPaste:
-          uploadOwner === undefined
-            ? undefined
-            : (event) => {
-                if (!readOnly) upload.paste(event, uploadOwner, uploadDraft);
-              },
-        readOnly,
-        rows: 2,
-      })}
-      <DraftUploadStatus upload={upload} />
-      {names.map((name) => {
-        const reason = refusals[name];
-        return reason === null || !shown.has(name) ? null : (
+  const shownReasons = names.flatMap((name) => {
+    const reason = refusals[name];
+    return reason === null || !shown.has(name)
+      ? []
+      : [
           <p
             className={`text-xs ${tooltips ? textMutedOnSurface : ON_PAGE.reason}`}
             id={reasonId[name]}
@@ -112,9 +92,40 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
             {...reasonMark}
           >
             {reason}
-          </p>
-        );
-      })}
+          </p>,
+        ];
+  });
+  const reasons = shownReasons.length === 0 ? null : shownReasons;
+
+  return (
+    <div className="space-y-2">
+      {field(
+        {
+          body: draft,
+          onChange: (change) => onDraftChange(change.body),
+          onDrop:
+            uploadOwner === undefined
+              ? undefined
+              : (event) => {
+                  if (!readOnly) upload.drop(event, uploadOwner, uploadDraft);
+                },
+          onKeyDown: (event) => {
+            const sent = submitOnModifiedEnter(event, { disabled: uploading || readOnly });
+            if (sent && keySends !== undefined) answer(keySends);
+          },
+          onPaste:
+            uploadOwner === undefined
+              ? undefined
+              : (event) => {
+                  if (!readOnly) upload.paste(event, uploadOwner, uploadDraft);
+                },
+          readOnly,
+          rows: 2,
+        },
+        reasonsInField ? reasons : undefined
+      )}
+      <DraftUploadStatus upload={upload} />
+      {reasonsInField ? null : reasons}
       {actions({ reasonId, refusedPress })}
     </div>
   );

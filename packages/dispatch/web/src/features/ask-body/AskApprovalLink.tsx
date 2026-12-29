@@ -6,12 +6,11 @@ import { documentItemPath } from "../refs/routes";
 import { ASK_APPROVAL_WORDS } from "./ask-body-words";
 import { authored, type TextMarks } from "./ask-text";
 
-export function AskApprovalLink({ ask, marks }: { ask: Ask; marks?: TextMarks }): ReactNode {
+/** The path that opens the approval's document at this ask. */
+export function askApprovalPath(ask: Ask): string | undefined {
   const { approval, approval_artifact: artifact } = ask;
-  if (approval === undefined || artifact === undefined) {
-    return null;
-  }
-  const route = documentItemPath(
+  if (approval === undefined || artifact === undefined) return undefined;
+  return documentItemPath(
     {
       issue_key: ask.issue_key,
       kind: "doc",
@@ -22,6 +21,14 @@ export function AskApprovalLink({ ask, marks }: { ask: Ask; marks?: TextMarks })
     },
     { id: ask.id, kind: "ask" }
   );
+}
+
+export function AskApprovalLink({ ask, marks }: { ask: Ask; marks?: TextMarks }): ReactNode {
+  const { approval } = ask;
+  const route = askApprovalPath(ask);
+  if (approval === undefined || route === undefined) {
+    return null;
+  }
   return (
     <Link className="underline" to={route} {...marks?.pageChrome}>
       {authored(marks, approval.name)}

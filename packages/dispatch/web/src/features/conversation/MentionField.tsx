@@ -57,6 +57,9 @@ const ON_PAGE = {
 
 const LOOK_LINE_MAX = 150;
 
+/** A box that grows to six whole lines on a desktop and five on touch, then scrolls inside. */
+export const WHOLE_LINE_CAP = "max-h-[6lh] touch-floor:max-h-[5lh]";
+
 function fitToText(
   node: HTMLTextAreaElement,
   minimumHeight = 0,
@@ -205,6 +208,7 @@ export function MentionField({
   label,
   labelClassName,
   labelHidden = false,
+  wholeLines = false,
   look,
   maxLength,
   newlineKey = "Enter",
@@ -236,6 +240,9 @@ export function MentionField({
   readonly label: string;
   readonly labelClassName?: string;
   readonly labelHidden?: boolean;
+  /** The label draws the box (border, padding, focus) and the field inside it has neither, so the
+   *  field scrolls by whole lines: its cap, in `lh`, never shows part of a line. */
+  readonly wholeLines?: boolean;
   readonly look?: string;
   readonly maxLength?: number;
   readonly newlineKey?: NewlineKey;
@@ -418,8 +425,10 @@ export function MentionField({
     <>
       <label
         className={
-          labelClassName ??
-          (look === undefined ? `block text-sm font-medium ${labelLook}` : "contents")
+          wholeLines && look === undefined
+            ? `mt-1 flex min-h-11 cursor-text items-center rounded-lg border px-3 py-2 text-sm ${fieldLook.replaceAll("focus:", "focus-within:")}`
+            : (labelClassName ??
+              (look === undefined ? `block text-sm font-medium ${labelLook}` : "contents"))
         }
       >
         {labelHidden ? null : label}
@@ -431,7 +440,10 @@ export function MentionField({
           aria-label={label}
           className={
             look === undefined
-              ? `mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none ${inline ? "min-h-11 resize-none" : "min-h-24"} ${fieldLook} ${className ?? ""}`
+              ? wholeLines
+                ? // min-h-0!: the label is the touch target; the field drops the touch floor's 44px.
+                  `block min-h-0! w-full resize-none border-0 p-0 font-normal outline-none ${fieldLook} ${className ?? ""}`
+                : `mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none ${inline ? "min-h-11 resize-none" : "min-h-24"} ${fieldLook} ${className ?? ""}`
               : `${look} ${className ?? ""}`
           }
           maxLength={maxLength}

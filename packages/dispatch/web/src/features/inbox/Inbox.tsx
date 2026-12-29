@@ -234,6 +234,7 @@ import {
   useInboxOwnSend,
 } from "./own-send-landing";
 import { PaneDivider } from "./PaneDivider";
+import { useListHidden } from "./pane-dock";
 import { PANE_DOCUMENT_LOADING_SELECTOR } from "./PaneDocument";
 import { PANE_READER_MOVE } from "./pane-placement";
 import { PhoneInboxBar } from "./PhoneInboxBar";
@@ -391,11 +392,7 @@ function pick<T extends string>(values: readonly T[], next: string): T | undefin
 const BULK_PICKER_ATTRIBUTE = "data-inbox-bulk-snooze";
 const BULK_PICKER_MARKS: ListMarks = { trigger: { [BULK_PICKER_ATTRIBUTE]: "" } };
 const PHONE_READING_STRIP = "[data-inbox-reading-bar]";
-const PHONE_ITEM_CONTROLS = [
-  "[data-inbox-back]",
-  "[data-inbox-previous]",
-  "[data-inbox-next]",
-];
+const PHONE_ITEM_CONTROLS = ["[data-inbox-back]", "[data-inbox-previous]", "[data-inbox-next]"];
 /** The bulk bar's snooze picker, its list's trigger: `h` hands it focus and Escape takes it back
  *  to the list. */
 const BULK_PICKER_SELECTOR = `[${BULK_PICKER_ATTRIBUTE}]`;
@@ -948,7 +945,9 @@ const InboxCardRow = memo(function InboxCardRow({
       selected={false}
     >
       <AskCard
-        approvalState={gate === undefined || gate.length === 0 ? undefined : <ApprovalLines gate={gate} />}
+        approvalState={
+          gate === undefined || gate.length === 0 ? undefined : <ApprovalLines gate={gate} />
+        }
         ask={ask}
         head={{
           actions: {
@@ -1423,6 +1422,7 @@ function InboxBody({
   const queryClient = useQueryClient();
   const filter = filterOverride ?? addressRoute;
   const { columns, listWidth, phonePage, setListWidth, tightHead } = useInboxLayout(pane);
+  const listHidden = useListHidden();
   const handset = useMediaQuery(PHONE_VIEWPORT_QUERY);
   const [phoneItemControlsHost, setPhoneItemControlsHost] = useState<HTMLSpanElement | null>(null);
   const phoneOverflow = useRef<SelectionOverflow | null>(null);
@@ -1595,7 +1595,9 @@ function InboxBody({
     insideColumns !== columns ? null : header.kind === "page" ? (
       columns ? (
         <div
-          className={tightHead ? "col-start-1 row-start-2 mb-2 pr-3" : "col-span-full row-start-1 mb-4"}
+          className={
+            tightHead ? "col-start-1 row-start-2 mb-2 pr-3" : "col-span-full row-start-1 mb-4"
+          }
           data-inbox-head=""
         >
           <h1 className="sr-only">Inbox</h1>
@@ -1610,9 +1612,7 @@ function InboxBody({
       )
     ) : (
       <div className="mb-2 flex flex-nowrap justify-between gap-3" data-inbox-header-line="">
-        <h2
-          className={`flex shrink-0 items-center text-sm font-semibold ${textPrimaryOnSurface}`}
-        >
+        <h2 className={`flex shrink-0 items-center text-sm font-semibold ${textPrimaryOnSurface}`}>
           Inbox
         </h2>
         <SearchBox
@@ -3025,7 +3025,10 @@ function InboxBody({
    *  mounted its card yet, and every thread row, which asks nothing. Outside the column the
    *  keys act on the focused row, as all of them do. */
   const answerHand = () => {
-    if (mode === "cards" && document.activeElement?.matches("[data-ask-option], [data-ask-option-key]")) {
+    if (
+      mode === "cards" &&
+      document.activeElement?.matches("[data-ask-option], [data-ask-option-key]")
+    ) {
       return closestMatching(document.activeElement, "[data-ask-card]");
     }
     if (!keysOnShownRow) return focusedRow();
@@ -3133,7 +3136,8 @@ function InboxBody({
       },
       when: () =>
         mode !== "list" &&
-        (cardHand()?.querySelector("[data-ask-option]") != null || pendingOptionAsk() !== undefined),
+        (cardHand()?.querySelector("[data-ask-option]") != null ||
+          pendingOptionAsk() !== undefined),
     },
     {
       effect: "moves the reader",
@@ -4602,10 +4606,7 @@ function InboxBody({
     <ControlRow
       actions={
         tightHead
-          ? [
-              { checked: done, icon: null, label: DONE_WORDS.name, onPress: toggleDone },
-              ...actions,
-            ]
+          ? [{ checked: done, icon: null, label: DONE_WORDS.name, onPress: toggleDone }, ...actions]
           : actions
       }
       chips={chips}
@@ -4648,13 +4649,19 @@ function InboxBody({
           <BarAction
             checked={blockedOnYou}
             filled={blockedOnYou}
-            icon={<span className="text-xs tabular-nums">{inboxSwitch.parts[1].short} {inboxSwitch.parts[1].count}</span>}
+            icon={
+              <span className="text-xs tabular-nums">
+                {inboxSwitch.parts[1].short} {inboxSwitch.parts[1].count}
+              </span>
+            }
             iconOnly
             label={inboxSwitch.parts[1].title ?? inboxSwitch.parts[1].label}
             onPress={() => inboxSwitch.onChange(blockedOnYou ? "all" : "needs-you")}
             size="compact"
           />
-        ) : header.kind === "page" && !tightHead ? doneControl : null
+        ) : header.kind === "page" && !tightHead ? (
+          doneControl
+        ) : null
       }
     </ControlRow>
   );
@@ -4806,16 +4813,34 @@ function InboxBody({
                 }`}
                 onFocus={noteFocus}
                 ref={regionRef}
-                style={columns ? { gridTemplateColumns: columnTemplate(listWidth, subject !== undefined) } : undefined}
+                style={
+                  columns
+                    ? {
+                        gridTemplateColumns:
+                          listHidden && subject !== undefined
+                            ? "0px 0px minmax(0, 1fr)"
+                            : columnTemplate(listWidth, subject !== undefined),
+                      }
+                    : undefined
+                }
               >
                 {/* The selection bar stays mounted in one place for its focus hand-off. On a phone
                 it takes the usual 44 px slot, in flow above any notices. The wrapper keeps the
                 region's spacing off the fixed bar without adding a layout box. */}
-                {columns ? headerLineOf(loaded === undefined ? undefined : listControls, true) : null}
+                {columns ? (
+                  <div
+                    className={listHidden && subject !== undefined ? "hidden" : "contents"}
+                    data-inbox-list-bar=""
+                  >
+                    {headerLineOf(loaded === undefined ? undefined : listControls, true)}
+                  </div>
+                ) : null}
                 <div
-                  className={columns
-                    ? `col-span-full flex min-w-0 flex-col ${tightHead ? "row-start-1 mb-2 gap-2" : "row-start-2 mb-4 gap-4"}`
-                    : "contents"}
+                  className={
+                    columns
+                      ? `col-span-full flex min-w-0 flex-col ${tightHead ? "row-start-1 mb-2 gap-2" : "row-start-2 mb-4 gap-4"}`
+                      : "contents"
+                  }
                 >
                   <div className="contents">{loaded === undefined ? null : selectionBar}</div>
                   <div hidden={readingView}>
@@ -4825,12 +4850,18 @@ function InboxBody({
                 </div>
                 {mode === "columns" ? (
                   <>
-                    <div className="col-start-1 row-start-3 flex min-h-0 min-w-0 flex-col">
+                    <div
+                      className={`col-start-1 row-start-3 min-h-0 min-w-0 flex-col ${listHidden && subject !== undefined ? "hidden" : "flex"}`}
+                    >
                       {listColumn}
                     </div>
                     {subject === undefined ? null : (
                       <>
-                        <PaneDivider onWidthChange={setListWidth} width={listWidth} />
+                        {listHidden ? (
+                          <div className="col-start-2" />
+                        ) : (
+                          <PaneDivider onWidthChange={setListWidth} width={listWidth} />
+                        )}
                         {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only reads where the focus has already gone, so the column needs no role of its own. */}
                         <div
                           className={`col-start-3 flex min-h-0 min-w-0 flex-col ${

@@ -39,13 +39,14 @@ import { composerFirst } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { askRepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { type AskCardHead, AskFrameHead } from "./AskFrameHead";
-import { type AskReplyBody, AskThread, askUploadOwner } from "./AskThread";
+import { type AskReplyBody, AskReply, AskThread, askUploadOwner } from "./AskThread";
 import { AskThreadDisclosure } from "./AskThreadDisclosure";
 import { keepAnswerPlace } from "./answer-place";
 import type { OwnedAsk } from "./ask-name";
 import { INBOX_NOT_REFRESHED } from "./inbox-read-back";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
+import { DOCKED_CARD_FRAME, DockConversation, usePaneDock } from "./pane-dock";
 import { isSnoozed } from "./snooze";
 import { useAskAnswerForm } from "./useAskAnswerForm";
 import { useAskSnoozeState } from "./useAskSnooze";
@@ -188,6 +189,8 @@ export const AskCard = memo(function AskCard({
   const unreadReplies = unread ?? threadRead.unread;
   const [threadOrder] = useThreadOrder();
   const answerFirst = composerFirst(threadOrder);
+  const dock = usePaneDock();
+  const docked = dock !== null && head !== undefined && !inBlock && completed === null;
   const referencedByNode =
     reference === undefined || referencedByCount === 0 ? null : (
       <div className="mt-3">
@@ -240,45 +243,62 @@ export const AskCard = memo(function AskCard({
     ref: completed === null ? openThreadQuoteRef : settledRef,
   };
   // jscpd:ignore-start: the collapsed disclosure and inline thread have separate composer controls
-  const threadNode =
-    thread === "collapsed" ? (
-      <AskThreadDisclosure
-        ask={currentAsk}
-        currentReplyId={currentReplyId}
-        embedded={completed === null}
-        markNewest={answerIsNewest ? undefined : markNewest}
-        order={threadOrder}
-        owner={askOwner}
-        quote={threadQuote}
-        replyBody={replyBody}
-        replyIds={replyIds}
-        thread={threadQuery}
-        unread={unreadReplies}
-        uploadOwner={uploadOwner}
-      />
-    ) : (
-      <AskThread
-        ask={currentAsk}
-        currentReplyId={currentReplyId}
-        embedded={completed === null}
-        markNewest={answerIsNewest ? undefined : markNewest}
-        order={threadOrder}
-        owner={askOwner}
-        quote={threadQuote}
-        replyBody={replyBody}
-        framed={head !== undefined}
-        replyIds={replyIds}
-        thread={threadQuery}
-        threadOn={threadOn}
-        unread={unreadReplies}
-        uploadOwner={uploadOwner}
-      />
-    );
+  const threadNode = docked ? (
+    <DockConversation
+      markNewest={answerIsNewest ? undefined : markNewest}
+      render={(reply) => (
+        <AskReply
+          comment={reply}
+          current={reply.id === currentReplyId}
+          framed
+          owner={askOwner}
+          replyBody={replyBody}
+          threadOn={threadOn}
+        />
+      )}
+      replies={(threadQuery.data?.replies ?? []).filter(
+        (reply) => replyIds === undefined || replyIds.has(reply.id)
+      )}
+      unread={unreadReplies}
+    />
+  ) : thread === "collapsed" ? (
+    <AskThreadDisclosure
+      ask={currentAsk}
+      currentReplyId={currentReplyId}
+      embedded={completed === null}
+      markNewest={answerIsNewest ? undefined : markNewest}
+      order={threadOrder}
+      owner={askOwner}
+      quote={threadQuote}
+      replyBody={replyBody}
+      replyIds={replyIds}
+      thread={threadQuery}
+      unread={unreadReplies}
+      uploadOwner={uploadOwner}
+    />
+  ) : (
+    <AskThread
+      ask={currentAsk}
+      currentReplyId={currentReplyId}
+      embedded={completed === null}
+      markNewest={answerIsNewest ? undefined : markNewest}
+      order={threadOrder}
+      owner={askOwner}
+      quote={threadQuote}
+      replyBody={replyBody}
+      framed={head !== undefined}
+      replyIds={replyIds}
+      thread={threadQuery}
+      threadOn={threadOn}
+      unread={unreadReplies}
+      uploadOwner={uploadOwner}
+    />
+  );
   // jscpd:ignore-end
   const body = (
     <AskBody
       agentNames={agentNames}
-      answerFirst={answerFirst}
+      answerFirst={docked ? false : answerFirst}
       artifactSlug={artifactSlug}
       ask={ask}
       approvalAwaits={approvalAwaits}
@@ -379,7 +399,7 @@ export const AskCard = memo(function AskCard({
       {keepsAnswer ? <div aria-hidden="true" ref={setRoomAbove} /> : null}
       <article
         aria-label={`${ASK_CARD_WORDS.urgency} ${ASK_SHARED_WORDS.urgency[urgency]}`}
-        className={inBlock ? "relative mt-3" : ASK_CARD_FRAME}
+        className={inBlock ? "relative mt-3" : dock !== null ? DOCKED_CARD_FRAME : ASK_CARD_FRAME}
         data-ask-card={displayedAsk.id}
         data-ask-options-pending={documentLoading ? "" : undefined}
         data-testid={completed === null ? `ask-${displayedAsk.id}` : undefined}

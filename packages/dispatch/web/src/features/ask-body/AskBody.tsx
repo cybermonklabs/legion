@@ -54,7 +54,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
-import { MentionField } from "../conversation/MentionField";
+import { MentionField, WHOLE_LINE_CAP } from "../conversation/MentionField";
 import { type AskAnswerActions, AskAnswerArea } from "../inbox/AskAnswerArea";
 import { AskRecipients } from "../inbox/AskRecipients";
 import { askDocumentProject, askUploadOwner, UnsentBox } from "../inbox/AskThread";
@@ -65,6 +65,7 @@ import { originalOption } from "../inbox/ask-rewrite";
 import { askTurnHolder } from "../inbox/ask-turn";
 import { useBlockQuestion } from "../inbox/block-question";
 import { ASK_OPTION_KEYS } from "../inbox/option-digits";
+import { DockSlot, usePaneDock } from "../inbox/pane-dock";
 import { RewriteBadge, RewriteBadgeSizes } from "../inbox/RewriteBadge";
 import { isIndefinite } from "../inbox/snooze";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
@@ -418,6 +419,9 @@ export function AskBody({
       ? ASK_FORM_WORDS.placeholder.note
       : answerPlaceholder;
   const inBlock = frame === "block";
+  const dock = usePaneDock();
+  const docked = dock !== null && framed && !inBlock;
+  const pinned = framed && (holdsFoot || docked);
   const retriedNote = useRef<typeof mutation.kept>(undefined);
   useLayoutEffect(() => {
     if (mutation.kept !== undefined || !mutation.keptPending) retriedNote.current = undefined;
@@ -548,6 +552,18 @@ export function AskBody({
       : uploading
         ? ASK_FORM_WORDS.save_answer
         : undefined;
+  const recipients = (
+    <AskRecipients
+      askId={displayedAsk.id}
+      claimant={threadQuery.data?.claimant ?? null}
+      disclosure
+      followers={threadQuery.data?.followers ?? []}
+      owner={displayedAsk}
+      route={threadQuery.data?.route ?? null}
+      routeHolder={threadQuery.data?.route_holder ?? null}
+      routeStatus={threadQuery.data?.route_status ?? null}
+    />
+  );
   const answerActions = ({
     reasonId,
     refusedPress,
@@ -621,16 +637,7 @@ export function AskBody({
       </div>
     ) : framed ? (
       <div className="flex flex-wrap items-center gap-x-2 gap-y-3" data-ask-box-controls="">
-        <AskRecipients
-          askId={displayedAsk.id}
-          claimant={threadQuery.data?.claimant ?? null}
-          disclosure
-          followers={threadQuery.data?.followers ?? []}
-          owner={displayedAsk}
-          route={threadQuery.data?.route ?? null}
-          routeHolder={threadQuery.data?.route_holder ?? null}
-          routeStatus={threadQuery.data?.route_status ?? null}
-        />
+        {docked ? null : recipients}
         {approvalFoot !== undefined || menu.openDecline === undefined ? null : (
           <button
             aria-label={ASK_MENU_WORDS.decline}
@@ -753,38 +760,65 @@ export function AskBody({
             framed && isApproval && !approvalAwaits && !menu.asksBack ? () => null : answerActions
           }
           draft={answerText}
-          field={(props) => (
-            <MentionField
-              {...props}
-              askAnswer={true}
-              className={`font-normal ${framed && holdsFoot ? HELD_FOOT_FIELD : growingField}`}
-              fieldRef={answerFieldRef}
-              held={refusing}
-              inline={framed && holdsFoot}
-              issueKey={displayedAsk.issue_key ?? undefined}
-              label={
-                menu.asksBack && approvalFoot === undefined
-                  ? ASK_FORM_WORDS.placeholder.ask_back
-                  : reasonRequired
-                    ? ASK_FORM_WORDS.reason_required
-                    : isApproval
-                      ? boxPlaceholder
-                      : ASK_FORM_WORDS.your_answer
-              }
-              labelHidden={(menu.asksBack && approvalFoot === undefined) || !reasonRequired}
-              onKeyDown={props.onKeyDown}
-              pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
-              placeholder={
-                menu.asksBack && approvalFoot === undefined
-                  ? ASK_FORM_WORDS.placeholder.ask_back
-                  : boxPlaceholder
-              }
-              project={askDocumentProject(displayedAsk, askOwner)}
-              rows={framed && holdsFoot ? 1 : props.rows}
-              sharedDraft={sharedDraft}
-              writing={dispatchWritingBox("ask-answer", "ask-answer")}
-            />
-          )}
+          field={(props, reasons) => {
+            const labelShown = !(menu.asksBack && approvalFoot === undefined) && reasonRequired;
+            // Docked, the box's own head row holds the label and who the answer reaches, so
+            // the foot stays one row at every width and the box's bottom never moves.
+            const head =
+              docked && (labelShown || props.body.trim() !== "" || reasons != null) ? (
+                <div
+                  className="flex min-h-5 items-center justify-between gap-2"
+                  data-dock-box-head=""
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`shrink-0 text-sm font-medium whitespace-nowrap ${tooltips ? textSecondaryOnSurface : ON_PAGE.ink}`}
+                  >
+                    {labelShown ? ASK_FORM_WORDS.reason_required : null}
+                  </span>
+                  <div className="flex min-w-0 flex-wrap items-center justify-end gap-x-2 text-right">
+                    {reasons}
+                    {props.body.trim() === "" ? null : recipients}
+                  </div>
+                </div>
+              ) : null;
+            return (
+              <>
+                {head}
+                <MentionField
+                  {...props}
+                  askAnswer={true}
+                  className={`font-normal ${docked ? WHOLE_LINE_CAP : pinned ? HELD_FOOT_FIELD : growingField}`}
+                  fieldRef={answerFieldRef}
+                  held={refusing}
+                  inline={pinned}
+                  issueKey={displayedAsk.issue_key ?? undefined}
+                  label={
+                    menu.asksBack && approvalFoot === undefined
+                      ? ASK_FORM_WORDS.placeholder.ask_back
+                      : reasonRequired
+                        ? ASK_FORM_WORDS.reason_required
+                        : isApproval
+                          ? boxPlaceholder
+                          : ASK_FORM_WORDS.your_answer
+                  }
+                  labelHidden={docked || !labelShown}
+                  wholeLines={docked}
+                  onKeyDown={props.onKeyDown}
+                  pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
+                  placeholder={
+                    menu.asksBack && approvalFoot === undefined
+                      ? ASK_FORM_WORDS.placeholder.ask_back
+                      : boxPlaceholder
+                  }
+                  project={askDocumentProject(displayedAsk, askOwner)}
+                  rows={pinned ? 1 : props.rows}
+                  sharedDraft={sharedDraft}
+                  writing={dispatchWritingBox("ask-answer", "ask-answer")}
+                />
+              </>
+            );
+          }}
           keySends={
             choiceShown || (framed && isApproval && !approvalAwaits && !menu.asksBack)
               ? undefined
@@ -798,6 +832,7 @@ export function AskBody({
           }}
           readOnly={refusing}
           reasonMark={marks?.pageChrome}
+          reasonsInField={docked}
           refusals={
             choiceShown
               ? { answer: null, anyway: answerRefusal, askBack: null }
@@ -1013,7 +1048,7 @@ export function AskBody({
   const answerForm = (
     <form
       {...(inInbox ? ARM_ON_PRESS : undefined)}
-      className={framed && holdsFoot ? "space-y-3" : "mt-3 space-y-3"}
+      className={pinned ? "space-y-3" : "mt-3 space-y-3"}
       data-ask-answer-at={displayedAsk.answer?.at}
       data-ask-answer-form={displayedAsk.id}
       id={formId}
@@ -1084,7 +1119,11 @@ export function AskBody({
       )}
     </form>
   );
-  const heldForm = framed ? (
+  const heldForm = docked ? (
+    <DockSlot key="answer" slot="box">
+      <div data-ask-pinned-answer="">{answerForm}</div>
+    </DockSlot>
+  ) : framed ? (
     <div
       className={
         holdsFoot
@@ -1160,6 +1199,18 @@ export function AskBody({
       )}
     </>
   );
+  const turnRegion = (
+    <div className="contents" data-ask-turn-region="">
+      <AskTurnLine
+        agentNames={agentNames}
+        ask={displayedAsk}
+        handOn={menu.handOn}
+        marks={marks}
+        turnHolder={turnHolder}
+        viewer={viewer}
+      />
+    </div>
+  );
   const rest = (
     <>
       {framed ? (
@@ -1198,7 +1249,7 @@ export function AskBody({
         </AskHeader>
       )}
       {boxSlot === null || instructionsBox === null ? null : createPortal(instructionsBox, boxSlot)}
-      {isApproval && documentLink ? (
+      {isApproval && documentLink && !docked ? (
         <p className={`mt-1 text-sm ${tooltips ? `${linkText} ${linkHoverText}` : ON_PAGE.link}`}>
           <AskApprovalLink ask={displayedAsk} marks={marks} />
         </p>
@@ -1222,16 +1273,9 @@ export function AskBody({
           {documentPanel}
         </div>
       )}
-      <div className="contents" data-ask-turn-region="">
-        <AskTurnLine
-          agentNames={agentNames}
-          ask={displayedAsk}
-          handOn={menu.handOn}
-          marks={marks}
-          turnHolder={turnHolder}
-          viewer={viewer}
-        />
-      </div>
+      {/* PROTOTYPE: docked, the turn line ("Waiting on …") comes and goes on a send and a reply;
+      above the document it would move the words being read, so it stands after the document. */}
+      {docked && documents !== undefined ? null : turnRegion}
       {askChanged ? (
         <p
           className={`mt-3 text-sm font-medium ${tooltips ? inlineWarningText : ON_PAGE.warning}`}
@@ -1246,6 +1290,7 @@ export function AskBody({
             <div className="mt-4 min-w-0" data-ask-documents="" key="documents">
               {documents}
             </div>,
+            docked ? <div key="turn">{turnRegion}</div> : null,
             heldForm,
           ]
         : answerFirst

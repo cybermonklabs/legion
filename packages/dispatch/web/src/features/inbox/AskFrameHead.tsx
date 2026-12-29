@@ -49,6 +49,7 @@ import { isUnassigned } from "./sections";
 import { isSnoozed } from "./snooze";
 import type { AskSnoozeState } from "./useAskSnooze";
 import { useControlName } from "./useControlName";
+import { ListToggle } from "./pane-dock";
 
 export interface AskCardHead {
   issue?: {
@@ -778,6 +779,7 @@ export function AskFrameHead({
               reference={reference}
               sessionAuthor={sessionHandles(head.who?.author ?? ask.author)}
             />
+            <ListToggle />
             {head.hostTrail === undefined ? null : (
               <PinButton
                 label={head.hostTrail.pinned ? "Unpin" : "Pin"}

@@ -33,6 +33,7 @@ import type { AskUrgency } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
+import { dsControlBox } from "../../components/design-controls";
 import { RefusableButton } from "../../components/RefusableButton";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
@@ -67,6 +68,7 @@ import {
 } from "../artifacts/ArtifactUpload";
 import { INBOX_NOT_REFRESHED } from "../inbox/inbox-read-back";
 import { useInboxComposerHold, useSendFormRef } from "../inbox/own-send-landing";
+import { usePaneDock } from "../inbox/pane-dock";
 import { useComposerRegistry } from "../margin/margin-context";
 import { useAgentText, useCachedAgentText } from "../refs/AgentName";
 import {
@@ -176,7 +178,12 @@ import { draftSource, useDraftPills } from "./draft-pills";
 import { sendOnEnter } from "./held-composer";
 import { heldText } from "./held-sends";
 import type { GoneReplyWords, KeptReplyWords } from "./KeptReply";
-import { MentionField, type MentionFieldChange, type MentionFieldHandle } from "./MentionField";
+import {
+  MentionField,
+  type MentionFieldChange,
+  type MentionFieldHandle,
+  WHOLE_LINE_CAP,
+} from "./MentionField";
 import { OutlineKindChips } from "./OutlineKindChips";
 import { OutlineTargetLine } from "./OutlineTargetLine";
 import { ReplyQuote } from "./ReplyQuote";
@@ -572,7 +579,7 @@ export function MentionComposer({
   closed = false,
   docked = false,
   finishing = false,
-  frame,
+  frame: frameProp,
   edit: hostEdit,
   heldSend = false,
   hostDraft,
@@ -599,6 +606,8 @@ export function MentionComposer({
   stoppedAside,
   takeAutoFocus,
 }: MentionComposerProps): ReactNode {
+  const dockBox = usePaneDock() !== null && box === "inbox-thread-reply";
+  const frame = dockBox ? undefined : frameProp;
   const queryClient = useQueryClient();
   const statement = outline?.anchor;
   const hosted = hostDraft !== undefined;
@@ -1345,6 +1354,7 @@ export function MentionComposer({
           compact={compact}
           controls={controls}
           docked={docked}
+          dockBox={dockBox}
           inline={inline}
           kindSwitch={kindSwitch}
           optionLabelFields={optionLabelFields}
@@ -1861,6 +1871,7 @@ function ComposerControls({
   compact,
   controls,
   docked,
+  dockBox,
   inline,
   kindSwitch,
   optionLabelFields,
@@ -1883,6 +1894,7 @@ function ComposerControls({
   readonly compact: boolean;
   readonly controls: SharedControls;
   readonly docked: boolean;
+  readonly dockBox: boolean;
   readonly inline: boolean;
   readonly kindSwitch: ReactNode;
   readonly optionLabelFields: RefObject<Array<MentionFieldHandle | null>>;
@@ -1914,6 +1926,30 @@ function ComposerControls({
     writes,
   } = controls;
   const { upload } = homes;
+  const foot = (
+    <ComposerFoot
+      compact={compact}
+      docked={docked}
+      footId={controls.footId}
+      held={controls.sending}
+      hint={
+        <ComposerSendHint
+          footId={controls.footId}
+          footTone={tones.foot}
+          submitReason={submitReason}
+        />
+      }
+      pills={pills}
+      pillsHold={pillsHold}
+      sendBusy={controls.sendBusy}
+      sendClass={dockBox ? `${dsControlBox} py-0! font-semibold` : undefined}
+      sendMark={controls.sendMark}
+      submitReason={submitReason}
+      title={title}
+    >
+      {controls.sendState}
+    </ComposerFoot>
+  );
   return (
     <fieldset className={composerFieldsetClass(compact, docked)} {...controls.heldFieldset}>
       {compact || anchor === undefined ? null : (
@@ -1923,7 +1959,7 @@ function ComposerControls({
         cancelReply={cancelReply}
         field={controls.field}
         footTone={tones.foot}
-        replyQuote={replyQuote}
+        replyQuote={dockBox ? false : replyQuote}
         sending={controls.sending}
         standing={standing}
       />
@@ -1954,14 +1990,17 @@ function ComposerControls({
       ) : null}
       <MentionField
         body={body}
+        className={dockBox ? WHOLE_LINE_CAP : undefined}
         fieldClassName={tones.field}
         fieldRef={field}
         held={sending}
         inline={inline}
+        placeholder={dockBox ? "Reply" : undefined}
         issueKey={pickerIssue}
         label={bodyLabel}
         labelClassName={tones.label}
         labelHidden={compact}
+        wholeLines={dockBox}
         onChange={onBodyChange}
         onDrop={homes.drop}
         onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) =>
@@ -1990,27 +2029,16 @@ function ComposerControls({
           )}
         </ComposerAskSettings>
       ) : null}
-      <ComposerFoot
-        compact={compact}
-        docked={docked}
-        footId={controls.footId}
-        held={controls.sending}
-        hint={
-          <ComposerSendHint
-            footId={controls.footId}
-            footTone={tones.foot}
-            submitReason={submitReason}
-          />
-        }
-        pills={pills}
-        pillsHold={pillsHold}
-        sendBusy={controls.sendBusy}
-        sendMark={controls.sendMark}
-        submitReason={submitReason}
-        title={title}
-      >
-        {controls.sendState}
-      </ComposerFoot>
+      {dockBox ? (
+        <div
+          className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1 [&>p]:order-first [&>p]:mr-auto [&>p]:min-w-0"
+          data-dock-thread-controls=""
+        >
+          {foot}
+        </div>
+      ) : (
+        foot
+      )}
     </fieldset>
   );
 }

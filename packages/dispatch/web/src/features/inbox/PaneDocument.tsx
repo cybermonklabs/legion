@@ -6,6 +6,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -28,6 +29,7 @@ import {
 import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
+import { type DockMode, ListToggle, OPEN_SHARE, PaneDockContext, useListHidden } from "./pane-dock";
 import { holdSection, recordSectionPlacement, type SectionHold } from "./pane-placement";
 
 export const PANE_DOCUMENT_LOADING_SELECTOR = "[data-inbox-document-loading]";
@@ -112,6 +114,7 @@ export function useSettledOnDocument(artifactId: string): boolean {
 export function PaneFrame({
   children,
   content,
+  dock,
   head,
   label = "Selected question",
   scroller,
@@ -119,11 +122,106 @@ export function PaneFrame({
 }: {
   children: ReactNode;
   content?: RefObject<HTMLDivElement | null>;
+  /** PROTOTYPE: the item scrolls, the conversation and the box stand pinned under it. */
+  dock?: { readonly document: boolean };
   head: ReactNode;
   label?: string;
   scroller?: RefObject<HTMLElement | null>;
   sectionBar?: SectionBar;
 }): ReactNode {
+  const [frame, setFrame] = useState<HTMLDivElement | null>(null);
+  const [conversation, setConversation] = useState<HTMLDivElement | null>(null);
+  const [box, setBox] = useState<HTMLDivElement | null>(null);
+  const wide = useListHidden();
+  useLayoutEffect(() => {
+    if (frame === null) return;
+    const write = () => frame.style.setProperty("--dock-pane-h", `${frame.clientHeight}px`);
+    write();
+    const sizes = new ResizeObserver(write);
+    sizes.observe(frame);
+    return () => sizes.disconnect();
+  }, [frame]);
+  const docked = dock !== undefined;
+  const docDocument = dock?.document === true;
+  const [mode, setMode] = useState<DockMode>(docDocument ? "line" : "open");
+  // The conversation's form is decided when the item opens and when the pane's size changes
+  // (the window, the list's toggle), never while the reader writes, sends or gets a reply. An item
+  // opens when the box gets a new item's form; its size counts for a while after that, as it draws.
+  useLayoutEffect(() => {
+    if (frame === null || box === null) return;
+    const column = frame.querySelector<HTMLElement>("[data-inbox-pane-scroller]");
+    const item = column?.firstElementChild;
+    if (!(item instanceof HTMLElement)) return;
+    let opened = performance.now();
+    const decide = (cause: "item" | "pane") => {
+      if (
+        cause === "item" &&
+        (box.contains(document.activeElement) || performance.now() - opened > 2500)
+      ) {
+        return;
+      }
+      const paneHeight = frame.clientHeight;
+      const free = paneHeight - item.offsetHeight - box.offsetHeight;
+      setMode(free >= OPEN_SHARE * paneHeight ? "open" : "line");
+    };
+    decide("pane");
+    let paneHeight = frame.clientHeight;
+    let paneWidth = frame.clientWidth;
+    const paneSizes = new ResizeObserver(() => {
+      if (frame.clientHeight === paneHeight && frame.clientWidth === paneWidth) return;
+      paneHeight = frame.clientHeight;
+      paneWidth = frame.clientWidth;
+      decide("pane");
+    });
+    paneSizes.observe(frame);
+    const itemSizes = new ResizeObserver(() => decide("item"));
+    itemSizes.observe(item);
+    const newItem = new MutationObserver(() => {
+      opened = performance.now();
+      decide("item");
+    });
+    newItem.observe(box, { childList: true });
+    return () => {
+      paneSizes.disconnect();
+      itemSizes.disconnect();
+      newItem.disconnect();
+    };
+  }, [box, frame]);
+  const line = mode === "line";
+  const dockValue = useMemo(
+    () => (docked ? { box, conversation, document: docDocument, mode } : null),
+    [box, conversation, docDocument, docked, mode]
+  );
+  const scrolling = (
+    <section
+      aria-label="Question body"
+      className={`min-h-0 ${dock === undefined || line ? "flex-1" : "flex-[0_1_auto]"} overflow-y-auto outline-none focus-visible:ring-2 ${focusVisibleRing}`}
+      data-inbox-pane-scroller=""
+      data-testid="inbox-pane-scroller"
+      ref={scroller}
+      // biome-ignore lint/a11y/noNoninteractiveTabindex: A region is not interactive, and this one is deliberately in the tab order: it is the column's one focus stop, and the keyboard reaches the document through it.
+      tabIndex={0}
+    >
+      {}
+      <div className="relative">
+        {sectionBar === undefined ? null : (
+          <div
+            className={`pointer-events-none absolute left-0 border-l-2 ${quoteAccentBorder}`}
+            data-testid="pane-section-bar"
+            style={{ height: `${sectionBar.height}px`, top: `${sectionBar.top}px` }}
+          />
+        )}
+        {}
+        <div
+          className={sectionBar === undefined ? "xl:pl-3" : "pl-3"}
+          data-inbox-pane-content=""
+          ref={content}
+        >
+          {children}
+        </div>
+      </div>
+    </section>
+  );
   return (
     <section
       aria-label={label}
@@ -133,35 +231,34 @@ export function PaneFrame({
       {...ARM_ON_PRESS}
     >
       {head}
-      {}
-      <section
-        aria-label="Question body"
-        className={`min-h-0 flex-1 overflow-y-auto outline-none focus-visible:ring-2 ${focusVisibleRing}`}
-        data-inbox-pane-scroller=""
-        data-testid="inbox-pane-scroller"
-        ref={scroller}
-        // biome-ignore lint/a11y/noNoninteractiveTabindex: A region is not interactive, and this one is deliberately in the tab order: it is the column's one focus stop, and the keyboard reaches the document through it.
-        tabIndex={0}
-      >
-        {}
-        <div className="relative">
-          {sectionBar === undefined ? null : (
-            <div
-              className={`pointer-events-none absolute left-0 border-l-2 ${quoteAccentBorder}`}
-              data-testid="pane-section-bar"
-              style={{ height: `${sectionBar.height}px`, top: `${sectionBar.top}px` }}
-            />
-          )}
-          {}
+      {dock === undefined ? (
+        scrolling
+      ) : (
+        <PaneDockContext value={dockValue}>
           <div
-            className={sectionBar === undefined ? "xl:pl-3" : "pl-3"}
-            data-inbox-pane-content=""
-            ref={content}
+            className={`relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-page-line bg-page-pane ${wide ? "mx-auto w-full max-w-[808px]" : ""}`}
+            data-pane-dock-frame={docDocument ? "document" : "item"}
+            data-pane-dock-mode={mode}
+            data-pane-dock-wide={wide ? "" : undefined}
+            ref={setFrame}
           >
-            {children}
+            {scrolling}
+            <div className="absolute top-2 right-3 z-30">
+              <ListToggle floating />
+            </div>
+            <div
+              className={`relative flex flex-col justify-end ${line ? "flex-none" : "min-h-0 flex-1"}`}
+              data-pane-dock-conversation=""
+              ref={setConversation}
+            />
+            <div
+              className="flex-none border-t border-page-hair px-4 py-3 empty:hidden max-md:px-3"
+              data-pane-dock-box=""
+              ref={setBox}
+            />
           </div>
-        </div>
-      </section>
+        </PaneDockContext>
+      )}
     </section>
   );
 }
@@ -433,6 +530,7 @@ export function DocumentPane({
   return (
     <PaneFrame
       content={document.content}
+      dock={{ document: !document.failed }}
       head={head?.(document) ?? null}
       label={label}
       scroller={document.scroller}
