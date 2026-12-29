@@ -37,9 +37,9 @@ const (
 	verdictFreedAt = "2026-12-07T17:19:50Z"
 )
 
-func verdictLabelWriterDay(t *testing.T) (map[string]any, verdictSourceManifest) {
+func verdictLabelWriterDay(t *testing.T, name string) (map[string]any, verdictSourceManifest) {
 	t.Helper()
-	fixture := readFixture[map[string]any](t, "verdict-time", "pass")
+	fixture := readFixture[map[string]any](t, "verdict-time", name)
 	manifest := readFixture[verdictSourceManifest](t, "verdict-time", "source-manifest")
 	held, err := time.Parse(time.RFC3339, verdictHeldAt)
 	if err != nil {
@@ -77,13 +77,16 @@ func verdictLabelWriterDay(t *testing.T) (map[string]any, verdictSourceManifest)
 			row["event_at"], row["decided_at"] = verdictFreedAt, "2026-12-07T17:20:01Z"
 		}
 		number := row["number"].(float64)
-		if (number == 13 || number == 14) && row["verdict"] == "free" {
+		if (number == 13 && name != "free-to-unread" || number == 14) && row["verdict"] == "free" {
 			at, err := time.Parse(time.RFC3339, row["decided_at"].(string))
 			if err != nil {
 				t.Fatal(err)
 			}
 			row["verdict"], row["peer_read_until"] = "unread", at.Add(10*time.Second)
 		}
+	}
+	if name == "free-to-unread" {
+		addFreeToUnreadLabelEvidence(fixture, &manifest)
 	}
 	return fixture, manifest
 }
@@ -228,7 +231,7 @@ func editRecord(t *testing.T, path string, edit func(map[string]any)) string {
 // the record by them alone.
 func TestVerdictTimeSecondOperatorLiveAndReplay(t *testing.T) {
 	op := verdictWidgets
-	fixture, manifest := verdictLabelWriterDay(t)
+	fixture, manifest := verdictLabelWriterDay(t, "pass")
 	op.apply(t, fixture)
 	gateway, reads := operatorGateway(t, fixture, standInShape{})
 	labels := fmt.Sprintf("label decisions on %s: 16 met, 0 missed, 0 unknown", manifest.Day)
@@ -311,7 +314,7 @@ func TestVerdictTimeLiveRequiresTheOperatorSettings(t *testing.T) {
 // recorded its branch and App: the flags supply them, and without them the replay is UNKNOWN.
 func TestVerdictTimeReplaysARecordWithoutTheSettings(t *testing.T) {
 	op := verdictWidgets
-	fixture, manifest := verdictLabelWriterDay(t)
+	fixture, manifest := verdictLabelWriterDay(t, "pass")
 	op.apply(t, fixture)
 	gateway, _ := operatorGateway(t, fixture, standInShape{})
 	record := filepath.Join(t.TempDir(), "record.json")
@@ -352,6 +355,7 @@ func TestVerdictTimeLabelsRouteAbsent(t *testing.T) {
 	op := verdictWidgets
 	app := strconv.FormatInt(op.app, 10)
 	notKnown := "whether this Dispatch served label writes on 2026-12-07 is not known: --labels-from says from when it does"
+	personReversal := "S1: a person could have reversed a label-only change before the decision"
 	for _, tc := range []struct {
 		name       string
 		person     bool
@@ -363,8 +367,9 @@ func TestVerdictTimeLabelsRouteAbsent(t *testing.T) {
 			wants: []string{"the labels route answered 404", "App " + app, "#12", verdictHeldAt}},
 		{name: "a person wrote the held label and the setting is absent", person: true, code: 3,
 			wants: []string{"the labels route answered 404", "App " + app, notKnown, "UNKNOWN:"}},
-		{name: "the journal serves only after the day", person: true, labelsFrom: "2026-12-08T00:00:00Z", code: 0,
-			wants: []string{"serves label writes only from 2026-12-08T00:00:00Z, after 2026-12-07 ended, so no label write is judged", "PASS: verdict-time"}},
+		// The human writes leave no App event to rule out a reversal before the decision.
+		{name: "the journal serves only after the day", person: true, labelsFrom: "2026-12-08T00:00:00Z", code: 3,
+			wants: []string{"serves label writes only from 2026-12-08T00:00:00Z, after 2026-12-07 ended, so no label write is judged", personReversal}},
 		{name: "the journal serves the day", person: true, labelsFrom: "2026-12-06T00:00:00Z", code: 3,
 			wants: []string{"though this Dispatch serves label writes from 2026-12-06T00:00:00Z, before 2026-12-07 ended", "UNKNOWN:"}},
 		// A journal start after the day decides on its own: the App writes the held label
@@ -373,7 +378,7 @@ func TestVerdictTimeLabelsRouteAbsent(t *testing.T) {
 			wants: []string{"serves label writes only from 2026-12-08T00:00:00Z, after 2026-12-07 ended", "PASS: verdict-time"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fixture, manifest := verdictLabelWriterDay(t)
+			fixture, manifest := verdictLabelWriterDay(t, "pass")
 			op.apply(t, fixture)
 			if tc.person {
 				heldLabelByPerson(fixture)
@@ -424,10 +429,12 @@ func TestVerdictTimeLabelsRouteAbsent(t *testing.T) {
 			}{
 				{"merged before the day ended", map[string]any{"state": "closed", "merged_at": "2026-12-01T00:00:00Z"}, 3,
 					fmt.Sprintf("the labels route answered 404, though the label writer, #%d, merged at 2026-12-01T00:00:00Z, before the day ended", writer)},
-				{"merged after the day", map[string]any{"state": "closed", "merged_at": "2026-12-09T00:00:00Z"}, 0,
-					fmt.Sprintf("the label writer, #%d, had not merged when the day ended, so no label write is judged", writer)},
-				{"open", map[string]any{"state": "open", "merged_at": nil}, 0,
-					fmt.Sprintf("the label writer, #%d, had not merged when the day ended, so no label write is judged", writer)},
+				// The writer's merge date gives no App evidence about the human label changes.
+				{"merged after the day", map[string]any{"state": "closed", "merged_at": "2026-12-09T00:00:00Z"}, 3,
+					fmt.Sprintf("the label writer, #%d, had not merged when the day ended, so no label write is judged", writer) + "|" + personReversal},
+				// An open writer likewise leaves the day's human changes ambiguous.
+				{"open", map[string]any{"state": "open", "merged_at": nil}, 3,
+					fmt.Sprintf("the label writer, #%d, had not merged when the day ended, so no label write is judged", writer) + "|" + personReversal},
 				{"closed unmerged", map[string]any{"state": "closed", "merged_at": nil}, 3,
 					fmt.Sprintf("the label writer's pull request, #%d, is closed unmerged", writer)},
 			} {
@@ -436,7 +443,7 @@ func TestVerdictTimeLabelsRouteAbsent(t *testing.T) {
 					r["label_writer"] = old.writer
 				})
 				code, output := runVerdict(t, "--from-file", path)
-				wantVerdict(t, "a record with the label writer "+old.name, code, output, old.code, old.want)
+				wantVerdict(t, "a record with the label writer "+old.name, code, output, old.code, strings.Split(old.want, "|")...)
 			}
 		})
 	}

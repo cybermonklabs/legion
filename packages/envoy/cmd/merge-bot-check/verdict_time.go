@@ -597,14 +597,17 @@ func checkVerdictTime(r *verdictTimeRecord, _ options) result {
 			out.fail("95th percentile decision time %s exceeds %s", p95, verdictTimeLimit)
 		}
 	}
-	if !judgeLabels {
-		if labelsNote != "" {
-			out.summary = append(out.summary, labelsNote)
-		}
+	if !judgeLabels && labelsNote == "" {
 		return out
 	}
+	if labelsNote != "" {
+		// No journal served the day, so no write row is judged. The day's decisions are still
+		// judged from the pull requests' own GitHub events: a decision that changed the verdict
+		// with no matching label change on GitHub is a fault whatever served the journal.
+		out.summary = append(out.summary, labelsNote)
+	}
 	out.decisiveFailure = len(out.failures) > 0 && len(out.unknown) == 0
-	r.checkLabelWrites(day, end, pulls, pushes, &out)
+	r.checkLabelWrites(day, end, pulls, pushes, &out, judgeLabels)
 	return out
 }
 

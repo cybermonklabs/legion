@@ -1053,7 +1053,7 @@ func assertVerdictSimSound(t *testing.T, seed uint64, sim verdictSimulation) {
 		pushes[p.Number] = p.pushes(r.activityOf(*p))
 	}
 	var out result
-	r.checkLabelWrites(day, day.AddDate(0, 0, 1), pulls, pushes, &out)
+	r.checkLabelWrites(day, day.AddDate(0, 0, 1), pulls, pushes, &out, true)
 	allMet, anyMissed, judged := true, false, 0
 	for _, truth := range sim.Truth {
 		if truth.InDay {
