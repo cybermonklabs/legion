@@ -1,0 +1,171 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+const searchTermLimit = 5000
+const searchKeyLimit = 5000
+
+type searchKey struct {
+	text    string
+	class   int
+	lexemes []string
+}
+type searchProjectPool struct {
+	key   string
+	items int64
+	keys  [5][]searchKey
+}
+type searchPools struct {
+	terms    [5][]string
+	projects []searchProjectPool
+	total    int64
+	source   string
+	duration time.Duration
+	bytes    int64
+}
+
+func loadSearchPools(ctx context.Context, conn *pgx.Conn, profile searchProfile) (*searchPools, error) {
+	started := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, `set local work_mem='64MB'; set local statement_timeout='120s'`); err != nil {
+		return nil, err
+	}
+	p := &searchPools{}
+	var kept bool
+	if err := tx.QueryRow(ctx, `select to_regclass('public.search_word_counts') is not null and to_regclass('public.search_word_projects') is not null`).Scan(&kept); err != nil {
+		return nil, err
+	}
+	if kept {
+		if err := tx.QueryRow(ctx, `select not exists(select from public.search_word_projects where listed)`).Scan(&kept); err != nil {
+			return nil, err
+		}
+	}
+	counts := `select w.word, sum(w.items)::bigint as items from public.search_word_counts w group by w.word`
+	p.source = "search_word_counts summed over all projects"
+	if !kept {
+		counts = `select w.word,count(*)::bigint as items from public.search_items s cross join lateral unnest(tsvector_to_array(s.search)) w(word) where s.project_key is not null group by w.word`
+		p.source = "one bounded count of search_items vectors; kept word counts absent or incomplete"
+	}
+	if _, err := tx.Exec(ctx, `create temporary table loadtest_search_words on commit drop as `+counts); err != nil {
+		return nil, fmt.Errorf("count search words: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `create unique index on loadtest_search_words(word)`); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `select p.key, count(s.id)::bigint from public.projects p left join public.search_items s on s.project_key=p.key and length(s.search)>0 group by p.key order by p.key`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var project searchProjectPool
+		if err := rows.Scan(&project.key, &project.items); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		p.total += project.items
+		p.projects = append(p.projects, project)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if p.total == 0 {
+		return nil, fmt.Errorf("the copy has no indexed item holding a lexeme")
+	}
+	for class := 1; class <= 5; class++ {
+		lower, upper := 0.0, math.Inf(1)
+		if class > 1 {
+			lower = profile.Limits[class-2]
+		}
+		if class < 5 {
+			upper = profile.Limits[class-1]
+		}
+		rows, err := tx.Query(ctx, `select word from loadtest_search_words where items::float8/$1 >= $2 and items::float8/$1 < $3 and word ~ '^[a-z]+$' and tsvector_to_array(to_tsvector('pg_catalog.english',word))=array[word] and numnode(plainto_tsquery('pg_catalog.english',word))=1 order by word limit $4`, p.total, lower, upper, searchTermLimit)
+		if err != nil {
+			return nil, err
+		}
+		terms, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return nil, err
+		}
+		p.terms[class-1] = terms
+		for _, term := range terms {
+			p.bytes += int64(16 + len(term))
+		}
+	}
+	for i := range p.projects {
+		project := &p.projects[i]
+		rows, err := tx.Query(ctx, `select i.key, tsvector_to_array(to_tsvector('pg_catalog.english',i.key)), coalesce((select max(w.items) from unnest(tsvector_to_array(to_tsvector('pg_catalog.english',i.key))) l(word) join loadtest_search_words w using(word)),0)::bigint from public.issues i where i.project_key=$1 order by i.number limit $2`, project.key, searchKeyLimit)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var key searchKey
+			var items int64
+			if err := rows.Scan(&key.text, &key.lexemes, &items); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			key.class = profile.class(items, p.total)
+			project.keys[key.class-1] = append(project.keys[key.class-1], key)
+			p.bytes += int64(48 + len(key.text))
+			for _, lexeme := range key.lexemes {
+				p.bytes += int64(16 + len(lexeme))
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		p.bytes += int64(176 + len(project.key))
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	p.duration = time.Since(started)
+	return p, nil
+}
+
+func (p *searchPools) projectMatch(size searchProjectWeight) []int {
+	var share float64
+	if err := json.Unmarshal(size.Size, &share); err == nil {
+		best := math.Inf(1)
+		var out []int
+		for i, project := range p.projects {
+			if project.items == 0 {
+				continue
+			}
+			distance := math.Abs(float64(project.items)/float64(p.total) - share)
+			if distance < best-1e-12 {
+				best = distance
+				out = []int{i}
+			} else if math.Abs(distance-best) < 1e-12 {
+				out = append(out, i)
+			}
+		}
+		return out
+	}
+	var out []int
+	zero := strings.HasPrefix(string(size.Size), `"no item`)
+	for i, project := range p.projects {
+		if zero && project.items == 0 || !zero && project.items > 0 && float64(project.items)/float64(p.total) < .02 {
+			out = append(out, i)
+		}
+	}
+	return out
+}

@@ -52,6 +52,7 @@ type mixPlanCounts struct {
 	LeftOut            []mixLeftOut               `json:"left_out,omitempty"`
 	Schedule           *mixPlanSchedule           `json:"schedule,omitempty"`
 	TopUp              *mixTopUpRecord            `json:"top_up,omitempty"`
+	Search             *searchRecord              `json:"search_text"`
 }
 
 type mixPlanEntry struct {
@@ -114,7 +115,9 @@ func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 	}
 	holes := map[string][]*holeTally{}
 	perSession := map[string]int{}
+	search := newSearchLedger(s.opt.searchProfile)
 	count := func(req mixRequest, held bool) {
+		search.observe(req.search, false)
 		e := req.entry
 		offered[e.Name]++
 		if out.TopUp != nil {
@@ -227,6 +230,7 @@ func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 			out.PollsPerSessionMax = max(out.PollsPerSessionMax, perSession[id])
 		}
 	}
+	out.Search = search.record(s.pools.search)
 	return out
 }
 
