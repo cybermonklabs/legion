@@ -27,16 +27,10 @@ func (s *mergeStateSubscribers) set(registry *store.Registry) {
 		if s.aliases == nil {
 			s.aliases = make(map[[2]string][2]string)
 		}
-		s.aliases[aliasKey(formerOwner, formerRepo)] =
+		s.aliases[[2]string{contracts.SanitizeSubjectSegment(formerOwner), contracts.SanitizeSubjectSegment(formerRepo)}] =
 			[2]string{contracts.SanitizeSubjectSegment(strings.ToLower(currentOwner)), contracts.SanitizeSubjectSegment(strings.ToLower(currentRepo))}
 	}
 	s.registry.Store(registry)
-}
-
-// aliasKey is the key of a former name in aliases: a topic that names the former owner and
-// repository in another letter case is the same topic (mergestate.SameTopic).
-func aliasKey(owner, repo string) [2]string {
-	return [2]string{mergestate.FoldCase(contracts.SanitizeSubjectSegment(owner)), mergestate.FoldCase(contracts.SanitizeSubjectSegment(repo))}
 }
 
 func (s *mergeStateSubscribers) Sessions(p mergestate.PullRequest) []string {
@@ -45,17 +39,15 @@ func (s *mergeStateSubscribers) Sessions(p mergestate.PullRequest) []string {
 		return nil
 	}
 	want := mergestate.PullRequest{Owner: contracts.SanitizeSubjectSegment(p.Owner), Repo: contracts.SanitizeSubjectSegment(p.Repo), Number: p.Number}
-	// A session's topic names the pull request when discovery would match the two
-	// (mergestate.SameTopic), so a topic in another letter case than GitHub's names it too.
 	var sessions []string
 	collect := func(want mergestate.PullRequest) {
-		for _, interest := range registry.MatchAllMachinesAnyCase(mergestate.Topic(want)) {
+		for _, interest := range registry.MatchAllMachines(mergestate.Topic(want)) {
 			if interest.Stopped {
 				continue
 			}
 			if slices.ContainsFunc(interest.Topics, func(topic string) bool {
 				named, ok := mergestate.NamesPullRequest(topic)
-				return ok && mergestate.SameTopic(named, want)
+				return ok && named == want
 			}) {
 				sessions = append(sessions, interest.SessionID)
 			}
@@ -91,7 +83,7 @@ func (s *mergeStateSubscribers) Subscriptions() ([]mergestate.Subscription, erro
 			if !ok {
 				continue
 			}
-			if current, ok := s.aliases[aliasKey(p.Owner, p.Repo)]; ok {
+			if current, ok := s.aliases[[2]string{p.Owner, p.Repo}]; ok {
 				p.Owner, p.Repo = current[0], current[1]
 			}
 			p.TopicOnly = true

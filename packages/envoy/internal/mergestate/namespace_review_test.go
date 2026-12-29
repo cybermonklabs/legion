@@ -126,15 +126,10 @@ func TestReviewTopicResolutionKeepsCanonicalStorage(t *testing.T) {
 }
 
 func TestReviewNewGenerationDuringTopicResolution(t *testing.T) {
-	// A successful old resolution makes the canonical record with the old generation's sessions;
-	// discovery leaves it as it is when the new generation resolves, and the next scan finds s2 new
-	// to it and owes it a second read. A failed old resolution makes nothing, and the new generation
-	// makes the record with both sessions: one read.
 	for _, tc := range []struct {
-		name  string
-		fail  bool
-		reads int
-	}{{"success", false, 2}, {"failure", true, 1}} {
+		name string
+		fail bool
+	}{{"success", false}, {"failure", true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			subject := PullRequest{Owner: "acme", Repo: "site_io", Number: "1", TopicOnly: true}
 			canonical := PullRequest{Owner: "acme", Repo: "site.io", Number: "1"}
@@ -171,9 +166,6 @@ func TestReviewNewGenerationDuringTopicResolution(t *testing.T) {
 			if !resolved.Resolved {
 				t.Fatal("the current generation did not resolve")
 			}
-			if err := listener.Scan(); err != nil {
-				t.Fatal(err)
-			}
 			canon, _ := readRecord(t, bucket, canonical)
 			if canon.InterestUntil < newer.InterestUntil {
 				t.Fatal("the new interest lease was lost")
@@ -183,7 +175,10 @@ func TestReviewNewGenerationDuringTopicResolution(t *testing.T) {
 				sawNewSession = sawNewSession || session == "s2"
 			}
 			if !sawNewSession {
-				t.Fatal("the scan after resolution lost the observed new session")
+				t.Fatal("resolution lost the observed new session")
+			}
+			if err := listener.Scan(); err != nil {
+				t.Fatal(err)
 			}
 			if _, _, err := bucket.Get(Key(subject)); err != nil {
 				t.Fatalf("resolved discovery marker was not retained: %v", err)
@@ -193,14 +188,14 @@ func TestReviewNewGenerationDuringTopicResolution(t *testing.T) {
 			}
 			now = now.Add(QuerySpacing)
 			resolveThenPass(context.Background(), reader)
-			if len(github.seen) != tc.reads {
-				t.Fatalf("got %d reads, want %d", len(github.seen), tc.reads)
+			if len(github.seen) != 2 {
+				t.Fatalf("got %d reads, want the resolution read and first canonical-scan read", len(github.seen))
 			}
 			if err := listener.Scan(); err != nil {
 				t.Fatal(err)
 			}
 			resolveThenPass(context.Background(), reader)
-			if len(github.seen) != tc.reads {
+			if len(github.seen) != 2 {
 				t.Fatal("a steady scan invented a fresh session")
 			}
 		})
@@ -208,85 +203,35 @@ func TestReviewNewGenerationDuringTopicResolution(t *testing.T) {
 }
 
 func TestReviewTopicRequestRetiredDuringResolutionMakesNoUnsubscribedRead(t *testing.T) {
-	// A discovery that outlives its topic record makes no read with no subscriber. When a new
-	// session makes the topic record again while that discovery still holds its old catalog, the old
-	// discovery neither settles nor delays the new record, whether it succeeds or fails: the new
-	// record stays due, and its own discovery finds the repository that became available.
-	for _, tc := range []struct {
-		name           string
-		recreate, fail bool
-	}{
-		{"the topic record stays removed", false, false},
-		{"a new session makes the topic record again and the old discovery succeeds", true, false},
-		{"a new session makes the topic record again and the old discovery fails", true, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			subject := PullRequest{Owner: "acme", Repo: "site_io", Number: "1", TopicOnly: true}
-			canonical := PullRequest{Owner: "acme", Repo: "site.io", Number: "1"}
-			added := PullRequest{Owner: "acme", Repo: "site_io", Number: "1"}
-			listener, bucket, _ := newTestListener(nil)
-			listener.Subscribers = namespaceSubscribers{subject: subject}
-			now := time.Unix(100, 0)
-			listener.Now = func() time.Time { return now }
+	subject := PullRequest{Owner: "acme", Repo: "site_io", Number: "1", TopicOnly: true}
+	canonical := PullRequest{Owner: "acme", Repo: "site.io", Number: "1"}
+	listener, bucket, _ := newTestListener(nil)
+	listener.Subscribers = namespaceSubscribers{subject: subject}
+	now := time.Unix(100, 0)
+	listener.Now = func() time.Time { return now }
+	if err := listener.Scan(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := bucket.Get(Key(subject)); err != nil {
+		t.Fatal(err)
+	}
+	github := &namespaceGitHub{}
+	reader := &Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: github, Installation: byOwner, Now: listener.Now,
+		NewResolver: resolverForPass(func(context.Context, PullRequest) ([]PullRequest, error) {
+			listener.Subscribers = staticSubscribers{}
+			now = now.Add(3*ScanInterval + time.Second)
 			if err := listener.Scan(); err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err := bucket.Get(Key(subject)); err != nil {
-				t.Fatal(err)
-			}
-			github := &namespaceGitHub{}
-			lookups := 0
-			reader := &Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: github, Installation: byOwner, Now: listener.Now,
-				NewResolver: resolverForPass(func(context.Context, PullRequest) ([]PullRequest, error) {
-					lookups++
-					if lookups > 1 {
-						return []PullRequest{canonical, added}, nil
-					}
-					listener.Subscribers = staticSubscribers{}
-					now = now.Add(3*ScanInterval + time.Second)
-					if err := listener.Scan(); err != nil {
-						t.Fatal(err)
-					}
-					if tc.recreate {
-						if _, _, err := bucket.Get(Key(subject)); !errors.Is(err, nats.ErrKeyNotFound) {
-							t.Fatalf("control: the scan kept the topic record of the session that left: %v", err)
-						}
-						// acme/site_io becomes available to the App, and a new session makes the topic
-						// record again while this discovery still holds its old catalog.
-						listener.Subscribers = namespaceSubscribers{subject: subject, session: "s2"}
-						if err := listener.Scan(); err != nil {
-							t.Fatal(err)
-						}
-					}
-					if tc.fail {
-						return nil, ErrNoInstalledRepository
-					}
-					return []PullRequest{canonical}, nil
-				})}
-			resolveThenPass(context.Background(), reader)
-			if !tc.recreate {
-				resolveThenPass(context.Background(), reader)
-				if _, _, err := bucket.Get(Key(subject)); !errors.Is(err, nats.ErrKeyNotFound) {
-					t.Fatalf("resolution recreated a retired topic request: %v", err)
-				}
-				if len(github.seen) != 0 {
-					t.Fatalf("read without a subscriber: %v", github.seen)
-				}
-				return
-			}
-			if marker, kept := readRecord(t, bucket, subject); !kept || marker.Resolved || !marker.Due(now) {
-				t.Fatalf("the old discovery settled or delayed the topic record a new session made: %+v", marker)
-			}
-			resolveThenPass(context.Background(), reader)
-			resolveThenPass(context.Background(), reader)
-			read := false
-			for _, p := range github.seen {
-				read = read || p == added
-			}
-			if lookups != 2 || !read {
-				t.Fatalf("the topic was resolved %d times in all and GitHub read %v, want 2 and %s/%s#%s", lookups, github.seen, added.Owner, added.Repo, added.Number)
-			}
-		})
+			return []PullRequest{canonical}, nil
+		})}
+	resolveThenPass(context.Background(), reader)
+	resolveThenPass(context.Background(), reader)
+	if _, _, err := bucket.Get(Key(subject)); !errors.Is(err, nats.ErrKeyNotFound) {
+		t.Fatalf("resolution recreated a retired topic request: %v", err)
+	}
+	if len(github.seen) != 0 {
+		t.Fatalf("read without a subscriber: %v", github.seen)
 	}
 }
 

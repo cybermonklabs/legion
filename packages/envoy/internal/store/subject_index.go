@@ -82,7 +82,7 @@ func (x *subjectIndex) remove(key string) {
 
 func (x *subjectIndex) match(machineID, subject string, visit func(key string)) (nodes int) {
 	if root := x.roots[machineID]; root != nil {
-		return root.match(subject, false, 0, contracts.IsGithubNamedOnlySubject(subject), false, visit)
+		return root.match(subject, false, 0, contracts.IsGithubNamedOnlySubject(subject), visit)
 	}
 	return 0
 }
@@ -91,18 +91,7 @@ func (x *subjectIndex) matchAllMachines(subject string, visit func(key string)) 
 	if x.all == nil {
 		return 0
 	}
-	return x.all.match(subject, false, 0, contracts.IsGithubNamedOnlySubject(subject), false, visit)
-}
-
-// matchAllMachinesAnyCase is matchAllMachines, except that the owner and repository segments of a
-// GitHub subject also match a pattern's that differ from them only in letter case
-// (strings.EqualFold), as GitHub compares repository names.
-func (x *subjectIndex) matchAllMachinesAnyCase(subject string, visit func(key string)) (nodes int) {
-	if x.all == nil {
-		return 0
-	}
-	anyCase := strings.HasPrefix(subject, contracts.GithubTopicPrefix)
-	return x.all.match(subject, false, 0, contracts.IsGithubNamedOnlySubject(subject), anyCase, visit)
+	return x.all.match(subject, false, 0, contracts.IsGithubNamedOnlySubject(subject), visit)
 }
 
 func oncePerKey(visit func(key string)) func(key string) {
@@ -191,13 +180,11 @@ func (n *subjectNode) empty() bool {
 }
 
 const (
-	githubLaneDepth  = 1
-	githubOwnerDepth = 2
-	githubRepoDepth  = 3
-	githubKindDepth  = 4
+	githubLaneDepth = 1
+	githubKindDepth = 4
 )
 
-func (n *subjectNode) match(rest string, exhausted bool, depth int, namedOnly, anyCase bool, visit func(string)) (nodes int) {
+func (n *subjectNode) match(rest string, exhausted bool, depth int, namedOnly bool, visit func(string)) (nodes int) {
 	nodes = 1
 	if exhausted {
 		for key := range n.ends {
@@ -211,17 +198,11 @@ func (n *subjectNode) match(rest string, exhausted bool, depth int, namedOnly, a
 		}
 	}
 	token, next, more := strings.Cut(rest, ".")
-	if anyCase && (depth == githubOwnerDepth || depth == githubRepoDepth) {
-		for literal, child := range n.literal {
-			if strings.EqualFold(literal, token) {
-				nodes += child.match(next, !more, depth+1, namedOnly, anyCase, visit)
-			}
-		}
-	} else if child := n.literal[token]; child != nil {
-		nodes += child.match(next, !more, depth+1, namedOnly, anyCase, visit)
+	if child := n.literal[token]; child != nil {
+		nodes += child.match(next, !more, depth+1, namedOnly, visit)
 	}
 	if n.star != nil && (!namedOnly || depth > githubLaneDepth && depth != githubKindDepth) {
-		nodes += n.star.match(next, !more, depth+1, namedOnly, anyCase, visit)
+		nodes += n.star.match(next, !more, depth+1, namedOnly, visit)
 	}
 	return nodes
 }

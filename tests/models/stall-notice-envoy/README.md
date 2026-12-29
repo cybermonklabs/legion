@@ -243,54 +243,8 @@ counterexample. The model adds no periodic GitHub polling to repair a lost base 
   give-up counter that abandons a subscribed pull request.
 - Head and base triggers and subscription scans renew a 90-second interest lease. Retries stop
   after the lease expires, including a session that leaves before the first scan.
-- A fresh session refreshes an existing clean record, and so does a session that returns after
-  a scan removed its topic record: the scan that makes the topic record again owes each record of
-  the topic that is clean, owes no read and is not merged one return read, also while the
-  record's own lease is live (`TestAReturnIsReadWhenItsTopicRecordWasRemovedBeforeTheRecordLeaseLapsed`).
-  The return counts from that removal, not from a lease. The start's first scan owes it only to a
-  record the start has not yet covered and to a record whose own lease is set and lapsed; a
-  record whose last read found the pull request closed has no lease, so no lapse. A scan writes
-  the topic record that owes discovery, then each record of the topic, also when one of those
-  writes failed, so discovery still finds a repository of the topic that has no record yet
-  (`TestAFailedRecordWriteHoldsBackNoDiscoveryOfAnotherRepository`). The topic record holds each
-  record still owed its return read until a scan writes it, also when its write failed or its
-  lookup of sessions found none, and the record keeps, for each spelling of the topic, the
-  incarnation of the topic record whose return it was owed, so the next scans owe it its return
-  read once, also after a scan could not drop it from the topic record and the topic record of
-  another spelling owed the record its return, and repeat no read of another record
-  (`TestASiblingWriteFailureRepeatsNoReadOfAWrittenRecord`,
-  `TestDiscoveryCannotHideASessionThatJoinedOrReturned`,
-  `TestAReturnTheTopicRecordCouldNotDropIsReadOnce`,
-  `TestTwoSpellingsOfATopicRepeatNoReturnReadThatOneTopicRecordCouldNotDrop`). While the bucket
-  refuses to make a missing topic record, no scan owes a return read; the scan that makes it does
-  (`TestASecondReturnIsReadAfterTheTopicRecordCouldNotBeMade`,
-  `TestATopicLookupGapRepeatsNoReturnReadWhileTheTopicRecordCannotBeMade`). Such a scan owes a
-  clean record that the start's listing did not hold and no scan of the listener wrote, such as
-  one discovery made after the start, the read main's first scan of it owes, so a session that
-  came back to it is read while the bucket refuses the topic record, and once more when the topic
-  record is made, as on main
-  (`TestAReturnWhileTheTopicRecordCannotBeMadeReadsARecordNoScanWrote`). A scan removes no topic record
-  while the interest cache reports a session for it. Discovery sets sessions and lease only on a
-  record it creates, so it cannot hide a join or a return. A listener start aims at one read of each
-  record: no subscriber goes without a read, and a race adds at most one more read or lookup of a
-  record for a start. The start owes each listed canonical record a read at a new sequence once,
-  at its refresh or at the first scan that sees the record's subscriber, a standing conflict
-  included, unless the record's sequence moved since the listing, also for a retried start. A read
-  owed at the listing does not cover the start, since its query may predate a push the listener
-  acknowledged with no debt (`TestAStartRefreshOwesAReadThatAQueryInFlightCannotSettle`). The
-  start renews the lease of each subscribed canonical record. Its scans owe no second read of a
-  record the start wrote, nor of a record discovery made after the start, except at a scan that
-  cannot make the topic record. The first scan sends
-  each topic to discovery once more, also one whose discovery was pending at the listing, since
-  its catalog can predate the start. The races that add one read or lookup: a read owed at the
-  listing whose query was in flight across the start; a join while an older discovery is in
-  flight; a topic whose discovery was pending at the start; a start with no topic record whose
-  first scan runs after the lease of the record it read
-  (`TestADelayedFirstScanAfterAStartWithNoTopicRecordReadsAgain`), could not make the topic
-  record, or listed the bucket before the interest cache held the topic
-  (`TestATopicRecordTheFirstScanCouldNotMakeCostsOneMoreRead`); a conflict confirmation in
-  flight at the start. A NATS reconnect adds no debt of its own. Confirmation of a returning conflict restores
-  `Standing` even when that head's original session was told.
+- A fresh session and a listener's first scan refresh an existing clean record. Confirmation
+  of a returning conflict restores `Standing` even when that head's original session was told.
 - A close of a known pull request blocks its stale standing copy. With no subscriber, its
   cleanup read has an expired lease and makes no GitHub call until a later subscriber renews it.
 - A head or base push also updates a known record while no session subscribes. Its read has
@@ -312,14 +266,9 @@ counterexample. The model adds no periodic GitHub polling to repair a lost base 
   not repeat the catalog lookup. A newly observed session refreshes discovery, so an earlier
   catalog snapshot cannot hide a repository added later. A standing conflict with no unread
   trigger needs no extra GitHub merge-state read. The discovery record expires after departure.
-  An older resolution cannot settle or delay a newer request, also one that a scan made again
-  after it removed the topic record: each topic record a scan makes has its own incarnation. A
-  canonical record that discovery creates takes the topic's observed sessions and interest lease;
-  an existing one keeps its own, which the listener's scans write. The listener groups a topic's
-  records, and finds a record's sessions, with discovery's own match (`mergestate.SameTopic`), so
-  a topic spelled in another letter case than GitHub's gets the same reads. Retirement rechecks
-  the current revision; an expired discovery finishing resolution cannot make an unsubscribed
-  GitHub read.
+  An older resolution cannot settle or delay a newer request. Each canonical record retains
+  the observed sessions and copied interest lease. Retirement rechecks the current revision;
+  an expired discovery finishing resolution cannot make an unsubscribed GitHub read.
 - Configured former repository names are normalized before discovery. Recipient collection
   unions former-name and current-name subscriptions and deduplicates session IDs; records,
   GraphQL requests, payloads and notification identities retain the current canonical name.

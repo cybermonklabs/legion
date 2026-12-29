@@ -217,15 +217,6 @@ func (r *Registry) MatchAllMachines(topic string) []Interest {
 	return r.matchLocked(func(visit func(string)) { r.index.matchAllMachines(topic, visit) })
 }
 
-// MatchAllMachinesAnyCase is MatchAllMachines for a GitHub subject, except that an interest's
-// pattern also matches when its owner or repository segment differs from the subject's only in
-// letter case, as GitHub compares repository names.
-func (r *Registry) MatchAllMachinesAnyCase(topic string) []Interest {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.matchLocked(func(visit func(string)) { r.index.matchAllMachinesAnyCase(topic, visit) })
-}
-
 func (r *Registry) MatchStopped(topic string) []Interest {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

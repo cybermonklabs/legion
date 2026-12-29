@@ -71,25 +71,26 @@ func resolveTopic(ctx context.Context, b Bucket, topic Record, resolve Repositor
 	for _, canonical := range canonicals {
 		canonical.TopicOnly = false
 		_, _, err := update(b, canonical, true, func(current *Record) error {
-			// An existing record's sessions and lease belong to the listener's scans, which owe the
-			// reads its sessions need: discovery changes neither, so a session it saw that no scan
-			// wrote to the record yet is still new to the next scan, which owes its read. A topic
-			// record can also still hold sessions that left. Discovery initializes both on a record
-			// it creates, and owes that record its read.
-			if current.Merged || current.OwedSeq != 0 {
-				return ErrUnchanged
+			if current.Merged {
+				return nil
 			}
-			current.Observed = slices.Clone(topic.Observed)
-			current.InterestUntil = topic.InterestUntil
-			current.Owe("")
+			if current.Standing == nil {
+				current.oweUnlessPending()
+			}
+			current.InterestUntil = max(current.InterestUntil, topic.InterestUntil)
+			for _, session := range topic.Observed {
+				if !slices.Contains(current.Observed, session) {
+					current.Observed = append(current.Observed, session)
+				}
+			}
 			return nil
 		})
 		if err != nil {
 			return err
 		}
 	}
-	// A scan that removed the topic record and made it again started its OwedSeq again at 1: only
-	// the incarnation tells this discovery's record from the new one, whose catalog it did not read.
+	// A topic record that a scan removed and made again starts its OwedSeq at 1 again: only its
+	// incarnation tells it from the record whose catalog this discovery read.
 	_, _, err = update(b, topic.PullRequest, false, func(current *Record) error {
 		if current.OwedSeq == topic.OwedSeq && current.Incarnation == topic.Incarnation {
 			current.Resolved = true

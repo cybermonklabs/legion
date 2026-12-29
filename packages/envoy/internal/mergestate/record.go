@@ -68,9 +68,6 @@ type Record struct {
 	Owed          bool                `json:"owed,omitempty"`
 	OwedSeq       uint64              `json:"owed_seq,omitempty"`
 	Resolved      bool                `json:"resolved,omitempty"`
-	Incarnation   string              `json:"incarnation,omitempty"`
-	Returned      []string            `json:"returned,omitempty"`
-	ReturnsRead   map[string]string   `json:"returns_read,omitempty"`
 	NextReadAt    int64               `json:"next_read_at,omitempty"`
 	Unknown       int                 `json:"unknown,omitempty"`
 	First         *FirstRead          `json:"first,omitempty"`
@@ -88,6 +85,13 @@ type Record struct {
 	Closed        bool                `json:"closed,omitempty"`
 	ClosedAt      int64               `json:"closed_at,omitempty"`
 	Merged        bool                `json:"merged,omitempty"`
+	// Incarnation is set once, when a scan makes a topic record. Discovery marks a topic record
+	// resolved, or makes it wait, only while it still holds the incarnation discovery listed: a
+	// topic record removed and made again starts its OwedSeq at 1 again, so only this tells the new
+	// one from the one whose catalog discovery read. A process that does not know the field drops it
+	// when it writes the record; discovery then looks the topic up once more, and with no incarnation
+	// on either side it compares OwedSeq alone, as before the field.
+	Incarnation string `json:"incarnation,omitempty"`
 }
 
 // Answer is what GitHub answered for one pull request, or in Err why it answered nothing for this one
@@ -159,6 +163,21 @@ func (r *Record) Owe(base string) {
 	}
 }
 
+// oweUnlessPending owes a read as Owe does, except that it keeps the owed sequence when the record
+// already owes a read that no claim holds at that sequence. The reader writes a claim before it sends
+// a query (take), and an answer settles the record only at the sequence its claim holds (Apply), so
+// the read owed then is sent after this write. A claim at the current sequence, live or run out, may
+// belong to a query sent before this write, and a new sequence keeps its answer from settling the
+// record. Call it inside the update callback, on the record update passes, so that each attempt
+// decides on the revision it writes over.
+func (r *Record) oweUnlessPending() {
+	if r.Owed && (r.Claim == nil || r.Claim.Seq != r.OwedSeq) {
+		r.Unknown, r.Closed = 0, false
+		return
+	}
+	r.Owe("")
+}
+
 func (r *Record) Take(now time.Time) Claim {
 	r.Claim = &Claim{Until: ms(now) + ClaimWait.Milliseconds(), Seq: r.OwedSeq}
 	return *r.Claim
@@ -190,7 +209,7 @@ func (r *Record) Apply(a Answer, now time.Time) bool {
 	if a.State != "OPEN" {
 		*r = Record{PullRequest: r.PullRequest, Told: r.Told, Delivered: r.Delivered,
 			Observed: r.Observed, Queued: r.Queued, OwedSeq: r.OwedSeq, Closed: true, ClosedAt: r.ClosedAt,
-			Merged: r.Merged || a.State == "MERGED", ReturnsRead: r.ReturnsRead}
+			Merged: r.Merged || a.State == "MERGED"}
 		if r.ClosedAt == 0 {
 			r.ClosedAt = t
 		}

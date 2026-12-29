@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"unicode"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -72,6 +71,7 @@ func resolveRepository(ctx context.Context, catalog RepositoryCatalog, p PullReq
 		return nil, err
 	}
 	ownerTopic := contracts.SanitizeSubjectSegment(p.Owner)
+	repoTopic := contracts.SanitizeSubjectSegment(p.Repo)
 	var matches []PullRequest
 	for _, installation := range installations {
 		if !strings.EqualFold(contracts.SanitizeSubjectSegment(installation.AccountLogin), ownerTopic) {
@@ -83,9 +83,11 @@ func resolveRepository(ctx context.Context, catalog RepositoryCatalog, p PullReq
 		}
 		for _, name := range repositories {
 			owner, repo, ok := strings.Cut(name, "/")
-			canonical := PullRequest{Owner: owner, Repo: repo, Number: p.Number}
-			if ok && SameTopic(canonical, p) && !slices.Contains(matches, canonical) {
-				matches = append(matches, canonical)
+			if ok && strings.EqualFold(contracts.SanitizeSubjectSegment(owner), ownerTopic) && strings.EqualFold(contracts.SanitizeSubjectSegment(repo), repoTopic) {
+				canonical := PullRequest{Owner: owner, Repo: repo, Number: p.Number}
+				if !slices.Contains(matches, canonical) {
+					matches = append(matches, canonical)
+				}
 			}
 		}
 	}
@@ -93,31 +95,4 @@ func resolveRepository(ctx context.Context, catalog RepositoryCatalog, p PullReq
 		return nil, fmt.Errorf("%w: merge-state topic %s/%s resolves to no installed repository", ErrNoInstalledRepository, p.Owner, p.Repo)
 	}
 	return matches, nil
-}
-
-// SameTopic reports whether a and b name one merge-state topic, as discovery matches a topic to a
-// repository: the same number, and owner and repository that, each spelled as one subject segment
-// (contracts.SanitizeSubjectSegment), are equal without regard to letter case (strings.EqualFold).
-// So acme/Site.IO#1 and acme/site_io#1 name one topic, while their records keep distinct keys. The
-// listener groups a topic's records and the interest cache finds a record's sessions by it.
-func SameTopic(a, b PullRequest) bool { return topicOf(a) == topicOf(b) }
-
-// topicName is a merge-state topic as SameTopic compares it.
-type topicName struct{ owner, repo, number string }
-
-func topicOf(p PullRequest) topicName {
-	return topicName{FoldCase(contracts.SanitizeSubjectSegment(p.Owner)), FoldCase(contracts.SanitizeSubjectSegment(p.Repo)), p.Number}
-}
-
-// FoldCase spells s the same as each string that strings.EqualFold holds equal to it: each rune
-// becomes the least rune of its Unicode simple case folding orbit, the orbit EqualFold compares
-// runes by.
-func FoldCase(s string) string {
-	return strings.Map(func(r rune) rune {
-		least := r
-		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
-			least = min(least, f)
-		}
-		return least
-	}, s)
 }
