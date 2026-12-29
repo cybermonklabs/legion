@@ -116,7 +116,7 @@ const fuzzy: FilterFn<Item> = (row, _id, query: string) => matchesSearch(row.ori
 
 /** The checkbox a row draws for its selection (`issues-table-columns.tsx`'s select column), the
  *  one checkbox every row has. */
-const ROW_CHECKBOX = 'input[type="checkbox"]';
+const ROW_CHECKBOX = '[role="checkbox"]';
 
 const ERROR_LINE = `flex flex-wrap items-center gap-x-2 ${dangerText} xl:any-pointer-coarse:min-h-11`;
 

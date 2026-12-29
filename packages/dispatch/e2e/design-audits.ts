@@ -128,7 +128,7 @@ export async function designFindings(
         element.matches("input, select, textarea") &&
         element.parentElement?.matches("label.ds-control, .bar-control") === true;
       const markInput = (element: Element) =>
-        element instanceof HTMLInputElement && ["checkbox", "radio"].includes(element.type);
+        element.matches('input[type="checkbox"], input[type="radio"], [role="checkbox"]');
 
       if (audit === "controls") {
         const measured = new Set(
