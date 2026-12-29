@@ -814,6 +814,52 @@ const CLOSED_APPROVALS: readonly (readonly [string, Partial<InboxRow>])[] = [
   ],
 ];
 
+test("pressing the drawn document's tab while another is still being read keeps the drawn one", async () => {
+  const user = userEvent.setup();
+  const held = Promise.withResolvers<void>();
+  getArtifactVersion.mockImplementation(async (id: string, number: number) => {
+    if (id === "artifact-v" && number === 2) await held.promise;
+    return seededText(id, number);
+  });
+  const { view } = renderApproval(twoDocumentApproval());
+
+  try {
+    expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+    await waitFor(() => expect(markingLine().textContent).toContain("2 changes since v3"));
+    await user.click(screen.getByRole("tab", { name: "verification.md v2" }));
+    expect(
+      await screen.findByRole("status", { name: "Opening verification.md" })
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: "spec.md v4" }));
+    expect(screen.queryByRole("status", { name: "Opening verification.md" })).toBeNull();
+    await act(async () => held.resolve());
+
+    expectDrawnStands("2 changes since v3", ["true", "false"]);
+    expect(screen.queryByLabelText("Document version 2")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("pressing the shown document's tab keeps the version the reader picked", async () => {
+  const user = userEvent.setup();
+  const { view } = renderApproval(twoDocumentApproval());
+
+  try {
+    expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+    await user.selectOptions(screen.getByRole("combobox", { name: "Version 4" }), "3");
+    expect(await screen.findByLabelText("Document version 3")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: "spec.md v4" }));
+
+    expect(screen.getByLabelText("Document version 3")).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Version 3" })).toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
 for (const [closing, closed] of CLOSED_APPROVALS) {
   test(`an approval whose ask is ${closing} keeps its document tabs, version picker, change line and document`, async () => {
     const user = userEvent.setup();
