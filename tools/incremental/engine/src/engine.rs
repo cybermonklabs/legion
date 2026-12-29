@@ -362,7 +362,7 @@ impl<'a> Engine<'a> {
         let (program, refused) = match starts(self.stamps()) {
             Ok(program) => (Some(program), None),
             Err(why) => {
-                eprintln!("load: nothing that rests on it is kept: it did not start: {why}");
+                crate::aside::tell(&format!("load: nothing that rests on it is kept: it did not start: {why}"));
                 (None, Some(format!("it did not start: {why}")))
             }
         };
@@ -465,7 +465,7 @@ impl<'a> Engine<'a> {
             Some(state) if state.again < load::AGAIN => state.again += 1,
             _ => return Ok(false),
         }
-        eprintln!("load: the units are decided again: {why}");
+        crate::aside::tell(&format!("load: the units are decided again: {why}"));
         self.load_anew(why.to_owned())?;
         Ok(true)
     }
@@ -499,7 +499,9 @@ impl<'a> Engine<'a> {
         let loaded = match read {
             Ok(read) => read.into_iter().map(|(question, answer)| (question, Some(answer))).collect(),
             Err(why) => {
-                eprintln!("load: nobody can tell what it read, so not whether a unit makes that anew: {why}");
+                crate::aside::tell(&format!(
+                    "load: nobody can tell what it read, so not whether a unit makes that anew: {why}"
+                ));
                 Vec::new()
             }
         };
@@ -539,7 +541,7 @@ impl<'a> Engine<'a> {
         profile::note("load_wait_ms", u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX));
         profile::note("load_cpu_ms", profile::children_cpu_ms().saturating_sub(cpu));
         let Err(why) = settled else { return Ok(true) };
-        eprintln!("load: nothing that rests on it is kept: {why}");
+        crate::aside::tell(&format!("load: nothing that rests on it is kept: {why}"));
         self.load_anew(why)?;
         Ok(false)
     }

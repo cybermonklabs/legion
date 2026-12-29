@@ -843,7 +843,9 @@ fn reading<T: Send>(path: &Path, read: impl FnOnce() -> io::Result<T> + Send) ->
     let found = apart(path, read);
     // The thread that reads has no error output.
     if let Some(what) = CANNOT_TELL.get() {
-        SAID.call_once(|| eprintln!("nobody can tell whether a file is written to while it is read: {what}"));
+        SAID.call_once(|| {
+            crate::aside::tell(&format!("nobody can tell whether a file is written to while it is read: {what}"))
+        });
     }
     found
 }
