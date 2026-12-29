@@ -175,7 +175,7 @@ var planCacheModes = []string{"force_custom_plan", "force_generic_plan"}
 // The diff must show no line of the new read; a read whose plan differs is not checked at this
 // size, and needs a larger seed found the same way. For the 16 plans the diff shows two things:
 // the control under force_custom_plan, which read the whole inbox by a parallel sequential scan
-// of the log on the seed of a million and reads it by a walk of graph_tuples_block_owner at
+// of the log on the seed of a million and reads it by a bitmap scan of graph_tuples_as_of_in at
 // this size (requireWholeInbox), and the count of rows the control read under each mode, which is
 // the size of the inbox.
 func TestEveryCurrentStoreReadRunsThroughTheTupleIndexes(t *testing.T) {
@@ -269,9 +269,7 @@ func requireReadRunsThroughTheIndexes(
 // requireWholeInbox holds the read that names no kind to what naming none costs: the crowded
 // node's whole inbox, every row of it read and all but inboxLimit of them thrown away. How the
 // planner reaches those rows differs by mode and by size - under the custom plan, which sees the
-// node's own values, by a walk of the whole of graph_tuples_block_owner at this test's size, where
-// three quarters of the rows that index holds are this node's (161 buffers, against 187 for a bitmap
-// scan of graph_tuples_as_of_in on a database without that index), and by a
+// node's own values, by a bitmap scan of graph_tuples_as_of_in at this test's size and by a
 // parallel sequential scan of the log on the seed of a million; under the generic plan, which
 // does not, by the whole of one index range sorted at either size - so what is held here is the
 // rows the plan read out of graph_tuples rather than the node it read them with. The generic
@@ -1593,10 +1591,10 @@ type laterGraphTuplesIndex struct {
 // the node's kind cannot, so it is no read index of this package: CurrentIn and AsOfIn read every
 // kind into a node and keep graph_tuples_as_of_in (storeReads). Its key list is written as
 // indexesOf reads it: the scan cuts a key list at the bracket before `where`, so the columns the
-// index includes are read with the keys they follow. graph_tuples_block_owner is the index that a
-// document, a comment, a question or a message finds the tuples at its blocks through: a block's
-// address starts with its owner's, and no other index keys that part of it. No read of this package
-// compares that part, so none can search it.
+// index includes are read with the keys they follow. graph_tuples_block_owner_key is the index
+// that a document, a comment, a question or a message finds the tuples at its blocks through: a
+// block's address starts with its owner's, and no other index keys that part of it. No read of this
+// package compares that part, and the predicate's test of it for null keeps them off the index.
 var laterGraphTuplesIndexes = []laterGraphTuplesIndex{
 	{
 		requiredGraphIndex: requiredGraphIndex{
@@ -1621,11 +1619,12 @@ var laterGraphTuplesIndexes = []laterGraphTuplesIndex{
 	},
 	{
 		requiredGraphIndex: requiredGraphIndex{
-			name: "graph_tuples_block_owner", table: "graph_tuples",
-			keys:      `split_part(to_id, '#', 1) collate "c"`,
-			predicate: "to_kind in ('block', 'comment_block', 'ask_block', 'message_block')",
+			name: "graph_tuples_block_owner_key", table: "graph_tuples",
+			keys: `split_part(to_id, '#', 1) collate "c"`,
+			predicate: "to_kind in ('block', 'comment_block', 'ask_block', 'message_block') " +
+				`and (split_part(to_id, '#', 1) collate "C") is not null`,
 		},
-		migration: "20261227030100_graph_tuples_block_owner.up.sql",
+		migration: "20261229080122_graph_tuples_block_owner_key.up.sql",
 	},
 	{
 		requiredGraphIndex: requiredGraphIndex{
@@ -1748,7 +1747,7 @@ func requireIndexSetOfTheFirstMigration(t *testing.T) {
 				" graph_tuples holds every tuple of a deployment by then, and a plain build stops every writer of the store while it scans",
 				want.name, index.migration, index.concurrent, want.migration)
 		}
-		if index.table != want.table || index.keys != want.keys || index.predicate != want.predicate || index.unique != want.unique {
+		if index.table != want.table || index.keys != want.keys || index.predicate != normalise(want.predicate) || index.unique != want.unique {
 			t.Errorf("%s is declared as unique=%v on %s (%s)%s, want unique=%v on %s (%s)%s",
 				want.name, index.unique, index.table, index.keys, wherePart(index.predicate),
 				want.unique, want.table, want.keys, wherePart(want.predicate))

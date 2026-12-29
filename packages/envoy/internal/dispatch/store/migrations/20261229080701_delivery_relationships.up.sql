@@ -1,12 +1,12 @@
--- 20261225190405_delivery_relationships.up.sql
+-- 20261229080701_delivery_relationships.up.sql
 --
 -- New places for three groups of delivery records, each held equal to its old table while two
 -- builds serve one database.
 --
 --   delivery_pull_requests.deploy_id, deploy_merge_sha, deploy_attributed_at
 --                      the deploy that shipped the pull request, as pull_request_deploys holds it, in the
---                      columns of 20261225190403_delivery_pull_request_deploys.
---                      20261226224918_deploy_attributions_copied copies the rows stored before this
+--                      columns of 20261229080002_delivery_pull_request_deploys.
+--                      20261229080703_deploy_attributions_copied copies the rows stored before this
 --                      migration, before a build that reads the columns serves.
 --   merge_bot_marks    one row for each repository and kind of marker: the last accepted judgement
 --                      (merge_bot_judgements) and the outcome and staging claims
