@@ -3457,7 +3457,10 @@ func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]
 			continue
 		}
 		run := read.runs[held.token]
-		if !agentMissing(run.Claim) {
+		failedAdmission := held.issue.Phase == phase.Admitted && record.InWorkflow(held.issue) &&
+			!held.issue.AwaitingPerson() && run.Claim != nil && run.Claim.State == supervise.StateFailed &&
+			!run.Claim.StopHolds() && workflow.ActingStop(run, held.root) == 0
+		if !agentMissing(run.Claim) && !failedAdmission {
 			continue
 		}
 		entry := read.architects[held.issue.Key]

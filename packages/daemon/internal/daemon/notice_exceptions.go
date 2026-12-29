@@ -143,6 +143,11 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 	case !errors.Is(published, notify.ErrNoHolder):
 		return fmt.Errorf("publish notice for %s to its architect %s: %w", row.Issue, architect, published)
 	}
+	if payload.Kind == "worker-died" && payload.Failure != nil && claim.IsTreeArchitect(payload.Role, row.Issue, tree.root.Key) &&
+		record.InWorkflow(tree.root) && !tree.root.Lingers() {
+		return wait.Routine(fmt.Errorf("%w: the worker failure on %s waits for architect %s to return: %w",
+			errNoticeWaits, row.Issue, architect, published))
+	}
 	if payload.Kind == record.RefreshHeldNotice && record.InWorkflow(tree.root) && !tree.root.Lingers() {
 		return wait.Routine(fmt.Errorf("%w: the held refresh of %s waits for architect %s to return: %w",
 			errNoticeWaits, row.Issue, architect, published))

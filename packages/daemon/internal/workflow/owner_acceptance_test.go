@@ -341,10 +341,13 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 		if !strings.Contains(died[0].Reason, "ask whether to park "+root.Key) || strings.Contains(died[0].Reason, "backlog") {
 			t.Fatalf("failure %d told %q, want the ask whether to park %s, and no backlog order", n, died[0].Reason, root.Key)
 		}
+		if failure := died[0].Failure; failure == nil || failure.Cause != string(supervise.CauseDied) || failure.Detail != "the launch failed" {
+			t.Fatalf("failure %d carried %+v, want the supervisor's original failure", n, failure)
+		}
 		var controller int
 		if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'controller_notice'
-			and payload->>'kind' = 'worker-died'`, root.Key).Scan(&controller); err != nil || controller != 1 {
-			t.Fatalf("failure %d told the controller %d worker-died notices (%v), want one", n, controller, err)
+			and payload->>'kind' = 'worker-died'`, root.Key).Scan(&controller); err != nil || controller != 0 {
+			t.Fatalf("failure %d told the controller %d worker-died notices (%v), want zero", n, controller, err)
 		}
 		execSQL(t, pool, `delete from outbox where issue = $1 and kind in ('supervise', 'notice', 'controller_notice')`, root.Key)
 	}
