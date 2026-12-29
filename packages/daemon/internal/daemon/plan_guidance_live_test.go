@@ -92,10 +92,6 @@ func (g *planGuidanceLive) checks() []planGuidanceCheck {
 	}
 }
 
-func (g *planGuidanceLive) header() string {
-	return "# Plan guidance of this deployment (" + g.cfg.Project + ")"
-}
-
 func (g *planGuidanceLive) composed(role claim.Role) (runtime.SpawnSpec, string, error) {
 	spec := lastLaunch(g.t, g.rt, g.token(role))
 	text, err := runtime.ComposePrompt(spec.Prompt)
@@ -107,16 +103,21 @@ func (g *planGuidanceLive) ownerHasGuidance() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("compose the architect's prompt: %w", err)
 	}
-	header, addressing := g.header(), spec.Prompt.Addressing
-	observed := fmt.Sprintf("the architect's launch reads the plan guidance from %q; its composed prompt (%d bytes) holds the copy's header %d times and the planted text %d times, its addressing %d times",
-		spec.Prompt.PlanGuidancePath, len(text), strings.Count(text, header), strings.Count(text, planGuidancePlanted), strings.Count(text, addressing))
+	addressing := spec.Prompt.Addressing
+	observed := fmt.Sprintf("the architect's launch reads guidance from %q and its composed prompt holds the planted text %d times and the addressing %d times",
+		spec.Prompt.PlanGuidancePath, strings.Count(text, planGuidancePlanted), strings.Count(text, addressing))
 	if want := filepath.Join(g.cfg.StateDir, config.PlanGuidanceFile); spec.Prompt.PlanGuidancePath != want {
 		return observed, fmt.Errorf("the architect's launch reads the plan guidance from %q, want boot's copy %q", spec.Prompt.PlanGuidancePath, want)
 	}
-	if strings.Count(text, header) != 1 || strings.Count(text, planGuidancePlanted) != 1 {
-		return observed, errors.New("the architect's prompt does not hold the copy's header and the planted text once each")
+	data, err := os.ReadFile(spec.Prompt.PlanGuidancePath)
+	if err != nil {
+		return observed, err
 	}
-	if addressing == "" || strings.Count(text, addressing) != 1 || strings.Index(text, header) < strings.Index(text, addressing)+len(addressing) {
+	guidance := strings.TrimRight(string(data), "\n")
+	if strings.Count(text, guidance) != 1 || strings.Count(text, planGuidancePlanted) != 1 {
+		return observed, errors.New("the architect's prompt does not hold the complete copy and the planted text once")
+	}
+	if addressing == "" || strings.Count(text, addressing) != 1 || strings.Index(text, guidance) < strings.Index(text, addressing)+len(addressing) {
 		return observed, errors.New("the guidance does not stand after the launch's addressing")
 	}
 	return observed, nil
@@ -128,9 +129,9 @@ func (g *planGuidanceLive) workerHasNone() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("compose the planner's prompt: %w", err)
 	}
-	observed := fmt.Sprintf("the planner's launch reads the plan guidance from %q; its composed prompt (%d bytes) holds the copy's header %d times and the planted text %d times",
-		spec.Prompt.PlanGuidancePath, len(text), strings.Count(text, g.header()), strings.Count(text, planGuidancePlanted))
-	if spec.Prompt.PlanGuidancePath != "" || strings.Contains(text, g.header()) || strings.Contains(text, planGuidancePlanted) {
+	observed := fmt.Sprintf("the planner's launch reads guidance from %q and its composed prompt holds the planted text %d times",
+		spec.Prompt.PlanGuidancePath, strings.Count(text, planGuidancePlanted))
+	if spec.Prompt.PlanGuidancePath != "" || strings.Contains(text, planGuidancePlanted) {
 		return observed, errors.New("the planner's launch carries the plan guidance")
 	}
 	return observed, nil
