@@ -211,7 +211,7 @@ const SECTION_EMPTY: Record<ThreadsView["section"], string> = {
 
 function emptyWords(view: ThreadsView, more: boolean): string {
   const narrowed = view.q.trim() !== "" || Object.keys(view.filters).length > 0;
-  if (narrowed && more) return "Nothing matches in what is loaded";
+  if (more) return narrowed ? "Nothing matches in what is loaded" : "No threads in what is loaded";
   if (view.q.trim() !== "") return "Nothing matches this text";
   if (narrowed) return "Nothing matches this filter";
   return SECTION_EMPTY[view.section];

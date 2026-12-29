@@ -107,7 +107,7 @@ function readThreads(section: "all" | "waiting", seed: Parameters<typeof seededC
   return hookOf(section, seededClient(seed)).current;
 }
 
-test("a first page whose threads the daemon started still offers the next page", () => {
+test("a first page whose threads the daemon started still offers the next page, and All says only that the loaded pages hold no thread", () => {
   const first = COMMENTS[0];
   if (first === undefined) throw new Error("the recorded page holds no comment thread");
   const daemonPage = Array.from({ length: 50 }, (_, index) => ({
@@ -119,12 +119,25 @@ test("a first page whose threads the daemon started still offers the next page",
     },
     last_activity_at: new Date(Date.UTC(2026, 10, 26, 12) - index * 1000).toISOString(),
   }));
+  const client = seededClient({ comments: daemonPage, more: true });
 
-  const list = readThreads("all", { comments: daemonPage, more: true });
+  const list = hookOf("all", client).current;
 
   expect(list.pending).toBe(false);
   expect(list.rows).toHaveLength(0);
   expect(list.more).toBeFunction();
+  render(
+    <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
+      <QueryClientProvider client={client}>
+        <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  expect(document.querySelector("[data-issue-threads-empty]")?.textContent).toBe(
+    "No threads in what is loaded"
+  );
+  expect(screen.getByRole("button", { name: "Show more threads" })).toBeTruthy();
+  expect(screen.queryByText("No threads on this issue yet.")).toBeNull();
 });
 
 test("Waiting on me draws an unread reply's ask and comment from their own records", () => {
