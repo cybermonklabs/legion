@@ -402,4 +402,26 @@ func TestListedPullRequestNumbersAcceptOnlyCanonicalPositiveInt32(t *testing.T) 
 			}
 		})
 	}
+	t.Run("delivery-ref", func(t *testing.T) {
+		for _, tc := range []struct{ name, ref, want string }{
+			{"ten-digits", "1000000000", `{"run": [], "pull_request": [1000000000]}`},
+			{"maximum", "2147483647", `{"run": [], "pull_request": [2147483647]}`},
+			{"overflow", "2147483648", `{"run": [], "pull_request": []}`},
+			{"very-long", strings.Repeat("9", 1024), `{"run": [], "pull_request": []}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				inRolledBack(t, database, func(tx pgx.Tx) {
+					ownerExec(t, tx, `set local plan_cache_mode = force_custom_plan`)
+					var got string
+					if err := tx.QueryRow(t.Context(), "select jsonb_object_agg(t.kind, "+RowSecurityClasses["delivery_changes"].PullRequests+
+						")::text from (select kinds.kind, $1::text as ref from (values ('pull_request'), ('run')) kinds(kind)) t", tc.ref).Scan(&got); err != nil {
+						t.Fatal(err)
+					}
+					if got != tc.want {
+						t.Errorf("the ref %s names the pull requests %s by kind, want %s", tc.ref, got, tc.want)
+					}
+				})
+			})
+		}
+	})
 }
