@@ -11,6 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+)
+
+var (
+	errReadOnlyMergeBot = errors.New("the merge bot must be off for a broker-backed read-only merge window")
+	errReadOnlyCIGate   = errors.New("the merge window's GitHub labels need a writer; leave DISPATCH_MERGE_WINDOW_CI_GATE unset with the read-only broker reader")
 )
 
 func collectResultsGitHub(env settingValues, boot *bootConfig, problems *settingProblems) {
@@ -52,11 +58,11 @@ func collectResultsGitHub(env settingValues, boot *bootConfig, problems *setting
 				problems.invalid("DISPATCH_MERGE_WINDOW_REPOS", errors.New("DISPATCH_MERGE_WINDOW_REPOS must name only the repository the broker-backed GitHub reader may read"))
 			}
 			if !problems.has("DISPATCH_MERGE_BOT_MODES") && boot.MergeBotModes.Of(windowRepo) != mergebot.ModeOff {
-				problems.invalid("DISPATCH_MERGE_BOT_MODES", errors.New("the merge bot must be off for a broker-backed read-only merge window"))
+				problems.invalid("DISPATCH_MERGE_BOT_MODES", errReadOnlyMergeBot)
 			}
 		}
 		if len(boot.MergeWindowCIGate) > 0 {
-			problems.invalid("DISPATCH_MERGE_WINDOW_CI_GATE", errors.New("the merge window's GitHub labels need a writer; leave DISPATCH_MERGE_WINDOW_CI_GATE unset with the read-only broker reader"))
+			problems.invalid("DISPATCH_MERGE_WINDOW_CI_GATE", errReadOnlyCIGate)
 		}
 	}
 	switch {
@@ -70,6 +76,7 @@ func collectResultsGitHub(env settingValues, boot *bootConfig, problems *setting
 	if problems.stop() {
 		return
 	}
+	collectRefusedReadOnlyWindow(env, boot, problems, repo, contentsProfile)
 
 	const brokerURLSetting = "DISPATCH_AGENT_SECRETS_URL"
 	const githubAPIBaseSetting = "DISPATCH_GITHUB_API_BASE"
@@ -117,4 +124,64 @@ func collectResultsGitHub(env settingValues, boot *bootConfig, problems *setting
 	}
 	boot.ResultsGitHubTokenSource = source
 	boot.ResultsGitHubRepository = strings.ToLower(repo)
+}
+
+func collectRefusedReadOnlyWindow(env settingValues, boot *bootConfig, problems *settingProblems, repo, contentsProfile string) {
+	if !problems.has("DISPATCH_MERGE_WINDOW_REPOS") {
+		return
+	}
+	if !problems.has("DISPATCH_MERGE_BOT_MODES") {
+		modes, err := mergebot.CheckModes(env.get("DISPATCH_MERGE_BOT_MODES"))
+		if err == nil {
+			for name := range modes {
+				if modes.Of(name) != mergebot.ModeOff {
+					problems.invalid("DISPATCH_MERGE_BOT_MODES", errReadOnlyMergeBot)
+					break
+				}
+			}
+		}
+	}
+	if !problems.has("DISPATCH_MERGE_WINDOW_CI_GATE") && strings.TrimSpace(env.get("DISPATCH_MERGE_WINDOW_CI_GATE")) != "" {
+		problems.invalid("DISPATCH_MERGE_WINDOW_CI_GATE", errReadOnlyCIGate)
+	}
+	var permitted []string
+	if !boot.NATSDisabled {
+		if problems.has(gitHubReadRepositorySetting) {
+			return
+		}
+		if conflicts.CheckRepo(repo) == nil {
+			permitted = []string{strings.ToLower(repo)}
+		}
+	}
+	collectMergeWindowMembership(env, permitted, problems)
+	if len(permitted) == 0 && contentsProfile != "" && !problems.has(mergeWindowContentsProfileSetting) {
+		problems.invalid(mergeWindowContentsProfileSetting, fmt.Errorf("%s requires a configured merge window", mergeWindowContentsProfileSetting))
+	}
+}
+
+func collectMergeWindowMembership(env settingValues, repos []string, problems *settingProblems) {
+	if !problems.has("DISPATCH_MERGE_WINDOW_QUEUE_CAPS") {
+		_, err := mergeWindowQueueCaps(env, repos)
+		problems.invalid("DISPATCH_MERGE_WINDOW_QUEUE_CAPS", err)
+	}
+	if !problems.has("DISPATCH_MERGE_BOT_MODES") {
+		_, err := mergeBotModes(env, repos)
+		problems.invalid("DISPATCH_MERGE_BOT_MODES", err)
+	}
+	if !problems.has("DISPATCH_MERGE_BOT_GROUP_SIZES") {
+		_, err := mergeBotGroupSizes(env, repos, nil)
+		problems.invalid("DISPATCH_MERGE_BOT_GROUP_SIZES", err)
+	}
+	if !problems.has("DISPATCH_MERGE_BOT_STACKS") {
+		_, err := mergeBotStacks(env, repos)
+		problems.invalid("DISPATCH_MERGE_BOT_STACKS", err)
+	}
+	if !problems.has("DISPATCH_MERGE_WINDOW_CI_GATE") {
+		_, err := mergeWindowCIGate(env, repos)
+		problems.invalid("DISPATCH_MERGE_WINDOW_CI_GATE", err)
+	}
+	if !problems.has("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK", "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID") {
+		_, err := mergeWindowApprovalCheck(env, repos)
+		problems.group("invalid", err, "DISPATCH_MERGE_WINDOW_APPROVAL_CHECK", "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")
+	}
 }
