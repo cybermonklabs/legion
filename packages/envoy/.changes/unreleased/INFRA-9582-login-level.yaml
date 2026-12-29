@@ -9,8 +9,15 @@ body: |-
   levels it can answer in its label `org.cybermonklabs.envoy.login-levels`. Without
   `loginLevel` only the denies below change a hub's file.
 
+  Never unset `loginLevel` once it was set: a hub with no level takes answers from every auth
+  service again, and the component cannot refuse that. On a hub that holds the stream
+  ENVOY_NOTIFICATIONS, level 1 cannot be taken back. On a hub above level 0, an auth service
+  from a release before that label turns ready and answers nobody, so do not restore one there.
+
   A pod that the hub refuses, or that still waits for its first answer, does not make a newer
-  policy generation current, so the older pods go on granting.
+  policy generation current, so the older pods go on granting. Until its generation is current,
+  such a pod gives no answer on its API port, its health check included. The two metrics and the
+  log show why.
 
   The auth service refuses to start when its list of projects makes a sign-in answer longer
   than 838,860 bytes, 80% of the longest that the hub takes, and names the size.
@@ -21,7 +28,8 @@ body: |-
   `envoy-infra barrier-read` and the deny digest read a hub's `auth.conf` only in the form
   that a hub renders, and refuse a file that was edited into another form.
 
-  A broker answers its health check at once, also while its first try of the hub waits.
+  A broker with no newer policy generation answers its health check at once, also while its
+  first try of the hub waits.
   Before, a hub that took the connection and said nothing held the start of the broker for
   5 seconds for each address.
 
@@ -37,6 +45,9 @@ body: |-
   These denies change the file of a hub that builds a listener, Dispatch or shared host user
   from `natsgrant`. So a move of that hub to this release restarts a clustered hub's pods once,
   one after another, or replaces a VM hub's VM once, with NATS down until the new VM starts.
+
+  Ten families of `natsgrant.ProtectedFamilies` name other writers. `kind:role-service` and
+  `kind:owner` are gone, and `kind:role-storage` is new, so change a check that matches those names.
 time: 2026-12-28T08:00:00Z
 custom:
   Issue: INFRA-9582
