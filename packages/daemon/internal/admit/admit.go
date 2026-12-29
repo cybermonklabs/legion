@@ -330,7 +330,6 @@ func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 		op.pendingRank = fact
 	}
 	if op.rankNeedsTaskRead {
-		op.fact.owes = true
 		op.endFact(ctx)
 		return intake.Result{}, nil
 	}
