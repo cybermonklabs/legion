@@ -7,6 +7,7 @@ pub mod dec;
 pub mod graph;
 pub mod heads;
 pub mod keys;
+pub mod native;
 pub mod plug;
 pub mod project;
 pub mod rule;

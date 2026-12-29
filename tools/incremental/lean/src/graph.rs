@@ -144,39 +144,48 @@ impl Graph {
         }
         let mut found: Vec<Option<Header>> = Vec::new();
         // In rounds: Lean reads all new sources of a round at once.
-        while !open.is_empty() {
-            let known = |module: usize| looks[module].as_ref().and_then(|(sha, _)| headers.of.get(sha)).cloned();
-            let mut round: Vec<std::result::Result<Header, String>> = Vec::with_capacity(open.len());
-            let mut new: Vec<usize> = Vec::new();
-            for module in &open {
-                round.push(known(*module).ok_or_else(|| {
-                    new.push(round.len());
-                    String::new()
-                }));
-            }
-            let sources: Vec<&Path> = new.iter().map(|at| project.modules[open[*at]].source.as_path()).collect();
-            for (at, header) in new.iter().zip(project.headers(&sources)?) {
-                // What Lean read can be of a later moment than the digest here. Then the module has what Lean read.
-                if let Ok(header) = &header {
-                    headers.of.insert(header.sha256.clone(), header.clone());
-                    headers.is_new = true;
+        loop {
+            while !open.is_empty() {
+                let known = |module: usize| looks[module].as_ref().and_then(|(sha, _)| headers.of.get(sha)).cloned();
+                let mut round: Vec<std::result::Result<Header, String>> = Vec::with_capacity(open.len());
+                let mut new: Vec<usize> = Vec::new();
+                for module in &open {
+                    round.push(known(*module).ok_or_else(|| {
+                        new.push(round.len());
+                        String::new()
+                    }));
                 }
-                round[*at] = header;
-            }
-            for (module, header) in std::mem::take(&mut open).into_iter().zip(round) {
-                for import in header.iter().flat_map(|header| &header.imports) {
-                    let other = project.module(&import.module);
-                    if let Some(other) = other.filter(|other| !std::mem::replace(&mut is_met[*other], true)) {
-                        open.push(other);
+                let sources: Vec<&Path> = new.iter().map(|at| project.modules[open[*at]].source.as_path()).collect();
+                for (at, header) in new.iter().zip(project.headers(&sources)?) {
+                    // What Lean read can be of a later moment than the digest here. Then the module has what Lean read.
+                    if let Ok(header) = &header {
+                        headers.of.insert(header.sha256.clone(), header.clone());
+                        headers.is_new = true;
                     }
+                    round[*at] = header;
                 }
-                let name = project.modules[module].name.clone();
-                let (problem, header) = match header {
-                    Ok(header) => (None, Some(header)),
-                    Err(problem) => (Some(problem), None),
-                };
-                graph.nodes.push(Node { name, module: Some(module), problem, ..Node::default() });
-                found.push(header);
+                for (module, header) in std::mem::take(&mut open).into_iter().zip(round) {
+                    for import in header.iter().flat_map(|header| &header.imports) {
+                        let other = project.module(&import.module);
+                        if let Some(other) = other.filter(|other| !std::mem::replace(&mut is_met[*other], true)) {
+                            open.push(other);
+                        }
+                    }
+                    let name = project.modules[module].name.clone();
+                    let (problem, header) = match header {
+                        Ok(header) => (None, Some(header)),
+                        Err(problem) => (Some(problem), None),
+                    };
+                    graph.nodes.push(Node { name, module: Some(module), problem, ..Node::default() });
+                    found.push(header);
+                }
+            }
+            // A library whose shared library the build makes is built whole (`LeanLib.recBuildShared`): its roots are
+            // targets too.
+            let more = crate::native::more_targets(project, &graph.nodes, &found);
+            open = more.into_iter().filter(|module| !std::mem::replace(&mut is_met[*module], true)).collect();
+            if open.is_empty() {
+                break;
             }
         }
         let used: Vec<&str> = found.iter().flatten().map(|header| header.sha256.as_str()).collect();

@@ -12,6 +12,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Mutex, PoisonError};
 
+/// Why a module whose compile loads native code is not compiled, until the plug-in builds that code. Only this refusal
+/// is lifted by a caller that builds it ([`crate::native`]).
+pub const NATIVE_PENDING: &str = "its library is compiled to native code that Lean loads";
+
 /// The version of the toolchain's list of modules that this reads.
 const GRAPH: u32 = 2;
 
@@ -71,6 +75,9 @@ pub struct Lib {
     pub identity: Value,
     pub identity_flags: Vec<String>,
     pub identity_flags_module: Vec<String>,
+    /// Its native code.
+    #[serde(default)]
+    pub native: crate::native::Lib,
 }
 
 /// A module that a build could reach.
@@ -89,6 +96,9 @@ pub struct Module {
     /// Why nobody can say in which library a build takes it.
     pub clash: Option<String>,
     pub several: bool,
+    /// The name of its own shared library (`Module.dynlibName`).
+    #[serde(default)]
+    pub dynlib: String,
 }
 
 /// The names that a library takes for its own modules, whether or not their files are there.
@@ -148,6 +158,8 @@ struct Loaded {
     claims: Vec<Claim>,
     libs: Vec<Lib>,
     modules: Vec<Module>,
+    #[serde(default)]
+    native: Option<crate::native::Tools>,
 }
 
 /// A project as Lake loads it.
@@ -181,6 +193,8 @@ pub struct Project {
     pub claims: Vec<Claim>,
     pub libs: Vec<Lib>,
     pub modules: Vec<Module>,
+    /// What the native compiles and links use.
+    pub native: Option<crate::native::Tools>,
     names: HashMap<String, usize>,
     side: Mutex<Side>,
 }
@@ -280,6 +294,14 @@ impl Project {
         let mut side = Side { child, to, from: BufReader::with_capacity(1 << 20, from) };
         let of: Loaded = side.ask(&json!({"load": null}))?;
         let names = of.modules.iter().enumerate().map(|(at, module)| (module.name.clone(), at)).collect();
+        let mut libs = of.libs;
+        // Until the plug-in builds the native code that a compile loads (`crate::native::loads`), it compiles no module of
+        // a library whose compile loads it.
+        for lib in &mut libs {
+            if lib.native.should_precompile || lib.native.precompile_imports {
+                lib.unsupported.get_or_insert_with(|| NATIVE_PENDING.to_owned());
+            }
+        }
         Ok(Self {
             toolchain: toolchain(&of.toolchain_graph, &of.toolchain_graph_sha256)?,
             root: of.root,
@@ -298,7 +320,8 @@ impl Project {
             others: of.others,
             programs: of.programs,
             claims: of.claims,
-            libs: of.libs,
+            libs,
+            native: of.native,
             modules: of.modules,
             names,
             side: Mutex::new(side),
