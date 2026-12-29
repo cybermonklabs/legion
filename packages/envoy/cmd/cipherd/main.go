@@ -633,6 +633,10 @@ func main() {
 			Protected: cfg.NATS.Protected,
 		}, deps)
 		fatal(err)
+		if cfg.NATS.ServerNames == nil {
+			slog.Info("NATS connection cut", "state", "off",
+				"detail", "BROKER_NATS_SERVER_NAMES is unset and BROKER_NATS_SERVICES lists no connection-cut entry, so no connection is cut: one whose right has ended stays until its login ends")
+		}
 		callout.Store(service)
 		go func() {
 			if err := service.Ready(ctx); err == nil {

@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  The NATS auth service takes one more kind in `BROKER_NATS_SERVICES`: `connection-cut`, the login of its
+  own by which it lists the hub's connections and ends those whose right has ended. The login sits in the
+  hub's system account, may send the `CONNZ` and `KICK` requests alone, and is refused while the writer
+  hold is held.
+  `BROKER_NATS_SERVER_NAMES` names every server of the hub. It and a `connection-cut` entry belong
+  together: the broker refuses to start with one of them alone. Without both, no connection is cut, and
+  the start says so in one log line.
+  Deploy a broker that knows the kind before you add an entry: an older broker refuses to start.
+time: 2026-12-29T07:30:00Z
+custom:
+    Issue: INFRA-9351
