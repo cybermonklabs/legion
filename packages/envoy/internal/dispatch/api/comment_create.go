@@ -186,6 +186,19 @@ func validateCommentMentions(input commentInput, body []text.Located) (string, c
 	return delivery, parties, nil
 }
 
+func commentTurnRefusal(turn *string, askThread bool) error {
+	if turn == nil {
+		return nil
+	}
+	if !askThread {
+		return errorf(apicode.TurnRequiresAsk, "turn is only valid on a reply to an ask")
+	}
+	if *turn != "human" && *turn != "agent" {
+		return errorf(apicode.InvalidComment, "turn must be human or agent")
+	}
+	return nil
+}
+
 type commentThreadTarget struct {
 	ReplyTo          *string
 	Answers          *string
@@ -653,15 +666,9 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if input.Turn != nil {
-		if threadTarget.AskID == nil {
-			writeError(w, r, apicode.TurnRequiresAsk, "turn is only valid on a reply to an ask")
-			return
-		}
-		if *input.Turn != "human" && *input.Turn != "agent" {
-			writeError(w, r, apicode.InvalidComment, "turn must be human or agent")
-			return
-		}
+	if err := commentTurnRefusal(input.Turn, threadTarget.AskID != nil); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	input.ReplyTo = threadTarget.ReplyTo
 	input.AskID = threadTarget.AskID

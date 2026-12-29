@@ -51,39 +51,11 @@ func answerTransition(actor model.Actor, selected []string, text *string, option
 		EventType:      "ask.answered",
 		ReplacesAnswer: options.ReplacesAnswer,
 		Apply: func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
-			if options.Revision != nil && !stringPointersEqual(options.Revision.EditedAt, ask.EditedAt) {
-				return model.Ask{}, errorf(
-					apicode.AskEdited,
-					"the question changed after you reviewed it; review the latest version and confirm your answer",
-				)
+			if err := answerRefusal(ask, actor, selected, text, options.Revision, options.ReplacesAnswer); err != nil {
+				return model.Ask{}, err
 			}
 			if ask.State == "answered" {
-				switch {
-				case ask.Kind == "approval":
-					return model.Ask{}, errorf(apicode.AskApprovalReview, "an approval is a review of a document version; record a new review on the document instead")
-				case !ask.Answer.At.Equal(*options.ReplacesAnswer):
-					return model.Ask{}, errorf(apicode.AskAnswerChanged, "the answer changed after you reviewed it; review the current answer and confirm your change")
-				case model.CanonicalLogin(ask.Answer.User) != model.CanonicalLogin(actor.ID):
-					return model.Ask{}, errorf(apicode.NotAnswerer, "only the person who gave the current answer may change it")
-				}
 				previousAnswer = ask.Answer
-			}
-			hasText := text != nil && strings.TrimSpace(*text) != ""
-			switch ask.Kind {
-			case "approval":
-				if _, _, err := reviewFromAnswer(selected, text); err != nil {
-					return model.Ask{}, err
-				}
-			default:
-				if !ask.Multiple && len(selected) > 1 {
-					return model.Ask{}, errorf(apicode.InvalidAnswer, "single-select asks accept at most one selected answer")
-				}
-				if len(selected) > 0 && !selectedOptions(ask.Options, selected) {
-					return model.Ask{}, errorf(apicode.InvalidAnswer, "selected answers must be ask option labels")
-				}
-				if len(selected) == 0 && !hasText {
-					return model.Ask{}, errorf(apicode.InvalidAnswer, "answer requires a selected option or free-text answer")
-				}
 			}
 			if selected == nil {
 				selected = []string{}
@@ -118,6 +90,43 @@ func answerTransition(actor model.Actor, selected []string, text *string, option
 			}
 		},
 	}
+}
+
+func answerRefusal(ask model.Ask, actor model.Actor, selected []string, text *string, revision *answerRevision, replacesAnswer *time.Time) error {
+	if revision != nil && !stringPointersEqual(revision.EditedAt, ask.EditedAt) {
+		return errorf(
+			apicode.AskEdited,
+			"the question changed after you reviewed it; review the latest version and confirm your answer",
+		)
+	}
+	if ask.State == "answered" {
+		switch {
+		case ask.Kind == "approval":
+			return errorf(apicode.AskApprovalReview, "an approval is a review of a document version; record a new review on the document instead")
+		case !ask.Answer.At.Equal(*replacesAnswer):
+			return errorf(apicode.AskAnswerChanged, "the answer changed after you reviewed it; review the current answer and confirm your change")
+		case model.CanonicalLogin(ask.Answer.User) != model.CanonicalLogin(actor.ID):
+			return errorf(apicode.NotAnswerer, "only the person who gave the current answer may change it")
+		}
+	}
+	hasText := text != nil && strings.TrimSpace(*text) != ""
+	switch ask.Kind {
+	case "approval":
+		if _, _, err := reviewFromAnswer(selected, text); err != nil {
+			return err
+		}
+	default:
+		if !ask.Multiple && len(selected) > 1 {
+			return errorf(apicode.InvalidAnswer, "single-select asks accept at most one selected answer")
+		}
+		if len(selected) > 0 && !selectedOptions(ask.Options, selected) {
+			return errorf(apicode.InvalidAnswer, "selected answers must be ask option labels")
+		}
+		if len(selected) == 0 && !hasText {
+			return errorf(apicode.InvalidAnswer, "answer requires a selected option or free-text answer")
+		}
+	}
+	return nil
 }
 
 func parseAnswerPrecondition(field string, raw json.RawMessage) (value *string, provided bool, err error) {
@@ -182,21 +191,12 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 	if input.Text != nil {
 		lined := pmdoc.LineFeeds(*input.Text)
 		input.Text = &lined
-		if length := text.Units16(lined); length > contracts.DispatchEventBodyMax {
-			capExceeded(w, r, "text", length, contracts.DispatchEventBodyMax)
+		if err := askEventBodyRefusal("text", lined); err != nil {
+			s.writeHandlerError(w, r, err)
 			return model.Ask{}, false
 		}
 	}
-	expectedEditedAt, provided, err := parseAnswerPrecondition("expected_edited_at", input.ExpectedEditedAt)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
-	}
-	if !provided {
-		writeError(w, r, apicode.AskRevisionRequired, "expected_edited_at is required")
-		return model.Ask{}, false
-	}
-	replacesAnswer, err := parseReplacesAnswer(input.ExpectedAnswerAt)
+	expectedEditedAt, replacesAnswer, err := answerPreconditions(input)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
@@ -282,6 +282,28 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 	return ask, true
 }
 
+func askEventBodyRefusal(field, value string) error {
+	if length := text.Units16(value); length > contracts.DispatchEventBodyMax {
+		return capExceededError(field, length, contracts.DispatchEventBodyMax)
+	}
+	return nil
+}
+
+func answerPreconditions(input answerAskInput) (*string, *time.Time, error) {
+	expectedEditedAt, provided, err := parseAnswerPrecondition("expected_edited_at", input.ExpectedEditedAt)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !provided {
+		return nil, nil, errorf(apicode.AskRevisionRequired, "expected_edited_at is required")
+	}
+	replacesAnswer, err := parseReplacesAnswer(input.ExpectedAnswerAt)
+	if err != nil {
+		return nil, nil, err
+	}
+	return expectedEditedAt, replacesAnswer, nil
+}
+
 func approvalAnswerRefusal(ask model.Ask, actor model.Actor) error {
 	if ask.Kind == "approval" && !actor.Act.Holds(model.ScopeApprove) {
 		return missingScopeError(model.ScopeApprove,
@@ -340,45 +362,32 @@ func (s *server) askCloser(w http.ResponseWriter, r *http.Request, actor model.A
 	return s.personWithAgent(w, r, supplied)
 }
 
+func declineNote(note *string) string {
+	if note == nil {
+		return ""
+	}
+	return strings.TrimSpace(pmdoc.LineFeeds(*note))
+}
+
 func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor model.Actor, kind, reason string, readBack askReadBack) (model.Ask, bool) {
 	kind = strings.TrimSpace(kind)
 	reason = strings.TrimSpace(pmdoc.LineFeeds(reason))
-	if kind != "retracted" && kind != "resolved" {
-		writeError(w, r, apicode.InvalidResolution,
-			`resolution kind must be "retracted" or "resolved", not `+strconv.Quote(kind))
-		return model.Ask{}, false
-	}
-	if reason == "" {
-		writeError(w, r, apicode.InvalidResolution, "resolution requires a kind and reason")
-		return model.Ask{}, false
-	}
-	if length := text.Units16(reason); length > contracts.DispatchEventBodyMax {
-		capExceeded(w, r, "reason", length, contracts.DispatchEventBodyMax)
-		return model.Ask{}, false
-	}
-	if strings.HasPrefix(reason, docs.SettlementRetractionReason) {
-		writeError(w, r, apicode.InvalidResolution,
-			"reason may not begin with "+strconv.Quote(docs.SettlementRetractionReason)+", which marks a retraction the document's settlement wrote")
+	if err := resolutionInputRefusal(kind, reason); err != nil {
+		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
 	credential, ok := s.admittedCredential(w, r)
 	if !ok {
 		return model.Ask{}, false
 	}
-	pod := credential.PersonPod
 	if !s.requireAskReads(w, r) {
 		return model.Ask{}, false
 	}
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, askTransition{
 		EventType: "ask.resolved",
 		Apply: func(ctx context.Context, tx pgx.Tx, _ *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
-			if ask.Kind == "approval" && actor.Kind == "session" && !ask.Author.SameAs(actor) {
-				if pod {
-					return model.Ask{}, errorf(apicode.PersonPodToken,
-						"this request's credential is a person's pod's token, which acts for its person but is not that person, and closing another session's approval request is the person's own decision: nothing was recorded")
-				}
-				return model.Ask{}, errorf(apicode.NotAuthor,
-					"only the session that asked for an approval request, or a credential holding the person scope, may resolve or retract it")
+			if err := approvalCloseRefusal(ask, actor, credential.PersonPod); err != nil {
+				return model.Ask{}, err
 			}
 			if err := s.writeClosedBlockState(ctx, ask, actor); err != nil {
 				return model.Ask{}, err
@@ -391,6 +400,35 @@ func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor 
 		return model.Ask{}, false
 	}
 	return ask, true
+}
+
+func resolutionInputRefusal(kind, reason string) error {
+	if kind != "retracted" && kind != "resolved" {
+		return errorf(apicode.InvalidResolution,
+			`resolution kind must be "retracted" or "resolved", not %s`, strconv.Quote(kind))
+	}
+	if reason == "" {
+		return errorf(apicode.InvalidResolution, "resolution requires a kind and reason")
+	}
+	if err := askEventBodyRefusal("reason", reason); err != nil {
+		return err
+	}
+	if strings.HasPrefix(reason, docs.SettlementRetractionReason) {
+		return errorf(apicode.InvalidResolution,
+			"reason may not begin with %s, which marks a retraction the document's settlement wrote", strconv.Quote(docs.SettlementRetractionReason))
+	}
+	return nil
+}
+
+func approvalCloseRefusal(ask model.Ask, actor model.Actor, pod bool) error {
+	if ask.Kind != "approval" || actor.Kind != "session" || ask.Author.SameAs(actor) {
+		return nil
+	}
+	if pod {
+		return errorf(apicode.PersonPodToken, "%s", personPodDecisionRefusal("closing another session's approval request is the person's own decision"))
+	}
+	return errorf(apicode.NotAuthor,
+		"only the session that asked for an approval request, or a credential holding the person scope, may resolve or retract it")
 }
 
 func (s *server) writeClosedBlockState(ctx context.Context, ask model.Ask, actor model.Actor) error {
@@ -441,12 +479,9 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 	if !ok {
 		return model.Ask{}, false
 	}
-	note := ""
-	if input.Note != nil {
-		note = strings.TrimSpace(pmdoc.LineFeeds(*input.Note))
-	}
-	if length := text.Units16(note); length > contracts.DispatchEventBodyMax {
-		capExceeded(w, r, "note", length, contracts.DispatchEventBodyMax)
+	note := declineNote(input.Note)
+	if err := askEventBodyRefusal("note", note); err != nil {
+		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
 	if !s.requireAskReads(w, r) {
@@ -586,25 +621,32 @@ func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Le
 	if err := document.deletedError(); err != nil {
 		return model.Ask{}, "", false, err
 	}
-	switch ask.State {
-	case "open":
-		if transition.ReplacesAnswer != nil {
-			return model.Ask{}, "", false, errorf(apicode.AskAnswerChanged, "the answer changed after you reviewed it; review the current answer and confirm your change")
-		}
-	case "answered":
-		switch {
-		case transition.EventType != "ask.answered":
-			return model.Ask{}, "", false, errorf(apicode.AskAnswered, "ask is already answered")
-		case transition.ReplacesAnswer == nil:
-			return model.Ask{}, "", false, errorf(apicode.AskClosed, "ask is already answered")
-		}
-	case "resolved":
-		return model.Ask{}, "", false, errorf(apicode.AskResolved, "ask is already resolved")
-	default:
-		return model.Ask{}, "", false, errorf(apicode.AskStateInvalid, "ask has an invalid state")
+	if err := askStateRefusal(ask.State, transition.EventType, transition.ReplacesAnswer); err != nil {
+		return model.Ask{}, "", false, err
 	}
 	applied, err := transition.Apply(ctx, tx, ledger, ask, held)
 	return applied, scope, blockHeld, err
+}
+
+func askStateRefusal(state, eventType string, replacesAnswer *time.Time) error {
+	switch state {
+	case "open":
+		if replacesAnswer != nil {
+			return errorf(apicode.AskAnswerChanged, "the answer changed after you reviewed it; review the current answer and confirm your change")
+		}
+	case "answered":
+		switch {
+		case eventType != "ask.answered":
+			return errorf(apicode.AskAnswered, "ask is already answered")
+		case replacesAnswer == nil:
+			return errorf(apicode.AskClosed, "ask is already answered")
+		}
+	case "resolved":
+		return errorf(apicode.AskResolved, "ask is already resolved")
+	default:
+		return errorf(apicode.AskStateInvalid, "ask has an invalid state")
+	}
+	return nil
 }
 
 func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string) (model.Ask, *askDocument, string, bool, error) {
