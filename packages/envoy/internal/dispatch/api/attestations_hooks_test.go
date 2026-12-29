@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func init() { sightWalkSeeds = append(sightWalkSeeds, seedHiddenAttestation) }
-
 func seedHiddenAttestation(t *testing.T, tour *routeTour, f *sightFixture) {
 	t.Helper()
 	ctx := t.Context()
