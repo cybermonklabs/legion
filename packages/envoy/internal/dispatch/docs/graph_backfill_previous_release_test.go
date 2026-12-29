@@ -339,7 +339,7 @@ func setBlockRow(t *testing.T, database *store.Store, document string, marked bo
 func tickWrites(t *testing.T, service *Service) (BlockIndexTick, map[string]bool) {
 	t.Helper()
 	written := map[string]bool{}
-	service.afterBlockIndexWrite = func(document string) error {
+	service.afterBlockIndexWrite = func(document string, _ int) error {
 		written[document] = true
 		return nil
 	}

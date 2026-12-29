@@ -6,8 +6,8 @@
 // artifact_versions_issue_embeddings_enqueue on a new version of its spec, through
 // embeddings_enqueue), and the block-index tick's window arm, which writes the windows of each
 // document, comment, message and ask in a transaction of its own (refs.WriteDocumentWindows,
-// refs.WriteItemWindows, through embeddings_enqueue_window). This package's scan loop, woken by
-// that announcement, embeds whatever they left pending, with the same claim-then-retry shape as
+// refs.WriteItemWindows). This package's scan loop, woken by that announcement, embeds whatever
+// they left pending, with the same claim-then-retry shape as
 // the event outbox (internal/dispatch/outbox): a write never fails because the embedder did,
 // since the model service is never called inside the enqueueing transaction. A text with nothing
 // to embed (nothingToEmbed) is settled with no vector and no model call instead. The coverage pass
@@ -36,10 +36,15 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// WakeChannel is the Postgres notification channel embeddings_enqueue and
-// embeddings_enqueue_window announce on each time they write a row (both defined by migration
-// 20261109120000): the channel whose pglisten.Hub wake the server passes as Deps.Wake.
+// WakeChannel is the Postgres notification channel that embeddings_enqueue and the write of an
+// owner's windows (refs.WriteDocumentWindows, refs.WriteItemWindows) announce on each time they
+// write a row: the channel whose pglisten.Hub wake the server passes as Deps.Wake.
 const WakeChannel = "dispatch_embeddings"
+
+// inRowOrder ends the read by which a statement takes a batch's rows of embeddings before it
+// writes them. The write of an owner's windows waits for the same rows in the same order, so
+// neither can hold a row the other waits for while it waits for one the other holds.
+const inRowOrder = `order by e.kind, e.id for update of e`
 
 const (
 	// retryInterval is the scan loop's pace, the period of the ticker it replaced: scans a wake
@@ -222,9 +227,8 @@ func (d Deps) signalEnqueued() {
 }
 
 // Run drains pending embeddings at startup, when a write enqueues work, and when a pending row's
-// retry or unrenewed claim (claimWindow) falls due. The server listens on WakeChannel:
-// embeddings_enqueue and embeddings_enqueue_window (both defined by migration 20261109120000)
-// notify only for a new row or a changed text hash. The coverage pass (Cover) wakes the queue
+// retry or unrenewed claim (claimWindow) falls due. The server listens on WakeChannel, which
+// announces only a new row or a changed text hash. The coverage pass (Cover) wakes the queue
 // in-process when it writes pending rows. Scans start at least retryInterval apart. After a scan,
 // scanPass schedules the earliest pending row, no sooner than retryInterval from then. A
 // throttled batch waits retryInterval plus batchBackoff. An idle scan arms no timer and sends
@@ -841,11 +845,17 @@ func commitEmbeddingChunk(ctx context.Context, deps Deps, kinds, ids, hashes, li
 		return rows.Err()
 	}
 	if err := boundOnPool(ctx, deps, commitStatementTimeout, read, `
+		with held as (
+			select e.kind, e.id, v.embedding
+			from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as v(kind, id, content_hash, embedding)
+			join embeddings e on e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
+			`+inRowOrder+`
+		)
 		update embeddings e
-		set embedding = v.embedding::vector, embedded_hash = e.content_hash, model = $5,
+		set embedding = held.embedding::vector, embedded_hash = e.content_hash, model = $5,
 		    embedded_at = now(), attempt_count = 0, confirmed_failures = 0, next_attempt_at = now()
-		from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as v(kind, id, content_hash, embedding)
-		where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
+		from held
+		where e.kind = held.kind and e.id = held.id
 		returning e.kind
 	`, kinds, ids, hashes, literals, deps.Embedder.Identity()); err != nil {
 		return 0, fmt.Errorf("commit embeddings: %w", err)
@@ -901,13 +911,19 @@ func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool
 		deads[i] = dead
 	}
 	_, err := deps.Store.Pool.Exec(ctx, `
+		with held as (
+			select e.kind, e.id, v.attempts, v.confirmed_failures, v.next_attempt_at, v.dead
+			from unnest($1::text[], $2::text[], $3::text[], $4::int[], $5::int[], $6::timestamptz[], $7::bool[])
+			  as v(kind, id, content_hash, attempts, confirmed_failures, next_attempt_at, dead)
+			join embeddings e on e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
+			`+inRowOrder+`
+		)
 		update embeddings e
-		set attempt_count = v.attempts, confirmed_failures = v.confirmed_failures,
-		    next_attempt_at = v.next_attempt_at, dead = v.dead,
-		    dead_model = case when v.dead then $8::text end
-		from unnest($1::text[], $2::text[], $3::text[], $4::int[], $5::int[], $6::timestamptz[], $7::bool[])
-		  as v(kind, id, content_hash, attempts, confirmed_failures, next_attempt_at, dead)
-		where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
+		set attempt_count = held.attempts, confirmed_failures = held.confirmed_failures,
+		    next_attempt_at = held.next_attempt_at, dead = held.dead,
+		    dead_model = case when held.dead then $8::text end
+		from held
+		where e.kind = held.kind and e.id = held.id
 	`, kinds, ids, hashes, attempts, confirmedFailures, nextAttempts, deads, deps.Embedder.Identity())
 	if err != nil {
 		slog.Error("dispatch embedqueue: schedule retry", "rows", len(rows), "error", err)
