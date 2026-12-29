@@ -91,7 +91,11 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
 
 - A [sign-in issuer](/legion/dispatch/server/identity/) or [service-account issuer](/legion/dispatch/server/credentials-and-scopes/#bearer-credentials) that cannot be reached is discovered in the background.
   Until then only what needs it answers `503`.
-  `/healthz` reports `nats`, `missing_streams`, `signin` and `service_tokens`, and none of these fields fails the probe.
+  `/healthz` reports `nats`, `missing_streams`, `signin`, `service_tokens` and `outbox_nats`, and none of these fields fails the probe.
+  `outbox_inbox` and `outbox_inbox_refused` do until the process's first confirmation: once the outbox's subscription is sent and until its first answer settles, `/healthz` answers `503` with `outbox_inbox` `pending` and `outbox_inbox_refused` `null`; while the server refuses the inbox, `/healthz` answers `503` with `outbox_inbox` `refused` and `outbox_inbox_refused` naming the refusal, and in both states the outbox sends nothing.
+  Before that subscription is sent, as while NATS is down at start, `outbox_inbox` is `not_subscribed` and does not fail the probe.
+  A process that does not run the `worker` role opens no connection for the outbox: `outbox_nats`, `outbox_inbox`, `outbox_inbox_refused` and `outbox_one_at_a_time` are `null` there, and none of them fails its probes.
+  Once the server has confirmed the subscription, neither field fails the probe for the life of the process: a grant withdrawn later stops the outbox alone, and Dispatch writes [one line at `ERROR`](/legion/dispatch/running-dispatch/) that names the refusal.
   `missing_streams` is `[]` when the last accepted stream read found `ENVOY_NOTIFICATIONS`, `["ENVOY_NOTIFICATIONS"]` when it found no stream, and `null` when presence is unknown or NATS is disabled.
 
 Document rooms use Postgres, not NATS, so a bus outage alone does not stop room sync.
@@ -335,6 +339,7 @@ A protection in the server's code, such as a generation, a hold or a lock, works
   For example, a build older than a loop's check of its lease generation ([Dispatch's architecture record](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/ARCHITECTURE.md)) neither advances nor checks one for that loop, so while a roll from it runs, a late write of its processes, or of a process that one of them took a lease from, still commits.
 
 Generation 9's retention durable covers every notification subject, including the GitHub continuous integration references and receipts that sessions read on their usual consumer.
+Generation 10 keeps the stream's `allow_batched` as the stream holds it, which a writer of generation 9 drops, and its retention durable `keep-to-max-age-g10` replaces `keep-to-max-age-g9`.
 An owning build leaves a stream stamped with a higher generation than its own as it is (`keepStream`).
 
 ## Native GitHub cost receipts
