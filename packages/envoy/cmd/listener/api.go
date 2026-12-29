@@ -2985,11 +2985,12 @@ func (d *listenerDeps) registerPass(
 	if previous, err := d.sessions.Get(body.SessionID); err == nil && !notice.recordedHere(previous.ToldResumeGap) {
 		told = previous.ToldResumeGap
 	}
-	outcome, refusal, unlock := d.consumers.register(ctx, d, body, plan.Topics, plan.WasStopped, told)
+	outcome, refusal, unlock := d.consumers.register(ctx, d, body, plan.Topics, plan.Stored, told)
 	defer func() { unlock() }()
 	if refusal != nil {
 		return registeredSession{}, false, refusal, nil
 	}
+	outcome.wasStopped = plan.WasStopped
 	if outcome.answer != nil && *outcome.answer.Gap {
 		notice.found()
 	}

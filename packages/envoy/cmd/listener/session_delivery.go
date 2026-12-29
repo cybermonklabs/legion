@@ -593,11 +593,11 @@ func (m *sessionDelivery) drain(ctx context.Context) {
 	}
 }
 
-func (m *sessionDelivery) register(ctx context.Context, d *listenerDeps, body listenerwire.SubscribeRequest, topics []string, wasStopped bool, told *session.ToldResumePoint) (sessionDeliveryOutcome, *deliveryRefusal, func()) {
+func (m *sessionDelivery) register(ctx context.Context, d *listenerDeps, body listenerwire.SubscribeRequest, topics []string, rowStored bool, told *session.ToldResumePoint) (sessionDeliveryOutcome, *deliveryRefusal, func()) {
 	if m != nil && m.beforeRegister != nil {
 		m.beforeRegister()
 	}
-	outcome, refusal, unlock := m.consumerFor(ctx, d, body, topics, wasStopped, told)
+	outcome, refusal, unlock := m.consumerFor(ctx, d, body, topics, rowStored, told)
 	if refusal == nil && m != nil && m.afterRegisterFilter != nil {
 		m.afterRegisterFilter()
 	}
@@ -678,10 +678,10 @@ func versionPart(version string, i int) (int, bool) {
 // entry's start are the start the consumer was created at (bus.SessionConsumerStart.StartSeq), the
 // lowered or clamped one included. A registration with no resume point, or one with no seq or
 // naming another identity, starts at the resume record's floor plus one when the record matches
-// this stream. Without that record, a session whose stored row was stopped starts at the stream's
-// first sequence (bus.SessionConsumers.EnsureAfterStop). Otherwise it starts at the first message
+// this stream. Without that record, a session that had a stored row starts at the stream's first
+// sequence. Otherwise it starts at the first message
 // the stream holds on one of the session's own subjects, or at the stream's end if it holds none
-// (bus.SessionConsumers.Ensure).
+// (bus.SessionConsumers.Prepare).
 // A resume point of the stream's identity whose seq is above the stream's last sequence is
 // answered gap: true wherever its consumer starts - clamped to the stream's first sequence
 // (bus.SessionConsumerStart.Clamped), lowered to the resume record's floor, or where the consumer
@@ -754,7 +754,7 @@ func versionPart(version string, i int) (int, bool) {
 //
 // Whether a start or a resume point below the stream's first sequence is a gap is for
 // sessionRelays.frontGap to say, as it is for every other place that compares the two.
-func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body listenerwire.SubscribeRequest, topics []string, wasStopped bool, told *session.ToldResumePoint) (result sessionDeliveryOutcome, refused *deliveryRefusal, release func()) {
+func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body listenerwire.SubscribeRequest, topics []string, rowStored bool, told *session.ToldResumePoint) (result sessionDeliveryOutcome, refused *deliveryRefusal, release func()) {
 	delivery := subscribeDelivery(body)
 	if !delivery.Consumer && !readsUnaskedRelay(body) {
 		return sessionDeliveryOutcome{}, &deliveryRefusal{
@@ -802,7 +802,6 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	defer func() {
 		result.streamFirst = gapFirst
 		result.streamLast = lastSeq
-		result.wasStopped = wasStopped
 	}()
 	relays := m.expiryRelays()
 	var startSeq uint64
@@ -843,9 +842,9 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	var create *bus.SessionConsumerCreate
 	mayHaveWritten := false
 	if err := m.retryLeaderless(ctx, body.SessionID, func() (err error) {
-		start, create, err = m.consumers.Prepare(ctx, body.SessionID, filter, startSeq, kept.start, wasStopped)
+		start, create, err = m.consumers.Prepare(ctx, body.SessionID, filter, startSeq, kept.start, rowStored)
 		for m.relockAfterReconnect(ctx, body.SessionID, &unlock, err) {
-			start, create, err = m.consumers.Prepare(ctx, body.SessionID, filter, startSeq, kept.start, wasStopped)
+			start, create, err = m.consumers.Prepare(ctx, body.SessionID, filter, startSeq, kept.start, rowStored)
 		}
 		mayHaveWritten = mayHaveWritten || errors.Is(err, bus.ErrConsumerWriteUnconfirmed)
 		return err

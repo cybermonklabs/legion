@@ -977,7 +977,9 @@ only it reads, `notifications.envoy.resume.<session_id>`, which the stream keeps
 which no session may follow and which the publish route refuses. A session that comes back is
 given a new consumer starting where the old one stopped: at the lower of the resume point its own
 plugin kept and that record, or at the record alone when the plugin has none, as after a `/clear`
-or a fresh install, and never past the stream's end. So it is handed what was published while it
+or a fresh install, and never past the stream's end. With neither, as when no listener ran for
+hours, a session whose subscriptions the listener still stores starts at the oldest message the
+stream holds. So it is handed what was published while it
 was away. Its plugin's delivery ledger drops a message it already wrote, so each message is
 written once, within the ledger's limits: 72 hours and 20,000 frames (`DELIVERY_LEDGER_TTL_MS`
 and `DELIVERY_LEDGER_LIMIT` in `packages/envoy-client/src/delivery-ledger.ts`).

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"testing"
 
@@ -30,7 +31,7 @@ func (kv *countedUpdates) fences() []uint64 {
 	return append([]uint64(nil), kv.last...)
 }
 
-func TestAnInterestWriteOverACopiedMarkerLandsOnOneRetryFromTheLeader(t *testing.T) {
+func TestAnInterestWriteOverACopiedMarkerLandsOnItsFirstWriteFromTheLeader(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
@@ -66,9 +67,9 @@ func TestAnInterestWriteOverACopiedMarkerLandsOnOneRetryFromTheLeader(t *testing
 	}
 	requireOwnRow(t, row, victim, plannedWrite)
 	fences := counted.fences()[before:]
-	if len(fences) != 2 || fences[0] != reported || fences[1] != stored {
-		t.Fatalf("%s for %s sent writes fenced on %v, want two: one at the source's sequence %d a direct get reports for the copy, which the bucket refused, then one at the marker's own sequence %d read from the stream's leader",
-			plannedWrite, victim, fences, reported, stored)
+	if !slices.Equal(fences, []uint64{stored}) {
+		t.Fatalf("%s for %s sent writes fenced on %v, want one, at the marker's own sequence %d read from the stream's leader, and none at the source's sequence %d that a direct get reports for the copy",
+			plannedWrite, victim, fences, stored, reported)
 	}
 	own, revision, err := reg.RefreshAt(ctx, victim)
 	if err != nil || revision <= stored {

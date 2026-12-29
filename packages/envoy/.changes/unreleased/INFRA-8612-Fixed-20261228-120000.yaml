@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A session that comes back after no listener ran for hours is shown the messages stored on its
+  topics while it was away, also when it comes back before the listener has marked it as stopped.
+  Before, those messages could be skipped in silence. The session's plugin leaves out the messages
+  that it had already shown.
+time: 2026-12-28T12:00:00Z
+custom:
+  Issue: INFRA-8612
