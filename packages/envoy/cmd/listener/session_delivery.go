@@ -72,6 +72,7 @@ type sessionDeliveryOutcome struct {
 	// tells no resume point's gap.
 	toldResume *session.ToldResumePoint
 	creating   bool
+	wasStopped bool
 	warnings   []string
 }
 
@@ -801,6 +802,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	defer func() {
 		result.streamFirst = gapFirst
 		result.streamLast = lastSeq
+		result.wasStopped = wasStopped
 	}()
 	relays := m.expiryRelays()
 	var startSeq uint64
