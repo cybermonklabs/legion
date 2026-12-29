@@ -1,0 +1,109 @@
+import { isDeepStrictEqual, parseArgs } from "node:util";
+import { loadConfig } from "./config.ts";
+import { newEntry, type ProxyEntry } from "./entry.ts";
+import { proxySession } from "./failure-report.ts";
+import { openLedger } from "./ledger.ts";
+import {
+  ledgerRef,
+  readLedgerLocation,
+  requireReportDestination,
+  writeLedgerLocation,
+} from "./lifecycle-location.ts";
+
+function byID(records: readonly ProxyEntry[]) {
+  const rows = new Map<string, ProxyEntry>();
+  for (const entry of records) {
+    if (rows.has(entry.id)) throw new Error(`Duplicate ledger entry ${entry.id}`);
+    rows.set(entry.id, entry);
+  }
+  return rows;
+}
+
+export async function switchLedgerCommand(args: string[], configPath?: string) {
+  parseArgs({ args });
+  const config = loadConfig(configPath);
+  requireReportDestination(config);
+  const from = readLedgerLocation(config.path);
+  const to = ledgerRef(config.ledger);
+  if (!from) throw new Error("Start the owner proxy before switching its ledger");
+  if (from === to) return { ledger: to };
+
+  const source = openLedger(from);
+  const target = openLedger(to);
+  const entries = await source.readDays();
+  const start = entries.findLast(({ kind, type }) => kind === "proxy" && type === "start");
+  if (!start) throw new Error("The source ledger has no start record to transfer");
+  const expected = byID(entries);
+  const existing = byID(await target.readDays());
+  const priorGraph = entries.findLast(
+    (entry) => typeof entry.graph_records === "string"
+  )?.graph_records;
+  const graph = config.graph.recordsProject
+    ? `dispatch://${config.graph.recordsProject}`
+    : undefined;
+  const graphRecords =
+    priorGraph ?? (/^dispatch:\/\/[A-Z][A-Z0-9]*$/.test(from) ? from : undefined);
+  if (config.graph.mode !== "off" && graphRecords !== graph)
+    throw new Error("Keep the previous Dispatch graph records project while switching the ledger");
+  const { owner, report_to, report_project } = config;
+  const report_route = {
+    owner,
+    ...(report_to && { report_to }),
+    ...(report_project && { report_project }),
+  };
+  const transfer = {
+    from,
+    to,
+    start_id: start.id,
+    graph_records: graphRecords ?? graph,
+    report_route,
+  };
+  let staged: ProxyEntry | undefined;
+  for (const [id, record] of existing) {
+    if (isDeepStrictEqual(expected.get(id), record)) continue;
+    if (
+      !expected.has(id) &&
+      !staged &&
+      record.kind === "proxy" &&
+      record.type === "ledger_switch" &&
+      Object.entries(transfer).every(([key, value]) => isDeepStrictEqual(record[key], value))
+    ) {
+      staged = record;
+      continue;
+    }
+    throw new Error(`The target has a different record at ${id}`);
+  }
+  for (const entry of entries) {
+    if (!existing.has(entry.id)) await target.append(entry);
+  }
+  if (!isDeepStrictEqual(expected, byID(await source.readDays())))
+    throw new Error("The source ledger changed during the switch. Quiesce its writers and retry");
+
+  const session = proxySession();
+  const receipt =
+    staged ??
+    (await target.append(
+      newEntry({
+        ...transfer,
+        session,
+        actor: session,
+        kind: "proxy",
+        type: "ledger_switch",
+      })
+    ));
+  expected.set(receipt.id, receipt);
+  if (!isDeepStrictEqual(expected, byID(await target.readDays())))
+    throw new Error(
+      "The target ledger does not match the complete source ledger and cutover receipt"
+    );
+  expected.delete(receipt.id);
+  if (!isDeepStrictEqual(expected, byID(await source.readDays())))
+    throw new Error("The source ledger changed during the switch. Quiesce its writers and retry");
+  if (
+    readLedgerLocation(config.path) !== from ||
+    loadConfig(config.path).changed_at !== config.changed_at
+  )
+    throw new Error("The ledger selection changed during the switch. Inspect it and retry");
+  writeLedgerLocation(config.path, to);
+  return { ledger: to, copied: entries.length, cutover: receipt.id };
+}

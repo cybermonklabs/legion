@@ -774,6 +774,44 @@ func TestRequestReplacesGrant(t *testing.T) {
 	}
 }
 
+func TestRequestNamesTheMissingPredecessorExit(t *testing.T) {
+	t.Parallel()
+	const grant = "6ccb4e29-1247-46fd-8901-b35558d40b82"
+	binary := buildAgentSecrets(t)
+	for _, row := range []struct {
+		name, replaces, message string
+		status, want            int
+	}{
+		{"the predecessor is gone", grant, "no such grant", http.StatusNotFound, 78},
+		{"the route is absent", grant, "no such route", http.StatusNotFound, 1},
+		{"a provider failed", grant, "no such grant", http.StatusBadGateway, 1},
+		{"the request names no predecessor", "", "no such grant", http.StatusNotFound, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && r.URL.Path == "/v1/settings" {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/requests" {
+					t.Errorf("unexpected broker call %s %s", r.Method, r.URL.Path)
+				}
+				w.WriteHeader(row.status)
+				_ = json.NewEncoder(w).Encode(map[string]string{"code": "NOT_FOUND", "error": row.message})
+			}))
+			t.Cleanup(broker.Close)
+			args := []string{"request", "TEST_SECRET", "--reason", "renew write access", "--ttl", "2m", "--json"}
+			if row.replaces != "" {
+				args = append(args, "--replaces", row.replaces)
+			}
+			stdout, stderr, exit := runAgentSecrets(t, binary, broker.URL, newKeyDir(t), nil, args...)
+			if exit != row.want || stdout != "" || !strings.Contains(stderr, row.message) {
+				t.Errorf("exit %d, stdout %q, stderr %q; want exit %d and the refusal", exit, stdout, stderr, row.want)
+			}
+		})
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestRequestAndStatusNameWhomAPendingRequestWaitsOn(t *testing.T) {
 	t.Parallel()

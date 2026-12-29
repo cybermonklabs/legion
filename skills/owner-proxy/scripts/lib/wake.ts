@@ -23,6 +23,7 @@ import { asObject } from "./json.ts";
 import { judgeDirectory } from "./judge-runtime.ts";
 import { openLedger } from "./ledger.ts";
 import { readGrantProjectRepositories, stopForConfigError } from "./lifecycle.ts";
+import { requireCurrentLedger } from "./lifecycle-location.ts";
 import { runWake, type WakeRuntime, type WakeScope } from "./wake-engine.ts";
 import { DISPATCH_KINDS } from "./wake-events.ts";
 import { refreshWriteGrants } from "./wake-grants.ts";
@@ -103,7 +104,7 @@ export async function wakeCommand(args: string[], configPath?: string) {
     await stopForConfigError(configPath, error);
     return { stopped: true, error: error.message };
   }
-  const ledger = openLedger(config.ledger);
+  const ledger = openLedger(requireCurrentLedger(config));
   let records = await ledger.readDays();
   const now = new Date();
   const session =

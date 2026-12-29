@@ -108,6 +108,9 @@ export async function requestGrant(
   ];
   if (replaces) command.push("--replaces", replaces);
   const result = await run(command);
+  if (replaces && result.code === 78 && !result.timedOut) {
+    return requestGrant(config, secret, permissions, run);
+  }
   let receipt: BrokerReceipt | undefined;
   if (result.code === 0 || result.code === 75 || result.code === 77) {
     try {

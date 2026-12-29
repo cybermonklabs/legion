@@ -5,10 +5,11 @@ import { newEntry } from "./entry.ts";
 import { field, stringField } from "./json.ts";
 import { prepareJudgeInputs, readJudgeArgument } from "./judge-files.ts";
 import { FIRST_PROMPT, type JudgeModelSession, judgeModel, parseVerdict } from "./judge-model.ts";
-import { judgeDirectory, loadJudgeJob } from "./judge-runtime.ts";
+import { judgeDirectory, withJudgeLedger } from "./judge-runtime.ts";
 import { type JudgeVerdict, judgeInStages, REVISION_PROMPT } from "./judge-stages.ts";
 import {
   JUDGE_TIMEOUT_MS,
+  type JudgeJob,
   judgeDue,
   judgeFields,
   matchesWork,
@@ -17,9 +18,8 @@ import {
 import { LedgerConflictError, openLedger } from "./ledger.ts";
 import { appendVerdict } from "./record.ts";
 
-async function runJudge(session: string) {
-  const job = await loadJudgeJob(session);
-  const { work } = job;
+async function runJudge(job: JudgeJob) {
+  const { session, work } = job;
   const ledger = openLedger(job.ledger);
   const directory = judgeDirectory(session);
   const fields = judgeFields(job);
@@ -206,7 +206,7 @@ if (import.meta.main) {
   try {
     const session = Bun.argv[2];
     if (!session) throw new Error("The judgement process needs its session id");
-    await runJudge(session);
+    await withJudgeLedger(session, runJudge);
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;

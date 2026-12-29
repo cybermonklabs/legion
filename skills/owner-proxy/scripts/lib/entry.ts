@@ -52,6 +52,7 @@ const itemTypes = [
 const proxyTypes = [
   "start",
   "stop",
+  "ledger_switch",
   "cursor",
   "wake",
   "report",

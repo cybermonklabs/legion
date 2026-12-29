@@ -6,6 +6,7 @@ import { describeDispatchItem } from "./judge-packet.ts";
 import { resumeJudge, startJudge } from "./judge-runtime.ts";
 import { matchesWork, readWork } from "./judge-work.ts";
 import { openLedger } from "./ledger.ts";
+import { requireCurrentLedger } from "./lifecycle-location.ts";
 
 export { resumeJudge, startJudge } from "./judge-runtime.ts";
 
@@ -39,6 +40,7 @@ export async function judgeCommand<WorkItem>(
   }
   const config = loadConfig(configPath);
   if (values["work-json"] === "-") {
+    const ref = requireCurrentLedger(config);
     const raw: unknown = JSON.parse(await Bun.stdin.text());
     const kind = field(raw, "kind");
     const registeredJudge = typeof kind === "string" ? deps.registeredJudge?.(kind) : undefined;
@@ -47,7 +49,7 @@ export async function judgeCommand<WorkItem>(
     const prepare = () =>
       deps.preparePackets?.(raw as WorkItem, config) ?? Promise.resolve(undefined);
     if (field(raw, "reason") === "resume") {
-      const latest = (await openLedger(config.ledger).readDays()).findLast((entry) =>
+      const latest = (await openLedger(ref).readDays()).findLast((entry) =>
         matchesWork(entry, work)
       );
       if (

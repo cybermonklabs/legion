@@ -8,6 +8,12 @@ import { newEntry, type ProxyEntry } from "./entry.ts";
 import { prepareJudgePacket } from "./judge-files.ts";
 import { type JudgeJob, judgeFields, matchesWork, readWork, stopIsCurrent } from "./judge-work.ts";
 import { LedgerConflictError, openLedger } from "./ledger.ts";
+import {
+  ledgerRef,
+  readLedgerLocation,
+  requireCurrentLedger,
+  withLedgerLocationLock,
+} from "./lifecycle-location.ts";
 
 export interface RunningJudge {
   session: string;
@@ -39,6 +45,14 @@ export async function loadJudgeJob(session: string): Promise<JudgeJob> {
   return { ...job, work: readWork(job.work) };
 }
 
+export async function withJudgeLedger(session: string, run: (job: JudgeJob) => Promise<void>) {
+  const job = await loadJudgeJob(session);
+  await withLedgerLocationLock(job.configPath, false, () => {
+    if (!job.standalone) job.ledger = readLedgerLocation(job.configPath) ?? job.ledger;
+    return run(job);
+  });
+}
+
 function launch(session: string, background = true): RunningJudge {
   const child = Bun.spawn(
     [
@@ -66,13 +80,15 @@ export async function startJudge(
   preparePackets?: PreparePackets
 ): Promise<RunningJudge> {
   const work = readWork(input);
+  const standalone = work.entry_id === null;
   if (
     (work.kind === "approvals" || work.kind === "questions") &&
     work.project !== dispatchAskTarget(work.item).project
   ) {
     throw new Error("The work project does not match the ask reference");
   }
-  const ledger = openLedger(config.ledger);
+  const ref = standalone ? ledgerRef(config.ledger) : requireCurrentLedger(config);
+  const ledger = openLedger(ref);
   const records = await ledger.readDays();
   const history = records.filter((entry) => matchesWork(entry, work));
   const latest = history.at(-1);
@@ -91,7 +107,6 @@ export async function startJudge(
   ) {
     throw new LedgerConflictError(`The work item is no longer current: ${work.item}`);
   }
-  const standalone = work.entry_id === null;
   const packetDir = work.packetDir ?? (await preparePackets?.());
   const job: JudgeJob = {
     work: {
@@ -103,7 +118,7 @@ export async function startJudge(
     configPath: config.path,
     checkout: process.cwd(),
     standalone,
-    ledger: config.ledger.startsWith("dispatch://") ? config.ledger : resolve(config.ledger),
+    ledger: ref,
     started: new Date().toISOString(),
   };
   await prepareJudgePacket(job, config.owner.email, judgeDirectory(job.session));
@@ -156,14 +171,18 @@ export async function resumeJudge(
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     const current = config ?? loadConfig();
-    const claim = (await openLedger(current.ledger).readDays()).findLast(
+    const claim = (await openLedger(requireCurrentLedger(current)).readDays()).findLast(
       (entry) =>
         ["judging", "verdict_before"].includes(entry.type) && entry.judge_session === session
     );
     if (!claim) throw new Error(`No judgement is recorded for session ${session}`);
     job = restoredJob(session, current, claim);
   }
-  const records = await openLedger(job.ledger).readDays();
+  const current = loadConfig(job.configPath);
+  const ref = job.standalone ? job.ledger : requireCurrentLedger(current);
+  let save = job.ledger !== ref;
+  job.ledger = ref;
+  const records = await openLedger(ref).readDays();
   const latest = records.findLast((entry) => matchesWork(entry, job.work));
   if (
     !latest ||
@@ -172,7 +191,6 @@ export async function resumeJudge(
   ) {
     throw new LedgerConflictError(`Session ${session} does not hold the current judgement claim`);
   }
-  const current = loadConfig(job.configPath);
   if (
     !stopIsCurrent(records) &&
     effectiveMode(current, records, job.work.kind, job.work.project) !== "off"
@@ -185,10 +203,11 @@ export async function resumeJudge(
     ) {
       job.work.packetDir = await preparePackets?.();
       await prepareJudgePacket(job, current.owner.email, judgeDirectory(session));
-      await storeJob(job);
+      save = true;
     }
   } else if (!job.work.packetDir) {
-    await storeJob(job);
+    save = true;
   }
+  if (save) await storeJob(job);
   return launch(session);
 }

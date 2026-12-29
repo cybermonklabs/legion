@@ -821,6 +821,11 @@ func cmdRequest(args []string, stdout, stderr io.Writer) int {
 	result, raw, err := c.createRequest(ctx, signer, names, *reason, ttl, requestSessionID(), nil, *replaces)
 	if err != nil {
 		refuse(stderr, "agent-secrets request", c.source(ctx), err)
+		var failure *apiError
+		if *replaces != "" && errors.As(err, &failure) && failure.Status == http.StatusNotFound &&
+			failure.Code == "NOT_FOUND" && failure.said != nil && *failure.said == "no such grant" {
+			return exitGrantMissing
+		}
 		return 1
 	}
 	if err := grantedLifetime(ctx, c, signer, result, ttl); err != nil {
