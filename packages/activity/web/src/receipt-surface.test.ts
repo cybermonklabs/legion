@@ -83,3 +83,24 @@ test("stalled history says why while current surface data keeps its published da
   expect(markup).not.toContain("earlier days are loading");
   expect(markup).not.toContain("This page's data is from");
 });
+
+test("an unchecked event source is named before the reader opens the coverage details", () => {
+  const value = receiptSchema.parse({
+    ...receipt(),
+    coverage: [
+      ...receipt().coverage,
+      {
+        source: "events.ci_jobs",
+        host: null,
+        through: null,
+        state: "unknown",
+        detail: "Replica status unavailable. Results may be incomplete.",
+      },
+    ],
+  });
+  const summary = html(value).split("</summary>")[0];
+  expect(summary).toContain("events.ci_jobs");
+  expect(summary).toContain("Replica status unavailable. Results may be incomplete.");
+  expect(summary).toContain("Data published");
+  expect(html(receipt()).split("</summary>")[0]).not.toContain("Replica status unavailable");
+});

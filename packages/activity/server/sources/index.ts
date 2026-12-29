@@ -1,19 +1,31 @@
 import { z } from "zod";
-import { issueKeySchema, projectKeySchema } from "../../shared/contract";
-import { parseLegacyExperimentConfig, readExperimentMemberships } from "./experiments";
-import { queries } from "./queries";
+import {
+  issueKeySchema,
+  observationUtcCoverageSource,
+  projectKeySchema,
+} from "../../shared/contract";
+import { cutGuard, type OpenLoadWait, openLoadWait, refuseCut } from "./cut-guard";
+import {
+  experimentSourceDefinition,
+  parseLegacyExperimentConfig,
+  readExperimentMemberships,
+} from "./experiments";
+import { queries, revisionFloorRuns } from "./queries";
 import {
   createReader,
   defaultExecutionSeconds,
   isRecoveryReadFailure,
   type Params,
+  partsWithinFieldLimit,
   StoreResponseError,
   UnreadIssuesError,
   UnreadSessionsError,
+  visibleSince,
   wait,
 } from "./store";
 import type {
   CoverageRecord,
+  LinkCoverage,
   ReadCut,
   RecoverableWorkCut,
   RecoveryReadOperation,
@@ -34,18 +46,18 @@ const session = z.object({ host: key, sessionId: key });
 const issue = z
   .object({
     key: issueKeySchema,
-    project: projectKeySchema.nullable(),
+    project: projectKeySchema,
     title: nullableText,
     status: nullableText,
     ancestors: z.array(key),
     hasSnapshot: z.boolean(),
+    newestEvent: key,
+    snapshotEvent: text,
   })
-  .transform(({ key, project, title, status, ancestors, hasSnapshot }) => ({
-    key,
-    project: project ?? key.slice(0, key.lastIndexOf("-")),
-    title,
-    status,
+  .transform(({ ancestors, hasSnapshot, newestEvent, snapshotEvent, ...row }) => ({
+    ...row,
     ancestors: hasSnapshot ? ancestors : null,
+    order: { newest: newestEvent, snapshot: hasSnapshot ? snapshotEvent : null },
   }));
 const membership = session
   .extend({
@@ -56,14 +68,24 @@ const membership = session
     endedAt: nullableInteger,
     evidence: z.array(z.enum(["title", "folder", "parent", "claim", "other"])).min(1),
     claimPeriods: z.array(z.tuple([integer, nullableInteger])).optional(),
+    claimFrom: integer,
+    claimTo: nullableInteger,
+    transcriptTo: nullableInteger.optional(),
+    sessionRowState: z.enum(["approximate", "replaced", "rowless", "loading"]).nullish(),
   })
-  .transform(({ claimPeriods, ...row }) => ({
+  .transform(({ claimPeriods, claimFrom, claimTo, sessionRowState, ...row }) => ({
     ...row,
+    ...(sessionRowState && { sessionRowState }),
     claimPeriods: (claimPeriods ?? []).map(([from, to]) => ({ from, to })),
+    claimSpan: { from: claimFrom, to: claimTo },
   }));
+const claim = z.object({ issueKey: key, sessionId: text, at: integer });
+const visibleProject = z.object({ project: projectKeySchema, issueKey: issueKeySchema });
 const columnCount = z.object({ n: integer });
 const activity = session.extend({ at: integer, count: integer.refine((n) => n > 0) });
 const revisionId = text.regex(/^\d+$/);
+const runFloor = z.object({ run: revisionId.nullable() });
+const revisionChange = session.extend({ revision: revisionId.nullable() });
 const interval = session
   .extend({
     from: integer,
@@ -82,7 +104,18 @@ const recoverableInterval = interval.refine(
   (row) => row.completeThrough !== undefined && row.to <= row.completeThrough
 );
 const intervalSize = session.extend({ intervals: integer.refine((value) => value >= 0) });
-const span = session.extend({ from: integer, to: integer }).refine((row) => row.from < row.to);
+const rowState = z.enum(["exact", "approximate", "replaced", "rowless"]);
+const span = z.union([
+  session
+    .extend({ from: integer, to: integer, state: rowState.extract(["exact", "approximate"]) })
+    .refine((row) => row.from < row.to),
+  session.extend({
+    from: z.null(),
+    to: z.null(),
+    state: rowState.exclude(["exact"]),
+  }),
+]);
+const visible = session.extend({ state: rowState });
 const flag = z.union([z.literal(0), z.literal(1)]).transform((value) => value === 1);
 const revision = session.extend({ revision: revisionId, certified: flag, refused: flag });
 const recoveryProof = session.extend({ revision: revisionId, completeThrough: integer });
@@ -113,8 +146,6 @@ const hostCoverage = z.object({
   heldSince: nullableInteger,
   aboveCut: integer,
   invalidations: integer,
-  unverifiedIssueLinks: integer,
-  hostlessIssueLinks: integer.optional(),
 });
 
 export const transcriptCoverageDetails = {
@@ -164,6 +195,14 @@ function parameters(cut: ReadCut): CutParameters {
 }
 
 type SessionBatch = CutParameters & { hosts: string[]; sessions: string[] };
+
+function since(cut: ReadCut, observedAt: number) {
+  const { previous, previousTo } = cut;
+  if (previous === null || previousTo === undefined) return { previous: 0, previousTo: 0 };
+  if (!Number.isSafeInteger(previous) || !Number.isSafeInteger(previousTo) || previous > observedAt)
+    throw new RangeError("Use valid source checkpoints in observation order.");
+  return { previous: visibleSince(previous), previousTo };
+}
 
 const recoveryPacketKeys = 16;
 const recoveryPacketIntervals = 250_000;
@@ -311,8 +350,8 @@ export class TranscriptObservationError extends Error {
 
 /**
  * Member sessions in one part of the read of every member's classifier revisions. The part names
- * only its first and last member key, so its size costs no request length: 32,768 sessions take
- * about 6 s on the real store, far below its 30 s limit, where a list of 2,048 took about 3 s.
+ * only its first and last member key, so a larger part does not lengthen the request. Each part
+ * still has to finish within the store's execution limit, which defaults to 30 seconds.
  */
 export const revisionRangeSessions = 32_768;
 /**
@@ -323,14 +362,11 @@ export const revisionPartSessions = 2_048;
 /** The waits before a smallest part that the store stopped (time or memory limit) is tried again. */
 export const revisionRetryDelaysMs: readonly number[] = [2_000, 5_000];
 /**
- * Issue keys in one part of the stage visits read. The store's view builds every visit of an
- * issue, with its checks, before the window filter, so its memory grows with the issues in the
- * part and not with the window. Measured on 25 Dec against the store, on a project of 1,966
- * issues: 32 issues read in 1.2 s with a peak of 499 MB of the store's 1.40 GiB, while 64 of
- * the same issues were refused at 1.48 GiB, as were 128, 200, 256 and the whole project.
- * Reading the project in parts of 32, halving the parts the store stops, takes 120 reads of
- * which 36 are refused; parts of 16 take 171 reads and 31 refusals, parts of 64 take 97 and
- * 40. All three return the same marks.
+ * Issue keys in one part of the stage visits read. The store's view builds every visit of each
+ * issue with its checks before applying the window filter. Bounding the issue list limits that
+ * work per query, and halving a part stopped for time or memory reduces it further. The halves
+ * cover the same issues without overlap, so together they return the same marks as a successful
+ * read of the original part.
  */
 export const stagePartIssues = 32;
 /**
@@ -340,18 +376,30 @@ export const stagePartIssues = 32;
  */
 export const droppedMembershipLimit = 1_000;
 
+/**
+ * The store's source readers. The points read (`activity`) is one logical read over all its parts
+ * at one cut: a host the cut guard does not prove fails it whole; the sessions a batch the cut did
+ * not commit can have changed come after every point, in `SessionCoverageError`, and the caller
+ * decides what of them it keeps. When the guard finds only open loads, the read waits for them to
+ * commit as `openLoadWait` says (`null`: refuse at once).
+ */
 export function createSources(
   env: NodeJS.ProcessEnv = process.env,
   read = createReader(env),
-  { revisionRetryDelays = revisionRetryDelaysMs }: { revisionRetryDelays?: readonly number[] } = {}
+  {
+    revisionRetryDelays = revisionRetryDelaysMs,
+    openLoadWait: loadWait = openLoadWait,
+  }: { revisionRetryDelays?: readonly number[]; openLoadWait?: OpenLoadWait | null } = {}
 ): Sources {
   const legacy = parseLegacyExperimentConfig(env);
   const decodeInterval = decoder("interval", interval);
   const decodeRecoverable = decoder("recoverable interval", recoverableInterval);
   const decodeIntervalSize = decoder("interval size", intervalSize);
-  // The membership rows of the last read that the schema refused, for the issue-link coverage. A
-  // refresh reads the memberships before the coverage, so the coverage names this read's count.
-  let droppedMemberships = 0;
+  // The account of the window's links that the last membership read gave, when it read them all:
+  // the links it rejected (an invalid issue key, no host, a row the schema refuses) by cause, with
+  // the hosts of every link. Before such a read, and after a read of named sessions, there is none,
+  // and a coverage the writer gives no account says the window's links are unknown.
+  let lastLinks: LinkCoverage | undefined;
 
   async function* batches(cut: ReadCut, signal: AbortSignal, keyLimit = 2048) {
     const params = parameters(cut);
@@ -517,11 +565,54 @@ export function createSources(
   }
 
   return {
+    ...(read.proveReplica === undefined ? {} : { proveReplica: read.proveReplica }),
     experimentHosts: { modern: "linux-experiments", legacy: legacy?.host ?? null },
-    issues(cut, signal) {
-      return read(queries.issues, parameters(cut), decoder("issue", issue), signal);
+    experimentDefinition: experimentSourceDefinition(legacy),
+    async visibleProjects(kept, signal) {
+      const decode = decoder("visible project", visibleProject);
+      const visible = await Array.fromAsync(
+        read(
+          queries.visibleProjects,
+          {
+            keptProjects: kept.map(({ project }) => project),
+            keptIssues: kept.map(({ issueKey }) => issueKey),
+          },
+          decode,
+          signal
+        )
+      );
+      const found = new Set(visible.map(({ project }) => project));
+      const projects = kept.map(({ project }) => project).filter((project) => !found.has(project));
+      if (projects.length === 0) return visible;
+      const replacements = await Array.fromAsync(
+        read(queries.visibleProjectWitnesses, { projects }, decode, signal)
+      );
+      return [...visible, ...replacements].sort((left, right) =>
+        left.project.localeCompare(right.project)
+      );
     },
-    async *memberships(cut, signal) {
+    issues(cut, signal) {
+      const params = parameters(cut);
+      return read(
+        queries.issues,
+        { ...params, ...since(cut, params.observedAt) },
+        decoder("issue", issue),
+        signal
+      );
+    },
+    claims(cut, signal) {
+      const params = parameters(cut);
+      return read(
+        queries.claims,
+        { ...params, ...since(cut, params.observedAt) },
+        decoder("claim", claim),
+        signal
+      );
+    },
+    async *memberships(cut, signal, onRejected) {
+      const named = cut.sessions !== undefined;
+      lastLinks = undefined;
+      if (cut.sessions?.length === 0) return;
       // A later store version adds `claim_periods`; read it once it is there.
       let found = 0;
       for await (const { n } of read(
@@ -537,36 +628,89 @@ export function createSources(
       // and the generation keeps its last whole state.
       let dropped = 0;
       let firstField = "";
-      droppedMemberships = 0;
-      for await (const row of read(
-        found > 0 ? queries.membersWithClaimPeriods : queries.members,
-        parameters(cut),
-        skippable(membership, (field) => {
-          dropped += 1;
-          droppedMemberships = dropped;
-          if (dropped === 1) firstField = field;
-          if (dropped > droppedMembershipLimit) {
-            // The case that matters most keeps the same signal as the small one.
-            console.error(
-              `Activity dropped ${dropped} membership rows it could not read; the first failed at ${firstField}.`
-            );
-            throw new Error("The activity store returned an invalid membership row.");
-          }
-        }),
-        signal
-      ))
-        if (row !== undefined) yield row;
+      const links = { invalidKey: 0, noHost: 0, unreadable: 0, hosts: new Set<string>() };
+      const decode = skippable(membership, (field) => {
+        dropped += 1;
+        if (dropped === 1) firstField = field;
+        if (dropped > droppedMembershipLimit) {
+          // The case that matters most keeps the same signal as the small one.
+          console.error(
+            `Activity dropped ${dropped} membership rows it could not read; the first failed at ${firstField}.`
+          );
+          throw new Error("The activity store returned an invalid membership row.");
+        }
+      });
+      const linkOf = (raw: unknown) => {
+        const fields = (raw ?? {}) as Record<string, unknown>;
+        const invalidKey = !issueKeySchema.safeParse(fields.issueKey).success;
+        const noHost = fields.host === "";
+        const row = invalidKey || noHost ? undefined : decode(raw);
+        const unreadable = !invalidKey && !noHost && row === undefined;
+        if (typeof fields.host === "string" && !noHost) links.hosts.add(fields.host);
+        if (invalidKey) links.invalidKey += 1;
+        if (noHost) links.noHost += 1;
+        if (unreadable) links.unreadable += 1;
+        if (row === undefined) {
+          const time = (value: unknown) => nullableInteger.safeParse(value ?? null).data ?? null;
+          onRejected?.({
+            issueKey: String(fields.issueKey ?? ""),
+            host: String(fields.host ?? ""),
+            sessionId: String(fields.sessionId ?? ""),
+            invalidKey,
+            noHost,
+            unreadable,
+            startedAt: time(fields.startedAt),
+            endedAt: time(fields.endedAt),
+            ...(named ? { transcriptTo: time(fields.transcriptTo) } : {}),
+          });
+        }
+        return row;
+      };
+      const params = parameters(cut);
+      const reads: [string, Params][] = cut.sessions
+        ? Array.from(
+            partsWithinFieldLimit(cut.sessions, ({ host, sessionId }) => [host, sessionId]),
+            (part) => [
+              found > 0 ? queries.namedMembersWithClaimPeriods : queries.namedMembers,
+              {
+                ...params,
+                hosts: part.map((row) => row.host),
+                sessions: part.map((row) => row.sessionId),
+              },
+            ]
+          )
+        : [[found > 0 ? queries.membersWithClaimPeriods : queries.members, params]];
+      for (const [sql, partParams] of reads)
+        for await (const row of read(sql, partParams, linkOf, signal))
+          if (row !== undefined) yield row;
       if (dropped > 0)
         console.error(
           `Activity dropped ${dropped} membership rows it could not read; the first failed at ${firstField}.`
         );
+      if (!named) lastLinks = { ...links, hosts: [...links.hosts] };
     },
-    experiments(cut, signal) {
-      return readExperimentMemberships(read, cut, legacy, signal);
+    experiments(cut, signal, onSessionRow) {
+      return readExperimentMemberships(read, cut, legacy, signal, onSessionRow);
     },
     async *markers(cut, signal) {
       const decode = decoder("marker", marker);
-      yield* read(queries.markers, parameters(cut), decode, signal);
+      const params = parameters(cut);
+      const changes = since(cut, params.observedAt);
+      const includePulls = cut.includePullMarks !== false;
+      if (changes.previous > 0)
+        yield* read(
+          includePulls ? queries.changedMarkers : queries.changedDispatchMarkers,
+          { ...params, ...changes },
+          decode,
+          signal
+        );
+      else
+        yield* read(
+          includePulls ? queries.markers : queries.dispatchMarkers,
+          params,
+          decode,
+          signal
+        );
       if (cut.sessions === undefined) {
         yield* read(queries.allCompactions, parameters(cut), decode, signal);
       } else {
@@ -578,13 +722,10 @@ export function createSources(
       const decode = decoder("marker", marker);
       const params = { ...parameters(cut), project };
       const keys = params.issueKeys;
-      // One read of a whole project passes the store's per-query memory limit, so the writer
-      // gives the project's issue keys and they are read in parts. A part the store stops
-      // (time or memory limit) is halved, because the cost is the issues in it; each half is
-      // disjoint, and a part yields nothing before it is whole, so a half repeats no row.
+      // Each part is buffered before it yields any rows, so halving a failed part repeats none.
       // One issue the store still refuses for memory is too big for the limit, and waiting
-      // does not change that: all 7 such issues of 25 Dec failed every one of 3 tries, 1.5 s
-      // apart on average. A part the store stopped at its time limit is tried twice more.
+      // does not change that, so the read does not try it again. A one-issue part the store
+      // stopped at its time limit is tried twice more.
       // The issues of the parts that stay unread are named after the last part.
       // Without keys the query reads the whole project, which the store refuses past its memory
       // limit; with an empty list a caller would ask for that read while meaning the opposite.
@@ -635,18 +776,12 @@ export function createSources(
       const params = parameters(cut);
       if (cut.previous === null)
         return read(queries.sessionKeys, params, decoder("session key", session), signal);
-      const previousTo = cut.previousTo ?? cut.to;
-      if (
-        !Number.isSafeInteger(cut.previous) ||
-        cut.previous > params.observedAt ||
-        !Number.isSafeInteger(previousTo)
-      ) {
+      if (!Number.isSafeInteger(cut.previous) || cut.previous > params.observedAt)
         throw new RangeError("Use valid source checkpoints in observation order.");
-      }
       return read(
         queries.changes,
-        { ...params, previous: cut.previous, previousTo },
-        decoder("changed session", session),
+        { previous: visibleSince(cut.previous) },
+        decoder("changed session", session.extend({ host: text })),
         signal
       );
     },
@@ -663,12 +798,12 @@ export function createSources(
         yield* read(
           queries.workReplacements,
           {
-            previous,
+            previous: visibleSince(previous),
             observedAt: params.observedAt,
             hosts: batch.map(({ host }) => host),
             sessions: batch.map(({ sessionId }) => sessionId),
             completeThrough: batch.map(({ completeThrough }) => completeThrough),
-            since: batch.map(({ since }) => since ?? previous),
+            since: batch.map(({ since }) => visibleSince(since ?? previous)),
           },
           decode,
           signal
@@ -751,10 +886,71 @@ export function createSources(
       }
       if (unread.length > 0) throw new UnreadSessionsError(unread, lastCode);
     },
+    async revisionChanges(cut, since, signal) {
+      const { previous } = cut;
+      const { observedAt } = parameters(cut);
+      if (
+        previous === null ||
+        !Number.isSafeInteger(previous) ||
+        previous > observedAt ||
+        !revisionId.safeParse(since).success
+      )
+        throw new RangeError("Use valid source checkpoints in observation order.");
+      const bound = { previous: visibleSince(previous) };
+      const only = async <Row>(name: string, rows: AsyncIterable<Row>) => {
+        const [row, ...more] = await Array.fromAsync(rows);
+        if (row === undefined || more.length > 0)
+          throw new Error(
+            `The activity store answered the classifier ${name} read without exactly one row.`
+          );
+        return row;
+      };
+      const { n } = await only(
+        "epoch",
+        read(queries.epochChanges, bound, decoder("epoch count", columnCount), signal)
+      );
+      if (n > 0) return null;
+      const newest = BigInt(since);
+      const lowest = newest > revisionFloorRuns ? newest - revisionFloorRuns : 0n;
+      const { run } = await only(
+        "run",
+        read(
+          queries.revisionRunFloor,
+          { ...bound, since, lowest: String(lowest) },
+          decoder("run floor", runFloor),
+          signal
+        )
+      );
+      if (run === null) return null;
+      const changes = await Array.fromAsync(
+        read(
+          queries.revisionChanges,
+          { ...bound, run },
+          decoder("classifier change", revisionChange),
+          signal
+        )
+      );
+      return changes.map(({ revision, ...key }) =>
+        revision === null ? key : { ...key, revision }
+      );
+    },
     async *activity(cut, signal) {
       const decode = decoder("activity", activity);
-      for await (const params of batches(cut, signal))
+      const guard = cutGuard(read, {
+        observedAt: parameters(cut).observedAt,
+        depends: { messages: true, toolCalls: true },
+        ...(loadWait === null ? {} : { wait: loadWait }),
+      });
+      for await (const params of batches(cut, signal)) {
+        refuseCut(
+          await guard.before(
+            params.hosts.map((host, i) => ({ host, sessionId: params.sessions[i] ?? "" })),
+            signal
+          )
+        );
         yield* read(queries.activity, params, decode, signal);
+      }
+      refuseCut(await guard.after(signal));
     },
     async *intervals(cut, signal) {
       for await (const params of batches(cut, signal))
@@ -796,35 +992,45 @@ export function createSources(
     previousIntervals(cut, revisions, signal) {
       return historicalIntervals({ ...cut, sessions: revisions }, signal, true);
     },
-    async *transcriptSpans(cut, signal) {
+    async *transcriptSpans(cut, signal, onSessionRow) {
       const decode = decoder("transcript span", span);
-      if (cut.sessions === undefined) {
-        yield* read(queries.allTranscriptSpans, parameters(cut), decode, signal);
-      } else {
-        for await (const params of batches(cut, signal))
-          yield* read(queries.transcriptSpans, params, decode, signal);
+      async function* spans(sql: string, params: Params) {
+        for await (const row of read(sql, params, decode, signal)) {
+          const { host, sessionId } = row;
+          if (row.state !== "exact") onSessionRow?.({ host, sessionId, state: row.state });
+          if (row.from !== null) yield { host, sessionId, from: row.from, to: row.to };
+        }
       }
+      if (cut.sessions === undefined) yield* spans(queries.allTranscriptSpans, parameters(cut));
+      else
+        for await (const params of batches(cut, signal))
+          yield* spans(queries.transcriptSpans, params);
     },
-    async *visibleSessions(cut, signal) {
+    async *visibleSessions(cut, signal, onSessionRow) {
       if (cut.sessions === undefined)
         throw new RangeError("Name the sessions whose visibility to read.");
-      const decode = decoder("visible session", session);
+      const decode = decoder("visible session", visible);
       for await (const params of batches(cut, signal))
-        yield* read(queries.visibleSessions, params, decode, signal);
+        for await (const { state, ...key } of read(
+          queries.visibleSessions,
+          params,
+          decode,
+          signal
+        )) {
+          if (state !== "exact") onSessionRow?.({ ...key, state });
+          if (state === "exact" || state === "approximate") yield key;
+        }
     },
-    async coverage(cut, signal) {
+    async coverage(cut, signal, given) {
+      const links = given ?? lastLinks;
       const result: CoverageRecord[] = [];
       const params = parameters(cut);
-      let unverifiedIssueLinks = 0;
-      let hostlessIssueLinks = 0;
       for await (const row of read(
         queries.coverage,
-        params,
+        { ...params, linkHosts: [...(links?.hosts ?? [])].sort() },
         decoder("coverage", hostCoverage),
         signal
       )) {
-        unverifiedIssueLinks += row.unverifiedIssueLinks;
-        hostlessIssueLinks += row.hostlessIssueLinks ?? 0;
         if (!row.host) continue;
         const transcriptThrough = row.heldSince === null ? (row.loaded ?? undefined) : undefined;
         result.push({
@@ -893,16 +1099,34 @@ export function createSources(
             detail: "No host coverage records.",
           });
       }
+      const { clockBoundMs, observedAt } = cut;
+      if (
+        observedAt !== undefined &&
+        typeof clockBoundMs === "number" &&
+        Number.isFinite(clockBoundMs) &&
+        clockBoundMs >= 0
+      )
+        result.push({
+          source: observationUtcCoverageSource,
+          host: null,
+          through: observedAt,
+          state: "complete",
+          detail: `The observation clock is within ${clockBoundMs} ms of UTC.`,
+        });
       const detail = `Generation observation: ${new Date(params.observedAt).toISOString()}. The source does not publish a completeness watermark.`;
       for (const source of ["dispatch", "memberships", "stage_visits", "pull_requests"]) {
         result.push({ source, host: null, through: null, state: "unknown", detail });
       }
+      const rejected =
+        links === undefined
+          ? "No membership read gave this read the window's links, so the rejected membership rows and the hosts of links without a transcript load are unknown."
+          : `Rejected membership rows with invalid issue keys: ${links.invalidKey}. Rejected membership rows without a transcript host: ${links.noHost}. Membership rows this version could not read: ${links.unreadable}.`;
       result.push({
         source: "issue links",
         host: null,
         through: null,
         state: "unknown",
-        detail: `Rejected membership rows with invalid issue keys: ${unverifiedIssueLinks}. Rejected membership rows without a transcript host: ${hostlessIssueLinks}. Membership rows this version could not read: ${droppedMemberships}. Claim-linked session coverage depends on the store (Dispatch INFRA-979, row 32).`,
+        detail: `${rejected} Claim-linked session coverage depends on the store.`,
       });
       return result;
     },

@@ -4,7 +4,13 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { BoundFunctions, queries } from "@testing-library/react";
 import type { Coverage, Receipt, Selection } from "../../../../shared/contract";
 import type { SessionSkills, SkillRead } from "../../../../shared/skills";
-import type { IssueRow, RoleRow, SessionRow } from "../../../../shared/timeline";
+import type {
+  IssueRow,
+  Markers,
+  RoleRow,
+  SessionRow,
+  Transcript,
+} from "../../../../shared/timeline";
 import { registerDom } from "../../../test/dom";
 import type { Target } from "./inspector";
 
@@ -26,6 +32,24 @@ const receipt: Receipt = {
   coverage: [{ source: "read model", host: null, through: null, state: "unknown", detail: null }],
   refreshError: null,
 };
+const replicaNotice = "Replica status unavailable. Results may be incomplete.";
+
+function receiptWithReplicaNotices(...sources: string[]): Receipt {
+  return {
+    ...receipt,
+    coverage: [
+      ...receipt.coverage,
+      ...sources.map((source) => ({
+        source,
+        host: null,
+        through: null,
+        state: "unknown" as const,
+        detail: replicaNotice,
+      })),
+    ],
+  };
+}
+
 const issue: IssueRow = {
   key: "DEMO-5",
   title: "Fix the parser",
@@ -72,13 +96,33 @@ const completeTranscript: Coverage = {
 function renderInspector(
   target: Target,
   ask: (selection: Selection, question?: string) => void,
-  client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } })
+  {
+    pages = [{ receipt, entries: { rows: [], next: null } }],
+    markerPages,
+    client = new QueryClient({
+      defaultOptions: { queries: { staleTime: Infinity, retry: false } },
+    }),
+  }: { pages?: Transcript[]; markerPages?: Markers[]; client?: QueryClient } = {}
 ) {
   if (target.kind === "session")
     client.setQueryData(transcriptPages(target, selection, receipt).queryKey, {
-      pages: [{ receipt, entries: { rows: [], next: null } }],
-      pageParams: [undefined],
+      pages,
+      pageParams: pages.map((_, index) => {
+        const previous = pages[index - 1];
+        return previous?.entries.next
+          ? { cursor: previous.entries.next, generation: previous.receipt.generation }
+          : null;
+      }),
     });
+  if (markerPages)
+    client.setQueryData(
+      [
+        "/api/timeline/markers",
+        selection,
+        { issue: issue.key, generation: receipt.generation, visibilityRevision: "1" },
+      ],
+      { pages: markerPages, pageParams: [null, { cursor: "next", generation: receipt.generation }] }
+    );
   render(
     <QueryClientProvider client={client}>
       <Inspector
@@ -96,6 +140,184 @@ function renderInspector(
   );
   return within(document.body);
 }
+
+test("the Events tab withholds earlier cached markers when a later page reports lost visibility", async () => {
+  const held = "Activity cannot prove visibility for the saved marks.";
+  const checkedAgain = "The reread still cannot prove visibility for the saved marks.";
+  const heldPage = (detail: string): Markers => ({
+    receipt: {
+      ...receipt,
+      coverage: [
+        {
+          source: "issue timeline visibility",
+          host: null,
+          through: null,
+          state: "unknown",
+          code: "visibility_proof_lost",
+          detail,
+        },
+      ],
+    },
+    markers: { rows: [], next: null },
+  });
+  const fetchMock = spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url = new URL(String(input), "http://activity.test/");
+    expect(url.pathname).toBe("/api/timeline/markers");
+    expect(url.searchParams.get("generation")).toBe(receipt.generation);
+    expect(url.searchParams.has("cursor")).toBe(false);
+    return Response.json(heldPage(checkedAgain));
+  });
+  try {
+    const page = renderInspector(
+      { kind: "group", group: { kind: "issue", key: issue.key, row: issue } },
+      () => undefined,
+      {
+        markerPages: [
+          {
+            receipt,
+            markers: {
+              rows: [
+                {
+                  id: "stage-native",
+                  at: "2025-01-01T02:00:00.000Z",
+                  kind: "stage.review",
+                  label: "Saved review",
+                  href: null,
+                },
+              ],
+              next: "next",
+            },
+          },
+          heldPage(held),
+        ],
+      }
+    );
+    fireEvent.click(page.getByRole("tab", { name: "Events" }));
+    const events = within(page.getByRole("tabpanel", { name: "Events" }));
+    expect(events.queryByText("Saved review") !== null).toBe(false);
+    expect(events.queryByText("No events were recorded in this window.") !== null).toBe(false);
+    expect(events.getByText(held)).toBeDefined();
+    await events.findByText(checkedAgain);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  } finally {
+    fetchMock.mockRestore();
+  }
+});
+
+const drawerMark = {
+  id: "stage-demo",
+  at: "2025-01-01T02:00:00.000Z",
+  kind: "stage.review",
+  label: "Current project stage",
+  href: null,
+};
+const formerMark = {
+  id: "pull-example/former-7-opened",
+  at: "2025-01-01T03:00:00.000Z",
+  kind: "pull.opened",
+  label: "Former project pull",
+  href: "https://github.com/example/former/pull/7",
+};
+const drawerTarget = {
+  kind: "group",
+  group: { kind: "issue", key: issue.key, row: issue },
+} as const satisfies Target;
+
+test.each(["stale_generation", "invalid_cursor"] as const)(
+  "the Events tab responds to a refused marker page with %s",
+  async (code) => {
+    const cursors: (string | null)[] = [];
+    const next = "fixture-page-two";
+    const fetchMock = spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = new URL(String(input), "http://activity.test/");
+      expect(url.pathname).toBe("/api/timeline/markers");
+      const cursor = url.searchParams.get("cursor");
+      cursors.push(cursor);
+      if (cursors.length === 2) {
+        return Response.json(
+          { error: { code, message: "The requested page could not be served." } },
+          { status: code === "stale_generation" ? 409 : 400 }
+        );
+      }
+      return Response.json({
+        receipt,
+        markers: cursor ? { rows: [formerMark], next: null } : { rows: [drawerMark], next },
+      });
+    });
+    try {
+      const page = renderInspector(drawerTarget, () => undefined);
+      fireEvent.click(page.getByRole("tab", { name: "Events" }));
+      const events = within(page.getByRole("tabpanel", { name: "Events" }));
+      await events.findByText(drawerMark.label);
+      fireEvent.click(events.getByRole("button", { name: "Load more events" }));
+
+      if (code === "stale_generation") {
+        await events.findByRole("button", { name: "Reload timeline" });
+        expect(events.queryByText(drawerMark.label) === null).toBe(true);
+        expect(cursors).toEqual([null, next]);
+      } else {
+        const retry = await events.findByRole("button", { name: "Retry" });
+        expect(events.getByText(drawerMark.label)).toBeDefined();
+        fireEvent.click(retry);
+        await events.findByText(formerMark.label);
+        expect(events.getAllByText(drawerMark.label)).toHaveLength(1);
+        expect(events.getAllByText(formerMark.label)).toHaveLength(1);
+        expect(cursors).toEqual([null, next, next]);
+      }
+    } finally {
+      fetchMock.mockRestore();
+    }
+  }
+);
+
+test("the Events tab rereads a surviving marker after a same-generation visibility loss", async () => {
+  const cursors: (string | null)[] = [];
+  const next = "fixture-page-two";
+  const withdrawn = "Visibility for one source was withdrawn.";
+  const heldReceipt: Receipt = {
+    ...receipt,
+    coverage: [
+      ...receipt.coverage,
+      {
+        source: "issue timeline visibility",
+        host: null,
+        through: null,
+        state: "unknown",
+        code: "visibility_proof_lost",
+        detail: withdrawn,
+      },
+    ],
+  };
+  const fetchMock = spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url = new URL(String(input), "http://activity.test/");
+    expect(url.searchParams.get("generation")).toBe(receipt.generation);
+    const cursor = url.searchParams.get("cursor");
+    cursors.push(cursor);
+    if (cursors.length === 1) {
+      return Response.json({
+        receipt,
+        markers: { rows: [drawerMark, formerMark], next },
+      });
+    }
+    return Response.json({
+      receipt: heldReceipt,
+      markers: { rows: cursor ? [] : [drawerMark], next: null },
+    });
+  });
+  try {
+    const page = renderInspector(drawerTarget, () => undefined);
+    fireEvent.click(page.getByRole("tab", { name: "Events" }));
+    const events = within(page.getByRole("tabpanel", { name: "Events" }));
+    await events.findByRole("link", { name: formerMark.label });
+    fireEvent.click(events.getByRole("button", { name: "Load more events" }));
+    await events.findByText(withdrawn);
+    expect(events.queryByRole("link", { name: formerMark.label }) === null).toBe(true);
+    await events.findByText(drawerMark.label);
+    expect(cursors).toEqual([null, next, null]);
+  } finally {
+    fetchMock.mockRestore();
+  }
+});
 
 async function openInspectorPanel(page: BoundFunctions<typeof queries>, name: string) {
   const tab = page.getByRole("tab", { name });
@@ -194,7 +416,89 @@ test("Ask about this session opens the experiment selection with a host-qualifie
   ]);
 });
 
-test("the Skills tab shows one session and opens a subagent separately", () => {
+function renderTranscript(pages: Transcript[]) {
+  const page = renderInspector(
+    { kind: "session", role, session, group: { kind: "issue", key: issue.key, row: issue } },
+    () => undefined,
+    { pages }
+  );
+  fireEvent.click(page.getByRole("tab", { name: "Transcript" }));
+  return within(page.getByRole("tabpanel", { name: "Transcript" }));
+}
+
+test("a complete empty transcript says no entries were recorded", () => {
+  const panel = renderTranscript([{ receipt, entries: { rows: [], next: null } }]);
+
+  expect(panel.getByText("No transcript entries were recorded in this window.")).toBeDefined();
+  expect(panel.queryByText(replicaNotice, { exact: false })).toBeNull();
+});
+
+test("an empty transcript stays empty with replica notices for unrelated sources", () => {
+  const panel = renderTranscript([
+    {
+      receipt: receiptWithReplicaNotices("events.ci_jobs", "transcripts.system_prompts"),
+      entries: { rows: [], next: null },
+    },
+  ]);
+
+  expect(panel.getByText("No transcript entries were recorded in this window.")).toBeDefined();
+  expect(panel.queryByText(replicaNotice, { exact: false })).toBeNull();
+});
+
+test("an empty transcript with unverified replica status names the source", () => {
+  const panel = renderTranscript([
+    {
+      receipt: receiptWithReplicaNotices("transcripts.messages"),
+      entries: { rows: [], next: null },
+    },
+  ]);
+
+  expect(panel.getByText(`transcripts.messages. ${replicaNotice}`)).toBeDefined();
+  expect(panel.queryByText(/No transcript entries/)).toBeNull();
+});
+
+test("a transcript with entries shows replica notices from every loaded page once per source", () => {
+  const panel = renderTranscript([
+    {
+      receipt: receiptWithReplicaNotices("transcripts.messages"),
+      entries: {
+        rows: [{ id: "message-1", at: session.startedAt, kind: "user", text: "Read the guide." }],
+        next: "next-page",
+      },
+    },
+    {
+      receipt: receiptWithReplicaNotices("transcripts.messages", "events.session_invalidations"),
+      entries: {
+        rows: [
+          {
+            id: "message-2",
+            at: "2025-01-01T02:01:00.000Z",
+            kind: "assistant",
+            text: "The guide is open.",
+          },
+        ],
+        next: null,
+      },
+    },
+  ]);
+
+  expect(panel.getByText("Read the guide.")).toBeDefined();
+  expect(panel.getByText("The guide is open.")).toBeDefined();
+  const notices = panel.getAllByText(replicaNotice, { exact: false });
+  expect(notices).toHaveLength(1);
+  expect(notices[0]?.textContent?.match(/transcripts\.messages/g)).toHaveLength(1);
+  expect(notices[0]?.textContent?.match(/events\.session_invalidations/g)).toHaveLength(1);
+});
+
+const skillStatusCases = [
+  [null, false],
+  ["transcripts.resets", true],
+  ["events.session_invalidations", true],
+  ["transcripts.system_prompts", true],
+  ["events.ci_jobs", false],
+] as const;
+
+test.each(skillStatusCases)("Skills reports offers and opens subagents (%s)", (source, related) => {
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
   const { host, sessionId } = session;
   const trialSelection: Selection = {
@@ -222,7 +526,12 @@ test("the Skills tab shows one session and opens a subagent separately", () => {
     reason: null,
   };
   const data: SessionSkills = {
-    receipt: trialReceipt,
+    receipt: source
+      ? {
+          ...trialReceipt,
+          coverage: [...receiptWithReplicaNotices(source).coverage, completeTranscript],
+        }
+      : trialReceipt,
     sessions: [
       {
         sessionId,
@@ -230,8 +539,24 @@ test("the Skills tab shows one session and opens a subagent separately", () => {
         role: null,
         workerRole: role.role,
         depth: null,
-        callsObserved: 1,
-        reads: [read],
+        callsObserved: 3,
+        reads: [
+          read,
+          {
+            ...read,
+            id: "missing-result",
+            name: "unverified-guide",
+            state: "unknown",
+            reason: "result-missing",
+          },
+          {
+            ...read,
+            id: "failed-read",
+            name: "failed-guide",
+            state: "failed",
+            reason: "tool-error",
+          },
+        ],
         offered: ["explicitly-offered-guide", "earlier-guide", "unverified-earlier-guide"],
         earlierReads: [
           { ...read, id: "prior-load", at: "2024-12-31T22:10:00.000Z", name: "earlier-guide" },
@@ -278,6 +603,7 @@ test("the Skills tab shows one session and opens a subagent separately", () => {
         ...data.sessions[0],
         sessionId: "child",
         offered: ["unchecked-offer"],
+        callsObserved: 1,
         reads: [{ ...read, name: "child-guide" }],
         earlierReads: null,
       },
@@ -308,16 +634,41 @@ test("the Skills tab shows one session and opens a subagent separately", () => {
   const inventory = page.getByText("Captured offer inventory (3)").parentElement;
   expect(inventory?.querySelector("li")?.textContent).toBe("explicitly-offered-guide");
   expect(inventory?.textContent).not.toContain("comparison-guide");
-  const unobserved = page.getByText(
-    "Not observed · offered with no recorded read through the end of this window (1)"
-  ).parentElement;
-  expect(Array.from(unobserved?.querySelectorAll("li") ?? [], (item) => item.textContent)).toEqual([
+  const status = related
+    ? "Unknown · replica status unavailable"
+    : "Not observed · offered with no recorded read through the end of this window";
+  const unmatched = page.getByText(`${status} (1)`).parentElement;
+  expect(Array.from(unmatched?.querySelectorAll("li") ?? [], (item) => item.textContent)).toEqual([
     "explicitly-offered-guide",
   ]);
-  const prior = page.getByText("Reads before this window (2)").parentElement;
-  expect(prior?.textContent).toContain("earlier-guide");
-  expect(prior?.querySelector("time")?.dateTime).toBe("2024-12-31T22:10:00.000Z");
-  expect(prior?.textContent).toContain("The tool returned selected lines.");
+  if (related) {
+    expect(page.getByText(`${source}. ${replicaNotice}`)).toBeDefined();
+    expect(page.queryByText(/^Not observed/)).toBeNull();
+  } else {
+    expect(page.queryByText(replicaNotice, { exact: false })).toBeNull();
+  }
+  const priorSection = page.getByText("Reads before this window (2)").parentElement;
+  const prior = within(priorSection ?? expect.unreachable());
+  const earlierGuide = prior.getByText("skill://earlier-guide");
+  const partialGuide = prior.getByText("skill://unverified-earlier-guide");
+  const guideStatus = (guide: HTMLElement) =>
+    guide.closest("li")?.querySelector("strong")?.textContent;
+  const loaded = guideStatus(page.getByText("skill://comparison-guide"));
+  const unknown = guideStatus(page.getByText("skill://unverified-guide"));
+  const failed = guideStatus(page.getByText("skill://failed-guide"));
+  expect(earlierGuide.closest("li")?.querySelector("time")?.dateTime).toBe(
+    "2024-12-31T22:10:00.000Z"
+  );
+  expect(partialGuide.closest("li")?.querySelector("time")?.dateTime).toBe(
+    "2024-12-31T22:11:00.000Z"
+  );
+  expect(loaded).toBeTruthy();
+  expect(unknown).toBeTruthy();
+  expect(failed).toBeTruthy();
+  expect(unknown).not.toBe(loaded);
+  expect(unknown).not.toBe(failed);
+  expect(guideStatus(earlierGuide)).toBe(loaded);
+  expect(guideStatus(partialGuide)).toBe(unknown);
   expect(page.getByRole("heading", { name: "Subagents (21)" })).toBeDefined();
   expect(page.getByText(partialChildren)).toBeDefined();
   expect(page.getByRole("button", { name: "Next subagents" })).toBeDefined();
@@ -770,7 +1121,7 @@ test.each(
     const page = renderInspector(
       { kind: "session", role, session, group: issueTarget },
       () => undefined,
-      client
+      { client }
     );
     const panel = await openInspectorPanel(page, "Skills");
     const status = panel.queryByRole("status", { name: "Skill read coverage" });
@@ -850,7 +1201,7 @@ test("Skills shows inventory and subagent replacement while confirmed evidence s
   const page = renderInspector(
     { kind: "session", role, session, group: issueTarget },
     () => undefined,
-    client
+    { client }
   );
   const panel = await openInspectorPanel(page, "Skills");
   expect(panel.getByText(inventoryDetail, { exact: false })).toBeDefined();
@@ -884,7 +1235,7 @@ test.each([
       : [],
     truncated: false,
   });
-  const page = renderInspector({ kind: "group", group: issueTarget }, () => undefined, client);
+  const page = renderInspector({ kind: "group", group: issueTarget }, () => undefined, { client });
   const panel = await openInspectorPanel(page, "Workflow skills");
   expect(panel.queryByRole("button", { name: /confirmed-visit/ }) !== null).toBe(hasSession);
   expect(panel.queryByText(detail, { exact: false }) !== null).toBe(replaced);

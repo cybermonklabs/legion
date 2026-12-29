@@ -5,11 +5,18 @@ import {
   type UseInfiniteQueryResult,
   useInfiniteQuery,
 } from "@tanstack/react-query";
-import { type Ref, useState } from "react";
-import type { Receipt, Selection, Window } from "../../../../shared/contract";
+import { type Ref, useEffect, useState } from "react";
+import {
+  issueTimelineVisibilitySource,
+  type Receipt,
+  replicaStatusCoverageFor,
+  type Selection,
+  type Window,
+} from "../../../../shared/contract";
 import {
   type ExperimentRow,
   type IssueRow,
+  type Markers,
   markersSchema,
   type RoleRow,
   type SessionRow,
@@ -18,7 +25,7 @@ import {
 } from "../../../../shared/timeline";
 import { isStaleGeneration } from "../../api";
 import { activityPageOptions, useActivityPages } from "../../pages";
-import { LoadError } from "../../receipt";
+import { LoadError, ReplicaStatusNotice } from "../../receipt";
 import type { SurfaceProps } from "../../surface";
 import { changeEffectHref, mergedPullChange } from "../change-effect/link";
 import { markerTone } from "./plot";
@@ -110,6 +117,16 @@ function TimeSplit({
   );
 }
 
+function markerVisibilityNotice(page: Markers) {
+  return page.receipt.coverage.find(
+    ({ source, state }) => source === issueTimelineVisibilitySource && state === "unknown"
+  );
+}
+
+function markerVisibilityRevision(page: Markers) {
+  return page.visibilityRevision ?? markerVisibilityNotice(page)?.code === "visibility_proof_lost";
+}
+
 function Events({
   issue,
   branch,
@@ -128,6 +145,7 @@ function Events({
   const params = {
     issue: issue.key,
     generation: receipt.generation,
+    visibilityRevision: "1",
     ...(branch.kind === "session" && {
       host: branch.session.host,
       session: branch.session.sessionId,
@@ -143,7 +161,19 @@ function Events({
     (page) => page.markers
   );
   const stale = isStaleGeneration(query.error);
-  const rows = query.data?.pages.flatMap((page) => page.markers.rows) ?? [];
+  const pages = query.data?.pages ?? [];
+  const latest = pages.at(-1);
+  const visibilityNotice = latest && markerVisibilityNotice(latest);
+  const currentPages =
+    latest === undefined
+      ? pages
+      : pages.filter((page) => markerVisibilityRevision(page) === markerVisibilityRevision(latest));
+  const needsRefresh = currentPages.length !== pages.length;
+  const { error, isFetching, refetch } = query;
+  useEffect(() => {
+    if (needsRefresh && !isFetching && !error) void refetch();
+  }, [needsRefresh, isFetching, error, refetch]);
+  const rows = stale ? [] : currentPages.flatMap((page) => page.markers.rows);
   return (
     <>
       {window && (
@@ -172,7 +202,17 @@ function Events({
         />
       )}
       {!query.isPending && !query.error && rows.length === 0 && (
-        <EmptyState label="No events" message="No events were recorded in this window." />
+        <EmptyState
+          label={visibilityNotice ? "Event coverage unknown" : "No events"}
+          message={
+            visibilityNotice
+              ? (visibilityNotice.detail ?? "Activity could not verify event coverage.")
+              : "No events were recorded in this window."
+          }
+        />
+      )}
+      {rows.length > 0 && visibilityNotice?.detail && (
+        <p className="ins-note">{visibilityNotice.detail}</p>
       )}
       <ol className="event-list">
         {rows.map((event) => {
@@ -210,7 +250,7 @@ function Events({
           );
         })}
       </ol>
-      {query.hasNextPage && !query.isFetchNextPageError && (
+      {query.hasNextPage && !needsRefresh && !query.isFetchNextPageError && (
         <Button pending={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>
           Load more events
         </Button>
@@ -247,7 +287,11 @@ function TranscriptPanel({
   reload: () => void;
 }) {
   const stale = isStaleGeneration(query.error);
-  const entries = query.data?.pages.flatMap((page) => page.entries.rows) ?? [];
+  const pages = query.data?.pages ?? [];
+  const entries = pages.flatMap((page) => page.entries.rows);
+  const replicaCoverage = pages.flatMap((page) =>
+    replicaStatusCoverageFor(page.receipt.coverage, "timelineTranscript")
+  );
   return (
     <>
       {query.isPending && <p role="status">Loading transcript…</p>}
@@ -262,7 +306,12 @@ function TranscriptPanel({
           }
         />
       )}
-      {!query.isPending && !query.error && entries.length === 0 && (
+      {replicaCoverage.length > 0 && (
+        <p className="ins-note">
+          <ReplicaStatusNotice coverage={replicaCoverage} />
+        </p>
+      )}
+      {!query.isPending && !query.error && entries.length === 0 && replicaCoverage.length === 0 && (
         <EmptyState
           label="No transcript entries"
           message="No transcript entries were recorded in this window."
@@ -413,6 +462,12 @@ export function Inspector({
                   <dt>Session ID</dt>
                   <dd>{target.session.sessionId}</dd>
                 </div>
+                {target.session.cutCoverage && (
+                  <div>
+                    <dt>Session data at the cut</dt>
+                    <dd>{target.session.cutCoverage.detail}</dd>
+                  </div>
+                )}
                 <div>
                   <dt>Link evidence</dt>
                   <dd>{target.session.evidence.map(linkEvidence).join(", ")}</dd>

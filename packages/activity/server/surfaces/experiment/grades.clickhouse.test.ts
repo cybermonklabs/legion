@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { openModel } from "../../model";
-import { prepareSurfaces, writeSurfaces } from "../../model/surface-steps";
+import { prepareSurfaces, surfaceGenerationRead, writeSurfaces } from "../../model/surface-steps";
 import { createReader, type StoreReader } from "../../sources/store";
 import { readGraded } from "./graded";
 import { gradesRefresh } from "./grades";
@@ -113,14 +113,16 @@ describe.skipIf(!clickhouse)("Experiment grades through the scoped ClickHouse wi
           throw new Error("The fixture answers only the scoped grade read.");
         return read(sql.replace(scoped, view), params, decode, signal, seconds);
       };
+      const cut = { from, to, previous: null, observedAt: to + 3 * hour };
       const prepared = await prepareSurfaces(
         model.db,
+        surfaceGenerationRead(model.db, "experiment_memberships"),
         [gradesRefresh(store, project)],
-        { from, to, previous: null },
+        cut,
         new AbortController().signal,
         budget
       );
-      writeSurfaces(model.db, prepared, "g", to + 3 * hour, budget);
+      writeSurfaces(model.db, prepared, "g", cut.observedAt, budget);
       const { graded, source } = readGraded(
         model.db,
         [experiment],

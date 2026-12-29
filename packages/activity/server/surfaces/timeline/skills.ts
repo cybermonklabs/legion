@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { Coverage } from "../../../shared/contract";
 import {
   type SessionSkills,
   type SkillTranscriptSource,
@@ -9,6 +10,7 @@ import {
 import { HttpError } from "../../http";
 import { iso } from "../../selection";
 import { parseSkillLoads, parseSkillOffers } from "../../skill-loads";
+import { ReplicaCutError, replicaStatusCoverage, withReplicaScope } from "../../sources/replica";
 import {
   isRecoveryReadFailure,
   operatorCause,
@@ -119,7 +121,7 @@ const skillSubagentsQuery = subagentPage(
   "1"
 );
 
-const transcriptSubagentsQuery = subagentPage(
+export const transcriptSubagentsQuery = subagentPage(
   `committed AS (${committedHostLoads(onHost)}),
   session_candidates AS (
     SELECT host, session_id FROM transcripts.sessions
@@ -529,11 +531,20 @@ function skillEvidenceQuery(period: SkillPeriod) {
           OR match(m.text, '(?mi)^[[:space:]]*(/bin/|/usr/bin/)?cat: [^\\r\\n]+: (no such file or directory|permission denied|is a directory)'),
           'file-error',
         match(m.text, '(?i)^[[:space:]]*backgrounded as job '), 'launch',
+        m.text_chars != lengthUTF8(m.text) OR m.text_source = 'preview'
+          OR match(m.text, '(?m)^\\[(?:Showing |More lines in file \\(|File not scanned to EOF|Line [0-9]+ is [^\\r\\n]*(?:exceeds |could not fit ))[^\\r\\n]*\\]\\r?$')
+          OR match(m.text, '(?m)^\\[(?:…[0-9]+(?:B elided…|ln elided(?:…|; [^\\r\\n]+))|raw output: artifact://[0-9]+)\\]\\r?$')
+          OR match(m.text, '(?m)^\\[(?:[^\\r\\n]*\\. )?(?:Some lines truncated to -?[0-9]+(?:\\.[0-9]+)?(?:e[+-][0-9]+)? (?:chars|bytes)|Full output was not saved completely \\(artifact |[0-9]+ (?:matches|results) limit reached)[^\\r\\n]*\\]\\r?$')
+          OR match(m.text, '(?m)^Output incomplete: the command finished before its timeout, but delivery of its output stalled after the timeout and the rest was dropped\\r?$')
+          OR match(m.text, '\\[(?:shaken ~[0-9]+ tokens(?: \\\\x{2014} recover: artifact://[0-9]+ \\(region [0-9]+\\))?|shaken tool result)\\]')
+          OR match(m.text, '(?mi)^\\[pruned\\\\b[^\\r\\n\\]]*\\]\\r?$')
+          OR match(m.text, '(?m)^\\[(?:Output truncated(?: - [0-9]+ tokens)?|Superseded by a newer read of this file|Uneventful result elided|Stale result elided - [0-9]+ tokens)\\]\\r?$')
+          OR match(m.text, '(?i)\\[redacted(?:[: ][^\\r\\n\\]]*)?\\]')
+          OR match(m.text, '(?m)^[[:blank:]]*(?:[0-9]+:[[:blank:]]*)?(?:…|\\.{3})[[:blank:]]*(?:\\r?$|[0-9]+ (?:lines?|chars?)\\\\b)'),
+          'truncated',
+        match(m.text, '[^[:space:]]') AND match(m.text, '^(?:\\[Skill file: [^\\r\\n\\]]+\\](?:\\r?\\n|$))?[[:space:]]*(?:Line [0-9]+ is beyond end of file \\(0 lines total\\)\\. The file is empty\\.[[:space:]]*)?$'), 'empty-read',
+        match(m.text, '^\\(empty directory\\)[[:space:]]*$|^\\.\\r?\\n  - '), 'directory-read',
         match(m.text, '[^[:space:]]'), 'output', NULL)),
-        if(startsWith(m.text, 'Note: interpreted as '),
-          extractAll(m.text, '(?m)^\\[(Skill file: [^\\r\\n\\]]+|Could not read skill://[^\\r\\n\\]]+?|(?:[^\\r\\n\\]]*/)?[A-Za-z0-9_.-]+/SKILL[.]md)(?:: |(?:#[0-9A-Fa-f]+)?\\][[:blank:]]*$)'), []),
-        if(startsWith(m.text, 'Note: interpreted as '),
-          extractAll(m.text, '(?m)^\\[Could not read ([A-Za-z0-9_./,:+%~ -]+?): '), []),
         if(startsWith(m.text, 'Note: interpreted as '),
           hex(SHA256(extract(m.text, '(?s)^Note: interpreted as ([0-9]+ paths: .*?)(?:\\r?\\n\\r?\\n|$)'))), '')
       ), m.batch) AS receipt
@@ -553,7 +564,7 @@ function skillEvidenceQuery(period: SkillPeriod) {
     SELECT session_id,
       groupArray((call_id, toUnixTimestamp64Milli(assumeNotNull(at)), reader, arguments,
         toUnixTimestamp64Milli(outcome.1), outcome.2, outcome.3, outcome.4,
-        receipt.2.1, receipt.2.2, receipt.2.3, receipt.2.4, receipt.2.5)) AS candidates
+        receipt.2.1, receipt.2.2, receipt.2.3)) AS candidates
     FROM (
       SELECT c.session_id AS session_id, c.call_id AS call_id, c.at AS at,
         c.reader AS reader, c.arguments AS arguments, c.outcome AS outcome,
@@ -574,6 +585,7 @@ ${
   beforeWindow
     ? ""
     : `
+
 UNION ALL
 SELECT {session:String}, toUInt64(0), [], toUInt8(0), toNullable(retained.3), toUInt8(0), NULL,
   toUInt8(retained.1 IS NULL), toUInt8(0), toUInt8(0)
@@ -588,6 +600,7 @@ WHERE (SELECT count() FROM offer_versions WHERE newer > 0
   AND (kept = 0 OR retained.4 != (SELECT max(batch) FROM committed))) > 0
 `
 }
+
 UNION ALL
 SELECT session_id, toUInt64(0), [], toUInt8(1), NULL, toUInt8(0), NULL, toUInt8(0), toUInt8(0), toUInt8(0)
 FROM (${transcriptChanges})
@@ -653,9 +666,9 @@ const callGroup = z.object({
       int.nullable(),
       z.boolean().nullable(),
       int.nullable(),
-      z.enum(["output", "file-error", "launch"]).nullable(),
-      z.array(z.string()).optional(),
-      z.array(z.string()).optional(),
+      z
+        .enum(["output", "file-error", "launch", "truncated", "empty-read", "directory-read"])
+        .nullable(),
       z.string().optional(),
     ])
   ),
@@ -682,6 +695,45 @@ type SkillSections = Pick<SessionSkills, "sessions"> & {
   transcriptIssue?: TranscriptIssue;
   offerIssue?: string;
 };
+
+export async function withSkillReplica<T>(
+  store: StoreReader,
+  signal: AbortSignal,
+  coverage: Coverage[],
+  includeOffers: boolean,
+  read: () => Promise<T>
+): Promise<T> {
+  const prove = store.proveReplica;
+  if (!prove) return read();
+  try {
+    return await withReplicaScope(
+      async () => {
+        await prove(signal);
+        const result = await read().catch(async (error: unknown) => {
+          if (
+            error instanceof HttpError &&
+            (error.status === 404 || (error.status === 409 && error.code !== "stale_generation"))
+          )
+            await prove(signal);
+          throw error;
+        });
+        await prove(signal);
+        coverage.push(...replicaStatusCoverage());
+        return result;
+      },
+      includeOffers ? "skillOffers" : "skillReads"
+    )();
+  } catch (error) {
+    if (error instanceof ReplicaCutError)
+      throw new HttpError(
+        503,
+        "skills_replica_held",
+        `The skill evidence read is held. The replica check reported ${error.reason}.`,
+        error.retryable ? 2 : undefined
+      );
+    throw error;
+  }
+}
 
 /** Keep each read in the host-qualified session that made it. */
 export async function readSessionSkills(
@@ -760,8 +812,6 @@ export async function readSessionSkills(
           isAsync,
           resultAt,
           resultKind,
-          loaded,
-          failed,
           listHash,
         ]) =>
           parseSkillLoads({
@@ -776,7 +826,7 @@ export async function readSessionSkills(
             isAsync,
             resultAt,
             resultKind,
-            ...(listHash && loaded && failed ? { members: { listHash, loaded, failed } } : {}),
+            ...(listHash ? { listHash } : {}),
           }).map((read, index) => ({
             ...read,
             id: `${id}:${index}`,

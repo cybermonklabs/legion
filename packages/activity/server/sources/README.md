@@ -18,6 +18,12 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
   Once `events.issue_sessions` has `claim_periods`, the reader reads each claim period of a root claim row, and a link whose only evidence is a claim belongs during those periods.
   Before that column exists, a claim-only link belongs from its stored start to its stored end.
   Activity excludes malformed issue keys and hostless memberships and reports both counts in issue-link coverage.
+  The membership read returns those links too; the reader tells the writer each link it does not publish, why, and its stored span, and counts them with the hosts of every link.
+  The writer gives the coverage read those counts and hosts from the links it read and kept; the coverage read reads no link rows itself.
+  Without them (no membership read of the whole window), issue-link coverage says the rejected links and their hosts are unknown, never zero.
+  A read of named sessions (`cut.sessions`) takes their links by the same rules, in parts that fit the store's form-field limit.
+  Each part finds the named links' keys by session, reads each link's newest row by version, and reads the committed transcript metadata and transcript end (`transcriptTo`).
+  After a generation whose writer kept its links, rejected links, transcript ends, waiting sessions' rows and claims, the writer reads only the sessions the change read names, the held ones, and those with a kept link that gained a claim, that it could not read, or whose stored span is out of the window while it knows no transcript end that decides it. Every other kept link stays while its stored span or its kept transcript end is in the window, and leaves when both are out. Past `memberKeyedSessions` (6,000) sessions it reads every link.
   A claim adds evidence to a matching issue link. Which claim-linked sessions exist depends on the store's membership index.
   A date on a claim does not turn folder or parent evidence into a time allocation.
   The reader finds title and folder evidence from the session's own title and working directory, whatever kind the store names.
@@ -29,7 +35,8 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
   A membership row the reader cannot read at all is dropped and counted; the log names the count and the field the first row failed at, and the issue-link coverage names the count.
   A read that drops more than a thousand rows fails instead, because that is a change of the answer and not a bad row.
 - Experiment membership uses the transcript path on the modern host and the working directory under the configured legacy root.
-  Both sources select each session's newest retained metadata row from batches committed before the observation, then apply path and window rules.
+  The modern host, configured trial folder and experiment workspace sources apply the path and window rules to the newest surviving row of a committed batch.
+  Each source takes only its own hosts' keys and applies the same rule to a named read and a whole-window read.
 - Activity counts assistant messages, compactions and tool starts in minute buckets.
   It keeps the first and last native event times in each session-minute so a display bucket can start between them.
   This preserves counts across each full minute but does not locate middle events in a sub-minute selection.
@@ -37,33 +44,48 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
 - Interval reads preserve the original states and classifier labels.
   The current read returns whole-clock intervals from the latest result when it is successful.
   A read for an earlier certified revision selects that exact successful result where the store still has it.
+  It reads the chosen version's intervals by its key, so the store reads no other stored version's array.
   They count stored interval tuples from the size subcolumn before loading full arrays.
   Each batch groups at most 64 session keys and 1,000,000 estimated tuples. A session larger than that budget is read alone.
   The reader returns each session's intervals together, because the store can interleave rows from the sessions in one batch.
+  `events.session_batches` is ordered by host and batch, so a read of a session's batches scans its host's batches, and ClickHouse evaluates a CTE again at each reference.
+  The certification and recovery reads therefore name the session batches in one CTE that they read once, and join it to the hosts' loads, a small table.
   If the store refuses a batch for memory before returning any rows, the reader splits the session keys and tries each half.
   The writer's reader repeats a read the store's door refused (502, 503 or 504) or whose connection closed, if no row came back, after 5, 15, 30 and 60 seconds.
   When the last try fails that way, the reader throws `StoreUnavailableError`, which a request answers with 503 `unavailable` and `Retry-After: 2`; the error's `cause` keeps the store's own failure.
   A refusal on one session, a partial response, or another error fails the refresh and keeps the last good generation.
   The reader asks the store to send an answer only after its query ends (`wait_end_of_query`), so a query that fails after many rows answers with an error status before any row, and the login throws on every overflow, so the store never returns part of an answer as a success.
-  An answer counts as whole only when its rows match the server's count of them (`result_rows` in `X-ClickHouse-Summary`), which ClickHouse 26.8 sends with each answer, empty or not, and which `wait_end_of_query` makes final before any row.
-  An answer without a readable count fails as `StoreIncompleteError` before it gives any row, and one with fewer or more rows than its count fails the same way after its rows.
-  Exception text at the end of a body, which is not a row, fails as invalid JSON, and a connection that closes before its last chunk fails too.
-  The reader does not try an answer without a count, or with the wrong count, again; a recovery read defers its sessions for either, as it does on other transport failures.
-  Transcript spans use the newest retained metadata from a committed batch, not membership lifetimes.
-  The writer joins each session's transcript span, activity points and counted intervals into the observed span that places the session in time.
+  An answer counts as whole only when its rows match the server's count in `X-ClickHouse-Summary` (`result_rows`).
+  ClickHouse 26.8 sends the count even for an empty answer, and `wait_end_of_query` makes the count final before the first row.
+  A missing, invalid or mismatched count fails as `StoreIncompleteError`.
+  Exception text that appears in the body fails as invalid JSON, and a connection closed before the last chunk fails too.
+  A missing or mismatched count does not trigger a retry, and a recovery read defers the affected sessions.
 - Markers use Dispatch receipts, recorded stage visits, pull request milestones and native compactions.
   If Dispatch repeats an event identity, the marker uses the latest receipt within the observation cut.
   Only transcript compactions carry a host and session; issue-level markers make no session attribution.
+  The reader marks each compaction on every issue whose membership links its session.
 
 The event window is `[from,to)`.
-The import window is `[previous,observedAt)` and uses committed `(host,batch)` records.
+Each incremental read whose lower bound is a store stamp (a load time, a Dispatch write time, a link version, an invalidation or epoch time) starts `storeVisibilityMarginMs` (15 minutes) before the previous cut.
+Rows read again replace the same keys.
+A change of a project's or repository's visibility writes no row, and the store's `_public` views apply it at read time, so an incremental read cannot see it.
+The project visibility read (`visibleProjects`) looks up the saved issue for each kept project and one issue for each new project in `events.issue_lives_public`. For a kept project whose issue disappears, a second query searches only that project for another public issue. `visibleRepositories` names, of the given repositories, those with a workflow run in `events.ci_runs_public`.
+The core writer reuses its Dispatch rows while the same projects remain visible with the same saved issues. A replacement issue or a changed project set triggers a full Dispatch read.
+The store gives no upper bound on how long a write can take to become visible on the reading replica.
+The session-change read names each session with a write since then and has no upper bound: batches loaded or still loading, non-usage resets in those batches, invalidations, and links written in any state.
+A write after the observation that the refresh's reads see is named too, so a classifier answer it uncertifies is read again.
 Reset and invalidation records also identify sessions whose previously stored rows can disappear.
-On a rolling event window, the new tail can require reads even without a new import.
 The writer replaces affected session rows rather than adding counts to the prior generation.
-It compares interval revisions separately because the classifier can finish after the import checkpoint advances.
-Every member's revisions are read in parts of 32,768 consecutive member keys, each part named by the first and last `(host, session_id)` of its run, and the same key range filters every table the read scans.
-A part the store stops at its time or memory limit is cut in half down to 2,048 members, which is then tried again, and the sessions of a part that still fails are named in `UnreadSessionsError`.
-A read of given sessions, such as the experiment members, names them in lists of 2,048.
+The classifier can finish after the transcript import checkpoint advances, so the writer keeps a separate checkpoint for revisions.
+When it can continue from its kept answers, it reads only the members named by the session-change read, members the classifier change read names, and members with no kept answer.
+The classifier change read runs just before the revision read and names batches loaded, still loading or invalidated since the previous observation less the margin, and sessions with a result of a run the replica may have shown after the previous read, with that run, which is read only when it is newer than the kept answer.
+A run's cut (the load and invalidation blocks it covers) never moves back as the run number grows, so that read finds the newest run, at or below the newest kept one, whose cut is older than the cut the classifier had taken by the margin's bound; that run started before the bound, and the classifier runs one at a time, so every earlier run ended before it, and the read names that run and every later one.
+The epoch read and that run read each answer exactly one row; any other answer fails the read.
+These reads name up to 2,048 sessions per statement.
+The writer reads every member on the first refresh, after a classifier epoch changes, when the classifier change read finds no run that old within `revisionFloorRuns` runs, or when it cannot continue from the kept revision answers.
+That read uses parts of 32,768 consecutive member keys, with the first and last `(host, session_id)` of each part bounding every scanned table.
+When the store stops a part at its time or memory limit, the reader divides it until it reaches the 2,048-member range threshold and retries the smaller reads.
+It reports the sessions a smallest part still cannot read in `UnreadSessionsError`.
 When a new certificate is pending, the writer keeps the work measured under the earlier certificate through its own frontier.
 It uses saved sums when the earlier intervals are unavailable in the store.
 To find earlier work that a new input may change, it reads non-usage resets, invalidations, and newly loaded calls that started before the frontier.
@@ -82,9 +104,29 @@ Each interval identifies the exact classifier revision it came from; a certifica
 An uncertified part of the window is unknown. The receipt identifies earlier work that a reset, invalidation or revised call may change.
 These frontiers certify the imports the store knows about, not that every native transcript has arrived.
 The generation observation bounds committed transcript imports and public Dispatch receipts.
-The transcript session table can discard older revisions during merges. Experiment memberships and spans cannot recover a row that is no longer retained.
-Issue memberships and their transcript titles and folders, classifier rows and lag, stage visits, and pull request milestones reflect current rows at refresh time.
+Issue link updates, classifier rows and lag, stage visits, and pull request milestones reflect the store's current rows at refresh time.
+The transcript metadata used to derive title and folder evidence for an issue link comes from a committed session row.
 Dispatch, membership, stage and pull request receipts report the observation without claiming completeness.
+
+### Session rows at the cut
+
+A present `transcripts.sessions` row from a batch committed before the observation proves that the session existed at the cut.
+`events.session_batches` records touches by session and batch and helps detect a replaced session row.
+A committed touch alone gives no proof of existence, membership or visibility.
+The read compares the newest surviving committed session row, the latest committed touch, and the presence of rows from batches outside the cut.
+
+- **Exact.** The newest surviving committed row agrees with the latest committed touch, or no row outside the cut is present.
+- **Approximate.** A committed row and a row outside the cut are present, but the newest committed row does not match the latest committed touch.
+  Membership and visibility use the surviving committed metadata.
+  When both endpoints are recorded, the reader clips them to the cut and returns the span if it overlaps the window.
+- **Replaced.** A committed touch exists and all surviving rows are outside the cut.
+- **Rowless.** A committed touch exists and the store holds no session row for the key.
+
+The last two states give unknown transcript values.
+A refresh may keep an affected member's prior data, with the reason and its age.
+When no prior data is available, coverage gives the unknown reason by host.
+Timeline skills refuses a live subagent or workflow-session list when it cannot establish a required session row.
+The writer combines the transcript span with activity points and measured intervals to place the session in time.
 
 Transcript pages bind `(host, sessionId)`, the event window, the generation observation and the `(time, id)` cursor.
 Transcript entry identifiers distinguish different native rows even when their sequence and timestamp match.
@@ -95,6 +137,47 @@ The store exposes only current tool-call versions, so an in-window call from a l
 The caller signal cancels the HTTP read and row iteration.
 The reader caps each live query at the whole seconds left in its request deadline.
 The store may continue an aborted query until its execution limit if the deployed profile does not cancel on disconnect.
+
+### Replica lag
+
+The endpoint can direct separate HTTP statements to different ClickHouse replicas.
+The commit in `transcripts.loads` can reach a replica before the session, message, tool, reset, usage or classifier data reaches it because the backing tables replicate separately.
+Before reading the cut, the refresh checks the source tables named in `replica.ts` through `system.replicas`.
+It samples the replica log first, then checks for pending replication tasks, parts awaiting a check and reported lost parts.
+The lost-parts counter is cumulative, so a table that has reported a lost part remains held even after its replication queue drains.
+A required table needs one status row per statement from a writable replica with a live Keeper session.
+The reader requires the same backend identity on both checks and on all successful store responses in that refresh, including empty responses.
+Refusal preserves the saved generation, its age and its change window.
+Without a saved generation, the data is unavailable and the receipt gives the reason.
+
+The Activity points read reaches `transcripts.tool_calls` through `transcripts.calls`, and the session reads use `transcripts.sessions`.
+Experiment and Pulls history check their own backends before and after each part.
+Timeline Skills checks the prompt table when the read includes offered skills.
+The team reader cannot see the status of some backing tables, including the tool-day, Dispatch, GitHub and continuous integration sources.
+The receipt names those sources and gives the incomplete-results notice.
+An ordinary read checkpoint can advance while status is unknown, with no verified replica stamp.
+A later clean status sample alone cannot verify data kept from an earlier read.
+
+The counters expose queued work and parts ClickHouse knows to check or has recorded as lost.
+Each statement takes its own snapshot, and the counters give no inventory of the parts or rows expected for a particular committed batch.
+A log pointer and maximum index of zero cannot distinguish an empty log from a first entry the replica has yet to pull.
+The refresh treats that state as unknown when it sees no other evidence of lag.
+The Experiment tool-day view returns current versions and current resets, so its tool time may include writes after the cut.
+The session-row states above account for rows that the store has since merged away.
+
+### Cut guard
+
+The cut guard (`cut-guard.ts`) checks each logical read that uses it at the read's observation.
+Before the first statement on a host and after the last statement, it compares the host's loads committed before the cut.
+A host with no such load, an open load or different committed loads between checks makes the whole read unproven.
+For an open load alone the refresh reader can wait for it to commit, checking every five seconds at the same cut, up to three waits and at most until the cut is 30 minutes old or the reader is cancelled.
+A session is unproven when a batch the cut did not commit holds a non-usage reset of its files or, for a read that depends on those rows, a newer row of the session or a row of one of its calls that started before the cut or has no start.
+A reset deletes the earlier rows of its files from every table.
+The guard reads the reset's own row, so a session batch index that has not named the reset's batch yet does not hide it, and a reset that left a file empty has its row too.
+Such a call row either replaced a row the call had at the cut, also one a merge has since removed, or is the call's first row, written after the cut.
+The store's rows do not tell which, so both refuse the session.
+A row of a call that started at or after the cut replaces nothing the cut had.
+A host that is only an issue link host has no session in the activity read, so the read publishes, and that host's coverage is unknown, never zero.
 
 Run the focused transport controls from the repository root:
 
@@ -110,13 +193,17 @@ bun packages/activity/server/sources/sql-controls.ts
 
 The SQL controls replace the input relations with synthetic rows.
 They execute the emitted queries without creating tables or returning production records.
+The loopback HTTP controls run the writer's own reader against a local HTTP server, so the parameters the reader binds are the ones a real store receives.
+The reads are of inline rows, so a read that the store's door refuses (502, 503 or 504) or holds past its timeout is tried again, at most three times in all.
 
-Run the production links control with the same read-only login:
+Run the link control from the repository root with the same read-only login.
+Supply a UTC cutoff, a project whose linked issues all have snapshots, and a different project with linked issues missing snapshots.
 
 ```sh
-bun packages/activity/server/sources/sql-links-control.ts
+bun packages/activity/server/sources/sql-links-control.ts 2026-01-01T00:00:00Z STARLING WILLOW
 ```
 
-It compares exact issue, host, and session keys for Linux, Verified Linux, and all projects.
-The event window ends at a fixed time.
+Replace the fictional cutoff and project keys with values for your store.
+The control compares exact issue, host, and session keys for each project and for all projects.
+The 24-hour event window ends at the supplied cutoff.
 The membership reference reads the live index at query time.

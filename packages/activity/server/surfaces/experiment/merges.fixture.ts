@@ -17,7 +17,7 @@ export const runKey = "one-launch-1";
 export const launched = '["experiment_path"]';
 export const word = (value: number) => new RegExp(`\\b${value}\\b`);
 export const standalone = (value: number) => new RegExp(`(?<![\\w.,:-])${value}(?![\\w.,:-])`);
-export const proof = "kernel/sched/Proof.lean";
+export const proof = "orchard/lantern/Proof.lean";
 
 export const prepared = (
   db: Database,
@@ -115,7 +115,7 @@ export const member = (db: Database, id: string, evidence = launched, session = 
 export function model({ read = true, cover = true }: { read?: boolean; cover?: boolean } = {}) {
   const { db } = openModel(":memory:", migrations);
   member(db, "linux-exp-one");
-  member(db, "linux-exp-two");
+  member(db, "spruce-two");
   if (read) prepared(db, generation, to);
   if (cover) covered(db);
   return db;

@@ -20,10 +20,11 @@ import { openModel } from "../../model";
 import { idleHostDetail } from "../../selection";
 import { createSources, TranscriptObservationError } from "../../sources";
 import { queries } from "../../sources/queries";
-import { StoreResponseError } from "../../sources/store";
-import { storeAnswer } from "../../sources/store.fixture";
+import { createReader, StoreResponseError } from "../../sources/store";
+import { replicaStatusRows, storeAnswer } from "../../sources/store.fixture";
 import type { Evidence, RecoverableWorkCut, Sources } from "../../sources/types";
 import { migrations, routes, refresh as timelineRefresh } from "./index";
+import { skillHistoryCallsQuery } from "./skills";
 import { effortByKey, storedEffort, targetWork } from "./target-work";
 
 const refresh = timelineRefresh();
@@ -274,6 +275,200 @@ function fixture(): Sources {
   };
 }
 
+test.each([
+  ["missing load starts", "no replication status for transcripts.load_starts", 0],
+  ["queued reset after read", "replication is behind for transcripts.resets", 1],
+  ["lost part before read", "transcripts.messages", 0],
+  ["lost part after read", "transcripts.messages", 1],
+  ["changed backend", "the backend changed", 1],
+  ["ambiguous messages after read", "transcripts.messages", 1],
+  ["hidden invalidations", "events.session_invalidations", 1],
+] as const)("Timeline transcript handles %s", async (fault, detail, expectedReads) => {
+  let transcriptReads = 0;
+  const incoming = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(request) {
+      const form = await request.formData();
+      const sql = String(form.get("query")).replaceAll("\r\n", "\n");
+      const headers = { "X-ClickHouse-Server-Display-Name": "transcript-replica" };
+      if (sql.includes("FROM system.replicas")) {
+        const rows = replicaStatusRows(sql, (table): Record<string, string | number> | null => {
+          if (table === "transcripts.load_starts" && fault === "missing load starts") return null;
+          if (table === "events.session_invalidations" && fault === "hidden invalidations")
+            return null;
+          if (
+            table === "transcripts.messages" &&
+            (fault === "lost part before read" ||
+              (fault === "lost part after read" && transcriptReads > 0))
+          )
+            return { lost_part_count: 1 };
+          if (transcriptReads === 0) return {};
+          if (table === "transcripts.resets" && fault === "queued reset after read")
+            return { queue_size: 1 };
+          if (table === "transcripts.messages" && fault === "ambiguous messages after read")
+            return { log_pointer: 0, log_max_index: 0 };
+          return {};
+        });
+        return storeAnswer(rows.map((row) => JSON.stringify(row)).join("\n"), { headers });
+      }
+      if (sql !== queries.transcript) return new Response(null, { status: 422 });
+      transcriptReads++;
+      if (fault === "changed backend") headers["X-ClickHouse-Server-Display-Name"] = "other";
+      return storeAnswer(
+        JSON.stringify({ id: "message-1", at: t + minute, kind: "user", text: "One entry" }),
+        { headers }
+      );
+    },
+  });
+  const model = openModel(":memory:", migrations);
+  try {
+    const { id } = await model.refresh(fixture(), span, new AbortController().signal, refresh);
+    const env = { ACTIVITY_TRANSCRIPT_STORE_URL: incoming.url.href };
+    const store = createReader(env);
+    const handle = createHandler(routes({ model, sources: createSources(env, store), store }));
+    const response = await handle(
+      new Request(
+        `http://localhost/api/timeline/transcript?root=DEMO-1&issue=DEMO-2&host=good&session=same&generation=${id}&${window}`,
+        { headers: header }
+      )
+    );
+    if (fault === "ambiguous messages after read" || fault === "hidden invalidations") {
+      expect(response.status).toBe(200);
+      const body = transcriptSchema.parse(await response.json());
+      expect(body.entries.rows.map(({ text }) => text)).toEqual(["One entry"]);
+      expect(body.receipt.coverage).toContainEqual({
+        source: detail,
+        host: null,
+        through: null,
+        state: "unknown",
+        detail: "Replica status unavailable. Results may be incomplete.",
+      });
+    } else {
+      expect(response.status).toBe(503);
+      const retry = response.headers.get("Retry-After");
+      if (fault === "queued reset after read") expect(Number(retry)).toBeGreaterThan(0);
+      else expect(retry).toBeNull();
+      expect(errorSchema.parse(await response.json()).error).toMatchObject({
+        code: "unavailable",
+        message: expect.stringContaining(detail),
+      });
+    }
+    expect(transcriptReads).toBe(expectedReads);
+  } finally {
+    model.close();
+    await incoming.stop(true);
+  }
+});
+
+test("Timeline Skills advertises a retry for transient replica lag", async () => {
+  type ReplicaStatus = Record<string, number>;
+  type ReplicaRows = Record<string, ReplicaStatus>;
+  const resets = "transcripts.resets";
+  const lagging = { log_pointer: 19, log_max_index: 20 };
+  const lost = { lost_part_count: 1 };
+  let statuses: ReplicaRows = {};
+  let finalStatuses: ReplicaRows | null = null;
+  let reads = 0;
+  let switchedGuard = 0;
+  let guards = 0;
+  const incoming = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(request) {
+      const form = await request.formData();
+      const sql = String(form.get("query")).replaceAll("\r\n", "\n");
+      const headers = { "X-ClickHouse-Server-Display-Name": "skills-replica" };
+      if (sql.includes("FROM system.replicas")) {
+        const rows = replicaStatusRows(sql, (table) => statuses[table] ?? {}, [
+          "transcripts.system_prompts",
+        ]);
+        return storeAnswer(rows.map((row) => JSON.stringify(row)).join("\n"), { headers });
+      }
+      if (sql.includes("FROM transcripts.load_starts AS s")) {
+        guards++;
+        const backend = guards === switchedGuard ? "other-skills-replica" : "skills-replica";
+        return storeAnswer(JSON.stringify({ host: "good", starts: 1, latest: "1", open: 0 }), {
+          headers: { "X-ClickHouse-Server-Display-Name": backend },
+        });
+      }
+      if (sql !== skillHistoryCallsQuery) return new Response(null, { status: 422 });
+      reads++;
+      if (finalStatuses !== null) statuses = finalStatuses;
+      const evidence = { sessionId: "same", callsObserved: 0, candidates: [], changed: 0 };
+      const rows = [
+        { ...evidence, transcript: "present", payload: null },
+        { ...evidence, transcript: null, payload: '"<skills>\\n- example: An offer.\\n</skills>"' },
+      ];
+      return storeAnswer(rows.map((row) => JSON.stringify(row)).join("\n"), { headers });
+    },
+  });
+  const model = openModel(":memory:", migrations);
+  try {
+    const sources = fixture();
+    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh);
+    const store = createReader({ ACTIVITY_TRANSCRIPT_STORE_URL: incoming.url.href });
+    const handle = createHandler(routes({ model, sources, store }));
+    const request = new Request(
+      `http://localhost/api/timeline/skills?root=DEMO-1&issue=DEMO-2&host=good&session=same&generation=${id}&${window}`,
+      { headers: header }
+    );
+    const checkHeld = async (before: ReplicaRows, after: ReplicaRows | null = null) => {
+      statuses = before;
+      finalStatuses = after;
+      reads = 0;
+      const response = await handle(request.clone());
+      expect(response.status).toBe(503);
+      const { code, message } = errorSchema.parse(await response.json()).error;
+      expect(code).toBe("skills_replica_held");
+      expect(reads).toBe(after === null ? 0 : 1);
+      return { retry: response.headers.get("Retry-After"), message };
+    };
+
+    const transientFaults: ReplicaStatus[] = [{ queue_size: 1 }, { parts_to_check: 1 }, lagging];
+    for (const fault of transientFaults) {
+      const held = await checkHeld({ [resets]: fault });
+      expect(Number(held.retry)).toBeGreaterThan(0);
+    }
+
+    const afterDrain = await checkHeld({ [resets]: lost });
+    expect(afterDrain.retry).toBeNull();
+    const crossTable = { "transcripts.loads": lagging, [resets]: lost };
+    const mixedFaults: ReplicaRows[] = [
+      { [resets]: { ...lost, queue_size: 1 } },
+      { [resets]: { ...lost, ...lagging } },
+      crossTable,
+    ];
+    for (const fault of mixedFaults) {
+      expect(await checkHeld(fault)).toEqual(afterDrain);
+    }
+    const durableFaults: ReplicaStatus[] = [{ is_readonly: 1 }, { is_session_expired: 1 }];
+    for (const fault of durableFaults) {
+      expect((await checkHeld({ [resets]: fault })).retry).toBeNull();
+    }
+    expect(await checkHeld({}, crossTable)).toEqual(afterDrain);
+
+    statuses = {};
+    finalStatuses = null;
+    reads = 0;
+    const ready = await handle(request.clone());
+    expect(ready.status).toBe(200);
+    expect(reads).toBe(1);
+    expect(ready.headers.get("Retry-After")).toBeNull();
+    expect(await ready.json()).toMatchObject({ sessions: [{ offered: ["example"] }] });
+    for (const guard of [1, 2]) {
+      switchedGuard = guards + guard;
+      const refused = await checkHeld({}, guard === 2 ? {} : null);
+      expect(refused.retry).toBeNull();
+      expect(refused.message).toContain("the backend changed");
+      expect(guards).toBe(switchedGuard);
+    }
+  } finally {
+    model.close();
+    await incoming.stop(true);
+  }
+});
+
 test("serves SQLite-backed pages, exact measured time, and scoped expansion through checked HTTP routes", async () => {
   const model = openModel(":memory:", migrations);
   const sources = fixture();
@@ -282,6 +477,7 @@ test("serves SQLite-backed pages, exact measured time, and scoped expansion thro
     let sourceReads = 0;
     const onDemand = new Proxy(sources, {
       get(target, field) {
+        if (field === "proveReplica") return target.proveReplica;
         sourceReads++;
         if (field !== "transcript")
           throw new Error(`Unexpected request-time source read: ${String(field)}`);
@@ -343,7 +539,7 @@ test("serves SQLite-backed pages, exact measured time, and scoped expansion thro
     });
     const detail = `issue=DEMO-2&generation=${generation.id}`;
     const roles = rolesSchema.parse(await (await get("timeline/roles", detail)).json());
-    expect(roles.roles).toEqual([
+    expect(roles.roles.rows).toEqual([
       {
         role: "lead",
         sessions: 1,
@@ -1678,7 +1874,7 @@ test.each([
         const issue = timelineSchema.parse(await get("", "root=DEMO-1")).issues.rows[0];
         expect(issue).toMatchObject({ timeByPart: { work: 59_000 }, partialWorkSessions: 2 });
         const detail = `root=DEMO-1&issue=DEMO-1&generation=${failedGeneration.id}`;
-        expect(rolesSchema.parse(await get("/roles", detail)).roles).toMatchObject([
+        expect(rolesSchema.parse(await get("/roles", detail)).roles.rows).toMatchObject([
           { role: "worker", timeByPart: { work: 59_000 }, partialWorkSessions: 2 },
         ]);
         const { rows } = sessionsSchema.parse(
@@ -2311,7 +2507,7 @@ test("measures certified sessions on a pending host without counting stale inter
       })
     );
     const roles = rolesSchema.parse(await (await get(`timeline/roles?${detail}&${window}`)).json());
-    expect(roles.roles).toMatchObject([{ role: "worker", ...work }]);
+    expect(roles.roles.rows).toMatchObject([{ role: "worker", ...work }]);
     const rows = sessionsSchema.parse(
       await (await get(`timeline/sessions?${detail}&role=worker&${window}`)).json()
     ).sessions.rows;
@@ -2448,7 +2644,7 @@ test("a session is incomplete only when its own work in the window may be missin
   }
 });
 
-test("a host with no record in the last 12 hours leaves measured-through, and its line says since when", async () => {
+test("a host past the idle threshold leaves measured-through, and its line says since when", async () => {
   const model = openModel(":memory:", migrations);
   const sources = fixture();
   const hour = 60 * minute;
@@ -2505,7 +2701,7 @@ test("a host with no record in the last 12 hours leaves measured-through, and it
       new Date(t + 23.8 * hour).toISOString(),
       idleHostDetail(t + 2 * hour),
     ]);
-    // A window that ends within 12 hours of the idle host's record keeps it, as before.
+    // A window that ends within the idle margin keeps the host's cutoff.
     expect(await summary("2025-01-01T10:00:00.000Z")).toEqual([
       new Date(t + 3 * hour).toISOString(),
       null,
@@ -2743,7 +2939,7 @@ test("reports partial live work past the proven frontier even with an observed s
     expect(roles.receipt.coverage).toContainEqual(
       expect.objectContaining({ source: "read model", state: "partial" })
     );
-    expect(roles.roles).toMatchObject([{ role: "worker", ...mixed }]);
+    expect(roles.roles.rows).toMatchObject([{ role: "worker", ...mixed }]);
     const sessions = sessionsSchema.parse(await get("timeline/sessions", `${detail}&role=worker`));
     expect(sessions.sessions.rows).toMatchObject([
       {
@@ -2761,7 +2957,7 @@ test("reports partial live work past the proven frontier even with an observed s
     ]);
     const endedDetail = `${root}&issue=DEMO-1&generation=${id}`;
     const endedRoles = rolesSchema.parse(await get("timeline/roles", endedDetail));
-    expect(endedRoles.roles).toMatchObject([{ role: "worker", partialWorkSessions: 1 }]);
+    expect(endedRoles.roles.rows).toMatchObject([{ role: "worker", partialWorkSessions: 1 }]);
     const ended = sessionsSchema.parse(
       await get("timeline/sessions", `${endedDetail}&role=worker`)
     );
@@ -2954,16 +3150,15 @@ test.each([
         expect(second.status).toBe(200);
         const secondBody = await second.json();
         if (path === "timeline") {
-          // A later Timeline page has only its rows and the selection's receipt: its coverage
-          // keeps the read model's line, without the hosts' lines that the first page reads with
-          // the totals.
+          // Later Timeline pages keep the generation and observation coverage. Only the page
+          // with totals reads coverage for individual hosts and their work.
           expect(secondBody).not.toHaveProperty("totals");
           expect(secondBody).not.toHaveProperty("density");
           expect(firstBody.receipt.coverage.some(({ host }: { host: unknown }) => host)).toBe(true);
           expect(secondBody.receipt).toEqual({
             ...firstBody.receipt,
-            coverage: firstBody.receipt.coverage.filter(
-              ({ source }: { source: string }) => source === "read model"
+            coverage: firstBody.receipt.coverage.filter(({ source }: { source: string }) =>
+              ["read model", "observation UTC", "issue timeline visibility"].includes(source)
             ),
           });
         } else expect(secondBody.receipt).toEqual(firstBody.receipt);
@@ -3043,7 +3238,7 @@ test("finds a recorded descendant even when the selected ancestor has no issue r
     expect(timeline.issues.rows.map(({ key }) => key)).toEqual(["DEMO-2"]);
     const detail = await get("timeline/roles", "DEMO-9", `&issue=DEMO-2&generation=${id}`);
     expect(detail.status).toBe(200);
-    expect(rolesSchema.parse(await detail.json()).roles.map(({ role }) => role)).toEqual([
+    expect(rolesSchema.parse(await detail.json()).roles.rows.map(({ role }) => role)).toEqual([
       "lead",
       "worker",
     ]);

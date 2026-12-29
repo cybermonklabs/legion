@@ -1,5 +1,8 @@
 import { type Database, SQLiteError } from "bun:sqlite";
+import { ReplicaCutError } from "../sources/replica";
 import {
+  HostCoverageError,
+  openLoadReason,
   recoveryFailureSummary,
   StoreAnswerError,
   StoreIncompleteError,
@@ -7,8 +10,18 @@ import {
   StoreUnavailableError,
 } from "../sources/store";
 import type { ReadCut } from "../sources/types";
+import { recordExperimentRefusal } from "./experiment-refusals";
 
 export type WriteGeneration = (db: Database, generation: string) => undefined;
+
+export interface MergedPullCredit {
+  repo: string;
+  number: number;
+}
+
+const pullsSurface = "pulls";
+const pullCreditsNotPrepared = "the Pulls credits for this observation could not be prepared";
+const pullCreditsNotPublished = "the Pulls credits for this observation could not be published";
 
 /**
  * A write that leaves earlier data for later. Data is complete from `completeFrom` to the cut's
@@ -19,6 +32,15 @@ export interface PartialWrite {
   completeFrom: number;
   /** An opted-in foreground write sets this to retract coverage from its previous checkpoint. */
   invalidates?: true;
+}
+
+/** An earlier part and any replica sources whose status the history read could not verify. */
+export interface HistoryPart {
+  write: WriteGeneration;
+  completeFrom: number | null;
+  /** A part writes more rows while other pending rows still require the same frontier. */
+  keepsFrontier?: true;
+  unavailableReplicaSources?: readonly string[];
 }
 
 /** A surface's last good preparation and its last failure. */
@@ -40,10 +62,53 @@ export interface SurfacePreparation {
 export interface SurfaceStepContext {
   /** The read model. The core sets `PRAGMA query_only` while steps prepare: read your own tables. */
   db: Database;
+  /** Reads the generation of the cut, staged in prepare and published in prepareHistory. */
+  generation: {
+    experimentHosts(): readonly string[];
+    hasExperimentMembers(): boolean;
+    /**
+     * The projects whose Dispatch rows the store shows at this refresh, as the core's read found
+     * them; null or absent when the core's source shows every project's rows. A step that keeps
+     * Dispatch rows across refreshes keeps them only while `keepsVisibleRows` holds for this set.
+     */
+    visibleProjects?(): readonly string[] | null;
+  };
   /** The surface's last good preparation, or null if it has none. */
   last: SurfacePreparation | null;
+  /** A stored read without the current replica checks cannot serve as an incremental base. */
+  resetCheckpoint?: boolean;
+  /** The merged credits the Pulls step is preparing for this publication. */
+  pullCredits?: Promise<readonly MergedPullCredit[]>;
+  /** Supplies the prepared merged credits from the Pulls step. */
+  preparePullCredits?(credits: readonly MergedPullCredit[]): void;
   /** When the budget ends (`Date.now()` milliseconds). A partial step stops early enough to write. */
   budgetEndsAt: number;
+}
+
+/**
+ * Keeps the core table names out of surface steps. `visibility` names the table of the projects
+ * the core's read found visible, or is null when the core's source shows every project's rows.
+ */
+export function surfaceGenerationRead(
+  db: Database,
+  memberships: "stage_experiment_memberships" | "experiment_memberships",
+  visibility: "stage_visible_projects" | "visible_projects" | null = null
+): SurfaceStepContext["generation"] {
+  return {
+    experimentHosts: () =>
+      db
+        .query<{ host: string }, []>(`SELECT DISTINCT host FROM ${memberships} ORDER BY host`)
+        .all()
+        .map(({ host }) => host),
+    hasExperimentMembers: () => db.query(`SELECT 1 FROM ${memberships} LIMIT 1`).get() !== null,
+    visibleProjects: () =>
+      visibility === null
+        ? null
+        : db
+            .query<{ project: string }, []>(`SELECT project FROM ${visibility} ORDER BY project`)
+            .all()
+            .map(({ project }) => project),
+  };
 }
 
 /**
@@ -54,6 +119,8 @@ export interface SurfaceStepContext {
 export interface RefreshStep {
   /** The surface that owns the step. Steps with one name are kept or dropped together. */
   surface: string;
+  /** Publishes only with the Pulls credits it used while preparing. */
+  needsPullCredits?: true;
   /**
    * Reads what the surface needs. `signal` aborts when the refresh stops or when the step passes
    * the budget; let the abort throw. The returned write runs in the publish transaction, in a
@@ -69,27 +136,34 @@ export interface RefreshStep {
   /**
    * Extends a partial checkpoint during the writer's wait using the published cut.
    * Pass `signal` to each short read and let an abort throw.
-   * Return a synchronous write that finishes within a few seconds, or null if no part is ready.
+   * The synchronous write owns only the surface's tables. Return null when no part is ready.
    */
   prepareHistory?(
     cut: ReadCut,
     signal: AbortSignal,
     context: SurfaceStepContext
-  ): Promise<WriteGeneration | PartialWrite | null>;
+  ): Promise<WriteGeneration | HistoryPart | null>;
   /** Called after each kept write commits, including history parts within one generation. */
   published?(generation: string): void;
 }
 
 /**
  * The time a surface's preparation and write may take together, from the start of the surface
- * phase. On an 8-day read model the steps measured 13.5 s (Change effect), 14.4 s (issue time)
- * and 27.4 s (the Timeline's write), and on one with 173,288 members 20 to 23 s (the Timeline's).
+ * phase.
  * A write larger than this goes in parts (`PartialWrite`), newest first.
  */
 export const surfaceStepBudgetMs = 60_000;
 
+const replicaFailurePrefix = "the replica check reported ";
+
 /** Plain words for why a read failed. */
 export function readFailureCause(error: unknown) {
+  if (error instanceof ReplicaCutError) return `${replicaFailurePrefix}${error.reason}`;
+  if (
+    error instanceof HostCoverageError &&
+    error.hosts.some(({ status }) => status === "open_load")
+  )
+    return openLoadReason;
   if (error instanceof StoreUnavailableError) return "the store did not answer";
   if (error instanceof StoreIncompleteError) return `the store's ${recoveryFailureSummary(error)}`;
   if (error instanceof StoreResponseError) {
@@ -141,10 +215,11 @@ export function surfacePreparation(db: Database, surface: string): SurfacePrepar
   if (!db.query("SELECT 1 FROM sqlite_schema WHERE name = 'surface_history_status'").get())
     return preparation;
   const failure = db
-    .query<{ reason: string }, [string]>(
-      "SELECT reason FROM surface_history_status WHERE surface = ? AND failed_waits >= 3 AND reason IS NOT NULL"
+    .query<{ reason: string }, [string, string, string]>(
+      `SELECT reason FROM surface_history_status WHERE surface = ?
+       AND (failed_waits >= 3 OR reason LIKE ? OR reason = ?) AND reason IS NOT NULL`
     )
-    .get(surface);
+    .get(surface, `${replicaFailurePrefix}%`, openLoadReason);
   return failure ? { ...preparation, historyError: failure.reason } : preparation;
 }
 
@@ -156,19 +231,22 @@ type Prepared =
       completeFrom: number | null;
       historyAdvanced: boolean;
       preparedMs: number;
+      needsPullCredits: boolean;
     }
-  | { surface: string; steps: readonly RefreshStep[]; reason: string };
+  | { surface: string; steps: readonly RefreshStep[]; reason: string; refusal?: HostCoverageError };
 
 /**
- * Prepares every surface at the same time, each within the budget, counted from now. Only an
- * abort of `signal` (the refresh stopping) throws; a surface that fails is returned with its reason.
+ * Prepares surfaces within the same budget. Steps that use new Pulls credits can await them
+ * while the rest of preparation continues. Only an abort of `signal` throws.
  */
 export async function prepareSurfaces(
   db: Database,
+  generation: SurfaceStepContext["generation"],
   steps: readonly RefreshStep[],
   cut: ReadCut,
   signal: AbortSignal,
-  budgetMs: number
+  budgetMs: number,
+  replicaChecked = false
 ): Promise<Prepared[]> {
   if (steps.length === 0) return [];
   const bySurface = new Map<string, RefreshStep[]>();
@@ -187,12 +265,40 @@ export async function prepareSurfaces(
     else stepSignal.addEventListener("abort", () => reject(stepSignal.reason), { once: true });
   });
   stopped.catch(() => undefined);
-  const lasts = new Map([...bySurface.keys()].map((name) => [name, surfacePreparation(db, name)]));
+  const reads = db.query<{ generation: string }, [string]>(
+    "SELECT generation_id AS generation FROM surface_replica_reads WHERE surface = ?"
+  );
+  const lasts = new Map(
+    [...bySurface.keys()].map((name) => {
+      const last = surfacePreparation(db, name);
+      const resetCheckpoint =
+        replicaChecked &&
+        last?.generation != null &&
+        reads.get(name)?.generation !== last.generation;
+      return [name, { last: resetCheckpoint ? null : last, resetCheckpoint }];
+    })
+  );
+  const pullCredits =
+    bySurface.has(pullsSurface) && steps.some((step) => step.needsPullCredits)
+      ? Promise.withResolvers<readonly MergedPullCredit[]>()
+      : undefined;
+  void pullCredits?.promise.catch(() => undefined);
   db.run("PRAGMA query_only = ON");
   try {
     return await Promise.all(
       [...bySurface].map(async ([surface, list]): Promise<Prepared> => {
-        const context = { db, last: lasts.get(surface) ?? null, budgetEndsAt };
+        const needsPullCredits =
+          pullCredits !== undefined && list.some((step) => step.needsPullCredits);
+        const producesPullCredits = surface === pullsSurface;
+        const context = {
+          db,
+          generation,
+          last: null,
+          ...lasts.get(surface),
+          budgetEndsAt,
+          pullCredits: needsPullCredits ? pullCredits.promise : undefined,
+          preparePullCredits: producesPullCredits ? pullCredits?.resolve : undefined,
+        };
         // The steps of one surface are kept or dropped together, so one that fails stops the rest.
         const local = new AbortController();
         const surfaceSignal = AbortSignal.any([stepSignal, local.signal]);
@@ -232,6 +338,7 @@ export async function prepareSurfaces(
             steps: list,
             writes,
             completeFrom,
+            needsPullCredits,
             historyAdvanced:
               previousCompleteFrom !== null &&
               completeFrom !== null &&
@@ -253,7 +360,14 @@ export async function prepareSurfaces(
             `Activity could not prepare the ${surface} surface: ${failure.message}.`,
             error
           );
-          return { surface, steps: list, reason: failure.receipt };
+          return {
+            surface,
+            steps: list,
+            reason: failure.receipt,
+            refusal: !budget.aborted && error instanceof HostCoverageError ? error : undefined,
+          };
+        } finally {
+          if (producesPullCredits) pullCredits?.reject(new StepResultError(pullCreditsNotPrepared));
         }
       })
     );
@@ -272,7 +386,8 @@ export function writeSurfaces(
   prepared: readonly Prepared[],
   generation: string,
   observedAt: number,
-  budgetMs: number
+  budgetMs: number,
+  replicaChecked = false
 ) {
   const keep = db.query(`INSERT INTO surface_preparations VALUES (?1, ?2, ?3, ?4, NULL, NULL)
     ON CONFLICT (surface) DO UPDATE SET generation_id = ?2, observed_at = ?3, complete_from = ?4,
@@ -280,9 +395,27 @@ export function writeSurfaces(
   const fail = db.query(`INSERT INTO surface_preparations VALUES (?1, NULL, NULL, NULL, ?2, ?3)
     ON CONFLICT (surface) DO UPDATE SET failed_at = coalesce(failed_at, ?2), reason = ?3`);
   const kept: RefreshStep[] = [];
-  for (const item of [...prepared].sort((a, b) => (a.surface < b.surface ? -1 : 1))) {
+  const ordered = [...prepared].sort((a, b) => (a.surface < b.surface ? -1 : 1));
+  const dependentIndex = ordered.findIndex((item) => !("reason" in item) && item.needsPullCredits);
+  const pullIndex = ordered.findIndex((item) => item.surface === pullsSurface);
+  if (dependentIndex >= 0 && pullIndex > dependentIndex)
+    ordered.splice(dependentIndex, 0, ...ordered.splice(pullIndex, 1));
+  let publishedPulls = false;
+  for (const item of ordered) {
     if ("reason" in item) {
       fail.run(item.surface, observedAt, item.reason);
+      if (item.surface === "experiment" && item.refusal?.range)
+        recordExperimentRefusal(
+          db,
+          "foreground",
+          surfacePreparation(db, item.surface),
+          item.refusal,
+          item.refusal.range
+        );
+      continue;
+    }
+    if (item.needsPullCredits && !publishedPulls) {
+      fail.run(item.surface, observedAt, pullCreditsNotPublished);
       continue;
     }
     const started = performance.now();
@@ -297,6 +430,11 @@ export function writeSurfaces(
       // The state is written in the savepoint too, so a failure here also rolls the write back.
       else {
         keep.run(item.surface, generation, observedAt, item.completeFrom);
+        if (replicaChecked)
+          db.run(`INSERT OR REPLACE INTO surface_replica_reads VALUES (?, ?)`, [
+            item.surface,
+            generation,
+          ]);
         if (item.completeFrom === null && item.steps.some((step) => step.prepareHistory))
           db.run("DELETE FROM surface_history_status WHERE surface = ?", [item.surface]);
         else if (item.historyAdvanced)
@@ -317,6 +455,7 @@ export function writeSurfaces(
     if (reason === null) {
       db.run("RELEASE surface_step");
       kept.push(...item.steps);
+      if (item.surface === pullsSurface) publishedPulls = true;
     } else {
       db.run("ROLLBACK TO surface_step");
       db.run("RELEASE surface_step");

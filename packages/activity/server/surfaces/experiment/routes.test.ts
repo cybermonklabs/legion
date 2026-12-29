@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { sessionsBeingAddedSource, workRemeasurementSource } from "../../../shared/contract";
+import {
+  replicaStatusUnavailable,
+  sessionsBeingAddedSource,
+  workRemeasurementSource,
+} from "../../../shared/contract";
 import { workTimeClassification } from "../../../shared/timeline";
 import { routeRunner } from "../../http";
 import type { Model } from "../../model";
@@ -52,7 +56,7 @@ async function answer<T>(
 }
 
 type ListAnswer = ExperimentList;
-const item = (model: Model, query: Record<string, string>, experiment = "linux-exp-a") =>
+const item = (model: Model, query: Record<string, string>, experiment = "forest-exp-a") =>
   answer<Experiment>(model, "/api/experiment", { experiment, ...query });
 const list = (model: Model, query: Record<string, string>) =>
   answer<ListAnswer>(model, "/api/experiment/list", query);
@@ -282,6 +286,8 @@ describe("the Experiment routes' windows", () => {
     });
     expect(result.body.tools).toEqual({
       state: "costed",
+      from: "2026-12-26T00:00:00.99975Z",
+      through: "2026-12-26T00:00:01.00025Z",
       classes: [{ class: "shell", ms: 0.25, calls: 1, byRole: { prover: 0.25 } }],
     });
   });
@@ -313,6 +319,8 @@ describe("the Experiment routes' windows", () => {
     expect(result.body.cost).toMatchObject({ usd: 12, unpriced: 0 });
     expect(result.body.tools).toEqual({
       state: "costed",
+      from: "2026-12-26T00:00:00.000000001Z",
+      through: "2026-12-26T01:00:00.000000001Z",
       classes: [
         { class: "first", ms: 999.999999, calls: 0, byRole: { prover: 999.999999 } },
         { class: "last", ms: 0.000001, calls: 1, byRole: { prover: 0.000001 } },
@@ -364,6 +372,8 @@ describe("the Experiment routes' windows", () => {
       expect(result.body.cost?.usd).toBe(usd);
       expect(result.body.tools).toEqual({
         state: "costed",
+        from: `2026-12-26T${from}`,
+        through: `2026-12-26T${to}`,
         classes: [{ class: "shell", ms: 3_599_999.4, calls, byRole: { prover: 3_599_999.4 } }],
       });
       expect(result.body.total.parts?.waiting).toBe(3_599_999);
@@ -513,8 +523,9 @@ describe("the Experiment routes' windows", () => {
 
   test("both routes refuse a fixed window longer than 168 hours with 400 INVALID_QUERY, and read exactly 168 whole hours as asked", async () => {
     using model = experimentModel(eightDays);
-    const week = { from: iso(day.to - 168 * hour), to: iso(day.to) };
-    const longer = { from: iso(day.to - 169 * hour), to: iso(day.to) };
+    const weekStart = day.to - 168 * hour;
+    const week = { from: iso(weekStart), to: iso(day.to) };
+    const longer = { ...week, from: iso(weekStart - hour) };
     const overByOneNanosecond = { ...week, to: `${week.to.slice(0, -1)}000001Z` };
     for (const name of ["item", "list"] as const) {
       const refused = await routesByName[name](model, longer);
@@ -740,7 +751,7 @@ test("the Experiment item reports incomplete work when a host has no committed t
   const scope = experimentScopeSql(
     model.db,
     "g",
-    { kind: "experiments", ids: ["linux-exp-a"] },
+    { kind: "experiments", ids: ["forest-exp-a"] },
     day.from,
     day.to
   );
@@ -840,6 +851,47 @@ function measuredPair() {
   proofMerged(model, 1, day.from + 3 * hour);
   return model;
 }
+
+test.each([
+  ["approximate", "approximate", null, /could not prove.*at the cut/i],
+  ["held", "membership", day.to - hour, /membership.*could not be proved/i],
+  ["unknown", "rowless", null, /holds no session row.*unknown/i],
+] as const)(
+  "the Experiment top row reports unknown work for %s session coverage",
+  async (state, reason, dataAt, detail) => {
+    using model = measuredPair();
+    const before = await item(model, fullWindow);
+    expect(before.status).toBe(200);
+    expect(sessionOf(before.body, "measured")).toMatchObject({
+      workMs: hour,
+      parts: { work: hour },
+      usd: 11,
+    });
+
+    model.db.run("INSERT INTO session_cut_notes VALUES ('box-1', 'measured', 'g', ?, ?, ?)", [
+      state,
+      reason,
+      dataAt,
+    ]);
+    const { status, body } = await item(model, fullWindow);
+    expect(status).toBe(200);
+    const affected = sessionOf(body, "measured");
+    expect(affected).toMatchObject({
+      workMs: null,
+      workMsReason: expect.stringMatching(detail),
+      parts: null,
+      usd: 11,
+      usdReason: null,
+    });
+    expect(affected).not.toHaveProperty("cutCoverage");
+    expect(sessionOf(body, "uncounted")).toMatchObject({
+      workMs: hour,
+      workMsReason: null,
+      parts: { work: hour },
+      usd: 7,
+    });
+  }
+);
 
 test.each([
   ["positive half a micro-dollar", 0.0000005, 0, 0.000001],
@@ -991,7 +1043,7 @@ test("only a committed message read proving inactivity gives a call-free member 
     const { members, bindings } = experimentScopeSql(
       model.db,
       body.receipt.generation,
-      { kind: "experiments", ids: ["linux-exp-a"] },
+      { kind: "experiments", ids: ["forest-exp-a"] },
       day.from,
       day.to
     );
@@ -1072,7 +1124,7 @@ test.each([
     "waiting",
     (model: Model) => {
       model.db.run(
-        "INSERT INTO experiment_memberships VALUES ('linux-exp-a','box-2','waiting',NULL,'reviewer',?,NULL,'[\"experiment_path\"]')",
+        "INSERT INTO experiment_memberships VALUES ('forest-exp-a','box-2','waiting',NULL,'reviewer',?,NULL,'[\"experiment_path\"]')",
         [day.from]
       );
       model.db.run("INSERT INTO session_spans VALUES ('box-2','waiting',?,?)", [day.from, day.to]);
@@ -1290,7 +1342,7 @@ describe("the experiment list", () => {
   const whole = { from: iso(day.from), to: iso(day.to) };
   const manyExperiments = (model: Model) => {
     const counts = new Map<string, number>([
-      ["linux-exp-a", 4],
+      ["forest-exp-a", 4],
       ["linux-exp-b", 1],
     ]);
     for (let index = 0; index < 205; index++) {
@@ -1311,7 +1363,12 @@ describe("the experiment list", () => {
     }
     return [...counts]
       .sort(([a, m], [b, n]) => n - m || (a < b ? -1 : 1))
-      .map(([id, sessions]) => ({ id, sessions, sessionsReason: null }));
+      .map(([experiment, sessions]) => ({
+        label: `experiment:${experiment}`,
+        experiment,
+        sessions,
+        sessions_unknown: null,
+      }));
   };
 
   test("offset pages of the default 50 hold each of 207 experiments once, in one order, beside the exact total", async () => {
@@ -1325,6 +1382,7 @@ describe("the experiment list", () => {
       pages.map(({ status, body }) => [
         status,
         body.total,
+        body.total_unknown,
         body.limit,
         body.offset,
         body.items?.length,
@@ -1334,6 +1392,7 @@ describe("the experiment list", () => {
       offsets.map((offset) => [
         200,
         207,
+        null,
         50,
         offset,
         Math.max(0, Math.min(50, 207 - offset)),
@@ -1378,15 +1437,22 @@ describe("the experiment list", () => {
     const earlier = { from: iso(day.from), to: window.from };
     const earlierList = await list(model, earlier);
     const earlierItem = await item(model, earlier, "linux-exp-b");
-    expect(earlierList.body.items?.find(({ id }) => id === "linux-exp-b")?.sessions).toBe(2);
+    expect(
+      earlierList.body.items.find(({ experiment }) => experiment === "linux-exp-b")?.sessions
+    ).toBe(2);
     expect(earlierItem.body.total.sessions).toBe(2);
     const listed = await list(model, window);
     const counts: [string, number | null][] = [];
-    for (const { id } of listed.body.items ?? [])
-      counts.push([id, (await item(model, window, id)).body.total?.sessions ?? null]);
-    expect((listed.body.items ?? []).map(({ id, sessions }) => [id, sessions])).toEqual(counts);
+    for (const { experiment } of listed.body.items)
+      counts.push([
+        experiment,
+        (await item(model, window, experiment)).body.total?.sessions ?? null,
+      ]);
+    expect(listed.body.items.map(({ experiment, sessions }) => [experiment, sessions])).toEqual(
+      counts
+    );
     expect(counts).toEqual([
-      ["linux-exp-a", 4],
+      ["forest-exp-a", 4],
       ["linux-exp-b", 1],
     ]);
   });
@@ -1404,15 +1470,35 @@ describe("the experiment list", () => {
       {
         total: 2,
         items: [
-          { id: "linux-exp-a", sessions: 4, sessionsReason: null },
-          { id: "linux-exp-b", sessions: 1, sessionsReason: null },
+          {
+            label: "experiment:forest-exp-a",
+            experiment: "forest-exp-a",
+            sessions: 4,
+            sessions_unknown: null,
+          },
+          {
+            label: "experiment:linux-exp-b",
+            experiment: "linux-exp-b",
+            sessions: 1,
+            sessions_unknown: null,
+          },
         ],
       },
       {
         total: 2,
         items: [
-          { id: "linux-exp-a", sessions: null, sessionsReason: detail },
-          { id: "linux-exp-b", sessions: null, sessionsReason: detail },
+          {
+            label: "experiment:forest-exp-a",
+            experiment: "forest-exp-a",
+            sessions: null,
+            sessions_unknown: detail,
+          },
+          {
+            label: "experiment:linux-exp-b",
+            experiment: "linux-exp-b",
+            sessions: null,
+            sessions_unknown: detail,
+          },
         ],
       },
     ]);
@@ -1432,29 +1518,113 @@ describe("the experiment list", () => {
     ]);
   });
 
-  test("the list returns the read's generation and refuses a continuation after it advances", async () => {
+  test("an empty chooser total is unknown only for membership-replica problems", async () => {
     using model = experimentModel();
-    const first = await list(model, whole);
-    expect([first.status, first.body.generation]).toEqual([200, "g"]);
-    const continuation = { ...whole, offset: "1", generation: first.body.generation };
-    const same = await list(model, continuation);
-    expect([same.status, same.body.items, same.body.generation]).toEqual([
-      200,
-      [{ id: "linux-exp-b", sessions: 1, sessionsReason: null }],
-      "g",
+    model.db.run("DELETE FROM experiment_memberships");
+    for (const [source, detail] of [
+      ["events.graded_runs", replicaStatusUnavailable],
+      ["transcripts.usage", replicaStatusUnavailable],
+      ["legacy trial membership", "Legacy trials are not configured for this service."],
+    ] as const) {
+      model.db.run("INSERT INTO coverage VALUES (?, NULL, NULL, 'unknown', ?, NULL)", [
+        source,
+        detail,
+      ]);
+    }
+    const coveredEmpty = await list(model, whole);
+    model.db.run("INSERT INTO coverage VALUES (?, NULL, NULL, 'unknown', ?, NULL)", [
+      "transcripts.sessions",
+      replicaStatusUnavailable,
     ]);
+    const refused = await list(model, whole);
+    expect(coveredEmpty).toMatchObject({
+      status: 200,
+      body: { items: [], total: 0, total_unknown: null },
+    });
+    expect(refused).toMatchObject({
+      status: 200,
+      body: {
+        items: [],
+        total: null,
+        total_unknown: {
+          reason: "membership_refused",
+          detail: "transcripts.sessions. Replica status unavailable. Results may be incomplete.",
+        },
+      },
+    });
+  });
+
+  test("a rowless member's last event on the inclusive start keeps the experiment selectable", async () => {
+    using model = experimentModel();
+    model.db.run("DELETE FROM experiment_memberships");
+    model.db.run(
+      `INSERT INTO experiment_memberships VALUES
+        ('trial-edge','edge-host','last-event',NULL,'prover',?,?,'["experiment_path"]')`,
+      [day.from, day.from + hour]
+    );
+    model.db.run(
+      "INSERT INTO session_cut_notes VALUES ('edge-host','last-event','g','unknown','rowless',NULL)"
+    );
+    const equal = await list(model, { ...whole, from: "2026-12-26T01:00:00.000Z" });
+    const after = await list(model, { ...whole, from: "2026-12-26T01:00:00.000000001Z" });
+    expect(equal).toMatchObject({
+      status: 200,
+      body: {
+        total: 1,
+        items: [
+          {
+            label: "experiment:trial-edge",
+            experiment: "trial-edge",
+            sessions: null,
+            sessions_unknown: expect.stringContaining("last-event"),
+          },
+        ],
+      },
+    });
+    expect(after).toMatchObject({ status: 200, body: { total: 0, items: [] } });
+  });
+
+  test("offset paging reads the current generation and refuses a generation parameter", async () => {
+    using model = experimentModel();
+    const first = await list(model, { ...whole, limit: "1" });
+    expect(first).toEqual({
+      status: 200,
+      body: {
+        items: [
+          {
+            label: "experiment:forest-exp-a",
+            experiment: "forest-exp-a",
+            sessions: 4,
+            sessions_unknown: null,
+          },
+        ],
+        total: 2,
+        total_unknown: null,
+        limit: 1,
+        offset: 0,
+        window: whole,
+      },
+    });
+    const continuation = { ...whole, limit: "1", offset: "1" };
+    const same = await list(model, continuation);
+    expect(same.body.items.map(({ experiment }) => experiment)).toEqual(["linux-exp-b"]);
     model.db.run("UPDATE generation SET id = 'f', session_spans_generation_id = 'f'");
-    const other = await list(model, continuation);
-    expect([other.status, other.body.error?.code]).toEqual([409, "stale_generation"]);
-    expect((await list(model, whole)).body.generation).toBe("f");
+    model.db.run("DELETE FROM experiment_memberships WHERE experiment_id = 'linux-exp-b'");
+    const refreshed = await list(model, continuation);
+    expect([refreshed.status, refreshed.body.total, refreshed.body.items]).toEqual([200, 1, []]);
+    expect(refusal(await list(model, { ...continuation, generation: "g" }))).toEqual({
+      status: 400,
+      code: "invalid_selection",
+      field: "generation",
+    });
   });
 
   test("list entries identify the counted experiments and disclose no repository or owner", async () => {
     using model = experimentModel();
     const { status, body } = await list(model, whole);
     expect(status).toBe(200);
-    expect((body.items ?? []).map(({ id, sessions }) => [id, sessions])).toEqual([
-      ["linux-exp-a", 4],
+    expect(body.items.map(({ experiment, sessions }) => [experiment, sessions])).toEqual([
+      ["forest-exp-a", 4],
       ["linux-exp-b", 1],
     ]);
     for (const entry of body.items ?? [])

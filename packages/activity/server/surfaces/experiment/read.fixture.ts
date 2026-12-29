@@ -1,7 +1,7 @@
 import { workTimeClassification } from "../../../shared/timeline";
 import { type Model, openModel } from "../../model";
 import { sessionSpans } from "../../model/session-spans";
-import { prepareSurfaces, writeSurfaces } from "../../model/surface-steps";
+import { prepareSurfaces, surfaceGenerationRead, writeSurfaces } from "../../model/surface-steps";
 import { iso, withSelection } from "../../selection";
 import type { StoreReader } from "../../sources/store";
 import type { Experiment } from "./contract";
@@ -13,13 +13,13 @@ import { type ExperimentConfiguration, readExperiment } from "./read";
 
 export const hour = 3_600_000;
 export const at = (isoTime: string) => Date.parse(isoTime);
-export const fixtureProject = "FIREFLY";
+export const fixtureProject = "FIXTURE";
 const configured: ExperimentConfiguration = { project: fixtureProject };
 
 export const day = { from: at("2026-12-26T00:00:00Z"), to: at("2026-12-27T00:00:00Z") };
 
 /**
- * An in-memory read model of one generation `g` over `span`, with four members of `linux-exp-a`
+ * An in-memory read model of one generation `g` over `span`, with four members of `forest-exp-a`
  * on two hosts and one of `linux-exp-b`: their roles, spans, work coverage, uncounted work and
  * the hosts whose calls were read.
  */
@@ -33,10 +33,10 @@ export function experimentModel(span: { from: number; to: number } = day) {
   );
   const spans = sessionSpans(model.db, "g");
   for (const [experiment, host, session, role, evidence] of [
-    ["linux-exp-a", "box-1", "measured", "prover", '["experiment_path"]'],
-    ["linux-exp-a", "box-1", "no-coverage", "prover", '["experiment_path"]'],
-    ["linux-exp-a", "box-2", "unmeasured", "prover", '["experiment_path"]'],
-    ["linux-exp-a", "box-2", "uncounted", "reviewer", '["experiment_path"]'],
+    ["forest-exp-a", "box-1", "measured", "prover", '["experiment_path"]'],
+    ["forest-exp-a", "box-1", "no-coverage", "prover", '["experiment_path"]'],
+    ["forest-exp-a", "box-2", "unmeasured", "prover", '["experiment_path"]'],
+    ["forest-exp-a", "box-2", "uncounted", "reviewer", '["experiment_path"]'],
     ["linux-exp-b", "box-3", "elsewhere", "prover", '["experiment_repository"]'],
   ] as const) {
     model.db.run("INSERT INTO experiment_memberships VALUES (?, ?, ?, NULL, ?, ?, NULL, ?)", [
@@ -107,6 +107,7 @@ export async function publishMessages(
   const budgetMs = 60_000;
   const steps = await prepareSurfaces(
     model.db,
+    surfaceGenerationRead(model.db, "experiment_memberships"),
     [experimentMessageRefresh(reader)],
     cut,
     new AbortController().signal,
@@ -116,23 +117,23 @@ export async function publishMessages(
 }
 
 const readSince = day.from - 24 * hour;
-const repo = "acme/linux-exp-a";
+const repo = "acme/forest-exp-a";
 const segment = JSON.stringify([4001, repo, "1", "proofs"]);
 
-/** A consistent, covered merge facts read of `linux-exp-a` for the day, kept at `day.to + hour`. */
+/** A consistent, covered merge facts read of `forest-exp-a` for the day, kept at `day.to + hour`. */
 export function mergesRead(model: Model) {
   prepared(model, mergeFactsSurface(fixtureProject), "g", day.to + hour);
   model.db.run(
     `INSERT INTO experiment_merge_reads
        (experiment_id, requested_since, requested_until, consistent, run_key, version, run_at, project)
-     VALUES ('linux-exp-a', ?1, ?2, 1, 'a-launch-1', 'v1', ?2, ?3)`,
+     VALUES ('forest-exp-a', ?1, ?2, 1, 'a-launch-1', 'v1', ?2, ?3)`,
     [readSince, day.to + hour, fixtureProject]
   );
   model.db.run(
     `INSERT INTO experiment_merge_coverage
        (experiment_id, requested_since, segment, repository_id, repo, registration_version,
         measure, covered_from, covered_until, extended_at, state, reason)
-     VALUES ('linux-exp-a', ?1, ?3, 4001, ?4, '1', 'proofs', ?1, ?2, NULL,
+     VALUES ('forest-exp-a', ?1, ?3, 4001, ?4, '1', 'proofs', ?1, ?2, NULL,
        'complete', NULL)`,
     [readSince, day.to + hour, segment, repo]
   );
@@ -140,7 +141,7 @@ export function mergesRead(model: Model) {
 
 export function proofMerged(model: Model, number: number, mergedAt: number) {
   merge(model.db, number, mergedAt, [modified("F/Proof.lean", 1, 0)], {
-    experiment: "linux-exp-a",
+    experiment: "forest-exp-a",
     since: readSince,
     factRepo: repo,
   });
@@ -150,7 +151,7 @@ export function proofMerged(model: Model, number: number, mergedAt: number) {
 export const read = (
   model: Model,
   window: { from: number; to: number } = day,
-  ids: string[] = ["linux-exp-a"]
+  ids: string[] = ["forest-exp-a"]
 ) =>
   withSelection(
     model,

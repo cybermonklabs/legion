@@ -8,7 +8,7 @@ import {
 import type { Param, StoreReader } from "../../sources/store";
 import type { EffectInput } from "./contract";
 import { type EvidenceContext, readEvidence, readMerge } from "./source";
-import { readHeads, readTargets } from "./storage";
+import { readHeads, readRunHeads, readTargets, type SliceRead } from "./storage";
 
 function literal(value: Param): string {
   if (typeof value === "number") return String(value);
@@ -25,6 +25,7 @@ const withoutChange = "d".repeat(40);
 const holder = "c".repeat(40);
 // Revisions pushed by deliveries the branch-pushes query must not read.
 const notRead = ["1".repeat(40), "2".repeat(40), "3".repeat(40)] as const;
+const sliced = (n: number) => `e${n}`.padEnd(40, "e");
 const late = ".github/workflows/late.yaml";
 const afterCutoff = ".github/workflows/after-cutoff.yaml";
 const twin = ".github/workflows/twin.yaml";
@@ -81,6 +82,7 @@ function run(
     delivery?: string;
     pulls?: number[];
     created?: string;
+    action?: "requested" | "completed";
   } = {}
 ) {
   return `(${[
@@ -92,8 +94,8 @@ function run(
     id,
     args.attempt ?? 1,
     8,
-    "completed",
-    3,
+    args.action ?? "completed",
+    args.action === "requested" ? 1 : 3,
     "completed",
     args.conclusion ?? "success",
     start,
@@ -213,11 +215,10 @@ const nativeRows = [
   ...["2026-01-01 05:00:00", "2026-01-01 10:00:00", "2026-01-01 15:00:00"].map((at, index) =>
     run(300 + index, at, at, at, { path: sparse, repository: "example/other" })
   ),
-  // The measured branch has an 8-hour gap that another branch's push runs, and pull request runs
-  // on main, of the same workflow fill.
+  // Pushes on another branch and pull request runs on main fill the gap in this workflow.
   ...[
     "2025-12-31 23:00:00",
-    "2026-01-01 02:00:00",
+    "2026-01-01 01:00:00",
     "2026-01-01 10:00:00",
     "2026-01-01 14:00:00",
     "2026-01-01 19:00:00",
@@ -322,6 +323,37 @@ const nativeRows = [
       })
     )
   ),
+  ...(
+    [
+      [900, "2026-01-05 10:00:00", "2026-01-05 10:00:01", sliced(1)],
+      [901, "2026-01-05 11:00:00", "2026-01-05 11:00:01", sliced(1)],
+      [902, "2026-01-04 08:00:00", "2026-01-04 08:00:01", sliced(2)],
+      [903, "2026-01-03 08:00:00", "2026-01-03 08:00:01", sliced(3)],
+      [904, "2026-01-05 11:50:00", "2026-01-05 12:20:00", sliced(4)],
+      [905, "2026-01-05 10:10:00", "2026-01-05 10:10:01", ""],
+      [906, "2026-01-05 12:29:00", "2026-01-05 12:30:00", sliced(6)],
+    ] as const
+  ).map(([id, received, written, head]) =>
+    run(id, "2026-01-03 00:00:00", received, written, {
+      repository: "example/slice",
+      revision: head,
+    })
+  ),
+  run(903, "2026-01-03 00:00:00", "2026-01-05 10:01:00", "2026-01-05 11:00:00", {
+    repository: "example/slice",
+    revision: sliced(11),
+    action: "requested",
+  }),
+  run(903, "2026-01-03 00:00:00", "2026-01-05 12:12:00", "2026-01-05 12:13:00", {
+    repository: "example/slice",
+    revision: sliced(12),
+    action: "requested",
+  }),
+  run(900, "2026-01-05 12:12:00", "2026-01-05 12:13:00", "2026-01-05 12:14:00", {
+    repository: "example/slice",
+    revision: sliced(13),
+    attempt: 2,
+  }),
 ];
 
 const deliveryColumns =
@@ -389,6 +421,23 @@ function pushed(
   return (
     `(${literal(repository)},${literal(repository)},'push','',${literal(payload)},'','push-${id}',` +
     `${literal(received)},${literal(written)},0,7,'push-${id}')`
+  );
+}
+
+function closed(
+  number: number,
+  revision: string,
+  received: string,
+  { written = received, merged = true }: { written?: string; merged?: boolean } = {}
+) {
+  const payload = JSON.stringify({
+    merged: String(merged),
+    merge_commit_sha: merged ? revision : "",
+    base_ref: "main",
+  });
+  return (
+    `('example/slice','example/slice','pr','',${literal(payload)},'closed','slice-${number}',` +
+    `${literal(received)},${literal(written)},${number},8,'slice-${number}')`
   );
 }
 
@@ -496,7 +545,33 @@ const fixtureTables: Record<string, string> = {
           received: "2026-01-02 00:52:00",
         }),
       ].join(",\n    ")
-    })`,
+    },
+    ${[
+      pushed(90, "main", sliced(0), sliced(5), "2026-01-05 10:30:00", {
+        repository: "example/slice",
+        written: "2026-01-05 10:30:01",
+      }),
+      pushed(91, "gone", sliced(5), "0".repeat(40), "2026-01-05 10:40:00", {
+        repository: "example/slice",
+      }),
+      pushed(92, "main", sliced(5), sliced(1), "2026-01-05 11:30:00", {
+        repository: "example/slice",
+      }),
+      closed(60, sliced(7), "2026-01-05 09:00:00"),
+      closed(61, sliced(8), "2026-01-04 06:00:00"),
+      closed(62, sliced(9), "2026-01-05 10:50:00", { merged: false }),
+      closed(63, sliced(10), "2026-01-05 11:55:00", { written: "2026-01-05 12:10:00" }),
+      pushed(93, "main", sliced(1), sliced(14), "2026-01-05 11:40:00", {
+        repository: "example/slice",
+        written: "2026-01-05 11:40:01",
+      }),
+      pushed(93, "main", sliced(1), sliced(15), "2026-01-05 11:40:00", {
+        repository: "example/slice",
+        written: "2026-01-05 11:40:02",
+      }),
+      closed(64, sliced(16), "2026-01-05 11:45:00"),
+      closed(64, sliced(17), "2026-01-05 11:45:00", { written: "2026-01-05 11:45:01" }),
+    ].join(",\n    ")})`,
   ci_markers_public: `values('repository String, event String, delivery_id String, received_at DateTime64(3), written_at DateTime64(3)',
     ('example/other','workflow_run','marker','2026-01-02 00:00:00','2026-01-02 00:00:00'))`,
   project_deploys_public: `values('repo String, program String, commit_sha String, deploy_id UInt64, deployed_at DateTime64(6), source String, url String, recorded_at DateTime64(6), written_at DateTime64(3)',
@@ -767,46 +842,54 @@ sqlTest(
   }
 );
 
+const sliceRead: SliceRead = {
+  since: 0,
+  to: Date.parse("2026-01-05T12:00:00Z"),
+  recentFrom: Date.parse("2026-01-05T00:00:00Z"),
+  windows: [{ from: Date.parse("2026-01-04T00:00:00Z"), to: Date.parse("2026-01-04T12:00:00Z") }],
+};
+const laterRead: SliceRead = {
+  ...sliceRead,
+  since: Date.parse("2026-01-05T12:10:00Z"),
+  to: Date.parse("2026-01-05T12:30:00Z"),
+};
+const sliceRow = (revision: string, at: string, windowed = false) => ({
+  repository: "example/slice",
+  revision,
+  received: Date.parse(at),
+  windowed,
+});
+const receipt = (fact: string, revision: string, at: string, windowed = false) => ({
+  ...sliceRow(revision, at, windowed),
+  fact,
+});
+
 sqlTest(
-  "the refresh reads the distinct run heads of each mirrored repository in its spans",
+  "the refresh reads one winning run receipt per touched attempt and the newest stored copy of each push delivery",
   async () => {
-    const heads = await readHeads(
-      store,
-      ["example/project"],
-      [
-        { from: Date.parse("2026-01-02T00:00:00Z"), to: Date.parse("2026-01-02T00:02:00Z") },
-        { from: Date.parse("2026-01-02T00:06:00Z"), to: Date.parse("2026-01-02T00:07:00Z") },
-      ],
-      new AbortController().signal
-    );
-    expect([...heads.keys()]).toEqual(["example/project"]);
-    expect(heads.get("example/project")?.toSorted()).toEqual(
-      ["b".repeat(40), "d".repeat(40), revision, earlier].toSorted()
-    );
-    const span = (from: string, to: string) => [{ from: Date.parse(from), to: Date.parse(to) }];
     const signal = new AbortController().signal;
-    const quiet = await readHeads(
-      store,
-      ["example/other"],
-      span("2026-01-02T00:06:00Z", "2026-01-02T00:07:00Z"),
-      signal
-    );
-    expect(quiet.size).toBe(0);
-    const other = await readHeads(
-      store,
-      ["example/other"],
-      span("2026-01-02T00:05:00Z", "2026-01-02T00:06:00Z"),
-      signal
-    );
-    expect(other.get("example/other")).toEqual(["b".repeat(40)]);
-    // A revision a branch was pushed to is a head too, though no run tested it.
-    const pushedOnly = await readHeads(
-      store,
-      ["example/project"],
-      span("2026-01-02T01:59:00Z", "2026-01-02T02:01:00Z"),
-      signal
-    );
-    expect(pushedOnly.get("example/project")).toEqual([holder]);
+    const repositories = ["example/slice"];
+    const full = await readRunHeads(store, repositories, sliceRead, signal);
+    expect(full.toSorted((a, b) => a.run.localeCompare(b.run))).toEqual([
+      { ...sliceRow(sliced(1), "2026-01-05T10:00:00Z"), run: "900", attempt: 1 },
+      { ...sliceRow(sliced(1), "2026-01-05T11:00:00Z"), run: "901", attempt: 1 },
+      { ...sliceRow(sliced(2), "2026-01-04T08:00:00Z", true), run: "902", attempt: 1 },
+    ]);
+    const changed = await readRunHeads(store, repositories, laterRead, signal);
+    expect(changed.toSorted((a, b) => a.run.localeCompare(b.run))).toEqual([
+      { ...sliceRow(sliced(13), "2026-01-05T12:13:00Z"), run: "900", attempt: 2 },
+      { ...sliceRow(sliced(3), "2026-01-03T08:00:00Z"), run: "903", attempt: 1 },
+      { ...sliceRow(sliced(4), "2026-01-05T11:50:00Z"), run: "904", attempt: 1 },
+    ]);
+    const pushes = await readHeads(store, repositories, sliceRead, signal);
+    expect(pushes.toSorted((a, b) => a.fact.localeCompare(b.fact))).toEqual([
+      receipt("push-90", sliced(5), "2026-01-05T10:30:00Z"),
+      receipt("push-91", "0".repeat(40), "2026-01-05T10:40:00Z"),
+      receipt("push-92", sliced(1), "2026-01-05T11:30:00Z"),
+      receipt("push-93", sliced(15), "2026-01-05T11:40:00Z"),
+    ]);
+    expect(await readHeads(store, repositories, laterRead, signal)).toEqual([]);
+    expect(await readRunHeads(store, ["example/project"], sliceRead, signal)).toEqual([]);
   }
 );
 
@@ -821,7 +904,7 @@ sqlTest(
     );
     expect(measured.baseline).toEqual({ total: null, failed: null, samples: [] });
     expect(measured.coverage[1]?.detail).toContain(
-      "The longest gap between this workflow's captured runs, edges included, is 8 hours."
+      "The longest gap between this workflow's captured runs, edges included, is 9 hours."
     );
     // Control: measuring every branch takes the other branch's runs into the population, and
     // then they rightly close the gap.
@@ -1015,12 +1098,42 @@ sqlTest("a mirror tip closes a branch's last state only when it matches", async 
   expect(await runs([])).toEqual({ contains: 0, lacks: 0, unknown: 1 });
 });
 
-sqlTest("the refresh reads every merged pull request's revision as a change to check", async () => {
-  const targets = await readTargets(
-    store,
-    ["example/project", "example/other"],
-    [{ from: Date.parse("2026-01-01T00:00:00Z"), to: Date.parse("2026-01-03T00:00:00Z") }],
-    new AbortController().signal
-  );
-  expect([...targets.entries()]).toEqual([["example/project", [revision]]]);
-});
+sqlTest(
+  "the refresh reads the newest stored copy of each closed pull request written within its read, with its merge revision",
+  async () => {
+    const signal = new AbortController().signal;
+    expect(
+      (await readTargets(store, ["example/slice"], sliceRead, signal)).toSorted((a, b) =>
+        a.fact.localeCompare(b.fact)
+      )
+    ).toEqual([
+      receipt("slice-60", sliced(7), "2026-01-05T09:00:00Z"),
+      receipt("slice-61", sliced(8), "2026-01-04T06:00:00Z", true),
+      receipt("slice-62", "", "2026-01-05T10:50:00Z"),
+      receipt("slice-64", sliced(17), "2026-01-05T11:45:00Z"),
+    ]);
+    expect(await readTargets(store, ["example/slice"], laterRead, signal)).toEqual([
+      receipt("slice-63", sliced(10), "2026-01-05T11:55:00Z"),
+    ]);
+    const merges = await readTargets(
+      store,
+      ["example/project", "example/other"],
+      {
+        since: 0,
+        to: Date.parse("2026-01-03T00:00:00Z"),
+        recentFrom: Date.parse("2026-01-01T00:00:00Z"),
+        windows: [],
+      },
+      signal
+    );
+    expect(merges).toEqual([
+      {
+        repository: "example/project",
+        fact: "pr-24-closed",
+        revision,
+        received: Date.parse("2026-01-02T00:00:01Z"),
+        windowed: false,
+      },
+    ]);
+  }
+);

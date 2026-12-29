@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { routeRunner } from "../../http";
 import { migrate, openModel, surfacePreparation, surfaceStepBudgetMs } from "../../model";
-import { prepareSurfaces, writeSurfaces } from "../../model/surface-steps";
+import { prepareSurfaces, surfaceGenerationRead, writeSurfaces } from "../../model/surface-steps";
 import {
   createReader,
   type Params,
@@ -1582,6 +1582,7 @@ describe("the merge facts step, through a recording store", () => {
         let refused: unknown;
         const prepared = await prepareSurfaces(
           db,
+          surfaceGenerationRead(db, "experiment_memberships"),
           [
             {
               ...step,
@@ -1595,7 +1596,7 @@ describe("the merge facts step, through a recording store", () => {
               },
             },
           ],
-          later,
+          { ...later, observedAt: later.to },
           new AbortController().signal,
           surfaceStepBudgetMs
         );
@@ -1682,8 +1683,9 @@ describe("the merge facts step, through a recording store", () => {
       const later = { ...cut, to: cut.to + 3_600_000 };
       const prepared = await prepareSurfaces(
         db,
+        surfaceGenerationRead(db, "experiment_memberships"),
         [mergeFactsRefresh(store, requestedProject)],
-        later,
+        { ...later, observedAt: later.to },
         new AbortController().signal,
         surfaceStepBudgetMs
       );

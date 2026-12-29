@@ -140,6 +140,20 @@ export const migrations: readonly Migration[] = [
       ) STRICT;
     `,
   },
+  {
+    id: "timeline.008",
+    sql: `
+      CREATE TABLE timeline_role_ranks (
+        from_at INTEGER NOT NULL, to_at INTEGER NOT NULL, experiment_id TEXT NOT NULL,
+        role TEXT NOT NULL, work_ms INTEGER NOT NULL,
+        PRIMARY KEY (from_at, to_at, experiment_id, role)
+      ) WITHOUT ROWID, STRICT;
+      CREATE TABLE timeline_role_rank_windows (
+        from_at INTEGER NOT NULL, to_at INTEGER NOT NULL, generation_id TEXT NOT NULL,
+        PRIMARY KEY (from_at, to_at)
+      ) WITHOUT ROWID, STRICT;
+    `,
+  },
 ];
 
 /** The Timeline step's surface name. A read uses the step's prepared periods, sums, rankings and
@@ -212,6 +226,8 @@ export function refresh(): readonly RefreshStep[] {
             "timeline_target_hours",
             "timeline_target_ranks",
             "timeline_rank_windows",
+            "timeline_role_ranks",
+            "timeline_role_rank_windows",
             "timeline_issue_density",
             "timeline_density_windows",
           ])

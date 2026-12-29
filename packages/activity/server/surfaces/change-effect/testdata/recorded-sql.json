@@ -198,16 +198,6 @@
     "ndjson": "{\"number\":41,\"bases\":[\"main\"]}\n{\"number\":40,\"bases\":[\"release\",\"main\"]}\n"
   },
   {
-    "fingerprint": "1151c7eaf18d615a5ea5f28e4f05553ccb6d0c7b6bc1db39bf0cf7a020d70ff2",
-    "params": [
-      ["ends", "[1767398400000]"],
-      ["repositories", "['example/project','example/other']"],
-      ["starts", "[1767225600000]"],
-      ["to", "1767398400000"]
-    ],
-    "ndjson": "{\"repository\":\"example\\/project\",\"revisions\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"]}\n"
-  },
-  {
     "fingerprint": "1b388dc0d94329292fd91340231956c85ca27606600f43dd5bd817893610a09c",
     "params": [
       ["baselineFrom", "1767052800000"],
@@ -243,7 +233,7 @@
       ["workflowBranch", "''"],
       ["workflowEvent", "'push'"]
     ],
-    "ndjson": "{\"baseline_before\":1767222000000,\"baseline_first\":1767232800000,\"baseline_last\":1767294000000,\"baseline_gap\":18000000,\"baseline_after\":1767313800000,\"comparison_before\":1767294000000,\"comparison_first\":1767313800000,\"comparison_last\":1767313800000,\"comparison_gap\":0,\"comparison_after\":0}\n"
+    "ndjson": "{\"baseline_before\":1767222000000,\"baseline_first\":1767229200000,\"baseline_last\":1767294000000,\"baseline_gap\":18000000,\"baseline_after\":1767313800000,\"comparison_before\":1767294000000,\"comparison_first\":1767313800000,\"comparison_last\":1767313800000,\"comparison_gap\":0,\"comparison_after\":0}\n"
   },
   {
     "fingerprint": "1b388dc0d94329292fd91340231956c85ca27606600f43dd5bd817893610a09c",
@@ -262,7 +252,7 @@
       ["workflowBranch", "'main'"],
       ["workflowEvent", "'push'"]
     ],
-    "ndjson": "{\"baseline_before\":1767222000000,\"baseline_first\":1767232800000,\"baseline_last\":1767294000000,\"baseline_gap\":28800000,\"baseline_after\":1767313800000,\"comparison_before\":1767294000000,\"comparison_first\":1767313800000,\"comparison_last\":1767313800000,\"comparison_gap\":0,\"comparison_after\":0}\n"
+    "ndjson": "{\"baseline_before\":1767222000000,\"baseline_first\":1767229200000,\"baseline_last\":1767294000000,\"baseline_gap\":32400000,\"baseline_after\":1767313800000,\"comparison_before\":1767294000000,\"comparison_first\":1767313800000,\"comparison_last\":1767313800000,\"comparison_gap\":0,\"comparison_after\":0}\n"
   },
   {
     "fingerprint": "1b388dc0d94329292fd91340231956c85ca27606600f43dd5bd817893610a09c",
@@ -510,6 +500,42 @@
       ["workflowEvent", "'pull_request'"]
     ],
     "ndjson": "{\"baseline_before\":1767286800000,\"baseline_first\":1767294000000,\"baseline_last\":1767308400000,\"baseline_gap\":14400000,\"baseline_after\":1767312030000,\"comparison_before\":1767312030000,\"comparison_first\":1767313200000,\"comparison_last\":1767330000000,\"comparison_gap\":9600000,\"comparison_after\":1767335400000}\n"
+  },
+  {
+    "fingerprint": "32892b4197785cd5455e6b03e6e3c18303b773be816b59bc5db18ab147d0e73f",
+    "params": [
+      ["recentFrom", "1767571200000"],
+      ["repositories", "['example/project']"],
+      ["since", "0"],
+      ["to", "1767614400000"],
+      ["windowEnds", "[1767528000000]"],
+      ["windowStarts", "[1767484800000]"]
+    ],
+    "ndjson": ""
+  },
+  {
+    "fingerprint": "32892b4197785cd5455e6b03e6e3c18303b773be816b59bc5db18ab147d0e73f",
+    "params": [
+      ["recentFrom", "1767571200000"],
+      ["repositories", "['example/slice']"],
+      ["since", "0"],
+      ["to", "1767614400000"],
+      ["windowEnds", "[1767528000000]"],
+      ["windowStarts", "[1767484800000]"]
+    ],
+    "ndjson": "{\"repository\":\"example\\/slice\",\"run_id\":\"902\",\"run_attempt\":1,\"revision\":\"e2eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"received_ms\":1767513600000,\"windowed\":1}\n{\"repository\":\"example\\/slice\",\"run_id\":\"900\",\"run_attempt\":1,\"revision\":\"e1eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"received_ms\":1767607200000,\"windowed\":0}\n{\"repository\":\"example\\/slice\",\"run_id\":\"901\",\"run_attempt\":1,\"revision\":\"e1eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"received_ms\":1767610800000,\"windowed\":0}\n"
+  },
+  {
+    "fingerprint": "32892b4197785cd5455e6b03e6e3c18303b773be816b59bc5db18ab147d0e73f",
+    "params": [
+      ["recentFrom", "1767571200000"],
+      ["repositories", "['example/slice']"],
+      ["since", "1767615000000"],
+      ["to", "1767616200000"],
+      ["windowEnds", "[1767528000000]"],
+      ["windowStarts", "[1767484800000]"]
+    ],
+    "ndjson": "{\"repository\":\"example\\/slice\",\"run_id\":\"904\",\"run_attempt\":1,\"revision\":\"e4eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"received_ms\":1767613800000,\"windowed\":0}\n{\"repository\":\"example\\/slice\",\"run_id\":\"903\",\"run_attempt\":1,\"revision\":\"e3eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"received_ms\":1767427200000,\"windowed\":0}\n{\"repository\":\"example\\/slice\",\"run_id\":\"900\",\"run_attempt\":2,\"revision\":\"e13eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"received_ms\":1767615180000,\"windowed\":0}\n"
   },
   {
     "fingerprint": "6024fae328e3293c4e7893cf5cdd27f32cdfaa116a65aa3917e8b77442873141",
@@ -786,44 +812,28 @@
     "ndjson": ""
   },
   {
-    "fingerprint": "6ee50bf1c7d85b501fe46b6db48fcd4839d812187938b4adba9a405c3b9c142b",
+    "fingerprint": "75bd4707aea41981caaab813c262515145166a4886959bc6814f84ece72fc36f",
     "params": [
-      ["ends", "[1767312120000,1767312420000]"],
-      ["repositories", "['example/project']"],
-      ["starts", "[1767312000000,1767312360000]"],
-      ["to", "1767312420000"]
+      ["recentFrom", "1767571200000"],
+      ["repositories", "['example/slice']"],
+      ["since", "0"],
+      ["to", "1767614400000"],
+      ["windowEnds", "[1767528000000]"],
+      ["windowStarts", "[1767484800000]"]
     ],
-    "ndjson": "{\"repository\":\"example\\/project\",\"heads\":[\"dddddddddddddddddddddddddddddddddddddddd\",\"9999999999999999999999999999999999999999\",\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"]}\n"
+    "ndjson": "{\"repository\":\"example\\/slice\",\"fact\":\"push-91\",\"revision\":\"0000000000000000000000000000000000000000\",\"received_ms\":1767609600000,\"windowed\":0}\n{\"repository\":\"example\\/slice\",\"fact\":\"push-90\",\"revision\":\"e5eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"received_ms\":1767609000000,\"windowed\":0}\n{\"repository\":\"example\\/slice\",\"fact\":\"push-92\",\"revision\":\"e1eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"received_ms\":1767612600000,\"windowed\":0}\n{\"repository\":\"example\\/slice\",\"fact\":\"push-93\",\"revision\":\"e15eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"received_ms\":1767613200000,\"windowed\":0}\n"
   },
   {
-    "fingerprint": "6ee50bf1c7d85b501fe46b6db48fcd4839d812187938b4adba9a405c3b9c142b",
+    "fingerprint": "75bd4707aea41981caaab813c262515145166a4886959bc6814f84ece72fc36f",
     "params": [
-      ["ends", "[1767312360000]"],
-      ["repositories", "['example/other']"],
-      ["starts", "[1767312300000]"],
-      ["to", "1767312360000"]
-    ],
-    "ndjson": "{\"repository\":\"example\\/other\",\"heads\":[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"]}\n"
-  },
-  {
-    "fingerprint": "6ee50bf1c7d85b501fe46b6db48fcd4839d812187938b4adba9a405c3b9c142b",
-    "params": [
-      ["ends", "[1767312420000]"],
-      ["repositories", "['example/other']"],
-      ["starts", "[1767312360000]"],
-      ["to", "1767312420000"]
+      ["recentFrom", "1767571200000"],
+      ["repositories", "['example/slice']"],
+      ["since", "1767615000000"],
+      ["to", "1767616200000"],
+      ["windowEnds", "[1767528000000]"],
+      ["windowStarts", "[1767484800000]"]
     ],
     "ndjson": ""
-  },
-  {
-    "fingerprint": "6ee50bf1c7d85b501fe46b6db48fcd4839d812187938b4adba9a405c3b9c142b",
-    "params": [
-      ["ends", "[1767319260000]"],
-      ["repositories", "['example/project']"],
-      ["starts", "[1767319140000]"],
-      ["to", "1767319260000"]
-    ],
-    "ndjson": "{\"repository\":\"example\\/project\",\"heads\":[\"cccccccccccccccccccccccccccccccccccccccc\"]}\n"
   },
   {
     "fingerprint": "82898d04b116476374406a92916527864e6696737567732707300f0df8748dd7",
@@ -835,6 +845,42 @@
       ["revision", "'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'"]
     ],
     "ndjson": "{\"path\":\".github\\/workflows\\/check.yaml\",\"id\":\"2\",\"at_ms\":1767312005000}\n"
+  },
+  {
+    "fingerprint": "8852720ec70bf189dbda44799663163628e73b6eb9fb86957635ed7431fe8d1a",
+    "params": [
+      ["recentFrom", "1767225600000"],
+      ["repositories", "['example/project','example/other']"],
+      ["since", "0"],
+      ["to", "1767398400000"],
+      ["windowEnds", "[]"],
+      ["windowStarts", "[]"]
+    ],
+    "ndjson": "{\"repository\":\"example\\/project\",\"fact\":\"pr-24-closed\",\"revision\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"received_ms\":1767312001000,\"windowed\":0}\n"
+  },
+  {
+    "fingerprint": "8852720ec70bf189dbda44799663163628e73b6eb9fb86957635ed7431fe8d1a",
+    "params": [
+      ["recentFrom", "1767571200000"],
+      ["repositories", "['example/slice']"],
+      ["since", "0"],
+      ["to", "1767614400000"],
+      ["windowEnds", "[1767528000000]"],
+      ["windowStarts", "[1767484800000]"]
+    ],
+    "ndjson": "{\"repository\":\"example\\/slice\",\"fact\":\"slice-61\",\"revision\":\"e8eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"received_ms\":1767506400000,\"windowed\":1}\n{\"repository\":\"example\\/slice\",\"fact\":\"slice-60\",\"revision\":\"e7eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"received_ms\":1767603600000,\"windowed\":0}\n{\"repository\":\"example\\/slice\",\"fact\":\"slice-64\",\"revision\":\"e17eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"received_ms\":1767613500000,\"windowed\":0}\n{\"repository\":\"example\\/slice\",\"fact\":\"slice-62\",\"revision\":\"\",\"received_ms\":1767610200000,\"windowed\":0}\n"
+  },
+  {
+    "fingerprint": "8852720ec70bf189dbda44799663163628e73b6eb9fb86957635ed7431fe8d1a",
+    "params": [
+      ["recentFrom", "1767571200000"],
+      ["repositories", "['example/slice']"],
+      ["since", "1767615000000"],
+      ["to", "1767616200000"],
+      ["windowEnds", "[1767528000000]"],
+      ["windowStarts", "[1767484800000]"]
+    ],
+    "ndjson": "{\"repository\":\"example\\/slice\",\"fact\":\"slice-63\",\"revision\":\"e10eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"received_ms\":1767614100000,\"windowed\":0}\n"
   },
   {
     "fingerprint": "b06976140cf7f57420f8bc55cbcf1889b547a86caeca0dc2e89d70bd2a091e5c",
@@ -984,7 +1030,7 @@
       ["workflowBranch", "''"],
       ["workflowEvent", "'push'"]
     ],
-    "ndjson": "{\"cohort\":\"baseline\",\"total\":6,\"attempts\":[[\"9999999999999999999999999999999999999999\",0,0,1767243600000,[]],[\"9999999999999999999999999999999999999999\",0,0,1767261600000,[]],[\"9999999999999999999999999999999999999999\",0,0,1767276000000,[]],[\"9999999999999999999999999999999999999999\",0,0,1767232800000,[]],[\"9999999999999999999999999999999999999999\",0,0,1767294000000,[]],[\"9999999999999999999999999999999999999999\",0,0,1767252600000,[]]],\"workflow_ids\":[8],\"first_ms\":1767232800000,\"last_ms\":1767294000000,\"through_ms\":1767294000000,\"unplaced\":0}\n{\"cohort\":\"comparison\",\"total\":1,\"attempts\":[[\"9999999999999999999999999999999999999999\",0,0,1767313800000,[]]],\"workflow_ids\":[8],\"first_ms\":1767313800000,\"last_ms\":1767313800000,\"through_ms\":1767313800000,\"unplaced\":0}\n"
+    "ndjson": "{\"cohort\":\"baseline\",\"total\":6,\"attempts\":[[\"9999999999999999999999999999999999999999\",0,0,1767243600000,[]],[\"9999999999999999999999999999999999999999\",0,0,1767261600000,[]],[\"9999999999999999999999999999999999999999\",0,0,1767276000000,[]],[\"9999999999999999999999999999999999999999\",0,0,1767229200000,[]],[\"9999999999999999999999999999999999999999\",0,0,1767294000000,[]],[\"9999999999999999999999999999999999999999\",0,0,1767252600000,[]]],\"workflow_ids\":[8],\"first_ms\":1767229200000,\"last_ms\":1767294000000,\"through_ms\":1767294000000,\"unplaced\":0}\n{\"cohort\":\"comparison\",\"total\":1,\"attempts\":[[\"9999999999999999999999999999999999999999\",0,0,1767313800000,[]]],\"workflow_ids\":[8],\"first_ms\":1767313800000,\"last_ms\":1767313800000,\"through_ms\":1767313800000,\"unplaced\":0}\n"
   },
   {
     "fingerprint": "b3ac397e1118d766759b8e4bc43dc9e9fb2424ef931353cf90ad207e3bbf1980",
@@ -1002,7 +1048,7 @@
       ["workflowBranch", "'main'"],
       ["workflowEvent", "'push'"]
     ],
-    "ndjson": "{\"cohort\":\"baseline\",\"total\":4,\"attempts\":[[\"9999999999999999999999999999999999999999\",0,0,1767261600000,[]],[\"9999999999999999999999999999999999999999\",0,0,1767276000000,[]],[\"9999999999999999999999999999999999999999\",0,0,1767232800000,[]],[\"9999999999999999999999999999999999999999\",0,0,1767294000000,[]]],\"workflow_ids\":[8],\"first_ms\":1767232800000,\"last_ms\":1767294000000,\"through_ms\":1767294000000,\"unplaced\":0}\n{\"cohort\":\"comparison\",\"total\":1,\"attempts\":[[\"9999999999999999999999999999999999999999\",0,0,1767313800000,[]]],\"workflow_ids\":[8],\"first_ms\":1767313800000,\"last_ms\":1767313800000,\"through_ms\":1767313800000,\"unplaced\":0}\n"
+    "ndjson": "{\"cohort\":\"baseline\",\"total\":4,\"attempts\":[[\"9999999999999999999999999999999999999999\",0,0,1767261600000,[]],[\"9999999999999999999999999999999999999999\",0,0,1767276000000,[]],[\"9999999999999999999999999999999999999999\",0,0,1767229200000,[]],[\"9999999999999999999999999999999999999999\",0,0,1767294000000,[]]],\"workflow_ids\":[8],\"first_ms\":1767229200000,\"last_ms\":1767294000000,\"through_ms\":1767294000000,\"unplaced\":0}\n{\"cohort\":\"comparison\",\"total\":1,\"attempts\":[[\"9999999999999999999999999999999999999999\",0,0,1767313800000,[]]],\"workflow_ids\":[8],\"first_ms\":1767313800000,\"last_ms\":1767313800000,\"through_ms\":1767313800000,\"unplaced\":0}\n"
   },
   {
     "fingerprint": "b3ac397e1118d766759b8e4bc43dc9e9fb2424ef931353cf90ad207e3bbf1980",

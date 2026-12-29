@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { mkdir, open } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -13,6 +14,7 @@ import {
 import { refreshSecondsSetting } from "./freshness";
 import { createHandler, routeRunner, warmingHandler } from "./http";
 import { openReadModel } from "./model";
+import { issueTimelineReplayVisibility } from "./model/issue-timeline";
 import { surfaceHistoryReserveMs } from "./model/surface-history";
 import { serveReads, startReadPool } from "./read-pool";
 import { selfCommand } from "./self-command";
@@ -70,6 +72,13 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
   const main = routeRunner(
     registry.mainRoutes({
       dispatchOrigin: settings.ACTIVITY_DISPATCH_URL,
+      issueTimelineVisibility(projects, saved) {
+        using metadata = new Database(dbPath, { readonly: true });
+        metadata.run("PRAGMA busy_timeout = 0");
+        return metadata.transaction(() =>
+          issueTimelineReplayVisibility(metadata, projects, saved)
+        )();
+      },
       spawnSurface(name, receive) {
         registry.surfaceProcess(name);
         if (lifetime.signal.aborted) throw new Error("The Activity service is stopping.");
@@ -261,10 +270,12 @@ async function refresh(env: NodeJS.ProcessEnv, surfaces: readonly SurfaceModule[
     model.db
       .query("SELECT 1 FROM coverage WHERE source = 'legacy trial membership' AND host IS ?")
       .get(sources.experimentHosts?.legacy ?? null) !== null &&
+    model.sameExperimentSource(sources) &&
     model.hasCertifiedGeneration() &&
     saved.to - saved.from === retainedMs &&
     (fixedEnd === undefined || saved.to === fixedEnd);
   let nextRefreshAt = sameWindow ? saved.publishedAt + refreshMs : Date.now();
+  console.info("Activity next refresh at", new Date(nextRefreshAt).toISOString());
   // The service shows the first build's stage, or its failure and the next try, until a
   // generation serves. A report that cannot be sent is dropped: a closed channel stops the writer.
   const report = (message: WriterMessage) => {

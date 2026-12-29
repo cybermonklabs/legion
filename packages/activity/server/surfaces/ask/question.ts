@@ -92,7 +92,7 @@ const issueToken = /\b([A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*)-([1-9]\d*)\b(?![.
 const sessionToken = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 // Any word, a hyphen and a number reads as an issue key ("ENG-12", "eng-12"). One that is not an
 // issue of the snapshot is refused rather than ignored, so the answer never silently covers the
-// selection instead. Version names such as "UTF-8" and words such as "smoke-2" are refused too.
+// selection instead. Version names such as "UTF-8" and words such as "smokecheck-2" are refused too.
 const keyShaped = /\b[A-Za-z][A-Za-z0-9]*-[1-9]\d*\b(?![.-]\d)/g;
 const experimentWord = /[A-Za-z0-9_][A-Za-z0-9_-]*/g;
 // A negation reverses a scope request only when it governs the phrase directly, as in "not
@@ -121,7 +121,7 @@ const allProjects =
 const otherProjects =
   /\b(?:in|across|from|among|including)\s+(?:the\s+)?other\s+(?:projects|trees|teams)\b/g;
 // A project name in lower case counts after a preposition or before a word such as "team"
-// ("in linux", "the infra team"); elsewhere a common word that is also a project name is prose.
+// ("in starling", "the willow team"); elsewhere a common word that is also a project name is prose.
 const projectContext = [
   /\b(?:in|for|from|across|within|of|does|do|at|on|under|below|beneath|about)\s+(?:the\s+)?([A-Za-z][A-Za-z0-9-]*)\b(?!-\d)/gi,
   /\b([A-Za-z][A-Za-z0-9]*)['’]s\b/gi,
@@ -133,7 +133,7 @@ const projectPhrases = [
   /\b(?:the\s+)?([A-Za-z][A-Za-z0-9-]*)(?:'s)?\s+project(?:'s)?\b/gi,
   /\bproject\s+([A-Za-z][A-Za-z0-9-]*)\b/gi,
 ];
-// A project key written as a whole word, in any case ("infra", "lab-related"); an issue key is not.
+// A project key written as a whole word, in any case ("starling", "lab-related"); an issue key is not.
 const projectToken = /(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9]*)(?![A-Za-z0-9])(?!-\d)/g;
 const rolling =
   /\b(?:last|past|trailing|recent)\s+(?:(\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten|twelve|fourteen|thirty)\s*)?(secs?|seconds?|m|mins?|minutes?|h|hours?|hrs?|d|days?|w|weeks?|fortnights?|months?)\b/i;
@@ -204,7 +204,7 @@ const monthOnly = new RegExp(
   `\\b(in|during|since|for|throughout)\\s+${monthWord}\\b(?:\\s+(\\d{4}))?`,
   "i"
 );
-// A project name followed by "issues" counts in any case ("Linux issues"); this fails toward a
+// A project name followed by "issues" counts in any case ("Starling issues"); this fails toward a
 // refusal when a word is also a project name.
 const projectWork = /\b([A-Za-z][A-Za-z0-9-]*)\s+(?:issues?|tickets?|work|tasks?)\b/g;
 
@@ -354,7 +354,7 @@ function periodOf(text: string, now: number): Period | null {
 }
 
 /** `exists` returns the keys the snapshot holds. A key written in lower case counts only when it
- * exists, so "smoke-2" or "zlib-1" in prose is not taken for an issue. */
+ * exists, so "smokecheck-2" or "zipdemo-1" in prose is not taken for an issue. */
 export function parseQuestion(
   question: string,
   projects: ReadonlySet<string>,

@@ -4,6 +4,7 @@ import { statSync } from "node:fs";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { firstGenerationWatch } from "../first-generation";
 import type { Sources } from "../sources/types";
 import { loadActivityPointsSlice } from "./activity-index";
 import {
@@ -166,7 +167,7 @@ test("replaces changed session rows, retains unchanged pairs, and prunes expired
     }
   };
   input.changedSessions = async function* (cut) {
-    expect(cut).toMatchObject({ previous: 200, previousTo: 100, observedAt: 300 });
+    expect(cut).toMatchObject({ previous: 100, previousTo: 100, observedAt: 450 });
     yield { host: "a", sessionId: "same" };
     yield { host: "c", sessionId: "unlinked" };
   };
@@ -190,7 +191,7 @@ test("replaces changed session rows, retains unchanged pairs, and prunes expired
   };
   try {
     await model.refresh(input, first, signal());
-    await model.refresh(input, second, signal());
+    await model.refresh(input, second, signal(), [], { now: () => 450 });
     expect(model.db.query("SELECT * FROM activity ORDER BY host, session_id, at").all()).toEqual([
       { host: "a", session_id: "same", at: 40, count: 6 },
       { host: "b", session_id: "same", at: 40, count: 4 },
@@ -202,6 +203,100 @@ test("replaces changed session rows, retains unchanged pairs, and prunes expired
     ]);
   } finally {
     model.close();
+  }
+});
+
+test("refreshes the first partial activity minute for an unchanged member", async () => {
+  const incremental = openModel(":memory:");
+  const full = openModel(":memory:");
+  const key = { host: "fixture-host", sessionId: "fixture-session" };
+  const minute = Date.UTC(2026, 0, 1);
+  const window = 48 * 60 * 60_000;
+  const before = { from: minute + 20_000, to: minute + window + 20_000 };
+  const after = { from: minute + 40_000, to: minute + window + 40_000 };
+  const watch = firstGenerationWatch();
+  const stages: { operation: string; detail: string; progress: number }[] = [];
+  let changeReads = 0;
+  const activityReads: { from: number; to: number; progressDetail: string }[] = [];
+  const input: Sources = {
+    ...source(),
+    async *memberships() {
+      yield {
+        ...key,
+        issueKey: "DEMO-1",
+        title: null,
+        role: null,
+        startedAt: minute + 25_000,
+        endedAt: minute + 55_000,
+        evidence: ["title"],
+      };
+    },
+    async *transcriptSpans() {
+      yield { ...key, from: minute + 25_000, to: minute + 55_000 };
+    },
+    async *activity(cut) {
+      activityReads.push({ from: cut.from, to: cut.to, progressDetail: watch.building().detail });
+      if (
+        (cut.observedAt ?? cut.to) <= minute + 55_000 ||
+        (cut.sessions &&
+          !cut.sessions.some(
+            (session) => session.host === key.host && session.sessionId === key.sessionId
+          ))
+      )
+        return;
+      const events = [25_000, 45_000, 50_000].filter(
+        (at) => cut.from <= minute + at && minute + at < cut.to
+      );
+      const first = events[0];
+      const last = events.at(-1);
+      if (first === undefined || last === undefined) return;
+      yield { ...key, at: minute + first, count: Math.max(1, events.length - 1) };
+      if (first !== last) yield { ...key, at: minute + last, count: 1 };
+    },
+    async *intervalRevisions() {
+      yield { ...key, revision: "1", certified: true };
+    },
+    async *changedSessions() {
+      changeReads++;
+      yield* [];
+    },
+  };
+  const points = "SELECT at, count FROM activity ORDER BY at";
+  const index = "SELECT origin, last_at, points FROM activity_index";
+  try {
+    await incremental.refresh(input, { ...before, observedAt: before.to }, signal());
+    expect(incremental.db.query(points).all()).toEqual([
+      { at: minute + 25_000, count: 2 },
+      { at: minute + 50_000, count: 1 },
+    ]);
+    await full.refresh(input, { ...after, observedAt: after.to }, signal());
+    expect(full.db.query(points).all()).toEqual([
+      { at: minute + 45_000, count: 1 },
+      { at: minute + 50_000, count: 1 },
+    ]);
+    activityReads.length = 0;
+    await incremental.refresh(input, { ...after, observedAt: after.to }, signal(), [], {
+      onOperation(operation) {
+        watch.observe({ kind: "refresh-operation", operation });
+        stages.push({ operation, ...watch.building() });
+      },
+    });
+    expect(changeReads).toBe(1);
+    expect(activityReads).toEqual([
+      {
+        from: after.from,
+        to: minute + 60_000,
+        progressDetail: expect.stringContaining("reading the first partial minute of activity"),
+      },
+    ]);
+    for (const { operation, detail } of stages) expect(detail).toContain(`: ${operation}.`);
+    const progress = stages.map((stage) => stage.progress);
+    expect(progress).toEqual([...progress].sort((a, b) => a - b));
+    expect(incremental.db.query(points).all()).toEqual(full.db.query(points).all());
+    expect(incremental.db.query(index).all()).toEqual(full.db.query(index).all());
+  } finally {
+    incremental.close();
+    full.close();
   }
 });
 
@@ -228,8 +323,9 @@ test.each(["Foundation", "Timeline"] as const)(
       },
       async *changedSessions(cut) {
         changeCuts.push(cut.previous);
-        // The new batch was observed by generation two, not generation three.
-        if (cut.previous === first.observedAt) yield session;
+        // The new batch was observed by generation two, not generation three: generation two's
+        // read starts at the first window's end.
+        if (cut.previous === first.to) yield session;
       },
       async *activity(cut) {
         const selected = cut.sessions?.some(
@@ -304,7 +400,7 @@ test.each(["Foundation", "Timeline"] as const)(
         },
         { source: "transcripts", state: "complete", through: 130, complete_through: 130 },
       ]);
-      expect(changeCuts).toEqual(writer === "Foundation" ? [] : [200, 300]);
+      expect(changeCuts).toEqual(writer === "Foundation" ? [] : [first.to, second.to]);
     } finally {
       model.close();
     }
@@ -1036,6 +1132,56 @@ test("an incremental publish rechecks changed sessions and keeps their previous 
       { session_id: "no-longer-certified", complete_through: first.to },
       { session_id: "stable", complete_through: second.to },
     ]);
+  } finally {
+    model.close();
+  }
+});
+
+test("a retreated classifier revision cannot extend retained work coverage", async () => {
+  const key = { host: "h", sessionId: "retained" };
+  const data: Sources = {
+    ...source(),
+    async *memberships() {
+      yield {
+        ...key,
+        issueKey: "DEMO-1",
+        title: null,
+        role: null,
+        startedAt: 30,
+        endedAt: null,
+        evidence: ["title"],
+      };
+    },
+    async *changedSessions() {},
+    async *intervalRevisions(cut) {
+      yield { ...key, revision: cut.to === first.to ? "10" : "9", certified: true };
+    },
+    async *intervals() {
+      yield {
+        ...key,
+        classified: { from: 30, to: 90 },
+        intervals: [{ from: 30, to: 90, state: "model", classifier: "v1", revision: "10" }],
+      };
+    },
+    async *recoverableWork() {},
+    async *recoverableWorkProofs() {},
+    async coverage(cut) {
+      return [
+        { source: "transcripts", host: key.host, through: cut.to, state: "complete", detail: null },
+      ];
+    },
+  };
+  const model = openModel(":memory:");
+  try {
+    const coverage = model.db.query("SELECT complete_through FROM session_work_coverage");
+    await model.refresh(data, first, signal());
+    expect(coverage.get()).toEqual({ complete_through: first.to });
+
+    await model.refresh(data, second, signal());
+    expect(model.db.query("SELECT revision FROM revision_answers").get()).toEqual({
+      revision: "9",
+    });
+    expect(coverage.get()).toEqual({ complete_through: first.to });
   } finally {
     model.close();
   }

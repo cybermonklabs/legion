@@ -12,9 +12,10 @@ const [c0, c1, c2, c3] = [cut(0), cut(1), cut(2), cut(3)];
  * `early`) on one host. A session in `loading` is hidden from every read that needs its session
  * row, as the store hides a session whose newest batch is still loading; a session in `ended` is
  * shown but no member any more; a session in `changed` had an earlier batch loaded since the
- * last cut. `early` has its only record before the second cut's window, so a refresh that moves
- * the window has nothing of it to keep. With `recovery`, the store answers the two recovery
- * reads of the production path, both with no row.
+ * last cut. The change read names each of these, as the store's does: a loading batch, and the
+ * batch that ended a membership. `early` has its only record before the second cut's window, so a
+ * refresh that moves the window has nothing of it to keep. With `recovery`, the store answers the
+ * two recovery reads of the production path, both with no row.
  */
 function store(state: {
   loading: Set<string>;
@@ -61,9 +62,9 @@ function store(state: {
           claimPeriods: [{ from: 10, to: 90 }],
         };
     },
-    async *experiments() {
+    async *experiments(cut) {
       for (const sessionId of ["trial-a", "trial-b", "early", "plain"])
-        if (member(sessionId))
+        if (wanted(cut, sessionId) && member(sessionId))
           yield {
             experimentId: "exp-1",
             host,
@@ -107,7 +108,9 @@ function store(state: {
           yield { host, sessionId, revision: "1", certified: true };
     },
     async *changedSessions() {
-      for (const sessionId of state.changed ?? []) yield { host, sessionId };
+      const changed = [state.changed, state.loading, state.ended, state.hidden];
+      for (const sessionId of new Set(changed.flatMap((sessions) => [...(sessions ?? [])])))
+        yield { host, sessionId };
     },
     async *markers() {},
     async coverage(cut) {

@@ -7,11 +7,14 @@ import { join } from "node:path";
 import { settled } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { createHandler, defineRoute } from "../http";
+import { withReplicaScope } from "./replica";
 import {
   createReader,
+  formFieldLimitBytes,
   isRecoveryReadFailure,
   operatorCause,
   type Params,
+  partsWithinFieldLimit,
   recoveryFailureSummary,
   StoreAnswerError,
   StoreIncompleteError,
@@ -19,8 +22,40 @@ import {
   StoreResponseError,
   StoreUnavailableError,
   UnreadSessionsError,
+  visibleSince,
 } from "./store";
-import { storeAnswer } from "./store.fixture";
+import { replicaStatusRows, storeAnswer } from "./store.fixture";
+
+test("a key list splits into parts whose form field each stays within the store's limit", () => {
+  const keys = Array.from(
+    { length: 3_000 },
+    (_, i) => [`host-${i % 7}`, `session-${"x".repeat(60)}-${i}`] as const
+  );
+  const parts = [...partsWithinFieldLimit(keys, (key) => [...key])];
+  const field = (part: readonly (readonly string[])[]) =>
+    `[${part.map(([host, session]) => `['${host}','${session}']`).join(",")}]`;
+  expect(Buffer.byteLength(field(keys))).toBeGreaterThan(formFieldLimitBytes);
+  expect(parts.length).toBeGreaterThan(1);
+  for (const [index, part] of parts.entries()) {
+    expect(Buffer.byteLength(field(part))).toBeLessThanOrEqual(formFieldLimitBytes);
+    const next = parts[index + 1]?.[0];
+    if (next)
+      expect(Buffer.byteLength(field([...part, next]))).toBeGreaterThan(formFieldLimitBytes);
+  }
+  expect(parts.flat()).toEqual(keys);
+});
+
+test("a key list that fits stays one part, and an empty list makes no part", () => {
+  expect([...partsWithinFieldLimit(["a", "b"], (key) => key)]).toEqual([["a", "b"]]);
+  expect([...partsWithinFieldLimit([], (key: string) => key)]).toEqual([]);
+});
+
+test("an incremental read starts 15 minutes before its previous cut, and never before 0", () => {
+  expect(visibleSince(1_900_000_900_000)).toBe(1_900_000_000_000);
+  expect(visibleSince(900_000)).toBe(0);
+  expect(visibleSince(60_000)).toBe(0);
+  expect(visibleSince(0)).toBe(0);
+});
 
 const valueSchema = z.strictObject({ value: z.number() });
 const decode = (row: unknown) => valueSchema.parse(row);
@@ -357,6 +392,41 @@ async function withRecordingStore(
   }
 }
 
+test("the fixed replica probe reads grade metadata while the store reader refuses raw grade rows", async () => {
+  const queries: string[] = [];
+  const store = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const query = String((await request.formData()).get("query"));
+      queries.push(query);
+      const rows = replicaStatusRows(query)
+        .map((row) => JSON.stringify(row))
+        .join("\n");
+      return storeAnswer(rows, { headers: { "X-ClickHouse-Server-Display-Name": "fixture" } });
+    },
+  });
+  try {
+    const signal = new AbortController().signal;
+    const read = createReader({ TRANSCRIPT_STORE_URL: store.url.href });
+    await withReplicaScope(async () => {
+      await expect(
+        Array.fromAsync(read("SELECT * FROM events.graded_runs", {}, decode, signal))
+      ).rejects.toThrow("the scoped grade read");
+      expect(queries).toEqual([]);
+      if (read.proveReplica === undefined) throw new Error("The reader has no replica probe.");
+      await read.proveReplica(signal);
+    })();
+    expect(queries).toHaveLength(2);
+    for (const query of queries) {
+      expect(query).toContain("FROM system.replicas");
+      expect(query).toContain("('events', 'graded_runs')");
+    }
+  } finally {
+    await store.stop(true);
+  }
+});
+
 type StatementCase = { name: string; sql: string; params?: Params };
 
 test.each<StatementCase>([
@@ -494,7 +564,7 @@ test.each<StatementCase>([
 
 test("a read the store refuses keeps the start of the store's own error text in storeText, and none of it in the message", async () => {
   const refusal =
-    "Code: 241. DB::Exception: Memory limit (for query) exceeded: would use 1.40 GiB, maximum: 1.40 GiB. (MEMORY_LIMIT_EXCEEDED)";
+    "Code: 241. DB::Exception: Memory limit (for query) exceeded: would use 1.81 GiB, maximum: 1.75 GiB. (MEMORY_LIMIT_EXCEEDED)";
   let body = refusal;
   const store = Bun.serve({
     hostname: "127.0.0.1",

@@ -4,7 +4,13 @@ import type { StoreReader } from "../../../sources/store";
 import { checkinMigrations } from "../checkin";
 import { workMigrations, workRefresh } from "./index";
 import { readStudy } from "./read";
-import { type Life, workCommentsSql, workLivesSql, workSnapshotsSql } from "./source";
+import {
+  type Life,
+  workCommentsSql,
+  workLivesKeyedSql,
+  workLivesSql,
+  workSnapshotsSql,
+} from "./source";
 
 const from = Date.parse("2026-12-23T15:00:00Z");
 const to = Date.parse("2026-12-23T21:00:00Z");
@@ -46,9 +52,16 @@ test("the forecast study reads only Dispatch's own records: an issue known only 
   const model = openModel(":memory:", [...checkinMigrations, ...workMigrations]);
   try {
     const snapshots = [snapshot(1, at("12:00:00"), "todo"), snapshot(2, at("14:00:00"), "done")];
-    const store: StoreReader = async function* (sql, _params, decode) {
+    const store: StoreReader = async function* (sql, params, decode) {
       if (sql === workCommentsSql) return;
-      const rows = sql === workSnapshotsSql ? snapshots : sql === workLivesSql ? [life] : null;
+      const rows =
+        sql === workSnapshotsSql
+          ? snapshots
+          : sql === workLivesSql
+            ? [life]
+            : sql === workLivesKeyedSql
+              ? [life].filter(({ key }) => !(params.snapshotKeys as string[]).includes(key))
+              : null;
       if (rows === null) throw new Error("Unrecognized work source query.");
       for (const row of rows) yield decode(row);
     };
@@ -56,7 +69,12 @@ test("the forecast study reads only Dispatch's own records: an issue known only 
       const result = await step.prepare(
         { from, to, observedAt, previous: null },
         AbortSignal.timeout(1_000),
-        { db: model.db, last: null, budgetEndsAt: Date.now() + 1_000 }
+        {
+          db: model.db,
+          generation: { experimentHosts: () => [], hasExperimentMembers: () => false },
+          last: null,
+          budgetEndsAt: Date.now() + 1_000,
+        }
       );
       const write = typeof result === "function" ? result : result.write;
       model.db.transaction(() => write(model.db, "sample"))();

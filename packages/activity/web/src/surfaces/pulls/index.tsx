@@ -178,7 +178,7 @@ function CutoffControl({
         >
           <Field
             label="Cutoff (UTC)"
-            description="Example: 2026-12-23 16:10:17.000"
+            description="Example: 2026-12-23 16:10:37.000"
             error={invalid ? "Enter a UTC date and time in the example format." : undefined}
           >
             <Input
@@ -373,8 +373,7 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
     requestAnimationFrame(restore);
   }, [targetKey]);
 
-  const main =
-    "group/pulls w-full wrap-anywhere";
+  const main = "group/pulls w-full wrap-anywhere";
   if (experiments)
     return (
       <main className={main}>

@@ -1,15 +1,19 @@
 import { Database } from "bun:sqlite";
-import { expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories";
 import {
   versionControlEnvironment,
   versionControlIdentity,
 } from "@legion/test-fixtures/version-control-environment";
 import { migrate } from "../../model";
-import type { StoreReader } from "../../sources/store";
+import type { Params, StoreReader } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
+import { visibleRepositoriesSql } from "../../sources/visibility";
 import { type Git, mirrorPath, systemGit } from "../change-effect/mirror";
 import {
   containedIn,
@@ -23,10 +27,10 @@ import {
 } from "./deploys";
 import { githubRepository, nextPage } from "./deploys-github";
 
-// Each row builds a small repository and runs a few git processes over it.
-const temp = temporaryDirectories("activity-overview-deploys", {
-  root: memoryRoot({ need: 8 * 1024 * 1024 }),
-});
+const tempRoot = memoryRoot({ need: 8 * 1024 * 1024 });
+const mirrorRoot = temporaryDirectory("activity-overview-mirrors", { root: tempRoot });
+const temp = temporaryDirectories("activity-overview-deploys", { root: tempRoot });
+const setupTimeoutMs = 20_000;
 const signal = new AbortController().signal;
 const widgets = "example/widgets";
 const oneApp = "example/one-app";
@@ -40,86 +44,137 @@ const cut: ReadCut = {
 
 type Built = {
   mirrors: string;
-  commits: Record<string, string>;
+  commits: Record<string, string | undefined>;
 };
 
-/**
- * One repository with two Pulumi programs in folders, `alpha/` and `nested/beta/`, and shared
- * `docs/`, mirrored bare as the Change effect mirrors hold it.
- */
-async function build(root: string, repository: string, folders: readonly string[]): Promise<Built> {
-  const env = { ...process.env, ...versionControlEnvironment(join(root, "home")) };
+async function build(
+  root: string,
+  repository: string,
+  folders: readonly string[],
+  setupSignal: AbortSignal
+): Promise<Built> {
+  const home = join(root, "home", repository.replace("/", "-"));
+  const env = { ...process.env, ...versionControlEnvironment(home) };
   const git = systemGit(env);
   const mirrors = join(root, "data", "change-effect-mirrors");
   const directory = mirrorPath(mirrors, repository);
-  const run = async (args: readonly string[], input?: string) => {
-    const result = await git(args, signal, input);
-    if (result.code !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
-    return result.stdout.trim();
-  };
-  await run(["init", "-q", "--bare", "-b", "main", directory]);
+  const init = await git(["init", "-q", "--bare", "-b", "main", directory], setupSignal);
+  if (init.code !== 0) throw new Error(`git init: ${init.stderr}`);
 
   const history = [
     ["start", "start", ["docs/readme.md"]],
     ["alphaOnly", "alpha only", ["alpha/main.go"]],
     ["betaOnly", "beta only", ["nested/beta/main.go"]],
     ["both", "both", ["alpha/second.go", "nested/beta/second.go"]],
-    ["docsOnly", "docs only", ["docs/guide.md"]],
+    ["docsOnly", "docs only", ["docs/widget-notes.md"]],
     ["newest", "both again", ["alpha/third.go", "nested/beta/third.go"]],
   ] as const;
-  const data = (text: string) => `data ${Buffer.byteLength(text)}\n${text}\n`;
+  const commands: string[] = [];
+  const addFile = (path: string, text: string) => {
+    commands.push(`M 100644 inline ${path}\ndata ${Buffer.byteLength(text)}\n${text}`);
+  };
   const { JJ_USER: name, JJ_EMAIL: email } = versionControlIdentity;
-  const seconds = Math.floor(Date.now() / 1000);
-  const stream = history.map(([key, subject, paths], index) => {
-    const mark = `:${index + 1}`;
-    const files = paths.map<{ path: string; text: string }>((path) => ({
-      path,
-      text: `${subject}\n`,
-    }));
-    if (key === "start") {
-      for (const folder of folders) {
-        files.push({ path: `${folder}/Pulumi.yaml`, text: "name: any\n" });
-      }
-    }
-    return [
-      "commit refs/heads/main\n",
-      `mark ${mark}\n`,
-      `committer ${name} <${email}> ${seconds} +0000\n`,
-      data(`${subject}\n`),
-      ...files.map(({ path, text }) => `M 100644 inline ${path}\n${data(text)}`),
-      `\nget-mark ${mark}\n`,
-    ].join("");
-  });
-  stream.push("done\n");
-  const ids = (
-    await run(["-C", directory, "fast-import", "--quiet", "--done"], stream.join(""))
-  ).split("\n");
-  if (ids.length !== history.length) {
-    throw new Error("git fast-import did not return an ID for each commit");
+  for (const [index, [, message, paths]] of history.entries()) {
+    const mark = index + 1;
+    commands.push(
+      "commit refs/heads/main",
+      `mark :${mark}`,
+      `committer ${name} <${email}> ${mark} +0000`,
+      `data ${Buffer.byteLength(message)}\n${message}`
+    );
+    if (index > 0) commands.push(`from :${index}`);
+    else for (const folder of folders) addFile(`${folder}/Pulumi.yaml`, "name: any\n");
+    for (const path of paths) addFile(path, `${message}\n`);
+    commands.push("", `get-mark :${mark}`);
   }
+  const imported = await git(
+    ["-C", directory, "fast-import", "--quiet", "--done"],
+    setupSignal,
+    [...commands, "done", ""].join("\n")
+  );
+  if (imported.code !== 0) throw new Error(`git fast-import: ${imported.stderr}`);
+  const hashes = imported.stdout.trim().split("\n");
+  if (hashes.length !== history.length)
+    throw new Error("git fast-import did not return an ID for each commit");
   const commits = Object.fromEntries(
-    history.map(([key], index) => {
-      const id = ids[index];
-      if (id === undefined || !/^[0-9a-f]{40}$/.test(id)) {
-        throw new Error(`git fast-import returned an invalid ID for ${key}`);
-      }
-      return [key, id];
+    history.map(([name], index) => {
+      const hash = hashes[index];
+      if (hash === undefined || !/^[0-9a-f]{40}$/.test(hash))
+        throw new Error(`git fast-import returned an invalid ID for ${name}`);
+      return [name, hash] as const;
     })
   );
   return { mirrors, commits };
 }
 
-type Deploy = { repo: string; program: string; commit: string; deployedAt: number };
-type Merge = { repo: string; number: number; commit: string; receivedAt: number };
+let widgetsMirror: Built;
+let oneAppMirror: Built;
+beforeAll(async () => {
+  const setupSignal = AbortSignal.timeout(setupTimeoutMs);
+  [widgetsMirror, oneAppMirror] = await Promise.all([
+    build(mirrorRoot, widgets, ["alpha", "nested/beta"], setupSignal),
+    build(mirrorRoot, oneApp, ["alpha"], setupSignal),
+  ]);
+}, setupTimeoutMs);
 
-function storeOf(deploys: readonly Deploy[], merges: readonly Merge[]): StoreReader {
-  return async function* read<T>(sql: string, _params: unknown, decode: (raw: unknown) => T) {
+const systemMirrorRead = systemGit(process.env);
+const mirrorReadResults = new Map<string, Awaited<ReturnType<Git>>>();
+const readImmutableMirror: Git = async (args, signal, input) => {
+  signal.throwIfAborted();
+  const [option, directory, command] = args;
+  if (
+    option !== "-C" ||
+    directory === undefined ||
+    (command !== "rev-list" && command !== "cat-file")
+  )
+    return systemMirrorRead(args, signal, input);
+  const key = JSON.stringify([args, input]);
+  const cached = mirrorReadResults.get(key);
+  if (cached !== undefined) return cached;
+  const result = await systemMirrorRead(args, signal, input);
+  if (result.code === 0) mirrorReadResults.set(key, result);
+  return result;
+};
+
+type Deploy = { repo: string; program: string; commit: string; deployedAt: number };
+type Merge = {
+  repo: string;
+  number: number;
+  commit: string;
+  receivedAt: number;
+  written?: number;
+  visible?: number;
+};
+type Read = { sql: string; params: Params; merges?: number[] };
+
+function storeOf(
+  deploys: readonly Deploy[],
+  merges: readonly Merge[],
+  reads: Read[] = []
+): StoreReader {
+  return async function* read<T>(sql: string, params: Params, decode: (raw: unknown) => T) {
+    const read: Read = { sql, params };
+    reads.push(read);
+    const lower = Number(params.lower ?? 0);
+    const repositories = (params.repositories ?? []) as readonly string[];
+    const written = merges.filter(
+      (row) =>
+        repositories.includes(row.repo) &&
+        (row.written ?? row.receivedAt) >= lower &&
+        (row.visible ?? row.written ?? row.receivedAt) <= Number(params.observedAt)
+    );
+    if (sql === mergeCommitsSql) read.merges = written.map(({ number }) => number);
     const rows =
       sql === currentDeploysSql
         ? deploys.map((row) => ({ ...row, deployedAt: String(row.deployedAt) }))
         : sql === mergeCommitsSql
-          ? merges.map((row) => ({ ...row, receivedAt: String(row.receivedAt) }))
-          : [];
+          ? written.map(({ written: _, visible: __, ...row }) => ({
+              ...row,
+              receivedAt: String(row.receivedAt),
+            }))
+          : sql === visibleRepositoriesSql
+            ? repositories.map((repository) => ({ repository }))
+            : [];
     for (const row of rows) yield decode(row);
   };
 }
@@ -162,11 +217,14 @@ async function refresh(
     pathReads?: number;
     /** Merges the Pull requests surface credits to no issue, so no check-in shows them. */
     uncredited?: readonly number[];
+    at?: ReadCut;
+    last?: number;
+    reads?: Read[];
   }
 ) {
   const step = deploysStep({
-    store: storeOf(options.deploys, options.merges),
-    git: systemGit(process.env),
+    store: storeOf(options.deploys, options.merges, options.reads),
+    git: readImmutableMirror,
     root: options.mirrors,
     repository: options.repository,
     ...(options.pathReads === undefined ? {} : { pathReads: options.pathReads }),
@@ -179,9 +237,20 @@ async function refresh(
   for (const row of options.merges)
     if (!options.uncredited?.includes(row.number))
       credit.run(row.repo, row.number, `KEY-${row.number}`, "DEMO", "merged", 0);
-  const write = await step.prepare(cut, signal, {
+  const last =
+    options.last === undefined
+      ? null
+      : {
+          generation: "kept",
+          observedAt: options.last,
+          completeFrom: null,
+          failedAt: null,
+          reason: null,
+        };
+  const write = await step.prepare(options.at ?? cut, signal, {
     db,
-    last: null,
+    generation: { experimentHosts: () => [], hasExperimentMembers: () => false },
+    last,
     budgetEndsAt: Date.now() + 60_000,
   });
   db.transaction(() => {
@@ -198,8 +267,7 @@ const merge = (repo: string, number: number, commit: string): Merge => ({
 });
 
 test("says which of the programs a merge affects run it, and leaves shared changes not known", async () => {
-  const root = await temp();
-  const { mirrors, commits } = await build(root, widgets, ["alpha", "nested/beta"]);
+  const { mirrors, commits } = widgetsMirror;
   const db = model();
   await refresh(db, {
     mirrors,
@@ -229,7 +297,7 @@ test("says which of the programs a merge affects run it, and leaves shared chang
       [commits.betaOnly ?? ""]: ["nested/beta/main.go"],
       [commits.both ?? ""]: ["alpha/second.go", "nested/beta/second.go"],
       [commits.newest ?? ""]: ["alpha/third.go", "nested/beta/third.go"],
-      [commits.docsOnly ?? ""]: ["docs/guide.md"],
+      [commits.docsOnly ?? ""]: ["docs/widget-notes.md"],
     }),
   });
   const production = readProduction(
@@ -257,8 +325,7 @@ test("says which of the programs a merge affects run it, and leaves shared chang
 });
 
 test("leaves a merge whose commit the mirror does not hold not known", async () => {
-  const root = await temp();
-  const { mirrors, commits } = await build(root, widgets, ["alpha", "nested/beta"]);
+  const { mirrors, commits } = widgetsMirror;
   const db = model();
   const absent = "f".repeat(40);
   await refresh(db, {
@@ -294,8 +361,7 @@ test("leaves a merge whose commit the mirror does not hold not known", async () 
 });
 
 test("counts every program of a repository whose programs are not its folders", async () => {
-  const root = await temp();
-  const { mirrors, commits } = await build(root, oneApp, ["alpha"]);
+  const { mirrors, commits } = oneAppMirror;
   const db = model();
   await refresh(db, {
     mirrors,
@@ -327,8 +393,7 @@ test("counts every program of a repository whose programs are not its folders", 
 });
 
 test("leaves the merges of a repository with no deploy records not known", async () => {
-  const root = await temp();
-  const { mirrors, commits } = await build(root, widgets, ["alpha", "nested/beta"]);
+  const { mirrors, commits } = widgetsMirror;
   const db = model();
   await refresh(db, {
     mirrors,
@@ -362,8 +427,7 @@ test("leaves the merges of a repository with no deploy records not known", async
 });
 
 test("keeps each merge's changed paths by commit and reads no commit's paths twice", async () => {
-  const root = await temp();
-  const { mirrors, commits } = await build(root, widgets, ["alpha", "nested/beta"]);
+  const { mirrors, commits } = widgetsMirror;
   const db = model();
   const counts = { folders: 0, paths: 0 };
   const repository = reader(
@@ -412,8 +476,7 @@ test("keeps each merge's changed paths by commit and reads no commit's paths twi
 });
 
 test("reads only the merges a check-in credits, and never a merge no selection shows", async () => {
-  const root = await temp();
-  const { mirrors, commits } = await build(root, widgets, ["alpha", "nested/beta"]);
+  const { mirrors, commits } = widgetsMirror;
   const db = model();
   const counts = { folders: 0, paths: 0 };
   await refresh(db, {
@@ -478,8 +541,7 @@ test("the ancestry walk never limits the walk by commit date (no --since)", asyn
 });
 
 test("the whole figure is unknown, not a shown zero, when no merge can be placed", async () => {
-  const root = await temp();
-  const { mirrors, commits } = await build(root, widgets, ["alpha", "nested/beta"]);
+  const { mirrors, commits } = widgetsMirror;
   const db = model();
   await refresh(db, {
     mirrors,
@@ -551,7 +613,7 @@ test("nextPage reads the rel=next URL from a GitHub Link header", () => {
 
 test("a read model built by the first schema takes the new column and the step prepares against it", async () => {
   const root = await temp();
-  const { mirrors, commits } = await build(root, widgets, ["alpha", "nested/beta"]);
+  const { mirrors, commits } = widgetsMirror;
   const path = join(root, "earlier-head.sqlite");
   const first = deploysMigrations[0] ?? expect.unreachable();
   // A read model of the head before the reader version: the first migration alone, recorded as
@@ -611,9 +673,8 @@ test("a read model built by the first schema takes the new column and the step p
 });
 
 test("reads changed paths only for a repository placed by folder, never for one deployed whole", async () => {
-  const root = await temp();
-  const byFolder = await build(root, widgets, ["alpha", "nested/beta"]);
-  const whole = await build(root, oneApp, ["alpha"]);
+  const byFolder = widgetsMirror;
+  const whole = oneAppMirror;
   expect(byFolder.mirrors).toBe(whole.mirrors);
   const db = model();
   const read: Record<string, string[]> = {};
@@ -692,8 +753,7 @@ test("reads changed paths only for a repository placed by folder, never for one 
 });
 
 test("a merge set that is not complete with nothing placed is unknown, and a complete one is a zero", async () => {
-  const root = await temp();
-  const { mirrors, commits } = await build(root, widgets, ["alpha", "nested/beta"]);
+  const { mirrors, commits } = widgetsMirror;
   const db = model();
   await refresh(db, {
     mirrors,
@@ -721,5 +781,222 @@ test("a merge set that is not complete with nothing placed is unknown, and a com
   expect(complete?.unknownReason).toBeNull();
   // One placed merge is a figure either way, incomplete set or not.
   expect(readProduction(db, [{ repository: widgets, number: 1 }], false)?.unknownReason).toBeNull();
+  db.close();
+});
+
+const minute = 60_000;
+const laterObserved = at("23:45:00");
+const later: ReadCut = { ...cut, to: at("23:40:00"), observedAt: laterObserved };
+const kept = cut.observedAt ?? cut.to;
+const mergesRead = (reads: readonly Read[]) =>
+  reads
+    .filter((read) => read.sql === mergeCommitsSql)
+    .map(({ params, merges }) => [params.repositories, merges])
+    .sort();
+
+test("a refresh after a kept one reads the running builds whole and only the merges written since it, and keeps the rest", async () => {
+  const { mirrors, commits } = widgetsMirror;
+  const repository = reader(["alpha", "nested/beta"], {
+    [commits.alphaOnly ?? ""]: ["alpha/main.go"],
+    [commits.betaOnly ?? ""]: ["nested/beta/main.go"],
+    [commits.both ?? ""]: ["alpha/second.go", "nested/beta/second.go"],
+    [commits.newest ?? ""]: ["alpha/third.go", "nested/beta/third.go"],
+  });
+  const deploys: Deploy[] = [
+    {
+      repo: widgets,
+      program: "alpha",
+      commit: commits.alphaOnly ?? "",
+      deployedAt: at("09:00:00"),
+    },
+    {
+      repo: widgets,
+      program: "nested-beta",
+      commit: commits.both ?? "",
+      deployedAt: at("10:00:00"),
+    },
+  ];
+  const merges: Merge[] = [
+    merge(widgets, 1, commits.alphaOnly ?? ""),
+    merge(widgets, 2, commits.betaOnly ?? ""),
+    {
+      ...merge(widgets, 4, commits.newest ?? ""),
+      receivedAt: at("23:25:00"),
+      visible: at("23:40:00"),
+    },
+  ];
+  const db = model();
+  await refresh(db, { mirrors, deploys, merges, repository });
+  deploys[0] = {
+    repo: widgets,
+    program: "alpha",
+    commit: commits.newest ?? "",
+    deployedAt: at("23:35:00"),
+  };
+  merges.push({ ...merge(widgets, 3, commits.both ?? ""), receivedAt: at("23:37:00") });
+  const reads: Read[] = [];
+  await refresh(db, {
+    mirrors,
+    deploys,
+    merges,
+    repository,
+    at: later,
+    last: cut.observedAt,
+    reads,
+  });
+  expect(reads.filter(({ sql }) => sql === currentDeploysSql).map(({ params }) => params)).toEqual([
+    { observedAt: laterObserved },
+  ]);
+  expect(mergesRead(reads)).toEqual([[[widgets], [4, 3]]]);
+  const full = model();
+  await refresh(full, { mirrors, deploys, merges, repository, at: later });
+  const keys = [1, 2, 3, 4].map((number) => ({ repository: widgets, number }));
+  expect(readProduction(db, keys)).toEqual(readProduction(full, keys));
+  expect(readProduction(db, keys)?.rows.get(`${widgets}#3`)).toEqual({
+    deployed: 2,
+    affected: 2,
+    reason: null,
+  });
+  expect(readProduction(db, keys)?.rows.get(`${widgets}#2`)).toEqual({
+    deployed: 1,
+    affected: 1,
+    reason: null,
+  });
+  expect(readProduction(db, keys)?.rows.get(`${widgets}#4`)).toEqual({
+    deployed: 1,
+    affected: 2,
+    reason: null,
+  });
+  const placed = (model: Database) => {
+    const production = readProduction(model, keys);
+    return production && { ...production, readThrough: null };
+  };
+  const latest: ReadCut = { ...later, to: at("23:55:00"), observedAt: at("23:59:00") };
+  await refresh(db, { mirrors, deploys, merges, repository, at: latest, last: later.observedAt });
+  expect(placed(db)).toEqual(placed(full));
+  db.close();
+  full.close();
+});
+
+test("a merge first credited after the kept read is placed from the kept merges, with no read of its own", async () => {
+  const { mirrors, commits } = widgetsMirror;
+  const repository = reader(["alpha", "nested/beta"], {
+    [commits.alphaOnly ?? ""]: ["alpha/main.go"],
+    [commits.betaOnly ?? ""]: ["nested/beta/main.go"],
+    [commits.both ?? ""]: ["alpha/second.go", "nested/beta/second.go"],
+  });
+  const deploys = [
+    { repo: widgets, program: "alpha", commit: commits.both ?? "", deployedAt: at("09:00:00") },
+    {
+      repo: widgets,
+      program: "nested-beta",
+      commit: commits.both ?? "",
+      deployedAt: at("09:00:00"),
+    },
+  ];
+  const merges: Merge[] = [
+    merge(widgets, 1, commits.alphaOnly ?? ""),
+    merge(widgets, 9, commits.betaOnly ?? ""),
+    {
+      ...merge(widgets, 5, commits.both ?? ""),
+      receivedAt: at("23:20:00"),
+      visible: at("23:40:00"),
+    },
+  ];
+  const db = model();
+  await refresh(db, { mirrors, deploys, merges, repository, uncredited: [9] });
+  const reads: Read[] = [];
+  await refresh(db, {
+    mirrors,
+    deploys,
+    merges,
+    repository,
+    at: later,
+    last: cut.observedAt,
+    reads,
+  });
+  expect(mergesRead(reads)).toEqual([[[widgets], [5]]]);
+  expect(
+    readProduction(db, [{ repository: widgets, number: 9 }])?.rows.get(`${widgets}#9`)
+  ).toEqual({ deployed: 1, affected: 1, reason: null });
+  expect(
+    readProduction(db, [{ repository: widgets, number: 5 }])?.rows.get(`${widgets}#5`)
+  ).toEqual({ deployed: 2, affected: 2, reason: null });
+  db.close();
+});
+
+test("a repository the kept merges do not cover has its merges read whole, and a kept preparation with no kept read reads every repository whole", async () => {
+  const byFolder = widgetsMirror;
+  const whole = oneAppMirror;
+  const repository = reader(["alpha", "nested/beta"], {
+    [byFolder.commits.alphaOnly ?? ""]: ["alpha/main.go"],
+    [byFolder.commits.betaOnly ?? ""]: ["nested/beta/main.go"],
+  });
+  const widgetsBuilds = [
+    {
+      repo: widgets,
+      program: "alpha",
+      commit: byFolder.commits.both ?? "",
+      deployedAt: at("09:00:00"),
+    },
+    {
+      repo: widgets,
+      program: "nested-beta",
+      commit: byFolder.commits.both ?? "",
+      deployedAt: at("09:00:00"),
+    },
+  ];
+  const merges: Merge[] = [
+    merge(widgets, 1, byFolder.commits.alphaOnly ?? ""),
+    merge(oneApp, 11, whole.commits.start ?? ""),
+    {
+      ...merge(widgets, 6, byFolder.commits.betaOnly ?? ""),
+      receivedAt: at("23:20:00"),
+      visible: at("23:40:00"),
+    },
+  ];
+  const db = model();
+  const first: Read[] = [];
+  await refresh(db, {
+    mirrors: byFolder.mirrors,
+    deploys: widgetsBuilds,
+    merges,
+    repository,
+    last: kept - 15 * minute,
+    reads: first,
+  });
+  expect(
+    first
+      .filter(({ sql }) => sql === mergeCommitsSql)
+      .map(({ params }) => [params.repositories, params.lower])
+  ).toEqual([[[widgets], 0]]);
+  const deploys = [
+    ...widgetsBuilds,
+    { repo: oneApp, program: "blue", commit: whole.commits.both ?? "", deployedAt: at("23:35:00") },
+  ];
+  const reads: Read[] = [];
+  await refresh(db, {
+    mirrors: byFolder.mirrors,
+    deploys,
+    merges,
+    repository,
+    at: later,
+    last: cut.observedAt,
+    reads,
+  });
+  expect(mergesRead(reads)).toEqual([
+    [[oneApp], [11]],
+    [[widgets], [6]],
+  ]);
+  expect(
+    readProduction(db, [{ repository: widgets, number: 6 }])?.rows.get(`${widgets}#6`)
+  ).toEqual({ deployed: 1, affected: 1, reason: null });
+  expect(
+    readProduction(db, [{ repository: oneApp, number: 11 }])?.rows.get(`${oneApp}#11`)
+  ).toEqual({
+    deployed: 1,
+    affected: 1,
+    reason: null,
+  });
   db.close();
 });

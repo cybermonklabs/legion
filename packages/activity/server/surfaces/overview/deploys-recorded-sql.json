@@ -1,0 +1,20 @@
+[
+  {
+    "fingerprint": "35b57eeb86b6cb1c5e0cbc1f8962f2628c9316e0de8f3652429cf090712de904",
+    "params": [
+      ["lower", "0"],
+      ["observedAt", "1797809400000"],
+      ["repositories", "['example/widgets']"]
+    ],
+    "ndjson": "{\"repo\":\"example\\/widgets\",\"number\":1,\"commit\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1\",\"receivedAt\":1797753600000}\n"
+  },
+  {
+    "fingerprint": "35b57eeb86b6cb1c5e0cbc1f8962f2628c9316e0de8f3652429cf090712de904",
+    "params": [
+      ["lower", "1797807600000"],
+      ["observedAt", "1797809400000"],
+      ["repositories", "['example/widgets']"]
+    ],
+    "ndjson": ""
+  }
+]

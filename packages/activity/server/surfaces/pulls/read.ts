@@ -30,6 +30,7 @@ import {
 import {
   decisionsAtSql,
   failedQueueAction,
+  pullsHistoryRevision,
   pullsSurface,
   statesAtSql,
   statusSeenAtSql,
@@ -78,7 +79,7 @@ const keyOf = (repo: string, number: number) => `${repo}#${number}`;
 
 function preparedPulls(db: Database, read: SelectionRead) {
   const checkpoint = surfacePreparation(db, pullsSurface)?.completeFrom ?? "complete";
-  const version = JSON.stringify([read.receipt.generation, checkpoint]);
+  const version = JSON.stringify([read.receipt.generation, checkpoint, pullsHistoryRevision(db)]);
   if (prepared?.version !== version) {
     const pulls = new Map<string, Prepared>();
     for (const row of db.query<Prepared, []>("SELECT * FROM pulls_pull").all())
@@ -300,17 +301,22 @@ export type PulledCut = { captured: number };
  * The cut of the Pulls surface's last good preparation, which can be older than the receipt's
  * generation when a later Pulls refresh failed: the Pulls tables keep that preparation.
  */
-export function pulledCut(db: Database): PulledCut {
-  const generation = surfacePreparation(db, pullsSurface)?.generation ?? null;
+export function pulledCut(db: Database) {
+  const preparation = surfacePreparation(db, pullsSurface);
   const row =
-    generation === null
+    preparation?.generation == null
       ? null
       : db
-          .query<PulledCut, [string]>("SELECT captured FROM pulls_cut WHERE generation = ?")
-          .get(generation);
-  if (!row)
+          .query<PulledCut & { from: number | null; to: number | null }, [number | null, string]>(
+            `SELECT captured, window_from AS "from", window_to AS "to"
+             FROM pulls_cut LEFT JOIN pulls_newest_cut ON observed_at = ?
+             WHERE generation = ?`
+          )
+          .get(preparation.observedAt, preparation.generation);
+  if (!row || preparation?.observedAt == null)
     throw new HttpError(503, "pulls_unavailable", "The pull request refresh has not finished.");
-  return row;
+  const window = row.from !== null && row.to !== null ? { from: row.from, to: row.to } : null;
+  return { captured: row.captured, observedAt: preparation.observedAt, preparation, window };
 }
 
 const partial =

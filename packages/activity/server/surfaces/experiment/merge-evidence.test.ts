@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { routeRunner } from "../../http";
 import { type Model, surfaceStepBudgetMs } from "../../model";
 import { migrate } from "../../model/schema";
-import { prepareSurfaces, writeSurfaces } from "../../model/surface-steps";
+import { prepareSurfaces, surfaceGenerationRead, writeSurfaces } from "../../model/surface-steps";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { type Experiment, experimentSchema } from "./contract";
 import { migrations, routes } from "./index";
@@ -18,7 +18,7 @@ const repo = "example/current";
 const earlierName = "example/Alpha";
 const laterName = "example/Zed";
 const revisionTime = "2026-12-26 01:00:00.000";
-const experiment = "linux-exp-a";
+const experiment = "forest-exp-a";
 const secondExperiment = "linux-exp-b";
 const window = { from: "2026-12-26T00:00:00.000Z", to: "2026-12-27T00:00:00.000Z" };
 
@@ -263,6 +263,7 @@ async function refresh(model: Model, answers: Record<string, Raw[]>) {
   const cut = { ...day, previous: null, observedAt: day.to + 300_000 };
   const prepared = await prepareSurfaces(
     model.db,
+    surfaceGenerationRead(model.db, "experiment_memberships"),
     [mergeFactsRefresh(store, fixtureProject)],
     cut,
     new AbortController().signal,

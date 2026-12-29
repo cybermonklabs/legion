@@ -10,6 +10,10 @@ const dollars = z.number().nonnegative();
 /** A class of tool call as the pipeline names it, and its time. */
 const classTime = z.strictObject({ class: z.string().min(1), ms: milliseconds });
 
+export const toolDaySource = "events.tool_call_days_scoped";
+export const toolDayCutLimit = "Tool time may include writes after the cut.";
+export const toolCostCoverageSource = "experiment tool time and model cost";
+
 const mergeKinds = ["proof", "proofChange", "other", "unknown"] as const;
 
 /**
@@ -411,6 +415,8 @@ export const experimentSchema = z.strictObject({
     }),
     z.strictObject({
       state: z.literal("costed"),
+      from: timestampSchema,
+      through: timestampSchema,
       classes: z.array(
         classTime.safeExtend({ calls: count, byRole: z.record(z.string().min(1), milliseconds) })
       ),
@@ -475,27 +481,29 @@ export const experimentSchema = z.strictObject({
 export type Experiment = z.infer<typeof experimentSchema>;
 
 /**
- * One offset page of the experiments with a member session in the window, most sessions first,
- * then by ID, so pages of one data set do not overlap or skip. `total` is the number of such
- * experiments, exact. `limit` and `offset` are the page's, and `window` is the exact period
- * read. An item's `sessions` is the count of its member sessions that belong to it in the window,
- * the item read's `total.sessions`; it is null, with `sessionsReason`, while the data set holds
- * back new sessions for a later refresh, because any experiment may gain some of them.
+ * One offset page of confirmed experiments, most sessions first, then by ID. The total is
+ * unknown when membership could not be checked or unverified candidates may change it.
+ * A listed experiment's session count can also be unknown while more sessions are being added.
  */
 export const experimentListSchema = z.strictObject({
   items: z.array(
     z.strictObject({
-      id: z.string().min(1),
+      label: z.string().min(1),
+      experiment: z.string().min(1),
       sessions: z.int().positive().nullable(),
-      sessionsReason: z.string().min(1).nullable(),
+      sessions_unknown: z.string().min(1).nullable(),
     })
   ),
-  total: count,
+  total: count.nullable(),
   limit: z.int().min(1).max(200),
   offset: count,
   window: experimentWindowSchema,
-  /** The model generation to send on a continuation request. */
-  generation: z.string().min(1),
+  total_unknown: z
+    .strictObject({
+      reason: z.enum(["unverified_candidate", "membership_refused"]),
+      detail: z.string().min(1),
+    })
+    .nullable(),
 });
 
 export type ExperimentList = z.infer<typeof experimentListSchema>;

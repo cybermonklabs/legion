@@ -173,9 +173,8 @@ processRow(
         }
         return batch.some(([, answer]) => answer.openedWith === g1 && answer.points[g2] !== null);
       });
-      // The check runs every second, so the load starts within a second of the publish. 10 s
-      // leaves room for the load on a machine with a load average near 1,000, and still fails a
-      // check that runs every 15 s.
+      // The worker checks every second. The guard allows time to load points under contention
+      // and still catches a check that runs only every 15 s.
       expect(performance.now() - published).toBeLessThan(10_000);
       // Each answer holds exactly one generation's whole points: the old generation's until the
       // worker's load completes, then the new one's, never both and never none.

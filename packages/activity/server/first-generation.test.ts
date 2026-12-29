@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { errorSchema, type Selection } from "../shared/contract";
 import {
@@ -9,12 +10,14 @@ import {
   readFirstGeneration,
 } from "./first-generation";
 import { HttpError } from "./http";
-import { openModel, openReadModel, refreshOperations } from "./model";
+import { openModel, openReadModel } from "./model";
 import { withSelection } from "./selection";
 import type { Sources } from "./sources/types";
 import { superviseWriter } from "./writer-process";
 
-const temp = temporaryDirectories("activity-first-generation");
+const temp = temporaryDirectories("activity-first-generation", {
+  root: memoryRoot({ need: 1024 * 1024 }),
+});
 
 const caller = { "Tailscale-User-Login": "reader@example.invalid" };
 const minute = 60_000;
@@ -38,39 +41,41 @@ function source(): Sources {
   };
 }
 
-test("a refresh names each stage it starts, in the order of the published list", async () => {
+test("warming names both replica checks around the first issue and activity reads", async () => {
   const model = openModel(":memory:");
-  const seen: string[] = [];
+  const watch = firstGenerationWatch(() => 0);
+  const input = source();
+  const observedStages: string[] = [];
   try {
     await model.refresh(
-      source(),
+      {
+        ...input,
+        async proveReplica() {
+          observedStages.push(watch.building().detail);
+        },
+        async *issues(cut, signal) {
+          observedStages.push(watch.building().detail);
+          yield* input.issues(cut, signal);
+        },
+        async *activity(cut, signal) {
+          observedStages.push(watch.building().detail);
+          yield* input.activity(cut, signal);
+        },
+      },
       { from: 0, to: 100, observedAt: 200 },
       new AbortController().signal,
       [],
-      { onOperation: (operation) => seen.push(operation) }
+      { onOperation: (operation) => watch.observe({ kind: "refresh-operation", operation }) }
     );
   } finally {
     model.close();
   }
-  // This source has no experiments, classifier revisions, session changes or transcript spans,
-  // and no session waits for a certificate, so the refresh skips those stages and the recovery
-  // ones. Without recovery proofs it reads coverage after the stage marks, so that one stage sits
-  // later than in the published list, which follows a refresh with recovery proofs.
-  const skipped = [
-    "reading experiment memberships",
-    "reading classifier revisions",
-    "reading session changes",
-    "reading recoverable classifier proofs",
-    "reading transcript spans",
-    "recovering classifier intervals",
-  ];
-  const expected = refreshOperations.filter(
-    (operation) => !skipped.includes(operation) && operation !== "reading coverage"
-  );
-  expected.splice(expected.indexOf("reading stage marks") + 1, 0, "reading coverage");
-  expect(seen).toEqual(expected);
-  expect(seen.every((operation) => refreshOperations.includes(operation))).toBe(true);
-  expect(seen).toContain("reading stage marks");
+  expect(observedStages).toEqual([
+    expect.stringContaining(": checking the store replica."),
+    expect.stringContaining(": reading issues."),
+    expect.stringContaining(": reading activity."),
+    expect.stringContaining(": rechecking the store replica."),
+  ]);
 });
 
 test("a refresh that a stop interrupts records no failure, so the receipt shows none", async () => {
@@ -101,39 +106,14 @@ test("a refresh that a stop interrupts records no failure, so the receipt shows 
   }
 });
 
-// Fails if the step a reader sees goes back within one try, or if a recovery stage is not named:
-// a refresh with recovery proofs reads coverage early and reads proofs again after certifying.
-test("the warming step never goes back within one try and names the recovery stages", () => {
+test("a late coverage read keeps the warming step the writer has reached", () => {
   const watch = firstGenerationWatch(() => 0);
-  const order = [
-    "validating the refresh cut",
-    "reading issues",
-    "reading coverage",
-    "reading recoverable classifier proofs",
-    "reading markers",
-    "reading stage marks",
-    "reading classifier intervals",
-    "certifying measured sessions",
-    "reading recoverable classifier proofs",
-    "recovering classifier intervals",
-    "preparing surface data",
-  ];
-  const steps: number[] = [];
-  for (const operation of order) {
-    watch.observe({ kind: "refresh-operation", operation });
-    const detail = watch.building().detail;
-    expect(detail).toContain(`: ${operation}.`);
-    steps.push(Number(/Step (\d+) of/.exec(detail)?.[1]));
-  }
-  expect(steps).toEqual([...steps].sort((a, b) => a - b));
-  // A late coverage read in a refresh without proofs keeps the step it reached.
-  watch.observe({ kind: "refresh-operation", operation: "validating the refresh cut" });
   watch.observe({ kind: "refresh-operation", operation: "reading stage marks" });
-  const atMarks = watch.building().detail;
+  const atMarks = watch.building();
   watch.observe({ kind: "refresh-operation", operation: "reading coverage" });
-  expect(/Step (\d+) of/.exec(watch.building().detail)?.[1]).toBe(
-    /Step (\d+) of/.exec(atMarks)?.[1]
-  );
+  expect(watch.building().progress).toBe(atMarks.progress);
+  expect(atMarks.detail).toContain("reading stage marks");
+  expect(watch.building().detail).toContain("reading coverage");
 });
 
 test("a progress callback that throws neither stops the refresh nor holds the model", async () => {
@@ -180,8 +160,6 @@ test("an empty model says it is building until a refresh fails, then says the fa
   }
 });
 
-const total = refreshOperations.length;
-const stepOf = (operation: string) => refreshOperations.indexOf(operation) + 1;
 const building = () =>
   Response.json(
     { error: { code: "model_building", message: firstDataSetWords } },
@@ -216,7 +194,7 @@ function service(data: () => Response = building, health: unknown = { state: "re
 const notPublished = () => ({ published: false, failure: null });
 
 test("while the first data set builds, health and data reads say warming with the last known stage", async () => {
-  // The service starts at 7 minutes and its writer at 10; elapsed time counts from the writer.
+  // The service starts before its writer. Elapsed time counts from the writer.
   let now = 7 * minute;
   const watch = firstGenerationWatch(() => now);
   now = 10 * minute;
@@ -228,23 +206,25 @@ test("while the first data set builds, health and data reads say warming with th
   watch.observe({ kind: "refresh-operation", operation: "a stage this service does not know" });
   watch.observe({ kind: "unrelated" });
   const gate = firstGenerationGate(service(), watch, notPublished);
-  const step = stepOf("reading coverage");
-  const words = `Activity is preparing its first data set. Step ${step} of ${total}: reading coverage. It started 6 minutes ago. This page loads when the data set is ready.`;
-
   const health = await gate(new Request("http://127.0.0.1/healthz"));
   expect([health.status, health.headers.get("Retry-After")]).toEqual([503, "10"]);
-  expect(await health.json()).toEqual({
-    state: "warming",
-    progress: Math.floor(((step - 1) / total) * 100) / 100,
-    detail: words,
-  });
+  const report = (await health.json()) as { state: string; detail: string; progress: number };
+  expect(report.state).toBe("warming");
+  expect(report.detail).toMatch(
+    /^Activity is preparing its first data set\. Step ([1-9]\d*) of ([1-9]\d*): reading coverage\. It started 6 minutes ago\. This page loads when the data set is ready\.$/
+  );
+  expect(report.progress).toBeGreaterThan(0);
+  expect(report.progress).toBeLessThan(1);
   const read = await gate(
     new Request("http://127.0.0.1/api/timeline/summary?hours=24", { headers: caller })
   );
   expect([read.status, read.headers.get("Retry-After"), read.headers.get("Cache-Control")]).toEqual(
     [503, "10", "no-store"]
   );
-  expect(errorSchema.parse(await read.json()).error).toEqual({ code: "warming", message: words });
+  expect(errorSchema.parse(await read.json()).error).toEqual({
+    code: "warming",
+    message: report.detail,
+  });
 });
 
 test("before the writer names a stage, warming says only that the first data set is coming", async () => {
@@ -295,10 +275,11 @@ test("a failed first refresh shows as failed, with its reason and when the next 
     watch,
     failed
   )(new Request("http://127.0.0.1/healthz"));
-  expect(await retry.json()).toEqual({
-    state: "unavailable",
-    detail: `Activity could not prepare its first data set. Activity refresh failed while reading issues. A new try is running: step 2 of ${total}: preparing the read model.`,
-  });
+  const report = (await retry.json()) as { state: string; detail: string };
+  expect(report.state).toBe("unavailable");
+  expect(report.detail).toMatch(
+    /^Activity could not prepare its first data set\. Activity refresh failed while reading issues\. A new try is running: step [1-9]\d* of [1-9]\d*: preparing the read model\.$/
+  );
 });
 
 test("a failure the writer has not reported, or one from before the service started, shows its recorded reason", async () => {

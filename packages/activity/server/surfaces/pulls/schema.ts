@@ -16,6 +16,9 @@ import {
 /** The name the core keeps the Pulls surface's preparation under. */
 export const pullsSurface = "pulls";
 
+/** Eligibility rules used to prepare both the newest receipt map and loaded units. */
+export const pullsEligibilityVersion = 1;
+
 /**
  * Whether queue action `q` holds a pull request: a dequeue for a merge conflict, a CI failure or
  * timeout, or an invalid merge commit, or an auto-merge disable for a reason other than the pull
@@ -124,7 +127,30 @@ export const migrations: readonly Migration[] = [
     ) STRICT;
   `,
   },
+  {
+    id: "pulls.004",
+    sql: `ALTER TABLE pulls_newest_cut ADD COLUMN includes_checked_jobs INTEGER NOT NULL DEFAULT 0
+      CHECK (includes_checked_jobs IN (0, 1));`,
+  },
+  {
+    id: "pulls.005",
+    sql: `
+      ALTER TABLE pulls_newest_cut ADD COLUMN eligibility_version INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE pulls_newest_cut ADD COLUMN window_from INTEGER;
+      ALTER TABLE pulls_newest_cut ADD COLUMN window_to INTEGER;
+      ALTER TABLE pulls_newest_cut ADD COLUMN history_revision INTEGER NOT NULL DEFAULT 0;
+    `,
+  },
 ];
+
+/** The number of history parts committed against the saved Pulls scope. */
+export function pullsHistoryRevision(db: Database) {
+  return (
+    db
+      .query<{ revision: number }, []>("SELECT history_revision AS revision FROM pulls_newest_cut")
+      .get()?.revision ?? 0
+  );
+}
 
 const firstMerged = (pull: string) => `(SELECT min(m.merged_at) FROM pulls_snapshot m
   WHERE m.repo = ${pull}.repo AND m.number = ${pull}.number AND m.received <= $observed

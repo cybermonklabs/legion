@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { expect, spyOn, test } from "bun:test";
 import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { pageSize } from "../../../shared/contract";
 import { timelinePageSchema, timelineSchema } from "../../../shared/timeline";
@@ -12,7 +13,9 @@ import { routes } from "./index";
 import { migrations, planTimelinePart, refresh, timelineSurface } from "./storage";
 import { preparedTargets } from "./target-work";
 
-const directories = temporaryDirectories("activity-timeline-parts");
+const directories = temporaryDirectories("activity-timeline-parts", {
+  root: memoryRoot({ need: 8 * 1024 * 1024 }),
+});
 const hour = 3_600_000;
 const day = 24 * hour;
 const start = Date.UTC(2026, 11, 20);
@@ -26,6 +29,8 @@ const tables = [
   "timeline_target_hours",
   "timeline_target_ranks",
   "timeline_rank_windows",
+  "timeline_role_ranks",
+  "timeline_role_rank_windows",
   "timeline_issue_density",
   "timeline_density_windows",
 ];
@@ -239,7 +244,12 @@ test("one history part reaches back exactly one UTC day", async () => {
     };
     // The step reads its own checkpoint from its tables, so set both to the same hour.
     model.db.run("UPDATE timeline_work_generation SET complete_from = ?", [last.completeFrom]);
-    const context = { db: model.db, last, budgetEndsAt: Date.now() + 60_000 };
+    const context = {
+      db: model.db,
+      generation: { experimentHosts: () => [], hasExperimentMembers: () => false },
+      last,
+      budgetEndsAt: Date.now() + 60_000,
+    };
     const historyCut = { ...cut, previous: null };
     const ready = await step?.prepareHistory?.(historyCut, signal, context);
     expect(ready).toMatchObject({ completeFrom: cut.to - day });
