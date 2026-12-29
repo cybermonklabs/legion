@@ -14,8 +14,9 @@ COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/
 RUN --mount=type=bind,from=go-licenses-modules,target=/go-licenses-modules \
     GOPROXY="file:///go-licenses-modules,$GOPROXY" go-third-party-notices.sh --install
 
-# The whole module, so every package the worker imports is here. A list of packages here and in
-# intake-receiver.Dockerfile missed a new import twice (#13801, #15759), and only the release failed.
+# The whole module, so a new import needs no edit here (unless the root .dockerignore drops its
+# directory). Package lists here and in intake-receiver.Dockerfile missed new imports twice
+# (#13801, #15759), and only the release failed.
 COPY packages/envoy ./
 
 RUN mkdir -p /out \
