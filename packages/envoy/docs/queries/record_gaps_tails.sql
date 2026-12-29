@@ -2,7 +2,7 @@
 -- each lifetime, which sit beside the empty-instance count and every number that reads the
 -- records.
 --
--- Parameters: window_start and window_end, the window; entries, the copy (schemas.md), which runs
+-- Parameters: window_start and window_end, the window; entries, the copy, which runs
 -- from 5 minutes before the window to 5 minutes after it.
 -- Answers one row for each part of the window that the kept records leave unproven, with its kind,
 -- replica and lifetime id, and the part of the window it covers:
