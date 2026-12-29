@@ -7,8 +7,8 @@ import (
 )
 
 type Limit struct {
-	Every time.Duration
-	Burst int
+	Every     time.Duration
+	Burst     int
 	perSecond int
 }
 

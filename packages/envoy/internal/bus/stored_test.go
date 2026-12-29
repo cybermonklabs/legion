@@ -163,7 +163,7 @@ func TestAStoredMessageKeepsItsDirectGetHeaders(t *testing.T) {
 	}
 }
 
-func TestStoredMessageExistsReadsOneSequence(t *testing.T) {
+func TestSequencePresenceReadsExactSequences(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
 	var stored []uint64
@@ -185,25 +185,27 @@ func TestStoredMessageExistsReadsOneSequence(t *testing.T) {
 	}
 	ctx := testwait.Context(t)
 	for _, read := range []struct {
-		what string
-		seq  uint64
-		want bool
+		what      string
+		seq       uint64
+		want      bool
+		wantError bool
 	}{
-		{"the first message", stored[0], true},
-		{"the message deleted from inside the stream", stored[1], false},
-		{"the last message", stored[2], true},
-		{"the sequence past the stream's last", stored[2] + 1, false},
+		{"the first message", stored[0], true, false},
+		{"the message deleted from inside the stream", stored[1], false, false},
+		{"the last message", stored[2], true, false},
+		{"the sequence past the stream's last", stored[2] + 1, false, true},
 	} {
-		if exists, err := owner.StoredMessageExists(ctx, read.seq); err != nil || exists != read.want {
-			t.Errorf("StoredMessageExists of %s, %d = %t, %v; want %t", read.what, read.seq, exists, err, read.want)
+		result := owner.ReadSequencePresence(ctx, SequenceBinding{StreamID: presence.StreamID}, []SequenceTarget{{Sequence: read.seq}})[0]
+		if (result.Err != nil) != read.wantError || (result.Presence == SequencePresent) != read.want {
+			t.Errorf("ReadSequencePresence of %s, %d = %+v; want present=%t, error=%t", read.what, read.seq, result, read.want, read.wantError)
 		}
 	}
-
 	if err := owner.JS().DeleteStream(Stream); err != nil {
 		t.Fatalf("delete the stream: %v", err)
 	}
-	if exists, err := owner.StoredMessageExists(ctx, stored[0]); !errors.Is(err, nats.ErrStreamNotFound) || exists {
-		t.Fatalf("StoredMessageExists without the stream = %t, %v; want false and nats.ErrStreamNotFound", exists, err)
+	result := owner.ReadSequencePresence(ctx, SequenceBinding{StreamID: presence.StreamID}, []SequenceTarget{{Sequence: stored[0]}})[0]
+	if !errors.Is(result.Err, nats.ErrStreamNotFound) || result.Presence != SequenceUnknown {
+		t.Fatalf("ReadSequencePresence without the stream = %+v; want unresolved nats.ErrStreamNotFound", result)
 	}
 }
 

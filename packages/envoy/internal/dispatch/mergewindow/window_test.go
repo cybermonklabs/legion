@@ -669,7 +669,7 @@ func TestWindowHoldsNothingAtOneEffectiveRank(t *testing.T) {
 	for _, row := range []struct {
 		name          string
 		first, second mergewindow.DeliveryRank
-		firstHeld bool
+		firstHeld     bool
 	}{
 		{"an unfinished prerequisite and the issue it blocks", inherits(issueAt("ACME", 90), y), y, false},
 		{"two prerequisites of one issue", inherits(issueAt("ACME", 90), y), inherits(issueAt("ACME", 80), y), false},

@@ -205,7 +205,7 @@ type roleReplacement struct {
 	temporary bool
 	carried   bool
 	optional  bool
-	readOnly bool
+	readOnly  bool
 }
 
 func (c RoleCover) replaced() []roleReplacement {
@@ -389,6 +389,7 @@ const (
 )
 
 const RoleInitSetupFailedExit = 71
+const RoleInitMissingCheckoutExit = 72
 
 const RoleLeftExit = 1
 
