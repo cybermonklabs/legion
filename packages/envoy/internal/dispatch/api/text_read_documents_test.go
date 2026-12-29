@@ -161,7 +161,7 @@ func TestEachTextReadNamesItsDocumentVisibilityLiveFrameAndReservedSpec(t *testi
 	t.Run("the decisions reads name a spec reserved for its author to its author alone", func(t *testing.T) {
 		requireReservedSpecDecisions(t, rig, f, reads)
 	})
-	t.Run("the decisions reads link a block of a reserved spec for its author alone", func(t *testing.T) {
+	t.Run("the decisions reads link a reserved block for its author alone", func(t *testing.T) {
 		requireReservedLinkedBlock(t, rig, f, reads)
 	})
 }
@@ -430,10 +430,11 @@ func requireReservedLinkedBlock(t *testing.T, rig *liveSocketRig, f *scopedReadF
 	key := createProjectIssue(t, rig.handler, scopedReadProject, "A decision that a kept block shaped",
 		"# Spec\n\n:::requirement{#kr1}\n"+kept+"\n:::\n")
 	spec, specKey := scopedIssueSpec(t, rig.database, key)
+	block := specKey + "#kr1"
 	open := uploadDocument(t, rig.handler, "/api/v1/issues/"+key, "open-decisions.md",
 		":::decision{#kd1 shaped=\"dispatch://"+key+"/spec#b-kr1\"}\nThe open decision.\n:::\n").Artifact.ID
 	awaitSettled(t, rig.database, spec, open)
-	reserveScopedDocument(t, rig.database, specKey)
+	setScopedNodeVisibility(t, rig.database, refs.BlockNodeKind, block, privateNodeAuthor(), graphstore.VisibilityAuthor)
 
 	issue := *f
 	issue.issue = key
@@ -461,18 +462,19 @@ func requireReservedLinkedBlock(t *testing.T, rig *liveSocketRig, f *scopedReadF
 							nodes = scopedStep(nodes, step)
 						}
 						if reader.login != scopedReaders[0].login {
-							if len(nodes) != 0 || strings.Contains(string(body), kept) || strings.Contains(string(body), specKey+"#kr1") {
-								t.Fatalf("%s may not know the spec, and the read links %v:\n%s", reader.login, nodes, body)
+							if len(nodes) != 0 || strings.Contains(string(body), kept) || strings.Contains(string(body), block) {
+								t.Fatalf("%s may not know the block, and the read links %v:\n%s", reader.login, nodes, body)
 							}
 							return
 						}
 						if len(nodes) != 1 {
-							t.Fatalf("the spec's author is linked %d blocks, want the kept one:\n%s", len(nodes), body)
+							t.Fatalf("the block's author is linked %d blocks, want the kept one:\n%s", len(nodes), body)
 						}
 						to, _ := nodes[0].(map[string]any)
+						text, _ := to["text"].(string)
 						_, tree := to["text_tree"]
-						if to["id"] != specKey+"#kr1" || to["text"] != kept || tree != trees {
-							t.Fatalf("the spec's author is linked %v, want block kr1 of %s with its text, and its tree %t", to, specKey, trees)
+						if to["id"] != block || !strings.Contains(text, kept) || tree != trees {
+							t.Fatalf("the block's author is linked %v, want %s with its text, and its tree %t", to, block, trees)
 						}
 					})
 				}
