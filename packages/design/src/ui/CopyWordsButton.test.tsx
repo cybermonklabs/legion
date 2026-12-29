@@ -117,10 +117,34 @@ test("a copy the hidden text box takes puts the focus on the button that was pre
   }
 });
 
-test("the text to select after a failure is the text of the press, not the text now", async () => {
+test("a copy the hidden text box takes gives the focus back to a field that held it", async () => {
   const restore = installClipboard(async () => {
     throw new Error("Clipboard permission denied");
   });
+  const original = Object.getOwnPropertyDescriptor(document, "execCommand");
+  Object.defineProperty(document, "execCommand", { configurable: true, value: () => true });
+  try {
+    render(
+      <>
+        <CopyWordsButton label="Copy session ID planner-0001" text="planner-0001" words="ID" />
+        <input aria-label="Comment" />
+      </>
+    );
+    const comment = screen.getByRole("textbox", { name: "Comment" });
+    act(() => comment.focus());
+    fireEvent.click(screen.getByRole("button", { name: "Copy session ID planner-0001" }));
+    expect(await screen.findByText("Copied")).toBeDefined();
+    expect(document.activeElement === comment).toBe(true);
+  } finally {
+    if (original === undefined) Reflect.deleteProperty(document, "execCommand");
+    else Object.defineProperty(document, "execCommand", original);
+    restore();
+  }
+});
+
+test("the text to select after a failure is the text of the press, not the text now", async () => {
+  const held = Promise.withResolvers<void>();
+  const restore = installClipboard(() => held.promise);
   const original = Object.getOwnPropertyDescriptor(document, "execCommand");
   Object.defineProperty(document, "execCommand", { configurable: true, value: () => false });
   try {
@@ -128,10 +152,11 @@ test("the text to select after a failure is the text of the press, not the text 
       <CopyWordsButton label="Copy session title" text="Planner" words="title" />
     );
     fireEvent.click(screen.getByRole("button", { name: "Copy session title" }));
-    expect(await screen.findByText("Copy failed")).toBeDefined();
     rerender(
       <CopyWordsButton label="Copy session title" text="Planner, second day" words="title" />
     );
+    held.reject(new Error("Clipboard permission denied"));
+    expect(await screen.findByText("Copy failed")).toBeDefined();
     expect(screen.getByText("Planner").tagName).toBe("CODE");
     expect(screen.queryByText("Planner, second day")).toBeNull();
   } finally {

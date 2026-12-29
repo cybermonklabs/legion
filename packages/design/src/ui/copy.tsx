@@ -22,6 +22,7 @@ function keepSelection(): () => void {
 }
 
 function copyFromSelection(text: string, pressed: HTMLElement): boolean {
+  const focused = document.activeElement;
   const restoreSelection = keepSelection();
   const field = document.createElement("textarea");
   field.className = "sr-only";
@@ -37,7 +38,11 @@ function copyFromSelection(text: string, pressed: HTMLElement): boolean {
   } finally {
     field.remove();
     restoreSelection();
-    if (pressed.isConnected) pressed.focus({ preventScroll: true });
+    const holder =
+      focused instanceof HTMLElement && focused !== document.body && focused.isConnected
+        ? focused
+        : pressed;
+    if (holder.isConnected) holder.focus({ preventScroll: true });
   }
 }
 
