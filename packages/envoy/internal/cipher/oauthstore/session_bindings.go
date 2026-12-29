@@ -328,8 +328,10 @@ func (s *Store) PairedWith(principal string) []string {
 // a new snapshot, which includes the binding that registration committed, and gives an expiry
 // only to the holds it locked. One statement would read the bindings from a snapshot taken before
 // that wait: PostgreSQL rechecks the updated row after the wait, but no other table. A
-// registration that locks a hold after the first statement waits for this transaction, then holds
-// the name with no expiry again.
+// registration that locks one of the holds this pass locked, after its first statement, waits for
+// this transaction, then holds the name with no expiry again. A hold the first statement did not
+// lock, as one a registration makes after that statement's snapshot, gets no expiry from this
+// pass.
 func (s *Store) ReserveSessions(ctx context.Context, reserved map[string]string) (map[string]string, error) {
 	if _, joined := TxFrom(ctx); joined {
 		return nil, errors.New("reserve the session names the configuration fixes: the pass opens a read-committed transaction of its own, and the context already carries one")
