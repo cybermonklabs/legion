@@ -523,7 +523,7 @@ func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 	rows, err := store.Pool.Query(ctx, `
 		select s.kind, s.id, s.search = x.search
 		  from search_items s
-		  join (select 'issue' as kind, key as id, coalesce(search, ''::tsvector) as search from issues
+		  join (select 'issue' as kind, key as id, issue_search_vector(key, title, issue_embedding_spec(key)) as search from issues
 		        union all select 'comment', id::text, coalesce(search, ''::tsvector) from comments
 		        union all select 'ask', id::text, coalesce(search, ''::tsvector) from asks
 		        union all select 'message', id::text, coalesce(search, ''::tsvector) from messages) x
@@ -540,7 +540,7 @@ func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 		}
 		compared[key] = true
 		if !equal {
-			t.Errorf("%s %s: the row's vector is not the item's search column", key.kind, key.id)
+			t.Errorf("%s %s: the row's vector is not the item's", key.kind, key.id)
 		}
 	}
 	rows.Close()

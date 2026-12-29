@@ -22,8 +22,8 @@ func mainSearchKeywordLegs(rank func(searchColumn string) string) string {
          null::text as window_id, null::text[] as covers,
          i.title as issue_title, i.status as issue_status,
          null::text as owner_project, null::text as owner_slug, null::text as owner_name, i.updated_at,
-         i.key = any(q.own_keys) as own, ` + rank("i.search") + ` as r
-    from issues i, q where i.search @@ q.tsq and ($2 = '' or i.project_key = $2)
+         i.key = any(q.own_keys) as own, ` + rank(issueSearchVector) + ` as r
+    from issues i, q where ` + issueSearchVector + ` @@ q.tsq and ($2 = '' or i.project_key = $2)
   union all
 ` + mainDocumentKeywordLeg(rank) + `
   union all
@@ -204,7 +204,7 @@ document_hits as (
      and v.search @@ any_probe.tq and u.lexeme = any($2::text[])
 )
 select p.lexeme from probe p
- where exists (select 1 from issues i where i.search @@ p.tq and i.project_key = $1 and i.key <> $3)
+ where exists (select 1 from issues i where ` + issueSearchVector + ` @@ p.tq and i.project_key = $1 and i.key <> $3)
     or exists (select 1 from document_hits d where d.lexeme = p.lexeme)
     or exists (select 1 from comments c
                  left join issues i on i.key = c.issue_key
