@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -599,6 +600,273 @@ func TestAReplayedAnswerSettlesByTheCopyTheBrokerKept(t *testing.T) {
 				if n := rig.uncovered("receipt-1"); n != 0 {
 					t.Errorf("after the stored answer with its body applied receipt-1 is uncovered %d times, want 0", n)
 				}
+			}
+		})
+	}
+}
+
+// A store that fails publishes nothing and holds the claim no longer than its plain lease
+// (CIRepairClaimLease). A check constraint on ci_receipt_repairs refuses a claim that names a stored
+// answer, so the transaction of storeAnswers fails at its lease. The pass reads run 70000 once and
+// logs the constraint's error; it stores no answer, the broker holds none, and the claim stays live
+// with no stored answer. Once the constraint is gone and the plain lease has passed, a pass reads run
+// 70000 again and publishes its answer. The control: a read that ignores the failed store logs
+// nothing, and one that publishes before its store, or without it, puts an answer in the broker.
+func TestAStoreThatFailsPublishesNothing(t *testing.T) {
+	t.Parallel()
+	rig := newKeyRig(t, 1)
+	var logs bytes.Buffer
+	rig.step.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	rig.exec(`alter table ci_receipt_repairs add constraint test_refuses_a_stored_answer
+		check (answer_stored_at is null) not valid`)
+	rig.pass(nil)
+	if reads, stored, n := rig.reads("70000"), rig.storedAnswers(), rig.outboxRows(""); reads != 1 || stored != 0 || n != 0 {
+		t.Fatalf("with the store refused the pass read run 70000 %d times, left %d answers in the broker and stored %d,"+
+			" want 1 read and none published or stored", reads, stored, n)
+	}
+	if c := rig.claim(70000, ""); !c.live || c.stored {
+		t.Fatalf("after the refused store the claim is %+v, want it live with no stored answer", c)
+	}
+	if !strings.Contains(logs.String(), "test_refuses_a_stored_answer") {
+		t.Fatalf("the pass logged no error of the refused store; logs:\n%s", logs.String())
+	}
+	rig.exec(`alter table ci_receipt_repairs drop constraint test_refuses_a_stored_answer`)
+	rig.ageClaims(CIRepairClaimLease + time.Minute)
+	rig.pass(nil)
+	if reads, stored := rig.reads("70000"), rig.storedAnswers(); reads != 2 || stored != 1 {
+		t.Errorf("once the plain lease passed with the store taken, run 70000 was read %d times in all and the broker holds"+
+			" %d answers, want 2 reads and the answer published", reads, stored)
+	}
+}
+
+// A stored answer stays stored until every write its publish leads to has committed: a 404's end of
+// reads (ci_receipt_ends) and then the release of its claim. The pass reads run 70000, which GitHub
+// answers with 404, and stops before the publish; a check constraint then refuses one of the two
+// writes, and a replay publishes the answer.
+//   - The constraint refuses the end: no end is recorded.
+//   - The constraint refuses the release: the end is recorded.
+//
+// Either way the answer stays stored, waiting with one failure, and its claim stays live. Once the
+// constraint is gone and the retry wait has passed, a replay publishes it again, which the broker
+// takes as a duplicate, records the end, releases the claim and deletes the answer. The control: a
+// replay that deletes the answer whatever its writes did leaves no stored answer after the refused
+// write, and a claim held for a day with its end or its release never written.
+func TestAStoredAnswerStaysUntilEveryEffectOfItsPublishIsWritten(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, table, check string
+		ends               int
+	}{
+		{"the end refused", "ci_receipt_ends", "ended_reason <> 'not_found'", 0},
+		{"the release refused", "ci_receipt_repairs", "claim_through > 0", 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			rig := newKeyRig(t, 1)
+			rig.answerWith("70000", http.StatusNotFound)
+			rig.step.stopBeforePublish = func() bool { return true }
+			rig.pass(nil)
+			rig.step.stopBeforePublish = nil
+			if n := rig.outboxRows(""); n != 1 {
+				t.Fatalf("the read that stopped before its publish stored %d answers, want 1", n)
+			}
+			ends := func() int {
+				return rig.count(`select count(*) from ci_receipt_ends where object_id = 70000 and ended_reason = 'not_found'
+					and ended_through > 0`)
+			}
+			rig.exec(`alter table ` + row.table + ` add constraint test_refuses_a_write check (` + row.check + `) not valid`)
+			_, _ = rig.step.publishOutbox(ctx)
+			if n, stored, e := rig.outboxRows(`state = 'pending' and failures = 1`), rig.storedAnswers(), ends(); n != 1 ||
+				stored != 1 || e != row.ends {
+				t.Fatalf("after the replay whose write was refused %d answers wait with one failure, the broker holds %d and"+
+					" ci_receipt_ends %d not_found rows, want 1 waiting, 1 in the broker and %d ends", n, stored, e, row.ends)
+			}
+			if c := rig.claim(70000, ""); !c.live {
+				t.Fatalf("after the replay whose write was refused the claim is %+v, want it live", c)
+			}
+			rig.exec(`alter table ` + row.table + ` drop constraint test_refuses_a_write`)
+			rig.exec(`update ci_repair_outbox set retry_at = clock_timestamp()`)
+			if _, err := rig.step.publishOutbox(ctx); err != nil {
+				t.Fatalf("replay the stored answer once its writes are taken: %v", err)
+			}
+			if n, stored, e, c := rig.outboxRows(""), rig.storedAnswers(), ends(), rig.claim(70000, ""); n != 0 || stored != 1 ||
+				e != 1 || c.through != 0 {
+				t.Errorf("after the second replay %d answers stay stored, the broker holds %d, ci_receipt_ends %d not_found rows"+
+					" and the claim is %+v, want none stored, 1 in the broker, 1 end and the claim released", n, stored, e, c)
+			}
+		})
+	}
+}
+
+// A replay whose publish lost the NATS connection ends the pass: the stored answers wait for the next
+// pass as they are, and the pass sends no GitHub read. alpha's and beta's answers are stored, alpha's
+// the older, and run 70000 is owed. alpha's publish loses the connection: the pass tries no other
+// answer, records no failure, and reads nothing. The next pass, with the connection back, publishes
+// both and reads run 70000. The control: a replay that counts the loss as a refused subject records a
+// failure and publishes beta's; a pass that goes on to its reads after the loss reads run 70000.
+func TestAReplayThatLostItsConnectionEndsThePass(t *testing.T) {
+	t.Parallel()
+	rig := newKeyRig(t, 1)
+	alpha := rig.seedAnswer("alpha", 1)
+	beta := rig.seedAnswer("beta", 2)
+	rig.exec(`update ci_repair_outbox set stored_at = stored_at - interval '1 minute' where subject = $1`, alpha)
+	var tried []string
+	rig.step.publishRefused = func(subject string) error {
+		tried = append(tried, subject)
+		if subject == alpha {
+			return fmt.Errorf("publish: %w", bus.ErrRequestLostWithConnection)
+		}
+		return nil
+	}
+	rig.pass(nil)
+	if !slices.Equal(tried, []string{alpha}) || rig.answersOn(beta) != 0 {
+		t.Fatalf("with alpha's publish losing the connection the pass tried %v and left %d of beta's answers in the broker,"+
+			" want alpha's alone tried and beta's waiting", tried, rig.answersOn(beta))
+	}
+	if n := rig.outboxRows(`failures = 0 and retry_at <= clock_timestamp()`); n != 2 {
+		t.Fatalf("after the lost connection %d stored answers wait as they were, with no failure, want both", n)
+	}
+	if reads := rig.reads("70000"); reads != 0 {
+		t.Fatalf("the pass whose replay lost the connection read run 70000 %d times, want none", reads)
+	}
+	rig.step.publishRefused = nil
+	rig.pass(nil)
+	if a, b, n := rig.answersOn(alpha), rig.answersOn(beta), rig.outboxRows(""); a != 1 || b != 1 || n != 0 {
+		t.Errorf("with the connection back the next pass left %d of alpha's answers and %d of beta's in the broker and %d"+
+			" stored, want each published once and none stored", a, b, n)
+	}
+	if reads := rig.reads("70000"); reads != 1 {
+		t.Errorf("with the connection back the next pass read run 70000 %d times, want once", reads)
+	}
+}
+
+// A publish that succeeds starts the count of subjects failed in a row (outboxFailuresInARow) again.
+// Five subjects' answers are stored in order, and the broker refuses the first, the second and the
+// fourth: the replay tries all five in order and publishes the third's and the fifth's, and the three
+// refused answers wait with one failure each. The control: a count that a success does not start
+// again stops the replay at the fourth subject and leaves the fifth's unpublished.
+func TestASuccessfulPublishStartsTheFailureCountAgain(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := newKeyRig(t, 1)
+	owners := []string{"one", "two", "three", "four", "five"}
+	subjects := make([]string, len(owners))
+	for i, owner := range owners {
+		subjects[i] = rig.seedAnswer(owner, int64(i+1))
+		rig.exec(`update ci_repair_outbox set stored_at = clock_timestamp() - $2::bigint * interval '1 minute'
+			where subject = $1`, subjects[i], int64(len(owners)-i))
+	}
+	refused := map[string]bool{subjects[0]: true, subjects[1]: true, subjects[3]: true}
+	var tried []string
+	rig.step.publishRefused = func(subject string) error {
+		tried = append(tried, subject)
+		if refused[subject] {
+			return errors.New("the broker refuses the subject")
+		}
+		return nil
+	}
+	_, _ = rig.step.publishOutbox(ctx)
+	if !slices.Equal(tried, subjects) {
+		t.Fatalf("the replay tried %v, want each of the five subjects once, in the order stored: %v", tried, subjects)
+	}
+	if third, fifth := rig.answersOn(subjects[2]), rig.answersOn(subjects[4]); third != 1 || fifth != 1 {
+		t.Errorf("the broker holds %d of the third subject's answers and %d of the fifth's, want each published", third, fifth)
+	}
+	if n := rig.outboxRows(`failures = 1`); n != 3 {
+		t.Errorf("%d stored answers wait with one failure, want the 3 refused", n)
+	}
+}
+
+// A refused subject's answers wait twice as long after each failure, and at most outboxMostRetryWait
+// (1 hour). One subject holds four stored answers: three whose retry wait has passed, after 0, 1 and
+// 4 failures, and one that waits two more hours. The broker refuses the subject: the three wait 5, 10
+// and 60 minutes (80, capped), and the fourth's wait and failures stay as they were. The control: a
+// wait that does not double waits 5 minutes after one failure; one with no cap waits 80 minutes.
+func TestARefusedSubjectWaitsLongerAfterEachFailure(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := newKeyRig(t, 1)
+	for id := int64(1); id <= 4; id++ {
+		rig.seedAnswer("alpha", id)
+	}
+	rig.exec(`update ci_repair_outbox set failures = case object_id when 2 then 1 when 3 then 4 else 0 end`)
+	rig.exec(`update ci_repair_outbox set retry_at = clock_timestamp() + interval '2 hours' where object_id = 4`)
+	refused := 0
+	rig.step.publishRefused = func(string) error {
+		refused++
+		return errors.New("the broker refuses the subject")
+	}
+	_, _ = rig.step.publishOutbox(ctx)
+	if refused != 1 {
+		t.Fatalf("the replay tried the refused subject %d times, want once", refused)
+	}
+	for _, want := range []struct {
+		id, failures int
+		from, to     string
+	}{
+		{1, 1, "4 minutes", "6 minutes"},
+		{2, 2, "9 minutes", "11 minutes"},
+		{3, 5, "59 minutes", "61 minutes"},
+		{4, 0, "1 hour 58 minutes", "2 hours"},
+	} {
+		if n := rig.outboxRows(fmt.Sprintf(`object_id = %d and failures = %d and retry_at between
+			clock_timestamp() + interval '%s' and clock_timestamp() + interval '%s'`, want.id, want.failures, want.from,
+			want.to)); n != 1 {
+			t.Errorf("stored answer %d does not wait between %s and %s with %d failures", want.id, want.from, want.to,
+				want.failures)
+		}
+	}
+}
+
+// Retiring a stored answer the replay may not publish touches only the claim of the answer's own
+// generation. A pass reads run 70000 and stops before the publish; the key's claim then moves to a
+// newer generation that names no stored answer, as a takeover does.
+//   - The stored answer is 72 hours old: the replay drops it, and the newer claim's lease stays.
+//   - The copy stream is replaced: the replay drops it, and the newer claim stays held.
+//
+// The control: a retirement that does not match the generation ends the newer claim's lease 30
+// minutes after the old store, or releases it.
+func TestRetiringAStoredAnswerLeavesANewerClaim(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		retire func(rig *keyRig)
+	}{
+		{"stored 72 hours before", func(rig *keyRig) {
+			rig.exec(`update ci_repair_outbox set stored_at = stored_at - interval '72 hours'`)
+		}},
+		{"of a replaced copy stream", func(rig *keyRig) { rig.replaceStream(cievidence.CopiesStream) }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			rig := newKeyRig(t, 1)
+			rig.step.stopBeforePublish = func() bool { return true }
+			rig.pass(nil)
+			rig.step.stopBeforePublish = nil
+			if n := rig.outboxRows(""); n != 1 {
+				t.Fatalf("the read that stopped before its publish stored %d answers, want 1", n)
+			}
+			rig.exec(`update ci_receipt_repairs set claim_gen = nextval('ci_receipt_claim_gen'), answer_stored_at = null,
+				claim_until = clock_timestamp() + interval '10 minutes' where claim_through > 0`)
+			newer := rig.claim(70000, "")
+			row.retire(rig)
+			published := 0
+			rig.step.publishRefused = func(string) error {
+				published++
+				return nil
+			}
+			if _, err := rig.step.publishOutbox(ctx); err != nil {
+				t.Fatalf("replay the stored answers: %v", err)
+			}
+			if n := rig.outboxRows(""); published != 0 || n != 0 {
+				t.Fatalf("the replay published %d answers and left %d stored, want the old answer dropped unpublished",
+					published, n)
+			}
+			if c := rig.claim(70000, ""); c != newer || !c.live {
+				t.Errorf("retiring the older generation's answer changed the newer claim %+v to %+v, want it live as it was",
+					newer, c)
 			}
 		})
 	}

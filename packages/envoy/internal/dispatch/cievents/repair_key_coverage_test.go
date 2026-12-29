@@ -377,8 +377,9 @@ func TestALiveClaimLeavesTheReceiptOwedAndSendsNothing(t *testing.T) {
 // A terminal answer ends reads of its receipt's version and leaves the receipt uncovered evidence,
 // and the range then finishes once its window ends. GitHub answers run 70000 with 404: no pass reads
 // it again, even after the lease; receipt-1 is uncovered; the range is finished once its window
-// ends. A process that stops right after storing the 404 reads once more after the lease, and that
-// second 404 ends reads (the second subtest). Without the terminal class the pass reads the run again
+// ends. A process that stops right after the broker stored the 404, before its end is recorded,
+// sends no second GET: a later pass replays the stored answer, which the broker takes as a duplicate,
+// and records the end (the second subtest). Without the terminal class the pass reads the run again
 // (fails: 2 reads, want 1); the release before has no terminal outcome, so its range never finishes
 // (fails: not finished).
 func TestANotFoundAnswerEndsReadsAndLeavesTheReceiptUncovered(t *testing.T) {
