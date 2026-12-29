@@ -5,6 +5,12 @@ body: |-
   would leave out an issue that row-level security hides from the writer, and nothing would settle
   its checks again. No server's requests run under row-level security yet, so today every check state
   stays as it was.
+
+  The migration also takes `EXECUTE` on every trigger function of the schema `public` from `PUBLIC`.
+  With it, a role could bind such a function to a table of its own and run code with the owner's rights
+  through it. Dispatch's own triggers fire as before. Where a trigger on another owner's table already
+  runs a function of `public`, the migration changes nothing and stops with an error that names the
+  trigger, its table and the function: remove the trigger, then migrate again.
 time: 2026-12-29T06:15:00Z
 custom:
   Issue: check-scope-trigger-owners

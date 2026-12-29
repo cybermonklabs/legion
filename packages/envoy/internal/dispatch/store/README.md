@@ -204,6 +204,13 @@ Such a function is `security definer`, has its `search_path` set to `pg_catalog,
 Add its name to `ownerRunFunctions` in `owner_run_functions_test.go`.
 Where a migration replaces such a function, write `security definer` and the `search_path` again, because `create or replace function` takes both back.
 
+**A migration that makes a trigger function revokes `EXECUTE` on it from `PUBLIC`.**
+`create function` grants it, and a role that may execute the function can bind it to a table of its own.
+Revoke it also from a function that runs with the rights of the writer: a trigger bound to it stays when a later migration turns the function over to its owner.
+A trigger fires for a writer that may not execute its function.
+Before a migration turns an existing trigger function over to its owner, it refuses to run if a trigger on another owner's table, a temporary one included, runs a function of `public`, as [`20261229060000`](migrations/20261229060000_check_scope_trigger_owners.up.sql) does.
+Through such a trigger, the table's owner could run code with the rights of the function's owner.
+
 ## Rolling releases
 
 **A migration must leave the release before it able to read and write the schema.**

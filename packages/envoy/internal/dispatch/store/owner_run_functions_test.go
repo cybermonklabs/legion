@@ -65,6 +65,22 @@ func functionsWithTheirCallersRights(t *testing.T, q Queryer, names []string) []
 	return found
 }
 
+func ownerRunTriggerFunctionsOfPublic(t *testing.T, q Queryer) []string {
+	t.Helper()
+	rows, err := q.Query(t.Context(), `select p.proname::text from pg_catalog.pg_proc p
+		where p.pronamespace = 'public'::regnamespace and p.prorettype = 'trigger'::regtype and p.prosecdef
+		  and exists (select from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) held
+		    where held.grantee = 0 and held.privilege_type = 'EXECUTE') order by 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
 // TestTheListedFunctionsRunAsTheirOwner holds ownerRunFunctions, the functions that keep something for everybody whoever
 // writes. With their caller's rights they would miss the rows that a policy hides from the caller, and no error would say
 // so. Add a line for each such function.
@@ -116,5 +132,24 @@ func TestAReplacedFunctionKeepsRunningAsItsOwner(t *testing.T) {
 	}
 	if lost := functionsWithTheirCallersRights(t, database.Pool, slices.Collect(maps.Keys(functionsGivenToTheirOwner(control)))); !slices.Equal(lost, []string{"probe_lost"}) {
 		t.Errorf("of three replaced functions %q count as lost, want probe_lost alone", lost)
+	}
+}
+
+// TestPublicMayExecuteNoOwnerRunTriggerFunction: a role that may execute a trigger function can bind it to a table of its
+// own, whose column types run that role's casts with the rights of the function.
+func TestPublicMayExecuteNoOwnerRunTriggerFunction(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	for _, name := range ownerRunTriggerFunctionsOfPublic(t, database.Pool) {
+		t.Errorf("%s runs as its owner and PUBLIC may execute it, so any role that has a table can run code with the owner's rights: revoke execute on it from public", name)
+	}
+
+	execFixture(t, t.Context(), database, "make the control's functions", `
+		create function public.probe_owner_public() returns trigger language plpgsql security definer as $$ begin return null; end $$;
+		create function public.probe_owner_revoked() returns trigger language plpgsql security definer as $$ begin return null; end $$;
+		revoke execute on function public.probe_owner_revoked() from public;
+		create function public.probe_caller_public() returns trigger language plpgsql as $$ begin return null; end $$`)
+	if found := ownerRunTriggerFunctionsOfPublic(t, database.Pool); !slices.Equal(found, []string{"probe_owner_public"}) {
+		t.Errorf("of three trigger functions %q count as open to PUBLIC, want probe_owner_public alone", found)
 	}
 }
