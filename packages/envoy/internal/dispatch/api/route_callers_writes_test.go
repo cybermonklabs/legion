@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
@@ -332,6 +333,7 @@ func callerWrites() map[string]callerRequest {
 			map[string]any{"repo": callerResultsRepo}, "alice"); set.Code != http.StatusOK {
 			t.Fatalf("set %s's default repository to %s: status=%d body=%s", key, callerResultsRepo, set.Code, cutBody(set.Body.String()))
 		}
+		cieventstest.New(t, tour.database.Pool).Runs(specResultCheckRun(specResultsCheckRun, "go-checks", specResultsCommit))
 		return passOf(probeCheck)
 	}))
 

@@ -78,7 +78,7 @@ describe.skipIf(!dispatchStackEnabled)("a CI job's refusal, as its log holds it"
       "a spec file whose name holds a line break"
     ).trim();
     stack.setFiles(sha, spec);
-    const env = stack.jobEnv({
+    const env = await stack.jobEnv({
       sha,
       ref: "refs/heads/topic/inject",
       job: "go-checks",

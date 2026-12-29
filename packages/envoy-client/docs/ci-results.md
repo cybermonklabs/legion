@@ -2,9 +2,7 @@
 
 These calls, `dispatch result --project`, and `dispatch results` with `--project` or `--issue`,
 are part of the `dispatch` command, which the package's [README](../README.md)
-("The `dispatch` command") describes. The jobs of `ci-results.yaml` make neither `dispatch
-result --project` nor `dispatch results`: each uploads its report, and Dispatch reads the run
-("A run Dispatch reads", below).
+("The `dispatch` command") describes.
 
 `dispatch result --project <KEY> --check <id> --verdict pass|fail|could_not_run --commit <sha>`
 is a CI job's record of its result of a check of the spec files, and the one call that is no
@@ -110,15 +108,13 @@ character, format character, line or paragraph separator as its escape, `\n` or 
 the `[` of every `##[` as `\x5b`, or as `\u005b` inside JSON, so no such text starts a line of its
 own or names a workflow command. A refusal that starts with `::` has that first `:` written as
 `\x3a`.
-`dispatch results --project <KEY> --commit <sha> [--check <id>]` is a session's read of those
-results and of the results Dispatch's own read of a CI-results run writes ("A run Dispatch reads",
-below) alike, one line each, newest first, or the stored results array as JSON with `--json`. With
-`--reads` (and no `--check`) it prints instead each read Dispatch recorded of a CI-results run of
-the project at that commit, newest first: the run and its attempt, its workflow file and event,
-the outcome, with a refusal's code and reason or a recorded read's count of results, and the time
-of the read, or one line that says no read is recorded; with `--json` it prints the `run_reads`
-array as JSON (or a one-line notice when an older Dispatch build answered no `run_reads`, in text
-and with `--json` alike).
+`dispatch results --project <KEY> --commit <sha> [--check <id>]` lists the job's results and any historical results recorded by Dispatch's former CI-results reader.
+It prints one line per result, newest first, or the stored array with `--json`.
+Use `--reads` without `--check` to list historical reads at that commit, newest first.
+Each read includes the run, attempt, workflow, event, outcome and time.
+A refused read includes its code and reason, and a recorded read includes the count of results.
+The `--json` form prints the `run_reads` array.
+When an older Dispatch build omits `run_reads`, the command prints a one-line notice.
 `dispatch results --issue <KEY>` escapes each line it prints (`escapeLineText` in
 `dispatch-commands/check-results.ts`): each character `printable` escapes as `\n`, `\uXXXX` or
 `\u{X…}`, and the `[` of every `##[` as `\x5b`. So a result's reading, a CI run's output among
@@ -128,31 +124,12 @@ or reads as a line of the command's own, such as another check's head line or an
 `It counts for nothing: <reason>` under its reading. The `--json` forms of `dispatch results`
 print by the rule in JSON's escapes (`printableJson`).
 
-## A run Dispatch reads
+## Recorded check runs
 
-`ci-results.yaml` reports its jobs' results with no results token and no `dispatch result`. Each
-of its jobs uploads its own test report as the artifact `spec-report--<job id>--<attempt>`, a zip of the one
-file `report.jsonl`, the job's `go test -json` output, kept 7 days, and Dispatch reads the run
-itself, with its own GitHub App, once the run completes. It reads a push run of
-`ci-results-push.yaml`, whose one job calls main's `ci-results.yaml`, and a scheduled run of
-`ci-results.yaml` at `main`, of a project's default repository. It hears of a run from GitHub's
-`workflow_run` event, and its CI-results repair reads each such run that no event brought: one
-created in the last 7 days at each pass, and at a process's first pass and once a day after one
-created in the last 72 days, since GitHub lets a run be re-run up to 30 days after its creation,
-an attempt can last up to 35 days, and the re-run's report is kept 7. It reads the spec files at
-the run's commit, takes the checks whose `test.job` is a job of the run, and gives each check the
-outcome of its test in that job's report, as `cmd/ci-report` plans a job's `dispatch result`
-calls from its report (`PlanReports` in `packages/envoy/internal/dispatch/specreport`): a check
-whose test the report does not hold, holds as skipped, or holds twice gets no result. It writes
-every result of an attempt at once, or records why it refused the run and writes none, and a
-second read of that attempt writes nothing.
-`dispatch results --project` reads these results as it reads a job's own, and each names
-Dispatch's read as its recorder (below). [CI-results repair](../../../docs/site/src/content/docs/dispatch/server/ci-results-repair.md)
-describes the read. `delivery.CIResults.Read` (`packages/envoy/internal/dispatch/delivery/ci_results.go`)
-gives each condition of the read and the code it refuses a run with, and the description of
-`GET /api/v1/projects/{key}/results` in the
-[HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) gives
-what Dispatch answers of each read it recorded.
+Dispatch verifies the job's check-run name and commit against its CI record in either CI serving mode.
+For new check runs, enable `ENVOY_GITHUB_CI_COPIES=on` on the listener replicas that receive webhooks and run Dispatch's CI intake so it can store those deliveries.
+The result write returns `503 CHECK_RUN_UNREADABLE` until Dispatch holds that check run.
+Dispatch reads the spec files at the tested commit and the workflow file at the commit named by the token.
 
 ## The Go producer and the broker's grant
 
@@ -218,7 +195,11 @@ A failure to prove the job, trade its token or obtain the required scope runs no
 
 `stored.attestation` is a bare, unsigned in-toto Statement v1 (`https://in-toto.io/Statement/v1`) with predicate type `https://github.com/cybermonklabs/legion/attestations/spec-check-result/v1` (`specresults.go` in `packages/envoy/internal/dispatch/specresults`). The statement is the immutable result row in a standard envelope, not a claim of cryptographic signing. A later DSSE envelope would have to sign exactly this stored statement.
 
-Dispatch derives the subject SHA, project, workflow, job, check run and run attempt from what GitHub and the broker authenticated. A request cannot substitute another commit or job. The recorder is the authenticated workflow run and session, **not** the person named in the broker's configuration; that person did not run the job and is not attributed as its recorder. A result Dispatch wrote from its own read of a run (above) names that read as its recorder instead: the session `dispatch:ci-results-read`, the principal of the run's workflow, and `recorder.read`, the run's `repository`, its `run_id` and the `attempt` read, which no result of the command carries. Each accepted invocation appends a result. Retries of the same keyed write do not append it twice.
+Dispatch takes the repository, workflow, run and attempt from the broker's grant and verifies the job against its CI record.
+The recorder is the authenticated run's session and principal.
+Historical rows from Dispatch's former reader retain their original recorder and `recorder.read` with the repository, run ID and attempt.
+Each accepted invocation appends a result.
+Retries of the same keyed write do not append it twice.
 
 A results-only credential can also call caller-introspection routes, but it cannot read stored results.
 A normal session can read the stored results, but cannot write one.
@@ -234,6 +215,7 @@ DISPATCH_TEST_DATABASE_URL=postgres://… LEGION_PROOF_DEADLINE_MS=<epoch ms> bu
 `LEGION_PROOF_DEADLINE_MS` is the moment, in epoch milliseconds, by which each part of the stack must serve: each wait for a part to come up ends there, naming the part with the tail of its log, and the stack refuses to start without it.
 
 The stack runs two real brokers on one database and the real Dispatch, built from this checkout, with a stand-in for GitHub. It claims no fixed host port and changes no host setting. As two pods of one deployment, the brokers sit behind one `dev-proxy-stands front` for their API ports and another for their proxy ports, and each new connection goes to the next broker in turn. Dispatch's public URL is `https://dispatch.ci-results.test`, a name no resolver answers, and each broker's private destination (`BROKER_PROXY_PRIVATE_UPSTREAM`) is Dispatch's own loopback port, which `BROKER_AIRLOCK_TEST_DIAL_ALLOW` lets the proxy dial. So a job's write reaches Dispatch through the proxy alone, and a write around it opens no connection. The stack seeds project ACME and one commit with the probe spec, prints the variables of one job of a push run and complete `agent-secrets result-grant -- …` commands, the controls among them (another commit, another job, a write around the proxy and a forged token), and runs until Ctrl-C.
+Before each local job writes, the stack sends its signed check-run webhook to a real listener. The client waits for Dispatch's CI intake to commit that record.
 
 `src/__tests__/ci-results.live.test.ts` runs the same stack with `LEGION_E2E_DISPATCH_STACK=1` and `DISPATCH_TEST_DATABASE_URL`, each CI job's command under `agent-secrets result-grant`. It asserts the stored statement and its run-only recorder, wrong-commit refusals, forged issuer and unlisted-ref refusals, a random access token refused as not active, session-token restrictions, results-only route restrictions, no person in the stored result or the command's output, refusals of spec files that the graph logic refuses, and an observed text of 1 MiB stored as its start and its end. Its rows A1 to A7 hold the airlock itself: a result stored with the placeholder alone in the job's environment and the results token bound to a broker's own key, with one proxy line for the write; a write around the proxy that cannot authenticate; two runs that cannot use each other's grant; a grant that ended refused at the proxy's CONNECT; another private address and an address in `BROKER_AIRLOCK_CLUSTER_RANGES` refused; one grant served by both brokers; and Dispatch seeing the broker's address and never the command's forwarding headers.
 
@@ -250,8 +232,7 @@ It starts the stand-in's token endpoint alone and prints the variables a job rea
 `test/actions-result-proof.ts` runs a separately pinned candidate Dispatch server beside a genuine GitHub Actions job.
 It reuses `startDispatchStack` for the process, loopback listener, migrations, fresh database and teardown.
 It starts no broker and changes no production handler or authentication verifier.
-The candidate must support the direct Actions result route and the bounded older-ancestor exception.
-The driver can merge before that candidate.
+Use a candidate that supports direct Actions result credentials and the bounded older-ancestor exception. The job and matrix-leg tests in the real local verification above exercise the broker-backed route.
 Publish the driver on its public repository's default branch before a sandbox workflow consumes it.
 The candidate may remain unmerged.
 

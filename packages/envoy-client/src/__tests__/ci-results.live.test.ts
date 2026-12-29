@@ -262,7 +262,7 @@ describe.skipIf(!dispatchStackEnabled)(
       return exec([process.execPath, ENTRY, ...args], env);
     }
 
-    function writeResult(
+    async function writeResult(
       run: JobRun,
       at: string,
       check: string = PROBE_CHECK,
@@ -270,7 +270,7 @@ describe.skipIf(!dispatchStackEnabled)(
     ): Promise<Ran> {
       return exec(
         running().jobCommand(resultArgv(running().project, at, check, observed)),
-        running().jobEnv(run)
+        await running().jobEnv(run)
       );
     }
 
@@ -491,7 +491,7 @@ describe.skipIf(!dispatchStackEnabled)(
       const at = commit("9");
       const project = running().project;
 
-      const env = running().jobEnv(runAt(at, 106));
+      const env = await running().jobEnv(runAt(at, 106));
       const routes = [
         ["GET", `/api/v1/issues?project=${project}`, null],
         ["POST", "/api/v1/issues", { project, title: "An issue a CI job writes" }],
@@ -588,7 +588,7 @@ console.log(JSON.stringify(answers));
       useRowGuard(180_000);
       const at = "a1".repeat(20);
       const checkRunId = 201;
-      const env = running().jobEnv(runAt(at, checkRunId));
+      const env = await running().jobEnv(runAt(at, checkRunId));
 
       const printed = await withStep(running().jobCommand(["env"]), env, (step) =>
         step.end("the job's env step to end")
@@ -662,7 +662,7 @@ console.log(JSON.stringify(answers));
     test("A2: a write around the proxy cannot authenticate", async () => {
       const at = "a2".repeat(20);
       const checkRunId = 202;
-      const env = running().jobEnv(runAt(at, checkRunId));
+      const env = await running().jobEnv(runAt(at, checkRunId));
 
       const mark = running().logMark();
       const around = await exec(
@@ -716,8 +716,8 @@ console.log(JSON.stringify(answers));
     test("A3: two runs cannot use each other's capability", async () => {
       const x = "a3".repeat(20);
       const y = "b3".repeat(20);
-      const first = running().jobEnv(runAt(x, 11));
-      const second = running().jobEnv(runAt(y, 12));
+      const first = await running().jobEnv(runAt(x, 11));
+      const second = await running().jobEnv(runAt(y, 12));
 
       refused(
         await exec(running().jobCommand(resultArgv(running().project, y)), first),
@@ -748,7 +748,7 @@ console.log(JSON.stringify(answers));
     }, 180_000);
 
     test("A5: another private address stays refused", async () => {
-      const env = running().jobEnv(runAt("a5".repeat(20), 205));
+      const env = await running().jobEnv(runAt("a5".repeat(20), 205));
       const password = await placeholderOf(env);
       const answers: Record<string, string | boolean>[] = [];
       for (const target of ["10.11.12.13:443", "198.18.0.10:443"]) {
@@ -777,7 +777,7 @@ console.log(JSON.stringify(answers));
       useRowGuard(180_000);
       const at = "a6".repeat(20);
       const checkRunId = 206;
-      const env = running().jobEnv(runAt(at, checkRunId));
+      const env = await running().jobEnv(runAt(at, checkRunId));
 
       const mark = running().logMark();
       const { ran, calls } = await withStep(
@@ -820,7 +820,7 @@ console.log(JSON.stringify(answers));
       useRowGuard(120_000);
       const at = "a7".repeat(20);
       const project = running().project;
-      const env = running().jobEnv(runAt(at, 207));
+      const env = await running().jobEnv(runAt(at, 207));
       const resultsPath = `/api/v1/projects/${project}/results`;
       const probe = (
         withPlaceholder: boolean
@@ -902,7 +902,13 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
       const live = running();
       const at = "a4".repeat(20);
       live.setFiles(at, specFiles);
-      const env = live.jobEnv({ sha: at, ref: REF, job: JOB, runAttempt: 1, checkRunId: 204 });
+      const env = await live.jobEnv({
+        sha: at,
+        ref: REF,
+        job: JOB,
+        runAttempt: 1,
+        checkRunId: 204,
+      });
       const gate = join(gates, "a4");
       mkdirSync(gate);
       const firstExit = join(gate, "first.exit");

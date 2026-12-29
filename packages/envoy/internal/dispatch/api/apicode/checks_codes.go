@@ -88,10 +88,9 @@ var (
 	// RepositoryNotTheProjects refuses a run of a repository that is not the project's default
 	// repository.
 	RepositoryNotTheProjects = v1Only("REPOSITORY_NOT_THE_PROJECTS", http.StatusForbidden)
-	// CheckRunNotTheRuns refuses a token whose check run GitHub names for another commit.
+	// CheckRunNotTheRuns refuses a token whose recorded check run names another commit.
 	CheckRunNotTheRuns = v1Only("CHECK_RUN_NOT_THE_RUNS", http.StatusForbidden)
-	// CheckRunNotShown refuses a token whose check run GitHub refuses Dispatch for good, with its
-	// 403 or 404: the App cannot see the run, or no such run exists, so the run is not proven.
+	// CheckRunNotShown is the former response when GitHub refused the check-run lookup.
 	CheckRunNotShown = v1Only("CHECK_RUN_NOT_SHOWN", http.StatusForbidden)
 	// SpecFilesRefused refuses a result at a commit whose spec files the graph logic refuses
 	// (specgraph.Judge): such files hold no check to write a result for.
@@ -103,46 +102,29 @@ var (
 	// WorkflowNotShown refuses a check run whose job only the workflow file the run's job ran says,
 	// where GitHub refuses Dispatch that file for good, with its 403 or 404.
 	WorkflowNotShown = v1Only("WORKFLOW_NOT_SHOWN", http.StatusConflict)
-	// CheckRunUnreadable, FilesUnreadable and WorkflowUnreadable are GitHub not answering the
-	// read of the check run, the spec files or the workflow file: the result was not judged, and
-	// the job writes it again.
+	// CheckRunUnreadable asks the writer to retry when Dispatch cannot read a check-run record.
+	// FilesUnreadable and WorkflowUnreadable ask it to retry a GitHub file read.
 	CheckRunUnreadable = v1Only("CHECK_RUN_UNREADABLE", http.StatusServiceUnavailable)
 	FilesUnreadable    = v1Only("FILES_UNREADABLE", http.StatusServiceUnavailable)
 	WorkflowUnreadable = v1Only("WORKFLOW_UNREADABLE", http.StatusServiceUnavailable)
 
-	// The refusals Dispatch's own read of a CI-results run records (delivery.CIResults.Read, which
-	// keeps the code in spec_check_run_reads.reason_code with words that name what GitHub's record
-	// of the run showed), beside the codes above whose condition the read holds a run to as the
-	// results route holds a token's run: REPOSITORY_NOT_THE_PROJECTS, CHECK_RUN_NOT_THE_RUNS,
-	// SPEC_FILES_REFUSED, CHECK_NOT_IN_FILES and CHECK_NOT_THIS_JOBS. No route answers these: a
-	// refused run is a record, and the read answers no request. Each is declared as a /api/v1 code
-	// beside its kin, at the status the results route answers a refusal of that kind with: 403 for
-	// a run whose results Dispatch does not take, as COMMIT_NOT_THE_RUNS is, and 409 for a job's
-	// artifact that is not the report the job uploaded, as CHECK_NOT_IN_FILES is.
+	// These codes identify historical refusals in spec_check_run_reads.reason_code.
 	//
-	// RunNotThePairs refuses a run whose path, event and branch are neither of the two pairs whose
-	// runs Dispatch records: a push run of .github/workflows/ci-results-push.yaml, and a scheduled
-	// run of .github/workflows/ci-results.yaml on main.
+	// RunNotThePairs marks a run outside the workflow, event and branch pairs of the former reader.
 	RunNotThePairs = v1Only("RUN_NOT_THE_PAIRS", http.StatusForbidden)
-	// CallNotMains refuses a push run whose referenced workflows name no call of its repository's
-	// .github/workflows/ci-results.yaml at refs/heads/main, at a commit.
+	// CallNotMains marks a push run whose referenced workflows named no call of the reporting
+	// workflow at the required ref and commit.
 	CallNotMains = v1Only("CALL_NOT_MAINS", http.StatusForbidden)
-	// CallerShapeRefused refuses a push run whose .github/workflows/ci-results-push.yaml at the
-	// run's commit does not have the shape delivery's callerShape documents.
+	// CallerShapeRefused marks a push workflow whose call to the reporting workflow was invalid.
 	CallerShapeRefused = v1Only("CALLER_SHAPE_REFUSED", http.StatusForbidden)
-	// ArtifactMissing refuses a run whose reporting job has no artifact
-	// spec-report--<job id>--<attempt>.
+	// ArtifactMissing marks a run whose reporting job had no artifact for its attempt.
 	ArtifactMissing = v1Only("ARTIFACT_MISSING", http.StatusConflict)
-	// ArtifactNotTheRuns refuses a run whose listed artifact of a job's report GitHub names as an
-	// artifact of another run.
+	// ArtifactNotTheRuns marks a run whose listed report artifact belonged to another run.
 	ArtifactNotTheRuns = v1Only("ARTIFACT_NOT_THE_RUNS", http.StatusConflict)
-	// ArtifactExpired refuses a run whose artifact of a job's report GitHub lists as expired, or
-	// answers as gone.
+	// ArtifactExpired marks a run whose report artifact had expired or was gone.
 	ArtifactExpired = v1Only("ARTIFACT_EXPIRED", http.StatusConflict)
-	// ArtifactNotItsDigest refuses a run whose artifact of a job's report has bytes that are not its
-	// sha256 digest, or a digest that is no sha256.
+	// ArtifactNotItsDigest marks a run whose report artifact failed its SHA-256 digest check.
 	ArtifactNotItsDigest = v1Only("ARTIFACT_NOT_ITS_DIGEST", http.StatusConflict)
-	// ArtifactShapeRefused refuses a run whose artifact of a job's report is not a zip of the one
-	// file report.jsonl within the bound, a go test -json report.
+	// ArtifactShapeRefused marks a run whose report artifact failed the ZIP or report format check.
 	ArtifactShapeRefused = v1Only("ARTIFACT_SHAPE_REFUSED", http.StatusConflict)
 )

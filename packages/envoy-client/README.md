@@ -2483,7 +2483,7 @@ a signal ended, and 2 when it refuses its own arguments or cannot start.
 A CI job records its result of a check of the spec files with `dispatch result --project`, the
 one call that is no session's, run under `agent-secrets result-grant`, which gives it the airlock's
 placeholder of its run and no Dispatch credential; a session reads those results, and the results
-Dispatch's own read of a CI-results run writes, with `dispatch results --project`, and an issue's
+from Dispatch's historical CI-results reads, with `dispatch results --project`, and an issue's
 checks with `dispatch results --issue`: [`docs/ci-results.md`](docs/ci-results.md) says how each
 works (including its 14 s reserve at the end of the 60 s call bound and its retry on
 `503 PROOF_STORE_UNAVAILABLE`).
