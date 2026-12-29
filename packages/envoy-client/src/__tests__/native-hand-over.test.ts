@@ -23,7 +23,7 @@ import type { RoleWord } from "../native/host";
 const PAGE = 100;
 const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
-const NEVER = { never: { kind: "host_refused" } } as const;
+const NEVER = "never" as const;
 
 interface Stored {
   readonly mail: RoleMailCopy;
@@ -281,7 +281,7 @@ describe("a not now", () => {
       kind: "refuse",
       copy: "m2",
       seq: 2n,
-      reason: NEVER.never,
+      reason: { kind: "host_refused" },
     });
     expect(row.wait(10 * SECOND).given).toEqual(["m1", "m2", "m3"]);
   });

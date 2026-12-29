@@ -21,7 +21,7 @@ import {
 import type { RoleWord } from "../native/host";
 
 const RUNS = 1_500;
-const NEVER = { never: { kind: "x" } } as const;
+const NEVER = "never" as const;
 const DEFINITE: readonly RoleWord[] = ["handled", "handled-before", NEVER];
 
 interface Stored {
@@ -128,7 +128,9 @@ class World {
       { result: "page", next: end, more: read.more, gap_at: read.gap, copies: read.copies },
       (mail) => {
         const { reads } = this.#stored(mail.copy);
-        return { broken: NEVER, known: KNOWN, newer: { newer: 2 } }[reads];
+        return { broken: { never: { kind: "unreadable" } }, known: KNOWN, newer: { newer: 2 } }[
+          reads
+        ];
       }
     );
     this.#state = taken.state;

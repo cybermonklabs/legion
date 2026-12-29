@@ -527,9 +527,10 @@ class Step {
     }
     if (answer.result === "page") {
       this.#set({ readWait: undefined });
-      const { state, newer } = takePage(mail, after, answer, inputs.read);
+      const { state, newer, unreadable } = takePage(mail, after, answer, inputs.read);
       this.#set({ mail: state });
       for (const told of newer) this.#tell({ kind: "newer", ...told });
+      for (let i = 0; i < unreadable; i += 1) this.#tell({ kind: "unreadable" });
       return;
     }
     this.#set({ readWait: recall(wait, now) });

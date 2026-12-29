@@ -27,6 +27,7 @@ export interface RoleMailOptions {
   readonly process: string;
   readonly wire: RoleWire;
   readonly host: RoleHost;
+  readonly capabilities: () => readonly string[];
   readonly log: (level: "info" | "warn" | "error", text: string) => void;
   readonly clock?: NativeClock;
   readonly random?: () => number;
@@ -205,7 +206,7 @@ export class RoleMail {
     const actor = new RoleActor({
       name: { role: name.role, project: name.project },
       me: { session, process },
-      read: (mail) => readRoleCopy(name, mail),
+      read: (mail) => readRoleCopy(name, mail, this.#options.capabilities()),
       random: this.#random,
       end: () => this.#end,
       clock: this.#clock,

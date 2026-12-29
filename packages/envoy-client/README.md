@@ -467,8 +467,15 @@ The host answers each one through `answer`, once:
 | --- | --- | --- |
 | `handled` | Its own record is durable | Confirms the message |
 | `handled-before` | Its record already says so | Confirms the message |
-| `{ never: reason }` | No session can ever take the message, and its record says so | Refuses it, so that its sender hears of it |
+| `never` | No session can ever take the message, and its record says so | Refuses it as `host_refused`, so that its sender hears of it |
+| `{ never: case }` | The host may not run this agent instruction | Refuses it as `agent_input_refused` with that case |
 | `not-now` | It has not shown the item and will not | Gives it again after 5 seconds, and each later one after it |
+
+The host supplies no refusal text or other reason.
+It records a refusal as a refusal, not as handled, so that after a restart it answers `never` again.
+`RoleMailOptions.capabilities` is required: it returns the `capabilities` of the presence that the wire wrote last.
+The library refuses a message as `host_refused`, without calling the host, when its payload's `delivery.mode` cannot be read or is not among those capabilities.
+A payload with no delivery request needs no capability.
 
 A `give` that throws, or whose promise fails before an answer, counts as `not-now`, and the library logs the error with the role, once until that item is through or the role is lost.
 An error that comes after the answer is logged each time.
@@ -490,6 +497,7 @@ Two rules are the host's:
 | --- | --- |
 | `held`, `pending`, `lost`, `not-allowed` | Whether the session has the role. `pending` means that another process of the session still counts as live. `lost` names the holder where the service says it within 5 seconds, and comes again where the library then hears of another one |
 | `newer` | A message waits whose `format` only a newer release can read. It stays in the mailbox |
+| `unreadable` | One message in a known format could not be read and is refused. Each such message is told once during a hold, with the role and no message content |
 | `silent` | For two minutes the role has had no connection, or one of its calls has had no definite answer, whatever the other calls have |
 | `answers` | After `silent`: neither is so any more |
 

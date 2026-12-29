@@ -126,6 +126,8 @@ It also plays the host's words for one role in every order, as the block `words`
 `LEGION_TEST_EVERY_CALL=1 bun test --timeout 600000 src/__tests__/native-role-mail-runs.test.ts` plays each fault at every call that goes out, and not only at those that the file names, and adds the longer orders of the words.
 The Bazel target does not pass that variable on, since the full set takes longer than a small test may.
 The host in these runs makes one claim by force of two calls, `holder` and then `take`, so it takes nothing where the holder is its own session and process.
+The case tests (`native-role-cases*.test.ts`) use `RoleMail` and `RoleWire` alone, on the same driven clock.
+Their mailbox service extends the lease model of the orders tests, adding pages, liveness and scheduled faults rather than another set of lease rules.
 `RoleWire` is the one way out to the services.
 What stands behind it, the connection with its rights, is not written here yet.
 
@@ -262,6 +264,11 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
   A presence that had no answer when the end began can still be written after that end, so the end goes once more when it is answered or its time for an answer is over.
 
 - A message reaches the host with the envelope that the library has read, so that no host takes for mail what the library refuses.
+  A host's `never` supplies no arbitrary reason: it becomes `host_refused`, or `agent_input_refused` with the instruction's refusal case.
+  A message that cannot be read is refused as `unreadable`, and the host hears once per copy during a hold, with no content.
+  Before giving a readable message, the library checks its payload's delivery mode against the capabilities of the last presence written.
+  The wire supplies those capabilities through the required `RoleMailOptions.capabilities` callback.
+  A missing capability or an unreadable delivery request ends that copy as `host_refused` and holds up no later copy.
 
 ## Decisions
 

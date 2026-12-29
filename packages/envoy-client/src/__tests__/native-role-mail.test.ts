@@ -73,6 +73,7 @@ class Rig {
       session: "s1",
       process: "p1",
       host,
+      capabilities: () => [],
       log: (level, text) => {
         this.logged.push(`${level}: ${text}`);
         this.onLog();
@@ -1730,7 +1731,7 @@ describe("the lease's independent facts", () => {
         rig.mail.up();
         const given = rig.given[0];
         if (given?.kind !== "copy") throw new Error("m1 never reached the host");
-        given.answer(word === "handled" ? word : { never: { kind: "host_refused" } });
+        given.answer(word);
         const verb = word === "handled" ? "receipt" : "refuse";
         rig.answer(verb, { result: "superseded" });
         rig.mail.down();
