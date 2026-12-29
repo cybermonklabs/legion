@@ -225,11 +225,115 @@ function FocusMarkButton(): ReactNode {
   );
 }
 
+function FilterBlockButton(): ReactNode {
+  const { filterToBlock } = useMargin();
+
+  return (
+    <button onClick={() => filterToBlock("block-1")} type="button">
+      Filter to block
+    </button>
+  );
+}
+
 function LocationLabel(): ReactNode {
   const { pathname } = useLocation();
 
   return <output aria-label="Current path">{pathname}</output>;
 }
+
+test("the margin's tabs are one Tab stop: an arrow key moves between them, and Enter opens the one it reached", async () => {
+  const user = userEvent.setup();
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      mutations: { retry: false },
+      queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
+    },
+  });
+  queryClient.setQueryData(["issue", issue.key], issue);
+  seedMarginAsks(queryClient, []);
+  queryClient.setQueryData(["user-state"], {});
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), [comment]);
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const view = render(
+    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "spec" })]}>
+      <QueryClientProvider client={queryClient}>
+        <MarginProvider>
+          <Margin />
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+
+  try {
+    const card = await screen.findByTestId(`margin-comment-${comment.id}`);
+    const comments = screen.getByRole("tab", { name: "Comments" });
+    const pinned = screen.getByRole("tab", { name: "Pinned" });
+    act(() => comments.focus());
+
+    await user.keyboard("{ArrowRight}");
+    expect(pinned).toHaveFocus();
+    expect(comments).toHaveAttribute("aria-selected", "true");
+    expect(card).toBeInTheDocument();
+
+    await user.keyboard("{Enter}");
+    expect(pinned).toHaveAttribute("aria-selected", "true");
+    expect(card).not.toBeInTheDocument();
+    expect(screen.getByText("No pinned items.")).toBeVisible();
+
+    await user.keyboard("{Home}");
+    expect(comments).toHaveFocus();
+    await user.keyboard(" ");
+    expect(comments).toHaveAttribute("aria-selected", "true");
+    await user.tab();
+    expect([comments, pinned]).not.toContain(document.activeElement);
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+  }
+});
+
+test("Clear filter takes the block filter off and hands the focus on", async () => {
+  const user = userEvent.setup();
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      mutations: { retry: false },
+      queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
+    },
+  });
+  queryClient.setQueryData(["issue", issue.key], issue);
+  seedMarginAsks(queryClient, []);
+  queryClient.setQueryData(["user-state"], {});
+  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), [comment]);
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const view = render(
+    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "spec" })]}>
+      <QueryClientProvider client={queryClient}>
+        <MarginProvider>
+          <FilterBlockButton />
+          <Margin />
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+
+  try {
+    await screen.findByRole("tab", { name: "Comments" });
+    await user.click(screen.getByRole("button", { name: "Filter to block" }));
+    const clear = await screen.findByRole("button", { name: "Clear filter" });
+    act(() => clear.focus());
+    await user.keyboard("{Enter}");
+    expect(clear).not.toBeInTheDocument();
+    await afterFrameAndTasks();
+    expect(screen.getByTestId("margin-sheet")).toContainElement(
+      document.activeElement as HTMLElement
+    );
+  } finally {
+    view.unmount();
+    stopFocusFixup();
+    restoreMatchMedia();
+  }
+});
 
 test("clicking a document mark opens its thread in the margin and stays on the document", async () => {
   const user = userEvent.setup();
@@ -3610,7 +3714,9 @@ for (const name of ["Send", "Ask"] as const) {
       });
       expect(send).not.toBeInTheDocument();
       await afterFrameAndTasks();
-      expect(document.activeElement).toBe(screen.getByRole("tab", { name: "Pinned" }));
+      const comments = screen.getByRole("tab", { name: "Comments" });
+      expect(document.activeElement).toBe(comments);
+      expect(comments).toHaveAttribute("aria-selected", "true");
     } finally {
       sent.resolve(comment);
       asked.resolve(anchoredAsk);
@@ -4637,6 +4743,38 @@ test("the margin's decisions, refused after a save while the reader is on one of
     for (const read of reads) read.mockRestore();
   }
 });
+
+const OWNER_READS = {
+  "a project document": "artifact-ref",
+  "the old issue page": "issue",
+} as const;
+
+test.each(Object.keys(OWNER_READS) as (keyof typeof OWNER_READS)[])(
+  "a comment that the reader still presses in the margin of %s goes at once when Dispatch refuses the page after a save, and the page's error takes the focus",
+  async (page) => {
+    const user = userEvent.setup();
+    const root = page === "a project document" ? documentComment("comment-1", "why?") : comment;
+    const whole = openWholePage(page, { comments: [root] });
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    try {
+      const card = await screen.findByTestId(`margin-comment-${root.id}`);
+      const opener = within(card).getByRole("button", { expanded: false });
+      await savePriority(whole.client);
+      await user.pointer({ keys: "[MouseLeft>]", target: opener });
+      expect(opener).toHaveFocus();
+      whole.holdRereads("page");
+      await whole.refuseRereads(404);
+      await act(() => whole.client.invalidateQueries({ queryKey: [OWNER_READS[page]] }));
+      const error = await errorControlOf(page, "page", 404);
+      await afterFrameAndTasks();
+      expect(card).not.toBeInTheDocument();
+      expect(focusAt(error, "the error's control")).toBe("the error's control");
+    } finally {
+      whole.restore();
+      stopFocusFixup();
+    }
+  }
+);
 
 test("the margin's error over comments that got no answer stays with the focus while somebody corrects one of them, and its Retry reads them again", async () => {
   const user = userEvent.setup();

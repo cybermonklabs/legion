@@ -380,7 +380,8 @@ export function useMarginItems(
   } = {}
 ) {
   const queryClient = useQueryClient();
-  const owner = useOwnerRefused(shownOwner, newPage) ? undefined : shownOwner;
+  const ownerRefused = useOwnerRefused(shownOwner, newPage);
+  const owner = ownerRefused ? undefined : shownOwner;
   const issueKey = owner?.kind === "issue" ? owner.key : undefined;
   const artifactId = visibleArtifact?.id;
   const readsOutlineComments = newPage && issueKey !== undefined;
@@ -759,6 +760,7 @@ export function useMarginItems(
     needsYou,
     mutateItem,
     openAskCount,
+    ownerRefused,
     pendingActionIds,
     pinned: pinnedIds.length === 0 || pinnedEventsRead.replaced ? [] : (pinned.data ?? []),
     pinnedConversations: pinnedCards,

@@ -7,6 +7,7 @@ import { DispatchQueryClient } from "../../api/query-client";
 import type { Ask } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { SectionError } from "../../components/SectionError";
+import { useHeldThroughPress } from "../../hooks/useHeldThroughPress";
 import { useSending } from "../../hooks/useSending";
 import { highlightRing, textPrimaryOnSurface } from "../../theme/classes";
 import { borderDefault, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
@@ -19,6 +20,7 @@ import type { AwayDraft } from "../conversation/unsent-drafts";
 import { type OfferedDraft, stoppedOfferOf } from "../conversation/useKeptDrafts";
 import { AskCard } from "../inbox/AskCard";
 import { MarginReadTogether } from "../refs/reference-reads-together";
+import { CardPlacesHeld } from "./card-stack";
 import { DecisionList } from "./DecisionCard";
 import { marginComposeKeptKey, marginComposeSendKey, useMargin } from "./margin-context";
 import { ThreadList } from "./ThreadList";
@@ -58,6 +60,7 @@ interface CommentsTabProps {
   hoveredMarkId: string | undefined;
   isClosed: boolean;
   owner: MarginOwner;
+  ownerRefused: boolean;
   blockPlacements: ReadonlyMap<string, MarkPlacement>;
   markPlacements: ReadonlyMap<string, MarkPlacement>;
   needsYou: Ask[];
@@ -231,19 +234,17 @@ export function CommentsTab({
   commentsFailure,
   decisionsFailure,
   commentsPending,
-  decisions,
   expandedThreadKey,
   editingCommentId,
   savingCommentEditId,
   onEditingChange,
-  historicalAsks,
   hoveredItemId,
   hoveredMarkId,
   isClosed,
   owner,
+  ownerRefused,
   blockPlacements,
   markPlacements,
-  needsYou,
   onAction,
   onEdit,
   onRetryAction,
@@ -251,13 +252,16 @@ export function CommentsTab({
   onToggleResolved,
   onToggleThread,
   pendingActionIds,
-  resolvedThreads,
   foldedAskCount,
   selectedItemId,
   showResolved,
-  threads,
   viewerLogin,
+  ...current
 }: CommentsTabProps): ReactNode {
+  const { drawn, held, holdThroughPress } = useHeldThroughPress(current);
+  const { decisions, resolvedThreads, threads } = ownerRefused ? current : drawn;
+  const asksRefused = answeredAsksReads.some(({ kind }) => kind === "refused");
+  const { historicalAsks, needsYou } = ownerRefused || asksRefused ? current : drawn;
   const decided =
     commentsFailure !== undefined
       ? []
@@ -296,6 +300,7 @@ export function CommentsTab({
         aria-busy={arriving || undefined}
         aria-label="Margin review items"
         className="space-y-3"
+        onPointerDownCapture={holdThroughPress}
       >
         {askRows}
         {answeredAsksReads.some(({ error }) => error !== undefined) ? (
@@ -307,7 +312,7 @@ export function CommentsTab({
             reads={[commentsFailure]}
           />
         ) : (
-          <>
+          <CardPlacesHeld.Provider value={held}>
             <ThreadList
               actionFailure={actionFailure}
               artifactSlug={artifactSlug}
@@ -365,7 +370,7 @@ export function CommentsTab({
                 message="No comments, asks, or suggestions on this document."
               />
             ) : null}
-          </>
+          </CardPlacesHeld.Provider>
         )}
       </section>
     </div>
