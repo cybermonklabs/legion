@@ -39,8 +39,11 @@ function changed(sets: FollowSets | undefined, change: FollowPayload): FollowSet
 export function savedFollows({ records }: Pick<RecordView, "records">): SavedFollows {
   let sets: FollowSets | undefined;
   let position: ConsumerDeliverySnapshot | undefined;
+  const taken = new Set<string>();
   for (const { record } of records) {
-    if (record?.kind === "follow-change") {
+    if (record === undefined || taken.has(record.id)) continue;
+    taken.add(record.id);
+    if (record.kind === "follow-change") {
       const change = record.payload;
       sets = changed(sets, change);
       if (change.operation === "replace" && change.since !== undefined) {
@@ -51,7 +54,7 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
         };
       }
     }
-    if (record?.kind !== "relay-position") continue;
+    if (record.kind !== "relay-position") continue;
     const { consumer, sequence, follows, ended, drain } = record.payload;
     const resume =
       consumer === UNBOUND_STREAM ? position?.resume : { stream_id: consumer, seq: sequence };

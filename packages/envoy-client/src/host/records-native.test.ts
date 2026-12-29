@@ -1,24 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import {
+  type ConfirmedOutcome,
   createRecordProjection,
   type HostRecord,
-  type HostRecordKind,
-  type HostRecordPayloads,
-  missingSince,
-  type NativeSession,
-  type NativeSessionPayload,
-  type OwedAnswer,
   projectRecords,
-  replacedChain,
-  stoppedByPerson,
 } from "./records";
+import { type NativeSession, type NativeSessionPayload, replacedChain } from "./records-native";
 import {
-  ANSWER,
   BINDING,
   completion,
   EFFECT,
   found,
   HOUR,
+  optional,
   PERSON,
   T0,
 } from "./records-test-fixtures";
@@ -26,25 +20,8 @@ import { savedFollows } from "./saved-follows";
 
 const AT = { logId: "log-a", listSeq: "9007199254740993" };
 
-function optional<Kind extends HostRecordKind>(
-  id: string,
-  kind: Kind,
-  payload: HostRecordPayloads[Kind],
-  binding = BINDING
-): HostRecord<Kind> {
-  return {
-    format: 1,
-    required: false,
-    ...binding,
-    id,
-    recordedAt: T0,
-    kind,
-    payload,
-  } as HostRecord<Kind>;
-}
-
 const news = (id: string, payload: NativeSessionPayload): HostRecord<"native-session"> =>
-  optional(id, "native-session", payload);
+  optional(BINDING, id, "native-session", payload);
 
 const nativeOf = (...records: readonly HostRecord[]): NativeSession =>
   found(projectRecords(BINDING, records)).native;
@@ -78,7 +55,12 @@ describe("the changes of topics", () => {
       changes: [{ id: "a", topic: "deploys", kind: "follow" }],
     });
     const gap = (followsSlept?: true): HostRecord<"gap"> =>
-      optional("gap", "gap", { gapId: "loss", effect: EFFECT, detail: "a loss", followsSlept });
+      optional(BINDING, "gap", "gap", {
+        gapId: "loss",
+        effect: EFFECT,
+        detail: "a loss",
+        followsSlept,
+      });
     expect(nativeOf().wholeListAsked).toBe(false);
     expect(nativeOf(asked, gap()).wholeListAsked).toBe(true);
     expect(nativeOf(asked, gap(true)).wholeListAsked).toBe(false);
@@ -99,15 +81,28 @@ describe("one record for the follows and the native step", () => {
     const both = found(
       projectRecords(BINDING, [
         asked,
-        optional("both", "follow-change", { ...follows, native }),
-        optional("shown", "notice-shown", { noticeId: "word", effect: EFFECT }),
+        optional(BINDING, "both", "follow-change", { ...follows, native }),
+        optional(BINDING, "shown", "notice-shown", { noticeId: "word", effect: EFFECT }),
       ])
     );
     expect(both.native.changes.size).toBe(0);
     expect(both.native.list).toEqual(native.list);
     expect(both.native.notices.size).toBe(0);
-    const alone = found(projectRecords(BINDING, [optional("alone", "follow-change", follows)]));
+    const alone = found(
+      projectRecords(BINDING, [optional(BINDING, "alone", "follow-change", follows)])
+    );
     expect(savedFollows(both)).toEqual(savedFollows(alone));
+  });
+
+  test("the same record written twice does not bring back a topic that was ended", () => {
+    const list = optional(BINDING, "list", "follow-change", { ...follows, native });
+    const ended = optional(BINDING, "ended", "follow-change", {
+      operation: "change",
+      added: {},
+      removed: { topics: follows.topics },
+    });
+    const view = found(projectRecords(BINDING, [list, ended, list]));
+    expect(savedFollows(view).state?.topics).toEqual([]);
   });
 });
 
@@ -132,12 +127,12 @@ describe("the list as Envoy last gave it", () => {
     ] as const;
     const view = found(
       projectRecords(BINDING, [
-        optional("list", "follow-change", {
+        optional(BINDING, "list", "follow-change", {
           operation: "replace",
           topics: ["deploys"],
           native: { list },
         }),
-        optional("wishes", "follow-change", {
+        optional(BINDING, "wishes", "follow-change", {
           operation: "change",
           added: { topics: ["alerts"] },
           removed: { topics: ["deploys"] },
@@ -169,7 +164,10 @@ describe("the list as Envoy last gave it", () => {
 describe("a notice that waits for its line", () => {
   const notice = { id: "refused:deploys:a", text: "This session does not follow deploys." };
   const saved = news("saved", { notices: [notice, { id: "word", text: "a word of its own" }] });
-  const shown = optional("shown", "notice-shown", { noticeId: notice.id, effect: EFFECT });
+  const shown = optional(BINDING, "shown", "notice-shown", { noticeId: notice.id, effect: EFFECT });
+  const wider = news("wider", {
+    notices: [{ id: "wider", text: "a longer time", replaces: notice.id }],
+  });
 
   test("it waits in order until its line stands, and the same id is never told again", () => {
     expect([...nativeOf(saved).notices.keys()]).toEqual([notice.id, "word"]);
@@ -189,13 +187,16 @@ describe("a notice that waits for its line", () => {
   });
 
   test("a notice ends one that still waits, and a line already on its way still counts", () => {
-    const wider = news("wider", {
-      notices: [{ id: "wider", text: "a longer time", replaces: notice.id }],
-    });
     expect([...nativeOf(saved, wider).notices.keys()]).toEqual(["word", "wider"]);
     const onItsWay = nativeOf(saved, wider, shown);
     expect([...onItsWay.notices.keys()]).toEqual(["word", "wider"]);
     expect(onItsWay.noticeIds).toEqual(new Set([notice.id, "word", "wider"]));
+  });
+
+  test("a correction of a notice that was already shown waits under its own id", () => {
+    const { notices, noticeIds } = nativeOf(saved, shown, wider);
+    expect([...notices.keys()]).toEqual(["word", "wider"]);
+    expect(noticeIds).toEqual(new Set([notice.id, "word", "wider"]));
   });
 });
 
@@ -215,49 +216,22 @@ test("the library's record of projects comes back exactly as the newest one was 
   expect(nativeOf().projectRecord).toBeUndefined();
 });
 
-test("an answer stays owed with its message until it is sent, and is never owed again", () => {
-  const owes = (id: string): OwedAnswer => ({
-    id,
-    delivery: {
-      resource: "comment",
-      id: "comment-a",
-      attempt: 1,
-      mode: "steer",
-      replyFields: { target: "session:recipient-a" },
-      issueKey: null,
-      body: "!make",
-      direct: true,
-    },
-    result: { body: "made", command_outcome: "ran" },
-  });
-  const ended = (record: string, answer: string): HostRecord<"completion"> => {
-    const command = completion(
-      PERSON,
-      { kind: "answered-command", shown: false, answer: ANSWER },
-      record
-    );
-    return { ...command, payload: { ...command.payload, owes: owes(answer) } };
-  };
-  const both = [ended("first", "z"), ended("second", "a")];
-  const sent = news("sent", { answersSent: ["z"] });
-  expect([...nativeOf(...both).owed]).toEqual([
-    ["z", owes("z")],
-    ["a", owes("a")],
-  ]);
-  expect([...nativeOf(...both, sent, ended("again", "z")).owed.keys()]).toEqual(["a"]);
-});
-
 describe("the sessions that this one replaced", () => {
-  const handled = (id: string, logStoredAt?: number): HostRecord<"completion"> => {
+  const handled = (
+    id: string,
+    logStoredAt?: number,
+    outcome: ConfirmedOutcome = { kind: "passed-over", shown: false, reason: "late" }
+  ): HostRecord<"completion"> => {
     const record = completion(
       { sessionId: BINDING.sessionId, source: "dispatch", eventId: id },
-      { kind: "passed-over", shown: false, reason: "late" },
+      outcome,
       id
     );
     return { ...record, payload: { ...record.payload, logStoredAt } };
   };
 
-  test("the next session gets this one first, and each earlier one that has no answer", () => {
+  test("the next session gets this one first, and each earlier one with its answer", () => {
+    const held = { session: "answered", answer: "held", by: "another", since: T0 } as const;
     const view = found(
       projectRecords(BINDING, [
         news("replaces", {
@@ -271,10 +245,8 @@ describe("the sessions that this one replaced", () => {
         news("connected-again", { connectedAt: T0 }),
         handled("newer", T0 + 2 * HOUR),
         handled("older", T0 + HOUR),
-        handled("by-role"),
-        news("answer", {
-          replaced: [{ session: "answered", answer: "held", by: "another", since: T0 }],
-        }),
+        handled("not-its-own-mailbox"),
+        news("answer", { replaced: [held] }),
       ])
     );
     expect(view.native.replaced.map(({ session, answer }) => [session, answer?.by])).toEqual([
@@ -282,8 +254,8 @@ describe("the sessions that this one replaced", () => {
       ["answered", "another"],
       ["oldest", undefined],
     ]);
-    const chain = replacedChain(view, "native");
-    expect(chain).toEqual([
+    const { replaces, replaced } = replacedChain(view, "native");
+    expect(replaces).toEqual([
       {
         session: BINDING.sessionId,
         path: "native",
@@ -291,13 +263,67 @@ describe("the sessions that this one replaced", () => {
         lastHandledStoredAt: T0 + 2 * HOUR,
       },
       { session: "earlier", path: "native", connectedAt: T0 - 5 * HOUR },
+      { session: "answered", path: "native" },
       { session: "oldest", path: "relay" },
     ]);
-    expect(chain.map(missingSince)).toEqual([T0 + 2 * HOUR, T0 - 5 * HOUR, undefined]);
+    expect(replaced).toEqual([held]);
+  });
+
+  test("a refused message does not move the time of the last one that it handled", () => {
+    const refused = { kind: "refused", shown: false, reason: "not for this session" } as const;
+    const { lastHandledStoredAt } = nativeOf(
+      handled("own", T0 + HOUR),
+      handled("refused", T0 + 3 * HOUR, refused)
+    );
+    expect(lastHandledStoredAt).toBe(T0 + HOUR);
+  });
+
+  test("a further replacement keeps each earlier session with its saved answer", () => {
+    const session = (sessionId: string, ...steps: readonly NativeSessionPayload[]) => {
+      const binding = { sessionId, journalId: sessionId };
+      return found(
+        projectRecords(
+          binding,
+          steps.map((payload, index) =>
+            optional(binding, `step-${index}`, "native-session", payload)
+          )
+        )
+      );
+    };
+    const held = { session: "a", answer: "held", by: "elsewhere", since: T0 } as const;
+    const a = session("a", { connectedAt: T0 });
+    const b = session(
+      "b",
+      replacedChain(a, "native"),
+      { connectedAt: T0 + HOUR },
+      { replaced: [held] }
+    );
+    const { replaced } = session("c", replacedChain(b, "native")).native;
+    expect(replaced).toEqual([
+      { session: "b", path: "native", connectedAt: T0 + HOUR },
+      { session: "a", path: "native", connectedAt: T0, answer: held },
+    ]);
+    const unanswered = replaced.filter(({ answer }) => answer === undefined);
+    expect(unanswered.map((earlier) => earlier.session)).toEqual(["b"]);
+  });
+
+  test("the next session gets at most the newest thousand, and only their answers", () => {
+    const replaces = Array.from({ length: 1_000 }, (_, index) => ({
+      session: `earlier-${index}`,
+      path: "native" as const,
+    }));
+    const replaced = replaces.map(({ session }) => ({ session, answer: "taken" as const }));
+    const view = found(projectRecords(BINDING, [news("switch", { replaces, replaced })]));
+    const chain = replacedChain(view, "native");
+    expect(chain.replaces.map(({ session }) => session)).toEqual([
+      BINDING.sessionId,
+      ...replaces.slice(0, 999).map(({ session }) => session),
+    ]);
+    expect(chain.replaced).toEqual(replaced.slice(0, 999));
   });
 
   test("a session that never connected is told apart from one whose first connection is lost", () => {
-    const chain = replacedChain(
+    const { replaces } = replacedChain(
       found(
         projectRecords(BINDING, [
           news("replaces", {
@@ -313,16 +339,21 @@ describe("the sessions that this one replaced", () => {
       ),
       "native"
     );
-    expect(chain.map(missingSince)).toEqual(["not-known", undefined, "not-known"]);
+    expect(replaces.map(({ connectedAt }) => connectedAt)).toEqual([
+      "not-known",
+      undefined,
+      "not-known",
+    ]);
   });
 
   test("a switch that is written twice keeps the answer that has come", () => {
     const replaces = [{ session: "old", path: "native" as const }];
+    const copied = { session: "old", answer: "later" as const };
     const answer = { session: "old", answer: "taken" as const };
     const { replaced } = nativeOf(
-      news("switch", { replaces }),
+      news("switch", { replaces, replaced: [copied] }),
       news("answer", { replaced: [answer] }),
-      news("switch-again", { replaces })
+      news("switch-again", { replaces, replaced: [copied] })
     );
     expect(replaced).toEqual([{ session: "old", path: "native", answer }]);
   });
@@ -342,7 +373,7 @@ test("the messages that this record knows are those that it ended and those that
 
 test("a copy that an operator gives again counts once for each time that he gives it", () => {
   const replay = (id: string, messageId: string, givenAt: number) =>
-    optional(id, "operator-replay", { messageId, givenAt, effect: EFFECT });
+    optional(BINDING, id, "operator-replay", { messageId, givenAt, effect: EFFECT });
   const { replays } = nativeOf(
     replay("first", "message-a", T0),
     replay("again", "message-a", T0 + 1),
@@ -356,27 +387,17 @@ test("a copy that an operator gives again counts once for each time that he give
   );
 });
 
-test("a refusal keeps its case, and only what a person stopped counts as stopped", () => {
-  const refusal = { kind: "agent_input_refused", case: "other_session" } as const;
-  const outcomes = [
-    { kind: "refused", shown: false, reason: "not for this session", refusal },
-    { kind: "withdrawn", shown: false, reason: "a Stop" },
-    { kind: "stop-not-known", shown: false, answer: ANSWER },
-    { kind: "failed", shown: false, reason: "no answer" },
-  ] as const;
-  const { completions } = found(
-    projectRecords(
-      BINDING,
-      outcomes.map((outcome) => completion(PERSON, outcome, outcome.kind))
-    )
-  );
-  expect(completions[0]?.outcome).toEqual(outcomes[0]);
-  expect(completions.map(({ outcome }) => stoppedByPerson(outcome))).toEqual([
-    false,
-    true,
-    true,
-    false,
-  ]);
+test("a refusal keeps its case, and a refused input is not saved without one", () => {
+  const refused = (refusal: object): string => {
+    const record = completion(PERSON, { kind: "refused", shown: false, reason: "not for it" });
+    const outcome = { ...record.payload.outcome, refusal };
+    return JSON.stringify({ ...record, payload: { ...record.payload, outcome } });
+  };
+  const refusal = { kind: "agent_input_refused", case: "other_session" };
+  const { completions } = found(projectRecords(BINDING, [refused(refusal)]));
+  expect(completions[0]?.outcome).toMatchObject({ kind: "refused", refusal });
+  for (const broken of [{ kind: refusal.kind }, { ...refusal, case: "" }])
+    expect(createRecordProjection(BINDING).prepare([refused(broken)]).kind).toBe("unavailable");
 });
 
 describe("what other builds and other sessions read", () => {
@@ -394,8 +415,8 @@ describe("what other builds and other sessions read", () => {
     const native = { list: { topics: ["deploys"], at: AT } };
     const follows = { operation: "replace", topics: ["deploys"], native } as const;
     for (const foreign of [
-      optional("alone", "native-session", native, first),
-      optional("beside", "follow-change", follows, first),
+      optional(first, "alone", "native-session", native),
+      optional(first, "beside", "follow-change", follows),
     ])
       expect(createRecordProjection(BINDING).prepare([foreign]).kind).toBe("unavailable");
   });

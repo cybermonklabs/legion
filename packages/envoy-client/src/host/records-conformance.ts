@@ -7,13 +7,10 @@ import {
   type ConfirmedOutcome,
   type HostRead,
   type HostRecord,
-  type HostRecordKind,
-  type HostRecordPayloads,
-  type OwedAnswer,
   projectRecords,
   type RowReference,
-  stoppedByPerson,
 } from "./records";
+import { optional } from "./records-test-fixtures";
 import { REPEAT_CASES } from "./repeat-cases";
 import { savedFollows } from "./saved-follows";
 
@@ -68,7 +65,7 @@ export const RECORDS_CONFORMANCE_CASES = [
   "the saved list across a restart",
   "native news whole or not at all",
   "records that a fork copied",
-  "native words, answers and final outcomes",
+  "native words, replays and final outcomes",
   "torn tail predecessors",
   "two appenders",
   "killed mutation owner",
@@ -83,23 +80,6 @@ export type RecordsConformanceCoverage = {
 function value<T>(read: HostRead<T>): T {
   if (read.kind !== "found") throw new Error(`Expected found, got ${read.kind}`);
   return read.value;
-}
-
-function optional<Kind extends HostRecordKind>(
-  binding: Binding,
-  id: string,
-  kind: Kind,
-  payload: HostRecordPayloads[Kind]
-): HostRecord<Kind> {
-  return {
-    format: 1,
-    required: false,
-    ...binding,
-    id,
-    recordedAt: 1,
-    kind,
-    payload,
-  } as HostRecord<Kind>;
 }
 
 export function recordsConformance(factory: RecordsConformanceFactory): RecordsConformanceCoverage {
@@ -398,14 +378,18 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
     const follows = { operation: "replace", topics: numbered.topics } as const;
     register("native news across a restart", async (harness) => {
       const { binding } = harness;
+      const ended = { id: "ended", topic: "notifications.team.deploys", kind: "unfollow" } as const;
+      const wanted = ["notifications.team.z", "notifications.team.a"];
       const asked = optional(binding, "asked", "native-session", {
         wholeList: "asked",
-        changes: [follow("z", "notifications.team.z"), follow("a", "notifications.team.a")],
+        changes: [follow("z", "notifications.team.z"), follow("a", "notifications.team.a"), ended],
         replaces: [{ session: "older", path: "native", connectedAt: 1, lastHandledStoredAt: 2 }],
         connectedAt: 3,
       });
       const answered = optional(binding, "answered", "follow-change", {
-        ...follows,
+        operation: "replace",
+        topics: wanted,
+        unfollowed: numbered.topics,
         native: {
           changes: [follow("b", "notifications.team.a")],
           answered: ["a"],
@@ -420,9 +404,9 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
       for (const news of [asked, answered])
         expect((await (await harness.open()).append(binding, [news])).kind).toBe("committed");
       const view = value(await (await harness.open()).read(binding));
-      expect(savedFollows(view).state).toEqual({ topics: numbered.topics });
+      expect(savedFollows(view).state).toEqual({ topics: wanted, unfollowed: numbered.topics });
       const { native } = view;
-      expect([...native.changes.keys()]).toEqual(["z", "b"]);
+      expect([...native.changes.keys()]).toEqual(["z", "ended", "b"]);
       expect(native.list).toEqual(numbered);
       expect(native).toMatchObject({
         wholeListAsked: true,
@@ -474,6 +458,7 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
         })
       );
       expect([...ended.native.changes.values()]).toEqual([wish]);
+      expect(savedFollows(ended).state?.topics).toEqual([wish.topic]);
       expect(ended.native.list).toEqual(newer);
       expect([...ended.native.notices.values()]).toEqual([takenOff]);
       const { row } = await harness.show(identity(binding), true);
@@ -507,18 +492,14 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
       expect(native.list).toEqual(numbered);
       expect(native.changes.size).toBe(0);
     });
-    register("native words, answers and final outcomes", async (harness) => {
+    register("native words, replays and final outcomes", async (harness) => {
       const { binding } = harness;
       const { row } = await harness.show(identity(binding), true);
       const records = await harness.open();
       const effect = value(await records.confirmRow(binding, row));
       const replay = (id: string, givenAt: number) =>
         optional(binding, id, "operator-replay", { messageId: "m", givenAt, effect });
-      const ended = (
-        id: string,
-        outcome: ConfirmedOutcome,
-        owes?: OwedAnswer
-      ): HostRecord<"completion"> => ({
+      const ended = (id: string, outcome: ConfirmedOutcome): HostRecord<"completion"> => ({
         format: 1,
         required: true,
         ...binding,
@@ -529,17 +510,9 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
           identity: { sessionId: binding.sessionId, source: "dispatch", eventId: id },
           confirmation: "confirmed",
           outcome,
-          owes,
         },
       });
       const refusal = { kind: "agent_input_refused", case: "other_session" } as const;
-      const post = { resource: "comment", id: "post", attempt: 1 } as const;
-      const answer = { kind: "dispatch-answer", ...post, confirmedAt: 1 } as const;
-      const owes: OwedAnswer = {
-        id: "answer",
-        delivery: { ...post, mode: "steer", replyFields: {}, issueKey: null, body: "!make" },
-        result: { body: "made", command_outcome: "ran" },
-      };
       const written = await records.append(binding, [
         optional(binding, "words", "native-session", {
           notices: [
@@ -552,24 +525,13 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
         replay("second", 6),
         ended("refused", { kind: "refused", shown: false, reason: "not for it", refusal }),
         ended("stopped", { kind: "withdrawn", shown: false, reason: "a Stop" }),
-        ended("ran", { kind: "answered-command", shown: false, answer }, owes),
       ]);
       expect(written.kind).toBe("committed");
       const { native, completions } = value(await (await harness.open()).read(binding));
       expect([...native.notices.keys()]).toEqual(["waits"]);
       expect(native.replays.get("m")).toEqual(new Set([5, 6]));
       expect(completions[0]?.outcome).toMatchObject({ kind: "refused", refusal });
-      expect(completions.map(({ outcome }) => stoppedByPerson(outcome))).toEqual([
-        false,
-        true,
-        false,
-      ]);
-      expect([...native.owed]).toEqual([["answer", owes]]);
-      const sent = optional(binding, "sent", "native-session", { answersSent: ["answer"] });
-      expect((await (await harness.open()).append(binding, [sent])).kind).toBe("committed");
-      const after = value(await (await harness.open()).read(binding));
-      expect(after.native.owed.size).toBe(0);
-      expect(after.completions.map(({ id }) => id)).toEqual(["refused", "stopped", "ran"]);
+      expect(completions.map(({ outcome }) => outcome.kind)).toEqual(["refused", "withdrawn"]);
     });
     if (factory.family === "entries") {
       const name = "records that a fork copied";
@@ -669,9 +631,10 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
           })
         );
         await harness.appendTornTail(torn.slice(0, -1));
-        const reopened = await harness.open();
-        await reopened.append(binding, [record(binding, "after-tail")]);
-        const view = value(await reopened.read(binding));
+        const own = await (await harness.open()).append(binding, [record(binding, "after-tail")]);
+        expect(own.kind).toBe("committed");
+        const view = value(await (await harness.open()).read(binding));
+        expect(view.completions.map(({ id }) => id)).toEqual(["after-tail"]);
         expect(savedFollows(view).state).toBeUndefined();
         const { native } = view;
         expect([...native.changes.keys()]).toEqual(["a"]);

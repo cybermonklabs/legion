@@ -290,21 +290,31 @@ adapters implement `HostRecords`; they do not decide which messages are repeats.
 Two processes can serve one session, such as the server and a hook. So a `follow-change` record
 holds only what its process added and removed, and `savedFollows` merges the changes. Two things
 replace the whole list: a takeover, and the first list that Envoy gives a session on the native
-path.
+path. The `topics` of that first list's record are Envoy's list with the changes that have no answer
+yet, so a topic that the agent has ended does not come back.
 
 On the native path a session takes its mail straight from Envoy. No session is on it yet.
-`view.native` holds what such a session must still know after a restart: its topic changes without
-an answer, the list as Envoy last gave it with its number in Envoy's log (`at`), the sessions that
-it replaced, the library's own record of projects, the notices that the agent has not read, and the
-answers that Dispatch has not confirmed.
+`host/records-native` defines what such a session must still know after a restart, and
+`view.native` holds it: its topic changes without an answer, the list as Envoy last gave it with its
+number in Envoy's log (`at`), the sessions that it replaced, the library's own record of projects,
+and the notices that the agent has not read.
+
+When another session replaces this one, the host writes both fields of `replacedChain` into one
+`native-session` record of the new session. They name this session and those before it, the newest
+first and at most 1,000 together, each with the answer that Envoy gave for it.
+Only a new session replaces another, at its own first start. A resumed session replaces nothing.
 
 A host writes all that the library gives in one `save` as one record, so a crash keeps the whole
 step or none of it. That record is a `native-session`. Where the step changes what the session
 follows, it is a `follow-change` with the step in its `native` field, so an older build still reads
-the follows. `at` and `projectRecord` come back as they were given, and nothing here acts on them. A
-completion can hold the answer that it owes (`owes`), until a later record names it in
-`answersSent`. `notice-shown` says that a notice is in the conversation. `operator-replay` keeps the
-message id and the time of a copy that an operator gave again.
+the follows. `at` and `projectRecord` come back as they were given, and nothing here acts on them.
+`notice-shown` says that a notice is in the conversation. `operator-replay` keeps the message id and
+the time of a copy that an operator gave again.
+
+A completion holds the time at which Envoy stored the message (`logStoredAt`) only for mail of the
+session's own mailbox, and not for mail that it took over from a session that it replaced. A notice
+about messages that may be missing starts at the newest of these times. A refused message does not
+move it.
 
 A session takes over no record of another. A fork starts with a copy of the first session's entries,
 so a store that keeps its records there leaves those out, and the projection refuses any that reach

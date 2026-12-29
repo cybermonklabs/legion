@@ -1,0 +1,234 @@
+import { z } from "zod";
+import type { HostRecord, RecordView } from "./records";
+
+export type TopicChange = {
+  readonly id: string;
+  readonly topic: string;
+  readonly kind: "follow" | "unfollow";
+};
+export type LeftOut = { readonly topic: string; readonly what: readonly string[] };
+export type NativeList = {
+  readonly topics: readonly string[];
+  readonly leavesOut?: readonly LeftOut[] | undefined;
+  readonly at: { readonly logId: string; readonly listSeq: string };
+};
+export type SessionPath = "native" | "relay";
+export type ReplacedSession = {
+  readonly session: string;
+  readonly path: SessionPath;
+  readonly connectedAt?: number | "not-known" | undefined;
+  readonly lastHandledStoredAt?: number | undefined;
+};
+export type ReplacedAnswer = {
+  readonly session: string;
+  readonly answer: "taken" | "later" | "held" | "unknown" | "went-back";
+  readonly by?: string | undefined;
+  readonly since?: number | undefined;
+};
+export type Notice = {
+  readonly id: string;
+  readonly text: string;
+  readonly replaces?: string | undefined;
+};
+export type NativeSessionPayload = {
+  readonly changes?: readonly TopicChange[] | undefined;
+  readonly answered?: readonly string[] | undefined;
+  readonly list?: NativeList | undefined;
+  readonly wholeList?: "asked" | "over" | undefined;
+  readonly pathChangeSaved?: string | undefined;
+  readonly connectedAt?: number | undefined;
+  readonly recordLostAt?: number | undefined;
+  readonly repeats?: readonly string[] | undefined;
+  readonly replaces?: readonly ReplacedSession[] | undefined;
+  readonly replaced?: readonly ReplacedAnswer[] | undefined;
+  readonly projectRecord?: string | undefined;
+  readonly notices?: readonly Notice[] | undefined;
+};
+export type ProjectedReplacement = ReplacedSession & {
+  readonly answer?: ReplacedAnswer | undefined;
+};
+export type NativeSession = {
+  readonly changes: ReadonlyMap<string, TopicChange>;
+  readonly list?: NativeList | undefined;
+  readonly wholeListAsked: boolean;
+  readonly pathChangeSaved?: string | undefined;
+  readonly connectedAt?: ReplacedSession["connectedAt"];
+  readonly recordLostAt?: number | undefined;
+  readonly lastHandledStoredAt?: number | undefined;
+  readonly messageIds: ReadonlySet<string>;
+  readonly replaced: readonly ProjectedReplacement[];
+  readonly projectRecord?: string | undefined;
+  readonly notices: ReadonlyMap<string, Notice>;
+  readonly noticeIds: ReadonlySet<string>;
+  readonly replays: ReadonlyMap<string, ReadonlySet<number>>;
+};
+
+const text = z.string().min(1);
+const time = z.number().finite().nonnegative();
+const NativeListSchema = z
+  .object({
+    topics: z.array(text),
+    leavesOut: z.array(z.object({ topic: text, what: z.array(text) }).passthrough()).optional(),
+    at: z.object({ logId: text, listSeq: z.string().regex(/^\d+$/) }).passthrough(),
+  })
+  .passthrough();
+export const NativeSessionPayloadSchema = z
+  .object({
+    changes: z
+      .array(
+        z.object({ id: text, topic: text, kind: z.enum(["follow", "unfollow"]) }).passthrough()
+      )
+      .optional(),
+    answered: z.array(text).optional(),
+    list: NativeListSchema.optional(),
+    wholeList: z.enum(["asked", "over"]).optional(),
+    pathChangeSaved: text.optional(),
+    connectedAt: time.optional(),
+    recordLostAt: time.optional(),
+    repeats: z.array(text).optional(),
+    replaces: z
+      .array(
+        z
+          .object({
+            session: text,
+            path: z.enum(["native", "relay"]),
+            connectedAt: z.union([time, z.literal("not-known")]).optional(),
+            lastHandledStoredAt: time.optional(),
+          })
+          .passthrough()
+      )
+      .optional(),
+    replaced: z
+      .array(
+        z
+          .object({
+            session: text,
+            answer: z.enum(["taken", "later", "held", "unknown", "went-back"]),
+            by: text.optional(),
+            since: time.optional(),
+          })
+          .passthrough()
+      )
+      .optional(),
+    projectRecord: z.string().optional(),
+    notices: z
+      .array(z.object({ id: text, text, replaces: text.optional() }).passthrough())
+      .optional(),
+  })
+  .passthrough();
+
+export function newsOf(record: HostRecord): NativeSessionPayload | undefined {
+  if (record.kind === "native-session") return record.payload;
+  return record.kind === "follow-change" ? record.payload.native : undefined;
+}
+
+export interface NativeProjection {
+  readonly native: NativeSession;
+  apply(record: HostRecord): void;
+}
+
+export function createNativeProjection(): NativeProjection {
+  const changes = new Map<string, TopicChange>();
+  const messageIds = new Set<string>();
+  const replaced: (ReplacedSession & { answer?: ReplacedAnswer })[] = [];
+  const replacedById = new Map<string, (typeof replaced)[number]>();
+  const notices = new Map<string, Notice>();
+  const noticeIds = new Set<string>();
+  const replays = new Map<string, Set<number>>();
+  const native: { -readonly [Field in keyof NativeSession]: NativeSession[Field] } = {
+    changes,
+    messageIds,
+    wholeListAsked: false,
+    replaced,
+    notices,
+    noticeIds,
+    replays,
+  };
+  const applyNews = (news: NativeSessionPayload): void => {
+    for (const change of news.changes ?? []) changes.set(change.id, change);
+    for (const id of news.answered ?? []) changes.delete(id);
+    if (news.list !== undefined) native.list = news.list;
+    if (news.wholeList !== undefined) native.wholeListAsked = news.wholeList === "asked";
+    if (news.pathChangeSaved !== undefined) native.pathChangeSaved = news.pathChangeSaved;
+    native.connectedAt ??= news.connectedAt;
+    if (news.recordLostAt !== undefined) {
+      native.recordLostAt = news.recordLostAt;
+      native.connectedAt = "not-known";
+    }
+    for (const id of news.repeats ?? []) messageIds.add(id);
+    if (news.replaces !== undefined) {
+      const added: typeof replaced = [];
+      for (const session of news.replaces) {
+        if (replacedById.has(session.session)) continue;
+        const entry = { ...session };
+        replacedById.set(session.session, entry);
+        added.push(entry);
+      }
+      replaced.unshift(...added);
+    }
+    for (const answer of news.replaced ?? []) {
+      const entry = replacedById.get(answer.session);
+      if (entry === undefined) continue;
+      if (news.replaces === undefined || entry.answer === undefined) entry.answer = answer;
+    }
+    if (news.projectRecord !== undefined) native.projectRecord = news.projectRecord;
+    for (const notice of news.notices ?? []) {
+      if (noticeIds.has(notice.id)) continue;
+      noticeIds.add(notice.id);
+      if (notice.replaces !== undefined) notices.delete(notice.replaces);
+      notices.set(notice.id, notice);
+    }
+  };
+  return {
+    native,
+    apply(record) {
+      const news = newsOf(record);
+      if (news !== undefined) applyNews(news);
+      switch (record.kind) {
+        case "completion": {
+          const { messageId, logStoredAt, outcome } = record.payload;
+          if (messageId !== undefined) messageIds.add(messageId);
+          if (logStoredAt !== undefined && outcome.kind !== "refused")
+            native.lastHandledStoredAt = Math.max(
+              logStoredAt,
+              native.lastHandledStoredAt ?? logStoredAt
+            );
+          break;
+        }
+        case "gap":
+          if (record.payload.followsSlept === true) native.wholeListAsked = false;
+          break;
+        case "notice-shown":
+          notices.delete(record.payload.noticeId);
+          break;
+        case "operator-replay": {
+          const { messageId, givenAt } = record.payload;
+          const times = replays.get(messageId);
+          if (times === undefined) replays.set(messageId, new Set([givenAt]));
+          else times.add(givenAt);
+          break;
+        }
+      }
+    },
+  };
+}
+
+const REPLACED_SESSIONS_KEPT = 1_000;
+
+export function replacedChain(
+  { binding, native }: RecordView,
+  path: SessionPath
+): {
+  readonly replaces: readonly ReplacedSession[];
+  readonly replaced: readonly ReplacedAnswer[];
+} {
+  const { connectedAt, lastHandledStoredAt, replaced } = native;
+  const earlier = replaced.slice(0, REPLACED_SESSIONS_KEPT - 1);
+  return {
+    replaces: [
+      { session: binding.sessionId, path, connectedAt, lastHandledStoredAt },
+      ...earlier.map(({ answer: _answer, ...session }) => session),
+    ],
+    replaced: earlier.flatMap(({ answer }) => answer ?? []),
+  };
+}

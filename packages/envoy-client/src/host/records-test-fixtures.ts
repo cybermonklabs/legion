@@ -9,6 +9,8 @@ import {
   type FoundRow,
   type HostRead,
   type HostRecord,
+  type HostRecordKind,
+  type HostRecordPayloads,
   projectRecords,
   type RowReference,
   sameBinding,
@@ -87,6 +89,22 @@ export function completion(
     recordedAt: T0,
     payload: { identity, confirmation: "confirmed", outcome },
   };
+}
+export function optional<Kind extends HostRecordKind>(
+  binding: Binding,
+  id: string,
+  kind: Kind,
+  payload: HostRecordPayloads[Kind]
+): HostRecord<Kind> {
+  return {
+    format: 1,
+    required: false,
+    ...binding,
+    id,
+    recordedAt: T0,
+    kind,
+    payload,
+  } as HostRecord<Kind>;
 }
 export function immediate<Outcome>(outcome: Outcome): DeliveryWork<Outcome> {
   return { admitted: Promise.resolve(), effect: Promise.resolve(outcome) };
