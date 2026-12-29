@@ -250,7 +250,7 @@ func newEventLogRig(t *testing.T, serving testServerOptions) (*privateProjectRig
 		}
 		request := withAdmittedCaller(t, rig.served, reader.request("/api/v1/events/log"))
 		reader.who = rig.served.requestReader(request)
-		reader.ctx = withRequestViewer(request.Context(), reader.who)
+		reader.ctx = withRequestViewer(rig.served.requestContext(request.Context()), reader.who)
 		if _, err := rig.served.requestViewer(reader.ctx); err != nil {
 			t.Fatalf("resolve what %s sees: %v", reader.name, err)
 		}
