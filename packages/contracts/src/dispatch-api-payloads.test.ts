@@ -273,7 +273,7 @@ test("message rows and the written event carry a write receipt, and a row reads 
     { write_receipt: null, write_receipt_at: null },
     { write_receipt: "pending", write_receipt_at: "2026-12-01T00:00:01Z" },
     { write_receipt: "written", write_receipt_at: "2026-12-01T00:00:02Z" },
-  ]) {
+  ] as const) {
     const shape = { ...delivery, ...mark };
     expect(MessageDeliverySchema.parse(shape)).toEqual(shape);
   }
@@ -287,7 +287,7 @@ test("message rows and the written event carry a write receipt, and a row reads 
     target: "session:ses_one",
     write_receipt: "written",
     write_receipt_at: "2026-12-01T00:00:02Z",
-  };
+  } as const;
   expect(MessageWrittenEventPayloadSchema.parse(written)).toEqual(written);
   expect(
     MessageWrittenEventPayloadSchema.safeParse({ ...written, body: "not carried" }).success
