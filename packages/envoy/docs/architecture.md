@@ -756,15 +756,20 @@ not answer is the one of the holder's session, the 503 of both routes, of a soft
 `POST /v1/roles/set` and of a send Dispatch marks with the role names the role alone, with no
 session id and no `holder_epoch`, to every caller, since that read is also the one that would tell
 whether the caller may see the holder; the listener's log line names the holder (`unresolvedHolder`).
+A marked send whose target holds the role first reads that target's session, as any send does, and
+the 503 of that read can name the target, which the request gave.
 Once `GET /v1/roles/<role>`, `POST /v1/roles/set` or `POST /v1/roles/set-if-holder` has read the
 claim, each answer of a failure names at most the role, whatever its status, for the same reason,
 and the listener's log line has the session and the cause: where the listener cannot check whether
 the caller may see the holder, which the answer says of the role (`writeHolderUnchecked`), and, with
 `hideClaimant`, where the claim stands and the claimant's credential or scope was not recorded, both
 of which the answer says, and where the role's topic was not written on the claimant's interest
-record or not taken back (`store.ClaimantRowError`). The 404 for a lapsed holder and a
-claim's 409 are no such failure: each names the holder, with the claim's `holder_epoch` where it has
-one, to a caller that may see that holder.
+record or not taken back (`store.ClaimantRowError`). Two failures of the check whether the caller
+may see the holder keep an answer that names no role either: `private_projects_unknown`, for which
+no log line names the holder, and an edge listener's read of the holder's stored session, whose log
+line names the session and not the role (`edgeScope.confirmUnanswered`). The 404 for a lapsed holder
+and a claim's 409 are no such failure: each names the holder, with the claim's `holder_epoch` where
+it has one, to a caller that may see that holder.
 On the publish route and on `GET /v1/roles/<role>` a
 claim record no read can decode (`store.ErrMalformedRoleClaim`: one naming no holder, or JSON that
 is not a claim) is `500 {"error":"envoy: the claim record of role <role> is unreadable: <reason>"}`
