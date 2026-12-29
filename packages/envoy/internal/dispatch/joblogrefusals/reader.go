@@ -36,6 +36,13 @@ const RefusalMsg = "github_job_log_refusal"
 // unknown, never as clean.
 const UnreadMsg = "github_job_log_unread"
 
+// LogAloneMsg is the message of the line Reader writes for each job it read whole that has no
+// refusal receipt step (result refused or log_alone), with the fields repo, job_id, run_id,
+// run_attempt, result, records (how many github_job_log_refusal lines the job wrote) and, where
+// known, job_started_at and job_completed_at. No receipt confirms what the job's log shows, so a
+// census counts these jobs apart and never reads the count of the hours they ran in as complete.
+const LogAloneMsg = "github_job_log_alone"
+
 // QueueMsg is the message of the line Reader writes at the end of each pass for each repository
 // owner (one App installation) that has owed rows with no result, or whose rows the pass took, with
 // the fields owner, depth (its rows with no result) and oldest_unread_hour (the clock hour the
