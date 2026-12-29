@@ -111,11 +111,14 @@ expected_header = {
     "queue_pending": 0,
     "truncated": False,
 }
-if header != expected_header:
+if header != expected_header or any(
+    type(header[key]) is not type(value) for key, value in expected_header.items()
+):
     raise SystemExit(f"unexpected cache access trace header: {header!r}")
 
 upload_time = int(datetime.fromisoformat("2026-12-28T10:00:02+00:00").timestamp())
-if [upload_time, "put", digest, None] not in events:
+upload = [upload_time, "put", digest, None]
+if not any(event == upload and type(event[0]) is int for event in events):
     raise SystemExit("cache access trace is missing the fixture's upload")
 PY
 check "capture records the run identity and completed upload" "$(is "$trace_status" 0)"
