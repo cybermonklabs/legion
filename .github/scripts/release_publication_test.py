@@ -153,6 +153,17 @@ class ReleasePublicationWiringTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     check_artifacts(workflow, inventory, release, publishers)
 
+    def test_direct_publication_prerequisites_export_positive_outputs(self):
+        for step_id, output in (("pi_dispatch_exists", "eligible"), ("worker_ready", "ready")):
+            with self.subTest(step=step_id):
+                workflow, inventory, release, publishers = self.fixtures()
+                step = step_named(publishers[0]["jobs"]["publish"], step_id)
+                original = step["run"]
+                self.assertEqual(original.count(f"{output}=true"), 1)
+                step["run"] = original.replace(f"{output}=true", f"{output}=false")
+                with self.assertRaisesRegex(ValueError, f"must export {output}=true"):
+                    check_artifacts(workflow, inventory, release, publishers)
+
 
 class ReleaseReservationWiringTest(ReleaseWorkflowTestCase):
     def guard_source(self):

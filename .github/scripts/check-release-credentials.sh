@@ -625,6 +625,9 @@ def check_job(
                 if source is None:
                     problem(path, line_of(step, job_line),
                             "job 'reserve_releases' needs a readable release-reserve-plan.sh from the checkout")
+                elif source.partition("\n")[0] != "#!/usr/bin/env bash":
+                    problem(path, line_of(step, job_line),
+                            "job 'reserve_releases' requires release-reserve-plan.sh to use the Bash interpreter")
                 elif found := shell_dependency_code(source):
                     dependency.append((index, step, f"uses release-reserve-plan.sh, which {found}"))
                 continue

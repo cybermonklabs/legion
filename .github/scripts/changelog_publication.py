@@ -174,6 +174,8 @@ def check_callers(release, publishers):
         "(env.CLAUDE_STATE == 'skipped' || (env.CLAUDE_STATE == 'reserved' && steps.claude_names.outcome == 'success'))",
         "Worker readiness must follow successful builds, source checks and eligible plugin publication",
     )
+    require(shell_words(readiness.get("run", "")) == ["echo", "'ready=true'", ">>", '"$GITHUB_OUTPUT"'],
+            "Worker readiness must export ready=true")
     require(binding_text(jobs[0].get("outputs", {}).get("worker")) == "steps.worker_ready.outputs.ready",
             "Worker publishing job must export the readiness result")
     indexes = publishers[1]["jobs"]["publish_indexes"]
@@ -245,6 +247,14 @@ def check_publisher_conditions(job, family, row, download, publish):
             when(lookup,
                  " && ".join([eligible, outcome("npm"), outcome("pi_dispatch_names"), downloaded, scan_ok]),
                  "Pi Dispatch package lookup must follow the source, package and notes checks")
+            expected_lookup = r'''exists=$("$GITHUB_WORKSPACE/.github/scripts/release-npm-package-exists.sh" @sjawhar/pi-dispatch)
+if [ "$exists" = true ]; then
+  printf 'eligible=true\n' >> "$GITHUB_OUTPUT"
+else
+  echo "::notice::@sjawhar/pi-dispatch is not on npm: its first version is published by hand, so this release publishes nothing (it planned $PI_DISPATCH)"
+fi'''
+            require(lookup.get("run", "").strip() == expected_lookup,
+                    "Pi Dispatch package lookup must export eligible=true only for a package on npm")
             exists = [outcome("pi_dispatch_exists"), "steps.pi_dispatch_exists.outputs.eligible == 'true'"]
             npm = by_id(job, "pi_dispatch_npm", f"{detail} needs the eligible npm publish step")
             position = job["steps"].index

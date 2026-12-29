@@ -2648,6 +2648,11 @@ check "dependency code inside the checked-in reservation helper is refused" "$(i
 check "the reservation check names the helper and the command" \
   "$(contains "$out" "uses release-reserve-plan.sh, which runs 'go'; dependency code")"
 cp -- "$script_dir/../../$reservation_helper" "$production/$reservation_helper"
+mutate "$production/$reservation_helper" '#!/usr/bin/env bash' '#!/usr/bin/env python3'
+run_check "$production"
+check "a reservation helper with a non-shell interpreter is refused" "$(is "$status" 1)"
+check "the reservation check names the helper interpreter" "$(contains "$out" "use the Bash interpreter")"
+cp -- "$script_dir/../../$reservation_helper" "$production/$reservation_helper"
 for family in pi_envoy pi_legion pi_dispatch claude; do
   for fault in absent wrong; do
     production_fault "$WORKER" publish "${family}_release" "$fault"
