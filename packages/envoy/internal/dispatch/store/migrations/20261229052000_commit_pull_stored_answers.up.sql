@@ -32,6 +32,9 @@ alter table commit_pull_reads add column answered_at timestamptz;
 
 alter table commit_pull_reads add column reread_at timestamptz;
 
+update commit_pull_reads set not_before = '9999-12-31 00:00:00+00', answered_at = now()
+where answered and not_before > now() + interval '2 hours';
+
 create table commit_pull_read_minutes (
     installation bigint not null,
     minute timestamptz not null,
