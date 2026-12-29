@@ -126,6 +126,10 @@ One for each clock minute, from the first that the reader reads whole, also for 
 
 A minute counts as read when `events_read` is above 0 and `events_dropped` is 0.
 
+An event is counted in the oldest minute not yet decided when the reader takes it from the channel, not by its `event_time`, also during catch-up or on a replacement connection.
+The first settled event with a readable answer uses the connection's liveness at consumption, before clock sampling or decoding, to establish its reading epoch.
+An event whose answer cannot be read never starts reading, but the event ID still counts for delivery comparison and duplicate protection.
+An overlapping replacement must have read such a readable answer before a handover, and starts its epoch no earlier than its promotion to the current connection.
 The reader uses the pinned, unmodified NATS client.
 It registers the subscription's slow-consumer and active status changes before its initial drop sample.
 If the client refuses a count after close, a successful sample with no open overflow episode and no later slow-consumer status proves that the saved count still applies.
@@ -140,7 +144,6 @@ Until the reader starts to retire the current connection, a replacement owes no 
 A connection that the reader retires stops its subscription and has 2 seconds, from just before that stop, in which the reader has to see a matching PONG; it then accounts its queued events and drops.
 A later PONG proves nothing: after 10 seconds, the client removes a stopped subscription even if its events still wait unread, and it counts no drop for them.
 If the terminal proof fails, it closes local delivery and accounts the residual queue and final drops before disposing of the connection.
-
 A terminal flush that times out or loses its connection before that matching PONG fails, whoever closed the connection; the failure stands for each minute until the reader has accounted the connection's events and closed it, and retirement writes no disconnect gap.
 When the hub or the client closes the current connection before retirement starts, the reader writes its disconnect gap and still writes the heartbeat, with any gap part that starts before the minute's end written before the heartbeat.
 A live flush that finds such an independent close follows the same rule, and an earlier gap does not excuse a failed flush of the connection that is current at the minute's end.

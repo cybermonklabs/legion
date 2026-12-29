@@ -104,7 +104,6 @@ That code does not show these limits, which the deployment sets:
   Google's proxy Network Load Balancers send from the same ranges and append no `X-Forwarded-For`, and so would a sidecar in front of the edge port; behind either, a client would write the entry the edge keys on.
 
 - An IPv6 caller's subnet key is not a per-person ceiling: a caller with a larger allocation has multiple buckets.
-  A coarser prefix or a ceiling shared by buckets would bound that exposure (`forwardedCallerAddress`, `cmd/listener/edge_forwarded.go`).
 
 ## Recovering a session whose registration key is lost
 

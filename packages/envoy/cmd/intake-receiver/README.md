@@ -45,7 +45,7 @@ The public listener accepts HTTP/1.1 and cleartext HTTP/2 (h2c, with prior knowl
 - A verified Slack `url_verification` request returns its JSON challenge and stores nothing. The answer histogram counts it, but the delivery counter does not call it stored.
 - A delivery whose stored message, its header block and its content together, would take more than 1 MiB (1,048,576 bytes), the delivery stream's largest message, gets 503 `store_error` before any object is put.
 
-Before startup, use [`envoy-infra topology apply`](../../infra/README.md)
+Before startup, use [`envoy-infra topology apply`](../../infra/README.md#envoy-infra-topology)
 with the topology credential to create `ENVOY_INTAKE_DELIVERIES`, `envoy-intake-github`,
 `envoy-intake-slack`, and the object store `envoy_intake_bodies`. Both the apply and the receiver
 read the same declaration in `topology.Intake`.
