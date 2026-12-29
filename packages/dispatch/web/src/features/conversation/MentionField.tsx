@@ -33,6 +33,7 @@ import {
   pageMutedText,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { useInHeldFoot } from "../ask-body/held-foot";
 import { draftParties } from "../refs/party-references";
 import { RefPickerList } from "../refs/RefPickerList";
 import {
@@ -57,6 +58,11 @@ const ON_PAGE = {
 } as const;
 
 const LOOK_LINE_MAX = 150;
+
+/** An inline box in a pane's foot grows to six whole lines on a desktop and five on touch, then
+ *  scrolls inside. Its label draws the box (border, padding, focus) and the field has neither,
+ *  since a field's own top padding scrolls with its text and a cap would show part of a line. */
+export const WHOLE_LINE_CAP = "max-h-[6lh] touch-floor:max-h-[5lh]";
 
 function fitToText(
   node: HTMLTextAreaElement,
@@ -262,6 +268,7 @@ export function MentionField({
   readonly writing: DispatchWritingBoxRow;
 }): ReactNode {
   const tooltips = useTooltips();
+  const wholeLines = useInHeldFoot() && inline && look === undefined;
   const fieldLook =
     fieldClassName ?? (tooltips ? `${inputClasses(true)} ${textPrimaryOnSurface}` : ON_PAGE.field);
   const labelLook = tooltips ? textSecondaryOnSurface : ON_PAGE.label;
@@ -422,11 +429,14 @@ export function MentionField({
     <>
       <label
         className={
-          labelClassName ??
-          (look === undefined ? `block text-sm font-medium ${labelLook}` : "contents")
+          wholeLines
+            ? `mt-1 flex min-h-11 cursor-text items-center rounded-lg border px-3 py-2 text-sm ${fieldLook.replaceAll("focus:", "focus-within:")}`
+            : (labelClassName ??
+              (look === undefined ? `block text-sm font-medium ${labelLook}` : "contents"))
         }
+        data-whole-lines={wholeLines ? "" : undefined}
       >
-        {labelHidden ? null : label}
+        {labelHidden || wholeLines ? null : label}
         <textarea
           aria-activedescendant={picker.activeId}
           aria-controls={open ? listboxId : undefined}
@@ -434,9 +444,12 @@ export function MentionField({
           {...heldField(held)}
           aria-label={label}
           className={
-            look === undefined
-              ? `mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none ${inline ? "min-h-11 resize-none" : "min-h-24"} ${fieldLook} ${className ?? ""}`
-              : `${look} ${className ?? ""}`
+            wholeLines
+              ? // min-h-0!: the label is the touch target, so the field drops the touch floor's 44 px.
+                `block min-h-0! w-full resize-none border-0 p-0 font-normal outline-none ${fieldLook} ${WHOLE_LINE_CAP} ${className ?? ""}`
+              : look === undefined
+                ? `mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none ${inline ? "min-h-11 resize-none" : "min-h-24"} ${fieldLook} ${className ?? ""}`
+                : `${look} ${className ?? ""}`
           }
           maxLength={maxLength}
           onChange={(event) => changed(event.target.value, event.target.selectionStart)}

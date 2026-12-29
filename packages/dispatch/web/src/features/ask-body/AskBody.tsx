@@ -511,6 +511,8 @@ export function AskBody({
       : uploading
         ? ASK_FORM_WORDS.save_answer
         : undefined;
+  const labelShown = !askBackBox && reasonRequired;
+  const recipients = <AskReaches ask={displayedAsk} thread={threadQuery.data} />;
   const answerActions = ({
     reasonId,
     refusedPress,
@@ -595,7 +597,7 @@ export function AskBody({
         }
         data-ask-box-controls=""
       >
-        <AskReaches ask={displayedAsk} thread={threadQuery.data} />
+        {inFoot ? null : recipients}
         {approvalFoot !== undefined || menu.openDecline === undefined ? null : (
           // biome-ignore lint/plugin/native-control: Decline carries an icon below 768 px and its word above it; the design Button takes no className and only a string child, so it cannot draw this control unchanged
           <button
@@ -611,7 +613,7 @@ export function AskBody({
             <span className="max-md:hidden">{ASK_MENU_WORDS.decline}</span>
           </button>
         )}
-        {replySent ? (
+        {replySent && !inFoot ? (
           <ReplySent className={tooltips ? textSecondaryOnSurface : pageMutedText} />
         ) : null}
         <div className="ml-auto flex flex-wrap items-center gap-2 @max-[30rem]/ask-foot:gap-1 @max-[30rem]/ask-foot:[&_button]:px-2">
@@ -717,33 +719,59 @@ export function AskBody({
         <AskAnswerArea
           actions={answerClosed ? () => null : answerActions}
           draft={answerText}
-          field={(props) => (
-            <MentionField
-              {...props}
-              askAnswer={true}
-              className={`font-normal ${inFoot ? "" : growingField}`}
-              fieldRef={answerFieldRef}
-              held={refusing}
-              inline={inFoot}
-              issueKey={displayedAsk.issue_key ?? undefined}
-              label={
-                askBackBox
-                  ? ASK_FORM_WORDS.placeholder.ask_back
-                  : reasonRequired
-                    ? ASK_FORM_WORDS.reason_required
-                    : isApproval
-                      ? boxPlaceholder
-                      : ASK_FORM_WORDS.your_answer
-              }
-              labelHidden={askBackBox || !reasonRequired}
-              onKeyDown={props.onKeyDown}
-              pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
-              placeholder={askBackBox ? ASK_FORM_WORDS.placeholder.ask_back : boxPlaceholder}
-              project={askDocumentProject(displayedAsk, askOwner)}
-              rows={inFoot ? 1 : props.rows}
-              sharedDraft={sharedDraft}
-              writing={dispatchWritingBox("ask-answer", "ask-answer")}
-            />
+          field={(props, reasons) => (
+            <>
+              {/* In the foot the label, the refusals and who the answer reaches stand in one row
+              above the box, and the reach only while the box holds text, so the box's bottom
+              stays where it is as the reader types, sends or is refused. */}
+              {inFoot &&
+              (labelShown || reasons != null || replySent || props.body.trim() !== "") ? (
+                <div
+                  className="mb-1 flex min-h-5 flex-wrap items-center justify-between gap-x-2 text-sm"
+                  data-ask-box-head=""
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`font-medium ${tooltips ? textSecondaryOnSurface : ON_PAGE.ink}`}
+                  >
+                    {labelShown ? ASK_FORM_WORDS.reason_required : null}
+                  </span>
+                  <span className="flex min-w-0 flex-wrap items-center justify-end gap-x-2">
+                    {reasons}
+                    {props.body.trim() === "" ? null : recipients}
+                    {replySent && props.body.trim() === "" ? (
+                      <ReplySent className={tooltips ? textSecondaryOnSurface : pageMutedText} />
+                    ) : null}
+                  </span>
+                </div>
+              ) : null}
+              <MentionField
+                {...props}
+                askAnswer={true}
+                className={`font-normal ${inFoot ? "" : growingField}`}
+                fieldRef={answerFieldRef}
+                held={refusing}
+                inline={inFoot}
+                issueKey={displayedAsk.issue_key ?? undefined}
+                label={
+                  askBackBox
+                    ? ASK_FORM_WORDS.placeholder.ask_back
+                    : reasonRequired
+                      ? ASK_FORM_WORDS.reason_required
+                      : isApproval
+                        ? boxPlaceholder
+                        : ASK_FORM_WORDS.your_answer
+                }
+                labelHidden={askBackBox || !reasonRequired}
+                onKeyDown={props.onKeyDown}
+                pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
+                placeholder={askBackBox ? ASK_FORM_WORDS.placeholder.ask_back : boxPlaceholder}
+                project={askDocumentProject(displayedAsk, askOwner)}
+                rows={inFoot ? 1 : props.rows}
+                sharedDraft={sharedDraft}
+                writing={dispatchWritingBox("ask-answer", "ask-answer")}
+              />
+            </>
           )}
           keySends={choiceShown || answerClosed ? undefined : menu.asksBack ? "askBack" : "answer"}
           onDraftChange={(text) => {
@@ -752,6 +780,7 @@ export function AskBody({
           }}
           readOnly={refusing}
           reasonMark={marks?.pageChrome}
+          reasonsInField={inFoot}
           refusals={
             choiceShown
               ? { answer: null, anyway: answerRefusal, askBack: null }
@@ -1019,7 +1048,7 @@ export function AskBody({
     </form>
   );
   // In the pane the item's conversation stands in the foot, above the box (`HeldFoot`).
-  const footThread = framed && holdsFoot ? thread : undefined;
+  const footThread = inFoot ? thread : undefined;
   const heldForm = framed ? (
     <HeldFoot conversation={footThread} held={holdsFoot} key="answer">
       {answerForm}

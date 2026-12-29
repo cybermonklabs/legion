@@ -379,11 +379,8 @@ export function AskReplyComposer({
   const replyHeld = () => held || sendingNow();
   const unsettled = inInbox ? inboxHold?.unsettled : undefined;
   const refusal = emptyDraftRefusal(draft.text);
-  const replySent = useReplySent(
-    draft.text,
-    submit.isSuccess ? submit.submittedAt : 0,
-    useInHeldFoot()
-  );
+  const inFoot = useInHeldFoot();
+  const replySent = useReplySent(draft.text, submit.isSuccess ? submit.submittedAt : 0, inFoot);
 
   const sendReply = () => {
     if (refusal !== null || replyHeld() || uploading) return;
@@ -442,6 +439,7 @@ export function AskReplyComposer({
             {...props}
             held={held}
             fieldRef={fieldHandle}
+            inline={inFoot}
             issueKey={ask.issue_key ?? undefined}
             label="Reply"
             labelClassName={
@@ -455,6 +453,7 @@ export function AskReplyComposer({
               if (replyHeld()) event.preventDefault();
               else props.onPaste?.(event);
             }}
+            rows={inFoot ? 1 : props.rows}
             sharedDraft={{ askId: ask.id, store: "reply" }}
             writing={dispatchWritingBox("ask-thread-reply", "comment")}
           />

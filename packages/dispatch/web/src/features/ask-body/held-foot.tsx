@@ -64,10 +64,7 @@ export function HeldFoot({
       <InHeldFoot value={true}>
         {conversation}
         {children === null || children === undefined ? null : (
-          <div
-            className="px-4 py-3 max-md:px-3 [&_textarea]:max-h-[calc(6lh+1rem+2px)] touch-floor:[&_textarea]:max-h-[calc(5lh+1rem+2px)]"
-            data-held-foot-box=""
-          >
+          <div className="px-4 py-3 max-md:px-3" data-held-foot-box="">
             {children}
           </div>
         )}

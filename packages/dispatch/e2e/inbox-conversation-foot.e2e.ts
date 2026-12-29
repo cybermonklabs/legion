@@ -402,3 +402,84 @@ for (const kind of ["approval", "decision", "question", "thread"] as const) {
     }
   });
 }
+
+/** The box in the foot: its label draws the field's frame, and its bottom edge is where the
+ *  reader's eye rests while typing. */
+function answerBox(card: Locator): Locator {
+  return foot(card).locator("[data-whole-lines]").first();
+}
+
+async function wholeLines(card: Locator): Promise<{ lines: number; scrolls: boolean }> {
+  return answerBox(card)
+    .locator("textarea")
+    .evaluate((field) => {
+      const lineHeight = Number.parseFloat(getComputedStyle(field).lineHeight);
+      return {
+        lines: Math.round((field.clientHeight / lineHeight) * 100) / 100,
+        scrolls: field.scrollHeight > field.clientHeight + 1,
+      };
+    });
+}
+
+for (const config of WINDOWS) {
+  // SLOW(>=2s): one long approval seeded, then typed into, refused and sent at one width.
+  test(`S2 and S5 at ${config.width} px: the approval's box starts one line high, grows to whole lines, names who it reaches only above it while it holds text, and its bottom does not move as the reader types, is refused or sends`, async ({
+    page,
+  }) => {
+    const card = await openItem(page, config, await seedApproval());
+    const box = answerBox(card);
+    const touch = await page.evaluate(
+      () => matchMedia("(width < 80rem) and (any-pointer: coarse)").matches
+    );
+    const head = foot(card).locator("[data-ask-box-head]");
+    const reaches = foot(card).getByRole("button", { name: /^Reaches/ });
+    const start = await boxOf(box, "the box");
+    expect(Math.round(start.height), "an empty box is one 44 px row").toBe(44);
+    await expect(reaches, "an empty box names nobody").toHaveCount(0);
+
+    await box.click();
+    await page.keyboard.type("The rollback step names no owner.");
+    await expect(reaches, "a box with text names who it reaches").toBeVisible();
+    const reach = await boxOf(reaches, "Reaches");
+    expect(reach.bottom, "Reaches stands above the box").toBeLessThanOrEqual(start.top + 1);
+    expect(
+      Math.abs((await boxOf(box, "the box")).bottom - start.bottom),
+      "S2: typing"
+    ).toBeLessThanOrEqual(1);
+
+    for (let line = 1; line <= 8; line++) {
+      await page.keyboard.press("Shift+Enter");
+      await page.keyboard.type(`Line ${line} of the note.`);
+    }
+    const shown = await wholeLines(card);
+    expect(shown.scrolls, "the box scrolls past its cap").toBe(true);
+    expect(shown.lines, "the box stops at whole lines").toBeCloseTo(touch ? 5 : 6, 1);
+    expect(
+      Math.abs((await boxOf(box, "the box")).bottom - start.bottom),
+      "S2: growing"
+    ).toBeLessThanOrEqual(1);
+
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("Backspace");
+    await expect(reaches, "the emptied box names nobody").toHaveCount(0);
+    await foot(card).locator("[data-ask-request-changes]").click();
+    await expect(head, "S5: the reason's label stands above the box").toContainText("Reason");
+    expect(
+      Math.abs((await boxOf(box, "the box")).bottom - start.bottom),
+      "S5: asked for a reason"
+    ).toBeLessThanOrEqual(1);
+    const send = foot(card).getByRole("button", { name: "Send request for changes" });
+    // A refused button keeps its place and answers a press with its reason.
+    await send.click({ force: true });
+    await expect(head.locator("p"), "S5: the refusal stands above the box").not.toHaveCount(0);
+    expect(
+      Math.abs((await boxOf(box, "the box")).bottom - start.bottom),
+      "S5: refused"
+    ).toBeLessThanOrEqual(1);
+
+    await box.click();
+    await page.keyboard.type("Please name an owner for the rollback step.");
+    await send.click();
+    await expect(foot(card).locator("[data-ask-request-changes]")).toHaveCount(0);
+  });
+}

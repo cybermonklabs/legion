@@ -1083,6 +1083,7 @@ test("the note box of a held answer area starts at one line and grows upward fro
   const box = card.getByRole("textbox", { name: "Note (optional)" });
   const approve = card.locator("[data-approval-request-approve]");
   const empty = await boxOf(box, "the note box");
+  const emptyBottom = await frameBottom(box);
   const button = await boxOf(approve, "Approve");
   expect(empty.height, "one line").toBeLessThanOrEqual(46);
   await page.mouse.click((empty.left + empty.right) / 2, (empty.top + empty.bottom) / 2);
@@ -1094,7 +1095,10 @@ test("the note box of a held answer area starts at one line and grows upward fro
   }
   const typed = await boxOf(box, "the note box");
   expect(typed.height, "three lines").toBeGreaterThan(empty.height + 20);
-  expect(Math.abs(typed.bottom - empty.bottom), "the box grows upward").toBeLessThanOrEqual(1);
+  expect(
+    Math.abs((await frameBottom(box)) - emptyBottom),
+    "the box grows upward"
+  ).toBeLessThanOrEqual(1);
   expect(Math.abs((await boxOf(approve, "Approve")).top - button.top)).toBeLessThanOrEqual(0.5);
   for (let line = 0; line < 4; line++) {
     await page.keyboard.press("Shift+Enter");
@@ -1108,6 +1112,11 @@ test("the note box of a held answer area starts at one line and grows upward fro
   });
   expect(Math.abs((await boxOf(approve, "Approve")).top - button.top)).toBeLessThanOrEqual(0.5);
 });
+
+/** The bottom of the box's frame: the label that draws it around the field. */
+async function frameBottom(box: Locator): Promise<number> {
+  return box.evaluate((field) => (field.closest("label") ?? field).getBoundingClientRect().bottom);
+}
 
 async function shownLines(box: Locator): Promise<{ lines: number; scrolls: boolean }> {
   return box.evaluate((field) => {
@@ -1184,11 +1193,12 @@ test.describe("on a touch screen", () => {
     const box = foot.getByRole("textbox").first();
     const buttonTops = () =>
       foot
-        .getByRole("button")
+        .locator("button:not([data-ask-box-head] *)")
         .evaluateAll((all) => all.map((one) => Math.round(one.getBoundingClientRect().top)));
     const before = await buttonTops();
     expect(before.length, "the foot draws its buttons").toBeGreaterThan(0);
     const empty = await boxOf(box, "the box");
+    const emptyBottom = await frameBottom(box);
     await page.mouse.click((empty.left + empty.right) / 2, (empty.top + empty.bottom) / 2);
     await expect(box).toBeFocused();
     const lines = [
@@ -1209,7 +1219,10 @@ test.describe("on a touch screen", () => {
     expect(typed.top, "the box's first line is inside the card").toBeGreaterThanOrEqual(
       (await boxOf(scroller(page), "the reading column")).bottom - 1
     );
-    expect(Math.abs(typed.bottom - empty.bottom), "the box grows upward").toBeLessThanOrEqual(1);
+    expect(
+      Math.abs((await frameBottom(box)) - emptyBottom),
+      "the box grows upward"
+    ).toBeLessThanOrEqual(1);
     expect(await buttonTops(), "the buttons stay where they are").toEqual(before);
     for (const line of ["One more line.", "And one more."]) {
       await page.keyboard.press("Shift+Enter");
@@ -1511,11 +1524,13 @@ async function placeAt(page: Page, selector: string, below: number): Promise<voi
 async function footRow(foot: Locator): Promise<{ box: number; buttons: number[] }> {
   return foot.evaluate((held) => {
     const box = held.querySelector("[data-held-foot-box]") ?? held;
+    // The box's frame is the label around the field; the row above it comes and goes with text.
+    const frame = box.querySelector("textarea")?.closest("label");
     return {
-      box: box.querySelector("textarea")?.getBoundingClientRect().top ?? Number.NaN,
+      box: frame?.getBoundingClientRect().bottom ?? Number.NaN,
       buttons: [
         ...new Set(
-          [...box.querySelectorAll("button")].map((one) =>
+          [...box.querySelectorAll("button:not([data-ask-box-head] *)")].map((one) =>
             Math.round(one.getBoundingClientRect().top)
           )
         ),
