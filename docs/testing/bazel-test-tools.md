@@ -84,18 +84,18 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The execution image supplies the dynamic loader and shared libraries.
 
 - `go_module_graph` is `go` with the offline tree `@go_module_proxy_graph//:proxy` as its module source.
-  It includes `go mod download all` at the root, in the worker image's workspace, in each module and in `packages/envoy/alerts/check`, a module outside `go.work`, plus what `go mod tidy -diff` and `go work sync` fetch over `//bazel/go:workspace_import_skeleton`.
+  It includes `go mod download all` at the root, in the worker image's workspace, in each module and in each module of `TIDY_MODULES_OUTSIDE_WORK` (`bazel/go/tidy_modules.bzl`: `packages/envoy/alerts/check`), modules outside `go.work`, plus what `go mod tidy -diff` and `go work sync` fetch over `//bazel/go:workspace_import_skeleton`.
   The skeleton uses only `.go` files, including tests, and `go.mod` files, including nested module boundaries.
   The proxy action and the checksum test declare the workspace files, skeleton and worker workspace flags directly; unrelated tool repositories do not read them.
-  `bazel test //bazel/go:check_go_work_sum` checks the root and worker image workspace checksums, whether `go work sync` would change any used module's `go.mod`, and whether `GOWORK=off go mod tidy -diff` would change a used module that commits a `go.sum` or a module outside `go.work` that the target names in its arguments (`packages/envoy/alerts/check`).
+  `bazel test //bazel/go:check_go_work_sum` checks the root and worker image workspace checksums, whether `go work sync` would change any used module's `go.mod`, and whether `GOWORK=off go mod tidy -diff` would change a used module that commits a `go.sum` or a module of `TIDY_MODULES_OUTSIDE_WORK`.
   Pull-request CI runs this medium test separately when the affected-target selection includes it.
   An edit below a file's imports does not invalidate its result.
   It and `go` both set the proxy's variable, so a target names one of them.
-  `bazel test //bazel/go:check_go_modules_listed` keeps the list of modules outside `go.work` that `check_go_work_sum` names complete.
-  It fails unless each `go.mod` of `//:tree` outside a `testdata` directory is a module of `go.work`, a module `check_go_work_sum` names, or a module its own `--unchecked` arguments name, and unless each module those lists name has its `go.mod` there.
-  It reads each module outside `go.work` with `go mod edit -json`.
-  A module that replaces a module with a local directory must be in `check_go_work_sum`'s list, because a change to that directory can change what `go mod tidy` writes for it.
-  A module with no such `replace` must be in the `--unchecked` arguments, so a module cannot move from one list to the other unless its `go.mod` changes.
+  `TIDY_MODULES_OUTSIDE_WORK` is a list because Bazel must know the checksum test's and the proxy's input files before any action runs, so the contents of a `go.mod` cannot choose them.
+  `bazel test //bazel/go:check_go_modules_listed` keeps that list true to the `go.mod` files.
+  It reads each `go.mod` of `//:tree` outside `go.work` and outside a `testdata` directory with `go mod edit -json`, and prints it with the class it derives and the `replace` lines it derives that class from.
+  A module that replaces a module with a local directory must be in the list, because a change to that directory can change what `go mod tidy` writes for it; a module in the list must have such a `replace`.
+  It also fails on a listed module with no `go.mod`, a module listed twice, a module of `go.work` in the list, and when it finds no `go.mod`.
 
 - `go_stdlib` and `go_stdlib_cgo` give the test's go a seed that a build action compiled (`bazel/go/stdlib_cache.bzl`), for a test that compiles a temporary module.
   The action runs once per target configuration, so once per architecture, and again on a cache miss of its key, which its inputs make: the Go SDK and the action's script; for `go_stdlib` also the packages its target names and its source program, `//tools/moves/internal/splittest:testdata/split.go`; for `go_stdlib_cgo` also Zig, its lib directory and `zig-cc.sh`.
