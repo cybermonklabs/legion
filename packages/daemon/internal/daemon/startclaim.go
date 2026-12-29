@@ -60,10 +60,7 @@ func (r *outbox) claimHoldsTask(ctx context.Context, c supervise.Claim) (bool, e
 	if c.Pending != nil && c.Pending.TaskLaunch != nil {
 		return true, nil
 	}
-	if r.supervisor.store == nil {
-		return false, nil
-	}
-	return r.supervisor.store.HasTaskClaim(ctx, c.Token)
+	return false, nil
 }
 
 func (r *outbox) startSuperseded(ctx context.Context, row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest,
