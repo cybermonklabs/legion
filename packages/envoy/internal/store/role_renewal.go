@@ -643,7 +643,9 @@ func (f *renewalFailures) prune(now time.Time, window time.Duration) {
 // further one replaces the oldest. Such a record stands beside one that known or a renewal left, and
 // does not prolong it, since the session may have lost the role.
 func (r *Registry) RecordRenewalFailures(sessionID string, cause error, known []string, stated HolderEpochs) []string {
+	named := make(map[string]bool, len(known))
 	for _, role := range known {
+		named[role] = true
 		r.renewalFailures.record(r.now(), renewalFailureKey{role: role, sessionID: sessionID},
 			registrationRenewalFailure{role: role, sessionID: sessionID, cause: cause})
 	}
@@ -656,7 +658,7 @@ func (r *Registry) RecordRenewalFailures(sessionID string, cause error, known []
 		if len(onlyStated) == statedFailuresOfARequest {
 			break
 		}
-		if slices.Contains(known, role) || bucket.RefusesWrite(role) != nil {
+		if bucket.RefusesWrite(role) != nil || named[role] {
 			continue
 		}
 		role = strings.Clone(role)

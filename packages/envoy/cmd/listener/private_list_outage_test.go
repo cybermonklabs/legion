@@ -553,27 +553,32 @@ func TestARoleThatAListOutageLeavesUnrenewedGoesToNoSecondProcess(t *testing.T) 
 
 // TestAReadThatNobodyAnswersCostsAnOutageNoKnownRenewal holds a listener that is loading its copies while the
 // stream's leader does not answer a read that only finds or renews a role those copies lack. The heartbeat still
-// renews the session's entry and each role that the listener knows of.
+// renews the session's entry and each role that the listener knew of before it, also where the other role sorts first.
 func TestAReadThatNobodyAnswersCostsAnOutageNoKnownRenewal(t *testing.T) {
 	t.Parallel()
+	const sortsFirst = "legion-infra-infra-1-tester"
 	for _, row := range []struct {
-		name, key string
-		laned     bool
-		arrives   bool
-		share     time.Duration
-		swap      func(*testing.T, *store.Registry, func(bus.KeyValue) bus.KeyValue)
+		name, key, states string
+		laned             bool
+		arrives           bool
+		share             time.Duration
+		swap              func(*testing.T, *store.Registry, func(bus.KeyValue) bus.KeyValue)
 	}{
 		{name: "of the session's stored registration", key: privIntruder, laned: true, share: outageReadShare, swap: swapRegistryInterestHandle},
-		{name: "of the session's stored registration, which reaches the listener's copy meanwhile", key: privIntruder, laned: true, arrives: true, share: outageReadShare, swap: swapRegistryInterestHandle},
-		{name: "of the claim of a role that only the heartbeat names", key: missedRole, share: 1, swap: swapRegistryRoleHandle},
+		{name: "of the session's stored registration, which reaches the listener's copy meanwhile", key: privIntruder, states: missedRole, laned: true, arrives: true, share: outageReadShare, swap: swapRegistryInterestHandle},
+		{name: "of the claim of a role that only the heartbeat names", key: missedRole, states: missedRole, share: 1, swap: swapRegistryRoleHandle},
+		{name: "of the claim of a role that the read of the stored registration found", key: sortsFirst, states: sortsFirst, laned: true, share: 1, swap: swapRegistryRoleHandle},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			holder, _, blind, _ := newLoadingOutageHolder(t, row.laned)
+			holder, other, blind, _ := newLoadingOutageHolder(t, row.laned)
 			registry := holder.deps.registry
+			if row.states == sortsFirst {
+				mustGrantEpochRole(t, other.deps.registry, privIntruder, holdingProcess, sortsFirst)
+			}
 			var epochs map[string]uint64
-			if !row.laned || row.arrives {
-				epochs = map[string]uint64{missedRole: epochLeaderClaim(t, registry, missedRole).HolderEpoch()}
+			if row.states != "" {
+				epochs = map[string]uint64{row.states: epochLeaderClaim(t, registry, row.states).HolderEpoch()}
 			}
 			stored := func() map[string]uint64 {
 				if _, err := holder.deps.sessions.RefreshFromLeader(testwait.Context(t), privIntruder); err != nil {

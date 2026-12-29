@@ -507,6 +507,9 @@ func TestARequestKeepsNoRecordOfAnEarlierHolderOutsideTheLimits(t *testing.T) {
 	rig.reg.RecordRenewalFailures(session, cause, []string{late}, nil)
 	state(session, early, late)
 	rig.clock.Set(start.Add(window + time.Second))
+	if !onRecord(early) {
+		t.Errorf("2 seconds after the statement %s is not on record, while the record of the first outage still stands beside it", early)
+	}
 	reap()
 	if !onRecord(early) || !onRecord(late) {
 		t.Fatalf("2 seconds after the statement %s is on record %v and %s %v, want both", early, onRecord(early), late, onRecord(late))

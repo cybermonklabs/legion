@@ -3068,7 +3068,9 @@ func (d *listenerDeps) registerPass(
 const outageReadShare = 4
 
 func (d *listenerDeps) registrationInOutage(ctx context.Context, logger *logging.Logger, sessionID string, budgetEnds time.Time) (copied, stored []string) {
-	if d.registry.Servable() != nil {
+	loading := d.registry.Servable() != nil
+	copied = d.registry.CopiedRoles(sessionID)
+	if loading {
 		clk := d.clk()
 		readCtx, cancel := clock.WithShownTimeout(clk, ctx, budgetEnds.Sub(clk.Now())/outageReadShare)
 		defer cancel()
@@ -3079,7 +3081,7 @@ func (d *listenerDeps) registrationInOutage(ctx context.Context, logger *logging
 		}
 		stored = registration.Roles()
 	}
-	return d.registry.CopiedRoles(sessionID), stored
+	return copied, stored
 }
 
 func rowNaming(roles []string) store.Interest {
