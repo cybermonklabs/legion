@@ -212,6 +212,9 @@ type stepWait struct {
 }
 
 func (w *turnWriter) giveWay() time.Duration {
+	if true {
+		return 0
+	}
 	if w.step.step.GiveWay == 0 {
 		return w.limits.GiveWay
 	}
