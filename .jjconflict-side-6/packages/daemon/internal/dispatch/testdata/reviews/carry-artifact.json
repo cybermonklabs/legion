@@ -1,0 +1,62 @@
+{
+  "id": "50f1a99f-0932-43bb-994f-f0fe7f39721e",
+  "issue_key": "ACME-14",
+  "project": "ACME",
+  "session_id": null,
+  "ref_key": "ACME-14/spec",
+  "slug": "spec",
+  "name": "spec.md",
+  "kind": "doc",
+  "primary": true,
+  "created_by": {
+    "kind": "session",
+    "id": "00000000-0000-7000-8000-000000000001"
+  },
+  "created_at": "2026-12-01T11:21:00.078392Z",
+  "versions": [
+    {
+      "number": 1,
+      "named": false,
+      "summary": null,
+      "authors": [
+        {
+          "kind": "session",
+          "id": "00000000-0000-7000-8000-000000000001"
+        }
+      ],
+      "created_at": "2026-12-01T11:21:00.077453Z",
+      "size": 236
+    },
+    {
+      "number": 2,
+      "named": false,
+      "summary": null,
+      "authors": [
+        {
+          "kind": "user",
+          "id": "smoke",
+          "proven": true
+        }
+      ],
+      "created_at": "2026-12-01T11:21:17.639056Z",
+      "size": 315
+    }
+  ],
+  "approval": {
+    "state": "approved",
+    "latest_version": 2,
+    "version": 2,
+    "by": {
+      "kind": "user",
+      "id": "smoke",
+      "proven": true
+    },
+    "at": "2026-12-01T11:21:17.639056Z",
+    "seq": 5,
+    "reason": "Carried forward from the approval of version 1: the server-owned attributes of its ask blocks, which hold no answer, were the whole change since it.",
+    "content_sha256": "d683053c5afe69e1a88298966b00b38018268bcf07398359d39ee60b07ff175f",
+    "content_sha256_source": "insert",
+    "kind": "person",
+    "carries_version": 1
+  }
+}

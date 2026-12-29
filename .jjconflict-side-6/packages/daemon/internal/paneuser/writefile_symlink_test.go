@@ -1,0 +1,59 @@
+package paneuser
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestAWriteUnderAPaneUserWritesNowhereAPaneUsersSymlinkLeadsTo(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		plant func(t *testing.T, claimDir, daemons string) (path, led string)
+	}{
+		{"a symlink at the file's own name", func(t *testing.T, claimDir, daemons string) (string, string) {
+			led := filepath.Join(daemons, "legion.yaml")
+			path := filepath.Join(claimDir, "mcp.json")
+			if err := os.Symlink(led, path); err != nil {
+				t.Fatal(err)
+			}
+			return path, led
+		}},
+		{"a symlink at a directory above it", func(t *testing.T, claimDir, daemons string) (string, string) {
+			through := filepath.Join(claimDir, "below")
+			if err := os.Symlink(daemons, through); err != nil {
+				t.Fatal(err)
+			}
+			return filepath.Join(through, "legion.yaml"), filepath.Join(daemons, "legion.yaml")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			modes := ModesFor(Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"})
+			root := t.TempDir()
+			claimDir := filepath.Join(root, "claude", "legion-acme-7-implementer")
+			if err := os.MkdirAll(claimDir, 0o770); err != nil {
+				t.Fatal(err)
+			}
+			daemons := filepath.Join(root, "daemons-own")
+			if err := os.Mkdir(daemons, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			const held = "postgres_dsn: postgres://db.internal.example/legion?sslmode=verify-full\n"
+			if err := os.WriteFile(filepath.Join(daemons, "legion.yaml"), []byte(held), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			path, led := tc.plant(t, claimDir, daemons)
+
+			err := modes.WriteFile(path, modes.File(), "the daemon's own file\n")
+
+			if err == nil || !strings.Contains(err.Error(), "is a symlink") {
+				t.Errorf("WriteFile at %s, which a pane user's symlink leads out of the claim's directory from, = %v, want it refused as a symlink", path, err)
+			}
+			if body, readErr := os.ReadFile(led); readErr != nil || string(body) != held {
+				t.Errorf("%s, where the pane user's symlink leads, is %q (%v) after the write, want it as the daemon left it", led, body, readErr)
+			}
+		})
+	}
+}

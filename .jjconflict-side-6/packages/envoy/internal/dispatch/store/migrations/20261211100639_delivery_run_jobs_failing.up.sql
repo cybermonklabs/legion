@@ -1,0 +1,22 @@
+-- pgmigrate:non-transactional
+-- replaces: 20261211100639_delivery_run_jobs_failing.up.sql sha256:829f2128974d423760edfe0fce014809090b45963b217f2a7f0b82a899cd1a01
+-- The timeline reads the stored job conclusions in cievidence.ClassFail: failure and timed_out.
+-- Keep this predicate aligned with delivery.runJobsFailedForRunsQuery's class-derived literal set
+-- so a generic plan can prove the partial index and read only a run's failing jobs.
+-- Build concurrently so ordinary reads and writes continue. Migration 20261211125128 drops
+-- delivery_run_jobs_failed in the same release: the earlier read's conclusion = 'failure' implies
+-- this wider predicate, so it can use this index without changing its failure-only answers.
+--
+-- The read derives that literal set once from delivery.DeliveryJobConclusions through
+-- cievidence.Conclusion.Class (delivery's jobConclusionLiterals). The read of a run's jobs by name
+-- still uses delivery_run_jobs_named (20261117100023); this index serves the separate read of its
+-- failed jobs, which grows with the runs' failures, not with every job they ran.
+-- TestTheFailedJobsIndexAndReadHaveTheContractsMembershipOnAGenericPlan checks this predicate's
+-- membership against the class table and the read for every stored conclusion, and requires this
+-- index in a forced generic plan.
+-- The build reads the table twice and waits for older transactions; the runner bounds each of its
+-- lock waits by pgmigrate.IndexBuildLockTimeout. A failed build leaves an INVALID index of this
+-- name, which the runner drops with DROP INDEX CONCURRENTLY before it builds the index again on its
+-- next attempt or boot. This non-unique index refuses and rewrites no row.
+create index concurrently if not exists delivery_run_jobs_failing on delivery_run_jobs (repo, run_id)
+    where conclusion in ('failure', 'timed_out');

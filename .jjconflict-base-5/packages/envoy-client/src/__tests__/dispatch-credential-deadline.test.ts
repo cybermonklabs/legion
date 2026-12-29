@@ -1,0 +1,164 @@
+import { afterEach, beforeEach, expect, jest, setSystemTime, spyOn, test } from "bun:test";
+import {
+  RegistrationPendingError,
+  TradeRetryingError,
+  TradeUnansweredError,
+} from "@legion/cipher-client/token-errors";
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { brokerCredential } from "../broker-credential";
+import { DispatchClient } from "../dispatch-http";
+import { brokerStandIns } from "./broker-stand-ins";
+
+const { podEnvironment, servers, stubDispatch } = brokerStandIns("dispatch-credential-deadline");
+
+beforeEach(() => {
+  jest.useFakeTimers();
+});
+
+afterEach(() => {
+  setSystemTime();
+  jest.useRealTimers();
+});
+
+const POD_SESSION = "implementer-g1";
+
+const DEADLINE_MS = 3_000;
+
+const RESERVE_MS = 1_000;
+
+async function stepUntil(what: string, done: () => boolean): Promise<number> {
+  let moved = 0;
+  await turn();
+  await turnsUntil(what, done, {
+    each: () => {
+      jest.advanceTimersByTime(1);
+      moved += 1;
+    },
+  });
+  return moved;
+}
+
+test("inside the renewal window, a broker that hangs leaves a Dispatch call its live token and the time to send it", async () => {
+  let trades = 0;
+  let renewing = false;
+  const broker = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: async () => {
+      trades += 1;
+      if (trades > 1) {
+        renewing = true;
+        return await new Promise<Response>(() => {});
+      }
+      return Response.json({
+        access_token: fixtureSecret("live"),
+        issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+        token_type: "DPoP",
+        expires_in: 200,
+      });
+    },
+  });
+  servers.push(broker);
+  const dispatch = stubDispatch();
+  const credential = brokerCredential(
+    podEnvironment(`http://127.0.0.1:${broker.port}`, dispatch.url),
+    POD_SESSION
+  );
+  const sentAt: number[] = [];
+  const timed = (async (input: string | URL | Request, init?: RequestInit) => {
+    sentAt.push(performance.now());
+    return await fetch(input, init);
+  }) as typeof fetch;
+  const call = () =>
+    new DispatchClient(dispatch.url, credential, timed, { deadlineMs: DEADLINE_MS }).listAllIssues(
+      {}
+    );
+  await call();
+  setSystemTime(new Date(Date.now() + 150_000));
+  const started = performance.now();
+  const second = call();
+  let answered = false;
+  second.then(
+    () => {
+      answered = true;
+    },
+    () => {
+      answered = true;
+    }
+  );
+  await turnsUntil("the renewal the broker holds", () => renewing);
+  jest.advanceTimersByTime(DEADLINE_MS - RESERVE_MS - 1);
+  await turn();
+  expect(sentAt).toHaveLength(1);
+  jest.advanceTimersByTime(1);
+  await turnsUntil(
+    "the call sent at the credential's share of its deadline, 2 s of 3",
+    () => sentAt.length === 2
+  );
+  await turnsUntil("Dispatch's answer to the call", () => answered);
+  await second;
+  expect(sentAt.slice(1).map((at) => at - started)).toEqual([DEADLINE_MS - RESERVE_MS]);
+  expect(trades).toBe(2);
+  const live = dispatch.asked[0]?.authorization;
+  expect(live).toStartWith("DPoP ");
+  expect(dispatch.asked.map((asked) => asked.authorization)).toEqual([live, live]);
+});
+
+test.each([
+  ["a registration still pending", "pending", RegistrationPendingError, "share"],
+  ["a trade the broker never answers", "silent", TradeUnansweredError, "share"],
+  ["a broker that answers 503", "503", TradeRetryingError, "deadline"],
+] as const)(
+  "a write whose credential meets %s ends with the credential's error inside a deadline shorter than its pacing",
+  async (_, mode, failure, endsAt) => {
+    let read = false;
+    const warn = spyOn(console, "warn").mockImplementation((line: unknown) => {
+      if (String(line).includes("trading again")) read = true;
+    });
+    try {
+      const broker = Bun.serve({
+        port: 0,
+        hostname: "127.0.0.1",
+        fetch: async () => {
+          if (mode === "503") return new Response("away", { status: 503 });
+          if (mode === "silent") {
+            read = true;
+            return await new Promise<Response>(() => {});
+          }
+          return Response.json(
+            {
+              error: "invalid_grant",
+              error_description: `pod_session_not_registered: No registration says this pod may write under the session name '${POD_SESSION}'. A pod writes under a session name its deployment registered for it.`,
+            },
+            { status: 400 }
+          );
+        },
+      });
+      servers.push(broker);
+      const dispatch = stubDispatch();
+      const credential = brokerCredential(
+        podEnvironment(`http://127.0.0.1:${broker.port}`, dispatch.url),
+        POD_SESSION
+      );
+      const deadlineMs = 2_500;
+      let settled = false;
+      const error = new DispatchClient(dispatch.url, credential, fetch, { deadlineMs })
+        .comment("DSP-1", { body: "Shipped.", actor: { kind: "session", id: "session-1" } })
+        .then(
+          () => undefined,
+          (caught: unknown) => caught
+        )
+        .finally(() => {
+          settled = true;
+        });
+      await turnsUntil("the credential's first trade read", () => read);
+      const moved = await stepUntil("the write's end", () => settled);
+      expect(moved).toBe(endsAt === "share" ? deadlineMs - RESERVE_MS : deadlineMs);
+      expect(await error).toBeInstanceOf(failure);
+      expect(dispatch.asked).toHaveLength(0);
+    } finally {
+      warn.mockRestore();
+    }
+  }
+);
