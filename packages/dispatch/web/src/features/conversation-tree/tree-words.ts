@@ -26,6 +26,7 @@ export const TREE_WORDS = {
     hasChecks: "A check was added under it meanwhile; nothing was rejected.",
     nowhere: "This row cannot be saved here.",
     refused: "Dispatch refused this.",
+    replyStays: "A reply stays with what it answers.",
     textChanged: "Someone changed these words meanwhile; yours stay here, not saved.",
     undoChanged: "Changed since; not undone.",
     unknown: "Dispatch did not answer; the tree is read again.",

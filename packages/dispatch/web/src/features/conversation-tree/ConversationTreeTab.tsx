@@ -503,13 +503,18 @@ export default function ConversationTreeTab({
         const found = id === null ? null : tree.rows.get(id);
         return found?.kind === "answer" ? found.parent : id;
       };
-      /** The server takes a comment under the issue, a requirement or a check alone: under an ask,
-          a comment or a message it would be a reply, which a move cannot make. */
+      /** The server takes a post under the issue, an ask, a comment, a requirement or a check,
+          answered or not, where it is a place and not a reply; under a message, a constraint or a
+          deleted comment it takes none. Whether the post is itself a reply the server says, and
+          the page shows its words. */
       const takes = (parent: TreeRow | undefined): boolean => {
-        if (!kindsUnder(parent).includes(kind)) return false;
-        if (kind !== "post") return true;
-        const held = parent?.node.kind;
-        return held === undefined || held === "requirement" || held === "check";
+        if (kind !== "post") return kindsUnder(parent).includes(kind);
+        if (parent === undefined) return true;
+        const held = parent.node.kind;
+        if (held !== "ask" && held !== "comment" && held !== "requirement" && held !== "check") {
+          return false;
+        }
+        return parent.state !== "deleted";
       };
       const siblingsOf = (parent: string | null): readonly string[] =>
         parent === null ? tree.roots : (tree.rows.get(parent)?.children ?? []);
@@ -529,7 +534,6 @@ export default function ConversationTreeTab({
         };
       };
       const standing = nodeAbove(row.parent);
-      /** A reply stands where only a reply may be written, so no move of it could be taken back. */
       if (!takes(standing === null ? undefined : tree.rows.get(standing))) {
         return TREE_WORDS.reports.standsNowhere;
       }

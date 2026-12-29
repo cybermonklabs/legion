@@ -20,6 +20,7 @@ import { editRequest, type StoredNode } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
 
 export const REQUIREMENT_HAS_CHECKS = "REQUIREMENT_HAS_CHECKS";
+export const NODE_OPERATION_INPUT = "NODE_OPERATION_INPUT";
 
 export type ActKind = "accept" | "move" | "reject" | "text" | "undo";
 
@@ -238,6 +239,10 @@ export function useNodeActs({
         );
       } else if (code === REQUIREMENT_HAS_CHECKS) {
         note(acted, TREE_WORDS.notes.hasChecks);
+      } else if (press.act === "move" && code === NODE_OPERATION_INPUT) {
+        /** The server refuses to move a reply, which the read does not mark: it says so, and the
+            row keeps its place. */
+        note(acted, TREE_WORDS.notes.replyStays);
       } else if (endedWithoutVerdict(error)) {
         note(acted, TREE_WORDS.notes.unknown);
       } else {

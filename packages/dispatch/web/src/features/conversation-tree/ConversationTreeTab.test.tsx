@@ -758,7 +758,7 @@ test("Shift+Tab takes a requirement out from under the question it stands in, ov
   });
 });
 
-test("a requirement under a question of the issue itself has no way out, and a reply moves nowhere", async () => {
+test("a requirement under a question of the issue itself has no way out, and the reader's own post indents under the question above it", async () => {
   const given = server();
   await withTree(given, async ({ row, user }) => {
     const rule = row(R1);
@@ -773,8 +773,29 @@ test("a requirement under a question of the issue itself has no way out, and a r
     act(() => post.focus());
     await waitFor(() => expect(post.getAttribute("aria-selected")).toBe("true"));
     await user.keyboard("{Tab}");
-    expect(given.sent.length).toBe(before);
-    expect(post.textContent).toContain(TREE_WORDS.reports.standsNowhere);
+    await waitFor(() => expect(given.sent.length).toBeGreaterThan(before));
+    expect(given.sent.at(-1)?.[0]).toMatchObject({
+      node: `dispatch://${KEY}/comment/${IDS.post}`,
+      op: "move",
+      under: `dispatch://${KEY}/ask/${IDS.q2}`,
+    });
+  });
+});
+
+test("a move the server refuses because the row is a reply says so and nothing moves", async () => {
+  const given = server();
+  given.refuse = () =>
+    new ApiError(400, {
+      code: "NODE_OPERATION_INPUT",
+      error: "the comment is a reply, and a reply stands under what it replies to",
+    });
+  await withTree(given, async ({ row, user }) => {
+    const post = row(POST);
+    act(() => post.focus());
+    await waitFor(() => expect(post.getAttribute("aria-selected")).toBe("true"));
+    await user.keyboard("{Tab}");
+    await waitFor(() => expect(post.textContent).toContain(TREE_WORDS.notes.replyStays));
+    expect(row(POST).getAttribute("aria-level")).toBe(post.getAttribute("aria-level"));
   });
 });
 
