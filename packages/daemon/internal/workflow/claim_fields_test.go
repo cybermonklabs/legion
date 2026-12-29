@@ -47,7 +47,7 @@ func TestAHookPromptNamesTheAgentOfItsRolesStep(t *testing.T) {
 				wakeTokenOf(t, issue.Key, tc.agent), record.RunEntry{Entry: 1}, stepClock, tc.ranAs == "")
 			if tc.ranAs != "" {
 				seedRecord(t, pool, func(tx pgx.Tx) error {
-					_, err := tx.Exec(t.Context(), `update step_starts set role = $2 where issue = $1 and task = 'a' and place = 2`, issue.Key, string(tc.ranAs))
+					_, err := tx.Exec(t.Context(), `update step_starts set role = $2 where issue = $1 and task = 'a' and (attempt).place = 2`, issue.Key, string(tc.ranAs))
 					return err
 				})
 			}
