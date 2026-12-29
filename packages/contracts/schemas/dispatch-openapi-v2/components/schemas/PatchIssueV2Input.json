@@ -46,6 +46,9 @@
         "array"
       ]
     },
+    "check_admission": {
+      "type": "boolean"
+    },
     "components": {
       "anyOf": [
         {
@@ -95,6 +98,12 @@
         "null",
         "array"
       ]
+    },
+    "fold_reason": {
+      "type": "string"
+    },
+    "folded_into": {
+      "type": "string"
     },
     "include_children": {
       "type": "boolean"
