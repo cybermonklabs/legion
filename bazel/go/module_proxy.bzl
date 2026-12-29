@@ -33,6 +33,15 @@ name the versions a move map's module_merge can read in its go mod tidy
 in that repository.
 When these sums name no version, the output is an empty proxy tree and no module is downloaded.
 
+The action keeps its scratch in a directory it makes below its own working directory, and points
+TMPDIR into it, so the copy of the srcs and what module-proxy.sh and go write there (a module cache
+of 1.3 to 3.9 GB) are not in the TMPDIR Bazel passes on from the client. Bazel ends a cancelled
+action (SIGINT or SIGTERM to the client, or another action's failure without --keep_going) with
+SIGKILL, which no trap catches, so each cancelled build left such a tree in the client's TMPDIR.
+Bazel removes what stays below the working directory itself: a sandbox's when it reuses the sandbox
+or its server starts again, and an unsandboxed run's at the next build. The EXIT trap removes the
+tree when the action ends of itself.
+
 graph: the Go module cache of //bazel/go:check_go_work_sum. It covers every module of the
 root workspace's build list, the worker image's (worker_drops), and each module's own.
 The action runs `go mod download all` in each. The check links the downloaded archives and
@@ -58,6 +67,8 @@ the main repository's, which bazel/sh/harness.sh copies whole into each harness'
 pinned_go_module_proxy is for a single module. Its repository rule acquires and verifies
 the module files; a sandboxed build action unpacks the archive. Bazel's repository
 contents cache lets a new worker restore that archive without contacting the Go origin.
+The downloader's TMPDIR there is a directory of the repository, which Bazel deletes when it
+interrupts the fetch, for the reason above.
 """
 
 load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
@@ -70,8 +81,10 @@ pinned=$PWD/$3
 downloader=$PWD/$4
 mode=$5
 shift 5
-work=$(mktemp -d "${TMPDIR:-/tmp}/go-module-proxy-srcs.XXXXXX")
+work=$(mktemp -d "$PWD/go-module-proxy.XXXXXX")
 trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
+mkdir "$work/tmp"
+export TMPDIR=$work/tmp
 for pair in "$@"; do
   src=${pair%%=*}
   dest=$work/src/${pair#*=}
@@ -267,6 +280,7 @@ def _pinned_go_module_proxy_impl(rctx):
         pinned = rctx.path(rctx.attr._pinned)
         for src in srcs:
             rctx.file("input/" + src.basename, rctx.read(src), executable = False)
+        rctx.file("tmp/.keep", "", executable = False)
         result = rctx.execute([
             "bash",
             downloader,
@@ -275,10 +289,11 @@ def _pinned_go_module_proxy_impl(rctx):
             rctx.path("input"),
             rctx.path("files"),
             rctx.name,
-        ], environment = environment)
+        ], environment = dict(environment, TMPDIR = str(rctx.path("tmp"))))
         if result.return_code:
             fail("pinned_go_module_proxy %s: %s%s" % (rctx.name, result.stdout, result.stderr))
         rctx.delete("input")
+        rctx.delete("tmp")
     result = rctx.execute(["bash", archiver, rctx.path(".")], environment = environment)
     if result.return_code:
         fail("pinned_go_module_proxy %s: %s%s" % (rctx.name, result.stdout, result.stderr))
