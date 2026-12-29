@@ -918,7 +918,7 @@ func TestEachSendAfterARefusalTakesANewKey(t *testing.T) {
 				if err := json.Unmarshal(saved, &pin); err != nil {
 					t.Fatal(err)
 				}
-				sent := listener.publishes()[0]
+				sent := listener.publishAt(t, 0)
 				if pin.DedupeKey != base || pin.Message != sent.Message || sent.Payload == nil || pin.Payload != *sent.Payload {
 					t.Fatalf("saved publication %+v differs from the uncertain HTTP publication %+v", pin, sent)
 				}
@@ -1076,7 +1076,7 @@ func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := report(t, runner, listener.publishes()[0]); err != nil {
+		if err := report(t, runner, listener.publishAt(t, 0)); err != nil {
 			t.Fatalf("decode and re-hold the legacy HTTP attempt's exception: %v", err)
 		}
 		copied := copyOf(t, runner, source)
@@ -1214,7 +1214,7 @@ func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 				if err := json.Unmarshal(saved, &pin); err != nil || pin.DedupeKey != timed || count != 0 {
 					t.Fatalf("inherited unread delivery saved %s and count %d (%v), want its timed publication and zero refusals", saved, count, err)
 				}
-				firstCopy := listener.publishes()[2]
+				firstCopy := listener.publishAt(t, 2)
 				if pin.Message != firstCopy.Message || firstCopy.Payload == nil || pin.Payload != *firstCopy.Payload {
 					t.Fatalf("inherited unread delivery saved %+v, want complete HTTP publication %+v", pin, firstCopy)
 				}
@@ -1230,7 +1230,7 @@ func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 					copied, string(saved)).Scan(&samePin, &count, &storedAt); err != nil || !samePin || count != 0 || !storedAt.Equal(copyAt) {
 					t.Fatalf("inherited restart retained pin %t, count %d and timestamp %s (%v), want the same pin, zero count and %s", samePin, count, storedAt, err, copyAt)
 				}
-				retry := listener.publishes()[3]
+				retry := listener.publishAt(t, 3)
 				if retry.DedupeKey != pin.DedupeKey || retry.Message != pin.Message || retry.Payload == nil || *retry.Payload != pin.Payload ||
 					!slices.Equal(service.takenKeys(), []string{legacy, timed}) {
 					t.Fatalf("inherited restart sent %+v and delivered %v, want the whole timed publication unchanged with no additional delivery", retry, service.takenKeys())
@@ -1465,7 +1465,7 @@ func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 		if keys := publishedKeys(listener); !slices.Equal(keys, []string{key, key}) || !slices.Equal(service.takenKeys(), []string{key}) {
 			t.Fatalf("HTTP keys %v, deliveries %v; want two sends under %s and one delivery", keys, service.takenKeys(), key)
 		}
-		if err := report(t, runner, listener.publishes()[1]); err != nil {
+		if err := report(t, runner, listener.publishAt(t, 1)); err != nil {
 			t.Fatal(err)
 		}
 		again := copyOf(t, runner, copied)
@@ -1531,7 +1531,7 @@ func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 		if keys := publishedKeys(listener); !slices.Equal(keys, []string{key, key, base + ":r1", last}) {
 			t.Fatalf("legacy refusal HTTP keys %v; want %s, %s, %s:r1, %s", keys, key, key, base, last)
 		}
-		if err := report(t, runner, listener.publishes()[3]); err != nil {
+		if err := report(t, runner, listener.publishAt(t, 3)); err != nil {
 			t.Fatal(err)
 		}
 		again := copyOf(t, runner, copied)
@@ -1546,7 +1546,7 @@ func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 	t.Run("overlapping legacy copies keep independent origin marks", func(t *testing.T) {
 		t.Parallel()
 		listener, service, runner, _, copied, key := legacyCopy(t)
-		secondReport := listener.publishes()[0]
+		secondReport := listener.publishAt(t, 0)
 		var notice record.Notice
 		if err := json.Unmarshal([]byte(*secondReport.Payload), &notice); err != nil {
 			t.Fatal(err)
@@ -1751,7 +1751,7 @@ func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			topic := listener.publishes()[0].Topic
+			topic := listener.publishAt(t, 0).Topic
 			if _, err := listener.publisher.Publish(ctx, topic, first.Message, json.RawMessage(first.Payload), first.DedupeKey); err != nil {
 				t.Fatal(err)
 			}
@@ -1792,7 +1792,7 @@ func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 		t.Run("a legacy copy's enqueue transaction, origin mark fails "+strconv.FormatBool(failMark), func(t *testing.T) {
 			t.Parallel()
 			listener, _, runner, _, copied, _ := legacyCopy(t)
-			published := listener.publishes()[0]
+			published := listener.publishAt(t, 0)
 			var notice record.Notice
 			if err := json.Unmarshal([]byte(*published.Payload), &notice); err != nil {
 				t.Fatal(err)
@@ -1861,7 +1861,7 @@ func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 				service.holderTakes()
 				runRowAt(t, runner, id, 5*time.Minute)
 				service.forwardFailed(taken)
-				if err := report(t, runner, listener.publishes()[1]); err != nil {
+				if err := report(t, runner, listener.publishAt(t, 1)); err != nil {
 					t.Fatalf("re-hold the report of the forward under %s: %v", taken, err)
 				}
 			}
@@ -1875,7 +1875,7 @@ func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 				t.Fatalf("publishes under %v; want %s, %s, the copy under %s, then %s after the copy's refusal", keys, first, taken, taken, next)
 			}
 			service.forwardFailed(next)
-			if err := report(t, runner, listener.publishes()[3]); err != nil {
+			if err := report(t, runner, listener.publishAt(t, 3)); err != nil {
 				t.Fatalf("re-hold the report of the copy's forward under %s: %v", next, err)
 			}
 			again := copyOf(t, runner, copied)
@@ -1895,7 +1895,7 @@ func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 		service.holderTakes()
 		runRowAt(t, runner, id, 5*time.Minute)
 		service.forwardFailed(first)
-		if err := report(t, runner, listener.publishes()[1]); err != nil {
+		if err := report(t, runner, listener.publishAt(t, 1)); err != nil {
 			t.Fatalf("re-hold the report of the forward under %s: %v", first, err)
 		}
 		runRowAt(t, runner, copyOf(t, runner, id), 5*time.Minute)
