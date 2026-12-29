@@ -3,7 +3,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { readJudgeInstructions } from "../../../skills/owner-proxy/scripts/lib/judge-instructions.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import {
   readLedgerLocation,
@@ -197,6 +199,9 @@ test("a saved judge resumes its first verdict in the active ledger after cutover
     };
     const first = { verdict: "hold", hold_reason: "credential", evidence: [] };
     const hash = createHash("sha256").update(JSON.stringify(first)).digest("hex");
+    const instructionsRevision = (
+      await readJudgeInstructions(loadConfig(rig.path), work.project, await rig.source.readDays())
+    ).revision;
     const claim = await rig.source.append(
       newEntry({
         ...work,
@@ -210,6 +215,7 @@ test("a saved judge resumes its first verdict in the active ledger after cutover
         verdict_before: first,
         verdict_before_at: at,
         verdict_before_hash: hash,
+        instructions_revision: instructionsRevision,
         initial_reads: "fixture",
       })
     );
@@ -260,7 +266,13 @@ test("a saved judge resumes its first verdict in the active ledger after cutover
       (await rig.target.readDays()).filter(({ judge_session }) => judge_session === judge)
     ).toMatchObject([
       { id: claim.id, type: "verdict_before" },
-      { type: "verdict", verdict: "hold", verdict_before: first, verdict_before_hash: hash },
+      {
+        type: "verdict",
+        verdict: "hold",
+        verdict_before: first,
+        verdict_before_hash: hash,
+        instructions_revision: instructionsRevision,
+      },
     ]);
   } finally {
     rmSync(rig.dir, { recursive: true, force: true });
