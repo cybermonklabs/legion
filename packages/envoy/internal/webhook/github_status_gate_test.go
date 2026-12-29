@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
 )
 
 const webhookApp = "901"
@@ -59,7 +60,7 @@ func TestAStatusIsRecordedOnlyFromTheWebhookOfTheListenersApp(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			logged := captureLog(t)
-			recorder, publisher := &mockRecorder{statusRecords: 1}, &mockPublisher{}
+			recorder, publisher := &mockRecorder{statusRecords: []cistore.HeldRecord{{Decision: cistore.DecisionNew, Changed: true}}}, &mockPublisher{}
 			handler := GitHubHandler("s", "@legion", "", publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithStatusApp(row.app))
 			response, lines := postStatus(t, handler, logged, body, row.headers)
 			if response.Code != http.StatusOK || response.Body.String() != "ok" {
@@ -116,7 +117,7 @@ func TestAStatusTheStoreCannotWriteIsAnsweredByItsError(t *testing.T) {
 	t.Run("a record past its bounds", func(t *testing.T) {
 		logged := captureLog(t)
 		refused := fmt.Errorf("publish: %w: a record would be past its bound", bus.ErrTooLarge)
-		recorder := &mockRecorder{statusRecords: 1, statusErr: refused}
+		recorder := &mockRecorder{statusRecords: []cistore.HeldRecord{{Decision: cistore.DecisionNew, Changed: true}}, statusErr: refused}
 		handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithStatusApp(webhookApp))
 		response, lines := postStatus(t, handler, logged, body, appDelivery(webhookApp))
 		if failures := linesStarting(lines, "github ci status record "); response.Code != http.StatusOK || len(failures) != 1 {

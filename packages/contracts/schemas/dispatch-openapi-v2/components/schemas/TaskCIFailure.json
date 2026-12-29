@@ -1,0 +1,51 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "check": {
+      "type": "string"
+    },
+    "fix": {
+      "type": "string"
+    },
+    "head": {
+      "type": "string"
+    },
+    "job_name": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "log_url": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "repository": {
+      "type": "string"
+    },
+    "round": {
+      "type": "string"
+    },
+    "serial": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "source": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "source",
+    "fix",
+    "round",
+    "repository",
+    "head",
+    "check",
+    "serial",
+    "log_url",
+    "job_name"
+  ],
+  "type": "object"
+}
