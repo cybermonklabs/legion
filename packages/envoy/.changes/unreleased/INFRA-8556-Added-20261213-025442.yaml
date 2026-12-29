@@ -21,9 +21,10 @@ body: |-
   Their wait for older transactions of the Dispatch login leaves out maintenance backends,
   VACUUM, CREATE INDEX CONCURRENTLY and REINDEX CONCURRENTLY, including their parallel workers. A
   background sweep (store.SweepStaleMeaningVectorCopies, progress in meaning_vectors_stale_sweep,
-  migration 20261222230009) deletes the copies an earlier release left unreadable, 2,000 copies a
-  batch and 10 batches a maintenance pass, each batch a transaction of its own; one statement over
-  the table took 15.3 s on 350,809 copies with nothing to delete, about 290 s at production's 6.6M.
+  migration 20261222230009) deletes the copies an earlier release left unreadable, in batches of
+  whole owners that together hold at least 2,000 copies while owners are left, 10 batches a
+  maintenance pass, each batch a transaction of its own; one statement over the table took 15.3 s
+  on 350,809 copies with nothing to delete, about 290 s at production's 6.6M.
 
   Each arm reaches each project per kind. A project whose partition holds at most 10,000 copies of
   the kind is read exactly, every copy by its full vector's distance (10,000 copies took 42.9 ms at
