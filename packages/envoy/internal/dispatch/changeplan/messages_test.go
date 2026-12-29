@@ -727,3 +727,85 @@ func TestAMessageWithNoIssueIsLeftOutAloneForARestrictedMember(t *testing.T) {
 		}
 	}
 }
+
+// Words the request directs at somebody are never dropped in silence: when the message question
+// says no but the request still tells somebody something, the bar looks for the agent all the same,
+// and says when it finds none.
+func TestWordsForSomebodyAreNeverDroppedInSilence(t *testing.T) {
+	t.Parallel()
+	reviewer := Agent{ID: "session-review-12", Title: "Reviewer of DEMO-12", Role: "reviewer", Issues: []string{"DEMO-12"}}
+	bodies := `{"items":[{"id":"comment:DEMO-12","body":"The export is frozen."},{"id":"send:session-review-12","body":"Please stop reviewing this for now."}]}`
+	for name, tc := range map[string]struct {
+		agents map[string][]Agent
+		told   float64
+		yes    []string
+		want   []string
+		line   string
+	}{
+		"the message question says no, the told question yes": {map[string][]Agent{"DEMO-12": {reviewer}}, 1,
+			[]string{"pick:comment:DEMO-12", "pick:send:session-review-12", "on:send:session-review-12:DEMO-12"},
+			[]string{`dispatch_comment {"body":"The export is frozen.","issue":"DEMO-12"}`,
+				`dispatch_send_to_agent {"body":"Please stop reviewing this for now.","delivery":"aside","issue":"DEMO-12","session":"session-review-12"}`}, ""},
+		"no agent for those words": {nil, 1, []string{"pick:comment:DEMO-12"},
+			[]string{`dispatch_comment {"body":"The export is frozen.","issue":"DEMO-12"}`}, "Left out: I found no agent to message"},
+		"nobody is told": {map[string][]Agent{"DEMO-12": {reviewer}}, 0.1, []string{"pick:comment:DEMO-12"},
+			[]string{`dispatch_comment {"body":"The export is frozen.","issue":"DEMO-12"}`}, ""},
+	} {
+		var notes []string
+		source := scripted{issues: board(demo("DEMO-12", nil)), agents: tc.agents, notes: &notes, bodies: bodies,
+			yes:     yesTo(append([]string{"op:comment", "only:comment"}, tc.yes...)...),
+			scores:  map[string]float64{"told": tc.told},
+			choices: map[string]string{"val:send:session-review-12:delivery": "aside"}}
+		if got := calls(t, source, Request{Words: "comment on DEMO-12 that the export is frozen and tell its reviewer to stop", Project: "DEMO"}); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: plan = %q; want %q", name, got, tc.want)
+		}
+		if tc.line != "" && !slices.Contains(notes, tc.line) {
+			t.Errorf("%s: notes = %q; want the line %q", name, notes, tc.line)
+		}
+		if tc.line == "" && noted(notes, "Left out: I found no agent") {
+			t.Errorf("%s: notes = %q; want no line about a missing agent", name, notes)
+		}
+	}
+}
+
+// A comment or message whose words the request does not hold, because somebody would have to look
+// them up first, is left out with a line that says so, or asked about when it is all that was
+// asked for. The bar never turns the request into a question to the agent and never invents the
+// facts.
+func TestWordsThatMustBeLookedUpAreLeftOutWithALine(t *testing.T) {
+	t.Parallel()
+	triage := Agent{ID: "session-triage-01", Title: "Triage agent", Role: "triage", State: "live"}
+	message := `dispatch_send_to_agent {"body":"These are in triage.","delivery":"aside","session":"session-triage-01"}`
+	for name, tc := range map[string]struct {
+		lookup  float64
+		changes bool
+		want    []string
+		line    string
+	}{
+		"a message that must be looked up, on its own": {1, false,
+			[]string{"I would have to look that up first, and I cannot look things up yet. What should the message to Triage agent say?"}, ""},
+		"an unsure judgment": {0.4, false,
+			[]string{"I would have to look that up first, and I cannot look things up yet. What should the message to Triage agent say?"}, ""},
+		"beside another change": {1, true, []string{`dispatch_issue_update {"issue":"DEMO-6","priority":1}`},
+			"Left out: the message to Triage agent, since I would have to look up what it says first; ask me that, then I can post it"},
+		"words the request holds": {0.1, false, []string{message}, ""},
+	} {
+		var notes []string
+		yes := []string{"op:send", "pick:send:session-triage-01"}
+		words := "tell the triage agent which DEMO issues are still in triage"
+		choices := map[string]string{"val:send:session-triage-01:delivery": "aside"}
+		if tc.changes {
+			yes = append(yes, "op:priority", "only:priority")
+			words, choices["priority:DEMO-6"] = "make DEMO-6 P1 and "+words, "1"
+		}
+		source := scripted{issues: board(demo("DEMO-6", nil)), agents: map[string][]Agent{"": {triage}}, notes: &notes,
+			yes: yesTo(yes...), choices: choices, scores: map[string]float64{"lookup:send:session-triage-01": tc.lookup},
+			bodies: `{"items":[{"id":"send:session-triage-01","body":"These are in triage."}]}`}
+		if got := changes(t, source, Request{Words: words, Project: "DEMO"}); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: plan = %q; want %q", name, got, tc.want)
+		}
+		if tc.line != "" && !slices.Contains(notes, tc.line) {
+			t.Errorf("%s: notes = %q; want the line %q", name, notes, tc.line)
+		}
+	}
+}

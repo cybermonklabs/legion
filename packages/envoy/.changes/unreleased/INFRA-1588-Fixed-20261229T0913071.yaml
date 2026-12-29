@@ -1,0 +1,5 @@
+kind: Fixed
+body: "The command bar says when a request needs something it must look up first, instead of inventing the words: it leaves that part out with a line, and asks the person when there is nothing else to plan."
+time: 2026-12-29T09:13:07Z
+custom:
+  Issue: INFRA-1588

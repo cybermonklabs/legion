@@ -93,6 +93,7 @@ func (p *planner) intent() (intent, error) {
 		questions["op:"+action.id] = noul("%s", action.question)
 	}
 	questions["comment_described"] = noul("Does `request` ask to comment on existing issues that it describes by label, status, priority, assignee, kind or subject and not by key, such as every open bug or the login issues?")
+	questions["told"] = noul("Does `request` ask that somebody be told, asked or reminded of something, apart from any comment it asks to post: an agent, a person, or somebody named by a role, such as its reviewer, the planner or the triage agent? Answer no when every word of the request goes onto an issue as a comment for everyone who reads it, or only into a field.")
 	for _, key := range p.unknown {
 		questions["key:"+key] = noul("Does `request` use `%s` as the key of an issue that it asks about, and not as the name of a standard, a product, a version or another thing?", key)
 	}
@@ -129,6 +130,12 @@ func (p *planner) intent() (intent, error) {
 		if found.yes("op:" + action.id) {
 			asked.actions[action.id] = true
 		}
+	}
+	// Words meant for somebody are never dropped in silence. When the request tells somebody
+	// something, the bar looks for the agent even where the message question said no: it then
+	// plans the message, or says that it found no agent for those words.
+	if !asked.actions["send"] && found["told"].Noul > perhaps {
+		asked.actions["send"] = true
 	}
 	if len(asked.actions) != 0 {
 		if err := p.contrast(asked); err != nil {
@@ -482,7 +489,7 @@ func (p *planner) draft() error {
 	if len(p.created) == 0 {
 		return ask("What should the title of the new issue be?")
 	}
-	return p.source.Note(p.ctx, "Wrote "+counted(len(p.created), "title"))
+	return p.source.Note(p.ctx, "Planned "+counted(len(p.created), "title"))
 }
 
 func (p *planner) readTexts() error {

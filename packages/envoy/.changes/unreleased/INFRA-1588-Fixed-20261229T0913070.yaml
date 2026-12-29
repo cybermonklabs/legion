@@ -1,0 +1,5 @@
+kind: Fixed
+body: "The command bar no longer drops words that a request directs at a person or an agent: when the request tells somebody something, the plan holds a message row, or a line that says why it holds none."
+time: 2026-12-29T09:13:07Z
+custom:
+  Issue: INFRA-1588
