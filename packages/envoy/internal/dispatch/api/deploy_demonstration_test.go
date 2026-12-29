@@ -180,13 +180,14 @@ func TestTheIsolatedDemonstrationOfTheCandidate(t *testing.T) {
 			body := demoReceiptBody(demoBuildB, "render-b2", zero.Add(4*time.Second), "103", "2")
 			answers := make([]receiptDeploy, 2)
 			codes := make([]int, 2)
+			servers := []*receiptRig{rig, rig.secondServer()}
 			var wait sync.WaitGroup
 			release := holdDeployProgram(t, rig.database.Pool, receiptRepo, receiptProgram)
-			for i := range codes {
+			for i, server := range servers {
 				wait.Add(1)
 				go func() {
 					defer wait.Done()
-					response := rig.serve(rig.caller.presenting(t, http.MethodPost, "/api/"+version+"/deploys", receiptSession, body))
+					response := server.serve(server.caller.presenting(t, http.MethodPost, "/api/"+version+"/deploys", receiptSession, body))
 					codes[i] = response.Code
 					if response.Code != http.StatusCreated && response.Code != http.StatusOK {
 						return

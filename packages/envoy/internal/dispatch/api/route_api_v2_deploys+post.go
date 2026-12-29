@@ -38,8 +38,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"repository, deployed_at is required and is the Apply's completion, and no generation is taken (400 " +
 			"DEPLOY_RECEIPT_INVALID). The durable key, the receipt with this repo and program, holds one row for " +
 			"ever: the same key with the same facts answers 200 the stored row, and with other facts 409 " +
-			"DEPLOY_RECEIPT_CONFLICT. An Apply completed later than the program's current one becomes current; an " +
-			"earlier or equal one is stored as history alone. order_outcome says which: current, superseded, " +
+			"DEPLOY_RECEIPT_CONFLICT. An Apply completed strictly after the program's current one, at the " +
+			"microsecond Dispatch stores, becomes current; an earlier one, and one in the same stored microsecond, " +
+			"is stored as history alone. order_outcome says which: current, superseded, " +
 			"same_clock, or order_unresolved where no proved completion orders the two. adopts names one existing " +
 			"row of this repository and program, with no receipt, this Apply's commit, deployed_at and url, this " +
 			"caller as its writer and no generation, image_digest or config_fingerprint: the receipt claims that row " +

@@ -8,9 +8,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
@@ -51,12 +54,15 @@ type receiptRig struct {
 	t      *testing.T
 }
 
+func receiptRecorderPolicy() string {
+	return receiptService + "=" + receiptSession + "=" + receiptRepo + "=" + receiptProgram + " " +
+		receiptService + "=" + receiptSession + "=" + receiptRepo + "=" + receiptOther
+}
+
 func newReceiptRig(t *testing.T, switched bool) *receiptRig {
 	t.Helper()
-	policy := receiptService + "=" + receiptSession + "=" + receiptRepo + "=" + receiptProgram + " " +
-		receiptService + "=" + receiptSession + "=" + receiptRepo + "=" + receiptOther
 	rig := newBrokerTokenRigOn(t, testServerOptions{deploysTestOptions: deploysTestOptions{
-		deployRecorderRows:   mustDeployRecorderRows(t, policy),
+		deployRecorderRows:   mustDeployRecorderRows(t, receiptRecorderPolicy()),
 		deployRecorderOrigin: receiptOrigin,
 	}})
 	caller := newBrokerCaller(t)
@@ -77,6 +83,23 @@ func newReceiptRig(t *testing.T, switched bool) *receiptRig {
 		}
 	}
 	return &receiptRig{brokerTokenRig: rig, caller: caller, t: t}
+}
+
+func (r *receiptRig) secondServer() *receiptRig {
+	r.t.Helper()
+	peer := newBrokerTokenRigOn(r.t, testServerOptions{
+		store: storetest.Reopened(r.t, r.database, func(*pgxpool.Config) {}),
+		deploysTestOptions: deploysTestOptions{
+			deployRecorderRows:   mustDeployRecorderRows(r.t, receiptRecorderPolicy()),
+			deployRecorderOrigin: receiptOrigin,
+		}})
+	answer := deploysOnlyToken(r.caller.jkt)
+	answer.Service, answer.Session = receiptService, receiptSession
+	peer.broker.Says(receiptSession, answer)
+	if peer.database.Pool == r.database.Pool {
+		r.t.Fatal("the second server shares the first server's pool, so the two posts are one client")
+	}
+	return &receiptRig{brokerTokenRig: peer, caller: r.caller, t: r.t}
 }
 
 func holdDeployProgram(t *testing.T, pool *store.Pool, repo, program string) func() {
@@ -232,14 +255,15 @@ func TestOneApplyKeepsOneDeployRowThroughEveryRetry(t *testing.T) {
 			}
 
 			race := receiptBody(receiptProgram, afterMergeC1, "apply-at-once", applied.Add(30*time.Minute))
-			codes := make([]int, 2)
+			servers := []*receiptRig{rig, rig.secondServer()}
+			codes := make([]int, len(servers))
 			var wait sync.WaitGroup
 			release := holdDeployProgram(t, rig.database.Pool, receiptRepo, receiptProgram)
-			for i := range codes {
+			for i, server := range servers {
 				wait.Add(1)
 				go func() {
 					defer wait.Done()
-					codes[i] = rig.serve(rig.caller.presenting(t, http.MethodPost, "/api/"+version+"/deploys", receiptSession, race)).Code
+					codes[i] = server.serve(server.caller.presenting(t, http.MethodPost, "/api/"+version+"/deploys", receiptSession, race)).Code
 				}()
 			}
 			awaitWaitingWriters(t, rig.database.Pool, 2)

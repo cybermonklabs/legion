@@ -31,26 +31,34 @@ var routePostV1Deploys = declareRoute(routeDecl{
 		"proved account and the token ID, name and scopes in act. A credential that proves a nonempty session " +
 		"keeps that session as the writer. This field records audit attribution and does not grant person " +
 		"scope.\n\n" +
-		"A new deploy gives 201 {deploy}. A deploy with no generation keeps the rule of the senders deployed " +
-		"before generations: a repeat of the current commit gives 200 {deploy} with the unchanged row, and a " +
-		"different build older than the current deploy gives 409 DEPLOY_NOT_NEWEST. A deploy with a generation " +
-		"is keyed by its repository, program and generation: the same generation again gives 200 with the stored " +
-		"row, a generation below the program's newest gives 409 DEPLOY_NOT_NEWEST, a new generation whose time " +
-		"precedes the program's current deploy gives 409 DEPLOY_NOT_NEWEST too, and any other generation records a " +
-		"new deploy whatever its commit, so a roll of the same build with a new config opens a new observation " +
-		"window. The record takes the advisory lock of its repository and program and no issue-owner lock.\n\n" +
+		"A new deploy gives 201 {deploy}. A deploy with no generation and no apply_receipt keeps the rule of the " +
+		"senders deployed before generations: a repeat of the current commit gives 200 {deploy} with the unchanged " +
+		"row, and a different build older than the current deploy gives 409 DEPLOY_NOT_NEWEST. A deploy with a " +
+		"generation is keyed by its repository, program and generation: the same generation again gives 200 with " +
+		"the stored row, a generation below the program's newest gives 409 DEPLOY_NOT_NEWEST, a new generation whose " +
+		"time precedes the program's current deploy gives 409 DEPLOY_NOT_NEWEST too, and any other generation " +
+		"records a new deploy whatever its commit, so a roll of the same build with a new config opens a new " +
+		"observation window. The record takes the advisory lock of its repository and program and no issue-owner " +
+		"lock.\n\n" +
 		"apply_receipt records the Apply a verifier proved: origin_repository_id, run_id and run_attempt of the " +
 		"workflow run, each a positive decimal number as a string, record_key, 1 to 64 lowercase letters, digits " +
 		"or hyphens, and archive_digest, sha256: and 64 lowercase hexadecimal characters. With it, this " +
 		"repository and program's configured recorder is the only writer (403 DEPLOY_RECEIPT_FORBIDDEN), " +
-		"deployed_at is required and is the Apply's completion, and no generation is taken (400 " +
-		"DEPLOY_RECEIPT_INVALID). The same receipt with the same facts answers 200 the stored row, and with " +
-		"other facts 409 DEPLOY_RECEIPT_CONFLICT. Before the deployment admits receipts, a post carrying " +
-		"apply_receipt is 409 DEPLOY_RECEIPTS_NOT_ADMITTED.\n\n" +
+		"origin_repository_id must be the deployment's configured origin repository, deployed_at is required and " +
+		"is the Apply's completion, and no generation is taken (400 DEPLOY_RECEIPT_INVALID). The durable key, the " +
+		"receipt with this repo and program, holds one row for ever: the same key with the same facts answers 200 " +
+		"the stored row, and with other facts 409 DEPLOY_RECEIPT_CONFLICT. Any other receipt stores its own row " +
+		"and answers 201, the same commit again and an Apply older than the current build included; neither " +
+		"rule of the senders before receipts applies to it. adopts, optional, names one existing row of this " +
+		"repository and program, with no receipt, this Apply's commit, deployed_at and url, this caller as its " +
+		"writer and no generation, image_digest or config_fingerprint: the receipt claims that row instead of " +
+		"writing a second, answers 200 already_stored, and neither promotes nor demotes the current build. Before " +
+		"the deployment admits receipts, a post carrying apply_receipt is 409 DEPLOY_RECEIPTS_NOT_ADMITTED.\n\n" +
 		"Once the pair holds a receipt, 201 says the row is stored, not that it is current. order_outcome on the " +
-		"answered deploy says which: current where the Apply completed after the current build's, superseded " +
-		"where it completed earlier, same_clock where the two completed in the same microsecond, and " +
-		"order_unresolved where no proved completion orders the two. Only current moves the current build.\n\n" +
+		"answered deploy says which: current where the Apply completed strictly after the current build's at the " +
+		"microsecond Dispatch stores, superseded where it completed earlier, same_clock where the two completed " +
+		"in the same stored microsecond, and order_unresolved where no proved completion orders the two. Only " +
+		"current moves the current build.\n\n" +
 		"The delivery timeline records program delivery after the configured production job succeeds, from the " +
 		"intake and the reconcile, under that same lock. The workflow run's conclusion alone does not establish job " +
 		"success.\n\n" +
@@ -58,8 +66,9 @@ var routePostV1Deploys = declareRoute(routeDecl{
 		"appends one deploy.written in the same transaction on each project that names the deploy's repository " +
 		"as its default or as one of its issues' own, under those projects' owner locks. Its payload is the row as " +
 		"written, the deploy this route answers, and it notifies nobody. A repeat appends none.\n\n" +
-		"Every new deploy this route records owes one deploy.recorded event per affected open issue, a config-only " +
-		"roll at a new generation included. A deploy the delivery timeline records owes them when its commit is " +
+		"Every new deploy this route records that becomes its program's current deploy owes one deploy.recorded " +
+		"event per affected open issue, a config-only roll at a new generation included; a stored row that does " +
+		"not become current owes none. A deploy the delivery timeline records owes them when its commit is " +
 		"not its program's current deploy's, except in the repository's first such pass, which records every " +
 		"earlier deploy run at once (delivery.RecordProductionDeploys). " +
 		fmt.Sprintf("The deploy fan-out worker appends them after the record commits, in batches of %d issues, each "+
