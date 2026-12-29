@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "verification": "verification-102.md, cb-index-swap, for part 1",
+  "tests": {
+    "store": {
+      "TestTheWordIndexTakesItsNewDefinitionUnderItsOwnName": {
+        "parts": "cb-index-swap (1), (3)",
+        "subtests": ["from_gin_(search)", "production's_indexes,_bm25_under_text_config=english", "a_new_index_built_and_never_swapped", "a_new_index_left_not_valid"]
+      }
+    }
+  },
+  "controls": [
+    {"id": "index-a", "part": "cb-index-swap (1), control (a)", "package": "store", "patch": "index-a.patch", "test": "TestTheWordIndexTakesItsNewDefinitionUnderItsOwnName", "assertion": "search_index_swap_test[.]go:[0-9]+: .*MissingSearchIndexes answered [01]+; want none missing"},
+    {"id": "index-b", "part": "cb-index-swap (1), control (b)", "package": "store", "patch": "index-b.patch", "test": "TestTheWordIndexTakesItsNewDefinitionUnderItsOwnName", "assertion": "search_index_swap_test[.]go:[0-9]+: after the build over gin [(]search[)]: SearchIndexesReady answered false, want true"},
+    {"id": "index-d", "part": "cb-index-swap (3), control (d)", "package": "store", "patch": "index-d.patch", "test": "TestTheWordIndexTakesItsNewDefinitionUnderItsOwnName", "assertion": "search_index_swap_test[.]go:[0-9]+: the build that finds the temporary index valid returned .*Outcome:built.*want one index with outcome .swap_finished."}
+  ]
+}

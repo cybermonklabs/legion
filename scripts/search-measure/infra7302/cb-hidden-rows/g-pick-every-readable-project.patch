@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/dispatch/api/related_terms.go
++++ b/packages/envoy/internal/dispatch/api/related_terms.go
+@@ -443,7 +443,7 @@
+ var relatedTermSetSQL = `
+ with kept as materialized (
+   select not coalesce(p.listed, false) as answers,
+-         coalesce(p.items, 0) as items
++         (select coalesce(sum(every.items), 0)::int from search_word_projects every) as items
+     from (select $2::text as key) k left join search_word_projects p on p.project_key = k.key
+ ),
+ held (kind, id) as (
+@@ -470,7 +470,7 @@
+    where s.project_key = $2 and ` + relatedTermRowOwn + `
+ ),
+ changed (lexeme, delta) as (
+-  select w.word, w.items from search_word_counts w where w.project_key = $2 and w.word = any($1::text[])
++  select w.word, w.items from search_word_counts w where w.word = any($1::text[])
+   union all
+   select u.lexeme, -1 from owned r cross join lateral unnest(r.held) u (lexeme)
+ )
