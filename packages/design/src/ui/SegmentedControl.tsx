@@ -40,7 +40,7 @@ export function SegmentedControl<Value extends string>({
     <fieldset
       {...props}
       aria-label={label}
-      className="inline-flex shrink-0 items-stretch rounded-lg bg-surface-hover"
+      className="isolate inline-flex shrink-0 items-stretch rounded-lg bg-surface-hover"
     >
       {parts.map((part) => {
         const chosen = part.value === value;
@@ -53,7 +53,7 @@ export function SegmentedControl<Value extends string>({
           <button
             aria-label={name}
             aria-pressed={chosen}
-            className={`${TARGET} inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-lg text-sm whitespace-nowrap ${BAR_FACE[size]} ${chosen ? CHOSEN : UNCHOSEN}`}
+            className={`${TARGET} inline-flex shrink-0 cursor-pointer focus-visible:z-1 items-center gap-2 rounded-lg text-sm whitespace-nowrap ${BAR_FACE[size]} ${chosen ? CHOSEN : UNCHOSEN}`}
             data-design-focus=""
             key={part.value}
             onClick={() => onChange(part.value)}

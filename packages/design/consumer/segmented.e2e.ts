@@ -37,6 +37,40 @@ test("a part shows the shared focus outline and is chosen by keyboard", async ({
   await expect(page.getByRole("status")).toHaveText("Chosen: board, all");
 });
 
+for (const scheme of SCHEMES) {
+  test(`the outline of a focused part is drawn whole beside the chosen part in ${scheme}`, async ({
+    page,
+  }) => {
+    await open(page, 1440, scheme);
+    const group = page.getByRole("group", { exact: true, name: "Section, compact" });
+    await group.getByRole("button", { name: /^Blocked on you/ }).press("Enter");
+    await page.keyboard.press("Shift+Tab");
+    const all = group.getByRole("button", { name: "All" });
+    await expect(all).toBeFocused();
+    const box = await all.boundingBox();
+    if (box === null) throw new Error("the part is not drawn");
+    const clip = { height: 4, width: box.width + 8, x: box.x - 4, y: box.y + box.height / 2 - 2 };
+    const png = await page.screenshot({ animations: "disabled", clip, scale: "css" });
+    const colours = await page.evaluate(async (data) => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${data}`;
+      await image.decode();
+      const canvas = document.createElement("canvas");
+      const context = canvas.getContext("2d");
+      if (context === null) throw new Error("no canvas to read the screenshot");
+      canvas.width = image.width;
+      canvas.height = image.height;
+      context.drawImage(image, 0, 0);
+      return Array.from({ length: image.width }, (_, x) =>
+        [...context.getImageData(x, 2, 1, 1).data].join(" ")
+      );
+    }, png.toString("base64"));
+    const outline = colours[1];
+    expect(colours.slice(4, -8), "UNKNOWN: no outline in the screenshot").not.toContain(outline);
+    expect(colours.slice(-5)).toContain(outline);
+  });
+}
+
 test.describe("with a touch screen", () => {
   test.use({ hasTouch: true });
 
