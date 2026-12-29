@@ -1,7 +1,7 @@
+import { PreviewCard } from "@legion/design/ui";
 import { rangeBoxOutsideFolds } from "@legion/proof-editor/fold-anchor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
@@ -9,10 +9,9 @@ import type { Definition } from "../../api/types";
 import { boxInSight } from "../../components/focus-place";
 import { useTooltips } from "../../components/tooltips";
 import { type ModelAidPress, useModelAidMark } from "../../lib/model-aid-mark";
-import { pageHairBg, pageHairBorder, pagePaperBg } from "../../theme/classes";
+import { pageHairBg, pageHairBorder } from "../../theme/classes";
 import {
   borderDefault,
-  card,
   linkHoverText,
   linkText,
   liveDotBg,
@@ -49,7 +48,7 @@ function pressOf(running: RunningDefine): ModelAidPress {
 
 const ON_PAGE = {
   agentRule: pageHairBorder,
-  frame: `${pageHairBorder} ${pagePaperBg}`,
+  frame: pageHairBorder,
   link: `${pageInkText} underline max-w-full [overflow-wrap:anywhere]`,
   prose: `${pageMutedText} max-w-full [overflow-wrap:anywhere]`,
   quiet: pageQuietText,
@@ -246,9 +245,7 @@ export function DefinePopover({
 
   const [scrolled, setScrolled] = useState<{ box: DOMRect; press: DOMRect } | null>(null);
   const at = scrolled?.press === rect ? scrolled.box : rect;
-  const [position, setPosition] = useState({ left: rect.left, top: rect.bottom + GAP });
-  useLayoutEffect(() => {
-    const height = panelRef.current?.offsetHeight ?? 0;
+  const anchor = useMemo(() => {
     const width = Math.min(WIDTH, window.innerWidth - 32);
     const low = Math.max(16, column.left);
     const high = Math.min(window.innerWidth - 16, column.right) - width;
@@ -258,15 +255,9 @@ export function DefinePopover({
         : at.left - low < SNAP
           ? low
           : Math.min(at.left, high);
-    const below = at.bottom + GAP;
-    const top =
-      below + height > window.innerHeight - 8 && at.top - GAP - height >= 8
-        ? at.top - GAP - height
-        : below;
-    setPosition((current) =>
-      current.left === left && current.top === top ? current : { left, top }
-    );
-  });
+    const words = new DOMRect(left, at.top, width, at.height);
+    return { getBoundingClientRect: () => words };
+  }, [at, column.left, column.right]);
 
   const close = useRef(onClose);
   close.current = onClose;
@@ -321,18 +312,16 @@ export function DefinePopover({
         : "words"
   );
   const defining = `Defining “${words}”…`;
-  return createPortal(
-    <div
+  return (
+    <PreviewCard
       aria-label={`What “${words}” means`}
-      className={`fixed z-50 rounded-xl border p-3 shadow-lg ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.frame}`}
+      anchor={anchor}
+      className={`w-(--anchor-width) p-3 ${tooltips ? "" : ON_PAGE.frame}`}
       data-define-popover=""
+      data-palette={tooltips ? undefined : "page"}
       ref={panelRef}
       role="dialog"
-      style={{
-        left: position.left,
-        top: position.top,
-        width: Math.min(WIDTH, window.innerWidth - 32),
-      }}
+      sideOffset={GAP}
     >
       {definition === undefined ? (
         failure !== undefined ? (
@@ -413,7 +402,6 @@ export function DefinePopover({
           )}
         </div>
       )}
-    </div>,
-    document.body
+    </PreviewCard>
   );
 }
