@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { decideDelivery, type HandledIdentity, type PersonIdentity } from "./identity";
+import {
+  decideDelivery,
+  digestOfWords,
+  type HandledIdentity,
+  type PersonIdentity,
+} from "./identity";
 import {
   computeLegacyTakeover,
   decideCommand,
@@ -25,7 +30,7 @@ describe("legacy takeover computation", () => {
       sessionMail: true,
       eventId: "printed-a",
       sender: "sender-a",
-      words: JSON.stringify([null, "exact words"]),
+      wordsDigest: digestOfWords(JSON.stringify([null, "exact words"])),
     });
     expect(identityFromCard(BINDING, `someone said:\n${text}`)).toBeUndefined();
     const result = computeLegacyTakeover({
@@ -48,7 +53,7 @@ describe("legacy takeover computation", () => {
           sessionMail: true,
           eventId: "printed-a",
           sender: "sender-a",
-          words: JSON.stringify([null, "exact words"]),
+          wordsDigest: digestOfWords(JSON.stringify([null, "exact words"])),
         },
         undefined,
         T0
@@ -340,6 +345,12 @@ describe("a command and the other copies of its attempt", () => {
   const otherMode = under("mode", { mode: "steer" });
   const corrected = under("corrected", { edited_at: "2026-12-27T12:01:00Z" });
   const retry = under("retry", { attempt: 2 });
+  const underOneKey = (id: string, person: Partial<PersonIdentity>): HandledIdentity => ({
+    ...under(id, { edited_at: "2026-12-27T12:01:00Z", ...person }),
+    dedupeKey: PERSON.dedupeKey,
+  });
+  const correctedCopy = underOneKey("corrected-copy", {});
+  const correctedRetry = underOneKey("corrected-retry", { attempt: 2 });
   const begun: HostRecord = {
     format: 1,
     required: true,
@@ -374,6 +385,10 @@ describe("a command and the other copies of its attempt", () => {
     ["started", "with corrected words", corrected, "result-not-known"],
     ["answered", "with corrected words", corrected, "result-not-known"],
     ["started", "as a Retry under a key of its own", retry, "launch"],
+    ["started", "with corrected words under the same key", correctedCopy, "result-not-known"],
+    ["queued", "as a Retry with corrected words", correctedRetry, "launch"],
+    ["started", "as a Retry with corrected words", correctedRetry, "result-not-known"],
+    ["answered", "as a Retry with corrected words", correctedRetry, "result-not-known"],
   ] as const)(
     "a command that was %s and comes again %s is decided as its attempt was",
     (state, _, next, decision) => {
