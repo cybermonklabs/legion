@@ -1912,6 +1912,44 @@ test("takes a direct post's attempt with a PUT of the state accepted, sent again
   expect(keysOf(requests)).toEqual([key, key]);
 });
 
+test("a written receipt is a PUT of the state written at /api/v2, sent again past no route under one key", async () => {
+  const stored = {
+    message_id: "message-1",
+    attempt: 1,
+    body: "Ship it.",
+    delivery: "steer",
+    write_receipt: "written",
+    write_receipt_at: "2026-12-03T04:05:07Z",
+  };
+  const { fetchImpl, requests } = fakeFetch([
+    jsonResponse(
+      {
+        code: "NO_ROUTE",
+        error: "no route for PUT /api/v2/messages/message-1/deliveries/1/state",
+        hint: "GET /api/v2 lists every route",
+      },
+      404
+    ),
+    jsonResponse(stored),
+  ]);
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl, {
+    sleep: noWait,
+  });
+
+  expect(await client.recordMessageWritten("message-1", 1, { actor })).toEqual(stored as never);
+  const path = "/api/v2/messages/message-1/deliveries/1/state";
+  expect(requests.map((request) => [request.init.method, new URL(request.url).pathname])).toEqual([
+    ["PUT", path],
+    ["PUT", path],
+  ]);
+  for (const request of requests) {
+    expect(requestBody(request)).toEqual({ state: "written", actor });
+  }
+  const [key] = keysOf(requests);
+  expect(key).toEqual(expect.any(String));
+  expect(keysOf(requests)).toEqual([key, key]);
+});
+
 // If this test fails because it is brittle, delete it.
 test("a take with a first-handling proof sends its token at /api/v2, under its key on every send", async () => {
   const { fetchImpl, requests } = fakeFetch([

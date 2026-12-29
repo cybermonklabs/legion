@@ -12,6 +12,8 @@ const NO_COMMAND: Readonly<Partial<Record<ClientMethod, string>>> = {
     "Oh My Pi's acceptance of a person's direct message as its user's turn (pi-shared's accept-user-turn.ts)",
   acceptCommentDelivery:
     "the plugins' take of a person's direct post as their user's turn (pi-shared's accept-user-turn.ts)",
+  recordMessageWritten:
+    "Oh My Pi's receipt that a person's direct message is saved in its conversation (pi-envoy's write-receipts.ts)",
   nameArtifactVersion: "no caller outside DispatchClient's own tests",
   sendRoute: "dispatch api's write of the route its caller names (src/dispatch-commands/api.ts)",
 };

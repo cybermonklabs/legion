@@ -2424,6 +2424,7 @@ export class DispatchClient {
     input: {
       readonly actor: Actor;
       readonly firstHandling?: { readonly token: string; readonly key: string };
+      readonly writeReceipt?: "required";
     },
     beforeSend?: () => void,
     timing?: {
@@ -2433,13 +2434,30 @@ export class DispatchClient {
     retainedKey?: string
   ): Promise<AcceptedMessageDelivery> {
     const proof = input.firstHandling;
-    const body = proof === undefined ? input : { actor: input.actor, first_handling: proof.token };
+    const body = {
+      actor: input.actor,
+      ...(proof === undefined ? {} : { first_handling: proof.token }),
+      ...(input.writeReceipt === undefined ? {} : { write_receipt: input.writeReceipt }),
+    };
     return this.#write(
       "POST",
       ["api", "v1", "messages", id, "deliveries", String(attempt), "accept"],
       WRITE_ROWS.acceptMessageDelivery,
       timing === undefined ? body : { ...body, ...timing },
       { beforeSend, key: proof?.key ?? retainedKey }
+    );
+  }
+
+  async recordMessageWritten(
+    id: string,
+    attempt: number,
+    input: { readonly actor: Actor }
+  ): Promise<AcceptedMessageDelivery> {
+    return this.#write(
+      "PUT",
+      ["api", "v2", "messages", id, "deliveries", String(attempt), "state"],
+      WRITE_ROWS.recordMessageWritten,
+      { state: "written", actor: input.actor }
     );
   }
 

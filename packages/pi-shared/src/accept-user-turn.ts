@@ -37,6 +37,7 @@ export type UserTurnRefusal =
 export interface AcceptedUserTurnDelivery {
   readonly delivery: DispatchDelivery;
   readonly turn: AcceptedUserTurn;
+  readonly writeReceipt?: "pending" | "written" | undefined;
 }
 
 export type UserTurnAcceptFrame = Pick<
@@ -73,6 +74,7 @@ export interface UserTurnAcceptOptions {
   readonly checkRecipient: () => void;
   readonly warn: (refusal: UserTurnRefusal) => void;
   readonly retained?: UserTurnAcceptance | undefined;
+  readonly writeReceipt?: "required" | undefined;
 }
 
 export function isUserTurnCandidate(
@@ -143,6 +145,14 @@ function acceptanceTiming(
     elapsedMs >= 0
     ? { envoy_stored_at: frame.storedAt, plugin_receipt_to_accept_ms: elapsedMs }
     : undefined;
+}
+
+function heldReceipt(accepted: unknown): "pending" | "written" | undefined {
+  if (typeof accepted !== "object" || accepted === null || !("write_receipt" in accepted)) {
+    return undefined;
+  }
+  const held = accepted.write_receipt;
+  return held === "pending" || held === "written" ? held : undefined;
 }
 
 function turnFromAccept(accepted: unknown): AcceptedUserTurn | undefined {
@@ -223,7 +233,16 @@ export async function acceptUserTurn(
       const { comment_id: id, ...answer } = await dispatch.acceptCommentDelivery(...args);
       accepted = { id, ...answer };
     } else {
-      const { message_id: id, ...answer } = await dispatch.acceptMessageDelivery(...args);
+      const promise =
+        options.writeReceipt === undefined ? {} : { writeReceipt: options.writeReceipt };
+      const { message_id: id, ...answer } = await dispatch.acceptMessageDelivery(
+        delivery.id,
+        delivery.attempt,
+        { ...take, ...promise },
+        options.checkRecipient,
+        timing,
+        request?.key
+      );
       accepted = { id, ...answer };
     }
     if (request !== undefined) {
@@ -242,7 +261,8 @@ export async function acceptUserTurn(
       options.warn({ delivery, reason: "no-body" });
       return undefined;
     }
-    return { delivery, turn };
+    const writeReceipt = heldReceipt(accepted);
+    return writeReceipt === undefined ? { delivery, turn } : { delivery, turn, writeReceipt };
   } catch (error) {
     if (
       error instanceof DispatchServiceError &&
