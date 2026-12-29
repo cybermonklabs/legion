@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -2820,6 +2821,132 @@ func TestAnIssueWakeLetsARunningSettlementFinishBeforeItClosesTheRoom(t *testing
 	requireEnds(t, alice, "the wake must close the room once the settlement ends")
 	if err := service.roomFailure(artifactID); err != nil {
 		t.Fatalf("the wake's close failed the room: %v", err)
+	}
+}
+
+func TestACloseDuringASettlementLosesNoQueuedEdit(t *testing.T) {
+	t.Parallel()
+	const typed = "Typed before the close."
+	database := storetest.Open(t)
+	serveTwoBuilds(t, database)
+	artifactID := createDocument(t, database, "before")
+	service, server := newHeldAppendsService(t, database)
+	service.storeDelivery = time.Hour
+	holdRoomsResident(t, service)
+	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\nContext.\n")
+	settleCurrentGeneration(t, service, artifactID)
+	waitForLandedAppends(t, service, artifactID)
+	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", storedMarkdown(t, database, artifactID))
+	answerBlockAsk(t, service, artifactID)
+	live := service.srv.GetDoc(artifactID)
+	unstamped := func() int {
+		tree, err := treeOf(live)
+		if err != nil {
+			t.Fatalf("read the room: %v", err)
+		}
+		return pmdoc.BlockIDRepairCount(tree)
+	}
+
+	if err := service.HoldRoomPersistenceUntilFlush(artifactID, time.Hour); err != nil {
+		t.Fatalf("hold the room's appends: %v", err)
+	}
+	testcleanup.Add(t, func() { service.hooks.releaseFlushHold(artifactID) })
+	recorded, unsubscribe := observeBrowserUpdate(t, service, artifactID, alice)
+	defer unsubscribe()
+	fragment, typeParagraph := alice.Doc.GetXmlFragment(fragmentName), appendUnidentifiedBlocks(t, typed+"\n")
+	var typeErr error
+	if _, err := alice.Send(func(txn *crdt.Transaction) {
+		tree, err := treeOfTransaction(txn, fragment)
+		if err != nil {
+			typeErr = err
+			return
+		}
+		typeErr = pmdoc.Update(txn, fragment, typeParagraph(tree))
+	}); err != nil || typeErr != nil {
+		t.Fatalf("type into alice's browser: %v %v", err, typeErr)
+	}
+	testwait.Receive(t, "the room to queue alice's edit", recorded)
+	if unstamped() == 0 {
+		t.Fatal("alice's paragraph needs no stamp, so a settlement writes into the room once at most")
+	}
+
+	inside, leave := make(chan struct{}), make(chan struct{})
+	letLeave := sync.OnceFunc(func() { close(leave) })
+	testcleanup.Add(t, letLeave)
+	left := make(chan error, 1)
+	go func() {
+		left <- service.srv.Apply(withOwnerVerified(context.Background()), artifactID, func(*crdt.Doc, func(func(*crdt.Transaction))) {
+			close(inside)
+			<-leave
+		})
+	}()
+	testwait.Receive(t, "another caller to enter the room", inside)
+	var closeWaits atomic.Bool
+	service.srv.awaitingCloseGate = func(room string) {
+		if room == artifactID {
+			closeWaits.Store(true)
+		}
+	}
+	tried := make(chan struct{})
+	noteTry := sync.OnceFunc(func() { close(tried) })
+	beforeClose := service.srv.beforeClose
+	service.srv.beforeClose = func(room string) {
+		beforeClose(room)
+		if room == artifactID {
+			closeWaits.Store(false)
+			noteTry()
+		}
+	}
+	handled := closeIssueOnItsOwnGoroutine(t, service, "DOC-1")
+	testwait.Receive(t, "the wake to pass its wait for a settlement and find another caller in the room", tried)
+
+	var between atomic.Bool
+	service.afterSettleReconcile = func(room string) {
+		if room != artifactID || !between.CompareAndSwap(false, true) {
+			return
+		}
+		if unstamped() != 0 {
+			t.Fatal("the settlement reached its second write into the room without making its first")
+		}
+		letLeave()
+		if err := testwait.Receive(t, "the other caller to leave the room", left); err != nil && !errors.Is(err, websocket.ErrNoChanges) {
+			t.Fatalf("leave the room: %v", err)
+		}
+		testwait.Until(t, "the close to take the room or to wait for the settlement", func() (string, bool) {
+			select {
+			case <-alice.Ended:
+				return "the close took the room", true
+			default:
+				return "the close is still open to go either way", closeWaits.Load()
+			}
+		})
+	}
+	outcome := testwait.Until(t, "a settlement to stop between its two writes into the room", func() (settleOutcome, bool) {
+		state := service.lockState(artifactID)
+		generation := state.roomGeneration
+		service.unlockState(artifactID, state)
+		return service.settleRoomWithin(context.Background(), artifactID, generation, false), between.Load()
+	})
+	service.hooks.releaseFlushHold(artifactID)
+	awaitNotifiedClose(t, handled)
+	requireEnds(t, alice, "the wake closes the room once the settlement ends")
+
+	stored := storedMarkdown(t, database, artifactID)
+	if !strings.Contains(stored, typed) {
+		t.Fatalf("the edit alice's browser sent before the close is lost: the settlement ended as %d (%v), %s, and the store holds %q",
+			outcome.next, outcome.err, alice.Ending(), stored)
+	}
+	if !strings.Contains(stored, `state="answered"`) {
+		t.Fatalf("the settlement stored no second write, so the close met no gap between two: the store holds %q", stored)
+	}
+	if outcome.next != settleEnded || outcome.err != nil {
+		t.Fatalf("the settlement under the close ended as %d (%v), want it ended with its writes stored", outcome.next, outcome.err)
+	}
+	if service.srv.GetDoc(artifactID) != nil {
+		t.Fatal("the closed issue's room is still resident once its wake was handled")
+	}
+	if err := service.roomFailure(artifactID); err != nil {
+		t.Fatalf("the close under the settlement failed the room: %v", err)
 	}
 }
 

@@ -90,6 +90,7 @@ type Deps struct {
 	MaxDocConnections             int
 	DeferBlockIndexBlocks         int
 	TestHooks                     bool
+	RoomRereadOff                 bool
 	SafeDeleteHooks               *safedeletehooks.Switches
 	EditNoticeQuiet               time.Duration
 	ShutdownDrainDeadline         clock.Deadline
