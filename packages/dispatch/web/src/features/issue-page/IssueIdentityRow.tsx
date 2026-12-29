@@ -25,8 +25,8 @@ export function IssueIdentityRow({
   const details = useMarginDrawer();
   return (
     <div
-      // biome-ignore lint/plugin: main's existing spacing, which this header keeps
-      className="flex min-h-[22px] min-w-0 flex-nowrap items-center gap-x-2.5"
+      // biome-ignore lint/plugin: main's 10 px between the header's controls, cut to 6 px below sm so that they do not cover each other at 320 px
+      className="flex min-h-[22px] min-w-0 flex-nowrap items-center gap-x-1.5 sm:gap-x-2.5"
     >
       <ShellNavigationButton className={pageHeaderControl} />
       <ShellSearchButton className={pageHeaderControl} />
@@ -41,7 +41,7 @@ export function IssueIdentityRow({
           ›
         </span>
         {parent === null ? null : (
-          <>
+          <span className="hidden min-w-0 md:contents">
             {}
             <Link
               className={`min-w-0 max-w-24 truncate underline underline-offset-2 ${linkHoverText}`}
@@ -53,7 +53,7 @@ export function IssueIdentityRow({
             <span aria-hidden="true" className="shrink-0" {...pageChrome}>
               ›
             </span>
-          </>
+          </span>
         )}
         <span className={`shrink-0 font-semibold ${pageInkText}`} {...authorText}>
           {issueKey}
