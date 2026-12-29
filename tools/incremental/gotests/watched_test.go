@@ -470,6 +470,41 @@ func TestTwoProcessesOfOneTestHaveTwoHomes(t *testing.T) {
 	}
 }
 
+// The binary has another path in each build, so what it is made from stands for it.
+func TestATestThatUsesItsOwnBinaryIsKeptUntilTheBinaryIsAnotherOne(t *testing.T) {
+	w := watch(t, map[string]string{
+		"p.go": "package project\n\nfunc Used() int { return 1 }\n\nfunc Unused() int { return 1 }\n",
+		"p_test.go": `package project
+
+import (
+	"os"
+	"os/exec"
+	"testing"
+)
+
+func TestPlain(t *testing.T) { t.Log(Used()) }
+
+func TestReads(t *testing.T) {
+	if _, err := os.ReadFile(os.Args[0]); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStarts(t *testing.T) {
+	if out, err := exec.Command(os.Args[0], "-test.run=^TestPlain$").CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+}
+
+func TestOther(t *testing.T) { t.Log(Unused()) }
+`,
+	})
+	w.settled()
+	w.edit("p.go", "Unused() int { return 1 }", "Unused() int { return 2 }")
+	w.expect("an edit to code that neither of the two ran", "TestOther", "TestReads", "TestStarts")
+	w.expect("no further edit")
+}
+
 // A process whose own parent has ended goes on for the test. What it uses counts for that test alone, and it is gone once it
 // has ended, as it is where init is its parent then.
 func TestWhatAnOrphanUsesCountsForTheTestThatStartedIt(t *testing.T) {

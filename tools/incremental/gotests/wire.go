@@ -94,11 +94,13 @@ type fact struct {
 func (f fact) MarshalJSON() ([]byte, error) { return json.Marshal([]any{f.question, f.answer}) }
 
 // part names files that a process used only in part, and the questions that stand for them. With Start they stand for what
-// was used before the look at "ready" (marked.go), and any later use of the files counts as it does for each other file.
+// was used before the look at "ready" (marked.go), and any later use of the files counts as it does for each other file, or
+// as Later says.
 type part struct {
 	Files []string `json:"files"`
 	Asked []any    `json:"asked"`
 	Start bool     `json:"start,omitempty"`
+	Later []any    `json:"later,omitempty"`
 }
 
 // ran is how a unit ended. Nobody but the engine that watched says what else its process used, so without that its record

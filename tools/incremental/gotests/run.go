@@ -345,7 +345,8 @@ func (p *process) say(to *speaker, f *facts, b *analysis.Binary, name string, un
 		}
 		if !p.foreign {
 			r.Parts, r.Asked = []part{
-				{Files: []string{p.binary}, Asked: r.Asked, Start: true},
+				// The next build puts the binary elsewhere, and a test that starts it again or reads it can see all of it.
+				{Files: []string{p.binary}, Asked: r.Asked, Start: true, Later: of([]question{own(kindWhole, b.Name)})},
 				{Files: container, Asked: []any{f.number(own(kindProcessors, ""), processors())}, Start: true},
 			}, nil
 		}
