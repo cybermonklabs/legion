@@ -22,7 +22,7 @@ func (e *Engine) closeRoot(ctx context.Context, tx pgx.Tx, fact intake.CloseRoot
 	}
 	e.logOnCommit(ctx, "workflow: its architect asks Dispatch to close the issue; the daemon leaves the workflow when Dispatch closes it",
 		"issue", root.Key, "phase", root.Phase, "status", root.DispatchStatus)
-	return intake.Result{}, e.enqueue(ctx, tx, root.Key, record.CloseRequest(root.DispatchStatus, fact.Message(), root.Generation))
+	return intake.Result{}, e.enqueueClose(ctx, tx, *root, fact.Message())
 }
 
 func (e *Engine) leaveClosed(ctx context.Context, tx pgx.Tx, issue record.Issue, by string) error {

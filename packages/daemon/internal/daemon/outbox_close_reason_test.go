@@ -171,6 +171,9 @@ func TestACloseWhoseAnswerWasLostQueuesItsReasonOnceOnTheNextRun(t *testing.T) {
 	if len(closes.board.messages) != 1 || !strings.HasPrefix(closes.board.messages[0], closeReason) {
 		t.Fatalf("comments sent = %q, want the reason of the close this row made sent once", closes.board.messages)
 	}
+	if len(closes.sent) != 1 || len(closes.records) != 1 || closes.records[0].RequestID != closes.sent[0].RequestID {
+		t.Fatalf("close requests %+v and their receipts %+v at the end, want the original request and its committed receipt only", closes.sent, closes.records)
+	}
 	if closeRowsLeft(t, runner) != 0 || len(queuedReasons(t, runner)) != 0 {
 		t.Fatalf("close rows %d and queued comments %q at the end, want none", closeRowsLeft(t, runner), queuedReasons(t, runner))
 	}

@@ -91,7 +91,7 @@ func doneCancelBoard(t *testing.T, tc doneCancelCase) (*workflowRuntime, *doneCa
 			if err := record.NewStore().OpenFlowRun(ctx, tx, child, time.Now().UTC().Add(-time.Hour), "admission", false); err != nil {
 				return err
 			}
-			return w.engine.CloseDelivered(ctx, tx, writeChild, tc.status)
+			return w.engine.CloseDelivered(ctx, tx, writeChild, tc.status, child.LastDispatchSeq)
 		}); err != nil {
 			t.Fatalf("queue the child's verified close and open its run: %v", err)
 		}
