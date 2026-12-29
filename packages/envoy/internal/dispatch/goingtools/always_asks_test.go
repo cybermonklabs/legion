@@ -1,0 +1,50 @@
+package goingtools
+
+import (
+	"slices"
+	"testing"
+)
+
+// TestAnOperationThatAlwaysAsksSaysSoWhereverItIsRead: an operation marked alwaysAsks carries
+// AlwaysAsks through both ways a reader gets a bound operation, Writes and Lookup, so the
+// approval modes decide by that field and never by the operation's name. The same walk over the
+// unmarked table is the control: it must find the field false everywhere.
+func TestAnOperationThatAlwaysAsksSaysSoWhereverItIsRead(t *testing.T) {
+	const marked = "dispatch_claim"
+	held, bound := fieldWrites[marked]
+	if !bound {
+		t.Fatalf("%s is no entry of fieldWrites, so the test marks nothing", marked)
+	}
+
+	asksInWrites := func() []string {
+		var names []string
+		for _, tool := range Writes() {
+			if tool.AlwaysAsks {
+				names = append(names, tool.Spec.Name)
+			}
+		}
+		return names
+	}
+
+	if names := asksInWrites(); len(names) != 0 {
+		t.Fatalf("Writes reports %v as always asking before the test marks anything", names)
+	}
+	if tool, found := Lookup(marked); !found || tool.AlwaysAsks {
+		t.Fatalf("Lookup(%s) = %+v (found %v), want it bound and not always asking before the test marks it", marked, tool, found)
+	}
+
+	asks := held
+	asks.alwaysAsks = true
+	fieldWrites[marked] = asks
+	t.Cleanup(func() { fieldWrites[marked] = held })
+
+	if names := asksInWrites(); !slices.Equal(names, []string{marked}) {
+		t.Errorf("Writes reports %v as always asking, want %s alone", names, marked)
+	}
+	if tool, found := Lookup(marked); !found || !tool.AlwaysAsks {
+		t.Errorf("Lookup(%s) = %+v (found %v), want it to say that it always asks", marked, tool, found)
+	}
+	if tool, found := Lookup("dispatch_issue_update"); !found || tool.AlwaysAsks {
+		t.Errorf("Lookup(dispatch_issue_update) = %+v (found %v), want an unmarked operation to stay unmarked", tool, found)
+	}
+}
