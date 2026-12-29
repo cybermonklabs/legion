@@ -180,7 +180,12 @@ export interface Connection {
   mailbox?: string;
   firstPage: boolean;
   pageRest: boolean;
+  /** @internal The place of the last sign-in among all calls. */
+  signedIn: number;
   reading: bigint;
+  /** @internal A caller may use the page of a read that was open when it signed in again, and does not have to. So a
+   * receipt may go up to `reading`, and has to name what is handled up to here. */
+  owed: bigint;
   outstanding: Partial<Record<Verb, Record<number, number>>>;
   liveAt: number;
 }

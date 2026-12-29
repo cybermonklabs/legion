@@ -104,7 +104,9 @@ export class SessionService {
       context,
       up: true,
       firstPage: false,
+      signedIn: -1,
       reading: 0n,
+      owed: 0n,
       pageRest: false,
       outstanding: {},
       liveAt: 0,
@@ -277,6 +279,11 @@ export class SessionService {
   hostHas(session: string, id: string): void {
     const host = this.#host(session);
     if (!host.open.includes(id)) host.open.push(id);
+  }
+
+  hostPutOff(session: string, id: string): void {
+    const host = this.#host(session);
+    host.open = host.open.filter((open) => open !== id);
   }
 
   hostHandled(session: string, id: string): void {

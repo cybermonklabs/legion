@@ -47,7 +47,7 @@ export class Callers {
     if (scopeOf(call.request, connection) === undefined) this.break("authority", call);
     switch (call.verb) {
       case "list":
-        this.#list(call, program);
+        this.#list(call, connection, program);
         return;
       case "mail":
         this.#mail(call, connection, program);
@@ -85,13 +85,17 @@ export class Callers {
       this.break("before_wait", call);
   }
 
-  #list(call: Call, program: ProgramState): void {
+  #list(call: Call, connection: Connection, program: ProgramState): void {
     const list = readable(decodeSessionListRequest, call.request.body);
     if (list === undefined) {
       this.break("malformed", call);
       return;
     }
     if ("end" in list) return;
+    if (list.start) {
+      connection.signedIn = this.ledger.state.asked.length;
+      connection.owed = 0n;
+    }
     if (!program.started && !list.start) this.break("no_start", call);
     if (list.whole && !program.whole) this.break("whole", call);
     if (list.new_session && program.started) this.break("new_session", call);
@@ -223,7 +227,7 @@ export class Callers {
       entries.some(
         (entry) =>
           entry.type === "copy" &&
-          entry.seq <= connection.reading &&
+          entry.seq <= connection.owed &&
           entry.copy.message_id !== target.message_id &&
           host.handled.includes(entry.copy.message_id) &&
           (entry.log_id === target.log_id

@@ -50,7 +50,7 @@ export class Heard {
       case "mail": {
         const answer = readable(decodeSessionMailAnswer, frame.body);
         if (answer === undefined || this.#failed(answer, call, connection, program)) return;
-        if ("result" in answer) this.#page(connection, answer.result, program);
+        if ("result" in answer) this.#page(call, connection, answer.result, program);
         return;
       }
       case "refuse": {
@@ -117,6 +117,7 @@ export class Heard {
     )
       return;
     connection.reading = copy.seq;
+    connection.owed = copy.seq;
   }
 
   #refusal(
@@ -158,12 +159,14 @@ export class Heard {
     program.context = connection.context;
   }
 
-  #page(connection: Connection, page: SessionMailPage, program: ProgramState): void {
+  #page(call: Call, connection: Connection, page: SessionMailPage, program: ProgramState): void {
     this.#mailbox(connection, page.mailbox_id, program);
     const through = page.through.get(connection.session);
     if (through !== undefined) {
       connection.firstPage = true;
+      const isSince = this.ledger.state.asked.indexOf(call) > connection.signedIn;
       if (through.seq > connection.reading) connection.reading = through.seq;
+      if (isSince && through.seq > connection.owed) connection.owed = through.seq;
     }
     connection.pageRest = page.more || page.retry_after_ms !== undefined;
     if (page.retry_after_ms !== undefined)
@@ -189,6 +192,7 @@ export class Heard {
     connection.firstPage = false;
     connection.pageRest = false;
     connection.reading = 0n;
+    connection.owed = 0n;
     program.refusing = program.refusing.filter((refusal) => refusal.mailbox_id === mailbox);
   }
 }

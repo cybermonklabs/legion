@@ -109,6 +109,28 @@ describe("what a caller broke", () => {
     expect(rules(service)).toEqual(["unfinished"]);
   });
 
+  test("a copy that the host put off holds the place only while the session may see it", async () => {
+    const { service, clock, program, store } = bench();
+    const base = await program.signIn();
+    store(1);
+    await program.page();
+    service.hostHas(SESSION, digest(1));
+    service.hostPutOff(SESSION, digest(1));
+    const shrunk = new Program(service, clock, program.name, rightsTo());
+    await shrunk.stored({ start: false, base });
+    await shrunk.page();
+    await shrunk.receipt({ place: at(1, 2) });
+    expect(rules(service)).toEqual([]);
+    const other = bench();
+    await other.program.signIn();
+    other.store(1);
+    await other.program.page();
+    other.service.hostHas(SESSION, digest(1));
+    other.service.hostPutOff(SESSION, digest(1));
+    await other.program.receipt({ place: at(1, 2) });
+    expect(rules(other.service)).toEqual(["unfinished"]);
+  });
+
   test("a receipt before the first page, or beyond what came on this connection", async () => {
     const { service, clock, program, store, list } = await opened();
     service.hostHandled(SESSION, digest(2));
@@ -341,6 +363,47 @@ describe("review: what a caller broke", () => {
     const handled = { log_id: "log-1", log_seq: 2n, message_id: digest(1) };
     await program.receipt({ place: at(1, 2), handled });
     expect(rules(service)).toEqual(["handled_lower"]);
+  });
+
+  test("a receipt does not have to name what only the page of a read from before the last sign-in brought", async () => {
+    const { service, program, store, pass } = bench();
+    await program.signIn();
+    store(1);
+    const { log, records } = service.moment();
+    store(2);
+    await program.page();
+    for (const n of [1, 2]) service.hostHandled(SESSION, digest(n));
+    service.plan("mail", { request: { lateBy: 50 } });
+    program.send("mail", program.mailBody({ after: 2 }));
+    service.restore({ log, records }, { log: "log-2", records: "records-2" });
+    service.copyAgain(SESSION, digest(1));
+    await program.list();
+    await program.stored({ whole: true, add: [A] });
+    await pass(50);
+    service.settings.pageSize = 2;
+    expect((await program.page()).more).toBe(true);
+    const handled = { log_id: "log-1", log_seq: 3n, message_id: digest(2) };
+    await program.receipt({ log_id: "log-2", handled });
+    expect(rules(service)).toEqual([]);
+    await program.page({ after: 2 });
+    await program.receipt({ log_id: "log-2", handled });
+    expect(rules(service)).toEqual(["handled_lower"]);
+  });
+
+  test("a receipt may use the page of a read that was open at the last sign-in", async () => {
+    const { service, program, store, pass } = bench();
+    const { log, records } = service.moment();
+    await program.signIn();
+    store(1);
+    service.plan("mail", { request: { lateBy: 50 } });
+    program.send("mail", program.mailBody());
+    service.restore({ log, records }, { log: "log-2", records: "records-2" });
+    expect(await program.list()).toMatchObject({ status: "no_list" });
+    await program.stored({ whole: true, add: [A] });
+    await pass(50);
+    service.hostHandled(SESSION, digest(1));
+    await program.receipt({ log_id: "log-2", place: at(1, 2) });
+    expect(rules(service)).toEqual([]);
   });
 
   test("the second answer to one call leaves a newer call of its kind under way", async () => {
