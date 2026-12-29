@@ -2713,14 +2713,14 @@ an issue's lock. The pass's other writes to `outbox_role_copy_expiries` are sing
 check the hold themselves.
 
 A comment or a message to a role that ends undelivered gets such a comment too, in the transaction
-that ends its attempt. Two ends count: the relay's limit with no final answer
-(`model.IntentMaxRetryAge`), and an expiry notice of the copy that was kept for it. A refusal of the
-listener stays on the delivery line alone. The comment gives the time of the post's first try
-(`delivery_intents.first_tried_at`), or says that it was never tried or that the time is not known.
-Where one of its tries may have arrived (`rolesend.PossiblyDeliveredCauses`), the comment says that
-Dispatch does not know, whatever the last answer was. No comment is written where the post, its
-mention or its document is gone, or where another attempt of it for the role is on its way or
-arrived. One function of the API writes the comment for the relay and for the outbox
+that ends its attempt. Three ends count: the relay's limit with no final answer
+(`model.IntentMaxRetryAge`), an expiry notice of the copy that was kept for it, and a refusal of the
+role service. A refusal of the listener stays on the delivery line alone. The comment gives the time
+of the post's first try (`delivery_intents.first_tried_at`), or says that it was never tried or that
+the time is not known. Where one of its tries may have arrived (`rolesend.PossiblyDeliveredCauses`),
+the comment says that Dispatch does not know, whatever the last answer was. No comment is written
+where the post, its mention or its document is gone, or where another attempt of it for the role is
+on its way or arrived. One function of the API writes the comment for the relay and for the outbox
 (`queueUndelivered`), and the words are in `rolesend.UndeliveredSend`.
 
 The comment is stored once for everybody who reads its issue or document, so it tells nothing of
@@ -2728,6 +2728,26 @@ another project. A role whose name holds one is not named, nor is an event about
 such a role the reason stands only where it is Dispatch's own sentence (`rolesend.Account.Own`), since
 a text of Envoy or of the listener can hold the role's name. The line in the log that goes with the
 comment has the role, the event's id and the reason.
+
+Where Dispatch has a role sender (`RoleSender` in the API's and the outbox's `Deps`), each comment,
+message and event's copy for a role goes to Envoy's role service, and never back to the listener's
+publish route or to the outbox's own forwards and keeps. `internal/dispatch/rolesend` holds the
+rules that both sides follow. No production start sets a role sender. Every try has the same key, so
+the stream drops a repeat: `publish.<dedupe id>` for a post, and the event's own dedupe key for an
+event's copy. A copy that is kept again has a publication id of its own (`bus.KeptAttemptMsgID`).
+The answer decides:
+
+| Answer | What Dispatch does |
+| --- | --- |
+| `delivered`, `stored` | The send is settled. |
+| `refused` | The send ends with a comment. `forbidden_caller` and `topic_not_in_project` are faults of the deployment, so they end nothing, and the send is tried again. |
+| `ended` | An earlier try was stored and has ended since. The send ends with a comment, and nothing of it is sent again. |
+| `unavailable` | The send is tried again: a post until its limit, and an event's copy on the outbox's back-off with no limit, counted under `role_service`. |
+
+Envoy keeps a copy for a silent holder too, so only a holder that could not be read holds an event
+back. A copy that is too large goes once more with its payload left out, under the same id, and only a
+refusal of that copy ends it. An event of the controller feed goes to a running session alone
+(`connected_only`): while none holds the role it waits, with no attempt counted.
 
 A build before the comment noted such an event in `outbox_role_undelivered_notes` for one message per
 role, issue and hour. Nothing writes that table now. The outbox still posts the notes that such a

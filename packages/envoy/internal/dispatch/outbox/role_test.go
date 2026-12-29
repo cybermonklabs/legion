@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -812,6 +813,23 @@ func TestARoleRouteWhoseHolderSessionKeyExpiredKeepsTheClaimAndStaysPending(t *t
 // Unmark it so the batch reads the injected notify value rather than committed recipients.
 func TestARoleRouteWhoseHolderIsTheActorIsPublishedWithoutAForward(t *testing.T) {
 	t.Parallel()
+	t.Run("at listener", func(t *testing.T) {
+		t.Parallel()
+		requireNoForwardToTheActor(t, nil)
+	})
+	t.Run("at service", func(t *testing.T) {
+		t.Parallel()
+		// Stored settles the event, so that only the list of requests tells one from none.
+		served := &toldRoles{rest: rolesend.Answer{Outcome: rolesend.Stored}}
+		requireNoForwardToTheActor(t, served)
+		if asked := served.requests(); len(asked) != 0 {
+			t.Fatalf("the role service got %+v, want nothing for the actor's own event", asked)
+		}
+	})
+}
+
+func requireNoForwardToTheActor(t *testing.T, sender rolesend.Sender) {
+	t.Helper()
 	rig := newRoleRig(t)
 	const role, holder = "reviewer", "ses_actor"
 	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
@@ -823,7 +841,9 @@ func TestARoleRouteWhoseHolderIsTheActorIsPublishedWithoutAForward(t *testing.T)
 	}
 	unmark(t, rig.database, event.ID)
 
-	holding(t, rig.deps()).scan(context.Background(), unfenced{})
+	deps := rig.deps()
+	deps.RoleSender = sender
+	holding(t, deps).scan(context.Background(), unfenced{})
 
 	if publishedAt(t, rig.database, event.ID) == nil {
 		t.Fatal("the holder's own event was not published")
@@ -1319,7 +1339,7 @@ func TestAKeptCopyHandedToTheSecondMentionedHolderCarriesItsOwnMentionsKey(t *te
 //
 // It is TestAKeptCopyHandedToTheSecondMentionedHolderCarriesItsOwnMentionsKey with the mentions
 // delivered rather than failed, which is why the map the keep stores holds every settled
-// mention of the comment and not its failed ones alone (decideKeptIntentCopy,
+// mention of the comment and not its failed ones alone (decideRoleIntentCopy,
 // contracts.Envelope.MentionDedupeKeys).
 //
 // Nothing drains the lane here - no listener runs in this test - so the keep's handover is the
