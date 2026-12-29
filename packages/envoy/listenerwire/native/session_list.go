@@ -18,15 +18,17 @@ type SessionListBase struct {
 // SessionListRequest says what a session follows, or, with End, ends its list for good.
 //
 // Base is the list on which the change rests, or nil for none. Add and Remove are the topics whose change was
-// never answered. With Whole, Add is the host's whole list, only where Start is true and Base nil. Start is
-// true for a program's first list, which has the Presence of the session. Saved are the topics of an earlier
-// answer that the host has saved now. NewSession is true from a program that has just made the session's id.
-// Replaces are the sessions that this one replaced, the newest first and at most SessionListMaxReplaces. It stands
-// beside Start, and without it where the session names one again after SessionReplacedStatusTryAgain. It is nil where
-// the request has none, and an empty one is not the same: only a request that has it gets Replaced in its answer.
-// PathChange is the number of the session's newest move between its two paths, as its sign-in named it, and 0 if it
-// never moved. It is nil where the sign-in named none, and stands only beside Start. So does PathChangeSaved, the
-// newest one of an answer that the host has saved, sent back as it came, and empty where there is none.
+// never answered. With Whole, which stands only beside Start, Add is the host's whole list, and Base is nil or the
+// list that the host remembers. Start is true for a program's first list, which has the Presence of the session.
+// Saved are the topics of an earlier answer that the host has saved now. NewSession is true from a program that
+// starts the session for the first time, on an empty conversation and with no earlier start in its record, whoever
+// made the session's id. Replaces are the sessions that this one replaced, the newest first and at most
+// SessionListMaxReplaces. It stands beside Start, and without it where the session names one again after
+// SessionReplacedStatusTryAgain. It is nil where the request has none, and an empty one is not the same: only a
+// request that has it gets Replaced in its answer. PathChange is the number of the session's newest move between
+// its two paths, as its sign-in named it, and 0 if it never moved. It is nil where the sign-in named none, and
+// stands only beside Start. So does PathChangeSaved, the newest one of an answer that the host has saved, sent
+// back as it came, and empty where there is none.
 //
 // End is the id of the session's last sign-in, and a request with it has nothing else.
 //
@@ -182,8 +184,6 @@ func (r *recordReader) listChange(c *SessionListRequest) {
 	switch {
 	case c.Whole && !c.Start:
 		r.fail("a whole list without start")
-	case c.Whole && c.Base != nil:
-		r.fail("a whole list on a base")
 	case c.Start != r.has("presence"):
 		r.fail("only one of start and presence")
 	case !c.Start && r.has("path_change"):
