@@ -571,7 +571,8 @@ func singleJobOf(jobs []job, name string) job {
 // single job failed exactly, or a job beside it failed, timed out or was cancelled. The exempt job
 // counts too, because the bot never judges a completed run that did not pass green, whichever job
 // ended it: it reads a failed run as red, restarts a cancelled one and waits on any other
-// (mergebot.Bot.tryStagingTransition).
+// (mergebot.Bot.tryStagingTransition). The one exception is the report job: a run that did not
+// pass in that job alone lands the staging.
 func knownFailedCI(e runEvidence, actions mergebot.StagingConfig) bool {
 	name, single, err := goalRunVerdict(e, actions)
 	run := cievidence.Conclusion(e.Run.Conclusion)
@@ -580,6 +581,12 @@ func knownFailedCI(e runEvidence, actions mergebot.StagingConfig) bool {
 	}
 	ci := singleJobOf(e.Jobs, name)
 	if ci.ID <= 0 || ci.Status != "completed" {
+		return false
+	}
+	// A run that failed in the report job alone lands the staging, since that job publishes the
+	// run's results and runs no test of the group (mergebot.StagingConfig.failedOnlyInReport), so
+	// such a landing is the bot working, not a landing despite a failed run.
+	if reportOnlyFailure(e.Jobs, actions) {
 		return false
 	}
 	if cievidence.Conclusion(ci.Conclusion).IsExactFailure() {

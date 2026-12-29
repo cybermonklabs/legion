@@ -290,6 +290,8 @@ func TestFailedOnlyInReport(t *testing.T) {
 		{"no report job is configured", judgeNames, []RunJob{job(contracts.CIOKJob, "success"), job("report", "failure")}, false},
 		{"a matrix entry of the report job", named, []RunJob{job(contracts.CIOKJob, "success"), job("report (1)", "failure")}, false},
 		{"two jobs of the report job's name", named, []RunJob{job(contracts.CIOKJob, "success"), job("report", "success"), job("report", "failure")}, false},
+		{"the report job also named exempt", StagingConfig{VerdictJob: "ci-ok", SingleJob: "ci", ExemptJob: "report", ReportJob: "report"},
+			[]RunJob{job(contracts.CIOKJob, "success"), job("report", "failure")}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := tc.config.failedOnlyInReport(tc.jobs, "sha"); got != tc.want {

@@ -88,22 +88,16 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 	for _, job := range jobs.Keys() {
 		fields := jobs.Field(job)
 		if job != contracts.CIJob {
-			if name := fields.Field("name").OptionalText(); target.ReportJob != "" && cmp.Or(name, job) == target.ReportJob {
-				reportNamed++
-				if reportNamed == 2 {
-					out.fail("%s has two jobs GitHub lists as %q; a staging push's run lists that job once, and nothing tells two of them apart",
-						target.Workflow, target.ReportJob)
-				}
-			}
 			// A staging push's run lists ci, and the one configured job beside it, and no other
 			// job, since GitHub lists a job its condition skips too. GitHub lists a job under its
 			// display name, or its key where it has none, and one job of a matrix for each entry.
-			// A job that takes ci's check name would make a run list ci twice.
+			// A job that takes ci's check name would make a run list ci twice. A name this check
+			// cannot read leaves the job unread, and the count of the configured name with it.
 			judgeEvidence(out, func() {
 				name := fields.Field("name").OptionalText()
-				listed := name
-				if listed == "" {
-					listed = job
+				listed := cmp.Or(name, job)
+				if target.ReportJob != "" && listed == target.ReportJob {
+					reportNamed++
 				}
 				switch {
 				case name == contracts.CIJob || name == ciReadyName:
@@ -111,6 +105,13 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 				case target.ReportJob == "" || listed != target.ReportJob:
 					out.fail("%s has the job %q; a staging push's run lists %s%s, and no other job, since GitHub lists a job it skips too",
 						target.Workflow, listed, contracts.CIJob, besideCIJob(target.ReportJob))
+				case reportNamed > 1:
+					out.fail("%s has two jobs GitHub lists as %q; a staging push's run lists that job once, and nothing tells two of them apart",
+						target.Workflow, target.ReportJob)
+				case !fields.Field("uses").Missing():
+					// A called workflow declares its own jobs, which this check does not read, so
+					// how many jobs the run lists under this name is unread.
+					fields.Unread(fmt.Sprintf("job %q calls another workflow, whose jobs this check does not read", listed))
 				case !fields.Field("strategy").Missing():
 					out.fail("%s job %q takes a strategy, so its run lists one job for each entry of the matrix, not the one job %q", target.Workflow, listed, target.ReportJob)
 				}
@@ -318,7 +319,7 @@ func branchFilterStarts(list []string) bool {
 			continue
 		}
 		switch {
-		case all:
+		case all && coversStagingRefs(strings.TrimPrefix(pattern, "!")):
 			starts, uneven = !exclude, false
 		case exclude && touchesStagingRefs(strings.TrimPrefix(pattern, "!")):
 			// The exclusion can take back refs under the staging prefix, whether or not the
@@ -351,15 +352,37 @@ func branchPatternCovers(pattern string) (all, some, read bool) {
 	return all, some, true
 }
 
+// coversStagingRefs reports whether a branch pattern matches every ref the merge bot pushes a
+// staging to: a literal that is part of the staging prefix, followed by ** and nothing else. A
+// pattern that matches each example ref may still miss a staging the examples do not show, so
+// matching them is not coverage.
+func coversStagingRefs(pattern string) bool {
+	if !strings.HasSuffix(pattern, "**") {
+		return false
+	}
+	literal := strings.TrimSuffix(pattern, "**")
+	if strings.ContainsAny(literal, "*?+[]") {
+		return false
+	}
+	return strings.HasPrefix(stagingRefPrefix, literal)
+}
+
 // touchesStagingRefs reports whether a branch pattern can match a ref under the staging prefix.
 // The literal start of the pattern, up to its first wildcard or character class, decides: a start
-// that neither is part of the prefix nor begins with it matches no staging push.
+// that neither is part of the prefix nor begins with it matches no staging push. A ? repeats the
+// character before it zero or one time, so a literal that ends there stands for two starts.
 func touchesStagingRefs(pattern string) bool {
-	literal := pattern
+	starts := []string{pattern}
 	if i := strings.IndexAny(pattern, "*?+["); i >= 0 {
-		literal = pattern[:i]
+		literal := pattern[:i]
+		starts = []string{literal}
+		if pattern[i] == '?' && literal != "" {
+			starts = append(starts, literal[:len(literal)-1])
+		}
 	}
-	return strings.HasPrefix(stagingRefPrefix, literal) || strings.HasPrefix(literal, stagingRefPrefix)
+	return slices.ContainsFunc(starts, func(start string) bool {
+		return strings.HasPrefix(stagingRefPrefix, start) || strings.HasPrefix(start, stagingRefPrefix)
+	})
 }
 
 // stagingRefPrefix is where the merge bot pushes every staging.

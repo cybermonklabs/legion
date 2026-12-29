@@ -90,6 +90,10 @@ func actionsEvidence(actions *mergebot.StagingConfig) error {
 		return fmt.Errorf("--actions-config must name singleJob or verdictJob")
 	case actions.ReportJob != "" && (actions.ReportJob == actions.SingleJob || actions.ReportJob == actions.VerdictJob):
 		return fmt.Errorf("--actions-config reportJob %q cannot name the single job or the verdict job", actions.ReportJob)
+	case actions.ReportJob != "" && actions.ReportJob == actions.ExemptJob:
+		// An exempt job must complete and leave the run green; a run that failed in the report job
+		// alone lands the staging. One name under both readings lands a failed exempt job.
+		return fmt.Errorf("--actions-config reportJob %q cannot name the exempt job", actions.ReportJob)
 	}
 	return nil
 }

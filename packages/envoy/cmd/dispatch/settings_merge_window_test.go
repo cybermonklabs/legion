@@ -106,6 +106,13 @@ func TestMergeBotActionsSettings(t *testing.T) {
 		delete(missing, stagingSingle)
 		refusedWith(t, missing, "needs a verdict job or a single job")
 	})
+	// An exempt job must complete and leave the workflow green; a failed report job alone lands
+	// the staging. One name under both would land a run whose exempt job failed.
+	t.Run("the report job cannot name the exempt job", func(t *testing.T) {
+		same := maps.Clone(env)
+		same[stagingReport] = same[stagingExempt]
+		refusedWith(t, same, stagingReport+" cannot name the job "+stagingExempt+" names")
+	})
 	t.Run("print accepts no verdict or single job", func(t *testing.T) {
 		printOnly := maps.Clone(env)
 		delete(printOnly, stagingVerdict)

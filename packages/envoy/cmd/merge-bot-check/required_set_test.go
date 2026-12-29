@@ -403,6 +403,7 @@ func TestRequiredSetMatchesOneJobWorkflow(t *testing.T) {
 		{"the configured job under its display name", workflow + "  publish:\n    name: report\n    runs-on: ubuntu-24.04\n", nil, 0, ""},
 		{"the configured key under another display name", workflow + "  report:\n    name: Unrelated gate\n    runs-on: ubuntu-24.04\n", nil, 1, `has the job "Unrelated gate"; a staging push's run lists ci, and may list "report", and no other job`},
 		{"two jobs GitHub lists as the configured job", workflow + "  report: {runs-on: ubuntu-24.04}\n  publish:\n    name: report\n    runs-on: ubuntu-24.04\n", nil, 1, `has two jobs GitHub lists as "report"; a staging push's run lists that job once, and nothing tells two of them apart`},
+		{"the configured job calling another workflow", workflow + "  report:\n    uses: ./.github/workflows/report.yml\n", nil, 3, `calls another workflow, whose jobs this check does not read`},
 		{"a matrix of the configured job", workflow + "  report:\n    strategy:\n      matrix:\n        part: [1, 2]\n    runs-on: ubuntu-24.04\n", nil, 1, `job "report" takes a strategy, so its run lists one job for each entry of the matrix`},
 		{"a second pull-request job beside ci", workflow + "  other: {runs-on: ubuntu-24.04}\n", nil, 1, `has the job "other"; a staging push's run lists ci, and may list "report", and no other job`},
 		{"renaming the pull-request check fails", strings.Replace(workflow, "  ci:\n", "  ci:\n    name: other\n", 1), nil, 1, `job "ci" must keep the check name "ci"`},
@@ -419,6 +420,23 @@ func TestRequiredSetMatchesOneJobWorkflow(t *testing.T) {
 				t.Errorf("unreadable workflow produced a ruleset failure: %s", text)
 			}
 		})
+	}
+}
+
+// A job whose name this check cannot read leaves that job unread. It does not take back what the
+// check already read: two other jobs GitHub lists under the configured job's name still fail,
+// beside the unread one.
+func TestRequiredSetKeepsTheDuplicateJobFindingBesideAnUnreadName(t *testing.T) {
+	t.Parallel()
+	const workflow = stagingOn + ciJobs + "\n" +
+		"  report: {runs-on: ubuntu-24.04}\n" +
+		"  publish:\n    name: report\n    runs-on: ubuntu-24.04\n" +
+		"  broken:\n    name: [a, b]\n    runs-on: ubuntu-24.04\n"
+	r := readFixture[requiredSetRecord](t, "required-set", "cutover-base")
+	withCI(workflow)(&r)
+	code, text := runRequiredSet(t, r, nil)
+	if code != 3 || !strings.Contains(text, `has two jobs GitHub lists as "report"`) || !strings.Contains(text, `job "[a b]"`) && !strings.Contains(text, "broken") {
+		t.Fatalf("exit=%d output=%s; want exit 3 holding both the duplicate finding and the unread job", code, text)
 	}
 }
 
@@ -461,6 +479,8 @@ jobs:
 		{"staging pushes given and taken back by a wider exclusion", strings.Replace(workflow, "['automation/merge-bot/**']", "['automation/merge-bot/**', '!automation/**']", 1), 1, noStaging},
 		{"a later push of each staging excluded", strings.Replace(workflow, "['automation/merge-bot/**']", "['automation/merge-bot/**', '!automation/merge-bot/**/2']", 1), 1, noStaging},
 		{"an exclusion whose last character is optional", strings.Replace(workflow, "['automation/merge-bot/**']", "['automation/merge-bot/**', '!automation/merge-bott?/**']", 1), 1, noStaging},
+		{"staging pushes taken back and given again by a narrower pattern", strings.Replace(workflow, "['automation/merge-bot/**']", "['automation/merge-bot/**', '!automation/merge-bot/**', 'automation/merge-bot/*-*-7[06cdf]*-*/*']", 1), 1, noStaging},
+		{"an exclusion of one push number whose last literal character is optional", strings.Replace(workflow, "['automation/merge-bot/**']", "['automation/merge-bot/**', '!automation/merge-bott?/**/13']", 1), 1, noStaging},
 		{"an exclusion this check cannot read", strings.Replace(workflow, "['automation/merge-bot/**']", "['automation/merge-bot/**', '!automation/merge-bot/[a-f]*/**']", 1), 1, noStaging},
 		{"an exclusion of one shape of staging id", strings.Replace(workflow, "['automation/merge-bot/**']", "['automation/merge-bot/**', '!automation/merge-bot/*-*-*-9*/*']", 1), 1, noStaging},
 		{"an exclusion of another branch with a character class", strings.Replace(workflow, "['automation/merge-bot/**']", "['automation/merge-bot/**', '!release/[ab]/**']", 1), 0, ""},
