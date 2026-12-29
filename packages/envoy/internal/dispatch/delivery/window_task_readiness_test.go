@@ -2,6 +2,8 @@ package delivery
 
 import (
 	"encoding/json"
+	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -589,6 +591,242 @@ func TestAPushOnTheBranchOfANeedMovesTheBaseOfItsDependent(t *testing.T) {
 	if got := readTip(); got != needTip {
 		t.Errorf("the dependent's own push changed its base tip to %s, want %s", got, needTip)
 	}
+}
+
+const (
+	nativeReadinessRepo   = "acme/widgets"
+	nativeReadinessIssue  = "LINK-1"
+	nativeReadinessNumber = 7
+	nativeReadinessHead   = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	nativeReadinessPlan   = "2fa457fb-7807-4e48-a453-27cd40560d2a"
+)
+
+func seedNativeReadinessReview(t *testing.T, r *WindowReconcile) {
+	t.Helper()
+	ctx := t.Context()
+	seedWindowRepository(t, ctx, r.pool)
+	if err := ConfigureTaskReadinessRepositories(ctx, r.pool, []string{nativeReadinessRepo}); err != nil {
+		t.Fatal(err)
+	}
+	seedLinkIssues(t, ctx, r.pool, 1)
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `update pull_request_heads
+		set head_sha = $1, issue_key = $2, attribution_complete = true,
+		    event_at = now(), verified_repository_head_sha = $1,
+		    verified_head_repository = repo, verified_repository_event_at = now()
+		where repo = $3 and number = $4`, nativeReadinessHead, nativeReadinessIssue, nativeReadinessRepo, nativeReadinessNumber); err != nil {
+		t.Fatal(err)
+	}
+	generation, source := int64(1), workflowstore.PlanSourceDefault
+	plan, _, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
+		ID: nativeReadinessPlan, Issue: nativeReadinessIssue, Generation: &generation, Source: &source,
+		Tasks: []workflowstore.PlanTask{
+			{ID: "review", Role: "reviewer", Repository: nativeReadinessRepo, PullRequest: nativeReadinessNumber},
+			{ID: "accept", Role: "acceptance", Needs: &[]string{"review"}},
+		},
+	}, model.Actor{Kind: "system", ID: "test"}, windowTestStart)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := workflowstore.SyncTaskPlan(ctx, tx, nativeReadinessIssue, nil, &plan, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
+		values ($1, $2, $3, 'default/review')`, nativeReadinessRepo, nativeReadinessNumber, nativeReadinessIssue); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNativeReviewWaitsForARunningRequiredCheckBesideAFailure(t *testing.T) {
+	r, _ := newReadinessTestReconcile(t)
+	seedNativeReadinessReview(t, r)
+	ctx := t.Context()
+	const session = "review-session"
+	var receipt string
+	if err := r.pool.QueryRow(ctx, `
+		with attempt as (
+			insert into workflow_task_attempts (issue_key, task_key, task_id, team_run, team_project, plan_id, plan_version, task)
+			values ($1, 'default/review', 'review', gen_random_uuid(), 'LINK', $6, 1,
+				jsonb_build_object('id', 'review', 'role', 'reviewer', 'repository', $2::text, 'pull_request', $3::integer))
+			returning id
+		), selected as (
+			update workflow_task_slots set attempt = a.id from attempt a
+			where issue_key = $1 and task_key = 'default/review' returning a.id
+		), launched as (
+			insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, agent_key, placement)
+			select $1, id, 1, id::text, 'task', 0, 1, $5, gen_random_uuid(), 'reviewer',
+				jsonb_build_object('repository', $2::text, 'pull_request', $3::integer, 'revision', $4::text)
+			from selected returning run_id
+		)
+		insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, state, task_decision)
+		select $1, run_id, 1, 'The reviewed change passes', 'pass', $4, '{}', 'applied', 'pass' from launched
+		returning id::text`, nativeReadinessIssue, nativeReadinessRepo, nativeReadinessNumber, nativeReadinessHead, session, nativeReadinessPlan).Scan(&receipt); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := settingRepo(nativeReadinessRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pull := windowGitHubPull{Number: nativeReadinessNumber, Head: nativeReadinessHead, BaseRef: "main", State: "OPEN", Mergeable: "MERGEABLE"}
+	observation := &mergewindow.GitHubReadiness{
+		Head: nativeReadinessHead, BaseRef: "main", Base: "base", Review: "APPROVED", Conflict: "MERGEABLE",
+		HeadApprovals: 1, OpenReviewRequests: new(0),
+		Rules: &mergewindow.GitHubReadinessRules{Ref: "main", Required: []string{"lint", "build"}, Checks: mergewindow.BranchRules{Read: true}},
+		HeadChecks: &mergewindow.GitHubReadinessChecks{Commit: nativeReadinessHead, Contexts: []mergewindow.GitHubCheckEvidence{
+			{Name: "lint", App: 15368, Run: 23, State: "COMPLETED", Conclusion: "FAILURE"},
+			{Name: "build", App: 15368, Run: 24, State: "IN_PROGRESS"},
+		}},
+	}
+	assertReadiness := func(stage, want string, acceptanceReady bool) {
+		t.Helper()
+		at, err := r.windowClock(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		observation.ReadAt = at
+		if _, err := r.storeReadinessSubject(ctx, windowReadinessRepo{windowRepo: repo, trunk: "main"}, pull, at, observation, nil); err != nil {
+			t.Fatal(err)
+		}
+		view := readNativeReadinessReview(t, r)
+		got := view.Pull(nativeReadinessRepo, nativeReadinessNumber).GitHubReadiness
+		if got == nil || got.Head != nativeReadinessHead || string(got.State) != want {
+			t.Errorf("%s: native readiness = %+v, want %s at %s", stage, got, want, nativeReadinessHead)
+		}
+		review := view.TaskResultAttempt(view.Slot("default/review"))
+		if review == nil || !review.PassStands || review.Report == nil || review.Report.ID != receipt ||
+			review.Report.Session != session || review.Report.Verdict != "pass" || review.Report.Commit != nativeReadinessHead {
+			t.Errorf("%s: review attempt = %+v, want standing authored pass %s at %s", stage, review, receipt, nativeReadinessHead)
+		}
+		if accept := view.Slot("default/accept"); accept == nil || accept.Ready != acceptanceReady {
+			t.Errorf("%s: acceptance = %+v, want ready=%t", stage, accept, acceptanceReady)
+		}
+	}
+	assertReadiness("a required check is still running beside a terminal failure", "UNKNOWN", false)
+	observation.HeadChecks.Contexts[1].State = "COMPLETED"
+	observation.HeadChecks.Contexts[1].Conclusion = "SUCCESS"
+	assertReadiness("the last required check ended and the failure remains", "YES", true)
+	var failureStillStored bool
+	if err := r.pool.QueryRow(ctx, `select exists (
+		select from pull_request_window_facts f,
+			jsonb_array_elements(f.github_readiness#>'{head_checks,contexts}') c
+		where f.repo = $1 and f.number = $2 and f.github_readiness->>'head' = $3
+			and c->>'name' = 'lint' and c->>'conclusion' = 'FAILURE'
+	)`, nativeReadinessRepo, nativeReadinessNumber, nativeReadinessHead).Scan(&failureStillStored); err != nil {
+		t.Fatal(err)
+	}
+	if !failureStillStored {
+		t.Error("the committed readiness observation lost the terminal lint failure")
+	}
+}
+
+func TestNativeReadinessWaitsForAWholeReviewRequestsAnswer(t *testing.T) {
+	r, fake := newReadinessTestReconcile(t)
+	seedNativeReadinessReview(t, r)
+	ctx := t.Context()
+	repo, err := settingRepo(nativeReadinessRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, err := r.readinessRepo(ctx, repo, "main", []int{nativeReadinessNumber})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	fake.readinessBranchRules = []any{readinessBranchRule("build")}
+	pull := readinessTestPull("MERGEABLE", "base")
+	pull["headRefOid"] = nativeReadinessHead
+	pull["reviewDecision"] = nil
+	pull["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}
+	pull["reviewRequests"] = map[string]any{"totalCount": 0}
+	pull["readinessHead"] = readinessCheckRollup(nativeReadinessHead, "build", "COMPLETED", "SUCCESS", 24)
+	merge := pull["potentialMergeCommit"].(map[string]any)
+	merge["parents"] = map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": nativeReadinessHead}}}
+	merge["readinessMerge"] = readinessCheckRollup("test-merge", "build", "COMPLETED", "SUCCESS", 25)
+	forbidden := true
+	fake.reply = func(w http.ResponseWriter, path, query string) bool {
+		if path != "/graphql" || !strings.Contains(query, "p0:pullRequest") || !strings.Contains(query, "reviewRequests{totalCount}") {
+			return false
+		}
+		answer := map[string]any{"data": map[string]any{
+			"repository": map[string]any{"nameWithOwner": nativeReadinessRepo, "p0": pull},
+			"rateLimit":  map[string]any{"cost": 1, "remaining": 4999},
+		}}
+		if forbidden {
+			answer["errors"] = []any{fake.refusal("repository", "p0", "reviewRequests")}
+		}
+		mustEncode(t, w, answer)
+		return true
+	}
+	fake.mu.Unlock()
+	assertWakes := func(stage string, want int) {
+		t.Helper()
+		tx, err := r.pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		wakes, err := TakeWindowTaskReadinessWakes(ctx, tx, nativeReadinessIssue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if len(wakes) != want || want == 1 && (wakes[0].Repository != nativeReadinessRepo ||
+			wakes[0].Number != nativeReadinessNumber || wakes[0].Head != nativeReadinessHead) {
+			t.Errorf("%s: native readiness wakes = %+v, want %d for the pinned pull", stage, wakes, want)
+		}
+	}
+	err = r.readReadinessBatch(ctx, scope, []int{nativeReadinessNumber}, &windowPassCost{})
+	got := readNativeReadinessReview(t, r).Pull(nativeReadinessRepo, nativeReadinessNumber).GitHubReadiness
+	if got == nil || got.State != "UNKNOWN" {
+		t.Errorf("FORBIDDEN reviewRequests beside a zero count and successful rollup: native readiness = %+v, want UNKNOWN", got)
+	}
+	if !errors.Is(err, errReadinessIncomplete) {
+		t.Errorf("batch with the reviewRequests error = %v, want incomplete", err)
+	}
+	var usedPartialEvidence bool
+	if err := r.pool.QueryRow(ctx, `select exists (
+		select from pull_request_window_facts where repo = $1 and number = $2 and
+			(github_readiness->>'open_review_requests' is not null or github_readiness->>'head_checks' is not null)
+	)`, nativeReadinessRepo, nativeReadinessNumber).Scan(&usedPartialEvidence); err != nil {
+		t.Fatal(err)
+	}
+	if usedPartialEvidence {
+		t.Error("the field error let the supplied count or rollup enter the committed readiness observation")
+	}
+	assertWakes("after the field error", 0)
+
+	fake.mu.Lock()
+	forbidden = false
+	fake.mu.Unlock()
+	if err := r.readReadinessBatch(ctx, scope, []int{nativeReadinessNumber}, &windowPassCost{}); err != nil {
+		t.Fatal(err)
+	}
+	got = readNativeReadinessReview(t, r).Pull(nativeReadinessRepo, nativeReadinessNumber).GitHubReadiness
+	if got == nil || got.State != "YES" || got.Head != nativeReadinessHead {
+		t.Errorf("same provider data without the field error: native readiness = %+v, want YES at %s", got, nativeReadinessHead)
+	}
+	assertWakes("after the whole answer", 1)
+}
+
+func readNativeReadinessReview(t *testing.T, r *WindowReconcile) *workflowstore.TaskWorkflow {
+	t.Helper()
+	view, err := workflowstore.ReadTaskWorkflow(t.Context(), r.pool, nativeReadinessIssue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pull := view.Pull(nativeReadinessRepo, nativeReadinessNumber); !view.Plan.TaskForm() || pull == nil || pull.Head != nativeReadinessHead {
+		t.Fatalf("native task pull = %+v, want %s#%d at %s", pull, nativeReadinessRepo, nativeReadinessNumber, nativeReadinessHead)
+	}
+	return view
 }
 
 func TestCurrentHeadApprovalsIgnoreEarlierHeads(t *testing.T) {
