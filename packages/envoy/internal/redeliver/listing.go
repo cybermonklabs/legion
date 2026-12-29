@@ -327,7 +327,7 @@ func (r *sweepRun) atPageCap() bool {
 // its expiry (segment.last) does not stop here: the hook's hourly allowance and the page cap bound
 // it, and a stop here could let the delivery expire with calls left in the hour.
 func (r *sweepRun) atBacklogShare(seg segment) bool {
-	return len(r.owed) > 0 && (seg.head || (seg.answers && !seg.last)) && r.report.ListingRequests >= max(1, r.maxListingPages()/2)
+	return len(r.owed) > 0 && (seg.head || seg.answers) && r.report.ListingRequests >= max(1, r.maxListingPages()/2)
 }
 
 // resume takes up held, the listing progress to list from, and stored, the progress the bucket
