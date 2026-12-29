@@ -44,6 +44,8 @@ A secondary limit that a query sent with an installation token meets also holds 
 Each further strike within an hour of the last doubles that minute, up to 64 minutes, and a strike never shortens a hold already recorded.
 A status query GitHub answers with its data while asking for a wait before the next query, as it answers the query that spends the last point, is read, and the wait holds the next query.
 
+The down file of migration `20261223055212_ci_stub_rows` serves only a rollback of Dispatch below its [rollback floor](/legion/dispatch/server/processes/), which is not supported.
+
 ## Logs and metrics
 
 - `dispatch ci loss recovery: unknown`: the reason Dispatch cannot prove recovery coverage.
