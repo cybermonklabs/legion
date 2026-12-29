@@ -77,7 +77,9 @@
 //
 // An agent can sleep although its record says that it runs or is suspending: the record has come back from before the
 // suspend, or a suspend from before that takes effect only now. Its mark can be lost as well, and then no look finds
-// anything. So the program compares the two, and saves marks.Agent.FoundSuspended for an agent that is suspended:
+// anything. So the program compares the two, and saves marks.Agent.FoundSuspended for an agent that is suspended. Where
+// another process has changed the row meanwhile, the save is refused, and the program compares the new row in the same way
+// before it hands it out:
 //
 // - in each pass, before Records.Sessions answers, for each agent that its runtime lists, also one without a row. Later in
 // the pass complete is written by the records, and from then on a mark that is lost keeps no role;
@@ -96,11 +98,10 @@
 //
 // # Reports
 //
-// The record waits for a report of the agent after each start, and after a look that found a mark that it does not name
-// (marks.Agent.AwaitsReport). Each time it asks under the next number. The program notes that number once it has read the
-// record, and calls marks.Agent.ReportBack with it once the agent has sent a call after that, and after its start. A report
-// under an earlier number changes nothing: the agent can have sent it before it went to sleep. A process that reads a lower
-// number than it has noted drops its notes, since the record has come back from a backup.
+// The record waits for a report of the agent after each start, and after a look that found a mark that it does not name.
+// Each time marks.Agent.ReportID is a new id. The program notes that id once it has read the record, and calls
+// marks.Agent.ReportBack with it once the agent has sent a call after that, and after its start. A report under an earlier id
+// changes nothing: the agent can have sent it before it went to sleep, or before the record came back from a backup.
 //
 // # Side by side
 //

@@ -20,7 +20,7 @@ var workers = [16][]class{
 // returns once ctx has ended and no call to the slice is under way: from then on nothing asks the slice. One that
 // failed is tried again within a second. failed is told of each failure, from several goroutines, and at each look at a
 // mark that nobody can read or at an answer that this release cannot decode (ErrUndecodable): both wrap
-// bus.ErrUnreadableSubject.
+// bus.ErrUnreadableSubject. It is told of such an answer before anything is written over it.
 func (m *Marks) Run(ctx context.Context, failed func(error)) {
 	var all sync.WaitGroup
 	for _, order := range workers {
@@ -52,11 +52,14 @@ func (m *Marks) works(ctx context.Context, order []class, failed func(error)) {
 			}
 			continue
 		}
-		found := m.settle(ctx, of, as)
-		m.finish(of, as, found)
-		if err := errors.Join(found.unreadable, found.err); err != nil && ctx.Err() == nil {
-			failed(fmt.Errorf("the mark of %s under %s: %w", of.Session, of.Owner, err))
+		tells := func(err error) {
+			if err != nil && ctx.Err() == nil {
+				failed(fmt.Errorf("the mark of %s under %s: %w", of.Session, of.Owner, err))
+			}
 		}
+		found := m.settle(ctx, of, as, tells)
+		m.finish(of, as, found)
+		tells(errors.Join(found.unreadable, found.err))
 	}
 }
 

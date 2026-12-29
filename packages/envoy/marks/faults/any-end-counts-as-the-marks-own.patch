@@ -3,7 +3,7 @@
 @@ -272,7 +272,7 @@
  func (a Agent) Over(id string) Agent {
  	a.MarkID = cmp.Or(a.MarkID, a.OpenID, id)
- 	a.OpenID, a.OpenStore, a.FoundID, a.MustReport, a.MayHaveAnswers = "", "", "", false, true
+ 	a.OpenID, a.OpenStore, a.FoundID, a.ReportID, a.MayHaveAnswers = "", "", "", "", true
 -	a.IsMarkOver = a.IsMarkOver || id != "" && id == a.MarkID
 +	a.IsMarkOver = true
  	return a

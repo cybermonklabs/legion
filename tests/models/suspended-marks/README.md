@@ -93,6 +93,7 @@ The records are those of `packages/contracts/src/envoy-native-marks.ts`.
 | `wakesTold` | An agent hears of mail that ended unread or was lost while it slept. |
 | `answerStays` | No service removes its answer to the mark of a frozen agent, unless somebody had let that suspend go when the service read the mark. |
 | `answersGo` | Once the store of marks answers, the record of each agent that works comes to rest, also beside a reader of the owner that stands still. Once that reader goes on too, no answer of it is left. |
+| `foundEndsAfterAReport` | An owner that found a mark which its record did not name ends it only once the agent has reported since, also where an answer to that mark has come first. |
 | `wakesWithoutItsOwner` | While no process of the owner runs, mail that comes for a frozen agent is answered "mail waits", also after a loss of its mark. |
 
 "Once every part runs" is a state of its own: from any state of a search, each part ends the acts under way and makes its passes by the same steps, and nothing else happens (`settle`).
@@ -101,7 +102,7 @@ The whole search looks at that state in every state that it visits, and a search
 
 ### The exceptions
 
-`markedKeepsRole` leaves out two cases, which the design accepts:
+`markedKeepsRole` leaves out two cases:
 
 - **A mark that the servers lost without a word.**
   A soft claim can take the role until the owner's next pass, or until the owner starts.
@@ -142,13 +143,15 @@ The owner compares the two in each pass, before it writes `complete`, and before
 While the runtime gives no answer (`isBlind`), it writes no `complete`, and it does nothing by such a record.
 It starts an agent that sleeps against its record, also one that it has started before, and no end of its own goes over a mark before that agent has reported back.
 A report is a step of the agent's own (`report`), and one from before the record asked for it does not count.
-The numbers by which the real record tells them apart are checked over every record in `packages/envoy/marks/walk_test.go`.
-`markedKeepsRole` leaves out one case after a restore: the suspend takes effect after the pass.
-The agent's last heartbeat is less than 300 seconds old then, and the next pass comes within 30.
-A runtime that gives no answer for longer than that is not covered.
+`packages/envoy/marks/walk_test.go` checks that each request for one has an id of its own in the real record.
+`markedKeepsRole` leaves out one case after a restore: the suspend takes effect after the pass, and nothing compares the two until the next one.
+The model puts no bound on that time, so neither does this proof.
+In production the next pass of a running owner comes within 30 seconds, and the agent's last heartbeat is less than 300 seconds old then.
+Neither holds while no process of the owner runs, or while its runtime gives no answer.
 A delayed suspend that finds the record suspended meanwhile, on the answers that the owner has kept, is explained by that and starts nobody.
 
-The model leaves out what only the owner's program knows, and `packages/envoy/marks/markcheck` tests it on real servers: an agent under maintenance, one that is deleted, one without a row, and a runtime that lists some agents only.
+The model leaves out what only the owner's program knows, and `packages/envoy/marks/markcheck` tests it on real servers: an agent under maintenance, one that is deleted, one without a row, and a runtime that gives no answer.
+The tests of `packages/envoy/marks/markowner` have a runtime that lists some agents only.
 
 `listStays` judges the read service, and a list can still end under a mark in two ways that it does not judge:
 
@@ -159,7 +162,7 @@ The model leaves out what only the owner's program knows, and `packages/envoy/ma
 In both the agent has lost its topics, as after a loss of the log.
 Fan-out then says that mail waits, so once every part runs the agent has been started and has stated its topics again (`frozenHearsMail`).
 
-The third case that the design accepts, a loss of the role service's leases together with its keys of suspended roles, belongs to the role service's own model.
+A loss of the role service's leases together with its keys of suspended roles belongs to the role service's own model.
 
 ## Assumptions about the other parts
 
@@ -260,4 +263,5 @@ The third case that the design accepts, a loss of the role service's leases toge
 
 Each patch in [`faults`](faults) plants one mistake.
 `manifest.json` names with it one scripted run, which needs exactly that mistake to break the property that the run ends on.
-The runs of fan-out, the role service and the read service are in [`suspended_marks_test.qnt`](suspended_marks_test.qnt), and those of the owner and of a soft claim in [`suspended_marks_owner_test.qnt`](suspended_marks_owner_test.qnt).
+The runs of fan-out, the role service and the read service are in [`suspended_marks_test.qnt`](suspended_marks_test.qnt), those of the owner and of a soft claim in [`suspended_marks_owner_test.qnt`](suspended_marks_owner_test.qnt), those of its record in [`suspended_marks_record_test.qnt`](suspended_marks_record_test.qnt), and those of an operator in [`suspended_marks_operator_test.qnt`](suspended_marks_operator_test.qnt).
+The checker runs the files side by side.

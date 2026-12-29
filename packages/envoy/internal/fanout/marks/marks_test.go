@@ -938,12 +938,15 @@ func TestAChangeOfTheStoresUnderALaterFormWakesWhateverElseFailed(t *testing.T) 
 	}
 	bubble(t, func(r *rig) {
 		begins(r)
-		r.slice.mu.Lock()
-		delete(r.slice.newest, session)
-		r.slice.mu.Unlock()
+		knows := func(isKnown bool) {
+			r.slice.mu.Lock()
+			defer r.slice.mu.Unlock()
+			r.slice.unknown = !isKnown
+		}
+		knows(false)
 		r.marks.MarkChanged(owner, session)
 		r.passes(time.Second)
-		r.has(session, 7)
+		knows(true)
 		r.marks.Progressed()
 		r.passes(5 * time.Second)
 		_ = r.takesFailures()
@@ -1040,6 +1043,103 @@ func TestAChangeOfTheStoresUnderALaterFormWakesWhateverElseFailed(t *testing.T) 
 		r.passes(5 * time.Second)
 		_ = r.takesFailures()
 		require.Equal(r, string(later), string(r.slice.values[mailOf(session)].Data), "that was before this mark")
+	})
+}
+
+// The removal of the answer to the first mark has landed or not when the next mark stands and mail waits for it. Nobody can read
+// or remove that answer when its own mark ends. The slice still knows that this wait is over.
+func TestAnEndIsKnownBesideTheEndOfAnEarlierMark(t *testing.T) {
+	t.Parallel()
+	for name, isUnheard := range map[string]bool{"the removal was heard": false, "nobody heard of the removal": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			bubble(t, func(r *rig) {
+				r.frozen()
+				lands := func(isUnheard bool) {
+					r.slice.mu.Lock()
+					defer r.slice.mu.Unlock()
+					r.slice.landsUnheard = isUnheard
+				}
+				lands(isUnheard)
+				r.ends()
+				r.passes(100 * time.Millisecond)
+				lands(false)
+				r.set(second)
+				r.passes(3 * time.Second)
+				r.arrives()
+				r.passes(3 * time.Second)
+				require.Equal(r, []string{second, native.AnswerStateWaits}, []string{r.answer().ID, r.answer().State})
+				r.goesOn(50 * time.Minute)
+				r.slice.fail("read mail", errNoLeader)
+				r.slice.fail("write mail", errNoLeader)
+				r.ends()
+				r.passes(3 * time.Second)
+				r.silent()
+				r.slice.mu.Lock()
+				delete(r.slice.fails, "read mail")
+				r.slice.mu.Unlock()
+				r.passes((marks.ReadAnewAfter + 2) * marks.CompareEvery)
+				_ = r.takesFailures()
+				require.Zero(r, r.marks.Measure().WaitsSince)
+			})
+		})
+	}
+}
+
+// An answer of a later release was judged under the first log, and cannot be removed when its mark ends. The log changes, the
+// mark comes back and another one takes its place. Whether anybody could read the answer meanwhile, it was not judged under the
+// new log, so it becomes a wait.
+func TestAnAnswerKeepsItsStoresWhileNobodyCanReadIt(t *testing.T) {
+	t.Parallel()
+	for name, isUnread := range map[string]bool{"each read answers": false, "no read answers": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			bubble(t, func(r *rig) {
+				r.frozen()
+				r.stores(mailOf(session), []byte(`{"id":"`+first+`","state":"later"}`))
+				r.marks.MarkChanged(owner, session)
+				r.passes(time.Second)
+				r.slice.fail("write mail", errNoLeader)
+				r.ends()
+				r.passes(3 * time.Second)
+				if isUnread {
+					r.slice.fail("read mail", errNoLeader)
+				}
+				r.slice.mu.Lock()
+				r.slice.stores.Log, r.slice.end.Log, r.slice.list.Log, r.slice.last.Log = "log-2", "log-2", "log-2", "log-2"
+				r.slice.mu.Unlock()
+				for _, id := range []string{first, second} {
+					r.set(id)
+					r.passes(3 * time.Second)
+				}
+				r.slice.heals()
+				r.marks.MarkChanged(owner, session)
+				r.passes((marks.ReadAnewAfter + 2) * marks.CompareEvery)
+				_ = r.takesFailures()
+				require.Equal(r, native.AnswerStateWaits, r.answer().State)
+			})
+		})
+	}
+}
+
+// The slice goes to another process right after it has written over a value that nobody can decode.
+func TestADamagedAnswerIsToldBeforeItIsReplaced(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(r *rig) {
+		r.stores(mailOf(session), []byte(`{"state":"later"}`))
+		r.store.put(session, r.mark(first))
+		stops := r.stops
+		r.stops = func() {}
+		r.slice.then(func(call string) {
+			if call == "write mail" {
+				go stops()
+				time.Sleep(time.Millisecond)
+			}
+		})
+		r.hearsWhatIsAnswered()
+		r.passes(time.Second)
+		require.Equal(r, native.AnswerStateWaits, r.answer().State)
+		require.ErrorIs(r, errors.Join(r.takesFailures()...), marks.ErrUndecodable)
 	})
 }
 

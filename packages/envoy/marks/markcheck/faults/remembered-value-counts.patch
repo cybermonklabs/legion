@@ -8,7 +8,7 @@
  	refused map[string]note
  	written map[string]write
  
-@@ -503,8 +504,31 @@
+@@ -512,8 +513,31 @@
  	return now.Sub(first.at) >= l.options.SecondLookAfter
  }
  

@@ -65,8 +65,17 @@ type Marks struct {
 	idle                          chan struct{}
 }
 
-type judgement struct {
-	id     string
+// kept is what the slice knows of the answer that the bucket holds for a session. Only a reading of the bucket, or a write to
+// it, puts another answer in its place. A mark that stands or ends says nothing about that, nor does a reading that fails.
+type kept struct {
+	// Answer has its id alone where only a later release can read it, and is empty where the bucket holds none.
+	native.Answer
+	// revision is a number that it had in the bucket at least. A lower one there says that the servers have lost it.
+	revision uint64
+	// hasEnded says that its mark has ended by an end that names it, and that it could not be removed yet. That stays true
+	// however long the removal fails, and the end can go by its age meanwhile. It is over once the mark stands again.
+	hasEnded bool
+	// stores are those under which it was judged last or, before that, those that the slice saw first with its mark.
 	stores Stores
 }
 
@@ -77,15 +86,9 @@ type mark struct {
 	isMissing bool
 	// isHeldBack says that no "nothing waits" may be written, since an operator says that the owner is gone.
 	isHeldBack bool
-	// answer is the last one that the bucket was known to hold, and revision a number that it had there at least. A
-	// lower one in the bucket says that the servers have lost it.
-	answer   native.Answer
-	revision uint64
-	// endedID is a mark that has ended by an end that names it, and whose answer could not be removed. That stays true
-	// however long the removal fails, and the end can go by its age meanwhile.
-	endedID string
-	// judged is the mark whose answer the slice has judged last, or that it has found since, and the stores of that time.
-	judged      judgement
+	// foundIn are the stores that the slice saw first with this mark.
+	foundIn     Stores
+	answer      kept
 	asks, asked uint64
 	waitsFor    Position
 	hasPassed   bool

@@ -6,6 +6,6 @@
  func (a Agent) withoutMark() Agent {
 -	return Agent{State: a.State, OperatorEndedAt: a.OperatorEndedAt, MayHaveAnswers: a.MayHaveAnswers, FoundID: a.FoundID,
 +	return Agent{State: a.State, MayHaveAnswers: a.MayHaveAnswers, FoundID: a.FoundID,
- 		MustReport: a.MustReport, ReportsAsked: a.ReportsAsked, IsDeleted: a.IsDeleted}
+ 		ReportID: a.ReportID, IsDeleted: a.IsDeleted}
  }
  

@@ -1,7 +1,7 @@
 --- a/packages/envoy/internal/fanout/marks/run.go
 +++ b/packages/envoy/internal/fanout/marks/run.go
 @@ -23,7 +23,7 @@
- // bus.ErrUnreadableSubject.
+ // bus.ErrUnreadableSubject. It is told of such an answer before anything is written over it.
  func (m *Marks) Run(ctx context.Context, failed func(error)) {
  	var all sync.WaitGroup
 -	for _, order := range workers {

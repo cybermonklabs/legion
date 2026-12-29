@@ -1,0 +1,20 @@
+--- a/tests/models/suspended-marks/suspended_marks.qnt
++++ b/tests/models/suspended-marks/suspended_marks.qnt
+@@ -342,7 +342,7 @@
+   // record's own mark is owed on where that was another one.
+   pure def over(r: Record, id: int): Record = {
+     val own = if (ownId(r) > 0) ownId(r) else id
+-    { ...r, id: own, open: 0, openStore: 0, found: 0, mustReport: false, drains: true, isOver: r.isOver or id == own }
++    { ...r, id: own, open: 0, openStore: 0, found: 0, mustReport: false, drains: true, isOver: true }
+   }
+   pure def markStep(from: World, p: str, op: Op): World = {
+     val x = if (op.at == 1 and Set("running", "suspending").contains(from.records.get(op.s).st)) found(from, op.s) else from
+@@ -358,7 +358,7 @@
+         drop(setRecord({ ...asksAnew(x, op.s), strange: x.strange.set(op.s, op.mark.id) }, op.s, adopts(r, op.mark.id)), p)
+       else if (r.st == "running" and stands)
+         go(breaks(x, "foundEndsAfterAReport", x.strange.get(op.s) == op.mark.id), p,
+-          { ...op, was: endId(r), id: endId(r), verdict: if (endId(r) == op.mark.id) "end" else "over" })
++          { ...op, was: endId(r), id: op.mark.id, verdict: "end" })
+       else if (r.st == "running" and isUnanswered(r, op.mark)) {
+         val y = named(x, op.s, op.mark)
+         val answers = { ...y.records.get(op.s), word: op.mark.word, isEnded: true, isOver: false, drains: true }

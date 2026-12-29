@@ -328,7 +328,7 @@ _FAULTS = [
         "maintenance-explains-no-sleep",
         ":markcheck",
         "TestLoss19WhatExplainsASuspendedAgent",
-        "maintenance goes on",
+        "nothing is left of the last suspend of a2",
     ),
     (
         "mark-is-judged-by-its-state",
@@ -553,10 +553,16 @@ _FAULTS = [
         "the owner gives the suspend of a1 up",
     ),
     (
+        "refused-comparison-counts-as-made",
+        ":markcheck",
+        "TestLoss19ARefusedComparisonIsMadeAgain",
+        "the agent sleeps, and nothing has started it",
+    ),
+    (
         "sleeping-agent-whose-record-is-at-rest-is-left",
         "//packages/envoy/marks",
         "TestLoss18ARecordFromBeforeTheSuspendBesideAnEmptyStore",
-        "is started",
+        "the mark of a1 stands",
     ),
     (
         "start-that-had-no-effect-is-not-sent-again",
@@ -592,7 +598,7 @@ _FAULTS = [
         "undecodable-value-is-left-standing",
         "//packages/envoy/marks",
         "TestLoss11AnAnswerOfTheServerLandsOnAMark",
-        "the point: owner-1 sets the mark of a1",
+        "the point: owner-1 ends a1",
     ),
     (
         "undecodable-value-is-no-mark",

@@ -363,7 +363,7 @@ func (r *record) get() marks.Agent {
 }
 
 // reportsBack is the record once its agent has given the report for which the record waits.
-func reportsBack(a marks.Agent) marks.Agent { return a.ReportBack(a.ReportsAsked) }
+func reportsBack(a marks.Agent) marks.Agent { return a.ReportBack(a.ReportID) }
 
 func startsAndReports(a marks.Agent) marks.Agent { return reportsBack(a.Start()) }
 

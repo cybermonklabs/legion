@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/agent.go
++++ b/packages/envoy/marks/agent.go
+@@ -302,7 +302,7 @@
+ 	if a.State == AgentRunning && a.IsMarkOver && a.MarkEndedAs == "" {
+ 		a = a.withoutMark()
+ 	}
+-	a.State, a.MayHaveAnswers = AgentStarting, true
++	a.State = AgentStarting
+ 	return a.asks()
+ }
+ 

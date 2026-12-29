@@ -428,10 +428,10 @@ type agent struct {
 	leaves   bool
 	listID   string
 	starts   int
-	// asked counts the owner's requests for a report, and back is the last one that a heartbeat has followed. number is what
-	// the record calls the last one.
+	// asked counts the owner's requests for a report, and back is the last one that a heartbeat has followed. question is
+	// the id of the last one in the owner's record.
 	asked, back int
-	number      uint64
+	question    string
 	got         []string
 	atFreeze    []string
 	gaps        int
@@ -510,27 +510,25 @@ func (a *agent) freezes() {
 	a.atFreeze = slices.Clone(a.got)
 }
 
-// startsAgain starts an agent that is frozen, and nothing where it runs. Its next heartbeat is the report with number.
-func (a *agent) startsAgain(number uint64) {
+// startsAgain starts an agent that is frozen, and nothing where it runs. Its next heartbeat answers question.
+func (a *agent) startsAgain(question string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.isFrozen {
 		a.starts++
 	}
 	a.isFrozen = false
-	a.asks(number)
+	a.asks(question)
 }
 
-// isAsked makes the next heartbeat of the agent, which runs, the report with number.
-func (a *agent) isAsked(number uint64) {
+// isAsked makes the next heartbeat of the agent, which runs, the answer to question.
+func (a *agent) isAsked(question string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.asks(number)
+	a.asks(question)
 }
 
-func (a *agent) asks(number uint64) {
-	a.asked, a.number = a.asked+1, number
-}
+func (a *agent) asks(question string) { a.asked, a.question = a.asked+1, question }
 
 func (a *agent) endsSession() {
 	a.w.t.Helper()
@@ -554,14 +552,14 @@ func (a *agent) follows(topics ...string) {
 	require.NoError(a.w.t, err)
 }
 
-// lastReport is the number of the report that the owner has asked for last, 0 until the agent has given it, and while it sleeps.
-func (a *agent) lastReport() uint64 {
+// lastReport is the question that the agent has answered last, empty until it has answered the last one, and while it sleeps.
+func (a *agent) lastReport() string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.isFrozen || a.back < a.asked {
-		return 0
+		return ""
 	}
-	return a.number
+	return a.question
 }
 
 func (a *agent) frozen() bool {

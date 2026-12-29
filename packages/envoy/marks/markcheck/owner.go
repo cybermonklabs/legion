@@ -51,8 +51,8 @@ func (e *entry) becomes(next marks.Agent, pass int64) {
 			e.hasStarted, e.resumes, e.started = false, false, pass
 		}
 	}
-	if next.MustReport && next.ReportsAsked != e.ReportsAsked {
-		e.agent.isAsked(next.ReportsAsked)
+	if next.State == marks.AgentRunning && next.ReportID != "" && next.ReportID != e.ReportID {
+		e.agent.isAsked(next.ReportID)
 	}
 	if next.IsMarkOver && !e.IsMarkOver {
 		e.over = pass
@@ -274,9 +274,9 @@ func (o *owner) step(ctx context.Context) error {
 func (o *owner) decides(session string) bool {
 	e, isOff := o.book.see(session), o.isOff.Load()
 	change := func(next marks.Agent) bool {
-		return (next.State != e.State || next.MustReport != e.MustReport) && o.book.changes(session, e, func(now *entry) { now.becomes(next, o.passes.Load()) })
+		return (next.State != e.State || next.ReportID != e.ReportID) && o.book.changes(session, e, func(now *entry) { now.becomes(next, o.passes.Load()) })
 	}
-	if _, isAwaited := e.AwaitsReport(); isAwaited && change(e.ReportBack(e.agent.lastReport())) {
+	if change(e.ReportBack(e.agent.lastReport())) {
 		return true
 	}
 	switch e.State {
@@ -292,7 +292,7 @@ func (o *owner) decides(session string) bool {
 		if !e.hasStarted && !e.isHeld && !o.hasNoRoom.Load() {
 			o.book.changes(session, e, func(now *entry) {
 				now.hasStarted = true
-				now.agent.startsAgain(now.ReportsAsked)
+				now.agent.startsAgain(now.ReportID)
 			})
 		}
 	}
@@ -300,24 +300,27 @@ func (o *owner) decides(session string) bool {
 }
 
 // compares starts the agent of session where the runtime shows it suspended and the record does not explain that. A start that
-// had no effect is sent again.
-func (o *owner) compares(ctx context.Context, session string) error {
-	read := o.book.see(session)
-	if err := o.reaches(ctx, "has read the record of "+session); err != nil {
-		return err
+// had no effect is sent again. It returns the row that it has compared. Where another process has changed the row meanwhile,
+// that says nothing about the new one, so it compares that one too.
+func (o *owner) compares(ctx context.Context, session string) (entry, error) {
+	for ctx.Err() == nil {
+		read := o.book.see(session)
+		if err := o.reaches(ctx, "has read the record of "+session); err != nil {
+			return entry{}, err
+		}
+		if read.agent == nil || read.isHeld || !read.agent.frozen() {
+			return read, nil
+		}
+		next := read.FoundSuspended()
+		if next.State != marks.AgentStarting || read.State == marks.AgentStarting && !read.hasStarted {
+			return read, nil
+		}
+		o.book.changes(session, read, func(now *entry) {
+			now.becomes(next, o.passes.Load())
+			now.hasStarted = false
+		})
 	}
-	if read.agent == nil || read.isHeld || !read.agent.frozen() {
-		return nil
-	}
-	next := read.FoundSuspended()
-	if next.State != marks.AgentStarting || read.State == marks.AgentStarting && !read.hasStarted {
-		return nil
-	}
-	o.book.changes(session, read, func(now *entry) {
-		now.becomes(next, o.passes.Load())
-		now.hasStarted = false
-	})
-	return nil
+	return entry{}, ctx.Err()
 }
 
 // ownerRecords is the book as one process of the owner reads and writes it.
@@ -331,7 +334,7 @@ func (r ownerRecords) Sessions(ctx context.Context) (sessions []string, _ error)
 	} else {
 		r.book.lists()
 		for _, session := range r.book.sessions() {
-			if err := r.compares(ctx, session); err != nil {
+			if _, err := r.compares(ctx, session); err != nil {
 				return nil, err
 			}
 		}
@@ -352,10 +355,10 @@ func (r ownerRecords) Load(ctx context.Context, session string) (markowner.Row, 
 			return nil, false, fmt.Errorf("the runtime does not say what the agent of %s does", session)
 		}
 		r.book.lists()
-		if err := r.compares(ctx, session); err != nil {
+		var err error
+		if e, err = r.compares(ctx, session); err != nil {
 			return nil, false, err
 		}
-		e = r.book.see(session)
 	}
 	return ownerRow{r.owner, session, e}, e.agent != nil, nil
 }

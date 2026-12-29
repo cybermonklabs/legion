@@ -29,10 +29,13 @@ go_test(
 
 _FAULTS = {
     "adoption-replaces-the-record": "the record has lost the mark whose end an answer can wait for",
+    "answer-counts-as-a-report": "a mark ends that the record did not name, before its agent has reported back",
     "any-end-counts-as-the-marks-own": "the end of the record's mark counts as taken, and the store has taken none",
     "complete-counts-an-open-mark": "complete may name a store in which nobody has seen the mark of an agent that sleeps",
     "deletion-forgets-the-end": "a mark can stand, and the owner owes no end",
+    "found-asleep-owes-no-look-at-the-answers": "an answer can be left, and the record does not say so",
     "found-mark-ends-without-a-report": "a mark ends that the record did not name, before its agent has reported back",
+    "found-mark-goes-by-an-end-of-its-own": "the end of another mark takes the place of the one that an answer can wait for",
     "found-mark-is-forgotten-at-rest": "a mark can stand, and the record is at rest",
     "given-up-mark-is-sent-again": "the only mark of a suspend is left to be sent again",
     "operators-end-is-forgotten-with-the-mark": "the record has lost the time of the operator's end",

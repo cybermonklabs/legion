@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/marks/measure.go
 +++ b/packages/envoy/internal/fanout/marks/measure.go
-@@ -43,8 +43,8 @@
+@@ -45,8 +45,8 @@
  		func() int64 { return int64(w.measure().Standing) })
  	registry.NewFloatGaugeFunc("envoy_marks_oldest_seconds", "How long the oldest mark that stands has stood, 0 for none",
  		func() float64 { return w.since(w.measure().Oldest) })

@@ -1,0 +1,89 @@
+// -*- mode: Bluespec; -*-
+/// Scripted orders of events of an operator, who ends a suspend or says that an owner is gone, as in suspended_marks_owner_test.qnt.
+module suspended_marks_operator_test {
+  import suspended_marks.* from "./suspended_marks"
+  import suspended_marks_acts.* from "./suspended_marks_acts"
+
+  // The operator. The servers show an older mark, and an end by an operator names that one. It still ends the suspend.
+  run operatorEndsWhateverStandsTest = sleepsBesideALateEnd.then(whole(operatorEnds(w, "a"), "O")).then(asks("Q", "mark"))
+    .expect(w.records.get("a").st == "starting" and w.marks.get("a").st == "ended")
+    .then(resumes("Q"))
+    .expect(not(kept(w, "a")) and w.marks.get("a").word == 0)
+  run operatorEndsALostMarkTest = from(alone).then(do(loseTwice(w))).then(do({ ...w, marks: w.marks.set("a", NO_MARK) })).then(whole(operatorEnds(w, "a"), "O")).then(asks("P", "mark"))
+    .expect(w.records.get("a").st == "starting" and not(kept(w, "a")))
+  // The servers lose the owner's own end and the mark of the next suspend. The operator's end shows again, and is answered.
+  run operatorsEndCountsOnceTest = from(ready).then(freezes("P")).then(whole(operatorEnds(w, "a"), "O")).then(asks("P", "mark")).then(resumes("P")).then(answers("F")).then(asks("P", "mark"))
+    .expect(isAtRest(w.records.get("a")))
+    .then(marks("P")).then(do(copy(w, "F"))).then(answers("F")).then(hearsBoth("P")).then(do(loseTwice(w)))
+    .expect(w.marks.get("a").word > 0 and w.records.get("a").st == "suspended")
+    .then(asks("P", "mark"))
+    .expect(w.marks.get("a").st == "stands")
+  run operatorsEndAtRestIsAnsweredTest = from(ready).then(whole(operatorEnds(w, "a"), "O")).then(asks("P", "mark"))
+    .expect(w.marks.get("a").st == "ended" and w.marks.get("a").word == 0)
+    .then(asks("P", "mark"))
+    .expect(isAtRest(w.records.get("a")))
+  // P stops between its note of the operator's end and its own. Q still owes that end.
+  run operatorsEndIsNotedBeforeItIsAnsweredTest = from(ready).then(whole(operatorEnds(w, "a"), "O")).then(do(forward(lookAtMark(w, "P", w.marks.get("a")), "P", 1)))
+    .expect(isOwed(w.records.get("a")) and w.records.get("a").word == w.marks.get("a").word)
+    .then(do(suspend(w, "Q")))
+    .expect(isOwed(w.records.get("a")))
+    .then(asks("Q", "mark"))
+    .expect(w.marks.get("a").word == 0)
+  // P writes its own end over the operator's and stops. The time of that one is in the record all the same.
+  run operatorsTimeIsKeptBeforeTheWriteTest = from(ready).then(whole(operatorEnds(w, "a"), "O"))
+    .then(do(forward(lookAtMark(w, "P", w.marks.get("a")), "P", 2))).then(do(drop(w, "P")))
+    .expect(isOwed(w.records.get("a")) and w.marks.get("a").word == 0)
+    .then(asks("Q", "mark")).then(asks("Q", "mark")).then(freezes("Q"))
+    .then(whole(lookAtMark(w, "Q", w.oldMarks.get("a").fold(NO_MARK, (last, m) => if (m.word > 0) m else last)), "Q"))
+    .expect(w.records.get("a").st == "suspended" and w.marks.get("a").st == "stands")
+  // The key shows the end of an earlier suspend, since the servers have lost the mark. The operator ends this one too.
+  run operatorEndsBesideAnEarlierEndTest = from(ready).then(freezes("P")).then(do(wake(w, "a"))).then(resumes("P")).then(answers("F")).then(asks("P", "mark"))
+    .then(marks("P")).then(do(copy(w, "F"))).then(answers("F")).then(hearsBoth("P")).then(do(loseQuietly(w, "a"))).then(goesDown)
+    .expect(w.records.get("a").st == "suspended" and w.marks.get("a").st == "ended")
+    .then(whole(operatorEnds(w, "a"), "O")).then(do(start(w, "P"))).then(learns("P")).then(asks("P", "mark"))
+    .expect(w.records.get("a").st == "starting" and w.marks.get("a").st == "ended")
+  // The operator runs his command twice before a service has read the first end.
+  run operatorEndsTwiceTest = from(asleep).then(goesDown).then(whole(operatorEnds(w, "a"), "O")).then(whole(operatorEnds(w, "a"), "O"))
+    .then(answers("F"))
+    .expect(w.mail.get("a").st == "missing" and w.roles.get("a").st == "missing")
+  // The record comes back from before the suspend, and the agent runs again. Its owner's end over the operator's still ends
+  // the mark that the answers name.
+  run operatorsEndKeepsItsMarkTest = from(asleep).then(do(forgotten(w)))
+    .then(whole(operatorEnds(w, "a"), "O")).then(asks("P", "mark")).then(answers("F"))
+    .expect(w.marks.get("a").word == 0 and w.mail.get("a").st == "missing" and w.roles.get("a").st == "missing")
+  // The operator ends a suspend that has no mark yet: before any process has looked, and while one has its first mark to write.
+  run operatorEndsBeforeTheFirstMarkTest = from(ready).then(do(suspend(w, "P"))).then(whole(operatorEnds(w, "a"), "O")).then(asks("P", "mark"))
+    .expect(isOwed(w.records.get("a")) and w.marks.get("a").st == "ended")
+    .then(rests)
+    .expect(w.broken == Set())
+  run operatorEndsBeforeTheFirstWriteTest = from(ready).then(do(suspend(w, "P"))).then(do(forward(ownerLook(w, "P", "mark"), "P", 1))).then(whole(operatorEnds(w, "a"), "O")).then(do(through(w, "P")))
+    .expect(w.marks.get("a").st == "ended")
+    .then(asks("Q", "mark"))
+    .expect(isOwed(w.records.get("a")))
+    .then(rests)
+    .expect(w.broken == Set())
+
+  // An operator says that the owner is gone. That takes its answers along, and an owner that comes back starts its agents.
+  run ownerThatIsGoneLeavesNoAnswerTest = from(asleep).then(loses("marks")).then(goesDown).then(answers("F"))
+    .expect(w.mail.get("a").st == "none")
+    .then(whole(operatorCloses(w), "O")).then(answers("F"))
+    .expect(w.mail.get("a").st == "missing" and w.roles.get("a").st == "missing" and answerStays)
+    .then(do(start(w, "P"))).then(learns("P")).then(asks("P", "mail"))
+    .expect(w.records.get("a").st == "starting")
+    .then(asks("P", "mark")).then(closes("P"))
+    .expect(not(w.complete.get("a").gone))
+
+  // The owner is back and has not seen that word yet, as with a look at a server that is behind. No answer freezes its agent.
+  // Once the word is gone, the agent freezes, and what is left of a lost mark wakes it.
+  run noAgentFreezesWhileItsOwnerCountsAsGoneTest = from(ready).then(goesDown).then(whole(operatorCloses(w), "O"))
+    .then(do(start(w, "P"))).then(learns("P")).then(marks("P")).then(answers("F")).then(hearsBoth("P"))
+    .expect(w.marks.get("a").st == "stands" and w.mail.get("a").st == "missing" and w.roles.get("a").st == "missing")
+    .then(closes("P")).then(answers("F")).then(hearsBoth("P"))
+    .expect(w.records.get("a").st == "suspended")
+    .then(do(loseQuietly(w, "a"))).then(goesDown).then(mails).then(answers("F"))
+    .expect(w.mail.get("a").st == "waits" and answerStays)
+  // Its agent's mark was set in a store that was lost, so `complete` could not name this one by itself.
+  run ownerThatIsBackSaysSoAtOnceTest = from(asleep).then(loses("marks")).then(goesDown).then(whole(operatorCloses(w), "O"))
+    .then(do(start(w, "P"))).then(learns("P")).then(closes("P"))
+    .expect(not(w.complete.get("a").gone) and w.complete.get("a").store == w.ids.get("marks") and w.records.get("a").st == "suspended")
+}

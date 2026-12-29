@@ -412,25 +412,33 @@ const standstillWaits = 3
 // brought one past at. One that is set back brings the first ones again, which says nothing. A wait of
 // another process can end so right after that process has set the reader back, but between two of those the reader has
 // none left.
+//
+// last and rests are the number at which the reader stood at the last such wait, and how many have found it there since. A
+// reader that was set back can go on below at, for this process or for another, and is not set back again while it does.
 type standstill struct {
 	at      uint64
 	created time.Time
 	waits   int
 	isTold  bool
+	last    uint64
+	rests   int
 }
 
 func (l *Loop) follows(kind string, still *standstill, brought markstore.Brought, err error) error {
 	var behind *markstore.Behind
 	switch isBehind := errors.As(err, &behind); {
 	case isBehind:
+		if behind.Delivered != still.last || !behind.Created.Equal(still.created) {
+			still.last, still.rests = behind.Delivered, 0
+		}
 		if behind.Delivered > still.at || !behind.Created.Equal(still.created) {
 			still.at, still.created, still.waits = behind.Delivered, behind.Created, 0
 		}
-		still.waits++
+		still.waits, still.rests = still.waits+1, still.rests+1
 		if still.isTold = still.isTold || still.waits >= standstillWaits; still.isTold {
 			l.options.Stalled(kind, behind)
 		}
-		if kind == native.MarkKindMark && still.waits >= standstillWaits {
+		if kind == native.MarkKindMark && still.rests >= standstillWaits {
 			l.isThrough.Store(true)
 		}
 		return nil
@@ -443,6 +451,7 @@ func (l *Loop) follows(kind string, still *standstill, brought markstore.Brought
 		}
 		*still = standstill{}
 	default:
+		still.rests = 0
 		for _, look := range brought.Looks {
 			if look.Revision > still.at {
 				still.at, still.waits = look.Revision, 0
@@ -834,10 +843,7 @@ func (l *Loop) adopts(ctx context.Context, row Row, agent marks.Agent, look seen
 }
 
 func (l *Loop) ends(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
-	found, err := native.DecodeMark(look.Data)
-	if err != nil && agent.EndID() != "" {
-		return l.closes(ctx, row, agent, look, store)
-	}
+	found, _ := native.DecodeMark(look.Data)
 	revision, err := l.keys.End(ctx, look.Look, reasonOf(row, agent, found.ID), time.Now())
 	if err != nil {
 		return err
@@ -845,6 +851,8 @@ func (l *Loop) ends(ctx context.Context, row Row, agent marks.Agent, look seen, 
 	return l.isOver(ctx, row, agent, look.Key.Session, store, found.ID, revision)
 }
 
+// closes writes the owner's own end over what a look found, whatever that was. It goes under the one id for which the owner
+// owes an end (marks.Agent.EndID).
 func (l *Loop) closes(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
 	session := look.Key.Session
 	end := endOf(row, agent, look.Look)
@@ -859,9 +867,9 @@ func (l *Loop) closes(ctx context.Context, row Row, agent marks.Agent, look seen
 		}
 		l.notesRefusal(session, agent.EndID(), store)
 	}
-	if found, noMark := native.DecodeMark(look.Data); noMark == nil && row != nil && isEndOf(found, agent) {
-		if ended := agent.Ended(found, ""); agent.MarkEndedAs == "" && ended.MarkEndedAs != "" {
-			return errors.Join(err, row.Save(ctx, ended, ""))
+	if row != nil && isEndOf(look.Look, agent) {
+		if noted := agent.Ended(end, ""); noted.MarkEndedAs != agent.MarkEndedAs {
+			return errors.Join(err, row.Save(ctx, noted, ""))
 		}
 	}
 	return err
@@ -875,9 +883,11 @@ func (l *Loop) isOver(ctx context.Context, row Row, agent marks.Agent, session, 
 	return row.Save(ctx, agent.Over(id), "")
 }
 
+// endOf is the owner's own end. One that has the same id and comes from somebody else stays as it is, since it says more. That
+// of an operator does not: see reasonOf.
 func endOf(row Row, agent marks.Agent, look markstore.Look) native.Mark {
-	found, err := native.DecodeMark(look.Data)
-	if err == nil && isEndOf(found, agent) {
+	if isEndOf(look, agent) {
+		found, _ := native.DecodeMark(look.Data)
 		if goesSoon(found) {
 			found.At = time.Now()
 		}
@@ -887,10 +897,9 @@ func endOf(row Row, agent marks.Agent, look markstore.Look) native.Mark {
 	return endUnder(id, row, reasonOf(row, agent, id))
 }
 
-// isEndOf reports whether found is an end of one of the agent's marks whose place the owner's own end takes as it is.
-// That of an operator is none: see reasonOf.
-func isEndOf(found native.Mark, agent marks.Agent) bool {
-	return found.Reason != native.MarkEndOperator && agent.IsEndOf(found)
+func isEndOf(look markstore.Look, agent marks.Agent) bool {
+	found, err := native.DecodeMark(look.Data)
+	return err == nil && found.State == native.MarkStateEnded && found.Reason != native.MarkEndOperator && found.ID == agent.EndID()
 }
 
 func endUnder(id string, row Row, reason string) native.Mark {

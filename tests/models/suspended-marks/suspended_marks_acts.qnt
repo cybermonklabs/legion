@@ -41,4 +41,9 @@ module suspended_marks_acts {
   pure def answerBehind(x: World, key: str): Answer =
     (if (key == "mail") x.oldMail else x.oldRoles).get("a").filter(a => a.st == "none").fold(NO_ANSWER, (_, a) => a)
   action hearsBehind(p: str, key: str): bool = whole(lookAtAnswer(w, p, key, answerBehind(w, key)), p)
+  // P is about to end A. Q has ended it, and the agent sleeps under C. The servers lose both entries of Q, so A stands
+  // again, and P's end of it lands.
+  action sleepsBesideALateEnd = from(late).then(steps("P", 1)).then(asks("Q", "mark")).then(asks("Q", "mark")).then(freezes("Q")).then(do(loseTwice(w)))
+  // The record comes back from before the suspend, and the agent runs again.
+  pure def forgotten(x: World): World = { ...x, sleeping: x.sleeping.exclude(Set("a")), records: x.records.set("a", ready.records.get("a")) }
 }

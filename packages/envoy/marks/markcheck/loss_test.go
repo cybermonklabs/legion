@@ -691,7 +691,7 @@ func TestLoss17TheOwnersRecordsComeBackFromABackup(t *testing.T) {
 	c.owner.ends()
 	marked := func(session string) *marks.Agent {
 		slept := c.owner.book.see(session)
-		return &marks.Agent{State: marks.AgentSuspending, MarkID: slept.MarkID, MarkStore: slept.MarkStore, SuspendedAt: slept.SuspendedAt}
+		return &marks.Agent{State: marks.AgentSuspending, MarkID: slept.MarkID, MarkStore: slept.MarkStore, SuspendedAt: slept.SuspendedAt, MayHaveAnswers: true}
 	}
 	ended := c.owner.book.see("a4").MarkID
 	for session, as := range map[string]*marks.Agent{"a1": {}, "a2": marked("a2"), "a3": marked("a3"), "a4": {}, "a5": nil, "a6": marked("a6")} {
@@ -769,7 +769,7 @@ func TestLoss18AStartThatHadNoEffectIsSentAgain(t *testing.T) {
 	c.sleepers("a1")
 	c.owner.ends()
 	slept := c.owner.book.see("a1")
-	c.owner.book.comesBack("a1", &marks.Agent{State: marks.AgentStarting, MarkID: slept.MarkID, MarkStore: slept.MarkStore, SuspendedAt: slept.SuspendedAt, Mail: slept.Mail, Roles: slept.Roles})
+	c.owner.book.comesBack("a1", &marks.Agent{State: marks.AgentStarting, MarkID: slept.MarkID, MarkStore: slept.MarkStore, SuspendedAt: slept.SuspendedAt, Mail: slept.Mail, Roles: slept.Roles, MayHaveAnswers: true, ReportID: "of an earlier start"})
 	c.owner.book.becomes("a1", func(now *entry) { now.hasStarted = true })
 	c.publishes(directPrefix+"a1", "now")
 	c.owner = c.startOwner("owner-2", ownerA, c.owner.book)
@@ -778,6 +778,30 @@ func TestLoss18AStartThatHadNoEffectIsSentAgain(t *testing.T) {
 
 // Each agent is suspended against its record: a1 by a call from before a restore, a2 for maintenance, and a3 while its
 // owner deletes it.
+// The record has come back as "suspending" and the agent sleeps. While a look compares the two, another process of the owner
+// gives that suspend up. The save is refused then, and says nothing about the new record.
+func TestLoss19ARefusedComparisonIsMadeAgain(t *testing.T) {
+	t.Parallel()
+	c := begin(t)
+	c.sleepers("a1")
+	slept := c.owner.book.see("a1")
+	c.owner.hasNoRoom.Store(true)
+	c.passes(1)
+	hasRead, goesOn := c.hold("owner-1 has read the record of a1")
+	c.owner.book.comesBack("a1", &marks.Agent{State: marks.AgentSuspending, MarkID: slept.MarkID, MarkStore: slept.MarkStore, SuspendedAt: slept.SuspendedAt, MayHaveAnswers: true})
+	looked := make(chan error, 1)
+	go func() { looked <- c.owner.loop.Look(t.Context(), "a1") }()
+	hasRead()
+	c.owner.book.becomes("a1", func(now *entry) { now.becomes(now.Start(), 0) })
+	goesOn()
+	require.NoError(t, <-looked)
+	require.True(t, c.agents["a1"].frozen())
+	standing, _ := c.standing(ownerA, "a1")
+	require.Equal(t, marks.Stands, standing, "the agent sleeps, and nothing has started it")
+	c.owner.hasNoRoom.Store(false)
+	c.hasStarted("a1", "")
+}
+
 func TestLoss19WhatExplainsASuspendedAgent(t *testing.T) {
 	t.Parallel()
 	c := begin(t)
@@ -799,7 +823,7 @@ func TestLoss19WhatExplainsASuspendedAgent(t *testing.T) {
 		c.rests(session)
 	}
 	c.writes(ownerA, "a2", native.Mark{State: native.MarkStateStands, Title: "of a2"})
-	testwait.Eventually(t, "the record notes that mark", func() bool { return c.owner.book.see("a2").MustReport })
+	testwait.Eventually(t, "the record notes that mark", func() bool { return c.owner.book.see("a2").FoundID != "" })
 	c.passes(3)
 	require.True(t, c.agents["a2"].frozen(), "maintenance goes on")
 	standing, _ := c.standing(ownerA, "a2")

@@ -66,6 +66,15 @@ func TestJudgeConcludesFromOneReadingOfTheStore(t *testing.T) {
 	}
 }
 
+func TestAnOwnerIsGoneInTheStoreThatTheOperatorNamedAlone(t *testing.T) {
+	t.Parallel()
+	for name, want := range map[string]bool{"identity-a": true, "identity-b": false} {
+		complete, err := native.EncodeComplete(native.Complete{Store: name, IsOwnerGone: true})
+		require.NoError(t, err)
+		require.Equal(t, want, marks.IsOwnerGoneIn("identity-a", complete), name)
+	}
+}
+
 func TestMailWaitsWhereTheMailboxHoldsACopyAboveThePlace(t *testing.T) {
 	at := func(number uint64) marks.Copy { return marks.Copy{Number: number, Mailbox: "now"} }
 	lost := func(number uint64) marks.Copy { return marks.Copy{Number: number, Mailbox: "before"} }

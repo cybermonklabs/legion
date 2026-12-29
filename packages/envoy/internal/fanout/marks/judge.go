@@ -25,7 +25,6 @@ type work struct {
 	noAnswer     error
 	isLost       bool
 	isSpoiled    bool
-	isUnknown    bool
 	isOver       bool
 	verdict      *native.Answer
 	isDone       bool
@@ -38,29 +37,27 @@ type work struct {
 	list         List
 }
 
-// ErrUndecodable is wrapped by what Run tells of a stored answer that this release cannot decode, at each reading of it, also
-// where it is replaced or removed then. The slice counts it (bus.JetStreamAPI.CountUnreadable), since the read itself has
-// found a value.
+// ErrUndecodable is wrapped by what Run tells of a stored answer that this release cannot decode, at each reading of it and
+// before it is replaced or removed. The slice counts it (bus.JetStreamAPI.CountUnreadable), since the read itself has found a
+// value.
 var ErrUndecodable = fmt.Errorf("its answer is none that this release knows: %w", bus.ErrUnreadableSubject)
 
 var errUnreadable = fmt.Errorf("its value: %w", bus.ErrUnreadableSubject)
 
-// outcome is what came of the work on one mark. unreadable tells of what was read, and is not tried again for that.
+// outcome is what came of the work on one mark. unreadable tells of a mark that nobody can read, and is not tried again for
+// that.
 type outcome struct {
 	isUnread, owesWake, isStale bool
 	unreadable, err             error
 }
 
-func (m *Marks) settle(ctx context.Context, of Name, as class) outcome {
+func (m *Marks) settle(ctx context.Context, of Name, as class, tells func(error)) outcome {
 	by := m.calls[as]
 	w := work{Marks: m, slice: by.slice, records: by.records, store: by.store, of: of}
-	isUnread, err := w.settles(ctx)
+	isUnread, err := w.settles(ctx, tells)
 	done := outcome{isUnread: isUnread, owesWake: w.owesWake(as), isStale: w.isStale, err: err}
 	if w.isUnreadable {
 		done.unreadable = errUnreadable
-	}
-	if w.isUnknown {
-		done.unreadable = errors.Join(done.unreadable, ErrUndecodable)
 	}
 	return done
 }
@@ -74,15 +71,14 @@ func (w *work) owesWake(as class) bool {
 	return w.verdict != nil && w.verdict.State == native.AnswerStateWaits || as == wake && w.answer.State != native.AnswerStateWaits
 }
 
-func (w *work) settles(ctx context.Context) (isUnread bool, err error) {
+func (w *work) settles(ctx context.Context, tells func(error)) (isUnread bool, err error) {
 	var isSilent, isKnown bool
 	if w.known, isSilent, isKnown = w.snapshot(w.of); !isKnown {
 		return false, nil
 	}
 	w.stores, w.next = w.slice.Stores(), w.known
 	w.next.compared, w.next.hasPassed, w.next.isHeldBack = nil, true, false
-	w.noAnswer = w.readsAnswer(ctx)
-	w.next.revision = max(w.known.revision, w.stored.Revision)
+	w.noAnswer = w.readsAnswer(ctx, tells)
 	if !isSilent {
 		w.reading, err = w.store.Read(ctx, w.of.Owner, w.of.Session)
 	}
@@ -95,8 +91,8 @@ func (w *work) settles(ctx context.Context) (isUnread bool, err error) {
 	w.next.isHeldBack = w.reading.IsOwnerGone()
 	standing, mark := w.reading.Judge(w.owners)
 	isMissing := w.reading.Mark.Data == nil && !w.reading.Mark.IsUnreadable
-	if standing == marks.Stands && mark.ID == w.known.endedID {
-		w.known.endedID, w.next.endedID = "", ""
+	if standing == marks.Stands && mark.ID == w.next.answer.ID {
+		w.next.answer.hasEnded = false
 	}
 	w.leavesEnded()
 	switch w.next.stands = standing == marks.Stands; {
@@ -113,8 +109,8 @@ func (w *work) settles(ctx context.Context) (isUnread bool, err error) {
 	case standing == marks.Unknown && !isMissing:
 		w.isUnreadable = true
 	case !w.next.stands && w.id != "" && w.reading.Ends(w.id), w.id == "" && (standing != marks.Unknown || w.isOver):
-		if standing == marks.Ended && mark.ID == w.id && !w.keepsEnd() {
-			w.next.endedID = w.id
+		if standing == marks.Ended && mark.ID == w.id {
+			w.notesEnd(mark.ID)
 		}
 		return false, w.gone(ctx)
 	}
@@ -124,23 +120,27 @@ func (w *work) settles(ctx context.Context) (isUnread bool, err error) {
 // leavesEnded leaves an answer aside whose mark has ended, and which could not be removed yet. The servers can have lost
 // that end since, and then the mark stands again under its answer.
 func (w *work) leavesEnded() {
-	if w.isOver = w.known.endedID != "" && w.answer.ID == w.known.endedID; w.isOver {
+	if w.isOver = w.next.answer.hasEnded; w.isOver {
 		w.answer = native.Answer{}
 	}
 }
 
-// keepsEnd reports whether the answer to a mark that has ended is still stored, or may be. Until it has gone, the slice
-// remembers that end, and under which stores it judged that answer, and not those of the marks after it.
-func (w *work) keepsEnd() bool { return w.known.endedID != "" && (w.isOver || w.noAnswer != nil) }
+// notesEnd keeps that the mark with id has ended, where the bucket holds an answer to it, or can hold one that nobody could
+// read.
+func (w *work) notesEnd(id string) {
+	if w.noAnswer != nil && w.next.answer.ID == "" {
+		w.next.answer.ID = id
+	}
+	if w.next.answer.ID == id {
+		w.next.answer.hasEnded = true
+	}
+}
 
 // isAbout takes id as the mark that the work is about. That is the one that the answer names for as long as there is one,
 // whatever the store of marks holds, and else the mark that stands.
 func (w *work) isAbout(id string) {
 	if w.id = id; w.known.id != id {
-		w.next.waitsFor = Position{}
-	}
-	if id != "" && w.known.judged.id != id && !w.keepsEnd() {
-		w.next.judged = judgement{id, w.stores}
+		w.next.waitsFor, w.next.foundIn = Position{}, w.stores
 	}
 	w.next.id = id
 }
@@ -154,34 +154,60 @@ func (m *Marks) snapshot(of Name) (known mark, isSilent, isKnown bool) {
 	return mark{}, false, false
 }
 
-// readsAnswer reads what the bucket holds. The answer that the slice knows of takes its place where the bucket gives
-// none, and where the servers have lost it: only an end of its mark says that it goes, and then a slice removes it under
-// a higher number. A wait stays one until then, with its first time, whatever a former owner of the slice or a later
-// release has written over it.
+// readsAnswer reads what the bucket holds. The answer that the slice knows of takes its place where the read fails, and
+// where the servers have lost it: only an end of its mark says that it goes, and then a slice removes it under a higher
+// number. A wait stays one until then, with its first time, whatever a former owner of the slice or a later release has
+// written over it.
 //
 // A value that cannot be decoded and carries an id is an answer to that mark, which a later release has written. One that
 // carries none can have said that mail waits, so no mark is answered "nothing waits" in its place.
-func (w *work) readsAnswer(ctx context.Context) (err error) {
+func (w *work) readsAnswer(ctx context.Context, tells func(error)) (err error) {
+	was := w.known.answer
 	if w.mailKey, err = native.MailKey(w.of.Owner, w.of.Session); err == nil {
 		w.stored, err = w.slice.Stored(ctx, w.mailKey)
 	}
-	was := w.known.answer
+	if err != nil {
+		w.answer = was.Answer
+		return err
+	}
 	switch answer, noAnswer := marks.DecodeAnswer(native.MarkKindMail, w.stored.Data); {
 	case noAnswer == nil:
 		w.answer = answer
 	case w.stored.Data != nil:
-		w.isUnknown = true
+		tells(ErrUndecodable)
 		w.answer.ID, w.isSpoiled = marks.AnsweredMark(native.MarkKindMail, w.stored.Data)
 		w.isSpoiled = w.isSpoiled && w.answer.ID == ""
 	}
-	if err == nil && w.stored.Data == nil && w.stored.Revision >= w.known.revision && w.known.id == was.ID {
+	if w.stored.Data == nil && w.stored.Revision >= was.revision && w.known.id == was.ID {
 		w.known.id = ""
 	}
-	isLater := was.State == native.AnswerStateWaits && w.answer.ID == was.ID && (w.answer.State != was.State || was.Since.Before(w.answer.Since))
-	if was.ID != "" && (w.stored.Revision < w.known.revision || w.isSpoiled) || isLater {
-		w.answer, w.isLost = was, true
+	if was.ID != "" && !was.hasEnded {
+		isLater := was.State == native.AnswerStateWaits && w.answer.ID == was.ID && (w.answer.State != was.State || was.Since.Before(w.answer.Since))
+		if w.stored.Revision < was.revision || w.isSpoiled || isLater {
+			w.answer, w.isLost = was.Answer, true
+		}
 	}
-	return err
+	w.keepsAnswer()
+	return nil
+}
+
+// keepsAnswer keeps what the bucket has shown. A damaged value can be that of the answer that the slice knew.
+func (w *work) keepsAnswer() {
+	was, revision := w.known.answer, max(w.known.answer.revision, w.stored.Revision)
+	switch {
+	case w.answer.ID == "" && !w.isSpoiled:
+		w.next.answer = kept{}
+	case w.answer.ID == "" || w.answer.ID == was.ID:
+		w.next.answer.revision = revision
+		if w.answer.ID != "" {
+			w.next.answer.Answer = w.answer
+		}
+	default:
+		w.next.answer = kept{Answer: w.answer, revision: revision, stores: w.stores}
+		if w.answer.ID == w.known.id {
+			w.next.answer.stores = w.known.foundIn
+		}
+	}
 }
 
 func (w *work) judges(ctx context.Context) error {
@@ -197,11 +223,8 @@ func (w *work) judges(ctx context.Context) error {
 	}
 	notWritten := w.writes(ctx)
 	w.isDone = isReady && notJudged == nil && notWritten == nil && !w.isStale
-	if w.isDone && w.id != "" && !w.keepsEnd() {
-		w.next.judged = judgement{w.id, w.stores}
-	}
-	if w.next.answer = w.answer; w.answer.ID == "" {
-		w.next.revision = 0
+	if w.isDone && w.isAnswered() {
+		w.next.answer.stores = w.stores
 	}
 	w.keeps(isReady || w.noAnswer != nil || noEnd != nil)
 	return errors.Join(w.noAnswer, noEnd, notEnded, notJudged, notWritten)
@@ -250,9 +273,8 @@ func (w *work) ends(ctx context.Context) (hasEnded bool, err error) {
 	if _, err = w.store.End(ctx, w.reading, reason, w.now()); err != nil {
 		return false, err
 	}
-	if _, ended := w.reading.Judge(w.owners); !w.keepsEnd() {
-		w.next.endedID = ended.ID
-	}
+	_, ended := w.reading.Judge(w.owners)
+	w.notesEnd(ended.ID)
 	return true, nil
 }
 
@@ -287,7 +309,7 @@ func (w *work) waitsAnyway() bool {
 	case w.isSpoiled:
 		return w.hasSpoken || w.isAnswered()
 	case w.isForeign():
-		return w.isLost || w.next.judged.stores != w.stores
+		return w.isLost || w.next.answer.stores != w.stores
 	default:
 		return w.isAnswered() && !w.isNoneIn(w.stores)
 	}
@@ -417,8 +439,8 @@ func (w *work) writes(ctx context.Context) error {
 	if err := w.slice.Write(ctx, w.mailKey, data, w.stored.Revision); err != nil {
 		return err
 	}
-	w.answer, w.next.revision, w.isSpoiled = *w.verdict, w.stored.Revision+1, false
-	w.verdict = nil
+	w.answer, w.isSpoiled, w.verdict = *w.verdict, false, nil
+	w.next.answer = kept{Answer: w.answer, revision: w.stored.Revision + 1, stores: w.stores}
 	return nil
 }
 
@@ -431,7 +453,7 @@ func (w *work) gone(ctx context.Context) error {
 		left = w.slice.Write(ctx, w.mailKey, nil, w.stored.Revision)
 	}
 	if left == nil {
-		w.answer, w.isSpoiled = native.Answer{}, false
+		w.answer, w.isSpoiled, w.next.answer = native.Answer{}, false, kept{}
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -439,13 +461,7 @@ func (w *work) gone(ctx context.Context) error {
 	switch {
 	case known == nil:
 	case left != nil || known.asks != w.known.asks:
-		*known = mark{asks: known.asks, asked: w.known.asked, judged: w.next.judged}
-		if left != nil {
-			known.endedID = w.next.endedID
-		}
-		if left != nil && w.answer.ID != "" && w.answer.ID != known.endedID {
-			known.answer, known.revision = w.answer, w.next.revision
-		}
+		*known = mark{asks: known.asks, asked: w.known.asked, answer: w.next.answer}
 	default:
 		delete(w.waiting, w.of)
 		delete(w.sessions[w.of.Session], w.of.Owner)

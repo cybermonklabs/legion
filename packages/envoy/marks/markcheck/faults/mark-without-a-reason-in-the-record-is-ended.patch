@@ -1,20 +1,20 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
 @@ -295,7 +295,7 @@
- // An end by somebody else stays recorded. Without one the agent gets a mark again until it has reported back, under a new
- // id: the owner's own end of the last suspend says nothing about this one.
+ // id: the owner's own end of the last suspend says nothing about this one. An answer to a mark that the record does not know
+ // can be left as well.
  func (a Agent) FoundSuspended() Agent {
 -	if a.IsDeleted || a.State == AgentSuspended {
 +	if true {
  		return a
  	}
  	a = a.leavesSuspending()
-@@ -538,7 +538,7 @@
- 	}
- 	if found.Data != nil && !isEnded {
- 		switch {
--		case a.IsDeleted, a.HasMark(id), id == a.FoundID && !a.MustReport, !isKnown && a.isMarkOwed():
-+		case true, a.IsDeleted, a.HasMark(id), id == a.FoundID && !a.MustReport, !isKnown && a.isMarkOwed():
- 			return ActEnd
- 		case id == a.FoundID:
+@@ -541,7 +541,7 @@
+ 		switch isFound := id == a.FoundID; {
+ 		case isFound && a.ReportID != "":
  			return ActNone
+-		case !isFound && !a.IsDeleted && !a.HasMark(id) && (isKnown || !a.isMarkOwed()):
++		case false:
+ 			return ActAdopt
+ 		case a.EndID() == "", a.EndID() == id:
+ 			return ActEnd
