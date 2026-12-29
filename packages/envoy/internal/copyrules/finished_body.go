@@ -11,6 +11,15 @@ import (
 // hub's own 1,048,576 bytes for what stands beside the body in a read's answer.
 const MaxFinishedBody = 1_000_000
 
+// EncodedBytes measures the stored envelope without allocating its encoded copy.
+func EncodedBytes(message contracts.Envelope) (int64, error) {
+	var counted bodyCount
+	if err := json.NewEncoder(&counted).Encode(message); err != nil {
+		return 0, err
+	}
+	return counted.stored - 1, nil
+}
+
 // FinishedBody measures message in the form in which a reader receives it: the envelope as the
 // stream stores it (json.Encoder's output, which escapes <, > and &, without its trailing newline),
 // encoded again as one JSON string value, as a copy's body field and the read service's answer
@@ -20,7 +29,7 @@ const MaxFinishedBody = 1_000_000
 // too large though its stored form is well under MaxFinishedBody. tooLarge says whether size is over
 // MaxFinishedBody. An error is an envelope the stream cannot store.
 func FinishedBody(message contracts.Envelope) (size int64, tooLarge bool, err error) {
-	var counted bodyCount
+	counted := bodyCount{countEscapes: true}
 	if err := json.NewEncoder(&counted).Encode(message); err != nil {
 		return 0, false, err
 	}
@@ -30,10 +39,13 @@ func FinishedBody(message contracts.Envelope) (size int64, tooLarge bool, err er
 
 type bodyCount struct {
 	stored, escaped int64
+	countEscapes    bool
 }
 
 func (n *bodyCount) Write(p []byte) (int, error) {
 	n.stored += int64(len(p))
-	n.escaped += int64(bytes.Count(p, []byte{'"'}) + bytes.Count(p, []byte{'\\'}))
+	if n.countEscapes {
+		n.escaped += int64(bytes.Count(p, []byte{'"'}) + bytes.Count(p, []byte{'\\'}))
+	}
 	return len(p), nil
 }

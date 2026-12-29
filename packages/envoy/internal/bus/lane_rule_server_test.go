@@ -21,15 +21,15 @@ import (
 
 func TestTheLaneRuleReadsTheHeaderNamesNATSWrites(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct{ copyrules, nats string }{
-		{copyrules.HeaderMsgID, nats.MsgIdHdr},
-		{copyrules.HeaderStream, nats.JSStream},
-		{copyrules.HeaderSubject, nats.JSSubject},
-		{copyrules.HeaderSequence, nats.JSSequence},
-		{copyrules.HeaderTimeStamp, nats.JSTimeStamp},
+	for _, row := range []struct{ native, nats string }{
+		{native.HeaderNatsMsgID, nats.MsgIdHdr},
+		{native.HeaderNatsStream, nats.JSStream},
+		{native.HeaderNatsSubject, nats.JSSubject},
+		{native.HeaderNatsSequence, nats.JSSequence},
+		{native.HeaderNatsTimeStamp, nats.JSTimeStamp},
 	} {
-		if row.copyrules != row.nats {
-			t.Errorf("copyrules names the header %q, and nats.go %q", row.copyrules, row.nats)
+		if row.native != row.nats {
+			t.Errorf("native names the header %q, and nats.go %q", row.native, row.nats)
 		}
 	}
 }

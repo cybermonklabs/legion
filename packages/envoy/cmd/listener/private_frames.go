@@ -1,21 +1,5 @@
 package main
 
-// private_frames.go is the relay's half of the private rule (private_projects.go) on every
-// listener but an edge one: a frame of a private project reaches a session registered with a broker
-// token only where that token names the project, so a topic the session stored before the project
-// became private, a wildcard such as notifications.dispatch.issue.> among them, and a role it
-// claimed then hand it nothing of the project from that moment, not from its next registration. A
-// session registered with no broker token is a service's and is relayed every frame.
-//
-// The token's projects are read from the session's replicated entry (session.SessionEntry.Projects,
-// BrokerToken and CredentialAt), which every registration and every role claim that lands with a
-// broker token writes, and which a registration refused for a private project's topic over a
-// missing interest row narrows to the projects its token names (dropRefusedStored), never from
-// memory of this replica: one task relays every session consumer of a machine id, and the
-// registration may have reached another replica, or this one before a restart. The replica reads
-// that entry from its session cache, so a credential another replica writes takes effect here once
-// the cache's watcher delivers it.
-
 import (
 	"encoding/json"
 	"errors"
@@ -53,11 +37,14 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 }
 
 func privateFrameVerdict(held sessionScope, current func() (private []string, readable bool), scope copyScope) frameVerdict {
+	private, readable := current()
+	if !readable && strings.HasPrefix(scope.origin, "notifications.slack.") {
+		return frameGivesBack()
+	}
 	named, err := privateFrameProjects(scope)
 	if len(named) == 0 && err == nil {
 		return framePasses()
 	}
-	private, readable := current()
 	if err != nil {
 		unnamed := slices.ContainsFunc(private, func(project string) bool { return !slices.Contains(held.projects, project) })
 		switch {

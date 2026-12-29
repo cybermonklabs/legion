@@ -246,16 +246,25 @@ func TestAStampedHandOffIsHeldToTheFinishedBodyAReaderReceivesOnlyWhileThatLimit
 		t.Run(fmt.Sprintf("ENVOY_LISTENER_FINISHED_BODY_LIMIT on: %t", limit), func(t *testing.T) {
 			t.Parallel()
 			rig := newHandoffRig(t, 0)
-			rig.handoff.finishedBodyLimit = limit
+			rig.deps.finishedBodyLimit = limit
+			const sender = "ses_handoff_body_sender"
+			if err := rig.sessions.Put(sender, session.SessionEntry{MachineID: "test-machine", Dir: "/work/sender"}); err != nil {
+				t.Fatal(err)
+			}
+			stamp := senderStamp(context.Background(), rig.deps.clk(), rig.deps.registry, rig.sessions, sender)
+			if stamp == nil {
+				t.Fatal("sender has no stamp")
+			}
 			rig.register(t, handoffAgent, "INFRA-204", "implementer", "2026-10-26T03:00:00Z")
 			rig.beat(t, true, time.Now())
 			item := func(key, payload string) contracts.Envelope {
 				envelope := envelopeFor(contracts.LegacyAgentSubject(handoffAgent), "agent."+handoffAgent+"."+key, "agent")
 				envelope.Payload = payload
+				envelope.SourceSession = sender
 				return envelope
 			}
 			handOff := func(envelope contracts.Envelope) (*legionHandedOff, error) {
-				return rig.handoff.handOffToLegion(context.Background(), legionHandoffTarget{envelope: envelope, session: handoffAgent, stampSender: true})
+				return rig.handoff.handOffToLegion(context.Background(), legionHandoffTarget{envelope: envelope, session: handoffAgent, stampSender: true, checkFinishedBody: rig.deps.stampedTooLarge})
 			}
 
 			quoted := item("quoted", strings.Repeat(`"`, 300_000))
@@ -270,10 +279,21 @@ func TestAStampedHandOffIsHeldToTheFinishedBodyAReaderReceivesOnlyWhileThatLimit
 				}
 				return
 			}
-			if handed != nil || !errors.Is(err, bus.ErrTooLarge) || !strings.Contains(fmt.Sprint(err), fmt.Sprintf("past the %d bytes a message may hold", copyrules.MaxFinishedBody)) || count != 0 {
+			if handed != nil || !errors.Is(err, bus.ErrTooLarge) || count != 0 {
 				t.Fatalf("the hand-off of a message whose stored form fits and whose reader's form does not = %v, %v, and %d stored; want it refused as too large with nothing stored", handed, err, count)
 			}
-			exact := bandText(t, func(text string) int { return readersFormSize(t, marshalListenerEnvelope(t, item("exact", text))) }, copyrules.MaxFinishedBody)
+			stamped := func(text string) contracts.Envelope {
+				envelope := item("exact", text)
+				envelope.Sender = stamp
+				return envelope
+			}
+			exact := bandText(t, func(text string) int { return readersFormSize(t, marshalListenerEnvelope(t, stamped(text))) }, copyrules.MaxFinishedBody)
+			if size := readersFormSize(t, marshalListenerEnvelope(t, item("exact", exact+"m"))); size >= copyrules.MaxFinishedBody {
+				t.Fatalf("unstamped handoff is already too large: %d", size)
+			}
+			if handed, err := handOff(item("exact", exact+"m")); handed != nil || !errors.Is(err, bus.ErrTooLarge) {
+				t.Fatalf("handoff over the bound only with its stamp: %v, %v; want too large", handed, err)
+			}
 			if handed, err := handOff(item("exact", exact)); err != nil || handed == nil {
 				t.Fatalf("the hand-off of a message of exactly %d bytes in a reader's form = %v, %v; want it handed off", copyrules.MaxFinishedBody, handed, err)
 			}

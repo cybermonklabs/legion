@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/id"
@@ -492,7 +493,7 @@ func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessag
 }
 
 func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, origin string) (roleForward, bool) {
-	lane := strings.TrimPrefix(item.Topic, contracts.RoleTopicPrefix)
+	lane := strings.TrimPrefix(origin, contracts.RoleTopicPrefix)
 	if err := roleLaneProjectError(lane); err != nil {
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			metricStatus: "skipped",
@@ -504,7 +505,14 @@ func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelo
 		})
 		return roleForward{}, false
 	}
-	role, _ := roleframe.RoleOfTopic(item.Topic)
+	if reason := copyrules.TopicRefusal(origin, item.Topic); reason != "" {
+		applyDeliveryOutcome(cfg, item, deliveryOutcome{metricStatus: "skipped", log: func(logger *logging.Logger) {
+			logger.Warn("listener role lane refused a forged topic", slog.String("subject", origin),
+				slog.String("topic", item.Topic), slog.String("event_id", item.EventID), slog.String("reason", reason))
+		}})
+		return roleForward{}, false
+	}
+	role, _ := roleframe.RoleOfTopic(origin)
 	resolvedAt := cfg.now()
 	sessionID, holderEpoch, holder, ok := resolveCoreRoleHolder(cfg, item, role, origin)
 	if !ok {

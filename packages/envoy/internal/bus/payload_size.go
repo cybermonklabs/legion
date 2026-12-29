@@ -2,7 +2,6 @@ package bus
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -10,6 +9,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 )
 
 func (c *Client) checkSend(msg *nats.Msg) error {
@@ -106,11 +106,8 @@ func relayFrameTooLarge(data int64, subject string, maxPayload int64) error {
 }
 
 func encodedBytes(item contracts.Envelope) (int64, bool) {
-	var encoded byteCount
-	if err := json.NewEncoder(&encoded).Encode(item); err != nil {
-		return 0, false
-	}
-	return int64(encoded) - 1, true
+	size, err := copyrules.EncodedBytes(item)
+	return size, err == nil
 }
 
 func (c *Client) refused(err error, msg *nats.Msg) error {
@@ -177,11 +174,4 @@ func withMsgID(header nats.Header, msgID string) nats.Header {
 	header = maps.Clone(header)
 	header.Set(nats.MsgIdHdr, msgID)
 	return header
-}
-
-type byteCount int64
-
-func (n *byteCount) Write(p []byte) (int, error) {
-	*n += byteCount(len(p))
-	return len(p), nil
 }

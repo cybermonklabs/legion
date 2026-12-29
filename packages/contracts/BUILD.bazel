@@ -39,6 +39,7 @@ _IMPORTED_TEST_FIXTURES = glob(["fixtures/live/*.json"]) + [
     "fixtures/envoy-native/dead-letter.json",
     "fixtures/envoy-native/envelope.json",
     "fixtures/envoy-native/lane-message-id.json",
+    "fixtures/envoy-native/topic-comparison.json",
     "fixtures/envoy-native/marks.json",
     "fixtures/envoy-native/role-push.json",
     "fixtures/envoy-native/role-question.json",
@@ -510,6 +511,7 @@ exports_files(
         "fixtures/envoy-native/role-service.json",
         "fixtures/envoy-native/subjects.json",
         "fixtures/envoy-native/token-answer.json",
+        "fixtures/envoy-native/topic-comparison.json",
         "fixtures/envoy-native/transfer.json",
     ],
     visibility = [

@@ -8,6 +8,7 @@ go_library(
         "finished_body.go",
         "lane_rule.go",
         "source.go",
+        "topic.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/copyrules",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -20,16 +21,19 @@ go_library(
 
 go_test(
     name = "copyrules_test",
+    size = "small",
+    timeout = "short",
     srcs = [
         "cut_test.go",
         "finished_body_test.go",
         "lane_rule_test.go",
         "no_nats_test.go",
         "source_test.go",
+        "topic_test.go",
     ],
     data = [
         "//packages/contracts:fixtures/envoy-native/lane-message-id.json",  # keep
-        "//packages/contracts:fixtures/envoy-native/publisher-source.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/topic-comparison.json",  # keep
     ],
     embed = [":copyrules"],
     deps = [

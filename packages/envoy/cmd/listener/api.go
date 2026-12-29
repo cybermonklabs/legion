@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -491,31 +490,6 @@ const sendSessionReadTimeout = 1 * time.Second
 
 const senderStampReadTimeout = 1 * time.Second
 
-func finishedBodyTooLarge(item contracts.Envelope) error {
-	size, tooLarge, err := copyrules.FinishedBody(item)
-	if err != nil || !tooLarge {
-		return err
-	}
-	return fmt.Errorf("%w: a message whose finished body in JSON is %d bytes, past the %d bytes a message may hold", bus.ErrTooLarge, size, copyrules.MaxFinishedBody)
-}
-
-func (d *listenerDeps) tooLargeToPublish(item contracts.Envelope, byKey bool) error {
-	switch {
-	case d.finishedBodyLimit:
-		return finishedBodyTooLarge(item)
-	case byKey:
-		return d.client.TooLargeToPublishByKey(item)
-	}
-	return d.client.TooLargeToPublish(item)
-}
-
-func (d *listenerDeps) stampedTooLarge(item contracts.Envelope) error {
-	if !d.finishedBodyLimit {
-		return nil
-	}
-	return finishedBodyTooLarge(item)
-}
-
 func refuseTooLargeToPublish(w http.ResponseWriter, d *listenerDeps, record *requestRecord, item contracts.Envelope, byKey bool) bool {
 	err := d.tooLargeToPublish(item, byKey)
 	if err == nil {
@@ -528,6 +502,7 @@ func refuseTooLargeToPublish(w http.ResponseWriter, d *listenerDeps, record *req
 func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		record, w := beginMessageRoute(w, r, logger, sendRoute)
+		record.finishedBodyRefused = d.finishedBodyRefused
 		if r.Method != http.MethodPost {
 			record.refuse(w, http.StatusMethodNotAllowed, outcomeInvalidRequest, "method not allowed")
 			return
@@ -642,7 +617,9 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 		}
-		if item.Role == "" || d.finishedBodyLimit {
+		// Plain sends need relay room; role sends may instead wait on a kept lane. The
+		// opt-in finished-body bound applies to both, without replacing either server check.
+		if item.Role == "" {
 			if refuseTooLargeToPublish(w, d, record, item, body.IdempotencyKey != "") {
 				return
 			}
@@ -655,6 +632,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				}
 			}
 			if err := d.client.TooLargeToStore(item, msgID); err != nil {
+				record.refuseBusUnavailable(w, err)
+				return
+			}
+			if err := d.stampedTooLarge(item); err != nil {
 				record.refuseBusUnavailable(w, err)
 				return
 			}
@@ -750,7 +731,8 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if !hasEntry {
 			handed, duplicate, handoffErr := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
 				session: targetSession, stampSender: true,
-				optedOut: optedOutOfHandoff(body) || request.ConnectedOnly, read: &entryRead,
+				checkFinishedBody: d.stampedTooLarge,
+				optedOut:          optedOutOfHandoff(body) || request.ConnectedOnly, read: &entryRead,
 				hold: hold, unseen: sought.unseen,
 			}, record, sender, &item)
 			if errors.Is(handoffErr, errLegionEntryUnread) {
@@ -1040,6 +1022,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		arrived := d.clk().Now()
 		record, w := beginMessageRoute(w, r, logger, publishRoute)
+		record.finishedBodyRefused = d.finishedBodyRefused
 		if r.Method != http.MethodPost {
 			record.refuse(w, http.StatusMethodNotAllowed, outcomeInvalidRequest, "method not allowed")
 			return
