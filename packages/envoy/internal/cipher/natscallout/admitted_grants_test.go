@@ -5,6 +5,7 @@ package natscallout
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nats-io/nats-server/v2/server"
@@ -109,6 +110,52 @@ func TestEveryAdmittedKindIsDeniedTheBarriers(t *testing.T) {
 			require.True(t, matchesAny(grant.PublishDeny, barrier, false), "%s may publish %s: allow %q, deny %q", admitted.name, barrier, grant.Publish, grant.PublishDeny)
 		}
 	}
+}
+
+// Beside the held operator's, no grant that this service admits may put the hold's barrier on a stream or
+// on the role leases, and one that may put it on another bucket writes that whole bucket. That is no harm:
+// the hold takes the sequence of its own put's acknowledgement as the store's floor. The map names those
+// kinds, so that a new one shows here, one whose right this service adds itself among them.
+func TestAnAdmittedKindWritesAHoldBarrierOnlyWithTheWholeBucket(t *testing.T) {
+	t.Parallel()
+	accounts := declaredLayout(t, natslayout.StepContainment).StoreAccounts()
+	writers := map[string][]string{}
+	for _, admitted := range everyAdmittedGrant(t) {
+		if admitted.name == fmt.Sprintf("%s (%s)", config.NATSOperator, natsgrant.OperatorPhaseHeld) {
+			continue
+		}
+		kind, _, _ := strings.Cut(admitted.name, " ")
+		for _, account := range accounts {
+			for _, stream := range account.JetStream.Streams {
+				barrier := holdBarrierOf(stream)
+				if barrier == "" || !admits(admitted.grant, barrier) {
+					continue
+				}
+				bucket, isBucket := strings.CutPrefix(stream, "KV_")
+				require.True(t, isBucket && bucket != bus.RoleLeasesBucket, "%s publishes %s", admitted.name, barrier)
+				require.Contains(t, admitted.grant.Publish, "$KV."+bucket+".>", "%s publishes %s and not the whole bucket", admitted.name, barrier)
+				writers[bucket] = append(writers[bucket], kind)
+			}
+		}
+	}
+	for _, kinds := range writers {
+		slices.Sort(kinds)
+	}
+	everyListenerBucket := []string{"dispatch", "edge-listener", "listener", "webhook-listener"}
+	require.Equal(t, map[string][]string{
+		"envoy_interests":          everyListenerBucket,
+		"envoy_sessions":           everyListenerBucket,
+		"envoy_known_sessions":     everyListenerBucket,
+		"envoy_dpop_proofs":        everyListenerBucket,
+		"envoy_roles":              everyListenerBucket,
+		"envoy_ci_state":           everyListenerBucket,
+		"envoy_merge_state":        everyListenerBucket,
+		"legion_agents":            everyListenerBucket,
+		"envoy_consumer_repairs":   {"edge-listener", "listener", "webhook-listener"},
+		"envoy_session_consumers":  {"listener", "webhook-listener"},
+		"envoy_webhook_redelivery": {"dispatch"},
+		"envoy_private_projects":   {"dispatch"},
+	}, writers)
 }
 
 // At each step and in each hold phase, no client this service places in CLIENTS publishes on

@@ -1,0 +1,14 @@
+# nats-layout-takes-a-store-of-unknown-barrier: a declaration may hold a store whose barrier natsgrant.HoldBarrier does not know.
+# package: ./natslayout/
+# must fail: TestALayoutRefusesAStoreWhoseHoldBarrierIsUnknown
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -726,7 +726,7 @@
+ 				if other, twice := held[stream]; twice {
+ 					return fmt.Errorf("natslayout: %s holds %s in both %s and %s", l.Step, stream, other, a.Name)
+ 				}
+-				if _, _, err := natsgrant.HoldBarrier(stream); err != nil {
++				if _, has, err := natsgrant.HoldBarrier(stream); has && err != nil {
+ 					return fmt.Errorf("natslayout: %s holds %s in %s: %w", l.Step, stream, a.Name, err)
+ 				}
+ 				held[stream] = a.Name
