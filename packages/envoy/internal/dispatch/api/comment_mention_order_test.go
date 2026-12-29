@@ -10,12 +10,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type sessionView struct {
+	envoybustest.NoBatches
 	mu      sync.Mutex
 	issue   string
 	refused string
@@ -48,9 +49,9 @@ func (v *sessionView) Connected() bool { return true }
 
 func (v *sessionView) ConnectionChanged() <-chan struct{} { return nil }
 
-func (v *sessionView) WindowUntil(func() time.Time) bus.Sender { return v }
+func (v *sessionView) WindowUntil(func() time.Time) envoybustest.Sender { return v }
 
-func (v *sessionView) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (v *sessionView) Request(_ string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
 	return v.PublishAsync(item)
 }
 
