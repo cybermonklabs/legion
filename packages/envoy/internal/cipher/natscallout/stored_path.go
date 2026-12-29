@@ -27,7 +27,7 @@ func onStoredPath(ctx context.Context, deps Deps, valid answerDeadline, decision
 			return Decision{}, refused
 		}
 	}
-	if !admission.TwoSubscribes {
+	if !admission.TwoSubscribes && admission.Path != sessionpath.Native {
 		decision.Grant, decision.UnreadAuthority = withRoleSends(decision.Grant, valid.answer.Session, valid.answer.Authority)
 	}
 	labels, err := deps.sessionLabels(valid.answer, admission.Link)

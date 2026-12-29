@@ -77,17 +77,17 @@ func TestASessionOffNativeHasTodaysRights(t *testing.T) {
 	}
 }
 
-func TestASessionOnNativeHasTheNativeGrantAndItsRoleSendsAlone(t *testing.T) {
+func TestASessionOnNativeHasTheNativeGrantAlone(t *testing.T) {
 	t.Parallel()
 	a := newSession(t, "ses_a", 15*time.Minute)
 	decision, err := Decide(t.Context(), Deps{Introspect: introspector(a), Paths: onPath(sessionpath.Native), NativeGrant: fixtureNativeGrant}, nil, a.request(t, "nonce"))
 	require.NoError(t, err)
 	native := natsgrant.Permissions{Publish: []string{"native.fixture.ses_a.up"}, Subscribe: []string{"native.fixture.ses_a.down"}}
-	require.Equal(t, joined(native, roleSends(t, a)), decision.Grant)
+	require.Equal(t, native, decision.Grant)
 	require.Equal(t, "session/ses_a", decision.Name)
 }
 
-func TestASessionSendsToARoleBesideTheRightsOfItsPath(t *testing.T) {
+func TestASessionOffNativeSendsToARoleAndAProgramTooOldForNativeDoesNot(t *testing.T) {
 	t.Parallel()
 	const today, native = "agentstream.ses_a.frames", "native.fixture.ses_a.up"
 	for _, row := range []struct {
@@ -98,7 +98,6 @@ func TestASessionSendsToARoleBesideTheRightsOfItsPath(t *testing.T) {
 	}{
 		{"with no stored paths", nil, map[string]bool{today: true, native: false}, true},
 		{"on legacy", onPath(sessionpath.Legacy), map[string]bool{today: true, native: false}, true},
-		{"on native", onPath(sessionpath.Native), map[string]bool{today: false, native: true}, true},
 		{"by a program too old for native", pathAnswer(sessionpath.Admission{Path: sessionpath.Native, Link: linkOf("ses_a"), TwoSubscribes: true}, nil, nil),
 			map[string]bool{today: false, native: false}, false},
 	} {

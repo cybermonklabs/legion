@@ -94,7 +94,7 @@ Go back in the other order:
 4. The auth service, first its entries and then its release.
    Take `role-service/-/*=…` out of `BROKER_NATS_SERVICES` **before** the auth service goes back.
    A release from before the role service refuses to start on that entry, and while the auth service is down, no program that signs in through it can connect to NATS.
-   Never go below the release that stores the sessions' paths, once a stack has offered `native` ([The NATS hub](../../infra/docs/nats-hub.md)).
+   Never go below the release that stores the sessions' paths, once a stack has set the login's own database or offered `native` ([The NATS hub](../../infra/docs/nats-hub.md)).
 
 ## Connection
 
