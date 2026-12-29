@@ -23,6 +23,10 @@ func TestTheStorePrintsNoPartOfTheDatabasePassword(t *testing.T) {
 			"host=db.invalid user=dispatch password = zqtail0123 dbname=dispatch sslmode=requir",
 			"connect to Postgres: DATABASE_URL cannot be parsed as a Postgres DSN",
 		},
+		"a password that is not valid UTF-8": {
+			"postgres://dispatch:madeuphead%FFzqtail0123" + at + testport.Refused(t) + "/dispatch",
+			"the password of this connection is not valid UTF-8",
+		},
 		"a database nothing answers for": {
 			"postgres://dispatch:zqtail0123" + at + testport.Refused(t) + "/dispatch",
 			"connect to Postgres at 127.0.0.1:",
@@ -33,6 +37,13 @@ func TestTheStorePrintsNoPartOfTheDatabasePassword(t *testing.T) {
 			st, err := Open(ctx, dsn)
 			if err == nil {
 				st.Pool.Close()
+			}
+			return err
+		},
+		"Connect": func(ctx context.Context, dsn string) error {
+			conn, err := Connect(ctx, dsn, "a planted password")
+			if err == nil {
+				_ = conn.Close(ctx)
 			}
 			return err
 		},

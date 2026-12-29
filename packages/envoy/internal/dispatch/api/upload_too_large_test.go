@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -57,6 +58,20 @@ func TestUploadTooLargeSaysWhatToDo(t *testing.T) {
 			stored := multipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "whole.bin"}, "whole.bin", "application/octet-stream", make([]byte, maxArtifactBlobSize), "alice")
 			if stored.Code != http.StatusCreated {
 				t.Fatalf("a file of exactly 25 MiB: status=%d body=%.300s, want 201", stored.Code, stored.Body.String())
+			}
+			limitSet := dispatchRequest(t, handler, http.MethodGet, "/api/v2/limit-set", nil, "alice")
+			set := decodeBody[struct {
+				FileBytes    *int64  `json:"file_bytes"`
+				FileTooLarge *string `json:"file_too_large"`
+			}](t, limitSet)
+			if limitSet.Code != http.StatusOK || set.FileBytes == nil || *set.FileBytes != maxArtifactBlobSize || set.FileTooLarge == nil || *set.FileTooLarge != setting.want {
+				t.Errorf("GET /api/v2/limit-set: status=%d body=%s, want 200 with file_bytes %d and file_too_large %q", limitSet.Code, limitSet.Body.String(), maxArtifactBlobSize, setting.want)
+			}
+			limits := decodeBody[map[string]json.RawMessage](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/limits", nil, "alice"))
+			for _, member := range []string{"file_bytes", "file_too_large"} {
+				if _, named := limits[member]; named {
+					t.Errorf("GET /api/v1/limits answers %s, which the limit set alone names", member)
+				}
 			}
 		})
 	}

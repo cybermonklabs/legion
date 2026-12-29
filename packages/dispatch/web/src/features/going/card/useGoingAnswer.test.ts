@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import {
   GOING_ERROR_ANSWER_FAILED,
   GOING_EVENT_END,
@@ -25,6 +26,21 @@ const item = {
   kind: "issue",
   title: "Twelve",
 } satisfies Extract<GoingEvent, { event: typeof GOING_EVENT_ITEM }>["data"];
+
+const answerTexts: {
+  readonly name: string;
+  readonly frames: readonly ShortGoingEvent[];
+  readonly text: string;
+}[] = JSON.parse(
+  readFileSync(
+    new URL("../../../../../../envoy/going/testdata/answer-text.json", import.meta.url),
+    "utf8"
+  )
+);
+
+test.each(answerTexts)("the server's table of answers: $name", ({ frames, text }) => {
+  expect(frames.reduce(withFrame, freshAnswer("q", "run-1")).text).toBe(text);
+});
 
 test("an item the stream names twice is one source of the answer", () => {
   const frames: readonly ShortGoingEvent[] = [

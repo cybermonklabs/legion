@@ -11,7 +11,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -43,7 +43,7 @@ func TestALostHoldSeversTwoPendingHandBacksBehindALiveWrite(t *testing.T) {
 	row.recorded = watchDurableEvents(t, natsURL)
 
 	const inFlight = 100
-	row.holderAndStandby = startHolderAndStandby(t, pool, publisher, link.URL(), natsURL, inFlight, bus.WithWriteDeadline(stalledWriteDeadline))
+	row.holderAndStandby = startHolderAndStandby(t, pool, publisher, link.URL(), natsURL, inFlight, envoybustest.WithWriteDeadline(stalledWriteDeadline))
 	holder := row.holder
 	holderConn := holder.client.Connection()
 	requireStalledWriteDeadline(t, holderConn)
@@ -147,7 +147,7 @@ func TestALostHoldSeversAnUnconfirmedHandBackWhileTheFinalizersFlushWaits(t *tes
 	recorded := watchDurableEvents(t, natsURL)
 
 	const inFlight = 100
-	started := startHolderAndStandby(t, pool, publisher, link.URL(), natsURL, inFlight, bus.WithWriteDeadline(stalledWriteDeadline))
+	started := startHolderAndStandby(t, pool, publisher, link.URL(), natsURL, inFlight, envoybustest.WithWriteDeadline(stalledWriteDeadline))
 	holder, stopClock, holdClock, standby := started.holder, started.stopClock, started.holdClock, started.standby
 	holderConn := holder.client.Connection()
 	requireStalledWriteDeadline(t, holderConn)

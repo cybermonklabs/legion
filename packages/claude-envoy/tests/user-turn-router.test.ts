@@ -21,7 +21,7 @@ import {
 import { messageFor } from "@legion/envoy-client/errors"
 import { USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/pi-shared/accept-user-turn"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
-import { settledInRealTime } from "@legion/test-fixtures/fake-clock"
+import { settledInRealTime, turn } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until, settled as waitSettled } from "@legion/test-fixtures/wait"
 import {
@@ -165,7 +165,7 @@ function fakeMod(answers: { [N in ModCallName]?: Answer<N> } = {}): FakeMod {
 }
 
 interface Harness {
-  readonly router: Pick<UserTurnRouter, "prepare" | "idle"> & {
+  readonly router: Pick<UserTurnRouter, "answersPosted" | "prepare" | "idle"> & {
     route(rendered: RenderInboundResult): Promise<boolean | "withdrawn" | "refused" | "waits">
   }
   readonly close: () => Promise<void>
@@ -296,6 +296,7 @@ async function harness(input: {
     replies,
     replySessions,
     router: {
+      answersPosted: router.answersPosted,
       idle: router.idle,
       prepare: router.prepare,
       async route(rendered) {
@@ -1601,9 +1602,7 @@ for (const when of ["before", "while"] as const) {
       })
       if (when === "while") recognise()
       await session.state.idle()
-      const turn = Promise.withResolvers<void>()
-      setImmediate(turn.resolve)
-      await turn.promise
+      await turn()
       expect(idled).toBe(false)
       held.resolve()
       await idle
@@ -1652,9 +1651,7 @@ test("the router's idle waits for the take of a recovered Send", async () => {
       idled = true
     })
     await session.state.idle()
-    const turn = Promise.withResolvers<void>()
-    setImmediate(turn.resolve)
-    await turn.promise
+    await turn()
     expect(idled).toBe(false)
     held.resolve()
     await idle
@@ -2017,6 +2014,45 @@ test("only the exact stopped prompt refusal reaches the pane guard, and a failed
     } finally {
       await session.close()
     }
+  }
+})
+
+test("the error of a turn that Claude Code refused counts as an answer until Dispatch takes it", async () => {
+  const posting = Promise.withResolvers<void>()
+  const held = Promise.withResolvers<void>()
+  const mod = fakeMod({ "session.message": () => ({ as: "prompt", deny: HOST_STOPPED }) })
+  const session = await harness({
+    link: mod.link,
+    accept: () => accepted("do not type this"),
+    pane: {
+      verify: async () => {
+        throw new Error("the pane went into copy mode")
+      },
+      key: async () => {
+        throw new Error("no key may be sent")
+      },
+    },
+    beforeReply: () => {
+      posting.resolve()
+      return held.promise
+    },
+  })
+  try {
+    const routed = session.router.route(frame(personSends("do not type this")))
+    await waitSettled("the error to be sent", posting.promise)
+    let posted = false
+    const answers = session.router.answersPosted().then(() => {
+      posted = true
+    })
+    await turn()
+    expect(posted).toBe(false)
+    held.resolve()
+    await waitSettled("the error to be posted", answers)
+    expect(session.order).toContain("reply:the pane went into copy mode")
+    expect(await routed).toBe("refused")
+  } finally {
+    held.resolve()
+    await session.close()
   }
 })
 

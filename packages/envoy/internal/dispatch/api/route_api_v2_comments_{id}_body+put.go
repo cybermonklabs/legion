@@ -35,7 +35,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "body", Kind: kindSingleton,
 		Body:  requestBody{Kind: bodyJSON, Type: commentBodyInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: commentBodyV2{}},
-		Scope: scopeProject, ProjectOf: projectPathComment,
+		Scope: scopeProject, ProjectOf: projectPathComment, HidesRow: missingCommentV2,
 		IDs: v2CommentIDs(),
 		Refusals: documentRefusals(
 			undeclaredKeyRefusal, commentMissingRefusal, ifMatchMissingRefusal, notAuthorRefusal, commentInvalidRefusal,

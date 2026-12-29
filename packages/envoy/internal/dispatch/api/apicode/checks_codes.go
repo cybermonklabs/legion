@@ -44,6 +44,12 @@ var (
 )
 
 var (
+	ResultSupersessionConflict  = v2Only("RESULT_SUPERSESSION_CONFLICT", http.StatusConflict)
+	ResultSupersessionForbidden = v2Only("RESULT_SUPERSESSION_FORBIDDEN", http.StatusForbidden)
+	ResultSupersessionInput     = v2Only("RESULT_SUPERSESSION_INPUT", http.StatusBadRequest)
+)
+
+var (
 	RetractionForbidden = both("RETRACTION_FORBIDDEN", http.StatusForbidden)
 	RetractionInput     = both("RETRACTION_INPUT", http.StatusBadRequest)
 )

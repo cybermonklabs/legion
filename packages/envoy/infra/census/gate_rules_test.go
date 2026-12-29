@@ -155,6 +155,8 @@ func TestGateJudgesGivenOutputForThisRunAlone(t *testing.T) {
 		return output
 	}
 	reading := encode(run, Success(fixtureReading(t)))
+	stock := fixtureReading(t)
+	stock.Servers[0].VarzBefore.GitCommit, stock.Servers[0].VarzAfter.GitCommit = "", ""
 	noServers := fixtureReading(t)
 	noServers.Servers = []ServerReading{}
 	for _, row := range []struct {
@@ -164,6 +166,7 @@ func TestGateJudgesGivenOutputForThisRunAlone(t *testing.T) {
 		message      string
 	}{
 		{"this run's reading", reading, nil, "", ""},
+		{"a reading of a stock server", encode(run, Success(stock)), nil, "", ""},
 		{"this run's reading with a dropped kind still open", reading, []string{"daemon"}, ReasonClosedRecent, "9007199254740993"},
 		{"a reading of no server", encode(run, Success(noServers)), nil, ReasonServerMissing, "census has no declared server observations"},
 		{"no output", "", nil, ReasonCensusOutput, "censusOutput is required for source=output"},
@@ -174,7 +177,7 @@ func TestGateJudgesGivenOutputForThisRunAlone(t *testing.T) {
 		{"no reading", encode(run, Refused(ReasonHoldActive, "broker hold is active for another caller")), nil, ReasonHoldActive, "broker hold is active for another caller"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			reason := judgeOutput(row.output, run, row.kinds, nil, fixtureRule())
+			reason := JudgeOutput(row.output, run, row.kinds, nil)
 			if row.code == "" {
 				require.Nil(t, reason)
 				return
@@ -184,11 +187,6 @@ func TestGateJudgesGivenOutputForThisRunAlone(t *testing.T) {
 			require.Contains(t, reason.Message, row.message)
 		})
 	}
-	t.Run("the compiled rule marks no build", func(t *testing.T) {
-		reason := JudgeOutput(reading, run, nil, nil)
-		require.NotNil(t, reason)
-		require.Equal(t, ReasonServerBuild, reason.Code)
-	})
 }
 
 func TestGateJudgesAResultOnlyWithExactlyOneReadingOrReason(t *testing.T) {
@@ -205,7 +203,7 @@ func TestGateJudgesAResultOnlyWithExactlyOneReadingOrReason(t *testing.T) {
 		{"a reason", Refused(ReasonHoldActive, "fixture"), ReasonHoldActive},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			reason := judgeResult(row.result, nil, nil, fixtureRule())
+			reason := JudgeResult(row.result, nil, nil)
 			if row.code == "" {
 				require.Nil(t, reason)
 				return

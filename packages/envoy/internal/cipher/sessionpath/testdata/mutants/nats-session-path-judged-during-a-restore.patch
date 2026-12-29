@@ -1,0 +1,17 @@
+# nats-session-path-judged-during-a-restore: a move is judged while a restore is not finished, so it is refused for good or made beside the restore.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestDuringARestoreAMoveIsNeitherMadeNorRefused/the-tools-new-move
+# must fail: TestDuringARestoreAMoveIsNeitherMadeNorRefused/the-tools-way-back
+# must fail: TestDuringARestoreAMoveIsNeitherMadeNorRefused/the-operators-new-move
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -199,9 +199,6 @@
+ 	if why := r.fault(); why != "" {
+ 		return invalid(why)
+ 	}
+-	if restoring && !(r.Operator && (r.From == FromAny || r.From == FromNone)) {
+-		return &ChangeRefused{Code: RefusedTryAgain}
+-	}
+ 	return nil
+ }
+ 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage='usage: matrix-leg.sh run <models> <leg id> [ci|deep] | matrix-leg.sh part <models> <model>/<leg> | matrix-leg.sh validate <models> <tool rows> <agentsession/part>...'
+usage='usage: matrix-leg.sh run <models> <leg id> [ci|deep] | matrix-leg.sh part <models> <model>/<leg> | matrix-leg.sh validate <models> <tool rows> <model>/<leg>...'
 mode=${1:?$usage}
 models=${2:?$usage}
 shift 2
@@ -59,11 +59,12 @@ case $mode in
     cp "$1" .github/ci-tools.yaml
     shift
     "$models" validate
-    legs=$("$models" select --depth ci --model=agentsession)
-    selected=$(jq -r '.[].id' <<<"$legs" | LC_ALL=C sort)
+    selected=$(for model in agentsession suspended-marks suspended-marks-small; do
+      "$models" select --depth ci --model="$model" | jq -r '.[].id'
+    done | LC_ALL=C sort)
     declared=$(printf '%s\n' "$@" | LC_ALL=C sort)
     if [[ $selected != "$declared" ]]; then
-      echo 'matrix-leg.sh: selected AgentSession parts differ from declared targets:' >&2
+      echo 'matrix-leg.sh: selected parts differ from declared targets:' >&2
       diff <(printf '%s\n' "$selected") <(printf '%s\n' "$declared") >&2 || true
       exit 1
     fi

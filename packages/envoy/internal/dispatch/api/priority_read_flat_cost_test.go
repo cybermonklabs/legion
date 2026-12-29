@@ -62,7 +62,7 @@ func TestThePrioritiesReadCostDoesNotGrowWithTheIssues(t *testing.T) {
 		t.Logf("c-flat-cost: reading: form=%s small=%.1f large=%.1f ratio=%.4f", form.name, form.reading.total, grown.reading.total, ratio)
 		logFlatCostParts(t, form.name, form.reading.parts, grown.reading.parts)
 		if !bytes.Equal(form.answer, grown.answer) {
-			t.Errorf("%s answer bytes changed after adding nonmember issues: %s", form.name, firstJSONDifference(form.answer, grown.answer))
+			t.Errorf("%s answer bytes changed after adding nonmember issues: %s", form.name, bodyDifference(string(form.answer), string(grown.answer)))
 		}
 		if ratio > 1.10 {
 			t.Errorf("%s shared buffers grew by %.2f%%, want at most 10%%", form.name, 100*(ratio-1))
@@ -159,7 +159,7 @@ func readFlatCostState(t *testing.T, database *store.Store) []flatCostForm {
 		reading := measureFlatCostReads(t, served, func() []prioritiesReadStatement {
 			response, sent, _ := served.counted(t, form.Target)
 			if !bytes.Equal(answer, response.Body.Bytes()) {
-				t.Fatalf("%s answer changed between warm and measured reads: %s", form.Name, firstJSONDifference(answer, response.Body.Bytes()))
+				t.Fatalf("%s answer changed between warm and measured reads: %s", form.Name, bodyDifference(string(answer), response.Body.String()))
 			}
 			return prioritiesReadStatements(sent)
 		})

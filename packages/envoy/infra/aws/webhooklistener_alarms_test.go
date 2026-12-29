@@ -29,33 +29,6 @@ func TestWebhookListenerBucketMissingAlarmCountsKnownSessionWarnings(t *testing.
 	require.Equal(t, "BucketsMissing", transformation["name"].StringValue())
 	pattern := filter.Inputs["pattern"].StringValue()
 
-	matches := func(record map[string]string) bool {
-		body := strings.TrimSpace(pattern)
-		require.True(t, strings.HasPrefix(body, "{") && strings.HasSuffix(body, "}"), "JSON filter braces: %s", pattern)
-		body = strings.TrimSpace(body[1 : len(body)-1])
-		for branch := range strings.SplitSeq(body, "||") {
-			branch = strings.TrimSpace(branch)
-			if strings.HasPrefix(branch, "(") && strings.HasSuffix(branch, ")") {
-				branch = strings.TrimSpace(branch[1 : len(branch)-1])
-			}
-			branchMatched := true
-			for clause := range strings.SplitSeq(branch, "&&") {
-				parts := strings.SplitN(strings.TrimSpace(clause), "=", 2)
-				require.Len(t, parts, 2, "equality clause %q", clause)
-				field := strings.TrimPrefix(strings.TrimSpace(parts[0]), "$.")
-				want := strings.Trim(strings.TrimSpace(parts[1]), `"`)
-				if !cloudWatchWildcardMatch(want, record[field]) {
-					branchMatched = false
-					break
-				}
-			}
-			if branchMatched {
-				return true
-			}
-		}
-		return false
-	}
-
 	for _, row := range []struct {
 		name   string
 		record map[string]string
@@ -102,9 +75,37 @@ func TestWebhookListenerBucketMissingAlarmCountsKnownSessionWarnings(t *testing.
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			require.Equal(t, row.want, matches(row.record), "pattern %s against %v", pattern, row.record)
+			require.Equal(t, row.want, jsonFilterMatches(t, pattern, row.record), "pattern %s against %v", pattern, row.record)
 		})
 	}
+}
+
+func jsonFilterMatches(t *testing.T, pattern string, record map[string]string) bool {
+	t.Helper()
+	body := strings.TrimSpace(pattern)
+	require.True(t, strings.HasPrefix(body, "{") && strings.HasSuffix(body, "}"), "JSON filter braces: %s", pattern)
+	body = strings.TrimSpace(body[1 : len(body)-1])
+	for branch := range strings.SplitSeq(body, "||") {
+		branch = strings.TrimSpace(branch)
+		if strings.HasPrefix(branch, "(") && strings.HasSuffix(branch, ")") {
+			branch = strings.TrimSpace(branch[1 : len(branch)-1])
+		}
+		branchMatched := true
+		for clause := range strings.SplitSeq(branch, "&&") {
+			parts := strings.SplitN(strings.TrimSpace(clause), "=", 2)
+			require.Len(t, parts, 2, "equality clause %q", clause)
+			field := strings.TrimPrefix(strings.TrimSpace(parts[0]), "$.")
+			want := strings.Trim(strings.TrimSpace(parts[1]), `"`)
+			if !cloudWatchWildcardMatch(want, record[field]) {
+				branchMatched = false
+				break
+			}
+		}
+		if branchMatched {
+			return true
+		}
+	}
+	return false
 }
 
 func cloudWatchWildcardMatch(pattern, value string) bool {

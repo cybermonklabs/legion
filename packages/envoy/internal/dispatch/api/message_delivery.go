@@ -27,6 +27,8 @@ import (
 	"github.com/sjawhar/envoy/roleholder"
 )
 
+var errMessageMissing = errorf(apicode.MessageNotFound, "message not found")
+
 type createDeliveryInput struct {
 	Delivery string       `json:"delivery" required:"true"`
 	Actor    *model.Actor `json:"actor"`
@@ -44,7 +46,7 @@ func (s *server) createDelivery(w http.ResponseWriter, r *http.Request) {
 	}
 	if !human {
 		var err error
-		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
+		if actor, err = s.bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -58,6 +60,10 @@ func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 		return
 	}
 	message, err := s.loadMessage(r.Context(), s.deps.Store.Pool, "", r.PathValue("id"))
+	if err != nil && !unaddressed(err) {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if err != nil || message.Target == nil {
 		writeError(w, r, apicode.MessageNotFound, "message not found")
 		return
@@ -110,7 +116,7 @@ func (s *server) commitMessageRetryIntent(
 	if err != nil {
 		return model.MessageDelivery{}, retriedIntent{}, err
 	}
-	eventID, eventSeq, err := loadMessageFirstEvent(ctx, tx, message.ID)
+	dedupeID, eventID, eventSeq, err := messageRetryProvenance(ctx, tx, message, attempt.Delivery)
 	if err != nil {
 		return model.MessageDelivery{}, retriedIntent{}, err
 	}
@@ -124,12 +130,28 @@ func (s *server) commitMessageRetryIntent(
 		reason:        reason,
 		delivery:      attempt.Delivery,
 		connectedOnly: pending.connectedOnly,
-		dedupeID:      model.MessageIdempotencyKey(message.ID, attempt.Delivery),
+		dedupeID:      dedupeID,
 	}, eventID, eventSeq, pending.claimedAt)
 	if err != nil {
 		return model.MessageDelivery{}, retriedIntent{}, err
 	}
 	return attempt, committed, nil
+}
+
+func messageRetryProvenance(ctx context.Context, tx pgx.Tx, message model.Message, delivery string) (string, *int64, int64, error) {
+	if message.Author.Kind == "system" && message.Author.ID == "dispatch-task-workflow" {
+		var key string
+		var event *int64
+		var seq int64
+		err := tx.QueryRow(ctx, `select dedupe_id, event_id, coalesce(event_seq, 0)
+			from delivery_intents where post_kind = 'message' and post_id = $1 and attempt = 1 and dedupe_id like $2 || '%'`,
+			message.ID, taskFixFindingIntentPrefix).Scan(&key, &event, &seq)
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return key, event, seq, err
+		}
+	}
+	event, seq, err := loadMessageFirstEvent(ctx, tx, message.ID)
+	return model.MessageIdempotencyKey(message.ID, delivery), event, seq, err
 }
 
 const acceptedAsUserTurn = "user_turn"
@@ -215,7 +237,7 @@ func messageIntentNamesSession(ctx context.Context, tx pgx.Tx, message model.Mes
 	err := tx.QueryRow(ctx, `
 		select exists (
 			select 1 from delivery_intents
-			where post_kind = $1 and post_id = $2 and target = $3
+			where post_kind in ($1, 'comment') and post_id = $2 and target = $3
 			  and attempt = $4 and addressee = $5
 		)
 	`, kind, message.ID, target, attempt, session).Scan(&named)
@@ -245,8 +267,16 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 	}
 	ctx := r.Context()
 	message, err := s.loadMessage(ctx, s.deps.Store.Pool, "", r.PathValue("id"))
+	if errors.Is(err, pgx.ErrNoRows) {
+		s.refuseMissingMessage(w, r, s.deps.Store.Pool, errMessageMissing)
+		return
+	}
 	if err != nil {
-		writeError(w, r, apicode.MessageNotFound, "message not found")
+		if unaddressed(err) {
+			s.writeHandlerError(w, r, errMessageMissing)
+			return
+		}
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	s.acceptDeliveryLocked(w, r, actor, message, number, storedAt, elapsedMs, acceptReceipt{token: token})
@@ -480,7 +510,7 @@ func (s *server) recordPendingMessageDelivery(
 		         where i.post_kind in ('`+model.IntentPostMessage+`', '`+model.IntentPostBroadcast+`')
 		           and i.post_id = message_deliveries.message_id and i.target = $2
 		           and i.attempt = message_deliveries.attempt and i.first_tried_at is null
-		       )
+		       ) and not `+model.LaterReleaseMessageAttemptSQL("message_deliveries")+`
 		from message_deliveries
 		where message_id = $1 and state = 'pending'
 		order by attempt
@@ -498,7 +528,7 @@ func (s *server) recordPendingMessageDelivery(
 			resolved.Target, resolved.attemptSessionID = "session:"+stranded.SessionID, stranded.SessionID
 		}
 		pending.resolved = resolved
-		if stranded.SessionID != "" && stranded.Delivery != resolved.Delivery {
+		if stranded.Delivery != resolved.Delivery {
 			stranded.MessageID, stranded.State = message.ID, "failed"
 			failure := replacedInAnotherModeText(untried)
 			stranded.Error = &failure
@@ -522,10 +552,10 @@ func (s *server) recordPendingMessageDelivery(
 		pending.attempt, pending.urgency = stranded.Attempt, strandedUrgency
 		if err := tx.QueryRow(ctx, `
 			update message_deliveries
-			set delivery = $3, session_id = coalesce(nullif(session_id, ''), $4), claimed_at = now()
+			set session_id = coalesce(nullif(session_id, ''), $3), claimed_at = now()
 			where message_id = $1 and attempt = $2
 			returning claimed_at, session_id
-		`, message.ID, pending.attempt, resolved.Delivery, resolved.attemptSessionID,
+		`, message.ID, pending.attempt, resolved.attemptSessionID,
 		).Scan(&pending.claimedAt, &pending.resolved.attemptSessionID); err != nil {
 			return err
 		}
@@ -761,8 +791,16 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 	}
 	defer tx.Rollback(r.Context())
 	message, err := s.loadMessage(r.Context(), tx, "", r.PathValue("id"))
+	if errors.Is(err, pgx.ErrNoRows) {
+		s.refuseMissingMessage(w, r, tx, errMessageMissing)
+		return
+	}
 	if err != nil {
-		writeError(w, r, apicode.MessageNotFound, "message not found")
+		if unaddressed(err) {
+			s.writeHandlerError(w, r, errMessageMissing)
+			return
+		}
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if message.IssueKey != nil {
@@ -801,7 +839,11 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		from message_deliveries where message_id = $1 and attempt = $2 for update
 	`, message.ID, input.Attempt))
 	if err != nil {
-		writeError(w, r, apicode.MessageNotFound, "message delivery not found")
+		if unaddressed(err) {
+			writeError(w, r, apicode.MessageNotFound, "message delivery not found")
+			return
+		}
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if kept.takes(messageTarget(message.Target), attempt.SessionID, attempt.State, actor.ID) {

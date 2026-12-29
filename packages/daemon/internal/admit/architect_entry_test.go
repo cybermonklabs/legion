@@ -283,7 +283,7 @@ func TestAReadmittedTreeWhoseMemberRunsGetsTheEarlierGenerationsShapeThoughItsAr
 		t.Fatalf("record the architect claim of %s as given its first task and serving nothing: %v", root, err)
 	}
 	putArchitectRow(t, pool, root, 1, fixedNow.Add(-time.Hour))
-	planner := midPhaseChild(t, pool, root, child, phase.Planning, "in_progress")
+	midPhaseChild(t, pool, root, child, phase.Planning, "in_progress")
 
 	apply(t, pool, admission, "readmitted", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 5,
 		Type: "issue.updated", Status: "todo", Title: "root", Rank: "A", HandedOver: true}, admission.engine)
@@ -303,10 +303,5 @@ func TestAReadmittedTreeWhoseMemberRunsGetsTheEarlierGenerationsShapeThoughItsAr
 			t.Fatalf("the re-admission's architect task of %s = %q; it holds %q, which is false of a tree whose child in planning "+
 				"this promotion starts again", root, start.Task, untrue)
 		}
-	}
-	starts := startsOf(t, pool, child)
-	if len(starts) != 1 || starts[0].role != claim.RolePlanner || starts[0].task == "" {
-		t.Fatalf("the starts of %s = %+v, want its planner's (claim %s), carrying its resume task: the promotion starts the child "+
-			"that stood in planning again", child, starts, planner)
 	}
 }

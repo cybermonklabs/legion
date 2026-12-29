@@ -517,6 +517,41 @@ func TestAMalformedDeclarationRefusesATaggedGoTest(t *testing.T) {
 	checkDeclaredFaultRows(t, s, runs, "MODELS_GO_TEST_BINARY: "+undecodable.Error(), 0, 0)
 }
 
+func TestDeclaredGoTestBinaryRunsOnlyForTheTagsItWasBuiltWith(t *testing.T) {
+	for _, tc := range []struct {
+		name, binaryTags string
+		testTags         []string
+		declared         bool
+	}{
+		{"the test's tags in another order", `,"tags":["testhooks","e2e"]`, []string{"e2e", "testhooks"}, true},
+		{"no tags for a tagged test", ``, []string{"testhooks"}, false},
+		{"fewer tags than the test's", `,"tags":["testhooks"]`, []string{"testhooks", "e2e"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m, _ := fixture(t)
+			m.GoTests[0].Run, m.GoTests[0].Tags = "^TestComparison$", tc.testTags
+			s.env["TEST_SRCDIR"] = s.work
+			s.env["MODELS_GO_TEST_BINARY"] = `{"model":"fixture","module":"mod","package":"checks","import_path":"example.com/checks","binary":"_main/checks.test","test2json":"_main/test2json"` + tc.binaryTags + `}`
+			loaded, ranBinary := false, false
+			s.Packages = func(context.Context, manifest.GoTest) (map[string][]string, error) {
+				loaded = true
+				return nil, errors.New("the source build is not under test")
+			}
+			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				if len(c.Args) > 0 && c.Args[0] == filepath.Join(s.work, "_main/test2json") {
+					ranBinary = true
+					return checker.Output{Text: goEvents("TestComparison", "pass")}
+				}
+				return checker.Output{Code: -1, Problem: "the source build is not under test"}
+			}
+			s.model(t.Context(), selected(m, "go-tests"), nil)
+			if ranBinary != tc.declared || loaded == tc.declared {
+				t.Fatalf("ran the declared binary: %v, loaded the source packages: %v; want the declared binary: %v", ranBinary, loaded, tc.declared)
+			}
+		})
+	}
+}
+
 func TestInterruptDuringGoTestRecordsNoGoRow(t *testing.T) {
 	s, m, _ := fixture(t)
 	m.GoTests[0].Run = "^TestComparison$"

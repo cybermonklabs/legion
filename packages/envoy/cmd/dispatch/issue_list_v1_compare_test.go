@@ -26,6 +26,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -946,7 +947,7 @@ func TestTheV1RawByteComparisonRejectsAOneNanosecondClockChange(t *testing.T) {
 // TestEveryChangedV1IssueListFormAnswersTheBaseBytes reads the issue list of /api/v1 from two
 // servers on one seeded database. DISPATCH_HEAD_SERVER and DISPATCH_BASE_SERVER name builds of
 // their respective source revisions with the identical evidence-only clock-input overlay at
-// routes.mount, after listener construction, and the head boots first on its own migrations. Each
+// routes.mountOn, after listener construction, and the head boots first on its own migrations. Each
 // read must have matching status, v1AnswerHeaders and unchanged response bytes after gzip decoding.
 // Production is the default corpus; ISSUE_LIST_V1_CORPUS=access-tree selects AccessTree.
 //
@@ -1293,7 +1294,7 @@ func routeV1Blocks(t *testing.T, database *store.Store, after int, route string)
 
 func (pair *v1Pair) compareBlocks(t *testing.T, name, query string, issues int, tally *v1Tally) {
 	t.Helper()
-	fetches := " stream_fetches=" + strconv.Itoa(pair.blocks.fetches(issues)) + " "
+	fetches := strconv.Itoa(pair.blocks.fetches(issues))
 	for _, read := range (v1CompareCase{name: name + ": " + query, query: query}).plainAndGzip() {
 		c := pair.compareList(t, read, nil)
 		tally.expected++
@@ -1301,8 +1302,8 @@ func (pair *v1Pair) compareBlocks(t *testing.T, name, query string, issues int, 
 		if listed := v1WholeIssues(c.base.body); listed != issues {
 			t.Errorf("UNKNOWN: %s: the base lists %d issues, want %d", read.name, listed, issues)
 		}
-		if line := v1RequestLine(t, pair.head, c.head.agent) + " "; !strings.Contains(line, fetches) {
-			t.Errorf("%s: the head's request line does not read%s: %s", read.name, fetches, line)
+		if line := v1RequestLine(t, pair.head, c.head.agent); accesslogtest.Field(line, "stream_fetches") != fetches {
+			t.Errorf("%s: the head's request line does not read stream_fetches=%s: %s", read.name, fetches, line)
 		}
 	}
 }
@@ -1421,7 +1422,13 @@ func v1PriorityCursor(t *testing.T, reader *v1Reader, process *dispatchProcess, 
 }
 
 func v1StreamedAnswers(p *dispatchProcess) int {
-	return len(p.logLines(`msg="dispatch: request"`, " user_agent=v1-compare/", " stream_fetches="))
+	streamed := 0
+	for _, line := range accesslogtest.Lines(p.Output.String()) {
+		if strings.HasPrefix(accesslogtest.Field(line, "user_agent"), "v1-compare/") && accesslogtest.Field(line, "stream_fetches") != "" {
+			streamed++
+		}
+	}
+	return streamed
 }
 
 func v1NegativeControl(t *testing.T, pair *v1Pair, database *store.Store, corpus issuelistseed.Corpus) {
@@ -1572,7 +1579,7 @@ func compareV1Refused(t *testing.T, pair *v1Pair, database *store.Store, row v1R
 
 	cutInStream := func(p *dispatchProcess, answer v1Answer) bool {
 		line := v1RequestLine(t, p, answer.agent)
-		return answer.status == http.StatusOK && answer.cut != nil && strings.Contains(line, " aborted=true") && strings.Contains(line, " stream_end=database")
+		return answer.status == http.StatusOK && answer.cut != nil && accesslogtest.Field(line, "aborted") == "true" && accesslogtest.Field(line, "stream_end") == "database"
 	}
 	inOneBlock := len(listed) < blocks.largest
 	var cuts []v1Comparison
@@ -1662,8 +1669,10 @@ func compareV1RefusedByRouteStatus(t *testing.T, pair *v1Pair, database *store.S
 func v1RequestLine(t *testing.T, p *dispatchProcess, agent string) string {
 	t.Helper()
 	return testwait.Until(t, "the request line of "+agent, func() (string, bool) {
-		if lines := p.logLines(`msg="dispatch: request"`, " user_agent="+agent+" "); len(lines) > 0 {
-			return lines[0], true
+		for _, line := range accesslogtest.Lines(p.Output.String()) {
+			if accesslogtest.Field(line, "user_agent") == agent {
+				return line, true
+			}
 		}
 		return "no line yet", false
 	})
@@ -1811,7 +1820,7 @@ func requireV1ReasonTrees(t *testing.T, pair *v1Pair, database *store.Store, pro
 		if build.name == "head" {
 			fetches := blocks.fetches(len(listed))
 			line := v1RequestLine(t, pair.head, answer.agent)
-			if !slices.Contains(strings.Fields(line), "stream_fetches="+strconv.Itoa(fetches)) {
+			if accesslogtest.Field(line, "stream_fetches") != strconv.Itoa(fetches) {
 				t.Fatalf("%s: want %d streamed fetches: %s", read.name, fetches, line)
 			}
 		}
