@@ -263,6 +263,22 @@ go_binary(
 )
 
 # keep
+go_binary(
+    name = "dispatch_audited",
+    embed = [":dispatch_lib"],
+    pure = "on",
+    race = "off",
+    visibility = ["//packages/envoy/internal/storeaudit:__pkg__"],
+)
+
+# keep
+alias(
+    name = "dispatch_audited_testhooks",
+    actual = ":dispatch_test_plain",
+    visibility = ["//packages/envoy/internal/storeaudit:__pkg__"],
+)
+
+# keep
 dispatch_test_servers()
 
 # keep
@@ -797,10 +813,14 @@ go_test(
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
         "//packages/envoy/ciphertest",
+        "//packages/envoy/cirecord",
+        "//packages/envoy/cirecord/cirecordtest",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/consumernames",
         "//packages/envoy/contractshape",
         "//packages/envoy/dispatchlog",
+        "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrateevents",
@@ -921,7 +941,6 @@ go_test(
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
-        "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/mergestate",
@@ -933,7 +952,6 @@ go_test(
         "//packages/envoy/internal/procgroup",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/session",
-        "//packages/envoy/internal/store",
         "//packages/envoy/internal/testbaseline",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
@@ -949,6 +967,8 @@ go_test(
         "//packages/envoy/natsurl",
         "//packages/envoy/oplimit",
         "//packages/envoy/poolguard",
+        "//packages/envoy/roleresolution",
+        "//packages/envoy/roleresolution/roleresolutiontest",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testnatscallout",
@@ -1181,6 +1201,10 @@ go_test_part(
     deadline = 60,
     services = ["postgres_large"],
     shared = True,
+    tags = [
+        "cpu:4",
+        "resources:memory:4000",
+    ],
 )
 
 # keep
@@ -1197,6 +1221,10 @@ go_test_part(
         deadline = 60,
         services = ["postgres_large" if name == "dispatch_full_margin_memory_other_test_shard_2" else "postgres_dispatch"],
         shared = True,
+        tags = [
+            "cpu:4",
+            "resources:memory:4000",
+        ],
     )
     for name, case in _FULL_MARGIN_MEMORY_SMALL.items()
     if name != "dispatch_full_margin_memory_other_test"

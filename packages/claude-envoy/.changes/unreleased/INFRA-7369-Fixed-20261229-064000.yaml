@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A change that Dispatch made is no longer reported as refused, or as never sent, when the connection
+  breaks before the answer. Bun sent a `PUT` or a `DELETE`, such as the one of `dispatch follow` or
+  `dispatch delete-comment`, a second time by itself with the same single-use proof, and the caller
+  got the 401 for that copy. Each write now goes out on a connection of its own. A write without a
+  key goes out once, and its error says that it may or may not have taken effect. A write with a key
+  is sent again under that key with a new proof.
+
+  The same repair holds for the end of a session's registration with Envoy, and for a read through
+  `dispatch proxy`, which now gets `502 PROXY_DISPATCH_UNREACHABLE` in place of that 401.
+time: 2026-12-29T06:40:00Z
+custom:
+  Issue: INFRA-7369
