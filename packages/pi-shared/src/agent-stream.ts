@@ -70,6 +70,7 @@ import {
   listImages,
   type MintImageCursor,
   readImageCursor,
+  rowImages,
 } from "./agent-stream-images";
 import { toolCallTitle } from "./agent-stream-tool-title";
 import { contentText } from "./card-content";
@@ -351,6 +352,7 @@ function detachedEvent(host: HostMessage): HostMessage {
   let kept: unknown = typeof content === "string" ? retainedText(content, room) : undefined;
   if (Array.isArray(content)) {
     const parts: HostPart[] = [];
+    let pictures = 0;
     for (const raw of content) {
       if (typeof raw !== "object" || raw === null) continue;
       const part = raw as HostPart;
@@ -359,7 +361,9 @@ function detachedEvent(host: HostMessage): HostMessage {
       room -= TEXT_PART_BYTES + 1;
       if (room <= 0) break;
       if (text === undefined) {
-        parts.push({ type: part.type === "image" ? "image" : "unknown" });
+        const picture = part.type === "image" && pictures < AGENT_STREAM_LIMITS.images;
+        if (picture) pictures += 1;
+        parts.push(picture ? part : { type: part.type === "image" ? "image" : "unknown" });
       } else {
         parts.push({ type: "text", text: retainedText(text, room) });
         room -= text.length;
@@ -657,14 +661,16 @@ function frameFor(
         output: capAgentStreamText(contentText(content), AGENT_STREAM_LIMITS.toolChars),
         toolCallId: message.toolCallId,
         toolName: message.toolName ?? "tool",
-        ...listImages(content, historyTie(entry), images),
+        ...listImages(rowImages(content, message.host.details), historyTie(entry), images),
       },
       seq: entry.seq,
       ...(conversationSeq !== undefined && { conversationSeq }),
       v: AGENT_STREAM_PROTOCOL,
     };
   }
-  const blocks = message.role === "custom" ? splitCardBlocks(message.host.content) : undefined;
+  let bodyRead: { value: unknown } | undefined;
+  const eventContent = (): unknown => (bodyRead ??= { value: message.host.content }).value;
+  const blocks = message.role === "custom" ? splitCardBlocks(eventContent()) : undefined;
   const card = blocks?.first === undefined ? undefined : agentStreamCard(blocks.first);
   const cardMessageId =
     card?.message === undefined
@@ -711,18 +717,22 @@ function frameFor(
           ? 0
           : jsonBytes(cleared) + 1);
     const frameBytes = jsonBytes(frame);
-    const room = budget - frameBytes;
+    let room = budget - frameBytes;
     const preserveWhole =
       readJobs !== undefined &&
       (publishedAt !== undefined || (page === "replay" && budget < historyLimit));
     if (room < 0 && !preserveWhole) return undefined;
+    const listed = listImages(eventContent(), historyTie(entry), images);
+    const shown = listed.images !== undefined || listed.imagesOmitted !== undefined;
+    if (shown) room -= jsonBytes(listed) - 1;
+    const shownFrame = shown ? { ...frame, message: { ...frame.message, ...listed } } : frame;
     let texts: Iterable<string>;
     if (message.role === "event") {
       const heading = `${message.host.origin}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`;
       if (readJobs === undefined) {
-        texts = eventTexts(heading, () => message.host.content);
+        texts = eventTexts(heading, eventContent);
       } else {
-        const content = message.host.content;
+        const content = eventContent();
         const readContent = () => content;
         if (
           remainingBytes !== undefined &&
@@ -761,7 +771,7 @@ function frameFor(
               false
             )
           ) {
-            return { ...frame, message: { ...frame.message, ...completeFacts } };
+            return { ...shownFrame, message: { ...shownFrame.message, ...completeFacts } };
           }
           parts.length = 0;
           if (room < 0) return undefined;
@@ -776,7 +786,7 @@ function frameFor(
         ) {
           return undefined;
         }
-        return { ...frame, message: { ...frame.message, ...facts } };
+        return { ...shownFrame, message: { ...shownFrame.message, ...facts } };
       }
     } else if (delivered !== undefined) {
       texts = formatAgentStreamDeliveredMessage(delivered.message);
@@ -790,7 +800,7 @@ function frameFor(
       ];
     }
     if (!fillEventParts(parts, texts, room)) return undefined;
-    return frame;
+    return shownFrame;
   }
   const content = message.host.content;
   return {
@@ -2006,7 +2016,7 @@ export class AgentStreamPublisher {
     const read: ImageRead | undefined =
       held === undefined
         ? await history.readImage(place)
-        : { data: imageData(held.message.host.content, place) };
+        : { data: imageData(rowImages(held.message.host.content, held.message.host.details), place) };
     if (read?.data === undefined || this.#attachedHistory() !== history || !this.watched) {
       return undefined;
     }
@@ -2040,7 +2050,7 @@ export class AgentStreamPublisher {
     return transcript.withMessageBodies(async (materialize) => {
       const body: unknown = await materialize(raw);
       return typeof body === "object" && body !== null && "content" in body
-        ? imageData(body.content, place)
+        ? imageData(rowImages(body.content, "details" in body ? body.details : undefined), place)
         : undefined;
     });
   }
