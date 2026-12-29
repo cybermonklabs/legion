@@ -105,7 +105,6 @@ func TestAPersonsStopOfTheParentHoldsAChildItsArchitectParkedUntilTheChildsOwnTo
 	rig.drain()
 	rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
 	rig.drain()
-	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
 	rig.dispatch.issue = childAt("backlog", 3)
 	rig.apply("owner-backlog", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "backlog",
 		Title: doorChild, Parent: doorRoot, Rank: "V", HandedOver: true, ActorSession: "ses-root-architect", StatusChanged: true, ManagingParentPark: true})
