@@ -1,11 +1,16 @@
 package contracts
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
 )
+
+func ControllerFeedPayloadDigest(payload string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(payload)))
+}
 
 // DispatchControllerFeedManifest replaces a full controller feed with its quiet Dispatch reference.
 // The boolean identifies a controller feed even when its manifest cannot be made.
@@ -42,13 +47,17 @@ func DispatchControllerFeedManifest(item Envelope) (Envelope, bool, error) {
 		return item, true, fmt.Errorf("controller feed %q has no valid manifest", item.EventID)
 	}
 	type parts struct {
-		Changes   int `json:"changes"`
-		TextBytes int `json:"text_bytes"`
+		Changes      int    `json:"changes"`
+		TextBytes    int    `json:"text_bytes"`
+		SourceSHA256 string `json:"source_sha256"`
 	}
 	event["payload"], _ = json.Marshal(struct {
 		Project string `json:"project"`
 		Parts   parts  `json:"parts"`
-	}{Project: feed.Project, Parts: parts{Changes: len(feed.Payload.Changes), TextBytes: len(feed.Payload.Text)}})
+	}{Project: feed.Project, Parts: parts{
+		Changes: len(feed.Payload.Changes), TextBytes: len(feed.Payload.Text),
+		SourceSHA256: ControllerFeedPayloadDigest(item.Payload),
+	}})
 	event["quiet"] = json.RawMessage("true")
 	encoded, err := json.Marshal(event)
 	if err != nil {

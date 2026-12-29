@@ -746,9 +746,12 @@ type relayFrame struct {
 	probed         bool
 	probeReply     string
 	probeReceipt   bool
+	probeFeedTaken bool
 	nakUntil       time.Time
 	noticeReply    string
 	receipt        bus.KeptReceipt
+	feed           bus.ControllerFeedID
+	feedProof      controllerFeedProof
 	item           contracts.Envelope
 	streamSeq      uint64
 	streamID       string
@@ -2020,7 +2023,9 @@ func (m *sessionRelays) settleProbeBeforeRewind(ctx context.Context, run *relayR
 	callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 	_, _, incarnation := m.probeIncarnationMatches(bus.WithLockHeld(callCtx), run, frame)
 	if incarnation == probeMatches {
-		if frame.probeReceipt {
+		if frame.probeFeedTaken {
+			nakUntil = m.settleControllerFeedReceipt(bus.WithLockHeld(callCtx), frame)
+		} else if frame.probeReceipt {
 			nakUntil = m.settleOwedReceipt(bus.WithLockHeld(callCtx), frame)
 		} else {
 			m.answerConsumer(frame, bus.RelayReplyDone, frame.acker.Ack())
@@ -2583,6 +2588,12 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	if receipt := bus.KeepOf(msg.Subject, msg.Header).Receipt; receipt.ID != "" && json.Unmarshal(msg.Data, &frame.item) == nil {
 		frame.receipt = receipt
 	}
+	if msg.Subject == contracts.LegacyAgentSubject(run.sessionID) && bytes.Contains(msg.Data, []byte(`\"controller.feed\"`)) {
+		var item contracts.Envelope
+		if json.Unmarshal(msg.Data, &item) == nil {
+			frame.feed, _ = bus.ControllerFeedOf(item)
+		}
+	}
 	if proofReply != "" {
 		frame.proofReply, frame.proofEpoch = proofReply, publication.Epoch
 	}
@@ -2614,6 +2625,13 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 	msg.Subject = shown
 	header := bus.RelayFrameHeader(shown, msg.StreamSeq, frame.streamID, msg.Delivered, msg.StoredAt, frame.gap, frame.gapReason)
 	bus.MarkRelayScope(header, scope)
+	if frame.feed.EventID != 0 {
+		version := "1"
+		if m.cfg.edge != nil {
+			version = "2:" + bus.ListenerSpelling(m.machineID)
+		}
+		header.Set(bus.ControllerFeedReceiptHeader, version)
+	}
 	if frame.proofReply != "" {
 		header.Set(relayHeaderFirstHandling, frame.proofEpoch)
 		header.Set(relayHeaderFirstHandlingReply, frame.proofReply)
@@ -2807,9 +2825,14 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		return
 	}
 	reply := string(bytes.TrimSpace(msg.Data))
+	feedProof, signedFeed := parseControllerFeedProof(msg.Data)
+	feedTaken := signedFeed || reply == bus.ControllerFeedAcceptedReply
+	if feedTaken {
+		reply = bus.RelayReplyDone
+	}
 	countedWithheld, reason := relayAnswerOf(msg)
 	noticeNotCanonical := countedWithheld && reason == withheldNoticeNotCanonical
-	withheld := (reply == bus.RelayReplyNak || reply == bus.RelayReplyDone) &&
+	withheld := (reply == bus.RelayReplyNak || reply == bus.RelayReplyDone || feedTaken) &&
 		(countedWithheld || msg.Header.Get(relayHeaderWithheld) == "true")
 	var (
 		summary   relayRefusalSummary
@@ -2832,6 +2855,12 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		awaited, notice = frameToken, true
 	}
 	frame := m.frames[awaited]
+	if feedTaken {
+		if frame == nil || frame.feed.EventID == 0 || notice || withheld || signedFeed != (m.cfg.edge != nil) {
+			m.framesMu.Unlock()
+			return
+		}
+	}
 	live := frame != nil
 	var receipt relayReceipt
 	if live {
@@ -2924,7 +2953,10 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 			takenLine = false
 		}
 		owesReceipt = !notice && !withheld && frame.receipt.ID != ""
-		if owesReceipt && !frame.probed {
+		if signedFeed {
+			frame.feedProof = feedProof
+		}
+		if (owesReceipt || feedTaken) && !frame.probed {
 			m.lines.Add()
 		}
 	}
@@ -2938,6 +2970,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	if probed {
 		frame.probeReply = reply
 		frame.probeReceipt = owesReceipt
+		frame.probeFeedTaken = feedTaken
 		if reply == bus.RelayReplyNak {
 			frame.nakUntil = m.clk().Now().Add(relayNakDelayFor(m.nakDelay, frame.delivered))
 		}
@@ -2957,7 +2990,12 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	case reply == bus.RelayReplyProgress:
 		err = frame.acker.InProgress()
 	case reply == bus.RelayReplyDone:
-		if owesReceipt {
+		if feedTaken {
+			go func() {
+				defer m.lines.Done()
+				m.settleControllerFeedReceipt(context.Background(), frame)
+			}()
+		} else if owesReceipt {
 			go func() {
 				defer m.lines.Done()
 				m.settleOwedReceipt(context.Background(), frame)

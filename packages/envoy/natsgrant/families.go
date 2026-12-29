@@ -73,6 +73,9 @@ func protectedFamilies() []protectedFamily {
 		listenerWritten(bus.KeptTopicPrefix+"fence.>", []string{writerRoleService}, nil),
 		listenerWritten(envoyLane+"notice.>", []string{writerCatchupStore}, nil),
 		listenerWritten(topology.MarkedExpirySubject, nil, nil),
+		listenerWritten(topology.ControllerFeedReceiptSubjects, nil, nil),
+		listenerWritten(bus.ControllerFeedIntakePrefix+"*.*", []string{"Edge"}, nil),
+		listenerWritten(bus.ControllerFeedIntakeAnswerPrefix+">", nil, nil),
 		listenerWritten(contracts.LegionWakeSubject("*"), nil, []string{writerFanout}),
 		listenerWritten(bus.PrivateLegionWakeSubjects(), nil, []string{writerFanout}),
 	}

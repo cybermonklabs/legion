@@ -1,6 +1,8 @@
 package contracts
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"reflect"
 	"testing"
 )
@@ -14,7 +16,7 @@ func TestDispatchControllerFeedManifest(t *testing.T) {
 		Payload: `{"id":41,"type":"controller.feed","project":"TT","actor":{"kind":"system","id":"controller-feed"},"notify":true,"quiet":false,"payload":{"project":"TT","changes":[{"kind":"created"},{"kind":"membership"}],"text":"界\nx"}}`,
 	}
 	want := full
-	want.Payload = `{"actor":{"kind":"system","id":"controller-feed"},"id":41,"notify":true,"payload":{"project":"TT","parts":{"changes":2,"text_bytes":5}},"project":"TT","quiet":true,"type":"controller.feed"}`
+	want.Payload = fmt.Sprintf(`{"actor":{"kind":"system","id":"controller-feed"},"id":41,"notify":true,"payload":{"project":"TT","parts":{"changes":2,"text_bytes":5,"source_sha256":"%x"}},"project":"TT","quiet":true,"type":"controller.feed"}`, sha256.Sum256([]byte(full.Payload)))
 	got, feed, err := DispatchControllerFeedManifest(full)
 	if err != nil || !feed || !reflect.DeepEqual(got, want) {
 		t.Fatalf("manifest = %+v, feed = %t, error = %v, want %+v", got, feed, err, want)

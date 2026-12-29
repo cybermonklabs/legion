@@ -1485,6 +1485,15 @@ func main() {
 		client.Conn.Close()
 		os.Exit(1)
 	}
+	if edge == nil && !cfg.HostListener && !cfg.NoSessionConsumerGrant && brokerTokenAuth != nil {
+		if _, err := serveControllerFeedIntake(wakesCtx, client, brokerTokenAuth.feedVerifier, registry, sessions); err != nil {
+			logger.Error("controller feed intake subscription failed", slog.Any("error", err))
+			relays.stop(context.Background())
+			delivery.close()
+			client.Conn.Close()
+			os.Exit(1)
+		}
+	}
 	relays.setLog(relayLog)
 	var sockets *relaySockets
 	if edge != nil {

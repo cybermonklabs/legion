@@ -22,6 +22,7 @@ go_library(
         "consumer_info_time.go",
         "consumer_list.go",
         "consumer_names.go",
+        "controller_feed_receipt.go",
         "credential.go",
         "credential_wait.go",
         "default_logger.go",

@@ -54,6 +54,9 @@ func earlyFamilyRows() []earlyFamilyRow {
 		{"notifications.envoy.kept.fence.>", "notifications.envoy.kept.fence.>", true, writers("kind:role-service")},
 		{"notifications.envoy.notice.>", "notifications.envoy.notice.>", true, writers("kind:catchup-store")},
 		{"envoy.dispatch.marked-expiry.v1", "envoy.dispatch.marked-expiry.v1", true, writers("")},
+		{"envoy.controller-feed.receipt.>", "envoy.controller-feed.receipt.>", true, writers("")},
+		{"envoy.controller-feed.intake.*.*", "envoy.controller-feed.intake.*.*", true, writers("Edge")},
+		{"envoy.controller-feed.intake-answers.>", "envoy.controller-feed.intake-answers.>", true, writers("")},
 		{"notifications.legion.*.wake", "notifications.legion.*.wake", true, writers("", "kind:fanout")},
 		{"private.*.notifications.legion.*.wake", "private.*.notifications.legion.*.wake", true, writers("", "kind:fanout")},
 	}

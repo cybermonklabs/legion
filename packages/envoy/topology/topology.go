@@ -45,6 +45,12 @@ const (
 	CICopiesSubjects    = cievidence.CopiesSubjects
 	CIReceiptsStream    = cievidence.ReceiptsStream
 	CIReceiptsSubjects  = cievidence.ReceiptsSubjects
+	// ControllerFeedReceiptsStream holds a receipt after the controller's host writes a feed.
+	ControllerFeedReceiptsStream = "ENVOY_CONTROLLER_FEED_RECEIPTS"
+	// ControllerFeedReceiptPrefix begins the subjects keyed by each accepted feed.
+	ControllerFeedReceiptPrefix = "envoy.controller-feed.receipt."
+	// ControllerFeedReceiptSubjects is the receipt stream's full subject family.
+	ControllerFeedReceiptSubjects = ControllerFeedReceiptPrefix + ">"
 	// MergeStateBucket holds the merge-state reads owed to pull requests with a subscribed session
 	// (internal/mergestate). It has no age: its records must outlive the expiring CI observations.
 	MergeStateBucket = "envoy_merge_state"
@@ -235,6 +241,18 @@ func Declared() []Store {
 		},
 		intake[0],
 		intake[1],
+		{
+			Stream: &nats.StreamConfig{
+				Name:              ControllerFeedReceiptsStream,
+				Subjects:          []string{ControllerFeedReceiptSubjects},
+				Storage:           nats.FileStorage,
+				Replicas:          3,
+				Retention:         nats.LimitsPolicy,
+				MaxMsgsPerSubject: 1,
+			},
+			Owner:  "dispatch://INFRA-9487",
+			Source: "dispatch://INFRA-9487/artifact/spec@v20",
+		},
 		{
 			Stream: &nats.StreamConfig{
 				Name:       MarkedExpiryStream,

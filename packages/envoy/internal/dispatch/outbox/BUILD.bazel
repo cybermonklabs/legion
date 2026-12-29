@@ -28,6 +28,7 @@ go_library(
     srcs = [
         "batch.go",
         "batch_read.go",
+        "controller_feed_custody.go",
         "controller_recipients.go",
         "controller_wake.go",
         "delivered_graph.go",

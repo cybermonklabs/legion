@@ -436,6 +436,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	if err := resolveDestinations(ctx, deps, events); err != nil {
 		return batchResult{}, err
 	}
+	observeAcceptedControllerFeeds(ctx, deps, events)
 	resolveRoleHolders(ctx, deps, events)
 	chains := planChains(events)
 
@@ -474,6 +475,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 				continue
 			}
 			event.outcome = deps.settleEvent(event, releaseUnacknowledged)
+			event.outcome.feed = controllerFeedPlacementOf(event)
 			event.outcome.owed, event.outcome.owedKnown, event.outcome.owedSeq = owedKeys(event, event.outcome.reached, event.outcome.refused), true, event.ownerSeq
 			outcomes = append(outcomes, event.outcome)
 			settled = append(settled, event)
@@ -748,6 +750,7 @@ type outcome struct {
 	// and refused every one NATS refused for good, with its error (sendState refused).
 	reached []string
 	refused []refusedDestination
+	feed    *controllerFeedPlacement
 	// attempts and failure are the backed-off event's attempt count and why it failed.
 	attempts int
 	failure  string
@@ -1132,6 +1135,9 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	var owed []string
 	var refusedIDs []int64
 	var refusedSubjects, refusedErrors []string
+	var feedIDs []int64
+	var feedHolders []string
+	var feedSentSince []time.Time
 	for _, result := range outcomes {
 		ids = append(ids, result.id)
 		states = append(states, string(result.state))
@@ -1148,6 +1154,11 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		}
 		delays = append(delays, delay)
 		until = append(until, result.until)
+		if result.feed != nil {
+			feedIDs = append(feedIDs, result.id)
+			feedHolders = append(feedHolders, result.feed.holder)
+			feedSentSince = append(feedSentSince, result.feed.at)
+		}
 		for _, topic := range result.reached {
 			reachedIDs = append(reachedIDs, result.id)
 			reachedTopics = append(reachedTopics, topic)
@@ -1169,7 +1180,8 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	// added to or dropped from the record statement would otherwise misnumber every $n the
 	// arms bind. A batch that reached no node of the store adds neither text nor parameter.
 	args := []any{publisherHold, holder, ids, states, attempts, delays, until, failures, reachedIDs, reachedTopics,
-		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors, invalidDirectSubject}
+		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors, invalidDirectSubject,
+		feedIDs, feedHolders, feedSentSince}
 	arms, stored, err := graphstore.WriteArms(len(args)+1, reached.nodes, reached.tuples, reached.claims)
 	if err != nil {
 		return false, fmt.Errorf("record the batch's outcome: %w", err)
@@ -1249,7 +1261,14 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			where e.id = o.id and e.published_at is null
 			  and (o.state = 'published' or h.mine or r.id is not null or f.id is not null)
 			  and (o.state <> 'owed_again' or e.owed_keys is distinct from coalesce(w.keys, '{}') or e.owed_seq is distinct from o.owed_seq)
-			returning o.state = 'published' as closed, d.id as warning_id
+			returning e.id, e.project_key, o.state = 'published' as closed, d.id as warning_id
+		), controller_feeds as (
+			insert into outbox_controller_feeds (event_id, project_key, holder_session, sent_since)
+			select r.id, r.project_key, f.holder, f.sent_since
+			from recorded r
+			join unnest($19::bigint[], $20::text[], $21::timestamptz[]) as f(id, holder, sent_since) on f.id = r.id
+			where r.closed
+			on conflict (event_id) do nothing
 		)`+arms+`
 		select mine, (select count(*) from recorded where closed),
 			(select array_agg(warning_id) from recorded where warning_id is not null)

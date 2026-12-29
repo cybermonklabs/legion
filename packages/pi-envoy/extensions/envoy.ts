@@ -296,6 +296,7 @@ import { connect } from "@nats-io/transport-node";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
 import { logger as hostLogger, postmortem, procmgr, VERSION } from "@oh-my-pi/pi-utils";
 import { encode } from "@toon-format/toon";
+import { z } from "zod";
 import { name as packageName, version as packageVersion } from "../package.json" with {
   type: "json",
 };
@@ -640,6 +641,17 @@ const ClaimIdentitySchema = DedupeIdentitySchema.extend({
 
 const ROLE_CLAIM_ENTRY = "envoy-role-claim";
 
+const CONTROLLER_FEED_WRITTEN_ENTRY = "envoy-controller-feed-written";
+const ControllerFeedWrittenEntry = z.object({
+  type: z.literal("custom"),
+  customType: z.literal(CONTROLLER_FEED_WRITTEN_ENTRY),
+  data: z.object({ session_id: z.string(), digest: z.string().regex(/^[a-f0-9]{64}$/) }),
+});
+
+function controllerFeedFrameDigest(frame: { readonly data: string }): string {
+  return createHash("sha256").update(frame.data).digest("hex");
+}
+
 const OPEN_ASKS_TIMEOUT_MS = 3_000;
 
 const LEGION_MANAGED_ENTRY = "legion-managed-session";
@@ -656,6 +668,7 @@ const ENVOY_ENTRY_KINDS = [
   CARD_DELIVERED_ENTRY,
   COMMAND_RECEIPT_ENTRY,
   CONSUMER_STATE_ENTRY,
+  CONTROLLER_FEED_WRITTEN_ENTRY,
   DISPATCH_FIRST_ENTRY,
   ENDED_SUBAGENT_MAIL_ENTRY,
   HANDLED_ATTEMPT_ENTRY,
@@ -3169,6 +3182,9 @@ interface PendingFollow {
 interface Relay {
   readonly sessionID: string;
   readonly delivery: ConsumerDelivery;
+  claimControllerFeed(frame: ConsumerFrame): DeliveryClaim | undefined;
+  controllerFeedWritten(frame: { readonly data: string }): boolean;
+  rememberWrittenControllerFeed(frame: ConsumerFrame): void;
   handoff: Promise<void>;
   readonly waitingHandoffs: Map<DeliveryClaim, (() => void) | undefined>;
   readonly pendingCommands: Map<string, PendingCommandHandoff>;
@@ -4087,7 +4103,8 @@ function installDelivery(
   const createRelayDeliveryClaim = (
     owner: Relay,
     relayed: ConsumerFrame,
-    held: DeliveryClaim
+    held: DeliveryClaim,
+    feed: ControllerFeed | undefined
   ): RelayDeliveryClaim => {
     let handing = false;
     let releasedWhileHanding = false;
@@ -4102,7 +4119,8 @@ function installDelivery(
         if (finished) return;
         finished = true;
         held.settle();
-        relayed.done();
+        if (feed !== undefined) owner.rememberWrittenControllerFeed(relayed);
+        relayed.done(feed === undefined ? undefined : true);
         owner.delivery.persist();
       },
       release: () => {
@@ -4188,11 +4206,22 @@ function installDelivery(
       btwFile,
     });
     if (movedBtw !== undefined) return movedBtw.result;
+    const exactFeed =
+      feed !== undefined &&
+      (relayed.controllerFeedReceipt || relayed.controllerFeedReceiptMachine !== undefined);
     const held =
-      rendered.skip && feed?.manifest === undefined ? undefined : delivered.claim(identity);
-    const claim = held === undefined ? undefined : createRelayDeliveryClaim(owner, relayed, held);
+      rendered.skip && feed?.manifest === undefined
+        ? undefined
+        : exactFeed
+          ? owner.claimControllerFeed(relayed)
+          : delivered.claim(identity);
+    const claim =
+      held === undefined ? undefined : createRelayDeliveryClaim(owner, relayed, held, feed);
     const repeat =
-      held !== undefined && identity !== undefined && ledger?.delivered(identity) === true;
+      held !== undefined &&
+      (exactFeed
+        ? owner.controllerFeedWritten(relayed)
+        : identity !== undefined && ledger?.delivered(identity) === true);
     const returnBtw = movedBtwReturn({
       rememberMovedBtw,
       replyToMovedBtw,
@@ -4324,7 +4353,7 @@ function installDelivery(
           owner.waitingHandoffs.delete(held);
         if (repeat) {
           held.settle();
-          relayed.done();
+          relayed.done(feed === undefined ? undefined : true);
           owner.delivery.persist();
           return;
         }
@@ -5118,9 +5147,9 @@ function installDelivery(
           try {
             await deliver(owner, {
               ...frame,
-              done: () => {
+              done: (controllerFeedAccepted) => {
                 void childrenSettled.then(() => {
-                  frame.done();
+                  frame.done(controllerFeedAccepted);
                   if (relayOpen(owner)) owner.delivery.persist();
                 });
               },
@@ -5140,8 +5169,44 @@ function installDelivery(
   };
   const createRelay = (id: string, entries: readonly unknown[], ledger: DeliveryLedger): Relay => {
     let persistedFollows = "";
+    const writtenControllerFeeds = new Set<string>();
+    const controllerFeedClaims = createDeliveryDedupe();
+    for (const entry of entries) {
+      const parsed = ControllerFeedWrittenEntry.safeParse(entry);
+      if (parsed.success && parsed.data.data.session_id === id) {
+        writtenControllerFeeds.add(parsed.data.data.digest);
+      }
+    }
+    const controllerFeedWritten = (frame: { readonly data: string }): boolean =>
+      writtenControllerFeeds.has(controllerFeedFrameDigest(frame));
     const delivery: ConsumerDelivery = createConsumerDelivery({
       sessionID: id,
+      controllerFeedReceipts: true,
+      controllerFeedWritten,
+      signControllerFeedReceipt: async (machine, frame) => {
+        const settings = active?.settings;
+        const inbound = settings?.inbound;
+        const credential =
+          inbound !== undefined && "relayCredential" in inbound
+            ? inbound.relayCredential
+            : settings?.credential;
+        if (credential?.scheme !== "DPoP") return undefined;
+        const digest = controllerFeedFrameDigest(frame);
+        const delivery = [machine, id, frame.streamID].map((part) =>
+          Buffer.from(part, "utf8").toString("base64url")
+        );
+        const target = `https://controller-feed-receipt.invalid/v1/${delivery.join("/")}/${frame.streamSeq}/${digest}`;
+        const { Authorization: authorization, DPoP: proof } = await credential.headers(
+          "POST",
+          target,
+          id,
+          AbortSignal.timeout(4_000)
+        );
+        if (authorization === undefined || proof === undefined) {
+          throw new Error("the broker credential did not produce a controller feed proof");
+        }
+        return { authorization, proof, digest };
+      },
       ledger: {
         liveFailed: ledger.liveFailed,
         delivered: (identity) => {
@@ -5207,6 +5272,24 @@ function installDelivery(
     return {
       sessionID: id,
       delivery,
+      claimControllerFeed: (frame) =>
+        controllerFeedClaims.claim({ event_id: controllerFeedFrameDigest(frame) }),
+      controllerFeedWritten,
+      rememberWrittenControllerFeed: (frame) => {
+        if (!frame.controllerFeedReceipt && frame.controllerFeedReceiptMachine === undefined)
+          return;
+        const digest = controllerFeedFrameDigest(frame);
+        if (writtenControllerFeeds.has(digest)) return;
+        writtenControllerFeeds.add(digest);
+        if (transcriptSessionID() !== id) return;
+        try {
+          pi.appendEntry(CONTROLLER_FEED_WRITTEN_ENTRY, { session_id: id, digest });
+        } catch (error) {
+          logger.warn("envoy: the written controller feed was not recorded", {
+            error: messageFor(error),
+          });
+        }
+      },
       handoff: Promise.resolve(),
       waitingHandoffs: new Map(),
       pendingCommands: new Map(),

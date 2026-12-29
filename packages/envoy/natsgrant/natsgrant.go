@@ -123,6 +123,9 @@ func Listener(machineID string) Permissions {
 	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
 	grant.Publish = append(grant.Publish, topology.MarkedExpirySubject)
+	grant.Publish = append(grant.Publish, topology.ControllerFeedReceiptSubjects, jsAPI+"STREAM.MSG.GET."+topology.ControllerFeedReceiptsStream)
+	grant.Publish = append(grant.Publish, bus.ControllerFeedIntakeAnswerPrefix+">")
+	grant.Subscribe = append(grant.Subscribe, bus.ControllerFeedIntakePrefix+"*.* "+bus.ControllerFeedIntakeQueue)
 	return built(grant)
 }
 
@@ -354,6 +357,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	publish := []string{contracts.AgentTopicPrefix + ">"}
 	for _, project := range projects {
 		publish = append(publish, contracts.RoleTopicPrefix+project+".>")
+		publish = append(publish, bus.ControllerFeedIntakePrefix+project+"."+bus.ListenerSpelling(machineID))
 	}
 	for _, project := range projects {
 		publish = append(publish, bus.LegionReportSubject(project))
@@ -372,7 +376,9 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	for _, entry := range listener.Publish {
 		switch {
 		case slices.Contains(removed, entry), configuresStream(entry), entry == bus.DirectSendOriginSubject,
-			entry == topology.MarkedExpirySubject:
+			entry == topology.MarkedExpirySubject, entry == topology.ControllerFeedReceiptSubjects,
+			entry == jsAPI+"STREAM.MSG.GET."+topology.ControllerFeedReceiptsStream,
+			entry == bus.ControllerFeedIntakeAnswerPrefix+">":
 		case entry == kvSubjects+consumernames.SessionBucket+".>":
 			publish = append(publish, edgeSelectionWrites(machineID)...)
 		default:
@@ -380,8 +386,9 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 		}
 	}
 	return built(Permissions{
-		Publish:     publish,
-		Subscribe:   []string{EdgeInboxPrefix(machineID) + ".>", bus.DeliverSubjectPrefix + "*", EdgeRelayReplyPrefix(machineID) + ".>"},
+		Publish: publish,
+		Subscribe: []string{EdgeInboxPrefix(machineID) + ".>", bus.DeliverSubjectPrefix + "*", EdgeRelayReplyPrefix(machineID) + ".>",
+			bus.ControllerFeedIntakeAnswerPrefix + bus.ListenerSpelling(machineID) + ".*"},
 		PublishDeny: listener.PublishDeny,
 	}), nil
 }
@@ -574,6 +581,7 @@ func Dispatch(machineID string) Permissions {
 	listener = publishing(listener, githubLane)
 	publish := listener.Publish
 	publish = append(publish, bus.DirectSendOriginSubject)
+	publish = append(publish, jsAPI+"STREAM.MSG.GET."+topology.ControllerFeedReceiptsStream)
 	markedConsumer := topology.MarkedExpiryStream + "." + topology.MarkedExpiryDurable
 	publish = append(publish, topology.MarkedExpirySubject,
 		jsAPI+"CONSUMER.INFO."+markedConsumer,
