@@ -48,6 +48,19 @@ Four questions exist for every language:
   Use this if running a unit decides which units there are or what they need.
   The engine asks for all units when it starts and again when everything ran, and not in between.
 
+  A unit whose run can take another way each time, such as a test that goes by the clock, can say `"older": 10`.
+  It then rests on what its last 10 runs with a complete record asked.
+  The record of its next run also holds each question that they asked and this run did not, with today's answer and with how many runs ago it was asked last.
+  Such a question makes the unit run when its answer changes, as a question of the run does, and it goes away after 10 runs that did not ask it.
+  An earlier record holds only if it has all these questions too, so after a step back to an earlier state the unit can run once more than without the word.
+  So use no name between the marks that is new in each run, such as a directory with a random name: that nothing was there is a question too, no earlier record has it, and then every step back runs the unit.
+  Without the word, a unit rests only on what the run of its record asked.
+
+  A record that is gone takes no question away, because each later one has what it carries.
+  If the file of a unit's last run is damaged, the engine can't know what that run asked, and each unit with the word runs that has no later record.
+  If somebody removes that file, or lets `collect --drop-refused` remove it, nothing is left of the run, and the unit is decided as if it had not been.
+  Say what your own questions rest on: the engine asks a carried one before and after the run, and if nobody can tell whether it changed meanwhile, the record holds for nothing.
+
 - `{"asks": "upper"}`: which questions are known to matter before this unit runs, and whether they are all: `{"value": {"asks": [{"file": "lines.txt"}], "complete": true}}`.
 
 - `{"may_keep": "upper"}`: may this unit be kept at all?

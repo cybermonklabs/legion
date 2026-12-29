@@ -39,6 +39,12 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// ([`Store::collect`]), because a host can promise its users the results of more runs than that.
 pub const LOOKED_AT: usize = 16;
 
+/// A time in milliseconds since 1970.
+fn millis(time: SystemTime) -> u64 {
+    let since = time.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+    u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+}
+
 /// Who made the records of a file. The engine compares `plugin` and `version`; the rest is for a reader.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -83,9 +89,18 @@ pub struct Record {
     /// [`Question::MayKeep`](crate::message::Question::MayKeep), the second of
     /// [`Question::Asks`](crate::message::Question::Asks).
     pub notes: Vec<Notes>,
+    /// For each of the last lists of [`Record::notes`]: how many runs before this one asked last what it holds. This run did
+    /// not ask it, and each note has the answer of when this run was decided
+    /// ([`Unit::carry_runs`](crate::message::Unit::carry_runs)).
+    pub carried: Vec<usize>,
 }
 
 impl Record {
+    /// What its run asked itself, and what it carries from earlier runs.
+    pub fn asked_and_carried(&self) -> (&[Notes], &[Notes]) {
+        self.notes.split_at(self.notes.len() - self.carried.len())
+    }
+
     /// The name of the record of the run.
     pub fn first(&self) -> &str {
         self.of.as_deref().unwrap_or(&self.id)
@@ -186,6 +201,9 @@ pub struct Store {
     pub facts: Facts,
     /// The files of records that were refused when the store was opened, with the reason.
     pub refused: Vec<Error>,
+    /// Of those that are damaged the one that was written or used last: when that was, in milliseconds since 1970, and its
+    /// path. Nobody knows of which units it had a record. One that another version wrote is not damaged.
+    pub damaged: Option<(u64, String)>,
 }
 
 /// A record by itself ([`Store::packed`]).
@@ -228,6 +246,7 @@ impl Store {
             used: RefCell::default(),
             facts: Facts::default(),
             refused: Vec::new(),
+            damaged: None,
         };
         for (name, records) in store.read_all(&store.dir.clone())? {
             store.files.insert(name);
@@ -318,7 +337,18 @@ impl Store {
             if let Ok(bytes) = &bytes {
                 profile::bytes(Class::Records, bytes.len());
             }
-            match bytes.and_then(|bytes| file::read_records(&mut self.facts, &name, &bytes).on(path.display())) {
+            let mut is_damaged = bytes.is_err();
+            let records = bytes.and_then(|bytes| {
+                let records = file::read_records(&mut self.facts, &name, &bytes).on(path.display());
+                is_damaged = records.is_err() && !file::is_whole(&name, &bytes);
+                records
+            });
+            if is_damaged {
+                let at = fs::metadata(&path).and_then(|there| there.modified()).unwrap_or_else(|_| SystemTime::now());
+                let of = Some((millis(at), path.display().to_string()));
+                self.damaged = self.damaged.take().max(of);
+            }
+            match records {
                 Ok(records) => all.push((name, records)),
                 Err(error) => self.refused.push(error),
             }
@@ -350,12 +380,12 @@ impl Store {
         &all[..all.len().min(LOOKED_AT)]
     }
 
-    /// The questions of the one record that the other does not have.
+    /// The questions that the run of the one record asked itself and the other record does not have.
     pub fn new_questions(&self, old: &Record, new: &Record) -> Vec<Question> {
-        let questions = |record: &Record| -> BTreeSet<Question> {
-            record.notes.iter().flat_map(|list| list.iter()).map(|note| self.facts.question(*note).clone()).collect()
+        let questions = |lists: &[Notes]| -> BTreeSet<Question> {
+            lists.iter().flat_map(|list| list.iter()).map(|note| self.facts.question(*note).clone()).collect()
         };
-        questions(new).difference(&questions(old)).cloned().collect()
+        questions(new.asked_and_carried().0).difference(&questions(&old.notes)).cloned().collect()
     }
 
     /// The records of this unit with the same result for the same answers, itself included.
@@ -384,8 +414,7 @@ impl Store {
         if records.is_empty() {
             return Ok(());
         }
-        let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
-        let at_ms = u64::try_from(since.as_millis()).unwrap_or(u64::MAX).max(self.newest + 1);
+        let at_ms = millis(SystemTime::now()).max(self.newest + 1);
         let (name, bytes) = file::write_records(&self.facts, maker, at_ms, &records);
         self.replace(&self.dir.join("records").join(&name), &bytes)?;
         self.files.insert(name.clone());
@@ -913,6 +942,7 @@ impl Store {
             }
         }
         self.refused.clear();
+        self.damaged = None;
         Ok(())
     }
 
