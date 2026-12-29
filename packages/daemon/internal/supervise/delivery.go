@@ -1618,6 +1618,9 @@ func (m *Machine) settle(ctx context.Context) error {
 		m.endRetires = ""
 	}
 	if p.Relaunch() && m.claim.State == StateIdle {
+		if m.rereadOwed == "" {
+			m.publish()
+		}
 		m.report(m.current(), StateIdle)
 	}
 	return nil
