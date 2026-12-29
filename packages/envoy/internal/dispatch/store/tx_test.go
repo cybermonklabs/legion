@@ -303,16 +303,16 @@ func TestAStepThatPanicsLosesNoConnection(t *testing.T) {
 		"Begin":                   func() (pgx.Tx, error) { return pool.Begin(panicking) },
 		"BeginTxWithAcquireBound": func() (pgx.Tx, error) { return pool.BeginTxWithAcquireBound(panicking, ctx, pgx.TxOptions{}) },
 	} {
+		tx, err := begin()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
 		func() {
 			defer func() {
 				if recovered := recover(); recovered == nil {
 					t.Errorf("%s: the commit did not reach its step", name)
 				}
 			}()
-			tx, err := begin()
-			if err != nil {
-				t.Fatalf("%s: %v", name, err)
-			}
 			defer func() { _ = tx.Rollback(ctx) }()
 			if err := execOf(recordedWrite)(ctx, tx); err != nil {
 				t.Fatalf("%s: %v", name, err)
@@ -320,6 +320,7 @@ func TestAStepThatPanicsLosesNoConnection(t *testing.T) {
 			_ = tx.Commit(ctx)
 		}()
 		if held := pool.Stat().AcquiredConns(); held != 0 {
+			_ = store.InnerTxForTest(tx).Rollback(ctx)
 			t.Fatalf("%s: the pool lacks %d of its connections after the panic, want none", name, held)
 		}
 	}
