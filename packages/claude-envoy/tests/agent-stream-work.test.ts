@@ -1777,3 +1777,66 @@ test("a Codex attach during an old held read clears published work and ignores t
     await nats.close()
   }
 })
+
+test("a late first read of an earlier Codex rollout does not send the next rollout's lists before its listed children's first reads", async () => {
+  const CHILD = "01a2befc-4974-7a41-bbf3-7a2b0c74e4f5"
+  const main = fixture("codex/work-0.174.0-followup.jsonl")
+  const first = await codexRollout(fixture("codex/work-0.174.0-collaboration.jsonl"))
+  const second = await codexRollout(main.slice(0, 28), new Map([[CHILD, []]]))
+  const gates = new Map([
+    [first.path, Promise.withResolvers<void>()],
+    [second.path, Promise.withResolvers<void>()],
+  ])
+  const firstClosed = Promise.withResolvers<void>()
+  const realOpen = fs.open
+  const opens = spyOn(fs, "open").mockImplementation(async (...args) => {
+    const file = await realOpen(...args)
+    const gate = typeof args[0] === "string" ? gates.get(args[0]) : undefined
+    if (gate === undefined || args[1] !== "r") return file
+    const read = file.read.bind(file)
+    const close = file.close.bind(file)
+    file.read = (async (...readArgs: unknown[]) => {
+      await gate.promise
+      return Reflect.apply(read, file, readArgs)
+    }) as typeof file.read
+    file.close = async () => {
+      await close()
+      if (args[0] === first.path) firstClosed.resolve()
+    }
+    return file
+  })
+  const childReads: (() => void)[] = []
+  const nats = new FakeNats()
+  const stream = startCodexAgentStream({
+    connection: nats,
+    followChild: (_id, options) => {
+      const release = options.hold()
+      childReads.push(release)
+      return { stop: release }
+    },
+    now: () => BEFORE_ROWS,
+    sessionId: CODEX_SESSION,
+    transcriptSources: () => RECORDED_SOURCES,
+  })
+  const watched = await watchedCodex(nats)
+  const rows = (): string[] =>
+    subagentRows(shown(workFrames(nats, CODEX_SESSION, watched)).subagents)
+  let follower = followRollout({ ...first, pollMs: 20, stream, warn: () => {} })
+  try {
+    follower.stop()
+    follower = followRollout({ ...second, pollMs: 20, stream, warn: () => {} })
+    gates.get(first.path)?.resolve()
+    await settled("the earlier rollout's late first read", firstClosed.promise)
+    gates.get(second.path)?.resolve()
+    await follower.read()
+    expect([childReads.length, rows()]).toEqual([1, []])
+    for (const release of childReads) release()
+    expect(rows()).toEqual(["notes_checker completed 23:28:54.835"])
+  } finally {
+    for (const gate of gates.values()) gate.resolve()
+    opens.mockRestore()
+    follower.stop()
+    stream.stop()
+    await nats.close()
+  }
+})
