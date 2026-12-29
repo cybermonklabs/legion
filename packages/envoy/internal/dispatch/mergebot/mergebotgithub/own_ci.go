@@ -125,14 +125,17 @@ func (k *ownCIKept) keep(key ownCIKey, fact ownCIRunRead) {
 //
 // The reader cannot tell whether a step's work (its run:, uses:, with: and env:, and job ci's env:)
 // does what it says, and that work is the one thing a head may change without refusal. Everything
-// else stands as in the rules copy: the workflow's defaults:, every other key of job ci, and every
-// other key of each of its steps, in the same order and parallel: groups, also a key GitHub adds
-// later (ownCIWorkFree and ownCIJobFree are the whole list of what may differ). So a pull request
-// cannot run a step's work skipped, tolerated, under another shell, runner or container, in another
-// directory, beside another step or reading another step's outputs without changing that work. What
-// is not judged: the work itself, the files it calls, an env: that sets BASH_ENV (bash reads that
-// file before each script), values another job gives job ci through needs:, and work moved to
-// another job.
+// else stands as in the rules copy: the workflow's keys but jobs:, env:, on: and concurrency:
+// (which decide which run starts and which GitHub cancels, and which no step reads), every other
+// key of job ci, and every other key of each of its steps, in the same order and parallel: groups,
+// also a key GitHub adds later (ownCIWorkFree, ownCIJobFree and ownCIWorkflowFree are the whole
+// list of what may differ). Values compare with their YAML tags, since an expression reads them.
+// So a pull request cannot run a step's work skipped, tolerated, under another shell, runner or
+// container, in another directory, beside another step or reading another step's outputs without
+// changing that work. What is not judged: the work itself, the files it calls, an env: that sets
+// BASH_ENV (bash reads that file before each script), a key whose expression reads env or a
+// step's outputs (it follows the work it reads), values another job gives job ci through needs:,
+// and work moved to another job.
 //
 // In job ci of the rules copy, its parallel groups' steps included, a step that sets
 // continue-on-error may fail, and a step with a literal name and no if: other than always() must
@@ -156,7 +159,8 @@ func (k *ownCIKept) keep(key ownCIKey, fact ownCIRunRead) {
 //     job ci, with every key but steps: and env: the same, and its name reads no needs output, that
 //     job is the one compared, and its tolerances count too, except for the names of steps that
 //     must run;
-//   - the workflow's defaults: are the rules copy's, and each such job holds every key but steps:
+//   - the workflow's keys but jobs:, env:, on: and concurrency: are the rules copy's, and each such
+//     job holds every key but steps:
 //     and env: of the job it is compared with and that job's steps (ownCIKeepsSteps); no added step
 //     does the work of a step that must run but as one such step runs (required_step).
 //

@@ -155,11 +155,18 @@ const (
 	selectionBlock    = selectionStep + "        run: bazel-diff get-impacted-targets --output \"$RUNNER_TEMP/affected-targets.txt\"\n"
 	byChosenDir       = "        working-directory: ${{ steps.integration.outputs.dir }}\n"
 	byChosenMode      = "        continue-on-error: ${{ steps.strict.outputs.soft == 'true' }}\n"
+	byMatrixFlag      = "        working-directory: ${{ matrix.flag == true && 'smoke' || 'integration' }}\n"
 	apiAndWeb         = "      - name: Test the api\n        working-directory: api\n        run: make test\n      - name: Test the web\n        working-directory: web\n        run: make test\n"
 	// selectionAndBuildBeside is the selection and the build in one parallel: group, which starts both at once.
 	selectionAndBuildBeside = "      - parallel:\n          - name: Select affected targets with bazel-diff\n            run: bazel-diff get-impacted-targets --output \"$RUNNER_TEMP/affected-targets.txt\"\n" +
 		"          - name: Build and test\n            timeout-minutes: 60\n            run: bazel test --config=ci //...\n"
 )
+
+// matrixFlag is a job strategy whose matrix holds one value, written as given, which an unchanged
+// expression of a step reads: true is a boolean and 'true' a string, and they are not equal.
+func matrixFlag(value string) string {
+	return "    runs-on: ubuntu-24.04\n    strategy:\n      matrix:\n        flag: [" + value + "]\n"
+}
 
 // dirChoice is two steps that each write a directory to their output, with the given ids, so that
 // a trade of ids alone gives an unchanged expression that reads steps.integration the other step.
@@ -199,7 +206,10 @@ func ownCIWorkflowWorld(w *ownCIWorld) {
 // may change, and nothing else may: the workflow's defaults:, every other key of job ci, also one
 // GitHub adds later, and every other key of each step, in the same order and parallel: groups. A
 // key added with the value GitHub would assume (continue-on-error: false), or a default moved
-// between the job and the workflow, is refused too: the reader does not model defaults. A head step
+// between the job and the workflow, is refused too: the reader does not model defaults. The
+// workflow's own keys stand too, but for on: and concurrency:, which decide which run starts and
+// which GitHub cancels. A value's YAML tag counts, since an expression reads it, but not in a
+// step's work, which the runner reads as text. A head step
 // that does the work of a step that must run runs as one such step runs. The reasons come in the
 // order the reader checks: the run's listing (required_step), a job that may be named ci
 // (workflow_job), a tolerated job (tolerated_job), a tolerated step (tolerated_step), then the
@@ -512,6 +522,14 @@ func TestOwnCIPassKeepsTheStepsItsWorkflowMayNotFail(t *testing.T) {
 			trusted: edit(buildStep, slowInputs+buildStep),
 			fork:    edit(buildStep, slowInputs+buildStep),
 			steps:   slices.Insert(slices.Clone(ownCIWorkflowSteps), 3, [2]string{"Run ./.github/actions/check", "success"}, [2]string{"Slow tests", "success"})},
+		// Since 2026-12-29 values compare with their tags, so 'true' in the inputs above already
+		// differs from the step's true. Here the inputs hold the same boolean: only the rule that
+		// a step's tolerance and an input's are never taken for each other refuses it.
+		{name: "an_input_mapping_of_the_same_values_does_not_allow_a_step_to_fail", want: refused("tolerated_step"), wantFileReads: 3,
+			head:    edit(buildStep, strings.Replace(slowInputs, "'true'", "true", 1)+slowStep+buildStep),
+			trusted: edit(buildStep, strings.Replace(slowInputs, "'true'", "true", 1)+buildStep),
+			fork:    edit(buildStep, strings.Replace(slowInputs, "'true'", "true", 1)+buildStep),
+			steps:   slices.Insert(slices.Clone(ownCIWorkflowSteps), 3, [2]string{"Run ./.github/actions/check", "success"}, [2]string{"Slow tests", "success"})},
 		{name: "an_input_mapping_holding_the_name_of_a_step_that_must_run", want: passed, wantFileReads: 2,
 			head:    edit(buildStep, buildInputs+"      # The check reads its inputs.\n"+buildStep),
 			trusted: edit(buildStep, buildInputs+buildStep),
@@ -636,6 +654,27 @@ func TestOwnCIPassKeepsTheStepsItsWorkflowMayNotFail(t *testing.T) {
 			head:    edit(buildStep, "      - continue-on-error: true\n        run: upload-logs.sh --all\n"+buildStep),
 			trusted: edit(buildStep, namelessTolerated+buildStep),
 			fork:    edit(buildStep, namelessTolerated+buildStep)},
+		{name: "the_workflow_renamed", want: refused("required_step"), wantFileReads: 3,
+			head: edit("name: CI\n", "name: CI (pull requests)\n")},
+		{name: "a_run_name_added", want: refused("required_step"), wantFileReads: 3,
+			head: edit("name: CI\n", "name: CI\nrun-name: CI for ${{ github.actor }}\n")},
+		{name: "the_workflows_permissions_changed", want: refused("required_step"), wantFileReads: 3,
+			head:    edit("name: CI\n", "name: CI\npermissions:\n  contents: write\n"),
+			trusted: edit("name: CI\n", "name: CI\npermissions:\n  contents: read\n"),
+			fork:    edit("name: CI\n", "name: CI\npermissions:\n  contents: read\n")},
+		{name: "a_matrix_value_the_build_reads_quoted", want: refused("required_step"), wantFileReads: 3,
+			head:    edit("    runs-on: ubuntu-24.04\n", matrixFlag("'true'"), buildStep, buildStep+byMatrixFlag),
+			trusted: edit("    runs-on: ubuntu-24.04\n", matrixFlag("true"), buildStep, buildStep+byMatrixFlag),
+			fork:    edit("    runs-on: ubuntu-24.04\n", matrixFlag("true"), buildStep, buildStep+byMatrixFlag)},
+		{name: "an_actions_input_quoted_is_the_same_work", want: refused("required_step"), wantFileReads: 3,
+			head:    edit(buildStep, localCheckAgain("./.github/actions/noop", "./.github/actions/check", "        with:\n          timeout: 3\n")+buildStep),
+			trusted: edit(buildStep, "      - name: Run the local check\n        uses: ./.github/actions/check\n        with:\n          timeout: '3'\n"+buildStep),
+			fork:    edit(buildStep, "      - name: Run the local check\n        uses: ./.github/actions/check\n        with:\n          timeout: '3'\n"+buildStep),
+			steps:   slices.Insert(slices.Clone(ownCIWorkflowSteps), 3, [2]string{"Run the local check", "success"}, [2]string{"Run the local check again", "skipped"})},
+		{name: "the_workflows_events_changed", want: passed, wantFileReads: 2,
+			head: edit("  push:\n    branches: ['automation/merge-bot/**']\n", "  push:\n    branches: ['automation/merge-bot/**', 'main']\n")},
+		{name: "a_concurrency_group_added", want: passed, wantFileReads: 2,
+			head: edit("jobs:\n", "concurrency:\n  group: ci-${{ github.ref }}\n  cancel-in-progress: true\njobs:\n")},
 		{name: "head_workflow_past_the_byte_limit", want: unread, wantFileReads: 1,
 			head: func(*testing.T) string { return ownCIWorkflow + "# " + strings.Repeat("x", 256<<10) + "\n" }},
 

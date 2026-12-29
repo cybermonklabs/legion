@@ -158,7 +158,11 @@ reads. An honest change of the build changes these, and an honest change and a h
 alike: a script that now ends in `|| true` is a script change like any other. Everything else in
 the head's copy stands as in the rules copy, in each job that GitHub could name `ci`:
 
-- The workflow's `defaults:`, and every key of the job but `steps` and `env`: `runs-on`,
+- The workflow's keys but `jobs`, `env`, `on` and `concurrency`: its `name` (which
+  `github.workflow` reads), `run-name`, `permissions`, `defaults` and any other. `on` and
+  `concurrency` decide which events start a run and which run GitHub cancels; no step reads them,
+  and the bot judges a `pull_request` run that has already run.
+- Every key of the job but `steps` and `env`: `runs-on`,
   `container`, `services`, `defaults`, `if`, `needs`, `strategy`, `continue-on-error`,
   `timeout-minutes`, `permissions`, `name` and any other. Each decides whether the job runs, where,
   under which shell, or whether its failure counts: a `container:` alone makes `sh` the default
@@ -168,7 +172,8 @@ the head's copy stands as in the rules copy, in each job that GitHub could name 
   `continue-on-error`, `shell`, `working-directory`, `timeout-minutes`, `background` and any
   other. So an expression that reads a step by its `id` reads the same step, and a step's work
   cannot go under another condition, tolerance, shell or directory while it keeps its name. A step
-  named by an expression stands as the same YAML node.
+  named by an expression stands as the same YAML node. A value compares with its YAML tag, since
+  an expression reads it: `true` and `'true'` are a boolean and a string.
 - The steps of the rules copy stand in the same order, and in the same `parallel:` groups, each
   group with the same keys but its steps: a step that runs beside another does not wait for it, and
   a step that reads another's outcome sees nothing before it.
@@ -221,8 +226,9 @@ The rules do not refuse a change to what a step does. Its script, the action it 
 inputs, its environment and the files it calls may all change, and its work may move to another
 job while a step that does something else keeps its name: a pull request that puts `|| true` in
 the build's script, empties a script the build calls, or sets `BASH_ENV` in an `env:` so that bash
-runs another file first, still passes. Values another job gives job `ci` through `needs:` are that
-job's work, which the bot does not judge either. The bot cannot tell such a change from an honest
+runs another file first, still passes. A key whose expression reads `env` or a step's outputs
+follows the work it reads, and values another job gives job `ci` through `needs:` are that job's
+work, which the bot does not judge either. The bot cannot tell such a change from an honest
 edit of the build, which most changes to `ci.yaml` are.
 Composite actions and reusable workflows are not followed. The bot judges the head's copy, while
 GitHub runs the copy in its merge commit of the head into the base branch; a tolerance that only

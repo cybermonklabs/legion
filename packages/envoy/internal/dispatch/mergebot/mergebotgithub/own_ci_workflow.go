@@ -103,11 +103,20 @@ var ownCIWorkFree = []string{"run", "uses", "with", "env", "parallel"}
 // failure counts. A container, for one, makes sh the default shell in place of bash.
 var ownCIJobFree = []string{"steps", "env"}
 
+// ownCIWorkflowFree is the keys of the workflow file that may differ: its jobs, which the reader
+// judges one by one, its env, which is its steps' work, and on: and concurrency:, which decide
+// which events start a run and which run GitHub cancels. No expression of a step reads those two,
+// and the reader judges one pull_request run that has already run: the head's on: cannot change
+// what its steps saw, and a cancelled run does not pass. Every other key, name: (which
+// github.workflow reads), run-name:, permissions:, defaults: and any key GitHub adds later, must
+// stand as in the rules' copy.
+var ownCIWorkflowFree = []string{"jobs", "env", "on", "concurrency"}
+
 // ownCIWorkflowBroken is the first rule of the rules copy that the run breaks, in this order, or ""
 // where it breaks none: the run's listing (required_step); a job of the head's copy that may be
 // named ci (workflow_job); such a job's continue-on-error (tolerated_job); a tolerance under its
-// steps (tolerated_step); then the workflow's defaults:, the job's keys and its steps
-// (required_step). With head nil, only the listing is judged.
+// steps (tolerated_step); then the workflow's keys (ownCIWorkflowFree), the job's keys and its
+// steps (required_step). With head nil, only the listing is judged.
 func ownCIWorkflowBroken(head *ownCIWorkflowFile, rules ownCIWorkflowFile, steps []delivery.FetchedStep, failed string) (string, error) {
 	var keys []string
 	for key, job := range rules.Jobs {
@@ -178,7 +187,7 @@ func ownCIWorkflowBroken(head *ownCIWorkflowFile, rules ownCIWorkflowFile, steps
 			}
 		}
 	}
-	if !ownCISameKeys(&rules.Defaults, &head.Defaults) {
+	if !ownCISameKeys(rules.root, head.root, ownCIWorkflowFree...) {
 		return "required_step", nil
 	}
 	for _, at := range jobs {
@@ -410,14 +419,14 @@ func ownCIWorkForm(step *ownCIWorkflowStep) string {
 	var b strings.Builder
 	if step.Run.Kind != 0 {
 		b.WriteString("run")
-		ownCIWriteForm(&b, &step.Run)
+		ownCIWriteForm(&b, &step.Run, false)
 	}
 	if step.Uses.Kind != 0 {
 		b.WriteString("uses")
 		text, scalar := ownCIScalar(&step.Uses)
 		switch {
 		case !scalar:
-			ownCIWriteForm(&b, &step.Uses)
+			ownCIWriteForm(&b, &step.Uses, false)
 		default:
 			if !strings.HasPrefix(text, "./") && !strings.HasPrefix(text, "docker://") {
 				spec, ref, pinned := strings.Cut(text, "@")
@@ -449,12 +458,12 @@ func ownCIWorkForm(step *ownCIWorkflowStep) string {
 		slices.SortStableFunc(inputs, func(a, b input) int { return strings.Compare(a.name, b.name) })
 		for _, in := range inputs {
 			fmt.Fprintf(&b, "with%d:%s", len(in.name), in.name)
-			ownCIWriteForm(&b, in.value)
+			ownCIWriteForm(&b, in.value, false)
 		}
 	case with.Kind == yaml.ScalarNode && with.Tag == "!!null":
 	default:
 		b.WriteString("with")
-		ownCIWriteForm(&b, with)
+		ownCIWriteForm(&b, with, false)
 	}
 	return b.String()
 }
@@ -514,30 +523,38 @@ func ownCIFormBut(step *yaml.Node, but ...string) string {
 	var b strings.Builder
 	for _, f := range fields {
 		fmt.Fprintf(&b, "%d:%s", len(f.key), f.key)
-		ownCIWriteForm(&b, f.value)
+		ownCIWriteForm(&b, f.value, true)
 	}
 	return b.String()
 }
 
-// ownCIWriteForm writes a node's kind, text and children, each text with its length before it, so
-// that two forms are the same exactly when the nodes are (ownCISameNode). A copy that
+// ownCIWriteForm writes a node's kind, text and children, each text with its length before it, and
+// with tags its tag, so that two forms with tags are the same exactly when the nodes are
+// (ownCISameNode). A step's work is written without tags: the runner reads a script and an
+// action's inputs as strings, so an input 3 and an input '3' are the same work. A copy that
 // ownCIWorkflowRead read is within its budget of nodes and text once its aliases are resolved, so
 // the forms of all its steps together are bounded by that budget.
-func ownCIWriteForm(b *strings.Builder, node *yaml.Node) {
+func ownCIWriteForm(b *strings.Builder, node *yaml.Node, tags bool) {
 	node = ownCIResolved(node)
-	fmt.Fprintf(b, "(%d %d:%s %d", node.Kind, len(node.Value), node.Value, len(node.Content))
+	tag := ""
+	if tags {
+		tag = node.ShortTag()
+	}
+	fmt.Fprintf(b, "(%d %s %d:%s %d", node.Kind, tag, len(node.Value), node.Value, len(node.Content))
 	for _, child := range node.Content {
-		ownCIWriteForm(b, child)
+		ownCIWriteForm(b, child, tags)
 	}
 	b.WriteByte(')')
 }
 
-// ownCISameNode is whether two YAML trees are the same: the same kinds and values, in the same
-// order, aliases resolved, and comments, quoting and tags aside. A copy that ownCIWorkflowAt read
-// holds no alias that holds itself and no more than its budget of nodes, so the walk ends.
+// ownCISameNode is whether two YAML trees are the same: the same kinds, tags and values, in the
+// same order, aliases resolved, and comments and quoting aside. The tag counts because an
+// expression reads it: true and 'true' are a boolean and a string, and matrix.flag == true holds
+// for the first only. A copy that ownCIWorkflowAt read holds no alias that holds itself and no
+// more than its budget of nodes, so the walk ends.
 func ownCISameNode(rules, head *yaml.Node) bool {
 	rules, head = ownCIResolved(rules), ownCIResolved(head)
-	if rules.Kind != head.Kind || rules.Value != head.Value || len(rules.Content) != len(head.Content) {
+	if rules.Kind != head.Kind || rules.Value != head.Value || len(rules.Content) != len(head.Content) || rules.ShortTag() != head.ShortTag() {
 		return false
 	}
 	for i := range rules.Content {
@@ -570,9 +587,9 @@ func ownCIAlways(node yaml.Node) bool {
 }
 
 type ownCIWorkflowFile struct {
-	Jobs     map[string]ownCIWorkflowJob
-	Defaults yaml.Node
-	text     []byte
+	Jobs map[string]ownCIWorkflowJob
+	root *yaml.Node
+	text []byte
 }
 
 type ownCIWorkflowJob struct {
@@ -717,8 +734,7 @@ func ownCIWorkflowRead(text []byte) (ownCIWorkflowFile, error) {
 		return ownCIWorkflowFile{}, err
 	}
 	var fields struct {
-		Jobs     map[string]ownCIWorkflowJob `yaml:"jobs"`
-		Defaults yaml.Node                   `yaml:"defaults"`
+		Jobs map[string]ownCIWorkflowJob `yaml:"jobs"`
 	}
 	if err := document.Decode(&fields); err != nil {
 		return ownCIWorkflowFile{}, err
@@ -726,7 +742,11 @@ func ownCIWorkflowRead(text []byte) (ownCIWorkflowFile, error) {
 	if len(fields.Jobs) == 0 {
 		return ownCIWorkflowFile{}, errors.New("it holds no jobs")
 	}
-	return ownCIWorkflowFile{Jobs: fields.Jobs, Defaults: fields.Defaults, text: text}, nil
+	root := ownCIResolved(&document)
+	if root.Kind == yaml.DocumentNode && len(root.Content) == 1 {
+		root = ownCIResolved(root.Content[0])
+	}
+	return ownCIWorkflowFile{Jobs: fields.Jobs, root: root, text: text}, nil
 }
 
 // ownCIWithinBudget is nil where the tree under node, with its aliases resolved, is within budget

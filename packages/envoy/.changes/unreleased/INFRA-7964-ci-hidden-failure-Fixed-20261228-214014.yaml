@@ -9,11 +9,13 @@ body: |-
   must run, the steps of parallel groups included. The run must list each step that must run,
   each a success. The bot cannot tell whether a step's work (its `run`, `uses`, `with` and `env`,
   and job `ci`'s `env`) does what it says, and that work is the one thing a head may change.
-  Everything else in the head's copy must stand as in the default branch's: the workflow's
-  `defaults:`, every other key of job `ci` (`runs-on`, `container`, `if`, `needs`, `strategy`,
+  Everything else in the head's copy must stand as in the default branch's: the workflow's keys
+  but `jobs`, `env`, `on` and `concurrency` (its `name`, `defaults`, `permissions` and the rest),
+  every other key of job `ci` (`runs-on`, `container`, `if`, `needs`, `strategy`,
   `timeout-minutes` and the rest), and every other key of each of its steps (`name`, `id`, `if`,
   `continue-on-error`, `shell`, `working-directory`, `background` and the rest), in the same order
-  and parallel groups, also a key GitHub adds later. Steps are matched by name (a step with no name
+  and parallel groups, also a key GitHub adds later. A value compares with its YAML tag, so `true`
+  and `'true'` differ, except in a step's inputs, which the runner reads as text. Steps are matched by name (a step with no name
   by its `id`, action or script). An added step may not set `continue-on-error`, and an added step
   that does the work of a step that must run must run as one such step runs. So moving `name:`,
   `id:`, `if:`, `shell:`, `working-directory:` or `continue-on-error:` lines between steps, or

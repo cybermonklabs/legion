@@ -14,9 +14,10 @@ const (
 	// lists each step that must run as often as that copy holds it, each a success, and the head's
 	// copy holds job ci as that copy does but for the work of its steps. The reader cannot tell
 	// whether a step's work (its run:, uses:, with: and env:, and job ci's env:) does what it says,
-	// and that work is the one thing a head may change without refusal: the workflow's defaults:,
-	// every other key of job ci and every other key of each of its steps, in the same order and
-	// parallel: groups, stand as in that copy, also a key GitHub adds later. A head step that does
+	// and that work is the one thing a head may change without refusal: the workflow's keys but
+	// jobs:, env:, on: and concurrency:, every other key of job ci and every other key of each of
+	// its steps, in the same order and parallel: groups, stand as in that copy, also a key GitHub
+	// adds later. A head step that does
 	// the work of a step that must run runs as one such step runs.
 	OwnCIPassed OwnCIState = "passed"
 	// OwnCIStoppedAtLimit is that run's job ci, of one attempt, failed only because its step Build
