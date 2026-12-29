@@ -244,7 +244,7 @@ func TestAProjectReleaseCutOfATaskStart(t *testing.T) {
 		}
 	})
 
-	t.Run("its cut reaches no start that began again at the same generation", func(t *testing.T) {
+	t.Run("its end reaches no start that began again at the same generation", func(t *testing.T) {
 		t.Parallel()
 		h := newHarnessOf(t, queuedClaim())
 		done, _ := heldTaskStart(t, h, cutBeforeAnyProcess)
@@ -255,11 +255,53 @@ func TestAProjectReleaseCutOfATaskStart(t *testing.T) {
 		again, ends := h.m.startable(h.ctx)
 		defer ends()
 		h.m.markStartGeneration()
-		if h.m.CutStartShort(1, why) {
-			t.Fatal("the release's cut of the start it read reached a second start at the same generation")
-		}
+		endErr := h.m.Handle(h.ctx, RequestEnd{Claim: h.token, Reason: why, CutsTurn: true, ProjectRelease: true})
 		if err := context.Cause(again); err != nil {
-			t.Fatalf("the second start at generation 1 was cut by %v, want it in flight, since the release read the start before it", err)
+			t.Fatalf("the release's end (%v) cut the second start at generation 1 by %v, want it in flight, since the release cut the start before it", endErr, err)
+		}
+		if got := h.m.Claim(); got.State != StateLaunching || got.ProjectReleaseStopped {
+			t.Fatalf("the release's end (%v) left the claim %s with projectReleaseStopped %t, want the second start at generation 1 still launching", endErr, got.State, got.ProjectReleaseStopped)
+		}
+	})
+
+	t.Run("its evidence settles no start that began again at the same generation", func(t *testing.T) {
+		t.Parallel()
+		h := newHarnessOf(t, queuedClaim())
+		done, _ := heldTaskStart(t, h, cutBeforeAnyProcess)
+		if !h.m.CutStartShort(1, why) {
+			t.Fatal("the release's cut at generation 1 did not reach the start in flight at generation 1")
+		}
+		testwait.Receive(t, "the cut start", done)
+		_, ends := h.m.startable(h.ctx)
+		defer ends()
+		h.m.markStartGeneration()
+		var clears cutStartClears
+		if settled, err := h.m.SettleCutStart(h.ctx, 1, clears.clear); settled || err != nil || len(clears.generations) != 0 {
+			t.Fatalf("SettleCutStart(1) with a second start at generation 1 = %t, %v, clearing %v; want nothing settled", settled, err, clears.generations)
+		}
+	})
+
+	t.Run("its evidence proves no start that began again at the same generation", func(t *testing.T) {
+		t.Parallel()
+		h := newBareHarness(t)
+		unanswered := errors.New("the launcher of the second start has not reported its process")
+		h.deps.Runtime = &findingRuntime{Runtime: h.rt, find: func(claim.Token, uint64) (runtime.Locator, bool, error) {
+			return runtime.Locator{}, false, unanswered
+		}}
+		if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+			t.Fatal(err)
+		}
+		h.start(queuedClaim())
+		done, _ := heldTaskStart(t, h, cutBeforeAnyProcess)
+		if !h.m.CutStartShort(1, why) {
+			t.Fatal("the release's cut at generation 1 did not reach the start in flight at generation 1")
+		}
+		testwait.Receive(t, "the cut start", done)
+		_, ends := h.m.startable(h.ctx)
+		defer ends()
+		h.m.markStartGeneration()
+		if got := h.m.UnprovenLaunch(h.ctx); !strings.Contains(got, unanswered.Error()) {
+			t.Fatalf("UnprovenLaunch of the second start at generation 1 = %q, want the runtime's refusal: the release's cut proved only the start before it", got)
 		}
 	})
 
