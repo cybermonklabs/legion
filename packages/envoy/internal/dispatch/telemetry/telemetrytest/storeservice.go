@@ -72,6 +72,10 @@ func (s *Store) replicatedDDL(t testing.TB) *telemetry.Client {
 		t.Fatalf("the schema login's distributed_ddl_task_timeout is %q, and a two-replica store waits for the other replica only for a positive number of seconds (%v)", setting, err)
 	}
 	wait := time.Duration(seconds) * time.Second
+	base, err := databaseState(t.Context(), initiator)
+	if err != nil {
+		t.Fatalf("read where the events database of %s is in Keeper: %v", initiator.Name, err)
+	}
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		statement, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -109,13 +113,8 @@ func (s *Store) replicatedDDL(t testing.TB) *telemetry.Client {
 			return
 		}
 		if replicated && !failed && got.status == http.StatusOK {
-			entry, err := databaseState(r.Context(), initiator)
-			if err != nil {
-				refuse(w, err, fmt.Sprintf("%s applied the statement, and the entry it made in the log of the events database is unknown: %v", initiator.Name, err))
-				return
-			}
 			for _, other := range others {
-				if err := awaitEntry(r.Context(), other, entry, wait); err != nil {
+				if err := awaitEntry(r.Context(), other, base.path, wait); err != nil {
 					refuse(w, err, fmt.Sprintf("%s applied the statement, and %s did not confirm it: %v", initiator.Name, other.Name, err))
 					return
 				}
@@ -142,8 +141,8 @@ type databaseReplica struct {
 }
 
 // databaseState reads what server reports of its events database. It takes the state only when
-// ClickHouse read it from Keeper in this answer: exactly one row, a live session, a Keeper read
-// without an error, and a log whose last entry is not 0.
+// ClickHouse read it from Keeper in this answer: exactly one row, a live session and a Keeper read
+// without an error.
 func databaseState(ctx context.Context, server Server) (databaseReplica, error) {
 	row, err := ask(ctx, server, Admin, "SELECT zookeeper_path, concat(shard_name, '|', replica_name), log_ptr, max_log_ptr, is_session_expired, empty(zookeeper_exception) FROM system.database_replicas WHERE database = 'events' FORMAT TSV", nil)
 	if err != nil {
@@ -166,18 +165,19 @@ func databaseState(ctx context.Context, server Server) (databaseReplica, error) 
 		}
 		*into = number
 	}
-	if expired != 0 || read != 1 || state.last <= 0 || state.path == "" {
+	if expired != 0 || read != 1 || state.path == "" {
 		return databaseReplica{}, fmt.Errorf("the state of its events database read %q, which is no state ClickHouse read from Keeper in that answer", row)
 	}
 	return state, nil
 }
 
-// awaitEntry waits until server's events database has applied the log entry the initiator made,
-// and has recorded it as applied, within wait. It runs SYSTEM SYNC DATABASE REPLICA events, which
-// returns at once when the replica is level and otherwise wakes when its log pointer moves, and
-// then reads the replica's own state. The replica holds the database the statement went to only
-// when it reports the same path in Keeper.
-func awaitEntry(ctx context.Context, server Server, initiator databaseReplica, wait time.Duration) error {
+// awaitEntry waits until server's events database has applied the log's last entry, which is the
+// entry the initiator made for the statement, and has recorded that entry as applied, within wait.
+// It runs SYSTEM SYNC DATABASE REPLICA events, which returns at once when the replica is level and
+// otherwise wakes when its log pointer moves, and then reads the replica's own state. The replica
+// holds the database the statement went to only when it reports path, the initiator's database in
+// Keeper, as its own.
+func awaitEntry(ctx context.Context, server Server, path string, wait time.Duration) error {
 	deadline := time.Now().Add(wait)
 	bounded, cancel := context.WithDeadline(ctx, deadline.Add(5*time.Second))
 	defer cancel()
@@ -196,15 +196,18 @@ func awaitEntry(ctx context.Context, server Server, initiator databaseReplica, w
 		} else if err != nil {
 			return fmt.Errorf("whether it applied the statement is unknown: %w", err)
 		}
-		if got.path != initiator.path {
-			return fmt.Errorf("its events database is %s in Keeper, and the statement went to the database %s", got.path, initiator.path)
+		if got.path != path {
+			return fmt.Errorf("its events database is %s in Keeper, and the statement went to the database %s", got.path, path)
 		}
-		state = fmt.Sprintf("its events database was at entry %d of %d", got.applied, initiator.last)
-		if got.applied >= initiator.last {
+		if got.last <= 0 {
+			return fmt.Errorf("whether it applied the statement is unknown: the log of the events database %s has no entry", path)
+		}
+		state = fmt.Sprintf("its events database was at entry %d of %d", got.applied, got.last)
+		if got.applied >= got.last {
 			if time.Now().After(deadline) {
-				return fmt.Errorf("its events database reached entry %d of %d only after %s, the schema login's distributed_ddl_task_timeout", got.applied, initiator.last, wait)
+				return fmt.Errorf("its events database reached entry %d of %d only after %s, the schema login's distributed_ddl_task_timeout", got.applied, got.last, wait)
 			}
-			return recorded(bounded, server, initiator, got.replica)
+			return recorded(bounded, server, got)
 		}
 		select {
 		case <-bounded.Done():
@@ -213,25 +216,25 @@ func awaitEntry(ctx context.Context, server Server, initiator databaseReplica, w
 	}
 }
 
-// recorded reports what server wrote for the initiator's log entry in the node ClickHouse's own
-// wait reads, <database>/log/query-<entry>/finished/<shard>|<replica>. Its value is the status of
-// the statement on that replica, and a status of 0 is the one a replica writes for a statement it
+// recorded reports what server wrote for the log's last entry in the node ClickHouse's own wait
+// reads, <database>/log/query-<entry>/finished/<shard>|<replica>. Its value is the status of the
+// statement on that replica, and a status of 0 is the one a replica writes for a statement it
 // applied.
-func recorded(ctx context.Context, server Server, initiator databaseReplica, replica string) error {
-	node := fmt.Sprintf("%s/log/query-%010d/finished", initiator.path, initiator.last)
-	row, err := ask(ctx, server, Admin, "SELECT count(), any(splitByChar('\\n', value)[1]), any(replaceRegexpAll(value, '[\\n\\t]+', ' ')) FROM system.zookeeper WHERE path = '"+literal.Replace(node)+"' AND name = '"+literal.Replace(replica)+"' FORMAT TSV", nil)
+func recorded(ctx context.Context, server Server, state databaseReplica) error {
+	node := fmt.Sprintf("%s/log/query-%010d/finished", state.path, state.last)
+	row, err := ask(ctx, server, Admin, "SELECT count(), any(splitByChar('\\n', value)[1]), any(replaceRegexpAll(value, '[\\n\\t]+', ' ')) FROM system.zookeeper WHERE path = '"+literal.Replace(node)+"' AND name = '"+literal.Replace(state.replica)+"' FORMAT TSV", nil)
 	if err != nil {
-		return fmt.Errorf("whether it applied the statement is unknown: read %s/%s in Keeper: %w", node, replica, err)
+		return fmt.Errorf("whether it applied the statement is unknown: read %s/%s in Keeper: %w", node, state.replica, err)
 	}
 	fields := strings.Split(strings.TrimSuffix(row, "\n"), "\t")
 	if len(fields) != 3 {
-		return fmt.Errorf("whether it applied the statement is unknown: %s/%s in Keeper read %q", node, replica, row)
+		return fmt.Errorf("whether it applied the statement is unknown: %s/%s in Keeper read %q", node, state.replica, row)
 	}
 	switch {
 	case fields[0] != "1":
-		return fmt.Errorf("it did not record the statement as applied: %s/%s is not in Keeper", node, replica)
+		return fmt.Errorf("it did not record the statement as applied: %s/%s is not in Keeper", node, state.replica)
 	case fields[1] != "0":
-		return fmt.Errorf("it recorded the statement as failed, with the status %s it wrote in %s/%s: %s", fields[1], node, replica, fields[2])
+		return fmt.Errorf("it recorded the statement as failed, with the status %s it wrote in %s/%s: %s", fields[1], node, state.replica, fields[2])
 	}
 	return nil
 }
