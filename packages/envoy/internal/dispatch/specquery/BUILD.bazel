@@ -22,6 +22,7 @@ go_test(
         "specquery_test.go",
     ],
     embed = [":specquery"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",
