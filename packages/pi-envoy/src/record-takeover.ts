@@ -23,15 +23,8 @@ import { customEntries } from "@legion/pi-shared/custom-entry";
 import { HANDLED_ATTEMPT_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
 import { stringField } from "@legion/pi-shared/read-once";
 import { commandReceipts } from "./dispatch-command-receipts";
-import {
-  cardIdentity,
-  type EntryRecords,
-  entryLocation,
-  hostRecord,
-  type JournalSurvey,
-  type StoredRow,
-  tagOf,
-} from "./host-records";
+import { cardIdentity, entryLocation, type StoredRow, tagOf } from "./entry-fold";
+import { type EntryRecords, hostRecord, type JournalSurvey } from "./host-records";
 import { consumerSnapshot, newestReplayState, REPLAY_DELIVERED_ENTRY } from "./missed-messages";
 import { STOP_WITHDRAWN_ENTRY } from "./stop-withdrawn";
 import { MESSAGE_TAKEN_ENTRY } from "./untaken-messages";
@@ -153,7 +146,11 @@ export async function takeOverRecords(
         : [{ source: OLDER_PLUGIN, incarnation: binding.journalId, position: olderEntries }],
   };
   if (!needsLegacyTakeover(view, checkpoint)) return read;
-  const batch = await takeoverBatch(records, view, surveyed.value, checkpoint, now);
+  const whole = await records.survey("whole");
+  if (whole.kind !== "found") return whole;
+  const all = await store.read(binding);
+  if (all.kind !== "found") return all;
+  const batch = await takeoverBatch(records, all.value, whole.value, checkpoint, now);
   if (batch.kind !== "found") return batch;
   const saved = await store.append(binding, batch.value);
   return saved.kind === "unavailable" ? saved : store.read(binding);

@@ -244,7 +244,6 @@ import {
   HOST_RECORD_ENTRY,
   handledAttemptKey,
   handledMessages,
-  isTargetedPost,
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
   SHOWN_BEFORE_UPDATE_REFUSAL,
@@ -347,6 +346,7 @@ import {
 } from "../src/dispatch-command-receipts";
 import { withDispatchFirst } from "../src/dispatch-first";
 import { sessionDispatchClient } from "../src/dispatch-session";
+import { cardIdentity } from "../src/entry-fold";
 import {
   createWorkerDirectReplyLink,
   reattachWorkerDirectReplyTarget,
@@ -357,7 +357,7 @@ import {
   type SubagentTopicTarget,
   type WorkerDirectReplyLink,
 } from "../src/envoy-session";
-import { cardIdentity, type HandledOutcome } from "../src/host-records";
+import type { HandledOutcome } from "../src/host-records";
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines";
 import { listenerRoleKey } from "../src/listener-role-name";
 import {
@@ -2545,7 +2545,9 @@ function installPersonTurns(
     { readonly sessionID: string; readonly timer: NodeJS.Timeout }
   >();
   const shellTimeLeft = (owner: Relay, address: CommandAddress): number => {
-    const acceptedAt = owner.attempts.get(handledAttemptKey(address.message_id, address.attempt));
+    const acceptedAt = owner.records.acceptedAt(
+      handledAttemptKey(address.message_id, address.attempt)
+    );
     return (acceptedAt ?? 0) + PENDING_SHELL_MAX_AGE_MS - Date.now();
   };
   const cancelReturnedShell = (key: string): void => {
@@ -2881,11 +2883,10 @@ function installPersonTurns(
         await heldByRecords(owner, input, () =>
           owner.records.save("acceptance-attempt", { identity: input.identity, acceptedAt })
         );
-        owner.attempts.set(key, acceptedAt);
         const { message_id: messageID, attempt } = input.address;
         owner.asking.set(key, { messageID, attempt });
       },
-      handled: (key) => owner.attempts.has(key),
+      handled: (key) => owner.records.acceptedAt(key) !== undefined,
       stoppedAt: () => owner.stoppedAt,
       rendered,
       warn: (refusal) => {
@@ -3317,7 +3318,6 @@ interface Relay {
   readonly restored: SavedFollows;
   readonly closing: AbortController;
   readonly tellUntold: () => Promise<void>;
-  readonly attempts: Map<string, number>;
   /** The attempts that Dispatch is being asked for. A copy of one waits for its answer. */
   readonly asking: Map<string, StoppedAttempt>;
   stoppedAt: number | undefined;
@@ -3588,7 +3588,7 @@ function* acceptPersonTurn(
         if (mayOwnLine && error instanceof StopUnreadError && error.refused) return undefined;
         throw error;
       });
-      const view = await owner.records.view();
+      const view = await owner.records.view(identity);
       if (!mayOwnLine) return { shown, view };
       if (shown === undefined) return { shown, view, ended: LINE_OF_UNKNOWN_ATTEMPT };
       if (shown.delivery.accepted_at == null) return { shown, view };
@@ -3617,7 +3617,7 @@ function* acceptPersonTurn(
       finishCommand(answering);
       return undefined;
     }
-    if (relayOpen(owner) && owner.attempts.has(key)) {
+    if (relayOpen(owner) && owner.records.acceptedAt(key) !== undefined) {
       const { shown, view, ended } = yield* awaited(heldByRecords(owner, held, readRecorded));
       if (held.cancellation.signal.aborted) return undefined;
       const endedAs =
@@ -3665,7 +3665,7 @@ function* acceptPersonTurn(
       }
     }
     if (relayOpen(owner)) {
-      const needsReservation = canWithdraw && !owner.attempts.has(key);
+      const needsReservation = canWithdraw && owner.records.acceptedAt(key) === undefined;
       let storedShell = false;
       if (needsReservation && commandKind(delivery.body) === "shell") {
         const dispatch = yield* awaited(timedDispatchClient(WHOLE_BODY_TIMEOUT_MS, () => session));
@@ -3723,7 +3723,7 @@ function* acceptPersonTurn(
           }
           if (result === undefined || kind === undefined || !relayOpen(owner)) return;
           await vars.activeSessionContext?.sessionManager.ensureOnDisk();
-          const launched = launches(await owner.records.view());
+          const launched = launches(await owner.records.view(identity));
           if (launched || held.cancellation.signal.aborted) return;
           outcome.settledHere = true;
           releaseWaitingHandoff({ owner, claim });
@@ -5122,7 +5122,7 @@ function installDelivery(
   };
 
   const subagentTook = async (owner: Relay, identity: HandledIdentity): Promise<boolean> => {
-    const view = await owner.records.view();
+    const view = await owner.records.view(identity);
     return decideDelivery(view, identity, undefined, Date.now()).kind === "handled";
   };
 
@@ -5322,14 +5322,6 @@ function installDelivery(
       records,
       restored,
       closing: new AbortController(),
-      attempts: new Map(
-        [...view.attempts.values()].flatMap(({ payload: { identity, acceptedAt } }) => {
-          const { person } = identity;
-          return isTargetedPost(person)
-            ? [[handledAttemptKey(person.id, person.attempt), acceptedAt] as const]
-            : [];
-        })
-      ),
       asking: new Map(),
       stoppedAt: undefined,
       delivery,

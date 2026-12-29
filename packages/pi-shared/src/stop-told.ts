@@ -218,26 +218,30 @@ export interface UntoldWithdrawalsHost {
   readonly failed: (messageId: string, error: unknown) => void;
 }
 
+/** The withdrawals that Dispatch has not confirmed, each as the newest outcome of its words. */
+export function untoldIn(view: RecordView, now: number) {
+  return view.completions.flatMap((saved) => {
+    const { id, identity, outcome, recordedAt } = saved;
+    const { person } = identity;
+    const key = wordsKey(identity);
+    return outcome.kind === "withdrawn" &&
+      outcome.knownToDispatch !== true &&
+      now - recordedAt < DELIVERY_DUPLICATE_WINDOW_MS &&
+      isTargetedPost(person) &&
+      key !== undefined &&
+      view.completionByAttempt.get(key) === saved
+      ? [{ id, identity, person }]
+      : [];
+  });
+}
+
 export function untoldWithdrawals(
   view: RecordView,
   now: number,
   host: UntoldWithdrawalsHost
 ): () => Promise<void> {
   const { sessionId } = host;
-  const open = new Set(
-    view.completions.flatMap((saved) => {
-      const { person } = saved.identity;
-      const key = wordsKey(saved.identity);
-      return saved.outcome.kind === "withdrawn" &&
-        saved.outcome.knownToDispatch !== true &&
-        now - saved.recordedAt < DELIVERY_DUPLICATE_WINDOW_MS &&
-        isTargetedPost(person) &&
-        key !== undefined &&
-        view.completionByAttempt.get(key) === saved
-        ? [{ identity: saved.identity, person }]
-        : [];
-    })
-  );
+  const open = new Set(untoldIn(view, now));
 
   const settle = async ({
     identity,

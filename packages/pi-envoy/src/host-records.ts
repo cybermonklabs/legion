@@ -2,20 +2,15 @@ import { randomUUID } from "node:crypto";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   attemptKey,
-  findRepeat,
   type HandledIdentity,
-  HandledIdentitySchema,
   heldAs,
-  namesOf,
   repeats,
   STILL_HELD,
 } from "@legion/envoy-client/host/identity";
-import { identityFromCard } from "@legion/envoy-client/host/legacy-takeover";
 import {
   type Binding,
   type ConfirmedHostRecords,
   type ConfirmedOutcome,
-  createRecordProjection,
   type DurableEffect,
   type DurableReceipt,
   type FoundRow,
@@ -24,33 +19,33 @@ import {
   type HostRecordKind,
   type HostRecordPayloads,
   type HostRecords,
-  type RecordProjection,
   type RecordView,
   type RowReference,
   sameBinding,
   type UnconfirmedHostRecords,
   type UnconfirmedOutcome,
 } from "@legion/envoy-client/host/records";
-import { cardText } from "@legion/pi-shared/card-content";
-import { customData } from "@legion/pi-shared/custom-entry";
 import {
-  HANDLED_ATTEMPT_ENTRY,
   HOST_RECORD_ENTRY,
   handledAttemptKey,
   hostRecordsFromEntry,
-  isTargetedPost,
 } from "@legion/pi-shared/dispatch-user-turn";
 import type { JournalBinding, PiApi, SessionContext } from "@legion/pi-shared/pi-types";
-import { storedFacts, storedTag, stringField } from "@legion/pi-shared/read-once";
-import { COMMAND_RECEIPT_ENTRY } from "./dispatch-command-receipts";
+import { stringField } from "@legion/pi-shared/read-once";
+import { isHistoryNotLoaded } from "@legion/pi-shared/session-history";
 import {
-  CONSUMER_STATE_ENTRY,
-  ENVOY_MESSAGE,
-  REPLAY_DELIVERED_ENTRY,
-  REPLAY_STATE_ENTRY,
-} from "./missed-messages";
-import { STOP_WITHDRAWN_ENTRY } from "./stop-withdrawn";
-import { MESSAGE_TAKEN_ENTRY } from "./untaken-messages";
+  entryFolds,
+  entryLocation,
+  entryRow,
+  entryTime,
+  type Fold,
+  field,
+  gapName,
+  recalledBy,
+  type StoredRow,
+  unavailable,
+} from "./entry-fold";
+import { mayHoldNames, type RecordEntries, recordEntries } from "./stored-records";
 
 export type HandledOutcome = ConfirmedOutcome | UnconfirmedOutcome;
 
@@ -77,36 +72,6 @@ function confirms(host: RecordHost, manager: SessionManager): manager is Confirm
   );
 }
 
-export interface StoredRow {
-  readonly entry: object;
-  readonly row: RowReference;
-}
-
-const OLDER_PLUGIN_ENTRIES: Readonly<Record<string, true>> = {
-  [CONSUMER_STATE_ENTRY]: true,
-  [HANDLED_ATTEMPT_ENTRY]: true,
-  [REPLAY_DELIVERED_ENTRY]: true,
-  [REPLAY_STATE_ENTRY]: true,
-  [MESSAGE_TAKEN_ENTRY]: true,
-  [STOP_WITHDRAWN_ENTRY]: true,
-};
-
-const ENTRIES_BEFORE_FIRST_USE: Readonly<Record<string, true>> = {
-  credential_pin: true,
-  mode_change: true,
-  model_change: true,
-  service_tier_change: true,
-  session_init: true,
-  thinking_level_change: true,
-};
-
-type EntryLocation = Extract<RowReference["location"], { kind: "entry" }>;
-
-export function entryLocation(row: RowReference): EntryLocation {
-  if (row.location.kind !== "entry") throw new Error("an Oh My Pi row is an entry of its journal");
-  return row.location;
-}
-
 export function entryReceipt(row: RowReference): DurableReceipt {
   return {
     binding: row.binding,
@@ -114,61 +79,6 @@ export function entryReceipt(row: RowReference): DurableReceipt {
     frontier: entryLocation(row),
     fence: { kind: "local" },
   };
-}
-
-function entryRow(binding: Binding, entry: object, ordinal: number): RowReference {
-  return {
-    binding,
-    journal: { journalId: binding.journalId, incarnation: binding.journalId },
-    location: { kind: "entry", entryId: stringField(entry, "id") ?? `entry-${ordinal}`, ordinal },
-  };
-}
-
-/** When the entry was written, which is when the agent saw it, or nothing where it names no time. */
-function entryTime(entry: unknown): number | undefined {
-  const at = Date.parse(stringField(entry, "timestamp") ?? "");
-  return Number.isNaN(at) ? undefined : at;
-}
-
-export function cardIdentity(sessionId: string, card: object): HandledIdentity | undefined {
-  if (stringField(card, "customType") !== ENVOY_MESSAGE) return undefined;
-  const { details } = storedFacts(card);
-  const content: unknown = "content" in card ? card.content : undefined;
-  const kept = HandledIdentitySchema.safeParse(details?.envoyIdentity);
-  if (kept.success) return { ...kept.data, sessionId };
-  if (details?.localNotice !== undefined) return undefined;
-  const printed = identityFromCard({ sessionId, journalId: sessionId }, cardText(content));
-  if (printed === undefined) return undefined;
-  const dedupeKey = stringField(details, "dedupe_key");
-  return { ...printed, ...(dedupeKey === undefined ? {} : { dedupeKey }) };
-}
-
-const field = (holder: unknown, key: string): unknown =>
-  typeof holder === "object" && holder !== null ? Reflect.get(holder, key) : undefined;
-
-interface CardKeys {
-  readonly event?: string | undefined;
-  readonly dedupe?: string | undefined;
-  readonly publication?: string | undefined;
-  readonly person?: string | undefined;
-}
-
-const keysOf = ({ event, dedupe, publication, person }: CardKeys): readonly string[] => [
-  ...(event === undefined ? [] : [`event:${event}`]),
-  ...(dedupe === undefined ? [] : [`dedupe:${dedupe}`]),
-  ...(publication === undefined ? [] : [`publication:${publication}`]),
-  ...(person === undefined ? [] : [`person:${person}`]),
-];
-
-function storedCardKeys(card: object): readonly string[] {
-  const { details, cardEvent } = storedFacts(card);
-  const kept: unknown = details?.envoyIdentity;
-  return keysOf({
-    event: stringField(kept, "eventId") ?? stringField(details, "event_id") ?? cardEvent,
-    dedupe: stringField(kept, "dedupeKey") ?? stringField(details, "dedupe_key"),
-    publication: stringField(kept, "publicationDigest"),
-    person: stringField(field(kept, "person"), "id"),
-  });
 }
 
 export function hostRecord<Kind extends HostRecordKind>(
@@ -188,85 +98,6 @@ export function hostRecord<Kind extends HostRecordKind>(
   } as HostRecord<Kind>;
 }
 
-function isForeign(binding: Binding, record: unknown): boolean {
-  const sessionId = stringField(record, "sessionId");
-  const journalId = stringField(record, "journalId");
-  return (
-    sessionId !== undefined &&
-    journalId !== undefined &&
-    !sameBinding(binding, { sessionId, journalId })
-  );
-}
-
-function rebound(binding: Binding, record: unknown): unknown {
-  const { sessionId, journalId } = binding;
-  if (typeof record !== "object" || record === null) return record;
-  if (stringField(record, "sessionId") !== sessionId) return record;
-  if (stringField(record, "journalId") !== sessionId) return record;
-  const payload = field(record, "payload");
-  const outcome = field(payload, "outcome");
-  const row = field(outcome, "row");
-  if (row === undefined) return { ...record, journalId };
-  const journal = { journalId, incarnation: journalId };
-  return {
-    ...record,
-    journalId,
-    payload: {
-      ...(payload as object),
-      outcome: { ...(outcome as object), row: { ...(row as object), binding, journal } },
-    },
-  };
-}
-
-interface AcceptedPost {
-  readonly identity: HandledIdentity;
-  readonly ordinal: number;
-}
-
-interface ShownRow {
-  readonly shown: HandledIdentity;
-  readonly stored: StoredRow;
-}
-
-/** A typed line names its message alone. `owner` is missing where the journal cannot tell which of `attempts` it is. */
-interface TypedLine {
-  readonly stored: StoredRow;
-  readonly attempts: readonly HandledIdentity[];
-  readonly owner: HandledIdentity | undefined;
-}
-
-const tagHolder = (entry: object): unknown =>
-  stringField(entry, "type") === "message" ? field(entry, "message") : entry;
-
-/** Oh My Pi parses an older message's whole stored record for its tag, so only a search for a message reads it. */
-export const tagOf = ({ entry }: StoredRow): string | undefined => storedTag(tagHolder(entry));
-
-interface Fold {
-  length: number;
-  tip: unknown;
-  leaf: string | null | undefined;
-  readonly projection: RecordProjection;
-  readonly applied: Set<string>;
-  readonly cards: StoredRow[];
-  readonly cardsByKey: Map<string, StoredRow[]>;
-  readonly tagged: StoredRow[];
-  readonly accepted: Map<string, AcceptedPost[]>;
-  readonly acceptedNames: Map<string, string[]>;
-  readonly unconfirmed: Map<string, RowReference>;
-  lastRecord: RowReference | undefined;
-  olderEntries: number;
-  used: boolean;
-  failure: Extract<HostRead<never>, { kind: "unavailable" }> | undefined;
-}
-
-function push<T>(index: Map<string, T[]>, key: string, value: T): void {
-  const found = index.get(key);
-  if (found === undefined) index.set(key, [value]);
-  else found.push(value);
-}
-
-const unavailable = (reason: string) => ({ kind: "unavailable" as const, reason });
-
 export interface JournalSurvey {
   readonly entries: readonly unknown[];
   readonly cards: readonly StoredRow[];
@@ -280,10 +111,15 @@ export interface EntryRecords {
   readonly journal: JournalBinding | undefined;
   readonly store: HostRecords;
   isOpen(): boolean;
-  survey(): Promise<HostRead<JournalSurvey>>;
+  /** The counts alone of a session whose older entries are not loaded; `whole` loads them. */
+  survey(whole?: "whole"): Promise<HostRead<JournalSurvey>>;
+  gapTold(gapId: string): Promise<HostRead<boolean>>;
+  /** The message's line since the last compaction. What came before it was looked through when it was stored. */
+  lateRow(identity: HandledIdentity): Promise<FoundRow>;
   rowOf(entryId: string): Promise<HostRead<RowReference>>;
   /** Dispatch gave this session that attempt of its message, and it gives a session one. */
   took(identity: HandledIdentity): void;
+  acceptedAt(attempt: string): number | undefined;
   mayOwnLine(identity: HandledIdentity): Promise<HostRead<boolean>>;
   confirmRecords(): Promise<HostRead<undefined>>;
   branchMoved(): void;
@@ -300,93 +136,17 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
   const saving = new Set<string>();
   const saved: HostRecord[] = [];
   const taken = new Set<string>();
-  let entries: readonly unknown[] = [];
-  let fold: Fold | undefined;
-
-  const start = (): Fold => ({
-    length: 0,
-    tip: undefined,
-    leaf: undefined,
-    projection: createRecordProjection(binding),
-    applied: new Set(),
-    cards: [],
-    cardsByKey: new Map(),
-    tagged: [],
-    accepted: new Map(),
-    acceptedNames: new Map(),
-    unconfirmed: new Map(),
-    lastRecord: undefined,
-    olderEntries: 0,
-    used: false,
-    failure: undefined,
+  const folds = entryFolds(binding, {
+    isSaving: (id) => saving.has(id),
+    isTaken: ({ person }) =>
+      person !== undefined && taken.has(handledAttemptKey(person.id, person.attempt)),
   });
+  let listed: RecordEntries = { entries: [] };
+  let fold: Fold | undefined;
+  let loading: Promise<void> | undefined;
 
-  const apply = (into: Fold, records: readonly unknown[], ordinal: number): void => {
-    for (const record of records) {
-      const id = stringField(record, "id");
-      if (id !== undefined) into.applied.add(id);
-      if (stringField(record, "kind") !== "acceptance-attempt") continue;
-      const identity = HandledIdentitySchema.safeParse(field(field(record, "payload"), "identity"));
-      if (!identity.success || identity.data.person === undefined) continue;
-      const { id: post } = identity.data.person;
-      push(into.accepted, post, { identity: identity.data, ordinal });
-      for (const { text } of namesOf(identity.data)) push(into.acceptedNames, text, post);
-    }
-    const applied = into.projection.append(records as readonly (string | HostRecord)[]);
-    if (applied.kind === "unavailable") into.failure = applied;
-  };
-
-  const stepRecords = (into: Fold, entry: object, ordinal: number): void => {
-    const records = hostRecordsFromEntry(entry);
-    if (records === undefined) {
-      into.failure = unavailable("an entry of host records holds no list of records");
-      return;
-    }
-    const own = records
-      .map((record) => rebound(binding, record))
-      .filter((record) => !isForeign(binding, record));
-    if (own.length === 0) return;
-    const row = entryRow(binding, entry, ordinal);
-    into.lastRecord = row;
-    const settled = own.filter((record) => {
-      const id = stringField(record, "id");
-      if (id === undefined) return true;
-      if (!saving.has(id)) return !into.applied.has(id);
-      into.unconfirmed.set(id, row);
-      return false;
-    });
-    if (settled.length > 0) apply(into, settled, ordinal);
-  };
-
-  const step = (into: Fold, entry: unknown, ordinal: number): void => {
-    if (typeof entry !== "object" || entry === null) return;
-    const type = stringField(entry, "type") ?? "";
-    const customType = stringField(entry, "customType") ?? "";
-    if (type === "custom" && customType === HOST_RECORD_ENTRY) {
-      stepRecords(into, entry, ordinal);
-      return;
-    }
-    if (!Object.hasOwn(ENTRIES_BEFORE_FIRST_USE, type)) into.used = true;
-    if (type === "custom") {
-      const receipt = customData(entry, COMMAND_RECEIPT_ENTRY);
-      if (
-        Object.hasOwn(OLDER_PLUGIN_ENTRIES, customType) ||
-        (receipt !== undefined && field(receipt, "host_records") !== true)
-      ) {
-        into.olderEntries += 1;
-      }
-      return;
-    }
-    const holder = tagHolder(entry);
-    const hasTag = typeof holder === "object" && holder !== null && "tag" in holder;
-    const card = type === "custom_message" && customType === ENVOY_MESSAGE;
-    if (!hasTag && !card) return;
-    const stored = { entry, row: entryRow(binding, entry, ordinal) };
-    if (hasTag) into.tagged.push(stored);
-    if (!card) return;
-    into.cards.push(stored);
-    for (const key of storedCardKeys(entry)) push(into.cardsByKey, key, stored);
-  };
+  const entryAt = (ordinal: number): unknown =>
+    listed.entries[ordinal - (listed.base?.entries ?? 0)];
 
   const isOpen = (): boolean => {
     if (manager.getSessionId() !== binding.sessionId) return false;
@@ -394,108 +154,77 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     return (manager.getHeader?.()?.journalId ?? binding.journalId) === binding.journalId;
   };
 
-  const walk = async (address: Binding): Promise<HostRead<Fold>> => {
+  const loadOlder = (): Promise<void> => {
+    loading ??= (async () => {
+      await manager.loadHistory?.("a message that this session's records may hold");
+    })().finally(() => {
+      loading = undefined;
+    });
+    return loading;
+  };
+
+  const foldNow = (): Fold => {
+    const leaf = manager.getLeafId?.();
+    if (fold !== undefined && typeof leaf === "string" && leaf === fold.leaf) return fold;
+    listed = recordEntries(manager);
+    const { base } = listed;
+    const end = (base?.entries ?? 0) + listed.entries.length;
+    const grown =
+      fold !== undefined &&
+      fold.failure === undefined &&
+      fold.length <= end &&
+      (fold.length === 0
+        ? base === undefined
+        : fold.tip !== undefined && entryAt(fold.length - 1) === fold.tip);
+    const next = grown && fold !== undefined ? fold : folds.start(base);
+    while (next.length < end && next.failure === undefined) {
+      folds.step(next, entryAt(next.length), next.length);
+      next.length += 1;
+    }
+    next.tip = entryAt(next.length - 1);
+    next.leaf = leaf;
+    const unlisted = saved.filter(({ id }) => !next.applied.has(id));
+    if (unlisted.length > 0 && next.failure === undefined) {
+      folds.apply(next, unlisted, next.length);
+    }
+    fold = next;
+    return next;
+  };
+
+  const foldStored = (): Fold | undefined => {
     try {
-      if (!sameBinding(address, binding) || !isOpen()) {
-        return unavailable("the session no longer writes the journal of these records");
-      }
-      if (manager.isHistoryLoaded?.() === false) await manager.loadHistory?.();
-      const leaf = manager.getLeafId?.();
-      if (fold !== undefined && typeof leaf === "string" && leaf === fold.leaf) {
-        return fold.failure ?? { kind: "found", value: fold };
-      }
-      entries = manager.getEntries();
-      const grown =
-        fold !== undefined &&
-        fold.failure === undefined &&
-        fold.length <= entries.length &&
-        (fold.length === 0 || entries[fold.length - 1] === fold.tip);
-      const next = grown && fold !== undefined ? fold : start();
-      while (next.length < entries.length && next.failure === undefined) {
-        step(next, entries[next.length], next.length);
-        next.length += 1;
-      }
-      next.tip = entries[next.length - 1];
-      next.leaf = leaf;
-      const unlisted = saved.filter(({ id }) => !next.applied.has(id));
-      if (unlisted.length > 0 && next.failure === undefined) apply(next, unlisted, next.length);
-      fold = next;
-      return next.failure ?? { kind: "found", value: next };
+      return foldNow();
     } catch (error) {
-      return unavailable(messageFor(error));
+      if (manager.isHistoryLoaded?.() === false && isHistoryNotLoaded(error)) return undefined;
+      throw error;
     }
   };
 
-  const isTaken = ({ person }: HandledIdentity): boolean =>
-    person !== undefined && taken.has(handledAttemptKey(person.id, person.attempt));
-
-  /** How an attempt ended by the journal: as a typed line, in another way, or not yet. */
-  const endOf = (into: Fold, identity: HandledIdentity): "typed" | "otherwise" | undefined => {
-    const { person } = identity;
-    const hasCard = into.cardsByKey.get(`person:${person?.id}`)?.some(({ entry }) => {
-      const shown = cardIdentity(binding.sessionId, entry)?.person;
-      return shown?.id === person?.id && shown?.attempt === person?.attempt;
-    });
-    if (hasCard === true) return "otherwise";
-    const view = into.projection.read();
-    const ends =
-      view.kind === "found" ? view.value.completionsByName.get(attemptKey(identity) ?? "") : [];
-    if (ends === undefined || ends.length === 0) return undefined;
-    return ends.some(({ outcome }) => outcome.kind === "conversation") ? "typed" : "otherwise";
-  };
-
-  const ownerOf = (
-    into: Fold,
-    attempts: readonly HandledIdentity[]
-  ): HandledIdentity | undefined => {
-    const known =
-      attempts.findLast(isTaken) ??
-      attempts.findLast((attempt) => endOf(into, attempt) === "typed");
-    if (known !== undefined) return known;
-    const open = attempts.filter((attempt) => endOf(into, attempt) === undefined);
-    return open.length > 1 ? undefined : (open[0] ?? attempts.at(-1));
-  };
-
-  const typedLines = (into: Fold, identity: HandledIdentity): readonly TypedLine[] => {
-    const posts = new Set(
-      namesOf(identity).flatMap(({ text }) => into.acceptedNames.get(text) ?? [])
-    );
-    return [...posts].flatMap((id) => {
-      const owners = new Set<HandledIdentity>();
-      const accepted = into.accepted.get(id) ?? [];
-      const from = accepted[0]?.ordinal ?? Infinity;
-      const lines = into.tagged.filter(
-        (stored) => entryLocation(stored.row).ordinal > from && tagOf(stored) === id
-      );
-      return lines.map((stored): TypedLine => {
-        const { ordinal } = entryLocation(stored.row);
-        const attempts = accepted
-          .filter((saved) => saved.ordinal < ordinal && !owners.has(saved.identity))
-          .map((saved) => saved.identity);
-        const owner = ownerOf(into, attempts);
-        if (owner !== undefined) owners.add(owner);
-        return { stored, attempts, owner };
-      });
-    });
-  };
-
-  const typedRows = (into: Fold, identity: HandledIdentity): readonly ShownRow[] =>
-    typedLines(into, identity).flatMap(({ owner, stored }) =>
-      owner !== undefined && isTargetedPost(owner.person) ? [{ shown: owner, stored }] : []
-    );
-
-  const cardRows = (into: Fold, identity: HandledIdentity): readonly ShownRow[] => {
-    const keys = keysOf({
-      event: identity.eventId,
-      dedupe: identity.dedupeKey,
-      publication: identity.publicationDigest,
-      person: identity.person?.id,
-    });
-    const cards = new Set(keys.flatMap((key) => into.cardsByKey.get(key) ?? []));
-    return [...cards].flatMap((stored): ShownRow[] => {
-      const shown = cardIdentity(binding.sessionId, stored.entry);
-      return shown === undefined ? [] : [{ shown, stored }];
-    });
+  /** The records as the journal holds them now, with the older entries loaded where `names` may be among them. */
+  const walk = async (
+    address: Binding,
+    names: readonly string[] | "whole" = []
+  ): Promise<HostRead<Fold>> => {
+    const closed = unavailable("the session no longer writes the journal of these records");
+    const answers = ({ base }: Fold): boolean =>
+      base === undefined || (names !== "whole" && !mayHoldNames(base, binding, names));
+    try {
+      if (!sameBinding(address, binding) || !isOpen()) return closed;
+      if (manager.isHistoryLoaded?.() === false && manager.readReducer === undefined) {
+        await loadOlder();
+      }
+      let walked = foldStored();
+      if (walked === undefined || !answers(walked)) {
+        await loadOlder();
+        if (!isOpen()) return closed;
+        fold = undefined;
+        walked = foldNow();
+        if (!answers(walked)) return unavailable("Oh My Pi did not load the older entries");
+      }
+      return walked.failure ?? { kind: "found", value: walked };
+    } catch (error) {
+      return unavailable(messageFor(error));
+    }
   };
 
   const search = async (
@@ -503,22 +232,13 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     identity: HandledIdentity,
     now: number
   ): Promise<FoundRow> => {
-    const walked = await walk(address);
-    if (walked.kind !== "found") return walked;
-    const found = findRepeat(
-      [...typedRows(walked.value, identity), ...cardRows(walked.value, identity)],
-      ({ shown, stored }) => heldAs(shown, entryTime(stored.entry) ?? Date.now()),
-      identity,
-      now
-    );
-    if (found === undefined) return { kind: "absent" };
-    const { entry, row } = found.stored;
-    return { kind: "found", value: row, seenAt: entryTime(entry) };
+    const walked = await walk(address, recalledBy(identity));
+    return walked.kind === "found" ? folds.search(walked.value, identity, now) : walked;
   };
 
   const reader = {
-    async read(address: Binding): Promise<HostRead<RecordView>> {
-      const walked = await walk(address);
+    async read(address: Binding, about?: HandledIdentity): Promise<HostRead<RecordView>> {
+      const walked = await walk(address, about === undefined ? [] : recalledBy(about));
       return walked.kind === "found" ? walked.value.projection.read() : walked;
     },
     findRow: (address: Binding, identity: HandledIdentity) => search(address, identity, Infinity),
@@ -570,7 +290,7 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
           return unavailable(messageFor(error));
         }
         saved.push(...prepared.value);
-        if (fold !== undefined) apply(fold, prepared.value, fold.length);
+        if (fold !== undefined) folds.apply(fold, prepared.value, fold.length);
         return { kind: "written" as const };
       }),
   });
@@ -585,7 +305,7 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       if (
         !sameBinding(row.binding, binding) ||
         row.journal.incarnation !== binding.journalId ||
-        stringField(entries[ordinal], "id") !== entryId
+        stringField(entryAt(ordinal), "id") !== entryId
       ) {
         return { kind: "absent" };
       }
@@ -601,7 +321,7 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
           row,
           receipt: entryReceipt(row),
           confirmedAt: Date.now(),
-          seenAt: entryTime(entries[ordinal]),
+          seenAt: entryTime(entryAt(ordinal)),
         },
       };
     };
@@ -641,7 +361,7 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
         saving.delete(id);
         seen.value.unconfirmed.delete(id);
       }
-      apply(seen.value, batch, entryLocation(row).ordinal);
+      folds.apply(seen.value, batch, entryLocation(row).ordinal);
       return { kind: "committed" as const, receipt: entryReceipt(row) };
     };
     return {
@@ -666,35 +386,49 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     journal,
     store: confirmed ?? unconfirmedStore(),
     isOpen,
-    async survey() {
-      const walked = await walk(binding);
+    async survey(whole) {
+      const walked = await walk(binding, whole);
       if (walked.kind !== "found") return walked;
       const { cards, tagged, olderEntries, used } = walked.value;
+      const { entries } = listed;
       return { kind: "found", value: { entries, cards, tagged, olderEntries, used } };
+    },
+    async gapTold(gapId) {
+      const walked = await walk(binding, [gapName(gapId)]);
+      if (walked.kind !== "found") return walked;
+      const view = walked.value.projection.read();
+      return view.kind === "found" ? { kind: "found", value: view.value.gaps.has(gapId) } : view;
+    },
+    async lateRow(identity) {
+      const walked = await walk(binding);
+      return walked.kind === "found" ? folds.search(walked.value, identity, Infinity) : walked;
     },
     async rowOf(entryId) {
       const walked = await walk(binding);
       if (walked.kind !== "found") return walked;
-      const ordinal = entries.findLastIndex((entry) => stringField(entry, "id") === entryId);
-      const entry = entries[ordinal];
+      const index = listed.entries.findLastIndex((entry) => stringField(entry, "id") === entryId);
+      const entry = listed.entries[index];
       return typeof entry === "object" && entry !== null
-        ? { kind: "found", value: entryRow(binding, entry, ordinal) }
+        ? { kind: "found", value: entryRow(binding, entry, (listed.base?.entries ?? 0) + index) }
         : { kind: "absent" };
     },
     took({ person }) {
       if (person !== undefined) taken.add(handledAttemptKey(person.id, person.attempt));
     },
+    acceptedAt: (attempt) => fold?.acceptedAt.get(attempt),
     async mayOwnLine(identity) {
-      const walked = await walk(binding);
+      const walked = await walk(binding, recalledBy(identity));
       if (walked.kind !== "found") return walked;
       const key = attemptKey(identity);
       return {
         kind: "found",
-        value: typedLines(walked.value, identity).some(({ owner, attempts }) =>
-          owner === undefined
-            ? attempts.some((attempt) => attemptKey(attempt) === key)
-            : attemptKey(owner) === key && repeats(heldAs(owner, STILL_HELD), identity, 0)
-        ),
+        value: folds
+          .typedLines(walked.value, identity)
+          .some(({ owner, attempts }) =>
+            owner === undefined
+              ? attempts.some((attempt) => attemptKey(attempt) === key)
+              : attemptKey(owner) === key && repeats(heldAs(owner, STILL_HELD), identity, 0)
+          ),
       };
     },
     async confirmRecords() {

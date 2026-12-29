@@ -318,6 +318,10 @@ repeat, such as the line of an earlier attempt. `confirmRow` proves that exact r
 effect suppresses a delivery. A committed completion remains handled even when a later rewind
 removes its row from the conversation.
 
+A delivery reads the records with its own identity, `read(binding, about)`. An adapter that has not
+loaded the whole journal may answer from what it has, as long as the view holds everything the
+journal says of that message.
+
 The projection retains records for the conversation's lifetime without count eviction.
 `repeats` in `host/identity` decides whether a copy is a repeat, from the names that `namesOf` gives.
 Source-bound event ids identify copies across delivery routes. A session publication also

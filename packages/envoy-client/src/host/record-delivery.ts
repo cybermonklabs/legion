@@ -319,7 +319,7 @@ export function createDeliveryCoordinator(
             await until(earlier.work.effect.catch(() => undefined));
           }
           for (;;) {
-            const answer = await ask(() => records.read(binding));
+            const answer = await ask(() => records.read(binding, identity));
             const view = answer.kind === "absent" ? empty.value : answer.value;
             const decision = decideDelivery(view, identity, undefined, now());
             if (decision.kind === "handled" && decision.completion !== undefined) {

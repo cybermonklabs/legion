@@ -88,6 +88,13 @@ claude-envoy is the same design for Claude Code.
   A host without the confirmed calls reports a message a moment before it lists the message's entry, so the records look for that row one turn of the event loop later.
   Oh My Pi copies the whole list of entries for each call, so the records ask for it only once the journal's leaf has moved, and they find a card by the keys in its `details`, which loads no old card's text.
 
+- A session that Oh My Pi opens from its newest compaction starts without its older entries, and the records do not load them for a start (`src/stored-records.ts`).
+  Each compaction stores the records that a start reads by itself: what the session follows, the withdrawals that nobody was told of, and the messages whose line may still come.
+  Of all others it stores only the names by which a message can come again, in a filter that never forgets one and at times takes a new name for a known one.
+  So a new message is told from a repeat without the older entries, and where the filter may hold one of its names, the whole session is loaded once and decides.
+  No time and no count drops a name: a webhook that comes again, a Retry and a role's forward carry an old name with a new time.
+  A record under another build's digest is refused by Oh My Pi, so the first start after an update reads the whole session.
+
 - Where Oh My Pi writes a resume record at each compaction, it copies into the record every entry before the cut of a `custom` or `custom_message` type no carry rule names.
   The plugin registers no session reducer, so Oh My Pi reads the whole session before the plugin's hooks run, and the plugin's readers never take the record's copies.
   So the extension declares, where the host offers `registerCarryRule`, that the record carries none of each kind the plugin writes or once wrote (`extensions/envoy.ts`, `src/carry-rules.ts`), and a new kind joins that list.

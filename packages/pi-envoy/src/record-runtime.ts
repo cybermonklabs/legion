@@ -18,6 +18,7 @@ import type {
   CompletionPayload,
   DeliveryWork,
   DispatchAnswer,
+  FoundRow,
   HostRead,
   HostRecordKind,
   HostRecordPayloads,
@@ -89,7 +90,8 @@ export interface RecordRuntime {
   open(): Promise<HostRead<RecordView>>;
   waits(answered: Promise<void>): void;
   begin(): Promise<void>;
-  view(): Promise<RecordView>;
+  /** What the records say, and of the message `about` all that the journal holds. */
+  view(about?: HandledIdentity): Promise<RecordView>;
   save<Kind extends HostRecordKind>(kind: Kind, payload: HostRecordPayloads[Kind]): Promise<void>;
   saveEntry(customType: string, data: object): Promise<void>;
   complete(identity: HandledIdentity, outcome: HandledOutcome): Promise<void>;
@@ -104,6 +106,8 @@ export interface RecordRuntime {
   shown(identity: HandledIdentity): Promise<HandledOutcome | undefined>;
   written(identity: HandledIdentity): Promise<HandledOutcome>;
   took(identity: HandledIdentity): void;
+  /** When this session took that attempt (`handledAttemptKey`), once `view` or `deliver` was asked about its message. */
+  acceptedAt(attempt: string): number | undefined;
   mayOwnLine(identity: HandledIdentity): Promise<boolean>;
   answered(delivery: DispatchDelivery): DispatchAnswer;
   gap(notice: KeyedGapNotice): Promise<void>;
@@ -179,8 +183,8 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     closed?: AbortSignal
   ): Promise<Answer> => hold.ask(ask, (work) => untilClosed(work, closed));
 
-  const view = async (): Promise<RecordView> => {
-    const read = await settled(() => store.read(binding));
+  const view: RecordRuntime["view"] = async (about) => {
+    const read = await settled(() => store.read(binding, about));
     if (read.kind !== "found") throw new Error("the journal lists no entries");
     return read.value;
   };
@@ -204,10 +208,11 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
 
   const shown = async (
     identity: HandledIdentity,
-    closed?: AbortSignal
+    closed?: AbortSignal,
+    find = (): Promise<FoundRow> => store.findRow(binding, identity)
   ): Promise<HandledOutcome | undefined> => {
     for (;;) {
-      const row = await settled(() => store.findRow(binding, identity), closed);
+      const row = await settled(find, closed);
       if (row.kind !== "found") return undefined;
       if (store.capability !== "confirmed") {
         return { kind: "conversation", shown: true, row: row.value, writtenAt: Date.now() };
@@ -291,8 +296,8 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     }
   };
 
-  const readFromFirstEntry = async (address: Binding): Promise<HostRead<RecordView>> => {
-    const read = await store.read(address);
+  const readFromFirstEntry: typeof store.read = async (address, about) => {
+    const read = await store.read(address, about);
     return read.kind !== "found" || read.value.initialization !== undefined
       ? read
       : { kind: "found", value: { ...read.value, initialization: FIRST_ENTRY } };
@@ -352,7 +357,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
       return work;
     },
     showCard,
-    shown,
+    shown: (identity) => shown(identity),
     async saveEntry(customType, data) {
       await settled(async () => {
         if (!records.isOpen()) throw new RecordsClosedError();
@@ -385,6 +390,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
       };
     },
     took: records.took,
+    acceptedAt: records.acceptedAt,
     async mayOwnLine(identity) {
       const read = await settled(() => records.mayOwnLine(identity));
       return read.kind === "found" && read.value;
@@ -400,7 +406,8 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     }),
     async gap(notice) {
       const gapId = gapIdOf(notice.key);
-      if ((await view()).gaps.has(gapId)) return;
+      const told = await settled(() => records.gapTold(gapId));
+      if (told.kind === "found" && told.value) return;
       const content = gapNoticeText(notice);
       const eventId = gapEvent(notice.key);
       const identity = noticeIdentity(binding.sessionId, eventId, content);
@@ -456,7 +463,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     async confirmLateRows() {
       for (const saved of (await view()).completions) {
         if (saved.outcome.kind !== "stop-not-known" || saved.displayEffect !== undefined) continue;
-        const late = await shown(saved.identity);
+        const late = await shown(saved.identity, undefined, () => records.lateRow(saved.identity));
         if (late?.kind !== "conversation" || !("effect" in late)) continue;
         await save("display-confirmed", { completionId: saved.id, effect: late.effect });
       }

@@ -263,7 +263,8 @@ export type FoundRow =
     }
   | Exclude<HostRead<RowReference>, { readonly kind: "found" }>;
 export interface HostRecordReader {
-  read(binding: Binding): Promise<HostRead<RecordView>>;
+  /** `about` names the message whose answer the view has to hold: a host may leave out what it holds of others. */
+  read(binding: Binding, about?: HandledIdentity): Promise<HostRead<RecordView>>;
   findRow(binding: Binding, identity: HandledIdentity): Promise<FoundRow>;
   findRepeat(binding: Binding, identity: HandledIdentity, now: number): Promise<FoundRow>;
 }
