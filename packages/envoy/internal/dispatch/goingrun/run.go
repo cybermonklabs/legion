@@ -28,10 +28,11 @@ const (
 
 	// Read paths use the same window as the sweep: seven days after the conversation's last saved
 	// turn, the newest words or result of any of its runs.
-	visibleRun = `r.id = $1::uuid and r.author_login = $2 and r.state is not null and
-		greatest(r.created_at, r.finished_at, (select max(greatest(c.created_at, c.finished_at)) from going_runs c
+	keptRun = `greatest(r.created_at, r.finished_at, (select max(greatest(c.created_at, c.finished_at)) from going_runs c
 		  where c.conversation_id = r.conversation_id))
-		> now() - make_interval(secs => $3)`
+		> now() - make_interval(secs => `
+	visibleRun = `r.id = $1::uuid and r.author_login = $2 and r.state is not null and
+		` + keptRun + `$3)`
 )
 
 var (
@@ -185,7 +186,7 @@ func ReadContext(ctx context.Context, q store.Queryer, id, login string) (*Conte
 	if err := q.QueryRow(ctx, `select r.context from going_runs r where `+visibleRun, id, login, kept.Seconds()).Scan(&chip); err != nil {
 		return nil, err
 	}
-	return decodeContext(chip)
+	return DecodeContext(chip)
 }
 
 const runColumns = `r.id::text, coalesce(r.conversation_id, r.id)::text, r.continues::text, r.words,
