@@ -2579,22 +2579,78 @@ describe("DispatchClient waits out Retry-After", () => {
       body: "",
       status: "accepted" as const,
     };
-    const { fetchImpl, requests } = fakeFetch([
-      refusal(429, "OVERLOADED", "2"),
-      jsonResponse(receipt),
-    ]);
+    const key = "bound-report-attempt";
+    const accepted = jsonResponse(receipt);
+    accepted.headers.set("Idempotency-Key", key);
+    const { fetchImpl, requests } = fakeFetch([refusal(429, "OVERLOADED", "2"), accepted]);
     const { state, writeRetry } = fakeClock();
     const client = retryClient(fetchImpl, writeRetry);
 
-    await expect(
-      client.reportWorkflowRun("DSP-1", run, input, undefined, "bound-report-attempt")
-    ).resolves.toEqual(receipt);
+    await expect(client.reportWorkflowRun("DSP-1", run, input, undefined, key)).resolves.toEqual(
+      receipt
+    );
 
     expect(state.waits).toHaveLength(1);
     expect(requests.map((request) => request.init.method)).toEqual(["PUT", "PUT"]);
-    expect(keysOf(requests)).toEqual(["bound-report-attempt", "bound-report-attempt"]);
+    expect(keysOf(requests)).toEqual([key, key]);
     expect(requests.map(requestBody)).toEqual([input, input]);
   });
+
+  test.each(["predecessor", "different key", "missing key", "correction"] as const)(
+    "a task report correction answered 429 receives a %s on retry",
+    async (reply) => {
+      const run = "00000000-0000-4000-8000-000000000abc";
+      const predecessor = "00000000-0000-4000-8000-000000000def";
+      const input = {
+        launch: 2,
+        binding_id: "00000000-0000-4000-8000-000000000002",
+        after_receipt: predecessor.toUpperCase(),
+        summary: "Checked the integration.",
+      };
+      const correctionId = "00000000-0000-4000-8000-000000000fed";
+      const response = jsonResponse({
+        id: reply === "predecessor" ? predecessor : correctionId,
+        issue: "DSP-1",
+        run,
+        launch: input.launch,
+        session: "ses_checker",
+        summary: input.summary,
+        body: "",
+        status: "accepted",
+      });
+      const key = "correct-report";
+      const quotedKey = `"${key}"`;
+      if (reply !== "missing key") {
+        response.headers.set("Idempotency-Key", reply === "different key" ? "another-report" : key);
+      }
+      const { fetchImpl, requests } = fakeFetch([refusal(429, "UPSTREAM_QUOTA", "2"), response], {
+        namesNoKey: true,
+      });
+      const { state, writeRetry } = fakeClock();
+      const report = retryClient(fetchImpl, writeRetry).reportWorkflowRun(
+        "DSP-1",
+        run,
+        input,
+        undefined,
+        quotedKey
+      );
+
+      if (reply === "correction") {
+        await expect(report).resolves.toMatchObject({ id: correctionId });
+      } else {
+        const error = await report.catch((caught: unknown) => caught);
+        expect(error).toBeInstanceOf(DispatchGatewayError);
+        expect(error).toMatchObject({ status: 429, code: "UPSTREAM_QUOTA" });
+        expect(writeOutcomeUnknown(error)).toBe(true);
+      }
+      expect(state.waits).toHaveLength(1);
+      expect(keysOf(requests)).toEqual([quotedKey, quotedKey]);
+      expect(requests.map(({ init }) => init.body)).toEqual([
+        JSON.stringify(input),
+        JSON.stringify(input),
+      ]);
+    }
+  );
 
   test.each([
     ["the last retry", [429, 429, 429]],
@@ -2652,6 +2708,7 @@ describe("DispatchClient waits out Retry-After", () => {
         binding_id: "00000000-0000-4000-8000-000000000002",
         summary: "Checked the integration.",
       };
+      const key = "report-attempt";
       const unconfirmed =
         body === "HTML"
           ? new Response("<h1>Gateway page</h1>", { headers: { "Content-Type": "text/html" } })
@@ -2674,9 +2731,9 @@ describe("DispatchClient waits out Retry-After", () => {
                 body: "",
                 status: "accepted",
               });
+      unconfirmed.headers.set("Idempotency-Key", key);
       const { fetchImpl, requests } = fakeFetch([refusal(429, "UPSTREAM_QUOTA", "2"), unconfirmed]);
       const { state, writeRetry } = fakeClock();
-      const key = "report-attempt";
       const error = await retryClient(fetchImpl, writeRetry)
         .reportWorkflowRun("DSP-1", run, input, undefined, key)
         .catch((caught: unknown) => caught);

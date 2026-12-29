@@ -4,7 +4,7 @@ body: >-
   tells the worker that an earlier copy may have reached Dispatch.
   A gateway's forwarding header does not settle an ordinary report write that may have reached
   Dispatch.
-  After a 429, Pi Legion keeps that status and advises repeating the same handoff until
-  Dispatch returns a matching receipt.
+  After a 429, Pi Legion keeps that status until Dispatch confirms the same request key and
+  returns a receipt for the submitted report.
 custom:
   Issue: pr15205

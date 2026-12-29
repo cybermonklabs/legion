@@ -227,7 +227,8 @@ A no-route answer still allows the same-key retry.
 If no later answer settles the write, it ends as a `DispatchWriteUnsettledError`.
 See the proxy responses above for when a keyed PUT or DELETE retries and when it ends with an uncertain outcome.
 For a workflow report, `503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE` reaches the host as a typed refusal so it can retry the stored submission with its original key.
-An ordinary 429 from a workflow report leaves the report uncertain and keeps the status and redacted code until a retry returns a matching receipt.
+An ordinary 429 from a workflow report leaves the report uncertain and keeps the status and redacted code until a retry echoes the request key and returns a matching receipt.
+A correction must return a different receipt from the one it replaces.
 Send the same `handoff_complete` call again to get its receipt under the original key.
 
 A `POST` or a `PATCH` is never sent again by Bun, so none of this applies to it.

@@ -1102,7 +1102,10 @@ describe("dispatch result --project, as a CI job writes it", () => {
           code: ran.code,
           stderr: ran.stderr,
           lines: ran.stdout.split("\n").length,
-          namesTheCause: /\btoken\b.*\b(?:refused|turned)\b/i.test(ran.stdout),
+          namesTheCause:
+            /\b(?:check|verification)\b[^,;.!?]*\btoken\b\s+(?:turned\b[^,;.!?]*\baway\b|(?:blocked|refused|stopped)\b[^,;.!?]*\b(?:attempt|write)\b)/i.test(
+              ran.stdout
+            ),
           namesTheCode: ran.stdout.includes(code),
           outcomeUnknown: ran.stdout.includes("write_outcome_unknown"),
           askedAgain: posts() > 2,

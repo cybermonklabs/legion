@@ -1594,8 +1594,12 @@ export function writeOutcomeUnknown(error: unknown): boolean {
   return false;
 }
 
+function normalizeRequestKey(key: string): string {
+  return key.trim().replace(/^"(.*)"$/, "$1");
+}
+
 function keyNamedBack(response: Response): string {
-  return (response.headers.get(IDEMPOTENCY_KEY_HEADER)?.trim() ?? "").replace(/^"(.*)"$/, "$1");
+  return normalizeRequestKey(response.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "");
 }
 
 export const TOKEN_EXPIRES_HEADER = "Dispatch-Token-Expires";
@@ -3098,13 +3102,14 @@ export class DispatchClient {
   async #workflowRunReport(
     issue: string,
     run: string,
-    input: Pick<WorkflowRunReportInput, "launch" | "binding_id">,
+    input: Pick<WorkflowRunReportInput, "launch" | "binding_id" | "after_receipt">,
     request: { readonly requestKey: string } | { readonly receiptId: string },
     signal: AbortSignal | undefined
   ): Promise<WorkflowRunReportReceipt> {
     const runId = run.toLowerCase();
     const path = ["api", "v2", "issues", issue, "runs", runId, "reports"];
     const receiptId = "receiptId" in request ? request.receiptId.toLowerCase() : undefined;
+    const predecessorId = input.after_receipt?.toLowerCase();
     const retryWords =
       receiptId === undefined
         ? "Send the same handoff_complete call again to get its receipt."
@@ -3118,7 +3123,8 @@ export class DispatchClient {
         parsed.data.run !== runId ||
         parsed.data.launch !== input.launch ||
         (receiptId === undefined
-          ? parsed.data.status !== "accepted" && parsed.data.status !== "historical"
+          ? parsed.data.id.toLowerCase() === predecessorId ||
+            (parsed.data.status !== "accepted" && parsed.data.status !== "historical")
           : parsed.data.id !== receiptId)
       ) {
         return undefined;
@@ -3140,7 +3146,9 @@ export class DispatchClient {
                 [IDEMPOTENCY_KEY_HEADER]: request.requestKey,
               },
               {
-                acknowledges: (answer) => receiptOf(answer) !== undefined,
+                acknowledges: (answer, response) =>
+                  keyEchoed(response, normalizeRequestKey(request.requestKey)) &&
+                  receiptOf(answer) !== undefined,
                 sensitive: [input.binding_id],
               }
             )
@@ -3566,7 +3574,7 @@ export class DispatchClient {
     read: DocumentRead = {},
     headers?: Readonly<Record<string, string>>,
     receipt?: {
-      readonly acknowledges: (answer: unknown) => boolean;
+      readonly acknowledges: (answer: unknown, response: Response) => boolean;
       readonly sensitive: readonly string[];
     }
   ): Promise<T> {
@@ -3590,7 +3598,7 @@ export class DispatchClient {
         const payload = this.#response<T>(method, url, response, writes, receipt?.sensitive);
         if (priorRateLimit === undefined || receipt === undefined) return payload;
         const answer = await payload.catch(() => undefined);
-        return answer !== undefined && receipt.acknowledges(answer)
+        return answer !== undefined && receipt.acknowledges(answer, response)
           ? answer
           : this.#response<T>(method, url, priorRateLimit, writes, receipt.sensitive);
       });
