@@ -26,7 +26,7 @@ describe.skipIf(!dispatchStackEnabled)("the Dispatch stack's start", () => {
       stack: "Envoy",
       binaries: "natsd, fixturebuckets and the listener",
     });
-  }, 300_000);
+  });
 
   test(
     "the CI results stack's inner Dispatch start writes its failure through the caller's reporter",
