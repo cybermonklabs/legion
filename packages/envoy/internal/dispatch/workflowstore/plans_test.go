@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -793,6 +794,234 @@ func TestProjectPlansTakesTheNewestPlanAndEveryRating(t *testing.T) {
 		StartedAt: new(minute(20)), EndedAt: new(minute(201))}
 	if got := issuePlanText(read.Issues[0]); got != issuePlanText(want) {
 		t.Fatalf("the read lists\n%s\nwant each retro's own rating, reason and end, in the order they ran\n%s", got, issuePlanText(want))
+	}
+}
+
+func TestTheReadOfAProjectHoldsEachRetrosRating(t *testing.T) {
+	ctx := t.Context()
+	pool := storetest.Open(t).Pool
+	const project = "LEG"
+	const ratedIssue, unratedIssue = "LEG-1", "LEG-2"
+	seedIssues(t, pool, project, seededIssue{ratedIssue, "todo", nil}, seededIssue{unratedIssue, "todo", nil})
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	writePlan := func(issue string, tasks ...PlanTask) Plan {
+		t.Helper()
+		want := Plan{
+			ID: uuid.NewString(), Issue: issue, Project: project, Source: PlanSourceOwner, Generation: 2,
+			Document: &PlanDocument{ArtifactID: uuid.NewString(), Version: 3}, Tasks: tasks,
+		}
+		selected, _, err := PutPlan(ctx, tx, PlanWrite{
+			ID: want.ID, Issue: issue, Project: &want.Project, Source: &want.Source, Generation: &want.Generation,
+			Document: *want.Document, Tasks: tasks,
+		}, daemon, minute(0))
+		if err != nil {
+			t.Fatalf("write native plan for %s: %v", issue, err)
+		}
+		if err := SyncTaskPlan(ctx, tx, issue, nil, &selected, nil); err != nil {
+			t.Fatalf("select native plan for %s: %v", issue, err)
+		}
+		return want
+	}
+	ratedPlan := writePlan(ratedIssue,
+		PlanTask{ID: "research", Role: "researcher"},
+		PlanTask{ID: "second-retro", Role: "retro"},
+		PlanTask{ID: "first-retro", Role: "retro"},
+	)
+	unratedPlan := writePlan(unratedIssue, PlanTask{ID: "retro", Role: "retro"})
+
+	readWorkflow := func(q store.Queryer, issue string) *TaskWorkflow {
+		t.Helper()
+		workflow, err := ReadTaskWorkflow(ctx, q, issue)
+		if err != nil {
+			t.Fatalf("read native workflow of %s: %v", issue, err)
+		}
+		return workflow
+	}
+	team := uuid.NewString()
+	recordAttempt := func(issue, task string, started time.Time, launchEnd, acceptedAt *time.Time, facts report.Facts) string {
+		t.Helper()
+		workflow := readWorkflow(tx, issue)
+		slot, _ := workflow.MatchTask(task)
+		if slot == nil {
+			t.Fatalf("native workflow of %s has no task %s", issue, task)
+		}
+		id := slot.Attempt
+		if id == "" {
+			grant, _, err := workflow.Take(ctx, tx, slot.Key, project, TaskTake{
+				TeamRun: team, RequestID: uuid.NewString(), ReadinessRevision: slot.ReadinessRevision,
+			}, TaskAuthority{}, func() error { return nil })
+			if err != nil {
+				t.Fatalf("take %s/%s: %v", issue, task, err)
+			}
+			id = grant.Attempt
+			workflow = readWorkflow(tx, issue)
+			slot = workflow.Slot(slot.Key)
+		}
+		if _, err := tx.Exec(ctx, `update workflow_task_attempts set started_at = $3 where issue_key = $1 and id = $2`,
+			issue, id, started); err != nil {
+			t.Fatalf("set fixture start of %s/%s: %v", issue, task, err)
+		}
+		launch := RunLaunch{
+			Run: id, Number: 1, Session: "worker-" + id, BindingID: uuid.NewString(), ReadinessRevision: slot.ReadinessRevision,
+			Placement: &report.Placement{Workspace: "issue", PlaceKey: issue},
+		}
+		if _, err := workflow.ConfirmTaskLaunch(ctx, tx, workflow.Attempt(id), launch, nil, false); err != nil {
+			t.Fatalf("confirm %s/%s attempt %s: %v", issue, task, id, err)
+		}
+		launch, err := ReadTaskLaunch(ctx, tx, issue, id, launch.Number)
+		if err != nil {
+			t.Fatalf("read confirmed launch of %s/%s attempt %s: %v", issue, task, id, err)
+		}
+		target, err := readWorkflow(tx, issue).ReportTarget(launch)
+		if err != nil || target.Historical() {
+			t.Fatalf("find current report target of %s/%s attempt %s: historical=%t, err=%v", issue, task, id, target.Historical(), err)
+		}
+		outcome, err := target.Decide(facts)
+		if err != nil {
+			t.Fatalf("decide report of %s/%s: %v", issue, task, err)
+		}
+		receipt := report.Receipt{Issue: issue, Run: id, Launch: 1, Session: launch.Session, Status: report.Accepted, Facts: facts}
+		receipt.ID, err = InsertRunReport(ctx, tx, receipt, "", ReportPullIdentity{})
+		if err != nil {
+			t.Fatalf("write current receipt of %s/%s: %v", issue, task, err)
+		}
+		if err := outcome.RecordCurrent(ctx, tx, receipt); err != nil {
+			t.Fatalf("record decision of %s/%s: %v", issue, task, err)
+		}
+		if acceptedAt != nil {
+			wake := report.Wake{Run: receipt.Run, Receipt: receipt.ID}
+			if _, err := tx.Exec(ctx, `
+				insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+				select $1, coalesce(max(seq), 0) + 1, $2, jsonb_build_object('kind', 'session', 'id', $3::text),
+					$4::jsonb, false, $5
+				from events where issue_key = $1
+			`, issue, report.Event, receipt.Session, wake, acceptedAt); err != nil {
+				t.Fatalf("record report acceptance of %s/%s: %v", issue, task, err)
+			}
+		}
+		if launchEnd != nil {
+			if _, _, err := RecordTaskLaunchExecution(ctx, tx, issue, id, 1, project, report.LaunchExecution{
+				BindingID: launch.BindingID, TeamRun: team, EndedAt: launchEnd,
+			}); err != nil {
+				t.Fatalf("record end of %s/%s attempt %s: %v", issue, task, id, err)
+			}
+		}
+		return id
+	}
+	failed := recordAttempt(ratedIssue, "research", minute(1), new(minute(4)), nil, report.Facts{Summary: "The evidence was incomplete.", Verdict: "fail"})
+	retried := recordAttempt(ratedIssue, "research", minute(6), new(minute(8)), nil, report.Facts{Summary: "Checked the missing evidence.", Verdict: "pass"})
+	first := report.Facts{Summary: "Reviewed the first result.", Rating: new(4), RatingReason: new("The scope matched the evidence.")}
+	second := report.Facts{Summary: "Reviewed the second result.", Rating: new(2), RatingReason: new("The plan missed a dependency.")}
+	secondAccepted, unratedAccepted := minute(25), minute(38)
+	firstRetro := recordAttempt(ratedIssue, "first-retro", minute(12), new(minute(17)), nil, first)
+	secondRetro := recordAttempt(ratedIssue, "second-retro", minute(19), new(minute(29)), &secondAccepted, second)
+	unratedRetro := recordAttempt(unratedIssue, "retro", minute(33), nil, &unratedAccepted, report.Facts{Summary: "Closed without a rating."})
+	ratedClosed, unratedClosed := minute(30), minute(45)
+	for _, row := range []struct {
+		issue string
+		at    time.Time
+	}{{ratedIssue, ratedClosed}, {unratedIssue, unratedClosed}} {
+		if _, err := tx.Exec(ctx, `update issues set status = 'done', closed_at = $2 where key = $1`, row.issue, row.at); err != nil {
+			t.Fatalf("close fixture issue %s: %v", row.issue, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	rated, unrated := readWorkflow(pool, ratedIssue), readWorkflow(pool, unratedIssue)
+	if rated.Open || unrated.Open || len(rated.Attempts) != 4 || len(unrated.Attempts) != 1 {
+		t.Fatalf("native fixture: rated issue open=%t with %d attempts, unrated issue open=%t with %d attempts",
+			rated.Open, len(rated.Attempts), unrated.Open, len(unrated.Attempts))
+	}
+	renderedEnds := make(map[string]*time.Time)
+	for _, issue := range []string{ratedIssue, unratedIssue} {
+		steps, err := IssueNativeSteps(ctx, pool, issue, nil, func(string) bool { return false })
+		if err != nil {
+			t.Fatalf("render native steps of %s: %v", issue, err)
+		}
+		for _, step := range steps {
+			renderedEnds[step.ID] = step.EndedAt
+		}
+	}
+	for _, want := range []struct {
+		workflow       *TaskWorkflow
+		attempt, prior string
+		decision       report.TaskDecision
+		started, ended time.Time
+		launchEnd      *time.Time
+		rating         *int
+		reason         *string
+	}{
+		{rated, failed, "", report.TaskFail, minute(1), minute(4), new(minute(4)), nil, nil},
+		{rated, retried, failed, report.TaskPass, minute(6), minute(8), new(minute(8)), nil, nil},
+		{rated, firstRetro, "", report.TaskPass, minute(12), minute(17), new(minute(17)), first.Rating, first.RatingReason},
+		{rated, secondRetro, "", report.TaskPass, minute(19), secondAccepted, new(minute(29)), second.Rating, second.RatingReason},
+		{unrated, unratedRetro, "", report.TaskPass, minute(33), unratedAccepted, nil, nil, nil},
+	} {
+		attempt := want.workflow.Attempt(want.attempt)
+		if attempt == nil || attempt.Previous != want.prior || attempt.Decision != want.decision ||
+			attempt.StartedAt == nil || !attempt.StartedAt.Equal(want.started) ||
+			attempt.Report == nil || !attempt.Report.ForLaunch(want.workflow.Issue, want.attempt, 1, "worker-"+want.attempt) ||
+			attempt.Report.Status != report.Accepted || !reflect.DeepEqual(attempt.Report.Rating, want.rating) ||
+			!reflect.DeepEqual(attempt.Report.RatingReason, want.reason) {
+			t.Fatalf("native fixture lost report or attempt %s of %s: %+v", want.attempt, want.workflow.Issue, attempt)
+		}
+		launch := attempt.LatestLaunch()
+		if launch == nil || (launch.EndedAt == nil) != (want.launchEnd == nil) ||
+			(launch.EndedAt != nil && !launch.EndedAt.Equal(*want.launchEnd)) {
+			t.Fatalf("native fixture recorded launch %+v for attempt %s, want end %v", launch, want.attempt, want.launchEnd)
+		}
+		if end := renderedEnds[want.attempt]; end == nil || !end.Equal(want.ended) {
+			t.Errorf("issue step %s of %s ended at %v, want %s", want.attempt, want.workflow.Issue, end, want.ended)
+		}
+	}
+
+	read, err := ProjectPlans(ctx, pool, project, Window{}, PlansFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read.Total != 2 || read.FinishedTotal != 2 || len(read.Issues) != 2 {
+		t.Fatalf("project lists %d of %d finished issues in %d rows, want two of two", read.Total, read.FinishedTotal, len(read.Issues))
+	}
+	for i, want := range []IssuePlan{
+		{Issue: unratedIssue, Title: "Title of " + unratedIssue, ClosedAt: unratedClosed, Plan: &unratedPlan,
+			StartedAt: new(minute(33)), EndedAt: &unratedAccepted},
+		{Issue: ratedIssue, Title: "Title of " + ratedIssue, ClosedAt: ratedClosed, Plan: &ratedPlan,
+			StartedAt: new(minute(1)), EndedAt: &secondAccepted, FailedSteps: 1, Ratings: []Rating{
+				{Rating: 4, Reason: "The scope matched the evidence.", StepID: firstRetro, EndedAt: new(minute(17))},
+				{Rating: 2, Reason: "The plan missed a dependency.", StepID: secondRetro, EndedAt: &secondAccepted},
+			}},
+	} {
+		got := read.Issues[i]
+		if actual, expected := issuePlanText(got), issuePlanText(want); actual != expected || !reflect.DeepEqual(got.Plan, want.Plan) {
+			t.Errorf("project projection of %s:\n%s\nwant\n%s", want.Issue, actual, expected)
+		}
+	}
+
+	hidden, err := pool.Exec(ctx, `update workflow_tuples set asserted = false
+		where from_kind = $1 and to_kind = $2 and kind = $3 and asserted and from_id in ($4, $5)`,
+		KindPlan, KindIssue, RelationPartOf, ratedPlan.ID, unratedPlan.ID)
+	if err != nil || hidden.RowsAffected() != 2 {
+		t.Fatalf("hide the two plan links: removed %d, err=%v", hidden.RowsAffected(), err)
+	}
+	statements := &storetest.StatementCounter{}
+	filtered, err := ProjectPlans(ctx, storetest.Traced(t, pool, statements, nil), project, Window{},
+		PlansFilter{PlannedOrRated: true, Limit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filtered.Total != 1 || filtered.FinishedTotal != 2 || len(filtered.Issues) != 1 ||
+		filtered.Issues[0].Issue != ratedIssue || filtered.Issues[0].Plan != nil || len(filtered.Issues[0].Ratings) != 2 {
+		t.Errorf("project with neither plan linked: %+v, want only %s kept by its two ratings", filtered, ratedIssue)
+	}
+	if statements.Count() != 1 {
+		t.Errorf("project with native ratings sent %d statements, want one", statements.Count())
 	}
 }
 
