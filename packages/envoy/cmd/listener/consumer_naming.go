@@ -111,6 +111,10 @@ func startingSelectionHealth(ctx context.Context, starting *startingListener) *l
 		return nil
 	}
 	state, err := starting.client.SelectionStore().State(ctx)
+	return selectionStateHealth(state, err)
+}
+
+func selectionStateHealth(state consumernames.StoreState, err error) *listenerwire.Health {
 	body := &listenerwire.Health{
 		Status:        listenerwire.HealthNotReady,
 		Bucket:        consumernames.SessionBucket,

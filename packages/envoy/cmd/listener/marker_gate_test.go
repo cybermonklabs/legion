@@ -56,7 +56,7 @@ func TestAFixedSessionMarkerNeverGatesTheListenersDurable(t *testing.T) {
 			durable := bus.ListenerDurable("marker-gate-" + id.New())
 			var created time.Time
 			if row.held {
-				earlier := listenerDurableConfig(client, durable, bus.StreamSubjects())
+				earlier := listenerDurableConfig(client, durable)
 				earlier.DeliverPolicy, earlier.MaxAckPending = natsgo.DeliverNewPolicy, earlier.MaxAckPending-1
 				info, err := client.JS().AddConsumer(bus.Stream, &earlier, natsgo.Context(ctx))
 				if err != nil {
@@ -70,12 +70,17 @@ func TestAFixedSessionMarkerNeverGatesTheListenersDurable(t *testing.T) {
 			srv.Stop(t)
 			srv.Start(t)
 			awaitClientConnected(t, client, cut, reconnects)
-			bindBoundDurable(t, client, durable, func(msg *natsgo.Msg) { _ = msg.Ack() })
+			sub, err := startListenerSubscription(ctx, client, durable, func(msg *natsgo.Msg) { _ = msg.Ack() }, nil)
+			if err != nil {
+				t.Fatalf("bind the durable while the sessions' marker refuses: %v", err)
+			}
+			t.Cleanup(func() { _ = sub.Unsubscribe() })
+			awaitPushBound(t, client, durable, true, "the fixed durable to be bound")
 			info, err := client.JS().ConsumerInfo(bus.Stream, durable, natsgo.Context(ctx))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if want := listenerDurableConfig(client, durable, bus.StreamSubjects()).MaxAckPending; info.Config.MaxAckPending != want {
+			if want := listenerDurableConfig(client, durable).MaxAckPending; info.Config.MaxAckPending != want {
 				t.Fatalf("the bound durable allows %d unacknowledged messages, want %d", info.Config.MaxAckPending, want)
 			}
 			if row.held && !info.Created.Equal(created) {

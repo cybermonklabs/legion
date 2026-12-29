@@ -94,8 +94,8 @@ func TestAFreshStartWhoseSelectionRefusesSaysSoOnHealthz(t *testing.T) {
 			var body map[string]any
 			_ = json.Unmarshal(recorder.Body.Bytes(), &body)
 			if tc.reason == "" {
-				if recorder.Code != http.StatusOK || body["status"] != "starting" {
-					t.Fatalf("control: /healthz = %d %v; want 200 starting", recorder.Code, body)
+				if recorder.Code != http.StatusServiceUnavailable || body["status"] != "starting" {
+					t.Fatalf("control: /healthz = %d %v; want 503 starting", recorder.Code, body)
 				}
 				return
 			}
