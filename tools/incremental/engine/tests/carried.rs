@@ -213,7 +213,7 @@ fn an_incomplete_record_is_not_one_of_the_last_n() {
 }
 
 #[test]
-fn a_run_during_which_a_carried_question_changed_holds_for_nothing() {
+fn a_carried_question_that_changes_during_the_run_makes_the_next_run() {
     let scratch = Scratch::new();
     scratch.write("a", "1");
     scratch.write("b", "1");
@@ -236,7 +236,7 @@ fn a_run_during_which_a_carried_question_changed_holds_for_nothing() {
     scratch.write("b", "2");
     scratch.drive(&mut plugin);
     let ends = scratch.drive(&mut plugin);
-    assert!(ran_without(&ends["u"], "changed while it ran"), "nobody knows which a its run went with: {ends:?}");
+    assert!(ran_for(&ends["u"], &file("a")), "the record has the answer of before its run: {ends:?}");
     assert_eq!(carried(&shown(&scratch)[0]), [(json!(file("a")), now(&scratch, "a"))]);
     let ends = scratch.drive(&mut plugin);
     assert_eq!(ends["u"], KEPT, "{ends:?}");
@@ -283,8 +283,37 @@ fn a_carried_question_of_the_plugin_decides_with_the_answer_of_today() {
     assert!(ran_for(&ends["u"], &own("decl", "f")), "{ends:?}");
 }
 
+/// A test makes a directory with another name in each run. The question whether the one of the run before is there goes on,
+/// and nobody can tell if it was there for a moment while others were made beside it.
 #[test]
-fn a_run_during_which_a_carried_question_of_the_plugin_changed_holds_for_nothing() {
+fn a_carried_question_that_nobody_can_follow_through_the_run_leaves_the_record_whole() {
+    let scratch = Scratch::new();
+    scratch.write("b", "1");
+    scratch.write("made/x", "");
+    let asks = Cell::new(&["made/one", "b"][..]);
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Units(None) => units(2),
+        _ => yes(asked),
+    };
+    let run = |name: &str| {
+        if asks.get().len() == 1 {
+            scratch.write("made/two", "");
+            std::fs::remove_file(scratch.path("made/two")).unwrap();
+        }
+        done(name, asks.get().iter().map(|path| Asked::Alone(file(path))).collect())
+    };
+    let mut plugin = Closures::new(Vec::new(), answer, run);
+    scratch.drive(&mut plugin);
+    asks.set(&["b"]);
+    scratch.write("b", "2");
+    assert!(ran_for(&scratch.drive(&mut plugin)["u"], &file("b")));
+    assert_eq!(carried(&shown(&scratch)[0]), [(json!(file("made/one")), now(&scratch, "made/one"))]);
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!(ends["u"], KEPT, "{ends:?}");
+}
+
+#[test]
+fn a_carried_question_of_the_plugin_that_changes_during_the_run_makes_the_next_run() {
     let scratch = Scratch::new();
     scratch.write("f", "1");
     scratch.write("g", "1");
@@ -296,7 +325,7 @@ fn a_run_during_which_a_carried_question_of_the_plugin_changed_holds_for_nothing
     scratch.write("g", "2");
     scratch.drive(&mut plugin);
     let ends = scratch.drive(&mut plugin);
-    assert!(ran_without(&ends["u"], "changed while it ran"), "{ends:?}");
+    assert!(ran_for(&ends["u"], &Question::Own("decl".to_owned(), "f".to_owned())), "{ends:?}");
     let ends = scratch.drive(&mut plugin);
     assert_eq!(ends["u"], KEPT, "{ends:?}");
 }
