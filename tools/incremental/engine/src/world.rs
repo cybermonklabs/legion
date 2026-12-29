@@ -878,16 +878,14 @@ impl World {
             parts.into_iter().flat_map(|part| part.join().unwrap_or_else(|_| vec!["a path".into()])).collect()
         });
         let another = others.into_iter().chain(std::mem::take(&mut all.other)).find(|path| !is_known(path));
-        // What a directory holds is no part of a look at it. An answer from before another output was foreseen to be put back,
-        // which it is about, can not be compared any more, and counts as another one.
+        // What a directory holds is no part of a look at it. An answer from before an output in it was foreseen to be put back
+        // is another one now, although nothing changed: that costs time, and nothing is overlooked.
         let another = another.or_else(|| {
-            let count = self.foreseen.borrow().count;
             let answers = all.answers.iter().chain(kept.iter().flat_map(|looks| &looks.answers));
             let answers = answers.filter(|(question, _)| is_of_entries(question));
             let paths = answers.filter_map(|(question, then)| Some((question, then, self.place(path_of(question)?))));
-            let mut others = paths.filter(|(_, _, path)| !is_known(path)).filter(|(question, (then, of), _)| {
-                *of != count && self.is_about_foreseen(question, *of) || self.answer(question) != *then
-            });
+            let paths = paths.filter(|(_, _, path)| !is_known(path));
+            let mut others = paths.filter(|(question, (then, _), _)| self.answer(question) != *then);
             others.next().map(|(_, _, path)| path)
         });
         if another.is_none() {
@@ -1216,13 +1214,11 @@ impl World {
             self.answered_again.set(self.answered_again.get() + 1);
             return kept;
         }
-        // These read what is there without a look that is kept, and may be asked while none is.
-        if self.all.borrow().is_some() {
-            match question {
-                Question::Link(path) => drop(self.there(&self.place(path), false)),
-                Question::May(path, _) => drop(self.there(&self.place(path), true)),
-                _ => {}
-            }
+        // The answer to this one is found without a look that is kept.
+        if self.all.borrow().is_some()
+            && let Question::Link(path) = question
+        {
+            drop(self.there(&self.place(path), false));
         }
         let found = self.answer_now(question);
         if let Some(looks) = &mut *self.looks.borrow_mut() {
@@ -2399,14 +2395,18 @@ mod tests {
                 assert_eq!(world.found_another(true, |_| false), None, "{what}: it was told, and all begins anew");
             }
         }
-        // It was another one in between, and somebody asked then.
+        // It was another one in between, when somebody asked too, and is now what it was at first.
         for is_kept in [true, false] {
-            for question in [file("a"), Question::Tree(".".to_owned())] {
+            for question in [file("passing"), Question::Tree("dir".to_owned())] {
                 let world = World::new(&root);
                 world.keep_all();
-                for text in ["1", "2"] {
-                    fs::write(root.join("a"), text).unwrap();
-                    std::thread::sleep(2 * TICK);
+                let (passing, inner) = (root.join("passing"), root.join("dir/deep/file"));
+                fs::write(&inner, "1").unwrap();
+                for turn in 0..2 {
+                    if turn == 1 {
+                        fs::write(&passing, "2").unwrap();
+                        fs::write(&inner, "2").unwrap();
+                    }
                     if is_kept {
                         world.share_looks();
                         world.begin_looks(Moment::now(SystemTime::now()));
@@ -2414,6 +2414,8 @@ mod tests {
                     world.answer(&question);
                     world.moved();
                 }
+                fs::remove_file(&passing).unwrap();
+                fs::write(&inner, "1").unwrap();
                 assert!(world.found_another(false, |_| false).is_some(), "{question:?}, looks kept: {is_kept}");
             }
         }
@@ -2428,7 +2430,7 @@ mod tests {
             assert_eq!(world.found_another(false, |_| false), None, "{question:?}");
             assert!(world.found_another(true, |_| false).is_some(), "{question:?}");
         }
-        // An answer from before an output was foreseen that it is about says nothing any more, and each other one still does.
+        // An answer about a directory into which an output is put back next is another one by then, and no other one is.
         for (question, is_other) in [(dir, true), (Question::Dir("beside".to_owned()), false)] {
             fs::create_dir_all(root.join("beside")).unwrap();
             std::thread::sleep(2 * TICK);

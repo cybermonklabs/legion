@@ -65,8 +65,9 @@ fn project() -> Scratch {
     scratch
 }
 
-/// The runs of `reader`, and of `writer`, which renames files to where `reader` read once its source says "two", and says
-/// nothing of it, as compile-time code of a language can. `is_hidden` gives the new file the time of the old one.
+/// The runs of `reader`, and of `writer`, which waits for it: so `reader` is decided before, whatever the order of the rest.
+/// `writer` renames files to where `reader` read once its source says "two", and says nothing of it, as compile-time code of a
+/// language can. `is_hidden` gives the new file the time of the old one.
 fn writes_unsaid(scratch: &Scratch, unit: &str, question: &Question, is_hidden: bool) -> Ran {
     if unit != "writer" {
         return asks(scratch, unit, question);
@@ -91,7 +92,8 @@ fn whoever_read_what_a_later_unit_wrote_unsaid_is_decided_again_in_that_run() {
         for (keeps_layers, is_hidden) in [(true, false), (true, true), (false, false), (false, true)] {
             let scratch = project();
             let run = |unit: &str| writes_unsaid(&scratch, unit, &question, is_hidden);
-            let mut plugin = Closures::new(vec![unit("reader"), unit("writer")], |_, asked| yes(asked), run);
+            let units = vec![unit("reader"), needs("writer", &["reader"])];
+            let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
             looks_back(&scratch, &mut plugin);
             if keeps_layers {
                 later();
@@ -157,7 +159,8 @@ fn a_host_that_does_not_ask_for_it_has_the_next_run_decide() {
         for (keeps_layers, is_hidden) in [(true, false), (true, true), (false, false), (false, true)] {
             let scratch = project();
             let run = |unit: &str| writes_unsaid(&scratch, unit, &question, is_hidden);
-            let mut plugin = Closures::new(vec![unit("reader"), unit("writer")], |_, asked| yes(asked), run);
+            let units = vec![unit("reader"), needs("writer", &["reader"])];
+            let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
             scratch.drive(&mut plugin);
             if keeps_layers {
                 later();
@@ -173,6 +176,30 @@ fn a_host_that_does_not_ask_for_it_has_the_next_run_decide() {
             assert_eq!(scratch.read("out/reader"), format!("{now:?}"), "{what}");
         }
     }
+}
+
+/// The output of a unit that was kept is no known write of the one that ran: who writes over it is found, and it comes back.
+#[test]
+fn an_output_that_another_unit_wrote_over_comes_back_in_that_run() {
+    let scratch = Scratch::new();
+    ["a.src", "b.src"].iter().for_each(|name| scratch.write(name, "0"));
+    let run = |name: &str| {
+        let ran = asks(&scratch, name, &file(&format!("{name}.src")));
+        if name == "b" && scratch.read("b.src") == "1" {
+            scratch.write("out/a", "over it");
+        }
+        ran
+    };
+    let units = vec![unit("a"), needs("b", &["a"])];
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
+    looks_back(&scratch, &mut plugin);
+    let made = scratch.read("out/a");
+    scratch.write("b.src", "1");
+    later();
+    let ends = looks_back(&scratch, &mut plugin);
+    assert_eq!(scratch.read("out/a"), made, "{ends:?}");
+    let ends = looks_back(&scratch, &mut plugin);
+    assert!(ends.values().all(|end| *end == KEPT), "{ends:?}");
 }
 
 /// Two units that each write what the other has read, and say nothing of it: each run ends, after one more round at most, and
