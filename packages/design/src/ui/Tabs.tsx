@@ -135,7 +135,8 @@ export function Tab({ className, id, onClick, onFocus, onKeyDown, value, ...prop
       id={tabId}
       onClick={(event) => {
         onClick?.(event);
-        if (!active) select(value);
+        const refused = event.currentTarget.getAttribute("aria-disabled") === "true";
+        if (!active && !refused && !event.defaultPrevented) select(value);
       }}
       onFocus={(event) => {
         onFocus?.(event);

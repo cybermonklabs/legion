@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { act, createEvent, fireEvent, render, screen } from "@testing-library/react";
+import type { MouseEvent } from "react";
 import { Tab, TabList, TabPanel, Tabs } from "./index";
 
 const tab = (name: string) => screen.getByRole("tab", { name });
@@ -101,6 +102,30 @@ test("Space presses a tab once, when the key goes down, however long it is held"
   fireEvent.keyUp(tab("Overview"), { key: " " });
   expect(presses).toBe(1);
 });
+
+for (const [refused, props] of [
+  ["whose press the caller prevents", { onClick: (event: MouseEvent) => event.preventDefault() }],
+  ["with aria-disabled", { "aria-disabled": true }],
+] as const) {
+  test(`a tab ${refused} is not selected by a press or by Space, and nobody is told`, () => {
+    const told: string[] = [];
+    render(
+      <Tabs defaultValue="overview" onValueChange={(value) => told.push(value)}>
+        <TabList aria-label="Sections">
+          <Tab value="overview">Overview</Tab>
+          <Tab {...props} value="notes">
+            Notes
+          </Tab>
+        </TabList>
+      </Tabs>
+    );
+    const names = () => selected().map((each) => each.textContent);
+    fireEvent.click(tab("Notes"));
+    expect([names(), told]).toEqual([["Overview"], []]);
+    fireEvent.keyDown(tab("Notes"), { key: " " });
+    expect([names(), told]).toEqual([["Overview"], []]);
+  });
+}
 
 test("a caller that holds the value hears of each other tab that is pressed, and the selection stays its own", () => {
   const heard: string[] = [];

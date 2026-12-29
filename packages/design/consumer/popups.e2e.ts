@@ -388,6 +388,27 @@ for (const width of [1440, 390]) {
       await page.keyboard.down("Space");
       await page.keyboard.up("Space");
       await expect(overview, "a held Space is one press").toHaveAttribute("data-presses", "|");
+
+      const stays = async (refused: string) => {
+        for (const [how, press] of [
+          ["a press", () => notes.click({ force: true })],
+          ["Enter", () => notes.press("Enter")],
+          ["Space", () => notes.press("Space")],
+        ] as const) {
+          await overview.click();
+          await press();
+          await expect
+            .soft(overview, `${how} on a tab ${refused}`)
+            .toHaveAttribute("aria-selected", "true");
+        }
+      };
+      await notes.evaluate((button) => button.setAttribute("aria-disabled", "true"));
+      await stays("with aria-disabled");
+      await notes.evaluate((button) => {
+        button.removeAttribute("aria-disabled");
+        button.addEventListener("click", (event) => event.preventDefault());
+      });
+      await stays("whose press is prevented");
     });
 
     test("an open typeable combobox leaves outside controls exposed and tabbable", async ({
