@@ -444,6 +444,8 @@ const issue: IssueDetails = {
   title: "Pin the issue from its header",
 };
 
+const closedIssue: IssueDetails = { ...issue, closed_at: issue.updated_at, status: "done" };
+
 const unpinnedState = stateForIssue(undefined, issue.key);
 
 const unpinned: UserState = { [issue.key]: unpinnedState };
@@ -502,6 +504,7 @@ function renderHeader(client: QueryClient, ui: ReactNode, initialSubscribers: Su
     putIssueState,
     q: within(view.container),
     reads,
+    rerender: view.rerender,
     unmount: () => {
       view.unmount();
       getMyState.mockRestore();
@@ -908,7 +911,7 @@ test("a choice of the parent-status question hands the focus on once its write l
     await view.user.keyboard("{Enter}");
     const dialog = within(await view.q.findByRole("dialog", { name: "Move CORE-1 to Done?" }));
     const choice = dialog.getByRole("button", { name: "Move them with it" });
-    await waitFor(() => expect(choice).toBeEnabled());
+    await waitFor(() => expect(choice).not.toHaveAttribute("aria-disabled"));
     act(() => choice.focus());
     await view.user.keyboard("{Enter}");
     await waitFor(() => expect(choice).toHaveTextContent("Saving…"));
@@ -978,7 +981,7 @@ test("a choice of the parent-status question that lands with no answer hands the
     await view.user.keyboard("{Enter}");
     const dialog = within(await view.q.findByRole("dialog", { name: "Move CORE-1 to Done?" }));
     const choice = dialog.getByRole("button", { name: "Move them with it" });
-    await waitFor(() => expect(choice).toBeEnabled());
+    await waitFor(() => expect(choice).not.toHaveAttribute("aria-disabled"));
     act(() => choice.focus());
     await view.user.keyboard("{Enter}");
     await waitFor(() => expect(choice).toHaveTextContent("Saving…"));
@@ -1270,6 +1273,136 @@ test.each([
   } finally {
     stopFocusFixup();
     await view.finish();
+  }
+});
+
+const routeRule = "A message route must be role:[a-z0-9-]+ or session:[0-9a-f-]{16,}.";
+const closedReason = {
+  parent: "This issue is closed. Reopen it to change the parent.",
+  route: "This issue is closed. Reopen it to change the message route.",
+};
+
+function expectRefused(button: HTMLElement, reason: string): void {
+  expect(button).toHaveAttribute("aria-disabled", "true");
+  expect(button).toHaveAccessibleDescription(reason);
+  expect(button).toHaveAttribute("title", reason);
+}
+
+test("Save route is held while the rule refuses the route, says why, and saves it by no press and no Enter in the box", async () => {
+  const view = renderHeldPatch();
+  try {
+    await openIssueDetails(view.user);
+    await view.user.click(view.q.getByRole("button", { name: "Messages default to no route" }));
+    const box = view.q.getByRole("textbox", { name: "Message route" });
+    const save = view.q.getByRole("button", { name: "Save route" });
+    expect(save).not.toHaveAttribute("aria-disabled");
+    await view.user.type(box, "nobody{Enter}");
+    expectRefused(save, routeRule);
+    await view.user.click(save);
+    expect(document.activeElement === save).toBe(true);
+    await view.user.keyboard("{Enter}");
+    expect(box).toBeInTheDocument();
+    expect(view.patch).not.toHaveBeenCalled();
+
+    await view.user.clear(box);
+    await view.user.type(box, "role:a");
+    expect(save).not.toHaveAttribute("aria-disabled");
+    expect(save).not.toHaveAttribute("title");
+  } finally {
+    await view.finish();
+  }
+});
+
+test.each([
+  ["Save route", "Messages default to no route", "Message route", "role:a", closedReason.route],
+  ["Save parent", "None, set parent issue", "Parent", "CORE-2", closedReason.parent],
+])(
+  "%s is held once the issue closes under its editor, and says why",
+  async (name, opener, field, value, reason) => {
+    const view = renderHeldPatch();
+    try {
+      await openIssueDetails(view.user);
+      await view.user.click(view.q.getByRole("button", { name: opener }));
+      await view.user.type(view.q.getByRole("textbox", { name: field }), value);
+      const save = view.q.getByRole("button", { name });
+      expect(save).not.toHaveAttribute("aria-disabled");
+      view.rerender(<Header shown={closedIssue} state={unpinnedState} />);
+      expectRefused(save, reason);
+      await view.user.click(save);
+      expect(save).toBeInTheDocument();
+      expect(view.patch).not.toHaveBeenCalled();
+    } finally {
+      await view.finish();
+    }
+  }
+);
+
+test.each([
+  ["Save route", "Messages default to no route", "Message route", "role:a", /^Messages default to/],
+  ["Save parent", "None, set parent issue", "Parent", "CORE-2", /parent issue$/],
+])(
+  "%s is busy and held in an editor opened again while its write runs",
+  async (name, opener, field, value, again) => {
+    const view = renderHeldPatch();
+    try {
+      await openIssueDetails(view.user);
+      await view.user.click(view.q.getByRole("button", { name: opener }));
+      await view.user.type(view.q.getByRole("textbox", { name: field }), `${value}{Enter}`);
+      await waitFor(() => expect(view.patch).toHaveBeenCalledTimes(1));
+      await view.user.click(
+        within(view.q.getByTestId("issue-details")).getByRole("button", { name: again })
+      );
+      const save = view.q.getByRole("button", { name });
+      expect(save).toHaveAttribute("aria-disabled", "true");
+      expect(save).toHaveAttribute("aria-busy", "true");
+      await view.user.click(save);
+      expect(save).toBeInTheDocument();
+      await view.user.type(view.q.getByRole("textbox", { name: field }), "1{Enter}");
+      expect(save).toBeInTheDocument();
+      expect(view.patch).toHaveBeenCalledTimes(1);
+    } finally {
+      await view.finish();
+    }
+  }
+);
+
+test.each([
+  ["None, set parent issue", null],
+  ["Edit parent issue", "CORE-7"],
+])(
+  "%s on a closed issue takes the focus, says why it is held and opens no editor",
+  async (name, parent) => {
+    const view = renderHeldPatch({ ...closedIssue, parent });
+    try {
+      await openIssueDetails(view.user);
+      const opener = view.q.getByRole("button", { name });
+      expectRefused(opener, closedReason.parent);
+      act(() => opener.focus());
+      expect(document.activeElement === opener).toBe(true);
+      await view.user.keyboard("{Enter}");
+      await view.user.click(opener);
+      expect(view.q.queryByRole("textbox", { name: "Parent" })).toBeNull();
+    } finally {
+      await view.finish();
+    }
+  }
+);
+
+test.each([
+  [639, "Close"],
+  [640, "Close issue"],
+])("at %d px wide, Close issue draws the words %s", async (width, words) => {
+  const { happyDOM } = window as unknown as {
+    happyDOM: { setViewport(size: { width: number }): void };
+  };
+  const was = window.innerWidth;
+  happyDOM.setViewport({ width });
+  const view = renderHeldPatch();
+  try {
+    expect(view.q.getByRole("button", { name: "Close issue" }).textContent).toBe(words);
+  } finally {
+    await view.finish();
+    happyDOM.setViewport({ width: was });
   }
 });
 

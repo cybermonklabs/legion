@@ -55,6 +55,7 @@ export const CONTROL_ROWS = [
   "held",
   "icons",
   "icons-more",
+  "icons-solid",
   "choices",
   "radios",
   "disclosure",

@@ -643,6 +643,7 @@ filegroup(
         "e2e/fake-envoy-publish.ts",
         "e2e/fake-github.ts",
         "e2e/fake-github-helpers.ts",
+        "e2e/fake-github-ids.ts",
         "e2e/fake-github-oauth.ts",
         "e2e/fake-listener-account-token",
         "e2e/fake-model.ts",
@@ -2202,6 +2203,15 @@ filegroup(
     srcs = [
         "e2e/package.json",
         "e2e/pg-url.ts",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
+    name = "fake_github_ids",
+    srcs = [
+        "e2e/fake-github-ids.ts",
+        "e2e/package.json",
     ],
     visibility = ["//scripts:__pkg__"],
 )
