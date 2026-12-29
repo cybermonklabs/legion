@@ -2,8 +2,6 @@ package api
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -118,7 +116,7 @@ func goingMadeDocument(ctx context.Context, created bool, kind string, target ar
 		return nil, errGoingMutation
 	}
 	return func(ctx context.Context, tx pgx.Tx, artifact model.Artifact, markdown string) error {
-		after := map[string]json.RawMessage{"text": goingValue(goingDocumentText(markdown)), "name": goingValue(artifact.Name)}
+		after := map[string]json.RawMessage{"name": goingValue(artifact.Name)}
 		if project {
 			after["project"] = goingValue(owner)
 		}
@@ -128,11 +126,6 @@ func goingMadeDocument(ctx context.Context, created bool, kind string, target ar
 		return m.keep(ctx, tx, &goingplan.Effect{Kind: "document", Item: owner, Artifact: artifact.ID, Fields: []string{"document"}, After: after},
 			http.StatusCreated)
 	}, nil
-}
-
-func goingDocumentText(markdown string) string {
-	sum := sha256.Sum256([]byte(markdown))
-	return hex.EncodeToString(sum[:])
 }
 
 func goingProjectAfter(project string) map[string]json.RawMessage {
@@ -174,7 +167,7 @@ func (s *server) prepareGoingDocumentUndo(ctx context.Context, reader *planBacke
 	if effect.Artifact == "" || len(effect.Fields) != 1 || effect.Fields[0] != "document" {
 		return goingplan.Call{}, nil, errGoingMutation
 	}
-	m := &goingRouteMutation{item: effect.Item, fields: effect.Fields, deletes: effect.Artifact, madeDocument: effect}
+	m := &goingRouteMutation{item: effect.Item, fields: effect.Fields, madeDocument: effect}
 	artifact, err := loadArtifactRowByID(ctx, reader.q, effect.Artifact)
 	var missing *apiError
 	switch {
@@ -190,22 +183,6 @@ func (s *server) prepareGoingDocumentUndo(ctx context.Context, reader *planBacke
 		line.Fields = append(line.Fields, goingplan.UndoField{Field: "document", Message: goingDocumentOfProject})
 		return goingplan.Call{}, m, nil
 	}
-	var written string
-	if err := json.Unmarshal(effect.After["text"], &written); err != nil || written == "" {
-		return goingplan.Call{}, nil, errGoingMutation
-	}
-	if err := reader.q.QueryRow(ctx, `select coalesce((select doc_update_version from artifact_versions
-		where artifact_id = $1 order by number desc limit 1), 0)`, artifact.ID).Scan(&m.madeSettled); err != nil {
-		return goingplan.Call{}, nil, err
-	}
-	markdown, _, err := s.deps.Docs.TextWithToken(ctx, artifact.ID)
-	if err != nil {
-		return goingplan.Call{}, nil, err
-	}
-	if goingDocumentText(markdown) != written {
-		line.Fields = append(line.Fields, goingplan.UndoField{Field: "document", Message: goingDocumentChanged})
-		return goingplan.Call{}, m, nil
-	}
 	m.keptRejection = func(reason string) { line.Fields = []goingplan.UndoField{{Field: "document", Message: reason}} }
 	line.Fields = append(line.Fields, undoneGoingField("document"))
 	return goingplan.Call{Method: http.MethodDelete, Path: "/api/v2/artifacts/" + url.PathEscape(effect.Artifact)}, m, nil
@@ -213,7 +190,7 @@ func (s *server) prepareGoingDocumentUndo(ctx context.Context, reader *planBacke
 
 func (s *server) goingDocumentRemoval(ctx context.Context, tx pgx.Tx, m *goingRouteMutation, artifact model.Artifact, open bool) (string, error) {
 	effect := m.madeDocument
-	if effect == nil || m.deletes != artifact.ID || effect.Artifact != artifact.ID || artifact.IssueKey == nil || *artifact.IssueKey != effect.Item ||
+	if effect == nil || effect.Artifact != artifact.ID || artifact.IssueKey == nil || *artifact.IssueKey != effect.Item ||
 		artifact.Kind != "doc" || artifact.Role != "" || artifact.Primary || artifact.SessionID != nil {
 		return "", errGoingMutation
 	}
@@ -234,10 +211,10 @@ func (s *server) goingDocumentRemoval(ctx context.Context, tx pgx.Tx, m *goingRo
 	case artifact.Name != name:
 		return goingDocumentRenamed, nil
 	}
-	return s.goingDocumentUntouched(ctx, tx, artifact, m.madeSettled)
+	return s.goingDocumentUntouched(ctx, tx, artifact)
 }
 
-func (s *server) goingDocumentUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact, read int64) (string, error) {
+func (s *server) goingDocumentUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact) (string, error) {
 	var versions int
 	var settled int64
 	if err := tx.QueryRow(ctx, `
@@ -248,7 +225,7 @@ func (s *server) goingDocumentUntouched(ctx context.Context, tx pgx.Tx, artifact
 	`, artifact.ID).Scan(&versions, &settled); err != nil {
 		return "", fmt.Errorf("read the versions of %s: %w", artifact.ID, err)
 	}
-	if versions != 1 || settled != read {
+	if versions != 1 {
 		return goingDocumentChanged, nil
 	}
 	var comment, ask, reviewed bool
@@ -289,7 +266,7 @@ func (s *server) goingDocumentUntouched(ctx context.Context, tx pgx.Tx, artifact
 
 func (s *server) keepGoingDocument(w http.ResponseWriter, r *http.Request, tx pgx.Tx, m *goingRouteMutation, artifact model.Artifact, open bool) bool {
 	ctx := r.Context()
-	if m.madeDocument == nil || m.deletes != artifact.ID {
+	if m.madeDocument == nil {
 		s.writeHandlerError(w, r, errGoingMutation)
 		return true
 	}
