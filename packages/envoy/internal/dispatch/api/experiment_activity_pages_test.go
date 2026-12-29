@@ -50,6 +50,8 @@ type experimentSent struct {
 	params    url.Values
 	status    int
 	exception string
+	queryID   string
+	summary   string
 	detail    string
 }
 
@@ -140,6 +142,8 @@ func (p *experimentStoreProxy) serve(w http.ResponseWriter, r *http.Request) {
 		p.mu.Lock()
 		p.sent[index].status = status
 		p.sent[index].exception = w.Header().Get("X-ClickHouse-Exception-Code")
+		p.sent[index].queryID = w.Header().Get("X-ClickHouse-Query-Id")
+		p.sent[index].summary = w.Header().Get("X-ClickHouse-Summary")
 		p.sent[index].detail = detail
 		p.mu.Unlock()
 	}
@@ -803,6 +807,20 @@ func experimentNamesKey(params url.Values, key string) bool {
 	return strings.Contains(params.Get("param_issues"), "'"+key+"'")
 }
 
+func experimentResponseReadBytes(t *testing.T, read experimentSent) uint64 {
+	t.Helper()
+	var summary struct {
+		ReadBytes json.Number `json:"read_bytes"`
+	}
+	err := json.Unmarshal([]byte(read.summary), &summary)
+	n, parseErr := strconv.ParseUint(string(summary.ReadBytes), 10, 64)
+	if read.status != http.StatusOK || read.queryID == "" || err != nil || parseErr != nil || n == 0 {
+		t.Fatalf("UNKNOWN: %s query %q returned HTTP %d and summary %q without a current nonzero byte count",
+			experimentStatementKind(read), read.queryID, read.status, read.summary)
+	}
+	return n
+}
+
 //nolint:paralleltest // it starts the event store (telemetrytest.Start), which on the servers the environment names drops the store another test of them holds, and otherwise starts a ClickHouse.
 func TestAnExperimentPageTheStoreRefusesSplitsInTwo(t *testing.T) {
 	rig := newExperimentRig(t, "SBX", "BLK")
@@ -820,23 +838,93 @@ func TestAnExperimentPageTheStoreRefusesSplitsInTwo(t *testing.T) {
 			usd: new(0.25), calls: 2,
 		}),
 	}
-	experimenttest.WriteSessions(t, rig.events, fill)
-	control, _ := experimentRead(t, rig.handler, "alice", "BLK", bulk, query)
-	requireConfigured(t, "control", control.Telemetry)
-	if experimentN(control.Total.Sessions) != int64(fill.Count) || experimentN(control.Total.Hours) != int64(fill.Count*fill.Hours) || control.Pages.Read != 1 {
-		t.Fatalf("UNKNOWN: control reads %d sessions and %d hours over %d pages, want the fixture's %d and %d over one",
-			experimentN(control.Total.Sessions), experimentN(control.Total.Hours), control.Pages.Read, fill.Count, fill.Count*fill.Hours)
-	}
-	bytes := experimenttest.LastReadBytes(t, rig.events, telemetrytest.DispatchReader, experimenttest.HoursView)
-	limited := telemetry.NewReader(telemetry.Config{URL: rig.proxy.server.URL, Read: experimenttest.LimitedReader(t, rig.events, bytes*3/4)})
-	within, _, _ := newTestServer(t, testServerOptions{store: rig.database, telemetry: limited})
-	split, _ := experimentRead(t, within, "alice", "BLK", bulk, query)
-	requireConfigured(t, "the read within three quarters of the page's bytes", split.Telemetry)
-	if split.Pages.Read < 2 {
-		t.Errorf("pages = %+v, want the page the store refused split, as a reader within %d of its %d bytes must", split.Pages, bytes*3/4, bytes)
-	}
-	if got, want := numbers(split), numbers(control); got != want {
-		t.Errorf("the split read answers\n%s\nwant one read of the page by the role's own login\n%s", got, want)
+	control := func() experimentActivityRead {
+		admin := rig.events.Client(telemetrytest.Admin)
+		for _, table := range []string{experimenttest.TiesTable, experimenttest.HoursTable} {
+			if err := admin.Exec(t.Context(), "SYSTEM STOP MERGES "+table); err != nil {
+				t.Fatalf("stop merges on %s: %v", table, err)
+			}
+			defer func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				if err := admin.Exec(ctx, "SYSTEM START MERGES "+table); err != nil {
+					t.Errorf("restart merges on %s: %v", table, err)
+				}
+			}()
+		}
+		experimenttest.WriteSessions(t, rig.events, fill)
+		beforeControl := len(rig.proxy.statements())
+		control, _ := experimentRead(t, rig.handler, "alice", "BLK", bulk, query)
+		requireConfigured(t, "control", control.Telemetry)
+		if experimentN(control.Total.Sessions) != int64(fill.Count) || experimentN(control.Total.Hours) != int64(fill.Count*fill.Hours) || control.Pages.Read != 1 {
+			t.Fatalf("UNKNOWN: control reads %d sessions and %d hours over %d pages, want the fixture's %d and %d over one",
+				experimentN(control.Total.Sessions), experimentN(control.Total.Hours), control.Pages.Read, fill.Count, fill.Count*fill.Hours)
+		}
+		controlReads := checkExperimentPageStatements(t, rig.proxy.statements()[beforeControl:], "", "", "rank", "ties", "hours")
+		if len(controlReads) != 3 {
+			t.Fatalf("UNKNOWN: expected three unrestricted Store statements, saw %d", len(controlReads))
+		}
+		rankBytes := experimentResponseReadBytes(t, controlReads[0])
+		tieBytes := experimentResponseReadBytes(t, controlReads[1])
+		hourBytes := experimentResponseReadBytes(t, controlReads[2])
+		middle := fill.ID(fill.Count / 2)
+		scope := telemetry.Scope{Project: "BLK", Visible: []string{"BLK", "SBX"}}
+		largestReadBytes := max(rankBytes, tieBytes)
+		for _, page := range []telemetry.ExperimentPage{{EndID: middle}, {FirstID: middle}} {
+			before := len(rig.proxy.statements())
+			rows, err := rig.deps.Telemetry.ExperimentSessionSums(t.Context(), scope, []string{bulkKey},
+				experimentDay, experimentDay.Add(24*time.Hour), page, "")
+			if err != nil || len(rows) != fill.Count/2 {
+				t.Fatalf("UNKNOWN: unrestricted half [%q, %q) returned %d sessions (%v), want %d",
+					page.FirstID, page.EndID, len(rows), err, fill.Count/2)
+			}
+			reads := checkExperimentPageStatements(t, rig.proxy.statements()[before:], page.FirstID, page.EndID, "hours")
+			if len(reads) != 1 {
+				t.Fatalf("UNKNOWN: expected one hours read for [%q, %q), saw %d", page.FirstID, page.EndID, len(reads))
+			}
+			n := experimentResponseReadBytes(t, reads[0])
+			t.Logf("unrestricted hours [%q, %q) read %d bytes in %s", page.FirstID, page.EndID, n, reads[0].queryID)
+			largestReadBytes = max(largestReadBytes, n)
+		}
+		if hourBytes <= largestReadBytes || hourBytes-largestReadBytes == 1 {
+			t.Fatalf("UNKNOWN: no cap strictly between whole hours (%d bytes) and the largest discovery or half read (%d bytes)", hourBytes, largestReadBytes)
+		}
+		limit := largestReadBytes + (hourBytes-largestReadBytes)/2
+		limited := telemetry.NewReader(telemetry.Config{URL: rig.proxy.server.URL, Read: experimenttest.LimitedReader(t, rig.events, limit)})
+		within, _, _ := newTestServer(t, testServerOptions{store: rig.database, telemetry: limited})
+		beforeLimited := len(rig.proxy.statements())
+		split, _ := experimentRead(t, within, "alice", "BLK", bulk, query)
+		requireConfigured(t, "the read with a cap between the whole and its halves", split.Telemetry)
+		limitedReads := rig.proxy.statements()[beforeLimited:]
+		whole := checkExperimentPageStatements(t, limitedReads, "", "", "rank", "ties", "hours", "midpoint")
+		if len(whole) != 4 || whole[0].status != http.StatusOK || whole[1].status != http.StatusOK ||
+			whole[2].status != http.StatusInternalServerError || whole[2].exception != "307" || whole[2].queryID == "" ||
+			whole[3].status != http.StatusOK || whole[3].queryID == "" {
+			t.Fatalf("want successful discovery and ties, a native hours 307, and a successful midpoint, got %+v", whole)
+		}
+		lower := checkExperimentPageStatements(t, limitedReads, "", middle, "ties", "hours")
+		upper := checkExperimentPageStatements(t, limitedReads, middle, "", "ties", "hours")
+		if len(lower) != 2 || len(upper) != 2 || lower[0].status != http.StatusOK || upper[0].status != http.StatusOK {
+			t.Fatalf("want successful ties and hours on both halves at %q, got lower %+v, upper %+v", middle, lower, upper)
+		}
+		lowerBytes, upperBytes := experimentResponseReadBytes(t, lower[1]), experimentResponseReadBytes(t, upper[1])
+		t.Logf("hours %s read %d bytes, limit %d refused it in %s, and midpoint %s split it into lower %s (%d bytes) and upper %s (%d bytes)",
+			controlReads[2].queryID, hourBytes, limit, whole[2].queryID, whole[3].queryID,
+			lower[1].queryID, lowerBytes, upper[1].queryID, upperBytes)
+		if split.Pages.Read != 2 || lowerBytes > limit || upperBytes > limit {
+			t.Errorf("pages = %+v, lower bytes = %d, upper bytes = %d, want two halves within %d bytes",
+				split.Pages, lowerBytes, upperBytes, limit)
+		}
+		if !slices.Equal(split.Pages.SessionIDs, []string{"", middle}) {
+			t.Errorf("split page boundaries = %v, want the original start and %q", split.Pages.SessionIDs, middle)
+		}
+		if got, want := numbers(split), numbers(control); got != want {
+			t.Errorf("the split read answers\n%s\nwant one read of the page by the role's own login\n%s", got, want)
+		}
+		return control
+	}()
+	if t.Failed() {
+		return
 	}
 
 	const pieces = 8

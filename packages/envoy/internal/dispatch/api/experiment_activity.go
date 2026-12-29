@@ -786,8 +786,9 @@ type experimentSplit struct {
 	unpriced                            uint64
 	published                           time.Time
 	calledBefore                        bool
-	firstHour, lastHour                 time.Time
+	firstHour                           time.Time
 	hoursIncomplete, durationsImprecise bool
+	toolPresenceImprecise               bool
 	measurementError                    experimentMeasurementError
 }
 
@@ -797,9 +798,6 @@ func (split *experimentSplit) addSum(sum telemetry.ExperimentSessionSum) {
 	split.unmeasured += sum.Unmeasured
 	if split.firstHour.IsZero() || sum.FirstHour.Before(split.firstHour) {
 		split.firstHour = sum.FirstHour
-	}
-	if sum.LastHour.After(split.lastHour) {
-		split.lastHour = sum.LastHour
 	}
 	split.openMS += sum.OpenMS
 	for _, state := range sum.States {
@@ -885,7 +883,7 @@ func (group *experimentGroup) add(session *experimentSplit) {
 	if toolsOnly {
 		group.priorCallsError = cmp.Or(group.priorCallsError, session.measurementError.callsBefore)
 	}
-	group.costImprecise = group.costImprecise || (session.durationsImprecise && session.modelCalls == 0 && !session.calledBefore)
+	group.costImprecise = group.costImprecise || (session.toolPresenceImprecise && session.modelCalls == 0 && !session.calledBefore)
 	hasMetrics := session.hours > session.edgeHours
 	switch {
 	case session.hours == 0:
@@ -1016,7 +1014,7 @@ func experimentUSDOf(group *experimentGroup) (*float64, *string) {
 	if group.split.measurementError.hours != nil {
 		return nil, group.split.measurementError.hours
 	}
-	if group.split.hoursIncomplete || group.costImprecise {
+	if group.costImprecise {
 		return nil, new(experimentSourcePrecision)
 	}
 	if group.priorCallsError != nil {
@@ -1049,8 +1047,6 @@ func experimentCallsOf(group *experimentGroup) (modelCalls, unpriced *uint64, un
 		return nil, nil, new(experimentNoTiedSessions)
 	case group.split.measurementError.hours != nil:
 		return nil, nil, group.split.measurementError.hours
-	case group.split.hoursIncomplete:
-		return nil, nil, new(experimentSourcePrecision)
 	case group.withoutRow > 0:
 		return nil, nil, new(fmt.Sprintf("%d of %d sessions have no hour row in the window, so their call counts are unknown",
 			group.withoutRow, group.sessions))
@@ -1173,15 +1169,14 @@ func (split *experimentSplit) checkPrecision(from, to time.Time, foundBy string)
 	first, after := experimentCoveringHours(from, to)
 	allHours := uint64(after.Sub(first) / time.Hour)
 	if split.hours < allHours {
-		last := after.Add(-time.Hour)
 		stamp := split.published.Truncate(time.Millisecond)
 		// The held view can suppress the partial hour when publication leaves an empty slice.
-		leftUnobserved := !from.Equal(first) && !split.firstHour.Equal(first) && !stamp.After(from)
-		rightUnobserved := !to.Equal(after) && !split.lastHour.Equal(last) && !stamp.After(last)
-		split.hoursIncomplete = claimed || leftUnobserved || rightUnobserved
+		leftUnobserved := !from.Equal(first) && !split.firstHour.Equal(first) &&
+			(stamp.IsZero() || (stamp.After(first) && !stamp.After(from)))
+		split.hoursIncomplete = claimed || leftUnobserved
 	}
-	split.durationsImprecise = split.hoursIncomplete || claimed ||
-		!from.Equal(from.Truncate(time.Millisecond)) || !to.Equal(to.Truncate(time.Millisecond))
+	split.toolPresenceImprecise = claimed || !from.Equal(from.Truncate(time.Millisecond))
+	split.durationsImprecise = split.hoursIncomplete || split.toolPresenceImprecise || !to.Equal(to.Truncate(time.Millisecond))
 }
 
 const experimentTopSessions = 8
@@ -1196,10 +1191,9 @@ func (sums *experimentSums) roleReads(incomplete *string, withheld bool) []exper
 	for _, name := range slices.Sorted(maps.Keys(sums.roles)) {
 		group := sums.roles[name]
 		total, cost, _ := experimentTotalsOf(group, nil)
-		sessions := total.Sessions
 		var sessionsUnknown *experimentSessionCountUnknown
 		if incomplete != nil {
-			sessions = nil
+			total.Sessions, total.Unmeasured = nil, nil
 			code := "membership_refused"
 			if withheld {
 				code = "page_withheld"
@@ -1207,7 +1201,7 @@ func (sums *experimentSums) roleReads(incomplete *string, withheld bool) []exper
 			sessionsUnknown = &experimentSessionCountUnknown{Reason: code, Detail: *incomplete}
 		}
 		roles = append(roles, experimentRoleRead{
-			Role: name, Sessions: sessions, SessionsUnknown: sessionsUnknown, Hours: total.Hours, HoursUnknown: total.HoursUnknown,
+			Role: name, Sessions: total.Sessions, SessionsUnknown: sessionsUnknown, Hours: total.Hours, HoursUnknown: total.HoursUnknown,
 			Parts: total.Parts, PartsUnknown: total.PartsUnknown, PartsMayInclude: total.PartsMayInclude,
 			States: experimentStatesOf(&group.split), Tools: total.Tools, ToolsUnknown: total.ToolsUnknown, ToolsWorkUnknown: total.ToolsWorkUnknown,
 			USD: cost.USD, USDUnknown: cost.USDUnknown, ModelCalls: cost.ModelCalls, Unpriced: cost.Unpriced,
@@ -1299,13 +1293,15 @@ func experimentPublishedAt(at time.Time) *time.Time {
 func experimentSourceReads(status telemetryStatus, read experimentReading, sums *experimentSums,
 	merges, grades, record experimentSourceRead, to, now time.Time,
 ) experimentSourcesRead {
-	var hours experimentSourceRead
+	var hours, calls experimentSourceRead
 	incomplete := read.incompleteReason()
 	switch {
 	case status.State != telemetryConfigured:
 		hours.Reason = status.Note
+		calls = hours
 	case read.pagesRead == 0:
 		hours = experimentSourceRead{ObservedAt: new(now), Reason: cmp.Or(incomplete, new("no session hours were read for the window"))}
+		calls = hours
 	default:
 		published := sums.total.split.published
 		hours = experimentSourceRead{
@@ -1318,17 +1314,12 @@ func experimentSourceReads(status telemetryStatus, read experimentReading, sums 
 		if sums.total.sessions == 0 {
 			reasons = append(reasons, "no tied sessions were read, so there is no session-hour publication for the window")
 		}
-		switch {
-		case sums.total.split.measurementError.hours != nil:
+		measurementError := sums.total.split.measurementError.hours
+		if measurementError != nil {
 			hours.Version, hours.PublishedAt = nil, nil
-			reasons = append(reasons, *sums.total.split.measurementError.hours)
-		case sums.total.split.hoursIncomplete:
-			hours.Version, hours.PublishedAt = nil, nil
-			reasons = append(reasons, experimentSourcePrecision)
-		case sums.total.withoutRow > 0:
-			reasons = append(reasons, fmt.Sprintf("%d of %d sessions have no hour the store has published in the window",
-				sums.total.withoutRow, sums.total.sessions))
+			reasons = append(reasons, *measurementError)
 		}
+		calls = hours
 		if sums.total.edgeOnly > 0 {
 			reasons = append(reasons, experimentEdgeOnlyReason(&sums.total))
 		}
@@ -1336,11 +1327,23 @@ func experimentSourceReads(status telemetryStatus, read experimentReading, sums 
 			reasons = append(reasons, fmt.Sprintf("%d of %d sessions were last published before the end of their work in the window, "+
 				"so their later work is in none of these numbers", lagging, sums.total.sessions))
 		}
-		if len(reasons) > 0 {
-			hours.Reason = new(strings.Join(reasons, "; "))
+		hourReasons, callReasons := reasons, reasons
+		if measurementError == nil && sums.total.withoutRow > 0 {
+			callReasons = append(slices.Clone(reasons), fmt.Sprintf("%d of %d sessions have no hour the store has published in the window",
+				sums.total.withoutRow, sums.total.sessions))
+			hourReasons = callReasons
+		}
+		if measurementError == nil && sums.total.split.hoursIncomplete {
+			hours.Version, hours.PublishedAt = nil, nil
+			hourReasons = append(reasons, experimentSourcePrecision)
+		}
+		if len(hourReasons) > 0 {
+			hours.Reason = new(strings.Join(hourReasons, "; "))
+		}
+		if len(callReasons) > 0 {
+			calls.Reason = new(strings.Join(callReasons, "; "))
 		}
 	}
-	calls := hours
 	if calls.Reason == nil {
 		calls.Reason = sums.total.priorCallsError
 	}

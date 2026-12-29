@@ -196,6 +196,8 @@ func experimentGradeListing(read experimentGradeRead, measure string, from, to t
 				if !row.PushedAt.Before(from) && row.PushedAt.Before(to) {
 					runs = append(runs, experimentGradeRunOf(row))
 				}
+			case row.CoveredFrom != nil && row.CoveredUntil != nil && row.CoveredFrom.Before(*row.CoveredUntil) &&
+				(!row.CoveredUntil.After(from) || !row.CoveredFrom.Before(to)):
 			default:
 				listed = true
 				listing := experimentGradeCoverageRead{

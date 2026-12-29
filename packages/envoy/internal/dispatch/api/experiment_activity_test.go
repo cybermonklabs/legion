@@ -2348,3 +2348,108 @@ func newFailingEventStore(t *testing.T) *failingEventStore {
 	t.Cleanup(failing.server.Close)
 	return failing
 }
+
+func TestExperimentPointEvidenceAndIncompleteHours(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
+	end := start.Add(24 * time.Hour)
+	stamp := end.Add(time.Minute)
+	claimStart, claimEnd := start.Add(10*time.Hour), start.Add(12*time.Hour)
+	tie := telemetry.ExperimentSessionTie{
+		Host: "reader-host", SessionID: "claimed", IssueKey: "SBX-1", WorkerRole: "worker",
+		StartedAt: claimStart, EndedAt: &claimEnd, FoundBy: "claim", Version: 1,
+	}
+	hour := telemetry.ExperimentSessionSum{
+		Host: tie.Host, SessionID: tie.SessionID, IssueKey: tie.IssueKey, TieVersion: 1,
+		Hours: 2, OpenMS: 7200000, FirstHour: claimStart, LastHour: claimEnd.Add(-time.Hour),
+		ModelCalls: 1, PricedUSD: 2, PublishedAt: stamp,
+	}
+	reading := experimentReading{from: start, to: end, ties: []telemetry.ExperimentSessionTie{tie},
+		sums: []telemetry.ExperimentSessionSum{hour}, pagesRead: 1, tiesAt: stamp.Add(time.Second)}
+	sums := experimentSumsOf(reading)
+	total, points, _ := experimentTotalsOf(&sums.total, nil)
+	if total.Hours != nil || deref(total.HoursUnknown) != "source_precision" {
+		t.Errorf("total hours = %s, want unknown hour count at source precision", experimentJSON(t, total))
+	}
+	if points.ModelCalls == nil || *points.ModelCalls != 1 || points.Unpriced == nil || *points.Unpriced != 0 ||
+		points.USD == nil || *points.USD != 2 || points.USDUnknown != nil || points.CallsUnknown != nil {
+		t.Errorf("points = %s, want one priced call for $2", experimentJSON(t, points))
+	}
+	sources := experimentSourceReads(telemetryStatus{State: telemetryConfigured}, reading, sums,
+		experimentSourceRead{}, experimentSourceRead{}, experimentSourceRead{}, end, stamp.Add(time.Second))
+	if sources.Sessions.PublishedAt != nil || deref(sources.Sessions.Reason) != "source_precision" ||
+		!experimentSourceHasPublication(sources.Calls, stamp) || sources.Calls.Reason != nil {
+		t.Errorf("sources = %s, want known call publication and unknown hour publication", experimentJSON(t, sources))
+	}
+	reading.ties[0].FoundBy = "title"
+	complete := experimentSumsOf(reading)
+	roles := complete.roleReads(nil, false)
+	if len(roles) != 1 || roles[0].Unmeasured == nil || *roles[0].Unmeasured != 0 {
+		t.Fatalf("roles = %s, want one measurable role with known zero unmeasured", experimentJSON(t, roles))
+	}
+	incomplete := complete.roleReads(new("1 page was withheld because the caller could no longer read the project"), true)
+	if len(incomplete) != 1 || incomplete[0].Sessions != nil || incomplete[0].Unmeasured != nil ||
+		incomplete[0].SessionsUnknown == nil || incomplete[0].SessionsUnknown.Reason != "page_withheld" ||
+		incomplete[0].ModelCalls == nil || *incomplete[0].ModelCalls != 1 {
+		t.Errorf("withheld roles = %s, want unknown sessions and unmeasured with one known call", experimentJSON(t, incomplete))
+	}
+}
+
+func TestExperimentOlderPublicationDoesNotInventATrailingHour(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
+	end := start.Add(90 * time.Minute)
+	split := experimentSplit{hours: 1, firstHour: start, published: start.Add(50 * time.Minute)}
+	split.checkPrecision(start, end, "title")
+	if split.hoursIncomplete || split.durationsImprecise {
+		t.Errorf("an older writer stamp cannot publish a row in the final partial hour: %+v", split)
+	}
+	split = experimentSplit{}
+	split.checkPrecision(start.Add(6*time.Minute), start.Add(7*time.Minute), "title")
+	if !split.hoursIncomplete || !split.durationsImprecise {
+		t.Errorf("no publication reaches the reader for a wholly unobserved partial first hour: %+v", split)
+	}
+}
+
+func TestAnExperimentCostKeepsTheKnownPointsWithAFractionalUpperBound(t *testing.T) {
+	t.Parallel()
+	hour := time.Date(2026, 12, 24, 8, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name           string
+		from, to       time.Time
+		wantKnownPrice bool
+	}{
+		{name: "only upper bound is fractional", from: hour.Add(-time.Millisecond), to: hour.Add(-time.Nanosecond), wantKnownPrice: true},
+		{name: "lower bound can hide a positive tool interval", from: hour.Add(time.Nanosecond), to: hour.Add(2 * time.Millisecond)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			first := tc.from.Truncate(time.Hour)
+			end := tc.to.Add(time.Millisecond)
+			stamp := end.Add(time.Minute)
+			ties := []telemetry.ExperimentSessionTie{
+				{Host: "h", SessionID: "priced", IssueKey: "SBX-1", WorkerRole: "worker", FoundBy: "title", StartedAt: first, EndedAt: &end, Version: 1},
+				{Host: "h", SessionID: "idle", IssueKey: "SBX-1", WorkerRole: "worker", FoundBy: "title", StartedAt: first, EndedAt: &end, Version: 1},
+			}
+			sums := []telemetry.ExperimentSessionSum{
+				{Host: "h", SessionID: "priced", IssueKey: "SBX-1", TieVersion: 1, Hours: 1, FirstHour: first,
+					OpenMS: 1, States: []telemetry.ExperimentStateTime{{State: "model", MS: 1}}, ModelCalls: 1, PricedUSD: 2, PublishedAt: stamp},
+				{Host: "h", SessionID: "idle", IssueKey: "SBX-1", TieVersion: 1, Hours: 1, FirstHour: first,
+					OpenMS: 1, States: []telemetry.ExperimentStateTime{{State: "parked", MS: 1}}, PublishedAt: stamp},
+			}
+			result := experimentSumsOf(experimentReading{from: tc.from, to: tc.to, ties: ties, sums: sums})
+			total, cost, _ := experimentTotalsOf(&result.total, nil)
+			if cost.ModelCalls == nil || *cost.ModelCalls != 1 || cost.CallsUnknown != nil ||
+				total.OpenMS != nil || deref(total.OpenMSUnknown) != "source_precision" {
+				t.Errorf("total = %s and cost = %s, want 1 call and unknown exact open time", experimentJSON(t, total), experimentJSON(t, cost))
+			}
+			if tc.wantKnownPrice {
+				if cost.USD == nil || *cost.USD != 2 || cost.USDUnknown != nil {
+					t.Errorf("cost = %s, want $2 with its priced call and the idle peer", experimentJSON(t, cost))
+				}
+			} else if cost.USD != nil || deref(cost.USDUnknown) != "source_precision" {
+				t.Errorf("cost = %s, want unknown USD when the rounded lower bound can hide tool activity", experimentJSON(t, cost))
+			}
+		})
+	}
+}
