@@ -93,20 +93,26 @@ func takesThePlaceOf(holder, stored string) bool {
 const ReplacesLimit = 16
 
 // TokenRequest is one token request of a session: what its program can run, nil where the request
-// says nothing, and the sessions that it replaces, the newest first.
+// says nothing, and the sessions that it replaces, the newest first. AwayFromHub is one whose token the
+// hub will not take, since its entry in BROKER_EXCHANGE_INTROSPECTORS names other readers alone. A
+// session without a path then starts on Legacy, as if its program could not run Native, or nobody would
+// give it mail. It changes nothing for an actor.
 type TokenRequest struct {
 	Session, Holder string
 	Programs        []Path
 	Replaces        []string
 	Actor           bool
+	AwayFromHub     bool
 }
 
-// Login is one sign-in of a session at the hub, by what its token says.
+// Login is one sign-in of a session at the hub, by what its token says. Refused is one that the hub turns
+// away before it asks for the path, so that a listener's word stores no first path for it (Store.Serves).
 type Login struct {
 	Session, Holder string
 	Told            Told
 	Programs        []Path
 	Actor           bool
+	Refused         bool
 }
 
 // LoginOf is the login by a token that is introspected as answer.
