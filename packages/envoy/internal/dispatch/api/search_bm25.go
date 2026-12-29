@@ -130,6 +130,10 @@ func searchBM25KindFilter(kinds searchKinds) string {
 func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(p.viewer+1) }
 
 func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds searchKinds, missing store.SearchIndexSet, path searchBM25Path, depths searchBM25Depths) (read string, names bool) {
+	return searchBM25ReadPartSQL(projects, window, kinds, missing, path, depths, 0)
+}
+
+func searchBM25ReadPartSQL(projects searchProjectScope, window searchWindow, kinds searchKinds, missing store.SearchIndexSet, path searchBM25Path, depths searchBM25Depths, group searchKinds) (read string, names bool) {
 	titles := searchBM25ReadsTitles(missing)
 	p := searchBM25ReadParams(window)
 	viewer := searchParam(p.viewer)
@@ -141,8 +145,15 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 	few, ranked := searchBM25TitleTests(nameQuery)
 	allKindMissing := missing.Has(searchBM25Index)
 	var scans, named, scored, conditions []string
+	if titles {
+		for index, kind := range searchIndexedKinds {
+			if kinds&(1<<index) == 0 && searchBM25Named(kind) {
+				named = append(named, kind)
+			}
+		}
+	}
 	for index, kind := range searchIndexedKinds {
-		if kinds&(1<<index) != 0 {
+		if (kinds|group)&(1<<index) != 0 {
 			continue
 		}
 		bodyFilters, conditionFilters := filters, unkinded
@@ -160,11 +171,10 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 			scans = append(scans, body)
 		}
 		if titles && searchBM25Named(kind) {
-			named = append(named, kind)
 			scans = append(scans, searchBM25RankedTitleScan(kind, anyWord, filters, nameQuery, ranked))
 		}
 	}
-	if len(named) > 0 {
+	if len(named) > 0 && group&(1<<searchIssueKind|1<<searchDocumentKind) == 0 {
 		scans = append(scans, searchBM25FewTitlesScan(named, anyWord, unkinded, nameQuery, few))
 	}
 	var lists, ctes []string
@@ -193,7 +203,7 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
                               where c.body%[4]s) v`,
 			strings.Join(scans, "\nunion all\n"), score, store.QuoteLiteral(searchListKeyword), title))
 	}
-	if kinds&(1<<searchCommentKind) == 0 {
+	if (kinds|group)&(1<<searchCommentKind) == 0 {
 		index := searchBM25Index
 		if allKindMissing {
 			index = searchBM25KindIndex("comment")
@@ -203,7 +213,7 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 		}
 	}
 	if !missing.Has(searchBM25NewestIndex) {
-		lists = append(lists, searchBM25NewestSQL(kinds, label, filters,
+		lists = append(lists, searchBM25NewestSQL(kinds|group, label, filters,
 			searchBM25FiltersOn(projects, kinds, p, searchBM25NewestCommentVector(viewer))))
 	}
 	if len(lists) == 0 {
@@ -216,9 +226,12 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 	if len(ctes) > 0 {
 		with = "with " + strings.Join(ctes, ",\n     ") + "\n"
 	}
-	return with + `select list, kind, id, written_at
-  from (` + strings.Join(lists, "\n        union all\n        ") + `) lists
- ` + searchBM25ReadOrder, titles && len(scans) > 0
+	projection, order := "select list, kind, id, written_at", "\n "+searchBM25ReadOrder
+	if group != 0 {
+		projection, order = "select list, kind, id, written_at, first, second", ""
+	}
+	return with + projection + `
+  from (` + strings.Join(lists, "\n        union all\n        ") + `) lists` + order, titles && len(scans) > 0
 }
 
 const searchBM25ReadOrder = "order by list, first, second, written_at desc, kind, id"
@@ -964,6 +977,7 @@ const searchBM25BroadenedSavepoint = "search_broadened_read"
 const searchBroadenedReadEndedLine = "dispatch search: broadened read ended at its bound"
 
 func readBM25Broadened(ctx context.Context, tx pgx.Tx, parameters searchParameters, broadened searchEngine, first searchBM25Read, bound time.Duration) (searchBM25Read, error) {
+	parameters.keywordHelpers = nil
 	if _, err := tx.Exec(ctx, "savepoint "+searchBM25BroadenedSavepoint+"; "+store.StatementTimeoutSetting(bound)); err != nil {
 		return searchBM25Read{path: first.path}, err
 	}
@@ -997,6 +1011,12 @@ func readBM25As(ctx context.Context, tx pgx.Tx, parameters searchParameters, eng
 	read = searchBM25Read{engine: engine, path: path}
 	if statement == "" {
 		return read, false, nil
+	}
+	if helpers := parameters.keywordHelpers; helpers != nil && path == searchBM25Wide.String() {
+		if answered, split, err := helpers.run(ctx, tx, parameters, engine); split || err != nil {
+			answered.path = path
+			return answered, true, err
+		}
 	}
 	rows, err := tx.Query(ctx, statement, searchBM25ReadArguments(parameters, engine, names)...)
 	if err != nil {
