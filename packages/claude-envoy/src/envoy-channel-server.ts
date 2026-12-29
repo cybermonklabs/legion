@@ -993,7 +993,6 @@ interface ChannelSessionOf<Event> {
   onRoleRegained(hook: RoleRegainHook): void
   capabilitiesChanged(): void
   observe(event: Event): void
-  gapDisplayed(): void
   messageOf(row: string): string | undefined
   shutdown(retainRegistration?: () => Promise<boolean>): Promise<void>
 }
@@ -3802,10 +3801,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     },
     observe(event) {
       observeTurnEvent({ vars, event })
-      if (event.kind === "turn-start" || event.kind === "turn-complete") displayPendingGap()
-    },
-    gapDisplayed() {
-      vars.relay?.delivery.gapDisplayed()
+      if (event.kind === "turn-start") displayPendingGap()
     },
     messageOf(row) {
       return turnMessageOf({ vars, row })

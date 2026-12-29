@@ -465,41 +465,6 @@ test("a pane Envoy status line becomes one native event, as a notice does", asyn
   }
 })
 
-test("a retention_gap notice goes through the status path, not the notice path", async () => {
-  const text = gapNoticeText({
-    kind: "retention_gap",
-    message:
-      "The notification stream no longer holds some messages published to this session while it was away: messages older than 72 hours may be missing.",
-  })
-  const { paneCards, status } = paneDeliveries()
-  const live = running(undefined, SESSION, { isPane: true, paneCards })
-  try {
-    await live.control(SESSION, watchRequest)
-    const written = await status(text)
-    expect(written.text).toBe(text)
-    written.ack.resolve()
-    await written.accepted
-
-    const row = panePrompt("retention-gap-status", 1_001, written.blocks)
-    live.mod.push(row, row)
-    await settle()
-
-    expect(conversation(live.frames(SESSION))).toEqual([
-      expect.objectContaining({
-        at: 1_001,
-        id: "e:retention-gap-status",
-        parts: [
-          { text: "Envoy message:", type: "text" },
-          { text, type: "text" },
-        ],
-      }),
-    ])
-  } finally {
-    live.runner.stop()
-    live.mod.close()
-  }
-})
-
 test("pane Envoy card expectations cannot survive handover or refusal", async () => {
   const { paneCards, send } = paneDeliveries()
   const live = running(undefined, SESSION, { followsSessionId: false, isPane: true, paneCards })

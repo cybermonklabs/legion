@@ -18,7 +18,6 @@ const session: ChannelSession = {
   capabilitiesChanged: () => undefined,
   observe: () => undefined,
   messageOf: () => undefined,
-  gapDisplayed: () => undefined,
   shutdown: async () => undefined,
 }
 

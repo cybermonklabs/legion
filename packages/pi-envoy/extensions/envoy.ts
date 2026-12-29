@@ -4982,6 +4982,8 @@ function installDelivery(
           session_id: id,
           ...(snapshot.resume === undefined ? {} : { resume: snapshot.resume }),
           ...(follows === persistedFollows ? {} : { follows: snapshot.follows }),
+          ...(snapshot.gap_floor === undefined ? {} : { gap_floor: snapshot.gap_floor }),
+          ...(snapshot.gap_pending ? { gap_pending: true } : {}),
         });
         persistedFollows = follows;
         return true;

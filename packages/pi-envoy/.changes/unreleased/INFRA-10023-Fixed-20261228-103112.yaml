@@ -1,10 +1,10 @@
 kind: Fixed
 body: |-
-  A retention gap notice now uses the info-level notify path instead of sendNotice, so the
-  session is not woken by a gap warning. The server determines the gap from the stream's global
-  first sequence; the client records which floor the host accepted so the same gap is not
-  re-told after a restart. The accepted floor is carried through consumerSnapshot so it
-  survives a process restart on the same stream.
+  A retention gap notice now goes through sendNotice with triggerTurn: false, so the
+  session sees the warning without starting a model turn. The client records which floor
+  the host accepted so the same gap is not re-told after a restart. The accepted floor
+  and pending state are carried through consumerSnapshot so they survive a process restart
+  on the same stream.
 time: 2026-12-28T10:31:15Z
 custom:
     Issue: INFRA-10023

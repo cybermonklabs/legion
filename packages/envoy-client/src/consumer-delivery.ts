@@ -832,9 +832,10 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         gapTold = true;
       } else {
         ++gapGeneration;
-        gapFloor = undefined;
         pendingFloor = undefined;
-        gapPending = false;
+        if (gapRestored && gapPending) {
+          tellGap("retention_gap");
+        }
         gapRestored = false;
       }
       persist();

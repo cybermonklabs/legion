@@ -3,10 +3,8 @@ body: |-
   A retention gap notice now goes through the status path, not the notice path, so it appears
   as an informational row and does not wake an idle session. The server determines the gap from
   the stream's first sequence; the client records which floor the host has accepted so the same
-  gap is not shown again after a restart. The host acknowledgement of the status write (the
-  resolved promise from showStatus or putInbox) is the durable-write evidence; a pending state
-  persists between the tell and the host ack so a crash before the ack retells the notice. A
-  turn ending does not clear unseen pending notices. A stream switch, close or restore
+  gap is not shown again after a restart. A pending state persists between the tell and the next
+  turn-start so a crash before turn-start retells the notice. A stream switch, close or restore
   invalidates any pending async callback. Concurrent duplicate gap answers with the same floor
   are coalesced so the host sees at most one display per floor value while an earlier display is
   still in flight.
