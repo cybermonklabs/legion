@@ -50,6 +50,9 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	if startedAsTheAgentProgram() {
+		if slices.Contains(os.Args, unshownAgentArgument) {
+			unshownAgentProgram()
+		}
 		agentruntest.Main()
 		os.Exit(0)
 	}
