@@ -47,7 +47,8 @@ const placeholderJWT = "-"
 const signTimeout = 10 * time.Second
 
 // Session is the credential of client's session: each login presents the client's token with a proof
-// of its key, and the Keeper reconnects the connection with each renewed token. When the server
+// of its key, and the Keeper reconnects the connection with each renewed token but one that names
+// the problem cipherclient.PathTryAgain or PathAnotherList, which the hub refuses now. When the server
 // refuses a token for the second time, the client drops it and trades for another, once until the
 // server admits the session, and it is told of each admission (cipherclient.Client.Admitted).
 //

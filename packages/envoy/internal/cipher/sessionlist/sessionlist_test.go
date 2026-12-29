@@ -79,6 +79,7 @@ func pass(t *testing.T, s Store, span time.Duration) {
 }
 
 func TestWhileAListIsHeldOnlyTheSameOneIsTaken(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	id := hold(t, s, held, 10*time.Minute)
 	for name, l := range map[string]List{
@@ -103,6 +104,7 @@ func TestWhileAListIsHeldOnlyTheSameOneIsTaken(t *testing.T) {
 }
 
 func TestAnEmptyListIsAList(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	empty := List{Access: held.Access, Identity: held.Identity}
 	id := hold(t, s, empty, time.Minute)
@@ -113,6 +115,7 @@ func TestAnEmptyListIsAList(t *testing.T) {
 }
 
 func TestAnotherListIsTakenOnceTheLastLoginAndTheReserveAreOver(t *testing.T) {
+	t.Parallel()
 	other := List{Access: held.Access, Projects: []string{"OTHER"}, Identity: held.Identity}
 	const login, oneLoginHolds, shortLoginHolds = 10 * time.Minute, 12 * time.Minute, 5 * time.Minute
 	for _, row := range []struct {
@@ -178,6 +181,7 @@ func lock(t *testing.T, s Store, sql string) pgx.Tx {
 }
 
 func TestOfTwoFirstLoginsAtOnceOneListIsHeld(t *testing.T) {
+	t.Parallel()
 	other := List{Access: held.Access, Projects: []string{"OTHER"}, Identity: held.Identity}
 	for name, second := range map[string]List{"another": other, "the-same": held} {
 		t.Run(name, func(t *testing.T) {
@@ -215,6 +219,7 @@ func TestOfTwoFirstLoginsAtOnceOneListIsHeld(t *testing.T) {
 }
 
 func TestTheSweepDeletesTheListsThatAreOverAlone(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	hold(t, s, held, time.Minute)
 	if err := s.Sweep(t.Context()); err != nil {
@@ -245,6 +250,7 @@ func TestTheSweepDeletesTheListsThatAreOverAlone(t *testing.T) {
 }
 
 func TestAListThatCannotBeReadOrWrittenIsAnError(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	exec(t, s, `alter table session_lists rename to session_lists_away`)
 	if id, differs, err := s.Hold(t.Context(), session, held, time.Minute); err == nil || id != "" || differs != nil {
@@ -256,6 +262,7 @@ func TestAListThatCannotBeReadOrWrittenIsAnError(t *testing.T) {
 }
 
 func TestTheLinkerSetsTheReserveOfATestBuild(t *testing.T) {
+	t.Parallel()
 	if got := parseReserve("3s"); got != 3*time.Second {
 		t.Fatalf("a build's 3s is %s", got)
 	}

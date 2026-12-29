@@ -3,7 +3,7 @@
 # must fail: TestAnIntrospectionThatAsksIsAnsweredByTheListAsItIsNow/a_token_from_before_a_move
 --- a/packages/envoy/internal/cipher/oauth/session_path.go
 +++ b/packages/envoy/internal/cipher/oauth/session_path.go
-@@ -162,7 +162,7 @@
+@@ -160,7 +160,7 @@
  		}
  		return unknown, nil
  	}
@@ -11,4 +11,4 @@
 +	if stored.Path != string(sessionpath.Native) || stored.Problem != "" {
  		return stored, nil
  	}
- 	list := sessionlist.List{Access: answer.ProjectScope, Projects: answer.Projects, Identity: login.Holder}
+ 	stored.Problem, differs, err = p.listProblem(read, answer.Session, sessionlist.Of(answer))

@@ -7,6 +7,9 @@ body: |-
   `envoy_list_differs` which of `projects`, `access` and `identity` differ. The Go client keeps its
   running connection at that problem and goes on dialling with the token that it holds.
   `broker_nats_callout_reads_total` counts the reads of the list as `project_list`.
+
+  A Go session whose setting names several servers dials one of them at a time at its first connection,
+  and never dials a server that the hub announces and the setting does not name.
 time: 2026-12-28T09:05:00Z
 custom:
   Issue: INFRA-9351

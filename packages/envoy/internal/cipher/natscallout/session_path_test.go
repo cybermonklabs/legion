@@ -228,28 +228,31 @@ func TestAPathIsAskedOnlyForASessionThatNothingElseRefuses(t *testing.T) {
 func TestASessionsAnswerIsHeldToItsDeadlineAfterItsPathAndList(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name       string
-		path, list time.Duration
-		admitted   bool
+		name             string
+		path, list       time.Duration
+		stored, admitted bool
 	}{
-		{"both read a nanosecond before the deadline", time.Millisecond, 999*time.Millisecond - time.Nanosecond, true},
-		{"a path read at the deadline", time.Second, 0, false},
-		{"a list stored at the deadline", time.Millisecond, 999 * time.Millisecond, false},
+		{"both read a nanosecond before the deadline", time.Millisecond, 999*time.Millisecond - time.Nanosecond, true, true},
+		{"a path read at the deadline", time.Second, 0, false, false},
+		{"a list stored at the deadline", time.Millisecond, 999 * time.Millisecond, true, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			s := newSession(t, "ses_read", 15*time.Minute)
 			s.answer.ValidFor = new(int64(1))
 			clk := clocktest.New(time.Now())
+			stored := false
 			decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Clock: clk, NativeGrant: fixtureNativeGrant,
 				Paths: func(context.Context, sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
 					clk.Advance(row.path)
 					return sessionpath.Admission{Path: sessionpath.Native}, nil, nil
 				},
 				Lists: func(context.Context, string, sessionlist.List, time.Duration) (string, []string, error) {
+					stored = true
 					clk.Advance(row.list)
 					return "a-list", nil, nil
 				}}, nil, s.request(t, "nonce"))
+			require.Equal(t, row.stored, stored, "a list was stored")
 			if row.admitted {
 				require.NoError(t, err)
 				require.Equal(t, "session/ses_read", decision.Name)

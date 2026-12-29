@@ -194,6 +194,7 @@ func TestASessionAsksForATokenAtItsSecondRefusalOnceUntilItIsAdmitted(t *testing
 }
 
 func TestASessionWithAnotherListDialsOnAndAsksForOneMoreTokenAlone(t *testing.T) {
+	t.Parallel()
 	another := tradeAnswer{status: http.StatusOK, problem: "another_list"}
 	hub := newSessionHub(t, another, another, another)
 	handlers := hostsHandlers(t)

@@ -14,6 +14,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 )
 
 // Store holds the lists in the login's database, in the table of Schema.
@@ -29,6 +32,11 @@ type List struct {
 	Access   string
 	Projects []string
 	Identity string
+}
+
+// Of is the list of a token that is introspected as answer.
+func Of(answer oauthwire.Introspection) List {
+	return List{Access: answer.ProjectScope, Projects: answer.Projects, Identity: sessionpath.HolderOf(answer.Person, answer.Service)}
 }
 
 // The parts of a List that Hold and Differs name, in this order.

@@ -29,6 +29,9 @@ func onStoredPath(ctx context.Context, deps Deps, valid answerDeadline, decision
 		if decision.Grant, err = pathGrant(deps, valid.answer.Session, admission, decision.Grant); err != nil {
 			return Decision{}, err
 		}
+		if refused := valid.refusal(deps.clock().Now()); refused != nil {
+			return Decision{}, refused
+		}
 	}
 	labels, err := deps.sessionLabels(valid.answer, admission.Link)
 	if err != nil {
@@ -44,8 +47,6 @@ func onStoredPath(ctx context.Context, deps Deps, valid answerDeadline, decision
 			return Decision{}, err
 		}
 		labels = append(labels, list...)
-	}
-	if deps.Paths != nil {
 		if refused := valid.refusal(deps.clock().Now()); refused != nil {
 			return Decision{}, refused
 		}
@@ -73,9 +74,7 @@ func holdList(ctx context.Context, deps Deps, answer oauthwire.Introspection, en
 	}
 	ctx, cancel := deps.clock().WithTimeout(ctx, listLimit)
 	defer cancel()
-	id, differs, err := deps.Lists(ctx, answer.Session, sessionlist.List{
-		Access: answer.ProjectScope, Projects: answer.Projects, Identity: sessionpath.HolderOf(answer.Person, answer.Service),
-	}, ends.Sub(deps.now()))
+	id, differs, err := deps.Lists(ctx, answer.Session, sessionlist.Of(answer), ends.Sub(deps.now()))
 	switch {
 	case err != nil:
 		return "", pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(err)

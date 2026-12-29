@@ -91,6 +91,7 @@ func presentedAtLogin(o *nats.Options) (string, error) {
 }
 
 func TestTheRefusalCasesOfBothClients(t *testing.T) {
+	t.Parallel()
 	for _, row := range readSharedRefusalCases(t) {
 		for _, how := range []string{"redials", "first-connection"} {
 			t.Run(row.Name+"/"+how, func(t *testing.T) {

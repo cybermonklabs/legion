@@ -96,7 +96,7 @@ const (
 	credentialNone       = "none"
 )
 
-// Refusal is why a connection is refused. Session is set where the session's stored path refuses it,
+// Refusal is why a connection is refused. Session is set where the session's stored path or list refuses it,
 // and names the session for the log alone.
 type Refusal struct {
 	Label, Reason string
@@ -315,9 +315,9 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // every other client it would admit is refused while the hold row cannot be read
 // (outsideTheHold); either reads the row once, after the credential verified, so a client refused
 // for its credential costs the broker's Postgres nothing. A session's answer is held to its
-// deadline once more after that read, and again after its path is read, the last step of its decision
-// that can wait (answerDeadline): an answer that ran out while either was read admits nobody, since
-// the decision's 1.5 s budget is longer than an answer of one second holds. The grant it answers is
+// deadline after each later step of its decision that can wait: that read, the read of its path, and
+// on sessionpath.Native the store of its list (answerDeadline). An answer that ran out in one of them
+// admits nobody, since the decision's 1.5 s budget is longer than an answer of one second holds. The grant it answers is
 // not yet checked, nor its user's end told by the hub's clock: every answer passes the guard and
 // loginEnd in admit (callout.go), whatever decided it. Each answer it admits is placed in the
 // account the layout step of req's server gives its occupant (requestLayout).

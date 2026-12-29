@@ -683,7 +683,7 @@ func TestAnIntrospectionThatAsksIsAnsweredTheStoredPathAndTheHubsJudgement(t *te
 	const install = "example-program 1.2.3 or later"
 	var paths storedPaths
 	f := newExchangeFixture(t, func(c *oauth.Config) {
-		c.Paths = oauth.PathSettings{Stored: paths.stored, Install: install}
+		c.Paths.Stored, c.Paths.Install = paths.stored, install
 	})
 	mint := func(t *testing.T, change func(*oauthstore.MintedGrant)) string {
 		t.Helper()

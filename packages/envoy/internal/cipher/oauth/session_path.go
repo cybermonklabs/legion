@@ -33,8 +33,7 @@ type PathSettings struct {
 	// session's program no mail with the login's token now.
 	Stored func(context.Context, sessionpath.Login) (sessionpath.Standing, error)
 	// ListDiffers answers the parts in which a token's list of projects differs from the one that the
-	// session's connections on sessionpath.Native hold now (sessionlist.Store.Differs). Without it no
-	// list is compared.
+	// session's connections on sessionpath.Native hold now (sessionlist.Store.Differs).
 	ListDiffers func(ctx context.Context, session string, list sessionlist.List) ([]string, error)
 	// Install is one line with the versions of the programs that can run sessionpath.Native.
 	Install string
@@ -154,8 +153,7 @@ func (p *Provider) storedPath(ctx context.Context, answer oauthwire.Introspectio
 	}
 	read, cancel := projectaccess.ReadContext(ctx, pathReadLimit, exchangeReadReserve)
 	defer cancel()
-	login := sessionpath.LoginOf(answer)
-	stored, err := p.paths.Stored(read, login)
+	stored, err := p.paths.Stored(read, sessionpath.LoginOf(answer))
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.Error("broker: an introspection could not read its session's mail path", "session", answer.Session, "error", err)
@@ -165,8 +163,7 @@ func (p *Provider) storedPath(ctx context.Context, answer oauthwire.Introspectio
 	if stored.Path != string(sessionpath.Native) || stored.Problem != "" || stored.Refused {
 		return stored, nil
 	}
-	list := sessionlist.List{Access: answer.ProjectScope, Projects: answer.Projects, Identity: login.Holder}
-	stored.Problem, differs, err = p.listProblem(read, answer.Session, list)
+	stored.Problem, differs, err = p.listProblem(read, answer.Session, sessionlist.Of(answer))
 	if err != nil && ctx.Err() == nil {
 		slog.Error("broker: an introspection could not read the list of projects that its session holds", "session", answer.Session, "error", err)
 	}
@@ -174,9 +171,6 @@ func (p *Provider) storedPath(ctx context.Context, answer oauthwire.Introspectio
 }
 
 func (p *Provider) listProblem(ctx context.Context, session string, list sessionlist.List) (sessionpath.Problem, []string, error) {
-	if p.paths.ListDiffers == nil {
-		return "", nil, nil
-	}
 	differs, err := p.paths.ListDiffers(ctx, session, list)
 	switch {
 	case err != nil:
