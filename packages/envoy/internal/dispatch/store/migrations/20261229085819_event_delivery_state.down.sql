@@ -39,4 +39,4 @@ drop table event_delivery_rollout;
 drop table event_delivery_publications;
 drop table event_delivery_queue;
 drop table event_delivery_state;
-delete from schema_migrations where version in (20261229085819, 20261229191607);
+delete from schema_migrations where version = 20261229085819;
