@@ -76,6 +76,35 @@ func workflowAskTourSteps() []tourStep {
 			},
 		}
 	}
+	// A joint request names the spec and its Verification document, which its answer lists. The Setup of a
+	// step sends the same request to /api/v1 too, for another issue brought to the same place.
+	jointly := map[string]any{"include_verification": true}
+	asked := func(t *testing.T, tour *routeTour, version, document string, body map[string]any, status int) {
+		t.Helper()
+		outsidePerson("alice").must(t, tour.handler, http.MethodPost, approvalRequestsAt(version, document), body, status)
+	}
+	approved := func(t *testing.T, tour *routeTour, document string) {
+		t.Helper()
+		outsidePerson("alice").must(t, tour.handler, http.MethodPost, "/api/v2/artifacts/"+document+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated)
+	}
+	joint := func(name string, status int, before func(t *testing.T, tour *routeTour, spec, verification string)) tourStep {
+		return tourStep{
+			Method: http.MethodPost, Pattern: "/artifacts/{id}/approval-requests", Name: name, Status: status,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				placed := func() string {
+					issue := tour.issue(t)
+					before(t, tour, issue.Document, tour.issueDocument(t, issue.Key, "verification.md", "# Verification\n\nThe tour ends where it began.\n").ID)
+					return issue.Document
+				}
+				asked(t, tour, "v1", placed(), jointly, status)
+				return tourRequest{Path: map[string]string{"id": placed()}, Body: jointly, As: alice}
+			},
+		}
+	}
+	later := func(t *testing.T, tour *routeTour, document string) {
+		t.Helper()
+		tour.edit(t, tourIssue{Document: document}, line("A line after the request."))
+	}
 	closeOf := func(t *testing.T, tour *routeTour, issue tourIssue, as tourCaller, extra map[string]any) tourRequest {
 		t.Helper()
 		awaitSettled(t, tour.database, issue.Document)
@@ -110,6 +139,25 @@ func workflowAskTourSteps() []tourStep {
 			reply(t, tour, issue, tour.approvalRequest(t, issue))
 			tour.edit(t, issue, line("The second deliverable is the report."))
 		}),
+		joint("first, for a spec and its Verification document", http.StatusCreated, func(*testing.T, *routeTour, string, string) {}),
+		joint("adding the Verification document to an open request", http.StatusCreated, func(t *testing.T, tour *routeTour, spec, _ string) {
+			asked(t, tour, "v2", spec, map[string]any{}, http.StatusCreated)
+		}),
+		joint("for two documents, renewed after the spec changed", http.StatusCreated, func(t *testing.T, tour *routeTour, spec, _ string) {
+			asked(t, tour, "v2", spec, jointly, http.StatusCreated)
+			later(t, tour, spec)
+		}),
+		joint("for two documents, renewed after the Verification document changed", http.StatusCreated, func(t *testing.T, tour *routeTour, spec, verification string) {
+			asked(t, tour, "v2", spec, jointly, http.StatusCreated)
+			later(t, tour, verification)
+		}),
+		joint("for two documents, repeated unchanged over an approved spec and a revised Verification document", http.StatusOK,
+			func(t *testing.T, tour *routeTour, spec, verification string) {
+				approved(t, tour, spec)
+				approved(t, tour, verification)
+				later(t, tour, verification)
+				asked(t, tour, "v2", spec, jointly, http.StatusCreated)
+			}),
 		{
 			Method: http.MethodPut, Pattern: "/issues/{key}/workflow/waits/{id}", Name: "on an ask that no row holds", Status: http.StatusNotFound,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
