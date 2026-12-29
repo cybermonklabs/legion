@@ -277,8 +277,9 @@ check on a client's own compiled list is `pi-envoy`'s refusal of a deployment ro
 
 ## Durable host records
 
-The Oh My Pi and Codex plugins keep these records. The Claude Code plugin does not yet: it still
-answers a repeated frame from the delivery ledger of the next section.
+The Oh My Pi, Codex and Claude Code plugins keep these records. A Claude Code session whose Envoy
+id is not the id of its transcript has none: it answers a repeated frame from the delivery ledger
+of the next section.
 
 `@legion/envoy-client/host/records` defines the append-only record format and its indexed
 projection. `host/identity` owns repeat matching, `host/card-correlation` puts a message's names on

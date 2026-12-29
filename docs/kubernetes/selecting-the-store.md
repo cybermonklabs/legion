@@ -307,7 +307,6 @@ The transcript, the phase reminder's record and the plugin's record of the messa
 So the pod's launcher keeps all three in Oh My Pi's session table while the generation runs (`internal/launcher`, `claude.go` and `claude_save.go`), in its manager of that role in the `roles` container:
 the agent's state home is on the issue's disk, which the container and the role's own namespaces see at the same path, so the launcher reads and restores the files where Claude Code and the plugin write them.
 This part of the launcher is the keeper.
-No plugin writes the record of handled messages yet, and none asks for a save, so the row of that record holds an empty line.
 Each Claude launch's start command carries `LEGION_CLAUDE_SESSION_ID`, the session its agent command starts or resumes, and nothing else carries it: no Oh My Pi role and no tmux pane.
 Each file is a row of `omp_session_files`, keyed by its absolute path and written as Oh My Pi writes its own:
 
