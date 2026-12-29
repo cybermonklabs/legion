@@ -27,6 +27,14 @@ func (w *slowSuiteWriter) RecordSuite(ctx context.Context, observation contracts
 	return w.Writer.RecordSuite(ctx, observation)
 }
 
+func (w *slowSuiteWriter) RecordHeadEvidence(ctx context.Context, head contracts.CIHead, suites []contracts.CIObservation, statuses []contracts.StatusObservation) (bool, error) {
+	w.writes++
+	if err := w.wait(ctx, w.writes); err != nil {
+		return false, err
+	}
+	return w.Writer.RecordHeadEvidence(ctx, head, suites, statuses)
+}
+
 func (h *harness) slowSuites(wait func(ctx context.Context, write int) error) *slowSuiteWriter {
 	h.t.Helper()
 	slow := &slowSuiteWriter{wait: wait}
