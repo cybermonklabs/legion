@@ -259,7 +259,7 @@ func TestAFailedRetryOfAMentionSendsTheCommentToNoNewDestination(t *testing.T) {
 		t.Fatalf("the mention whose send never answered = %#v, want its one attempt failed", settled)
 	}
 	published := eventDeliveries(t, database, "comment.created", created.ID)
-	if len(published) != 1 || !slices.Contains(published[0].Destinations, contracts.RoleTopicPrefix+"planner") {
+	if len(published) != 1 || !slices.Contains(published[0].Destinations, contracts.RoleSubject(contracts.NoProject, "planner")) {
 		t.Fatalf("comment.created deliveries = %#v, want the one event's, the planner route among them", published)
 	}
 	before := commentCreatedRow(t, database, created.ID)
@@ -279,7 +279,8 @@ func TestAFailedRetryOfAMentionSendsTheCommentToNoNewDestination(t *testing.T) {
 
 	publisher := &recordingOutboxPublisher{}
 	runOutboxUntilSettled(t, deps, publisher, issue.Key)
-	if topics := publisher.topicsAbout(t, created.ID); slices.Contains(topics, contracts.RoleTopicPrefix+"implementer") {
+	newRoute := contracts.TopicForms(contracts.RoleTopicPrefix + "implementer")
+	if topics := publisher.topicsAbout(t, created.ID); slices.ContainsFunc(topics, func(topic string) bool { return slices.Contains(newRoute, topic) }) {
 		t.Fatalf("the outbox published %#v about the comment once its retry failed, want nothing to the new route", topics)
 	}
 	after := commentCreatedRow(t, database, created.ID)
