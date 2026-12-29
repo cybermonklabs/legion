@@ -370,10 +370,10 @@ func assertNothingAccepted(t *testing.T, database *store.Store, messageID string
 
 // Only a person's direct message from the Agents page is ever taken as a session's own turn, so
 // only one can be accepted as that: a message on an issue, a broadcast's copy, a reply in a
-// broadcast's thread, and an attempt for a session the thread's root does not target are each
-// refused, although a person asked for each within the minute and it is the latest attempt,
-// never accepted. Otherwise a bearer could have the page say one of them reached the
-// conversation.
+// broadcast's thread, and an attempt for a session the thread's root does not target, which is
+// outside the conversation, are each refused, although a person asked for each within the minute
+// and it is the latest attempt, never accepted. Otherwise a bearer could have the page say one of
+// them reached the conversation.
 func TestAcceptRefusesAMessageThatIsNotAPersonsDirectMessageToTheSession(t *testing.T) {
 	t.Parallel()
 	broadcastCopy := func(t *testing.T) (http.Handler, *store.Store, string) {
@@ -389,6 +389,7 @@ func TestAcceptRefusesAMessageThatIsNotAPersonsDirectMessageToTheSession(t *test
 		name    string
 		message func(t *testing.T) (http.Handler, *store.Store, string)
 		session string
+		outside bool
 	}{
 		{
 			name: "a message on an issue",
@@ -432,6 +433,7 @@ func TestAcceptRefusesAMessageThatIsNotAPersonsDirectMessageToTheSession(t *test
 				return handler, database, root.ID
 			},
 			session: "s2",
+			outside: true,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -440,8 +442,12 @@ func TestAcceptRefusesAMessageThatIsNotAPersonsDirectMessageToTheSession(t *test
 				t.Fatalf("attempt 1 records requested_by %+v, want the person who sent it", who)
 			}
 			refused := acceptDelivery(t, handler, messageID, 1, test.session)
-			if refused.Code != http.StatusConflict || responseCode(t, refused) != "ACCEPT_NOT_DIRECT" {
-				t.Fatalf("accept: status=%d body=%s, want 409 ACCEPT_NOT_DIRECT", refused.Code, refused.Body.String())
+			status, code := http.StatusConflict, "ACCEPT_NOT_DIRECT"
+			if test.outside {
+				status, code = http.StatusForbidden, "ACCEPT_FORBIDDEN"
+			}
+			if refused.Code != status || responseCode(t, refused) != code {
+				t.Fatalf("accept: status=%d body=%s, want %d %s", refused.Code, refused.Body.String(), status, code)
 			}
 			assertNothingAccepted(t, database, messageID, 1, 0)
 		})

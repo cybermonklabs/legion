@@ -9,15 +9,14 @@ func TestACommentIsInItsSearchIndexAtOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
-	seedIssueWithSpec(t, ctx, store, 1, "Harbour survey", "The spec.")
 	if _, err := store.Pool.Exec(ctx, `alter table comments set (autovacuum_enabled = false)`); err != nil {
 		t.Fatalf("turn autovacuum off on comments: %v", err)
 	}
 	pendingAfterWrites := func() (pages int) {
 		t.Helper()
 		if _, err := store.Pool.Exec(ctx, `
-			insert into comments (issue_key, author, body)
-			select (select key from issues limit 1), '{"kind":"user","id":"alice"}', 'The astrolabe reads altitude ' || n
+			insert into comments (direct_session_id, author, body)
+			select 'planner', '{"kind":"user","id":"alice"}', 'The astrolabe reads altitude ' || n
 			from generate_series(1, 200) n`); err != nil {
 			t.Fatalf("write 200 comments: %v", err)
 		}
