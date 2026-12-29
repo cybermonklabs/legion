@@ -3,7 +3,7 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
-import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { newEntry, renderEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { writeJudgeInstructions } from "../../../skills/owner-proxy/scripts/lib/judge-instructions.ts";
 import { pendingLearningWork } from "../../../skills/owner-proxy/scripts/lib/learning-command.ts";
 import { reportablePrinciples } from "../../../skills/owner-proxy/scripts/lib/learning-records.ts";
@@ -125,6 +125,58 @@ kinds:
     expect(reportablePrinciples(recovered).map((entry) => entry.id)).toEqual([replacement.id]);
     expect(await pendingLearningWork(loadConfig(config), ledger, new Date())).toEqual([]);
     expect(await readFile(config, "utf8")).toBe(configText);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 20_000);
+
+test("a standalone ledger reader accepts learning receipts and rejects a malformed receipt", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "owner-proxy-learn-reader-"));
+  try {
+    const path = join(dir, "record.md");
+    const ledger = openLedger(path);
+    const actor = { kind: "proxy", actor: "agent:fixture", session: "fixture" };
+    const publication = await ledger.append(
+      newEntry({
+        ...actor,
+        type: "principle_update",
+        principle_id: "previous",
+        destination: "github",
+        link: "https://github.com/example/service/pull/4",
+      })
+    );
+    const skipped = await ledger.append(
+      newEntry({
+        ...actor,
+        type: "learning_skipped",
+        answer_id: "known-answer",
+        reason: "owner_rejected_lesson",
+      })
+    );
+    const module = new URL("../../../skills/owner-proxy/scripts/lib/ledger.ts", import.meta.url);
+    const read = () =>
+      Bun.spawnSync([
+        process.execPath,
+        "-e",
+        `
+      import { openLedger } from ${JSON.stringify(module.href)};
+      console.log(JSON.stringify(await openLedger(${JSON.stringify(path)}).readDays()));
+    `,
+      ]);
+    const valid = read();
+    if (valid.exitCode !== 0) throw new Error(valid.stderr.toString());
+    expect(JSON.parse(valid.stdout.toString())).toEqual(
+      expect.arrayContaining([publication, skipped])
+    );
+    const markdown = await readFile(path, "utf8");
+    expect(markdown).toContain(renderEntry(skipped).trim());
+    await writeFile(
+      path,
+      markdown.replace(renderEntry(skipped).trim(), renderEntry({ ...skipped, reason: "" }).trim())
+    );
+    const malformed = read();
+    expect(malformed.exitCode).toBe(1);
+    expect(malformed.stderr.toString()).toContain("learning_skipped needs reason");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
