@@ -543,8 +543,7 @@ func TestStatusNoLineHoldsAMessagesText(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := statusRig(t, nil)
 		r.host.answers = func(*given) *nativeclient.Answer {
-			never := nativeclient.Never("unwanted")
-			return &never
+			return &nativeclient.Never
 		}
 		origin := "envoy.roles.v1.send.session." + otherSession + ".c1"
 		r.svc.storeCopy(reviewer, statusNewerBody(statusSecret), origin, false)
@@ -592,8 +591,7 @@ func TestStatusCountsARefusalWithoutAnAnswer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := statusRig(t, statusEach(native.RoleCallVerbRefuse, treatment{loseRequest: true}))
 		r.host.answers = func(*given) *nativeclient.Answer {
-			never := nativeclient.Never("not for this agent")
-			return &never
+			return &nativeclient.Never
 		}
 		r.svc.store(reviewer, "one")
 		r.start(t)

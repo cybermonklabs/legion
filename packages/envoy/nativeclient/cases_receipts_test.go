@@ -235,7 +235,7 @@ func TestCase_C5(t *testing.T) {
 		told := time.Now()
 		r.host.answer(r.host.nth(reviewer, 2), nativeclient.Handled)
 		after(time.Second)
-		r.host.answer(r.host.nth(reviewer, 3), nativeclient.Never("too late"))
+		r.host.answer(r.host.nth(reviewer, 3), nativeclient.Never)
 		after(10 * time.Minute)
 		if late := receiptCallsOf(r, told, epoch); len(late) != 0 {
 			t.Errorf("the lost epoch still went out: %+v", late)
@@ -498,7 +498,7 @@ func TestCase_C8(t *testing.T) {
 			epoch := r.svc.leaseOf(reviewer).epoch
 			r.svc.take(reviewer)
 			after(100 * time.Second)
-			wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost)
+			wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordUnreadable, nativeclient.WordLost)
 			answers()
 			lost := time.Now()
 			after(10 * time.Minute)
@@ -533,7 +533,7 @@ func TestCase_C8_TheHostsOwnRefusal(t *testing.T) {
 	t.Parallel()
 	setup := func(t *testing.T) (*rig, func()) {
 		r := newRig(t, reviewer)
-		r.host.answers = func(*given) *nativeclient.Answer { return new(nativeclient.Never("no such thing")) }
+		r.host.answers = func(*given) *nativeclient.Answer { return &nativeclient.Never }
 		lost := true
 		r.svc.treat = func(q request, _ int) *treatment {
 			return &treatment{loseRequest: q.Verb == native.RoleCallVerbRefuse && lost}
@@ -581,26 +581,25 @@ func TestCase_C8_TheHostsOwnRefusal(t *testing.T) {
 	})
 }
 
-// A host can give any text as its reason, and the refusal goes out.
-func TestARefusalGoesOutWhateverItsReason(t *testing.T) {
+func TestCase_R15_TheWordsOfARefusal(t *testing.T) {
 	t.Parallel()
-	for name, run := range map[string]struct{ reason, want string }{
-		"none":                   {"", "refused"},
-		"the library's own word": {native.AgentInputRefused, "refused"},
-		"bytes that are no text": {"no \xff text", "no \uFFFD text"},
-		"several lines":          {"a\nb", "a\nb"},
-		"an ordinary word":       {"unwanted", "unwanted"},
+	for name, run := range map[string]struct {
+		answer nativeclient.Answer
+		want   native.DeadLetterReason
+	}{
+		"a message": {nativeclient.Never, native.DeadLetterReason{Kind: "host_refused"}},
+		"an instruction that the host may not run": {nativeclient.NeverRun(native.AgentInputRefusal{Case: native.AgentInputRefusalOtherSession}), native.DeadLetterReason{Kind: "agent_input_refused", Case: "other_session"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				r := newRig(t, reviewer)
-				r.host.answers = func(*given) *nativeclient.Answer { return new(nativeclient.Never(run.reason)) }
+				r.host.answers = func(*given) *nativeclient.Answer { return &run.answer }
 				r.svc.store(reviewer, "one")
 				r.start(t)
 				after(time.Second)
 				refusals := r.svc.sent(native.RoleCallVerbRefuse, reviewer)
-				if len(refusals) != 1 || refusals[0].refuse.Reason != (native.DeadLetterReason{Kind: run.want}) {
-					t.Fatalf("the refusals are %+v, want one for %q", refusals, run.want)
+				if len(refusals) != 1 || refusals[0].refuse.Reason != run.want {
+					t.Fatalf("the refusals are %+v, want one for %+v", refusals, run.want)
 				}
 				if n := r.svc.unread(reviewer); n != 0 {
 					t.Errorf("%d messages are still unread", n)
@@ -758,7 +757,7 @@ func TestCase_G4(t *testing.T) {
 				gaps := func() (all []*given) {
 					return slices.DeleteFunc(r.host.of(reviewer), func(g *given) bool { return g.Item.Copy != nil })
 				}
-				toAGap(nativeclient.Never("no room"))
+				toAGap(nativeclient.Never)
 				r.svc.with(func() { r.svc.gaps[reviewer] = time.Now().Add(-time.Hour) })
 				r.svc.store(reviewer, "behind the gap")
 				r.start(t)

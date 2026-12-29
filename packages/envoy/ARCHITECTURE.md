@@ -574,6 +574,8 @@ The four share one module, which pins their dependency versions, and one image; 
   The call then goes again, but for a claim by force that names no epoch: the role is looked at first, since the claim could take it from a holder that came later.
   A claim serves only the wish of the host that it was made for: once the host gave the role up or asked for it in another way, it does not go again, and a late `held` counts only if the host still wants the role.
   An epoch ends in one function (`endEpoch` in `holder.go`): after that no call goes under it, no answer that names it makes a hold, and what the host has handled goes out under the next epoch, unless the role has gone to somebody else.
+  A claim that went out can win until it is settled: by its own answer, by a look at the holder that went out long enough after it, or by one that names an epoch no answer had named, where it is the only claim that is out (`unsettled` in `search.go`).
+  The library stores the claims that are out and what the looks named, and works out from them each time whether one can still win: a stored conclusion would be wrong after the next event.
   No epoch is held again while a release of it is on its way, since that release could arrive late and free the role: a claim waits until the release is answered, unless the service told every try of it to wait.
   A connection never reconnects by itself, since nats.go would subscribe the subjects of the old rights again: the session dials a new one with `natsdial`, whose only bound is the caller's context, claims, and reads from the first copy.
   Its heartbeat names no address for the answer: the read service works it out from the session and the request's id, so no request can have an answer sent elsewhere.

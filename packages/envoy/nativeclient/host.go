@@ -2,7 +2,6 @@ package nativeclient
 
 import (
 	"context"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
@@ -72,7 +71,7 @@ type Copy struct {
 // Answer is a host's answer to an item. The zero Answer is NotNow.
 type Answer struct {
 	handled bool
-	reason  string
+	reason  native.DeadLetterReason
 }
 
 // NotNow puts the item off: it comes again, before every later one.
@@ -81,15 +80,13 @@ var NotNow Answer
 // Handled says that the host's own record of the item is durable, now or since an earlier time.
 var Handled = Answer{handled: true}
 
-// Never refuses the item for good. The sender hears of it with reason. The service takes no reason that
-// is empty, is not UTF-8 or is the library's own native.AgentInputRefused: the first and the last become
-// "refused", and U+FFFD stands for bytes that are no text.
-func Never(reason string) Answer {
-	reason = strings.ToValidUTF8(reason, "\uFFFD")
-	if reason == "" || reason == native.AgentInputRefused {
-		reason = "refused"
-	}
-	return Answer{reason: reason}
+// Never refuses the item for good. Its sender hears that the message was refused, and not why.
+var Never = Answer{reason: native.DeadLetterReason{Kind: hostRefused}}
+
+// NeverRun refuses for good an instruction that the host may not run. Its sender hears the refusal's Case, which
+// is one of native's AgentInputRefusal constants.
+func NeverRun(refusal native.AgentInputRefusal) Answer {
+	return Answer{reason: native.DeadLetterReason{Kind: native.AgentInputRefused, Case: refusal.Case}}
 }
 
 // WordKind is what a Word says.
@@ -111,6 +108,9 @@ const (
 	WordNotAllowed WordKind = "not_allowed"
 	// WordNewerFormat says that a message of the role waits for a newer release of this library.
 	WordNewerFormat WordKind = "newer_format"
+	// WordUnreadable says that a message of the role could not be read. The session has refused it, so its sender
+	// hears of it too.
+	WordUnreadable WordKind = "unreadable"
 	// WordStill says that nothing of the role, or the session's heartbeat, has had an answer since
 	// Word.Since, two minutes ago or longer.
 	WordStill WordKind = "still"

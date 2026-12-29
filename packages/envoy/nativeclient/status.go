@@ -54,6 +54,7 @@ type RoleStatus struct {
 
 type stillness struct {
 	service bool
+	paused  bool
 	key     string
 	at      time.Time
 	host    bool
@@ -124,7 +125,7 @@ func (h *holder) watch(now time.Time) {
 		still = true
 	}
 	if still != h.still.service && !noRights {
-		h.still.service, h.still.key, h.still.at = still, key, now
+		h.still.service, h.still.paused, h.still.key, h.still.at = still, still && paused, key, now
 		switch {
 		case !still:
 			h.log().Info("the role is answered again")
@@ -137,6 +138,10 @@ func (h *holder) watch(now time.Time) {
 		if still {
 			h.row.say(Word{Kind: WordStill, Role: h.role, Since: since})
 		}
+	}
+	if since := h.unheard[h.still.key]; h.still.paused && !paused && over(since) {
+		h.still.paused = false
+		h.log().Error("the role stands still", "waits_for", waitsFor, "since", since)
 	}
 	asked := h.row.oldest()
 	if still := over(asked); still != h.still.host {

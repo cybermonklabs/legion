@@ -209,7 +209,7 @@ func TestCase_A2(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				r := newRig(t, reviewer)
 				if verb == native.RoleCallVerbRefuse {
-					r.host.answers = func(*given) *nativeclient.Answer { return new(nativeclient.Never("no")) }
+					r.host.answers = func(*given) *nativeclient.Answer { return &nativeclient.Never }
 				}
 				var from time.Time
 				r.svc.treat = func(q request, _ int) *treatment {
@@ -450,7 +450,7 @@ func TestCase_A4(t *testing.T) {
 				r.config.Rights = run.old
 				r.host.answers = func(g *given) *nativeclient.Answer {
 					if g.Text == "two" {
-						return new(nativeclient.Never("no"))
+						return &nativeclient.Never
 					}
 					return &nativeclient.Handled
 				}
@@ -1184,6 +1184,63 @@ func TestAHostThatGaveTheRoleUpHearsNoRefusal(t *testing.T) {
 		if l := r.svc.leaseOf(reviewer); tenureMine(l) {
 			t.Errorf("the session still holds the role: %+v", l)
 		}
+	})
+}
+
+func TestCase_A1_TheLookGoesBesideTheRelease(t *testing.T) {
+	t.Parallel()
+	for name, treats := range map[string]func(string) *treatment{
+		"the release has no answer":       func(string) *treatment { return &treatment{loseRequest: true} },
+		"the service names a wait for it": func(verb string) *treatment { return &treatment{answer: unavailable(verb, 10*time.Minute)} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, planner)
+				r.svc.treat = func(q request, _ int) *treatment {
+					if q.Verb == native.RoleCallVerbRelease {
+						return treats(q.Verb)
+					}
+					return nil
+				}
+				r.start(t)
+				after(10 * time.Second)
+				looks := len(r.svc.sent(native.RoleCallVerbRead, planner))
+				r.SetRights(rights("narrow"))
+				after(3 * time.Second)
+				wantHeard(t, r, planner, nativeclient.WordHeld, nativeclient.WordNotAllowed)
+				tenureCount(t, r, native.RoleCallVerbRelease, planner, 1)
+				tenureCount(t, r, native.RoleCallVerbRead, planner, looks+1)
+			})
+		})
+	}
+}
+
+func TestCase_A7_TheLookBeforeAClaimByForceHasNoAnswer(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.svc.treat = func(q request, _ int) *treatment {
+			return &treatment{loseRequest: q.Verb == native.RoleCallVerbRead}
+		}
+		r.start(t)
+		after(10 * time.Second)
+		r.SetRights(rights("other"))
+		after(10 * time.Second)
+		claims := len(r.svc.sent(native.RoleCallVerbClaim, reviewer))
+		tenureClaim(t, r, reviewer, true)
+		after(12 * time.Minute)
+		soft := 0
+		for _, q := range r.svc.sent(native.RoleCallVerbClaim, reviewer)[claims:] {
+			if q.claim.Mode != native.RoleClaimModeSoft {
+				t.Errorf("a claim by force goes without a look: %+v", q)
+			}
+			soft++
+		}
+		if soft < 7 || soft > 8 {
+			t.Errorf("%d soft claims go in the 12 minutes after new rights, want one at each heartbeat", soft)
+		}
+		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordStill)
 	})
 }
 

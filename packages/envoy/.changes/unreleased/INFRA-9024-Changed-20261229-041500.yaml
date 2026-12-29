@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  `nativeclient` ends a program without leaving a role behind: where a claim of its own can still win, `End`
+  asks who has the role and gives it up or confirms what is owed under the epoch that it finds. A lease that
+  the library finds at a look counts as a whole hold, so the mail is read at once, also while a claim waits
+  for a time that the service named. Its own pauses are 30 seconds at most, down from more than six minutes.
+  `Never` is one value and no longer takes a text, and `NeverRun` refuses an instruction with its case. The
+  host hears of a message that cannot be read (`WordUnreadable`). No program contains the package yet.
+time: 2026-12-29T04:15:00Z
+custom:
+  Issue: INFRA-9024
