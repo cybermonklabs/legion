@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/eventstore"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/testexec"
 )
@@ -116,12 +115,12 @@ func TestUsersXMLHoldsEachLoginsDigestAndGrants(t *testing.T) {
 		{eventstore.SchemaUser, testPasswords.Schema, []string{
 			"GRANT SELECT, INSERT, CREATE TABLE, CREATE VIEW, ALTER TABLE, ALTER VIEW, DROP TABLE, DROP VIEW ON events.* WITH GRANT OPTION",
 			"GRANT CREATE ROLE, CLUSTER ON *.*",
-			"GRANT ALTER ROLE ON " + telemetry.RoleReader,
-			"GRANT ALTER ROLE ON " + telemetry.RoleDispatchReader,
+			"GRANT ALTER ROLE ON legion_reader",
+			"GRANT ALTER ROLE ON legion_dispatch_reader",
 		}},
 		{eventstore.BusWriterUser, testPasswords.BusWriter, []string{"GRANT INSERT, SELECT ON events.bus_in"}},
-		{eventstore.ReaderUser, testPasswords.Reader, []string{"GRANT " + telemetry.RoleReader}},
-		{eventstore.DispatchReaderUser, testPasswords.DispatchReader, []string{"GRANT " + telemetry.RoleDispatchReader}},
+		{eventstore.ReaderUser, testPasswords.Reader, []string{"GRANT legion_reader"}},
+		{eventstore.DispatchReaderUser, testPasswords.DispatchReader, []string{"GRANT legion_dispatch_reader"}},
 	} {
 		user := child(t, users, login.name)
 		require.Equal(t, eventstore.PasswordDigest(login.password), child(t, user, "password_sha256_hex").Text, login.name)
@@ -158,7 +157,7 @@ func TestConfigXMLOverridesTheImagesConfig(t *testing.T) {
 
 func TestTheReaderRunsTelemetrysNkeyConfiguration(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, string(telemetry.ReaderNkeyConfig), eventstore.ReaderConfig())
+	require.Equal(t, readGolden(t, "reader-nkey-config.yaml.golden"), eventstore.ReaderConfig())
 	require.Equal(t, []string{"run", "/etc/legion/reader/redpanda-connect.yaml"}, eventstore.ReaderArgs())
 
 	env, err := eventstore.ReaderEnv([]string{"nats://a:4222", "nats://b:4222"}, "/seed/nats-seed", "store.ns.svc.cluster.local:9000")
