@@ -15,10 +15,15 @@ import { CodexWork } from "./codex-work"
 
 export interface CodexAgentStream {
   event(event: CodexTranscriptEvent, read?: RolloutRead): void
-  attachRollout(rollout: CodexRollout): () => void
+  attachRollout(rollout: CodexRollout): CodexRolloutReads
   rebind(sessionId: string): void
   useConnection(connection: ChannelConnection): void
   stop(): void
+}
+
+export interface CodexRolloutReads {
+  readonly caughtUp: () => void
+  readonly catchingUp: () => () => void
 }
 
 export interface CodexAgentStreamOptions {
@@ -385,15 +390,18 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       if (event.kind === "turn-started") opening = []
     },
     attachRollout(next) {
-      if (control.stopped) return () => undefined
+      if (control.stopped) return { catchingUp: () => () => undefined, caughtUp: () => undefined }
       const read = hold.restart()
       forget()
       publisher.resetConversation()
       work.reset()
       rollout = next
       publisher.attachHistory(session, next)
-      return () => {
-        if (rollout === next) read()
+      return {
+        catchingUp: () => (rollout === next ? hold.hold() : () => undefined),
+        caughtUp: () => {
+          if (rollout === next) read()
+        },
       }
     },
     rebind(next) {

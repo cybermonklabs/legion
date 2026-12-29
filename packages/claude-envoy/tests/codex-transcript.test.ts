@@ -1292,6 +1292,82 @@ describe("followTranscript", () => {
       follower.stop()
     }
   })
+
+  test("a first-read callback that throws is warned about and is no unhandled rejection, whether or not the file exists", async () => {
+    const rejected: unknown[] = []
+    const onRejection = (reason: unknown): void => void rejected.push(reason)
+    process.on("unhandledRejection", onRejection)
+    const path = join(directory, "caught-up-throws.jsonl")
+    writeFileSync(path, "first\n")
+    const warnings: string[] = []
+    const lines: string[] = []
+    const options = {
+      caughtUp: () => {
+        throw new Error("the publish failed")
+      },
+      pollMs: 20,
+      warn: (text: string) => void warnings.push(text),
+    }
+    const missing = followTranscript(join(directory, "never-written.jsonl"), () => {}, options)
+    const present = followTranscript(path, (line) => lines.push(line), options)
+    try {
+      await until(
+        "a warning or a rejection for each read",
+        () => warnings.length + rejected.length >= 2,
+      )
+      await present.read()
+      expect(rejected).toEqual([])
+      expect(warnings).toHaveLength(2)
+      for (const warning of warnings) expect(warning).toContain("the publish failed")
+      expect(warnings.filter((warning) => warning.includes("could not read"))).toEqual([])
+      expect(lines).toEqual(["first"])
+    } finally {
+      missing.stop()
+      present.stop()
+      process.off("unhandledRejection", onRejection)
+    }
+  })
+
+  test("a read after the first that starts at a file's first line runs inside catchingUp", async () => {
+    const path = join(directory, "caught-up-again.jsonl")
+    const seen: string[] = []
+    const follower = followTranscript(path, (line) => seen.push(line), {
+      caughtUp: () => void seen.push("caught up"),
+      catchingUp: () => {
+        seen.push("from the start")
+        return () => void seen.push("read")
+      },
+      pollMs: 20,
+    })
+    try {
+      await until("the first read of no file", () => seen.includes("caught up"))
+      writeFileSync(path, "first\nsecond\n")
+      await follower.read()
+      appendFileSync(path, "third\n")
+      await follower.read()
+      rmSync(path)
+      writeFileSync(path, "other\n")
+      await follower.read()
+      writeFileSync(path, "x\n")
+      await follower.read()
+      expect(seen).toEqual([
+        "caught up",
+        "from the start",
+        "first",
+        "second",
+        "read",
+        "third",
+        "from the start",
+        "other",
+        "read",
+        "from the start",
+        "x",
+        "read",
+      ])
+    } finally {
+      follower.stop()
+    }
+  })
 })
 
 describe("latestTurnCwd", () => {

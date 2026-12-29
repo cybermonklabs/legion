@@ -8,6 +8,7 @@ import {
 } from "@legion/pi-shared/agent-stream"
 import {
   type CodexAgentStream,
+  type CodexRolloutReads,
   type CodexRow,
   type CodexRowContext,
   type CodexRowEvent,
@@ -320,10 +321,10 @@ export function followRollout(options: RolloutFollowing): TranscriptFollower {
   const { path, stream, warn } = options
   const read = transcriptReader(inboxDeliveries(options.inboxDirectory))
   let rollout: CodexRollout | undefined
-  let caughtUp: (() => void) | undefined
+  let reads: CodexRolloutReads | undefined
   if (stream !== undefined) {
     rollout = new CodexRollout(path, options.inboxDirectory, warn, (use) => follower.withFile(use))
-    caughtUp = stream.attachRollout(rollout)
+    reads = stream.attachRollout(rollout)
   }
   const follower = followTranscript(
     path,
@@ -338,7 +339,7 @@ export function followRollout(options: RolloutFollowing): TranscriptFollower {
     {
       warn,
       ...(options.pollMs === undefined ? {} : { pollMs: options.pollMs }),
-      ...(caughtUp === undefined ? {} : { caughtUp }),
+      ...(reads === undefined ? {} : { catchingUp: reads.catchingUp, caughtUp: reads.caughtUp }),
     },
   )
   return follower

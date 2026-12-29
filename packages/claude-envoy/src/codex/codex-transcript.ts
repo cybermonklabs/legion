@@ -945,6 +945,7 @@ export function followTranscript(
     readonly warn?: (text: string) => void
     readonly name?: string
     readonly caughtUp?: () => void
+    readonly catchingUp?: () => () => void
   } = {},
 ): TranscriptFollower {
   const pollMs = options.pollMs ?? TRANSCRIPT_POLL_MS
@@ -957,10 +958,21 @@ export function followTranscript(
   let opened: HeldFile | undefined
   let lastLine: Uint8Array | undefined
   let caughtUp = options.caughtUp
+  let firstRead = true
+  const ended = (done: (() => void) | undefined): void => {
+    try {
+      done?.()
+    } catch (error) {
+      options.warn?.(
+        `could not finish a read of the ${options.name ?? "Codex"} transcript ${path}: ${String(error)}`,
+      )
+    }
+  }
   const firstReadEnded = (): void => {
-    const ended = caughtUp
+    const done = caughtUp
     caughtUp = undefined
-    ended?.()
+    firstRead = false
+    ended(done)
   }
   const release = (): void => {
     letGo(opened)
@@ -1053,7 +1065,16 @@ export function followTranscript(
         }
         if (opened === undefined) return
         const { handle } = opened
-        await handOver(handle, file ?? (await handle.stat()))
+        const stats = file ?? (await handle.stat())
+        const fromStart =
+          !firstRead && stats.size > 0 && (offset === 0 || stats.size < offset)
+            ? options.catchingUp?.()
+            : undefined
+        try {
+          await handOver(handle, stats)
+        } finally {
+          ended(fromStart)
+        }
         firstReadEnded()
         finishRead(through)
         if (watcher === undefined && !stopped) {

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
-import { appendFile, mkdir, writeFile } from "node:fs/promises"
+import { appendFile, mkdir, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import {
   type AgentStreamFrame,
@@ -661,6 +661,41 @@ test("a Codex host that reads its rollout while a viewer watches sends each list
     follower.stop()
     stream.stop()
     await nats.close()
+  }
+})
+
+test("a Codex rollout empty at the first read, or replaced by a file without the last line read, sends its lists once, after the read from its start", async () => {
+  const lines = fixture(MANY_TURNS)
+  const half = Math.floor(lines.length / 2)
+  for (const how of ["is empty at the first read", "is replaced"] as const) {
+    const rollout = await codexRollout(how === "is replaced" ? lines.slice(0, half) : [])
+    if (how === "is empty at the first read") await writeFile(rollout.path, "")
+    const nats = new FakeNats()
+    const stream = startCodexAgentStream({
+      connection: nats,
+      now: () => BEFORE_ROWS,
+      sessionId: CODEX_SESSION,
+    })
+    await watchedCodex(nats)
+    const follower = followRollout({ ...rollout, pollMs: 20, stream, warn: () => {} })
+    try {
+      await follower.read()
+      const before = nats.published.length - 1
+      if (how === "is replaced") {
+        await rm(rollout.path)
+        await writeFile(
+          rollout.path,
+          `${lines.filter((_, index) => index !== half - 1).join("\n")}\n`,
+        )
+      } else await writeFile(rollout.path, `${lines.join("\n")}\n`)
+      await follower.read()
+      const read = workFrames(nats, CODEX_SESSION, before)
+      expect(read.map(({ kind }) => kind)).toEqual(["subagents"])
+    } finally {
+      follower.stop()
+      stream.stop()
+      await nats.close()
+    }
   }
 })
 
