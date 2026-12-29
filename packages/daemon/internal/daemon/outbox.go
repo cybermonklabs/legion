@@ -500,7 +500,17 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, follow ...rec
 			}
 			return err
 		}
-		if err := r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
+		id := row.ID
+		if row.Kind == record.OutboxKindRoleMessage {
+			payload, err := record.DecodeOutboxPayload(row)
+			if err != nil {
+				return err
+			}
+			if message, ok := payload.(record.RoleMessage); ok && message.Conflict != nil {
+				id = int64(message.Conflict.Number)
+			}
+		}
+		if err := r.records.FinishOutbox(ctx, tx, id, row.LeaseToken); err != nil {
 			return err
 		}
 		for _, next := range follow {
