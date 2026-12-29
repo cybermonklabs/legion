@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/listenerwire"
+
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -76,8 +78,12 @@ func handOverAfterASettledCatchUp(t *testing.T, reason string) {
 	run.act(run.handOverChild)
 	run.act(func() { run.endUnreadAs(catchUp, reason) })
 	run.act(func() { run.hearEnd(catchUp) })
-	if holder := run.holderOf(catchUp.refs[0]); !holder.kept {
-		run.fatalf("the end of the old tree's catch-up left %s owed to nobody, want it owed to the child's own tree", catchUp.refs[0])
+	want := keptStandsQueued
+	if reason == listenerwire.ReasonRecipientRefused {
+		want = keptStandsUnheld
+	}
+	if stands, kept := run.standingOf(catchUp.refs[0], keptChild, catchUp.row), run.holderOf(catchUp.refs[0]).kept; !kept || stands != want {
+		run.fatalf("the end of the old tree's catch-up left %s kept=%t and %s in the child's own tree, want it kept and %s", catchUp.refs[0], kept, stands, want)
 	}
 	run.quiesce()
 	run.held()

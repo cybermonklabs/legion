@@ -571,6 +571,8 @@ func TestASettlementLeavesTheApprovalOfAnotherRunOrTree(t *testing.T) {
 			})
 		}
 	}
+	readAKeptApprovalOverAnAdmission(t)
+	readAKeptApprovalWhoseStartIsReplaced(t)
 }
 
 func (c *publishedCatchUp) startOfTheNewRunHoldsTheApproval() {
