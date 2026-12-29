@@ -1,4 +1,4 @@
-"""The live proofs of scripts/e2e as Bazel tests, each entry script run whole on declared inputs.
+"""The live proofs of scripts/e2e as Bazel tests on their declared inputs.
 
 daemon_proof_test makes one entry script that ends in lib/live-daemon-proof.sh's live_daemon_proof
 a test: //bazel/sh:harness.sh runs the script from a copy of the target's runfiles, under

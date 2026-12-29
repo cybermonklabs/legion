@@ -57,9 +57,11 @@ declare -A reason=(
 )
 
 judge_fixtures() {
-  local fixture_parts=$1 count=0 index name expected from started project to input output status program
+  local fixture_parts=$1 count=0 ordered index name expected from started project to input output status program
   local -a names
-  mapfile -t names < <(printf '%s\n' "${!reason[@]}" | LC_ALL=C sort)
+  ordered=$(printf '%s\n' "${!reason[@]}" | LC_ALL=C sort) ||
+    { echo 'UNKNOWN: could not sort judge fixture names' >&2; exit 1; }
+  mapfile -t names <<<"$ordered"
   for index in "${!names[@]}"; do
     name=${names[index]}
     [ -f "$fixtures/$name.jq" ] && [ -f "$fixtures/$name.expect" ] || { echo "UNKNOWN: missing fixture $name" >&2; exit 1; }
