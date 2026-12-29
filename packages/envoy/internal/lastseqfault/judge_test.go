@@ -438,10 +438,6 @@ func TestTheSecondBuildsCheckReadsAnOutcomesLine(t *testing.T) {
 	}
 }
 
-// The judge reads the first fixed release of the run's own release line, as the head's plan does:
-// another line's shipped-fix record says nothing of a release, and a release at or above its line's
-// FirstFixed carries the fix whatever later release the record's Build names. A judge that compares
-// every record's Build with the run's release takes 2.16.0 as fixed and 2.15.6 as not.
 func TestTheFixedReleaseIsOfTheRunsOwnLine(t *testing.T) {
 	const declined = "dispatch://EXAMPLE-1/ask/declined"
 	all := []string{"two_holders", "skipped", "lost"}
@@ -473,6 +469,12 @@ func TestTheFixedReleaseIsOfTheRunsOwnLine(t *testing.T) {
 			envoy, declaredLost, showsLost("2.15.5"), general, "is at or above the shipped fix's release 2.15.5"},
 		{"on 2.15.4, below its line's FirstFixed, a declared harm passes",
 			envoy, declaredLost, showsLost("2.15.4"), general, ""},
+		{"on head 2.15.7, above its record's FirstFixed 2.15.5, build (2)'s declared harm fails without the minimum",
+			envoy, Expectation{Harms: []string{"lost"}, Ask: asks.ReleasePage("2.15.7"), Writer: asks.WriterFanOut},
+			Outcome{Build: window.BuildWithoutFix, NATSVersion: "v2.15.4", NATSServer: "2.15.4", HeadRelease: "2.15.7", Lost: true, Harm: true},
+			unset, "does not pass"},
+		{"on head 2.15.7, above its record's FirstFixed 2.15.5, no declared harm passes with the minimum",
+			envoy, Expectation{}, Outcome{NATSServer: "2.15.7"}, natsversion.HubRule{Minimum: "2.15.5"}, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			found := joined(problems(c.run, c.want, asRecorded(c.out), records, c.rule))
