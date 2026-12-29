@@ -39,6 +39,8 @@ func TestAKnownRowKeepsEveryFieldOfItsRecord(t *testing.T) {
 				field.Set(reflect.ValueOf(NewKnownScope(record.Principal, built)))
 			case reflect.TypeFor[*pendingRegistrationMove]():
 				field.Set(reflect.ValueOf(&pendingRegistrationMove{PriorPrincipal: "service:example", Principal: "person:ada@example.com", SandboxUID: "example-sandbox"}))
+			case reflect.TypeFor[*KnownExpiry]():
+				field.Set(reflect.ValueOf(&KnownExpiry{StreamID: "stream", Owed: []ExpiryCandidate{{Sequence: 3}}}))
 			default:
 				t.Fatalf("KnownSession.%s has unexpected pointer type %s", value.Type().Field(i).Name, field.Type())
 			}

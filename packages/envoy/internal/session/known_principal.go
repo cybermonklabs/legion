@@ -136,9 +136,24 @@ type Admission struct {
 	notOpen       bool
 	clearTried    bool
 	moving        bool
+	head          bus.LeaderEntry
+	prior         *knownPrior
 }
 
 func (a Admission) Revision() uint64 { return a.revision }
+
+func (a *Admission) standsOn(prior knownPrior) bool {
+	if a.prior == nil || prior.revision <= a.revision || prior.origin != a.prior.origin {
+		return false
+	}
+	admitted, admittedErr := store.EncodeKeeping(a.prior.record, a.prior.unknown)
+	stored, storedErr := store.EncodeKeeping(prior.record, prior.unknown)
+	return admittedErr == nil && storedErr == nil && sameKnownSource(admitted, stored)
+}
+
+func (a *Admission) writtenSince(sessionID string) error {
+	return fmt.Errorf("%w: %w (session %s, revision %d), and nothing is written over it, so register again", ErrPrincipalUnrecorded, ErrRecordWrittenSince, sessionID, a.revision)
+}
 
 func (a Admission) KeyPrincipal() string { return a.keyPrincipal }
 
@@ -234,35 +249,59 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 		return Admission{notOpen: true}, ErrKnownSessionsUnavailable
 	}
 	kv, streamCreated := watcher.StreamHandle()
-	stored, err := kv.ReadFromLeader(ctx, sessionID)
-	if err != nil {
-		if knownBucketGone(ctx, kv) {
-			return Admission{notOpen: true}, ErrKnownSessionsUnavailable
+	var admission Admission
+	var othersRecord bool
+	var pending *pendingRegistrationMove
+	for attempt := 1; ; attempt++ {
+		stored, err := kv.ReadFromLeader(ctx, sessionID)
+		if err != nil {
+			if knownBucketGone(ctx, kv) {
+				return Admission{notOpen: true}, ErrKnownSessionsUnavailable
+			}
+			return Admission{}, fmt.Errorf("%w: read the known-session record of %s: %w", ErrPrincipalUnrecorded, sessionID, err)
 		}
-		return Admission{}, fmt.Errorf("%w: read the known-session record of %s: %w", ErrPrincipalUnrecorded, sessionID, err)
-	}
-	held := leaderRegistration(stored)
-	holder := held.keyHolder()
-	admission := Admission{
-		revision: stored.Revision, streamCreated: streamCreated,
-		keyPrincipal: holder, keyThumbprint: held.KeyThumbprint, proofHash: held.ProofHash,
-	}
-	pending, err := registrationMoveCandidate(&held, sessionID, principal, moves)
-	if err != nil {
-		return Admission{}, err
-	}
-	if held.PendingMove != nil {
-		if pending == nil || *held.PendingMove != *pending {
-			return Admission{}, ErrRegistrationMoveMismatch
+		held := leaderRegistration(stored)
+		holder := held.keyHolder()
+		admission = Admission{
+			revision: stored.Revision, streamCreated: streamCreated, head: stored,
+			keyPrincipal: holder, keyThumbprint: held.KeyThumbprint, proofHash: held.ProofHash,
 		}
-		admission.moving = true
-		return admission, nil
-	}
-	keyedUnrecorded := !held.PrincipalRecorded && held.KeyThumbprint != ""
-	othersKey := held.PrincipalRecorded && held.KeyThumbprint != "" && holder != held.Principal
-	if !keyedUnrecorded && !othersKey && (!held.PrincipalRecorded || held.Principal == principal) {
-		admission.holds = held.PrincipalRecorded
+		pending, err = registrationMoveCandidate(&held, sessionID, principal, moves)
+		if err != nil {
+			return Admission{}, err
+		}
+		if held.PendingMove != nil {
+			if pending == nil || *held.PendingMove != *pending {
+				return Admission{}, ErrRegistrationMoveMismatch
+			}
+			admission.moving = true
+		}
+		othersRecord = held.PrincipalRecorded && held.Principal != principal
+		if othersRecord && !admission.moving {
+			break
+		}
+		prior, err := s.priorOf(ctx, kv, sessionID, stored)
+		switch {
+		case err != nil && !errors.Is(err, kvchunk.ErrDamaged):
+			return Admission{}, fmt.Errorf("%w: read the known-session record of %s whole: %w", ErrPrincipalUnrecorded, sessionID, err)
+		case err == nil && prior.revision != stored.Revision:
+			if attempt < knownKeepAttempts {
+				continue
+			}
+			return Admission{}, admission.writtenSince(sessionID)
+		case err == nil:
+			admission.prior = &prior
+		}
+		if admission.moving {
+			return admission, nil
+		}
+		admission.holds = held.PrincipalRecorded && admission.prior != nil
 		admission.scope, admission.scoped = held.scopeProjects(), held.ScopeRecorded()
+		keyedUnrecorded := !held.PrincipalRecorded && held.KeyThumbprint != ""
+		othersKey := held.PrincipalRecorded && held.KeyThumbprint != "" && holder != held.Principal
+		if keyedUnrecorded || othersKey {
+			break
+		}
 		return admission, nil
 	}
 	admission.moving = pending != nil
@@ -271,19 +310,18 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 			return Admission{}, err
 		}
 	}
-	if pending == nil && (keyedUnrecorded || held.Principal == principal) {
-		admission.holds = held.PrincipalRecorded
-		admission.scope, admission.scoped, admission.clearTried = held.scopeProjects(), held.ScopeRecorded(), true
+	if pending == nil && !othersRecord {
+		admission.clearTried = true
 		return admission, nil
 	}
-	revision, err := s.clearPrincipal(ctx, watcher, sessionID, stored, sent, pending)
+	cleared, err := s.clearPrincipal(ctx, watcher, sessionID, admission.head, sent, pending)
 	if err != nil {
 		if errors.Is(err, ErrKnownSessionsUnavailable) || knownBucketGone(ctx, kv) {
 			return Admission{notOpen: true, clearTried: true}, ErrKnownSessionsUnavailable
 		}
 		return Admission{}, fmt.Errorf("%w: clear the principal of the known-session record of %s, which names another: %w", ErrPrincipalUnrecorded, sessionID, err)
 	}
-	admission.revision, admission.clearTried = revision, true
+	admission.revision, admission.prior, admission.clearTried = cleared.revision, cleared, true
 	return admission, nil
 }
 
@@ -305,31 +343,39 @@ func registrationMoveCandidate(held *KnownSession, sessionID, principal string, 
 	return &pendingRegistrationMove{PriorPrincipal: move.PriorPrincipal, Principal: principal, SandboxUID: move.SandboxUID}, nil
 }
 
-func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Watcher, sessionID string, stored bus.LeaderEntry, sent kvchunk.Sent, pending *pendingRegistrationMove) (uint64, error) {
+func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Watcher, sessionID string, stored bus.LeaderEntry, sent kvchunk.Sent, pending *pendingRegistrationMove) (*knownPrior, error) {
 	kv, epoch := watcher.Handle()
 	value, layout, revision, err := kvchunk.Read(ctx, kv, sessionID, stored.Value, stored.Revision)
 	damaged := errors.Is(err, kvchunk.ErrDamaged)
 	if damaged && pending != nil {
-		return 0, fmt.Errorf("read the move's record whole: %w", err)
+		return nil, fmt.Errorf("read the move's record whole: %w", err)
 	}
 	switch {
 	case damaged:
 		value, layout, revision = stored.Value, kvchunk.Layout{}, stored.Revision
 	case err != nil:
-		return 0, fmt.Errorf("read the record whole: %w", err)
+		return nil, fmt.Errorf("read the record whole: %w", err)
 	}
 	if revision != stored.Revision {
-		return 0, fmt.Errorf("the record was written again after its read at revision %d", stored.Revision)
+		return nil, fmt.Errorf("the record was written again after its read at revision %d", stored.Revision)
 	}
 	var record KnownSession
 	var unknown map[string]json.RawMessage
+	var damagedRevision uint64
 	if damaged {
 		err = json.Unmarshal(value, &record)
+		if err == nil {
+			if held, ok := s.cached(sessionID); ok {
+				record.Expiry = held.session().Expiry
+			}
+			record.Expiry = record.Expiry.replacedUnread(stored.Revision)
+			damagedRevision = stored.Revision
+		}
 	} else {
 		unknown, err = store.DecodeKeeping(value, &record, knownSessionKeys)
 	}
 	if err != nil {
-		return 0, fmt.Errorf("decode the record: %w", err)
+		return nil, fmt.Errorf("decode the record: %w", err)
 	}
 	record.SessionID = sessionID
 	record.keepUnknownHolder(stored.Value)
@@ -340,18 +386,18 @@ func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Wat
 	record.PendingMove = pending
 	buf, err := store.EncodeKeeping(record, unknown)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	written, err := s.writeRecord(ctx, watcher, kv, epoch, sessionID, record, buf, unknown, layout, func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
 		return kv.UpdateWithin(ctx, sessionID, value, stored.Revision)
 	}, sent)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	if !written.Stored {
-		return 0, fmt.Errorf("the record was written again after its read at revision %d", stored.Revision)
+		return nil, fmt.Errorf("the record was written again after its read at revision %d", stored.Revision)
 	}
-	return written.Revision, nil
+	return &knownPrior{record: record, unknown: unknown, layout: written.Layout, revision: written.Revision, origin: written.Revision, damagedRevision: damagedRevision}, nil
 }
 
 var ErrPrincipalUnrecorded = errors.New("session: the registration's principal is not recorded, and the known-session record may name another")
