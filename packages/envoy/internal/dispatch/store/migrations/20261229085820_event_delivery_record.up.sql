@@ -59,6 +59,9 @@ begin
         return query select false, false, false;
         return;
     end if;
+    if not legacy then
+        update public.events set notify = notify where id = event_id;
+    end if;
     if result is distinct from previous then
         update public.event_delivery_state s set
             published_at = result.published_at, attempt_count = result.attempt_count,
