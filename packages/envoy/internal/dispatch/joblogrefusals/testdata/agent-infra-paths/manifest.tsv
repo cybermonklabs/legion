@@ -1,0 +1,15 @@
+log	path	case	records	classes	receipt	finding
+ci-lane-state-read.writer_meets_file_size_limit.txt	ci-lane-state-read	writer_meets_file_size_limit	1	primary	0 lost	2
+sessions-renovate-alert.writer_meets_file_size_limit.txt	sessions-renovate-alert	writer_meets_file_size_limit	1	primary	0 lost	2
+renovate-debian-snapshot.writer_meets_file_size_limit.txt	renovate-debian-snapshot	writer_meets_file_size_limit	1	primary	0 lost	2
+renovate-pin-metadata-net.writer_meets_file_size_limit.txt	renovate-pin-metadata-net	writer_meets_file_size_limit	1	primary	0 lost	2
+renovate-pin-metadata-attestation.writer_meets_file_size_limit.txt	renovate-pin-metadata-attestation	writer_meets_file_size_limit	1	primary	0 lost	2
+ctx-applied.writer_meets_file_size_limit.txt	ctx-applied	writer_meets_file_size_limit	1	primary	0 lost	2
+fenced-receipt.writer_meets_file_size_limit.txt	fenced-receipt	writer_meets_file_size_limit	1	primary	0 lost	2
+candidate-pass.writer_meets_file_size_limit.txt	candidate-pass	writer_meets_file_size_limit	1	primary	0 lost	2
+billing-load.writer_meets_file_size_limit.txt	billing-load	writer_meets_file_size_limit	1	primary	0 lost	2
+billing-token-scope.writer_meets_file_size_limit.txt	billing-token-scope	writer_meets_file_size_limit	1	primary	0 lost	2
+app-token.writer_meets_file_size_limit.txt	app-token	writer_meets_file_size_limit	1	primary	0 lost	2
+staging-app-token.writer_meets_file_size_limit.txt	staging-app-token	writer_meets_file_size_limit	1	primary	0 lost	2
+deploy-app-token.writer_meets_file_size_limit.txt	deploy-app-token	writer_meets_file_size_limit	1	primary	0 lost	2
+envoy-infra-attested.writer_meets_file_size_limit.txt	envoy-infra-attested	writer_meets_file_size_limit	1	primary	0 lost	2
