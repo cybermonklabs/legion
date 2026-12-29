@@ -42,15 +42,16 @@ async function teamReviewer(source: GitHubSource, reviewer: string, at: string):
   return false;
 }
 
-export async function reviewDecision(
+export async function reviewDecisions(
   source: GitHubSource,
   entry: GitHubDecisionCandidate
-): Promise<FollowDecision | undefined> {
+): Promise<FollowDecision[]> {
   const waitingAt = instant(entry.arrived ?? entry.observedAt);
   if (!sha(entry.revision) || !waitingAt)
     throw new Error("GitHub review observation needs a head SHA and a waiting receipt time");
   const reviews = await source.pages(`${source.item.endpoint}/reviews?per_page=100`);
-  for (const review of reviews.reverse()) {
+  const decisions: FollowDecision[] = [];
+  for (const review of reviews) {
     if (review.commit_id !== entry.revision) continue;
     const outcome =
       review.state === "APPROVED"
@@ -70,7 +71,7 @@ export async function reviewDecision(
       !(await teamReviewer(source, reviewer, at))
     )
       continue;
-    return {
+    decisions.push({
       kind: "code_owner_reviews",
       item: entry.item,
       project: entry.project,
@@ -78,8 +79,9 @@ export async function reviewDecision(
       at,
       outcome,
       receipt: `${source.item.root}#pullrequestreview-${id}`,
-    };
+    });
   }
+  return decisions;
 }
 
 async function enqueueWitness(agent: AgentGitHub, number: number, since: string, pull: string) {

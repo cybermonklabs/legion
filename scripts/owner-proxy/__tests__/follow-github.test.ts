@@ -77,7 +77,7 @@ test("finds an eligible request for changes at the observed head and follows the
       { id: 71, user: { login: "author" }, created_at: completed, body: "I can make that change." },
     ],
   });
-  const decision = await adapter.discoverGitHubDecision(
+  const [decision] = await adapter.discoverGitHubReviews(
     {
       kind: "code_owner_reviews",
       item: pull,
@@ -266,11 +266,11 @@ test("an item from a removed repository causes no GitHub reads", async () => {
     await adapter.probeDeploymentDecision({ ...deploymentDue.decision, arrived }, outside)
   ).toEqual({ state: "out_of_scope" });
   expect(
-    await adapter.discoverGitHubDecision(
+    await adapter.discoverGitHubReviews(
       { kind: "code_owner_reviews", item: pull, project: "EXAMPLE", revision: head, arrived },
       outside
     )
-  ).toBeUndefined();
+  ).toEqual([]);
   const projectOff: ProxyConfig = {
     ...config,
     projects: { EXAMPLE: { kinds: { deployments: "off" } } },

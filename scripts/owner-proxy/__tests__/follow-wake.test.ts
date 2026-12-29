@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { createGitHubFollow } from "../../../skills/owner-proxy/scripts/kinds/follow/github.ts";
 import type { FollowDecision } from "../../../skills/owner-proxy/scripts/kinds/follow/types.ts";
 import { prepareFollowWork } from "../../../skills/owner-proxy/scripts/kinds/follow/wake.ts";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
@@ -179,3 +180,103 @@ test.each(["approved", "rejected"] as const)(
     });
   }
 );
+
+test("wakes record distinct reviews at the same head once per review ID", async () => {
+  const item = "https://github.com/example/service/pull/23";
+  const head = "a".repeat(40);
+  const project = "EXAMPLE";
+  const kind = "code_owner_reviews";
+  const found = {
+    type: "found",
+    id: "found",
+    at,
+    arrived: at,
+    item,
+    revision: head,
+    project,
+    kind,
+  };
+  const config = {
+    owner: { github: "reviewer", email: "reviewer@example.test" },
+    github: { orgs: ["example"], teams: [], deploy_repositories: [] },
+    kinds: { approvals: "off", questions: "off", [kind]: "shadow", deployments: "off" },
+    projects: {},
+    due: {
+      approval: 14_400_000,
+      answer: 14_400_000,
+      code_owner_review: 21_600_000,
+      deployment: 7_200_000,
+    },
+  } as Partial<ProxyConfig> as ProxyConfig;
+  const reviews = [
+    {
+      id: 301,
+      state: "APPROVED",
+      commit_id: head,
+      user: { login: "reviewer" },
+      submitted_at: "2026-03-02T20:01:00.000Z",
+      body: "Approved by the owner's proxy.",
+    },
+  ];
+  const adapter = createGitHubFollow(
+    async (_config, repo, route) => {
+      expect([repo, route]).toEqual([
+        "example/service",
+        "/repos/example/service/pulls/23/reviews?per_page=100",
+      ]);
+      return Response.json(reviews);
+    },
+    undefined,
+    undefined,
+    async () => new Map([["example/service", project]])
+  );
+  let id = 0;
+  const wake = async (records: WakeState["records"], now: Date) => {
+    const state = new WakeState({
+      records,
+      now,
+      sources: [
+        {
+          kind,
+          mode: () => "shadow",
+          waiting: async () => ({ ok: true, count: 0, items: [] }),
+          full: async () => ({ ok: true, count: 0, items: [] }),
+        },
+      ],
+      append: async (fields) => ({ ...fields, id: `entry-${++id}`, at: now.toISOString() }),
+      report: async () => {
+        throw new Error("Unexpected source failure");
+      },
+      alwaysAsk: [],
+    });
+    await prepareFollowWork(state, config, {
+      discoverGitHub: adapter.discoverGitHubReviews,
+      inspect: async () => ({}),
+      probeDeployment: async () => {
+        throw new Error("Unexpected deployment read");
+      },
+    });
+    return state.records;
+  };
+  const receiptSuffixes = (records: WakeState["records"]) =>
+    records.flatMap((entry) =>
+      entry.type === "decision_observed"
+        ? [(entry.decision as FollowDecision).receipt.split("#")[1]]
+        : []
+    );
+  const first = await wake([found], new Date("2026-03-02T20:02:00.000Z"));
+  expect(receiptSuffixes(first)).toEqual(["pullrequestreview-301"]);
+  reviews.push({
+    id: 305,
+    state: "CHANGES_REQUESTED",
+    commit_id: head,
+    user: { login: "reviewer" },
+    submitted_at: "2026-03-02T20:03:00.000Z",
+    body: "Please update the patch.",
+  });
+  const second = await wake(first, new Date("2026-03-02T20:04:00.000Z"));
+  expect(receiptSuffixes(second)).toEqual(["pullrequestreview-301", "pullrequestreview-305"]);
+  const replayed = await wake(second, new Date("2026-03-02T20:05:00.000Z"));
+  expect(receiptSuffixes(replayed)).toEqual(["pullrequestreview-301", "pullrequestreview-305"]);
+  expect(replayed.filter((entry) => entry.type === "next_due")).toHaveLength(2);
+});

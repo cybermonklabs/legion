@@ -1,7 +1,7 @@
 import type { ProxyConfig } from "../../lib/config.ts";
 import { stableRevision, type WakeState } from "../../lib/wake-state.ts";
 import type { JsonValue, SourceEvent } from "../registry.ts";
-import { discoverGitHubDecision, probeDeploymentDecision } from "./github.ts";
+import { discoverGitHubReviews, probeDeploymentDecision } from "./github.ts";
 import { inspectFollow } from "./inspect.ts";
 import {
   decisionFields,
@@ -18,38 +18,42 @@ import { dueFields, recordedProgress } from "./worker.ts";
 const CLAIM_WINDOW_MS = 20 * 60_000;
 
 interface FollowSources {
-  discoverGitHub: typeof discoverGitHubDecision;
+  discoverGitHub: typeof discoverGitHubReviews;
   probeDeployment: typeof probeDeploymentDecision;
   inspect: typeof inspectFollow;
 }
 
 const sources: FollowSources = {
-  discoverGitHub: discoverGitHubDecision,
+  discoverGitHub: discoverGitHubReviews,
   probeDeployment: probeDeploymentDecision,
   inspect: inspectFollow,
 };
 
 async function observe(
   state: WakeState,
-  decision: FollowDecision,
+  decisions: readonly FollowDecision[],
   mode: "shadow" | "decide",
   config: ProxyConfig,
   audit?: { scope: string; status: number }
 ) {
-  if (
-    !state.records.some(
-      (entry) =>
-        entry.type === "decision_observed" &&
-        followDecision(entry.decision).receipt === decision.receipt
-    )
-  ) {
-    await state.append({
-      ...decisionFields(decision, mode),
-      type: "decision_observed",
-      decision,
-      ...(audit && { audit }),
-    });
+  for (const decision of decisions) {
+    if (
+      !state.records.some(
+        (entry) =>
+          entry.type === "decision_observed" &&
+          followDecision(entry.decision).receipt === decision.receipt
+      )
+    ) {
+      await state.append({
+        ...decisionFields(decision, mode),
+        type: "decision_observed",
+        decision,
+        ...(audit && { audit }),
+      });
+    }
   }
+  const decision = decisions.at(-1);
+  if (!decision) return;
   if (
     !state.records.some(
       (entry) => entry.follow && followDue(entry.follow).decision.receipt === decision.receipt
@@ -71,7 +75,7 @@ export async function observeDispatchDecision(
   if (mode !== "shadow" && mode !== "decide") return;
   await observe(
     state,
-    followDecision({ ...event.answer, kind: scope.kind, item, project, revision }),
+    [followDecision({ ...event.answer, kind: scope.kind, item, project, revision })],
     mode,
     config
   );
@@ -119,7 +123,7 @@ async function observeGitHubDecisions(
     const modeFor = source.mode.bind(source);
     const revision = entry.revision as JsonValue;
     const revisionKey = JSON.stringify([kind, item, stableRevision(revision)]);
-    if (answered.has(revisionKey)) continue;
+    if (kind === "deployments" && answered.has(revisionKey)) continue;
     try {
       const candidate = {
         kind,
@@ -155,13 +159,13 @@ async function observeGitHubDecisions(
             pending: probe.observation,
           });
         } else if (probe.state === "decided") {
-          await observe(state, probe.decision, mode, config, probe.audit);
+          await observe(state, [probe.decision], mode, config, probe.audit);
         } else if (probe.state === "unknown") {
           await unreadable(state, kind, item, revisionKey, probe.reason);
         }
       } else {
-        const decision = await followSources.discoverGitHub(candidate, config, modeFor);
-        if (decision) await observe(state, decision, mode, config);
+        const decisions = await followSources.discoverGitHub(candidate, config, modeFor);
+        await observe(state, decisions, mode, config);
       }
     } catch (error) {
       await unreadable(state, kind, item, revisionKey, error);

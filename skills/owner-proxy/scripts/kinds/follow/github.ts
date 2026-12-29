@@ -8,7 +8,7 @@ import { type JsonValue, type SourceScope, sourceScopeForMode } from "../registr
 import { AgentGitHub } from "./github-agent.ts";
 import { inspectDeployment } from "./github-deployment.ts";
 import { deploymentDecision } from "./github-deployment-decision.ts";
-import { inspectPullRequest, reviewDecision } from "./github-review.ts";
+import { inspectPullRequest, reviewDecisions } from "./github-review.ts";
 import { GitHubItem, type GitHubRead, GitHubSource } from "./github-source.ts";
 import type {
   DeploymentDecisionProbe,
@@ -28,11 +28,11 @@ export interface GitHubDecisionCandidate {
 }
 
 export interface GitHubFollow {
-  discoverGitHubDecision(
+  discoverGitHubReviews(
     entry: GitHubDecisionCandidate,
     config: ProxyConfig,
     mode?: SourceScope["mode"]
-  ): Promise<FollowDecision | undefined>;
+  ): Promise<FollowDecision[]>;
   probeDeploymentDecision(
     entry: GitHubDecisionCandidate,
     config: ProxyConfig,
@@ -74,15 +74,11 @@ export function createGitHubFollow(
   }
 
   return {
-    async discoverGitHubDecision(
-      entry: GitHubDecisionCandidate,
-      config: ProxyConfig,
-      mode
-    ): Promise<FollowDecision | undefined> {
-      if (entry.kind !== "code_owner_reviews") return;
+    async discoverGitHubReviews(entry, config, mode) {
+      if (entry.kind !== "code_owner_reviews") return [];
       const item = new GitHubItem(entry.kind, entry.item);
-      if (!(await inScope(item, entry.project, config, mode))) return;
-      return reviewDecision(new GitHubSource(item, config, read), entry);
+      if (!(await inScope(item, entry.project, config, mode))) return [];
+      return reviewDecisions(new GitHubSource(item, config, read), entry);
     },
     async probeDeploymentDecision(entry, config, previous, mode) {
       if (entry.kind !== "deployments") {
@@ -120,5 +116,5 @@ export function createGitHubFollow(
   };
 }
 
-export const { discoverGitHubDecision, probeDeploymentDecision, inspectGitHub } =
+export const { discoverGitHubReviews, probeDeploymentDecision, inspectGitHub } =
   createGitHubFollow(readAsGitHubOwner);
