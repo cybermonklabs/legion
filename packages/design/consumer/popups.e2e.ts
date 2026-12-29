@@ -348,7 +348,7 @@ for (const width of [1440, 390]) {
       await expect(button(page, "Remove Red")).toBeHidden();
     });
 
-    test("Select matches the first typed key; tabs link to the caller's panel ids", async ({
+    test("Select matches the first typed key; an arrow moves the focus between tabs, a press selects, and tabs link to the caller's panel ids", async ({
       page,
     }) => {
       await open(page, width);
@@ -364,6 +364,9 @@ for (const width of [1440, 390]) {
       );
       await overview.press("ArrowRight");
       await expect(notes).toBeFocused();
+      await expect(notes).toHaveAttribute("aria-selected", "false");
+      await expect(overview).toHaveAttribute("aria-selected", "true");
+      await notes.press("Enter");
       await expect(notes).toHaveAttribute("aria-selected", "true");
       await expect(notes).toHaveAttribute("aria-controls", "example-notes");
       await expect(page.getByRole("tabpanel", { name: "Notes" })).toHaveAttribute(

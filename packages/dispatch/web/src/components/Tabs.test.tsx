@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 
 import { type TabDefinition, Tabs } from "./Tabs";
 
@@ -280,25 +280,77 @@ test("an arrow key tells onBeforeTabChange before the focus leaves the tab, and 
   }
   const view = render(<Arrowed />);
 
-  const homeKeptFromBrowser: boolean[] = [];
-  const readHome = (event: globalThis.KeyboardEvent) => {
-    if (event.key === "Home") homeKeptFromBrowser.push(event.defaultPrevented);
+  const homes: globalThis.KeyboardEvent[] = [];
+  const keepHome = (event: globalThis.KeyboardEvent) => {
+    if (event.key === "Home") homes.push(event);
   };
-  window.addEventListener("keydown", readHome);
+  window.addEventListener("keydown", keepHome, { capture: true });
 
   try {
     const spec = screen.getByRole("tab", { name: "Spec" });
     const conversation = screen.getByRole("tab", { name: "Conversation" });
     act(() => spec.focus());
     await user.keyboard("{Home}");
-    expect(homeKeptFromBrowser).toEqual([true]);
+    expect(homes.map((event) => event.defaultPrevented)).toEqual([true]);
     focusedOnLeave.length = 0;
     await user.keyboard("{ArrowRight}");
     expect(focusedOnLeave).toEqual([spec]);
     expect(conversation).toHaveFocus();
     expect(conversation).toHaveAttribute("aria-selected", "true");
   } finally {
-    window.removeEventListener("keydown", readHome);
+    window.removeEventListener("keydown", keepHome, { capture: true });
+    view.unmount();
+  }
+});
+
+test("an arrow key, Home or End moves the focus to the new tab before the page draws it, so the page puts its scroll place back last", async () => {
+  const user = userEvent.setup();
+  const focusedWhenDrawn: (string | undefined)[] = [];
+  function Drawn() {
+    const [activeTab, setActiveTab] = useState<IssueTab>("spec");
+    useLayoutEffect(() => {
+      focusedWhenDrawn.push(document.activeElement?.id);
+    }, [activeTab]);
+    return (
+      <Tabs
+        activeTab={activeTab}
+        ariaLabel="Issue detail"
+        idPrefix="issue"
+        onSelect={setActiveTab}
+        tabs={issueTabs}
+      />
+    );
+  }
+  const view = render(<Drawn />);
+
+  try {
+    act(() => screen.getByRole("tab", { name: "Spec" }).focus());
+    focusedWhenDrawn.length = 0;
+    await user.keyboard("{ArrowRight}");
+    await user.keyboard("{End}");
+    await user.keyboard("{Home}");
+    await user.keyboard("{ArrowLeft}");
+    expect(focusedWhenDrawn).toEqual([
+      "issue-conversation-tab",
+      "issue-plan-tab",
+      "issue-spec-tab",
+      "issue-plan-tab",
+    ]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Space held down on the selected tab selects it once", async () => {
+  const user = userEvent.setup();
+  const calls: string[] = [];
+  const view = render(drawIssueTabs("spec", calls));
+
+  try {
+    act(() => screen.getByRole("tab", { name: "Spec" }).focus());
+    await user.keyboard("[Space>5/]");
+    expect(calls).toEqual(["leave spec", "select spec"]);
+  } finally {
     view.unmount();
   }
 });

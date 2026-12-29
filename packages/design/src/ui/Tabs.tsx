@@ -12,7 +12,7 @@ export type TabPanelProps = Omit<BaseTabs.Panel.Props, "className"> & { classNam
 
 export function TabList({
   className,
-  activateOnFocus = true,
+  activateOnFocus = false,
   lineBelow = true,
   ...props
 }: TabListProps) {
@@ -20,7 +20,7 @@ export function TabList({
     <BaseTabs.List
       {...props}
       activateOnFocus={activateOnFocus}
-      className={`flex min-w-0 flex-wrap items-center gap-0 ${lineBelow ? "border-b border-border" : ""} md:gap-2 md:any-pointer-coarse:gap-y-4 ${className ?? ""}`}
+      className={`flex min-w-0 flex-wrap items-center gap-0 ${lineBelow ? "border-b border-border" : ""} md:gap-1 md:any-pointer-coarse:gap-x-2 md:any-pointer-coarse:gap-y-4 ${className ?? ""}`}
     />
   );
 }

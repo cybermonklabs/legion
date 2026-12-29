@@ -1,5 +1,5 @@
-import { Tab, TabList, Tabs as TabRoot } from "@legion/design/ui";
-import { type KeyboardEvent, type ReactNode, useRef } from "react";
+import { Tab, TabList, type TabProps, Tabs as TabRoot } from "@legion/design/ui";
+import { type ReactNode, useRef } from "react";
 
 import { Pill } from "./Pill";
 
@@ -41,7 +41,11 @@ export function Tabs<Id extends string>({
     pointerCapturedScroll.current = false;
     onSelect(tab);
   };
-  const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, current: Id) => {
+  const onTabKeyDown = (event: Parameters<NonNullable<TabProps["onKeyDown"]>>[0], current: Id) => {
+    if (event.key === " " && event.repeat) {
+      event.preventBaseUIHandler();
+      return;
+    }
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
       return;
     }
@@ -64,15 +68,17 @@ export function Tabs<Id extends string>({
     if (next === undefined) {
       return;
     }
+    event.stopPropagation();
     selectTab(next.id);
+    document.getElementById(tabButtonId(idPrefix, next.id))?.focus();
   };
 
   return (
     <TabRoot
-      className={`${compact ? "mb-0" : "mb-3"} flex flex-wrap items-center gap-1 border-b border-border md:any-pointer-coarse:gap-y-4`}
+      className={`${compact ? "mb-0" : "mb-3"} flex flex-wrap items-end gap-1 border-b border-border md:any-pointer-coarse:gap-y-4`}
       value={activeTab}
     >
-      <TabList activateOnFocus={false} aria-label={ariaLabel} lineBelow={false}>
+      <TabList aria-label={ariaLabel} lineBelow={false}>
         {tabs.map((tab) => (
           <Tab
             aria-controls={`${idPrefix}-${tab.id}-panel`}
