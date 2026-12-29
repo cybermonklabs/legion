@@ -482,6 +482,7 @@ async function seed(stack: Stack): Promise<void> {
         {
           actions: "read",
           contents: "read",
+          database_id: installations[repo],
           default_branch: "main",
           installation_id: installations[repo],
           pull_requests: "read",
