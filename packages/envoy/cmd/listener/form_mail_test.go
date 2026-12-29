@@ -1,13 +1,17 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -96,10 +100,333 @@ func TestASweepTakesAFormsMessageStoredAfterItsList(t *testing.T) {
 	}
 }
 
-// TestASweepWhoseFormListFailsReadsEachForm holds a sweep whose list of Dispatch's lane the server
+// TestASweepTakesAFormsMessageStoredBetweenItsListsOfTwoLanes holds a sweep that has listed Dispatch's
+// lane while the former holder's Dispatch form held nothing, and then finds a message stored there and
+// one on the agent subject before it lists the next lane. No sweep passes the first of the two.
+func TestASweepTakesAFormsMessageStoredBetweenItsListsOfTwoLanes(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	proxy := testnats.StartProxy(t, url)
+	rig := newFormMailRig(t, url, proxy.URL(), "form-mail-between-"+id.New()[:8])
+	list := proxy.Withhold("$JS.API.STREAM.INFO."+bus.Stream, `"subjects_filter":"`+formLanes[1]+`\u003e"`)
+	t.Cleanup(list.Release)
+	swept := make(chan struct{})
+	go func() {
+		defer close(swept)
+		sweepOnce(testwait.Context(t), rig.harness.config)
+	}()
+	testwait.Receive(t, "the sweep's list of the second lane, after its list of Dispatch's", list.Held())
+	want := []string{rig.store(t, formSubject(t, "INFRA", rig.previous)), rig.store(t, contracts.LegacyAgentSubject(rig.previous))}
+	list.Release()
+	testwait.Receive(t, "the sweep to end", swept)
+	sweepOnce(testwait.Context(t), rig.harness.config)
+	rig.requireKept(t, "after two sweeps", want...)
+}
+
+func (rig *formMailRig) record(t *testing.T) bus.StoredTakeoverRecord {
+	t.Helper()
+	records, err := rig.owner.TakeoverRecords(testwait.Context(t), rig.role)
+	if err != nil || len(records) != 1 {
+		t.Fatalf("read the takeover record: %v, %v", records, err)
+	}
+	return records[0]
+}
+
+func (rig *formMailRig) dueRecord(t *testing.T) bus.StoredTakeoverRecord {
+	t.Helper()
+	stored := rig.record(t)
+	stored.Written = rig.harness.config.now().Add(-takeoverRecordRefresh)
+	return stored
+}
+
+// TestAPassThatReachesTheEndSavesTheEndOfItsList holds a pass that lists the forms, and then finds a
+// message stored on a form that the list leaves out. The pass saves the end that its list was read at,
+// so the next one searches nothing twice and still takes that message.
+func TestAPassThatReachesTheEndSavesTheEndOfItsList(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name           string
+		listed, copies bool
+	}{{"the sweep's list", true, false}, {"its own list", false, false}, {"its own list, after a copy", false, true}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			proxy := testnats.StartProxy(t, url)
+			rig := newFormMailRig(t, url, proxy.URL(), "form-mail-end-"+id.New()[:8])
+			ctx, cfg, agent := testwait.Context(t), rig.harness.config, contracts.LegacyAgentSubject(rig.previous)
+			cfg.placeAge = time.Nanosecond
+			stored := rig.dueRecord(t)
+			var want []string
+			if row.copies {
+				stored.Written = cfg.now()
+				want = append(want, rig.store(t, agent))
+			}
+			rig.store(t, contracts.LegacyAgentSubject("ses_another_session"))
+			_, end, err := rig.owner.StreamIDAndLastSequence(ctx)
+			if err != nil {
+				t.Fatalf("read the stream's end: %v", err)
+			}
+			if row.listed {
+				if cfg.formMail, err = listFormMail(ctx, cfg.client); err != nil {
+					t.Fatalf("list the forms: %v", err)
+				}
+			}
+			var late string
+			if err := rig.passAround(t, cfg, stored, proxy, agent, func() { late = rig.store(t, formSubject(t, "INFRA", rig.previous)) }); err != nil {
+				t.Errorf("run the pass: %v", err)
+			}
+			rig.requireKept(t, "after the pass whose list leaves the form out", want...)
+			if next := rig.record(t).Record.Next; next != end {
+				t.Errorf("the pass saved the place %d, want %d, the end that its list was read at", next, end)
+			}
+			sweepOnce(ctx, rig.harness.config)
+			rig.requireKept(t, "after the next sweep", append(want, late)...)
+		})
+	}
+}
+
+// TestAPassThatFindsNoSettledPlaceSavesThePlaceItReached holds a pass that reached the end of its list
+// and then finds no message from the time before that end on, as where the last ones were deleted.
+func TestAPassThatFindsNoSettledPlaceSavesThePlaceItReached(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	reads := bustest.StartUnreadableReads(t, url)
+	rig := newFormMailRig(t, url, reads.URL(), "form-mail-unsettled-"+id.New()[:8])
+	ctx, cfg := testwait.Context(t), rig.harness.config
+	cfg.placeAge = time.Nanosecond
+	stored := rig.dueRecord(t)
+	rig.store(t, contracts.LegacyAgentSubject("ses_another_session"))
+	reads.Fail(bustest.SinceRead, ">", -1)
+	if _, err := runTakeoverPass(ctx, cfg, stored); err != nil {
+		t.Fatalf("run the pass: %v", err)
+	}
+	if next := rig.record(t).Record.Next; next != stored.Record.Next {
+		t.Errorf("the pass saved the place %d, want %d, the place it reached", next, stored.Record.Next)
+	}
+	if lines := linesIn(rig.harness.logs.String(), takeoverPlaceUnreadLine, nil); len(lines) != 0 {
+		t.Errorf("a search that found no message logged %v, want no line", lines)
+	}
+}
+
+// TestAPassWhoseSearchForAPlaceGetsNoAnswerSavesThePlaceItReached holds a pass that reached the end of
+// its list and whose search for the place to save no server answers. The pass ends at the search's own
+// time limit, writes its record and logs the failed search.
+func TestAPassWhoseSearchForAPlaceGetsNoAnswerSavesThePlaceItReached(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	proxy := testnats.StartProxy(t, url)
+	rig := newFormMailRig(t, url, proxy.URL(), "form-mail-unanswered-"+id.New()[:8])
+	cfg, bounds := rig.harness.config, newHeldBounds()
+	cfg.placeAge, cfg.clock = time.Nanosecond, bounds
+	stored := rig.dueRecord(t)
+	rig.store(t, contracts.LegacyAgentSubject("ses_another_session"))
+	search := proxy.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"next_by_subj":"\u003e"`)
+	t.Cleanup(search.Release)
+	passed := make(chan error, 1)
+	go func() {
+		_, err := runTakeoverPass(testwait.Context(t), cfg, stored)
+		passed <- err
+	}()
+	testwait.Receive(t, "the pass's search for a place", search.Held())
+	bounds.Advance(takeoverPlaceWindow)
+	if err := testwait.Receive(t, "the pass to end at the search's time limit", passed); err != nil {
+		t.Fatalf("run the pass: %v", err)
+	}
+	if got := rig.record(t); got.Sequence == stored.Sequence || got.Record.Next != stored.Record.Next {
+		t.Errorf("the pass left the record at %d with the place %d, want it written after %d with the place %d, which it reached", got.Sequence, got.Record.Next, stored.Sequence, stored.Record.Next)
+	}
+	if lines := linesIn(rig.harness.logs.String(), takeoverPlaceUnreadLine, nil); len(lines) != 1 || lines[0]["level"] != "WARN" || lines[0]["previous_session_id"] != rig.previous {
+		t.Errorf("the unanswered search logged %v, want one WARN that names %s", lines, rig.previous)
+	}
+}
+
+// TestAPassSavesNoPlacePastTheEndOfItsList holds a pass whose stream loses the message at its list's
+// end and the one after it while the pass reads, so the first message from that end on stands past both.
+func TestAPassSavesNoPlacePastTheEndOfItsList(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	proxy := testnats.StartProxy(t, url)
+	rig := newFormMailRig(t, url, proxy.URL(), "form-mail-past-"+id.New()[:8])
+	ctx, cfg, other := testwait.Context(t), rig.harness.config, contracts.LegacyAgentSubject("ses_another_session")
+	cfg.placeAge = time.Nanosecond
+	stored := rig.dueRecord(t)
+	rig.store(t, other)
+	_, end, err := rig.owner.StreamIDAndLastSequence(ctx)
+	if err != nil {
+		t.Fatalf("read the stream's end: %v", err)
+	}
+	if err := rig.passAround(t, cfg, stored, proxy, contracts.LegacyAgentSubject(rig.previous), func() {
+		rig.store(t, other)
+		rig.store(t, other)
+		for _, sequence := range []uint64{end, end + 1} {
+			if err := rig.owner.JS().DeleteMsg(bus.Stream, sequence); err != nil {
+				t.Errorf("delete the message at %d: %v", sequence, err)
+			}
+		}
+	}); err != nil {
+		t.Fatalf("run the pass: %v", err)
+	}
+	if next := rig.record(t).Record.Next; next != end+1 {
+		t.Errorf("the pass saved the place %d, want %d, right after its list's end", next, end+1)
+	}
+}
+
+// TestAPassSavesNoEndBeforeThePlaceItsRecordHolds holds a sweep whose list of the forms is older than
+// the place that a claim's own pass has saved since.
+func TestAPassSavesNoEndBeforeThePlaceItsRecordHolds(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	rig := newFormMailRig(t, url, url, "form-mail-older-"+id.New()[:8])
+	rig.harness.config.placeAge = time.Nanosecond
+	ctx, sweep := testwait.Context(t), rig.harness.config
+	var err error
+	if sweep.formMail, err = listFormMail(ctx, sweep.client); err != nil {
+		t.Fatalf("list the forms for the sweep: %v", err)
+	}
+	copied := rig.store(t, contracts.LegacyAgentSubject(rig.previous))
+	if _, err := runTakeoverPass(ctx, rig.harness.config, rig.dueRecord(t)); err != nil {
+		t.Fatalf("run the claim's pass: %v", err)
+	}
+	stored := rig.dueRecord(t)
+	if stored.Record.Next <= sweep.formMail.last+1 {
+		t.Fatalf("the claim's pass saved the place %d, want one past the end %d of the sweep's list", stored.Record.Next, sweep.formMail.last)
+	}
+	if _, err := runTakeoverPass(ctx, sweep, stored); err != nil {
+		t.Fatalf("run the sweep's pass: %v", err)
+	}
+	if next := rig.record(t).Record.Next; next != stored.Record.Next {
+		t.Errorf("the sweep's pass moved the record's place from %d to %d", stored.Record.Next, next)
+	}
+	rig.requireKept(t, "after both passes", copied)
+}
+
+// TestAPassThatDoesNotReachTheEndSavesNoEnd holds the place of a pass whose record is due to be
+// written again and that leaves a message of the former holder unread.
+func TestAPassThatDoesNotReachTheEndSavesNoEnd(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		fails bool
+	}{{"a read that fails", true}, {"the limit of messages", false}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			reads := bustest.StartUnreadableReads(t, url)
+			rig := newFormMailRig(t, url, reads.URL(), "form-mail-short-"+id.New()[:8])
+			ctx, cfg, agent := testwait.Context(t), rig.harness.config, contracts.LegacyAgentSubject(rig.previous)
+			cfg.placeAge = time.Nanosecond
+			stored := rig.dueRecord(t)
+			want := []string{rig.store(t, agent), rig.store(t, agent)}
+			rig.store(t, contracts.LegacyAgentSubject("ses_another_session"))
+			place := stored.Record.Next
+			if row.fails {
+				reads.Fail(bustest.NextRead, agent, -1)
+			} else {
+				cfg.keptScanMax = 1
+				first, err := rig.owner.NextStoredMessage(ctx, agent, place)
+				if err != nil {
+					t.Fatalf("read the first message: %v", err)
+				}
+				place = first.Sequence + 1
+			}
+			if _, err := runTakeoverPass(ctx, cfg, stored); (err != nil) != row.fails {
+				t.Fatalf("the pass answered %v, want an error: %t", err, row.fails)
+			}
+			if next := rig.record(t).Record.Next; next != place {
+				t.Errorf("the pass saved the place %d, want %d, before the message that it did not read", next, place)
+			}
+			reads.Heal()
+			sweepOnce(ctx, rig.harness.config)
+			rig.requireKept(t, "after the next sweep", want...)
+		})
+	}
+}
+
+func TestAPassThatIsNotDueWritesNoRecordForAPlaceAlone(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	rig := newFormMailRig(t, url, url, "form-mail-not-due-"+id.New()[:8])
+	ctx, cfg := testwait.Context(t), rig.harness.config
+	cfg.placeAge = time.Nanosecond
+	stored := rig.dueRecord(t)
+	stored.Written = cfg.now()
+	rig.store(t, contracts.LegacyAgentSubject("ses_another_session"))
+	if _, err := runTakeoverPass(ctx, cfg, stored); err != nil {
+		t.Fatalf("run the pass: %v", err)
+	}
+	if got := rig.record(t); got.Sequence != stored.Sequence {
+		t.Errorf("a pass that found nothing wrote the record again, at %d after %d, with the place %d", got.Sequence, stored.Sequence, got.Record.Next)
+	}
+}
+
+// TestARecordsLastPassReadsAFormThatItsSweepsListLeavesOut holds the pass that ends a takeover record
+// past its life over a message stored on the former holder's Dispatch form after the sweep's list. No
+// later pass reads for that record, so this one must not trust the list.
+func TestARecordsLastPassReadsAFormThatItsSweepsListLeavesOut(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	rig := newFormMailRig(t, url, url, "form-mail-last-"+id.New()[:8])
+	ctx, cfg := testwait.Context(t), rig.harness.config
+	mail, err := listFormMail(ctx, cfg.client)
+	if err != nil || len(mail.forms[rig.previous]) != 0 {
+		t.Fatalf("the list before the message is %+v, %v; want one that leaves out the former holder's Dispatch form", mail, err)
+	}
+	cfg.formMail = mail
+	want := rig.store(t, formSubject(t, "INFRA", rig.previous))
+	stored := rig.record(t)
+	stored.Record.ClaimedAt = cfg.now().Add(-takeoverRecordLife - time.Minute).UnixMilli()
+	pass, err := runTakeoverPass(ctx, cfg, stored)
+	if err != nil || !pass.record.Record.Finished {
+		t.Fatalf("the pass past the record's life left %+v, %v; want it finished", pass.record.Record, err)
+	}
+	rig.requireKept(t, "after the record's last pass", want)
+}
+
+// TestASweepsListHoldsTheMailOfEachForm holds the list over one message on each per-session form of a
+// session and on its agent subject under a project and under none: it names each of those subjects once,
+// and no subject that a client stored a message on by a literal wildcard.
+func TestASweepsListHoldsTheMailOfEachForm(t *testing.T) {
+	t.Parallel()
+	client := setupPublishTestClient(t)
+	captureLanes(t, client.JS())
+	session := "ses_form_mail_each_" + id.New()[:8]
+	store := func(subject string, data []byte) {
+		t.Helper()
+		if _, err := client.JS().Publish(subject, data); err != nil {
+			t.Fatalf("store a message on %s: %v", subject, err)
+		}
+	}
+	want := []string{contracts.AgentSubject("INFRA", session), contracts.AgentSubject(contracts.NoProject, session)}
+	for _, subject := range append([]string{contracts.LegacyAgentSubject(session), contracts.AgentSubject("*", session), contracts.AgentSubject("INFRA", "*")}, want...) {
+		store(subject, marshalListenerEnvelope(t, listenerTestEnvelope(subject, "form-mail-"+id.New())))
+	}
+	for _, form := range ownFormCopies(t, session) {
+		store(form.subject, form.data)
+		want = append(want, form.subject)
+	}
+	mail, err := listFormMail(testwait.Context(t), client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := slices.Sorted(slices.Values(mail.forms[session]))
+	slices.Sort(want)
+	if !slices.Equal(listed, want) {
+		t.Errorf("the list names %q for the session, want each of %q once", listed, want)
+	}
+	if wild := mail.forms["*"]; len(wild) != 0 {
+		t.Errorf("the list names %q for a session *, want no name that holds a wildcard", wild)
+	}
+	for _, own := range bus.SessionOwnSubjects(session) {
+		if !slices.ContainsFunc(mail.subjects(session), func(subject string) bool { return bus.SubjectsOverlap(own, subject) }) {
+			t.Errorf("the list %q holds no message of the session's own %s", mail.forms[session], own)
+		}
+	}
+}
+
+// TestASweepWhoseFormListFailsListsEachFormerHoldersForms holds a sweep whose list of Dispatch's lane the server
 // refuses, or answers with fewer subjects than it holds there: the sweep still takes the message on
 // the former holder's form.
-func TestASweepWhoseFormListFailsReadsEachForm(t *testing.T) {
+func TestASweepWhoseFormListFailsListsEachFormerHoldersForms(t *testing.T) {
 	t.Parallel()
 	list := `"subjects_filter":"` + native.DispatchAgentPrefix + `\u003e"`
 	for _, row := range []struct{ name, from, to, says string }{
@@ -133,37 +460,154 @@ func TestASweepWhoseFormListFailsReadsEachForm(t *testing.T) {
 	}
 }
 
-// TestATakeoverStartsNoLaterThanTheEndBeforeItsReads holds a start whose lowest message was stored
-// after its first read: another subject, read before that, can hold an earlier one by then.
-func TestATakeoverStartsNoLaterThanTheEndBeforeItsReads(t *testing.T) {
+// TestATakeoverReadsAFormerHoldersFormsByFullName holds each read of a takeover to one subject's
+// name, on the former holder's forms and on its agent subject under a project and under none: on a
+// stream of 65,536 subjects or more, nats-server answers a wildcard read from the middle of the log by
+// reading each block up to the next match, and stores nothing meanwhile.
+func TestATakeoverReadsAFormerHoldersFormsByFullName(t *testing.T) {
 	t.Parallel()
-	client := setupPublishTestClient(t)
-	ctx, session := testwait.Context(t), "ses_start_between_"+id.New()[:8]
-	_, last, err := client.StreamIDAndLastSequence(ctx)
-	if err != nil {
-		t.Fatalf("read the stream's end: %v", err)
+	reads, harness := unreadableHarness(t)
+	js := harness.client.JS()
+	type holder struct {
+		*unreadableTakeover
+		forms []string
+		after uint64
+		want  []string
 	}
-	store := func(subject string) uint64 {
-		ack, err := client.JS().Publish(subject, marshalListenerEnvelope(t, listenerTestEnvelope(contracts.LegacyAgentSubject(session), id.New())))
-		if err != nil {
-			t.Fatalf("store a message on %s: %v", subject, err)
+	holders := map[string]*holder{}
+	pass := func(record func(*holder) bus.TakeoverRecord, listed bool) func(*testing.T, *holder) {
+		return func(t *testing.T, h *holder) {
+			stored := h.write(t, record(h))
+			cfg := h.harness.config
+			if listed {
+				mail, err := listFormMail(testwait.Context(t), cfg.client)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg.formMail = mail
+			}
+			if _, err := runTakeoverPass(testwait.Context(t), cfg, stored); err != nil {
+				t.Fatalf("run the pass: %v", err)
+			}
+			var kept []string
+			for _, copied := range storedEnvelopes(t, cfg.client, bus.KeptRoleSubject(h.role)) {
+				kept = append(kept, copied.item.EventID)
+			}
+			if !slices.Equal(kept, h.want) {
+				t.Errorf("the pass kept %q, want each of the former holder's messages once, in the order the stream stored them: %q", kept, h.want)
+			}
 		}
-		return ack.Sequence
 	}
-	merge, err := native.MergeStateSubject("acme", "widgets", "7", session)
+	rows := []struct {
+		name string
+		run  func(*testing.T, *holder)
+	}{
+		{"a pass with no saved place", pass(func(*holder) bus.TakeoverRecord { return bus.TakeoverRecord{FloorMissed: true} }, false)},
+		{"a pass with a saved place", pass(func(h *holder) bus.TakeoverRecord { return bus.TakeoverRecord{Next: h.after} }, false)},
+		{"a pass of a sweep with a list", pass(func(h *holder) bus.TakeoverRecord {
+			return bus.TakeoverRecord{Next: h.after, ClaimedAt: time.Now().UnixMilli()}
+		}, true)},
+		{"the mail check of a held handover", func(t *testing.T, h *holder) {
+			record := bus.TakeoverRecord{Role: h.role, Previous: h.previous, ClaimedAt: time.Now().UnixMilli()}
+			unread, err := handoverUnread(testwait.Context(t), h.harness.config, record)
+			if err != nil || !unread {
+				t.Errorf("the mail check answered %t, %v; want the replaced session's unread message found", unread, err)
+			}
+		}},
+	}
+	for i, row := range rows {
+		h := &holder{unreadableTakeover: &unreadableTakeover{
+			reads: reads, harness: harness, role: fmt.Sprintf("full-name-role-%d", i), previous: fmt.Sprintf("ses_full_name_%d", i),
+		}}
+		mergeState, err := native.MergeStateSubject("acme", "widgets", "7", h.previous)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.forms = []string{formSubject(t, "INFRA", h.previous), mergeState,
+			contracts.AgentSubject("INFRA", h.previous), contracts.AgentSubject(contracts.NoProject, h.previous)}
+		for _, form := range h.forms {
+			if _, err := js.Publish(form, marshalListenerEnvelope(t, listenerTestEnvelope(contracts.RoleTopicPrefix+"another-role", "full-name."+id.New()))); err != nil {
+				t.Fatalf("store another role's message on %s: %v", form, err)
+			}
+		}
+		holders[row.name] = h
+	}
+	_, last, err := harness.client.StreamIDAndLastSequence(testwait.Context(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var earlier uint64
-	start, err := takenStart(ctx, client, session, nil, func(ctx context.Context, subject string) (bus.StoredMessage, error) {
-		stored, err := client.NextStoredMessage(ctx, subject, 1)
-		if subject == native.DispatchAgentPrefix+"*."+session {
-			earlier = store(formSubject(t, "INFRA", session))
-			store(merge)
+	for _, row := range rows {
+		h := holders[row.name]
+		h.after = last + 1
+		for i, subject := range []string{h.forms[0], h.forms[2], h.agent(), h.forms[1], h.forms[3], h.forms[0], h.forms[2]} {
+			h.storeRoleMessage(t, subject, fmt.Sprintf("full-name-%d", i))
+			h.want = append(h.want, h.eventID)
 		}
-		return stored, err
-	})
-	if err != nil || earlier == 0 || start > earlier || start <= last {
-		t.Fatalf("the scan starts at %d, %v; want no later than the message at %d, stored on Dispatch's form after that form was read, and past the end %d", start, err, earlier, last)
+	}
+	ownLanes := append([]string{contracts.AgentTopicPrefix}, formLanes[:]...)
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			before := len(reads.Reads())
+			row.run(t, holders[row.name])
+			for _, asked := range reads.Reads()[before:] {
+				ofMail := slices.ContainsFunc(ownLanes, func(lane string) bool { return strings.HasPrefix(asked.Subject, lane) })
+				if ofMail && asked.Kind != bustest.LastRead && strings.ContainsAny(asked.Subject, "*>") {
+					t.Errorf("a read from the middle of the log names no one subject: %+v", asked)
+				}
+			}
+		})
+	}
+}
+
+func (rig *formMailRig) passAround(t *testing.T, cfg listenerDeliveryHandlerConfig, stored bus.StoredTakeoverRecord, proxy *testnats.Proxy, subject string, change func()) error {
+	t.Helper()
+	read := proxy.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"next_by_subj":"`+subject+`"`)
+	t.Cleanup(read.Release)
+	passed := make(chan error, 1)
+	go func() {
+		_, err := runTakeoverPass(testwait.Context(t), cfg, stored)
+		passed <- err
+	}()
+	testwait.Receive(t, "the pass's read of "+subject, read.Held())
+	change()
+	read.Release()
+	return testwait.Receive(t, "the pass to end", passed)
+}
+
+// TestAStartKeepsMailStoredBetweenItsListAndItsReads holds the start of a pass with no saved place that
+// read the agent subject as empty before a message came in there, and a listed form after a later one
+// did. The start lies at the end of its list, so the pass takes both messages in order.
+func TestAStartKeepsMailStoredBetweenItsListAndItsReads(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	proxy := testnats.StartProxy(t, url)
+	rig := newFormMailRig(t, url, proxy.URL(), "form-mail-start-"+id.New()[:8])
+	agent, form := contracts.LegacyAgentSubject(rig.previous), formSubject(t, "INFRA", rig.previous)
+	store := func(subject string) string {
+		item := listenerTestEnvelope(contracts.RoleTopicPrefix+rig.role, "form-mail-"+id.New())
+		message := natsgo.NewMsg(subject)
+		message.Data = marshalListenerEnvelope(t, item)
+		message.Header.Set(bus.KeptKeepForHeader, maxRoleKeepWindow.String())
+		if _, err := rig.owner.JS().PublishMsg(message); err != nil {
+			t.Fatalf("store a role message on %s: %v", subject, err)
+		}
+		return item.EventID
+	}
+	stored := rig.dueRecord(t)
+	store(form)
+	stored.Record.Next, stored.Record.FloorMissed = 0, true
+	stored.Record.ClaimedAt = time.Now().Add(maxRoleKeepWindow + time.Millisecond).UnixMilli()
+	var want []string
+	if err := rig.passAround(t, rig.harness.config, stored, proxy, form, func() {
+		want = []string{store(agent), store(form)}
+	}); err != nil {
+		t.Errorf("run the pass: %v", err)
+	}
+	var got []string
+	for _, kept := range storedEnvelopes(t, rig.owner, (keptLane{role: rig.role, keepFor: maxRoleKeepWindow}).subject()) {
+		got = append(got, kept.item.EventID)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the pass copied %q, want both messages stored during its start, in order: %q", got, want)
 	}
 }

@@ -200,19 +200,13 @@ func validOriginProject(value string) bool {
 	return value == "" || projectKeyPattern.MatchString(value)
 }
 
-func mailboxKindOf(subject string) string {
-	if _, _, ok := parseSessionMailbox(subject); ok {
-		return MailboxKindSession
-	}
+func isRoleMailboxSubject(subject string) bool {
 	rest, found := strings.CutPrefix(subject, RoleMailboxPrefix)
 	if !found || len(subject) > SubjectMaxBytes {
-		return ""
+		return false
 	}
 	project, role, ok := strings.Cut(rest, ".")
-	if !ok || !ValidSubjectToken(project) || !ValidSubjectToken(role) {
-		return ""
-	}
-	return MailboxKindRole
+	return ok && ValidSubjectToken(project) && ValidSubjectToken(role)
 }
 
 type FanoutCopy struct {
@@ -232,13 +226,13 @@ type FanoutCopy struct {
 }
 
 type RoleCopy struct {
-	OriginSubject   string
-	Sender          string
-	PublicationID   PublicationID
-	OriginProject   string
-	MailboxSubject  string
-	MailboxStreamID string
-	Predecessor     uint64
+	OriginSubject               string
+	Sender                      string
+	PublicationID               PublicationID
+	OriginProject               string
+	MailboxSubject              string
+	MailboxStreamID             string
+	ExpectedLastSubjectSequence uint64
 }
 
 func checkCopyCommon(originSubject, originProject, mailboxStreamID string) error {
@@ -430,7 +424,7 @@ func BuildRoleCopyHeader(in RoleCopy) (Headers, error) {
 	if err := checkCopyCommon(in.OriginSubject, in.OriginProject, in.MailboxStreamID); err != nil {
 		return nil, err
 	}
-	if mailboxKindOf(in.MailboxSubject) != MailboxKindRole {
+	if !isRoleMailboxSubject(in.MailboxSubject) {
 		return nil, errors.New("native: a role copy goes to a role mailbox")
 	}
 	digest, err := ComputePublicationDigest(in.Sender, in.PublicationID, in.OriginSubject)
@@ -438,15 +432,13 @@ func BuildRoleCopyHeader(in RoleCopy) (Headers, error) {
 		return nil, err
 	}
 	digestHex := digest.String()
-	predecessor := FormatSequence(in.Predecessor)
 	return Headers{
 		{HeaderNatsTTL, RoleCopyTTL},
 		{HeaderNatsMsgID, RoleCopyMsgIDPrefix + digestHex},
-		{HeaderNatsExpectedLastSubjectSequence, predecessor},
+		{HeaderNatsExpectedLastSubjectSequence, FormatSequence(in.ExpectedLastSubjectSequence)},
 		{HeaderPublicationDigest, digestHex},
 		{HeaderOriginSubject, in.OriginSubject},
 		{HeaderOriginProject, in.OriginProject},
 		{HeaderMailboxStreamID, in.MailboxStreamID},
-		{HeaderRolePredecessor, predecessor},
 	}, nil
 }

@@ -36,26 +36,40 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
         world = self.world("manual")
         workflow, selected = world.source_sha, world.base_sha
         jobs = ("image_source", "worker_image_test", "envoy_image_test", "merge_window_docker", "intake_receiver_docker",
-                "nats_hub_build", "postgres_fixture_test", "loadtest_image_build")
+                "nats_hub_build", "postgres_fixture_test", "loadtest_image_build", "dist_build")
         required = {"worker-oci", "envoy-image-oci-amd64", "merge-window-image-oci-amd64", "intake-receiver-image-oci-amd64", "nats-hub-oci"}
-        optional = {"bazel/images/postgres/BUILD.bazel": "postgres-fixture-oci",
-                    "packages/envoy/docker/loadtest.Dockerfile": "loadtest-oci-amd64"}
+        optional = {
+            "bazel/images/postgres/BUILD.bazel": ("postgres-fixture-oci",),
+            "packages/envoy/docker/loadtest.Dockerfile": ("loadtest-oci-amd64",),
+            "bazel/images/legion-dist/BUILD.bazel": ("legion-dist-oci", "legion-dist-inventory"),
+        }
         def reached(run):
             return {job: result["result"] for job, result in run.results.items() if result["result"] != "skipped"}
         for name, missing in (("present", ()), ("absent", tuple(optional))):
             with self.subTest(name=name):
-                world.missing = {selected: (*missing, ".github/release-version-args.json")} if missing else {}
+                world.missing = {selected: (*missing, ".github/release-version-args.json", ".github/scripts/release-plan.sh")} if missing else {}
                 run = WorkflowRun(name, world, event="workflow_dispatch", source_commit=selected)
                 run.assert_published()
                 self.assertEqual(reached(run), dict.fromkeys(jobs, "success"))
-                self.assertEqual(set(run.artifacts), required | {artifact for path, artifact in optional.items() if path not in missing})
+                self.assertEqual(set(run.artifacts), required | {artifact for path, artifacts in optional.items()
+                                                                if path not in missing for artifact in artifacts})
                 self.assertEqual(run.ledger("reserve", "attest", "consume"), [])
                 [worker] = run.ledger("worker-input")
                 self.assertEqual(worker[1], selected)
                 self.assertTrue(worker[2].startswith("worker-notice-sources="))
                 self.assertTrue({f"LEGION_REVISION={selected}", f"org.opencontainers.image.revision={selected}",
                                  "PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6"} <= set(worker))
-                self.assertEqual(run.ledger("notices"), [("notices", workflow, selected)])
+                notices = [("notices", workflow, selected)]
+                if not missing:
+                    notices.append(("notices", workflow, selected))
+                    [dist] = run.ledger("dist-input")
+                    self.assertEqual(dist[1:3], (selected, selected))
+                    self.assertIn(f"LEGION_REVISION={selected}", dist)
+                    self.assertTrue({"PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6"} <= set(dist))
+                    self.assertEqual(run.ledger("dist-archive"), [("dist-archive", selected, selected, "11.2.3")])
+                else:
+                    self.assertEqual(run.ledger("dist-input", "dist-archive"), [])
+                self.assertEqual(run.ledger("notices"), notices)
                 planned = {call[0]: call[3:] for call in (shlex.split(line) for line in run.planned.read_text().splitlines())}
                 self.assertEqual(planned, {FAMILIES[family][0]: version_args(family) for family in ("legion", "pi_envoy", "pi_legion")})
                 rows, images = run.ledger(), run.ledger("image-input")
@@ -71,7 +85,9 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
         world.missing = {workflow: (".github/release-version-args.json",)}
         missing_args = WorkflowRun("missing-workflow-version-args", world, event="workflow_dispatch", source_commit=selected)
         missing_args.assert_published()
-        self.assertEqual(reached(missing_args), dict.fromkeys(jobs, "success") | {"worker_image_test": "failure"})
+        expected = dict.fromkeys(jobs, "success") | {"worker_image_test": "failure"}
+        del expected["dist_build"]
+        self.assertEqual(reached(missing_args), expected)
         self.assertNotIn("worker-oci", missing_args.artifacts)
         world.missing = {}
         for judge, job, artifact in (("intake", "intake_receiver_docker", "intake-receiver-image-oci-amd64"),
@@ -142,17 +158,17 @@ class ReleaseWorkflowImageTagsTest(ReleaseWorkflowTestCase):
                 run.assert_published(*(group for group in all_groups if group not in stopped))
 
     def test_checksums_and_local_worker_tags(self):
-        for filename, step_name, directory, assets in (
-            ("worker-image.yaml", "Publish Legion", "assets", {"legion-linux-amd64.tar.gz"}),
-            ("release-envoy-listener.yaml", "Publish the Listener archives and Dispatch grant", "assets", {"legion-envoy-amd64.tar.gz", "agent-secrets-amd64.tar.gz", "dispatch-grant.json"}),
-            ("release-envoy-infra.yaml", "Publish the Pulumi component", "infra-assets", {"envoy-infra-linux-amd64.tar.gz"}),
+        for filename, job, step_name, directory, assets in (
+            ("worker-image.yaml", "publish_worker", "Publish Legion", "assets", {"legion-linux-amd64.tar.gz"}),
+            ("release-envoy-listener.yaml", "publish", "Publish the Listener archives and Dispatch grant", "assets", {"legion-envoy-amd64.tar.gz", "agent-secrets-amd64.tar.gz", "dispatch-grant.json"}),
+            ("release-envoy-infra.yaml", "publish", "Publish the Pulumi component", "infra-assets", {"envoy-infra-linux-amd64.tar.gz"}),
         ):
             root = self.work / filename
             target = root / directory
             target.mkdir(parents=True)
             for asset in assets:
                 (target / asset).write_text(asset)
-            [publish] = [step["run"] for step in load_workflow(filename)["jobs"]["publish"]["steps"] if step.get("name") == step_name]
+            [publish] = [step["run"] for step in load_workflow(filename)["jobs"][job]["steps"] if step.get("name") == step_name]
             [checksum] = [line for line in publish.splitlines() if "sha256sum" in line and "SHA256SUMS" in line]
             subprocess.run(["bash", "-e", "-c", checksum], cwd=root, check=True)
             self.assertEqual({line.split(maxsplit=1)[1] for line in (target / "SHA256SUMS").read_text().splitlines()}, assets)
@@ -170,7 +186,7 @@ class ReleaseWorkflowImageTagsTest(ReleaseWorkflowTestCase):
             path = directory / name
             path.write_text("#!/bin/bash\nset -eu\n" + body)
             path.chmod(0o755)
-        steps = {step["id"]: step for step in load_workflow("worker-image.yaml")["jobs"]["publish"]["steps"] if "id" in step}
+        steps = {step["id"]: step for step in load_workflow("worker-image.yaml")["jobs"]["publish_worker"]["steps"] if "id" in step}
         sha, version = "1" * 40, "35.4.1"
         env = os.environ | {"PATH": f"{tools}:{os.environ['PATH']}", "RUNNER_TEMP": str(root), "GITHUB_WORKSPACE": str(root),
                             "GITHUB_SHA": sha, "WORKER_IMAGE": WORKER_IMAGE, "WORKER_DIGEST": IMAGE_DIGEST, "LEGION": version, "CALLS": str(calls)}

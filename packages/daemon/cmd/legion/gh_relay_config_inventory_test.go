@@ -146,7 +146,7 @@ func TestTheRelaysConfigDirectoryHoldsNoTokenWhileGhRuns(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
 	routed := env["GH_CONFIG_DIR"]
-	config := "version: \"1\"\naliases:\n  fixture: api repos/acme/widgets\n"
+	config := "version: \"1\"\naliases:\n  co: pr checkout\n"
 	if err := os.WriteFile(filepath.Join(routed, "config.yml"), []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -163,8 +163,8 @@ func TestTheRelaysConfigDirectoryHoldsNoTokenWhileGhRuns(t *testing.T) {
 		if observation.HostsLink != filepath.Join(routed, "hosts.yml") {
 			t.Errorf("hosts.yml link=%q, want routed hosts.yml", observation.HostsLink)
 		}
-		if !strings.Contains(observation.Config, "fixture:") || !strings.Contains(observation.Config, "version:") {
-			t.Error("relay discarded the routed config's alias or version")
+		if !strings.Contains(observation.Config, "co: pr checkout") || !strings.Contains(observation.Config, "version:") {
+			t.Error("relay discarded the routed config's default alias or version")
 		}
 	}
 }

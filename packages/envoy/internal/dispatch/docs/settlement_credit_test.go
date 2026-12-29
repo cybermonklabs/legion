@@ -490,13 +490,10 @@ func observeBrowserUpdate(t *testing.T, service *Service, artifactID string, bro
 
 func roomWait(t *testing.T) time.Duration {
 	t.Helper()
-	return min(testwait.Remaining(t, roomWaitMargin), roomWaitCap)
+	return min(testwait.Remaining(t, testwait.Margin()), roomWaitCap)
 }
 
-const (
-	roomWaitCap    = 2 * time.Minute
-	roomWaitMargin = 30 * time.Second
-)
+const roomWaitCap = 2 * time.Minute
 
 func connectedBrowsers(service *Service, artifactID string) int {
 	state := service.lockExistingState(artifactID)
@@ -1109,7 +1106,7 @@ func TestAVersionsCreditIsConsumedExactlyWhenItsCommitLands(t *testing.T) {
 	read(0)
 	state.mu.Unlock()
 	paused := pausedCommitTx{Tx: tx, before: func() { tryRead(1) }, after: func() { tryRead(2) }}
-	if err := service.commitConsuming(ctx, paused, []roomCapture{{room: artifactID, capture: capture}}, nil); err != nil {
+	if err := service.commitConsuming(ctx, paused.Commit, []roomCapture{{room: artifactID, capture: capture}}, nil); err != nil {
 		t.Fatalf("commit the version: %v", err)
 	}
 	state.mu.Lock()

@@ -107,7 +107,7 @@ func TestParkingDoesNotLoseARacingFirstHeadWrite(t *testing.T) {
 				go func() { written <- UpsertPullRequestHead(ctx, writer, nil, firstParkingTestHead()) }()
 				testwait.Receive(t, "the first head write to reach its unpark statement", pause.paused)
 				if order == "link commits during first head write" {
-					linkPull(t, ctx, pool, "LINK-2", parkedLinkURL)
+					storeLinks(t, ctx, pool, "LINK-2", []string{parkedLinkURL})
 				}
 				backend := windowFirstBackend{table: "pg_advisory_xact_lock", pids: make(chan uint32, 1)}
 				r.pool = storetest.Traced(t, pool, backend, nil)

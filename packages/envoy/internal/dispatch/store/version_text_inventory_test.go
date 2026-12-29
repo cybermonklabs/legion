@@ -62,9 +62,11 @@ var versionTextPinnedReaders = map[string]struct{ md5, reason string }{
 // markdown, a statement trigger that counts the table's rows, or a row trigger whose function reads
 // no version text (artifact_versions_question_revisions moves the question-map revisions of the
 // row's document and of its (artifact_id, number) slot, and its WHEN compares old.markdown with
-// new.markdown alone, so a delta row's write moves them as a whole row's does). No trigger is on
-// artifact_version_forms.
+// new.markdown alone, so a delta row's write moves them as a whole row's does;
+// check_scope_owe_document_version reads the row's artifact_id alone, to mark the issue of a new
+// Verification version). No trigger is on artifact_version_forms.
 var versionTextPinnedTriggers = map[string]string{
+	"artifact_versions_authors_shape":              `CREATE TRIGGER artifact_versions_authors_shape BEFORE INSERT OR UPDATE OF authors ON public.artifact_versions FOR EACH ROW EXECUTE FUNCTION artifact_versions_authors_shape()`,
 	"artifact_versions_block_index_owed":           `CREATE TRIGGER artifact_versions_block_index_owed AFTER INSERT ON public.artifact_versions FOR EACH ROW WHEN ((new.markdown IS NOT NULL)) EXECUTE FUNCTION document_block_versions_owe()`,
 	"artifact_versions_document_search":            `CREATE TRIGGER artifact_versions_document_search AFTER INSERT OR UPDATE OF markdown, search ON public.artifact_versions FOR EACH ROW WHEN ((new.markdown IS NOT NULL)) EXECUTE FUNCTION artifact_versions_document_search()`,
 	"artifact_versions_file_text":                  `CREATE TRIGGER artifact_versions_file_text AFTER INSERT ON public.artifact_versions FOR EACH ROW WHEN ((new.markdown IS NULL)) EXECUTE FUNCTION artifact_versions_file_text()`,
@@ -77,6 +79,7 @@ var versionTextPinnedTriggers = map[string]string{
 	"artifact_versions_search":                     `CREATE TRIGGER artifact_versions_search BEFORE INSERT OR UPDATE OF markdown ON public.artifact_versions FOR EACH ROW EXECUTE FUNCTION artifact_versions_search()`,
 	"artifact_versions_version_count_delete":       `CREATE TRIGGER artifact_versions_version_count_delete AFTER DELETE ON public.artifact_versions REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION artifact_versions_version_count()`,
 	"artifact_versions_version_count_insert":       `CREATE TRIGGER artifact_versions_version_count_insert AFTER INSERT ON public.artifact_versions REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION artifact_versions_version_count()`,
+	"check_scope_owe_document_version":             `CREATE TRIGGER check_scope_owe_document_version AFTER INSERT ON public.artifact_versions FOR EACH ROW EXECUTE FUNCTION check_scope_owe_document_version()`,
 	"search_coverage_artifact_versions_delete":     `CREATE TRIGGER search_coverage_artifact_versions_delete AFTER DELETE ON public.artifact_versions REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION search_coverage_count_rows('document_version')`,
 	"search_coverage_artifact_versions_insert":     `CREATE TRIGGER search_coverage_artifact_versions_insert AFTER INSERT ON public.artifact_versions REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION search_coverage_count_rows('document_version')`,
 	"search_coverage_artifact_versions_rows":       `CREATE TRIGGER search_coverage_artifact_versions_rows AFTER INSERT OR DELETE OR UPDATE OF markdown ON public.artifact_versions FOR EACH ROW EXECUTE FUNCTION search_coverage_artifact_versions_refresh()`,

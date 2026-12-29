@@ -847,7 +847,11 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
     let where = `Inbox at ${at}`;
     const thread = await createIssue({ project: "CORE", title: `Nightly mirror at ${at}` });
     await seedCommentThread(thread.key, "Is the nightly job still at 02:00?", "It moved to 03:00.");
-    await page.goto("/");
+    await page.goto("/?show=inbox");
+    await expect(
+      main.locator('[data-inbox-row^="reply:"]').filter({ hasText: thread.title }),
+      `${where}: the fresh view does not list its unread thread`
+    ).toHaveCount(1);
     const moreOfBar = row.getByRole("button", { exact: true, name: "More" });
     const options = row.getByRole("button", { exact: true, name: "Inbox options" });
     const phone = isPhone(page);
@@ -911,6 +915,21 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
         firstInPanel,
         "the panel's chip now at its place"
       );
+      // Taking a chip off is the reader choosing a view, and the Inbox keeps the view each
+      // reader chooses for their browser (`web/src/features/inbox/remembered-view.ts`), so the
+      // plain address every width here opens would open narrowed by the width before it. Clear
+      // filters is the reader's own way back, and its press belongs in this sweep as much as
+      // the rest.
+      await page.keyboard.press("Escape");
+      await expect(
+        morePanel,
+        `${where}: Escape left the panel of +N more open after the chip went`
+      ).toHaveCount(0);
+      const clearChips = row.getByRole("button", { exact: true, name: "Clear filters" });
+      await clearChips.focus();
+      await page.keyboard.press("Enter");
+      await expect(more, `${where}: Clear filters left +N more up`).toHaveCount(0);
+      await focusOn(where, "Enter on Clear filters", control(row, CONTROL.panelTrigger), "Filter");
     }
 
     where = `project List at ${at}`;
@@ -1008,7 +1027,6 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
     await page.keyboard.press("Enter");
     const filters = page.getByRole("dialog", { name: "Filter" });
     await expect(filters, `${where}: Enter on Filter opened no panel`).toBeVisible();
-    const author = filters.getByRole("searchbox", { name: "Author" });
     const lastChip = filters.getByRole("button", { name: REMOVE_CHIP }).last();
     const panelSteps = [
       {
@@ -1017,7 +1035,13 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
         next: filters.getByRole("button", { exact: true, name: "Status" }),
         nextName: "the Status menu",
       },
-      { menu: "Status", option: "Todo", next: lastChip, nextName: "the panel's last chip" },
+      {
+        menu: "Status",
+        option: "Todo",
+        next: filters.getByRole("button", { exact: true, name: "Author" }),
+        nextName: "the Author menu",
+      },
+      { menu: "Author", option: "alice", next: lastChip, nextName: "the panel's last chip" },
     ] as const;
     for (const { menu, option, next, nextName } of panelSteps) {
       const opener = filters.getByRole("button", { exact: true, name: menu });
@@ -1034,10 +1058,6 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
       ).toHaveCount(0);
       await focusOn(where, `Enter on the ${menu} menu's ${option}`, next, nextName);
     }
-    await author.fill("alice");
-    await page.keyboard.press("Enter");
-    await expect(author, `${where}: Enter on the Author box left it drawn`).toHaveCount(0);
-    await focusOn(where, "Enter on the Author box", lastChip, "the panel's last chip");
   }
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
@@ -1670,7 +1690,7 @@ const TEXT_BOXES = [
 ].join(", ");
 
 const PICK_LIST_GROUPS = [
-  ["Search", 2, false],
+  ["Search", 3, false],
   ["Issues and Inbox", 8, false],
   ["Agents", 2, false],
   ["Documents", 4, false],
@@ -1815,6 +1835,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       .join("; ");
   const project = listTrigger(filters, "Project");
   const status = listTrigger(filters, "Status");
+  const author = listTrigger(filters, "Author");
   const moveTo = listTrigger(page, "Move to epic");
   const mergeInto = listTrigger(page, "Merge into another epic");
   const agent = agentRow(page, plannerSession.session_id);
@@ -1902,9 +1923,19 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       word: "prog",
       left: ["In progress"],
       picked: /^Remove Status In progress filter$/,
+      focusAfterPick: author,
+    },
+    {
+      group: "Search",
+      name: "the search bar's Author",
+      trigger: author,
+      value: chip("Author"),
+      word: personWord,
+      left: [person],
+      picked: new RegExp(`^Remove Author ${person} filter$`),
       focusAfterPick: filters.getByRole("button", {
         exact: true,
-        name: "Remove Status In progress filter",
+        name: `Remove Author ${person} filter`,
       }),
     },
     {
@@ -3438,7 +3469,7 @@ test("Unfollow and Unsubscribe on an Inbox card's recipients keep the keyboard f
       writes.path =
         label === "Unfollow"
           ? `/api/v1/asks/${ask.id}/followers/${replier.id}`
-          : `/api/v1/issues/${issue.key}/subscribers/${watcher}`;
+          : `/api/v2/issues/${issue.key}/subscribers/${watcher}`;
       await page.goto("/");
       await expect(inboxRow(page, ask.id)).toBeVisible();
       const card = await askCard(page, ask.id);
@@ -3467,7 +3498,7 @@ test("Unfollow and Unsubscribe on an Inbox card's recipients keep the keyboard f
         );
       }
       for (const route of writes.held.splice(0)) await route.continue();
-      await expect(chip).toHaveCount(0);
+      await expect(opener).toHaveCount(0);
     }
   }
   expect(wrong, wrong.join("; ")).toEqual([]);
@@ -3506,9 +3537,9 @@ test("Change answer opens the answer form with its first choice whole in the win
       } else {
         await change.click();
       }
-      const form = turn.locator("form").filter({ has: page.getByRole("radio", { name: "Ship" }) });
+      const form = turn.locator(`[data-ask-answer-form="${ask.id}"]`);
       await expect(form, `${at}: Change answer opened no answer form`).toBeVisible();
-      const ship = form.getByRole("radio", { name: "Ship" });
+      const ship = turn.getByRole("radio", { name: "Ship" });
       const whole = await expect
         .poll(() =>
           ship.evaluate((node) => {
@@ -4761,7 +4792,7 @@ test("at 390 the Inbox selection bar replaces the reading strip, and clearing it
   ).toBe(true);
   await scroller.evaluate((box) => box.blur());
   await expect(scroller).not.toBeFocused();
-  await scroller.click({ position: { x: 4, y: 60 } });
+  await scroller.click({ position: { x: 4, y: sight.bottom - sight.top - 4 } });
   await expect(scroller).toBeFocused();
   expect(
     await scroller.evaluate((box) => box.matches(":focus-visible")),
