@@ -233,7 +233,7 @@ func (h *agentHost) refusalLocked(ctx context.Context) error {
 func (h *agentHost) Run(ctx context.Context, cmd agentrun.Command) error {
 	said := &lastLines{}
 	if err := h.m.Run(ctx, roleCommand{
-		Argv: cmd.Argv, Env: cmd.Environment, Directory: cmd.Directory, Stdout: said, Stderr: said,
+		Argv: cmd.Argv, Env: cmd.Environment, Generation: h.generation, Directory: cmd.Directory, Stdout: said, Stderr: said,
 	}); err != nil {
 		return fmt.Errorf("%w: %s", err, said.text())
 	}

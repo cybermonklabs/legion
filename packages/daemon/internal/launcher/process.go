@@ -391,7 +391,6 @@ func (m *manager) signalChild(active *child, sig syscall.Signal) error {
 var errRoleMayRun = errors.New("the launcher cannot yet tell that nothing of it still runs")
 
 func (m *manager) endGeneration(active *child, grace time.Duration) error {
-	m.endRoleCommands(0)
 	m.mu.Lock()
 	if active.stopBy.IsZero() {
 		active.stopBy = time.Now().Add(grace)
@@ -401,6 +400,7 @@ func (m *manager) endGeneration(active *child, grace time.Duration) error {
 	if endRun != nil {
 		endRun()
 	}
+	m.endRoleCommands(active.generation)
 	if err := m.signalChild(active, syscall.SIGTERM); err != nil {
 		return err
 	}

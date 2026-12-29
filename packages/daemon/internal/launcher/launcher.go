@@ -798,6 +798,7 @@ type manager struct {
 	applied            bool
 	agentRuns          bool
 	roleCommands       map[*roleCommandHold]bool
+	commandsEnded      map[uint64]bool
 	declaredWaits      bool
 	agentCalls         *agentCalls
 }
