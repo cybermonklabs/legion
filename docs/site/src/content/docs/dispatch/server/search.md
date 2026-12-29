@@ -286,7 +286,7 @@ A `filtered_pass` step runs within the time of the search's other steps, so leav
 The parts of a `statement` step do not overlap and sum to at most its time: `statement_count`, `statement_page`, and with the vector arms on `statement_round_1` and `statement_round_2`.
 `statement_page` is the page query and the reads that draw its hits, the plan binding check among them.
 `statement_slowest_walk` and `statement_slowest_exact` are the slowest single reads of round 1; they overlap the other steps, so leave them out of a sum of them.
-Both are present, as zero, where no such read ran, because a record must not tell its reader that a project they may not see is large enough to have a graph.
+They are zero where no such read ran, and name no kind and no project, because a reader of the record may not be allowed to see the project.
 A keyword search holds the count and the page too; a keyword fallback's own `bm25_read`, `statement_count` and `statement_page` stand between the failed `statement` and `keyword_fallback`, and can overlap a hedged meaning search.
 `searchTrace` has no lock: a helper connection of the meaning queue leaves what it found on the queue, and only the search's own goroutine writes the record.
 Replace invalid UTF-8 and NUL in recorded text because PostgreSQL text cannot store them.
