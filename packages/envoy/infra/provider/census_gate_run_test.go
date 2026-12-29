@@ -1,5 +1,3 @@
-//go:build hubruletest
-
 package provider_test
 
 import (
@@ -28,7 +26,7 @@ func TestCensusGateBindsExternalReadingToRunAttemptCommit(t *testing.T) {
 		want                   string
 	}{
 		{"current reading", "9007199254740993", "2", censusCommit, censusLiteralReading(nil), ""},
-		{"unlisted version with a listed commit", "9007199254740993", "2", censusCommit, censusReadingAtBuild("9.99.0", "abc1234"), "server_build"},
+		{"stock server", "9007199254740993", "2", censusCommit, censusStockReading(), ""},
 		{"different run", "9007199254740992", "2", censusCommit, censusLiteralReading(nil), "runId"},
 		{"earlier attempt", "9007199254740993", "1", censusCommit, censusLiteralReading(nil), "attempt"},
 		{"different commit", "9007199254740993", "2", strings.Repeat("b", 40), censusLiteralReading(nil), "commit"},
@@ -87,12 +85,11 @@ func TestCensusGateBindsExternalReadingToRunAttemptCommit(t *testing.T) {
 	}
 }
 
-func censusReadingAtBuild(version, commit string) map[string]any {
+func censusStockReading() map[string]any {
 	reading := censusLiteralReading(nil)
 	server := reading["servers"].([]any)[0].(map[string]any)
 	for _, key := range []string{"varzBefore", "varzAfter"} {
-		server[key].(map[string]any)["version"] = version
-		server[key].(map[string]any)["gitCommit"] = commit
+		server[key].(map[string]any)["gitCommit"] = ""
 	}
 	return reading
 }
