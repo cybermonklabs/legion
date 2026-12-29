@@ -250,11 +250,15 @@ func (s *Store) RecordStagingBuild(ctx context.Context, repo string, id uuid.UUI
 }
 func (s *Store) IntendPush(ctx context.Context, repo string, id uuid.UUID, after int, expectRun int64, push mergebot.StagingPush) (bool, error) {
 	// A staging's pushes are numbered from 1. transition skips its newest-push comparison for a
-	// negative after, so a push at or below 0 is refused here, before it.
-	if after < 0 || push.N != after+1 {
+	// negative after, so an intent after one is refused here, before it. A stale intent still
+	// answers false, with no error, before its number is checked.
+	if after < 0 {
 		return false, errors.New("staging push has another number or ref")
 	}
 	return s.transition(ctx, repo, id, after, expectRun, func(tx pgx.Tx) (bool, error) {
+		if push.N != after+1 {
+			return false, errors.New("staging push has another number or ref")
+		}
 		var sha *string
 		var tester string
 		if err := tx.QueryRow(ctx, `select sha,tester from merge_bot_stagings where repo=$1 and id=$2`, repo, id).Scan(&sha, &tester); err != nil {
