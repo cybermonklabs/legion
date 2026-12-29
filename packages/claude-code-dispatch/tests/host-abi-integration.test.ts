@@ -359,8 +359,8 @@ describe("sibling plugin discovery", () => {
 describe("sibling discovery: pointer file absent then present", () => {
   test("discoverSocketPath returns undefined before the pointer file is written, then finds it", async () => {
     const root = mkdtempSync(join(tmpdir(), "dispatch-absent-sibling-"));
-    const dispatchData = join(root, "plugins", "@sjawhar", "claude-code-dispatch", "data");
-    const envoyData = join(root, "plugins", "@sjawhar", "claude-envoy", "data");
+    const dispatchData = join(root, "claude-code-dispatch");
+    const envoyData = join(root, "claude-envoy");
     mkdirSync(dispatchData, { recursive: true });
     mkdirSync(envoyData, { recursive: true });
 
