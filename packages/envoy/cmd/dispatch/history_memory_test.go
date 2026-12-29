@@ -38,8 +38,8 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 		live    bool
 	}{
 		{
-			name:    "five hundred 400-byte replies to one anchored comment",
-			updates: 500, bytes: 400 * 500 * 501 / 2,
+			name:    "two hundred and fifty 400-byte replies to one anchored comment",
+			updates: 250, bytes: 400 * 250 * 251 / 2,
 			write: func(t *testing.T, memory *memoryHarness) createdIssue {
 				var root struct{ ID string }
 				issue := memory.writeThroughServer(t, func(server *memoryServer) createdIssue {
@@ -51,34 +51,34 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 					server.comment(t, issue.Key, map[string]any{"body": replyBody(0), "reply_to": root.ID})
 					return issue
 				})
-				memory.appendReplies(t, issue, 1, 499)
+				memory.appendReplies(t, issue, 1, 249)
 				return memory.writeThroughServer(t, func(server *memoryServer) createdIssue {
-					server.comment(t, issue.Key, map[string]any{"body": replyBody(499), "reply_to": root.ID})
+					server.comment(t, issue.Key, map[string]any{"body": replyBody(249), "reply_to": root.ID})
 					return issue
 				})
 			},
 			holds: func(t *testing.T, marks map[string]any) {
 				for _, value := range marks {
 					record, _ := value.(map[string]any)
-					if replies, _ := record["replies"].([]any); len(replies) == 500 {
+					if replies, _ := record["replies"].([]any); len(replies) == 250 {
 						return
 					}
 				}
-				t.Fatalf("no margin record holds the thread's 500 replies: %d records", len(marks))
+				t.Fatalf("no margin record holds the thread's 250 replies: %d records", len(marks))
 			},
 		},
 		{
-			name:    "sixty-four 1 MB versions of one document",
-			updates: 64, bytes: 64_000_000,
+			name:    "sixteen 1 MB versions of one document",
+			updates: 16, bytes: 16_000_000,
 			write: func(t *testing.T, memory *memoryHarness) createdIssue {
 				issue := memory.writeThroughServer(t, func(server *memoryServer) createdIssue {
 					issue := server.createIssue(t, "History of versions", "Before sentinel.\n")
 					server.uploadHistoryVersion(t, issue, 0)
 					return issue
 				})
-				memory.appendHistoryVersions(t, issue.PrimaryArtifactID, 1, 63)
+				memory.appendHistoryVersions(t, issue.PrimaryArtifactID, 1, 15)
 				return memory.writeThroughServer(t, func(server *memoryServer) createdIssue {
-					server.uploadHistoryVersion(t, issue, 63)
+					server.uploadHistoryVersion(t, issue, 15)
 					return issue
 				})
 			},

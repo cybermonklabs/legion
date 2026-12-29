@@ -26,11 +26,19 @@ import (
 )
 
 const (
-	requestMemoryBound        = 256 << 20
-	concurrentMemoryBound     = 512 << 20
-	documentCap               = 1 << 20
-	documentReadBudgetForTest = 256 << 20
-	marginEditAllowance       = 128 << 20
+	requestMemoryBound    = 256 << 20
+	concurrentMemoryBound = 512 << 20
+	documentCap           = 1 << 20
+	marginEditAllowance   = 128 << 20
+	// coldReadCacheLimit is the Go memory limit the reader of TestColdReadCacheEvictionPlateaus
+	// runs under, and coldReadCacheBudget is the cold reads' cache budget production gives a
+	// process with that limit: a sixteenth of it (docs.ColdReadBudgetDivisor), held between
+	// docs.ColdReadBudgetMin and docs.ColdReadBudgetMax. A process with no limit is held to
+	// docs.ColdReadBudgetDefault instead, which TestTheReadBudgetFollowsTheGoMemoryLimit in
+	// //packages/envoy/internal/dispatch/docs checks. Two fills of twice the budget cost that
+	// reader what they read, so this limit is what the plateau costs to reach.
+	coldReadCacheLimit  = 1536 << 20
+	coldReadCacheBudget = coldReadCacheLimit / docs.ColdReadBudgetDivisor
 )
 
 // If this test fails because it is brittle, delete it.
@@ -147,17 +155,20 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	if err != nil {
 		t.Fatalf("weigh cache-fill document: %v", err)
 	}
-	if weight > documentReadBudgetForTest/8 {
-		t.Fatalf("cache-fill document weighs %d MiB, want at most docs.ColdReadBudgetDefault/8 (%d MiB)", weight>>20, (documentReadBudgetForTest/8)>>20)
+	if coldReadCacheBudget < docs.ColdReadBudgetMin || coldReadCacheBudget > docs.ColdReadBudgetMax {
+		t.Fatalf("a %d MiB Go memory limit gives a cache budget of %d MiB, outside production's %d to %d MiB", coldReadCacheLimit>>20, coldReadCacheBudget>>20, docs.ColdReadBudgetMin>>20, docs.ColdReadBudgetMax>>20)
 	}
-	perFill := int((2*int64(documentReadBudgetForTest) + weight - 1) / weight)
+	if weight > coldReadCacheBudget/8 {
+		t.Fatalf("cache-fill document weighs %d MiB, want at most an eighth of the reader's %d MiB budget (%d MiB), so that each fill holds at least eight entries", weight>>20, coldReadCacheBudget>>20, (coldReadCacheBudget/8)>>20)
+	}
+	perFill := int((2*int64(coldReadCacheBudget) + weight - 1) / weight)
 	memory, artifactID := storedCopyForConsumer(t, shape).open(t)
 
 	artifactIDs := make([]string, perFill*2)
 	for index := range artifactIDs {
 		artifactIDs[index] = cloneColdReadArtifact(t, memory, artifactID, index)
 	}
-	memory.env = []string{"DISPATCH_PPROF_PORT=0"}
+	memory.env = []string{"DISPATCH_PPROF_PORT=0", fmt.Sprintf("GOMEMLIMIT=%d", coldReadCacheLimit)}
 	reader := memory.start(t)
 	memory.env = nil
 	var listening []string
@@ -198,15 +209,15 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	secondPeak := reader.peakAboveIdle(t, func() { read(artifactIDs[perFill:]) })
 	second := cache()
 	reader.kill(t)
-	t.Logf("cache eviction: weight %d MiB, %d documents/fill, budget %d MiB, idle %d MiB; first fill: %d entries of %d MiB, peak %d MiB above idle; second fill: %d entries of %d MiB, peak %d MiB above idle",
-		weight>>20, perFill, documentReadBudgetForTest>>20, reader.idle>>20, first.Entries, first.Bytes>>20, firstPeak>>20, second.Entries, second.Bytes>>20, secondPeak>>20)
+	t.Logf("cache eviction: weight %d MiB, %d documents/fill, Go memory limit %d MiB, budget %d MiB, idle %d MiB; first fill: %d entries of %d MiB, peak %d MiB above idle; second fill: %d entries of %d MiB, peak %d MiB above idle",
+		weight>>20, perFill, coldReadCacheLimit>>20, coldReadCacheBudget>>20, reader.idle>>20, first.Entries, first.Bytes>>20, firstPeak>>20, second.Entries, second.Bytes>>20, secondPeak>>20)
 	for _, fill := range []struct {
 		name  string
 		cache docs.ReadCacheFigures
 	}{{"first", first}, {"second", second}} {
 		held := fill.cache
-		if held.Budget != documentReadBudgetForTest {
-			t.Fatalf("the server's cache budget is %d MiB, want docs.ColdReadBudgetDefault's %d MiB (documentReadBudgetForTest)", held.Budget>>20, documentReadBudgetForTest>>20)
+		if held.Budget != coldReadCacheBudget {
+			t.Fatalf("the server's cache budget is %d MiB, want the %d MiB production gives a process with a %d MiB Go memory limit (docs.ColdReadBudgetDivisor); docs.ColdReadBudgetDefault, which a process with no limit takes, is %d MiB", held.Budget>>20, coldReadCacheBudget>>20, coldReadCacheLimit>>20, docs.ColdReadBudgetDefault>>20)
 		}
 		if held.Entries == 0 || held.Bytes <= held.Budget-2*(held.Bytes/int64(held.Entries)) {
 			t.Errorf("after the %s fill the cache holds %d entries of %d MiB, want within two entries of its %d MiB budget, so a cache that stores nothing cannot pass", fill.name, held.Entries, held.Bytes>>20, held.Budget>>20)
