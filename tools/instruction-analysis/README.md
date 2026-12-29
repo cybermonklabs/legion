@@ -10,6 +10,9 @@ Do not put live input or output in this checkout.
 
 Run `instruction_analysis.py ledger build --start <UTC time> --end <UTC time> --host <source host> --out-dir <new private directory>`.
 Repeat `--host` for each source. Start is included and end is not.
+Every `--host` needs a journal route, below.
+To read development-box journals, supply `--local-host <host>` and `--local-root <journal directory>` together. Add `--local-read-rate <bytes per second>` to throttle those reads, and read under the box's low-priority CPU and I/O settings. Skipped or unreadable entries do not prove absence.
+Only after a live read succeeds under an authorized read-only account, supply `--legion-services <json file>` to read each Legion session's journal from its database. The object maps transcript hosts to libpq service names.
 
 Run `instruction_analysis.py ledger load --passages <passages.jsonl or passages.jsonl.gz> --turns <turns.jsonl or turns.jsonl.gz> --endpoint <HTTPS origin>/v2/passages-write/ --token-file <projected token file>` in the authorized analysis job. Give either file or both.
 

@@ -14,6 +14,13 @@ bun scripts/dispatch/ask-census.ts \
 
 `--project` is required and repeats: name each Dispatch project the census reads.
 
+The script resolves Dispatch as every command does, with `sessionDispatchSettings`
+(`packages/envoy-client/src/session-settings.ts`) over the envoy.json harness `command` reads: the
+file `ENVOY_CONFIG_FILE` names, else the omp profile's or `CLAUDE_CONFIG_DIR`'s (only under
+`CLAUDE_CODE_CHILD_SESSION=1`, as in a Claude Code shell), else `~/.config/legion/envoy.json`: the
+URL from `DISPATCH_URL`, else `dispatch.serverUrl` with `dispatch.enabled`; the token from
+`DISPATCH_TOKEN_FILE`, else `DISPATCH_TOKEN`, else `dispatch.token`.
+
 ## Cross-project basis census
 
 `cross-project-basis-census.ts` reads two lists for the named projects from Dispatch's event log.
@@ -30,6 +37,7 @@ bun run census:cross-project-basis \
 `--project` is required and repeats: the asks, comments and messages on the issues of each named
 project are counted.
 Without `--events-file`, `--from` and `--to` are both required.
+Dispatch is resolved as for the ask census above.
 
 ## Display read census
 
@@ -42,6 +50,9 @@ bun run census:display-read --fetch-only   # hours: read production
 bun run census:display-read --no-fetch      # minutes: class what was read
 bun run census:display-read --no-fetch --json
 ```
+
+Dispatch is resolved as for the ask census, with
+`sessionDispatchSettings`, so it reads with the session's own agent token.
 
 The corpus is written under `$TMPDIR` (`--work`, `--corpus`) and **is never committed**: it is
 production's prose.
@@ -103,7 +114,10 @@ bun scripts/dispatch/meaning-search-check.ts \
 Each check runs only when its flags are given, and at least one must be. `--coverage` and
 `--expect-model` go together, and `--coverage-wait` (seconds, default 600) only with them.
 `--pair KEY=QUERY` repeats, one per pre-registered pair, and splits at the first `=`; the operator
-gives each pair's key at run time.
+gives each pair's key at run time. Dispatch is resolved as for the census
+above (`sessionDispatchSettings` over the envoy.json `command` reads, `DISPATCH_URL` and
+`DISPATCH_TOKEN_FILE` or `DISPATCH_TOKEN` first). With Dispatch off it prints
+`unavailable: config` and exits 2; it never prints the resolution's notices, which name files.
 
 `--lexeme-database` takes a Postgres URL (`postgres://` or `postgresql://`) or the path of a
 server's `.s.PGSQL.5432` socket. Any Postgres 18 works, as production and CI run 18: the check uses only

@@ -23,6 +23,7 @@ python3 scripts/search-measure/score_set.py gate --issue ACME-2 --commit "$BUILD
 Run `copy_run.py` from a clean checkout whose commit is the head of a branch on `origin`.
 Run the command on the worker that holds the evaluation account.
 
+A session whose Dispatch token comes from the credential broker runs the command under `dispatch proxy --socket "$(mktemp -d)/socket" -- <command>`, which `copy_run.py run --help` names.
 Use `--estimate` to print the same admission calculation without contacting Kubernetes.
 
 ```bash
@@ -104,6 +105,9 @@ python3 scripts/search-measure/analyze.py "$TMPDIR/out-all.jsonl" --serial "$TMP
 ## A run against a deployment
 
 Set `DISPATCH_URL` to the deployment's URL and `DISPATCH_TOKEN_FILE` to the path of a file that contains its bearer token.
+Where the session's Dispatch credential is the broker's (`DISPATCH_TOKEN_BROKER=1`), there is no token file: run each command whose client names no token under `dispatch proxy --socket "$(mktemp -d)/socket" -- <command>`, and its reads of `DISPATCH_URL` go through the proxy with the session's broker token.
+Those commands are `run_search.py --url "$DISPATCH_URL"` with no `--token`, as here, `harvest.py`, `quality_candidates.py`, `copy_run.py run` and `keyword-agreement`, and `score_set.py`'s `read-set`, `score`, `outcome`, `gate` and `gate-check`.
+`score_set.py run` still needs `--bearer-file`, and `score_set.py production` still needs `DISPATCH_TOKEN_FILE`; `analyze.py` reads no Dispatch and needs none.
 
 ```bash
 export DISPATCH_TOKEN_FILE=/path/to/dispatch-token
