@@ -316,9 +316,9 @@ func idleRigLegionTool(t *testing.T, dir, rigURL string) string {
 	}
 	script += "export TMPDIR=" + shellQuote(scratch) + "\n"
 	script += "unset TEST_TIMEOUT\n"
-	left := "left=" + strconv.Itoa(int((testwait.DefaultSpan+testwait.Margin)/time.Second)) + "\n"
+	left := "left=" + strconv.Itoa(int((testwait.DefaultSpan+testwait.Margin())/time.Second)) + "\n"
 	if deadline, bounded := t.Deadline(); bounded {
-		end := deadline.Add(-replySpare)
+		end := deadline.Add(-replySpare())
 		script += idleRigDeadlineVariable + "=" + shellQuote(end.UTC().Format(time.RFC3339Nano)) +
 			"\nexport " + idleRigDeadlineVariable + "\n"
 		left = "left=$((" + strconv.FormatInt(end.Unix(), 10) + " - $(date +%s)))\n"
