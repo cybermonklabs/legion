@@ -146,14 +146,18 @@ test("opening the answer moves no row of the window unless the field would be ou
   await setLiveSessions([{ session_id: sessionIds.planner, title: "Architect" }]);
   await createProject({ key: "STILL", name: "A log in order" });
   const key = (await createIssue({ project: "STILL", title: "Keep the log in order" })).key;
+  const opening = await comment(key, `dispatch://${key}`, "An opening topic: writers.");
+  for (let note = 1; note <= 10; note += 1) {
+    await comment(key, `dispatch://${key}/comment/${opening}`, `Note ${note} before.`, true);
+  }
   const top = await comment(key, `dispatch://${key}`, "I want a log that keeps its order.");
   const topRef = `dispatch://${key}/comment/${top}`;
   const middle = await ask(key, topRef, "Which order should the log keep?", [
     "Write order",
     "Clock order",
   ]);
-  for (const words of ["A note after the question.", "Another note.", "A third note."]) {
-    await comment(key, topRef, words, true);
+  for (let note = 1; note <= 12; note += 1) {
+    await comment(key, topRef, `Note ${note} after the question.`, true);
   }
   const lastTop = await comment(key, `dispatch://${key}`, "A second topic: readers.");
   const last = await ask(
@@ -187,6 +191,30 @@ test("opening the answer moves no row of the window unless the field would be ou
         const above = rowOf(page, each.above);
         await expect(question.locator("[data-tree-options] li")).toHaveCount(2);
         await question.evaluate((element) => element.scrollIntoView({ block: "center" }));
+        if (each.id === `ask/${middle}`) {
+          const room = await question.evaluate((element) => {
+            let box: Element | null = element.parentElement;
+            while (box !== null) {
+              const style = getComputedStyle(box);
+              const scrolls = style.overflowY === "auto" || style.overflowY === "scroll";
+              if (scrolls && box.scrollHeight > box.clientHeight) break;
+              box = box.parentElement;
+            }
+            const scroller = box ?? document.scrollingElement ?? document.documentElement;
+            return {
+              max: scroller.scrollHeight - scroller.clientHeight,
+              top: scroller.scrollTop,
+            };
+          });
+          expect(
+            room.top,
+            `${size.width} px: the page cannot scroll up from the middle question`
+          ).toBeGreaterThan(0);
+          expect(
+            room.top,
+            `${size.width} px: the page cannot scroll down from the middle question`
+          ).toBeLessThan(room.max);
+        }
         const option = question.locator("[data-tree-options] li").filter({ hasText: each.pick });
         const before = await windowTops(option, above);
         await option.click();
