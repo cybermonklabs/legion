@@ -911,10 +911,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A `none` answer is full only for a valid address on an exact configured Workspace domain; other `none` answers and restricted members are limited.
   An unanswered or unknown kind establishes no membership, and the existing kept-full evidence keeps its own bound.
   Old stored facts without a kind are compared as a full member's, but a personless session has no member kind to lose.
+  Every admitted person's connection carries its own keyed member label, on either mail path; a connection from an older login has none.
+  A personless session carries no member label.
   Contact counts from the database's request-send time, and with cuts enabled a newer contact cannot extend admission or confirm Dispatch until its durable closure work has begun.
   The preceding usable deadline remains in force meanwhile.
   The prepared path statement reads the current list hash and remaining database-clock contact without another trip or a state-row lock.
+  The token-neutral verdict runs before a first path is written, and the write stands only while its judged hash is still applied.
+  A listener's word renews an existing legacy path even where that verdict refuses the token.
   Native admission stores its held authority only if that statement still sees the hash by which it was judged.
+  A changed hash is judged again within the same admission budget and counted as a changed read, not a refused connection.
+  A dependent login uses only the database contact's remaining time, less the server margin, on the hub's request clock.
   Each process keeps decoded bytes by hash, but every statement returns its own current record and contact.
   A restored database needs an answer to a question sent after restore before any stored source authority counts.
   Dispatch losses are semantic events rather than permanently ended credentials, since current rights permit a lifted hold or regained project.

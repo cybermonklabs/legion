@@ -170,7 +170,7 @@ func TestTheEndOfADependentLoginIsToldByTheHubsClock(t *testing.T) {
 			decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Now: func() time.Time { return now },
 				Paths: judgedPath(sessionpath.Admission{Path: sessionpath.Legacy}, applied(keepsTheProject, time.Minute, acme(accesswire.Private, jobService)))}, nil, request)
 			require.NoError(t, err)
-			ends, live := loginEnd(request.IssuedAt, now, decision.Expires)
+			ends, live := loginEnd(request.IssuedAt, now, decision)
 			require.True(t, live)
 			require.Equal(t, hub.Add(58*time.Second), ends)
 		})

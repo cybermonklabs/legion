@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/login/people/rights"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -697,6 +698,10 @@ func TestAnIntrospectionThatAsksIsAnsweredTheStoredPathAndTheHubsJudgement(t *te
 	var paths storedPaths
 	f := newExchangeFixture(t, func(c *oauth.Config) {
 		c.Paths.Stored, c.Paths.Install = paths.stored, install
+		c.Paths.Member = func(context.Context, string) (rights.Member, error) {
+			t.Error("a stored-path read asked Dispatch for the member kind")
+			return rights.MemberUnknown, errors.New("membership is unavailable")
+		}
 	})
 	mint := func(t *testing.T, change func(*oauthstore.MintedGrant)) string {
 		t.Helper()

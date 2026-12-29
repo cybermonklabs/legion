@@ -426,9 +426,28 @@ list gets a new id. A login at an auth process of an older release is kept witho
 release or a later one, and none may go back below it while such tokens are in use. No broker does that
 yet.
 
-The login's database has a place for Dispatch's signed list of who may see which project
-(`dispatch_access_state`). Nothing fills it or reads it in this release, so a change in Dispatch ends no
-connection by it.
+Set `BROKER_NATS_ACCESS_LIST_KEYS` to require Dispatch's applied signed access list at session sign-in.
+Each entry is standard base64 of a P-256 public key's PKIX DER bytes, separated by commas or whitespace.
+During key rotation, list both public keys until every stored record verifies under the replacement.
+The setting requires `BROKER_PROJECT_ACCESS_URL`, `BROKER_PROJECT_ACCESS_TOKEN_FILE` and the NATS auth service.
+Leaving it unset means this stack uses no signed access list; an outage never changes that choice.
+
+The login reads `dispatch_access_state` beside its existing path statement, on legacy, native and an old program's two-subscribe path.
+A lost project is refused as `access_lost`, a current hold as `membership_held`, and an unread applied list as `access_list_unread`.
+A changed list during native admission is judged again within the same connection's existing budget.
+It counts as `project_list,changed`, not a refusal.
+
+A person's member kind is classified from Dispatch's existing person answer.
+`full` is full; `restricted` is limited; `none` is full only for a valid address on an exact configured Workspace domain.
+An unknown or unanswered kind refuses the sign-in as `path_try_again`, unless the existing kept answer remains usable.
+The young answer and the kept answer use the same cache as the hold gate, without another Dispatch question in the ordinary case.
+Each successful person's connection carries its own keyed member label on either path; personless sessions carry none.
+
+Private or preparing projects, and limited members, depend on contact with Dispatch.
+Their login ends no later than ten minutes after the database's last usable request-send time, less the two-second server margin, on the hub's request clock.
+A lost contact refuses them as `access_contact_lost`.
+Full-member public-only sessions and project-free platform services retain their existing rules.
+The source-state writer and closure runner must be configured before treating this admission check as a ten-second connected-session cut.
 
 **To end one pod of a service, or a Google service account's tokens**, the operator's entry of
 `BROKER_NATS_SERVICES` sends `POST /v1/nats/ends` with its platform token and a `reason`:
@@ -4803,8 +4822,8 @@ own listing, and a profile's name only from the profiles file.
 | `broker_nats_callout_hold_unknown` | gauge | | 1 while the auth service's last reading of the NATS writer hold's row was unknown: no row, a row no key of `BROKER_NATS_HOLD_SIGNING_KEYS` signed, a gen below the one this replica already read, a phase outside `released`, `prepare` and `held`, or a failed read. Every client but the operator and the `connection-cut` login is then refused `hold_unknown`, so it alerts. 0 otherwise, and 0 on a broker whose `BROKER_NATS_HOLD_READ` is false, which reads no row. |
 | `broker_nats_callout_login_level` | gauge | | The login level at which this pod's NATS auth service answers its hub, or -1 while it answers at none: before the hub's first answer, while it has no connection to the hub, and while the hub refuses it. |
 | `broker_nats_callout_login_refused` | gauge | | 1 from the hub's refusal of each login level the auth service offers, or of its key, until the hub accepts one. The pod answers no NATS client in that time, so it alerts. 0 otherwise. |
-| `broker_nats_callout_reads_total` | counter | `read`, `result` | Each database read that a sign-in at the hub, or the mail path of a session's token, needs. `read` is `token` (the record of a session's token, in the broker's own database) or, in the database of the login's own tables, `stop_record` (the NATS writer hold's row), `path` (the session's mail path), `project_list` (the list of projects that the session's connections hold), `label_key` (the key of the connections' labels) or `end` (whether the operator has ended a service's pod or account, read only where the broker cuts connections). `result` is `ok` (the database answered, whatever follows for the sign-in), `no_answer` (it could not be reached, was not in time or answered with an error), `no_row` (the row that has to be there is missing) or `bad_row` (the row came, and it does not read or does not pass its check). `label_key` is read once, so it has one `ok`, and each sign-in refused because the key is not read yet counts with the result of the last try. A read whose caller left before it was over is not counted. Each pair that can happen stands at 0 from the start, so the first failure is an increase. |
-| `broker_nats_cut_overdue_total` | counter | `reason` | Each ended right whose connections were not known to be gone 8 seconds after a look first found it, once in each pod. `reason` is `server_silent` (a server of `BROKER_NATS_SERVER_NAMES` gave no whole list of its connections in time), `server_unnamed` (a server of the hub answered that the setting does not name), `connection_stays` (a server still listed a connection) or `kind_unknown` (a newer release wrote the end, and this one does not know what it ends). |
+| `broker_nats_callout_reads_total` | counter | `read`, `result` | Each database read that a sign-in at the hub, or the mail path of a session's token, needs. `read` is `token` (the record of a session's token, in the broker's own database) or, in the database of the login's own tables, `stop_record` (the NATS writer hold's row), `path` (the session's mail path), `project_list` (the list of projects that the session's connections hold), `label_key` (the key of the connections' labels) or `end` (whether the operator has ended a service's pod or account, read only where the broker cuts connections). `result` is `ok` (the database answered, whatever follows for the sign-in), `no_answer` (it could not be reached, was not in time or answered with an error), `no_row` (the row that has to be there is missing), `bad_row` (the row came, and it does not read or does not pass its check), or `changed` for a `project_list` read whose applied access hash changed before authority could be stored. A changed read is judged again within the same connection's budget, not counted as a failed read. `label_key` is read once, so it has one `ok`, and each sign-in refused because the key is not read yet counts with the result of the last try. A read whose caller left before it was over is not counted. Each pair that can happen stands at 0 from the start, so the first failure is an increase. |
+| `broker_nats_cut_overdue_total` | counter | `reason` | Each ended right whose connections were not known to be gone 8 seconds after a look first found it, once in each pod. `reason` is `server_silent` (a server of `BROKER_NATS_SERVER_NAMES` gave no whole list of its connections in time), `server_unnamed` (a server of the hub answered that the setting does not name), `connection_stays` (a server still listed a connection), `list_unread` (Dispatch's applied list could not be read, so the connections of a lost project or person stay until it can) or `kind_unknown` (a newer release wrote the end, and this one does not know what it ends). |
 | `broker_nats_cut_looks_late_total` | counter | `part` | Each look that began more than 4 seconds after any pod was last done with one. `part` is `hub`: the ended rights are read and the hub's servers are asked. The first look after a time without any broker counts too. |
 | `broker_nats_cut_last_look_timestamp_seconds` | gauge | `part` | When any pod was last done with a look, by the database's clock, as this pod last read it. 0 until it has read one. |
 | `broker_nats_cut_unlabelled_total` | counter | | Each connection of a session or a service that a look found without a label. Nothing tells whose it is, so it was cut with the first right that ended. |
