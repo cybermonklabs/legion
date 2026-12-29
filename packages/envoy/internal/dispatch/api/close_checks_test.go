@@ -1045,7 +1045,8 @@ func TestAStatusChangeConfirmsEachClosingIssueAgainAfterAnotherStoresAHead(t *te
 // A fact the close's snapshot does not hold moves the stored decision only towards not known: a
 // landing set no statement read is unread rather than empty, a read of another issue's facts or
 // of the newest head fails, and a commit no statement asked about reads as a discovery that
-// failed. Such a miss alone refuses no decision whose answers all pass.
+// failed. Such a miss alone keeps the decision from agreeing with any answers, so the close fills
+// it and decides again.
 func TestACloseSnapshotThatLacksAFactAnswersItNotKnown(t *testing.T) {
 	t.Parallel()
 	const issue, other, branch = "CLOSE-1", "CLOSE-2", "integration/work"
@@ -1113,13 +1114,17 @@ func TestACloseSnapshotThatLacksAFactAnswersItNotKnown(t *testing.T) {
 	})
 	t.Run("a decision whose answers all pass", func(t *testing.T) {
 		t.Parallel()
-		decided := storedDecision{answers: map[string]string{"k1": model.PassStandsYes}, misses: closeMisses{other: true}}
-		live := map[string]string{"k1": model.PassStandsYes, "k2": model.PassStandsYes}
+		decided := storedDecision{answers: map[string]string{"k1": model.PassStandsYes}}
 		if !decided.agrees(map[string]string{"k1": model.PassStandsYes}) {
-			t.Error("a decision whose every answer is yes refused for a miss its answers do not use")
+			t.Error("a decision with no miss whose every answer is yes refused")
 		}
+		decided.misses.other = true
+		if decided.agrees(map[string]string{"k1": model.PassStandsYes}) {
+			t.Error("a decision with a miss agreed")
+		}
+		decided.misses.other = false
 		decided.answers["k2"] = model.PassStandsUnknown
-		if decided.agrees(live) {
+		if decided.agrees(map[string]string{"k1": model.PassStandsYes, "k2": model.PassStandsYes}) {
 			t.Error("a decision with a check not known passed")
 		}
 	})

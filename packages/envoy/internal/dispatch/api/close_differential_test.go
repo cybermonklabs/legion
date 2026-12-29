@@ -92,7 +92,7 @@ func closeDifferentialDecisions(ctx context.Context, s *server, key string, cold
 		if err != nil {
 			return diffStored{}, err
 		}
-		decision, err := s.decideFromStorage(ctx, pool, key, read, snapshot.Stored, read.run.keys, nil)
+		decision, err := s.decideFromStorage(ctx, pool, key, read, snapshot.Stored, false, read.run.keys, nil)
 		return diffStored{when: when, changed: changed, decision: decision}, err
 	}
 	var decisions []diffStored
@@ -131,10 +131,9 @@ func (tally diffTally) gives(answer string) bool {
 // answers each repository's default branch and the check runs it lists at each head and fails
 // every other request, with the stored decision over the close's snapshot after the pre-run, with
 // the same request's raw answers. Where the stored decision holds no miss, every check answers
-// alike; where a miss remains, a check whose answers differ answers unknown on the stored side,
-// never a yes or a no the live read did not give. It counts the answers of each kind, needs a yes
-// in at least a quarter of the graphs and a no in some, and prints the share of graphs that end
-// with a miss.
+// alike; where a miss remains, the decision agrees with no answers, so the close fills the miss and
+// decides again. It counts the answers of each kind, needs a yes in at least a quarter of the
+// graphs and a no in some, and prints the share of graphs that end with a miss.
 //
 // A third of the graphs are read on the listener's path (staged CI, with no event evidence
 // served): each CI check names one of two jobs, GitHub lists a set of jobs at each head that
@@ -163,10 +162,10 @@ func TestTheStoredDecisionAgreesWithTheLiveDecision(t *testing.T) {
 // facts and no key the live read traced, and a pre-run of one statement. It compares two stored
 // decisions with the live read's: the one over the snapshot of the issue's own facts, before the
 // pre-run asks any key, and the one after the pre-run, which reaches its landings, merges, branches
-// and holds through the snapshot's own walk. Both hold misses in most graphs, and a fact the
-// snapshot lacks, a landing set say, gives an unknown where the answers differ, never a yes or a
-// no the live read did not give. A graph whose integration branches are fewer than the walk's
-// bound (mergeLandings) ends the pre-run with no landing set missing.
+// and holds through the snapshot's own walk. Both hold misses in most graphs, and a decision that
+// holds a miss agrees with no answers, so the close fills it and decides again. A graph whose
+// integration branches are fewer than the walk's bound (mergeLandings) ends the pre-run with no
+// landing set missing.
 //
 // If this test fails because it is brittle, delete it.
 func TestTheStoredDecisionFromAColdStartAgreesWithTheLiveDecision(t *testing.T) {
@@ -284,15 +283,13 @@ func (rig diffRig) compare(t *testing.T, g diffGraph, count int, cold bool) diff
 			reference, against = after, "a live read after the change between the views"
 		}
 		misses := stored.decision.misses.any()
+		if misses && stored.decision.agrees(reference) {
+			problems = append(problems, fmt.Sprintf("%s, a decision that holds a miss agrees with %s", stored.when, against))
+		}
 		for _, check := range g.checks {
 			liveAnswer, storedAnswer := reference[check.id], stored.decision.answers[check.id]
-			switch {
-			case liveAnswer == storedAnswer:
-			case !misses:
+			if liveAnswer != storedAnswer && !misses {
 				problems = append(problems, fmt.Sprintf("%s, check %s answers %q in %s and %q stored, with no miss", stored.when, check.id, liveAnswer, against, storedAnswer))
-			case storedAnswer != model.PassStandsUnknown:
-				problems = append(problems, fmt.Sprintf("%s, check %s answers %q stored where %s answers %q: a miss gave an answer that is not unknown",
-					stored.when, check.id, storedAnswer, against, liveAnswer))
 			}
 		}
 		decided = append(decided, fmt.Sprintf("stored %s %v, misses %+v", stored.when, stored.decision.answers, stored.decision.misses))

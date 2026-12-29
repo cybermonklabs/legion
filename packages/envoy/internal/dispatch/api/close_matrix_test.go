@@ -294,8 +294,8 @@ func closeMatrixRows() []closeRow {
 			{name: "a_linked_merge_read_through_another_repository_adds_no_head", want: byPath(closeNotPassing("k1 (no"), closeNotPassing("k1 (no"), closeTaken), build: closeLinkedMergeWithoutHeadRig},
 		}},
 		{"PB-1", []closeCase{
-			{name: "a_hold_no_answer_uses", want: byPath(closeTaken.atOnce(), closeEditRefused, closeTaken), build: closeProposedHoldMissRig},
-			{name: "a_linked_merge_no_answer_uses", want: byPath(closeTaken.atOnce(), closeEditRefused, closeTaken), build: closeProposedLinkedMissRig},
+			{name: "a_hold_no_answer_uses", want: byPath(closeChanged.inEveryAttempt(), closeEditRefused, closeTaken), build: closeProposedHoldMissRig},
+			{name: "a_linked_merge_no_answer_uses", want: byPath(closeChanged.inEveryAttempt(), closeEditRefused, closeTaken), build: closeProposedLinkedMissRig},
 		}},
 		{"RF-1", []closeCase{
 			{name: "turns_before_the_write", want: byPath(closeTaken.confirmedIn(2), closeTaken.confirmedIn(4), closeNotPassing("k9 (no, no_result)")), build: closeRefusedBranchRig(true)},

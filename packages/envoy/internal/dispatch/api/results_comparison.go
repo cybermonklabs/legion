@@ -49,7 +49,6 @@ type comparisonReader struct {
 	deploys           map[string]currentDeploysAnswer
 	spellings         map[string]string
 	failedDiscoveries map[string]map[string]bool
-	unplaced          map[string]bool
 }
 
 type applyKey struct {
@@ -78,7 +77,6 @@ type comparison struct {
 	deploy       *displaymodel.CheckDeploy
 	deployHolds  model.ResultCommitStands
 	deployReason string
-	unplaced     map[string]bool
 }
 
 func (c comparison) served() []model.CheckBasis {
@@ -183,7 +181,6 @@ func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.Check
 		stands := c.commitStands(ctx, *check, compared, *result)
 		result.CommitStands = &stands
 	}
-	compared.unplaced = c.unplaced
 	markNotCounted(check, compared)
 	check.PassStands = passStandsOf(*check, compared)
 	check.CIUnread = ciUnread(*check, compared)
@@ -628,9 +625,6 @@ func (c *comparisonReader) onNamedBranch(
 				answer = delivery.BranchDoesNotCarry
 			case delivery.HoldUnknown:
 				answer = delivery.BranchUnknown
-				if c.facts.LacksHold(walked, result.CommitSHA, merge.commit) {
-					addKey(&c.unplaced, result.ID)
-				}
 			}
 		}
 		if answer == delivery.BranchCarries {

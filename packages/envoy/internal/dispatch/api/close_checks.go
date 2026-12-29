@@ -333,7 +333,7 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *delivery
 	}
 	prepared := s.prepareCloseRun(ctx, pool, key, read)
 	if prepared == nil && read.refusal != nil && read.run.storedView != nil {
-		read.run.observed, prepared = s.decideFromStorage(ctx, pool, key, read, *read.run.storedView, read.run.keys, read.run.live.observed)
+		read.run.observed, prepared = s.decideFromStorage(ctx, pool, key, read, *read.run.storedView, false, read.run.keys, read.run.live.observed)
 	}
 	flushed := read.run.live.requestOf(ctx).flushWholeReads(ctx, pool)
 	read.storedShared = read.run.live.storedShared
@@ -428,7 +428,7 @@ func (s *server) prepareCloseRun(ctx context.Context, q queryer, key string, rea
 		for {
 			var misses closeMisses
 			for index, view := range views {
-				decided, err := s.decideFromStorage(ctx, q, key, read, view, asked, nil)
+				decided, err := s.decideFromStorage(ctx, q, key, read, view, index > 0, asked, nil)
 				if err != nil {
 					return err
 				}
@@ -441,8 +441,8 @@ func (s *server) prepareCloseRun(ctx context.Context, q queryer, key string, rea
 			if !misses.any() {
 				return nil
 			}
-			filled := s.fillCloseMisses(ctx, key, read, misses)
-			if misses.keys.size() > 0 {
+			filled, restate := s.fillCloseMisses(ctx, key, read, misses)
+			if restate || misses.keys.size() > 0 {
 				break
 			}
 			if !filled {
@@ -453,14 +453,26 @@ func (s *server) prepareCloseRun(ctx context.Context, q queryer, key string, rea
 	return nil
 }
 
-func (s *server) fillCloseMisses(ctx context.Context, key string, read *closeCheckRead, misses closeMisses) bool {
+func (s *server) fillCloseMisses(ctx context.Context, key string, read *closeCheckRead, misses closeMisses) (filled, restate bool) {
 	live, copies := read.run.live, &read.copies
-	filled := false
 	for _, hold := range misses.holds {
 		pair := [3]string{hold.Repo, hold.Commit, hold.Merge}
 		if _, held := copies.holds[pair]; !held {
 			copies.holds[pair] = live.Holds(ctx, hold.Repo, hold.Commit, hold.Merge)
 			filled = true
+		}
+	}
+	for _, branch := range misses.branches {
+		pair := [3]string{strings.ToLower(branch.Repo), branch.Branch, branch.Commit}
+		if _, held := copies.branches[pair]; !held {
+			keepAnswer(&copies.branches, pair, live.OnBranch(ctx, branch.Repo, branch.Branch, branch.Commit))
+			filled = true
+		}
+	}
+	for _, merged := range misses.merged {
+		if !copies.request.refreshedRow(mergeRowOf(merged.Repo, merged.Number)) {
+			live.MergedPull(ctx, merged.Repo, merged.Number)
+			restate = true
 		}
 	}
 	for _, repo := range misses.defaults {
@@ -479,7 +491,7 @@ func (s *server) fillCloseMisses(ctx context.Context, key string, read *closeChe
 	if len(misses.ci) > 0 && live.readMissedCI(ctx, key, misses.ci) {
 		filled = true
 	}
-	return filled
+	return filled, restate
 }
 
 type storedDecision struct {
@@ -490,17 +502,18 @@ type storedDecision struct {
 }
 
 func (d storedDecision) agrees(answers map[string]string) bool {
-	return maps.Equal(d.answers, answers)
+	return !d.misses.any() && maps.Equal(d.answers, answers)
 }
 
 func (d storedDecision) decidesAs(other storedDecision) bool {
-	return maps.Equal(d.answers, other.answers) && maps.Equal(d.reasons, other.reasons)
+	return !d.misses.any() && maps.Equal(d.answers, other.answers) && maps.Equal(d.reasons, other.reasons)
 }
 
-func (s *server) decideFromStorage(ctx context.Context, q queryer, key string, read *closeCheckRead, view delivery.CloseFacts, asked closeKeySet,
+func (s *server) decideFromStorage(ctx context.Context, q queryer, key string, read *closeCheckRead, view delivery.CloseFacts, proposed bool, asked closeKeySet,
 	observed map[delivery.CloseBranchQuery]delivery.BranchAnswer) (storedDecision, error) {
 	run := read.run
 	facts := newStoredFacts(key, view, asked, &read.copies, s.resultsNow())
+	facts.proposed = proposed
 	facts.discovers, facts.observed = run.discovers, observed
 	facts.server, facts.q = s, q
 	reader := newReader(s, noCommitNamed, facts, map[string]repositoryAnswer{})
@@ -520,7 +533,7 @@ func (s *server) decideCloseAgain(ctx context.Context, q queryer, key string, re
 	if !snapshot.Found {
 		return errStaleCloseChecks
 	}
-	stored, err := s.decideFromStorage(ctx, q, key, read, snapshot.Stored, read.run.keys, nil)
+	stored, err := s.decideFromStorage(ctx, q, key, read, snapshot.Stored, false, read.run.keys, nil)
 	if err != nil {
 		return err
 	}
@@ -536,7 +549,7 @@ func (s *server) decideCloseAgain(ctx context.Context, q queryer, key string, re
 	if snapshot.Proposed == nil || !hasMergedCloseHead(snapshot.Proposed.Heads) {
 		return nil
 	}
-	proposed, err := s.decideFromStorage(ctx, q, key, read, *snapshot.Proposed, read.run.keys, nil)
+	proposed, err := s.decideFromStorage(ctx, q, key, read, *snapshot.Proposed, true, read.run.keys, nil)
 	if err != nil {
 		return err
 	}
