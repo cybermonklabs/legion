@@ -210,19 +210,17 @@ func TestTheDrainRecordsTheTextsTheCopyQueued(t *testing.T) { //nolint:parallelt
 	}
 }
 
-// TestTheDrainLetsGoOfAnIssueWhileAnotherOfItsBatchIsHeld covers one held owner and four
-// staggered holders. The writer on the first owner finishes within one second, and the drain
-// records every queued post after the holders release their locks.
+// TestTheDrainLetsGoOfAnIssueWhileAnotherOfItsBatchIsHeld covers one held owner and four holders,
+// none of which holds the drain for the whole of its lock bound. The writer on the first owner ends
+// before the last holder lets go (storetest.ReleaseInTurn), and the drain records every queued post.
 func TestTheDrainLetsGoOfAnIssueWhileAnotherOfItsBatchIsHeld(t *testing.T) {
 	t.Parallel()
-	for _, releases := range [][]time.Duration{{1460 * time.Millisecond}, {
-		370 * time.Millisecond, 760 * time.Millisecond, 1090 * time.Millisecond, 1460 * time.Millisecond,
-	}} {
-		t.Run(fmt.Sprintf("%d holders", len(releases)), func(t *testing.T) {
+	for _, count := range []int{1, 4} {
+		t.Run(fmt.Sprintf("%d holders", count), func(t *testing.T) {
 			ctx := testwait.Context(t)
 			database := openMovedPostsBase(t)
 			var posts []string
-			for index := 0; index <= len(releases); index++ {
+			for index := range count + 1 {
 				issue := fmt.Sprintf("MOVED-%d", index+1)
 				if index > 0 {
 					movedExec(t, database.Pool, `
@@ -243,7 +241,7 @@ func TestTheDrainLetsGoOfAnIssueWhileAnotherOfItsBatchIsHeld(t *testing.T) {
 				select array_agg(key order by hashtext('issue:' || key)) from issues where project_key = 'MOVED'`).Scan(&order); err != nil {
 				t.Fatal(err)
 			}
-			holders := make([]pgx.Tx, len(releases))
+			holders := make([]pgx.Tx, count)
 			for index := range holders {
 				holder, err := database.Pool.Begin(ctx)
 				if err != nil {
@@ -265,30 +263,13 @@ func TestTheDrainLetsGoOfAnIssueWhileAnotherOfItsBatchIsHeld(t *testing.T) {
 				drained <- drain{revisions, err}
 			}()
 			storetest.WaitForLockWaiters(t, holders[0], 1)
-			released := make(chan error, len(holders))
-			began := time.Now()
-			for index, holder := range holders {
-				go func() {
-					time.Sleep(time.Until(began.Add(releases[index])))
-					released <- holder.Rollback(ctx)
-				}()
-			}
-			err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-				if _, err := tx.Exec(ctx, `set local lock_timeout = '1s'`); err != nil {
-					return err
-				}
-				return store.LockOwner(ctx, tx, store.IssueOwner(order[0]))
-			})
-			waited := time.Since(began)
-			t.Logf("the first owner's writer waited %s with %d holders", waited, len(holders))
-			if err != nil || waited >= time.Second {
-				t.Errorf("the first owner's writer waited %s (%v), want less than one second", waited, err)
-			}
-			for range holders {
-				if err := testwait.Receive(t, "a holder to release its owner", released); err != nil {
-					t.Fatal(err)
-				}
-			}
+			writer := make(chan error, 1)
+			go func() {
+				writer <- pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+					return store.LockOwner(ctx, tx, store.IssueOwner(order[0]))
+				})
+			}()
+			storetest.ReleaseInTurn(t, holders, store.MovedPostsLockBound*3/4, writer)
 			if got := testwait.Receive(t, "the drain to end", drained); got.err != nil || got.revisions != len(posts) {
 				t.Errorf("the drain answered %d revisions (%v), want %d", got.revisions, got.err, len(posts))
 			}

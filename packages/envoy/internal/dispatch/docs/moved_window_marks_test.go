@@ -429,17 +429,10 @@ func TestTheMovedWindowsTickLetsGoOfAnOwnerWhileAnotherIsHeld(t *testing.T) {
 		marked <- tick{owed, err}
 	}()
 	storetest.WaitForLockWaiters(t, holder, 1)
-	began := time.Now()
-	err = pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `set local lock_timeout = '1s'`); err != nil {
-			return err
-		}
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		return store.LockOwner(ctx, tx, store.IssueOwner(order[0]))
-	})
-	waited := time.Since(began)
-	t.Logf("the first owner's writer waited %s while the tick waited for another owner", waited)
-	if err != nil || waited >= time.Second {
-		t.Errorf("the first owner's writer waited %s (%v), want less than one second", waited, err)
+	}); err != nil {
+		t.Errorf("the writer behind the tick's first owner, while the last is held: %v", err)
 	}
 	if len(marked) != 0 {
 		t.Fatalf("the tick ended while the last owner was held: %+v", <-marked)

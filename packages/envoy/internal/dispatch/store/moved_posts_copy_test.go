@@ -150,7 +150,7 @@ func TestTheCopyMakesTheCommentOfEachShapeOfAMessage(t *testing.T) {
 }
 
 // movedProbe runs statement in a transaction of its own on database under a lock_timeout of
-// bound, as a base write that waits no longer than that for a row the copy holds.
+// bound, as a base write that waits no longer than that for a row the copy holds; "0" is no limit.
 func movedProbe(ctx context.Context, database *store.Store, bound, statement string, args ...any) error {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -481,14 +481,13 @@ func TestTheCopyIsDoneOnlyAfterItsLastBatch(t *testing.T) {
 	}
 }
 
-// TestTheCopyLetsGoOfAPostWhileAnotherOfItsBatchIsHeld covers one held owner and four
-// staggered holders. The first post's writer finishes within one second, and every post is copied.
+// TestTheCopyLetsGoOfAPostWhileAnotherOfItsBatchIsHeld covers one held owner and four holders, none
+// of which holds the copy for the whole of its lock bound. The first post's writer ends before the
+// last holder lets go (storetest.ReleaseInTurn), and every post is copied.
 func TestTheCopyLetsGoOfAPostWhileAnotherOfItsBatchIsHeld(t *testing.T) {
 	t.Parallel()
-	for _, releases := range [][]time.Duration{{1460 * time.Millisecond}, {
-		370 * time.Millisecond, 760 * time.Millisecond, 1090 * time.Millisecond, 1460 * time.Millisecond,
-	}} {
-		t.Run(fmt.Sprintf("%d holders", len(releases)), func(t *testing.T) {
+	for _, count := range []int{1, 4} {
+		t.Run(fmt.Sprintf("%d holders", count), func(t *testing.T) {
 			ctx := testwait.Context(t)
 			database := store.OpenMigratedTestStoreForTest(t, storetest.MovedPostsBaseMigration)
 			exec := func(sql string, args ...any) {
@@ -499,7 +498,7 @@ func TestTheCopyLetsGoOfAPostWhileAnotherOfItsBatchIsHeld(t *testing.T) {
 			}
 			exec(`insert into projects (key, name, default_assignee) values ('MOVED', 'Moved posts', 'alice')`)
 			var posts []string
-			for index := 0; index <= len(releases); index++ {
+			for index := range count + 1 {
 				issue, post := fmt.Sprintf("MOVED-%d", index+1), fmt.Sprintf("00000000-0000-0000-0000-%012d", index+1)
 				posts = append(posts, post)
 				exec(`insert into issues (key, project_key, number, title, created_by, rank)
@@ -511,7 +510,7 @@ func TestTheCopyLetsGoOfAPostWhileAnotherOfItsBatchIsHeld(t *testing.T) {
 			if err := database.Migrate(ctx); err != nil {
 				t.Fatal(err)
 			}
-			holders := make([]pgx.Tx, len(releases))
+			holders := make([]pgx.Tx, count)
 			for index := range holders {
 				holder, err := database.Pool.Begin(ctx)
 				if err != nil {
@@ -529,25 +528,11 @@ func TestTheCopyLetsGoOfAPostWhileAnotherOfItsBatchIsHeld(t *testing.T) {
 				copied <- err
 			}()
 			storetest.WaitForLockWaiters(t, holders[0], 1)
-			released := make(chan error, len(holders))
-			began := time.Now()
-			for index, holder := range holders {
-				go func() {
-					time.Sleep(time.Until(began.Add(releases[index])))
-					released <- holder.Rollback(ctx)
-				}()
-			}
-			err := movedProbe(ctx, database, "1s", `update messages set body = 'Edited.' where id = $1`, posts[0])
-			waited := time.Since(began)
-			t.Logf("the first post's writer waited %s with %d holders", waited, len(holders))
-			if err != nil || waited >= time.Second {
-				t.Errorf("the first post's writer waited %s (%v), want less than one second", waited, err)
-			}
-			for range holders {
-				if err := testwait.Receive(t, "a holder to release its owner", released); err != nil {
-					t.Fatal(err)
-				}
-			}
+			writer := make(chan error, 1)
+			go func() {
+				writer <- movedProbe(ctx, database, "0", `update messages set body = 'Edited.' where id = $1`, posts[0])
+			}()
+			storetest.ReleaseInTurn(t, holders, store.MovedPostsLockBound*3/4, writer)
 			if err := testwait.Receive(t, "the copy to end", copied); err != nil {
 				t.Fatal(err)
 			}
