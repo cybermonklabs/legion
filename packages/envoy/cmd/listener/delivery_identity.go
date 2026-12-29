@@ -42,19 +42,33 @@ type relayRecord struct {
 	endFloorRead   context.CancelFunc
 	open, awaiting int
 	expiry         relayExpiry
+	withheld       []forwardedReply
 }
 
 type relayPositions struct {
 	boundary, priorDelivered uint64
 }
 
+// relayReceipt is what a reply token stands for. handedOut says that the consumer can have handed its message out
+// beside this sending, heard that the host has answered under the token, and withheld that a socket's answer settled
+// the message first.
 type relayReceipt struct {
 	sessionID string
 	relay     *relayRecord
 	identity  *relayIdentity
 	delivery  session.ExpiryDelivery
+	mail      session.ExpiryCandidate
 	sending   uint64
+	sentAt    time.Time
+	handedOut bool
 	notice    bool
+	heard     bool
+	withheld  bool
+}
+
+func (f *relayFrame) replyReceipt(notice bool) relayReceipt {
+	return relayReceipt{sessionID: f.run.sessionID, relay: f.relay, identity: f.identity, delivery: f.delivery, mail: f.mail,
+		sending: f.sending, sentAt: f.sentAt, handedOut: f.handedOut, notice: notice, heard: f.answered}
 }
 
 type relayConsumerFloor struct {
@@ -491,7 +505,8 @@ func (m *sessionRelays) forgottenLocked(token string, frame *relayFrame) {
 	if m.forgotten == nil {
 		m.forgotten = map[string]relayReceipt{}
 	}
-	receipt := relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: identity, delivery: frame.delivery, sending: frame.sending}
+	receipt := frame.replyReceipt(false)
+	receipt.handedOut = true
 	m.forgotten[token] = receipt
 	identity.forgotten = append(identity.forgotten, token)
 	if notice := frame.noticeToken(); notice != "" {
@@ -559,8 +574,11 @@ func (m *sessionRelays) finishLocked(record *relayRecord) int {
 			delete(m.forgotten, token)
 		}
 	}
+	for _, kept := range record.withheld {
+		delete(m.forgotten, kept.subject)
+	}
 	delete(m.records, record)
-	record.identities, record.done, record.open, record.awaiting = nil, nil, 0, 0
+	record.identities, record.done, record.withheld, record.open, record.awaiting = nil, nil, nil, 0, 0
 	m.dropSettledLocked(record.sessionID, math.MaxUint64)
 	return open
 }

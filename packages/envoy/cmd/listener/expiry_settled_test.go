@@ -38,6 +38,26 @@ func receivedRigOn(t *testing.T, relay *relayRig, options ...session.KnownSessio
 	return rig, standIn, frame
 }
 
+func newSilentRig(t *testing.T, options ...session.KnownSessionsOption) (*expiryRig, *sessionStandIn, relayedFrame) {
+	t.Helper()
+	return silentRigOn(t, expiryRelay(t), options...)
+}
+
+func silentRigOn(t *testing.T, relay *relayRig, options ...session.KnownSessionsOption) (*expiryRig, *sessionStandIn, relayedFrame) {
+	t.Helper()
+	rig := expiryRigOn(t, relay, options...)
+	rig.join(t, expirySession)
+	waits := rig.store(t, rig.inbox())
+	rig.pass(t, walkedAge)
+	rig.requireOwed(t, "after the walk", waits)
+	rig.storeBeside(t)
+	rig.relays.receiptWait = time.Minute
+	standIn := rig.attach(t, nil)
+	frame := standIn.receive(t, 1)[0]
+	rig.awaitStartJudged(t)
+	return rig, standIn, frame
+}
+
 func TestAMessageThatExpiresUnansweredIsTold(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -187,10 +207,15 @@ func newRoleMailRig(t *testing.T, probe *bucketWriteProbe) (*expiryRig, uint64) 
 	t.Helper()
 	rig := expiryRigOn(t, expiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
 	rig.join(t, expirySession)
-	moved := rig.storeRaw(t, rig.inbox(), marshalListenerEnvelope(t, listenerTestEnvelope(contracts.RoleTopicPrefix+expiryMovedRole, expiryMovedRole)))
+	moved := rig.storeRoleMail(t)
 	rig.pass(t, walkedAge)
 	rig.requireOwed(t, "after the walk", moved)
 	return rig, moved
+}
+
+func (r *expiryRig) storeRoleMail(t *testing.T) uint64 {
+	t.Helper()
+	return r.storeRaw(t, r.inbox(), marshalListenerEnvelope(t, listenerTestEnvelope(contracts.RoleTopicPrefix+expiryMovedRole, expiryMovedRole)))
 }
 
 func (r *expiryRig) moveRole(t *testing.T, holder string) {
@@ -289,7 +314,7 @@ func (s *sessionStandIn) withhold(frame relayedFrame) {
 func socketWithheldUnsaved(t *testing.T) (*expiryRig, *sessionStandIn, uint64) {
 	t.Helper()
 	probe := &bucketWriteProbe{}
-	rig, standIn, frame := newReceivedRig(t, session.WithKnownSessionBucketWrap(probe.wrap))
+	rig, standIn, frame := newSilentRig(t, session.WithKnownSessionBucketWrap(probe.wrap))
 	rig.settleUnsaved(t, probe, frame.seq, func() { standIn.withhold(frame) })
 	return rig, standIn, frame.seq
 }
@@ -373,7 +398,7 @@ func TestAMessageThatAnotherListenerShowedAfterItWasWithheldIsTold(t *testing.T)
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			probe := &bucketWriteProbe{}
-			rig, standIn, frame := newReceivedRig(t, session.WithKnownSessionBucketWrap(probe.wrap))
+			rig, standIn, frame := newSilentRig(t, session.WithKnownSessionBucketWrap(probe.wrap))
 			if row.ended {
 				rig.removeConsumer(t)
 				testwait.Eventually(t, "the run of the session's relay to end", func() bool {
@@ -419,7 +444,7 @@ func TestAWithheldMessageWhoseAcknowledgementWasLostIsToldAfterAnotherListenerSh
 			t.Parallel()
 			url := expiryURL(t)
 			proxy := testnats.StartProxy(t, url)
-			rig, standIn, frame := receivedRigOn(t, expiryRelayOn(t, before(t, url, proxy.URL())))
+			rig, standIn, frame := silentRigOn(t, expiryRelayOn(t, before(t, url, proxy.URL())))
 			acknowledgement := proxy.Withhold("", "+ACK")
 			t.Cleanup(acknowledgement.Release)
 			standIn.withhold(frame)
@@ -539,7 +564,7 @@ func TestAnAnswerWrittenOnceAnotherListenerHasShownTheMessage(t *testing.T) {
 			t.Parallel()
 			relay, probe := expiryRelay(t), &bucketWriteProbe{}
 			relay.relays.clock = clocktest.New(time.Now())
-			rig, standIn, frame := receivedRigOn(t, relay, session.WithKnownSessionBucketWrap(probe.wrap))
+			rig, standIn, frame := silentRigOn(t, relay, session.WithKnownSessionBucketWrap(probe.wrap))
 			begun, finish := holdRecordWrite(t, probe, rig.sessionID)
 			row.answer(standIn, frame)
 			testwait.Receive(t, "the first listener's write to begin", begun)
@@ -565,7 +590,7 @@ func TestAnAnswerWrittenOnceAnotherListenerHasShownTheMessage(t *testing.T) {
 	}
 }
 
-func twiceShown(t *testing.T, options ...session.KnownSessionsOption) (rig *expiryRig, standIn *sessionStandIn, first, second relayedFrame) {
+func deliveredTwice(t *testing.T, options ...session.KnownSessionsOption) (rig *expiryRig, standIn *sessionStandIn, first, second relayedFrame) {
 	t.Helper()
 	rig = expiryRigOn(t, expiryRelay(t), options...)
 	rig.join(t, expirySession)
@@ -584,6 +609,12 @@ func twiceShown(t *testing.T, options ...session.KnownSessionsOption) (rig *expi
 	if first.seq != mail || second.seq != mail || first.msg.Reply == second.msg.Reply {
 		t.Fatalf("UNKNOWN: the session was sent the messages at %d and %d for the replies %s and %s, want two deliveries of the one at %d", first.seq, second.seq, first.msg.Reply, second.msg.Reply, mail)
 	}
+	return rig, standIn, first, second
+}
+
+func twiceShown(t *testing.T, options ...session.KnownSessionsOption) (rig *expiryRig, standIn *sessionStandIn, first, second relayedFrame) {
+	t.Helper()
+	rig, standIn, first, second = deliveredTwice(t, options...)
 	standIn.reply(second, bus.RelayReplyReceived)
 	rig.awaitStartJudged(t)
 	return rig, standIn, first, second
@@ -653,7 +684,8 @@ func TestALateWithholdingIsNoAnswerForAJudgementUnderWay(t *testing.T) {
 
 func TestAMessageWithheldAtItsLastDeliveryIsNoLoss(t *testing.T) {
 	t.Parallel()
-	rig, standIn, _, second := twiceShown(t)
+	rig, standIn, _, second := deliveredTwice(t)
+	rig.awaitStartJudged(t)
 	standIn.withhold(second)
 	awaitAcked(t, rig.consumers, rig.sessionID, second.seq)
 	rig.requireOwed(t, "with the last delivery withheld")
@@ -667,12 +699,15 @@ func withheldLate(t *testing.T, behindOwed bool) (rig *expiryRig, mail []uint64,
 	proxy := testnats.StartProxy(t, url)
 	rig = expiryRigOn(t, expiryRelayOn(t, before(t, url, proxy.URL())))
 	rig.join(t, expirySession)
-	standIn := rig.attach(t, answerReceived)
 	if behindOwed {
 		mail = append(mail, rig.store(t, rig.inbox()))
-		standIn.receive(t, 1)
 		rig.pass(t, walkedAge)
 		rig.requireOwed(t, "after the walk", mail...)
+	}
+	rig.relays.receiptWait = time.Minute
+	standIn := rig.attach(t, nil)
+	if behindOwed {
+		standIn.reply(standIn.receive(t, 1)[0], bus.RelayReplyReceived)
 	}
 	mail = append(mail, rig.store(t, rig.inbox()))
 	withheld := standIn.receive(t, 1)[0]
@@ -904,6 +939,35 @@ func TestOnlyMailHandedOutBeforeCostsAWrite(t *testing.T) {
 	}
 }
 
+func TestYoungMailCostsNoMark(t *testing.T) {
+	t.Parallel()
+	const young = 40
+	for _, remade := range []bool{false, true} {
+		t.Run(fmt.Sprintf("remade=%t", remade), func(t *testing.T) {
+			t.Parallel()
+			probe := &bucketWriteProbe{}
+			rig := expiryRigOn(t, expiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
+			rig.join(t, expirySession)
+			var last uint64
+			for range young {
+				last = rig.store(t, rig.inbox())
+			}
+			if remade {
+				rig.makeConsumerAgain(t)
+				rig.comeBack(t, expiryReturn{resume: &rig.resume})
+			}
+			before := probe.stored(rig.sessionID)
+			rig.attach(t, answerDone).receive(t, young)
+			awaitAcked(t, rig.consumers, rig.sessionID, last)
+			rig.awaitStartJudged(t)
+			rig.awaitWorkAfterReplies(t)
+			if writes := probe.stored(rig.sessionID) - before; writes != 0 {
+				t.Errorf("%d young messages that were handed out for the first time cost %d writes of the record, want none", young, writes)
+			}
+		})
+	}
+}
+
 func failRecordWrites(t *testing.T, probe *bucketWriteProbe, sessionID string) (begun <-chan struct{}, finish func()) {
 	t.Helper()
 	failed, refuse := make(chan struct{}), refuseWritesOf(sessionID)
@@ -961,7 +1025,8 @@ func TestAWithholdingDoesNotAcknowledgeALaterDeliveryOfTheSamePull(t *testing.T)
 	relay.deps.consumers.consumers.SetAckWait(answerRepeatWait)
 	rig := expiryRigOn(t, relay)
 	rig.join(t, expirySession)
-	standIn := rig.attach(t, answerReceived)
+	rig.relays.receiptWait = time.Minute
+	standIn := rig.attach(t, nil)
 	young := rig.store(t, rig.inbox())
 	frames := standIn.receive(t, 2)
 	if frames[0].seq != young || frames[1].seq != young {
@@ -978,7 +1043,7 @@ func TestAWithholdingDoesNotAcknowledgeALaterDeliveryOfTheSamePull(t *testing.T)
 
 func TestAWithholdingOnTheRecordOutlastsAnEarlierJudgement(t *testing.T) {
 	t.Parallel()
-	rig, standIn, frame := newReceivedRig(t)
+	rig, standIn, frame := newSilentRig(t)
 	disconnected, goesOn := make(chan struct{}, 1), make(chan struct{})
 	goOn := sync.OnceFunc(func() { close(goesOn) })
 	t.Cleanup(goOn)

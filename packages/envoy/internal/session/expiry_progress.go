@@ -99,6 +99,20 @@ func (p *ExpiryProgress) Waits(sequence uint64) bool {
 	return waits
 }
 
+// Waiting is the message at sequence where it waits for its answer, and the zero message where it does not.
+func (p *ExpiryProgress) Waiting(sequence uint64) ExpiryCandidate {
+	if p == nil {
+		return ExpiryCandidate{}
+	}
+	return p.unanswered[sequence].ExpiryCandidate
+}
+
+// HandedOutBefore reports whether the message at sequence, which was stored at storedAt, can have been handed out before
+// this relay took it: by this consumer, which its mark tells, or by an earlier one.
+func (p *ExpiryProgress) HandedOutBefore(sequence uint64, storedAt time.Time) bool {
+	return p != nil && (p.Mark(sequence) != ExpiryMarkNone || !storedAt.After(p.created))
+}
+
 // Mark is the mark of the message at sequence, and none where it does not wait for its answer.
 func (p *ExpiryProgress) Mark(sequence uint64) ExpiryMark { return p.unanswered[sequence].mark }
 

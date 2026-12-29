@@ -370,15 +370,17 @@ func (m *sessionRelays) judgeExpiry(ctx context.Context, sessionID string) error
 
 // settleWithheld records that the listener does not show sessionID the delivery msg, and reports whether the consumer
 // may hear so. It may not where the message has been shown again since: the server takes an acknowledgement of any
-// delivery for the message itself.
+// delivery for the message itself. Of a message that can have been handed out before, the bucket's leader is asked: the
+// copy of the record here can still be without the mark of the listener that showed it.
 func (m *sessionRelays) settleWithheld(sessionID, streamID string, msg bus.SessionMessage) bool {
 	key := session.ExpiryKey{StreamID: streamID, Sequence: msg.StreamSeq}
+	handedOut := m.handedOutBefore(sessionID, key, msg.StoredAt)
 	delivery, last := m.expiryWithheld(sessionID, key, msg.ConsumerSeq)
 	if !last {
 		return false
 	}
-	record, held := m.cfg.known.Get(sessionID)
-	if !held || !record.Expiry.Owes(key) {
+	record, _ := m.cfg.known.Get(sessionID)
+	if m.cfg.known == nil || !handedOut && !record.Expiry.Owes(key) {
 		return true
 	}
 	ctx, cancel := clock.WithShownTimeout(m.clk(), context.Background(), relayRestartCallBudget())
@@ -412,28 +414,40 @@ type answerWrite struct {
 	err     error
 }
 
-// owedAnswer is the session's answer to the message under key or, where withheld names a delivery, the word that the
-// session was not shown that delivery. owed is whether the record held the message when the word came. The walk can
-// record it while the write is on its way, and another listener can have shown it before that, with no mark.
+// owedAnswer is the session's answer to the message under key. Where withheld names a delivery, it is the word that the
+// session was not shown that delivery. owed is whether the record held the message when that word came. The walk can
+// record it while the write is on its way, and another listener can have shown it before that, with no mark. Where shown
+// is set, it is the word that the host has that message, which a socket had withheld.
 type owedAnswer struct {
 	key      session.ExpiryKey
 	withheld *session.ExpiryDelivery
 	owed     bool
+	shown    *session.ExpiryCandidate
 }
 
-func (a owedAnswer) record(expiry *session.KnownExpiry) {
-	if a.withheld == nil {
-		expiry.Answer(a.key)
-		return
-	}
-	expiry.Answer(session.ExpiryKey{})
-	if a.owed {
-		expiry.Withhold(a.key, *a.withheld)
+func (a owedAnswer) record(record *session.KnownSession) {
+	switch {
+	case a.shown != nil:
+		if record.Expiry == nil {
+			record.Expiry = &session.KnownExpiry{StreamID: a.key.StreamID}
+		}
+		record.Expiry.Show(*a.shown)
+	case a.withheld != nil:
+		record.Expiry.Answer(session.ExpiryKey{})
+		if a.owed || record.Expiry.ShownAgain(a.key) {
+			record.Expiry.Withhold(a.key, *a.withheld)
+		}
+	default:
+		record.Expiry.Answer(a.key)
 	}
 }
 
 func (m *sessionRelays) writeAnswerLocked(sessionID string, key session.ExpiryKey, withheld *session.ExpiryDelivery) *answerWrite {
 	record, _ := m.cfg.known.Get(sessionID)
+	return m.queueAnswerLocked(sessionID, owedAnswer{key: key, withheld: withheld, owed: record.Expiry.Owes(key)})
+}
+
+func (m *sessionRelays) queueAnswerLocked(sessionID string, answer owedAnswer) *answerWrite {
 	write := m.waitingAnswers[sessionID]
 	if write == nil {
 		if m.waitingAnswers == nil {
@@ -443,7 +457,7 @@ func (m *sessionRelays) writeAnswerLocked(sessionID string, key session.ExpiryKe
 		m.waitingAnswers[sessionID] = write
 		m.lines.Go(func() { m.writeAnswers(sessionID, write) })
 	}
-	write.answers = append(write.answers, owedAnswer{key: key, withheld: withheld, owed: record.Expiry.Owes(key)})
+	write.answers = append(write.answers, answer)
 	return write
 }
 
@@ -459,13 +473,18 @@ func (m *sessionRelays) writeAnswers(sessionID string, write *answerWrite) {
 	defer cancel()
 	write.err = m.updateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
 		for _, answer := range write.answers {
-			answer.record(record.Expiry)
+			answer.record(record)
 		}
 		return nil
 	})
 	if write.err != nil {
 		for _, answer := range write.answers {
-			m.warnUnsettled(sessionID, answer.key, write.err)
+			if answer.shown == nil {
+				m.warnUnsettled(sessionID, answer.key, write.err)
+				continue
+			}
+			m.logger.Warn("session relay could not record as owed a message that the host received and a socket withheld; if it expires with no answer, the session is not told",
+				slog.String("session_id", sessionID), slog.Uint64("stream_seq", answer.key.Sequence), slog.String("error", write.err.Error()))
 		}
 		return
 	}

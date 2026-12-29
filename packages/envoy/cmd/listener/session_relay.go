@@ -766,6 +766,8 @@ type relayFrame struct {
 	again          bool
 	afterNak       bool
 	delivery       session.ExpiryDelivery
+	mail           session.ExpiryCandidate
+	handedOut      bool
 	withheld       *session.ExpiryDelivery
 	takenSince     bool
 	write          *answerWrite
@@ -2737,7 +2739,9 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	run.unanswered = append(run.unanswered, frame)
 	m.frames[token] = frame
 	if frame.relay = run.relay; frame.relay != nil {
-		frame.delivery = frame.relay.expiry.progress.Delivery(msg.ConsumerSeq)
+		progress := frame.relay.expiry.progress
+		frame.delivery, frame.mail = progress.Delivery(msg.ConsumerSeq), progress.Waiting(msg.StreamSeq)
+		frame.handedOut = progress.HandedOutBefore(msg.StreamSeq, msg.StoredAt)
 	}
 	m.frameRecordedLocked(frame, msg)
 	m.framesMu.Unlock()
@@ -2982,7 +2986,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	live := frame != nil
 	var receipt relayReceipt
 	if live {
-		receipt = relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: frame.identity, delivery: frame.delivery, sending: frame.sending, notice: notice}
+		receipt = frame.replyReceipt(notice)
 	} else {
 		if !withheld && !isClass && !isSummary {
 			if proofToken, ok := relayTransportProofToken(token); ok {
@@ -3038,9 +3042,18 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		}
 		return
 	}
-	if withheld && namesEarlierSending(msg, receipt.sending) {
+	if withheld && (receipt.heard || receipt.withheld || namesEarlierSending(msg, receipt.sending)) {
 		m.framesMu.Unlock()
 		return
+	}
+	if receipt.withheld {
+		m.hostAfterWithheldLocked(token, receipt, reply)
+		m.framesMu.Unlock()
+		return
+	}
+	if !withheld && !live {
+		receipt.heard = true
+		m.forgotten[token] = receipt
 	}
 	if receipt.notice && (countedWithheld || reply != bus.RelayReplyNak) {
 		countedWithheld, reason = true, refusalTooLarge
@@ -3061,9 +3074,12 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	recordedFirst, takenSince := false, false
 	if reply == bus.RelayReplyDone {
 		takenSince = !m.expiryAnsweredLocked(receipt.relay, completed, word)
-		if !takenSince && m.expiryAnswerCounts(sessionID, completed) {
+		if !takenSince && (m.expiryAnswerCounts(sessionID, completed) || m.markedElsewhere(receipt)) {
 			recordedFirst = live && m.reserveAnswerLocked(frame) != nil
 			write = m.writeAnswerLocked(sessionID, completed, word)
+		}
+		if withheld && !takenSince {
+			m.keepWithheldLocked(token, receipt)
 		}
 	}
 	if !live {

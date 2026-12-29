@@ -310,7 +310,7 @@ func (w orderWalk) read(note orderNote) ExpiryRead {
 			read.Unanswered = append(read.Unanswered, w.message(message))
 		}
 	}
-	read.Answered = func(sequence uint64) bool { return note.seen&orderBit(uint8(sequence)) != 0 }
+	read.Answered = func(message ExpiryCandidate) bool { return note.seen&orderBit(uint8(message.Sequence)) != 0 }
 	return read
 }
 

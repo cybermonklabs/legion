@@ -145,6 +145,17 @@ func (m *sessionRelays) expiryMarked(run *relayRun, streamID string, mail []show
 	}
 }
 
+// handedOutBefore reports whether the message under key, stored at storedAt, can have been handed out before its last
+// delivery here. It can have been where no relay runs here to tell.
+func (m *sessionRelays) handedOutBefore(sessionID string, key session.ExpiryKey, storedAt time.Time) bool {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	for record := range m.expiryRecordsLocked(sessionID, key.StreamID) {
+		return record.expiry.progress.HandedOutBefore(key.Sequence, storedAt)
+	}
+	return true
+}
+
 // expiryWithheld notes that the listener does not show the session the message that its relay took as the consumer's
 // delivery with number, and returns that delivery. It notes nothing where the relay has taken the message again since.
 func (m *sessionRelays) expiryWithheld(sessionID string, key session.ExpiryKey, number uint64) (delivery session.ExpiryDelivery, last bool) {

@@ -41,6 +41,33 @@ func TestARelayKeepsAMessageThatItTookYoung(t *testing.T) {
 	}
 }
 
+func TestMailThatCanHaveBeenHandedOutBefore(t *testing.T) {
+	t.Parallel()
+	made := expiryProgressNow.Add(-time.Hour)
+	for _, row := range []struct {
+		name     string
+		storedAt time.Time
+		mark     ExpiryMark
+		want     bool
+	}{
+		{"stored after its consumer was made", made.Add(time.Millisecond), ExpiryMarkNone, false},
+		{"stored as its consumer was made", made, ExpiryMarkNone, true},
+		{"stored before its consumer was made", made.Add(-time.Millisecond), ExpiryMarkNone, true},
+		{"stored after its consumer was made, and due a mark", made.Add(time.Millisecond), ExpiryMarkDue, true},
+		{"stored after its consumer was made, and marked", made.Add(time.Millisecond), ExpiryMarkWritten, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			p := startedProgress(bus.SessionPosition{})
+			p.Take(ExpiryCandidate{StreamID: "s", Sequence: 1, StoredAt: row.storedAt.UnixMilli()}, 1)
+			p.SetMark(1, row.mark)
+			if got := p.HandedOutBefore(1, row.storedAt); got != row.want {
+				t.Fatalf("handed out before %t, want %t", got, row.want)
+			}
+		})
+	}
+}
+
 func TestAPositionProvesThatASessionHasCaughtUp(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

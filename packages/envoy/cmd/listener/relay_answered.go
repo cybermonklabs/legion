@@ -216,3 +216,53 @@ func (m *sessionRelays) judgeAnswered(sessionID string) {
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 	}
 }
+
+// markedElsewhere reports whether another listener can have shown the message of receipt and marked it on the session's
+// record, a mark that the copy of the record here can still be without. So it is with a message that can have been
+// handed out before, and with one that the consumer can have handed out again since its frame went out.
+func (m *sessionRelays) markedElsewhere(receipt relayReceipt) bool {
+	return receipt.mail.StreamID != "" &&
+		(receipt.handedOut || receipt.sending > 1 || m.clk().Now().Sub(receipt.sentAt) >= bus.SessionConsumerAckWait)
+}
+
+// keepWithheldLocked keeps the token of a sending that a socket withheld for as long as a socket takes a host's word
+// under it. Another socket of the session can have passed the same sending on, and the host's word outranks the
+// withheld answer.
+func (m *sessionRelays) keepWithheldLocked(token string, receipt relayReceipt) {
+	record := receipt.relay
+	if record == nil || record.ended || receipt.mail.StreamID == "" {
+		return
+	}
+	now := m.clk().Now()
+	for len(record.withheld) > 0 && (now.Sub(record.withheld[0].at) > relaySocketReplyWindow || len(record.withheld) >= relaySocketMaxReplies) {
+		delete(m.forgotten, record.withheld[0].subject)
+		record.withheld = record.withheld[1:]
+	}
+	if m.forgotten == nil {
+		m.forgotten = map[string]relayReceipt{}
+	}
+	receipt.identity, receipt.withheld = nil, true
+	m.forgotten[token] = receipt
+	record.withheld = append(record.withheld, forwardedReply{subject: token, at: now})
+}
+
+// hostAfterWithheldLocked takes the host's word under a token whose message a socket's withheld answer has settled. The
+// consumer waits for that message no more, so from the host's first word to its done the session's record alone says
+// that the message is owed.
+func (m *sessionRelays) hostAfterWithheldLocked(token string, receipt relayReceipt, reply string) {
+	record, key := receipt.relay, receipt.mail.Key()
+	switch {
+	case reply == bus.RelayReplyDone:
+		delete(m.forgotten, token)
+		m.expiryAnsweredLocked(record, key, nil)
+		m.writeAnswerLocked(receipt.sessionID, key, nil)
+	case !receipt.heard:
+		receipt.heard = true
+		m.forgotten[token] = receipt
+		delete(record.expiry.unshown, key.Sequence)
+		m.dropHeldAnswerLocked(receipt.sessionID, key)
+		shown := receipt.mail
+		shown.Shown = &receipt.delivery
+		m.queueAnswerLocked(receipt.sessionID, owedAnswer{key: key, shown: &shown})
+	}
+}

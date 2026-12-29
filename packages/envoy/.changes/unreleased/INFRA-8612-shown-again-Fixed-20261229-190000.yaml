@@ -5,10 +5,12 @@ body: |-
   only then did the listener record or acknowledge that first withholding. Before a relay shows a
   message that was handed out before, the session's known-session record now takes it as owed, with
   that delivery's mark. Messages that come together after a start share one write, so each costs at
-  most one write before it is shown again and one before its answer is acknowledged; mail that is
-  handed out for the first time costs none. While the record takes no write, such mail and the mail
-  behind it wait. A message that was withheld is also no longer told as missing where the listener had
-  begun to look at the session's mail before that.
+  most one write before it is shown again and one before its answer is acknowledged. Mail that is
+  handed out for the first time costs none, except one write for a batch that holds mail whose loss
+  nothing would tell: the listener's search for expired mail has passed it with nothing recorded, or it
+  is owed and an earlier consumer can have handed it out. While the record takes no write, such mail and
+  the mail behind it wait. A message that was withheld is also no longer told as missing where the
+  listener had begun to look at the session's mail before that.
 time: 2026-12-29T19:00:00Z
 custom:
     Issue: INFRA-8612
