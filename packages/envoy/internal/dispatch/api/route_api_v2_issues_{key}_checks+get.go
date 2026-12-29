@@ -8,16 +8,17 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/checks", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/issues/{key}/checks", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
-		Read:  declaredRead("GET /api/v1/issues/{key}/results"),
+		Read:  s.declaredRead("GET /api/v1/issues/{key}/results"),
 		Description: "The checks of the issue's Verification document in document order, each with its attributes " +
 			"(ci_repo, repository applicability for ordinary and CI-derived checks, owner/repo, served as written and absent " +
 			"where the block names none), serves (the references of the statements its " +
 			"block's serves attribute names, each as the block writes it, in the block's order; absent where the block " +
 			"names none), its text - a link's text, never its target, and each dispatch:// address as written - the version " +
 			"its words last changed in and their digest, and results, the results recorded against it from any issue, " +
-			"newest first by when the recording transaction began. Each check carries compared_with, the commits and " +
+			"newest first by insertion time, or created_at for older rows. The result and its recorded event share created_at. " +
+			"Each check carries compared_with, the commits and " +
 			"branches its results are compared with: for a before_merge check the pull request heads Dispatch holds " +
 			"for the check's issue on a branch the check applies to, with merged true " +
 			"on a merged pull request's final head: the open and merged " +
@@ -64,8 +65,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"repository counts only that repository's merges and failed discoveries. " +
 			"With a known merge, only results of a repository whose discovery failed become unknown for " +
 			"read_failed, while other repositories' results and checks with none in the failed repository keep " +
-			"their answers, and pass_stands follows the newest deciding result unless a newer unknown precedes " +
-			"it (not_placed). A result left unknown for read_failed by a failed discovery names a linked " +
+			"their answers. For a branch check that does not read a live deploy, a pass and a fail at the newest eligible " +
+			"commit give unknown for pass_and_fail. A supersession replaces the earlier result it names while the later result " +
+			"counts on that branch. A newest unplaced result gives unknown for not_placed. Equally recent candidates without a " +
+			"conflicting verdict give unknown for same_recorded_time. A result left unknown for read_failed by a failed discovery names a linked " +
 			"repository in repo only where the result is of that repository and its discovery failed, " +
 			"and names none for the issue's own repository. " +
 			"Each result carries commit_stands " +
@@ -76,9 +79,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"tell it from the issue's own repository, which carries none. The basis of a pull request of a fork's " +
 			"parent that Dispatch read through the fork names the parent as repo, while its commit is the fork's, so a " +
 			"result recorded at that commit stands at it. Each result also carries check_words_moved, " +
-			"and retracted where a " +
-			"retraction stands against it, which makes it no evidence. A check CI proves carries ci, " +
-			"read from Dispatch's CI record of the head of each open pull request of " +
+			"retracted where a retraction stands against it, which makes it no evidence, and supersession where " +
+			"an explanation names an earlier measurement. Both measurements remain readable. A check CI proves carries ci, " +
+			"read from that check run in legacy mode and from Dispatch's CI record in event mode, at the head of each open pull request of " +
 			"the issue, each in that pull request's own repository, or with none open at the final head of the " +
 			"newest merged one. One that carries ci_repo is read at the heads of the issue's pull requests in " +
 			"that repository alone, compared without case: the head of each open one there, or with none open " +
@@ -89,10 +92,14 @@ var _ = declareRow(func(s *server) routeRow {
 			"it has no ci member at that head, and a later counted run takes precedence. ci is the read " +
 			"of the open pull request of the highest number among its heads, each subject carries " +
 			"the read at its own head, and a result is derived from the run at each head on every read, standing at " +
-			"the head it was read at. One selection decides each check at each head, as the check-state settler " +
-			"and the merge bot gate decide it from the same record, which only the CI lane's events write " +
+			"the head it was read at. ci_unread is true on a check while its ci, or the read at any of its subjects, " +
+			"has state unread, whatever pass_stands answers; with at, the CI of that commit counts in each repository, and that of another commit does not. Any " +
+			"other check carries no ci_unread. One selection decides each check at each head, as the check-state settler " +
+			"and the merge bot gate decide it: in legacy mode from the listener's CI record, and in event mode from " +
+			"Dispatch's CI record, which only the CI lane's events write " +
 			"(GitHub's check_run, check_suite, workflow_run and workflow_job deliveries, Dispatch's repairs of " +
-			"them and the backfill) when event serving is enabled. In that mode the read sends GitHub no request for CI; legacy mode can still read CI from GitHub. A run Dispatch writes itself is " +
+			"them and the backfill) when event serving is enabled. In event mode the read sends GitHub no request for CI; " +
+			"in legacy mode it reads each head's check runs from GitHub and each GitHub Actions suite's facts from the listener's record. In event mode a run Dispatch writes itself is " +
 			"never CI evidence: the merge window's own runs, legion-verdict by the verdict App where the server " +
 			"names one, and the merge window's approval check by its App where the server names both. A run " +
 			"of a name counts only by the CI App of that name: " +
@@ -129,7 +136,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"that repository; for two or more runs of the name in one attempt of one suite, distinct job names or " +
 			"a new head; where earlier attempts of the suite are not recorded, a new head; for two suites of one " +
 			"workflow file that give two outcomes, a re-run of the job in the newest workflow run or a new head. " +
-			"A name a gap of the " +
+			"In legacy mode, where the listener's record lacks " +
+			"the facts of a GitHub Actions suite that the check needs, ci reads unread for read_failed, and " +
+			"at an open pull request's current head where GitHub lists a GitHub Actions run whose " +
+			"check suite holds no run in that record, a writer's read asks the CI reconcile for a whole read of " +
+			"the head (pull_request_heads.ci_read_whole_sha); a read-only caller's read asks none. In event mode, a name a gap of the " +
 			"record touches (two completed states of a run that no read of GitHub settled, a delivery the CI lane " +
 			"carried without its body, an expired copy whose repair is unreadable, a check suite whose completion, " +
 			"workflow run, attempts or runs the record lacks, a fact made before the CI lane's latest activation " +
@@ -137,7 +148,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"every name) reads unread for read_failed whatever its runs say, " +
 			"and its detail names the gap, where a gap of a suite the record knows touches only a name whose CI " +
 			"App is that suite's App; so does every name at a head the record holds no row of, or only commit " +
-			"statuses of, and a name whose GitHub Actions suite's facts the record lacks. A name the record " +
+			"statuses of, and a name whose GitHub Actions suite's facts the record lacks. So in event mode a run that " +
+			"has not concluded reads unread for read_failed, not no_result for not_completed, while its check suite has " +
+			"not completed, and no_result for not_completed, its detail naming the run, once the suite's completion " +
+			"reaches the record before the run's own. A name the record " +
 			"holds a commit status of and no check run of reads unread for read_failed, since a commit status " +
 			"proves no check: a status never decides a check, and no gap a status alone holds keeps a check run " +
 			"from deciding one. ci's line, on " +

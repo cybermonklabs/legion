@@ -1159,3 +1159,87 @@ func TestSharedListenerProjectsAnUnprovenLegacyReply(t *testing.T) {
 	check(testwait.Receive(t, "legacy quote for the authorized session", allowed.frames), true)
 	check(testwait.Receive(t, "legacy frame for the one-project session", limited.frames), false)
 }
+
+func TestPublicTaskWakeSubscriptionConcealsThePrivateActor(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	database := migratedDispatchDatabase(t)
+	dispatch, broker, background := dispatchMux(t, database, "", nil, nil, nil)
+	post := func(path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		request.Header.Set(rigUserHeader, rigHuman)
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		dispatch.ServeHTTP(response, request)
+		requireStatus(t, response, http.StatusCreated, path)
+		return response
+	}
+	post("/api/v1/projects", `{"key":"ALPHA","name":"Visible source"}`)
+	post("/api/v1/projects", `{"key":"PRIV","name":"Taking team"}`)
+	opened := post("/api/v1/issues", `{"project":"ALPHA","title":"Public source for a private team","force":true}`)
+	var source struct{ Key string }
+	if err := json.NewDecoder(opened.Body).Decode(&source); err != nil || source.Key == "" {
+		t.Fatalf("read key of the public source: %+v, %v", source, err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `update projects set owner = $1, visibility = 'private' where key = 'PRIV'`, rigHuman); err != nil {
+		t.Fatal(err)
+	}
+	rig.makePrivate(t, "PRIV")
+	limited := startSessionStandIn(t, rig.url, privIntruder, answerDone)
+	allowed := startSessionStandIn(t, rig.url, privOwner, answerDone)
+	const kind = "workflow.task.changed"
+	topic := contracts.DispatchIssueSubject("ALPHA", source.Key, kind)
+	requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "ALPHA"), privIntruder, topic), http.StatusOK, "subscribe to the public issue only")
+	requireStatus(t, rig.subscribe(t, rig.personToken(privOwner, "ALPHA", "PRIV"), privOwner, topic), http.StatusOK, "subscribe with both projects")
+	runOutboxThrough(t, rig.harness, database, broker, rig.harness.client, background.RelayIntent)
+
+	ctx := t.Context()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	private := "PRIV"
+	actor := model.Actor{Kind: "session", ID: "legion-daemon:" + private, Project: &private, Proven: true,
+		Act: &model.ActorAct{Session: "legion-daemon:" + private, SessionProven: true}}
+	event, err := broker.Append(ctx, tx, model.Event{Type: kind, IssueKey: &source.Key, Actor: actor, Payload: map[string]string{"task": "default/work"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, reader := range []struct {
+		name    string
+		allowed bool
+		receive func() string
+	}{
+		{"approved", true, func() string {
+			return testwait.Receive(t, "the approved subscriber receives the original task wake", allowed.frames).item.Payload
+		}},
+		{"limited", false, func() string {
+			return testwait.Receive(t, "the limited subscriber receives the same public task wake", limited.frames).item.Payload
+		}},
+	} {
+		raw := reader.receive()
+		var seen struct {
+			ID       int64             `json:"id"`
+			Type     string            `json:"type"`
+			IssueKey string            `json:"issue_key"`
+			Project  string            `json:"project"`
+			Actor    model.Actor       `json:"actor"`
+			Payload  map[string]string `json:"payload"`
+		}
+		if err := json.Unmarshal([]byte(raw), &seen); err != nil || seen.ID != event.ID || seen.Type != kind || seen.IssueKey != source.Key || seen.Project != "ALPHA" || seen.Payload["task"] != "default/work" {
+			t.Fatalf("%s lost the exact visible source wake: %s, %v", reader.name, raw, err)
+		}
+		if reader.allowed {
+			if seen.Actor.ID != actor.ID || seen.Actor.Project == nil || *seen.Actor.Project != private || seen.Actor.Act == nil || seen.Actor.Act.Session != actor.Act.Session {
+				t.Errorf("approved subscriber lost the original actor: %s", raw)
+			}
+		} else if strings.Contains(raw, private) || seen.Actor.Kind != "system" || seen.Actor.ID != "dispatch" {
+			t.Errorf("the limited subscriber received the private actor: %s", raw)
+		}
+	}
+}

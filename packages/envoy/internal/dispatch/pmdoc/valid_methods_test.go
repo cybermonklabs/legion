@@ -75,7 +75,7 @@ func TestTheZeroValidDocumentWantsADocument(t *testing.T) {
 		{"DeleteBlock", func() error { _, err := zero.DeleteBlock("b"); return err }},
 		{"DeleteTextblock", func() error { _, _, err := zero.DeleteTextblock(Range{}); return err }},
 		{"InsertTableRows", func() error {
-			_, _, err := zero.InsertTableRows(Range{}, "| a |", true, NewWriteBudget())
+			_, _, err := zero.InsertTableRows(Range{}, "| a |", true, nil, NewWriteBudget())
 			return err
 		}},
 	} {

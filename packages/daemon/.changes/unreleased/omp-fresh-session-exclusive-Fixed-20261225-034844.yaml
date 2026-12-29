@@ -1,0 +1,5 @@
+kind: Fixed
+body: When Legion assigns a fresh Oh My Pi session ID in Kubernetes, Oh My Pi exits if it loses its transcript lease so the daemon can resume it under the same ID.
+time: 2026-12-25T03:48:44.471407698Z
+custom:
+    Issue: omp-fresh-session-exclusive

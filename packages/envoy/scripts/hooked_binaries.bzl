@@ -12,7 +12,7 @@ applies the declared files and patch, and nothing else, so the declared files ar
 load("//bazel/go:build_inputs.bzl", "go_build_manifests_attr", "go_build_tar_inputs")
 
 def _hooked_test_binaries_resources(_os, _inputs_size):
-    return {"cpu": 2, "memory": 4000}
+    return {"cpu": 1, "memory": 3300}
 
 def _hooked_test_binaries_impl(ctx):
     sources = go_build_tar_inputs(ctx, ctx.files.srcs, ctx.attr._manifests)
@@ -26,13 +26,16 @@ def _hooked_test_binaries_impl(ctx):
             ctx.file._proxy.path,
             ctx.file._jq.path,
             sources.listing.path,
+            ctx.executable._seedcache.path,
+            ctx.file.seed.path,
             ctx.attr.module,
             output.path,
         ] + ctx.attr.packages,
         inputs = depset(
-            sources.files + [sources.listing, ctx.file._proxy, ctx.file._jq, sdk.go, sdk.root_file, sdk.package_list],
+            sources.files + [sources.listing, ctx.file.seed, ctx.file._proxy, ctx.file._jq, sdk.go, sdk.root_file, sdk.package_list],
             transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
         ),
+        tools = [ctx.executable._seedcache],
         outputs = [output],
         env = {
             "GOARCH": toolchain.default_goarch,
@@ -57,6 +60,7 @@ hooked_test_binaries = rule(
             mandatory = True,
             doc = "The packages to build test binaries of, as forced-order.sh takes them (./internal/lastseqfault/).",
         ),
+        "seed": attr.label(allow_single_file = True, mandatory = True, doc = "The go_module_seed of these builds."),
         "srcs": attr.label_list(
             allow_files = True,
             mandatory = True,
@@ -71,6 +75,7 @@ hooked_test_binaries = rule(
         "_jq": attr.label(default = "//bazel/tools:jq", allow_single_file = True, cfg = "exec"),
         "_manifests": go_build_manifests_attr(default = True),
         "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True),
+        "_seedcache": attr.label(default = "//bazel/go/internal/seedcache", executable = True, cfg = "exec"),
     },
     toolchains = ["@rules_go//go:toolchain"],
     doc = "A directory of each package's test binary, built with -tags odatrace -trimpath and without -race on the hooked nats-server, with the manifest, the nats-server version and test2json that forced-order.sh -binaries reads.",

@@ -125,7 +125,7 @@ func Connect(urls []string, seed string, name string, options ...nats.Option) (*
 
 func dial(urls []string, name string, options []nats.Option) (*nats.Conn, error) {
 	options = append(options, detectSilentCuts, nats.ReconnectBufSize(-1), nats.Name(name))
-	conn, err := nats.Connect(strings.Join(urls, ","), options...)
+	conn, err := natsconn.Connect(strings.Join(urls, ","), options...)
 	if err != nil {
 		return nil, natsconn.ConnectionError(err)
 	}

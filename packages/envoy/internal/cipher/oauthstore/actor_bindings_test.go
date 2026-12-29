@@ -12,10 +12,10 @@ import (
 
 func registeredActorBinding(t *testing.T, s *oauthstore.Store) oauthstore.ActorBinding {
 	t.Helper()
-	b, err := s.RegisterActorBinding(context.Background(), oauthstore.ActorBinding{
-		Session: "pilot-session", ActorUID: "actor-uid", Generation: 1, Registrar: registrarA, Owner: "theorem-session",
+	b, _, err := s.RegisterActorBinding(context.Background(), oauthstore.ActorBinding{
+		Session: "pilot-session", ActorUID: "actor-uid", Generation: 1, Registrar: registrarA, Owner: "example-session",
 		Thumbprint: "key-thumbprint", Person: "ada@example.com", ProjectScope: "named", Projects: []string{"ACME"},
-	})
+	}, "google:pilot@example.com")
 	if err != nil {
 		t.Fatalf("register the binding: %v", err)
 	}

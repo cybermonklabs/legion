@@ -272,11 +272,13 @@ const READS = {
     key: askThreadQuery("ask-6").queryKey,
   },
   unrelatedDetail: { key: issueQuery("CORE-9").queryKey },
+  unrelatedFullDetail: { key: issueQuery("CORE-9", true).queryKey },
   unrelatedMap: { key: issueMapQuery("CORE-9").queryKey },
   unrelatedPanel: {
     data: { edges: [], node: { id: "CORE-9", kind: "issue" } },
     key: ["references", "to", "dispatch://CORE-9"],
   },
+  unrelatedReferencesTab: { key: ["issue", "CORE-9", "references"] },
   userState: { key: userStateQuery().queryKey },
 } satisfies Record<string, { data?: unknown; key: QueryKey }>;
 
@@ -719,6 +721,18 @@ const rules: Record<string, Rule> = {
     refreshes: ["detail", "steps"],
     spares: ["otherSteps", "summary"],
   },
+  "a board drag refreshes the work lists ordered by rank that hold the issue, and no priority read":
+    {
+      event: event("issue.updated", issue({ ancestors: ["CORE-0"], changed: ["rank"] })),
+      refreshes: ["detail", "pinned", "advancesWork", "parkedWork", "noPriorityWork"],
+      spares: ["priorities", "prioritySummary", "summary", "steps"],
+    },
+  "a board drag leaves a Pinned list without the issue alone": {
+    event: event("issue.updated", issue({ ancestors: ["CORE-0"], changed: ["rank"] })),
+    page: { pinned: false },
+    refreshes: ["detail"],
+    spares: ["pinned"],
+  },
   "an assignee change naming nobody leaves an Inbox that lists no row of the issue alone": {
     event: event("issue.updated", issue({ ancestors: [], changed: ["assignee"] })),
     page: { inboxHolds: false },
@@ -744,19 +758,18 @@ const rules: Record<string, Rule> = {
       refreshes: ["detail"],
       spares: ["inbox", "replies", "inboxThreads"],
     },
-  "a blocker change refreshes the detail of each blocker it names, whose Referenced by count moved":
-    {
-      event: event(
-        "issue.updated",
-        issue({
-          ancestors: [],
-          changed: ["blocked_by"],
-          references_changed: [{ id: "CORE-9", kind: "issue" }],
-        })
-      ),
-      refreshes: ["detail", "unrelatedDetail"],
-      spares: ["parent", "grandparent", "summary"],
-    },
+  "a blocker change refreshes the references of each blocker it names, and not its detail": {
+    event: event(
+      "issue.updated",
+      issue({
+        ancestors: [],
+        changed: ["blocked_by"],
+        references_changed: [{ id: "CORE-9", kind: "issue" }],
+      })
+    ),
+    refreshes: ["detail", "unrelatedReferencesTab", "unrelatedPanel"],
+    spares: ["parent", "grandparent", "summary", "unrelatedDetail", "unrelatedFullDetail"],
+  },
   "an advances change refreshes the priorities body, the summary and the work under a priority, and no backlink panel":
     {
       event: event("issue.updated", issue({ ancestors: [], changed: ["advances"] })),
@@ -965,13 +978,13 @@ const rules: Record<string, Rule> = {
     refreshes: ["ask", "inbox"],
     spares: ["projects", "pinned"],
   },
-  "a citation refreshes the cited issue's count, its references and its panel": {
+  "a citation refreshes the cited issue's references and its panel, and not its detail": {
     event: event("message.created", {
       id: "message-2",
       references_changed: [{ id: "CORE-9", kind: "issue" }],
     }),
-    refreshes: ["unrelatedDetail", "unrelatedPanel"],
-    spares: ["issuePanel", "parentPanel", "inbox"],
+    refreshes: ["unrelatedReferencesTab", "unrelatedPanel"],
+    spares: ["unrelatedDetail", "unrelatedFullDetail", "issuePanel", "parentPanel", "inbox"],
   },
   "a citation of an ask refreshes its reads, its Inbox row and its panel": {
     event: event("message.created", {
@@ -1064,12 +1077,12 @@ const rules: Record<string, Rule> = {
     refreshes: ["summary"],
     spares: ["specBlock", "specBlockPinned", "otherSpecBlock"],
   },
-  "an event cut past the server's cap that names no kinds (an older server) refreshes every issue and ask count and panel, and no document's":
+  "an event cut past the server's cap that names no kinds (an older server) refreshes every issue's references, every ask count and every panel of both, and no document's":
     {
       event: event("message.created", { id: "message-2", references_changed_truncated: true }),
       refreshes: [
-        "unrelatedDetail",
-        "parent",
+        "referencesTab",
+        "unrelatedReferencesTab",
         "issuePanel",
         "unrelatedPanel",
         "ask",
@@ -1077,7 +1090,15 @@ const rules: Record<string, Rule> = {
         "askPanel",
         "inbox",
       ],
-      spares: ["projects", "documentPanel", "specBlock", "commentBlock"],
+      spares: [
+        "unrelatedDetail",
+        "unrelatedFullDetail",
+        "parent",
+        "projects",
+        "documentPanel",
+        "specBlock",
+        "commentBlock",
+      ],
     },
   "an event that cut only documents refreshes every document panel and still the issue it names": {
     event: event("message.created", {
@@ -1090,27 +1111,46 @@ const rules: Record<string, Rule> = {
       "documentPanel",
       "specPanel",
       "specPanelBySlug",
-      "unrelatedDetail",
+      "unrelatedReferencesTab",
       "unrelatedPanel",
     ],
-    spares: ["parent", "issuePanel", "inbox", "asks", "askPanel", "docAsks", "specBlock"],
+    spares: [
+      "unrelatedDetail",
+      "unrelatedFullDetail",
+      "parent",
+      "issuePanel",
+      "inbox",
+      "asks",
+      "askPanel",
+      "docAsks",
+      "specBlock",
+    ],
   },
-  "an event that cut only issues refreshes every issue detail and issue panel": {
+  "an event that cut only issues refreshes every issue's references and panel, and no detail": {
     event: event("message.created", {
       id: "message-2",
       references_changed_truncated: true,
       references_changed_truncated_kinds: ["issue"],
     }),
     refreshes: [
-      "unrelatedDetail",
-      "parent",
-      "grandparent",
       "referencesTab",
+      "unrelatedReferencesTab",
       "issuePanel",
       "unrelatedPanel",
       "parentPanel",
     ],
-    spares: ["inbox", "asks", "askPanel", "documentPanel", "specBlock", "docAsks"],
+    spares: [
+      "unrelatedDetail",
+      "unrelatedFullDetail",
+      "parent",
+      "grandparent",
+      "inbox",
+      "asks",
+      "askPanel",
+      "documentPanel",
+      "specBlock",
+      "docAsks",
+    ],
   },
   "an event that cut only asks refreshes every ask read, ask list and panel, and the Inbox": {
     event: event("message.created", {
@@ -2181,6 +2221,12 @@ test("a controller feed copy refreshes no reads and requests no reload", () => {
   expect(reloadsOnLive(incoming)).toEqual([]);
 });
 
+test("a live accepted run report refreshes its issue without a reload", () => {
+  const incoming = eventsByType["workflow.report.accepted"];
+  expect(reloadsOnLive(incoming)).toEqual([]);
+  expect(refreshedReads(incoming)).not.toContain("unrelatedDetail");
+});
+
 test.each(["step.recorded", "plan.recorded"] as const)(
   "a %s refreshes nothing and requests no reload",
   (type) => {
@@ -2330,12 +2376,18 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     },
     { issue_key: null, notify: false, project: "CORE", seq: 0 }
   ),
+  "issue.eligibility_changed": event("issue.eligibility_changed", {
+    eligible: false,
+    key: "CORE-1",
+    unmet_blockers: ["CORE-2"],
+  }),
   "issue.released": event("issue.released", { key: "CORE-1" }),
   "issue.role_holders_changed": event("issue.role_holders_changed", {
     holders: [],
     key: "CORE-1",
     previous_holders: [],
   }),
+  "issue.stopped": event("issue.stopped", { by: "CORE-0", by_seq: 14, cause: "backlog" }),
   "issue.updated": event("issue.updated", issue()),
   "message.accepted": event("message.accepted", { target: "session:planner" }),
   "message.answered": event("message.answered", { id: "message-2" }),
@@ -2399,6 +2451,12 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     issue: "CORE-1",
     reason: "The run was against the wrong commit.",
   }),
+  "result.superseded": event("result.superseded", {
+    result_id: "result-2",
+    supersedes: "result-1",
+    check_block_id: "k1",
+    commit_sha: "1111111111111111111111111111111111111111",
+  }),
   "issue.pull_request_attribution_changed": event("issue.pull_request_attribution_changed", {
     repo: "acme/widgets",
     number: 42,
@@ -2416,6 +2474,15 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     since: "2026-10-25T00:00:00Z",
     comment_id: 123,
     comment_url: "https://github.com/acme/widgets/pull/42#issuecomment-123",
+  }),
+  "pull_request.finalized": event("pull_request.finalized", {
+    repository: "acme/widgets",
+    number: 42,
+    head: "1111111111111111111111111111111111111111",
+    merge: "2222222222222222222222222222222222222222",
+    state: "merged",
+    base: "main",
+    protected: true,
   }),
   "role.undelivered": roleUndelivered(),
   "settings.architecture_source.updated": event(
@@ -2458,17 +2525,41 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     { login: "alice", thread_id: "c1" },
     { issue_key: null }
   ),
+  "workflow.report.accepted": event("workflow.report.accepted", {
+    run: "run-1",
+    receipt: "receipt-1",
+  }),
+  "workflow.task.changed": event("workflow.task.changed", { task: "review" }),
+  "workflow.task.github_readiness.changed": event("workflow.task.github_readiness.changed", {
+    repository: "example/widgets",
+    number: 7,
+    head: "2222222222222222222222222222222222222222",
+  }),
+  "workflow.wait.acknowledged": event("workflow.wait.acknowledged", {
+    wait_id: "first-wait",
+    answer_event_id: 24,
+    disposition: "received",
+  }),
+  "workflow.wait.declared": event("workflow.wait.declared", {
+    wait_id: "first-wait",
+    ask_id: "ask-1",
+    ask_revision: 7,
+  }),
 };
 
 const WHOLE_REFRESH: Partial<Record<EventType, readonly ReadName[]>> = {
   "check.state_changed": ["detail", "labelledProjectList", "log", "projectList", "results"],
+  "issue.eligibility_changed": ["detail", "labelledProjectList", "log", "projectList"],
+  "issue.stopped": ["detail", "labelledProjectList", "log", "projectList"],
+  "result.superseded": ["detail", "labelledProjectList", "log", "projectList", "results"],
+  "workflow.report.accepted": ["detail", "labelledProjectList", "log", "projectList", "steps"],
+  "workflow.task.changed": ["detail", "labelledProjectList", "log", "projectList", "steps"],
+  "workflow.task.github_readiness.changed": ["detail", "labelledProjectList", "log", "projectList"],
+  "workflow.wait.acknowledged": ["detail", "labelledProjectList", "log", "projectList"],
+  "workflow.wait.declared": ["detail", "labelledProjectList", "log", "projectList"],
 };
 
-test.each(
-  Object.entries(eventsByType).filter(
-    ([type, incoming]) => incoming.issue_key !== null && type !== "subscription.remove_requested"
-  )
-)(
+test.each(Object.entries(eventsByType).filter(([, incoming]) => incoming.issue_key !== null))(
   "%s refreshes its issue's detail, its log and its project list, no other issue's detail, and no read its whole refresh leaves out",
   (type, incoming) => {
     const refreshed = refreshedReads(incoming);
@@ -2480,6 +2571,41 @@ test.each(
     if (whole !== undefined) {
       expect([...refreshed].sort()).toEqual([...whole].sort());
     }
+  }
+);
+
+test("a project update that moves only its rank order refreshes the projects read and no issue read", () => {
+  const rankOrder = event(
+    "project.updated",
+    {
+      changed: ["rank_order"],
+      created_at: "2026-10-26T00:00:00Z",
+      key: "CORE",
+      name: "Core",
+      proven_sessions: false,
+      rank_order: { keys: ["CORE-1"], revision: 2 },
+      rank_revision: 2,
+    },
+    { issue_key: null }
+  );
+  expect(refreshedReads(rankOrder)).toEqual(["projects"]);
+});
+
+test.each(["subscription.remove_requested", "subscription.removed"] as const)(
+  "%s reads the subscribers of its own issue or document again, which a question's card reads too",
+  (type) => {
+    const refreshed = (owner: Partial<DispatchEvent>) => {
+      const client = new QueryClient();
+      const lists = ["CORE-1", "CORE-2", "artifact-1", "artifact-2"];
+      for (const list of lists) client.setQueryData(["subscribers", list], []);
+      refreshQueries(
+        client,
+        eventRefreshTargets(event(type, { session_id: "s1" }, owner), "alice")
+      );
+      return lists.filter((list) => client.getQueryState(["subscribers", list])?.isInvalidated);
+    };
+    expect(refreshed({})).toEqual(["CORE-1"]);
+    expect(refreshed(documentOwner)).toEqual(["artifact-1"]);
   }
 );
 

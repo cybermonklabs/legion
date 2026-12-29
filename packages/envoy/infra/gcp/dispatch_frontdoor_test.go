@@ -54,8 +54,9 @@ func runFrontDoorScript(t *testing.T, script string, env ...string) (stdout, std
 	cmd.Env = append(os.Environ(), env...)
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	err = cmd.Run()
+	t.Logf("the script ended with error %v\nstderr:\n%s\nstdout:\n%s", err, errOut.String(), out.String())
 	if killedBySignal(cmd) {
-		t.Fatalf("the script did not finish:\n%s\n%s", out.String(), errOut.String())
+		t.Fatal("the script did not finish")
 	}
 	return out.String(), errOut.String(), err
 }
@@ -83,9 +84,37 @@ func writeFrontDoorCert(t *testing.T, dir, base, name string, notAfter time.Time
 
 const frontDoorTestToken = "not-a-real-token"
 
-func newFrontDoorCertPaths(t *testing.T, secretURL string) dispatchCertPaths {
+type frontDoorAPI struct {
+	url   string
+	caPEM []byte
+}
+
+func newFrontDoorAPI(t *testing.T, handler http.HandlerFunc) frontDoorAPI {
 	t.Helper()
-	p := dispatchCertPaths{service: tailnetServicePaths{mount: t.TempDir()}, secret: t.TempDir(), tokens: t.TempDir(), secretURL: secretURL}
+	server := httptest.NewTLSServer(handler)
+	t.Cleanup(server.Close)
+	return frontDoorAPI{
+		url:   server.URL + "/api/v1/namespaces/dispatch/secrets/example-dispatch-tailnet-tls",
+		caPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}),
+	}
+}
+
+func (api frontDoorAPI) mount(t *testing.T, p *dispatchCertPaths) {
+	t.Helper()
+	p.secretURL = api.url
+	require.NoError(t, os.WriteFile(filepath.Join(p.tokens, "ca.crt"), api.caPEM, 0o644))
+}
+
+func (api frontDoorAPI) certPaths(t *testing.T) dispatchCertPaths {
+	t.Helper()
+	p := newFrontDoorCertPaths(t)
+	api.mount(t, &p)
+	return p
+}
+
+func newFrontDoorCertPaths(t *testing.T) dispatchCertPaths {
+	t.Helper()
+	p := dispatchCertPaths{service: tailnetServicePaths{mount: t.TempDir()}, secret: t.TempDir(), tokens: t.TempDir()}
 	require.NoError(t, os.MkdirAll(p.cache(), 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(p.tokens, "token"), []byte(frontDoorTestToken), 0o600))
 	return p
@@ -139,8 +168,8 @@ func TestDispatchCertSeedSeedsTheCacheFromThePublishedSecret(t *testing.T) {
 }
 
 type frontDoorSecretStore struct {
+	frontDoorAPI
 	dir    string
-	url    string
 	mu     sync.Mutex
 	writes []map[string]string
 }
@@ -148,7 +177,7 @@ type frontDoorSecretStore struct {
 func newFrontDoorSecretStore(t *testing.T) *frontDoorSecretStore {
 	t.Helper()
 	s := &frontDoorSecretStore{dir: t.TempDir()}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s.frontDoorAPI = newFrontDoorAPI(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPatch {
 			http.Error(w, "want PATCH, got "+r.Method, http.StatusBadRequest)
 			return
@@ -182,9 +211,7 @@ func newFrontDoorSecretStore(t *testing.T) *frontDoorSecretStore {
 			}
 		}
 		_, _ = w.Write([]byte("{}"))
-	}))
-	t.Cleanup(server.Close)
-	s.url = server.URL + "/api/v1/namespaces/dispatch/secrets/example-dispatch-tailnet-tls"
+	})
 	return s
 }
 
@@ -217,7 +244,7 @@ type publishPod struct {
 func newPublishPod(t *testing.T, store *frontDoorSecretStore) *publishPod {
 	t.Helper()
 	requireFrontDoorTools(t)
-	paths := newFrontDoorCertPaths(t, store.url)
+	paths := store.certPaths(t)
 	paths.secret = store.dir
 	script := dispatchCertPublishScript(paths, frontDoorTestFQDN)
 	require.True(t, strings.HasSuffix(script, dispatchCertPublishLoop), "the publisher ends with the loop this test replaces:\n%s", script)
@@ -330,8 +357,11 @@ func TestDispatchCertPublishMatchesTheNameExactly(t *testing.T) {
 			store.hold(t, writeFrontDoorCert(t, t.TempDir(), "near", name, time.Now().Add(300*24*time.Hour)))
 			p := newPublishPod(t, store)
 			p.holds(t, frontDoorTestFQDN, time.Now().Add(30*24*time.Hour))
+			want, err := os.ReadFile(filepath.Join(p.paths.cache(), frontDoorTestFQDN+".crt"))
+			require.NoError(t, err)
 			p.publish(t)
 			require.Equal(t, 1, store.count(), "a certificate for %s is not one for %s", name, frontDoorTestFQDN)
+			require.Equal(t, string(want), store.published(t))
 		})
 	}
 }
@@ -542,7 +572,7 @@ func TestDispatchCertPublishExitsWhenTheClaimGateDies(t *testing.T) {
 	store := newFrontDoorSecretStore(t)
 
 	t.Run("the gate dies", func(t *testing.T) {
-		run := startCertPublish(t, newFrontDoorCertPaths(t, store.url), true, false)
+		run := startCertPublish(t, store.certPaths(t), true, false)
 		testwait.Receive(t, "cert-publish to exit once the claim gate it needs was killed", run.exited)
 		stdout, stderr := run.output(t)
 		var exit *exec.ExitError
@@ -553,7 +583,7 @@ func TestDispatchCertPublishExitsWhenTheClaimGateDies(t *testing.T) {
 	})
 
 	t.Run("the gate lives", func(t *testing.T) {
-		run := startCertPublish(t, newFrontDoorCertPaths(t, store.url), false, false)
+		run := startCertPublish(t, store.certPaths(t), false, false)
 		running := func() {
 			select {
 			case <-run.exited:
@@ -585,7 +615,7 @@ func TestDispatchCertPublishExitsWhenTheClaimGateDies(t *testing.T) {
 func TestDispatchCertPublishExitsOnSIGTERM(t *testing.T) {
 	t.Parallel()
 	store := newFrontDoorSecretStore(t)
-	run := startCertPublish(t, newFrontDoorCertPaths(t, store.url), false, true)
+	run := startCertPublish(t, store.certPaths(t), false, true)
 	testwait.Until(t, "the publishing loop's first pass, and the 60 s pause after it", func() ([]int, bool) {
 		stdout, _ := run.output(t)
 		pauses := run.pauses(t)
@@ -604,9 +634,9 @@ func TestDispatchCertPublishExitsOnSIGTERM(t *testing.T) {
 }
 
 type frontDoorLedger struct {
-	url string
-	mu  sync.Mutex
-	s   ledgerState
+	frontDoorAPI
+	mu sync.Mutex
+	s  ledgerState
 }
 
 type ledgerState struct {
@@ -641,7 +671,7 @@ func newFrontDoorLedger(t *testing.T, claims string) *frontDoorLedger {
 	fields := func() map[string]*string {
 		return map[string]*string{dispatchCertificateClaimsAnnotation: &l.s.claims, dispatchFrontDoorNodesAnnotation: &l.s.nodes}
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	l.frontDoorAPI = newFrontDoorAPI(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+frontDoorTestToken {
 			http.Error(w, "unauthenticated", http.StatusUnauthorized)
 			return
@@ -726,9 +756,7 @@ func newFrontDoorLedger(t *testing.T, claims string) *frontDoorLedger {
 		default:
 			http.Error(w, "unexpected "+r.Method, http.StatusMethodNotAllowed)
 		}
-	}))
-	t.Cleanup(server.Close)
-	l.url = server.URL + "/api/v1/namespaces/dispatch/secrets/example-dispatch-tailnet-tls"
+	})
 	return l
 }
 
@@ -742,7 +770,7 @@ type gatePod struct {
 func newGatePod(t *testing.T, name string) *gatePod {
 	t.Helper()
 	requireFrontDoorTools(t)
-	paths := newFrontDoorCertPaths(t, "")
+	paths := newFrontDoorCertPaths(t)
 	p := &gatePod{name: name, paths: paths, flag: paths.service.advertiseFlag(), nodeIDFile: paths.service.nodeID()}
 	require.NoError(t, os.WriteFile(p.nodeIDFile, []byte(gateNodeID(name)+"\n"), 0o644))
 	return p
@@ -753,7 +781,7 @@ func gateNodeID(pod string) string { return "n" + strings.TrimPrefix(pod, frontD
 func (p *gatePod) gate(t *testing.T, l *frontDoorLedger) (bool, string) {
 	t.Helper()
 	paths := p.paths
-	paths.secretURL = l.url
+	l.mount(t, &paths)
 	script := dispatchCertPublishScript(paths, frontDoorTestFQDN)
 	require.True(t, strings.HasSuffix(script, dispatchCertPublishLoop), "cert-publish ends with the loops this test replaces:\n%s", script)
 	stdout, stderr, err := runFrontDoorScript(t, strings.TrimSuffix(script, dispatchCertPublishLoop)+"gate\n", "HOSTNAME="+p.name)
@@ -872,6 +900,7 @@ func TestDispatchCertificateBudgetCachedCertificateSpendsNothing(t *testing.T) {
 	writeFrontDoorCert(t, q.paths.cache(), frontDoorTestFQDN, frontDoorTestFQDN, time.Now().Add(20*24*time.Hour))
 	ok, out = q.gate(t, l)
 	require.False(t, ok, "a certificate due for renewal buys no advertisement without a claim:\n%s", out)
+	require.Contains(t, out, "no claim left: not advertising")
 	require.False(t, registeredIn(l.state().nodes, q))
 }
 

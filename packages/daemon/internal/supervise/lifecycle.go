@@ -59,16 +59,26 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 	return nil
 }
 
-func (m *Machine) revive(ctx context.Context, request string, exempt, requested bool, place *wakepace.Place, start StartWork, newSession string, admitted func()) error {
+type reviveSession struct {
+	replacementReason string
+	newCodexHome      bool
+	// liftsStop lifts the claim's stop mark (Machine.liftStop) once the admission is written: an asked retry,
+	// an asked fresh session or an exempt spawn is a start written after the stop.
+	liftsStop bool
+}
+
+func (m *Machine) revive(ctx context.Context, request string, exempt, requested bool, place *wakepace.Place, start StartWork, session reviveSession, admitted func()) error {
 	another := m.claim.SessionOfAnotherAgent(start.Agent)
-	leave := another || newSession != ""
+	leave := another || session.replacementReason != ""
+	var epoch uint64
 	if leave {
-		if err := m.mayForget(ctx, request); err != nil {
+		var err error
+		if epoch, err = m.mayForget(ctx, request); err != nil {
 			return err
 		}
 	}
 	if until, waits := m.writesWait(); waits {
-		m.reviveAfterWindow(until, request, exempt, requested, start, newSession, admitted)
+		m.reviveAfterWindow(until, request, exempt, requested, start, session, admitted)
 		return nil
 	}
 	if err := m.writeCarried(ctx); err != nil {
@@ -80,7 +90,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 	held := m.claim.SessionAgent
 	var abandoned AbandonedSession
 	if leave {
-		why := newSession
+		why := session.replacementReason
 		if another {
 			why = fmt.Sprintf("the step it was started for is another agent's (%s) than the one whose session it held (%s)",
 				start.Agent, held)
@@ -92,6 +102,10 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 	}
 	if leave {
 		forgetStored(&c, abandoned)
+		c.ClearedAtEpoch = epoch
+	}
+	if session.newCodexHome || another {
+		c.authorizeFreshCodexLaunch()
 	}
 	bound, err := Claim{}, m.withheld()
 	if err == nil {
@@ -103,7 +117,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 		return err
 	case err != nil:
 		m.recorded(ctx, err)
-		return m.writeFailed("AdmitClaim", err)
+		return m.clearRefused(request, m.writeFailed("AdmitClaim", err))
 	}
 	m.confirmWork(c.WorkAdvance)
 	m.rowState, m.claim.Over = bound.State, bound.Over
@@ -122,8 +136,15 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 	if leave {
 		m.forget(abandoned)
 	}
+	m.claim.SessionRun.CodexFreshGeneration = c.SessionRun.CodexFreshGeneration
+	m.claim.SessionRun.CodexHomeGeneration = c.SessionRun.CodexHomeGeneration
 	if start.Agent != "" {
 		m.claim.SessionAgent = start.Agent
+	}
+	if session.liftsStop {
+		if err := m.liftStop(ctx); err != nil {
+			return err
+		}
 	}
 	if admitted != nil {
 		admitted()
@@ -139,7 +160,7 @@ func otherAgent(held, agent plan.AgentID) bool {
 	return agent != "" && held != "" && held != agent
 }
 
-func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt, requested bool, start StartWork, newSession string, admitted func()) {
+func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt, requested bool, start StartWork, session reviveSession, admitted func()) {
 	found := m.claim.State
 	m.log.Info("supervise: the launch waits out the window after a refused claim write; it is made at the window's end",
 		"request", request, "state", found, "writesWaitUntil", until)
@@ -153,10 +174,10 @@ func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt, req
 		case err != nil:
 			m.log.Warn("supervise: the read of the work of the start whose launch waited out the window failed; it is read again at the probe interval",
 				"state", found, "error", err)
-			m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), request, exempt, requested, start, newSession, admitted)
+			m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), request, exempt, requested, start, session, admitted)
 			return nil
 		}
-		return m.revive(ctx, request, exempt, requested, nil, start, newSession, admitted)
+		return m.revive(ctx, request, exempt, requested, nil, start, session, admitted)
 	})
 }
 
@@ -165,6 +186,9 @@ func (m *Machine) checkLaunch(ctx context.Context) error {
 }
 
 func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch func(context.Context) error, err error) error {
+	if errors.Is(err, ErrStartStopped) {
+		return err
+	}
 	if m.claim.Locator != nil || !slices.Contains(live, m.claim.State) {
 		if (errors.Is(err, treelifecycle.ErrCleanupReserved) || errors.Is(err, treelifecycle.ErrEpochStale) ||
 			errors.Is(err, treelifecycle.ErrLifecycleClosed) || errors.Is(err, treelifecycle.ErrLifecycleAbsent)) && m.spendStart() {
@@ -227,15 +251,45 @@ func (m *Machine) watchAgain() {
 }
 
 type waitingRelaunch struct {
-	retry func(context.Context) error
-	kind  WakeKind
-	until time.Time
+	retry  func(context.Context) error
+	kind   WakeKind
+	until  time.Time
+	report ReportWait
 }
 
 func (m *Machine) relaunchLater(wait time.Duration, kind WakeKind, relaunch func(context.Context) error) {
 	m.claim.State = StateLaunching
 	m.relaunch = &waitingRelaunch{retry: relaunch, kind: kind}
 	m.arm(TimerRelaunch, wait, "")
+}
+
+// RetryWaitingLaunch tries at once the launch that waits out its relaunch timer, as when the admission
+// its start waited for is given. It answers whether a launch waited; a launch that waits for a report
+// or waits out its launch failures keeps its timer.
+func (m *Machine) RetryWaitingLaunch() bool {
+	m.mu.Lock()
+	defer m.unlock()
+	m.section = "RetryWaitingLaunch"
+	a, armed := m.timers[TimerRelaunch]
+	if !armed || m.evicted.Load() || m.relaunch == nil || m.relaunch.report != (ReportWait{}) || !m.relaunch.until.IsZero() {
+		return false
+	}
+	if a.cancel != nil {
+		a.cancel.Stop()
+	}
+	go m.fire(Timer{Claim: m.claim.Token, Kind: TimerRelaunch, Generation: m.claim.Generation, Seq: a.seq, DeliveryID: a.deliveryID})
+	return true
+}
+
+func (m *Machine) waitForReport(ctx context.Context, report ReportWait, again func(context.Context) error) error {
+	m.disarm(TimerRelaunch)
+	m.relaunch = &waitingRelaunch{report: report, kind: m.pluginRelaunch.waitsUnder(),
+		retry: m.retryHolding(m.pluginRelaunch, again)}
+	if m.claim.Locator == nil && m.claim.State != StateLaunching {
+		m.claim.State = StateLaunching
+		return m.persist(ctx)
+	}
+	return nil
 }
 
 func relaunchAgain(m *Machine, ctx context.Context, _ Event) error {

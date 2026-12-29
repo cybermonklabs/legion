@@ -501,6 +501,7 @@ func TestTheGateRefusesAManifestItCannotRead(t *testing.T) {
 }
 
 func TestTheLoadProbeRunsWhatAPaneRunsAndPassesOnTheLoadedMarker(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process.
 	f := newFakeOmp(t, "yes")
 	gate, logged := gateUnder(t, f, contractCurrent)
 	t.Setenv("LEGION_DAEMON_ONLY_SECRET", "the daemon's own")
@@ -980,12 +981,10 @@ func TestTheLoadProbeStopsWithTheDaemon(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
 		defer cancel()
-		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
-			if raw, err := os.ReadFile(filepath.Join(f.dir, "count")); err == nil && strings.TrimSpace(string(raw)) == "1" {
-				return
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
+		testwait.Holds(30*time.Second, testwait.Poll, func() bool {
+			raw, err := os.ReadFile(filepath.Join(f.dir, "count"))
+			return err == nil && strings.TrimSpace(string(raw)) == "1"
+		})
 	}()
 
 	started := time.Now()
@@ -1003,6 +1002,7 @@ func TestTheLoadProbeStopsWithTheDaemon(t *testing.T) {
 }
 
 func TestRunGatesThePluginUnderThePaneEnvironmentBeforeItBoots(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process.
 	thisDaemons := `{"daemonApiVersion":` + strconv.Itoa(api.DaemonAPIVersion()) + `}`
 	previous := strconv.Itoa(api.DaemonAPIVersion() - 1)
 	for _, testCase := range []struct {
@@ -1083,6 +1083,7 @@ func TestRunGatesThePluginUnderThePaneEnvironmentBeforeItBoots(t *testing.T) {
 }
 
 func TestTheTmuxGateAsksForWhatTheRolePromptsName(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process.
 	cfg := testConfig(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -1113,6 +1114,7 @@ func TestTheTmuxGateAsksForWhatTheRolePromptsName(t *testing.T) {
 }
 
 func TestTheGateProbesWithTheProviderKeysAPaneGets(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process.
 	cfg := testConfig(t)
 	cfg.ProviderKeys = []config.ProviderKey{{Env: "GEMINI_API_KEY", Secret: "GEMINI_API_KEY_TESTS"}}
 	stub := t.TempDir()

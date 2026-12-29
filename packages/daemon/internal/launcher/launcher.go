@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -29,8 +30,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/redial"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -38,6 +41,7 @@ const WorkspaceRecreatedVariable = "LEGION_WORKSPACE_RECREATED"
 
 type Config struct {
 	Connect, Token, Sandbox, Role, PodUID, PrivateDir string
+	StreamCAFile                                      string
 	RolesDir                                          string
 	Roles                                             []string
 	TestPostgres                                      bool
@@ -53,31 +57,33 @@ type Config struct {
 	GHDir                                             string
 	WatchmanDir                                       string
 	Pool                                              bool
+	selfPID                                           int
 
-	containerInit                           func() bool
-	newMemoryGuard                          func(memoryguard.Config) *memoryguard.Guard
-	newGuest                                func(memoryguard.GuestConfig) *memoryguard.Guest
-	newCensus                               func(memoryguard.CensusConfig) *memoryguard.Census
-	podTrimmer                              func(context.Context, *trimmer)
-	roleHome, roleHomeMounts, roleFixedRoot string
-	roleInitLaunch                          roleInitLauncher
-	trimDeleteLaunch                        trimDeleteLauncher
-	workspaceReadLaunch                     workspaceReadLauncher
-	gitLock                                 gitLockConfig
-	peerProc, ptraceScopeFile               string
-	launcherExecutable                      func() (string, error)
-	resumeLookup                            resumeLookup
-	keeperSaved                             func()
-	leakCheckTag                            string
-	credentialPoll                          time.Duration
-	redialClock                             redialClock
-	watchmanLaunch                          func(WatchmanConfig) ([]string, []string, error)
-	watchmanRestartDelay                    time.Duration
-	testPG                                  testPGConfig
+	containerInit                                        func() bool
+	newMemoryGuard                                       func(memoryguard.Config) *memoryguard.Guard
+	newGuest                                             func(memoryguard.GuestConfig) *memoryguard.Guest
+	newCensus                                            func(memoryguard.CensusConfig) *memoryguard.Census
+	podTrimmer                                           func(context.Context, *trimmer)
+	roleHome, roleHomeMounts, roleFixedRoot, roleTempDir string
+	roleHomeLayers                                       string
+	roleInitLaunch                                       roleInitLauncher
+	trimDeleteLaunch                                     trimDeleteLauncher
+	workspaceReadLaunch                                  workspaceReadLauncher
+	gitLock                                              gitLockConfig
+	peerProc, ptraceScopeFile                            string
+	launcherExecutable                                   func() (string, error)
+	resumeLookup                                         resumeLookup
+	keeperSaved                                          func()
+	leakCheckTag                                         string
+	credentialPoll                                       time.Duration
+	redialClock                                          redialClock
+	watchmanLaunch                                       func(WatchmanConfig) ([]string, []string, error)
+	watchmanRestartDelay                                 time.Duration
+	testPG                                               testPGConfig
 }
 
 func (c Config) cover() RoleCover {
-	cover := RoleCover{RolesDir: c.RolesDir, Home: Home, HomeMounts: HomeMountsDir, FixedRoot: c.fixedRoot()}
+	cover := RoleCover{RolesDir: c.RolesDir, Home: Home, HomeMounts: HomeMountsDir, FixedRoot: c.fixedRoot(), TempDir: c.tempDir(), HomeLayers: c.homeLayers()}
 	if c.roleHome != "" {
 		cover.Home = c.roleHome
 	}
@@ -120,9 +126,22 @@ func Run(ctx context.Context, cfg Config) error {
 	if err := cfg.validate(); err != nil {
 		return err
 	}
-	address, err := tcpAddress(cfg.Connect)
+	var address string
+	network := "tcp"
+	var err error
+	if strings.HasPrefix(cfg.Connect, "wss://") {
+		address = cfg.Connect
+		network = "wss"
+		err = transport.ValidateAddress(address)
+	} else {
+		address, err = tcpAddress(cfg.Connect)
+	}
 	if err != nil {
-		return err
+		return fmt.Errorf("launcher: %w", err)
+	}
+	dial, err := transport.NewDial(network, cfg.StreamCAFile)
+	if err != nil {
+		return fmt.Errorf("launcher: %w", err)
 	}
 	pids := &pidGuard{}
 	if err := prepareRoleFiles(cfg, AgentSecretsTokenDir+"/"+AgentSecretsTokenFile); err != nil {
@@ -135,7 +154,7 @@ func Run(ctx context.Context, cfg Config) error {
 	// refreshes; it is stopped and waited for when Run returns.
 	if cfg.Pool {
 		poolCtx, stopPool := context.WithCancel(ctx)
-		workspace, served, err := servePool(poolCtx, cfg, address, pids)
+		workspace, served, err := servePool(poolCtx, cfg, address, dial, pids)
 		defer func() {
 			stopPool()
 			if served != nil {
@@ -165,7 +184,7 @@ func Run(ctx context.Context, cfg Config) error {
 		if err != nil {
 			return err
 		}
-		err = managers[0].serveUntil(ctx, address)
+		err = managers[0].serveUntil(ctx, address, dial)
 		if metadata != nil {
 			<-metadata
 		}
@@ -187,12 +206,13 @@ func Run(ctx context.Context, cfg Config) error {
 		testPG = serveTestPG(ctx, cfg, managers[0].log, pids)
 	}
 	trim := serveVolumeTrim(ctx, managers[0], pids)
+	homeLayers := serveHomeLayersClear(ctx, cfg, pids, managers[0].log.linef)
 	var running sync.WaitGroup
 	for _, m := range managers {
 		running.Add(1)
 		go func() {
 			defer running.Done()
-			_ = m.serveUntil(ctx, address)
+			_ = m.serveUntil(ctx, address, dial)
 		}()
 	}
 	running.Wait()
@@ -204,6 +224,7 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	<-memory
 	<-trim
+	<-homeLayers
 	<-locks
 	<-watching
 	return ctx.Err()
@@ -289,14 +310,14 @@ func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
 	return managers, nil
 }
 
-func (m *manager) serveUntil(ctx context.Context, address string) error {
+func (m *manager) serveUntil(ctx context.Context, address string, dial transport.Dial) error {
 	clk := m.clock
 	if clk == nil {
 		clk = clock.Real()
 	}
 	var failed redial.Log
 	for {
-		acknowledged, err := m.serve(ctx, address)
+		acknowledged, err := m.serve(ctx, address, dial)
 		if ctx.Err() != nil {
 			m.stopActive()
 			return ctx.Err()
@@ -327,8 +348,8 @@ func (m *manager) logf(format string, args ...any) {
 	fmt.Fprintf(m.stderr, format+"\n", args...)
 }
 
-func (m *manager) serve(ctx context.Context, address string) (acknowledged bool, err error) {
-	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
+func (m *manager) serve(ctx context.Context, address string, dial transport.Dial) (acknowledged bool, err error) {
+	conn, err := dial(ctx, address)
 	if err != nil {
 		return false, fmt.Errorf("dial %s: %w", address, err)
 	}
@@ -519,6 +540,8 @@ func (c Config) validate() error {
 		return errors.New("launcher: no sandbox")
 	case c.PodUID == "":
 		return errors.New("launcher: no pod UID")
+	case !isOneName(c.PodUID):
+		return fmt.Errorf("launcher: the pod UID %q is not one path name, which the pod's home layers directory on the volume is named by", c.PodUID)
 	}
 	if err := c.validateMetadata(); err != nil {
 		return err
@@ -634,10 +657,10 @@ func namedInPart(what string, flags ...namedFlag) error {
 func tcpAddress(addr string) (string, error) {
 	address, ok := strings.CutPrefix(addr, "tcp://")
 	if !ok || address == "" {
-		return "", fmt.Errorf("launcher: connect %q is not tcp://host:port", addr)
+		return "", fmt.Errorf("connect %q is not tcp://host:port or wss://host:port"+transport.Path, addr)
 	}
 	if _, _, err := net.SplitHostPort(address); err != nil {
-		return "", fmt.Errorf("launcher: connect %q is not tcp://host:port: %w", addr, err)
+		return "", fmt.Errorf("connect %q is not tcp://host:port: %w", addr, err)
 	}
 	return address, nil
 }
@@ -661,6 +684,7 @@ type request struct {
 
 type child struct {
 	generation uint64
+	taskScope  bool
 	pid        int
 	agent      string
 	process    *os.Process
@@ -672,16 +696,32 @@ type child struct {
 	stopBy     time.Time
 	user       *os.File
 	userMu     sync.Mutex
+	unheld     bool
+	unproven   chan struct{}
 	done       chan struct{}
 }
 
 func (c *child) sweep() error {
 	c.userMu.Lock()
 	defer c.userMu.Unlock()
+	if c.unheld {
+		user, err := holdRoleNamespace(c.pid)
+		if err != nil {
+			return fmt.Errorf("%w: %w", errRoleMayRun, err)
+		}
+		c.user, c.unheld = user, false
+		_ = c.process.Kill()
+	}
 	if c.user == nil {
 		return nil
 	}
 	return sweepUserNamespace(c.user)
+}
+
+func (c *child) awaitsHold() bool {
+	c.userMu.Lock()
+	defer c.userMu.Unlock()
+	return c.unheld
 }
 
 func (c *child) release() {
@@ -837,6 +877,14 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	if err != nil {
 		return refuse(err)
 	}
+	if shimwire.EnvValue(command.Env, runtime.CodexThreadFileVariable) != "" {
+		if command.ResumeFile != "" || command.ResumeSession != "" || command.AgentExecutable != "" {
+			return refuse(errors.New("a Codex start cannot use Oh My Pi resume or session-writer fields"))
+		}
+		if err := runtime.CodexInstallFromEnv(command.Env).Validate(); err != nil {
+			return refuse(err)
+		}
+	}
 	dir, err := m.writeFiles(command)
 	if err != nil {
 		return refuse(err)
@@ -852,17 +900,26 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		return abandon(err)
 	}
 	if command.ResumeSession != "" {
-		file, err := sessionByID(ctx, env, command.ResumeSession, clientURL, m.cfg.resumeLookup)
+		file, err := sessionByID(ctx, env, command.ResumeSession, clientURL, m.cfg.resumeLookup, m.stderr)
 		if err != nil {
 			return abandon(err)
 		}
 		command.Argv = resumeArgv(command.Argv, command.ResumeSession, file)
 		command.ResumeFile = file
 	}
+	if resumed := cmp.Or(command.ResumeSession, command.ResumeSessionID); resumed != "" {
+		command.Argv = shimFlagged(command.Argv, "--"+shimwire.ResumedSessionFlag+"="+resumed)
+	}
 	if keeper, err = newClaudeKeeper(env, command.ResumeFile, clientURL, m.stderr); err != nil {
 		return abandon(err)
 	}
 	keeper.takeSeams(m.cfg)
+	if keeper != nil && command.Claim != "" {
+		keeper.own(command.Claim, command.Generation, m.launcherID+"-"+strconv.FormatUint(command.Generation, 10))
+		if err := keeper.open(ctx, nil); err != nil {
+			return abandon(err)
+		}
+	}
 	recreated := false
 	var sessions *ompsessions.Conn
 	if command.ResumeFile != "" {
@@ -870,8 +927,20 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 			return abandon(err)
 		}
 	}
-	if err := keeper.open(ctx, sessions); err != nil {
-		return abandon(err)
+	if !keeper.fenced() {
+		if err := keeper.open(ctx, sessions); err != nil {
+			return abandon(err)
+		}
+	} else {
+		closeSessions(sessions)
+		if err := keeper.startSocket(filepath.Join(dir, claudeSaveSocketName)); err != nil {
+			return abandon(err)
+		}
+		visible := filepath.Join(dir, claudeSaveSocketName)
+		if m.namespaced {
+			visible = filepath.Join(generationDir(filepath.Join(m.cfg.fixedRoot(), RolePrivateDir), command.Generation), claudeSaveSocketName)
+		}
+		env = mergeEnv(env, []string{claudeSaveSocketVariable + "=" + visible})
 	}
 	m.gitLocks.learn(ctx, shimwire.EnvValue(env, "LEGION_WORKSPACE"))
 	env = mergeEnv(env, []string{WorkspaceRecreatedVariable + "=" + strconv.FormatBool(recreated)})
@@ -914,14 +983,23 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		m.mu.Unlock()
 		return abandon(fmt.Errorf("start child: %w", err))
 	}
-	active := &child{generation: command.Generation, pid: process.cmd.Process.Pid, agent: agent, process: process.cmd.Process, dir: dir, status: process.status, output: process.output, proxy: proxy, keeper: keeper, done: make(chan struct{})}
+	active := &child{generation: command.Generation, pid: process.cmd.Process.Pid, agent: agent, process: process.cmd.Process, dir: dir, status: process.status, output: process.output, proxy: proxy, keeper: keeper,
+		unproven: make(chan struct{}), done: make(chan struct{}), taskScope: command.TaskScope}
 	if m.namespaced && m.cfg.MicroVM {
 		user, err := holdRoleNamespace(active.pid)
 		if err != nil {
 			refusal := fmt.Errorf("hold role-init's user namespace, which the launcher ends the role's processes by: %w", err)
-			if ended := endUnheldRoleInit(active.pid); ended != nil {
-				refusal = fmt.Errorf("%w; end role-init and the processes it started: %w", refusal, ended)
+			active.unheld = true
+			_ = active.process.Signal(syscall.SIGSTOP)
+			if ended := active.sweep(); ended != nil {
+				m.child = active
+				m.mu.Unlock()
+				go keeper.run()
+				go m.wait(process.cmd, active)
+				_ = m.state()
+				return refuse(fmt.Errorf("%w; end role-init and the processes it started: %w", refusal, ended))
 			}
+			active.release()
 			_ = process.cmd.Wait()
 			_ = process.status.Close()
 			flushRoleOutput(process.output)
@@ -1072,14 +1150,20 @@ func (m *manager) command(start shimwire.LauncherStart, env []string) (*roleProc
 
 const reapOrphansFlag = "--" + shimwire.ReapOrphansFlag
 
-func reapingShim(argv []string) []string {
+func reapingShim(argv []string) []string { return shimFlagged(argv, reapOrphansFlag) }
+
+func shimFlagged(argv []string, flag string) []string {
 	if len(argv) < 2 || argv[1] != shimArgument {
 		return argv
 	}
-	return slices.Concat(argv[:2], []string{reapOrphansFlag}, argv[2:])
+	return slices.Concat(argv[:2], []string{flag}, argv[2:])
 }
 
 func (m *manager) wait(cmd *exec.Cmd, active *child) {
+	for active.awaitsHold() {
+		time.Sleep(roleEndRetry)
+		_ = active.sweep()
+	}
 	var reported *syscall.WaitStatus
 	if active.status != nil {
 		raw, _ := io.ReadAll(active.status)
@@ -1093,19 +1177,22 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 	if !m.namespaced {
 		m.cleanExitedGeneration()
 	}
-	if err := active.sweep(); err != nil {
-		m.logf("launcher: generation %d of role %s: end what is left of the role: %v", active.generation, m.role, err)
+	sweepErr := active.sweep()
+	if sweepErr != nil {
+		m.logf("launcher: generation %d of role %s: end what is left of the role: %v", active.generation, m.role, sweepErr)
 	}
-	active.release()
 	exit := exitOf(cmd.ProcessState, active.generation)
 	switch {
 	case reported != nil:
 		exit = exitOfStatus(*reported, active.generation)
+	case m.namespaced && cmd.ProcessState != nil && cmd.ProcessState.Exited() && cmd.ProcessState.ExitCode() == RoleInitMissingCheckoutExit:
+		exit = shimwire.LauncherExit{Generation: active.generation, Code: shimwire.LauncherExitMissingCheckout}
 	case m.namespaced && cmd.ProcessState != nil && cmd.ProcessState.Exited() && cmd.ProcessState.ExitCode() == RoleInitSetupFailedExit:
 		exit = shimwire.LauncherExit{Generation: active.generation, Code: shimwire.LauncherExitSetupFailed}
 		m.logf("launcher: generation %d of role %s: role-init failed before it started the shim; its own lines above say why",
 			active.generation, m.role)
 	}
+	exit.ScopeEnded = active.taskScope && m.namespaced && cmd.ProcessState != nil && sweepErr == nil
 	m.mu.Lock()
 	end := active.stopBy
 	m.mu.Unlock()
@@ -1116,6 +1203,16 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 	if active.proxy != nil {
 		_ = active.proxy.Close()
 	}
+	if sweepErr != nil && !roleInitEndedItsRole(cmd.ProcessState) {
+		_ = rolefile.RemoveTree(active.dir)
+		m.mu.Lock()
+		m.lastExit = &exit
+		m.mu.Unlock()
+		_ = m.state()
+		close(active.unproven)
+		m.sweepUntilEnded(active)
+	}
+	active.release()
 	m.mu.Lock()
 	if m.child == active {
 		m.child = nil
@@ -1142,7 +1239,7 @@ func (m *manager) stop(command shimwire.LauncherStop) shimwire.LauncherStopResul
 		return result
 	}
 	active := m.child
-	if active == nil {
+	if active == nil || active.generation != command.Generation && m.scopeEndedLocked(command) {
 		defer m.mu.Unlock()
 		return m.stopObeyedLocked(command, body)
 	}
@@ -1154,7 +1251,9 @@ func (m *manager) stop(command shimwire.LauncherStop) shimwire.LauncherStopResul
 	}
 	if err := m.endGeneration(active, time.Duration(command.GraceMs)*time.Millisecond); err != nil {
 		result := shimwire.LauncherStopResult{ID: command.ID, Error: err.Error()}
-		m.remember(command.ID, body, result)
+		if !errors.Is(err, errRoleMayRun) {
+			m.remember(command.ID, body, result)
+		}
 		return result
 	}
 	m.mu.Lock()
@@ -1163,10 +1262,14 @@ func (m *manager) stop(command shimwire.LauncherStop) shimwire.LauncherStopResul
 }
 
 func (m *manager) stopObeyedLocked(command shimwire.LauncherStop, body []byte) shimwire.LauncherStopResult {
-	result := shimwire.LauncherStopResult{ID: command.ID, OK: true}
+	result := shimwire.LauncherStopResult{ID: command.ID, OK: true, ScopeEnded: m.scopeEndedLocked(command)}
 	m.lastStop = max(m.lastStop, command.Generation)
 	m.requests[command.ID] = request{body: body, result: result}
 	return result
+}
+
+func (m *manager) scopeEndedLocked(command shimwire.LauncherStop) bool {
+	return command.ProveScope && m.lastExit != nil && m.lastExit.Generation == command.Generation && m.lastExit.ScopeEnded
 }
 
 func (m *manager) stopActive() {
@@ -1181,6 +1284,20 @@ func (m *manager) stopActive() {
 			panic(err)
 		}
 		m.logf("launcher: stop role %s: %v", m.role, err)
+	}
+}
+
+const roleEndRetry = time.Second
+
+func roleInitEndedItsRole(state *os.ProcessState) bool { return state != nil && state.ExitCode() == 0 }
+
+func (m *manager) sweepUntilEnded(active *child) {
+	for {
+		time.Sleep(roleEndRetry)
+		if active.sweep() == nil {
+			m.logf("launcher: generation %d of role %s: nothing is left of the role", active.generation, m.role)
+			return
+		}
 	}
 }
 
@@ -1309,7 +1426,7 @@ func writeCredential(path, content string) error {
 
 func (m *manager) startSession(ctx context.Context, command shimwire.LauncherStart, env []string, dir string) (*sessionproxy.Proxy, string, error) {
 	database := m.cfg.SessionDatabase
-	if database == (ompsessions.Database{}) {
+	if database == (ompsessions.Database{}) || shimwire.EnvValue(command.Env, runtime.CodexThreadFileVariable) != "" {
 		return nil, "", nil
 	}
 	generation := command.Generation
@@ -1374,7 +1491,7 @@ func resumable(ctx context.Context, env []string, file, clientURL string, lookup
 	created, ok, err := workspace.Created(dir)
 	if err != nil {
 		if log != nil {
-			fmt.Fprintf(log, "legion launcher: resume session %s: %v; the workspace is taken as not recreated\n", file, err)
+			fmt.Fprintf(log, "legion launcher: resume session %q: %v; the workspace is taken as not recreated\n", file, err)
 		}
 		return false, conn, nil
 	}
@@ -1398,15 +1515,15 @@ func sessionWritten(parent context.Context, sessions sessionDial, file string) (
 	return written, conn, nil
 }
 
-func sessionByID(ctx context.Context, env []string, id, clientURL string, lookup resumeLookup) (string, error) {
+func sessionByID(ctx context.Context, env []string, id, clientURL string, lookup resumeLookup, log io.Writer) (string, error) {
 	sessions, err := newSessionDial(env, clientURL, lookup)
 	if err != nil {
 		return "", fmt.Errorf("resume session %s: %w: %v", id, shimwire.SessionStoreUnreachable, err)
 	}
 	var file string
-	var found bool
+	var found, unlisted bool
 	conn, err := sessions.dial(ctx, func(ctx context.Context, conn *ompsessions.Conn) (err error) {
-		file, found, err = ompsessions.FindByID(ctx, conn, id)
+		file, found, unlisted, err = ompsessions.FindByID(ctx, conn, id)
 		return err
 	})
 	if err != nil {
@@ -1415,6 +1532,9 @@ func sessionByID(ctx context.Context, env []string, id, clientURL string, lookup
 	closeSessions(conn)
 	if !found {
 		return "", fmt.Errorf("resume session %s: %w", id, shimwire.SessionGone)
+	}
+	if unlisted && log != nil {
+		fmt.Fprintf(log, "legion launcher: warning: resume session %q: the id table leads to no file of the session, which was found by its name: %q\n", id, file)
 	}
 	return file, nil
 }

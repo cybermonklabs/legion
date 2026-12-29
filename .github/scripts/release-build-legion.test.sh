@@ -54,19 +54,19 @@ SH
 stamp='v1:entry-one,entry-two'
 
 run_build() {
-  local root=$1
+  local root=$1 target=$2
   local -a order=("LEGION_CONTRACT_ORDER=$stamp")
-  if [ $# -ge 2 ]; then
-    if [ "$2" = unset ]; then
+  if [ $# -ge 3 ]; then
+    if [ "$3" = unset ]; then
       order=(-u LEGION_CONTRACT_ORDER)
     else
-      order=("LEGION_CONTRACT_ORDER=$2")
+      order=("LEGION_CONTRACT_ORDER=$3")
     fi
   fi
   set +e
   out=$(cd "$root" && env "${order[@]}" VERSION=1.2.3 PI_LEGION_VERSION=0.4.0 PI_ENVOY_VERSION=0.5.0 \
     GITHUB_SHA=0123456789abcdef0123456789abcdef01234567 GITHUB_WORKSPACE="$root" \
-    .github/scripts/release-build-legion.sh 2>&1)
+    .github/scripts/release-build-legion.sh build "$target" 2>&1)
   status=$?
   set -e
 }
@@ -82,13 +82,18 @@ run_mode() {
   err=$(<"$work/err")
 }
 
-echo "case: the build packs one archive per legion target, each built with its target's environment"
-root=$(fixture build)
-run_build "$root"
-check "exits 0" "$(is "$status" 0)"
-for target in linux/amd64 darwin/arm64; do
+echo "case: build packs the one archive of its target, for every target the repository's .github/go-release-targets.json lists"
+targets_file="$script_dir/../go-release-targets.json"
+mapfile -t targets < <(jq -r '.legion[]' "$targets_file")
+check "the list names at least one legion target" "$([ "${#targets[@]}" -gt 0 ] && echo true || echo false)"
+for target in "${targets[@]}"; do
+  root=$(fixture "build-${target/\//-}")
+  cp "$targets_file" "$root/.github/go-release-targets.json"
+  run_build "$root" "$target"
+  check "$target: exits 0 (got $status: $out)" "$(is "$status" 0)"
   os=${target%/*} arch=${target#*/} dir="legion-${target%/*}-${target#*/}"
-  listing=$(tar tzf "$root/assets/$dir.tar.gz" 2>&1 | LC_ALL=C sort | tr '\n' ' ')
+  check "$target: assets/ holds that archive alone" "$(is "$(ls "$root/assets")" "$dir.tar.gz")"
+  listing=$( (tar tzf "$root/assets/$dir.tar.gz" 2>&1 || true) | LC_ALL=C sort | tr '\n' ' ')
   check "$target: the archive holds all four binaries and their notices" \
     "$(is "$listing" "$dir/ $dir/THIRD_PARTY_NOTICES $dir/legion $dir/legion-harness $dir/legion-toolwrap $dir/legiond ")"
   info=$(go version -m "$root/out/$dir/legion" 2>&1)
@@ -114,28 +119,12 @@ for target in linux/amd64 darwin/arm64; do
     "$(contains "$daemon_info" '-X github.com/sjawhar/legion/daemon/internal/app.revision=0123456789abcdef0123456789abcdef01234567 -X github.com/sjawhar/legion/daemon/internal/app.release=v1.2.3 -X github.com/sjawhar/legion/daemon/internal/app.piLegionVersion=0.4.0 -X github.com/sjawhar/legion/daemon/internal/app.piEnvoyVersion=0.5.0')"
 done
 
-echo "case: each release archive carries legion and legiond, for every target the repository's .github/go-release-targets.json lists"
-targets_file="$script_dir/../go-release-targets.json"
-check "the repository's target list is readable at $targets_file" "$([ -r "$targets_file" ] && echo true || echo false)"
-root=$(fixture archives)
-cp "$targets_file" "$root/.github/go-release-targets.json"
-run_build "$root"
-check "exits 0 (got $status: $out)" "$(is "$status" 0)"
-mapfile -t targets < <(jq -r '.legion[]' "$targets_file")
-check "the list names at least one legion target" "$([ "${#targets[@]}" -gt 0 ] && echo true || echo false)"
-for target in "${targets[@]}"; do
-  dir="legion-${target%/*}-${target#*/}"
-  listing=$( (tar tzf "$root/assets/$dir.tar.gz" 2>&1 || true) | LC_ALL=C sort | tr '\n' ' ')
-  check "$target: the archive holds all four binaries and their notices" \
-    "$(is "$listing" "$dir/ $dir/THIRD_PARTY_NOTICES $dir/legion $dir/legion-harness $dir/legion-toolwrap $dir/legiond ")"
-done
-
 # The stamp numbers the daemon's contract entries; an unstamped binary numbers them by id instead,
 # so the build must not start without one, and must not pack the archives before it says so.
 for order in unset ''; do
   echo "case: the build refuses to start when the contract-order stamp is ${order:-empty}"
   root=$(fixture "build-no-stamp-${order:-empty}")
-  run_build "$root" "$order"
+  run_build "$root" linux/amd64 "$order"
   check "exits non-zero" "$([ "$status" -ne 0 ] && echo true || echo false)"
   check "names the variable and the command that prints it" \
     "$(contains "$out" 'LEGION_CONTRACT_ORDER: is unset or empty: set it to the stamp scripts/daemon-contract-order.sh --stamp prints for this commit')"
@@ -145,28 +134,37 @@ done
 echo "case: the build stops when it cannot read the targets"
 root=$(fixture build-no-list)
 printf '{\n  "envoy": ["amd64"]\n}\n' > "$root/.github/go-release-targets.json"
-run_build "$root"
+run_build "$root" linux/amd64
 check "exits non-zero" "$([ "$status" -ne 0 ] && echo true || echo false)"
 check "packs no archive" "$(is "$(find "$root/assets" -type f 2>/dev/null | wc -l)" 0)"
 
 echo "case: the build stops at an empty legion list"
 root=$(fixture build-empty-list)
 printf '{\n  "legion": [],\n  "envoy": ["amd64"]\n}\n' > "$root/.github/go-release-targets.json"
-run_build "$root"
+run_build "$root" linux/amd64
 check "exits non-zero" "$([ "$status" -ne 0 ] && echo true || echo false)"
 check "says so, as release-push.sh legion-targets does" \
   "$(contains "$out" 'release-push.sh legion-targets: .github/go-release-targets.json lists no legion target')"
 check "packs no archive" "$(is "$(find "$root/assets" -type f 2>/dev/null | wc -l)" 0)"
 
 echo "case: the build stops at a target that is not <os>/<arch>"
-# go builds an empty GOOS or GOARCH for the host's own, so the empty target would pack a host
-# binary as legion--.tar.gz.
+# go builds an empty GOOS or GOARCH for the host's own, so a list that holds an empty target is
+# refused whole, for its good targets too.
 root=$(fixture build-bad-target)
 printf '{\n  "legion": ["linux/amd64", ""],\n  "envoy": ["amd64"]\n}\n' > "$root/.github/go-release-targets.json"
-run_build "$root"
+run_build "$root" linux/amd64
 check "exits non-zero" "$([ "$status" -ne 0 ] && echo true || echo false)"
 check "names the target" "$(contains "$out" 'release-push.sh legion-targets: the legion target "" is not <os>/<arch>')"
 check "packs no archive" "$(is "$(find "$root/assets" -type f 2>/dev/null | wc -l)" 0)"
+
+echo "case: the build refuses a target the list does not hold"
+for target in linux/arm64 $'linux/amd64\ndarwin/arm64'; do
+  root=$(fixture "build-unlisted-${#target}")
+  run_build "$root" "$target"
+  check "${target@Q}: exits 2 naming the target and the list" \
+    "$(is "$status|$([[ $out == "::error::release-build-legion.sh: .github/go-release-targets.json does not list the legion target ${target@Q}; usage: "* ]] && echo true)" '2|true')"
+  check "${target@Q}: writes neither out/ nor assets/" "$([ ! -e "$root/out" ] && [ ! -e "$root/assets" ] && echo true || echo false)"
+done
 
 echo "case: list runs go list over all three commands in packages/daemon with the target's environment"
 root=$(fixture list)
@@ -237,7 +235,7 @@ echo "case: link runs the build's go call for the target, but for the -X values 
 root=$(fixture link-as-build)
 mkdir -p "$root/bin"
 cp "$work/link/bin/go" "$root/bin/go"
-PATH="$root/bin:$PATH" run_build "$root"
+PATH="$root/bin:$PATH" run_build "$root" linux/amd64
 check "the build with the logging go: exits 0 (got $status: $out)" "$(is "$status" 0)"
 build_call=$(grep -F ' GOOS=linux GOARCH=amd64 ' "$root/bin/go.calls" | grep -F '[./cmd/legion]' || true)
 buildd_call=$(grep -F ' GOOS=linux GOARCH=amd64 ' "$root/bin/go.calls" | grep -F '[./cmd/legiond]' || true)
@@ -318,15 +316,21 @@ status=$?
 set -e
 check "a mismatched daemon contract fails" "$([ "$status" -ne 0 ] && echo true || echo false)"
 
-echo "case: a mode it does not know, one without its target, or link given more than its target"
+echo "case: no mode, a mode it does not know, one without its target, or build or link given more than its target"
 root=$(fixture usage)
+run_mode "$root"
+check "no mode: exits 2 printing nothing, with the usage" \
+  "$(is "$status|$out|$(contains "$err" '^::error::release-build-legion.sh: it needs a mode; usage: release-build-legion.sh ')" '2||true')"
 run_mode "$root" bogus
 check "an unknown mode: exits 2 printing nothing, with the usage" \
   "$(is "$status|$out|$(contains "$err" '^::error::release-build-legion.sh: unknown mode bogus; usage: release-build-legion.sh ')" '2||true')"
-for mode in list env link; do
+for mode in build list env link; do
   run_mode "$root" "$mode"
   check "$mode without a target: exits 2 with the usage" "$(is "$status|$(contains "$err" 'usage: release-build-legion.sh ')" '2|true')"
 done
+run_mode "$root" build linux/amd64 extra
+check "build with more than its target: exits 2 printing nothing, with the usage" \
+  "$(is "$status|$out|$(contains "$err" '^::error::release-build-legion.sh: build takes a target alone; usage: release-build-legion.sh ')" '2||true')"
 run_mode "$root" link linux/amd64 extra
 check "link with more than its target: exits 2 printing nothing, with the usage, which names link" \
   "$(is "$status|$out|$(contains "$err" '^::error::release-build-legion.sh: link takes a target alone; usage: release-build-legion.sh .* | link <os>/<arch>]$')" '2||true')"

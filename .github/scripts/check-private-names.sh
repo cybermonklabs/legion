@@ -98,8 +98,8 @@
 # named directory or file instead, tracked or not (find -print0, which lists a dot directory's
 # files too), and runs no git, so its root need be no repository:
 # .github/actions/private-names-packed-plugin lays a packed Claude Code plugin's dist/ and legion/,
-# or a packed Codex or Pi Legion plugin's whole package, below PRIVATE_NAME_SCAN_ROOT.
-# Claude and Codex use packages/claude-envoy; Pi Legion uses packages/pi-legion.
+# or a packed Codex, Pi Legion or Pi Dispatch plugin's whole package, below PRIVATE_NAME_SCAN_ROOT.
+# Claude and Codex use packages/claude-envoy; Pi Legion packages/pi-legion; Pi Dispatch plugins/pi-dispatch.
 # docs-site.yaml's build job passes it the built site (docs/site/dist), whose
 # reference pages and media captions exist only after the build. The first two rules and the
 # fourth also read every listed path, directories included, as git and find print it
@@ -135,9 +135,9 @@
 # public-only run, in Actions or not, on stdout:
 #   agent-secrets PRIVATE_NAME_TERMS -- env PRIVATE_NAME_PUBLIC_ONLY=no .github/scripts/check-private-names.sh [path...]
 # ci.yaml's required ci job runs it public-only, with no secret, over every file of //:tree (each
-# tracked file but the case-cap files bazel/casecap/graph.py reserves) as the Bazel test
-# //:check_private_names, which it selects when a pull request changes one, a fork's pull request
-# included. private-names.yaml adds the deployment's list for a
+# tracked file but the case-cap files bazel/casecap/graph.py reserves) as the Bazel tests
+# //:check_private_names_*, one for each part of the tree. It selects those whose part a pull
+# request changes, a fork's pull request included. private-names.yaml adds the deployment's list for a
 # same-repository pull request. The release workflows scan their notes and packed plugins, and the
 # docs workflow scans the built site.
 set -euo pipefail
@@ -498,7 +498,7 @@ if [ ${#terms[@]} -eq 0 ] && [ "$public_only" = yes ]; then
   list_unchecked+=" same-repository pull request (not a fork's), docs-pages.yaml's site_names"
   list_unchecked+=" job over the built site, the publish jobs in worker-image.yaml and release-envoy-listener.yaml"
   list_unchecked+=" over their changelog entries, and worker-image.yaml's publish job over the whole packed pi-legion"
-  list_unchecked+=" package, the"
+  list_unchecked+=" and pi-dispatch packages, the"
   list_unchecked+=" packed Claude Code plugin's dist/ and legion/, less the community skills it bundles,"
   list_unchecked+=" and over the whole packed Codex plugin. By hand, run the check with the list:"
   list_unchecked+=" $by_hand_command"
@@ -535,15 +535,21 @@ elif [ ${#terms[@]} -eq 0 ]; then
   esac
 fi
 
+mask_errors() {
+  local line
+  while IFS= read -r line; do printf '%s\n' "$(mask "$line")" >&2; done < "$1"
+}
+
 # sanitized <command...>: runs the command with its error output masked line by line, since a
 # command's message can carry a path that names something private; returns the command's exit.
 sanitized() {
-  local status=0 line
+  local status=0
   "$@" 2> "$errors" || status=$?
-  while IFS= read -r line; do printf '%s\n' "$(mask "$line")" >&2; done < "$errors"
+  mask_errors "$errors"
   return "$status"
 }
 
+runfiles_scan=no
 if [ ${#targets[@]} -eq 0 ]; then
   if ! sanitized git -c core.quotePath=false ls-files -z --cached --others --exclude-standard > "$matches"; then
     echo "check-private-names: git ls-files failed, so the repository's files are unknown" >&2
@@ -560,6 +566,10 @@ if [ ${#targets[@]} -eq 0 ]; then
       printf '%s\0' "$path"
     fi
   done < "$paths" > "$files"
+  if [ "$entries" -eq 0 ]; then
+    echo "check-private-names: UNKNOWN: git ls-files returned no paths for the repository" >&2
+    exit 2
+  fi
   scanned="$entries files in the repository"
 else
   follow_links=()
@@ -570,6 +580,7 @@ else
       echo "check-private-names: a runfiles scan requires the public-only Bazel test's declared tree" >&2
       exit 2
     fi
+    runfiles_scan=yes
     follow_links=(-L)
     unresolved=(-o -type l -fprint0 "$pattern_dir/unresolved")
   fi
@@ -617,7 +628,47 @@ run() {
   fi
 }
 
+parallel_prefilter() {
+  local prefix=$pattern_dir/prefilter output status=0
+  local -a outputs=("$prefix.0" "$prefix.1" "$prefix.2" "$prefix.3")
+  for output in "${outputs[@]}"; do
+    if ! { : > "$output" && : > "$output.errors"; } 2>/dev/null; then
+      echo "check-private-names: could not prepare the search results" >&2
+      exit 2
+    fi
+  done
+  # Overlap input reads on the read-only tree. Separate each slot's paths and diagnostics so
+  # simultaneous writes cannot mix records or break the masking of a path in an error message.
+  # A worker reports a search error as exit 1 so xargs waits for all workers before we read.
+  # 1,000 files a batch: a disk under Linux's BFQ scheduler serves a new process first, and soon no
+  # longer. A search of a few long batches then waits behind the disk's other readers.
+  # shellcheck disable=SC2016 # the batch's own shell expands its arguments and status
+  sanitized xargs -0 -r -n 1000 -P "${#outputs[@]}" --process-slot-var=PRIVATE_NAME_SCAN_SLOT \
+    env -u SHELLOPTS -u BASHOPTS sh -c '
+      case $PRIVATE_NAME_SCAN_SLOT in 0 | 1 | 2 | 3) ;; *) exit 1 ;; esac
+      output=$1.$PRIVATE_NAME_SCAN_SLOT; shift
+      exec 2>> "$output.errors" >> "$output"
+      grep "$@"; status=$?; [ "$status" -le 1 ]
+    ' search "$prefix" "$@" -- < "$files" || status=$?
+  for output in "${outputs[@]}"; do mask_errors "$output.errors"; done
+  if [ "$status" -ne 0 ]; then
+    echo "check-private-names: the search with xargs failed (exit $status)" >&2
+    exit 2
+  fi
+  if ! sanitized cat "${outputs[@]}" >> "$matches"; then
+    echo "check-private-names: could not collect the search results" >&2
+    exit 2
+  fi
+}
+
 scan_files() {
+  if [ "$1" = --prefilter ]; then
+    shift
+    if [ "$runfiles_scan" = yes ]; then
+      parallel_prefilter "$@"
+      return
+    fi
+  fi
   # shellcheck disable=SC2016 # the batch's own shell expands "$@" and $?, not this one
   run xargs -0 -r env -u SHELLOPTS -u BASHOPTS sh -c \
     'grep "$@"; status=$?; [ "$status" -le 1 ] || exit 255' search "$@" -- < "$files"
@@ -677,13 +728,13 @@ if [ "$rules" != terms ]; then
       text_rules=(-e "$private_host_rule" -e "$proper_noun_rule")
       if [ "$bare_hosts" = yes ]; then text_rules+=(-e "$bare_host_rule"); fi
       if [ "$include_binary" = yes ]; then
-        scan_files -a -l -Z -E -i "${folded[@]}"
+        scan_files --prefilter -a -l -Z -E -i "${folded[@]}"
       else
         text_rules+=("${folded[@]}")
       fi
-      scan_files -I -l -Z -E -i "${text_rules[@]}"
+      scan_files --prefilter -I -l -Z -E -i "${text_rules[@]}"
     else
-      scan_files "$file_mode" -l -Z -E -i "${folded[@]}"
+      scan_files --prefilter "$file_mode" -l -Z -E -i "${folded[@]}"
     fi
     LC_ALL=C sort -z -u "$matches" > "$files"
   fi

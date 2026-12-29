@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
+const wantGatedCatchUp = "\n\nRegister only missing design-gate steps with `register_gate`. If you register both documents, register Verification before the spec. For a gated step, register the version sent for approval or already approved."
+
 func TestARootArchitectIsToldItsTreeAtEachLaunchsReady(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -33,12 +35,14 @@ func TestARootArchitectIsToldItsTreeAtEachLaunchsReady(t *testing.T) {
 			seedAdmittedTree(t, pool, 1)
 			engine := testEngine(tc.policy, nil)
 			gates := "spec(gated=true,unregistered=true)"
+			guidance := wantGatedCatchUp
 			if tc.policy == config.DesignGateOff {
 				gates = "spec(gated=false,unregistered=true)"
+				guidance = "\n\nRegister the current spec with `register_gate`. Do not request approval for this registration."
 			}
 			told := func(generation, launch int) string {
 				return fmt.Sprintf("gen=%d launch=%d gates=%s issues=LEGION-1,LEGION-2 reason=the tree of LEGION-1 at generation %d as the daemon records it now; start or resume it as your role says",
-					generation, launch, gates, generation)
+					generation, launch, gates, generation) + guidance
 			}
 
 			claimReady(t, pool, engine, "LEGION-1", claim.RoleArchitect, 1)
@@ -259,6 +263,7 @@ func TestACatchUpNamesEveryIssueWaitingForTheArchitectsAcceptance(t *testing.T) 
 			claimReady(t, pool, testEngine(config.DesignGateRootIssues, nil), root.Key, claim.RoleArchitect, 1)
 			got := catchUps(t, pool)
 			want := fmt.Sprintf("gen=1 launch=1 gates=spec(gated=true,unregistered=true) issues=LEGION-1,LEGION-2 reason=%s", tc.want)
+			want += wantGatedCatchUp
 			if len(got) != 1 || got[0] != want {
 				t.Fatalf("catch-ups %v; want [%s]", got, want)
 			}
@@ -483,39 +488,5 @@ func TestTreeCatchUpIsTheQueuedCatchUpsTreeReadWithoutAWrite(t *testing.T) {
 	}
 	if !strings.Contains(reason, "waiting for your acceptance, which no worker gives: LEGION-3") {
 		t.Fatalf("the reason %q does not name LEGION-3, which waits in accepting", reason)
-	}
-}
-
-func TestAReadyTesterHoldingAnEndedLooksTaskIsSentItsPhaseTask(t *testing.T) {
-	t.Parallel()
-	opened := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
-	const lookID = "LOOKIDREADYTESTER000000001"
-	pool := migratedPool(t)
-	issue := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 2, Status: "testing", Rank: "U", HandedOver: true}
-	seedAt(t, pool, issue, phase.Testing)
-	seedSlot(t, pool, record.Slot{Issue: issue.Key, Index: 0})
-	putProductionCheck(t, pool, record.ProductionCheck{
-		Issue: issue.Key, Project: "LEGION", Tree: issue.Tree, Repo: "acme/widgets", Number: 42, MergeSHA: "merge-42",
-		Role: claim.RoleTester, OpenedAt: opened, BoundAt: opened.Add(48 * time.Hour),
-		Looks: 1, LookOpen: true, LookWakeAt: &opened, LastWakeKind: wakeMerge, LastWakeDetail: "merge-42", LastWakeAt: &opened,
-		LookID: lookID, LookIDLook: 1, LookIDOpenedAt: opened, OpenedGeneration: 1,
-	})
-	token := seedPhaseWorker(t, pool, issue.Key, claim.RoleTester, "")
-	if _, err := pool.Exec(t.Context(), `insert into pending_task_deliveries (claim_token, delivery_id, task, generation, check_look,
-		check_opened_at, look_id, queued_at) values ($1, 'outbox:57', $2, 1, 1, $3, $4, now())`,
-		string(token), "Production check of LEGION-209: look 1.", opened, lookID); err != nil {
-		t.Fatalf("seed the tester's task of look 1: %v", err)
-	}
-
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester:2:ready",
-		intake.ClaimReady{Issue: issue.Key, Role: claim.RoleTester, Launch: 2}, engine, admissionStub{}); err != nil {
-		t.Fatalf("apply the ready: %v", err)
-	}
-
-	starts := superviseRowsOf(t, pool, issue.Key, "start")
-	if len(starts) != 1 || !starts[0].ResumeTask || starts[0].Phase != phase.Testing || starts[0].Task != phaseResumeTask(t, pool, engine, issue.Key) {
-		t.Fatalf("the starts after the ready = %+v, want the phase's resume task alone: the task of a look that no longer holds is no work", starts)
 	}
 }

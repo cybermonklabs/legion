@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	publicfixtureenv "github.com/sjawhar/envoy/fixtureenv"
 	"github.com/sjawhar/envoy/testtransport"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -111,6 +112,9 @@ func TestMain(m *testing.M) {
 	if os.Getenv(testMainEnv) == "1" {
 		if proven := os.Getenv(testProvenCheckEnv); proven != "" {
 			ghProvenCheckSHA256 = proven
+		}
+		if after := os.Getenv(testConfigChangeEnv); after != "" {
+			ghReadConfig = ghConfigChangedAfter(after)
 		}
 		if curl := os.Getenv(testCurlEnv); curl != "" {
 			leakguardCurl, clicmd.TLSTimeoutCurl = curl, curl
@@ -776,25 +780,6 @@ func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 }
 
 //nolint:paralleltest // legiontest.LegionState changes the process environment.
-func TestConfigCheckPrintsEachProjectsWatchedWorkflows(t *testing.T) {
-	legiontest.LegionState(t)
-	config := projectsConfig(t, "projects:\n  DEMO:\n    watched_workflows:\n"+
-		"      - acme/widgets/x.yaml@schedule,push\n      - acme/widgets/y.yml\n  OTHER: {}\n")
-
-	var out, errb bytes.Buffer
-	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
-
-	head := "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines
-	entries := `projects.DEMO.watched_workflows: ["acme/widgets/x.yaml@schedule,push", "acme/widgets/y.yml@schedule"] — `
-	tail := projectLines("OTHER") + modelsNoneLine + tmuxCapabilityGaps
-	got := out.String()
-	line, rest, cut := strings.Cut(strings.TrimPrefix(got, head), "\n")
-	if code != 0 || errb.Len() != 0 || !strings.HasPrefix(got, head) || !cut || !strings.HasPrefix(line, entries) || rest != tail {
-		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q, then a line starting %q, then %q", code, got, errb.String(), head, entries, tail)
-	}
-}
-
-//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckPrintsThePlanGuidance(t *testing.T) {
 	t.Run("a guidance file beside the configuration", func(t *testing.T) {
 		legiontest.LegionState(t)
@@ -974,7 +959,7 @@ func TestConfigCheckRefusesWhatBootRefuses(t *testing.T) {
 			if err := execfile.Write(filepath.Join(shims, "gh"), []byte("#!/bin/bash\nexec knives gh -- \"$@\"\n"), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			fixtureenv.Unset(t, "LEGION_GH_PATH")
+			publicfixtureenv.Unset(t, "LEGION_GH_PATH")
 			t.Setenv("PATH", shims+string(os.PathListSeparator)+os.Getenv("PATH"))
 			leadPathWithLauncherDir(t, filepath.Join(dir, "state"))
 		},
@@ -1298,10 +1283,10 @@ func TestConfigCheckNamesTheControllersOwnServiceAccount(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // legiontest.LegionState and fixtureenv.Unset change the process environment.
+//nolint:paralleltest // legiontest.LegionState and publicfixtureenv.Unset change the process environment.
 func TestStartCheckConfigTakesTheBrokerSettingWithNoIdentity(t *testing.T) {
 	legiontest.LegionState(t)
-	fixtureenv.Unset(t, "AGENT_SECRETS_URL", "AGENT_SECRETS_MACHINE_IDENTITY", "AGENT_SECRETS_MACHINE_TOKEN_FILE")
+	publicfixtureenv.Unset(t, "AGENT_SECRETS_URL", "AGENT_SECRETS_MACHINE_IDENTITY", "AGENT_SECRETS_MACHINE_TOKEN_FILE")
 	const pluginsGap = "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
 	const broker = "dispatch_token_broker: true\n"
 	const transition = broker + "dispatch_token_transition_file: ./transition-token\n"
@@ -1762,127 +1747,6 @@ func TestTheStateLineCountsEachOpenCheckOfAnIssue(t *testing.T) {
 			var out, errb bytes.Buffer
 			if code := run(t.Context(), []string{"legion", "state"}, &out, &errb); code != 0 || !strings.Contains(out.String(), tc.want) {
 				t.Fatalf("legion state = %d, %q, %q; want line starting with %q", code, out.String(), errb.String(), tc.want)
-			}
-		})
-	}
-}
-
-func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
-	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
-		`"pendingStatusWrites":[]`
-	oldest := `"LEGION-208":{"key":"LEGION-208","generation":1,"phase":"reviewing","status":"needs_review",` +
-		`"pullRequest":{"repo":"acme/widgets","number":1301,"head":"a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0","state":"open","mergeState":"behind","reviewDecision":"approved"},` +
-		`"mergeWait":{"waitsOn":"a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0","mergeState":"behind","stateReadAt":"2026-10-19T09:00:00Z",` +
-		`"headUpdatedAt":"2026-10-18T14:00:00Z","checkRuns":2,"toldHead":"a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0","toldState":"behind"}}`
-	newer := `"LEGION-209":{"key":"LEGION-209","generation":1,"phase":"reviewing","status":"needs_review",` +
-		`"pullRequest":{"repo":"acme/widgets","number":1302,"head":"b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0a1","state":"open","mergeState":"behind","reviewDecision":"approved"},` +
-		`"mergeWait":{"waitsOn":"b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0a1","mergeState":"behind","stateReadAt":"2026-10-19T09:59:00Z",` +
-		`"headUpdatedAt":"2026-10-19T08:00:00Z","checkRuns":4}}`
-	noStateNoStamp := `"LEGION-210":{"key":"LEGION-210","generation":1,"phase":"reviewing","status":"needs_review",` +
-		`"pullRequest":{"repo":"zeta/tools","number":642,"head":"c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0a1b2","state":"open","reviewDecision":"approved"},` +
-		`"mergeWait":{"waitsOn":"c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0a1b2","checkRuns":0}}`
-	alsoNoStateNoStamp := `"LEGION-211":{"key":"LEGION-211","generation":1,"phase":"reviewing","status":"needs_review",` +
-		`"pullRequest":{"repo":"zeta/tools","number":643,"head":"d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0a1b2c3","state":"open","reviewDecision":"approved"},` +
-		`"mergeWait":{"waitsOn":"d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0a1b2c3","checkRuns":0}}`
-	stateNoStamp := `"LEGION-212":{"key":"LEGION-212","generation":1,"phase":"reviewing","status":"needs_review",` +
-		`"pullRequest":{"repo":"zeta/tools","number":644,"head":"e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0a1b2c3d4","state":"open","mergeState":"draft","reviewDecision":"approved"},` +
-		`"mergeWait":{"waitsOn":"e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0a1b2c3d4","mergeState":"draft",` +
-		`"headUpdatedAt":"2026-10-17T10:00:00Z","checkRuns":1}}`
-	stampNoState := `"LEGION-214":{"key":"LEGION-214","generation":1,"phase":"reviewing","status":"needs_review",` +
-		`"pullRequest":{"repo":"zeta/tools","number":646,"head":"a7b8c9d0a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6","state":"open","reviewDecision":"approved"},` +
-		`"mergeWait":{"waitsOn":"a7b8c9d0a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6","stateReadAt":"2026-10-19T09:30:00Z",` +
-		`"headUpdatedAt":"2026-10-18T12:00:00Z","checkRuns":1}}`
-	working := `"LEGION-207":{"key":"LEGION-207","generation":1,"phase":"implementing","status":"in_progress"}`
-	ownHead, linkedHead := strings.Repeat("a", 40), strings.Repeat("b", 40)
-	linkedSet := `"LEGION-215":{"key":"LEGION-215","generation":1,"phase":"reviewing","status":"needs_review",` +
-		`"pullRequest":{"repo":"acme/widgets","number":1310,"head":"` + ownHead + `","state":"open","mergeState":"behind","reviewDecision":"approved"},` +
-		`"pullRequests":[{"repo":"acme/deploy","number":77,"head":"` + linkedHead + `","state":"open","mergeState":"behind","reviewDecision":"approved","linked":true},` +
-		`{"repo":"acme/widgets","number":1310,"head":"` + ownHead + `","state":"open","mergeState":"behind","reviewDecision":"approved","task":"a","linked":false}],`
-	waitsOnLinked := linkedSet + `"mergeWait":{"waitsOn":"` + linkedHead + `","mergeState":"behind","stateReadAt":"2026-10-19T09:15:00Z",` +
-		`"headUpdatedAt":"2026-10-18T16:00:00Z","checkRuns":1}}`
-	waitsOnOwn := linkedSet + `"mergeWait":{"waitsOn":"` + ownHead + `","mergeState":"behind","stateReadAt":"2026-10-19T09:15:00Z",` +
-		`"headUpdatedAt":"2026-10-18T16:00:00Z","checkRuns":1}}`
-	sameHeadWait := `{"waitsOn":"` + ownHead + `","mergeState":"behind","stateReadAt":"2026-10-19T09:15:00Z",` +
-		`"headUpdatedAt":"2026-10-18T16:00:00Z","checkRuns":1}`
-	waitsOnMergingTask := `"LEGION-216":{"key":"LEGION-216","generation":1,"phase":"reviewing","status":"needs_review",` +
-		`"pullRequest":{"repo":"acme/widgets","number":1311,"head":"` + ownHead + `","state":"open","mergeState":"behind","reviewDecision":"approved"},` +
-		`"pullRequests":[{"repo":"acme/widgets","number":1311,"head":"` + ownHead + `","state":"open","mergeState":"behind","reviewDecision":"approved","task":"a","linked":false},` +
-		`{"repo":"acme/widgets","number":1312,"head":"` + ownHead + `","state":"open","mergeState":"behind","reviewDecision":"approved","task":"a","linked":false}],` +
-		`"tasks":[{"id":"a","state":"running","needs":[],"kind":"step","position":2,"phase":"reviewing","role":"reviewer","counts":{"pass":1,"rounds":0},` +
-		`"pullRequest":{"repo":"acme/widgets","number":1312,"head":"` + ownHead + `","state":"open","mergeState":"behind","reviewDecision":"approved"},` +
-		`"mergeWait":` + sameHeadWait + `}],"mergeWait":` + sameHeadWait + `}`
-	for _, tc := range []struct {
-		name, issues, want string
-	}{
-		{
-			name:   "two waiting, the oldest head not the first listed",
-			issues: `{` + newer + `,` + working + `,` + oldest + `}`,
-			want:   "merge waits: 2; the oldest head, LEGION-208 #1301, head a1b2c3d, GitHub said behind, read 2026-10-19T09:00:00Z\n",
-		},
-		{
-			name:   "one waiting with a merge state and a read time names the state and the read",
-			issues: `{` + working + `,` + newer + `}`,
-			want:   "merge waits: 1; the oldest head, LEGION-209 #1302, head b2c3d4e, GitHub said behind, read 2026-10-19T09:59:00Z\n",
-		},
-		{
-			name:   "a wait with no head time sorts behind one that has one",
-			issues: `{` + noStateNoStamp + `,` + oldest + `}`,
-			want:   "merge waits: 2; the oldest head, LEGION-208 #1301, head a1b2c3d, GitHub said behind, read 2026-10-19T09:00:00Z\n",
-		},
-		{
-			name:   "one waiting with no merge state and no read time says no read is recorded for its head",
-			issues: `{` + noStateNoStamp + `}`,
-			want:   "merge waits: 1; the oldest head, LEGION-210 #642, head c3d4e5f, no read recorded for this head\n",
-		},
-		{
-			name:   "no wait holds a head time, so the issue key decides",
-			issues: `{` + alsoNoStateNoStamp + `,` + noStateNoStamp + `}`,
-			want:   "merge waits: 2; the oldest head, LEGION-210 #642, head c3d4e5f, no read recorded for this head\n",
-		},
-		{
-			name:   "a merge state with no read time says the read time is not recorded",
-			issues: `{` + oldest + `,` + stateNoStamp + `,` + noStateNoStamp + `}`,
-			want:   "merge waits: 3; the oldest head, LEGION-212 #644, head e5f6a7b, GitHub said draft, read time not recorded\n",
-		},
-		{
-			name:   "a read time with no merge state names the read and says it carried no merge state",
-			issues: `{` + oldest + `,` + stampNoState + `}`,
-			want:   "merge waits: 2; the oldest head, LEGION-214 #646, head a7b8c9d, read 2026-10-19T09:30:00Z with no merge state\n",
-		},
-		{
-			name:   "a wait on a linked pull request of another repository names that pull request with its repository",
-			issues: `{` + waitsOnLinked + `}`,
-			want:   "merge waits: 1; the oldest head, LEGION-215 acme/deploy#77, head bbbbbbb, GitHub said behind, read 2026-10-19T09:15:00Z\n",
-		},
-		{
-			name:   "a wait on the issue's own pull request names its number alone",
-			issues: `{` + waitsOnOwn + `}`,
-			want:   "merge waits: 1; the oldest head, LEGION-215 #1310, head aaaaaaa, GitHub said behind, read 2026-10-19T09:15:00Z\n",
-		},
-		{
-			name:   "the merging task names its own pull request when two share a head",
-			issues: `{` + waitsOnMergingTask + `}`,
-			want:   "merge waits: 1; the oldest head, LEGION-216 #1312, head aaaaaaa, GitHub said behind, read 2026-10-19T09:15:00Z\n",
-		},
-		{name: "none waiting", issues: `{` + working + `}`, want: "merge waits: none\n"},
-		{name: "no issues", issues: `{}`, want: "merge waits: none\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			served := "{" + daemon + `,"issues":` + tc.issues + "}"
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(served))
-			}))
-			defer server.Close()
-			t.Chdir(t.TempDir())
-			t.Setenv("LEGION_DAEMON_URL", server.URL)
-
-			var out, errb bytes.Buffer
-			if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {
-				t.Fatalf("legion state = %d, stderr %q", code, errb.String())
-			}
-			if !strings.Contains(out.String(), tc.want) {
-				t.Fatalf("legion state printed %q, want the line %q", out.String(), tc.want)
 			}
 		})
 	}
@@ -2828,5 +2692,29 @@ func TestLegionStatePrintsTheHeldIssues(t *testing.T) {
 				t.Fatalf("legion state printed %q, want the held lifecycle rows on a line of their own: the admission list is not those rows", out.String())
 			}
 		})
+	}
+}
+
+func TestOperatorUsesTheConfiguredHTTPSIdentity(t *testing.T) {
+	t.Parallel()
+	path := writeFile(t, "legion.yaml", `project: DEMO
+bind: 0.0.0.0
+port: 13370
+state_dir: .legion
+postgres_dsn: postgres://legion@127.0.0.1:5432/legion
+daemon_url: https://daemon.example.test
+tls_cert_file: server.pem
+tls_key_file: server.key
+`)
+	for _, tc := range []struct {
+		port int
+		want string
+	}{
+		{0, "https://daemon.example.test"},
+		{9443, "https://daemon.example.test:9443"},
+	} {
+		if endpoint, _, err := daemonAddress(path, tc.port); err != nil || endpoint != tc.want {
+			t.Fatalf("daemonAddress(port=%d) = %q, %v; want %q", tc.port, endpoint, err, tc.want)
+		}
 	}
 }

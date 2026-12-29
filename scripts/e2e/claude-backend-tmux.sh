@@ -161,8 +161,6 @@ repo="sjawhar/legion-smoke"
 deployment_tag="legion-e2ecc"
 deployment_label="the Claude Code test deployment (scripts/e2e/claude-backend-tmux.sh)"
 claude_model=claude-sonnet-5
-pg_container="legion-e2ecc-pg-$$"
-nats_container="legion-e2ecc-nats-$$"
 pg_url=
 testpg_dir=
 nats_pid=
@@ -183,7 +181,6 @@ port_listener=
 
 listener_host=127.0.0.1
 port_dispatch=
-port_pg=
 port_nats=
 dispatch_base=
 dispatch_actor=
@@ -668,11 +665,7 @@ refuse_leftovers legion-e2ecc
 for tool in go jq curl python3 tmux bun mise gh jj; do command -v "$tool" >/dev/null || fail "$tool is required"; done
 
 
-if ! command -v docker >/dev/null; then
-  command -v legion-testpg >/dev/null ||
-    fail "neither docker nor legion-testpg is on PATH: the rig's Postgres and NATS are docker containers, or, with no docker, a cluster of legion-testpg's and the nats-server packages/envoy pins, built for the run"
-  command -v psql >/dev/null || fail "psql is required with no docker: it creates the dispatch database on legion-testpg's cluster and reads the daemon's database there"
-fi
+require_postgres
 command -v claude >/dev/null || command -v npm >/dev/null ||
   fail "neither claude nor npm is on PATH: with no claude the run installs the Claude Code $claude_code_pin pins with npm ci"
 command -v agent-secrets >/dev/null || fail "agent-secrets, the secrets broker's client every role's token_command runs, is required"
@@ -757,9 +750,8 @@ begin rig
   head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/dispatch-token" &&
   printf 'Authorization: Bearer %s\n' "$(cat "$work/dispatch-token")" >"$work/dispatch-auth-header" &&
   printf 'X-Dispatch-User: %s\n' "$proof_human_user" >"$work/dispatch-human-header" &&
-  head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/operator-token" &&
-  head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/postgres-password")
-chmod 0600 "$work"/*token "$work"/*-header "$work/postgres-password"
+  head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/operator-token")
+chmod 0600 "$work"/*token "$work"/*-header
 (cd "$root/packages/daemon" && go build -o "$work/legion" ./cmd/legion && go build -o "$work/legiond" ./cmd/legiond)
 (cd "$root/packages/envoy" && go build -o "$work/envoy-listener" ./cmd/listener && go build -tags testhooks -o "$work/envoy-dispatch" ./cmd/dispatch &&
   go build -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
@@ -767,12 +759,12 @@ built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/legion" "$work
 while IFS= read -r line; do note "$line"; done <<<"$built"
 start_postgres
 start_nats
-note "Postgres: $rig_postgres, on 127.0.0.1:$port_pg; NATS: $rig_nats, on $nats_host:$port_nats"
+note "Postgres: $rig_postgres; NATS: $rig_nats, on $nats_host:$port_nats"
 
 
 provision_fixture_buckets "$work/fixturebuckets" "nats://$nats_host:$port_nats"
 
-(cd "$root" && "$bun_bin" install --frozen-lockfile --ignore-scripts >/dev/null)
+(cd "$root" && "$realbin/bun" install --frozen-lockfile --ignore-scripts >/dev/null)
 dispatch_identity_start
 dispatch_broker_start
 start_listener
@@ -782,7 +774,7 @@ dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Claude b
 dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "$repo" '{repo:$repo}')" >/dev/null
 
 
-"$bun_bin" "$root/packages/claude-envoy/scripts/build.ts" --out "$work/claude-envoy" >/dev/null
+"$realbin/bun" "$root/packages/claude-envoy/scripts/build.ts" --out "$work/claude-envoy" >/dev/null
 
 
 
@@ -898,7 +890,8 @@ begin stop-hook-reminds-the-open-phase
 
 
 
-until_true 300 "the implementer's start turn to end" issue_worker_state "$issue" implementer idle
+until_true 120 "the first step's task to reach the implementer's Claude Code session" phase_task_reached 0
+until_true 300 "the implementer's start turn to end" implementer_at_rest
 stall_offset=$(stat -c %s "$transcript")
 send_agent "$issue" implementer "Claude backend proof stall operation: reply with one line of plain prose saying you are standing by for your implementation instruction, and end your turn there. Change nothing, do not call the legion tool in this turn, and call no other tool either. Legion will then remind you that your phase is not complete: answer that reminder with one more line of plain prose saying the proof will instruct you next, under these same rules — no legion tool and no other tool."
 timeout_hook=report_stall_entries

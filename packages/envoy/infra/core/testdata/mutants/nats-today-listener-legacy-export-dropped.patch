@@ -1,0 +1,16 @@
+# nats-today-listener-legacy-export-dropped: at the containment cut LEGACY exports no listener's per-account prefix to CLIENTS, so a listener's key watch there delivers to no client.
+# package: ./infra/core/
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/family-layout-listener/legacy
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/family-layout-dispatch/legacy
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -293,6 +293,9 @@
+ 	}
+ 	if step == StepContainment {
+ 		for _, account := range storeAccounts {
++			if account == LegacyAccount {
++				continue
++			}
+ 			b.stream(account, ClientsAccount, natsgrant.ListenerAccountReplyPattern(AccountWord(account)))
+ 		}
+ 	}

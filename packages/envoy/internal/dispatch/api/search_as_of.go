@@ -23,7 +23,7 @@ import (
 func searchAsOfVersions(versions store.TextVersions, ranksFirst bool, seen int, kinds searchKinds) string {
 	columns, posts := "v.kind, v.id, ", searchAsOfPosts
 	if ranksFirst {
-		columns, posts = "v.kind, v.id, v.project_key, ", searchAsOfBoundedPosts(seen)
+		columns, posts = "v.kind, v.id, v.issue_key, v.project_key, ", searchAsOfBoundedPosts(seen)
 	}
 	onlyKinds := ""
 	if exclude := kinds.exclusionOn("v.kind"); exclude != "" {
@@ -55,12 +55,12 @@ func searchAsOfVersions(versions store.TextVersions, ranksFirst bool, seen int, 
 
 func searchAsOfProjectedStatusComments(cut string) string {
 	return `status_comment_versions as materialized (
-  select 'comment'::text as kind, c.id::text as id, v.project_key,
-         ` + searchStatusCommentVectorSQL(searchStatusProjectedBodySQL("v.body", searchViewer)) + ` as search
+  select 'comment'::text as kind, c.id::text as id, c.issue_key, v.project_key,
+         ` + searchStatusCommentVectorSQL(refs.StatusCommentProjectedSQL("v.body", searchViewer)) + ` as search
     from public.comments c
    cross join ` + searchAsOfVersionAt("comment", "c.id::text", "n.body, n.project_key", cut) + `
-   where ` + searchStatusProjectFilterSQL(searchViewer) + `
-     and c.deleted_at is null and ` + searchStatusCommentAuthorSQL("c.author") + `
+   where ` + refs.ViewerHidesProjectsSQL(searchViewer) + `
+     and c.deleted_at is null and ` + refs.StatusCommentAuthorSQL("c.author") + `
 ),
 `
 }
@@ -86,10 +86,28 @@ var searchAsOfPosts = `text_posts as materialized (
 
 func searchAsOfBoundedPosts(seen int) string {
 	matched := store.CanonicalUUID(`v.id`)
+	readable := func(kind string) string {
+		project := searchOneProject.ofReadable("v.project_key")
+		if kind == "message" {
+			return project
+		}
+		table, artifact := "comments", "owned_post.artifact_id"
+		if kind == "ask" {
+			table, artifact = "asks", "coalesce(owned_post.artifact_id, owned_post.block_artifact_id)"
+		}
+		return `(case when v.issue_key is not null then ` + project + `
+       else exists (
+         select from public.` + table + ` owned_post
+         left join public.issues owned_issue on owned_issue.key = owned_post.issue_key
+         left join public.artifacts owned_file on owned_file.id = ` + artifact + `
+          where owned_post.id = ` + matched + `
+            and ` + searchOneProject.ofOwnedReadable("coalesce(owned_issue.project_key, owned_file.project_key)", "owned_file.session_id") + `
+          offset 0) end)`
+	}
 	standing := func(kind, deleted string) string {
 		arm := `  select v.kind, v.id, v.r
     from text_matched v
-   where v.kind = '` + kind + `' and ` + searchOneProject.ofReadable("v.project_key") + `
+   where v.kind = '` + kind + `' and ` + readable(kind) + `
      and ` + matched + ` is not null`
 		if deleted != "" {
 			arm += `
@@ -289,7 +307,7 @@ var searchAsOfTexts = `  -- At a cut, each hit's text as it stood at the cut: a 
     select case r.kind
       when 'document' then (select ` + versions.TextOf("v") + ` from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1)
       when 'ask' then (select ` + askSearchTextOf("k") + ` from asks k where k.id = r.id::uuid)
-      when 'comment' then (select ` + searchStatusCommentBodySQL("tv.body", searchStatusStoredAuthorSQL("tv.id"), searchViewer) + `
+      when 'comment' then (select ` + refs.StatusCommentBodySQL("tv.body", searchStatusStoredAuthorSQL("tv.id"), searchViewer) + `
         from text_versions tv where tv.kind = 'comment' and tv.id = r.id)
       else (select tv.body from text_versions tv where tv.kind = r.kind and tv.id = r.id)
     end as text
@@ -388,7 +406,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                 from public.asks k
                 join `+searchAsOfVersionThen("ask", "k", cut)+`
                   on v.body = k.question || ' ' || ask_search_suffix(k.options, k.answer), q
-               where `+searchAsOfVisibleItem("ask", "k.id::text", seen)+askProject+" and "+searchAsOfOwnedReadable("(v.project_key is not null)", "v.project_key", searchAsOfAskSessionNow)+searchAuthorFilter("k.author"),
+               where `+searchAsOfVisibleItem("ask", "k.id::text", seen)+askProject+" and "+searchAsOfOwnedReadable("(k.issue_key is not null or "+searchAsOfAskSessionNow+" is null)", "v.project_key", searchAsOfAskSessionNow)+searchAuthorFilter("k.author"),
 			searchAsOfAskWindowProject(cut, scope)+searchAsOfPostFilters("asks", cut), searchWindowLimit)) + `,
 ` + searchMeaningAskProjection
 	message := searchAsOfKeptIssues("message", cut, `w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers`,

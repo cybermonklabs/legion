@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -253,5 +254,19 @@ func TestDaemonKeyFilesNamesEachKeyTheDaemonRead(t *testing.T) {
 				t.Errorf("DaemonKeyFiles named %+v, want %s among them", keys, own)
 			}
 		})
+	}
+}
+
+func TestEachKeySaysWhenItIsRequiredInTheFormTheDocsSiteReads(t *testing.T) {
+	form := regexp.MustCompile(`^(yes|no|when .+)$`)
+	for _, key := range ConfigReference() {
+		if !form.MatchString(key.Required) {
+			t.Errorf("%s is required %q, which docs/site/generators/lib/reference.ts refuses", key.Name, key.Required)
+		}
+		for _, nested := range key.Nested {
+			if !form.MatchString(nested.Required) {
+				t.Errorf("%s.%s is required %q, which docs/site/generators/lib/reference.ts refuses", nested.Path, nested.Name, nested.Required)
+			}
+		}
 	}
 }

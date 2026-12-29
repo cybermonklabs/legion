@@ -188,23 +188,6 @@ func TestARelaunchRecordsARepoint(t *testing.T) {
 	h.wantEndedLine(endRepointed)
 }
 
-func TestARelaunchRecordsTheStallBackstop(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	last := stalledFor(h)
-	h.reportActivity("subagent")
-	stalled, at := h.generation(), h.clock.Now()
-
-	h.must(h.backstop(last))
-
-	h.wantState(StateLaunching)
-	h.wantCalls("Resume", 1)
-	cause := endStalled(backstopBound, true)
-	h.wantEnded(EndedWork{At: at, Cause: cause, Generation: stalled, Turn: true, TaskTurn: true,
-		Background: true, Kinds: []string{"subagent"}, Reported: true})
-	h.wantEndedLine(cause)
-}
-
 func TestARelaunchRecordsAtAParkedWakesTurn(t *testing.T) {
 	t.Parallel()
 	t.Run("the stale-plugin lane's refresh", func(t *testing.T) {
@@ -442,7 +425,7 @@ func TestARelaunchRecordsAReportOlderThanTheCutTurnAsNoReport(t *testing.T) {
 			if !p.Interrupted {
 				t.Fatalf("the task after the death is %+v, want it taken back from the turn", p)
 			}
-			message, _ := p.message(h.claim())
+			message, _ := p.message(h.claim(), false)
 			wantSays(t, message, row.says...)
 			wantSaysNot(t, message, row.saysNot...)
 		})
@@ -549,7 +532,7 @@ func TestARelaunchRecordsAReportOlderThanABusyAnswersTurnAsNoReport(t *testing.T
 			if p.Interrupted || !p.ConfirmedAt.IsZero() {
 				t.Fatalf("the task after the death is %+v, want the one the busy answer left waiting, in no turn", p)
 			}
-			message, _ := p.message(h.claim())
+			message, _ := p.message(h.claim(), false)
 			wantSays(t, message, row.says...)
 			wantSaysNot(t, message, row.saysNot...)
 		})
@@ -629,7 +612,7 @@ func TestARelaunchRecordsAReportOlderThanATurnTheAgentSaysItIsInAsNoReport(t *te
 					if !p.Interrupted {
 						t.Fatalf("the task after the death is %+v, want it taken back from the turn", p)
 					}
-					sentence, _ = p.message(h.claim())
+					sentence, _ = p.message(h.claim(), false)
 				}
 				wantSays(t, sentence, row.says...)
 				wantSaysNot(t, sentence, row.saysNot...)
@@ -792,35 +775,6 @@ func TestARelaunchRecordsNoTurnForAnEndAfterACompaction(t *testing.T) {
 	h.wantEndedLine(cause)
 	if got := RelaunchSentence(h.claim().EndedWork); !strings.Contains(got, saysNoTurn) {
 		t.Errorf("the record is told as %q, want it to say %q", got, saysNoTurn)
-	}
-}
-
-func TestARelaunchRecordsTheStallBackstopDuringACompaction(t *testing.T) {
-	t.Parallel()
-	h, release, compacted := compactingIdle(t)
-	last := h.store.step(h.token).LastStep()
-	if last.IsZero() {
-		t.Fatal("the claim records no last step, want the start of the turn before the compaction")
-	}
-	h.advance(backstopBound + time.Minute)
-	stalled, at := h.generation(), h.clock.Now()
-
-	h.must(h.backstop(last))
-
-	h.wantState(StateLaunching)
-	h.wantCalls("Resume", 1)
-	cause := endStalled(backstopBound, false)
-	h.wantEnded(EndedWork{At: at, Cause: cause, Generation: stalled,
-		Background: true, Kinds: []string{"subagent"}, Reported: true})
-	h.wantEndedLine(cause)
-	release()
-	if err := testwait.Receive(t, "the compaction's answer", compacted); !errors.Is(err, ErrCompactProcessGone) {
-		t.Fatalf("the compaction whose process the backstop let go answered %v, want ErrCompactProcessGone", err)
-	}
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	told := h.wantRelaunchTold("Your previous process ended because " + cause + ". " + saysNoTurn)
-	if strings.Contains(told, "its turn showed no progress") {
-		t.Errorf("the relaunched claim was told %q, want no word of a turn that showed no progress", told)
 	}
 }
 

@@ -206,7 +206,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 		tree, _ := readOpenAPITreeOf(t, version)
 		documents[version], _ = tree.(map[string]any)["paths"].(map[string]any)
 	}
-	plain := openAPISchemaPrefix + "ErrorBody"
+	plain := SchemaPrefix + "ErrorBody"
 	checked := 0
 	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
 		paths := documents[route.Version]
@@ -243,7 +243,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{openAPISchemaPrefix + "ForeignChildOpenError", plain} {
+	for _, want := range []string{SchemaPrefix + "ForeignChildOpenError", plain} {
 		if !strings.Contains(string(encoded), `"`+want+`"`) {
 			t.Errorf("PATCH /api/v1/issues/{key} answers 409 with %s, which does not name %s", encoded, want)
 		}
@@ -251,7 +251,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 }
 
 // A route the decoder reads, at /api/v2 and at a both-version row's /api/v1 path alike, answers its
-// refusal of an undeclared query key at 400 (queryKeyUnknownBody), and its handler answers plain
+// refusal of an undeclared query key at 400 (QueryKeyUnknownBody), and its handler answers plain
 // refusals at 400 too: the commits row's 400 STEP_INPUT and INVALID_JSON at both of its paths. The
 // default answer covers only the statuses the document does not name, so each operation whose 400
 // names QueryKeyUnknownBody names ErrorBody beside it, in an anyOf, since the rich body carries
@@ -259,7 +259,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestAnUndeclaredQueryKeyStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	t.Parallel()
-	unknown, plain := openAPISchemaPrefix+"QueryKeyUnknownBody", openAPISchemaPrefix+"ErrorBody"
+	unknown, plain := SchemaPrefix+"QueryKeyUnknownBody", SchemaPrefix+"ErrorBody"
 	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
 		tree, _ := readOpenAPITreeOf(t, version)
 		paths, _ := tree.(map[string]any)["paths"].(map[string]any)
@@ -328,7 +328,16 @@ func TestEveryEnumSitsWhereItsGoFieldPutsIt(t *testing.T) {
 		tree, _ := readOpenAPITreeOf(t, version)
 		read := 0
 		var misplaced []string
+		const workspacePath = "/components/schemas/AttemptPlanTask/properties/workspace"
+		workspaceSeen := false
 		walkOpenAPI(tree, "", func(path string, node map[string]any) {
+			if version == apiV2 && path == workspacePath {
+				workspaceSeen = true
+				want := []any{"issue", "worktree", "pod"}
+				if got, _ := node["enum"].([]any); !slices.Equal(got, want) {
+					t.Errorf("%s enum = %v, want %v", path, got, want)
+				}
+			}
 			if enum, carried := node["enum"].([]any); carried {
 				read++
 				if openAPITypeHolds(node["type"], "array") {
@@ -343,6 +352,9 @@ func TestEveryEnumSitsWhereItsGoFieldPutsIt(t *testing.T) {
 				}
 			}
 		})
+		if version == apiV2 && !workspaceSeen {
+			t.Errorf("the workflow attempt schema has no workspace at %s", workspacePath)
+		}
 		sort.Strings(misplaced)
 		for _, found := range misplaced {
 			t.Error(found)
@@ -462,7 +474,7 @@ func TestTheV2CreateOfAProjectAnswersTheItemItsListPages(t *testing.T) {
 			if !names {
 				return schema
 			}
-			schema = openAPIAt(document, "components", "schemas", strings.TrimPrefix(reference, openAPISchemaPrefix))
+			schema = openAPIAt(document, "components", "schemas", strings.TrimPrefix(reference, SchemaPrefix))
 		}
 	}
 	answer := func(method, status string) map[string]any {
@@ -488,8 +500,8 @@ func TestTheV2CreateOfAProjectAnswersTheItemItsListPages(t *testing.T) {
 
 // TestTheIssueBodiesDescribeTheDueDateAsANullableDay holds both committed OpenAPI documents to
 // describing due_date on the create and PATCH request bodies of v1 and v2 as the openAPIDay
-// fragment beside null (never {}), and on Issue and IssueSummary as a nullable string listed in
-// required.
+// fragment beside null (never {}), and on Issue and the issue list's row (IssueSummary in v1,
+// IssueListItemV2 in v2) as a nullable string listed in required.
 // If this test fails because it is brittle, delete it.
 func TestTheIssueBodiesDescribeTheDueDateAsANullableDay(t *testing.T) {
 	t.Parallel()
@@ -505,7 +517,7 @@ func TestTheIssueBodiesDescribeTheDueDateAsANullableDay(t *testing.T) {
 				if !ok {
 					return schema
 				}
-				schema = openAPIAt(document, "components", "schemas", strings.TrimPrefix(ref, openAPISchemaPrefix))
+				schema = openAPIAt(document, "components", "schemas", strings.TrimPrefix(ref, SchemaPrefix))
 			}
 		}
 		prefix := versionPrefix(version)
@@ -542,7 +554,11 @@ func TestTheIssueBodiesDescribeTheDueDateAsANullableDay(t *testing.T) {
 			}
 		}
 
-		for _, name := range []string{"Issue", "IssueSummary"} {
+		issueSchemas := []string{"Issue", "IssueSummary"}
+		if version == apiV2 {
+			issueSchemas = []string{"Issue", "IssueListItemV2"}
+		}
+		for _, name := range issueSchemas {
 			schema := openAPIAt(document, "components", "schemas", name)
 			if schema == nil {
 				t.Errorf("components.schemas has no %s", name)
@@ -558,6 +574,21 @@ func TestTheIssueBodiesDescribeTheDueDateAsANullableDay(t *testing.T) {
 			}
 			if required := openAPIRequiredOf(t, name, schema); !slices.Contains(required, "due_date") {
 				t.Errorf("components.schemas.%s.required does not list due_date: %v", name, required)
+			}
+		}
+		if version == apiV2 {
+			itemSchema := openAPIAt(document, "components", "schemas", "IssueListItemV2")
+			lastEventID := openAPIAt(itemSchema, "properties", "last_event_id")
+			if lastEventID == nil || !openAPITypeHolds(lastEventID["type"], "integer") || !openAPITypeHolds(lastEventID["type"], "null") {
+				t.Errorf("components.schemas.IssueListItemV2.properties.last_event_id = %v, want nullable integer", lastEventID)
+			}
+			if required := openAPIRequiredOf(t, "IssueListItemV2", itemSchema); !slices.Contains(required, "last_event_id") {
+				t.Errorf("components.schemas.IssueListItemV2.required does not list last_event_id: %v", required)
+			}
+			pageSchema := openAPIAt(document, "components", "schemas", "IssueListPageV2")
+			total := openAPIAt(pageSchema, "properties", "total")
+			if total == nil || !openAPITypeHolds(total["type"], "integer") || !openAPITypeHolds(total["type"], "null") {
+				t.Errorf("components.schemas.IssueListPageV2.properties.total = %v, want nullable integer", total)
 			}
 		}
 	})
@@ -624,11 +655,11 @@ func TestWriteRecipientObjectSchemasKeepTheirNames(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		name := strings.TrimPrefix(original["$ref"].(string), openAPISchemaPrefix)
+		name := strings.TrimPrefix(original["$ref"].(string), SchemaPrefix)
 		components := emitter.reflector.SpecEns().ComponentsEns()
 		want := maps.Clone(components.Schemas[name])
 		properties := maps.Clone(want["properties"].(map[string]any))
-		properties["write_recipients"] = map[string]any{"$ref": openAPISchemaPrefix + "WriteRecipients"}
+		properties["write_recipients"] = map[string]any{"$ref": SchemaPrefix + "WriteRecipients"}
 		want["properties"] = properties
 		for attempt := range 3 {
 			answer, err := emitter.recipientAnswer(original)
@@ -694,4 +725,32 @@ func TestALaterRootRefersToWhatAnEarlierRootDeclared(t *testing.T) {
 			t.Errorf("the two roots reflected by one emitter declare %v, want what each declares alone: %v", both, apart)
 		}
 	})
+}
+
+func TestSignedRetroRatingOpenAPI(t *testing.T) {
+	t.Parallel()
+	_, legacy := readOpenAPI(t, apiV1)
+	for _, name := range []string{"Submission", "Receipt"} {
+		if _, exists := legacy.Components.Schemas[name]; exists {
+			t.Errorf("v1 unexpectedly advertises a signed report %s", name)
+		}
+	}
+	_, signed := readOpenAPI(t, apiV2)
+	for _, name := range []string{"Submission", "Receipt"} {
+		var schema struct {
+			Properties map[string]struct {
+				Type any `json:"type"`
+			} `json:"properties"`
+			Required []string `json:"required"`
+		}
+		if err := json.Unmarshal(signed.Components.Schemas[name], &schema); err != nil {
+			t.Fatalf("v2 %s: %v", name, err)
+		}
+		for field, kind := range map[string]string{"rating": "integer", "rating_reason": "string"} {
+			value := schema.Properties[field].Type
+			if !openAPITypeHolds(value, kind) || !openAPITypeHolds(value, "null") || slices.Contains(schema.Required, field) {
+				t.Errorf("v2 %s.%s type = %v, required = %v, want optional %s or null", name, field, value, schema.Required, kind)
+			}
+		}
+	}
 }

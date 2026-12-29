@@ -3,19 +3,17 @@ set -euo pipefail
 
 
 daemon_go_results() {
-  local log=$1 names=$2 module=$3 package=${4:-} count_skips=${5:-true}
-  local ci_only=${6:-'{}'}
+  local log=$1 names=$2 package=${3:-} count_skips=${4:-true}
+  local ci_only=${5:-'{}'} paths=${6:-'{}'}
   jq -nr -L "$(dirname "${BASH_SOURCE[0]}")" \
-    --slurpfile names <(printf '%s' "$names") --arg module "$module" --arg package "$package" \
-    --slurpfile ci_only <(printf '%s' "$ci_only") \
+    --slurpfile names <(printf '%s' "$names") --arg package "$package" \
+    --slurpfile ci_only <(printf '%s' "$ci_only") --slurpfile paths <(printf '%s' "$paths") \
     --argjson count_skips "$count_skips" '
     include "daemon-go-events";
     $names[0] as $names |
+    $paths[0] as $paths |
     INDEX($names[]; .) as $wanted |
-    def package_name:
-      if . == $module then "."
-      elif startswith($module + "/") then "./" + .[(($module | length) + 1):]
-      else . end;
+    def package_name: $paths[.] // .;
     (reduce classify_go_events(inputs) as $record ({results:{}, skipped:{}};
       $record.event as $event |
       if ($event | type) != "object" or ($event.Test | type) != "string" or
@@ -107,11 +105,18 @@ daemon_go_nats_server() {
 }
 
 daemon_go_nats_build() {
-  local dir=$1 module=github.com/nats-io/nats-server/v2 stock=v2.15.4 copy older='' said='' status=0 version built from
+  local dir=$1 module=github.com/nats-io/nats-server/v2 stock=v2.15.4 copy older='' said='' status=0 version built from owner=packages/envoy
   case $dir in /*) ;; *) dir=$PWD/$dir ;; esac
+  while [ ! -f "$owner/go.mod" ]; do
+    case $owner in
+      .) echo 'no owning go.mod for packages/envoy in the tested tree' >&2; return 1 ;;
+      */*) owner=${owner%/*} ;;
+      *) owner=. ;;
+    esac
+  done
   copy=$(mktemp -d) || return 1
-  cp packages/envoy/go.mod "$copy/go.mod" &&
-    { [ ! -f packages/envoy/go.sum ] || cp packages/envoy/go.sum "$copy/go.sum"; } &&
+  cp "$owner/go.mod" "$copy/go.mod" &&
+    { [ ! -f "$owner/go.sum" ] || cp "$owner/go.sum" "$copy/go.sum"; } &&
     older=$(go mod edit -json "$copy/go.mod" | jq -r --arg module "$module" --arg stock "$stock" '
       def release: capture("^v(?<major>[0-9]+)\\.(?<minor>[0-9]+)\\.(?<patch>[0-9]+)(?<pre>-[^+]+)?")
         | [(.major, .minor, .patch | tonumber), (if .pre == null then 1 else 0 end)];
@@ -119,13 +124,13 @@ daemon_go_nats_build() {
       | ([.Require[]? | select(.Path == $module) | .Version] | first // "none")
       | select(if . == "none" then true else release < ($stock | release) end)') &&
     { [ -z "$older" ] || go mod edit -require="$module@$stock" "$copy/go.mod"; } &&
-    said=$(CGO_ENABLED=0 GOWORK=off GOFLAGS=-mod=mod go -C packages/envoy build -modfile="$copy/go.mod" \
+    said=$(CGO_ENABLED=0 GOWORK=off GOFLAGS=-mod=mod go -C "$owner" build -modfile="$copy/go.mod" \
       -o "$dir/nats-server" "$module" 2>&1) ||
     status=$?
   rm -rf "$copy"
   if [ "$status" -ne 0 ]; then
     [ -z "$said" ] || printf '%s\n' "$said" >&2
-    echo 'the nats-server packages/envoy/go.mod names could not be built (above)' >&2
+    echo "the nats-server $owner/go.mod names could not be built (above)" >&2
     return "$status"
   fi
   if ! version=$("$dir/nats-server" --version) ||
@@ -142,7 +147,7 @@ daemon_go_nats_build() {
     [ "$older" != none ] || from='no require'
     built="$built, raised from $from to the stock $stock the daemon pool accepts"
   fi
-  printf '%s, built from packages/envoy/go.mod: %s\n' "$version" "$built"
+  printf '%s, built from %s/go.mod: %s\n' "$version" "$owner" "$built"
 }
 
 daemon_go_jj_matches() {
@@ -204,16 +209,25 @@ daemon_go_module_downloads() {
     LC_ALL=C sort
 }
 
-daemon_go_database_env() {
-  local kind=$1 bun_dsn=$2
-  local -n assignments=$3
-  # shellcheck disable=SC2034
-  case "$kind" in
-    postgres) assignments=() ;;
-    pg_stat) assignments=(DISPATCH_TEST_DATABASE_URL_FROM=DISPATCH_PG_STAT_DATABASE_URL) ;;
-    postgres_bun) assignments=(LEGION_TEST_PG_DSN="$bun_dsn" DISPATCH_TEST_DATABASE_URL="$bun_dsn" BROKER_TEST_DATABASE_URL="$bun_dsn") ;;
-    *) echo "database the Job does not run: $kind" >&2; return 3 ;;
+# daemon_go_database_from KIND prints the setting a step's `env` takes for its database, or nothing.
+daemon_go_database_from() {
+  case "$1" in
+    postgres | postgres_bun) ;;
+    pg_stat) echo DISPATCH_TEST_DATABASE_URL_FROM=DISPATCH_PG_STAT_DATABASE_URL ;;
+    *) echo "database the Job does not run: $1" >&2; return 3 ;;
   esac
+}
+
+# daemon_go_on_database KIND BUN_DSN COMMAND... runs COMMAND with the URLs of KIND's server in its
+# environment: every user of the machine can read a process's arguments.
+daemon_go_on_database() {
+  local kind=$1 bun_dsn=$2
+  shift 2
+  if [ "$kind" = postgres_bun ]; then
+    LEGION_TEST_PG_DSN="$bun_dsn" DISPATCH_TEST_DATABASE_URL="$bun_dsn" BROKER_TEST_DATABASE_URL="$bun_dsn" "$@"
+  else
+    "$@"
+  fi
 }
 
 daemon_go_setup_error() {
@@ -406,10 +420,10 @@ daemon_go_script_step() {
     receipts=$scratch/script-receipts/step-$n.txt
     { mkdir -p "$step_tmp" "${receipts%/*}" && : >"$receipts"; } || return 3
     set +e
-    env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL -u BROKER_TEST_DATABASE_URL -u DISPATCH_PG_STAT_DATABASE_URL \
+    DATABASE_URL="${database_server%/*}/$database?sslmode=disable" \
+      env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL -u BROKER_TEST_DATABASE_URL -u DISPATCH_PG_STAT_DATABASE_URL \
       -u LEGION_TEST_PG_DSN -u LEGION_E2E_PG_DSN -u LEGION_TEST_NATS_URL -u LEGION_TEST_NATS_MONITOR_URL -u JOB_NATS_SERVER \
-      PATH="$path" TMPDIR="$step_tmp" GOTOOLCHAIN=local LEGION_E2E_CASE_RECEIPTS="$receipts" \
-      DATABASE_URL="${database_server%/*}/$database?sslmode=disable" "$@" \
+      PATH="$path" TMPDIR="$step_tmp" GOTOOLCHAIN=local LEGION_E2E_CASE_RECEIPTS="$receipts" "$@" \
       bash "$script" </dev/null 2>&1 | tee -a "$logged"
     statuses=("${PIPESTATUS[@]}")
     set -e
@@ -466,13 +480,23 @@ daemon_go_step_record() {
 }
 
 daemon_go_main() {
-  local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir packages status port nats_pid='' server postgresql
-  local -a race=() database=() go_flags=() go_test=() setup_failed_steps=() comparison_env=()
+  local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir product go_tags packages status port nats_pid='' server postgresql
+  local database_kind database_from
+  local -a race=() go_flags=() go_test=() setup_failed_steps=() comparison_env=()
   local fixtures_dir=$scratch/fixtures comparison_notice=''
   # shellcheck disable=SC1091
-  source "$(dirname "$0")/report-port.sh"
+  source "$(dirname "${BASH_SOURCE[0]}")/report-port.sh"
   # shellcheck disable=SC1091
-  source "$(dirname "$0")/pinned-toolchain.sh"
+  source "$(dirname "${BASH_SOURCE[0]}")/pinned-toolchain.sh"
+  local unrecorded
+  unrecorded=$(jq -r '[.steps | to_entries[] | select(.value.script == null) | .key as $index | .value |
+    select(((.product | IN("envoy", "daemon", "ordinary")) and (.go_tags | type) == "array" and
+      all(.packages[] as $package | .package_metadata[$package]; (.dir | type) == "string" and (.import_path | type) == "string")) | not) |
+    $index + 1] | join(", ")' "$config") || return 3
+  if [ -n "$unrecorded" ]; then
+    echo "Go steps that lack a product, go_tags or a package's package_metadata: $unrecorded" >&2
+    return 3
+  fi
   if ! mkdir -p "$out/artifacts" "$scratch/bin" "$scratch/nats" "$fixtures_dir"; then
     daemon_go_setup_error "$fixtures_dir" "The Job could not create its setup directories."
     return 3
@@ -519,7 +543,7 @@ daemon_go_main() {
   if [ "$nats" = true ]; then
     package_parallel=(-p 1)
     daemon_go_nats_server "$scratch/bin" "$config" || return 3
-    if jq -e 'any(.steps[]; .dir == "packages/daemon")' "$config" >/dev/null; then
+    if jq -e 'any(.steps[]; .product == "daemon")' "$config" >/dev/null; then
       daemon_helper="$scratch/bin/natsimage"
       install -m 0755 "$(dirname "$0")/daemon-go-nats-image.py" "$daemon_helper" || return 3
       export JOB_NATS_SERVER="$scratch/bin/nats-server"
@@ -539,7 +563,7 @@ daemon_go_main() {
     export LEGION_TEST_NATS_URL="nats://127.0.0.1:$client_port"
     export LEGION_TEST_NATS_MONITOR_URL="http://127.0.0.1:$port"
     if [ -f packages/envoy/internal/testnats/cmd/natsimage/process.go ] &&
-      jq -e 'any(.steps[]; .dir != null and .dir != "packages/daemon")' "$config" >/dev/null; then
+      jq -e 'any(.steps[]; .product == "envoy")' "$config" >/dev/null; then
       local release
       release=$("$scratch/bin/nats-server" --version)
       release=${release##* v}
@@ -597,16 +621,17 @@ daemon_go_main() {
       step_status=$status
     else
       dir=$(jq -r '.dir' <<<"$step")
+      product=$(jq -r '.product' <<<"$step")
       runfiles=()
-      if [ "$dir" = packages/daemon ] && [ -n "$daemon_helper" ]; then
+      if [ "$product" = daemon ] && [ -n "$daemon_helper" ]; then
         runfiles=("RUNFILES_DIR=${daemon_helper%/*}" "LEGION_TEST_NATS_IMAGE_HELPER=${daemon_helper##*/}")
-      elif [ "$dir" = packages/daemon ] && [ "$nats" = false ]; then
+      elif [ "$product" = daemon ] && [ "$nats" = false ]; then
         runfiles=(LEGION_TEST_IMAGE_HELPER_ABSENT=not-run)
-      elif [ "$dir" != packages/daemon ] && [ -n "$go_helper" ]; then
+      elif [ "$product" = envoy ] && [ -n "$go_helper" ]; then
         runfiles=("LEGION_TEST_NATS_IMAGE_HELPER=$go_helper")
       fi
       mapfile -t packages < <(jq -r '.packages[]' <<<"$step")
-      local module names pattern pg_names pg_pattern listing inventory import_path='' count_skips=true check_mode=named
+      local package_paths envoy_packages names pattern pg_names pg_pattern listing inventory import_path='' recorded count_skips=true check_mode=named
       local setup_error=$scratch/step-setup.stderr
       local selection runnable_names skip_pattern
       local -a group_packages=()
@@ -621,16 +646,19 @@ daemon_go_main() {
         daemon_go_record_setup_error "the Job could not supply the required fixtures." "$setup_error" || return 3
         continue
       fi
-      module=$(go -C "$dir" mod edit -json | jq -er '.Module.Path')
-      go_test=(go -C "$dir" test)
+      go_tags=$(jq -r '.go_tags | join(",")' <<<"$step") || return 3
+      go_test=(go -C "$dir" test ${go_tags:+"-tags=$go_tags"})
       : >"$logged"
       names=$(jq -c '.tests' <<<"$step")
-      daemon_go_database_env "$(jq -r '.database // "postgres"' <<<"$step")" "$bun_dsn" database || return 3
+      package_paths=$(jq -c '[.package_metadata | to_entries[] | {key: .value.import_path, value: .key}] | from_entries' <<<"$step") ||
+        return 3
+      database_kind=$(jq -r '.database // "postgres"' <<<"$step")
+      database_from=$(daemon_go_database_from "$database_kind") || return 3
       whole=$(jq -r '.whole_package // false' <<<"$step")
       step_status=0
       if [ "$whole" = true ]; then
-        if ! listing=$("${step_env[@]}" \
-          "${database[@]}" "${runfiles[@]}" "${go_test[@]}" -json -list . "${go_flags[@]}" "${packages[@]}" 2>>"$errors"); then
+        if ! listing=$(daemon_go_on_database "$database_kind" "$bun_dsn" "${step_env[@]}" \
+          ${database_from:+"$database_from"} "${runfiles[@]}" "${go_test[@]}" -json -list . "${go_flags[@]}" "${packages[@]}" 2>>"$errors"); then
           printf 'step %s: Go could not list %s tests\n%s\n' "$n" "${packages[0]}" "$listing" >&2
           cat "$errors" >&2
           return 3
@@ -650,6 +678,11 @@ daemon_go_main() {
           return 3
         fi
         import_path=$(jq -r '.package' <<<"$inventory")
+        recorded=$(jq -r '.package_metadata[.packages[0]].import_path' <<<"$step")
+        if [ "$import_path" != "$recorded" ]; then
+          echo "step $n: Go lists ${packages[0]} as $import_path, but the client recorded $recorded" >&2
+          return 3
+        fi
         names=$(jq -c '.names' <<<"$inventory")
       fi
       local route=$fixtures_dir/$n.routes
@@ -667,8 +700,8 @@ daemon_go_main() {
           local -a skip=()
           skip_pattern=$(jq -r --slurpfile ci_only <(printf '%s' "$ci_only") '. + ($ci_only[0] | keys) | join("|")' <<<"$pg_names")
           [ -z "$skip_pattern" ] || skip=(-skip "^($skip_pattern)\$")
-          daemon_go_run_tests "$logged" "$errors" "${step_env[@]}" \
-            "${database[@]}" "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" "${skip[@]}" "${packages[@]}" || return 3
+          daemon_go_on_database "$database_kind" "$bun_dsn" daemon_go_run_tests "$logged" "$errors" "${step_env[@]}" \
+            ${database_from:+"$database_from"} "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" "${skip[@]}" "${packages[@]}" || return 3
           step_status=$status
         fi
         if [ -n "$pg_pattern" ]; then
@@ -683,23 +716,25 @@ daemon_go_main() {
           [ -n "$invocation" ] || continue
           pattern=$(jq -r '.tests | join("|")' <<<"$invocation")
           mapfile -t group_packages < <(jq -r '.packages[]' <<<"$invocation")
-          daemon_go_database_env "$(jq -r '.database' <<<"$invocation")" "$bun_dsn" database || return 3
-          daemon_go_run_tests "$logged" "$errors" "${step_env[@]}" \
-            "${database[@]}" "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" -run "^($pattern)\$" "${group_packages[@]}" || return 3
+          database_kind=$(jq -r '.database' <<<"$invocation")
+          database_from=$(daemon_go_database_from "$database_kind") || return 3
+          daemon_go_on_database "$database_kind" "$bun_dsn" daemon_go_run_tests "$logged" "$errors" "${step_env[@]}" \
+            ${database_from:+"$database_from"} "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" -run "^($pattern)\$" "${group_packages[@]}" || return 3
           [ "$status" -eq 0 ] || step_status=$status
         done <<<"$invocations"
       fi
-      if [[ $dir == packages/envoy &&
-        ( -e packages/envoy/scripts/database-skips.sh || -L packages/envoy/scripts/database-skips.sh ) ]]; then
+      if [ "$product" = envoy ] && [[ -e packages/envoy/scripts/database-skips.sh || -L packages/envoy/scripts/database-skips.sh ]]; then
         count_skips=false
         if [ "$whole" = true ]; then check_mode=whole; fi
-        check=$(env "${comparison_env[@]}" python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-envoy.py" "$logged" "$module" "$check_mode" \
+        envoy_packages=$(jq -c '[.package_metadata[] | {key: .import_path, value: .dir}] | from_entries' <<<"$step") ||
+          return 3
+        check=$(env "${comparison_env[@]}" python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-envoy.py" "$logged" "$envoy_packages" "$check_mode" \
           <<<"$runnable_names" 2>>"$errors") || { cat "$errors" >&2; return 3; }
       fi
     fi
     daemon_go_publish_logs || return 3
     if [ -z "$step_script" ]; then
-      daemon_go_results "$logged" "$names" "$module" "$import_path" "$count_skips" "$ci_only" > "$out/step-$n.verdict" || return 3
+      daemon_go_results "$logged" "$names" "$import_path" "$count_skips" "$ci_only" "$package_paths" > "$out/step-$n.verdict" || return 3
       ran=$(jq -c --slurpfile names <(printf '%s' "$names") '.tests = $names[0]' <<<"$step")
     fi
     daemon_go_step_record "$n" "$step_status" "$check" "$ran" "$ci_only" "$out" "$scratch" || return 3

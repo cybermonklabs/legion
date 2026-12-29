@@ -15,13 +15,16 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -306,6 +309,15 @@ func TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello(t *testing.T) {
 	var record built
 	o := fakeRuntime(&bootReconcileHeld{Runtime: fake.NewRuntime(), hello: hello}, &record)
 	o.workflowTokens = &workflowTokenRecorder{}
+	streamBuilt := make(chan string, 1)
+	build := o.runtime
+	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
+		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository,
+		held func() bool) (runtime.Runtime, error) {
+		rt, err := build(ctx, listener, address, apps, roleApps, repository, st, cached, held)
+		streamBuilt <- address
+		return rt, err
+	}
 	type acked struct {
 		conn    net.Conn
 		applied int
@@ -322,13 +334,10 @@ func TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello(t *testing.T) {
 	}()
 	go func() {
 		var address string
-		for ; address == ""; time.Sleep(5 * time.Millisecond) {
-			if time.Now().After(answerBy) {
-				return
-			}
-			record.mu.Lock()
-			address = record.address
-			record.mu.Unlock()
+		select {
+		case address = <-streamBuilt:
+		case <-time.After(time.Until(answerBy)):
+			return
 		}
 		for _, bootToken := range bootTokens {
 			go func() {

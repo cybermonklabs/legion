@@ -487,11 +487,27 @@ func otherThan(values []string, value string) string {
 
 func (s *shapeSeed) requireAbsent(why string, routes [][2]string) {
 	s.t.Helper()
+	declared := declaredAbsentPointers(s.t)
 	for _, route := range routes {
-		if !asof.Absent(route[0], route[1]) {
-			s.t.Errorf("%s, so %s leaves out %s at a cut; AbsentFields holds no such field for that route", why, route[0], route[1])
+		if !slices.Contains(declared[route[0]], route[1]) {
+			s.t.Errorf("%s, so %s leaves out %s at a cut; %s holds no such field for that route", why, route[0], route[1], absentFieldsFixture)
 		}
 	}
+}
+
+const absentFieldsFixture = "testdata/absent-fields.json"
+
+func declaredAbsentPointers(t *testing.T) map[string][]string {
+	t.Helper()
+	encoded, err := os.ReadFile(absentFieldsFixture)
+	if err != nil {
+		t.Fatalf("read %s: %v", absentFieldsFixture, err)
+	}
+	var pointers map[string][]string
+	if err := json.Unmarshal(encoded, &pointers); err != nil {
+		t.Fatalf("decode %s: %v", absentFieldsFixture, err)
+	}
+	return pointers
 }
 
 func (s *shapeSeed) ownerIssue() string {

@@ -40,10 +40,13 @@ func workflowFeed(t *testing.T, c *consumer) (*WorkflowSignals, func()) {
 		defer close(done)
 		hub.Run(ctx)
 	}()
-	stop := sync.OnceFunc(func() {
-		cancel()
-		testwait.Receive(t, "the workflow feed's hub to stop", done)
-	})
+	var stopOnce sync.Once
+	stop := func() {
+		stopOnce.Do(func() {
+			cancel()
+			testwait.Receive(t, "the workflow feed's hub to stop", done)
+		})
+	}
 	t.Cleanup(stop)
 	testwait.Receive(t, "the LISTEN of the workflow feed", connected)
 	return feed, stop

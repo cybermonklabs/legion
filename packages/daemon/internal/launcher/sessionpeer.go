@@ -70,7 +70,7 @@ type sessionPeer struct {
 }
 
 func newSessionPeer(m *manager, command shimwire.LauncherStart, env []string) (*sessionPeer, error) {
-	p := &sessionPeer{m: m, generation: command.Generation, launcher: os.Getpid(), proc: cmp.Or(m.cfg.peerProc, peerProc)}
+	p := &sessionPeer{m: m, generation: command.Generation, launcher: cmp.Or(m.cfg.selfPID, os.Getpid()), proc: cmp.Or(m.cfg.peerProc, peerProc)}
 	agent, err := resolveAgentExecutable(command, env)
 	if err != nil {
 		return nil, err

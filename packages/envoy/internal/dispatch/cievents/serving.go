@@ -14,10 +14,15 @@ import (
 
 const ServingChannel = "dispatch_ci_serving"
 
+// ServingSelect ends a statement that reads the operator's selection (Serving) as its last value:
+// `select ` + ServingSelect reads it alone, and a statement that reads other values in the same
+// round trip names them first.
+const ServingSelect = `serving from ci_lane_serving`
+
 // Serving reads the operator's selection for the current activation, not the intake's readiness.
 func Serving(ctx context.Context, q store.Queryer) (bool, error) {
 	var serving bool
-	err := q.QueryRow(ctx, `select serving from ci_lane_serving`).Scan(&serving)
+	err := q.QueryRow(ctx, `select `+ServingSelect).Scan(&serving)
 	return serving, err
 }
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -42,6 +43,7 @@ type legionHandoffTarget struct {
 	confirmMiss func() bool
 	read        *legionEntryRead
 	hold        *privateHold
+	unseen      error
 }
 
 var errLegionEntryUnread = errors.New("the listener could not read the target's Legion agent registry entry, which says whose agent it is")
@@ -53,6 +55,7 @@ type legionHandoff struct {
 	agents   *legionAgentRegistry
 	logger   *logging.Logger
 	clock    clock.Clock
+	retain   func(ctx context.Context, subject string, data []byte, msgID string) (bus.StoredAck, error)
 }
 
 func (h *legionHandoff) clk() clock.Clock {
@@ -80,11 +83,6 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	agent, answers, err := h.answeringAgent(ctx, target)
 	if held && agent == nil && err != nil {
 		return nil, fmt.Errorf("%w: %w", errLegionEntryUnread, err)
-	}
-	if agent != nil {
-		if refusal := target.hold.agentRefusal(*agent); refusal != nil {
-			return nil, refusal
-		}
 	}
 	if !handsOff {
 		return nil, nil
@@ -130,11 +128,15 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	}
 	subject := listenerwire.LegionHandoffSubject(agent.LegionProject, agent.SessionID)
 	msgID := "legion.handoff." + bus.MsgIDKey(handoff.Envelope).String() + ":" + subject
+	retain := h.retain
+	if retain == nil {
+		retain = h.client.PublishRetained
+	}
 	ack, err := publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) {
-		return h.client.PublishRetained(ctx, subject, data, msgID)
+		return retain(ctx, subject, data, msgID)
 	})
 	if err != nil {
-		return nil, fmt.Errorf("publish legion hand-off to %s: %w", subject, err)
+		return nil, &handoffFailed{session: agent.SessionID, err: fmt.Errorf("publish legion hand-off to %s: %w", subject, err)}
 	}
 	handoff.subject, handoff.ack = subject, ack
 	h.logger.Info("listener handed a message to its legion daemon",
@@ -142,6 +144,15 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 		slog.Bool("duplicate", handoff.ack.Duplicate))
 	return &handoff, nil
 }
+
+type handoffFailed struct {
+	session string
+	err     error
+}
+
+func (e *handoffFailed) Error() string { return e.err.Error() }
+
+func (e *handoffFailed) Unwrap() error { return e.err }
 
 func (h *legionHandoff) mayHandOff(target legionHandoffTarget) bool {
 	return h != nil && !target.optedOut && target.envelope.Source != "envoy" &&
@@ -168,7 +179,7 @@ func (h *legionHandoff) handOffForRequest(ctx context.Context, target legionHand
 	}
 	record.charge.published(handed.ack, nil)
 	if duplicate, err = answerHandedOff(ctx, h.client, record, sender, handed, item); err != nil {
-		return nil, false, err
+		return nil, false, &handoffFailed{session: handed.TargetSession, err: err}
 	}
 	return handed, duplicate, nil
 }
@@ -183,7 +194,7 @@ func handedOffSendResponse(item contracts.Envelope, expectsReply json.RawMessage
 	}
 }
 
-func answerHandedOff(ctx context.Context, reader storedReader, record *requestRecord, sender requestSender, handed *legionHandedOff, item *contracts.Envelope) (duplicate bool, err error) {
+func answerHandedOff(ctx context.Context, reader copyReader, record *requestRecord, sender requestSender, handed *legionHandedOff, item *contracts.Envelope) (duplicate bool, err error) {
 	if !handed.ack.Duplicate {
 		*item = handed.Envelope
 		return false, nil
@@ -199,10 +210,10 @@ func answerHandedOff(ctx context.Context, reader storedReader, record *requestRe
 	return record.answerStored(item, held, sender), nil
 }
 
-type handoffCopies struct{ storedReader }
+type handoffCopies struct{ copyReader }
 
 func (r handoffCopies) NextStoredMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
-	stored, err := r.storedReader.NextStoredMessage(ctx, subject, seq)
+	stored, err := r.copyReader.NextStoredMessage(ctx, subject, seq)
 	if err != nil {
 		return stored, err
 	}
@@ -247,10 +258,20 @@ func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoff
 	}
 	ctx, cancel := clock.WithShownTimeout(h.clk(), ctx, legionRegistryReadBound())
 	defer cancel()
-	agent, err := agents.Get(ctx, target.session)
-	read := entryRead(agent, err)
+	agent, err := agents.Entry(ctx, target.session)
+	if err == nil || errors.Is(err, legionagents.ErrMalformedRecord) {
+		if unseen := cmp.Or(target.unseen, target.hold.agentRefusal(agent)); unseen != nil {
+			if errors.Is(unseen, errHidden) {
+				warnMalformedEntryHidden(h.logger, target.session, err)
+			}
+			if target.read != nil {
+				*target.read = legionEntryRead{made: true, unseen: unseen}
+			}
+			return nil, false, nil
+		}
+	}
 	if target.read != nil {
-		*target.read = read
+		*target.read = entryRead(agent, err)
 	}
 	if errors.Is(err, legionagents.ErrNotFound) || errors.Is(err, legionagents.ErrInvalid) {
 		return nil, false, nil
@@ -259,24 +280,21 @@ func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoff
 		return nil, false, err
 	}
 	answers, err = legionProjectAnswers(ctx, agents, agent.LegionProject)
-	return read.entry, answers, err
+	return &agent, answers, err
 }
 
-func (h *legionHandoff) handsOffSession(ctx context.Context, sessionID string, state session.State, hold *privateHold) bool {
-	target := legionHandoffTarget{session: sessionID, hold: hold}
-	if notGone(state) || !h.mayHandOff(target) {
-		return false
+func (h *legionHandoff) handsOffSession(ctx context.Context, sessionID string, sought soughtSession, hold *privateHold) (read legionEntryRead, handsOff bool) {
+	target := legionHandoffTarget{session: sessionID, hold: hold, unseen: sought.unseen, read: &read}
+	if notGone(sought.state) || !h.mayHandOff(target) {
+		return read, false
 	}
-	agent, answers, err := h.answeringAgent(ctx, target)
-	if agent != nil && target.hold.agentRefusal(*agent) != nil {
-		return false
-	}
+	_, answers, err := h.answeringAgent(ctx, target)
 	if err != nil {
 		h.logger.Warn("listener could not read the legion agent registry for a session lookup's handoff; answering it false",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
-		return false
+		return read, false
 	}
-	return answers
+	return read, answers
 }
 
 func (h *legionHandoff) roleAnswers(ctx context.Context, role string) bool {

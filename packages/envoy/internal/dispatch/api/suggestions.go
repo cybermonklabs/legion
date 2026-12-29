@@ -555,29 +555,19 @@ func (s *server) relatedMeaningSearch(
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
-	filled := false
-	if project != "" {
-		if filled, err = s.embeddingProjectKeysFilled(ctx, tx); err != nil {
-			return displaymodel.SearchResponse{}, err
-		}
-	}
-	return s.relatedSearch(ctx, tx, relatedMeaningStatementFor(project, filled), project, viewer, picked, excluded, trees,
+	return s.relatedSearch(ctx, tx, relatedMeaningStatementFor(project), project, viewer, picked, excluded, trees,
 		embed.Literal(vector), searchMeaningFloor, s.deps.Embedder.Identity())
 }
 
-func relatedMeaningStatementFor(project string, filled bool) relatedStatement {
-	switch {
-	case project == "":
+func relatedMeaningStatementFor(project string) relatedStatement {
+	if project == "" {
 		return relatedMeaningStatement
-	case filled:
-		return relatedMeaningScopedStatement
-	default:
-		return relatedMeaningJoinedStatement
 	}
+	return relatedMeaningScopedStatement
 }
 
 func (s *server) relatedSearch(
-	ctx context.Context, q queryer, statement relatedStatement, project string, viewer model.Viewer, picked relatedTerms,
+	ctx context.Context, tx pgx.Tx, statement relatedStatement, project string, viewer model.Viewer, picked relatedTerms,
 	excluded []string, trees bool, meaning ...any,
 ) (displaymodel.SearchResponse, error) {
 	if err := requireSearchViewer(viewer); err != nil {
@@ -601,12 +591,14 @@ func (s *server) relatedSearch(
 	}
 	args = append(args, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer))
 	args = appendSearchOrigins(ctx, args, false)
-	rows, err := q.Query(ctx, query, args...)
+	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
 	defer rows.Close()
-	return scanSearchRows(rows, relatedSearchQuery(picked.Terms), suggestionSearchDepth, 0, trees)
+	parameters := searchParameters{text: relatedSearchQuery(picked.Terms), limit: suggestionSearchDepth, trees: trees}
+	return s.scanVisibleSearchRows(ctx, tx, rows, parameters, s.relatedAllowance(),
+		searchSnippetQuery{term: snippetTerm, tsquery: &picked.TSQuery})
 }
 
 func relatedSearchQuery(terms []relatedTerm) string {

@@ -790,12 +790,10 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 	takeTask := func() {
 		t.Helper()
 		machine, _ := sup.Machine(token)
-		for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-			if p := machine.Claim().Pending; p != nil && !p.DeliveredAt.IsZero() && p.ConfirmedAt.IsZero() {
-				if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token, DeliveryID: p.ID}); err != nil {
-					t.Fatalf("start the turn: %v", err)
-				}
-				return
+		testwait.Returns(t, "the worker's sends", machine.Wait)
+		if p := machine.Claim().Pending; p != nil && !p.DeliveredAt.IsZero() && p.ConfirmedAt.IsZero() {
+			if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token, DeliveryID: p.ID}); err != nil {
+				t.Fatalf("start the turn: %v", err)
 			}
 		}
 	}
@@ -997,10 +995,13 @@ func TestABacklogMoveCutsTheTurnOfEachWorkerItStops(t *testing.T) {
 		name      string
 		status    string
 		movesRoot bool
+		person    bool
 	}{
 		{name: "the root moves to backlog", status: "backlog", movesRoot: true},
 		{name: "the child moves to backlog", status: "backlog"},
 		{name: "the child moves to icebox", status: "icebox"},
+		{name: "a person stops the root", status: "backlog", movesRoot: true, person: true},
+		{name: "a person stops the child", status: "backlog", person: true},
 	} {
 		movesRoot := tc.movesRoot
 		t.Run(tc.name, func(t *testing.T) {
@@ -1058,6 +1059,9 @@ func TestABacklogMoveCutsTheTurnOfEachWorkerItStops(t *testing.T) {
 			if !movesRoot {
 				moved = intake.DispatchIssue{Key: child.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: tc.status, Title: child.Title, Parent: parent, Rank: "U"}
 			}
+			if tc.person {
+				moved.PersonActor, moved.StatusChanged = "smoke", true
+			}
 			engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: outboxTreeStore(t, pool, root.Key), project: "legion", log: quietLogger(), now: time.Now,
 				dispatch: &outboxDispatch{issue: dispatch.Issue{Key: moved.Key, Status: tc.status}}, notices: &outboxPublisher{}, handlers: []intake.Handler{engine}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
@@ -1082,14 +1086,19 @@ func TestABacklogMoveCutsTheTurnOfEachWorkerItStops(t *testing.T) {
 					t.Fatalf("%s after the backlog's end is %s on %q with process %+v and ended work %+v, want queued at once with its session kept, no process and its turn cut",
 						token, got.State, got.Session, got.Locator, got.EndedWork)
 				}
-				stops := 0
+				stops, releases := 0, 0
 				for _, call := range rt.CallsOf("Stop") {
 					if call.Locator.Claim == token {
 						stops++
 					}
 				}
-				if stops != 1 {
-					t.Fatalf("%s's process was stopped %d times, want once", token, stops)
+				for _, call := range rt.CallsOf("Release") {
+					if call.Released.Claim == token {
+						releases++
+					}
+				}
+				if stops != 0 || releases != 1 {
+					t.Fatalf("%s's runtime calls: Stop=%d Release=%d, want Stop=0 Release=1", token, stops, releases)
 				}
 			}
 		})
@@ -1236,6 +1245,7 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 			}
 			row := mustOutboxRow(t, issue.Key, replacing, time.Now())
 			row.ID = 93
+			wantPrompt := replacing.Task + stepGuidanceAfterMarker(t, claim.RoleImplementer, phase.Implementing, 6)
 			conn := fake.NewConn()
 			ready := func() {
 				t.Helper()
@@ -1254,7 +1264,7 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 				}
 				prompts := conn.Prompts()
 				if len(prompts) != 1 || prompts[0].DeliveryID != "outbox:93" ||
-					!strings.HasSuffix(prompts[0].Message, replacing.Task) || strings.Contains(prompts[0].Message, "Task: t-pr-b.") {
+					!strings.HasSuffix(prompts[0].Message, wantPrompt) || strings.Contains(prompts[0].Message, "Task: t-pr-b.") {
 					t.Fatalf("the %s claim was sent %+v, want only t-mechanism's start outbox:93 and nothing of t-pr-b's", state, prompts)
 				}
 				stored, found, err := sup.deps.Store.ReadClaim(ctx, token)

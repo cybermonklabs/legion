@@ -42,7 +42,7 @@ spec:
         app.kubernetes.io/part-of: dispatch-loadtest
         dispatch-loadtest/run: __RUN_ID__
         dispatch-loadtest/role: postgres
-        theorem.dev/omp-session: __OMP_SESSION__
+        loadtest-billing-label: __OMP_SESSION__
       annotations:
         cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
         dispatch-loadtest/tier: __PG_TIER__

@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -70,10 +69,8 @@ func (r claudeArgvRecorder) run(t *testing.T, argv []string, credential *syscall
 	if credential != nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: credential}
 	}
-	var stdout, stderr testlog.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
-	run := claudeArgvRun{startRun: startRun{stdout: stdout.String(), stderr: stderr.String()}}
+	stdout, stderr, err := runCapturedStreams(t, cmd)
+	run := claudeArgvRun{startRun: startRun{stdout: stdout, stderr: stderr}}
 	var exit *exec.ExitError
 	switch {
 	case err == nil:
