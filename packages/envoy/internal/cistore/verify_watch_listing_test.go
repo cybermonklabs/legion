@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -68,6 +70,59 @@ func TestAListingForgetsARequestOlderThanTheBucketsMaxAge(t *testing.T) {
 	now = stored.Add(maxAge + time.Minute)
 	if listed := list(); len(listed) != 0 {
 		t.Fatalf("a listing past the bucket's MaxAge %v since the request was written answered %+v, want it forgotten", maxAge, listed)
+	}
+}
+
+func TestAVerifyWatchRepairSurvivesItsListingDeadline(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	st := writeVerifyRequest(t, openVerifyingStore(t, conn, verifyFake()), strings.Repeat("e", 40))
+	proxy := testnats.StartProxy(t, testnats.URL(t))
+	relayed := reconnectingConn(t, proxy.URL())
+	fake := clocktest.New(time.Now())
+	writer := dispatchWriter(t, relayed, WithWriterClock(fake))
+	writer.requests.now = fake.Now
+	want, err := writer.VerifyRequests(testwait.Context(t))
+	if err != nil || len(want) != 1 || want[0].Head.SHA != st.SHA {
+		t.Fatalf("the listing before the reconnect answered %+v (%v), want the one request", want, err)
+	}
+	if err := relayed.ForceReconnect(); err != nil {
+		t.Fatalf("drop the connection: %v", err)
+	}
+	testwait.Eventually(t, "the writer's reconnect", func() bool { return relayed.Stats().Reconnects > 0 && relayed.IsConnected() })
+
+	creates := testnats.FollowConsumerCreates(t, conn, "KV_"+bus.CIStateBucket)
+	creation := proxy.Withhold("", verifyRequestKeys)
+	t.Cleanup(creation.Release)
+	list := func() <-chan listAnswer {
+		answered := make(chan listAnswer, 1)
+		go func() {
+			listed, err := writer.VerifyRequests(testwait.Context(t))
+			answered <- listAnswer{listed: listed, err: err}
+		}()
+		return answered
+	}
+	first := list()
+	testwait.Receive(t, "the repair's consumer creation", creation.Held())
+	fake.Advance(RecordWait)
+	if got := testwait.Receive(t, "the listing to finish at its own four-second deadline", first); !errors.Is(got.err, context.DeadlineExceeded) {
+		t.Fatalf("the listing over a held repair answered %+v (%v), want its deadline", got.listed, got.err)
+	}
+	second := list()
+	creation.Release()
+	got := testwait.Receive(t, "a later caller to share the repair that outlived the first caller", second)
+	if got.err != nil || !slices.Equal(got.listed, want) {
+		t.Fatalf("the later caller answered %+v (%v), want the repaired listing %+v without restarting its setup", got.listed, got.err, want)
+	}
+	var made int
+	for _, create := range creates.Take(t) {
+		if create.DeliverPolicy == "last_per_subject" && create.FilterSubject == "$KV."+bus.CIStateBucket+"."+verifyRequestKeys {
+			made++
+		}
+	}
+	if made != 1 {
+		t.Fatalf("recovery across two callers made %d new verify watches, want one shared repair", made)
 	}
 }
 

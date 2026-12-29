@@ -19,7 +19,8 @@ import (
 // VerifyWatch is a process's one watch of the verify requests, shared by every writer it binds, and
 // the owner of its ReadWatch. A listing after a reconnect makes the watch again, once however many
 // reconnects came before it: a NATS crash that loses acknowledged writes drops the connection and
-// gives their revisions out again, and a watch that has passed them does not deliver them.
+// gives their revisions out again, and a watch that has passed them does not deliver them. That
+// repair is one for all callers, independently of their listing deadlines, and End cancels it.
 type VerifyWatch struct {
 	logger *logging.Logger
 	reads  *ReadWatch
@@ -28,11 +29,14 @@ type VerifyWatch struct {
 	watcher   *kvwatch.Watcher
 	life      connLife
 	ended     bool
+	done      chan struct{}
 	requests  kvwatch.Copy[verifyEntry]
 	stream    time.Time
 	maxAge    time.Duration
 	repairs   int
 	repairAt  time.Time
+	repairing *readRepair
+	repairErr error
 	now       func() time.Time
 	options   []kvwatch.Option
 	holds     map[string]verifyHold
@@ -65,6 +69,7 @@ func NewVerifyWatch(logger *logging.Logger, options ...kvwatch.Option) *VerifyWa
 	return &VerifyWatch{
 		logger:   logger,
 		reads:    NewReadWatch(logger),
+		done:     make(chan struct{}),
 		requests: newVerifyCopy(),
 		options:  slices.Clone(options),
 		holds:    map[string]verifyHold{},
@@ -100,15 +105,19 @@ func (v *VerifyWatch) list(ctx context.Context, kv bus.KeyValue) ([]contracts.CI
 	if err := v.repair(ctx, watcher, kv); err != nil {
 		return nil, err
 	}
-	if err := watcher.WaitFollowing(ctx); err != nil {
-		return nil, fmt.Errorf("%w yet: %w", errVerifyWatchDown, err)
-	}
+	waitErr := watcher.WaitFollowing(ctx)
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if !watcher.Following() || v.life.over(watcher) {
+	switch {
+	case v.ended:
+		return nil, errVerifyWatchEnded
+	case waitErr != nil:
+		return nil, fmt.Errorf("%w yet: %w", errVerifyWatchDown, waitErr)
+	case !watcher.Following() || v.life.over(watcher):
 		return nil, errVerifyWatchDown
 	}
 	v.repairs, v.repairAt = 0, time.Time{}
+	v.repairErr = nil
 	now := v.clock()
 	stream := v.stream.UnixNano()
 	requests := make([]contracts.CIVerifyRequest, 0, v.requests.Len())
@@ -183,26 +192,66 @@ func (v *VerifyWatch) clock() time.Time {
 
 func (v *VerifyWatch) repair(ctx context.Context, watcher *kvwatch.Watcher, kv bus.KeyValue) error {
 	v.mu.Lock()
-	if watcher.Err() == nil && !watcher.NeedsRead() && !v.life.over(watcher) {
+	if v.ended {
 		v.mu.Unlock()
-		return nil
+		return errVerifyWatchEnded
 	}
-	now := v.clock()
-	if now.Before(v.repairAt) {
-		at := v.repairAt
-		v.mu.Unlock()
-		return fmt.Errorf("%w; it is made again from %s", errVerifyWatchDown, at.UTC().Format(time.RFC3339))
+	repair := v.repairing
+	if repair == nil {
+		if watcher.Err() == nil && !watcher.NeedsRead() && !v.life.over(watcher) {
+			v.mu.Unlock()
+			return nil
+		}
+		now := v.clock()
+		if now.Before(v.repairAt) {
+			at := v.repairAt
+			err := v.repairErr
+			v.mu.Unlock()
+			if err != nil {
+				return fmt.Errorf("%w; it is made again from %s, since the last attempt failed: %w", errVerifyWatchDown, at.UTC().Format(time.RFC3339), err)
+			}
+			return fmt.Errorf("%w; it is made again from %s", errVerifyWatchDown, at.UTC().Format(time.RFC3339))
+		}
+		v.repairAt = now.Add(verifyRereads.Wait(v.repairs))
+		v.repairs++
+		wait := 5*max(bus.RequestTimeout, watcher.RequestWait(), kv.DefaultWait()) + kvwatch.BackoffScanIdleTimeout
+		run, cancel := context.WithTimeout(context.Background(), wait)
+		repair = &readRepair{done: make(chan struct{}), cancel: cancel}
+		v.repairing = repair
+		go func() {
+			life := lifeOf(kv.Conn())
+			err := watcher.Rewatch(run, kv.Conn())
+			if err == nil {
+				err = watcher.WaitFollowing(run)
+			}
+			cancel()
+			v.mu.Lock()
+			if err == nil {
+				v.life = life
+			}
+			repair.err = err
+			v.repairErr = err
+			v.repairing = nil
+			close(repair.done)
+			v.mu.Unlock()
+		}()
 	}
-	v.repairAt = now.Add(verifyRereads.Wait(v.repairs))
-	v.repairs++
 	v.mu.Unlock()
-	life := lifeOf(kv.Conn())
-	if err := watcher.Rewatch(ctx, kv.Conn()); err != nil {
-		return fmt.Errorf("%w, and making it again failed: %w", errVerifyWatchDown, err)
+	select {
+	case <-repair.done:
+	case <-v.done:
+	case <-ctx.Done():
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	v.life = life
+	switch {
+	case v.ended:
+		return errVerifyWatchEnded
+	case ctx.Err() != nil:
+		return fmt.Errorf("%w while it is made again: %w", errVerifyWatchDown, ctx.Err())
+	case repair.err != nil:
+		return fmt.Errorf("%w, and making it again failed: %w", errVerifyWatchDown, repair.err)
+	}
 	return nil
 }
 
@@ -243,16 +292,30 @@ func (v *VerifyWatch) drop(request contracts.CIVerifyRequest) {
 	}
 }
 
-// End ends both request watches within ctx, without either watch waiting for the other to stop.
+// End cancels the shared repair and ends both request watches within ctx, without either watch
+// waiting for the other to stop; later listings report the end.
 func (v *VerifyWatch) End(ctx context.Context) {
 	v.mu.Lock()
 	watcher := v.watcher
-	v.ended = true
+	repair := v.repairing
+	if !v.ended {
+		v.ended = true
+		close(v.done)
+	}
+	if repair != nil {
+		repair.cancel()
+	}
 	v.mu.Unlock()
 	var ended sync.WaitGroup
 	ended.Go(func() { v.reads.End(ctx) })
 	if watcher != nil {
 		watcher.End(ctx)
+	}
+	if repair != nil {
+		select {
+		case <-repair.done:
+		case <-ctx.Done():
+		}
 	}
 	ended.Wait()
 }
