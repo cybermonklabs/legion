@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -32,16 +31,6 @@ func TestARoundWaitsOnTheMergeStateOnlyWhereAnApprovalStandsOnAHeadGitHubWillNot
 		change(pr)
 		return pr
 	}
-	withRead := func(clean bool, from, base, task string) *record.PullRequest {
-		return with(record.MergeStateDraft, func(pr *record.PullRequest) {
-			pr.Base = "main"
-			pr.ForwardRead = &record.ForwardRead{
-				ForwardMergeRead: record.ForwardMergeRead{From: from, Head: head, BaseBranch: base, Number: pr.Number, Task: task},
-				Answer:           &dispatch.ForwardMergeAnswer{Read: true, From: from, To: head, ForwardMergeOnly: clean, Base: "b", ConflictMerges: []string{}},
-				Clean:            clean,
-			}
-		})
-	}
 	one := 1
 	for _, tc := range []struct {
 		name     string
@@ -54,12 +43,6 @@ func TestARoundWaitsOnTheMergeStateOnlyWhereAnApprovalStandsOnAHeadGitHubWillNot
 		{"an issue with no pull request recorded", reviewing, approved(head), nil, false},
 		{"a round no review has decided", reviewing, reviewer(nil), pullRequest(record.MergeStateDraft), false},
 		{"a round a request for changes decided", reviewing, reviewer(&record.ReviewDecision{State: "changes_requested", Head: head}), pullRequest(record.MergeStateDraft), false},
-		{"an approval without a forward read", reviewing, approved("h1"), pullRequest(record.MergeStateDraft), false},
-		{"a clean base merge carries an approval into the merge-state wait", reviewing, approved("h1"), withRead(true, "h1", "main", ""), true},
-		{"a read found author changes", reviewing, approved("h1"), withRead(false, "h1", "main", ""), false},
-		{"a clean read from a different head", reviewing, approved("h1"), withRead(true, "h0", "main", ""), false},
-		{"a clean read for a different base", reviewing, approved("h1"), withRead(true, "h1", "other", ""), false},
-		{"a clean read for a different task", reviewing, approved("h1"), withRead(true, "h1", "main", "other"), false},
 		{"an approval of a head a push is on its way from", reviewing, approved(head),
 			with(record.MergeStateDraft, func(pr *record.PullRequest) { pr.Pushes = []record.ClassifiedPush{{SHA: "h3", Before: head}} }), false},
 		{"an approval of a head GitHub reports clean", reviewing, approved(head), pullRequest(record.MergeStateClean), false},
@@ -86,10 +69,12 @@ func TestARoundWaitsOnTheMergeStateOnlyWhereAnApprovalStandsOnAHeadGitHubWillNot
 			with(record.MergeStateBlocked, func(pr *record.PullRequest) { pr.HeadChecks = record.HeadChecksRunning }), true},
 		{"an approval of a blocked head no read has given the rollup of", reviewing, approved(head),
 			with(record.MergeStateBlocked, func(pr *record.PullRequest) { pr.HeadChecks = record.HeadChecksUnread }), true},
-		{"an approval of a blocked head whose only check run is of the head before it", reviewing, approved(head),
-			with(record.MergeStateBlocked, func(pr *record.PullRequest) { pr.CheckRuns[0].Head = "h1" }), true},
-		{"an approval of a blocked head GitHub reported no check run on", reviewing, approved(head),
-			with(record.MergeStateBlocked, func(pr *record.PullRequest) { pr.CheckRuns = nil }), true},
+		{"an approval of a blocked head no settlement reached, whose read found nothing of it running", reviewing, approved(head),
+			with(record.MergeStateBlocked, func(pr *record.PullRequest) { pr.CheckRuns = nil }), false},
+		{"an approval of a blocked head no settlement reached, whose older read found nothing running", reviewing, approved(head),
+			with(record.MergeStateBlocked, func(pr *record.PullRequest) {
+				pr.CheckRuns, pr.StateReadAt = nil, time.Date(2026, 11, 24, 23, 0, 0, 0, time.UTC)
+			}), true},
 		{"an approval of a head GitHub reports behind", reviewing, approved(head), pullRequest(record.MergeStateBehind), false},
 		{"an approval of a head GitHub reports draft", reviewing, approved(head), pullRequest(record.MergeStateDraft), true},
 		{"an approval of a head GitHub has not been read for", reviewing, approved(head), pullRequest(record.MergeStateUnread), true},
@@ -136,7 +121,17 @@ func TestAMergeOutcomeTellsOnlyWhatNothingOnItsWayWillClear(t *testing.T) {
 		{"blocked with a check of the head running", base(func(pr *record.PullRequest) { pr.HeadChecks = record.HeadChecksRunning }), read, MergeWaitsQuietly},
 		{"blocked with no rollup read", base(func(pr *record.PullRequest) { pr.HeadChecks = record.HeadChecksUnread }), read, MergeWaitsQuietly},
 		{"blocked with no count read", base(func(pr *record.PullRequest) { pr.ReviewsRequested = nil }), read, MergeWaitsQuietly},
-		{"blocked with no settlement of the head", base(func(pr *record.PullRequest) { pr.CheckRuns = nil }), read, MergeWaitsQuietly},
+		{"blocked with no settlement of the head", base(func(pr *record.PullRequest) { pr.CheckRuns = nil }), read, MergeEndsRound},
+		{"blocked with no settlement of the head and no rollup read", base(func(pr *record.PullRequest) {
+			pr.CheckRuns, pr.HeadChecks = nil, record.HeadChecksUnread
+		}), read, MergeWaitsQuietly},
+		{"blocked with no settlement of the head and an older read's rollup", base(func(pr *record.PullRequest) { older(pr); pr.CheckRuns = nil }), read, MergeWaitsQuietly},
+		{"draft with no settlement of the head", base(func(pr *record.PullRequest) {
+			pr.MergeState, pr.CheckRuns = record.MergeStateDraft, nil
+		}), read, MergeWaitsTold},
+		{"draft whose only stored run is of the head before, with no rollup read", base(func(pr *record.PullRequest) {
+			pr.MergeState, pr.HeadChecks, pr.CheckRuns[0].Head = record.MergeStateDraft, record.HeadChecksUnread, "h1"
+		}), read, MergeWaitsQuietly},
 		{"blocked with an older read's evidence", base(older), read, MergeWaitsQuietly},
 		{"blocked with an older read's review request", base(func(pr *record.PullRequest) { older(pr); pr.ReviewsRequested = &one }), read, MergeWaitsQuietly},
 		{"blocked with a first null read", base(null(1, 0)), read.Add(time.Minute), MergeWaitsQuietly},

@@ -19,7 +19,7 @@ func TestOnlyAStartWithATaskCarriesAPluginFloor(t *testing.T) {
 		{name: "a start with a task and a floor", row: func(r SuperviseRequest) SuperviseRequest { r.MinPluginContract = 300; return r }, ok: true},
 		{name: "a start with a task and no floor", row: func(r SuperviseRequest) SuperviseRequest { return r }, ok: true},
 		{name: "a start with no task and a floor", row: func(r SuperviseRequest) SuperviseRequest { r.Task, r.MinPluginContract = "", 300; return r }},
-		{name: "a suspend with a floor", row: func(r SuperviseRequest) SuperviseRequest { r.Op, r.MinPluginContract = "suspend", 300; return r }},
+		{name: "a step stop with a floor", row: func(r SuperviseRequest) SuperviseRequest { r.Op, r.MinPluginContract = "step_stop", 300; return r }},
 		{name: "a negative floor", row: func(r SuperviseRequest) SuperviseRequest { r.MinPluginContract = -1; return r }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -62,7 +62,7 @@ func TestOnlyAnArchitectsStartWithATaskNamesAnOwnerStep(t *testing.T) {
 		{name: "an architect's start with a task", row: func(r SuperviseRequest) SuperviseRequest { r.OwnerStep = run; return r }, ok: true},
 		{name: "an architect's start with no task", row: func(r SuperviseRequest) SuperviseRequest { r.Task, r.OwnerStep = "", run; return r }},
 		{name: "another role's start", row: func(r SuperviseRequest) SuperviseRequest { r.Role, r.OwnerStep = claim.RoleTester, run; return r }},
-		{name: "a suspend", row: func(r SuperviseRequest) SuperviseRequest { r.Op, r.OwnerStep = "suspend", run; return r }},
+		{name: "a step stop", row: func(r SuperviseRequest) SuperviseRequest { r.Op, r.OwnerStep = "step_stop", run; return r }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

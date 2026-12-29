@@ -102,7 +102,7 @@ func testGitHubSessionStockCLI(t *testing.T, gh string) {
 		cmd := exec.CommandContext(t.Context(), gh, args...)
 		cmd.Dir = dir
 		cmd.Env = []string{"HOME=" + dir, "PATH=/usr/bin:/bin", "GH_CONFIG_DIR=" + dir, "GH_TOKEN=" + token,
-			"GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "HTTPS_PROXY=" + trap.URL, "NO_PROXY="}
+			"GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GH_TELEMETRY=false", "HTTPS_PROXY=" + trap.URL, "NO_PROXY="}
 		body, err := cmd.CombinedOutput()
 		return string(body), err
 	}

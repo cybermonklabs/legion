@@ -19,7 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/serverwait"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -80,7 +83,7 @@ func newEdgeRepositories(brokerURL string, account ciphertoken.Account, projects
 
 func newEdgeWithheldCounter(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_edge_github_withheld_total",
-		"Frames the edge listener withheld from a session, by reason: not_in_project, project_not_held, ambiguous_key, prototype_key and dispatch_project_unread acknowledged undelivered, answer_unknown acknowledged undelivered with its gap mark owed to the session's next frame")
+		"Frames the edge listener withheld from a session, by reason: not_in_project, project_not_held, ambiguous_key, prototype_key, dispatch_project_unread, another_session_form, session_list, shown_form_subject and scope_subject acknowledged undelivered, answer_unknown acknowledged undelivered with its gap mark owed to the session's next frame")
 }
 
 func (e *edgeRepositories) read(ctx context.Context, project string) ([]string, error) {
@@ -243,18 +246,14 @@ func (e *edgeRepositories) standing(projects []string) (repositories []string, c
 	return repositories, complete
 }
 
-func (e *edgeRepositories) relayVerdict(projects []string, subject string, data []byte) frameVerdict {
-	repoSubject := subject
-	if contracts.IsGithubCIKindSubject(subject) {
-		repoSubject = e.renames.CanonicalTopic(subject)
+func (e *edgeRepositories) ruleVerdict(projects []string, rule session.ExpiryAccessRule) frameVerdict {
+	switch {
+	case e == nil:
+		return frameAnswerUnknownVerdict()
+	case rule.Reason != "":
+		return frameDrops(rule.Reason)
 	}
-	owner, name, named, err := eventRepository(repoSubject, data)
-	if err != nil {
-		return frameKeyWithheld(err)
-	}
-	if !named {
-		return frameDrops(withheldNotInProject)
-	}
+	owner, name, _ := strings.Cut(rule.Repository, "/")
 	repositories, complete := e.standing(projects)
 	if repositoryNamed(repositories, owner, name) {
 		return frameVerdict{action: framePass, answered: true}
@@ -269,7 +268,7 @@ func eventRepository(subject string, data []byte) (owner, name string, named boo
 	if !frameIsJSON(data) {
 		return "", "", false, nil
 	}
-	payload, named, err := exactFramePayload(data)
+	payload, named, err := roleframe.Payload(data)
 	if err != nil || !named {
 		return "", "", false, err
 	}
@@ -278,7 +277,7 @@ func eventRepository(subject string, data []byte) (owner, name string, named boo
 	if ci {
 		repo, named, err = ciFrameRepository(payload)
 	} else {
-		repo, named, err = exactJSONString(payload, "repo")
+		repo, named, err = roleframe.JSONString(payload, "repo")
 	}
 	if err != nil || !named {
 		return "", "", false, err
@@ -298,28 +297,28 @@ func eventRepository(subject string, data []byte) (owner, name string, named boo
 }
 
 func ciFrameRepository(payload []byte) (string, bool, error) {
-	repository, found, err := exactJSONField(payload, "repository")
+	repository, found, err := roleframe.JSONField(payload, "repository")
 	if err != nil || !found {
 		return "", false, err
 	}
 	var markerRepo string
 	if err := json.Unmarshal(repository, &markerRepo); err == nil && markerRepo != "" {
-		_, marker, err := exactJSONString(payload, "body_omitted")
+		_, marker, err := roleframe.JSONString(payload, "body_omitted")
 		return markerRepo, marker, err
 	}
-	fullName, found, err := exactJSONString(repository, "full_name")
+	fullName, found, err := roleframe.JSONString(repository, "full_name")
 	if err != nil || found {
 		return fullName, found, err
 	}
-	holder, found, err := exactJSONField(repository, "owner")
+	holder, found, err := roleframe.JSONField(repository, "owner")
 	if err != nil || !found {
 		return "", false, err
 	}
-	owner, found, err := exactJSONString(holder, "login")
+	owner, found, err := roleframe.JSONString(holder, "login")
 	if err != nil || !found {
 		return "", false, err
 	}
-	name, found, err := exactJSONString(repository, "name")
+	name, found, err := roleframe.JSONString(repository, "name")
 	if err != nil || !found {
 		return "", false, err
 	}
@@ -341,8 +340,11 @@ func githubSubjectRepository(subject string) (owner, name string, ok bool) {
 	if !found {
 		return "", "", false
 	}
+	if form, mergeState := strings.CutPrefix(subject, native.GithubMergeStatePrefix); mergeState {
+		_, rest, _ = strings.Cut(form, ".")
+	}
 	tokens := strings.SplitN(rest, ".", 3)
-	if len(tokens) < 2 || !isRepositoryToken(tokens[0]) || !isRepositoryToken(tokens[1]) {
+	if len(tokens) < 2 || !isRepositoryToken(tokens[0]) || !isRepositoryToken(tokens[1]) || (tokens[0] == "_" && tokens[1] == "_") {
 		return "", "", false
 	}
 	return tokens[0], tokens[1], true

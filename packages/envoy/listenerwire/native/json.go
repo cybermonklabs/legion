@@ -7,6 +7,8 @@ import (
 	"unicode/utf8"
 )
 
+const notWrittenText = "not the one text of what it holds"
+
 func checkJSONText(raw []byte) error {
 	if !utf8.Valid(raw) {
 		return errors.New("not UTF-8")

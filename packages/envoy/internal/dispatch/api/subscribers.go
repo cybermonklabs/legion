@@ -1,15 +1,12 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/routing dispatch://INFRA-7347
 package api
 
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -18,19 +15,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type subscriber struct {
-	SessionID string   `json:"session_id"`
-	Title     string   `json:"title"`
-	Live      bool     `json:"live"`
-	State     string   `json:"state,omitempty"`
-	LastSeen  int64    `json:"last_seen"`
-	Topics    []string `json:"topics"`
-	Removable bool     `json:"removable"`
-	Via       string   `json:"via,omitempty"`
+	SessionID            string   `json:"session_id"`
+	Title                string   `json:"title"`
+	Live                 bool     `json:"live"`
+	State                string   `json:"state,omitempty"`
+	LastSeen             int64    `json:"last_seen"`
+	Topics               []string `json:"topics"`
+	Removable            bool     `json:"removable"`
+	Via                  string   `json:"via,omitempty"`
+	UnsubscribeRequested bool     `json:"unsubscribe_requested,omitempty"`
 }
 
 func issueSubscriberBase(key string) string {
@@ -51,22 +49,13 @@ func documentSubscriberBase(project, slug string) string {
 
 const subscriberSubjectSuffix = ".marker"
 
-func topicMatchesSubject(topic, subject string) bool {
-	return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.Match(form, subject) })
-}
-
-func matchingTopics(topics []string, bases ...string) []string {
-	candidates := make([]string, len(bases))
-	for index, base := range bases {
-		candidates[index] = base + subscriberSubjectSuffix
-	}
-	matched := make([]string, 0, len(topics))
-	for _, topic := range topics {
-		if slices.ContainsFunc(candidates, func(candidate string) bool { return topicMatchesSubject(topic, candidate) }) {
-			matched = append(matched, topic)
+func mergedTopics(topics, more []string) []string {
+	for _, topic := range more {
+		if !slices.Contains(topics, topic) {
+			topics = append(topics, topic)
 		}
 	}
-	return matched
+	return topics
 }
 
 func exactTopics(topics []string, bases ...string) []string {
@@ -85,7 +74,11 @@ func (s *server) listIssueSubscribers(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.writeSubscribers(w, r, issueSubscriberBases(project, key)...)
+	subscribers, ok := s.ownerSubscribers(w, r, issueOwner(key), issueSubscriberBases(project, key)...)
+	if !ok {
+		return
+	}
+	WriteJSON(w, http.StatusOK, subscribers)
 }
 
 func (s *server) listArtifactSubscribers(w http.ResponseWriter, r *http.Request) {
@@ -93,13 +86,16 @@ func (s *server) listArtifactSubscribers(w http.ResponseWriter, r *http.Request)
 	if !ok || !s.requireProjectDocument(w, r, artifact) {
 		return
 	}
-	s.writeSubscribers(w, r, documentSubscriberBase(artifact.Project, artifact.Slug))
+	subscribers, ok := s.ownerSubscribers(w, r, documentOwner(artifact.ID), documentSubscriberBase(artifact.Project, artifact.Slug))
+	if !ok {
+		return
+	}
+	WriteJSON(w, http.StatusOK, subscribers)
 }
 
 func (s *server) requireSeenIssue(w http.ResponseWriter, r *http.Request, key string) (string, bool) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return "", false
 	}
 	project, ok := s.subscriberIssueProject(w, r, key)
@@ -107,6 +103,21 @@ func (s *server) requireSeenIssue(w http.ResponseWriter, r *http.Request, key st
 		return "", false
 	}
 	return project, s.requireSeenProject(w, r, caller, project, errorf(apicode.IssueNotFound, "no issue %s", key))
+}
+
+type seenIssueKey struct{}
+
+type seenIssueRow struct{ key, project string }
+
+var errNoSeenIssue = errors.New("api: an issue's subscriber removal reached its handler with no issue its caller rule held the caller to")
+
+func (s *server) seenIssueProject(w http.ResponseWriter, r *http.Request, key string) (project string, ok bool) {
+	seen, carried := r.Context().Value(seenIssueKey{}).(seenIssueRow)
+	if !carried || seen.key != key {
+		s.writeHandlerError(w, r, errNoSeenIssue)
+		return "", false
+	}
+	return seen.project, true
 }
 
 func (s *server) subscriberIssueProject(w http.ResponseWriter, r *http.Request, key string) (string, bool) {
@@ -118,10 +129,11 @@ func (s *server) subscriberIssueProject(w http.ResponseWriter, r *http.Request, 
 	return project, true
 }
 
+type seenDocumentKey struct{}
+
 func (s *server) pathDocument(w http.ResponseWriter, r *http.Request) (model.Artifact, bool) {
-	if _, _, err := s.optionalActor(r); err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return model.Artifact{}, false
+	if artifact, carried := r.Context().Value(seenDocumentKey{}).(model.Artifact); carried && artifact.ID == r.PathValue("id") {
+		return artifact, true
 	}
 	artifact, err := s.loadArtifact(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
@@ -135,7 +147,6 @@ func (s *server) pathDocument(w http.ResponseWriter, r *http.Request) (model.Art
 	return artifact, true
 }
 
-// its refusal (refuseNoProjectDocument).
 func (s *server) requireProjectDocument(w http.ResponseWriter, r *http.Request, artifact model.Artifact) bool {
 	if err := refuseNoProjectDocument(r, artifact); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -159,12 +170,31 @@ func (s *server) requireSeenProject(w http.ResponseWriter, r *http.Request, call
 	return false
 }
 
-func (s *server) writeSubscribers(w http.ResponseWriter, r *http.Request, bases ...string) {
-	subscribers, ok := s.subscribersOf(w, r, bases...)
+func (s *server) ownerSubscribers(w http.ResponseWriter, r *http.Request, own owner, bases ...string) ([]subscriber, bool) {
+	listed, ok := s.subscribersOf(w, r, bases...)
 	if !ok {
-		return
+		return nil, false
 	}
-	WriteJSON(w, http.StatusOK, subscribers)
+	subscribers, err := s.withUnsubscribeRequests(r.Context(), own, listed)
+	if err != nil {
+		s.writeEnvoyError(w, r, err)
+		return nil, false
+	}
+	sortSubscribers(subscribers)
+	return subscribers, true
+}
+
+func sortSubscribers(subscribers []subscriber) {
+	slices.SortFunc(subscribers, func(left, right subscriber) int {
+		return cmp.Or(cmp.Compare(right.LastSeen, left.LastSeen), cmp.Compare(left.SessionID, right.SessionID))
+	})
+}
+
+func (row *subscriber) describe(session envoy.Session) {
+	row.Title = session.Title
+	row.State = session.State
+	row.Live = session.State == envoy.StateLive
+	row.LastSeen = session.LastSeen
 }
 
 func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...string) ([]subscriber, bool) {
@@ -181,11 +211,7 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 		}
 		for _, interest := range rows {
 			if previous, found := interests[interest.SessionID]; found {
-				for _, topic := range interest.Topics {
-					if !slices.Contains(previous.Topics, topic) {
-						previous.Topics = append(previous.Topics, topic)
-					}
-				}
+				previous.Topics = mergedTopics(previous.Topics, interest.Topics)
 				previous.LastSeen = max(previous.LastSeen, interest.LastSeen)
 				previous.UpdatedAt = max(previous.UpdatedAt, interest.UpdatedAt)
 				interests[interest.SessionID] = previous
@@ -194,7 +220,14 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 			}
 		}
 	}
-	sessions, err := s.deps.Envoy.Sessions(r.Context())
+	ids := make([]string, 0, len(interests))
+	for id, interest := range interests {
+		if len(interest.Topics) > 0 {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	sessions, err := s.deps.Envoy.SessionsByID(r.Context(), ids)
 	if err != nil {
 		s.writeEnvoyError(w, r, err)
 		return nil, false
@@ -204,49 +237,35 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 		registered[session.SessionID] = session
 	}
 
-	result := make([]subscriber, 0, len(interests))
-	for _, interest := range interests {
-		matched := matchingTopics(interest.Topics, bases...)
-		if len(matched) == 0 {
-			continue
-		}
-		entry := subscriber{SessionID: interest.SessionID, Topics: matched, LastSeen: interest.UpdatedAt}
+	result := make([]subscriber, 0, len(ids))
+	for _, id := range ids {
+		interest := interests[id]
+		entry := subscriber{SessionID: id, Topics: interest.Topics, LastSeen: interest.UpdatedAt}
 		if interest.LastSeen > 0 {
 			entry.LastSeen = interest.LastSeen
 		}
-		if exact := exactTopics(matched, bases...); len(exact) > 0 {
+		if exact := exactTopics(interest.Topics, bases...); len(exact) > 0 {
 			entry.Removable = true
 		} else {
-			entry.Via = matched[0]
+			entry.Via = interest.Topics[0]
 		}
-		if session, ok := registered[interest.SessionID]; ok {
-			entry.Title = session.Title
-			entry.State = session.State
-			entry.Live = session.State == envoy.StateLive
-			entry.LastSeen = session.LastSeen
+		if session, ok := registered[id]; ok {
+			entry.describe(session)
 		}
 		result = append(result, entry)
 	}
-	sort.SliceStable(result, func(left, right int) bool {
-		if result[left].LastSeen != result[right].LastSeen {
-			return result[left].LastSeen > result[right].LastSeen
-		}
-		return result[left].SessionID < result[right].SessionID
-	})
 	return result, true
 }
 
 func (s *server) removesAsPerson(w http.ResponseWriter, r *http.Request) (person, ok bool) {
-	caller, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return false, false
 	}
 	return human || caller.Credential.Holds(model.ScopePerson), true
 }
 
 func (s *server) unsubscribeIssueSession(w http.ResponseWriter, r *http.Request) {
-	r = s.withResolvedCaller(r)
 	key := r.PathValue("key")
 	person, ok := s.removesAsPerson(w, r)
 	if !ok {
@@ -254,7 +273,7 @@ func (s *server) unsubscribeIssueSession(w http.ResponseWriter, r *http.Request)
 	}
 	var project string
 	if !person {
-		project, ok = s.requireSeenIssue(w, r, key)
+		project, ok = s.seenIssueProject(w, r, key)
 		if !ok {
 			return
 		}
@@ -273,7 +292,6 @@ func (s *server) unsubscribeIssueSession(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *server) unsubscribeArtifactSession(w http.ResponseWriter, r *http.Request) {
-	r = s.withResolvedCaller(r)
 	artifact, ok := s.pathDocument(w, r)
 	if !ok {
 		return
@@ -285,44 +303,43 @@ func (s *server) unsubscribeArtifactSession(w http.ResponseWriter, r *http.Reque
 	s.unsubscribeSession(w, r, actor, documentOwner(artifact.ID), documentSubscriberBase(artifact.Project, artifact.Slug))
 }
 
-var unsubscribeOfAnotherSessionRefusal = apicode.Refusal{
-	Condition: apicode.UnsubscribeOfAnotherSession, Code: apicode.OAuthScopeRequired,
+var unsubscribeUnprovenRefusal = apicode.Refusal{
+	Condition: apicode.UnsubscribeUnproven, Code: apicode.OAuthScopeRequired,
 }
 
 func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, named *model.Actor) (model.Actor, bool) {
-	caller, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return model.Actor{}, false
 	}
 	if human {
 		return s.actingPerson(w, r)
 	}
-	sessionID := r.PathValue("session_id")
-	asTheSession, sessionErr := bearerSessionActor(r, caller, named)
+	asTheSession, sessionErr := s.bearerSessionActor(r, caller, named)
 	switch {
-	case sessionErr == nil && asTheSession.ID == sessionID:
+	case credentialProvesSession(caller) && sessionErr == nil && asTheSession.ID == r.PathValue("session_id"):
 		return asTheSession, true
 	case caller.Credential.Holds(model.ScopePerson):
-		acting, ok := s.actingPerson(w, r)
-		if !ok {
+		acting, ok := s.actingPersonOf(w, r, caller)
+		if !ok || !s.pathSessionOfThePerson(w, r, acting, r.PathValue("session_id")) {
 			return model.Actor{}, false
 		}
-		return actSessionFromBody(w, r, acting, named)
-	case sessionErr != nil:
-		s.writeHandlerError(w, r, sessionErr)
-		return model.Actor{}, false
+		return s.actSessionFromBody(w, r, acting, named)
 	default:
-		refuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(
-			"a session may remove only its own subscription; removing session %s's needs the %s scope",
-			sessionID, model.ScopePerson))
+		s.writeHandlerError(w, r, errRemoverNotAdmitted)
 		return model.Actor{}, false
 	}
 }
 
+var errRemoverNotAdmitted = errors.New("api: a subscriber removal reached its handler with neither a person nor a credential that proves the path's session, which its caller rule refuses")
+
 func (s *server) subscriptionRemoverV1(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
+	_, human, ok := s.admittedCaller(w, r)
+	if !ok {
+		return model.Actor{}, false
+	}
 	var input actorInput
-	if _, human, err := s.optionalActor(r); err == nil && !human && !s.decodeOptionalJSON(w, r, &input) {
+	if !human && !s.decodeOptionalJSON(w, r, &input) {
 		return model.Actor{}, false
 	}
 	return s.subscriptionRemover(w, r, input.Actor)
@@ -332,9 +349,11 @@ type subscriptionRemovedPayload struct {
 	SessionID      string      `json:"session_id"`
 	By             model.Actor `json:"by"`
 	Topics         []string    `json:"topics"`
-	Pending        bool        `json:"pending"`
 	RequestEventID int64       `json:"request_event_id,omitempty"`
+	Reported       bool        `json:"reported,omitempty"`
 }
+
+type unsubscribeAnswer struct{}
 
 func subscriptionOwnerColumn(own owner) (column string, value any, err error) {
 	switch {
@@ -347,134 +366,83 @@ func subscriptionOwnerColumn(own owner) (column string, value any, err error) {
 	}
 }
 
-func (s *server) pendingSubscriptionRemoval(
-	ctx context.Context,
-	q queryer,
-	own owner,
-	sessionID string,
-	topics []string,
-) (*int64, error) {
-	column, value, err := subscriptionOwnerColumn(own)
-	if err != nil {
-		return nil, err
+func (s *server) listedTopics(ctx context.Context, sessionID string, bases ...string) ([]string, error) {
+	if s.deps.Envoy == nil {
+		return nil, errorf(apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 	}
-	predicate := "e." + column + " = $1"
-	arguments := []any{value, sessionID}
-	if topics != nil {
-		encoded, err := encodeJSON(topics)
+	var matched []string
+	for _, base := range bases {
+		interest, err := s.deps.Envoy.Interest(ctx, sessionID, base+subscriberSubjectSuffix)
+		if errors.Is(err, envoy.ErrNotFound) {
+			return nil, errorf(apicode.SubscriberNotFound, "session is not subscribed")
+		}
 		if err != nil {
 			return nil, err
 		}
-		predicate += " and e.payload -> 'topics' = $3::jsonb"
-		arguments = append(arguments, string(encoded))
+		matched = mergedTopics(matched, interest.Topics)
 	}
-	var requestID int64
-	err = q.QueryRow(ctx, `
-		select e.id
-		from events e
-		where `+predicate+`
-		  and e.type = 'subscription.remove_requested'
-		  and e.payload ->> 'session_id' = $2
-		  and coalesce(e.payload ->> 'pending', 'false') = 'true'
-		  and not exists (
-			select 1
-			from events completed
-			where completed.type = 'subscription.removed'
-			  and (completed.payload ->> 'request_event_id')::bigint = e.id
-		  )
-		order by e.id desc
-		limit 1
-	`, arguments...).Scan(&requestID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
+	if len(matched) == 0 {
+		return nil, errorf(apicode.SubscriberNotFound, "session is not subscribed")
 	}
-	if err != nil {
-		return nil, err
+	slices.Sort(matched)
+	exact := exactTopics(matched, bases...)
+	if len(exact) == 0 {
+		return nil, errorf(apicode.NotRemovable,
+			"session is subscribed only via a broader topic (%s); removing it would affect every other issue and document", matched[0])
 	}
-	return &requestID, nil
+	return exact, nil
 }
 
-func (s *server) completeSubscriptionRemoval(
-	ctx context.Context,
-	own owner,
-	sessionID string,
-	requestID int64,
-	actor model.Actor,
-) (*model.Event, error) {
+func namesNoTopicToRemove(err error) bool {
+	refused, ok := errors.AsType[*apiError](err)
+	return ok && (refused.code == apicode.SubscriberNotFound || refused.code == apicode.NotRemovable)
+}
+
+func (s *server) recordUnsubscribeRequest(
+	ctx context.Context, actor model.Actor, own owner, sessionID string, listed []string, refusal error,
+) (model.Event, error) {
 	column, value, err := subscriptionOwnerColumn(own)
 	if err != nil {
-		return nil, err
+		return model.Event{}, err
 	}
-	arguments := []any{value, sessionID, requestID}
+	if own.IssueKey != nil {
+		if err := s.refuseMissingIssueOnPool(ctx, *own.IssueKey); err != nil {
+			if refusal != nil && errors.Is(err, pgx.ErrNoRows) {
+				return model.Event{}, refusal
+			}
+			return model.Event{}, err
+		}
+	}
 	tx, err := s.begin(ctx)
 	if err != nil {
-		return nil, err
+		return model.Event{}, err
 	}
 	defer tx.Rollback(ctx)
 	if err := s.deps.Events.LockOwners(ctx, tx, own.event("", actor, nil)); err != nil {
-		return nil, err
+		return model.Event{}, err
 	}
-
-	var payloadJSON []byte
-	err = tx.QueryRow(ctx, `
-		select payload from events
-		where `+column+` = $1
-		  and id = $3
-		  and type = 'subscription.remove_requested'
-		  and payload ->> 'session_id' = $2
-		  and coalesce(payload ->> 'pending', 'false') = 'true'
-		  and not exists (
-			select 1 from events completed
-			where completed.`+column+` = $1
-			  and completed.type = 'subscription.removed'
-			  and completed.payload ->> 'session_id' = $2
-			  and (completed.payload ->> 'request_event_id')::bigint = $3
-		  )
-	`, arguments...).Scan(&payloadJSON)
+	requests, err := unsubscribeRequests(ctx, tx, column, value)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			if err := tx.Commit(ctx); err != nil {
-				return nil, err
-			}
-			return nil, nil
+		return model.Event{}, err
+	}
+	topics := slices.Clone(listed)
+	for _, request := range requests {
+		if request.Open && request.SessionID == sessionID {
+			topics, refusal = mergedTopics(topics, request.Topics), nil
 		}
-		return nil, err
 	}
-	var payload subscriptionRemovedPayload
-	if err := json.Unmarshal(payloadJSON, &payload); err != nil {
-		return nil, err
+	if refusal != nil {
+		return model.Event{}, refusal
 	}
-	payload.Pending = false
-	payload.RequestEventID = requestID
-	event, err := s.appendEvent(ctx, tx, own.event("subscription.removed", actor, payload))
+	request, err := s.appendEvent(ctx, tx, own.event("subscription.remove_requested", actor,
+		subscriptionRemovedPayload{SessionID: sessionID, By: actor, Topics: topics}))
 	if err != nil {
-		return nil, err
+		return model.Event{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, err
+		return model.Event{}, err
 	}
-	return &event, nil
-}
-
-func (s *server) finishPendingRemoval(w http.ResponseWriter, r *http.Request, own owner, sessionID string, actor model.Actor) {
-	requestID, recordErr := s.pendingSubscriptionRemoval(r.Context(), s.deps.Store.Pool, own, sessionID, nil)
-	if recordErr != nil {
-		s.writeHandlerError(w, r, recordErr)
-		return
-	}
-	if requestID == nil {
-		writeError(w, r, apicode.SubscriberNotFound, "session is not subscribed")
-		return
-	}
-	event, completeErr := s.completeSubscriptionRemoval(r.Context(), own, sessionID, *requestID, actor)
-	if completeErr != nil {
-		s.writeHandlerError(w, r, completeErr)
-		return
-	}
-	if event != nil {
-		s.publish(r.Context(), *event)
-	}
-	w.WriteHeader(http.StatusNoContent)
+	return request, nil
 }
 
 func (s *server) unsubscribeSession(
@@ -484,78 +452,60 @@ func (s *server) unsubscribeSession(
 	own owner,
 	bases ...string,
 ) {
-	if s.deps.Envoy == nil {
-		writeError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
+	if webcaps.RequestPredatesUnsubscribeRequests(r) {
+		writeError(w, r, apicode.EarlierPageRefused,
+			"This page is out of date: it would say \"unsubscribed\" for what is only a request to the agent. "+
+				"Nothing was written. Reload the page, then unsubscribe the agent again.")
 		return
 	}
 	sessionID := r.PathValue("session_id")
-	interest, err := s.deps.Envoy.Interest(r.Context(), sessionID)
+	listed, refusal := s.listedTopics(r.Context(), sessionID, bases...)
+	request, err := s.recordUnsubscribeRequest(r.Context(), actor, own, sessionID, listed, refusal)
 	if err != nil {
-		if errors.Is(err, envoy.ErrNotFound) {
-			s.finishPendingRemoval(w, r, own, sessionID, actor)
-			return
-		}
 		s.writeEnvoyError(w, r, err)
 		return
 	}
-	matched := matchingTopics(interest.Topics, bases...)
-	if len(matched) == 0 {
-		s.finishPendingRemoval(w, r, own, sessionID, actor)
-		return
+	ctx := outlivingTheClient(r)
+	s.publish(ctx, request)
+	if refusal != nil && !namesNoTopicToRemove(refusal) {
+		s.log().WarnContext(ctx, "dispatch: the Envoy listener's record of an unsubscribed session could not be read; the request stands",
+			"session_id", sessionID, "event_id", request.ID, "error", refusal)
 	}
-	exact := exactTopics(matched, bases...)
-	if len(exact) == 0 {
-		writeError(
-			w, r, apicode.NotRemovable,
-			"session is subscribed only via a broader topic ("+matched[0]+"); removing it would affect every other issue and document",
-		)
-		return
-	}
-
-	tx, err := s.begin(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	if err := s.deps.Events.LockOwners(r.Context(), tx, own.event("", actor, nil)); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	requestID, err := s.pendingSubscriptionRemoval(r.Context(), tx, own, sessionID, exact)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if requestID == nil {
-		request, err := s.appendEvent(r.Context(), tx, own.event(
-			"subscription.remove_requested",
-			actor,
-			subscriptionRemovedPayload{SessionID: sessionID, By: actor, Topics: exact, Pending: true},
-		))
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+	if len(listed) > 0 {
+		if err := s.unlistUnlessReported(ctx, own, request.ID, sessionID, listed); err != nil {
+			s.log().WarnContext(ctx, "dispatch: the topics of an unsubscribe request stay in the Envoy listener's record; the request stands",
+				"session_id", sessionID, "event_id", request.ID, "topics", listed, "error", err)
 		}
-		requestID = &request.ID
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	WriteJSON(w, http.StatusAccepted, unsubscribeAnswer{})
+}
+
+func (s *server) unlistUnlessReported(ctx context.Context, own owner, requestID int64, sessionID string, topics []string) error {
+	open, err := s.unsubscribeRequestOpen(ctx, own, requestID)
+	if err != nil || !open {
+		return err
 	}
-	if _, err := s.deps.Envoy.Unsubscribe(r.Context(), sessionID, exact); err != nil {
-		writeError(w, r, apicode.EnvoyUnsubscribeFailed, err.Error())
-		return
-	}
-	event, err := s.completeSubscriptionRemoval(r.Context(), own, sessionID, *requestID, actor)
+	_, err = s.deps.Envoy.Unsubscribe(ctx, sessionID, topics)
+	return err
+}
+
+func (s *server) unsubscribeRequestOpen(ctx context.Context, own owner, requestID int64) (bool, error) {
+	column, value, err := subscriptionOwnerColumn(own)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return false, err
 	}
-	if event != nil {
-		s.publish(r.Context(), *event)
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return false, err
 	}
-	w.WriteHeader(http.StatusNoContent)
+	defer tx.Rollback(ctx)
+	requests, err := unsubscribeRequests(ctx, tx, column, value)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(requests, func(request recordedUnsubscribeRequest) bool {
+		return request.ID == requestID && request.Open
+	}), nil
 }
 
 func (s *server) writeEnvoyError(w http.ResponseWriter, r *http.Request, err error) {

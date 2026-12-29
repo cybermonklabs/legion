@@ -6,7 +6,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/comments/{id}/body", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPut, Pattern: "/comments/{id}/body", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Replace a comment's body with {body, blocks, actor}, blocks and actor optional, " +
 			"its author alone (403 NOT_AUTHOR), over the body its editor read: " +
@@ -35,7 +35,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "body", Kind: kindSingleton,
 		Body:  requestBody{Kind: bodyJSON, Type: commentBodyInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: commentBodyV2{}},
-		Scope: scopeProject, ProjectOf: projectPathComment,
+		Scope: scopeProject, ProjectOf: projectPathComment, HidesRow: missingCommentV2,
 		IDs: v2CommentIDs(),
 		Refusals: documentRefusals(
 			undeclaredKeyRefusal, commentMissingRefusal, ifMatchMissingRefusal, notAuthorRefusal, commentInvalidRefusal,

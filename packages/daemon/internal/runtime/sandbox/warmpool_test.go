@@ -30,8 +30,8 @@ var warmRepo = ghrepo.MustParse("sjawhar/legion-smoke")
 func withWarmPool(size int) rigOption {
 	return withOptions(func(o *Options) {
 		o.Sandbox = virtualSandbox(&Virtual{
-			Repositories: []string{warmRepo.String()}, DiskSize: resource.MustParse("64Gi"), GitCache: DefaultGitCache,
-			WarmPool: map[string]int{warmRepo.String(): size},
+			Repositories: []string{warmRepo.String()}, DiskSize: resource.MustParse("64Gi"), GitCache: testVirtualGitCache,
+			WarmPool: map[string]int{warmRepo.String(): size}, MetadataDenialLabel: goldenMetadataDenialLabel,
 		})
 	})
 }
@@ -55,6 +55,22 @@ func (g *rig) awaitReadyGuests(n int, not ...types.UID) []*sandbox {
 	return ready
 }
 
+func TestWarmPoolRefusesGuestsWithoutTheMetadataDenialLabel(t *testing.T) {
+	t.Parallel()
+	g := newWarmRig(t, 1)
+	guest := g.awaitReadyGuests(1)[0]
+	pod := g.pod(guest.Name).DeepCopy()
+	delete(pod.Labels, goldenMetadataDenialLabel)
+	if err := g.r.pods.GetStore().Update(pod); err != nil {
+		t.Fatal(err)
+	}
+	for _, ready := range g.r.readyGuests(warmRepo) {
+		if ready.UID == guest.UID {
+			t.Fatal("a warm guest without the metadata denial label is eligible for adoption")
+		}
+	}
+}
+
 func TestAnAdoptedPodsStartNamesTheOwnersItReceives(t *testing.T) {
 	t.Parallel()
 	installs := &slotOwnerInstallations{owners: map[appauth.AppRole][]string{
@@ -71,7 +87,7 @@ func TestAnAdoptedPodsStartNamesTheOwnersItReceives(t *testing.T) {
 	if len(frames) == 0 || len(frames[len(frames)-1].Roles[string(spec.Role)].GH) == 0 {
 		t.Fatal("the adopted pod received no GitHub files for its tester slot")
 	}
-	if got, want := startedGitHubOwners(t, g, spec.Claim, spec.Role), []string{"acme", "sjawhar"}; !slices.Equal(got, want) {
+	if got, want := startedGitHubOwners(t, g, spec.Claim, spec.Role, "acme", "sjawhar"), []string{"acme", "sjawhar"}; !slices.Equal(got, want) {
 		t.Errorf("adopted pod start names %q, want %q", got, want)
 	}
 }
@@ -294,11 +310,7 @@ func TestAdoptionWritesNoSecretToAnotherIssue(t *testing.T) {
 	}
 }
 
-// The idle release of an issue that adopted a warm pod finds that warm pod's Sandbox through the
-// adoption and deletes it as an issue's own Sandbox is deleted, so the pod never returns to the
-// pool, and the pool makes another in its place. The control: before the release the runtime
-// answers the warm pod as the issue's Sandbox.
-func TestAdoptedPodReleasesAsAnIssuePod(t *testing.T) {
+func TestAdoptedPodClosesAsAnIssuePod(t *testing.T) {
 	t.Parallel()
 	g := newWarmRig(t, 1)
 	first := g.awaitReadyGuests(1)[0]
@@ -306,9 +318,8 @@ func TestAdoptedPodReleasesAsAnIssuePod(t *testing.T) {
 	if name, held := g.r.IssueSandbox(testTree); !held || name != first.Name {
 		t.Fatalf("control: the issue's Sandbox is %q (%t), want the warm pod %s it adopted", name, held, first.Name)
 	}
-	released, err := g.r.ReleaseIssue(g.ctx, testTree, testTree, authorized, nil)
-	if err != nil || !released {
-		t.Fatalf("ReleaseIssue = %t, %v; want the adopted warm pod released", released, err)
+	if err := g.r.SuspendIssue(g.ctx, testTree, testTree, authorized); err != nil {
+		t.Fatalf("SuspendIssue = %v; want the adopted warm pod closed", err)
 	}
 	g.eventually("the adopted warm pod's Sandbox deleted", func() bool {
 		s := g.sandbox(first.Name)
@@ -317,7 +328,7 @@ func TestAdoptedPodReleasesAsAnIssuePod(t *testing.T) {
 	g.awaitReadyGuests(1, first.UID)
 	for _, guest := range g.r.storedGuests() {
 		if guest.UID == first.UID {
-			t.Errorf("the released warm pod %s returned to the pool", guest.Name)
+			t.Errorf("the closed warm pod %s returned to the pool", guest.Name)
 		}
 	}
 }
@@ -396,9 +407,8 @@ func applyPodPatch(t *testing.T, pod *corev1.Pod, body string) *corev1.Pod {
 }
 
 // Every write the daemon makes to an adopted warm pod's pod and Sandbox during its adoption is one
-// the namespace's admission policy of the issue label (agent-infra's
-// cluster-grants/legionissuelabel.go) admits from the project's daemon: the pod patch changes the
-// issue label alone, to an issue key of the project, on a pod of the project's account; each
+// the namespace's issue-label admission policy admits from the project's daemon: the pod patch
+// changes the issue label alone, to an issue key of the project, on a pod of the project's account; each
 // Sandbox patch that names the issue label adds the issue's key on the Sandbox and its pod
 // template and touches nothing else; and every other Sandbox patch, the tree label's and the
 // gateway-class mark's, names no issue label and replaces no whole labels map, template metadata
@@ -602,7 +612,7 @@ func TestPoolHelloNeedsTheWarmPodsOwnToken(t *testing.T) {
 
 	plain := newRig(t, []k8sruntime.Object{gitCacheClient(map[string]string{gitCacheCAKey: string(newGitCacheCA(t))})},
 		withOptions(func(o *Options) {
-			o.Sandbox = virtualSandbox(&Virtual{Repositories: []string{warmRepo.String()}, DiskSize: resource.MustParse("64Gi"), GitCache: DefaultGitCache})
+			o.Sandbox = virtualSandbox(&Virtual{Repositories: []string{warmRepo.String()}, DiskSize: resource.MustParse("64Gi"), GitCache: testVirtualGitCache, MetadataDenialLabel: goldenMetadataDenialLabel})
 		}))
 	loc := plain.spawn(rootSpec(t))
 	roleToken := string(plain.secret(roleSecretName(loc.Sandbox.Name, claim.RoleArchitect)).Data[LauncherTokenFile])

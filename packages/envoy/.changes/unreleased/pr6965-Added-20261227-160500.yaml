@@ -1,0 +1,5 @@
+kind: Added
+body: "`DISPATCH_TEST_STORE_DELIVERY_LIMIT` sets how long a test process's document room waits for the store to hold an edit before the room fails and closes its connections, instead of 10 seconds. It is test-only: it needs `DISPATCH_TEST_HOOKS=1`, and a deployment keeps the 10 seconds."
+time: 2026-12-27T16:05:00Z
+custom:
+    Issue: pr6965

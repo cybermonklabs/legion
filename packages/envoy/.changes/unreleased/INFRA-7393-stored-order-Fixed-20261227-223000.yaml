@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  `envoy-dispatch stored-order` reads documents by the block types that the database holds, as the
+  server does. It could report a document whose block type only the database declares as one that no
+  longer replays.
+  A run without `--artifact` exits 1 for a document with a mismatched update that has no version
+  left to compare. It exited 0 and named the mismatch in its lines alone.
+  Dispatch acknowledges a Legion state message whose `project` or `stateId` holds U+0000 and logs
+  an error. It retried such a message without end when the project's queue was full, since
+  PostgreSQL refuses the value.
+  `autodeploy.sh` stops and rolls back a new Dispatch image that passes its health check and then
+  fails the request of the sign-in check or never answers it, where it ended with no log line or
+  waited without end, and left that image running.
+time: 2026-12-27T22:30:00Z
+custom:
+  Issue: INFRA-7393

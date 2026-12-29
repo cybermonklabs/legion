@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -234,7 +235,7 @@ func TestTheMigrationOwesTheMoveOfEachRowStoredBeforeIt(t *testing.T) {
 	storeForkKeyedRow(t, ctx, pool, 56, parentURL(57), "open", issue, readAt)
 	storeParentRow(t, ctx, pool, 58, fmt.Sprintf("%040x", 58), issue, readAt)
 
-	if err := (&store.Store{Pool: pool}).Migrate(ctx); err != nil {
+	if err := storetest.WithTestDeadline(t, &store.Store{Pool: pool}).Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	if got, want := owedMoves(t, ctx, pool), []string{forkRepo + "#51", forkRepo + "#52"}; !slices.Equal(got, want) {

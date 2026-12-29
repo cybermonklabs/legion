@@ -255,8 +255,8 @@ var LeftSettings = []LeftSetting{
 	toDefault("parallel_tuple_cost", planReason, "0"),
 	exempt("password_encryption", passwordOnly, "md5"),
 	toDefault("plan_cache_mode", planReason, "force_generic_plan"),
-	noLonger("quote_all_identifiers", "No statement of the client reads a name the server quotes: notTables reads "+
-		"relname and relkind from pg_class as they are stored, and no statement calls quote_ident, format or a "+
+	noLonger("quote_all_identifiers", "No statement of the client reads a name the server quotes: sessionTablesPresent "+
+		"reads relname and relkind from pg_class as they are stored, and no statement calls quote_ident, format or a "+
 		"pg_get_*def function, or casts to regclass.", leftBy("quote_all_identifiers", "on")),
 	toDefault("random_page_cost", planReason, "1000"),
 	exempt("recursive_worktable_factor", "it plans only WITH RECURSIVE, and no statement of the client has a WITH "+
@@ -282,8 +282,8 @@ var LeftSettings = []LeftSetting{
 		"the client reads one: the catalogs it reads are pg_class, pg_namespace and pg_settings.", "snapshot"),
 	exempt("synchronize_seqscans", "it changes only where a scan of a large table starts, and so the order of the "+
 		"rows the scan returns, and each statement of the client that returns more than one row of a table orders "+
-		"them all: Read by kind and start_offset, FindByID by mtime_ms and path, notTables by relname, "+
-		"Titles by path, kind and start_offset.", "off"),
+		"them all: Read and the read of a head by kind and start_offset, FindByID's candidates by mtime_ms and path, List by "+
+		"path, sessionTablesPresent by relname, and the writes' reads of references and blobs by sha256.", "off"),
 	setLocal("synchronous_commit", "= on", "Off, a commit returns before its WAL is flushed, so a write the client "+
 		"reports can be lost in a crash of the server.", "off"),
 	exempt("tcp_keepalives_count", tcpKeepalives, "1"),
@@ -360,13 +360,13 @@ var LeftSettings = []LeftSetting{
 	exempt("google_ml_integration.enable_model_support", "it turns on model endpoint management in the "+
 		"google_ml_integration extension, and no statement of the client calls a function of it.", "off").on(CloudSQLOnly),
 
-	exempt("enable_distinct_reordering", "it plans only DISTINCT, and no statement of the client has one: Read's "+
-		"and Titles' UNION ALL keep every row.", "off").on(PostgreSQL18AndLater),
+	exempt("enable_distinct_reordering", "it plans only DISTINCT, and no statement of the client has one: each "+
+		"UNION of the client is a UNION ALL, which keeps every row.", "off").on(PostgreSQL18AndLater),
 	exempt("enable_group_by_reordering", "it plans only GROUP BY, and no statement of the client has one.", "off").
 		on(PostgreSQL17AndLater),
 	exempt("enable_self_join_elimination", "it acts only on a join of a table with itself, and neither join of the "+
-		"client joins a table with itself: notTables' joins pg_class with pg_namespace, and Titles' joins "+
-		"omp_session_files_parts with omp_session_files.", "off").on(PostgreSQL18AndLater),
+		"client joins a table with itself: sessionTablesPresent's joins pg_class with pg_namespace, and FindByID's joins "+
+		"omp_session_files_ids with omp_session_files.", "off").on(PostgreSQL18AndLater),
 	exempt("file_copy_method", "it acts only when a statement creates a database or moves one to another "+
 		"tablespace, and no statement of the client does either.", "clone").on(PostgreSQL18AndLater),
 	setConfig("io_combine_limit", ioReason, "1", PostgreSQL17AndLater),
@@ -391,4 +391,5 @@ var LeftSettings = []LeftSetting{
 	temporary("omp_session_leases"),
 	temporary("omp_session_files_blobs"),
 	temporary("omp_session_files_refs"),
+	temporary("omp_session_files_ids"),
 }

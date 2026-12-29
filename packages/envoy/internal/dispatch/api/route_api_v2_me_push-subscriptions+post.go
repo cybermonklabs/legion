@@ -10,7 +10,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/me/push-subscriptions", Auth: authBrowser,
+		Method: http.MethodPost, Pattern: "/me/push-subscriptions", Caller: callerRule{Kind: callerBrowserSignIn},
 		Sight: sightOwn,
 		Description: "Turn on push for this browser's endpoint. The request's Origin names the address where the browser subscribed. " +
 			fmt.Sprintf("The endpoint must be on an allowed push service. The device label may have at most %d characters. ", contracts.PushDeviceLabelMaxRunes) +
@@ -18,9 +18,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"The answer's id is the base64url SHA-256 digest of the endpoint.",
 		Handler:  s.postPushSubscription,
 		Resource: "push-subscriptions", Kind: kindCollection, Key: "{id}",
-		Body:  requestBody{Kind: bodyJSON, Type: postPushSubscriptionBody{}},
-		Shape: routeShape{Status: http.StatusOK, Response: pushSubscriptionRegistration{}},
-		Scope: scopeSession,
+		Body:        requestBody{Kind: bodyJSON, Type: postPushSubscriptionBody{}},
+		Shape:       routeShape{Status: http.StatusOK, Response: pushSubscriptionRegistration{}},
+		Scope:       scopeSession,
+		GoingExempt: goingWritePushDevice,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal,
 			{Condition: apicode.PushOriginMissing, Code: apicode.OriginRefused},

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
@@ -65,7 +66,9 @@ func (links *parentApprovalLinks) UnmarshalJSON(raw []byte) error {
 	return json.Unmarshal(raw, (*map[string]parentApprovalLink)(links))
 }
 
-func (input *parentApprovalInput) validateJSONBody(_ []byte) error {
+var _ routing.JSONBodyValidator = (*parentApprovalInput)(nil)
+
+func (input *parentApprovalInput) ValidateJSONBody(_ []byte) error {
 	if input.SpecVersion == 0 && input.VerificationVersion == 0 {
 		return errorf(apicode.InvalidJSON, "Give spec_version, verification_version, or both.")
 	}
@@ -120,12 +123,11 @@ func (d parentApprovalDocument) named() model.AskApprovalDocument {
 
 func (s *server) recordParentApproval(w http.ResponseWriter, r *http.Request) {
 	input := v2Body[parentApprovalInput](r)
-	actor, ok := s.brokerCredentialActor(r)
-	if !ok || actor.Kind != "session" || !actor.Proven || actor.ID == "" {
-		writeError(w, r, apicode.ParentApproverRequired, "Only the child's parent architect can approve it. Use that session's proven credential.")
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
-	recorded, err := bearerSessionActor(r, actor, nil)
+	recorded, err := s.bearerSessionActor(r, actor, nil)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
@@ -273,6 +275,9 @@ func (s *server) takeParentApproval(ctx context.Context, key, project string, ac
 			response.Reviews[i] = *document.existing
 			continue
 		}
+		if err := taskApprovalReviewChanged(ctx, tx, document.artifact.ID, document.version, "approved", false); err != nil {
+			return parentApprovalResponse{}, "", err
+		}
 		response.created = true
 		if err := ledger.PlanParentReview(ctx, s.deps.Events, document.artifact, document.version, parent, actor, document.reason, func(review model.ArtifactReview, _ model.Event) {
 			response.Reviews[i] = review
@@ -341,7 +346,6 @@ func (s *server) judgeParentDocument(ctx context.Context, q queryer, parent, kin
 	if err != nil {
 		return parentDocumentVerdict{}, err
 	}
-	// A withdrawal ends the basis for scope. It does not authorize weakening its checks.
 	prior, err := readParentApprovalBasis(ctx, q, childDoc.ID, kind == "check")
 	if err != nil {
 		return parentDocumentVerdict{}, err

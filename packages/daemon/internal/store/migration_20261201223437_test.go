@@ -19,6 +19,8 @@ import (
 
 const doneByChecksVersion = 20261201223437
 
+const podReleasesIssueSuspendingVersion = 20261205224500
+
 const doneByChecksRelease = "the release that closes an issue when its checks pass"
 
 func doneByChecksWayBack(t *testing.T) (blockA, blockB string) {
@@ -85,6 +87,9 @@ func schemaShape(t *testing.T, store *Store) []string {
 			from pg_proc p where p.pronamespace = current_schema()::regnamespace
 			and not exists (select from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e')`,
 		`select 'index ' || indexname || ' ' || indexdef from pg_indexes where schemaname = current_schema()`,
+		`select 'trigger ' || pg_get_triggerdef(t.oid) || ' enabled ' || t.tgenabled::text
+			from pg_trigger t join pg_class c on c.oid = t.tgrelid
+			where c.relnamespace = current_schema()::regnamespace and not t.tgisinternal`,
 		`select 'version ' || version::text from schema_version`,
 	} {
 		shape = append(shape, rowsAsText(t, store, query)...)

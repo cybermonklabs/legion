@@ -93,7 +93,7 @@ func (h *retiring) giveUpClaim(t *testing.T) (State, time.Time) {
 }
 func (h *retiring) deleteRequest(t *testing.T) {
 	t.Helper()
-	if err := h.writer.DoneVerifying(t.Context(), h.request.Head, h.request.Revision); err != nil {
+	if err := h.writer.DoneVerifying(t.Context(), h.request); err != nil {
 		t.Fatalf("delete the retired request: %v", err)
 	}
 }
@@ -156,6 +156,7 @@ func requireNoErrorLogged(t *testing.T, who string, logs *logtest.Buffer) {
 
 // If this test fails because it is brittle, delete it.
 func TestARetiredEpisodeWritesTheListenersGiveUpWithoutARetry(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		idle    time.Duration
@@ -198,6 +199,7 @@ func TestARetiredEpisodeWritesTheListenersGiveUpWithoutARetry(t *testing.T) {
 }
 
 func TestARetirementStopsOnlyTheEpisodeOfItsRequest(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		change func(t *testing.T, h *retiring) contracts.CIVerifyRequest
@@ -256,7 +258,7 @@ func TestARetirementStopsOnlyTheEpisodeOfItsRequest(t *testing.T) {
 			return h.request
 		}},
 		{name: "generation moved", want: RetirementEnded, change: func(t *testing.T, h *retiring) contracts.CIVerifyRequest {
-			if err := h.s.Record(t.Context(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
+			if _, err := h.s.Record(t.Context(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
 				t.Fatalf("record lint: %v", err)
 			}
 			if st, _ := recordRunsStored(t, h.s); st.Generation <= h.claimed.Generation || st.Claim == nil || st.Claim.ID != h.claimed.Claim.ID {
@@ -296,6 +298,7 @@ func TestARetirementStopsOnlyTheEpisodeOfItsRequest(t *testing.T) {
 }
 
 func TestListenerGiveUpsOfOneSnapshotBackOff(t *testing.T) {
+	t.Parallel()
 	h := retiringHead(t, 24*time.Hour, 0)
 	const minute = time.Minute
 	for i, backoff := range []time.Duration{5 * minute, 10 * minute, 20 * minute, 30 * minute, 30 * minute} {
@@ -325,6 +328,7 @@ func TestListenerGiveUpsOfOneSnapshotBackOff(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestARetirementAgainstTheListenersOwnWrites(t *testing.T) {
+	t.Parallel()
 	t.Run("a refresh during the stop", func(t *testing.T) {
 		h := retiringHead(t, time.Hour, 0)
 		h.fake.Advance(verifyTimeout)
@@ -512,7 +516,7 @@ func TestARetirementAgainstTheListenersOwnWrites(t *testing.T) {
 			t.Fatalf("the listeners published %d and %d settlements after retirement", h.pub.count(), pubB.count())
 		}
 
-		if err := h.s.Record(t.Context(), recordRunsCheck("ci-ok", 2, "completed", "success", h.fake.Now().Format(time.RFC3339))); err != nil {
+		if _, err := h.s.Record(t.Context(), recordRunsCheck("ci-ok", 2, "completed", "success", h.fake.Now().Format(time.RFC3339))); err != nil {
 			t.Fatalf("record a new check run on the same head: %v", err)
 		}
 		waitHeadCached(t, func(st State) bool { return st.Hash() != stopped.VerifyStopped }, h.s, b)
@@ -556,6 +560,7 @@ func TestARetirementAgainstTheListenersOwnWrites(t *testing.T) {
 }
 
 func TestCarriesHeadReportsAStoppedRecordAsNotCarried(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		idle    time.Duration
@@ -570,7 +575,7 @@ func TestCarriesHeadReportsAStoppedRecordAsNotCarried(t *testing.T) {
 		}},
 		{name: "another release's snapshot", foreign: true, stopped: true},
 		{name: "claimed", after: func(t *testing.T, h *retiring, _ State) {
-			if err := h.s.Record(t.Context(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
+			if _, err := h.s.Record(t.Context(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
 				t.Fatalf("record a changed snapshot after retirement: %v", err)
 			}
 			waitHeadCached(t, func(st State) bool { return len(st.Checks) == 2 && st.Claim == nil }, h.s)
@@ -621,6 +626,7 @@ func TestCarriesHeadReportsAStoppedRecordAsNotCarried(t *testing.T) {
 }
 
 func TestAClearEmptiesTheStopsThreeFieldsAndNothingElse(t *testing.T) {
+	t.Parallel()
 	h := retiringHead(t, time.Hour, 0)
 	h.retire(t)
 	h.deleteRequest(t)
@@ -659,6 +665,7 @@ func TestAClearEmptiesTheStopsThreeFieldsAndNothingElse(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestAClearPreservesAnOlderRecordsSchema(t *testing.T) {
+	t.Parallel()
 	h := retiringHead(t, time.Hour, 0)
 	stopped, _ := h.retire(t)
 	stopped.Schema = 0
@@ -685,6 +692,7 @@ func TestAClearPreservesAnOlderRecordsSchema(t *testing.T) {
 }
 
 func TestAClearRefusesAStopItDidNotRead(t *testing.T) {
+	t.Parallel()
 	stoppedHead := func(t *testing.T, idle time.Duration, giveUp bool) (*retiring, Carriage) {
 		t.Helper()
 		h := retiringHead(t, time.Hour, idle)
@@ -804,6 +812,7 @@ func TestAClearRefusesAStopItDidNotRead(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestCarriesHeadDoesNotPairAnOldStopWithARecreatedStream(t *testing.T) {
+	t.Parallel()
 	for _, reader := range []struct {
 		name      string
 		wrap      func(base bus.KeyValue, replace, got func(key string)) natsgo.KeyValue
@@ -834,7 +843,7 @@ func TestCarriesHeadDoesNotPairAnOldStopWithARecreatedStream(t *testing.T) {
 			if err != nil {
 				t.Fatalf("encode the new stream's stopped record: %v", err)
 			}
-			js, err := h.conn.JetStream()
+			js, err := h.conn.JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatalf("bind JetStream: %v", err)
 			}
@@ -900,6 +909,7 @@ func TestCarriesHeadDoesNotPairAnOldStopWithARecreatedStream(t *testing.T) {
 }
 
 func TestAClearRefusesAStopOfARecordCreatedAgain(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		idle time.Duration

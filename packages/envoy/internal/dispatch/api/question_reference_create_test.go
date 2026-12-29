@@ -185,6 +185,9 @@ func TestQuestionReferencesToABlockOfTheSameEditResolve(t *testing.T) {
 	if edges := questionEdges(t, database, "ask", citing, question); edges != 0 {
 		t.Fatalf("the second new ask block's `#q2` edges to %s = %d at its settlement, want 0: its block holds its question", question, edges)
 	}
+	if edges := questionEdges(t, database, "artifact", issue.PrimaryArtifactID, question); edges != 1 {
+		t.Fatalf("the spec's `#q2` edges to %s = %d once the settlement opened the asks, want 1: the second block's question is the document's", question, edges)
+	}
 	drainBlockIndexes(t, database, documentService)
 	if edges := questionEdges(t, database, "artifact", issue.PrimaryArtifactID, question); edges != 1 {
 		t.Fatalf("the spec's `#q2` edges to %s = %d after the block index drained the settlement's scope, want 1: the second block's question is the document's", question, edges)
@@ -194,15 +197,6 @@ func TestQuestionReferencesToABlockOfTheSameEditResolve(t *testing.T) {
 	}
 }
 
-// The citing block's ask.opened names no reference: its ask moves no edge of its own, the `#q2`
-// its block's question writes being the document's (INFRA-7366 R2). That edge is written by the
-// block index's drain of the settlement's scope, which appends no event, as for a `#q2` the
-// document writes in prose. So a reader holding batched backlink counts is not told to refresh
-// the cited ask: the web client takes the new count when its query goes stale after 30 seconds
-// and something asks again - the window focused, or the view mounted again
-// (web/src/api/query-client.ts, defaultQueryOptions' staleTime and refetchOnWindowFocus) - and no
-// timer of its own refetches. Before R2 the citing ask wrote the edge itself and its ask.opened
-// named the cited ask, so the reader refreshed it by name.
 func TestANewAskBlocksOpenedEventNamesNoReferenceItsBlockHolds(t *testing.T) {
 	t.Parallel()
 	handler, database, documentService, issue, question, citing := sameEditQuestions(t, "An event of a question citing one of the same edit")

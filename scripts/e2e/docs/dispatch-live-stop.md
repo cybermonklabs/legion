@@ -233,7 +233,9 @@ Set these inputs beside the existing database, production-dashboard and Oh My Pi
 - `LIVE_STOP_CLAUDE_KIND`: `bridge` or `tmux` for `claude-delayed-browser-stop`.
   Defaults to `bridge`.
 
-The launcher selects the newest stable remote `claude-envoy-vX.Y.Z` tag during setup.
+For `claude-released-plugin`, the launcher selects the newest stable remote `claude-envoy-vX.Y.Z` tag with a public GitHub release before setup clears its environment.
+It skips absent releases, drafts and prereleases, and stops on any other failed read.
+That read uses the caller's `gh` credentials, which no build or service receives.
 It downloads that release's published `sjawhar-claude-envoy-X.Y.Z.tgz` asset, not a source archive.
 `claude-release.txt` records the exact tag, source commit and download URL.
 `claude-released-package.sha256` records the SHA-256 of the downloaded archive.
@@ -288,6 +290,12 @@ Use each other check name in the same `LIVE_STOP_ONLY` form.
   The native transcript must contain its real echo, stdout and Markdown context report.
   The reply must equal that native context report, not the printed-nothing fallback.
   The same native process/session must remain, and the live page, reload and replay must show the command once without its native echo.
+
+- `claude-tmux-admission-hold`: A separate interactive tmux session with a running turn.
+  A first Send reaches the mod as a queued row.
+  The rig then holds every state answer of the mod, so the second Send waits for its admission.
+  Chromium presses Stop while that answer is held, and the rig releases the answers after the Stop answer.
+  Neither Send may run in the five minutes after Stop, Stop must withdraw both, and Dispatch and the page must show the held Send as they show the queued one.
 
 - `claude-tmux-note-control`: Three fresh runs with only the note append removed from an archived scratch copy.
   Saves the exact mutation diff, withdrawn token, marker-file outcome and native tool-call outcome.
