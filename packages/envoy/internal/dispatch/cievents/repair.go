@@ -65,12 +65,25 @@ func (s *RepairStep) log() *slog.Logger {
 	return slog.Default()
 }
 
+// Run runs one loss pass until deadline. It does nothing while a process of the release before
+// this one serves (ci_receipt_repair_drained): that release marks receipt rows by a rule whose
+// provenance this one cannot prove, and the receipt coverage reads that release's rule until it has
+// gone, so this release claims and reads nothing on top of it.
 func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	if s == nil || s.Pool == nil || s.Publisher == nil {
 		return
 	}
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
+	var drained bool
+	if err := s.Pool.QueryRow(ctx, `select public.ci_receipt_repair_drained()`).Scan(&drained); err != nil {
+		s.log().Error("dispatch ci loss recovery: read whether the release before has drained", "error", err)
+		return
+	}
+	if !drained {
+		s.log().Info("dispatch ci loss recovery: a process of the release before serves; the pass waits for it to drain")
+		return
+	}
 	if err := s.recoverLoss(githubreads.WithBudget(ctx, s.readsPerPass())); err != nil {
 		s.log().Error("dispatch ci loss recovery: pass failed", "error", err)
 	}

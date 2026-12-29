@@ -690,8 +690,8 @@
 //     (lockInstanceRuns, lockPersonRuns). In cievents: the rows of the check runs, check suites,
 //     workflow runs, workflow jobs and commit statuses a batch applies, each in key order
 //     (lockCheckRunRows, lockCheckSuiteRows, lockWorkflowRunRows, lockWorkflowJobRows,
-//     lockStatusRows), the lane controls (lockLaneControls) and a repair receipt's object
-//     (lockReceiptObject).
+//     lockStatusRows), the lane controls (lockLaneControls) and the repair rows of the objects a
+//     receipt repair reads, also in key order (lockRepairKeys).
 //
 // A statement that takes a row lock and also does other work stays under the default: a for update
 // read whose answer its caller reads, and a lock inside a larger statement, such as a with … for no

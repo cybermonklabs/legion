@@ -381,7 +381,7 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 	}
 	switch {
 	case applyErr == nil:
-		if err := finishReceipt(ctx, savepoint, msg, applied); err != nil {
+		if applied, err = finishReceipt(ctx, savepoint, msg, applied); err != nil {
 			return result, err
 		}
 		if err := savepoint.Commit(ctx); err != nil {
@@ -457,7 +457,7 @@ func applyHandlers(ctx context.Context, tx pgx.Tx, handlers []Handler, msg Messa
 		}
 		if err == nil && msg.Repair == nil && handler.Effect == "ci_"+msg.Kind && !changed.EvidenceChanged() && changed.SHA != "" {
 			if err := tx.QueryRow(ctx, `select exists (select from ci_receipt_debts where delivery_guid = $1
-				and kind = $2 and raw_seq > answered_through)`, msg.ID, msg.Kind).Scan(&changed.Changed); err != nil {
+				and kind = $2 and (raw_seq > answered_through or raw_seq > covered_seq))`, msg.ID, msg.Kind).Scan(&changed.Changed); err != nil {
 				return nil, outcome, err
 			}
 		}

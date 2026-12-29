@@ -114,6 +114,12 @@ func appliedInTx(ctx context.Context, db windowDB, effect string, write func(q d
 	return tx.Commit(ctx)
 }
 
+// PruneAppliedDeliveries deletes the applied records older than before that no owed envelope
+// names, and in the same statement settles the CI receipt rows: a receipt inside the receipt window
+// whose own delivery's record it deletes is marked covered (covered_seq and answered_through =
+// raw_seq), and a receipt past the window is deleted only where the row it deletes is covered
+// (ci_receipt_covered), so a row a newer status version opened while the prune waited for its lock
+// is kept.
 func PruneAppliedDeliveries(ctx context.Context, pool *store.Pool, before time.Time) (int64, error) {
 	receiptBefore := before.Add(AppliedDeliveriesKept - contracts.GitHubCIReceiptTTL)
 	tx, err := pool.Begin(ctx)
@@ -130,15 +136,12 @@ func PruneAppliedDeliveries(ctx context.Context, pool *store.Pool, before time.T
 				select 1 from delivery_owed_envelopes o where o.delivery_guid = a.delivery_id
 			) returning a.delivery_id, a.effect
 		), preserve as (
-			update ci_receipt_debts d set answered_through = d.raw_seq from removed a
-			where d.received_at >= $2 and d.answered_through < d.raw_seq
+			update ci_receipt_debts d set answered_through = d.raw_seq, covered_seq = d.raw_seq from removed a
+			where d.received_at >= $2 and (d.answered_through < d.raw_seq or d.covered_seq < d.raw_seq)
 				and d.delivery_guid = a.delivery_id and a.effect = 'ci_' || d.kind
 				and not exists (select 1 from ci_event_held h where h.delivery_id = a.delivery_id and h.effect = a.effect)
 		), discard as (
-			delete from ci_receipt_debts d where d.received_at < $2 and not exists (
-				select 1 from ci_receipt_uncovered u where
-					(u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch, u.delivery_guid) =
-					(d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.stream_epoch, d.delivery_guid))
+			delete from ci_receipt_debts d where d.received_at < $2 and public.ci_receipt_covered(d)
 		)
 		select count(*) from removed`, before, receiptBefore).Scan(&pruned); err != nil {
 		return 0, err

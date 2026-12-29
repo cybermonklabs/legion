@@ -87,7 +87,18 @@ func lockBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []decod
 			}
 		}
 	}
-	return nil
+	// The repair rows of the batch's verified read answers come after the handlers' rows, in key
+	// order (lockRepairKeys); a receipt takes none, so a receipts batch never waits on an answer's.
+	var keys []repairKey
+	for _, d := range batch {
+		if d.err != nil {
+			continue
+		}
+		if key, ok := answerKey(d.msg); ok {
+			keys = append(keys, key)
+		}
+	}
+	return lockRepairKeys(ctx, tx, keys)
 }
 
 // ErrPoison is a handler's answer for a message no retry can apply: the intake parks it as poison
@@ -360,7 +371,7 @@ func (r *Replayer) replayRow(ctx context.Context, tx pgx.Tx, row parkedRow, now 
 	}
 	changed, _, applyErr := applyHandlers(ctx, savepoint, r.registry.Handlers(row.kind), msg, nil)
 	if applyErr == nil {
-		if err := finishReceipt(ctx, savepoint, msg, changed); err != nil {
+		if changed, err = finishReceipt(ctx, savepoint, msg, changed); err != nil {
 			return false, err
 		}
 		if err := savepoint.Commit(ctx); err != nil {

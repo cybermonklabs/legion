@@ -60,6 +60,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			state.exitBoot()
 		}
 		if repair != nil {
+			repair.Rereads = cievents.RepairRereads(state.met)
 			reconcile.WithCIRepair(repair)
 		}
 		runner.startJob(jobDeliveryReconcile, func() { reconcile.Run(ctx, leases.jobs[jobDeliveryReconcile]) })
