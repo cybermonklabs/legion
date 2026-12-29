@@ -566,6 +566,11 @@ impl Lake {
         self.shared.step_of.contains_key(unit) || self.shared.project.has(unit)
     }
 
+    /// See [`Project::wait_for_lakeside`].
+    pub fn wait_for_lakeside(&self) {
+        self.shared.project.wait_for_lakeside();
+    }
+
     /// The modules that the project's own targets name.
     pub fn targets(&self) -> &[String] {
         &self.shared.project.targets

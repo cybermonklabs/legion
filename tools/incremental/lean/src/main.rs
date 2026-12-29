@@ -15,7 +15,7 @@ use leanplug::plug::{Compiler, Lake, Lean};
 use leanplug::project::Project;
 use leanplug::taken::Taken;
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -91,6 +91,14 @@ fn beside(name: &str, variable: &str) -> Result<PathBuf> {
     Ok(here.with_file_name(name))
 }
 
+/// The project as Lake loads it, and the modules that its targets need.
+fn load(lakeside: &Path, root: &Path, cache: &Path) -> Result<(Project, Graph)> {
+    let project = Project::load(lakeside, root, cache)?;
+    let graph = Graph::find(&project, cache)?;
+    project.end_lakeside();
+    Ok((project, graph))
+}
+
 fn run(options: Options) -> Result<u8> {
     let answers = options.is_check.then(|| beside("answers", "ANSWERS")).transpose()?;
     if let Some(program) = answers.as_ref().filter(|program| !program.is_file()) {
@@ -98,20 +106,21 @@ fn run(options: Options) -> Result<u8> {
     }
     let open = profile::Span::new(profile::Class::Open);
     let root = options.root.canonicalize().on(options.root.display())?;
+    let world = World::new(root.clone());
+    let _lock = world.lock()?;
+    // Lake loads the project while this thread reads the store. Neither needs anything of the other.
+    let (lakeside, cache) = (beside("lakeside", "LAKESIDE")?, options.cache.clone());
+    let loading = std::thread::spawn(move || load(&lakeside, &root, &cache));
     let store = Store::open(&options.store)?;
     for refused in &store.refused {
         eprintln!("not used: {refused}");
     }
-    let world = World::new(root.clone());
-    let _lock = world.lock()?;
     drop(open);
     let start = profile::Span::new(profile::Class::Start);
-    let project = Project::load(&beside("lakeside", "LAKESIDE")?, &root, &options.cache)?;
+    let (project, graph) = loading.join().map_err(|_| Error::new("the thread that loads the project ended"))??;
     for other in &project.others {
         eprintln!("leanplug: `lake build` makes {other} too, and this program does not");
     }
-    let graph = Graph::find(&project, &options.cache)?;
-    project.end_lakeside();
     let compiler: Box<dyn Compiler> = match options.taken {
         Some(from) => Box::new(Taken { from }),
         None => Box::new(Lean { is_full: options.is_check }),
@@ -150,6 +159,7 @@ fn run(options: Options) -> Result<u8> {
     if let Some(first) = doubtful.first() {
         eprintln!("leanplug: the records of {} modules do not say all, such as that of {first}", doubtful.len());
     }
+    plugin.wait_for_lakeside();
     let is_built = ends.values().all(End::is_good);
     let report = match (modules, answers) {
         (Some(modules), Some(program)) => modules.check(&plugin, &program, &options.cache, options.jobs)?,
