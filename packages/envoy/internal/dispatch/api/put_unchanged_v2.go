@@ -39,7 +39,7 @@ func sameMembers(sent, current reflect.Value) bool {
 	case reflect.Struct:
 		for index := range sent.NumField() {
 			field := sent.Type().Field(index)
-			if (field.IsExported() || field.Anonymous) && !sameMembers(sent.Field(index), current.Field(index)) {
+			if (publicWireField(field) || field.Anonymous) && !sameMembers(sent.Field(index), current.Field(index)) {
 				return false
 			}
 		}
