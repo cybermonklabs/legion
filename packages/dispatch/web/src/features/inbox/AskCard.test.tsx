@@ -2140,3 +2140,30 @@ test("an answer outside an Inbox that lands with no answer to give lands the foc
     view.unmount();
   }
 });
+
+test("an outline card draws no card frame, while a block keeps its own spacing", async () => {
+  const open = answeredAsk({ answer: null, state: "open" });
+  const draw = (frame: "block" | "outline") =>
+    renderCard(
+      <AskCard
+        ask={open}
+        frame={frame}
+        getAskThread={async () => thread(open)}
+        initialThread={thread(open)}
+        thread="collapsed"
+      />
+    ).view;
+  for (const [frame, look] of [
+    ["outline", "relative"],
+    ["block", "relative mt-3"],
+  ] as const) {
+    const view = draw(frame);
+    try {
+      await view.findByRole("radio", { name: "Ship" });
+      const card = view.container.querySelector(`[data-ask-card="${open.id}"]`);
+      expect([frame, card?.className]).toEqual([frame, look]);
+    } finally {
+      view.unmount();
+    }
+  }
+});
