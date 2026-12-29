@@ -453,7 +453,7 @@ func TestARowThatStartsFollowingAnotherHeadRowDuringAWalkMovesNothing(t *testing
 	}
 	written := time.Now()
 	if _, err := m.pool.Exec(m.ctx, insertHeadForAttribution, other, number, firstSourceHead(number), pull.branch, "main",
-		"merged", &written, nil, AttributionRuleVersion, nil, string(sourceNone)); err != nil {
+		"merged", &written, nil, AttributionRuleVersion, nil, string(sourceNone), AttributionRuleVersion); err != nil {
 		t.Fatalf("store the second head row: %v", err)
 	}
 	close(pause.release)
@@ -667,7 +667,7 @@ func TestDroppingALegacyDuplicateHeadRowRecordsTheMove(t *testing.T) {
 			m.merge(tc.number, pull)
 			stored := time.Now().Add(-time.Hour)
 			if _, err := m.pool.Exec(m.ctx, insertHeadForAttribution, "Acme/Gadgets", tc.number, firstSourceHead(tc.number), pull.branch, "main",
-				"merged", &stored, &stored, AttributionRuleVersion, m.issues.bystander, string(sourceTitleBody)); err != nil {
+				"merged", &stored, &stored, AttributionRuleVersion, m.issues.bystander, string(sourceTitleBody), AttributionRuleVersion); err != nil {
 				t.Fatalf("store the legacy head row: %v", err)
 			}
 			var survivor string
@@ -747,7 +747,7 @@ func TestADropBesideAnotherOwnerLockerDoesNotDeadlock(t *testing.T) {
 			m.merge(tc.number, pull)
 			stored := time.Now().Add(-time.Hour)
 			if _, err := m.pool.Exec(m.ctx, insertHeadForAttribution, "Acme/Gadgets", tc.number, firstSourceHead(tc.number), pull.branch, "main",
-				"merged", &stored, &stored, AttributionRuleVersion, m.issues.bystander, string(sourceTitleBody)); err != nil {
+				"merged", &stored, &stored, AttributionRuleVersion, m.issues.bystander, string(sourceTitleBody), AttributionRuleVersion); err != nil {
 				t.Fatalf("store the legacy head row: %v", err)
 			}
 			var survivor string

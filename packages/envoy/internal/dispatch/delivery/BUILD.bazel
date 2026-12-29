@@ -324,6 +324,7 @@ go_test(
         "task_pull_evidence_test.go",
         "tester_continuation_failures_test.go",
         "tester_incomplete_reviews_test.go",
+        "uncredited_identity_test.go",
         "unique_strings_test.go",
         "unowned_test.go",
         "waiting_rule_test.go",

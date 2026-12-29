@@ -83,12 +83,30 @@ import (
 // read of its own, so a verdict reached before both are known says nothing about the stored issue,
 // and applying it would take the issue from a merged pull request that no later event restores.
 // The issue is only kept, never given: a pull request credited to nobody stays so until its ids
-// hold an issue. A row that keeps its issue this way stores attributionRuleUnidentified for its
-// rule, so the reconcile judges it again once the project's id is recorded
-// (ListStalePullRequestHeads).
+// hold an issue. The rule a head write stores follows from the issue the row ends with
+// (PullRequestHead.attributionRules), since a write that did not read every source keeps the row's.
+// A row that keeps an issue this way stores attributionRuleUnidentified. A row that ends with no
+// issue and that an id recorded later could credit stores attributionRuleUncredited: it names an
+// issue key, or no project had recorded its repository's id, so its commits were not read. The
+// reconcile judges each again once the id is recorded (ListStalePullRequestHeads).
+// attributionRuleUnidentified on a row with no issue waits for nothing: the row owes a read.
+//
+// An id counts as recorded after the row's last read by facts_at and not by checked_at, which a read
+// that GitHub did not answer moves too, and with a minute to spare (headAwaitsRepositoryID): an id's
+// record can commit while a read is judged without it, and the database's clock stamps the id while
+// the server's stamps the read.
+//
+// A stored issue is kept only for the pull request it was given to (anotherPullRequest): a
+// repository that takes the name of another gives its pull requests the other's numbers. The write
+// compares the id that it names, also where the row stores none, as for a merge without its commit.
+// The issue is read before the ids that judge it (headAttribution), so an id recorded between the two
+// leaves it kept and the row due, where the other order would miss it.
 const AttributionRuleVersion = 20
 
-const attributionRuleUnidentified = 0
+const (
+	attributionRuleUnidentified = 0
+	attributionRuleUncredited   = -1
+)
 
 type attributionSource string
 
@@ -234,6 +252,10 @@ func attributionInputsFrom(facts attributionFacts) AttributionInputs {
 	return inputs
 }
 
+func (i AttributionInputs) nameAnIssue() bool {
+	return len(i.TitleKeys)+len(i.BranchKeys)+len(i.BodyTrailerKeys)+len(i.CitedIssues)+len(i.CommitKeys)+len(i.CommitTrailerKeys) > 0
+}
+
 func readInputsDigest(inputs AttributionInputs) string {
 	encoded, _ := json.Marshal(struct {
 		Version                                                 int
@@ -356,20 +378,27 @@ func attributionHeld(_, repoID string) string {
 }
 
 func issueUnidentified(repoID string) string {
-	return `coalesce(not ` + refs.IssueRepoTooDeep + ` and ` + refs.IssueRepoResolved + ` is not null and (` + repoID + ` <= 0 or not exists (
-		select from project_repository_ids b
-		where b.project = i.project_key and b.repo = lower(` + refs.IssueRepoResolved + `) and b.repository_id > 0)), false)`
+	return `(` + issueNamesRepository + ` and (` + repoID + ` <= 0 or ` + issueRepositoryIDUnrecorded + `))`
 }
 
-var headsAwaitingRepositoryID = `subjects as (
+var issueNamesRepository = `coalesce(not ` + refs.IssueRepoTooDeep + ` and ` + refs.IssueRepoResolved + ` is not null, false)`
+
+var issueRepositoryIDUnrecorded = `not exists (select from project_repository_ids b
+		where b.project = i.project_key and b.repo = lower(` + refs.IssueRepoResolved + `) and b.repository_id > 0)`
+
+var issuesAwaitingRepositoryID = `subjects as (
 		select distinct issue_key as key from pull_request_heads
-		where state in ('open', 'merged') and attribution_rule = 0 and issue_key is not null
+		where state in ('open', 'merged') and attribution_rule = ` + strconv.Itoa(attributionRuleUnidentified) + ` and issue_key is not null
 	), ` + refs.IssueRepoTerms + `, awaiting as (
 		select i.key from issues i join subjects s on s.key = i.key ` + refs.IssueRepoJoin + `
-		where ` + issueUnidentified("1") + `
+		where ` + issueNamesRepository + ` and ` + issueRepositoryIDUnrecorded + `
 	)`
 
-const headAwaitsRepositoryID = `(attribution_rule = 0 and issue_key is not null and issue_key in (select key from awaiting))`
+var headAwaitsRepositoryID = `(attribution_rule = ` + strconv.Itoa(attributionRuleUnidentified) + ` and issue_key is not null and issue_key in (select key from awaiting)
+	or attribution_rule = ` + strconv.Itoa(attributionRuleUncredited) + ` and issue_key is null and pull_repository_id is not null and not exists (
+		select from project_repository_ids b
+		where b.repository_id = coalesce(held_repository_id, pull_repository_id)
+			and coalesce(b.recorded_at > facts_at - interval '1 minute', true)))`
 
 // attributionNamed holds a repository by its name alone, for links that attribute nothing.
 func attributionNamed(repo string) string {
@@ -425,7 +454,7 @@ const attributionSubjects = `subjects as (
 	select distinct key from candidates where key is not null
 )`
 
-const storedSubjects = `subjects as (
+const candidateAndStoredSubjects = `subjects as (
 	select key from candidates where key is not null
 	union
 	select key from stored where key is not null
@@ -486,7 +515,14 @@ func attributionBatchQuery() string {
 		), stored as (
 			select src.repo, src.number, case when h.repo is null then src.issue_key else h.issue_key end as key
 			from batch src ` + followedHeadJoin("src") + `
-		), ` + attributionRowTerms(storedSubjects) + `, judged as (
+		), ` + attributionRowTerms(candidateAndStoredSubjects) + `, unidentified as (
+			select src.repo, src.number
+			from batch src
+				join stored s on s.repo = src.repo and s.number = src.number
+				join issues i on i.key = s.key
+				` + refs.IssueRepoJoin + `
+			where ` + issueUnidentified(attributionRowColumns.HeldRepositoryID) + `
+		), judged as (
 			select c.pr_repo, c.pr_number, c.key, c.source, c.rank, c.n, ` + attributionCandidateHeld("c.pr_repo", "c.pr_repo_id") + ` as held
 			from candidates c
 				left join issues i on i.key = c.key
@@ -501,11 +537,10 @@ func attributionBatchQuery() string {
 		)
 		select src.repo, src.number, src.url, src.issue_key, src.updated_at, src.unread, src.attribution_head_repo, src.attribution_cited_issues,
 			p.key, p.source, p.rank, p.n, f.key, f.rank, f.n,
-			h.repo, h.issue_key, h.state, h.head_ref, h.attribution_complete, r.repo, r.issue_key,
-			coalesce((select ` + issueUnidentified(attributionRowColumns.HeldRepositoryID) + `
-				from stored s join issues i on i.key = s.key ` + refs.IssueRepoJoin + `
-				where s.repo = src.repo and s.number = src.number), false)
+			h.repo, h.issue_key, h.state, h.head_ref, h.attribution_complete, ` + headRowIDs + `, r.repo, r.issue_key,
+			u.repo is not null
 		from batch src
+			left join unidentified u on u.repo = src.repo and u.number = src.number
 			left join picked p on p.pr_repo = src.repo and p.pr_number = src.number
 			left join passed f on f.pr_repo = src.repo and f.pr_number = src.number
 			` + followedHeadJoin("src") + `
@@ -523,19 +558,34 @@ func spellingOrder(column, anchor string) string {
 
 func followedHeadJoin(alias string) string {
 	return `left join lateral (
-				select h.repo, h.issue_key, h.attribution_source, h.state, h.head_ref, h.attribution_complete, h.reopen_event_at, h.pull_request_id
+				select h.repo, h.issue_key, h.attribution_source, h.state, h.head_ref, h.attribution_complete, h.reopen_event_at,
+					h.pull_request_id, h.pull_repository_id, h.held_repository_id
 				from pull_request_heads h
 				where lower(h.repo) = lower(` + alias + `.repo) and h.number = ` + alias + `.number
 				order by ` + spellingOrder("h.repo", alias+".repo") + ` limit 1
 			) h on true`
 }
 
+const headRowIDs = `(h.pull_request_id, h.pull_repository_id, h.held_repository_id)::text`
+
+func anotherPullRequest(stored, named string) string {
+	return `coalesce(` + stored + ` > 0 and ` + named + ` > 0 and ` + stored + ` <> ` + named + `, false)`
+}
+
 func ownerRowJoin(alias string) string {
+	return deliveryRowJoin(alias, `and d.attribution_title_keys is not null`, spellingOrder("d.repo", "h.repo"))
+}
+
+func recordRowJoin(alias string) string {
+	return deliveryRowJoin(alias, ``, `d.attribution_title_keys is null, `+spellingOrder("d.repo", "h.repo"))
+}
+
+func deliveryRowJoin(alias, only, order string) string {
 	return `left join lateral (
 				select d.repo, d.issue_key from delivery_pull_requests d
 				where lower(d.repo) = lower(` + alias + `.repo) and d.number = ` + alias + `.number
-					and d.attribution_title_keys is not null
-				order by ` + spellingOrder("d.repo", "h.repo") + ` limit 1
+					` + only + `
+				order by ` + order + ` limit 1
 			) r on true`
 }
 
