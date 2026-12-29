@@ -157,10 +157,22 @@ def _stage_working_copy(tmpdir_path):
     for ws in pkg_data.get("workspaces", []):
         ws_dir = work / ws
         if not ws_dir.exists():
+            orig_dir = CHECKOUT / ws
+            orig_manifest = orig_dir / "package.json"
+            assert orig_manifest.exists(), (
+                f"workspace {ws} has no package.json in {orig_dir}")
             ws_dir.mkdir(parents=True, exist_ok=True)
-            orig = CHECKOUT / ws / "package.json"
-            if orig.exists():
-                shutil.copy2(orig, ws_dir / "package.json")
+            shutil.copy2(orig_manifest, ws_dir / "package.json")
+            ws_data = json.loads(orig_manifest.read_text())
+            for dep_spec in {**ws_data.get("dependencies", {}),
+                             **ws_data.get("devDependencies", {})}.values():
+                if dep_spec.startswith("file:"):
+                    dep_rel = dep_spec[len("file:"):]
+                    dep_file = (orig_dir / dep_rel).resolve()
+                    if dep_file.exists():
+                        dest = ws_dir / dep_rel
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(dep_file, dest)
 
     bun_cache = (CHECKOUT / "node_modules" / ".bun").resolve()
     _stage_node_modules(
