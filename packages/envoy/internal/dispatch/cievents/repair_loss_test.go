@@ -1836,11 +1836,15 @@ func TestCIStopCauseStatusVersionRuleFailureKeepsCheckpoint(t *testing.T) {
 			requireCIAllowanceRequests(t, rig, 0,
 				"GET /repos/octo-org/octo-repo/installation", "POST /app/installations/1/access_tokens")
 			requireCIStopCauseReadableFirstPage(t, rig)
+			// #15956's claim names no status-version rule (it claims on ci_receipt_repairs, not on the
+			// receipt rows), so the refusal also takes the claim's first statement of its own: the
+			// save of the statement_timeout that ExecLockWait sends before the claim row's insert, the
+			// pass's only lock wait.
 			if _, err := rig.pool.Exec(testwait.Context(t), `create schema ci_rule_fault;
 				create function ci_rule_fault.set_config(p_name text, p_value text, p_local boolean) returns text
 				language plpgsql as $$
 				begin
-					if p_name = 'dispatch.ci_receipt_rule' then
+					if p_name in ('dispatch.ci_receipt_rule', 'dispatch.statement_timeout_before') then
 						raise exception 'status-version rule refused by test' using errcode = 'P0001';
 					end if;
 					return pg_catalog.set_config(p_name, p_value, p_local);
@@ -1942,10 +1946,13 @@ func TestCIStopCauseUnsettledReadGiveBackFailureKeepsCheckpoint(t *testing.T) {
 				t.Fatalf("apply the status receipt: %+v", r)
 			}
 			if row.refuse {
+				// #15956 gives no claim back after an answer that settles nothing: it counts the read
+				// toward CIRepairUnprovedReads in ci_receipt_ends (recordUnproved) and keeps the claim, so
+				// the refusal takes that count's write.
 				if _, err := rig.pool.Exec(testwait.Context(t), `create function refuse_ci_give_back() returns trigger language plpgsql as $$
 					begin raise exception 'give-back refused by test' using errcode = 'P0001'; end $$;
-					create trigger refuse_ci_give_back before update of claimed_through on ci_receipt_debts
-					for each row when (old.delivery_guid = 'status-version' and old.claimed_through > 0 and new.claimed_through = 0)
+					create trigger refuse_ci_give_back before insert or update of unproved_reads on ci_receipt_ends
+					for each row when (new.context = 'ci/s')
 					execute function refuse_ci_give_back()`); err != nil {
 					t.Fatal(err)
 				}
@@ -1957,10 +1964,39 @@ func TestCIStopCauseUnsettledReadGiveBackFailureKeepsCheckpoint(t *testing.T) {
 			if refused := strings.Contains(rig.logs.String(), "give-back refused by test"); refused != row.refuse {
 				t.Errorf("logged give-back refusal = %t, want %t: %s", refused, row.refuse, rig.logs.String())
 			}
+			// The CI intake ends the claim of the answer's own generation when it applies the answer, so
+			// the control's claim ends once its answer is applied; the refused row published none.
+			stream, err := rig.js.StreamInfo(bus.Stream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for seq := rig.tail + 1; seq <= stream.State.LastSeq; seq++ {
+				msg, err := rig.js.GetMsg(bus.Stream, seq)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var envelope contracts.Envelope
+				if err := json.Unmarshal(msg.Data, &envelope); err != nil {
+					t.Fatal(err)
+				}
+				answer := envelopeRaw(t, envelope, rig.epoch, seq)
+				answer.Stream = bus.Stream
+				if r := applyCommitted(t, rig.pool, NewRegistry(StatusHandler()), answer)[0]; r.Refused != "" || r.Parked != "" {
+					t.Fatalf("apply the repair's answer: %+v", r)
+				}
+			}
 			var claimed int64
 			var attempts int
-			if err := rig.pool.QueryRow(testwait.Context(t), `select claimed_through, read_attempts from ci_receipt_debts
-				where delivery_guid = 'status-version'`).Scan(&claimed, &attempts); err != nil {
+			if err := rig.pool.QueryRow(testwait.Context(t), `select
+				coalesce((select c.claim_through from ci_receipt_repairs c
+					where (c.raw_stream, c.stream_epoch, c.repo, c.kind, c.object_id, c.context, c.attempt, c.head_key) =
+						(d.raw_stream, d.stream_epoch, d.repo, d.kind, d.object_id, d.context, d.attempt, d.head_sha)), 0),
+				coalesce((select e.unproved_reads from ci_receipt_ends e
+					where (e.raw_stream, e.stream_epoch, e.repo, e.head_sha, e.kind, e.object_id, e.context, e.attempt,
+						e.status_at, e.status_id) =
+						(d.raw_stream, d.stream_epoch, d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt,
+						coalesce(d.status_created_at, '-infinity'), coalesce(d.status_id, 0))), 0)
+				from ci_receipt_debts d where d.delivery_guid = 'status-version'`).Scan(&claimed, &attempts); err != nil {
 				t.Fatal(err)
 			}
 			if (claimed != 0) != row.wantClaimed || attempts != row.wantAttempts {
