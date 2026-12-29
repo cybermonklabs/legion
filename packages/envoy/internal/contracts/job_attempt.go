@@ -8,6 +8,7 @@ import "math"
 // store counts a suite's re-run by it (cistore.Store.NoteJobAttempt).
 type JobAttempt struct {
 	Owner, Repo, SHA string
+	RunID            string
 	JobID            uint64
 	Attempt          int
 }
@@ -27,5 +28,5 @@ func GithubJobAttempt(event string, body map[string]any) (JobAttempt, bool) {
 		return JobAttempt{}, false
 	}
 	owner, repo := githubRepo(body)
-	return JobAttempt{Owner: owner, Repo: repo, SHA: sha, JobID: id, Attempt: int(attempt)}, true
+	return JobAttempt{Owner: owner, Repo: repo, SHA: sha, RunID: nestedNumberString(job, "run_id"), JobID: id, Attempt: int(attempt)}, true
 }

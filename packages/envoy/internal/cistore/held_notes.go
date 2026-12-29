@@ -2,6 +2,7 @@ package cistore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -31,7 +32,9 @@ func (s *Store) RecordSuiteEventHeld(ctx context.Context, observation contracts.
 // written onto every record the stream's leader holds of the commit by now (recordsOnLeader): one of
 // the two places it on any record made while it ran. At a record's bounds the note gives way as a
 // commit status does (atBounds): the record stays as it was, a WARN line names the note, and the
-// note answers no error.
+// note answers no error. A record already overflowed refuses a note that would change it
+// (contracts.ErrCIRecordBound); the note still goes onto the commit's other records, and the
+// refusals are answered once it has.
 func (s *Store) NoteJobAttempt(ctx context.Context, job contracts.JobAttempt) error {
 	if job.JobID == 0 || job.Attempt <= 1 {
 		return nil
@@ -39,6 +42,13 @@ func (s *Store) NoteJobAttempt(ctx context.Context, job contracts.JobAttempt) er
 	id := checkRunID(job.JobID)
 	note := fmt.Sprintf("job %d in attempt %d", id, job.Attempt)
 	mutate := func(st *State) bool {
+		if job.RunID != "" {
+			for idOfSuite, facts := range st.SuiteFacts {
+				if facts.RunID == job.RunID && st.trimmedRun(idOfSuite, id) {
+					return false
+				}
+			}
+		}
 		if st.JobAttempts[id] == job.Attempt {
 			return false
 		}
@@ -83,6 +93,9 @@ func (s *Store) NoteDroppedRun(ctx context.Context, observation contracts.CIObse
 	id := checkRunID(observation.CheckRunID)
 	note := fmt.Sprintf("dropped run %d of suite %s", id, observation.SuiteID)
 	mutate := identified(observation.Repository, func(st *State) bool {
+		if st.trimmedRun(observation.SuiteID, id) {
+			return false
+		}
 		ids := st.DroppedRuns[observation.SuiteID]
 		i, found := slices.BinarySearch(ids, id)
 		if found {
@@ -113,11 +126,17 @@ func (s *Store) noteHeld(ctx context.Context, owner, repo, sha, note string, mut
 }
 
 func (s *Store) noteOnto(ctx context.Context, heads []contracts.CIHead, note string, mutate func(*State) bool) error {
+	var refused error
 	for _, head := range heads {
-		if _, err := s.updateWith(ctx, head.Owner, head.Repo, head.Number, head.SHA,
-			&pendingMutation{mutate: s.marked(byHeld, mutate), note: note, heldOnly: true, done: make(chan combineOutcome, 1)}); err != nil {
+		_, err := s.updateWith(ctx, head.Owner, head.Repo, head.Number, head.SHA,
+			&pendingMutation{mutate: s.marked(byHeld, mutate), note: note, heldOnly: true, done: make(chan combineOutcome, 1)})
+		if errors.Is(err, contracts.ErrCIRecordBound) {
+			refused = withRefusal(refused, err)
+			continue
+		}
+		if err != nil {
 			return err
 		}
 	}
-	return nil
+	return refused
 }

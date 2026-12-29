@@ -168,34 +168,51 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			log.Print(line)
 		}
 		notes, _ := ci.(ciSuiteNotes)
+		recordFailed := func(action string, err error) bool {
+			on := failedOn{delivery: delivery, event: event}
+			if errors.Is(err, contracts.ErrCIRecordBound) {
+				failures.logFailure(action, err, on)
+				return false
+			}
+			if err != nil {
+				failures.deliveryFailed(w, action, err, on)
+				return true
+			}
+			return false
+		}
 		obs := contracts.GithubCIObservations(event, payload, verdictAppID)
 		recorded := 0
 		if len(obs) > 0 {
 			for _, o := range obs {
 				if o.CheckName == "" {
-					if err := ci.RecordSuite(answer, o); err != nil {
-						failures.deliveryFailed(w, "github ci suite record", err, failedOn{delivery: delivery, event: event})
+					err := ci.RecordSuite(answer, o)
+					if recordFailed("github ci suite record", err) {
 						return
 					}
-					logRecorded(o, false)
-					recorded++
+					if err == nil {
+						logRecorded(o, false)
+						recorded++
+					}
 					continue
 				}
 				if !githubVerdictKept(o, verdictAppID) {
 					if notes != nil {
-						if err := notes.NoteDroppedRun(answer, o); err != nil && !errors.Is(err, bus.ErrRefused) {
-							failures.deliveryFailed(w, "github dropped CI run note", err, failedOn{delivery: delivery, event: event})
+						err := notes.NoteDroppedRun(answer, o)
+						if (errors.Is(err, contracts.ErrCIRecordBound) || !errors.Is(err, bus.ErrRefused)) &&
+							recordFailed("github dropped CI run note", err) {
 							return
 						}
 					}
 					continue
 				}
-				if err := ci.Record(answer, o); err != nil {
-					failures.deliveryFailed(w, "github ci record", err, failedOn{delivery: delivery, event: event})
+				err := ci.Record(answer, o)
+				if recordFailed("github ci record", err) {
 					return
 				}
-				logRecorded(o, false)
-				recorded++
+				if err == nil {
+					logRecorded(o, false)
+					recorded++
+				}
 			}
 		}
 		recordedEvents := 0
@@ -220,7 +237,11 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			} else {
 				err = ci.RecordSuiteEvent(answer, o)
 			}
-			if errors.Is(err, bus.ErrRefused) {
+			if errors.Is(err, contracts.ErrCIRecordBound) {
+				recordFailed("github ci suite event record", err)
+				continue
+			}
+			if errors.Is(err, bus.ErrRefused) && !errors.Is(err, bus.ErrTooLarge) {
 				log.Print(failureLine("github ci suite event record", "refused", err, failedOn{delivery: delivery, event: event}))
 				continue
 			} else if err != nil {
@@ -231,24 +252,12 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				logSuiteEvent(o, o.Number, false)
 			}
 		}
-		heldFailed := func(action string, err error) bool {
-			on := failedOn{delivery: delivery, event: event}
-			if errors.Is(err, bus.ErrTooLarge) {
-				failures.logFailure(action, err, on)
-				return false
-			}
-			if err != nil {
-				failures.deliveryFailed(w, action, err, on)
-				return true
-			}
-			return false
-		}
 		if notes != nil {
-			if job, ok := contracts.GithubJobAttempt(event, payload); ok && heldFailed("github CI job attempt", notes.NoteJobAttempt(answer, job)) {
+			if job, ok := contracts.GithubJobAttempt(event, payload); ok && recordFailed("github CI job attempt", notes.NoteJobAttempt(answer, job)) {
 				return
 			}
 			if o, ok := contracts.GithubCIUnattributed(event, payload, verdictAppID); ok && o.CheckName != "" &&
-				!githubVerdictKept(o, verdictAppID) && heldFailed("github dropped CI run note", notes.NoteDroppedRun(answer, o)) {
+				!githubVerdictKept(o, verdictAppID) && recordFailed("github dropped CI run note", notes.NoteDroppedRun(answer, o)) {
 				return
 			}
 		}
@@ -264,7 +273,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			if o.CheckName == "" {
 				recordAction = "github ci suite record"
 			}
-			if heldFailed(recordAction, err) {
+			if recordFailed(recordAction, err) {
 				return
 			}
 			heldRecords = len(heads)
@@ -275,7 +284,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				if records > 0 {
 					logRecorded(contracts.CIObservation{SHA: o.SHA, Status: o.State}, false)
 				}
-				if heldFailed("github ci status record", err) {
+				if recordFailed("github ci status record", err) {
 					return
 				}
 				heldRecords = records

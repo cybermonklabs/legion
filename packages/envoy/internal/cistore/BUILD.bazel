@@ -19,6 +19,7 @@ go_library(
         "render.go",
         "revisions.go",
         "suites_whole.go",
+        "trim.go",
         "verify.go",
         "verify_held.go",
         "verify_watch.go",
