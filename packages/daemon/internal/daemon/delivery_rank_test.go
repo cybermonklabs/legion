@@ -128,8 +128,9 @@ func TestDeliveryRankReaderSubscribesBeforeTakingAnAnswer(t *testing.T) {
 					return false
 				}
 			})
-			if want := []string{"fetch", "subscribe Q", "fetch"}; !slices.Equal(got, want) {
-				t.Fatalf("calls before second fetch = %v, want %v", got, want)
+			want, withTheRetry := []string{"fetch", "subscribe Q", "fetch"}, []string{"fetch", "subscribe Q", "subscribe ", "fetch"}
+			if !slices.Equal(got, want) && !(fail && slices.Equal(got, withTheRetry)) {
+				t.Fatalf("calls before second fetch = %q, want %q, or after a refusal %q, where the retry of the wanted projects is due by then", got, want, withTheRetry)
 			}
 			state, err := store.ReadOnly(t.Context(), w.pool, "read rank state", func(ctx context.Context, tx pgx.Tx) (record.RankState, error) {
 				return record.NewStore().RankState(ctx, tx, w.dispatchProject)
@@ -155,18 +156,30 @@ func TestDeliveryRankReaderSubscribesBeforeTakingAnAnswer(t *testing.T) {
 	}
 }
 
+const unanswered = "no answer"
+
 func TestAFailedChangeOfTheRankProjectsIsTriedUntilOneSucceeds(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name  string
-		reads int
-		needs func(read int) bool
-		fails func(projects []string, failed int) bool
-		last  string
+		name    string
+		reads   []string
+		fails   func(projects []string, failed int) bool
+		askedBy time.Duration
+		last    string
+		alone   bool
+		calls   []string
 	}{
-		{"the next decision needs the projects of before", 3, func(read int) bool { return read != 2 }, func(projects []string, _ int) bool { return len(projects) == 0 }, "Q"},
-		{"the next decision needs no more than before", 3, func(read int) bool { return read == 1 }, func(projects []string, _ int) bool { return len(projects) != 0 }, ""},
-		{"no further decision comes", 2, func(read int) bool { return read == 1 }, func(projects []string, failed int) bool { return len(projects) == 0 && failed < 3 }, ""},
+		{name: "the next decision needs the projects of before", reads: []string{"Q", "", "Q"}, last: "Q",
+			fails: func(projects []string, _ int) bool { return len(projects) == 0 }},
+		{name: "the next decision needs no more than before", reads: []string{"Q", "", ""}, last: "",
+			fails: func(projects []string, _ int) bool { return len(projects) != 0 }},
+		{name: "no further decision comes", reads: []string{"Q", ""}, last: "", alone: true,
+			fails: func(projects []string, failed int) bool { return len(projects) == 0 && failed < 3 }},
+		{name: "a read cannot be heard and no decision comes", reads: []string{"Q", unanswered}, last: "", alone: true,
+			fails: func(projects []string, _ int) bool { return len(projects) != 0 }},
+		{name: "a read that was due already hears more and gives no decision", reads: []string{"Q", "", "R", unanswered}, last: "", alone: true,
+			fails: func(projects []string, failed int) bool { return len(projects) == 0 && failed == 0 }, askedBy: record.HiddenRankTTL,
+			calls: []string{"Q", "", "Q,R", ""}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -176,16 +189,22 @@ func TestAFailedChangeOfTheRankProjectsIsTriedUntilOneSucceeds(t *testing.T) {
 			w.admission.UseClock(clock.Now)
 			var mu sync.Mutex
 			var reads, failed int
-			var last string
-			var unknown bool
+			var decided uint64
+			var calls []string
+			var succeeded bool
 			w.setRankProjects = func(_ context.Context, projects []string) error {
 				mu.Lock()
 				defer mu.Unlock()
-				last, unknown = strings.Join(projects, ","), row.fails(projects, failed)
-				if unknown {
-					failed++
+				calls = append(calls, strings.Join(projects, ","))
+				if row.fails(projects, failed) {
+					succeeded = false
+					if failed++; failed == 1 {
+						decided, _ = w.admission.RankDecision()
+					}
+					clock.Advance(row.askedBy)
 					return errors.New("test: NATS did not answer")
 				}
+				succeeded = succeeded || failed > 0 && calls[len(calls)-1] == row.last
 				if _, decision := w.admission.RankDecision(); decision != nil {
 					for _, project := range projects {
 						if _, taken := decision.ReadSet.Projects[project]; taken {
@@ -198,25 +217,34 @@ func TestAFailedChangeOfTheRankProjectsIsTriedUntilOneSucceeds(t *testing.T) {
 			w.dispatch = rankReaderDispatch{read: func(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
 				mu.Lock()
 				defer mu.Unlock()
+				needs := row.reads[min(reads, len(row.reads)-1)]
 				reads++
+				if needs == unanswered {
+					return dispatch.DeliveryRankAnswer{}, errors.New("test: Dispatch did not answer")
+				}
 				decision := fixtureRank(project, returned, starting, holding, waiting, nil)
-				decision.HiddenInputs = reads < row.reads
-				if row.needs(reads) {
-					decision.ReadSet.Projects["Q"] = 1
+				decision.HiddenInputs = reads < len(row.reads)
+				if needs != "" {
+					decision.ReadSet.Projects[needs] = 1
 				}
 				return dispatch.DeliveryRankAnswer{Decision: decision}, nil
 			}}
 			startFixtureRankReader(t, w)
-			testwait.Until(t, "a change of the rank projects that succeeds after the last read", func() (string, bool) {
-				clock.Advance(rankRetryBase)
+			testwait.Until(t, fmt.Sprintf("a change of the rank projects to %q that succeeds after one that failed", row.last), func() (string, bool) {
 				mu.Lock()
 				defer mu.Unlock()
-				return fmt.Sprintf("%d reads, %d failed changes, the last one to %q, unknown %t", reads, failed, last, unknown), reads >= row.reads && failed > 0 && !unknown
+				if row.askedBy == 0 || failed == 0 || reads >= len(row.reads) {
+					clock.Advance(rankRetryBase)
+				}
+				return fmt.Sprintf("%d reads, %d failed changes among those to %q", reads, failed, calls), reads >= len(row.reads) && succeeded
 			})
 			mu.Lock()
 			defer mu.Unlock()
-			if last != row.last {
-				t.Errorf("the last change that succeeded was to %q, want %q", last, row.last)
+			if row.calls != nil && !slices.Equal(calls, row.calls) {
+				t.Errorf("the changes of the rank projects were to %q, want %q", calls, row.calls)
+			}
+			if id, _ := w.admission.RankDecision(); row.alone && id != decided {
+				t.Errorf("decision %d was taken after the first failed change, want the change tried again with decision %d alone", id, decided)
 			}
 		})
 	}
