@@ -73,13 +73,13 @@ const searchItemsWorkerLease = "search-items-worker"
 
 // SearchItemsWorkerIdleTimeout is how long a worker batch's session may sit idle inside its
 // transaction, between two of its statements, before Postgres ends the session
-// (TryDrainSearchItemsQueue). A process that freezes there (stopped, starved, or cut off without its
-// socket closing) would otherwise keep the worker's lease and the search items lock, and every
-// process's worker would be refused or wait until it came back. It covers only those idle gaps: a
-// backend that sends a read to a frozen client, or waits on a lock, is not idle, so a batch that
-// waits behind another writer of search_items is not ended. It is far above the longest gap a batch
-// leaves, the time the client takes to name the items a batch read and to build its write, which
-// api's TestTwoSearchWorkersLockWaitsUnderLoad logs.
+// (TryDrainSearchItemsQueue), in place of IdleTransactionTimeout. A process that freezes there
+// (stopped, starved, or cut off without its socket closing) keeps the worker's lease and the search
+// items lock until then, and every process's worker is refused or waits. It covers only those idle
+// gaps: a backend that sends a read to a frozen client, or waits on a lock, is not idle, so a batch
+// that waits behind another writer of search_items is not ended. It is far above the longest gap a
+// batch leaves, the time the client takes to name the items a batch read and to build its write,
+// which api's TestTwoSearchWorkersLockWaitsUnderLoad logs.
 const SearchItemsWorkerIdleTimeout = 30 * time.Second
 
 const searchItemsWorkerIdleQuery = `select set_config('idle_in_transaction_session_timeout', $1, true)`
