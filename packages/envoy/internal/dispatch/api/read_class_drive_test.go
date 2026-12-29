@@ -608,10 +608,9 @@ var (
 // background writer. It must hold no write. Then the pre-check must see, in its own windows, the
 // insert into session_owners that ties a session to its person (a read-only token's first read of
 // a session no request has tied), an insert into text_trees (the first read of a version no other
-// test or world has shown), one upsert of route_roster on the server's own context (a read of a
-// stale roster), and the term statistics refresh a related read starts on the server's own
-// context, so a tracer that sees nothing, or sees the request's own context alone, fails before
-// any row, and each window holds its writes to the closed list (readMayWrite).
+// test or world has shown), and one upsert of route_roster on the server's own context (a read of a
+// stale roster), so a tracer that sees nothing, or sees the request's own context alone, fails
+// before any row, and each window holds its writes to the closed list (readMayWrite).
 //
 // DISPATCH_READ_DRIVE_ROWS narrows the run to the rows it names, separated by commas (each
 // "GET <pattern>"); unset, every read row runs. The calibration and the pre-check run either way.
