@@ -129,6 +129,7 @@ export class Lists {
     const { current } = view;
     const basis = listBasis(view, change);
     if (basis.isNone && !change.whole) return { status: "no_list" };
+    if (view.isLacking) return TRY_AGAIN;
     if (
       !basis.isNone &&
       current !== undefined &&

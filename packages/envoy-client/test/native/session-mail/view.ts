@@ -1,26 +1,30 @@
 import type { SessionListChange, SessionMailGap } from "@legion/contracts/envoy-native";
 import { hasRoom, sameGap } from "./gaps";
-import { RETAIN_MS, type Recovery, recoveryOf } from "./recovery-view";
+import { type Confirmed, RETAIN_MS, type Recovery, recoveryOf } from "./recovery-view";
 import type { ServiceState, SessionRecord, StoredList } from "./types";
 
 const WHOLE_WAIT_MS = 60_000;
+const RENEW_MS = 6 * 60 * 60 * 1_000;
 
 interface ListNumber {
   readonly log_id: string;
-  readonly list_seq?: bigint;
+  readonly list_seq: bigint;
 }
 
 export interface InForce {
   readonly current?: StoredList;
-  /** @internal The log lacks this list, or holds it no higher than an older one, so it has to go in again. */
+  /** @internal The log lacks this list, or holds it no higher than an older one. The service need not know that yet. */
   readonly isOutOfPlace: boolean;
   /** @internal The list was written back once, and the copy does not know of it. */
   readonly isCopyOlder: boolean;
+  /** @internal The log has the newer list, but no higher than the copy's number. */
+  readonly isBelowCopy: boolean;
 }
 
-/** @internal What the call that looks has brought: the list that it names, and the gaps that its receipt ends. */
+/** @internal What the call that looks has brought: the list that it names, and what its receipt confirms and ends. */
 export interface Look {
   readonly base?: ListNumber;
+  readonly confirmed?: Confirmed;
   readonly ended?: readonly SessionMailGap[];
 }
 
@@ -33,10 +37,12 @@ export interface ServiceView extends Recovery {
   /** @internal The log has not reached `floor`, so nothing goes in yet. */
   readonly isLogShort: boolean;
   readonly wanted: SessionRecord["whole_wanted"];
-  /** @internal The list in force has to go into the log anew: the log lacks it, or a later one is lost.
-   * It waits for the whole one that is asked for, a minute at most. */
-  readonly isRepairDue: boolean;
-  /** @internal This look finds a list lost: one that fan-out's row or a base names, or the one that the log lacks. */
+  /** @internal The list in force has to go into the log again, and until it has, nobody decides by it. The log's new identity
+   * shows that, or fan-out's row, which names another one although fan-out has passed this one, or a refused write. */
+  readonly isLacking: boolean;
+  /** @internal A later list is lost and the whole one has not come within a minute, so the older one is renewed. */
+  readonly isRenewalDue: boolean;
+  /** @internal This look finds a list lost: one that fan-out's row or a base names, or the one in force. */
   readonly isListLost: boolean;
   /** @internal Fan-out copies by the list in force. */
   readonly isRead: boolean;
@@ -47,16 +53,23 @@ export interface ServiceView extends Recovery {
   readonly canSettle: boolean;
 }
 
-function numberOf({ list: { log_id, list_seq } }: StoredList) {
-  return { log_id, list_seq };
+/** @internal The entry's own number, where that is a number of the log `log_id`. */
+function placeIn(log_id: string, entry: StoredList | undefined): bigint {
+  return entry?.list.log_id === log_id ? entry.log_seq : 0n;
 }
 
-function highest(log_id: string, numbers: readonly (ListNumber | undefined)[]): bigint {
-  let high = 0n;
-  for (const number of numbers)
-    if (number?.log_id === log_id && number.list_seq !== undefined && number.list_seq > high)
-      high = number.list_seq;
-  return high;
+function nameIn(log_id: string, list: ListNumber | undefined): bigint {
+  return list?.log_id === log_id ? list.list_seq : 0n;
+}
+
+function highest(...numbers: readonly bigint[]): bigint {
+  return numbers.reduce((high, number) => (number > high ? number : high), 0n);
+}
+
+function isSameEntry(a: StoredList | undefined, b: StoredList | undefined): boolean {
+  return (
+    a?.write_id === b?.write_id && a?.list.log_id === b?.list.log_id && a?.log_seq === b?.log_seq
+  );
 }
 
 /** @internal The one answer to which stored list counts. */
@@ -66,25 +79,40 @@ export function listInForce({ log, records }: ServiceState, session: string, now
     return entry !== undefined && now - entry.writtenAt < RETAIN_MS ? entry : undefined;
   });
   const saved = logged === undefined || copy?.writtenRecords === records.id ? copy : undefined;
-  const isSameEntry = logged !== undefined && logged.write_id === saved?.write_id;
+  const isSameWriting = logged !== undefined && logged.write_id === saved?.write_id;
   const isHigher =
     logged !== undefined &&
-    (logged.list.log_id !== saved?.list.log_id || logged.list.list_seq > saved.list.list_seq);
+    (logged.list.log_id !== saved?.list.log_id || logged.log_seq > saved.log_seq);
   const isLoggedNewer =
     logged !== undefined &&
     (saved === undefined ||
       logged.count > saved.count ||
-      (isSameEntry && isHigher && logged.writtenLog === log.id));
+      (isSameWriting && isHigher && logged.writtenLog === log.id));
   const current = isLoggedNewer ? logged : saved;
-  if (logged === undefined || current === undefined)
-    return { current, isOutOfPlace: current !== undefined, isCopyOlder: false };
-  const stands = isLoggedNewer
-    ? isHigher
-    : isSameEntry && logged.list.list_seq === current.list.list_seq;
+  const stands = isLoggedNewer ? isHigher : isSameWriting && logged.log_seq === saved?.log_seq;
   return {
-    current: stands ? { ...current, list: logged.list } : current,
-    isOutOfPlace: !stands,
-    isCopyOlder: isLoggedNewer && isSameEntry && saved?.list.log_id === log.id,
+    current:
+      stands && logged !== undefined && current !== undefined
+        ? { ...current, list: logged.list }
+        : current,
+    isOutOfPlace: current !== undefined && !stands,
+    isCopyOlder: isLoggedNewer && isSameWriting && saved?.list.log_id === log.id,
+    isBelowCopy: isLoggedNewer && !isHigher,
+  };
+}
+
+/** @internal The highest number that is lost in both stores: fan-out's row or the call's base names it above what stands. */
+function lostNumber(
+  log_id: string,
+  [current, logged]: readonly [StoredList | undefined, StoredList | undefined],
+  row: StoredList | undefined,
+  base: ListNumber | undefined
+): { readonly byRow: bigint; readonly byBase: bigint } {
+  const place = placeIn(log_id, row);
+  const name = nameIn(log_id, base);
+  return {
+    byRow: place > highest(placeIn(log_id, current), placeIn(log_id, logged)) ? place : 0n,
+    byBase: name > highest(nameIn(log_id, current?.list), nameIn(log_id, logged?.list)) ? name : 0n,
   };
 }
 
@@ -93,11 +121,11 @@ export function serviceView(
   state: ServiceState,
   session: string,
   now: number,
-  { base, ended = [] }: Look = {}
+  { base, ended = [], confirmed }: Look = {}
 ): ServiceView {
   const { log, records, fanout, settings } = state;
-  const { current, isOutOfPlace, isCopyOlder } = listInForce(state, session, now);
-  const recovery = recoveryOf(state, session, now, current);
+  const { current, isOutOfPlace, isCopyOlder, isBelowCopy } = listInForce(state, session, now);
+  const recovery = recoveryOf(state, session, now, current, confirmed);
   const { record, losses, isNewLog, isNewRecords, isNewMailbox } = recovery;
   record.gaps = record.gaps.filter((gap) => !ended.some((saved) => sameGap(gap, saved)));
   const row = fanout.rows.get(session);
@@ -109,24 +137,32 @@ export function serviceView(
     (current === undefined && (isNewLog || isNewRecords || isNewMailbox))
   )
     wanted = { ...wanted, log_id: log.id, every: true, since: wanted?.since ?? now };
-  const named = highest(log.id, [base, row?.list]);
-  const standing = highest(log.id, [current?.list, log.lists.get(session)?.list]);
-  const isNamedLost = named > standing && named > (wanted?.above ?? 0n);
-  if (isNamedLost) wanted = { ...wanted, log_id: log.id, above: named, since: now };
-  const floor = highest(log.id, [
-    { log_id: fanout.place.log_id, list_seq: fanout.place.log_seq },
-    records.lists.get(session)?.list,
-    wanted && { log_id: wanted.log_id, list_seq: wanted.above },
-  ]);
+  const logged = log.lists.get(session);
+  const { byRow, byBase } = lostNumber(log.id, [current, logged], row, base);
+  const isNamedLost = highest(byRow, byBase) > (wanted?.above ?? 0n);
+  if (isNamedLost)
+    wanted = { ...wanted, log_id: log.id, above: highest(byRow, byBase), since: now };
+  const passed = fanout.place.log_id === log.id ? fanout.place.log_seq : 0n;
+  const above = wanted?.above ?? 0n;
+  const floor = highest(passed, placeIn(log.id, records.lists.get(session)), above);
   const isLogShort = log.last < floor;
-  const isLaterLost = wanted?.above !== undefined && wanted.above > standing;
-  const isWholeAwaited = isLaterLost && now - (wanted?.since ?? now) < WHOLE_WAIT_MS;
-  const { told_list } = record;
-  const isTold =
-    told_list?.log_id === current?.list.log_id && told_list?.list_seq === current?.list.list_seq;
+  const isRenewalDue =
+    !isLogShort &&
+    above > highest(placeIn(log.id, current), placeIn(log.id, logged)) &&
+    now - (wanted?.since ?? now) >= WHOLE_WAIT_MS;
+  const isTold = current !== undefined && record.told_list === current.write_id;
+  const isPassedOver =
+    byRow === 0n &&
+    current?.list.log_id === log.id &&
+    passed >= current.log_seq &&
+    !isSameEntry(row, current);
+  const isRefused = isRenewalDue || (!isLogShort && now - (current?.writtenAt ?? now) >= RENEW_MS);
+  const isLacking =
+    current !== undefined &&
+    (isPassedOver ||
+      (isOutOfPlace && (current.list.log_id !== log.id || isBelowCopy || isTold || isRefused)));
   const isListLost =
-    isNamedLost ||
-    (!isNewLog && ((isOutOfPlace && !isWholeAwaited && !isTold) || (isCopyOlder && !isNewRecords)));
+    isNamedLost || (!isNewLog && ((isLacking && !isTold) || (isCopyOlder && !isNewRecords)));
   const canNote = settings.canNoteGaps && hasRoom(record, state.mailboxes.id);
   return {
     ...recovery,
@@ -135,16 +171,11 @@ export function serviceView(
     floor,
     isLogShort,
     wanted,
-    isRepairDue: (isOutOfPlace || isLaterLost) && !isWholeAwaited && !isLogShort,
+    isLacking,
+    isRenewalDue,
     isListLost,
-    isRead:
-      current !== undefined &&
-      !current.ended &&
-      row?.write_id === current.write_id &&
-      row.list.log_id === current.list.log_id &&
-      row.list.list_seq === current.list.list_seq,
-    toldList:
-      isOutOfPlace && (isTold || !isWholeAwaited) ? current && numberOf(current) : undefined,
+    isRead: current !== undefined && !current.ended && isSameEntry(row, current),
+    toldList: isLacking ? current.write_id : undefined,
     takenOff: current?.list.taken_off ?? new Map(),
     canNote,
     canSettle: canNote || (losses.length === 0 && !isListLost),

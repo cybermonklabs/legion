@@ -10,6 +10,10 @@ import {
 import type { SessionService } from "../../test/native/session-mail/service";
 import type { Moment } from "../../test/native/session-mail/types";
 
+/** @internal A write without a change. Where the log lacks the list in force, that refuses it and the list goes in again. */
+const write = (program: Program, base: { readonly log_id: string; readonly list_seq: bigint }) =>
+  program.list({ start: false, base });
+
 /** @internal Each store goes back to an earlier moment, under its own identity or a new one. The mailboxes always get a new one. */
 const COLUMNS = {
   log: ["log"],
@@ -43,7 +47,7 @@ const CELLS: Record<string, Record<Column, readonly [counts: boolean, calls: str
     newFanout: [false, "273,370: the earlier place returns with a reported loss"],
   },
   "fan-out row": {
-    log: [true, "77,269: equal list numbers with different write IDs do not confirm"],
+    log: [true, "77,269: at an equal number another write ID shows that the list was passed over"],
     newLog: [false, "77,79: reading the new log establishes its own list row"],
     records: [true, "77,269: returning the copy does not replace fan-out's row"],
     newRecords: [true, "77,282: a records loss does not change the row's write ID"],
@@ -98,7 +102,12 @@ const CELLS: Record<string, Record<Column, readonly [counts: boolean, calls: str
   },
 };
 
-function floorProbe({ service, program }: Bench, list_id: string, floor: bigint): Fixture["probe"] {
+function floorProbe(
+  { service, program }: Bench,
+  list_id: string,
+  floor: bigint,
+  isLost = false
+): Fixture["probe"] {
   return async (counts) => {
     const answer = await program.end(list_id);
     if (!counts) {
@@ -113,6 +122,7 @@ function floorProbe({ service, program }: Bench, list_id: string, floor: bigint)
     expect(answer).toEqual(TRY_AGAIN);
     expect(service.moment().log.last).toBe(1n);
     service.growLog(floor);
+    if (isLost) expect(await program.end(list_id)).toEqual(TRY_AGAIN);
     expect(await program.end(list_id)).toEqual({ status: "ended" });
     expect(service.moment().log.last).toBeGreaterThan(floor);
   };
@@ -139,16 +149,18 @@ async function prepare(fact: string, b: Bench): Promise<Fixture> {
     return {
       earlier,
       probe: async (counts) => {
+        const list_seq = counts ? 2n : 1n;
         service.holdFanout(false);
-        expect(await program.known()).toMatchObject({ list_seq: 1n, list_read: !counts });
+        expect(await program.known()).toMatchObject({ list_seq, list_read: true });
+        expect(service.moment().log.last).toBe(list_seq);
         expect(service.moment().fanout.rows.get(SESSION)).toMatchObject({
-          write_id: counts ? readWrite : earlier.log.lists.get(SESSION)?.write_id,
-          list: { topics: counts ? [B] : [A] },
+          write_id: earlier.log.lists.get(SESSION)?.write_id,
+          list: { topics: [A] },
         });
         store(7);
         expect(service.moment().mailboxes.entries.get(SESSION)?.at(-1)).toMatchObject({
           type: "copy",
-          copy: { list_seq: 1n },
+          copy: { list_seq },
         });
       },
     };
@@ -164,7 +176,8 @@ async function prepare(fact: string, b: Bench): Promise<Fixture> {
       probe: async (counts) => {
         service.growLog(2n);
         await pass(60_000);
-        expect((await program.known()).list_seq).toBe(counts ? 3n : 1n);
+        expect(await program.known()).toMatchObject({ list_seq: 1n, list_read: true });
+        expect(service.moment().log.last).toBe(counts ? 3n : 2n);
       },
     };
   }
@@ -178,7 +191,7 @@ async function prepare(fact: string, b: Bench): Promise<Fixture> {
     service.growLog(9n);
     await program.stored({ start: false, base: first, remove: [B] });
     service.restore({ log: earlier.log });
-    return { earlier, probe: floorProbe(b, first.list_id, 10n) };
+    return { earlier, probe: floorProbe(b, first.list_id, 10n, true) };
   }
   if (fact === "whole_wanted.above") {
     service.holdFanout(true);
@@ -215,6 +228,9 @@ async function prepare(fact: string, b: Bench): Promise<Fixture> {
     earlier,
     probe: async () => {
       service.growLog(3n);
+      const before = await program.known();
+      if (before.list_seq === null) throw new Error("no list stands");
+      await write(program, { log_id: before.log_id, list_seq: before.list_seq });
       const answer = await program.list();
       expect(answer).toMatchObject({
         status: "changed",

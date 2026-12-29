@@ -1,3 +1,4 @@
+import type { SessionPlace } from "@legion/contracts/envoy-native";
 import type { Loss } from "./gaps";
 import type { Entry, ServiceState, SessionRecord, StoredList } from "./types";
 
@@ -11,6 +12,31 @@ export interface Recovery {
   readonly isNewMailbox: boolean;
   readonly losses: readonly Loss[];
   readonly untold: readonly Entry[];
+}
+
+/** @internal What a receipt confirms, which moves the place before anything new is noted. */
+export interface Confirmed {
+  readonly place?: SessionPlace;
+  readonly context: string;
+}
+
+/** @internal The place moves only up, and no further than the newest copy that the service sees. */
+function confirm(
+  record: SessionRecord,
+  { place, context }: Confirmed,
+  newest: Entry | undefined,
+  current: StoredList | undefined
+): void {
+  if (place === undefined || (current?.context ?? record.context) !== context) return;
+  const { seq, log_id, log_seq } =
+    place.seq > (newest ?? record.place).seq ? (newest ?? record.place) : place;
+  if (seq <= record.place.seq) return;
+  record.place = { seq, log_id, log_seq };
+  record.refused = record.refused.filter((copy) => copy.seq > seq);
+}
+
+export function newestSeen(entries: readonly Entry[], ceiling?: bigint): Entry | undefined {
+  return entries.filter(({ seq }) => ceiling === undefined || seq <= ceiling).at(-1);
 }
 
 export function expired(entry: Entry, now: number): boolean {
@@ -96,7 +122,8 @@ export function recoveryOf(
   state: ServiceState,
   session: string,
   now: number,
-  current: StoredList | undefined
+  current: StoredList | undefined,
+  confirmed?: Confirmed
 ): Recovery {
   const { log, records, mailboxes } = state;
   const stored = records.sessions.get(session);
@@ -107,6 +134,8 @@ export function recoveryOf(
   const isNewRecords = record.records_id !== records.id;
   const isNewMailbox = record.mailbox_id !== mailboxes.id;
   cut(record, state, entries);
+  if (confirmed !== undefined)
+    confirm(record, confirmed, newestSeen(entries, state.settings.seesUpTo), current);
   const lost = entries.filter((entry) => entry.type === "gap" || gone(entry, now));
   record.told = record.told.filter((seq) => lost.some((entry) => entry.seq === seq));
   const untold = lost.filter(
