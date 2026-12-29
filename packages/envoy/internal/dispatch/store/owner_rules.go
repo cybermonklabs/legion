@@ -83,8 +83,14 @@ func AsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, fn func(pgx.Tx) err
 	if err := checkOwnerRule(ctx, rule); err != nil {
 		return err
 	}
-	role := requestRoleOf(tx)
+	role := txRoleOf(tx)
 	if role == nil {
+		return fn(tx)
+	}
+	if role.asOwner {
+		around := role.owner
+		role.owner = rule
+		defer func() { role.owner = around }()
 		return fn(tx)
 	}
 	if _, err := tx.Exec(ctx, switchToOwnerSQL); err != nil {
@@ -181,12 +187,20 @@ func TransactionContext(tx pgx.Tx) context.Context {
 	return nil
 }
 
-func requestRoleOf(tx pgx.Tx) *txRole {
+func txRoleOf(tx pgx.Tx) *txRole {
 	request, ok := unwrapped(tx).(*requestTx)
-	if !ok || request.role == nil || request.role.asOwner {
+	if !ok {
 		return nil
 	}
 	return request.role
+}
+
+func requestRoleOf(tx pgx.Tx) *txRole {
+	role := txRoleOf(tx)
+	if role == nil || role.asOwner {
+		return nil
+	}
+	return role
 }
 
 // OwnerReadProvider preserves a Queryer decorator's accounting and bounds during an owner-authorized read.
@@ -296,11 +310,8 @@ type nestedRule struct {
 }
 
 func (n nestedRule) check(ctx context.Context, tx pgx.Tx) error {
-	request, ok := unwrapped(tx).(*requestTx)
-	if !ok || request.role == nil {
-		return nil
-	}
-	if around := request.role.owner; request.role.asOwner && (around == n.rule || slices.Contains(n.outer, around)) {
+	role := txRoleOf(tx)
+	if role == nil || role.asOwner && (role.owner == n.rule || slices.Contains(n.outer, role.owner)) {
 		return nil
 	}
 	return checkOwnerRule(ctx, n.rule)

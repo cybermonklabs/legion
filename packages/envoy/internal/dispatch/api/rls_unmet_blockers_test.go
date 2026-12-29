@@ -477,6 +477,49 @@ func TestAnIssueEventIsJudgedInADeclaredOwnerOperationAlone(t *testing.T) {
 			}
 		})
 	}
+	for _, nested := range []struct {
+		name         string
+		outer, inner store.OwnerRule
+		innerStores  bool
+		innerErr     error
+	}{
+		{"an unrelated operation inside an allowed one", store.OwnerStoresPullRequestHeads, store.OwnerFiltersIssueKeys, false, nil},
+		{"an unrelated operation that fails inside an allowed one", store.OwnerStoresPullRequestHeads, store.OwnerFiltersIssueKeys, false, errors.New("the inner operation failed")},
+		{"an allowed operation inside an unrelated one", store.OwnerFiltersIssueKeys, store.OwnerStoresPullRequestHeads, true, nil},
+		{"an allowed operation that fails inside an unrelated one", store.OwnerFiltersIssueKeys, store.OwnerStoresPullRequestHeads, true, errors.New("the inner operation failed")},
+	} {
+		t.Run(nested.name, func(t *testing.T) {
+			var refusals atomic.Int64
+			ctx := context.WithValue(t.Context(), expectsUndeclaredRules{}, &refusals)
+			ctx = store.WithOwnerRules(ctx, "POST /nested-owner-operations", []store.OwnerRule{nested.outer, nested.inner})
+			ctx = store.WithViewer(ctx, store.Viewer{Person: sightOutsider, Sees: []string{sightSeen}})
+			tx, err := request.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			appended := func(what string, stores bool, err error) {
+				t.Helper()
+				if stores && err != nil || !stores && !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+					t.Errorf("an event %s: %v; want it stored: %t, refused as undeclared: %t", what, err, stores, !stores)
+				}
+			}
+			if err := store.AsOwner(ctx, tx, nested.outer, func(tx pgx.Tx) error {
+				if err := store.AsOwner(ctx, tx, nested.inner, func(tx pgx.Tx) error {
+					_, err := appendIn(ctx, tx)
+					appended("in the inner operation", nested.innerStores, err)
+					return nested.innerErr
+				}); !errors.Is(err, nested.innerErr) {
+					return fmt.Errorf("the inner operation returned %w, want %w", err, nested.innerErr)
+				}
+				_, err := appendIn(ctx, tx)
+				appended("in the outer operation, after the inner one", !nested.innerStores, err)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 	t.Run("queue authority ends with its callback", func(t *testing.T) {
 		before := stored(t)
 		var refusals atomic.Int64
