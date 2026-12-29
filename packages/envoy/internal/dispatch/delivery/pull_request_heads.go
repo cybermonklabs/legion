@@ -677,6 +677,7 @@ const recordFormerHead = `
 	insert into pull_request_former_heads (repo, number, head_sha, event_at)
 	select h.repo, h.number, $3, $4::timestamptz from pull_request_heads h
 	where h.repo = $1 and h.number = $2 and h.state = 'open'
+		and ($4::timestamptz is null or h.event_at is null or $4::timestamptz >= h.event_at)
 		and (greatest(h.closed_at, h.opened_at) is null or $4::timestamptz > greatest(h.closed_at, h.opened_at))
 	on conflict (repo, number, head_sha) do update
 		set event_at = greatest(pull_request_former_heads.event_at, excluded.event_at)`
