@@ -1279,7 +1279,7 @@ mod tests {
     }
 
     /// The setup that Lake wrote for `Garden.Box.All` in a build of the garden from nothing with r27.
-    const BOX_ALL: &str = "{\"toolchainByName\": true,\n \"plugins\": [],\n \"package\": \"garden\",\n \"options\": {},\n \"name\": \"Garden.Box.All\",\n \"isModule\": true,\n \"importArtsComplete\": true,\n \"importArts\":\n {\"Garden.Box.A\":\n  {\"origin\": \"workspace\",\n   \"contrib\":\n   \"/work/tmp/lakeside.lU9VhB/ref/garden/.lake/build/lib/lean/Garden/Box/A.qcontrib\",\n   \"arts\":\n   [[\"/work/tmp/lakeside.lU9VhB/ref/garden/.lake/build/lib/lean/Garden/Box/A.olean\",\n     \"/work/tmp/lakeside.lU9VhB/ref/garden/.lake/build/lib/lean/Garden/Box/A.olean.server\",\n     \"/work/tmp/lakeside.lU9VhB/ref/garden/.lake/build/lib/lean/Garden/Box/A.olean.private\"],\n    [\"/work/tmp/lakeside.lU9VhB/ref/garden/.lake/build/lib/lean/Garden/Box/A.ir.sig\",\n     \"/work/tmp/lakeside.lU9VhB/ref/garden/.lake/build/lib/lean/Garden/Box/A.ir\"]]}},\n \"dynlibs\": []}";
+    const BOX_ALL: &str = "{\"toolchainByName\": true,\n \"plugins\": [],\n \"package\": \"garden\",\n \"options\": {},\n \"name\": \"Garden.Box.All\",\n \"isModule\": true,\n \"importArtsComplete\": true,\n \"importArts\":\n {\"Garden.Box.A\":\n  {\"origin\": \"workspace\",\n   \"contrib\":\n   \"/home/someone/garden/.lake/build/lib/lean/Garden/Box/A.qcontrib\",\n   \"arts\":\n   [[\"/home/someone/garden/.lake/build/lib/lean/Garden/Box/A.olean\",\n     \"/home/someone/garden/.lake/build/lib/lean/Garden/Box/A.olean.server\",\n     \"/home/someone/garden/.lake/build/lib/lean/Garden/Box/A.olean.private\"],\n    [\"/home/someone/garden/.lake/build/lib/lean/Garden/Box/A.ir.sig\",\n     \"/home/someone/garden/.lake/build/lib/lean/Garden/Box/A.ir\"]]}},\n \"dynlibs\": []}";
 
     fn entry_json(base: &str, rows: Rows) -> Json {
         let arts = rows
@@ -1333,7 +1333,7 @@ mod tests {
 
     #[test]
     fn a_setup_has_the_bytes_of_lakes() {
-        let base = "/work/tmp/lakeside.lU9VhB/ref/garden/.lake/build/lib/lean/Garden/Box/A";
+        let base = "/home/someone/garden/.lake/build/lib/lean/Garden/Box/A";
         let setup = setup_of("Garden.Box.All", &[("Garden.Box.A", base, Rows::All)]);
         assert_eq!(pretty(&render(&setup.json()), WIDTH, 0, 0), BOX_ALL);
         assert_eq!(setup.text(), BOX_ALL);

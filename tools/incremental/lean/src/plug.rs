@@ -185,18 +185,15 @@ impl Shared {
         Asks { asks, complete: Complete::No("what a compile reads is known only when it ended".to_owned()) }
     }
 
-    /// The answer about what is below a module.
-    fn below_text(&self, below: &Below) -> Answer {
+    /// The answer about what is below a module, which is not known where the import can refuse two modules together. Whether it
+    /// does so depends on which of the imports between them loaded both, and no record of these two says that.
+    fn below_text(below: &Below) -> Answer {
+        if !below.clash.is_empty() {
+            return Answer::Unknown;
+        }
         let lean = if below.has_lean { "a module of Lean" } else { "no module of Lean" };
         let doubt = if below.is_doubtful { ", and a record that does not say all" } else { "" };
-        let mut text = format!("{lean}{doubt}");
-        if !below.clash.is_empty() {
-            text.push_str(", and modules that declare one name:");
-        }
-        for (node, record) in &below.clash {
-            text.push_str(&format!(" {} with the record {record}", self.graph.nodes[*node].name));
-        }
-        Answer::Found(text)
+        Answer::Found(format!("{lean}{doubt}"))
     }
 
     fn below(&self, nodes: &[usize]) -> Result<Vec<Below>> {
@@ -261,7 +258,7 @@ impl Shared {
         ran.outputs = compiled.outputs;
         ran.asked = compiled.asked;
         ran.asked.push(Asked::Got(own("inputs", name), self.inputs(node).map_or(Answer::Unknown, Answer::Found)));
-        ran.asked.push(Asked::Got(own("below", name), self.below_text(&below[0])));
+        ran.asked.push(Asked::Got(own("below", name), Self::below_text(&below[0])));
         ran.complete = if missing.is_empty() { Complete::Yes } else { Complete::No(missing.join("; ")) };
         ran.observed_by = Some(Observer::PlugIn);
         (ran, less)
@@ -477,7 +474,7 @@ impl Plugin for Lake {
             };
             let below = below.next().expect("there is one for each");
             Given::Full(Full {
-                answer: Some(self.shared.below_text(below)),
+                answer: Some(Shared::below_text(below)),
                 text: None,
                 value: None,
                 file: None,

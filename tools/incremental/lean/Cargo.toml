@@ -23,6 +23,8 @@ path = "examples/garden.rs"
 [features]
 # Plants a fault that the tests have to find: what a module no longer gives counts as unchanged.
 planted = []
+# The same: two contributions of a module never differ.
+blind = []
 
 [dependencies]
 incremental = { package = "incremental-engine", path = "../engine" }

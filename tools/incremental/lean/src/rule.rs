@@ -244,6 +244,9 @@ fn read(bytes: &[u8]) -> Result<Contrib<'_>> {
 pub fn differs(then: Option<&[u8]>, now: Option<&[u8]>) -> Result<Vec<Group>> {
     let (then, now) = (then.map(read).transpose()?, now.map(read).transpose()?);
     let mut given = Given::default();
+    if cfg!(feature = "blind") {
+        return Ok(given.groups());
+    }
     match (&then, &now) {
         // A file that got or lost the header is another module.
         (Some(one), Some(other)) if one.head.is_module() != other.head.is_module() => {
