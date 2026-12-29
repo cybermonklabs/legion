@@ -311,6 +311,56 @@ func TestASendHasItsFullTimeOnTheSendersClock(t *testing.T) {
 	}
 }
 
+func TestASendWhoseDeliveryIsFoundAgainLeavesTheNewDeliveryToBeSent(t *testing.T) {
+	t.Parallel()
+	for _, claimedAgain := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the new delivery is claimed until the same moment %t", claimedAgain), func(t *testing.T) {
+			t.Parallel()
+			f := newSenderTest(t)
+			f.device(canonical, 0)
+			f.pass()
+			ask := f.ask("Found again during the send?")
+			f.reconcile()
+			until := f.clock.Now().Add(claimLapse)
+			cfg := f.config()
+			base := cfg.Client.Transport
+			var due time.Time
+			cfg.Client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				response, err := base.RoundTrip(req)
+				f.answer(ask)
+				f.reconcile()
+				f.exec(`update asks set state = 'open', answer = null where id = $1`, ask)
+				f.clock.Advance(time.Microsecond)
+				f.reconcile()
+				due = f.clock.Now()
+				if claimedAgain {
+					due = until
+					f.exec(`update push_deliveries set next_attempt_at = $2 where ask_id = $1`, ask, due)
+				}
+				return response, err
+			})}
+			_, err := NewSender(cfg).sendDue(f.ctx, f.waiting)
+			checkTest(t, err)
+			f.requests(1)
+			var sent bool
+			var attempts int
+			var next time.Time
+			checkTest(t, f.db.QueryRow(f.ctx, `select sent_at is not null, attempts, next_attempt_at from push_deliveries where ask_id = $1`, ask).Scan(&sent, &attempts, &next))
+			if sent || attempts != 0 || !next.Equal(due) {
+				t.Fatalf("the new delivery after the old send's record: sent=%t attempts=%d due=%s; want false, 0, %s", sent, attempts, next, due)
+			}
+			if claimedAgain {
+				f.clock.Advance(claimLapse)
+			}
+			f.send()
+			f.requests(2)
+			if n := f.number(`select count(*) from push_deliveries where ask_id = $1 and sent_at is not null`, ask); n != 1 {
+				t.Fatalf("sent deliveries = %d, want 1", n)
+			}
+		})
+	}
+}
+
 func TestASendWhoseDeviceRegistersAgainLeavesTheNewRegistrationItsPush(t *testing.T) {
 	t.Parallel()
 	rekeyed := func(f *senderTest, device pushstore.Subscription) pushstore.Subscription {

@@ -535,7 +535,7 @@ func TestMergeWindowEventsJournalACheckRunsTimeAfterASlowRead(t *testing.T) {
 	message, end := fake.WithTimeout(ctx, intakeMessageTimeout)
 	defer end()
 	var logs lockedBuffer
-	runs, err := windowLegacyCheckRuns(message, pool, slowCIRecords{CIRecords: records, wait: func() { fake.Advance(intakeMessageTimeout) }},
+	runs, err := windowLegacyCheckRuns(message, pool, repo, slowCIRecords{CIRecords: records, wait: func() { fake.Advance(intakeMessageTimeout) }},
 		slog.New(slog.NewTextHandler(&logs, nil)), map[string]string{"kind": "checks", "repo": repo, "number": "7", "sha": head},
 		map[string]json.RawMessage{"check_runs": json.RawMessage(`[{"name":"lint","id":300,"conclusion":"success"}]`)})
 	if err == nil {

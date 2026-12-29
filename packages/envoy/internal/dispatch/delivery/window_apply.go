@@ -368,7 +368,7 @@ func windowQueueMoveAt(ctx context.Context, github *githubapp.Client, log *slog.
 }
 
 func applyWindowSource(ctx context.Context, pool *store.Pool, ci CIRecords, check mergewindow.ApprovalCheck, log *slog.Logger, source windowSource, queueAt *time.Time) error {
-	runs, err := windowLegacyCheckRuns(ctx, pool, ci, log, source.p, source.fields)
+	runs, err := windowLegacyCheckRuns(ctx, pool, source.repo, ci, log, source.p, source.fields)
 	if err != nil {
 		err = fmt.Errorf("%w: %w", errWindowNotRecorded, err)
 	} else {
@@ -604,8 +604,8 @@ func recordWindowGap(ctx context.Context, db windowDB, repo, reason string) erro
 const windowParkWait = 5 * time.Second
 
 func (in *Intake) windowNotRecorded(ctx context.Context, msg *natsgo.Msg, err error) deliverEnd {
-	if errors.Is(err, errWindowServingMoved) {
-		in.tuning.log.Warn("dispatch delivery: event CI stopped serving before the merge window recorded its event; handing the envelope back",
+	if errors.Is(err, errWindowLegacyUnread) {
+		in.tuning.log.Warn("dispatch delivery: the merge window needs legacy CI completion times that were not read; handing the envelope back",
 			"subject", msg.Subject, "error", err)
 		return deliverHandBack
 	}

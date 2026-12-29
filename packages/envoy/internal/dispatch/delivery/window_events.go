@@ -60,9 +60,16 @@ const (
 	legacyRunsNoReader legacyRunsOutcome = iota
 	legacyRunsEventServing
 	legacyRunsRead
+	legacyRunsIneligible
 )
 
-var errWindowServingMoved = errors.New("event CI stopped serving after the checks' legacy records were left unread")
+var errWindowLegacyUnread = errors.New("the merge window needs legacy CI completion times that were not read")
+
+const legacyWindowCheckRunQuery = `
+	select w.required_checks, w.required_check_apps from merge_window_repositories w
+	join pull_request_window_facts f on f.repo = w.repo
+	where w.repo = $1 and f.number = $2 and f.head_sha = $3
+		and exists (select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open')`
 
 func windowJournal(ctx context.Context, db pgx.Tx, runs legacyCheckRuns, e windowEnvelope, formerBase string, queueAt *time.Time) ([]windowEvent, error) {
 	switch e.p["kind"] {
@@ -79,7 +86,7 @@ func windowJournal(ctx context.Context, db pgx.Tx, runs legacyCheckRuns, e windo
 			return nil, err
 		}
 		if runs.outcome == legacyRunsEventServing {
-			return nil, errWindowServingMoved
+			return nil, errWindowLegacyUnread
 		}
 		return legacyWindowCheckRunEvents(ctx, db, runs, e)
 	case "push":
@@ -101,7 +108,7 @@ func RecordWindowEvents(ctx context.Context, pool *store.Pool, github *githubapp
 	if len(legacy) > 0 {
 		ci = legacy[0]
 	}
-	runs, err := windowLegacyCheckRuns(ctx, pool, ci, slog.Default(), p, fields)
+	runs, err := windowLegacyCheckRuns(ctx, pool, repo, ci, slog.Default(), p, fields)
 	if err != nil {
 		return err
 	}
@@ -122,9 +129,13 @@ func RecordWindowEvents(ctx context.Context, pool *store.Pool, github *githubapp
 	return tx.Commit(ctx)
 }
 
-func windowLegacyCheckRuns(ctx context.Context, q store.Queryer, ci CIRecords, log *slog.Logger, p map[string]string, fields map[string]json.RawMessage) (legacyCheckRuns, error) {
+func windowLegacyCheckRuns(ctx context.Context, q store.Queryer, windowRepo string, ci CIRecords, log *slog.Logger, p map[string]string, fields map[string]json.RawMessage) (legacyCheckRuns, error) {
 	if ci == nil || p["kind"] != "checks" {
 		return legacyCheckRuns{outcome: legacyRunsNoReader}, nil
+	}
+	number, err := (windowEnvelope{p: p}).number()
+	if err != nil {
+		return legacyCheckRuns{}, err
 	}
 	event, err := cievents.Serving(ctx, q)
 	if err != nil {
@@ -135,6 +146,13 @@ func windowLegacyCheckRuns(ctx context.Context, q store.Queryer, ci CIRecords, l
 	}
 	if _, err := decodeLegacyWindowSettlement(fields); err != nil {
 		return legacyCheckRuns{outcome: legacyRunsRead}, nil
+	}
+	var eligible bool
+	if err := q.QueryRow(ctx, "select exists ("+legacyWindowCheckRunQuery+")", windowRepo, number, p["sha"]).Scan(&eligible); err != nil {
+		return legacyCheckRuns{}, err
+	}
+	if !eligible {
+		return legacyCheckRuns{outcome: legacyRunsIneligible}, nil
 	}
 	owner, repo, err := refs.SplitGitHubRepo(p["repo"])
 	if err != nil {
@@ -172,15 +190,13 @@ func legacyWindowCheckRunEvents(ctx context.Context, db pgx.Tx, runs legacyCheck
 	var required []string
 	var apps map[string][]int64
 	head := e.p["sha"]
-	if err := db.QueryRow(ctx, `
-		select w.required_checks, w.required_check_apps from merge_window_repositories w
-		join pull_request_window_facts f on f.repo = w.repo
-		where w.repo = $1 and f.number = $2 and f.head_sha = $3
-			and exists (select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open')`,
-		e.repo, number, head).Scan(&required, &apps); errors.Is(err, pgx.ErrNoRows) {
+	if err := db.QueryRow(ctx, legacyWindowCheckRunQuery, e.repo, number, head).Scan(&required, &apps); errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	} else if err != nil {
 		return nil, err
+	}
+	if runs.outcome != legacyRunsRead {
+		return nil, errWindowLegacyUnread
 	}
 	var journal []windowEvent
 	for _, run := range windowAppRuns(view) {
