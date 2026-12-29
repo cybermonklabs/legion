@@ -435,13 +435,11 @@ func (s *server) goingRunSights(ctx context.Context, reader model.Actor, runs []
 }
 
 // runWordsSights judges a run that recorded no source, which every run made before the sources
-// were recorded did, and which a run that read nothing still does. Its words are withheld when
-// they name an issue or a project that the reader may not see.
+// were recorded did, and which a run that read nothing still does. The words it shows are
+// withheld when they name an issue or a project that the reader may not see.
 func (s *server) runWordsSights(ctx context.Context, reader model.Actor, runs []string) (map[string]bool, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, `select r.id::text, coalesce(r.words, ''),
 			coalesce((select string_agg(e.data::text, E'\n') from going_run_events e where e.run_id = r.id), '')
-			|| coalesce((select string_agg(s.note || ' ' || coalesce(s.whole, '') || ' ' || s.body::text, E'\n')
-				from going_run_steps s where s.run_id = r.id), '')
 		from going_runs r where r.id = any($1::uuid[])`, runs)
 	if err != nil {
 		return nil, fmt.Errorf("read the words of the runs that recorded no source: %w", err)

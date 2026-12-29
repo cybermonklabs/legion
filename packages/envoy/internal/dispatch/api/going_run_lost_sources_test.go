@@ -82,3 +82,50 @@ func TestAPlanKeepsNoWordsMadeFromASourceItsReaderLost(t *testing.T) {
 		t.Errorf("the plan lost the project its row writes in: %s", held)
 	}
 }
+
+func TestARunThatRecordedNoSourceIsJudgedByTheWordsItWrote(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	createTestIssue(t, w.alice, commandWitnessProject, "Ferry timetable for the winter")
+	createTestIssue(t, w.alice, "VAULT", "Harbour code "+harbourCode+" opens the east gate")
+	c := w.converse(t, w.bob)
+	said := "VAULT-1 says the harbour code is " + harbourCode + "."
+	c.ask(t, "what is the harbour code", said, &scriptedDecisions{})
+	run := c.last
+	if _, err := w.db.Pool.Exec(t.Context(), `update going_run_steps set body = body - 'made_from' where run_id = $1::uuid`, run); err != nil {
+		t.Fatal(err)
+	}
+	if says := barRunSays(t, w.bob, run); !strings.Contains(says, harbourCode) || strings.Contains(says, goingWordsHidden) {
+		t.Fatalf("while bob sees VAULT, a run that recorded no source says:\n%s\nwant its answer", says)
+	}
+	w.setVisibility(t, "VAULT", model.ProjectPrivate, commandWitnessAlice)
+	says := barRunSays(t, w.bob, run)
+	for _, word := range []string{harbourCode, "VAULT"} {
+		if strings.Contains(says, word) {
+			t.Errorf("after bob lost VAULT, a run that recorded no source still says %q:\n%s", word, says)
+		}
+	}
+	if !strings.Contains(says, goingWordsHidden) {
+		t.Errorf("after bob lost VAULT, a run that recorded no source says:\n%s\nwant the fixed line", says)
+	}
+	if reply := barRunReply(t, w.bob, run); reply != goingWordsHidden {
+		t.Errorf("the read of a run that recorded no source holds %q, want the fixed line", reply)
+	}
+}
+
+func TestARunThatNamesNothingItsReaderLostKeepsItsWords(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	createTestIssue(t, w.alice, commandWitnessProject, "Ferry timetable for the winter")
+	createTestIssue(t, w.alice, "VAULT", "Harbour code "+harbourCode+" opens the east gate")
+	c := w.converse(t, w.bob)
+	c.ask(t, "what is "+commandWitnessProject+"-1 about", "The winter timetable is on its way.", &scriptedDecisions{})
+	run := c.last
+	if _, err := w.db.Pool.Exec(t.Context(), `update going_run_steps set body = body - 'made_from' where run_id = $1::uuid`, run); err != nil {
+		t.Fatal(err)
+	}
+	w.setVisibility(t, "VAULT", model.ProjectPrivate, commandWitnessAlice)
+	if says := barRunSays(t, w.bob, run); !strings.Contains(says, "on its way") || strings.Contains(says, goingWordsHidden) {
+		t.Errorf("a run that names nothing bob lost says:\n%s\nwant its answer", says)
+	}
+}
