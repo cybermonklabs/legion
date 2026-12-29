@@ -523,7 +523,9 @@ A row for the last commit of a rebase of several commits covers only that commit
 The job writes in this order: the new facts, a claim of the next publication number, then the publication.
 Each insert needs every replica, and the job reads it back from each replica at its own address before it goes on.
 It stops, and publishes nothing, when a replica cannot be read or holds a publication that the other replicas do not confirm.
-The first publication under a new name follows the newest one of the former name; if the former name got another publication during the run, the job sends none.
+The first publication under a new name follows the newest one of the former name.
+The job reads that one again before it sends the publication, and sends none if it changed.
+It does not see a publication under the former name that is committed after this read: the read makes that race less likely, and does not exclude it.
 It also compares the replicas that Keeper registers with the ones it reads, before it sends the publication and again after it; a difference before stops the publication, and one after makes the run fail.
 An insert that the store reports as stored can be another attempt's, so only the read back decides.
 A claim that no publication followed does not block the next run, but the repository's coverage is not served until then.

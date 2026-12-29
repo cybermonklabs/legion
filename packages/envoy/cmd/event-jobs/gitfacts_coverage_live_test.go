@@ -725,7 +725,7 @@ func TestMergeCoverageSourcesLive(t *testing.T) {
 
 func TestMergeCoverageProofsLive(t *testing.T) {
 	repository := func(name string) string { return "example-org/proofs-" + name }
-	l := startLiveCoverage(t, repository("lag"), repository("new"), repository("conflict"), repository("older"), repository("missing"), repository("v4"), repository("refused"))
+	l := startLiveCoverage(t, repository("lag"), repository("new"), repository("missing"), repository("refused"))
 	l.exec(0, "ALTER USER "+l.login.User+" SETTINGS async_insert = 0 READONLY, insert_quorum_parallel = 0 READONLY")
 	const one, two = "#1 ref_update no_lean_or_rocq_file", "#2 ref_update complete"
 	onOne := func(t *testing.T, row sourceRow) {
@@ -766,6 +766,57 @@ func TestMergeCoverageProofsLive(t *testing.T) {
 		w.mustRun(240)
 		w.want("0..225 complete", one+" | "+two+" | #3 ref_update complete")
 	})
+	t.Run("ARowTheWriterSkipped", func(t *testing.T) {
+		w := l.world(t, repository("missing"))
+		covered := func() string {
+			return l.live.QueryOn(t, l.live.Servers()[1], telemetrytest.Admin, "SELECT groupArray((toString(covered_until), state)) FROM events.git_merge_coverage WHERE (repo, seq) IN "+
+				"(SELECT repo, seq FROM events.git_merge_newest WHERE served AND repo = "+quote(w.repo)+")")
+		}
+		first := w.land(1, 10)
+		w.mustRun(60)
+		skipped := w.commit("#2", 50, map[string]string{leanFile: leanText})
+		w.enter(refPullMerge, first, skipped, 50)
+		w.list(2, skipped, 50)
+		w.land(3, 60)
+		wantRefusal(t, w.run(120), "source_row_missing")
+		w.want("0..50 complete", one)
+		if got, want := covered(), "[('"+minute(50).Format(millisLayout)+"','complete')]"; got != want {
+			t.Fatalf("the coverage served is %s; want %s, up to the merge without a row", got, want)
+		}
+		w.write(w.source(skipped, first, provenFile(leanFile, 1, 0), 130))
+		w.mustRun(180)
+		w.want("0..165 complete", one+" | "+two+" | #3 ref_update no_lean_or_rocq_file")
+		l.wantServed(t, w.repo, "3 1 ")
+	})
+	t.Run("AnUnreadableReplicaOrOlderTable", func(t *testing.T) {
+		w := l.world(t, repository("refused"))
+		w.land(1, 10)
+		store := w.job.coverage.store.(*replicatedCoverageStore)
+		reachable := store.replicas[1].client
+		store.replicas[1].client = telemetry.NewClient("http://127.0.0.1:1", l.login)
+		if _, err := store.proofs(t.Context(), []string{w.repo}); err == nil {
+			t.Fatal("the proof results were read with one replica unreachable")
+		}
+		if err := w.run(60); err == nil || len(w.github.requests) != 0 {
+			t.Fatalf("run = %v after %d GitHub requests; want a refusal before any", err, len(w.github.requests))
+		}
+		store.replicas[1].client = reachable
+		l.exec(0, "DROP TABLE events.git_merge_proofs SYNC")
+		l.exec(0, "CREATE TABLE events.git_merge_proofs (repo String, sha String, first_parent String, repository_id Nullable(UInt64), evidence String,"+
+			" files Array(Tuple(old_path String, new_path String, status String, before_count Nullable(UInt32), after_count Nullable(UInt32), complete UInt8)),"+
+			" run_at DateTime64(3, 'UTC')) ENGINE = ReplicatedReplacingMergeTree(run_at) ORDER BY (repo, sha)")
+		wantRefusal(t, w.run(120), "not v5")
+		if len(w.github.requests) != 0 {
+			t.Fatalf("%d GitHub requests against a store without v5 rows, want none", len(w.github.requests))
+		}
+	})
+}
+
+func TestMergeCoverageResultsLive(t *testing.T) {
+	repository := func(name string) string { return "example-org/results-" + name }
+	l := startLiveCoverage(t, repository("conflict"), repository("older"), repository("v4"))
+	l.exec(0, "ALTER USER "+l.login.User+" SETTINGS async_insert = 0 READONLY, insert_quorum_parallel = 0 READONLY")
+	const one, two = "#1 ref_update no_lean_or_rocq_file", "#2 ref_update complete"
 	t.Run("TwoResultsAtOneRun", func(t *testing.T) {
 		w, first, second := l.begin(t, repository("conflict"))
 		l.stopMerges()
@@ -789,55 +840,11 @@ func TestMergeCoverageProofsLive(t *testing.T) {
 		w.want("0..45 proofs_conflict | 45..105 complete", one+" | #2 ref_update incomplete?")
 		l.wantServed(t, w.repo, "2 1 ")
 	})
-	t.Run("ARowTheWriterSkipped", func(t *testing.T) {
-		w := l.world(t, repository("missing"))
-		covered := func() string {
-			return l.live.QueryOn(t, l.live.Servers()[1], telemetrytest.Admin, "SELECT groupArray((toString(covered_until), state)) FROM events.git_merge_coverage WHERE (repo, seq) IN "+
-				"(SELECT repo, seq FROM events.git_merge_newest WHERE served AND repo = "+quote(w.repo)+")")
-		}
-		first := w.land(1, 10)
-		w.mustRun(60)
-		skipped := w.commit("#2", 50, map[string]string{leanFile: leanText})
-		w.enter(refPullMerge, first, skipped, 50)
-		w.list(2, skipped, 50)
-		w.land(3, 60)
-		wantRefusal(t, w.run(120), "source_row_missing")
-		w.want("0..50 complete", one)
-		if got, want := covered(), "[('"+minute(50).Format(millisLayout)+"','complete')]"; got != want {
-			t.Fatalf("the coverage served is %s; want %s, up to the merge without a row", got, want)
-		}
-		w.write(w.source(skipped, first, provenFile(leanFile, 1, 0), 130))
-		w.mustRun(180)
-		w.want("0..165 complete", one+" | "+two+" | #3 ref_update no_lean_or_rocq_file")
-		l.wantServed(t, w.repo, "3 1 ")
-	})
 	t.Run("ARowThatIsNotV5", func(t *testing.T) {
 		w := l.world(t, repository("v4"))
 		w.land(1, 10)
 		w.landFiles(2, 20, map[string]string{leanFile: leanText}, proofResult{Evidence: "complete", Files: []coverageFile{}})
 		wantRefusal(t, w.run(60), "proofs_unsupported")
 		w.want("0..10+1ms complete | 10+1ms..45 proofs_unsupported", one+" | #2 ref_update incomplete?")
-	})
-	t.Run("AnUnreadableReplicaOrOlderTable", func(t *testing.T) {
-		w := l.world(t, repository("refused"))
-		w.land(1, 10)
-		store := w.job.coverage.store.(*replicatedCoverageStore)
-		reachable := store.replicas[1].client
-		store.replicas[1].client = telemetry.NewClient("http://127.0.0.1:1", l.login)
-		if _, err := store.proofs(t.Context(), []string{w.repo}); err == nil {
-			t.Fatal("the proof results were read with one replica unreachable")
-		}
-		if err := w.run(60); err == nil || len(w.github.requests) != 0 {
-			t.Fatalf("run = %v after %d GitHub requests; want a refusal before any", err, len(w.github.requests))
-		}
-		store.replicas[1].client = reachable
-		l.exec(0, "DROP TABLE events.git_merge_proofs SYNC")
-		l.exec(0, "CREATE TABLE events.git_merge_proofs (repo String, sha String, first_parent String, repository_id Nullable(UInt64), evidence String,"+
-			" files Array(Tuple(old_path String, new_path String, status String, before_count Nullable(UInt32), after_count Nullable(UInt32), complete UInt8)),"+
-			" run_at DateTime64(3, 'UTC')) ENGINE = ReplicatedReplacingMergeTree(run_at) ORDER BY (repo, sha)")
-		wantRefusal(t, w.run(120), "not v5")
-		if len(w.github.requests) != 0 {
-			t.Fatalf("%d GitHub requests against a store without v5 rows, want none", len(w.github.requests))
-		}
 	})
 }

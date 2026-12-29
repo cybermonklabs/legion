@@ -63,9 +63,45 @@ REPLICA_PARTS = {
     "event_jobs_merge_coverage_commits_test": ["TestMergeCoverageCommitsLive"],
     "event_jobs_merge_coverage_proofs_test": ["TestMergeCoverageProofsLive"],
     "event_jobs_merge_coverage_publications_test": ["TestMergeCoveragePublicationsLive"],
+    "event_jobs_merge_coverage_results_test": ["TestMergeCoverageResultsLive"],
     "event_jobs_merge_coverage_sources_test": ["TestMergeCoverageSourcesLive"],
     "event_jobs_merge_coverage_states_test": ["TestMergeCoverageStatesLive"],
 }
+
+COVERAGE_TESTS = [
+    "TestCarryReview",
+    "TestCoverageAttributesDirectPushes",
+    "TestCoverageCarriesOnlyWhatStillHolds",
+    "TestCoverageChecksEveryCarriedFact",
+    "TestCoverageCommitsARenameOnlyAfterTheNewestOfTheFormerName",
+    "TestCoverageCommitsOfOneNumberShareAToken",
+    "TestCoverageCommitsOnlyToTheReplicaSetItOpenedWith",
+    "TestCoverageComparesEveryKeyOfEveryRead",
+    "TestCoverageComparesEveryPassAfterASecondPage",
+    "TestCoverageCopiesTheProofResult",
+    "TestCoverageDropsNoFactOfACompleteInterval",
+    "TestCoverageFollowsTheBranch",
+    "TestCoverageFollowsTheRegistry",
+    "TestCoverageInvalidatesAChangedMerge",
+    "TestCoverageIsOffWithoutItsSetting",
+    "TestCoverageJoinsTheRefLogAcrossPages",
+    "TestCoverageKeepsOtherRefsApart",
+    "TestCoverageListsEveryPullRequest",
+    "TestCoverageNeverReadsARefusalAsZero",
+    "TestCoverageOpensOnlyWithEveryReplica",
+    "TestCoverageProvesTheChangeOfAPullRequest",
+    "TestCoverageReadsTheBasesReceiptsOnEveryReplica",
+    "TestCoverageReadsTheClaimsOfTheFactsOnEveryReplica",
+    "TestCoverageRemembersEveryConflict",
+    "TestCoverageStartsAtTheFirstLogEntry",
+    "TestCoverageStopsAtTheSettledBound",
+    "TestCoverageStopsBeforeAMergeWithoutAResult",
+    "TestCoverageTakesOnlyConfirmedRows",
+    "TestCoverageTakesTheNewestResultOfEveryName",
+    "TestCoverageTrustsNoUnverifiedLogEntry",
+    "TestCoverageWaitsForTheRowOfItsOwnRepository",
+    "TestGitFactsRunsCoverageAfterItsFacts",
+]
 
 CONTAINERS = [test for parts in (CONTAINER_PARTS, REPLICA_PARTS) for tests in parts.values() for test in tests]
 
@@ -92,11 +128,10 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(CONTAINERS),
+        anchored(CONTAINERS + COVERAGE_TESTS),
     ],  # keep
     data = glob(["testdata/**"]),
     embed = [":event-jobs_lib"],
-    shard_count = 2,  # keep
     deps = [
         "//packages/envoy/internal/codesurvival",
         "//packages/envoy/internal/dispatch/telemetry",
@@ -158,3 +193,15 @@ go_test(
     )
     for name, cases in REPLICA_PARTS.items()
 ]
+
+go_test_part(
+    name = "event_jobs_merge_coverage_test",
+    size = "small",
+    of = "event-jobs_test",
+    args = [
+        "-test.run",
+        anchored(COVERAGE_TESTS),
+    ],
+    deadline = 60,
+    tools = ["git"],
+)
