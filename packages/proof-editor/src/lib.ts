@@ -82,6 +82,7 @@ import {
   type HostBlockRenderer,
   writingClipboardMarkdown,
 } from "./block-schema";
+import { breakBeforeTheLastKeymap } from "./break-before-the-last";
 import { caretAfterTypingPlugin } from "./caret-after-typing";
 import { caretBeforeEnterPlugin } from "./caret-before-enter";
 import { caretOnFocusPlugin } from "./caret-on-focus";
@@ -639,6 +640,7 @@ async function theConstruction(
     .use(caretThroughTheirChangesPlugin(opts.ydoc))
     .use(caretBeforeEnterPlugin)
     .use(caretOnFocusPlugin)
+    .use(breakBeforeTheLastKeymap)
     .use(recordMarkHistoryPlugin)
     // A paste or a drop of a copy of a record's marked words does not bring its mark
     // (./record-mark-copies.ts), and a paste during a composition goes in once it ends
