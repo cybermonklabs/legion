@@ -1,0 +1,84 @@
+name: Resolver probe
+
+# Runs one sealed browser target twice on a hosted runner under `linux-sandbox`: once with the
+# runner's own `/etc/resolv.conf`, and once with a resolver file that names an unreachable server and
+# a search domain that cannot exist. The five sealed browser targets read the machine's
+# `/etc/resolv.conf`, whose bytes are in no cache key (`packages/dispatch/e2e/README.md`, "The alone
+# and embedder targets"). A pass in both runs is evidence that the target's result does not turn on
+# those bytes; a difference between the two runs reverses the exception recorded there.
+#
+# This runs only when a person asks for it. It is not a check of any pull request: a pull request's
+# own run takes its sandbox options from the comparison base, so an experiment on the sandbox has to
+# name what it wants itself.
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: The sealed browser target to run twice.
+        required: false
+        default: //packages/dispatch:e2e_chromium_alone
+        type: string
+      resolver:
+        description: The resolver file to put in place for the second run.
+        required: false
+        default: |
+          nameserver 203.0.113.53
+          search probe.invalid
+          options timeout:1 attempts:1
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Resolver probe
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-bazel
+
+      - name: Build the target while the runner can still resolve names
+        run: |
+          set -euo pipefail
+          # The build fetches modules and archives over the network, so it happens before the
+          # resolver is replaced. The two test runs below build nothing.
+          bazel build --config=ci -- "$TARGET"
+        env:
+          TARGET: ${{ inputs.target }}
+
+      - name: Run with the runner's own resolver
+        run: |
+          set -euo pipefail
+          sha256sum /etc/resolv.conf
+          bazel test --config=ci --nocache_test_results --test_output=summary -- "$TARGET"
+        env:
+          TARGET: ${{ inputs.target }}
+
+      - name: Run with a resolver that answers nothing
+        run: |
+          set -euo pipefail
+          sudo cp -- /etc/resolv.conf /tmp/resolv.conf.probe-original
+          printf '%s' "$RESOLVER" | sudo tee /etc/resolv.conf > /dev/null
+          sha256sum /etc/resolv.conf
+          cat /etc/resolv.conf
+          status=0
+          bazel test --config=ci --nocache_test_results --test_output=summary -- "$TARGET" || status=$?
+          sudo cp -- /tmp/resolv.conf.probe-original /etc/resolv.conf
+          sha256sum /etc/resolv.conf
+          exit "$status"
+        env:
+          TARGET: ${{ inputs.target }}
+          RESOLVER: ${{ inputs.resolver }}
+
+      - name: Restore the runner's resolver even when a run failed
+        if: always()
+        run: |
+          set -euo pipefail
+          if [[ -f /tmp/resolv.conf.probe-original ]]; then
+            sudo cp -- /tmp/resolv.conf.probe-original /etc/resolv.conf
+          fi
+          sha256sum /etc/resolv.conf
