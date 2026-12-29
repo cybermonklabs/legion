@@ -4,8 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/commitid"
-
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
@@ -30,13 +28,28 @@ func TestStepReviewReports(t *testing.T) {
 	}
 }
 
-func TestIsHeadIsTheCommitIDRule(t *testing.T) {
+func TestReviewedHeadUsesTheCommitIDRule(t *testing.T) {
 	t.Parallel()
-	for _, commit := range []string{"", "c0ffee", trHeadOne, strings.Repeat("a", 39), strings.Repeat("a", 41),
-		strings.Repeat("A", 40), strings.Repeat("g", 40), "0123456789abcdef0123456789abcdef01234567",
-		strings.Repeat("b2", 32), strings.Repeat("b", 63), strings.Repeat("b", 65), strings.Repeat("B", 64)} {
-		if got, want := isHead(commit), commitid.Valid(commit); got != want {
-			t.Errorf("isHead(%q) = %v, commitid.Valid says %v", commit, got, want)
+	for _, c := range []struct {
+		commit string
+		want   bool
+	}{
+		{"", false},
+		{"c0ffee", false},
+		{trHeadOne, true},
+		{strings.Repeat("a", 39), false},
+		{strings.Repeat("a", 41), false},
+		{strings.Repeat("A", 40), false},
+		{strings.Repeat("g", 40), false},
+		{"0123456789abcdef0123456789abcdef01234567", true},
+		{strings.Repeat("b2", 32), true},
+		{strings.Repeat("b", 63), false},
+		{strings.Repeat("b", 65), false},
+		{strings.Repeat("B", 64), false},
+	} {
+		row := reviewedHead(Row{}, Run{Role: trCritic, Claim: trClaim, Entry: 1, ReviewType: true, Given: true}, trCriticReport(c.commit))
+		if got := len(row.Reviews) == 1; got != c.want {
+			t.Errorf("reviewedHead(%q) keeps a review = %v, want %v", c.commit, got, c.want)
 		}
 	}
 }

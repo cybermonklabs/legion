@@ -29,6 +29,11 @@ type branchFixture struct {
 
 func newBranchFixture(t *testing.T) *branchFixture {
 	t.Helper()
+	return newBranchFixtureOfFormat(t, "sha1")
+}
+
+func newBranchFixtureOfFormat(t *testing.T, format string) *branchFixture {
+	t.Helper()
 	root := t.TempDir()
 	located, err := Location(filepath.Join(root, "state"), ghrepo.MustParse("acme/widgets"), "ACME-1")
 	if err != nil {
@@ -45,8 +50,8 @@ func newBranchFixture(t *testing.T) *branchFixture {
 		}
 	}
 	f.run = fixturegit.Isolated(t, f.home)
-	f.run.Run(root, fixturegit.InitBare(f.remote, "main")...)
-	f.run.Run(root, fixturegit.InitWorkTree(f.seed, "main")...)
+	f.run.Run(root, append(fixturegit.InitBare(f.remote, "main"), "--object-format="+format)...)
+	f.run.Run(root, append(fixturegit.InitWorkTree(f.seed, "main"), "--object-format="+format)...)
 	f.writeIn(f.seed, "base.txt")
 	f.git("add", "-A")
 	f.git("commit", "--quiet", "-m", "base")
@@ -162,6 +167,44 @@ func TestStartAtBranchMovesTheWorkingCopyToTheMovedBranch(t *testing.T) {
 	}
 	if got := f.read("visible_heads() & " + old); got != "" {
 		t.Fatalf("the old working copy %s, which held nothing, is still a visible head: jj did not abandon it", old)
+	}
+}
+
+func TestAStartAtBranchTakesASHA256MergedHead(t *testing.T) {
+	t.Parallel()
+	f := newBranchFixtureOfFormat(t, "sha256")
+	if len(f.mergedHead) != 64 {
+		t.Fatalf("the merged head is %q, want a SHA-256 commit id of 64 digits", f.mergedHead)
+	}
+	old := f.workingCopy()
+	merged := f.squashMerge()
+
+	short := f.mergedHead[:63]
+	real := f.runner()
+	var ran bool
+	run := func(args ...string) (string, error) {
+		ran = true
+		return real(args...)
+	}
+	start := WorkingCopyStart{Branch: nextBranch, Base: "main", MergedHead: short}
+	if started, err := start.Prepare(run, nil, "git", f.jj, f.ws); err == nil {
+		t.Fatalf("Prepare with the 63-digit merged head %s = %+v, want a refusal", short, started)
+	} else if !strings.Contains(err.Error(), "not a commit id") {
+		t.Errorf("the refusal %q does not say the merged head is not a commit id", err)
+	}
+	if ran {
+		t.Fatal("Prepare ran a command for a 63-digit merged head, want a refusal before any")
+	}
+
+	started, err := f.start()
+	if err != nil {
+		t.Fatalf("StartAtBranch: %v", err)
+	}
+	if want := (StartedAt{Moved: true, From: old, At: merged}); started != want {
+		t.Fatalf("StartAtBranch = %+v, want %+v", started, want)
+	}
+	if got := f.read("parents(@)"); got != merged {
+		t.Fatalf("the working copy's parents are %q, want main's head %s", got, merged)
 	}
 }
 

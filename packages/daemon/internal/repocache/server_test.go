@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -68,7 +69,7 @@ func newTestRunner(t *testing.T, remote string) *testRunner {
 	}
 	wrapper := filepath.Join(dir, "git")
 	script := "#!/bin/sh\n[ -z \"${GIT_ALLOW_PROTOCOL+set}\" ] || export GIT_ALLOW_PROTOCOL=\"$GIT_ALLOW_PROTOCOL:file\"\nexec " + shellprefix.Literal(path) + " \"$@\"\n"
-	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
+	if err := testexec.WriteFile(wrapper, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	tools["git"] = wrapper
@@ -182,9 +183,14 @@ func git(t *testing.T, dir string, args ...string) string {
 
 func newRemote(t *testing.T) string {
 	t.Helper()
+	return newRemoteIn(t, "sha1")
+}
+
+func newRemoteIn(t *testing.T, format string) string {
+	t.Helper()
 	root := t.TempDir()
 	remote := filepath.Join(root, "remote.git")
-	git(t, root, fixturegit.InitBare(remote, "main")[1:]...)
+	git(t, root, append(fixturegit.InitBare("", "main")[1:], "--object-format="+format, remote)...)
 	advance(t, remote, "seed")
 	return remote
 }
@@ -1006,6 +1012,7 @@ func TestAnIssuePodsWorkspaceInitStreamsItsCloneFromTheCache(t *testing.T) {
 	c := start(t, testOptions(t, run))
 	c.ready(t)
 	gitDir := filepath.Join(t.TempDir(), "widgets.git")
+	git(t, filepath.Dir(gitDir), "init", "--bare", "--quiet", "--object-format="+git(t, remote, "--git-dir="+remote, "rev-parse", "--show-object-format"), gitDir)
 	report, err := workspace.StreamCache(context.Background(), run, workspace.CacheStream{
 		Repo: ghrepo.MustParse("acme/widgets"), URL: c.url, Token: testCacheToken,
 		Log: func(string) {}, Clock: clock.Real(), Bound: workspace.FetchTimeout,
@@ -1084,6 +1091,7 @@ func TestAnIssuePodTakesNothingFromAnotherRepositorysCache(t *testing.T) {
 	otherCache.ready(t)
 	stream := func(cache *running, bearer string) (workspace.StreamReport, string, error) {
 		gitDir := filepath.Join(t.TempDir(), "widgets.git")
+		git(t, filepath.Dir(gitDir), "init", "--bare", "--quiet", "--object-format="+git(t, widgets, "--git-dir="+widgets, "rev-parse", "--show-object-format"), gitDir)
 		report, err := workspace.StreamCache(context.Background(), run, workspace.CacheStream{
 			Repo: ghrepo.MustParse("acme/widgets"), URL: cache.url, Token: bearer,
 			Log: func(string) {}, Clock: clock.Real(), Bound: workspace.FetchTimeout,

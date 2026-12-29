@@ -103,3 +103,27 @@ func TestARunCarriesTheJobsWorkflowAtTheCommitThatRan(t *testing.T) {
 		t.Errorf("ParseCIRun(a run whose job's workflow is at a commit) = %v, want a refusal naming job_workflow_ref", err)
 	}
 }
+
+// A run of a SHA-256 repository names the commit it tested and the commit of its job's workflow
+// file by 64 digits: ParseCIRun reads both as the run's, and still refuses one digit fewer.
+func TestARunAtASHA256CommitCarriesItsSHA(t *testing.T) {
+	const (
+		repository = "example-org/example-repo"
+		tested     = "4a6c0d2b9e8f71356b0a2c4e6f8d1a3b5c7e9f0a2b4c6d8e0f1a3b5c7d9e1f23"
+		ran        = "5b7d1e3c0f9a82467c1b3d5f7a9e2b4c6d8f0a1b3c5d7e9f1a2b4c6d8e0f2a34"
+	)
+	run := oauthwire.CIRun{
+		Repository: repository, WorkflowRef: repository + "/.github/workflows/ci-results.yaml@refs/heads/main", JobWorkflowSHA: ran,
+		Ref: "refs/heads/main", SHA: tested, EventName: "push", RunID: "7", RunAttempt: "1",
+		RunnerEnvironment: "github-hosted", CheckRunID: "97",
+	}
+	read, err := oauthwire.ParseCIRun(run)
+	if err != nil || read.SHA != tested || read.JobWorkflowSHA != ran {
+		t.Fatalf("ParseCIRun(a run at 64-digit commits) = %+v, %v; want the sha %s and the job_workflow_sha %s", read, err, tested, ran)
+	}
+	short := run
+	short.SHA = tested[:63]
+	if _, err := oauthwire.ParseCIRun(short); err == nil || !strings.Contains(err.Error(), "sha claim") {
+		t.Errorf("ParseCIRun(a run whose sha has 63 digits) = %v, want a refusal naming the sha claim", err)
+	}
+}
