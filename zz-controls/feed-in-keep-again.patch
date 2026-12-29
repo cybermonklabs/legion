@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/outbox/role_expiry.go
++++ b/packages/envoy/internal/dispatch/outbox/role_expiry.go
+@@ -180,7 +180,7 @@
+ }
+ 
+ func (c expiredCopy) pastRoleLimit(now time.Time) bool {
+-	return !c.controllerFeed && pastRoleLimit(c.triedFor, now.Sub(c.readAt))
++	return pastRoleLimit(c.triedFor, now.Sub(c.readAt))
+ }
+ 
+ type expiryRecord struct {

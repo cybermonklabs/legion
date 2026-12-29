@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/outbox/role_expiry.go
++++ b/packages/envoy/internal/dispatch/outbox/role_expiry.go
+@@ -455,6 +455,7 @@
+ 				attempt_count = x.attempt_count + case when o.counted then 1 else 0 end,
+ 				next_attempt_at = case when o.outcome is null then now() + o.retry_after end,
+ 				last_try_reason = case
++					when o.outcome is not null then null
+ 					when o.try_reason is null or x.last_try_reason = '` + rolesend.MaybeStored + `' then x.last_try_reason
+ 					else nullif(o.try_reason, '')
+ 				end

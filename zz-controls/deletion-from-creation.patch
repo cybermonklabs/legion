@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/event_recipients_delete.go
++++ b/packages/envoy/internal/dispatch/store/event_recipients_delete.go
+@@ -40,7 +40,7 @@
+ 				 where (r.addressee_kind = 'role' or not r.person_words)
+ 				   and r.event_id <= (` + newestEventBeforeSQL + `)
+ 				   and e.created_at < $1
+-				   and case when r.addressee_kind = 'role' then e.published_at < $1 else e.published_at is not null end
++				   and e.published_at is not null
+ 				 limit $2
+ 			)
+ 			delete from event_recipients r using doomed d

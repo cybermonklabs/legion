@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/api/role_send.go b/packages/envoy/internal/dispatch/api/role_send.go
+--- a/packages/envoy/internal/dispatch/api/role_send.go
++++ b/packages/envoy/internal/dispatch/api/role_send.go
+@@ -21,7 +21,7 @@
+ 		Projects: rolesend.Projects(d.project, ""), ConnectedOnly: d.connectedOnly, Deadline: d.deadline,
+ 	}
+ 	answer := s.deps.RoleSender.Send(ctx, request)
+-	if answer.Outcome == rolesend.Refused && answer.Reason == rolesend.TooLarge {
++	if false && answer.Outcome == rolesend.Refused && answer.Reason == rolesend.TooLarge {
+ 		s.log().Warn("dispatch: a message is too large for the role service, so it goes out again with its payload left out",
+ 			"role", role, "idempotency_key", request.PublicationID, "error", rolesend.Words(answer.Reason))
+ 		request.Envelope.Payload = model.StandInFrame(request.Envelope.Payload)

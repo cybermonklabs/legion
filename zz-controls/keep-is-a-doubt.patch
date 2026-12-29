@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/outbox/role_tries.go
++++ b/packages/envoy/internal/dispatch/outbox/role_tries.go
+@@ -57,7 +57,7 @@
+ 		return &roleTry{reason: answered.Reason}
+ 	case errors.Is(err, errHandoverProbeFailed):
+ 		return lost
+-	case f.keptFor == "" && (cut || errors.Is(err, bus.ErrNotAcknowledged) || errors.Is(err, roles.ErrForwardStoredTooLate) ||
++	case (cut || errors.Is(err, bus.ErrNotAcknowledged) || errors.Is(err, roles.ErrForwardStoredTooLate) ||
+ 		errors.Is(err, bus.ErrUnavailable) && !errors.Is(err, bus.ErrReconnecting)):
+ 		return lost
+ 	}

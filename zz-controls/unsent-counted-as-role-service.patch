@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/outbox/intents_relay.go
++++ b/packages/envoy/internal/dispatch/outbox/intents_relay.go
+@@ -78,7 +78,7 @@
+ 			return
+ 		}
+ 		if outcome.SendWindowPassed {
+-			answer <- sendWindowWait{text: outcome.Error}
++			answer <- roleServiceWait{text: outcome.Error}
+ 			return
+ 		}
+ 		if outcome.AwaitsRoleService {

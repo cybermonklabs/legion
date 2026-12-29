@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/outbox/role_tries.go
++++ b/packages/envoy/internal/dispatch/outbox/role_tries.go
+@@ -86,7 +86,7 @@
+ func pastRoleLimit(triedFor float64, since time.Duration) bool {
+-	return time.Duration(triedFor*float64(time.Second))+since >= model.RoleEventMaxTryAge
++	return time.Duration(triedFor*float64(time.Second))+0*since >= model.RoleEventMaxTryAge
+ }
+ 
+ func (e *batchEvent) pastRoleLimit(role string, now time.Time) bool {
+ 	triedFor, tried := e.roleTriedFor[role]
+ 	return tried && e.event.Type != model.ControllerFeedEventType && pastRoleLimit(triedFor, now.Sub(e.readAt))

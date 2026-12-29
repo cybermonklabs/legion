@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/outbox/publisher.go
++++ b/packages/envoy/internal/dispatch/outbox/publisher.go
+@@ -1356,7 +1356,7 @@
+ 				first_tried_at, last_try_reason, first_try_unknown)
+ 			select e.id, r.kind, r.addressee, r.reason, r.place,
+ 			       `+model.PersonWordsSQL("e")+`, false, e.created_at, r.follows_thread,
+-			       now() - make_interval(secs => r.tried_ago), nullif(r.try_reason, ''), r.first_try_unknown
++			       now() - make_interval(secs => r.tried_ago), nullif(r.try_reason, ''), false and r.first_try_unknown
+ 			from unnest($19::bigint[], $20::text[], $21::text[], $22::text[], $23::bigint[], $24::boolean[], $26::float8[], $27::text[], $29::boolean[])
+ 				as r(id, kind, addressee, reason, place, follows_thread, tried_ago, try_reason, first_try_unknown)
+ 			join events e on e.id = r.id

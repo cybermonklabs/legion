@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/outbox/role_expiry_notices.go
++++ b/packages/envoy/internal/dispatch/outbox/role_expiry_notices.go
+@@ -390,8 +390,5 @@
+ 	if len(settled) != 0 {
+ 		ended.Known = rolesend.TellExpiry(kept, notice.ForwardUnconfirmed)
+-		if written.commitComment, err = deps.QueueUndelivered(ctx, tx, ended); err != nil {
+-			return holderWrite{}, false, err
+-		}
+ 	}
+ 	slog.Info("dispatch outbox: a copy the listener kept of a delivery for a role ended with no session taking it; its unanswered attempts are settled undelivered",
+ 		"kind", post.Kind, "post", post.ID, "role", notice.Role, "envelope_id", notice.EventID,
