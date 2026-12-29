@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261228185400_queue_and_rank_trigger_owners.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261228185400_queue_and_rank_trigger_owners.up.sql
+@@ -11,7 +11,6 @@
+ 
+ -- refs_forms_owed: the texts whose references are read again by the current rules.
+ -- When a comment, an ask or a message is written:
+-alter function public.refs_forms_owe() security definer;
+ alter function public.refs_forms_owe() set search_path = pg_catalog, public, pg_temp;
+ revoke execute on function public.refs_forms_owe() from public;
+ -- When a document gets a new version:
