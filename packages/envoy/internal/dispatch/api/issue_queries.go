@@ -1933,7 +1933,7 @@ var issueRowStatements = func() map[issueRowForm]string {
 		extra := ""
 		if form.eligibility {
 			extra = `,
-		       ` + store.RequestUnmetBlockersOf("i.key", asof.CutArgument)
+		       ` + store.RequestUnmetBlockersOf("i.key")
 		}
 		if form.visible {
 			statements[form] = issueRowCTEsStart + issueRowSelectWithInheritance(`select $1::text as key`, extra, `i.key = $1`, components, progress, form.atCut)

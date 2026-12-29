@@ -44,7 +44,7 @@ func TestNoOwnerRunFunctionIsOpenToTheReadLogin(t *testing.T) {
 		{"public.dispatch_issue_inheritance(text[],timestamptz)", false},
 		{"public.dispatch_issue_inherited_values(text[],timestamptz)", true},
 		{"public.dispatch_issue_search_keys(tsquery,text,bigint)", true},
-		{"public.dispatch_issue_has_unmet_blocker(text,timestamptz)", true},
+		{"public.dispatch_issue_has_unmet_blocker(text)", true},
 		{"public.dispatch_privacy_active()", true},
 		{"public.dispatch_viewer_projects()", true},
 	} {
@@ -62,7 +62,7 @@ func TestNoOwnerRunFunctionIsOpenToTheReadLogin(t *testing.T) {
 		`select * from public.dispatch_issue_inheritance(array['NONE-1'])`,
 		`select * from public.dispatch_issue_inherited_values(array['NONE-1'])`,
 		`select * from public.dispatch_issue_search_keys('none'::tsquery)`,
-		`select public.dispatch_issue_has_unmet_blocker('NONE-1', null)`,
+		`select public.dispatch_issue_has_unmet_blocker('NONE-1')`,
 		`select public.dispatch_viewer_projects()`,
 	} {
 		tx, err := system.Pool.Begin(ctx)

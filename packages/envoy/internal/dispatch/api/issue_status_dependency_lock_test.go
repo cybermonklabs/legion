@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -222,7 +221,7 @@ func TestABlockerReopenedDuringACheckedAdmissionWaitsForTheAdmission(t *testing.
 		switch {
 		case sent:
 		case !read:
-			read = strings.Contains(query.SQL, "select "+store.RequestUnmetBlockersOf("$1", asof.CutArgument)) && len(query.Args) == 1 && query.Args[0] == key
+			read = strings.Contains(query.SQL, "select "+store.RequestUnmetBlockersOf("$1")) && len(query.Args) == 1 && query.Args[0] == key
 		default:
 			sent = true
 			go func() {
@@ -283,7 +282,7 @@ func TestAnOpenPullRequestOfAMetBlockerStoredDuringACheckedAdmissionWaitsForTheA
 				switch {
 				case sent:
 				case !read:
-					read = strings.Contains(query.SQL, "select "+store.RequestUnmetBlockersOf("$1", asof.CutArgument)) && len(query.Args) == 1 && query.Args[0] == waiter
+					read = strings.Contains(query.SQL, "select "+store.RequestUnmetBlockersOf("$1")) && len(query.Args) == 1 && query.Args[0] == waiter
 				default:
 					sent = true
 					go func() {

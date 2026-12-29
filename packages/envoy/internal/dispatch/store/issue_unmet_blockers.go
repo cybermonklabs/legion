@@ -182,9 +182,9 @@ func IssueUnmetBlockersOf(key string) string {
 
 // RequestUnmetBlockersOf is IssueUnmetBlockersOf in a statement of a request, whose reader may not
 // see each blocker: it names the unmet blockers the reader sees and judges the others as
-// UnseenBlockersHold says, which also says what cut is.
-func RequestUnmetBlockersOf(key, cut string) string {
-	return `(select ` + UnseenBlockersHold("judged.unmet", "judged.unseen", key, cut) + `
+// UnseenBlockersHold says.
+func RequestUnmetBlockersOf(key string) string {
+	return `(select ` + UnseenBlockersHold("judged.unmet", "judged.unseen", key) + `
 		from (select issue_unmet_blockers(jsonb_object_agg(unmet_link.target_key, ` +
 		IssueBlockerFact("unmet_target", "unmet_target_delivery", key) + `) filter (where unmet_target.key is not null)) as unmet,
 				bool_or(unmet_target.key is null) as unseen
@@ -200,11 +200,8 @@ func RequestUnmetBlockersOf(key, cut string) string {
 // is empty, does the statement ask public.dispatch_issue_has_unmet_blocker (migration
 // 20261229051003), which decides on all blockers at once under OwnerReadsIssueEligibility. An issue
 // it does not decide is held.
-//
-// cut is the SQL of the time of a read at a past time, and null in a read of the present
-// (asof.CutArgument).
-func UnseenBlockersHold(unmet, unseen, key, cut string) string {
+func UnseenBlockersHold(unmet, unseen, key string) string {
 	return `case when cardinality(` + unmet + `) > 0 or ` + unseen + ` is not true then ` + unmet + `
-			when public.dispatch_issue_has_unmet_blocker(` + key + `, ` + cut + `) is not false then array[null::text]
+			when public.dispatch_issue_has_unmet_blocker(` + key + `) is not false then array[null::text]
 			else ` + unmet + ` end`
 }

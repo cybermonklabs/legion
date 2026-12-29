@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -58,7 +59,7 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 		comment := rig.supersededAttempt(issue)
 		before := storetest.LaterReleaseRows(t, database, []string{comment}, storetest.PostCommentSideReads...)
 		commits.Arm(func() { rig.nameAttemptByMessageIntent(issue, comment, 1) })
-		if err := served.settleSupersededMentions(context.Background()); err != nil {
+		if err := served.settleSupersededMentions(store.WithSystemWork(context.Background())); err != nil {
 			t.Fatalf("the sweep's superseded pass: %v", err)
 		}
 		if !commits.Fired() {
@@ -79,7 +80,7 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 		gone := rig.strandMentions(issue, 1, "9 minutes", false)[0]
 		before := storetest.LaterReleaseRows(t, database, []string{gone}, storetest.PostCommentSideReads...)
 		commits.Arm(func() { rig.nameAttemptByMessageIntent(issue, gone, 1) })
-		if err := served.settleUndeliverable(context.Background()); err != nil {
+		if err := served.settleUndeliverable(store.WithSystemWork(context.Background())); err != nil {
 			t.Fatalf("the sweep's undeliverable pass: %v", err)
 		}
 		if !commits.Fired() {
@@ -105,7 +106,7 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 		comment := rig.supersededAttempt(issue)
 		laterReleaseReads := slices.Concat(storetest.PostCommentSideReads, storetest.PostMessageSideReads)
 		before := storetest.LaterReleaseRows(t, database, carried, laterReleaseReads...)
-		if err := served.settleSupersededMentions(ctx); err != nil {
+		if err := served.settleSupersededMentions(store.WithSystemWork(ctx)); err != nil {
 			t.Fatalf("the sweep's superseded pass: %v", err)
 		}
 		var state, failure string
@@ -161,7 +162,7 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 	mirroredRetriesBefore := storetest.LaterReleaseRows(t, database, replies, mirroredRetryAttemptsRead)
 
 	for pass := range 3 {
-		if err := served.settleOwedDeliveries(ctx); err != nil {
+		if err := served.settleOwedDeliveries(store.WithSystemWork(ctx)); err != nil {
 			t.Fatalf("the sweep's pass %d: %v", pass+1, err)
 		}
 	}

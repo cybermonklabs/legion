@@ -112,7 +112,7 @@ func sendFindsNoSessionListener(t *testing.T) (*httptest.Server, func() []listen
 
 func relayOnce(t *testing.T, served *server, database *store.Store, messageID string) error {
 	t.Helper()
-	intents, err := readDeliveryIntents(context.Background(), database.Pool, `post_id = $1::uuid and state = 'pending'`, messageID)
+	intents, err := readDeliveryIntents(store.WithSystemWork(context.Background()), database.Pool, `post_id = $1::uuid and state = 'pending'`, messageID)
 	if err != nil || len(intents) != 1 {
 		t.Fatalf("message %s's pending delivery intents = %+v (%v), want one", messageID, intents, err)
 	}

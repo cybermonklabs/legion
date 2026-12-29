@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -987,7 +986,7 @@ var issueKeyedSummaryJoins = `left join (
 			group by pl.issue_key
 		)
 		select judged.issue_key, judged.keys, ` +
-	store.UnseenBlockersHold("judged.unmet", "judged.unseen", "judged.issue_key", asof.CutArgument) + ` as unmet
+	store.UnseenBlockersHold("judged.unmet", "judged.unseen", "judged.issue_key") + ` as unmet
 		from page_blockers judged
 	) blockers on blockers.issue_key = i.key
 	left join lateral (

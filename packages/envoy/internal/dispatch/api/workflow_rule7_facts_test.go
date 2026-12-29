@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -140,7 +139,7 @@ func TestAdmissionCheckReadsBothBlockersFromOneSnapshot(t *testing.T) {
 	var switched bool
 	var switchErr error
 	hook := func(query pgx.TraceQueryStartData) {
-		if switched || !strings.Contains(query.SQL, "select "+store.RequestUnmetBlockersOf("$1", asof.CutArgument)) ||
+		if switched || !strings.Contains(query.SQL, "select "+store.RequestUnmetBlockersOf("$1")) ||
 			len(query.Args) != 1 || query.Args[0] != key {
 			return
 		}
