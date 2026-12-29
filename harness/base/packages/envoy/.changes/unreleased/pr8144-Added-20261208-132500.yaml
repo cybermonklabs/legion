@@ -1,0 +1,5 @@
+kind: Added
+body: "`DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE` ends each CI reconcile pass of a test process at an RFC 3339 moment, or never with `none`, instead of at the loop's interval; the interval stays the loop's period. It is test-only: it needs `DISPATCH_TEST_HOOKS=1`, and a deployment never sets it, so a deployment's pass stays bound at its interval."
+time: 2026-12-08T13:25:00Z
+custom:
+    Issue: pr8144

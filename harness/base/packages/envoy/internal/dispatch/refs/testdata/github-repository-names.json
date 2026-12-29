@@ -1,0 +1,189 @@
+[
+  {
+    "value": "owner/name",
+    "repository": {
+      "owner": "owner",
+      "name": "name"
+    }
+  },
+  {
+    "value": "Owner/Repo.git",
+    "repository": {
+      "owner": "owner",
+      "name": "repo"
+    }
+  },
+  {
+    "value": "owner/Repo.GIT",
+    "repository": {
+      "owner": "owner",
+      "name": "repo"
+    }
+  },
+  {
+    "value": "owner/.github",
+    "repository": {
+      "owner": "owner",
+      "name": ".github"
+    }
+  },
+  {
+    "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/x",
+    "repository": {
+      "owner": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "name": "x"
+    }
+  },
+  {
+    "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/x",
+    "repository": null
+  },
+  {
+    "value": "hello--world/x",
+    "repository": {
+      "owner": "hello--world",
+      "name": "x"
+    }
+  },
+  {
+    "value": "ArtOfCode-/x",
+    "repository": {
+      "owner": "artofcode-",
+      "name": "x"
+    }
+  },
+  {
+    "value": "mona-cat_octo/x",
+    "repository": {
+      "owner": "mona-cat_octo",
+      "name": "x"
+    }
+  },
+  {
+    "value": "-owner/name",
+    "repository": null
+  },
+  {
+    "value": "_owner/x",
+    "repository": null
+  },
+  {
+    "value": "ow.ner/x",
+    "repository": null
+  },
+  {
+    "value": "owner/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "repository": {
+      "owner": "owner",
+      "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  },
+  {
+    "value": "owner/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "repository": null
+  },
+  {
+    "value": "owner/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.git",
+    "repository": {
+      "owner": "owner",
+      "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  },
+  {
+    "value": "owner/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.git",
+    "repository": null
+  },
+  {
+    "value": "owner/.",
+    "repository": null
+  },
+  {
+    "value": "owner/..",
+    "repository": null
+  },
+  {
+    "value": "owner/.git",
+    "repository": null
+  },
+  {
+    "value": "owner/.GIT",
+    "repository": null
+  },
+  {
+    "value": "owner/..git",
+    "repository": null
+  },
+  {
+    "value": "owner/...git",
+    "repository": null
+  },
+  {
+    "value": "owner/.git.git",
+    "repository": null
+  },
+  {
+    "value": "owner/..git.git",
+    "repository": null
+  },
+  {
+    "value": "owner/...git.git",
+    "repository": null
+  },
+  {
+    "value": "owner/x.git.git",
+    "repository": {
+      "owner": "owner",
+      "name": "x.git"
+    }
+  },
+  {
+    "value": "owner/...",
+    "repository": {
+      "owner": "owner",
+      "name": "..."
+    }
+  },
+  {
+    "value": "owner/-",
+    "repository": {
+      "owner": "owner",
+      "name": "-"
+    }
+  },
+  {
+    "value": "a/b/c",
+    "repository": null
+  },
+  {
+    "value": "owner",
+    "repository": null
+  },
+  {
+    "value": "/name",
+    "repository": null
+  },
+  {
+    "value": "owner/",
+    "repository": null
+  },
+  {
+    "value": "",
+    "repository": null
+  },
+  {
+    "value": "owner/na me",
+    "repository": null
+  },
+  {
+    "value": " owner/name",
+    "repository": null
+  },
+  {
+    "value": "owner/name#1",
+    "repository": null
+  },
+  {
+    "value": "owner/né",
+    "repository": null
+  }
+]

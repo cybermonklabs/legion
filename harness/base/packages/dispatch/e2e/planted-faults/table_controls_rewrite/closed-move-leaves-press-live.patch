@@ -1,0 +1,14 @@
+diff --git a/packages/dispatch/web/src/features/project/issues-table-actions.ts b/packages/dispatch/web/src/features/project/issues-table-actions.ts
+index 8112a106ad3b673b540149dd85fcf20b208d0053..e0d5ca6597ee0a892fa09fbfc8484c92fd872fc7 100644
+--- a/packages/dispatch/web/src/features/project/issues-table-actions.ts
++++ b/packages/dispatch/web/src/features/project/issues-table-actions.ts
+@@ -399,9 +399,7 @@
+     const open = openSelected(keys);
+     const skipped = skippedClosed(keys.length - open.length);
+     if (!open.length) {
+-      const answered = holdHandOff();
+       setNotice({ kind: "error", text: `Only open issues can change epic.${skipped}` });
+-      answered();
+       return;
+     }
+     const said =

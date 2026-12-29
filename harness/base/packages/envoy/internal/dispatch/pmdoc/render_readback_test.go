@@ -1,0 +1,727 @@
+package pmdoc
+
+import (
+	"math/rand/v2"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestRenderReadsBackInBothParsersAsTheEditorShowsIt(t *testing.T) {
+	t.Parallel()
+	parsed := func(markdown string) *Node {
+		doc, err := Parse(markdown)
+		if err != nil {
+			t.Fatalf("Parse(%q): %v", markdown, err)
+		}
+		return doc
+	}
+	all := func(doc *Node, kind string) []*Node {
+		var found []*Node
+		Walk(doc, func(node *Node) bool {
+			if node.Type == kind {
+				found = append(found, node)
+			}
+			return true
+		})
+		return found
+	}
+	texts := func(markdown string, replaced ...string) *Node {
+		doc := parsed(markdown)
+		for index, node := range all(doc, "text") {
+			node.Text = replaced[index]
+		}
+		return doc
+	}
+	soft := func(doc *Node) *Node {
+		for _, node := range all(doc, "hardbreak") {
+			node.Attrs.Core = HardbreakAttrs{IsInline: Some(true)}
+		}
+		return doc
+	}
+	tight := func(markdown string) *Node {
+		doc := parsed(markdown)
+		for _, node := range append(all(doc, "bullet_list"), all(doc, "list_item")...) {
+			setListSpread(node, Some(false))
+		}
+		return doc
+	}
+	type cellChange struct {
+		row, cell int
+		inline    string
+		attrs     TableCellAttrs
+		remove    bool
+	}
+	cells := func(markdown string, changes ...cellChange) *Node {
+		doc := parsed(markdown)
+		table := all(doc, "table")[0]
+		for _, change := range changes {
+			cell := table.Children[change.row].Children[change.cell]
+			if change.inline != "" {
+				cell.Children[0].Children = parsed(change.inline).Children[0].Children
+			}
+			core := attrsOf[TableCellAttrs](cell.Attrs.Core)
+			if change.attrs.Colspan.Present() {
+				core.Colspan = change.attrs.Colspan
+			}
+			if change.attrs.Rowspan.Present() {
+				core.Rowspan = change.attrs.Rowspan
+			}
+			cell.Attrs.Core = core
+		}
+		for index := len(changes) - 1; index >= 0; index-- {
+			if change := changes[index]; change.remove {
+				row := table.Children[change.row]
+				row.Children = append(row.Children[:change.cell], row.Children[change.cell+1:]...)
+			}
+		}
+		return doc
+	}
+	level := func(doc *Node, heading int) *Node {
+		node := all(doc, "heading")[0]
+		core := attrsOf[HeadingAttrs](node.Attrs.Core)
+		core.Level = Some(float64(heading))
+		node.Attrs.Core = core
+		return doc
+	}
+	cellText := func(markdown, text string) *Node {
+		doc := parsed(markdown)
+		all(doc, "table_cell")[0].Children[0].Children = []*Node{{Type: "text", Text: text}}
+		return doc
+	}
+	bareURL := func(url string) *Node {
+		doc := texts("https://x.com/a b\n", url, " b")
+		mark := &all(doc, "text")[0].Marks[0]
+		core := attrsOf[LinkAttrs](mark.Attrs.Core)
+		core.Href = Some(url)
+		mark.Attrs.Core = core
+		return doc
+	}
+	const table = "| h |\n| --- |\n| c |\n"
+	const table2 = "| h1 | h2 |\n| --- | --- |\n| c1 | c2 |\n"
+	const table3 = "| h1 | h2 | h3 |\n| --- | --- | --- |\n| c1 | c2 | c3 |\n| d1 | d2 | d3 |\n"
+	rows := []struct {
+		name string
+		tree *Node
+		want string
+	}{
+		{"soft break in a paragraph", soft(parsed("a\\\nb\n")), "a b\n"},
+		{"soft break between marked text", soft(parsed("*a*\\\n*b*\n")), "*a* *b*\n"},
+		{"soft break in a list item", soft(parsed("- a\\\n  b\n")), "- a b\n"},
+		{"soft break in a heading", soft(parsed("a\\\nb\n===\n")), "# a b\n"},
+		{"soft break in a table cell", soft(cells(table, cellChange{row: 1, inline: "a\\\nb\n"})), "| h |\n| --- |\n| a b |\n"},
+		{"paragraph after a table in a tight item", tight("- x\n\n  " + strings.ReplaceAll(table, "\n", "\n  ") + "\n  after\n- y\n"), "- x\n\n  | h |\n  | --- |\n  | c |\n\n  after\n- y\n"},
+		{"paragraph after a table in a tight nested item", tight("- a\n  - x\n\n    " + strings.ReplaceAll(table, "\n", "\n    ") + "\n    after\n"), "- a\n  - x\n\n    | h |\n    | --- |\n    | c |\n\n    after\n"},
+		{"table after a table in a tight item", tight("- x\n\n  | h |\n  | --- |\n  | c |\n\n  | h2 |\n  | --- |\n  | c2 |\n"), "- x\n\n  | h |\n  | --- |\n  | c |\n\n  | h2 |\n  | --- |\n  | c2 |\n"},
+		{"ordered list not at one after a table in a tight item", tight("- x\n\n  | h |\n  | --- |\n  | c |\n\n  2. o\n"), "- x\n\n  | h |\n  | --- |\n  | c |\n\n  2. o\n"},
+		{"heading after a table keeps a tight item tight", tight("- x\n\n  | h |\n  | --- |\n  | c |\n\n  # h\n"), "- x\n  | h |\n  | --- |\n  | c |\n  # h\n"},
+		{"setext heading after a table in a tight item", tight("- x\n\n  | h |\n  | --- |\n  | c |\n\n  a\\\n  b\n  ===\n"), "- x\n\n  | h |\n  | --- |\n  | c |\n\n  a\\\n  b\n  ===\n"},
+		{"empty list item after a table keeps a tight item tight", tight("- | h |\n  | --- |\n  | c |\n  -\n"), "- | h |\n  | --- |\n  | c |\n  -\n"},
+		{"bold ending in punctuation before a letter", texts("**Which here?** Careful.\n", "Which here?", "Careful."), "**Which here?**&#67;areful.\n"},
+		{"italic ending in punctuation before a letter", texts("*Which here?* Careful.\n", "Which here?", "Careful."), "*Which here?*&#67;areful.\n"},
+		{"strikethrough ending in punctuation before a letter", texts("~~Which here?~~ Careful.\n", "Which here?", "Careful."), "~~Which here?~~&#67;areful.\n"},
+		{"bold and italic ending in punctuation before a letter", texts("***Which here?*** Careful.\n", "Which here?", "Careful."), "***Which here?***&#67;areful.\n"},
+		{"bold ending in punctuation before a digit", texts("**Note:** 1\n", "Note:", "1"), "**Note:**&#49;\n"},
+		{"bold opening on punctuation after a letter", texts("Careful **x**\n", "Careful", "?Which"), "Carefu&#108;**?Which**\n"},
+		{"italic opening on punctuation after a letter", texts("Careful *x*\n", "Careful", "?Which"), "Carefu&#108;*?Which*\n"},
+		{"bold with punctuation at both ends between letters", texts("a **x** c\n", "a", "?b?", "c"), "&#97;**?b?**&#99;\n"},
+		{"bold opening on a space after a letter", texts("a **x**\n", "a", " b"), "&#97;**&#32;b**\n"},
+		{"hard break in a body cell", cells(table, cellChange{row: 1, inline: "b1\\\nb2\n"}), "| h |\n| --- |\n| b1 b2 |\n"},
+		{"hard break in a header cell", cells(table, cellChange{row: 0, inline: "h1\\\nh2\n"}), "| h1 h2 |\n| --- |\n| c |\n"},
+		{"hard break between marked text in a cell", cells(table, cellChange{row: 1, inline: "*b1*\\\n*b2*\n"}), "| h |\n| --- |\n| *b1* *b2* |\n"},
+		{"header cell spanning two columns", cells(table2, cellChange{row: 0, cell: 0, attrs: TableCellAttrs{Colspan: Some(2.0)}}, cellChange{row: 0, cell: 1, remove: true}), "| h1 |  |\n| --- | --- |\n| c1 | c2 |\n"},
+		{"body cell spanning two columns", cells(table2, cellChange{row: 1, cell: 0, attrs: TableCellAttrs{Colspan: Some(2.0)}}, cellChange{row: 1, cell: 1, remove: true}), "| h1 | h2 |\n| --- | --- |\n| c1 |  |\n"},
+		{"body cell spanning two rows", cells(table2+"| d1 | d2 |\n", cellChange{row: 1, cell: 0, attrs: TableCellAttrs{Rowspan: Some(2.0)}}, cellChange{row: 2, cell: 0, remove: true}), "| h1 | h2 |\n| --- | --- |\n| c1 | c2 |\n|  | d2 |\n"},
+		{"body cell spanning two columns and two rows", cells(table3, cellChange{row: 1, cell: 0, attrs: TableCellAttrs{Colspan: Some(2.0), Rowspan: Some(2.0)}}, cellChange{row: 1, cell: 1, remove: true}, cellChange{row: 2, cell: 0, remove: true}, cellChange{row: 2, cell: 1, remove: true}), "| h1 | h2 | h3 |\n| --- | --- | --- |\n| c1 |  | c3 |\n|  |  | d3 |\n"},
+		{"header narrower than a body row", cells(table2, cellChange{row: 0, cell: 1, remove: true}), "| h1 |  |\n| --- | --- |\n| c1 | c2 |\n"},
+		{"line feed in a paragraph", texts("Before after.\n", "Beforeline1\nline2 after."), "Beforeline1\\\nline2 after.\n"},
+		{"line feed in marked text", texts("*Before after.*\n", "Beforeline1\nline2 after."), "*Beforeline1*\\\n*line2 after.*\n"},
+		{"line feed in a list item", texts("- Listed item.\n- Second.\n", "Listedline1\nline2 item.", "Second."), "- Listedline1\\\n  line2 item.\n- Second.\n"},
+		{"line feed in a level-two heading", texts("## a\n", "a\nb"), "a\\\nb\n---\n"},
+		{"line feed in a level-three heading", level(texts("## a\n", "a\nb"), 3), "### a b\n"},
+		{"line feed in a table cell", cellText(table, "a\nb"), "| h |\n| --- |\n| a b |\n"},
+		{"line feed ending a paragraph", texts("abc\n", "abc\n"), "abc\n"},
+		{"bare URL holding a backtick", bareURL("https://x.com/a`b"), "<https://x.com/a`b> b\n"},
+		{"bare URL holding a backtick and a reference", bareURL("https://x.com/a&amp;`b"), "<https://x.com/a&amp;`b> b\n"},
+		{"link destination holding a parenthesis and `>`", bareURL("https://x.com/(a)>"), "[https://x.com/(a)>](<https://x.com/(a)\\>>) b\n"},
+		{"link destination ending in a backslash", bareURL("https://x.com/a>b\\"), "[https://x.com/a>b\\\\](https://x.com/a>b\\\\) b\n"},
+		{"link destination holding a backslash before punctuation", bareURL("https://x.com/a\\@b>"), "[https://x.com/a\\\\@b>](https://x.com/a\\\\@b>) b\n"},
+		{"link destinations holding escapes", parsed("[a](<x\\>y\\\\>) [b](x\\_y) [c](<\\<z>)\n"), "[a](x>y\\\\) [b](x_y) [c](\\<z)\n"},
+		{"link destination holding a decoded line feed", parsed("[x](https://a.b/?q=a&#10;b)\n"), "[x](https://a.b/?q=a&#10;b)\n"},
+		{"link destination holding a decoded tab", parsed("[x](a&#9;b)\n"), "[x](a&#9;b)\n"},
+		{"link destination holding a decoded form feed", parsed("[x](a&#12;b)\n"), "[x](a&#12;b)\n"},
+		{"image address holding a decoded tab", parsed("![a](u&#9;v)\n"), "![a](u&#9;v)\n"},
+		{"cell link destination holding a decoded line feed", parsed("| h |\n| --- |\n| [x](a&#10;b) |\n"), "| h |\n| --- |\n| [x](a&#10;b) |\n"},
+		{"heading text with a www domain spoiled by underscores", texts("# a\n", "_www.1.2.3.4__;b"), "# \\_www.1.2.3.4__;b\n"},
+		{"paragraph text with a www domain spoiled by a trailing underscore", texts("a\n", "www.a.b_;x"), "www.a.b_;x\n"},
+		{"cell text with a www domain spoiled by an underscore before its last dot", cellText(table, "www.a_.b"), "| h |\n| --- |\n| www.a_.b |\n"},
+		{"code holding a backslash before a pipe in a body cell", cells(table, cellChange{row: 1, inline: "`a\\|b`\n"}), "| h |\n| --- |\n| `a\\`\\|`b` |\n"},
+		{"code holding a backslash before a pipe in a header cell", cells(table, cellChange{row: 0, inline: "`a\\|b`\n"}), "| `a\\`\\|`b` |\n| --- |\n| c |\n"},
+		{"bold code holding a backslash before a pipe", cells(table, cellChange{row: 1, inline: "**`a\\|b`**\n"}), "| h |\n| --- |\n| **`a\\`\\|`b`** |\n"},
+		{"a grep alternation's code", cells(table2, cellChange{row: 1, cell: 1, inline: "`grep -n 'one\\|two' notes.txt`\n"}), "| h1 | h2 |\n| --- | --- |\n| c1 | `grep -n 'one\\`\\|`two' notes.txt` |\n"},
+	}
+	rendered := make([]string, len(rows))
+	for index, row := range rows {
+		markdown, err := Render(row.tree)
+		if err != nil {
+			t.Fatalf("%s: Render: %v", row.name, err)
+		}
+		rendered[index] = markdown
+	}
+	readings := engineReadings(t, rendered)
+	for index, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			want := parsed(row.want)
+			if back, err := Parse(rendered[index]); err != nil || !back.Equal(want) {
+				got, _ := back.JSON()
+				t.Errorf("Go reads the rendering %q back as %s (%v), want what %q reads as", rendered[index], got, err, row.want)
+			}
+			if engine := readings[index]; engine == nil || !engine.Equal(want) {
+				got, _ := engine.JSON()
+				t.Errorf("the engine reads the rendering %q back as %s, want what %q reads as", rendered[index], got, row.want)
+			}
+		})
+	}
+}
+
+func TestBareURLMarkdownComesBackFromAWriteAsWritten(t *testing.T) {
+	t.Parallel()
+	type form struct{ name, before, after string }
+	forms := []form{{"paragraph", "", "\n"}, {"table cell", "| a | b |\n| --- | --- |\n| x | ", " |\n"}}
+	tests := []struct{ name, cell string }{
+		{"bare URL before a parenthesis and a quote", `"HTTP 401: Bad credentials (https://api.github.com/graphql)" while`},
+		{"bare URLs in quotes and before a bracket", `see "https://x.test/a"; and 'https://x.test/b'! or https://x.test/c]`},
+		{"bare URLs with an uppercase scheme and www", `see HTTPS://X.TEST/Y and Www.x.test/z; or (www.a.test) and *www.b.test*`},
+	}
+	var markdowns []string
+	for _, test := range tests {
+		for _, f := range forms {
+			markdowns = append(markdowns, f.before+test.cell+f.after)
+		}
+	}
+	readings := engineReadings(t, markdowns)
+	index := 0
+	for _, test := range tests {
+		for _, f := range forms {
+			markdown, engine := markdowns[index], readings[index]
+			index++
+			t.Run(test.name+" in a "+f.name, func(t *testing.T) {
+				doc, err := Parse(markdown)
+				if err != nil {
+					t.Fatalf("Parse(%q) = %v", markdown, err)
+				}
+				if engine == nil || !doc.Equal(engine) {
+					got, _ := doc.JSON()
+					reading, _ := engine.JSON()
+					t.Errorf("Go reads %q as %s, the engine as %s", markdown, got, reading)
+				}
+				for write := 1; write <= 3; write++ {
+					rendered, err := Render(doc)
+					if err != nil {
+						t.Fatalf("Render, write %d: %v", write, err)
+					}
+					if rendered != markdown {
+						t.Fatalf("write %d renders %q, want %q", write, rendered, markdown)
+					}
+					if doc, err = Parse(rendered); err != nil {
+						t.Fatalf("Parse(%q) = %v", rendered, err)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestAWWWLinkTheBareTextWouldLoseIsWrittenAsALink(t *testing.T) {
+	t.Parallel()
+	link := func(text string) *Node {
+		return &Node{Type: "text", Text: text, Marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("http://" + text), Title: Null[string]()}}}}}
+	}
+	urlLink := func(url string) *Node {
+		return &Node{Type: "text", Text: url, Marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(url), Title: Null[string]()}}}}}
+	}
+	text := func(value string) *Node { return &Node{Type: "text", Text: value} }
+	code := func(value string) *Node { return &Node{Type: "text", Text: value, Marks: []Mark{{Type: "inlineCode"}}} }
+	html := func(value string) *Node {
+		return &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(value)}}}
+	}
+	tests := []struct {
+		name   string
+		inline []*Node
+		want   string
+	}{
+		{"after a quote and after a space, both bare", []*Node{text(`see "`), link("www.a.test"), text(`" and `), link("Www.b.test"), text(".")},
+			"see \"www.a.test\" and Www.b.test.\n"},
+		{"after a letter", []*Node{text("ab"), link("www.a.test"), text(" c")},
+			"ab[www.a.test](http://www.a.test) c\n"},
+		{"text opening with an email", []*Node{text("see "), link("www.x@y.com"), text(" b")},
+			"see [www.x@y.com](http://www.x@y.com) b\n"},
+		{"after inline HTML, before a letter outside ASCII it runs on into", []*Node{html("<b>"), link("www.a.test"), text("é")},
+			"<b>[www.a.test](http://www.a.test)é\n"},
+		{"after a code span, before a backslash it runs on into", []*Node{code("c"), link("www.a.test"), text(`\b`)},
+			"`c`[www.a.test](http://www.a.test)\\b\n"},
+		{"before another www link's label it runs on into", []*Node{link("www.a.test"), link("www.b.test"), text("|x")},
+			"[www.a.test](http://www.a.test)[www.b.test](http://www.b.test)|x\n"},
+		{"before plain text opening with a URL only the tokenizer reads", []*Node{link("www.a.test"), text("http://localhost x")},
+			"[www.a.test](http://www.a.test)http\\://localhost x\n"},
+		{"a scheme's URL before plain text opening with a URL only the tokenizer reads", []*Node{urlLink("https://a.test"), text("http://localhost x")},
+			"<https://a.test>http\\://localhost x\n"},
+	}
+	rendered := make([]string, len(tests))
+	docs := make([]*Node, len(tests))
+	for index, test := range tests {
+		docs[index] = &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: test.inline}}}
+		markdown, err := Render(docs[index])
+		if err != nil {
+			t.Fatalf("%s: %v", test.name, err)
+		}
+		rendered[index] = markdown
+	}
+	readings := engineReadings(t, rendered)
+	for index, test := range tests {
+		if rendered[index] != test.want {
+			t.Errorf("%s: Render = %q, want %q", test.name, rendered[index], test.want)
+		}
+		back, err := Parse(rendered[index])
+		if err != nil || !back.Equal(StripAnchorMarks(docs[index])) || readings[index] == nil || !readings[index].Equal(back) {
+			got, _ := back.JSON()
+			engine, _ := readings[index].JSON()
+			t.Errorf("%s: %q reads back in Go as %s (%v), in the engine as %s", test.name, rendered[index], got, err, engine)
+		}
+	}
+}
+
+func TestURLReadingsAgreeWithTheEngine(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		markdown    string
+		writtenAsIs bool
+	}{
+		{"see www\\.x.test b\n", false},
+		{"see HTTP\\://x.test b\n", false},
+		{"see http\\://x.test b\n", false},
+		{"x;https://x.test b\n", true},
+		{"x#https://x.test b\n", false},
+		{"x&https://x.test b\n", false},
+		{"\\*https://x.test b\n", false},
+		{"\\(www.x.test b\n", false},
+		{"\"www.a.test/?u=https://b.test\"\n", false},
+		{"\"https://x.test\" b\n", false},
+		{"see \"https://x.test\" and 'https://y.test'.\n", true},
+		{"see www.x.test b\n", true},
+		{"see HTTP://x.test b\n", true},
+		{"x;https://x.test/a_ b\n", false},
+		{"x;https://x.test/a<b c\n", false},
+		{"x;https://a.test/*b* c\n", false},
+		{"see http\\://x.test/a_ b\n", false},
+		{"see http\\://x.test/a<b c\n", false},
+		{"éhttps://x.test b\n", false},
+		{"x—https://x.test b\n", false},
+		{"x;www.x.test b\n", false},
+		{"x]https://x.test b\n", false},
+		{"x|https://x.test b\n", false},
+		{"x!https://x.test b\n", false},
+		{"&amp;https://x.test b\n", false},
+		{"x\"https://x.test\" b\n", false},
+		{"[https://x.test b\n", false},
+		{"x1https://x.test b\n", false},
+		{"| a | b |\n| --- | --- |\n| x | \"https://x.test\" b |\n", false},
+		{"`c`;https://x.test b\n", false},
+		{"foo;\nhttps://x.test b\n", false},
+		{"See <http://e.test/a\\\\b now.\n", false},
+		{"www.e.test*b*\n", false},
+		{"`www.e.test_\n", false},
+		{"y [.a www.a.com/x]\\(u) z\n", false},
+		{"[a](<x\\>y\\\\>) [b](x\\_y) [c](<\\<z>) d\n", false},
+		{"[x](https://x.test/one&amp;amp;two) [y](u&copy;v) [z](u\\&amp;v)\n", false},
+		{"[[www.a.com/~x[\\![ *.](u)\n", false},
+		{"[_~www.a.com/~x\\![**www.a.com/~x](u)\n", false},
+		{"see http\\://x.test/?a=1&copy=2 b\n", false},
+		{"x;www.x.test/?a=1&amp=2 b\n", false},
+	}
+	plain := func(text string) *Node {
+		return &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: text}}}}}
+	}
+	typed := []string{"see www.x.test b", "see HTTP://x.test b", "see http://x.test b"}
+	markdowns := make([]string, 0, len(tests)+len(typed))
+	for _, test := range tests {
+		markdowns = append(markdowns, test.markdown)
+	}
+	for _, text := range typed {
+		markdown, err := Render(plain(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		markdowns = append(markdowns, markdown)
+	}
+	readings := engineReadings(t, markdowns)
+	for index, markdown := range markdowns {
+		doc, err := Parse(markdown)
+		if err != nil {
+			t.Fatalf("Parse(%q) = %v", markdown, err)
+		}
+		if readings[index] == nil || !doc.Equal(readings[index]) {
+			t.Errorf("%q: Go reads %s, the engine %s", markdown, readingSummary(doc), readingSummary(readings[index]))
+		}
+		if index < len(tests) && tests[index].writtenAsIs {
+			if rendered, err := Render(doc); err != nil || rendered != markdown {
+				t.Errorf("%q is written back as %q (%v), want it as it is", markdown, rendered, err)
+			}
+		}
+	}
+}
+
+func TestALinkReadFromABareAddressAfterPunctuationIsWrittenBack(t *testing.T) {
+	t.Parallel()
+	markdowns := []string{
+		"x;https://x.test/(a)> b\n",
+		"\\(http://x.test/a>b\\_\n",
+		"&lt;mailto:x;a@b.cc>\n",
+		"&lt;javascript:alert(1);'a@b.cc'>\n",
+		"&lt;javascript:void(0);www.a.b>\n",
+		"&lt;javascript:void(a@b.cc)>\n",
+		"Set \\<input value=me@x.cc> in the form.\n",
+		"Use \\<a href=https://x.cc/> here.\n",
+		"x &lt;!-- see x;https://a.bc/ --> y\n",
+		"x &lt;?php x;a@b.cc ?> y\n",
+		"x &lt;!-- a@b.cc --> y\n",
+		"Set \\<!doctype x;a@b.cc> now\n",
+		"Set \\<!x;a@b.cc> now\n",
+		"\\<!x;a@b.cc>\n",
+		"\\<a b=\x01;a@b.cc>\n",
+		"\\<span title=a=b;a@b.cc>\n",
+		"\\<a href=x?a=1&b=me@x.cc>\n",
+		"\\<a b=x=*y*>\n",
+		"\\<script x;a@b.cc\n",
+		"\\<!-- x;a@b.cc\n",
+		"\\<?x x;a@b.cc\n",
+		"\\<!x x;a@b.cc\n",
+		"\\<![CDATA[ x;a@b.cc\n",
+		"\\<div x;a@b.cc\n",
+		"> \\<span title=a=b;a@b.cc>\n",
+		"- \\<span title=a=b;a@b.cc>\n",
+	}
+	asIs := []string{
+		"- [ ] a\\\n  \\<!-- todo later\n",
+		"- [ ] a\n\n  \\<div class=x\n",
+		"- [ ] <!-- todo later\n",
+		"- [ ] <div class=x\n",
+		"- [x] <!doctype html\n",
+		"1. [ ] <script x\n",
+		"> - [ ] </div\n",
+	}
+	markdowns = append(markdowns, asIs...)
+	docs := make([]*Node, len(markdowns))
+	rendered := make([]string, len(markdowns))
+	for index, markdown := range markdowns {
+		doc, err := Parse(markdown)
+		if err != nil {
+			t.Fatalf("Parse(%q) = %v", markdown, err)
+		}
+		docs[index] = doc
+		if rendered[index], err = Render(doc); err != nil {
+			t.Fatalf("Render(Parse(%q)) = %v", markdown, err)
+		}
+	}
+	readings := engineReadings(t, rendered)
+	for index, markdown := range markdowns {
+		back, err := Parse(rendered[index])
+		if err != nil || !back.Equal(docs[index]) || readings[index] == nil || !readings[index].Equal(back) {
+			t.Errorf("%q reads in Go as %s, is written as %q, which reads back in Go as %s (%v) and in the engine as %s",
+				markdown, readingSummary(docs[index]), rendered[index], readingSummary(back), err, readingSummary(readings[index]))
+		}
+		if index >= len(markdowns)-len(asIs) && rendered[index] != markdown {
+			t.Errorf("%q is written back as %q, want it as it is", markdown, rendered[index])
+		}
+	}
+}
+
+var referenceRows = []string{
+	`Plain \&amp; end.`, `x\&#65; y`, `AT&T &copy 2024`, `x &amp y`, `x &#38 y`, `&#00000065;`,
+	`&#x0000041;`, `&#128;`, `&#127;`, `&#xFFFF;`, `&notit;`, `\\&amp;`, `&#0000065;`, `&#x10FFFF;`,
+	`&#x;`, `&#;`, `&;`, `&#1;`, `&#13;`, `&#159;`, `&#160;`, `&#xFDD0;`, `&#x1FFFE;`, `&semi;`,
+	`&Abreve;`, `&AMP;`, `&Amp;`, `&ngE;`, `&foo;`, `&#0;`, `&#xD800;`, `&#x110000;`, `&#9;`,
+	`&#10;`, `&#xA;`, `&NewLine;`, `a&#10;b`, `&nGt;`, `&nLt;`,
+}
+
+func parseAsTheEngine(t *testing.T, markdowns []string) []*Node {
+	t.Helper()
+	readings := engineReadings(t, markdowns)
+	trees := make([]*Node, len(markdowns))
+	for index, markdown := range markdowns {
+		doc, err := Parse(markdown)
+		if err != nil {
+			engine, _ := readings[index].JSON()
+			t.Errorf("Parse(%q) = %v; the engine reads %s", markdown, err, engine)
+			continue
+		}
+		if readings[index] == nil || !doc.Equal(readings[index]) {
+			got, _ := doc.JSON()
+			engine, _ := readings[index].JSON()
+			t.Errorf("%q:\nGo reads %s\nthe engine reads %s", markdown, got, engine)
+			continue
+		}
+		trees[index] = doc
+	}
+	return trees
+}
+
+func rendersBackInBothParsers(t *testing.T, names []string, trees []*Node) {
+	t.Helper()
+	rendered := make([]string, len(trees))
+	for index, doc := range trees {
+		markdown, err := Render(doc)
+		if err != nil {
+			t.Fatalf("%s: Render: %v", names[index], err)
+		}
+		rendered[index] = markdown
+	}
+	readings := engineReadings(t, rendered)
+	for index, doc := range trees {
+		if back, err := Parse(rendered[index]); err != nil || !back.Equal(doc) {
+			got, _ := back.JSON()
+			want, _ := doc.JSON()
+			t.Errorf("%s: Go reads the rendering %q back as %s (%v), want %s", names[index], rendered[index], got, err, want)
+		}
+		if engine := readings[index]; engine == nil || !engine.Equal(doc) {
+			got, _ := engine.JSON()
+			want, _ := doc.JSON()
+			t.Errorf("%s: the engine reads the rendering %q back as %s, want %s", names[index], rendered[index], got, want)
+		}
+	}
+}
+
+func TestEveryEscapeAndReferenceReadsAsTheEngineReadsIt(t *testing.T) {
+	t.Parallel()
+	sites := []struct {
+		name  string
+		place func(row string) (string, bool)
+	}{
+		{"paragraph", func(row string) (string, bool) { return row + "\n", true }},
+		{"link title", func(row string) (string, bool) { return `[a](u "` + row + "\")\n", true }},
+		{"image title", func(row string) (string, bool) { return `![a](u "` + row + "\")\n", true }},
+		{"image address", func(row string) (string, bool) {
+			if strings.Contains(row, " ") {
+				return "![a](<u " + row + " v>)\n", true
+			}
+			return "![a](u" + row + "v)\n", true
+		}},
+		{"image alt", func(row string) (string, bool) { return "![" + row + "](u)\n", true }},
+		{"footnote label", func(row string) (string, bool) {
+			return "x[^" + row + "]\n\n[^" + row + "]: d\n", !strings.ContainsAny(row, " ]")
+		}},
+		{"table cell", func(row string) (string, bool) { return "| h |\n| - |\n| " + row + " |\n", true }},
+	}
+	var markdowns []string
+	for _, row := range referenceRows {
+		for _, site := range sites {
+			if markdown, ok := site.place(row); ok {
+				markdowns = append(markdowns, markdown)
+			}
+		}
+	}
+	trees := parseAsTheEngine(t, markdowns)
+	const plain = "Plain \\&amp; end.\n"
+	index := slices.Index(markdowns, plain)
+	if index < 0 {
+		t.Fatalf("no row places the paragraph %q", plain)
+	}
+	if doc := trees[index]; doc != nil {
+		if text := doc.Children[0].Children; len(text) != 1 || text[0].Text != "Plain &amp; end." {
+			t.Errorf("Go reads %q as %s, want the text %q", plain, inlineSummary(doc.Children[0]), "Plain &amp; end.")
+		}
+	}
+	t.Logf("%d rows at %d sites: %d markdowns", len(referenceRows), len(sites), len(markdowns))
+}
+
+func TestALineFeedAReferenceNamesReadsAsTheEngineReadsIt(t *testing.T) {
+	t.Parallel()
+	markdowns := []string{
+		"a&#10;b\n",
+		"a&#10;\nb\n",
+		"a&#10;  \nb\n",
+		"a&#10;\\\nb\n",
+		"a&#10;&#32;&#32;\\\nb\n",
+		"a&#32;&#32;\\\nb\n",
+		"a&#10;\n",
+		"*a&#10;b*\n",
+		"*a&#10;*\nb\n",
+		"[a&#10;b](u)\n",
+		"# a&#10;b\n",
+		"| h |\n| - |\n| a&#10;b |\n",
+		"`a&#10;b`\n",
+		"![a&#10;b](u)\n",
+		"![a&#10;\nb](u)\n",
+		"a&#xA;b &NewLine;c\n",
+	}
+	parseAsTheEngine(t, markdowns)
+}
+
+func TestGeneratedEscapesAndReferencesReadAsTheEngineReadsThem(t *testing.T) {
+	t.Parallel()
+	words := []string{"a", "x", "Plain", "end", "AT", "T", "2024", " ", " "}
+	pieces := [][]string{
+		{`\`, `\\`, "&", "&#", "&#x", "&#X", ";"},
+		{`\`, "&", "&#", "&#x", ";", ";"},
+		{"0", "1", "6", "9", "00000", "65", "128", "1114111"},
+		{"a", "f", "A", "F", "41", "FFFF", "10FFFF", "D800", "110000"},
+		{"amp", "copy", "not", "Abreve", "semi", "AMP", "ngE", "foo", "ampx", "notit", "copyx"},
+		words,
+		{",", ".", "!", "?", "'", `"`, "(", ")", "/", "-", "+", "%"},
+	}
+	random := rand.New(rand.NewPCG(20261027, 536))
+	markdowns := make([]string, 2000)
+	for index := range markdowns {
+		var paragraph strings.Builder
+		paragraph.WriteString(words[random.IntN(4)])
+		for range 2 + random.IntN(18) {
+			group := pieces[random.IntN(len(pieces))]
+			paragraph.WriteString(group[random.IntN(len(group))])
+		}
+		paragraph.WriteString("\n")
+		markdowns[index] = paragraph.String()
+	}
+	parseAsTheEngine(t, markdowns)
+	t.Logf("%d generated paragraphs", len(markdowns))
+}
+
+func TestEveryNameTheEngineKnowsReadsAsTheEngineReadsIt(t *testing.T) {
+	t.Parallel()
+	names := engineEntityNames(t)
+	if len(names) <= 2000 {
+		t.Fatalf("engine answers list %d names, want the more than 2,000 of character-entities", len(names))
+	}
+	markdowns := make([]string, len(names))
+	for index, name := range names {
+		markdowns[index] = "&" + name + ";\n"
+	}
+	for index, doc := range parseAsTheEngine(t, markdowns) {
+		if doc == nil {
+			continue
+		}
+		markdown := markdowns[index]
+		if text := doc.Children[0].Children; len(text) == 1 && text[0].Text == strings.TrimSuffix(markdown, "\n") {
+			t.Errorf("%q reads as written in both, where the engine knows the name", markdown)
+		}
+	}
+	t.Logf("%d names", len(names))
+}
+
+func TestReferencesInEveryValueRenderAndReadBackInBothParsers(t *testing.T) {
+	t.Parallel()
+	values := []string{"&amp;", "&copy x", "&#38 y", "&#128;", `a\&amp;b`, "&#00000065;", "&foo;"}
+	parsed := func(markdown string) *Node {
+		doc, err := Parse(markdown)
+		if err != nil {
+			t.Fatalf("Parse(%q): %v", markdown, err)
+		}
+		return doc
+	}
+	inline := func(doc *Node) *Node {
+		if cell := firstNodeOfType(doc, "table_row"); cell != nil {
+			return cell.Children[0].Children[0]
+		}
+		return doc.Children[0]
+	}
+	holders := []struct {
+		name, content, after string
+		set                  func(doc *Node, value string)
+	}{
+		{"paragraph text", "a", "", func(doc *Node, value string) { inline(doc).Children[0].Text = value }},
+		{"link title", `[a](u "t")`, "", func(doc *Node, value string) {
+			mark := &inline(doc).Children[0].Marks[0]
+			core := attrsOf[LinkAttrs](mark.Attrs.Core)
+			core.Title = Some(value)
+			mark.Attrs.Core = core
+		}},
+		{"image title", `![a](u "t")`, "", func(doc *Node, value string) {
+			node := inline(doc).Children[0]
+			core := attrsOf[ImageAttrs](node.Attrs.Core)
+			core.Title = Some(value)
+			node.Attrs.Core = core
+		}},
+		{"image address", "![a](u)", "", func(doc *Node, value string) {
+			node := inline(doc).Children[0]
+			core := attrsOf[ImageAttrs](node.Attrs.Core)
+			core.Src = Some(value)
+			node.Attrs.Core = core
+		}},
+		{"image alt", "![a](u)", "", func(doc *Node, value string) {
+			node := inline(doc).Children[0]
+			core := attrsOf[ImageAttrs](node.Attrs.Core)
+			core.Alt = Some(value)
+			node.Attrs.Core = core
+		}},
+		{"footnote label", "x[^l]", "\n[^l]: d\n", func(doc *Node, value string) {
+			firstNodeOfType(inline(doc), "footnote_reference").Attrs.Core = FootnoteAttrs{Label: Some(value)}
+			doc.Children[len(doc.Children)-1].Attrs.Core = FootnoteAttrs{Label: Some(value)}
+		}},
+	}
+	var names []string
+	var trees []*Node
+	for _, holder := range holders {
+		for _, value := range values {
+			if holder.name == "footnote label" && strings.Contains(value, " ") {
+				continue
+			}
+			for _, form := range []struct{ name, before, after string }{{"", "", "\n"}, {" in a table cell", "| h |\n| --- |\n| ", " |\n"}} {
+				doc := parsed(form.before + holder.content + form.after + holder.after)
+				holder.set(doc, value)
+				names = append(names, holder.name+form.name+" holding "+value)
+				trees = append(trees, doc)
+			}
+		}
+	}
+	addressWithASpace := parsed("![a](u)\n")
+	image := addressWithASpace.Children[0].Children[0]
+	core := attrsOf[ImageAttrs](image.Attrs.Core)
+	core.Src = Some("u &amp; v")
+	image.Attrs.Core = core
+	names = append(names, "image address holding a space and &amp;")
+	trees = append(trees, addressWithASpace)
+	for _, markdown := range []string{"[a](u \"\\&amp;\")\n", "![a](u\\&amp;v)\n"} {
+		names = append(names, "the reading of "+markdown)
+		trees = append(trees, parsed(markdown))
+	}
+	rendersBackInBothParsers(t, names, trees)
+	t.Logf("%d trees rendered and read back", len(trees))
+}
+
+func TestReferenceSpellingsThatReadBackRenderUnchanged(t *testing.T) {
+	t.Parallel()
+	for _, markdown := range []string{"[a](u \"&foo;\")\n", "![a](u&foo;)\n", "[a](u \"AT&T\")\n", "Plain &amp;amp; end.\n"} {
+		doc, err := Parse(markdown)
+		if err != nil {
+			t.Fatalf("Parse(%q): %v", markdown, err)
+		}
+		if rendered, err := Render(doc); err != nil || rendered != markdown {
+			t.Errorf("Render(Parse(%q)) = %q (%v), want it unchanged", markdown, rendered, err)
+		}
+	}
+}
+
+func TestAnImageAddressEndingInABackslashRendersAndReadsBack(t *testing.T) {
+	t.Parallel()
+	markdowns := []string{
+		"![a](u\\\\)\n",
+		"![a](u\\\\\\\\)\n",
+		"![a](u\\\\ \"t\")\n",
+		"![a](<u v\\\\>)\n",
+		"| h |\n| --- |\n| ![a](u\\\\) |\n",
+		"| h |\n| --- |\n| ![a](<u v\\\\>) |\n",
+	}
+	trees := parseAsTheEngine(t, markdowns)
+	var names []string
+	var read []*Node
+	for index, doc := range trees {
+		if doc == nil {
+			continue
+		}
+		if err := RefuseMisreadDocument(doc); err != nil {
+			t.Errorf("a write of %q is refused: %v", markdowns[index], err)
+		}
+		names = append(names, "the reading of "+markdowns[index])
+		read = append(read, doc)
+	}
+	rendersBackInBothParsers(t, names, read)
+}
