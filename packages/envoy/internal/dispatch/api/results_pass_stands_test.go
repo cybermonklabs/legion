@@ -3,6 +3,7 @@ package api
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -20,8 +21,10 @@ func TestAResultTheSnapshotCannotPlaceLeavesItsCheckNotKnownWhereItCouldChangeTh
 		older  = "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2"
 	)
 	moved := false
+	recorded := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	result := func(id, verdict, commit, standing string) displaymodel.CheckResult {
-		return displaymodel.CheckResult{ID: id, Verdict: verdict, CommitSHA: commit, CheckWordsMoved: &moved,
+		recorded = recorded.Add(-time.Minute)
+		return displaymodel.CheckResult{ID: id, Verdict: verdict, CommitSHA: commit, CheckWordsMoved: &moved, CreatedAt: recorded,
 			CommitStands: &model.ResultCommitStands{Answer: standing}}
 	}
 	newest := comparison{}
