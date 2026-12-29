@@ -1085,6 +1085,8 @@ def check_test_image_tags(workflows, work):
     dist_digest = "sha256:" + "7" * 64
     index_digest = "sha256:" + hashlib.sha256(b"fixture index").hexdigest()
     root = work / "test-images"
+    inputs = work / "test-image-inputs"
+    downloaded = root / "oci"
     archives = {
         "worker": [("worker-oci/worker.oci.tar", "index.json")],
         "ci": [("nats-hub-oci/nats-hub.oci.tar", "./index.json")],
@@ -1100,16 +1102,23 @@ def check_test_image_tags(workflows, work):
             )
         },
     }
+    def index_json(entry_digest):
+        return json.dumps({"manifests": [{"digest": entry_digest}]}).encode()
+
+    def write_archive(path, entries):
+        with tarfile.open(path, "w") as image_archive:
+            for member, data in entries:
+                info = tarfile.TarInfo(member)
+                info.size = len(data)
+                image_archive.addfile(info, io.BytesIO(data))
+
     for image, entries in archives.items():
         for archive, member in entries:
-            path = root / "oci" / archive
+            path = inputs / archive
             path.parent.mkdir(parents=True)
             entry_digest = {"dist": dist_digest, "postgres-fixture": postgres_digest}.get(image, digest)
-            index = json.dumps({"manifests": [{"digest": entry_digest}]}).encode()
-            info = tarfile.TarInfo(member)
-            info.size = len(index)
-            with tarfile.open(path, "w") as image_archive:
-                image_archive.addfile(info, io.BytesIO(index))
+            write_archive(path, [(member, index_json(entry_digest))])
+    root.mkdir()
     bazel, images, old_images, postgres_tree, blob = [digit * 40 for digit in "12345"]
     old_bazel = "6" * 40
     packages, envoy, docker, old_docker, loadtest = [digit * 40 for digit in "789ab"]
@@ -1159,35 +1168,63 @@ print(json.dumps({{"sha": sha, "truncated": os.environ.get("TRUNCATED_TREE") == 
         binary.write_text("""#!/bin/bash
 if [ "${0##*/}" = skopeo ]; then
   if [ "$1 $2" = 'inspect --config' ]; then
-    [ "$3" = "oci:$RUNNER_TEMP/legion-dist-checked" ] || exit 94
+    [[ $3 == "oci:$RUNNER_TEMP/checked-images."*/legion-dist-oci/dist/image:verified ]] || exit 94
     printf '{"os":"linux","architecture":"amd64","config":{"Labels":{"org.opencontainers.image.revision":"%s"}}}\\n' "${DIST_CONFIG_SHA:-$DIST_FIXTURE_SHA}"
     exit 0
   fi
   if [ "$1" = inspect ]; then
-    [ "$2" = --raw ] && [ "$3" = "oci:$RUNNER_TEMP/postgres-fixture-checked:fixture" ] || exit 90
+    [[ $2 = --raw && $3 == "oci:$RUNNER_TEMP/checked-images."*/postgres-fixture-oci/postgres-fixture/image:verified ]] || exit 90
     printf '%s\\n' '{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[{"platform":{"os":"linux","architecture":"amd64"}},{"platform":{"os":"linux","architecture":"arm64"}}]}'
     exit 0
   fi
   if [ "$1" = --override-os ]; then
     [[ $2 = linux && $3 = --override-arch && $5 = inspect && $6 = --config &&
-       $7 = "oci:$RUNNER_TEMP/postgres-fixture-checked:fixture" ]] || exit 92
+       $7 == "oci:$RUNNER_TEMP/checked-images."*/postgres-fixture-oci/postgres-fixture/image:verified ]] || exit 92
     arch=$4
     if [[ $arch = "${WRONG_CONFIG_FOR:-}" ]]; then arch=amd64; fi
     printf '{"os":"linux","architecture":"%s"}\\n' "$arch"
     exit 0
   fi
-  if [[ ${*: -1} = "oci:$RUNNER_TEMP/legion-dist-checked" ]]; then
-    [ "$4" = --digestfile ] && [ "$6" = "oci-archive:$RUNNER_TEMP/oci/legion-dist-oci/dist.oci.tar" ] || exit 95
-    printf '%s\\n' "${LOCAL_DIST_DIGEST:-$DIST_DIGEST}" > "$5"
-    exit "${LOCAL_DIST_COPY_RC:-0}"
-  fi
-  if [[ ${*: -1} = oci:* ]]; then
-    [ "$5" = --digestfile ] && [ "$7" = "oci-archive:$RUNNER_TEMP/oci/postgres-fixture-oci/postgres-fixture.oci.tar" ] || exit 91
-    printf '%s\\n' "${LOCAL_FIXTURE_DIGEST:-$POSTGRES_DIGEST}" > "$6"
-    exit "${LOCAL_FIXTURE_COPY_RC:-0}"
+  if [[ ${*: -1} == "oci:$RUNNER_TEMP/checked-images."*/image:verified ]]; then
+    [[ "$1 $2 $3" = 'copy --all --preserve-digests' && ! -e $CALLS ]] || exit 91
+    source=${*: -2:1}
+    [[ $source == "oci-archive:$RUNNER_TEMP/oci/"* && -f ${source#oci-archive:} ]] || exit 96
+    case ${source#oci-archive:"$RUNNER_TEMP/oci/"} in
+      legion-dist-oci/dist.oci.tar)
+        [[ $# = 7 && $4 = --digestfile ]] || exit 95
+        copied=${LOCAL_DIST_DIGEST:-$DIST_DIGEST}
+        rc=${LOCAL_DIST_COPY_RC:-0}
+        ;;
+      postgres-fixture-oci/postgres-fixture.oci.tar)
+        copied=${LOCAL_FIXTURE_DIGEST:-$POSTGRES_DIGEST}
+        rc=${LOCAL_FIXTURE_COPY_RC:-0}
+        ;;
+      intake-receiver-image-oci-arm64/envoy-intake-receiver-arm64.oci.tar)
+        copied=${LOCAL_LAST_DIGEST:-${LOCAL_TEST_IMAGE_DIGEST:-$DIGEST}}
+        rc=${LOCAL_LAST_COPY_RC:-0}
+        if [[ $rc != 0 ]]; then printf 'The last archive cannot be staged.\\n' >&2; fi
+        ;;
+      *)
+        copied=${LOCAL_TEST_IMAGE_DIGEST:-$DIGEST}
+        rc=0
+        ;;
+    esac
+    if [[ $source != */legion-dist-oci/dist.oci.tar ]]; then
+      [[ $# = 8 && $4 = --dest-oci-accept-uncompressed-layers && $5 = --digestfile ]] || exit 96
+    fi
+    if [[ $rc != 0 ]]; then exit "$rc"; fi
+    printf '%s %s\\n' "$source" "${*: -1}" >> "$LAYOUTS"
+    printf '%s\\n' "$copied" > "${*: -3:1}"
+    exit 0
   fi
 fi
 printf '%s %s\\n' "${0##*/}" "$*" >> "$CALLS"
+if [ "${0##*/}" = skopeo ]; then
+  source=${*: -2:1}
+  [[ $source == oci:*:verified ]] || exit 97
+  layout=${source#oci:}
+  [[ -d ${layout%/*} ]] || exit 98
+fi
 if [ "${0##*/}" = docker ]; then
   case "$*" in
     'buildx imagetools create --dry-run '*) printf '%s\\n' 'fixture index' ;;
@@ -1200,8 +1237,9 @@ if [ "${0##*/}" = docker ]; then
 fi
 """)
         binary.chmod(0o755)
-    calls, summary, output = (root / name for name in ("calls", "summary", "output"))
+    calls, layouts, summary, output = (root / name for name in ("calls", "layouts", "summary", "output"))
     env = dict(os.environ, PATH=f"{work / 'bin'}:{os.environ['PATH']}", CALLS=str(calls),
+               LAYOUTS=str(layouts),
                DIGEST=digest, INDEX_DIGEST=index_digest, WORKER_DIGEST=digest, RUNNER_TEMP=str(root),
                POSTGRES_DIGEST=postgres_digest,
                DIST_DIGEST=dist_digest, DIST_FIXTURE_SHA=sha,
@@ -1261,12 +1299,26 @@ fi
     actual = recipe_requirements(selected, OVERRIDE_TREE=images, TREE_RESPONSE=f"{response}\n{response}")
     assert actual is None, actual
 
-    def assert_published(images, commit=selected, requirements=required):
+    def run_publisher(**requirements):
+        if downloaded.exists():
+            shutil.rmtree(downloaded)
+        shutil.copytree(inputs, downloaded)
         calls.unlink(missing_ok=True)
+        layouts.unlink(missing_ok=True)
         summary.unlink(missing_ok=True)
         result = run(publish, **requirements)
+        assert not list(root.glob("checked-images.*")), "staged layouts survived"
+        return result
+
+    def assert_published(images, commit=selected, requirements=required):
+        result = run_publisher(**requirements)
         assert result.returncode == 0, result.stderr
         log = calls.read_text().splitlines()
+        verified_layouts = dict(line.split() for line in layouts.read_text().splitlines())
+        expected_archives = {archive for name in images for archive, _ in archives[name]}
+        assert verified_layouts.keys() == {f"oci-archive:{downloaded / archive}" for archive in expected_archives}
+        remaining = {path.relative_to(downloaded).as_posix() for path in downloaded.rglob("*.oci.tar")}
+        assert remaining == {path.relative_to(inputs).as_posix() for path in inputs.rglob("*.oci.tar")} - expected_archives
         copies = [line for line in log if line.startswith("skopeo ")]
         assert len(copies) == sum(len(archives[name]) for name in images), copies
         tags = set()
@@ -1280,8 +1332,7 @@ fi
                 tags.add(tag)
             for archive, _ in entries:
                 dest = f"{image}@{digest}" if len(entries) > 1 else tag
-                source_ref = {"postgres-fixture": f"oci:{root}/postgres-fixture-checked:fixture",
-                              "dist": f"oci:{root}/legion-dist-checked"}.get(name, f"oci-archive:{root}/oci/{archive}")
+                source_ref = verified_layouts[f"oci-archive:{downloaded / archive}"]
                 assert any(line.endswith(f"{source_ref} docker://{dest}") for line in copies), copies
             assert f"`{tag}` → `{image}@{stored}`" in summary.read_text()
         writes = [line.split() for line in log if line.startswith("docker buildx imagetools create --tag ")]
@@ -1290,23 +1341,77 @@ fi
     assert_published(archives)
     assert_published(archives.keys() - {"dist"}, current, current_required)
     assert_published(archives.keys() - {"dist", "loadtest", "postgres-fixture"}, old, old_required)
-    amd64, arm64 = [(root / "oci" / archive).parent for archive, _ in archives["loadtest"]]
+    amd64, arm64 = [(inputs / archive).parent for archive, _ in archives["loadtest"]]
     for missing in ((amd64, arm64), (amd64,), (arm64,)):
         for artifact in missing:
             artifact.rename(work / artifact.name)
-        calls.unlink(missing_ok=True)
-        rejected = run(publish, **current_required)
+        rejected = run_publisher(**current_required)
         assert rejected.returncode != 0, ("required loadtest archives missing", missing, rejected)
         assert missing[0].name in rejected.stderr and not calls.exists(), rejected
         for artifact in missing:
             (work / artifact.name).rename(artifact)
-    postgres = root / "oci" / archives["postgres-fixture"][0][0]
+    postgres = inputs / archives["postgres-fixture"][0][0]
 
     def assert_no_writes(**overrides):
-        calls.unlink(missing_ok=True)
-        rejected = run(publish, **dict(required, **overrides))
+        rejected = run_publisher(**dict(required, **overrides))
         assert rejected.returncode != 0 and not calls.exists(), rejected
         return rejected
+
+    worker_path, worker_index = archives["worker"][0]
+    worker = inputs / worker_path
+    first = index_json(digest)
+    wrong_digest = "sha256:" + "9" * 64
+    second = index_json(wrong_digest)
+    ambiguous = f"Expected one {worker_index} member"
+    invalid = "Invalid OCI index"
+    for entries, message in (
+        ([(worker_index, first), (worker_index, second)], ambiguous),
+        ([(worker_index, first), (f"./{worker_index}", second)], ambiguous),
+        ([(worker_index, first + b"\n" + second)], invalid),
+    ):
+        write_archive(worker, entries)
+        rejected = assert_no_writes(**old_required)
+        assert message in rejected.stderr and worker.name in rejected.stderr, rejected
+
+    link = tarfile.TarInfo(worker_index)
+    link.type = tarfile.SYMTYPE
+    link.linkname = "other.json"
+    with tarfile.open(worker, "w") as archive:
+        archive.addfile(link)
+    rejected = assert_no_writes(**old_required)
+    assert invalid in rejected.stderr and worker.name in rejected.stderr, rejected
+    write_archive(worker, [(worker_index, first)])
+
+    late_arm64, late_index = archives["envoy-intake-receiver"][-1]
+    nats_path, nats_index = archives["ci"][0]
+    late = inputs / late_arm64
+    conflicting_root = json.dumps({"manifests": json.loads(first)["manifests"],
+                                   "Manifests": json.loads(second)["manifests"]}).encode()
+    conflicting_digest = json.dumps({"manifests": [{"digest": digest, "Digest": wrong_digest}]}).encode()
+    for path, member, index in (
+        (worker, worker_index, conflicting_root),
+        (inputs / nats_path, nats_index, conflicting_root),
+        (late, late_index, conflicting_root),
+        (late, late_index, conflicting_digest),
+    ):
+        write_archive(path, [(member, index)])
+        rejected = assert_no_writes(**old_required)
+        assert invalid in rejected.stderr and path.name in rejected.stderr, rejected
+        write_archive(path, [(member, first)])
+
+    write_archive(late, [(f"{late_index}/decoy", first), (late_index, b"")])
+    rejected = assert_no_writes(**old_required)
+    assert invalid in rejected.stderr and late.name in rejected.stderr, rejected
+    write_archive(late, [(late_index, first)])
+    rejected = assert_no_writes(**dict(old_required, LOCAL_LAST_COPY_RC="46"))
+    assert "The last archive cannot be staged." in rejected.stderr, rejected
+
+    rejected = assert_no_writes(**dict(old_required, LOCAL_LAST_DIGEST=wrong_digest))
+    assert f"{late_arm64} copied digest {wrong_digest}; expected {digest}." in rejected.stderr, rejected
+    assert (downloaded / late_arm64).is_file(), "the rejected archive was removed"
+
+    rejected = assert_no_writes(**dict(old_required, LOCAL_TEST_IMAGE_DIGEST=wrong_digest))
+    assert f"{worker_path} copied digest {wrong_digest}; expected {digest}." in rejected.stderr, rejected
 
     assert_no_writes(LOADTEST_REQUIRED="")
     assert_no_writes(LOCAL_FIXTURE_COPY_RC="45")
@@ -1316,7 +1421,7 @@ fi
     assert_no_writes(LOCAL_DIST_COPY_RC="44")
     assert_no_writes(LOCAL_DIST_DIGEST=digest)
     assert_no_writes(DIST_CONFIG_SHA=old)
-    dist = root / "oci" / archives["dist"][0][0]
+    dist = inputs / archives["dist"][0][0]
     dist.write_bytes(b"not a tar archive")
     assert_no_writes()
     dist.unlink()
@@ -1330,7 +1435,7 @@ fi
     for artifact in (amd64, arm64):
         shutil.rmtree(artifact)
     assert_published(archives.keys() - {"dist", "loadtest", "postgres-fixture"}, old, old_required)
-    wrong = run(publish, **old_required, WORKER_DIGEST="sha256:" + "9" * 64)
+    wrong = run_publisher(**old_required, WORKER_DIGEST=wrong_digest)
     assert wrong.returncode != 0 and f"test-{old} holds digest" in wrong.stderr, wrong
 
 
