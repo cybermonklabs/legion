@@ -576,6 +576,9 @@ func (p *meaningPrewarmPass) session(ctx context.Context, database *store.Store,
 			read.windows += rows.windows
 			read.probeBytes += rows.bytes
 			read.probe += rows.took
+			if rows.readsUnavailable != nil {
+				read.readsUnavailable = rows.readsUnavailable
+			}
 			p.readRows(work.rows, last, rows.windows, rows.last, err != nil)
 			if err != nil {
 				if ctx.Err() == nil {
@@ -616,20 +619,19 @@ func (p *meaningPrewarmPass) record(ctx context.Context, q store.Queryer, graph 
 }
 
 type meaningRowsRead struct {
-	windows int64
-	last    string
-	bytes   int64
-	took    time.Duration
+	windows          int64
+	last             string
+	bytes            int64
+	took             time.Duration
+	readsUnavailable error
 }
 
 func prewarmMeaningVectorRowsBatch(ctx context.Context, conn *pgxpool.Conn, project string, arm *meaningVectorArmKind, last string, limit int64) (meaningRowsRead, error) {
 	read := meaningRowsRead{last: last}
-	before, _, err := store.ReadMeaningVectorPrewarmReads(ctx, conn)
-	if err != nil {
-		return read, err
-	}
+	var before int64
+	before, _, read.readsUnavailable = store.ReadMeaningVectorPrewarmReads(ctx, conn)
 	began := time.Now()
-	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 		if err := store.SetMeaningVectorPassApplicationName(ctx, tx); err != nil {
 			return err
 		}
@@ -654,9 +656,11 @@ func prewarmMeaningVectorRowsBatch(ctx context.Context, conn *pgxpool.Conn, proj
 	}
 	after, _, err := store.ReadMeaningVectorPrewarmReads(ctx, conn)
 	if err != nil {
-		return read, err
+		read.readsUnavailable = err
 	}
-	read.bytes = after - before
+	if read.readsUnavailable == nil {
+		read.bytes = after - before
+	}
 	return read, nil
 }
 
