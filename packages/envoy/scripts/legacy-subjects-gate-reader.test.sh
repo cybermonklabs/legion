@@ -23,8 +23,6 @@ rows=(
   authorization-callout-private.golden
   authorization-callout.golden
   authorization-containment.golden
-  authorization-first-hold-private.golden
-  authorization-first-hold.golden
   authorization-no-callout-before-timeout.golden
 )
 declare -A goldens=()
@@ -99,9 +97,8 @@ check "authorization-callout-private.golden reads as authorization-callout-priva
   "$(auth_conf <"${goldens[authorization-callout-private.golden]}")"
 
 echo "case: a layout render, which opens with accounts {, is refused as at the base"
-for golden in authorization-containment.golden authorization-first-hold.golden authorization-first-hold-private.golden; do
-  check "$golden is refused at its accounts block" "$layout" "$(reading <"${goldens[$golden]}")"
-done
+check "authorization-containment.golden is refused at its accounts block" \
+  "$layout" "$(reading <"${goldens[authorization-containment.golden]}")"
 
 echo "case: a callout render with another line in the timeout line's place is refused there"
 check "authorization-callout.golden with timeout: 3 is refused at line 21" \
@@ -120,14 +117,14 @@ check "authorization-no-callout-before-timeout.golden with timeout: 2 after its 
   "$(varied authorization-no-callout-before-timeout.golden '  ]' '  ]' '  timeout: 2' | reading)"
 
 echo "case: a private-projects callout render whose server_tags line names another tag or list is refused there"
-check "authorization-callout-private.golden tagged envoy-layout-first-hold is refused at line 19" \
-  '{"error":{"line":19,"text":"server_tags: [\"envoy-layout-first-hold\"]","why":"follows its authorization block"}}' \
+check "authorization-callout-private.golden tagged envoy-layout-containment is refused at line 19" \
+  '{"error":{"line":19,"text":"server_tags: [\"envoy-layout-containment\"]","why":"follows its authorization block"}}' \
   "$(varied authorization-callout-private.golden 'server_tags: ["envoy-private-projects"]' \
-    'server_tags: ["envoy-layout-first-hold"]' | reading)"
+    'server_tags: ["envoy-layout-containment"]' | reading)"
 check "authorization-callout-private.golden tagged with a list of two is refused at line 19" \
-  '{"error":{"line":19,"text":"server_tags: [\"envoy-private-projects\", \"envoy-layout-first-hold\"]","why":"follows its authorization block"}}' \
+  '{"error":{"line":19,"text":"server_tags: [\"envoy-private-projects\", \"envoy-layout-containment\"]","why":"follows its authorization block"}}' \
   "$(varied authorization-callout-private.golden 'server_tags: ["envoy-private-projects"]' \
-    'server_tags: ["envoy-private-projects", "envoy-layout-first-hold"]' | reading)"
+    'server_tags: ["envoy-private-projects", "envoy-layout-containment"]' | reading)"
 
 [ "$failed" = 0 ] || exit 1
 echo "PASS: the legacy-subjects gate reads each render it is given and refuses each other line"

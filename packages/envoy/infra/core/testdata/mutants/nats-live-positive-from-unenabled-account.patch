@@ -1,9 +1,9 @@
-# nats-live-positive-from-unenabled-account: at both steps SERVING, an account with no JetStream, takes no account-information import ($JS.API.INFO), and at the containment cut CLIENTS imports Dispatch's two reads of the control store from SERVING, so Dispatch's stream info of the control store ends in SERVING, where JetStream answers its error 10039 and not the store's info.
+# nats-live-positive-from-unenabled-account: SERVING, an account with no JetStream, takes no account-information import ($JS.API.INFO), and CLIENTS imports Dispatch's two reads of the control store from SERVING, so Dispatch's stream info of the control store ends in SERVING, where JetStream answers its error 10039 and not the store's info.
 # package: ./infra/core/
 # must fail: TestDispatchReadsTheControlStoreThroughCLIENTS/containment
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -234,7 +234,7 @@
+@@ -226,7 +226,7 @@
  	}
  
  	info := jsAPI + "INFO"
@@ -12,12 +12,12 @@
  		b.service(JetStreamAccount, account, info, readResponse)
  	}
  
-@@ -266,7 +266,7 @@
- 		}
- 		b.service(holder(fanoutStream), ClientsAccount, readiness, singleResponse)
- 		for _, read := range natsgrant.DispatchControlReads() {
--			b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})
-+			b.service(ServingAccount, ClientsAccount, read, Response{})
- 		}
+@@ -250,7 +250,7 @@
+ 	}
+ 	b.service(holder(fanoutStream), ClientsAccount, readiness, singleResponse)
+ 	for _, read := range natsgrant.DispatchControlReads() {
+-		b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})
++		b.service(ServingAccount, ClientsAccount, read, Response{})
  	}
  	for _, family := range clientsFamilies() {
+ 		b.service(holder(bus.Stream), ClientsAccount, family, Response{})

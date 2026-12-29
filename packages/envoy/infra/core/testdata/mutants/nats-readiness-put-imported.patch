@@ -1,6 +1,5 @@
 # nats-readiness-put-imported: ROLE also imports the readiness key's write.
 # package: ./infra/core/
-# must fail: TestTheReadinessGetAnswersOnceInClientsAndRole/first-hold/role/put
 # must fail: TestTheReadinessGetAnswersOnceInClientsAndRole/containment/role/put
 # package: ./natslayout/verify/
 # must fail: TestTheDeclaredStepsPass
