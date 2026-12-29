@@ -90,7 +90,6 @@
 -- the controller, and the second clears the three columns on every row that holds any of them.
 -- Each prints UPDATE <n>, and a rerun prints UPDATE 0 and changes nothing.
 --
--- -- Once the four reads of this release's rollback return no row.
 -- update outbox set payload = payload - 'review' - 'artifact'
 --  where kind = 'controller_notice' and (payload ? 'review' or payload ? 'artifact');
 -- update parked_decisions set seq = null, artifact = '', version = null where seq is not null or artifact <> '' or version is not null;
