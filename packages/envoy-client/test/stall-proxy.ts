@@ -2,6 +2,8 @@ import { createConnection, createServer, type Socket } from "node:net";
 
 export interface ProxiedConnection {
   readonly acceptedAt: number;
+  // The client socket's own port: a client's report of a dial names the socket it used by it.
+  readonly peerPort: number | undefined;
   readonly subscribedAt: number | undefined;
   readonly closedAt: number | undefined;
   readonly closed: Promise<void>;
@@ -36,6 +38,7 @@ export async function startStallProxy(upstream: string): Promise<StallProxy> {
     const observedClose = Promise.withResolvers<void>();
     const record = {
       acceptedAt: Date.now(),
+      peerPort: client.remotePort,
       subscribedAt: undefined as number | undefined,
       closedAt: undefined as number | undefined,
       closed: observedClose.promise,

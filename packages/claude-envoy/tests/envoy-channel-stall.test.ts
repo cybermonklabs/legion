@@ -33,6 +33,18 @@ import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
+const dialTimer = Bun.resolveSync("@legion/envoy-client/test/dial-timer", import.meta.dir)
+const DIAL_TIMED = /^envoy-dial-timer: (connected|failed) (\d+) ms port (\d+|-)$/gm
+
+function timedDials(
+  stderr: string,
+): { readonly failed: boolean; readonly ms: number; readonly port: number | undefined }[] {
+  return [...stderr.matchAll(DIAL_TIMED)].map(([, outcome, ms, port]) => ({
+    failed: outcome === "failed",
+    ms: Number(ms),
+    port: port === "-" ? undefined : Number(port),
+  }))
+}
 
 function shownText(args: ModCallArguments["session.message"]): string {
   return args.message.text
@@ -44,6 +56,7 @@ interface ChannelServer {
   readonly sessionID: string
   readonly home: string
   readonly channel: readonly string[]
+  readonly stderr: () => string
   readonly ended: AbortSignal
   waitFor(
     condition: () => boolean | Promise<boolean>,
@@ -89,7 +102,7 @@ async function startChannelServer(
     )
     const sessionID = `${sessionPrefix}_${crypto.randomUUID().replaceAll("-", "")}`
     ended.signal.throwIfAborted()
-    const server = Bun.spawn([process.execPath, channelEntry], {
+    const server = Bun.spawn([process.execPath, "--preload", dialTimer, channelEntry], {
       cwd: home,
       env: {
         PATH: process.env["PATH"] ?? "",
@@ -157,6 +170,7 @@ async function startChannelServer(
       sessionID,
       home,
       channel,
+      stderr: stderr.text,
       ended: ended.signal,
       async waitFor(condition, deadline, what) {
         const doing = `waiting for ${what}`
@@ -243,7 +257,7 @@ describe.skipIf(!envoyStackEnabled)(
 
     async function shutsDownAfterHungRedial(stack: EnvoyStack): Promise<void> {
       const { envoyUrl } = stack
-      const { server, proxy, sessionID, ended, waitFor, stop } = await startChannelServer(
+      const { server, proxy, sessionID, ended, waitFor, stop, stderr } = await startChannelServer(
         stack,
         "ses_stall_exit",
       )
@@ -251,37 +265,63 @@ describe.skipIf(!envoyStackEnabled)(
         await waitFor(
           async () =>
             proxy.connections[0]?.subscribedAt !== undefined &&
+            timedDials(stderr()).some((dial) => !dial.failed) &&
             (await fetch(`${envoyUrl}/v1/registry/${sessionID}`)).ok,
           undefined,
-          "the session's registration and first subscription",
+          "the session's registration, first subscription and first timed dial",
         )
         const firstRedial = proxy.connections.length
         proxy.stallNext(1)
         const frozenAt = proxy.freeze()
+        const afterHungRedial = () =>
+          proxy.connections
+            .slice(firstRedial + 1)
+            .find((opened) => opened.subscribedAt !== undefined)
         await waitFor(
           () =>
             proxy.connections[firstRedial]?.closedAt !== undefined &&
-            proxy.connections.some(
-              (opened) => opened.acceptedAt >= frozenAt && opened.subscribedAt !== undefined,
-            ),
+            afterHungRedial() !== undefined,
           frozenAt + natsRecoveryBoundMs(FREEZE_NATS_TIMING),
           "the hung redial's close and the session's next subscription",
         )
-        const resubscribed = proxy.connections.find(
-          (opened) => opened.acceptedAt >= frozenAt && opened.subscribedAt !== undefined,
-        )
+        const resubscribed = afterHungRedial()
         expect(
           (resubscribed?.subscribedAt ?? Number.POSITIVE_INFINITY) - frozenAt,
           "the session subscribed again within the recovery bound",
         ).toBeLessThan(natsRecoveryBoundMs(FREEZE_NATS_TIMING))
         const hung = proxy.connections[firstRedial]
+        const hungPort = hung?.peerPort
+        expect(hungPort, "the proxy read the hung redial's client port").toBeDefined()
+        // The session prints a dial's report after it closes the dial's socket, so the report can
+        // reach this process after the proxy saw the close. The time it reports is the session's own.
+        await waitFor(
+          () => timedDials(stderr()).some((dial) => dial.port === hungPort),
+          undefined,
+          "the session timer's report of the hung redial's socket",
+        )
+        const dials = timedDials(stderr())
+        const hungDials = dials.filter((dial) => dial.port === hungPort)
+        const hungDial = hungDials[0]
+        const seconds = (ms: number | undefined) => `${((ms ?? Number.NaN) / 1000).toFixed(1)} s`
+        const timed = dials.map(
+          (dial) =>
+            `${dial.failed ? "failed" : "connected"} ${seconds(dial.ms)} port ${dial.port ?? "-"}`,
+        )
+        console.log(
+          `claude-envoy hung redial: the session's own clock timed it at ${seconds(hungDial?.ms)} (port ${hungPort ?? "-"}), its dials [${timed.join(", ")}]; the socket closed ${seconds((hung?.closedAt ?? Number.NaN) - frozenAt)} after the freeze, and the session subscribed again ${seconds((resubscribed?.subscribedAt ?? Number.NaN) - frozenAt)} after it`,
+        )
         expect(
           hung?.closedAt,
           "the hung redial's socket closed before the session subscribed again",
         ).toBeDefined()
         expect(
-          (hung?.closedAt ?? Number.POSITIVE_INFINITY) - (hung?.acceptedAt ?? 0),
-          "the hung redial gave up at its dial timeout",
+          hungDials.length,
+          "the session's timer reported one dial on the hung redial's socket",
+        ).toBe(1)
+        expect(hungDial?.failed, "the hung redial's dial failed").toBe(true)
+        expect(
+          hungDial?.ms ?? Number.POSITIVE_INFINITY,
+          "the hung redial gave up at its dial timeout, timed by the session's own clock",
         ).toBeLessThan(FREEZE_NATS_TIMING.dialTimeoutMs + 3_000)
         server.kill("SIGTERM")
         await settled("the channel server's exit on SIGTERM", server.exited)
