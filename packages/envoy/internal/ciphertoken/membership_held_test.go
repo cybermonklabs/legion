@@ -16,7 +16,7 @@ func TestVerifierCarriesHeld(t *testing.T) {
 	held := liveToken(caller.jkt, time.Hour)
 	held.Held = true
 	rig.broker.Says(token, held)
-	validity := time.Duration(*held.ValidFor) * time.Second
+	validity := 6 * time.Second
 
 	for request := range 2 {
 		decided, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
@@ -46,11 +46,7 @@ func TestVerifierCarriesHeld(t *testing.T) {
 	}
 }
 
-// The broker counts a not-held answer's validity no later than its not_held_until: the whole
-// seconds left to it. Once that deadline passes, the broker answers it passed
-// (oauthwire.NotHeldUntilPassed) with no validity at all, which every check refuses
-// ErrStandingLapsed, unavailable and not a refusal of the token, and never remembers. A held
-// answer that holds for no time is its token's expiry, never a lapse.
+// A hold keeps the credential live but never widens the answer's reuse deadline.
 func TestVerifierKeepsNoNotHeldAnswerPastNotHeldUntil(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)
@@ -95,7 +91,7 @@ func TestVerifierKeepsNoNotHeldAnswerPastNotHeldUntil(t *testing.T) {
 	if decided, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, heldToken)); err != nil || !decided.Held || rig.broker.Count() != 4 {
 		t.Fatalf("Verify of a held token carrying a deadline = %+v, %v after %d introspections; want held and 4 introspections", decided, err, rig.broker.Count())
 	}
-	rig.clock.advance(time.Duration(*held.ValidFor)*time.Second - time.Millisecond)
+	rig.clock.advance(6*time.Second - time.Millisecond)
 	if decided, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, heldToken)); err != nil || !decided.Held || rig.broker.Count() != 4 {
 		t.Fatalf("Verify of the held token past its not_held_until, before its answer's deadline = %+v, %v after %d introspections; want the kept held answer, never lapsed",
 			decided, err, rig.broker.Count())
