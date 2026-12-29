@@ -568,7 +568,7 @@ function RecordAskHeader({
   const { copy, failureLine } = useCopyControl(facts, "shrink-0", "mt-1");
   return (
     <div {...facts.attributes}>
-      {facts.notch}
+      {framed ? null : facts.notch}
       {framed || ask === undefined ? null : (
         <AskAnchorHeader
           ask={ask}

@@ -305,7 +305,7 @@ export function AskFrameHead({
               priority === undefined || issueKey === null
                 ? undefined
                 : { chevron: state === "open", disabled: issueClosed, issueKey, priority },
-            word: state === "open" ? askUrgency(ask.urgency) : undefined,
+            word: askUrgency(ask.urgency),
           },
         }}
       />
