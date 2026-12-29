@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A row of the role service's chain answer no longer carries `effective_end`: `RoleChainRow` is the
+  successor, the predecessor and the state. The listener may call the chain beside
+  catch-up (`ENVOY_ROLE_CHAIN_CALLERS`), which takes one byte from the longest identity of a caller,
+  now 1,972 bytes.
+time: 2026-12-27T17:30:00Z
+custom:
+  Issue: INFRA-8535

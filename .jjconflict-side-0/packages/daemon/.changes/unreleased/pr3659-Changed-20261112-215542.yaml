@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  Plugins state their contract in the `Legion-Plugin-Contract` request header. A caller that
+  sends no header gets the daemon's own answer shape. Every answer carries the daemon's own
+  contract in `Legion-Daemon-Contract`.
+  For an older supported contract, the daemon omits keys and values that arrived later and
+  restores values or keys the older reader still requires. When a value arrives with its field,
+  the daemon omits both together.
+  `GET /legion/v1/issues/{key}/record` answers one issue on its own. `GET /healthz` answers the
+  project the daemon serves beside its status. The state answer's `contract.caller` names the
+  contract the daemon served. It equals `contract.daemon` for `legion state --json` without a
+  stated contract. A log line for a value left out of the state names the contract used for
+  value shaping under `pluginContract` and carries a `follows` field.
+time: 2026-11-12T21:55:42.614806298Z
+custom:
+    Issue: pr3659

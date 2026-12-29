@@ -1,0 +1,3 @@
+export const REF_PREVIEW_OPEN_DELAY_MS = 300;
+
+export const REF_PREVIEW_CLOSE_DELAY_MS = 150;

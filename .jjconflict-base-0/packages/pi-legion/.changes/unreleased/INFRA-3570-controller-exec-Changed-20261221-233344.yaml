@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The controller removes an issue pod whose workspace can hold work with `replace_pod`, even where
+  its deployment grants it the delete of its own project's Sandboxes, since that delete takes the
+  pod's disk and its unpushed work. A deployment may also grant it the exec into its own project's
+  issue pods, which gives it every role's credentials there and, under `writer_audience`, the
+  session writer token.
+time: 2026-12-21T23:33:44Z
+custom:
+    Issue: INFRA-3570

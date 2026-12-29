@@ -1,0 +1,5 @@
+kind: Added
+body: |-
+  `envoy-infra render metric-filters` takes `--component dispatch`: it prints the log metric filters `aws:Dispatch` registers, its stream-subject-dropped and nested-pool-acquire filters, and with `--broker` its broker-caller's token-written filter. The component registers them from the same list, so what it prints is what the component registers.
+custom:
+  Issue: LEGION-836

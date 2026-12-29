@@ -1,0 +1,3 @@
+0 -> pipe:[2916581]
+1 -> pipe:[2916582]
+2 -> /work/r/cases/no-listener/owned-stderr.log

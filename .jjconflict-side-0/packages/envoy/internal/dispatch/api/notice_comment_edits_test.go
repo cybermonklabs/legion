@@ -1,0 +1,168 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+)
+
+func noticeEditFingerprint(t *testing.T, rig *noticeReceiverRig, id string) string {
+	t.Helper()
+	var state string
+	if err := rig.database.Pool.QueryRow(context.Background(), `select md5(concat(
+		(select to_jsonb(c)::text from comments c where id=$1),
+		(select to_jsonb(s)::text from comment_block_state s where comment_id=$1),
+		(select md5(string_agg(b.xmin::text || ':' || b.ctid::text, ',' order by block_id)) from comment_blocks b where comment_id=$1),
+		(select count(*) from post_body_history where comment_id=$1), ':',
+		(select count(*) from events), ':',
+		(select count(*) from comment_mentions), ':',
+		(select count(*) from comment_deliveries), ':',
+		(select count(*) from item_person_mentions), ':',
+		(select count(*) from user_threads)))`, id).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+
+func requireNoticeEditSource(t *testing.T, rig *noticeReceiverRig, id, want string) {
+	t.Helper()
+	var stored string
+	if err := rig.database.Pool.QueryRow(context.Background(), `select body from comments where id=$1`, id).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != want {
+		t.Fatalf("stored correction has %d bytes, want the exact %d submitted bytes", len(stored), len(want))
+	}
+	for _, query := range []string{
+		`select count(*) from comment_mentions where comment_id=$1`,
+		`select count(*) from comment_deliveries where comment_id=$1`,
+		`select count(*) from item_person_mentions where comment_id=$1`,
+		`select count(*) from user_threads where thread_id=$1 and login='bob@example.com'`,
+	} {
+		if got := countRows(t, rig.database, query, id); got != 0 {
+			t.Fatalf("edited notice acquired %d audience rows: %s", got, query)
+		}
+	}
+}
+
+func TestAnEnlargedNoticeIsShortenedOrDeletedByItsAuthor(t *testing.T) {
+	t.Parallel()
+	const daemon = "notice-daemon-no-status"
+	const marker = "\n\n<!-- legion-outbox:7 -->"
+	const sentence = "Dispatch refused the full list that this comment links, with status 403 and code PROJECT_SCOPE."
+	const mentions = "Ready for [@Bob](dispatch://person/bob@example.com) and dispatch://role/a."
+	const shortened = `Ready for [@Bob](dispatch\://person/bob@example.com) and dispatch\://role/a.` + marker
+	rig := newNoticeReceiverRig(t)
+	seedPeople(t, rig.database, mentionBob)
+	seedExec(t, rig.database, "make the notice project private", `update projects set owner='alice',visibility='private' where key='TEST'`)
+	seedExec(t, rig.database, "give the fixture person read access", `insert into project_access (project_key,principal_kind,principal,added_by)
+		values ('TEST','person',$1,'{"kind":"user","id":"alice"}')`, mentionBob)
+	delivering := rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+rig.issue+"/comments", map[string]any{"body": mentions})
+	requireNoticeAnswer(t, delivering, http.StatusCreated, "")
+	deliveringID := decodeBody[model.Comment](t, delivering).ID
+	for _, query := range []string{
+		`select count(*) from comment_mentions where comment_id=$1`,
+		`select count(*) from item_person_mentions where comment_id=$1`,
+		`select count(*) from user_threads where thread_id=$1 and login='bob@example.com'`,
+	} {
+		if countRows(t, rig.database, query, deliveringID) == 0 {
+			t.Fatalf("the unescaped text reaches nobody, so the escaped one proves nothing: %s", query)
+		}
+	}
+	seedExec(t, rig.database, "close the private issue", `update issues set status='done',closed_at=now() where key=$1`, rig.issue)
+
+	routes := []struct{ name, method, version, tail string }{
+		{"PATCH v1", http.MethodPatch, "v1", ""},
+		{"PATCH v2", http.MethodPatch, "v2", ""},
+		{"PUT body", http.MethodPut, "v2", "/body"},
+	}
+	for _, kind := range []struct {
+		name, raw, stored string
+		refusal           any
+		blocks, units     int
+	}{
+		{name: "units", raw: strings.Repeat("dispatch://role/a ", 1760) + marker, stored: strings.Repeat(`dispatch\://role/a `, 1760) + marker, blocks: 2, units: 33440},
+		{name: "blocks", raw: strings.Repeat("x\n\n", 32767) + strings.TrimPrefix(marker, "\n\n"), stored: strings.Repeat("x\n\n", 32767) + sentence + marker,
+			refusal: map[string]any{"status": 403, "code": "PROJECT_SCOPE"}, blocks: 32769, units: len(sentence)},
+	} {
+		units := 0
+		blocks := itemblocks.Split(kind.stored)
+		for _, block := range blocks {
+			units = max(units, text.Units16(block.Text))
+		}
+		if len(blocks) != kind.blocks || units != kind.units {
+			t.Fatalf("%s: the stored notice has %d blocks, the largest of %d units, want %d and %d", kind.name, len(blocks), units, kind.blocks, kind.units)
+		}
+		post := func(t *testing.T) string {
+			t.Helper()
+			input := rig.input(kind.raw)
+			if kind.refusal != nil {
+				input["artifact_refusal"] = kind.refusal
+			}
+			created := rig.send(daemon, "", input)
+			requireNoticeAnswer(t, created, http.StatusCreated, "")
+			comment := decodeBody[model.Comment](t, created)
+			if comment.Body != kind.stored {
+				t.Fatalf("the notice is stored with %d bytes, want the %d expected ones", len(comment.Body), len(kind.stored))
+			}
+			return comment.ID
+		}
+		for _, route := range routes {
+			t.Run(kind.name+"/"+route.name, func(t *testing.T) {
+				id := post(t)
+				path := "/api/" + route.version + "/comments/" + id + route.tail
+				tag := ""
+				if route.method == http.MethodPut {
+					read := rig.serve(rig.caller.presenting(t, http.MethodGet, path, daemon, nil))
+					requireNoticeAnswer(t, read, http.StatusOK, "")
+					tag = read.Header().Get("ETag")
+				}
+				edit := func(request *http.Request) *httptest.ResponseRecorder {
+					if tag != "" {
+						request.Header.Set("If-Match", tag)
+					}
+					return rig.serve(request)
+				}
+				person := withPerson(brokerRequest(t, route.method, path, map[string]any{"body": shortened}, "", ""), brokerTestPerson)
+				before := noticeEditFingerprint(t, rig, id)
+				for _, refused := range []struct {
+					name    string
+					request *http.Request
+					status  int
+					code    string
+				}{
+					{"the unchanged text", rig.caller.presenting(t, route.method, path, daemon, rig.input(kind.stored)), http.StatusBadRequest, "CAP_EXCEEDED"},
+					{"another session", rig.caller.presenting(t, route.method, path, "notice-session", map[string]any{"body": shortened}), http.StatusForbidden, "NOT_AUTHOR"},
+					{"a person", person, http.StatusForbidden, "NOT_AUTHOR"},
+					{"another project's daemon", rig.caller.presenting(t, route.method, path, "notice-other-daemon",
+						map[string]any{"body": shortened, "actor": model.Actor{Kind: "session", ID: "legion-daemon:OTHER"}}), http.StatusForbidden, "PROJECT_SCOPE"},
+				} {
+					answer := edit(refused.request)
+					if answer.Code != refused.status || decodeBody[refusalAnswer](t, answer).Code != refused.code {
+						t.Fatalf("%s: answer = %d %.300s, want %d %s", refused.name, answer.Code, answer.Body.String(), refused.status, refused.code)
+					}
+					if after := noticeEditFingerprint(t, rig, id); after != before {
+						t.Fatalf("%s: the refused edit changed the comment, its blocks, its history, an event or an audience", refused.name)
+					}
+				}
+				requireNoticeAnswer(t, edit(rig.caller.presenting(t, route.method, path, daemon, rig.input(shortened))), http.StatusOK, "")
+				requireNoticeEditSource(t, rig, id, shortened)
+			})
+		}
+		t.Run(kind.name+"/DELETE", func(t *testing.T) {
+			path := "/api/v2/comments/" + post(t)
+			requireNoticeAnswer(t, rig.serve(rig.caller.presenting(t, http.MethodDelete, path, daemon, nil)), http.StatusOK, "")
+			read := rig.serve(rig.caller.presenting(t, http.MethodGet, path, daemon, nil))
+			requireNoticeAnswer(t, read, http.StatusOK, "")
+			if stored := decodeBody[model.Comment](t, read); stored.DeletedAt == nil || stored.Body != "" {
+				t.Fatalf("the deleted notice reads back with %d bytes, deleted at %v", len(stored.Body), stored.DeletedAt)
+			}
+		})
+	}
+}

@@ -1,0 +1,23 @@
+# proxy-account-node-ids-only-unnamed: node ids are read only when nothing else names an account,
+# so a call naming acme and carrying the node id of beta's object goes out under acme, where plan D4
+# refuses two accounts named in one call.
+# must fail: TestANodeIDOfAnotherAccountBesideANamedOneIsRefused
+# Applied with patch -p1 from a copy.
+
+diff --git a/packages/envoy/internal/cipher/proxy/github_account.go b/packages/envoy/internal/cipher/proxy/github_account.go
+index 45b94f40ed3..7c4cc084ff2 100644
+--- a/packages/envoy/internal/cipher/proxy/github_account.go
++++ b/packages/envoy/internal/cipher/proxy/github_account.go
+@@ -358,7 +358,11 @@
+ 	}
+ 	// The node ids the GraphQL body holds are names too, read beside the names it spells, so a
+ 	// call that names one account and carries another's object is refused as two accounts.
+-	nodes := nodeIDNames(graphql)
++	// MUTANT: node ids are read only where nothing else names an account.
++	var nodes []githubName
++	if len(names) == 0 {
++		nodes = nodeIDNames(graphql)
++	}
+ 	if len(nodes) > maxNodeRepositories {
+ 		return githubAccount{}, &accountRefusal{http.StatusBadRequest, codeGitHubAccountUnnamed, fmt.Sprintf("this request names more than %d repositories by node id, more than the broker asks GitHub about for one call; send them in calls of at most %d", maxNodeRepositories, maxNodeRepositories)}
+ 	}

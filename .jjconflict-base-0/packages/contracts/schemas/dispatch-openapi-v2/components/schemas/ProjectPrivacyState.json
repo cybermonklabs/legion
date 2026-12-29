@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "project": {
+      "type": "string"
+    },
+    "revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "state": {
+      "enum": [
+        "public",
+        "preparing",
+        "private"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "project",
+    "state",
+    "revision"
+  ],
+  "type": "object"
+}

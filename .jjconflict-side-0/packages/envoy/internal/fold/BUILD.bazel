@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+
+workspace_sources(name = "tree")
+
+go_library(
+    name = "fold",
+    srcs = ["fold.go"],
+    importpath = "github.com/sjawhar/envoy/internal/fold",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "fold_test",
+    size = "small",  # keep
+    srcs = ["fold_test.go"],
+    embed = [":fold"],
+)

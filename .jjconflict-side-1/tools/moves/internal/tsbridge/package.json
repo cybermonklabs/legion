@@ -1,0 +1,8 @@
+{
+  "name": "@legion/carry-typescript",
+  "private": true,
+  "description": "The TypeScript that legion-carry's specifier pass (tools/moves/internal/tsbridge) runs in Bun to read and resolve import specifiers, installed from this directory's bun.lock with `bun install --frozen-lockfile` into the carry's own cache, outside the root workspace. Its typescript is the root bun.lock's, so the carry reads specifiers with the TypeScript the repository type-checks with.",
+  "dependencies": {
+    "typescript": "5.9.3"
+  }
+}

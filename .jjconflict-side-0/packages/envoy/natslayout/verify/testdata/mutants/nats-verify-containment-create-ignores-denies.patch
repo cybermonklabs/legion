@@ -1,0 +1,14 @@
+# nats-verify-containment-create-ignores-denies: containment-account takes a user that is denied every consumer create for a creator.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/writer-denied-every-create
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -600,7 +600,7 @@
+ 		jsAPI + "CONSUMER.CREATE." + stream,
+ 		jsAPI + "CONSUMER.CREATE." + stream + ".>",
+ 		jsAPI + "CONSUMER.DURABLE.CREATE." + stream + ".>",
+-	}, func(create string) bool { return publishes(grant, create) })
++	}, func(create string) bool { return publishes(natsgrant.Permissions{Publish: grant.Publish}, create) })
+ }
+ 
+ func publishesAll(grant natsgrant.Permissions, pattern string) bool {

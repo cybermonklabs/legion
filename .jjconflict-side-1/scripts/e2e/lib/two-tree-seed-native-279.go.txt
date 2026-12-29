@@ -1,0 +1,22 @@
+package main
+
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+)
+
+func putNativeIssue(ctx context.Context, tx pgx.Tx, records *record.Postgres, issue record.Issue) error {
+	return records.PutIssue(ctx, tx, issue)
+}
+
+func seedNativePlan(ctx context.Context, tx pgx.Tx, records *record.Postgres, issue record.Issue, steps []record.PlanStep, implementer int) error {
+	return putDefaultPlan(ctx, tx, records, issue, steps, implementer)
+}
+
+func startNativeWorker(ctx context.Context, tx pgx.Tx, engine *workflow.Engine, issue record.Issue) (bool, error) {
+	return false, engine.StartPromotedWorker(ctx, tx, issue, claim.RoleImplementer)
+}

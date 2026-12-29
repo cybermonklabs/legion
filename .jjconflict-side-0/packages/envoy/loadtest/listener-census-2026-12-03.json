@@ -1,0 +1,31 @@
+{
+  "date": "2026-12-03",
+  "reads": 12,
+  "ranges": {
+    "live_sessions": {
+      "min": 2271,
+      "max": 2330
+    },
+    "unresponsive_sessions": {
+      "min": 0,
+      "max": 0
+    },
+    "listed_rows": {
+      "min": 2271,
+      "max": 2330
+    },
+    "ended_rows": {
+      "min": 64,
+      "max": 123
+    },
+    "stopped_rows": {
+      "min": 0,
+      "max": 0
+    },
+    "topics": {
+      "min": 7705,
+      "max": 7953
+    }
+  },
+  "ends_per_minute": 6.218164021106738
+}

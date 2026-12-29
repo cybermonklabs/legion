@@ -1,0 +1,5 @@
+kind: Changed
+body: 'One package, `internal/fault`, now sorts each error the daemon meets from PostgreSQL, from a process read through `/proc`, and from the model provider as a turn reports it, into one class for the operation that met it: transient, permanent, caller fault or gone. The store, the claim writer, the session store''s repair, the volume guard, the process probes and signals, and the provider-error ladder read that class, and each old classifier that read a SQL state, an errno or an HTTP status for itself is gone. Each error keeps the class it had. A store write that is run again (1 s doubling to 30 s before) and the store''s open at the start (1 s doubling to 16 s before) now wait 1 s doubling to 64 s, as an outbox row already did, so the store''s open refuses after at most 5 min 55 s, and its refusal and its log line name the boundary, the class and the code.'
+time: 2026-11-30T16:50:41.302668651Z
+custom:
+    Issue: pr6534

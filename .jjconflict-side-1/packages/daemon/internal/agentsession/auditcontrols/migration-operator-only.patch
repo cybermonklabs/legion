@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/sessionlog/append.go
++++ b/packages/daemon/internal/agentsession/sessionlog/append.go
+@@ -427,7 +427,7 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
+ 	}
+ 	action, _ := kindAction(ev.Kind)
+ 	relation := access.Relate(h.sid, h.owner, h.ancestors, operators, actor)
+-	if !access.Permits(relation, action) {
++	if h.owner == event.Service("unrecorded") && relation != access.Operator || !access.Permits(relation, action) {
+ 		return 0, false, forbidden(h.sid, actor, relation, action)
+ 	}
+ 	var b struct {

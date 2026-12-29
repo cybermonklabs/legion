@@ -1,0 +1,31 @@
+kind: Fixed
+body: |-
+  A route that names a block of a document whose block index is owed no longer answers
+  `404 NOT_FOUND` for a block the newest version holds. A write of more than 2,000 blocks leaves
+  the block index to the block-index reconciliation, and until the index records the document's
+  newest version `document_blocks` holds an earlier version's rows, or none. A decision or a
+  reading now resolves through its node, which that write states for each decision and reading its
+  version holds. The references read answers such a block's text from the owed version's stored
+  markdown, and its last change as the reconciliation records it when it indexes that version, but
+  for a block whose text only another renderer version's respelling moved, which answers the owed
+  version while the index is owed; a process parses each owed version once, on its first such
+  read, and keeps the 32 it read last. Every other block of the document, an earlier version's row
+  standing for it or not, answers `409 BLOCK_INDEX_OWED` with `Retry-After: 30`, naming the
+  document and the owed version. The routes are `POST /api/v1/issues/{key}/nodes/{id}/state`,
+  `/settle`, `/findings` and `/pointers` (the node and its `to` and `from`),
+  `POST /api/v1/issues/{key}/lenses` (`on`, `triggered_by`),
+  `POST /api/v1/issues/{key}/risks` (`lens`, `prevented_by`), the pre-mortem conversion's checks
+  (`POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert` and
+  `envoy-dispatch premortem-convert`), `GET /api/v1/lenses?on=` and an unpinned
+  `GET /api/v1/references` or `GET /api/v2/references` read. `rebuild-refs` marks every document
+  owed a re-index: a document whose newest version the block index already recorded owes nothing
+  here and answers as before, while one whose newest version it has not recorded stays owed. A
+  caller who may not see the document still gets what the route answers for a block nobody holds:
+  its `404 NOT_FOUND`, or the conversion's `400 ARTIFACT_INPUT`. A route that holds the block to
+  its issue answers that `404` for a document of another issue too. A block the caller may not
+  see, of a document the caller may see, answers what a block the document does not hold answers:
+  `409 BLOCK_INDEX_OWED` while the index is owed, and the route's answer for a block nobody holds
+  once it is indexed.
+time: 2026-12-07T12:00:00Z
+custom:
+    Issue: pr7745
