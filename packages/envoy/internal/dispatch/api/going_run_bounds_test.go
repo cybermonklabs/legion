@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
@@ -348,12 +349,7 @@ func TestAPanicInARunStopsNoRequest(t *testing.T) {
 	script := scriptDecisions(t, w.server, closeIt)
 	var readFault, proseFault, writeFault atomic.Bool
 	reads, writes := w.server.agentReads, w.server.goingWrites
-	w.server.agentReads = http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
-		if readFault.CompareAndSwap(true, false) {
-			panic("a planted fault in a read")
-		}
-		reads.ServeHTTP(out, r)
-	})
+	w.server.agentReads = faultyReads{reads: reads, fault: &readFault}
 	faulty := http.NewServeMux()
 	faulty.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
 		if writeFault.CompareAndSwap(true, false) {
@@ -394,6 +390,24 @@ func TestAPanicInARunStopsNoRequest(t *testing.T) {
 	w.requireRowsDone(t, w.reaches(t, path, "done"), 1)
 }
 
+type faultyReads struct {
+	reads http.Handler
+	fault *atomic.Bool
+}
+
+func (f faultyReads) ServeHTTP(out http.ResponseWriter, r *http.Request) {
+	if f.fault.CompareAndSwap(true, false) {
+		panic("a planted fault in a read")
+	}
+	f.reads.ServeHTTP(out, r)
+}
+
+func (f faultyReads) Handler(r *http.Request) (http.Handler, string) {
+	return f.reads.(interface {
+		Handler(*http.Request) (http.Handler, string)
+	}).Handler(r)
+}
+
 type panickingProse struct {
 	fault  *atomic.Bool
 	titles string
@@ -413,6 +427,7 @@ func TestARunThatDoesNotEndFreesItsPlace(t *testing.T) {
 	scriptDecisions(t, w.server, &scriptedDecisions{yes: []string{"op:create"}})
 	prose := &heldProse{entered: make(chan string, 16), release: make(chan struct{}), deaf: t.Context().Done(), titles: `{"issues":[{"title":"Test the navigation beacon"}]}`}
 	w.server.deps.ChangeWriter = prose
+	w.server.deps.Answerer = &answerProse{bounds: make(chan going.Bound, 16)}
 	const period = time.Second
 	runPlanner(t, w.server, func(a *AgentListener) { a.runTime = period })
 
