@@ -597,9 +597,11 @@ An issue's conversation tree puts each ask and comment under the item it answers
 there, pass that item's reference to `dispatch ask --under` or `dispatch comment --under`; the
 command writes on the issue the reference names, so it needs no `--issue`. The
 issue itself, `dispatch://KEY`, puts the ask or comment at the top of the tree. An ask, a comment or
-a message of the issue puts it under that item. A comment under an ask or a comment is the reply to
-it, and a comment under a message is sent as that message's reply, so you need not know which kind
-of item you answer. A reply names its item where a reply always does, in `ask_id`, `reply_to` or
+a message of the issue puts it under that item. So does a requirement or a check of the issue, also
+after it is rejected, so that the reason for a rejection stands under it; its address names no
+issue, so pass `--issue` beside it. A comment under an ask or a comment is the reply to it, and a
+comment under a message is sent as that message's reply, so you need not know which kind of item
+you answer. A reply names its item where a reply always does, in `ask_id`, `reply_to` or
 `in_reply_to`; any other ask or comment, its result and its `ask.opened` or `comment.created`
 event name the item in `under`. A reply to a message takes no mentions, and its body links notify
 people alone, as any message's do. A reference that names no item of the issue you can read is

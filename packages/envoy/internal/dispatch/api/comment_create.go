@@ -47,7 +47,7 @@ type commentInput struct {
 		ReplaceWith string `json:"replace_with"`
 	} `json:"suggestion"`
 	Visibility string       `json:"visibility" enum:"project,author"`
-	Under      *string      `json:"under" description:"The dispatch:// address of the node of the issue's conversation tree the comment is written under: the issue itself, which writes it at the top of the tree, or an ask or a comment of the issue, which makes it the reply to that ask or comment."`
+	Under      *string      `json:"under" description:"The dispatch:// address of the node of the issue's conversation tree the comment is written under: the issue itself, which writes it at the top of the tree, a requirement or a check of the issue, a rejected one included, or an ask or a comment of the issue, which makes it the reply to that ask or comment."`
 	Actor      *model.Actor `json:"actor"`
 }
 

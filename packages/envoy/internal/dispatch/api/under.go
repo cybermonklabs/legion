@@ -18,9 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-var underNodeKinds []string
-
-const underOfIssue = "of_issue"
+var underNodeKinds = []string{graphstore.KindRequirement, graphstore.KindCheck}
 
 var underRefusal = apicode.Refusal{Condition: apicode.UnderNamesNoNode, Code: apicode.UnderInput}
 
@@ -172,7 +170,7 @@ func underGraphNode(ctx context.Context, q store.Queryer, issue, kind, id string
 		select exists (
 			select from graph_nodes n
 			join issues i on i.key = $3 and i.project_key = n.project_key
-			where n.kind = $1 and n.id = $2 and n.state <> $4 and n.visibility = $5
+			where n.kind = $1 and n.id = $2 and (n.state <> $4 or $8) and n.visibility = $5
 			  and coalesce(cardinality(n.parties), 0) = 0
 			  and coalesce((
 				select t.asserted from graph_tuples t
@@ -180,7 +178,8 @@ func underGraphNode(ctx context.Context, q store.Queryer, issue, kind, id string
 				order by t.seq desc limit 1
 			  ), false)
 		)
-	`, kind, id, issue, graphstore.StateGone, graphstore.VisibilityProject, underOfIssue, graphstore.KindIssue).Scan(&held); err != nil {
+	`, kind, id, issue, graphstore.StateGone, graphstore.VisibilityProject, graphstore.TupleOfIssue, graphstore.KindIssue,
+		graphstore.IsConversationKind(kind)).Scan(&held); err != nil {
 		return nil, fmt.Errorf("read the %s node %s under %s: %w", kind, id, issue, err)
 	}
 	if !held {
@@ -202,14 +201,14 @@ func underNodeNames(items []string, kinds []string) string {
 func askUnderRefused(issue string) error {
 	return errorf(apicode.UnderInput,
 		"under names no node an ask of %[1]s can stand under: name the issue itself, dispatch://%[1]s, or by its "+
-			"dispatch:// address %[2]s of %[1]s that you can read and that is not deleted",
+			"dispatch:// address %[2]s of %[1]s that you can read, and not a deleted ask, comment or message",
 		issue, underNodeNames([]string{"an ask", "a comment", "a message"}, underNodeKinds))
 }
 
 func commentUnderRefused(issue string) error {
 	return errorf(apicode.UnderInput,
 		"under names no node a comment of %[1]s can stand under: name the issue itself, dispatch://%[1]s, or by its "+
-			"dispatch:// address %[2]s of %[1]s that you can read and that is not deleted; under an ask or a comment, "+
+			"dispatch:// address %[2]s of %[1]s that you can read, and not a deleted ask or comment; under an ask or a comment, "+
 			"the comment is a reply to it",
 		issue, underNodeNames([]string{"an ask", "a comment"}, underNodeKinds))
 }
