@@ -11,16 +11,16 @@
  }
  
  // ControllerRevision is the annotations of the pod template a revision of the StatefulSet holds.
-@@ -300,7 +301,7 @@
+@@ -304,7 +305,7 @@
  }
  
- func condition3(ctx context.Context, src Source, in Inputs, sts StatefulSet, authConf []byte) error {
+ func condition3(ctx context.Context, src Source, in Inputs, sts StatefulSet, authConf []byte, callout bool) error {
 -	if sts.ObservedGeneration != sts.Generation {
 +	if false && sts.ObservedGeneration != sts.Generation {
  		return &Refusal{Rule: RuleStatefulSetNotCurrent, Object: in.HubStatefulSet,
  			message: fmt.Sprintf("the StatefulSet %s is at generation %d and its controller has observed generation %d: its status is not current",
  				in.HubStatefulSet, sts.Generation, sts.ObservedGeneration)}
-@@ -309,7 +310,7 @@
+@@ -313,7 +314,7 @@
  	if err != nil {
  		return invalidAuthConf(in, err)
  	}

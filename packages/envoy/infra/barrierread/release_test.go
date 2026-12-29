@@ -30,7 +30,7 @@ func requireCapturedFailure(t *testing.T, err error, file string) {
 	require.Equal(t, file, failure.file)
 }
 
-func capturedTools(t *testing.T) func(context.Context, string, ...string) ([]byte, error) {
+func capturedTools(t *testing.T) func(context.Context, ...string) ([]byte, error) {
 	answers := map[string]string{
 		"gh api repos/cybermonklabs/legion/compare/6cece6d2631cdcae657df24b08c873a9acc6e08d...6cece6d2631cdcae657df24b08c873a9acc6e08d --jq {status,behind_by}": "github/compare-identical.out",
 		"gh api repos/cybermonklabs/legion/compare/17827e45a324d2f1911d2a1dd51b59892bb0456b...6cece6d2631cdcae657df24b08c873a9acc6e08d --jq {status,behind_by}": "github/compare-ahead.out",
@@ -43,8 +43,8 @@ func capturedTools(t *testing.T) func(context.Context, string, ...string) ([]byt
 		"gh api repos/cybermonklabs/legion/compare/6cece6d2631cdcae657df24b08c873a9acc6e08d...0000000000000000000000000000000000000000 --jq {status,behind_by}": "github/compare-unknown.err",
 		"gh api repos/cybermonklabs/legion/commits/refs/tags/envoy-infra-v0.0.0-missing --jq .sha":                                                              "github/tag-missing.err",
 	}
-	return func(_ context.Context, name string, args ...string) ([]byte, error) {
-		call := strings.Join(append([]string{name}, args...), " ")
+	return func(_ context.Context, args ...string) ([]byte, error) {
+		call := "gh " + strings.Join(args, " ")
 		if file, ok := answers[call]; ok {
 			return captured(t, file), nil
 		}
@@ -56,7 +56,7 @@ func capturedTools(t *testing.T) func(context.Context, string, ...string) ([]byt
 }
 
 func TestTheReadsParseGitHubsCompareAndTagAnswers(t *testing.T) {
-	rel := toolRelease{run: capturedTools(t)}
+	rel := githubRelease{run: capturedTools(t)}
 	ctx := context.Background()
 	for _, row := range []struct {
 		base, head string
@@ -80,7 +80,7 @@ func TestTheReadsParseGitHubsCompareAndTagAnswers(t *testing.T) {
 	_, err = rel.TagCommit(ctx, "envoy-infra-v0.0.0-missing")
 	requireCapturedFailure(t, err, "github/tag-missing.err")
 	for _, answer := range []string{`{"behind_by":2,"status":"ahead"}`, `{"behind_by":0,"status":"unknown"}`} {
-		odd := toolRelease{run: func(context.Context, string, ...string) ([]byte, error) { return []byte(answer), nil }}
+		odd := githubRelease{run: func(context.Context, ...string) ([]byte, error) { return []byte(answer), nil }}
 		_, err := odd.Compare(ctx, capturedRevision, capturedRevision)
 		require.Error(t, err)
 	}

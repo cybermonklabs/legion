@@ -39,6 +39,7 @@ func framed(body string) string {
 func fixtureReading(t *testing.T) Reading {
 	t.Helper()
 	return Reading{
+		Hub:       Hub{Namespace: "hub", StatefulSet: "hub"},
 		StartedAt: "2026-12-23T11:59:58Z", FinishedAt: "2026-12-23T12:00:00Z", GuardLookbackNanos: "2000000000",
 		Servers: []ServerReading{{
 			Name: "hub-2", ID: "SERVER2",

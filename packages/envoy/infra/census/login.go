@@ -18,7 +18,6 @@ const (
 	teardownFix     = "fix-closed-client-teardown"
 	patchedLookback = time.Minute
 	stockLookback   = 30 * time.Minute
-	offeredWord     = "levels="
 )
 
 // LoginReading is what census-files-v1 says of one server. Level is the login level it enforces,
@@ -58,26 +57,6 @@ func EndedClientLookback(rule natsversion.HubRule, build natsversion.HubBuild) t
 		return patchedLookback
 	}
 	return stockLookback
-}
-
-// OfferedLevels are the lowest and the highest login level that a login service offers, as the name
-// of its connection says. offers is false for a name without exactly one word levels=<lowest>-<highest>,
-// a withheld one among them: such a service offers no level.
-func OfferedLevels(connectionName string) (lowest, highest int, offers bool) {
-	for _, word := range strings.Fields(connectionName) {
-		text, found := strings.CutPrefix(word, offeredWord)
-		if !found {
-			continue
-		}
-		first, last, _ := strings.Cut(text, "-")
-		low, lowOK := natslevel.ParseNumber(first)
-		high, highOK := natslevel.ParseNumber(last)
-		if offers || !lowOK || !highOK || low > high {
-			return 0, 0, false
-		}
-		lowest, highest, offers = low, high, true
-	}
-	return lowest, highest, offers
 }
 
 func admittedKind(connection Connection) (string, bool) {

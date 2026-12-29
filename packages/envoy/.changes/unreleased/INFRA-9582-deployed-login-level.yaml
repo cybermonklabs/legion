@@ -5,7 +5,10 @@ body: |-
   Outside a held writer hold, `barrier-read` also refuses old clients, using their signed level tags and per-server totals.
   Ended clients count for one minute on a marked teardown-fixed NATS build and 30 minutes on other builds.
   The census reads `census-files-v1`, preserves login service names and admitted-client totals, and rejects a supplied hold id unless it matches the broker's active prepare or held row before deleting another caller's census Job.
-  Both commands use explicit census credentials and one kubeconfig; `step-read` replaces `--auth-floor` with `--render-floor`, and `--render-release` identifies the release that rendered its input file.
+  Each census reading names its hub, by namespace and StatefulSet, and a reading of another hub is refused.
+  A census without a hold id reads the hold before it deletes another caller's finished census Job, and one during which the hub's StatefulSet changed gives no reading.
+  A kubeconfig whose server address carries user information is refused, since a failed request would print it.
+  Both commands use explicit census credentials and one kubeconfig; `step-read` replaces `--auth-floor` with `--render-floor`, `--render-release` identifies the release that rendered its input file, and an input file below the needed login level is refused.
   Both commands remove `--context` and `--kubectl`; their explicit kubeconfig selects the cluster and Kubernetes identity.
 time: 2026-12-29T08:00:00Z
 custom:

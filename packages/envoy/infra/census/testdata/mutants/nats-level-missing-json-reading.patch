@@ -3,14 +3,15 @@
 # must fail: TestLoginLevelParserRefusesAMalformedLine
 --- a/packages/envoy/infra/census/log.go
 +++ b/packages/envoy/infra/census/log.go
-@@ -69,9 +69,7 @@
+@@ -75,7 +75,10 @@
  			files = []byte(strings.TrimPrefix(line, filesPrefix))
  		}
  	}
--	if machine == nil {
--		return fail()
--	}
-+	if machine == nil { return Reading{}, nil, nil }
- 	var record machineRecord
- 	if err := strictjson.Decode(machine, &record, []string{"schemaVersion", "startedAt", "finishedAt", "servers", "unknown"}); err != nil {
+-	if machine == nil || len(hubs) != 1 || hubs[0].Namespace == "" || hubs[0].StatefulSet == "" {
++	if machine == nil {
++		return Reading{}, nil, nil
++	}
++	if len(hubs) != 1 || hubs[0].Namespace == "" || hubs[0].StatefulSet == "" {
  		return fail()
+ 	}
+ 	var record machineRecord

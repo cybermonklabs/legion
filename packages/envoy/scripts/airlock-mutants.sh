@@ -510,6 +510,10 @@ nats_build() {
 		tags=()
 		if [[ "$package" == ./infra/gcp/ ]]; then
 			tags=(-tags natslive)
+			if [[ -z "${CLUSTERED_HUB_HELM:-}" ]]; then
+				bash "$REPO_DIR/scripts/fetch-ci-tool.sh" helm "$NATS_DIR/helm" >>"$log" 2>&1 </dev/null || return 2
+				export CLUSTERED_HUB_HELM="$NATS_DIR/helm"
+			fi
 		fi
 	fi
 	(cd "$module" && GOWORK=off go test "${tags[@]}" -c -o "$bin" "$target") >>"$log" 2>&1 </dev/null || return 2

@@ -147,42 +147,6 @@ func TestLoginLevelParserReadsOnlyOneWholeNumberAsATag(t *testing.T) {
 	}
 }
 
-func TestLoginLevelNamesSayWhichLevelsAServiceOffers(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name            string
-		lowest, highest int
-		offers          bool
-	}{
-		{"envoy-broker-callout levels=0-1", 0, 1, true},
-		{"envoy-auth 1.2.3 levels=1-3 hold-aware legion@0123456789abcdef0123456789abcdef01234567", 1, 3, true},
-		{"envoy-broker-callout", 0, 0, false},
-		{"<withheld>", 0, 0, false},
-		{"envoy-broker-callout levels=1", 0, 0, false},
-		{"envoy-broker-callout levels=0-01", 0, 0, false},
-		{"envoy-broker-callout levels=2-1", 0, 0, false},
-		{"envoy-broker-callout levels=0-1 levels=0-2", 0, 0, false},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			for _, field := range []string{"auth", "authEnded"} {
-				before := `"auth":["envoy-auth levels=0-1"]`
-				if field == "authEnded" {
-					before = `"authEnded":["envoy-auth levels=0-0"]`
-				}
-				reading, _, err := parseLog(framed(filesBody(t, before, `"`+field+`":["`+row.name+`"]`)))
-				require.NoError(t, err)
-				services := reading.Servers[0].Login.Services
-				if field == "authEnded" {
-					services = reading.Servers[0].Login.ServicesEnded
-				}
-				lowest, highest, offers := OfferedLevels(services[0])
-				require.Equal(t, []any{row.lowest, row.highest, row.offers}, []any{lowest, highest, offers})
-			}
-		})
-	}
-}
-
 func TestLoginLevelReadsEachKindThatTheAuthServiceSigns(t *testing.T) {
 	t.Parallel()
 	kinds := []string{"session", "clickhouse"}

@@ -73,8 +73,8 @@ func evaluate(reading Reading, dropKinds, dropUsers []string, holdListing *natsv
 		if before.ConfigDigest == "" || after.ConfigDigest == "" {
 			return refuse(ReasonCensusOutput, fmt.Sprintf("server %s has no configuration digest", server.Name))
 		}
-		if holdListing != nil && !holdListing.Carries(natsversion.HubBuild{Version: after.Version, GitCommit: after.GitCommit}, "fix-closed-client-teardown") {
-			return refuse(ReasonServerBuild, fmt.Sprintf("server %s build %s at commit %s does not carry fix-closed-client-teardown", server.Name, after.Version, after.GitCommit))
+		if holdListing != nil && !holdListing.Carries(natsversion.HubBuild{Version: after.Version, GitCommit: after.GitCommit}, teardownFix) {
+			return refuse(ReasonServerBuild, fmt.Sprintf("server %s build %s at commit %s does not carry %s", server.Name, after.Version, after.GitCommit, teardownFix))
 		}
 		since, err := utc(server.ClosedWindow.Since)
 		if err != nil {

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -198,7 +199,7 @@ func kubeconfig(server string) string {
 }
 
 func levelReading() census.Reading {
-	r := census.Reading{StartedAt: "2026-12-23T11:59:58Z", FinishedAt: "2026-12-23T12:00:00Z", GuardLookbackNanos: "2000000000"}
+	r := census.Reading{Hub: census.Hub{Namespace: "example-hub", StatefulSet: hubStatefulSet}, StartedAt: "2026-12-23T11:59:58Z", FinishedAt: "2026-12-23T12:00:00Z", GuardLookbackNanos: "2000000000"}
 	for i := range 3 {
 		v := census.Varz{Version: "2.15.4", GitCommit: "abc1234", Now: "2026-12-23T12:00:00Z", Start: "2026-12-23T10:00:00Z", ConfigLoadTime: "2026-12-23T10:00:00Z", ConfigDigest: "sha256:example"}
 		r.Servers = append(r.Servers, census.ServerReading{Name: fmt.Sprintf("example-nats-%d", i), ID: fmt.Sprintf("SERVER%d", i), VarzBefore: &v, VarzAfter: &v, ClosedWindow: census.ClosedWindow{Complete: true, Since: v.Start}, Connections: []census.Connection{}, Login: &census.LoginReading{Level: 1, Services: []string{}, ServicesEnded: []string{}, Clients: []census.LoginClients{}}})
@@ -387,10 +388,22 @@ func mainRender(t *testing.T) string {
 }
 func stepRender(t *testing.T, users ...core.User) string {
 	t.Helper()
+	return stepRenderAt(t, new(1), users...)
+}
+
+func stepRenderAt(t *testing.T, level *int, users ...core.User) string {
+	t.Helper()
 	a := hubAuthorization(t, users...)
-	a.Layout = natslayout.StepFirstHold
+	a.Layout, a.LoginLevel = natslayout.StepFirstHold, level
 	return render(t, a)
 }
+
+func raised(render string, level int) string {
+	n := strconv.Itoa(level)
+	return strings.NewReplacer("$SYS.REQ.USER.AUTH envoy-auth-1", "$SYS.REQ.USER.AUTH envoy-auth-"+n, "envoy-login-level-1", "envoy-login-level-"+n,
+		`"envoy-login-level": "1"`, `"envoy-login-level": "`+n+`"`).Replace(render)
+}
+
 func heldRender(t *testing.T) string {
 	t.Helper()
 	kinds := map[string]core.UserKind{"example-listener": core.KindListener, "example-listener-host": core.KindListenerHost, "example-webhook": core.KindListenerHost, "example-dispatch": core.KindDispatch, "example-host": core.KindHost, "example-daemon": core.KindDaemon, "example-edge": core.KindPermissions, "example-sessions": core.KindSession, "example-auth": core.KindPermissions}

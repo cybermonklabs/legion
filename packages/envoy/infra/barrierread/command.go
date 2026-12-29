@@ -6,8 +6,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/infra/census"
 )
@@ -29,7 +29,8 @@ const usageText = `usage: envoy-infra barrier-read --namespace <ns> --statefulse
   step-read, first in each layout step's apply, on a stack with a callout: passes only when every
     server is at that level too, the release tag envoy-infra-v<version> of --render-release, the
     envoy-infra release that rendered --expected-render, names --render-floor or a later commit, and
-    every user of --expected-render, the auth.conf the apply writes, refuses the same four subjects.
+    --expected-render, the auth.conf the apply writes, sets that level or a higher one and holds
+    only users that refuse the same four subjects.
   --deny and --rule name a further deny or sign-in rule that the caller rests on, as a login level's
   record names it. --hold-id is the id of the caller's own writer hold, which must stand.
   Each command starts one census, which creates and deletes the Job nats-census-read, and reads the
@@ -58,6 +59,10 @@ func Open(kubeconfig string) (Stack, error) {
 	return Stack{Source: src, Release: NewRelease(), Census: census.Start}, nil
 }
 
+// stackReadTimeout bounds the reads after the census. The census takes no limit from here: it has its
+// own, census.ReadTimeout, and names what it waited for when that ends it.
+const stackReadTimeout = 5 * time.Minute
+
 type names []string
 
 func (n *names) String() string { return strings.Join(*n, ", ") }
@@ -76,21 +81,15 @@ func Command(ctx context.Context, name string, args []string, stdout, stderr io.
 	fs := flag.NewFlagSet("envoy-infra "+name, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	var in Inputs
-	var request census.Request
-	var kubeconfigFile, credentialsFile, readerServiceAccount, brokerAudience string
+	var inputs census.RequestFlags
+	var holdID string
 	fs.StringVar(&in.Namespace, "namespace", "", "the hub's namespace")
 	fs.StringVar(&in.HubStatefulSet, "statefulset", "", "the hub's StatefulSet")
 	fs.StringVar(&in.HubConfigMap, "configmap", "", "the hub's ConfigMap that holds auth.conf")
-	fs.StringVar(&kubeconfigFile, "kubeconfig", "", "the kubeconfig file whose current context is the hub's cluster")
-	fs.StringVar(&request.CensusNamespace, "census-namespace", "", "the census CronJob's namespace")
-	fs.StringVar(&request.BrokerURL, "broker-url", "", "the broker API URL")
-	fs.StringVar(&credentialsFile, "credentials-file", "", "the external-account credentials file")
-	fs.StringVar(&readerServiceAccount, "reader-service-account", "", "the Google census reader service account")
-	fs.StringVar(&brokerAudience, "broker-audience", "", "the broker ID token audience")
-	fs.StringVar(&request.HoldID, "hold-id", "", "the id of the caller's own writer hold")
+	required := append([]string{"namespace", "statefulset", "configmap"}, inputs.Define(fs)...)
+	fs.StringVar(&holdID, "hold-id", "", "the id of the caller's own writer hold")
 	fs.Var((*names)(&in.Denies), "deny", "a further deny the caller rests on, as a login level's record names it")
 	fs.Var((*names)(&in.Rules), "rule", "a further sign-in rule the caller rests on, as a login level's record names it")
-	required := []string{"namespace", "statefulset", "configmap", "kubeconfig", "census-namespace", "broker-url", "credentials-file", "reader-service-account", "broker-audience"}
 	if name == "barrier-read" {
 		fs.BoolVar(&in.RoleLeaseKeys, "role-lease-keys", false, "hold every static user to the role-lease keys too")
 	}
@@ -124,16 +123,11 @@ func Command(ctx context.Context, name string, args []string, stdout, stderr io.
 		fmt.Fprintf(stderr, "envoy-infra %s: refused: %v\n", name, err)
 		return 1
 	}
-	kubeconfig, err := os.ReadFile(kubeconfigFile)
-	if err != nil {
-		return refused(fmt.Errorf("the kubeconfig file cannot be read: %w", err))
+	request, reason := inputs.Request()
+	if reason != nil {
+		return refused(errors.New(reason.Message))
 	}
-	request.Kubeconfig, request.HubNamespace, request.StatefulSetName = string(kubeconfig), in.Namespace, in.HubStatefulSet
-	if request.Credential, err = census.GoogleReader(credentialsFile, readerServiceAccount, brokerAudience); err != nil {
-		return refused(err)
-	}
-	ctx, cancel := context.WithTimeout(ctx, census.ReadTimeout)
-	defer cancel()
+	request.HubNamespace, request.StatefulSetName, request.HoldID = in.Namespace, in.HubStatefulSet, holdID
 	stack, err := open(request.Kubeconfig)
 	if err != nil {
 		return refused(err)
@@ -145,6 +139,8 @@ func Command(ctx context.Context, name string, args []string, stdout, stderr io.
 	if counted.Reading == nil {
 		return refused(fmt.Errorf("the census gives no reading: %s: %s", counted.NoReading.Code, counted.NoReading.Message))
 	}
+	ctx, cancel := context.WithTimeout(ctx, stackReadTimeout)
+	defer cancel()
 	var result Result
 	if name == "step-read" {
 		result, err = StepRead(ctx, stack.Source, stack.Release, *counted.Reading, in)

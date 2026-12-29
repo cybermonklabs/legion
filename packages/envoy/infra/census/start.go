@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -62,7 +63,10 @@ type safety struct {
 	started time.Time
 }
 
-type hubServers struct{ first, count int32 }
+type hubServers struct {
+	first, count int32
+	generation   int64
+}
 
 var (
 	errReadBound = errors.New("census read reached its fifteen-minute bound")
@@ -115,7 +119,7 @@ func claim(ctx context.Context, req Request, deps dependencies, awaited *string)
 			if !remove || job.DeletionTimestamp != nil {
 				continue
 			}
-			if req.HoldID != "" && !holdRead {
+			if !holdRead {
 				if _, reason := readHold(ctx, req, deps); reason != nil {
 					return Result{NoReading: reason}, nil
 				}
@@ -214,7 +218,7 @@ func readHubServers(ctx context.Context, req Request, deps dependencies) (hubSer
 	if err != nil {
 		return hubServers{}, nil, operationError(ctx, "cannot read declared hub StatefulSet")
 	}
-	servers := hubServers{count: 1}
+	servers := hubServers{count: 1, generation: statefulSet.Generation}
 	if statefulSet.Spec.Replicas != nil {
 		servers.count = *statefulSet.Spec.Replicas
 	}
@@ -259,7 +263,7 @@ func finish(ctx context.Context, req Request, deps dependencies, before safety, 
 	}
 	if before.hub != after.hub {
 		_ = cleanup()
-		return Refused(ReasonServerMissing, "the hub StatefulSet's declared servers changed during the census"), nil
+		return Refused(ReasonServerMissing, "the hub StatefulSet changed during the census"), nil
 	}
 	pod, reason, err := claimedPod(ctx, req, deps, created)
 	if reason != nil || err != nil {
@@ -282,6 +286,9 @@ func finish(ctx context.Context, req Request, deps dependencies, before safety, 
 		result := Refused(ReasonCensusOutput, "census pod log lacks complete machine evidence")
 		result.Health = health
 		return result, nil
+	}
+	if asked := (Hub{Namespace: req.HubNamespace, StatefulSet: req.StatefulSetName}); reading.Hub != asked {
+		return Refused(ReasonCensusOutput, fmt.Sprintf("the census read the hub %s, and not %s: another hub's census runs in the census namespace", reading.Hub, asked)), nil
 	}
 	reading.GuardLookbackNanos = strconv.FormatInt(int64(endedAt.Sub(before.started)), 10)
 	reason = judgeInventory(req.StatefulSetName, after.hub, reading)
@@ -381,16 +388,24 @@ func samePod(ctx context.Context, req Request, deps dependencies, pod *corev1.Po
 	return nil, nil
 }
 
-func judgeInventory(statefulSet string, hub hubServers, reading Reading) *Reason {
-	declared := make(map[string]bool, hub.count)
-	for i := range hub.count {
-		declared[fmt.Sprintf("%s-%d", statefulSet, hub.first+i)] = true
+// DeclaredServers are the names of the servers that a hub's StatefulSet declares: count of them, from
+// the ordinal first on.
+func DeclaredServers(statefulSet string, first, count int) []string {
+	names := make([]string, count)
+	for i := range names {
+		names[i] = fmt.Sprintf("%s-%d", statefulSet, first+i)
 	}
+	return names
+}
+
+func judgeInventory(statefulSet string, hub hubServers, reading Reading) *Reason {
+	declared := DeclaredServers(statefulSet, int(hub.first), int(hub.count))
 	for _, server := range reading.Servers {
-		if !declared[server.Name] {
+		at := slices.Index(declared, server.Name)
+		if at < 0 {
 			return &Reason{Code: ReasonServerMissing, Message: "census server inventory differs from the declared StatefulSet"}
 		}
-		delete(declared, server.Name)
+		declared = slices.Delete(declared, at, at+1)
 	}
 	if len(declared) != 0 {
 		return &Reason{Code: ReasonServerMissing, Message: "census omitted a declared StatefulSet server"}

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -36,11 +37,13 @@ func noStack(t *testing.T) barrierread.Opener {
 }
 
 type fakeStack struct {
-	authConf []byte
-	reads    []string
+	authConf  []byte
+	reads     []string
+	readUntil time.Time
 }
 
-func (f *fakeStack) AuthConf(_ context.Context, ns, name string) ([]byte, error) {
+func (f *fakeStack) AuthConf(ctx context.Context, ns, name string) ([]byte, error) {
+	f.readUntil, _ = ctx.Deadline()
 	f.reads = append(f.reads, "configmap "+ns+"/"+name)
 	return f.authConf, nil
 }
@@ -72,7 +75,7 @@ func readsAuthorization(t *testing.T, step natslayout.Step, users ...core.User) 
 	a := core.Authorization{Users: append([]core.User{
 		{Name: "example-listener", NKey: "UCVLUXHFBITELHZUNIQG35K5PGQJIP6RX4LUG32L5I22JL7VGXKJQ4BV", Publish: &listener.Publish, Subscribe: &listener.Subscribe, HasSeed: true},
 		{Name: "example-auth", NKey: "UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN", HasSeed: true, Publish: &core.Rules{Allow: []string{"$SYS._INBOX.>"}}, Subscribe: &core.Rules{Allow: []string{"$SYS.REQ.USER.AUTH"}}},
-	}, users...), Callout: &core.AuthCallout{Issuer: "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G", XKey: "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL", ServiceUser: "example-auth"}, Layout: step}
+	}, users...), Callout: &core.AuthCallout{Issuer: "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G", XKey: "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL", ServiceUser: "example-auth"}, Layout: step, LoginLevel: new(1)}
 	text, err := a.Render(nil)
 	require.NoError(t, err)
 	return text
@@ -90,7 +93,7 @@ func readArgs(t *testing.T, name string, fixture *censusfixturetest.Fixture) []s
 }
 
 func readingForCommand() census.Reading {
-	return census.Reading{Servers: []census.ServerReading{{Name: "hub-2", VarzAfter: &census.Varz{Now: "2026-12-23T12:00:00Z"}, Login: &census.LoginReading{Level: 1}}}}
+	return census.Reading{Hub: census.Hub{Namespace: "hub", StatefulSet: "hub"}, Servers: []census.ServerReading{{Name: "hub-2", VarzAfter: &census.Varz{Now: "2026-12-23T12:00:00Z"}, Login: &census.LoginReading{Level: 1}}}}
 }
 
 func TestTheBarrierReadCommandRunsTheRead(t *testing.T) { testReadCommand(t, "barrier-read") }
@@ -103,10 +106,14 @@ func testReadCommand(t *testing.T, name string) {
 	args := readArgs(t, name, fixture)
 	src := &fakeStack{authConf: []byte(readsAuthorization(t, natslayout.StepNone))}
 	calls := 0
+	var counted time.Time
 	open := func(kubeconfig string) (barrierread.Stack, error) {
 		require.Equal(t, fixture.Kubeconfig, kubeconfig)
-		return barrierread.Stack{Source: src, Release: fakeReleases{barrierread.Ahead}, Census: func(_ context.Context, request census.Request) (census.Result, error) {
+		return barrierread.Stack{Source: src, Release: fakeReleases{barrierread.Ahead}, Census: func(ctx context.Context, request census.Request) (census.Result, error) {
 			calls++
+			_, limited := ctx.Deadline()
+			require.False(t, limited, "a second limit ends the census before its own, which names what it waited for")
+			counted = time.Now()
 			require.Equal(t, fixture.Kubeconfig, request.Kubeconfig)
 			require.Equal(t, "hub", request.HubNamespace)
 			require.Equal(t, "census", request.CensusNamespace)
@@ -117,6 +124,7 @@ func testReadCommand(t *testing.T, name string) {
 	var out, diagnostic bytes.Buffer
 	require.Zero(t, run(t.Context(), args, &out, &diagnostic, noStore(t), noHub(t), open), diagnostic.String())
 	require.Equal(t, 1, calls)
+	require.WithinDuration(t, counted.Add(5*time.Minute), src.readUntil, time.Minute, "the reads after the census have five minutes of their own")
 	require.Contains(t, out.String(), "Prerequisites passed")
 	require.Empty(t, diagnostic.String())
 	if name == "barrier-read" {
@@ -274,7 +282,8 @@ func TestLoginLevelBothCommandsRunTheirOwnCensusOnTheBinary(t *testing.T) {
 }
 
 func commandCensusLog(level int, clients ...census.Connection) string {
-	body := fmt.Sprintf(`census-json-v1 {"schemaVersion":1,"startedAt":"2026-12-23T11:59:58Z","finishedAt":"2026-12-23T12:00:00Z","servers":[{"name":"hub-2","id":"SERVER2","varzBefore":{"version":"2.15.4","gitCommit":"","now":"2026-12-23T11:59:58Z","start":"2026-12-23T10:00:00Z","configLoadTime":"2026-12-23T10:00:00Z","configDigest":"sha256:example"},"varzAfter":{"version":"2.15.4","gitCommit":"","now":"2026-12-23T12:00:00Z","start":"2026-12-23T10:00:00Z","configLoadTime":"2026-12-23T10:00:00Z","configDigest":"sha256:example"},"healthz":{"ok":true,"message":"ok"},"closedWindow":{"complete":true,"since":"2026-12-23T10:00:00Z"},"connections":[]}],"unknown":[]}
+	body := fmt.Sprintf(`reading start=2026-12-23T11:59:58Z hub=hub/hub
+census-json-v1 {"schemaVersion":1,"startedAt":"2026-12-23T11:59:58Z","finishedAt":"2026-12-23T12:00:00Z","servers":[{"name":"hub-2","id":"SERVER2","varzBefore":{"version":"2.15.4","gitCommit":"","now":"2026-12-23T11:59:58Z","start":"2026-12-23T10:00:00Z","configLoadTime":"2026-12-23T10:00:00Z","configDigest":"sha256:example"},"varzAfter":{"version":"2.15.4","gitCommit":"","now":"2026-12-23T12:00:00Z","start":"2026-12-23T10:00:00Z","configLoadTime":"2026-12-23T10:00:00Z","configDigest":"sha256:example"},"healthz":{"ok":true,"message":"ok"},"closedWindow":{"complete":true,"since":"2026-12-23T10:00:00Z"},"connections":[]}],"unknown":[]}
 census-files-v1 {"servers":[{"name":"hub-2","level":%d,"loaded":"2026-12-23T10:00:00Z","auth":[],"authEnded":[],"tags":{},"named":[]}]}
 `, level)
 	if clients != nil {

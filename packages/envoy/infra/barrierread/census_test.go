@@ -41,22 +41,30 @@ func censusLog(t *testing.T, reading census.Reading) string {
 	require.NoError(t, err)
 	var compressed bytes.Buffer
 	writer := gzip.NewWriter(&compressed)
-	_, err = fmt.Fprintf(writer, "census-json-v1 %s\ncensus-files-v1 %s\n", machine, fileLine)
+	_, err = fmt.Fprintf(writer, "reading start=2026-12-23T11:59:58Z hub=hub/hub\ncensus-json-v1 %s\ncensus-files-v1 %s\n", machine, fileLine)
 	require.NoError(t, err)
 	require.NoError(t, writer.Close())
 	return "census-gzip-base64 begin\n" + base64.StdEncoding.EncodeToString(compressed.Bytes()) + "\ncensus-gzip-base64 end lines=1\nverdict session-user PASS\nverdict static-users PASS\n"
 }
 
-func TestLoginLevelCensusLinesReachTheJudgement(t *testing.T) {
+func startCensus(t *testing.T, reading census.Reading) census.Result {
+	t.Helper()
 	fixture, err := censusfixturetest.New(t.TempDir())
 	require.NoError(t, err)
-	defer fixture.Close()
+	t.Cleanup(fixture.Close)
 	transport := http.DefaultTransport
 	http.DefaultTransport = fixture.Client().Transport
 	t.Cleanup(func() { http.DefaultTransport = transport })
 	credential, err := census.GoogleReader(fixture.CredentialsFile, fixture.ReaderServiceAccount, fixture.BrokerAudience)
 	require.NoError(t, err)
-	request := census.Request{Kubeconfig: fixture.Kubeconfig, HubNamespace: "hub", CensusNamespace: "census", StatefulSetName: "hub", BrokerURL: fixture.BrokerURL, Credential: credential}
+	fixture.SetLog(censusLog(t, reading))
+	result, err := census.Start(t.Context(), census.Request{Kubeconfig: fixture.Kubeconfig, HubNamespace: "hub", CensusNamespace: "census", StatefulSetName: "hub", BrokerURL: fixture.BrokerURL, Credential: credential})
+	require.NoError(t, err)
+	require.NotNil(t, result.Reading, "%+v", result.NoReading)
+	return result
+}
+
+func TestLoginLevelCensusLinesReachTheJudgement(t *testing.T) {
 	for _, row := range []struct {
 		name       string
 		connection census.Connection
@@ -98,10 +106,7 @@ func TestLoginLevelCensusLinesReachTheJudgement(t *testing.T) {
 			connection.Named = row.name != "a refused sign-in"
 			server.Connections = []census.Connection{connection}
 			server.Login = nil
-			fixture.SetLog(censusLog(t, reading))
-			result, err := census.Start(t.Context(), request)
-			require.NoError(t, err)
-			require.NotNil(t, result.Reading, "%+v", result.NoReading)
+			result := startCensus(t, reading)
 			old := OldClients(*result.Reading, 2)
 			require.Equal(t, row.old, len(old) > 0)
 			if row.old {
@@ -125,10 +130,7 @@ func TestLoginLevelCensusLinesReachTheJudgement(t *testing.T) {
 			server.Connections = append(server.Connections, connection)
 		}
 		server.Login = nil
-		fixture.SetLog(censusLog(t, reading))
-		result, err := census.Start(t.Context(), request)
-		require.NoError(t, err)
-		require.NotNil(t, result.Reading, "%+v", result.NoReading)
+		result := startCensus(t, reading)
 		output, err := census.EncodeEnvelope(census.Provenance{RunID: "1", Attempt: "1", Commit: strings.Repeat("a", 40)}, result)
 		require.NoError(t, err)
 		require.LessOrEqual(t, len(output), 450*1024)

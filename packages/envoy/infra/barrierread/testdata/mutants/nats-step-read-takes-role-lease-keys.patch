@@ -3,10 +3,10 @@
 # must fail: TestTheStepReadCommandRunsTheRead
 --- a/packages/envoy/infra/barrierread/command.go
 +++ b/packages/envoy/infra/barrierread/command.go
-@@ -91,7 +91,7 @@
+@@ -90,7 +90,7 @@
+ 	fs.StringVar(&holdID, "hold-id", "", "the id of the caller's own writer hold")
  	fs.Var((*names)(&in.Denies), "deny", "a further deny the caller rests on, as a login level's record names it")
  	fs.Var((*names)(&in.Rules), "rule", "a further sign-in rule the caller rests on, as a login level's record names it")
- 	required := []string{"namespace", "statefulset", "configmap", "kubeconfig", "census-namespace", "broker-url", "credentials-file", "reader-service-account", "broker-audience"}
 -	if name == "barrier-read" {
 +	if name == "barrier-read" || name == "step-read" {
  		fs.BoolVar(&in.RoleLeaseKeys, "role-lease-keys", false, "hold every static user to the role-lease keys too")

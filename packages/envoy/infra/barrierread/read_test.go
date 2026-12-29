@@ -245,9 +245,24 @@ func TestTheReadOnAStackWithNoCalloutReadsUsersAndPods(t *testing.T) {
 	result, err = s.read()
 	requireRefused(t, result, err, Refusal{Rule: RuleUserAdmitsRequiredDeny, Object: hubConfigMap, Users: []AdmittingUser{{Name: "example-operator", Subjects: []string{holdBarrier}}}})
 	s = noCalloutStack(t)
+	s.in.Rules = []string{"no such rule"}
+	result, err = s.read()
+	requireRefused(t, result, err, Refusal{Rule: RuleNoLevelRecord, Object: "no such rule"})
+	s = noCalloutStack(t)
 	set(s.object("pod", "example-nats-0"), olderRev, "metadata", "labels", revisionLabel)
 	result, err = s.read()
 	requireRefused(t, result, err, Refusal{Rule: RuleHubPodOfOtherRevision, Pods: []string{"example-nats-0"}, Object: olderRev, Remedy: RemedyRestartHubPods})
+}
+
+func TestTheReadRefusesAConfigMapWithoutTheCalloutThatTheHubRuns(t *testing.T) {
+	s := noCalloutStack(t)
+	revision := s.object("controllerrevision", updateRev)
+	set(revision, "example", "data", "spec", "template", "metadata", "annotations", core.AuthCalloutAnnotation)
+	for i := range s.census.Servers {
+		s.census.Servers[i].Login.Level = 0
+	}
+	result, err := s.read()
+	requireRefused(t, result, err, Refusal{Rule: RuleCalloutNotInConfigMap, Object: hubConfigMap})
 }
 
 func TestTheReadsRefuseAnAuthHook(t *testing.T) {
@@ -407,6 +422,24 @@ func TestTheStepReadChecksTheExpectedRender(t *testing.T) {
 			expected(s, row.text)
 			result, err := s.stepRead()
 			requireRefused(t, result, err, Refusal{Rule: row.rule, Object: s.in.ExpectedRender})
+		})
+	}
+	for _, row := range []struct {
+		name  string
+		level *int
+		pass  bool
+	}{
+		{"at-the-needed-level", new(1), true}, {"below-the-needed-level", new(0), false}, {"without-a-level", nil, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := releaseStack(t)
+			expected(s, stepRenderAt(t, row.level))
+			result, err := s.stepRead()
+			if row.pass {
+				requirePassed(t, result, err)
+				return
+			}
+			requireRefused(t, result, err, Refusal{Rule: RuleExpectedRenderBelowLevel, Object: s.in.ExpectedRender})
 		})
 	}
 	t.Run("absent", func(t *testing.T) {

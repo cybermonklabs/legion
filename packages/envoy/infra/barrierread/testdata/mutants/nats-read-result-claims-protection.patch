@@ -4,7 +4,7 @@
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
 @@ -181,7 +181,7 @@
- 	if err := condition3(ctx, src, in, sts, authConf); err != nil {
+ 	if err := condition3(ctx, src, in, sts, authConf, callout); err != nil {
  		return Result{}, err
  	}
 -	return Result{Authority: PrerequisitesOnly, RoleLeaseKeys: keys}, nil

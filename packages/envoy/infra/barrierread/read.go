@@ -10,7 +10,7 @@
 // the auth.conf the hub holds (condition 3). The step's read (StepRead) runs first in each layout
 // step's apply: it passes only on a stack with a callout whose servers are at that level too, whose
 // render release is at or after the floor, and whose expected render, the auth.conf the apply writes,
-// passes condition 1.
+// passes condition 1 and sets that level or a higher one.
 //
 // A pass proves rendered rules and their roll, and which login services the running servers take
 // answers from. It does not prove the permissions a running server enforces on a static user: a pod of
@@ -164,11 +164,11 @@ func (j judge) read(ctx context.Context, src Source, reading census.Reading, in 
 	if err != nil {
 		return Result{}, invalidAuthConf(in, err)
 	}
+	needed, err := j.neededLevel(in)
+	if err != nil {
+		return Result{}, err
+	}
 	if callout {
-		needed, err := j.neededLevel(in)
-		if err != nil {
-			return Result{}, err
-		}
 		if err := checkServers(in, sts, reading, needed); err != nil {
 			return Result{}, err
 		}
@@ -178,7 +178,7 @@ func (j judge) read(ctx context.Context, src Source, reading census.Reading, in 
 			}
 		}
 	}
-	if err := condition3(ctx, src, in, sts, authConf); err != nil {
+	if err := condition3(ctx, src, in, sts, authConf, callout); err != nil {
 		return Result{}, err
 	}
 	return Result{Authority: PrerequisitesOnly, RoleLeaseKeys: keys}, nil
@@ -206,7 +206,8 @@ func (j judge) stepRead(ctx context.Context, src Source, rel Release, reading ce
 		return Result{}, &Refusal{Rule: RuleNoCallout, Object: in.HubConfigMap,
 			message: "the hub runs no callout: a layout step places every client the callout admits, so it needs one"}
 	}
-	if err := checkExpectedRender(in.ExpectedRender); err != nil {
+	expected, err := checkExpectedRender(in.ExpectedRender)
+	if err != nil {
 		return Result{}, err
 	}
 	if err := checkRenderVersion(in.RenderRelease); err != nil {
@@ -217,6 +218,9 @@ func (j judge) stepRead(ctx context.Context, src Source, rel Release, reading ce
 		return Result{}, err
 	}
 	if err := checkServers(in, sts, reading, needed); err != nil {
+		return Result{}, err
+	}
+	if err := checkRenderLevel(in.ExpectedRender, expected, needed); err != nil {
 		return Result{}, err
 	}
 	if err := checkRenderFloor(ctx, rel, in.RenderFloor); err != nil {
@@ -299,7 +303,7 @@ func restartRemedy(statefulSet string) string {
 	return fmt.Sprintf("a rollout restart of the hub's pods (kubectl rollout restart statefulset/%s) satisfies it", statefulSet)
 }
 
-func condition3(ctx context.Context, src Source, in Inputs, sts StatefulSet, authConf []byte) error {
+func condition3(ctx context.Context, src Source, in Inputs, sts StatefulSet, authConf []byte, callout bool) error {
 	if sts.ObservedGeneration != sts.Generation {
 		return &Refusal{Rule: RuleStatefulSetNotCurrent, Object: in.HubStatefulSet,
 			message: fmt.Sprintf("the StatefulSet %s is at generation %d and its controller has observed generation %d: its status is not current",
@@ -319,8 +323,13 @@ func condition3(ctx context.Context, src Source, in Inputs, sts StatefulSet, aut
 			message: fmt.Sprintf("the update revision %q's pod template carries %s %q, not %q, the deny digest of the auth.conf the hub holds, so no pod has rolled onto that render: an apply of the hub's render writes that annotation, which a rollout restart keeps as the template holds it",
 				sts.UpdateRevision, core.DenyRenderAnnotation, got, want)}
 	}
+	if _, asks := revision.TemplateAnnotations[core.AuthCalloutAnnotation]; asks && !callout {
+		return &Refusal{Rule: RuleCalloutNotInConfigMap, Object: in.HubConfigMap,
+			message: fmt.Sprintf("the auth.conf in the ConfigMap %s has no auth_callout, and the update revision %q's pod template carries %s, so the hub's servers ask a login service: this ConfigMap is not the one that they read",
+				in.HubConfigMap, sts.UpdateRevision, core.AuthCalloutAnnotation)}
+	}
 	var missing []string
-	for _, name := range sts.servers(in.HubStatefulSet) {
+	for _, name := range census.DeclaredServers(in.HubStatefulSet, sts.FirstOrdinal, sts.Replicas) {
 		pod, err := src.Pod(ctx, in.Namespace, name)
 		if errors.Is(err, ErrNotFound) {
 			missing = append(missing, name)
@@ -352,32 +361,48 @@ func condition3(ctx context.Context, src Source, in Inputs, sts StatefulSet, aut
 
 const revisionLabel = "controller-revision-hash"
 
-func checkExpectedRender(path string) error {
+func checkExpectedRender(path string) ([]byte, error) {
 	if path == "" {
-		return &Refusal{Rule: RuleNoExpectedRender,
+		return nil, &Refusal{Rule: RuleNoExpectedRender,
 			message: "no --expected-render: the step's read checks the auth.conf the step's apply writes, from the file it names"}
 	}
 	text, err := os.ReadFile(path)
 	if err != nil {
-		return &Refusal{Rule: RuleUnreadable, Object: path, Err: err, message: fmt.Sprintf("cannot read the expected render: %v", err)}
+		return nil, &Refusal{Rule: RuleUnreadable, Object: path, Err: err, message: fmt.Sprintf("cannot read the expected render: %v", err)}
 	}
 	users, err := core.ConfUsers(text)
 	if err != nil {
-		return &Refusal{Rule: RuleExpectedRenderInvalid, Object: path, Err: err, message: fmt.Sprintf("the expected render %s is not in the form of a render: %v", path, err)}
+		return nil, &Refusal{Rule: RuleExpectedRenderInvalid, Object: path, Err: err, message: fmt.Sprintf("the expected render %s is not in the form of a render: %v", path, err)}
 	}
 	callout, err := core.HasCallout(text)
 	if err != nil {
-		return &Refusal{Rule: RuleExpectedRenderInvalid, Object: path, Err: err, message: fmt.Sprintf("the expected render %s is not in the form of a render: %v", path, err)}
+		return nil, &Refusal{Rule: RuleExpectedRenderInvalid, Object: path, Err: err, message: fmt.Sprintf("the expected render %s is not in the form of a render: %v", path, err)}
 	}
 	if !callout {
-		return &Refusal{Rule: RuleExpectedRenderNoCallout, Object: path,
+		return nil, &Refusal{Rule: RuleExpectedRenderNoCallout, Object: path,
 			message: fmt.Sprintf("the expected render %s has no authorization block holding an auth_callout, as a step's render does", path)}
 	}
 	if len(users) == 0 {
-		return &Refusal{Rule: RuleExpectedRenderNoUser, Object: path,
+		return nil, &Refusal{Rule: RuleExpectedRenderNoUser, Object: path,
 			message: fmt.Sprintf("the expected render %s declares no user, in its authorization block or in any account", path)}
 	}
-	return condition1("the expected render "+path, path, users)
+	return text, condition1("the expected render "+path, path, users)
+}
+
+func checkRenderLevel(path string, render []byte, needed int) error {
+	level, set, err := core.LoginLevelOf(render)
+	if err != nil {
+		return &Refusal{Rule: RuleExpectedRenderInvalid, Object: path, Err: err, message: fmt.Sprintf("the expected render %s is not in the form of a render: %v", path, err)}
+	}
+	if level >= needed {
+		return nil
+	}
+	sets := "no login level"
+	if set {
+		sets = fmt.Sprintf("login level %d", level)
+	}
+	return &Refusal{Rule: RuleExpectedRenderBelowLevel, Object: path,
+		message: fmt.Sprintf("the expected render %s sets %s, and the denies and rules of this read need level %d: its apply would let login services below that level sign clients in again", path, sets, needed)}
 }
 
 const renderTagPrefix = "envoy-infra-v"

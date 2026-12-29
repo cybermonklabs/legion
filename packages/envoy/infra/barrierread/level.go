@@ -127,20 +127,16 @@ func (j judge) firstCover(subject string) (int, bool) {
 	return first, first > 0
 }
 
-func (s StatefulSet) servers(name string) []string {
-	names := make([]string, s.Replicas)
-	for i := range names {
-		names[i] = fmt.Sprintf("%s-%d", name, s.FirstOrdinal+i)
-	}
-	return names
-}
-
 func checkServers(in Inputs, sts StatefulSet, reading census.Reading, needed int) error {
 	if len(reading.Servers) == 0 {
 		return &Refusal{Rule: RuleNoServer, Object: in.HubStatefulSet,
 			message: fmt.Sprintf("the census reading holds no server of the hub %s, so nothing shows its login level", in.HubStatefulSet)}
 	}
-	declared := sts.servers(in.HubStatefulSet)
+	if asked := (census.Hub{Namespace: in.Namespace, StatefulSet: in.HubStatefulSet}); reading.Hub != asked {
+		return &Refusal{Rule: RuleOtherHub, Object: reading.Hub.String(),
+			message: fmt.Sprintf("the census reading is of the hub %q, and this read judges %s", reading.Hub, asked)}
+	}
+	declared := census.DeclaredServers(in.HubStatefulSet, sts.FirstOrdinal, sts.Replicas)
 	silent := slices.Clone(declared)
 	var undeclared, unread, below []string
 	for _, s := range reading.Servers {

@@ -55,7 +55,13 @@ func parseLog(log string) (Reading, map[string]Health, error) {
 		return fail()
 	}
 	var machine, files []byte
+	var hubs []Hub
 	for _, line := range strings.Split(string(body), "\n") {
+		if start, found := strings.CutPrefix(line, "reading start="); found {
+			_, name, _ := strings.Cut(start, " hub=")
+			namespace, statefulSet, _ := strings.Cut(name, "/")
+			hubs = append(hubs, Hub{Namespace: namespace, StatefulSet: statefulSet})
+		}
 		if strings.HasPrefix(line, "census-json-v1 ") {
 			if machine != nil {
 				return fail()
@@ -69,7 +75,7 @@ func parseLog(log string) (Reading, map[string]Health, error) {
 			files = []byte(strings.TrimPrefix(line, filesPrefix))
 		}
 	}
-	if machine == nil {
+	if machine == nil || len(hubs) != 1 || hubs[0].Namespace == "" || hubs[0].StatefulSet == "" {
 		return fail()
 	}
 	var record machineRecord
@@ -85,7 +91,7 @@ func parseLog(log string) (Reading, map[string]Health, error) {
 	for _, server := range record.Servers {
 		health[server.Name] = server.Healthz
 	}
-	reading := Reading{StartedAt: record.StartedAt, FinishedAt: record.FinishedAt, Servers: record.Servers}
+	reading := Reading{Hub: hubs[0], StartedAt: record.StartedAt, FinishedAt: record.FinishedAt, Servers: record.Servers}
 	if len(record.Unknown) > 0 {
 		return Reading{}, health, errors.New("census machine record reports unknown observations")
 	}

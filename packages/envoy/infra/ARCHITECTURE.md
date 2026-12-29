@@ -63,6 +63,7 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   Both modes use the same connection and guarded-window evaluator.
 
 - The deployed-grant checks take the login level from what each declared hub server reports in the same census run.
+  A census reading names the hub that it read, and each check compares that name, so no other hub vouches for the one it judges.
   Except in a hold that is `held`, `barrier-read` also refuses while an old client is left.
   A render or a roll of the login service's Deployment proves no server's level, so the static rules and roll checks remain prerequisites only.
 

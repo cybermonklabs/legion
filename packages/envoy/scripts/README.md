@@ -1419,6 +1419,7 @@ Before `./infra/core/`'s test binary, whose live tests start `calloutd`, the scr
 It runs each of the package's tests with cmdtest's `ENVOY_TEST_BINARIES` manifest naming it and `TEST_SRCDIR` at the tree.
 No test builds a command inside its deadline, and a patched tree's tests never start an unpatched `calloutd`.
 The `./infra/gcp/` test binary includes `natslive`, whose Helm rendering tests hold the hub's connection-drain limits.
+They need the pinned Helm: the script takes the program that `CLUSTERED_HUB_HELM` names, and else fetches it with this checkout's `scripts/fetch-ci-tool.sh`.
 
 ```bash
 BROKER_TEST_DATABASE_URL=<a Postgres server> \

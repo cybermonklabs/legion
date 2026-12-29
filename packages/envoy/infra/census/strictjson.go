@@ -96,9 +96,14 @@ func decodeReading(raw []byte) (Reading, error) {
 	if err := strictjson.Unique(raw); err != nil {
 		return reading, err
 	}
-	object, err := strictjson.Fields(raw, withPresent(raw, readingFields, "hold"))
+	object, err := strictjson.Fields(raw, withPresent(raw, readingFields, "hub", "hold"))
 	if err != nil {
 		return reading, err
+	}
+	if hub, present := object["hub"]; present {
+		if _, err := strictjson.Fields(hub, []string{"namespace", "statefulSet"}); err != nil {
+			return reading, err
+		}
 	}
 	if hold, present := object["hold"]; present {
 		if _, err := strictjson.Fields(hold, []string{"id", "phase"}); err != nil {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	batchv1 "k8s.io/api/batch/v1"
 
 	"github.com/sjawhar/envoy/natsversion"
 )
@@ -66,13 +67,13 @@ func TestLoginLevelTotalsStayWithTheirOwnServer(t *testing.T) {
 	machine, err := json.Marshal(map[string]any{"schemaVersion": 1, "startedAt": r.StartedAt, "finishedAt": r.FinishedAt, "servers": []ServerReading{first, second}, "unknown": []string{}})
 	require.NoError(t, err)
 	files := `census-files-v1 {"servers":[{"name":"hub-2","level":1,"loaded":"2026-12-23T10:00:00Z","auth":[],"authEnded":[],"tags":{},"named":["1"]},{"name":"hub-3","level":1,"loaded":"2026-12-23T10:00:00Z","auth":[],"authEnded":[],"tags":{},"named":["1"]}]}`
-	reading, _, err := parseLog(framed("census-json-v1 " + string(machine) + "\n" + files + "\n"))
+	reading, _, err := parseLog(framed("reading start=2026-12-23T11:59:58Z hub=hub/hub\ncensus-json-v1 " + string(machine) + "\n" + files + "\n"))
 	require.NoError(t, err)
 	require.Equal(t, []LoginClients{{Kind: "session", LastEnded: "2026-12-23T11:58:00Z"}}, reading.Servers[0].Login.Clients)
 	require.Equal(t, []LoginClients{{Kind: "session", LastEnded: "2026-12-23T11:58:30Z"}}, reading.Servers[1].Login.Clients)
 }
 
-func TestLoginLevelEnvelopeKeepsTotalsInsteadOfEveryEndedClient(t *testing.T) {
+func TestLoginLevelEnvelopeHoldsNoReadingWithEveryEndedClient(t *testing.T) {
 	t.Parallel()
 	reading := fixtureReading(t)
 	server := &reading.Servers[0]
@@ -87,36 +88,11 @@ func TestLoginLevelEnvelopeKeepsTotalsInsteadOfEveryEndedClient(t *testing.T) {
 		}
 		server.Connections = append(server.Connections, connection)
 	}
-	clients, err := loginClients(*server)
+	encoded, err := EncodeEnvelope(Provenance{RunID: "1", Attempt: "1", Commit: strings.Repeat("a", 40)}, Success(reading))
 	require.NoError(t, err)
-	server.Login = &LoginReading{Level: 1, Services: []string{}, ServicesEnded: []string{}, Clients: clients}
-	require.Equal(t, []LoginClients{{Kind: "session", Open: 2200, LastEnded: "2026-12-23T11:50:00Z"}}, clients)
-	provenance := Provenance{RunID: "1", Attempt: "1", Commit: strings.Repeat("a", 40)}
-	for _, row := range []struct {
-		name    string
-		reading Reading
-		fits    bool
-	}{
-		{"only the open and guarded clients, with every total", retainRecent(reading), true},
-		{"every ended client", reading, false},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			encoded, err := EncodeEnvelope(provenance, Success(row.reading))
-			require.NoError(t, err)
-			require.LessOrEqual(t, len(encoded), 450*1024)
-			_, result, err := DecodeEnvelope(encoded)
-			require.NoError(t, err)
-			if !row.fits {
-				require.Nil(t, result.Reading)
-				require.Equal(t, ReasonCensusOutput, result.NoReading.Code)
-				return
-			}
-			require.NotNil(t, result.Reading)
-			require.Len(t, result.Reading.Servers[0].Connections, 2200)
-			require.Equal(t, clients, result.Reading.Servers[0].Login.Clients)
-			t.Logf("envelope: %d bytes", len(encoded))
-		})
-	}
+	_, result, err := DecodeEnvelope(encoded)
+	require.NoError(t, err)
+	noReading(t, result, ReasonCensusOutput)
 }
 
 func TestLoginLevelStartKeepsAnOldEndBeyondTheCensusGuard(t *testing.T) {
@@ -205,6 +181,34 @@ func TestLoginLevelStartChecksAHoldBeforeDeletingAnotherCallersJob(t *testing.T)
 			require.False(t, deleted)
 			require.Nil(t, result.Reading)
 			require.Zero(t, w.fixture.Effects().Jobs)
+		})
+	}
+}
+
+func TestLoginLevelStartChecksForAHoldBeforeDeletingAnAbandonedJob(t *testing.T) {
+	t.Parallel()
+	for _, held := range []bool{false, true} {
+		t.Run(fmt.Sprintf("held=%t", held), func(t *testing.T) {
+			t.Parallel()
+			w := newStartWorld(t)
+			if held {
+				holdOwnRowIn(t, w, "held")
+				w.req.HoldID = ""
+			}
+			w.fixture.AddJob(scheduledRun("nats-census-read", "earlier", "own"), batchv1.JobComplete, w.deps.clock.Now().Add(-10*time.Minute))
+			deleted := false
+			w.hook = func(_ http.ResponseWriter, r *http.Request) bool {
+				deleted = deleted || r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/nats-census-read")
+				return false
+			}
+			result := w.run(t)
+			if !held {
+				require.True(t, deleted)
+				require.NotNil(t, result.Reading, "%+v", result.NoReading)
+				return
+			}
+			noReading(t, result, ReasonHoldActive)
+			require.False(t, deleted, "a read without a hold deleted the finished Job of the hold that stands")
 		})
 	}
 }

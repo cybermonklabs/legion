@@ -2,6 +2,7 @@ package barrierread
 
 import (
 	"fmt"
+	"os"
 	"testing"
 	"time"
 
@@ -31,6 +32,9 @@ func TestLoginLevelEachDeclaredServerMustAnswerAtTheNeededLevel(t *testing.T) {
 				{"one declared server is absent", func(r *census.Reading) { r.Servers = append(r.Servers[:1], r.Servers[2:]...) }, RuleServerSilent},
 				{"no server", func(r *census.Reading) { r.Servers = nil }, RuleNoServer},
 				{"no reading", func(r *census.Reading) { *r = census.Reading{} }, RuleNoServer},
+				{"a hub of that name in another namespace", func(r *census.Reading) { r.Hub.Namespace = "other" }, RuleOtherHub},
+				{"another hub in that namespace", func(r *census.Reading) { r.Hub.StatefulSet = "other" }, RuleOtherHub},
+				{"a reading that names no hub", func(r *census.Reading) { r.Hub = census.Hub{} }, RuleOtherHub},
 			} {
 				t.Run(name+"/"+phase+"/"+row.name, func(t *testing.T) {
 					s := releaseStack(t)
@@ -47,7 +51,9 @@ func TestLoginLevelEachDeclaredServerMustAnswerAtTheNeededLevel(t *testing.T) {
 					var refusal *Refusal
 					require.ErrorAs(t, err, &refusal)
 					require.Equal(t, row.want, refusal.Rule)
-					if row.want != RuleNoServer {
+					if row.want == RuleNoServer || row.want == RuleOtherHub {
+						require.Empty(t, refusal.Servers)
+					} else {
 						require.Equal(t, []string{"example-nats-1"}, refusal.Servers)
 					}
 					require.Zero(t, result)
@@ -70,12 +76,16 @@ func TestLoginLevelTheReadNeedsItsOwnDeniesAndEachNamedRule(t *testing.T) {
 		{"a fixture rule that begins at level 2", nil, []string{"example rule"}, 1, RuleServerBelowLevel},
 		{"the fixture rule on a hub at level 2", nil, []string{"example rule"}, 2, ""},
 		{"a further deny that begins at level 2", []string{"example.deny"}, nil, 1, RuleServerBelowLevel},
+		{"a level-1 deny after one that begins at level 2", []string{"example.deny", "notifications.envoy.list.>"}, nil, 1, RuleServerBelowLevel},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s := releaseStack(t)
 			s.in.Denies, s.in.Rules = row.denies, row.rules
 			for i := range s.census.Servers {
 				s.census.Servers[i].Login.Level = row.level
+			}
+			if row.level > 1 {
+				require.NoError(t, os.WriteFile(s.in.ExpectedRender, []byte(raised(stepRender(t), row.level)), 0600))
 			}
 			j := currentJudge()
 			first := j.firstDeny
@@ -102,6 +112,31 @@ func TestLoginLevelTheReadNeedsItsOwnDeniesAndEachNamedRule(t *testing.T) {
 				require.ErrorAs(t, err, &refused)
 				require.Equal(t, row.want, refused.Rule)
 			}
+		})
+	}
+}
+
+func TestLoginLevelTheRoleLeaseKeysRaiseTheNeededLevel(t *testing.T) {
+	for _, keys := range []bool{false, true} {
+		t.Run(fmt.Sprintf("role-lease-keys=%t", keys), func(t *testing.T) {
+			s := releaseStack(t)
+			s.in.RoleLeaseKeys = keys
+			j := currentJudge()
+			first := j.firstDeny
+			j.firstDeny = func(name string) (int, bool) {
+				if name == "$KV.envoy_role_leases.hold.barrier" {
+					return 2, true
+				}
+				return first(name)
+			}
+			result, err := j.read(t.Context(), s.source, s.census, s.in)
+			if !keys {
+				requirePassed(t, result, err)
+				return
+			}
+			var refused *Refusal
+			require.ErrorAs(t, err, &refused)
+			require.Equal(t, RuleServerBelowLevel, refused.Rule)
 		})
 	}
 }

@@ -44,7 +44,6 @@ The reader must be listed in `BROKER_NATS_HOLD_READERS` and its audience must ma
 | `--render-floor` | `step-read` only: a full commit of `main`, 40 lowercase hexadecimal digits, at or after which the render release must stand. |
 | `--expected-render` | `step-read` only: the complete `auth.conf` that the apply will write, from that very render, not one rendered separately. |
 
-The former `--auth-deployment` and `--auth-floor` flags are not accepted.
 Neither command reads a login service's Deployment, ReplicaSets, settings, logs or image revision.
 No registry or Docker access is needed.
 
@@ -63,6 +62,7 @@ No registry or Docker access is needed.
    An unrecorded name refuses; no caller supplies a level number.
    A server without a level in its file counts as level 0.
    Missing servers, missing answers, no servers and a census without `census-files-v1` refuse.
+   So does a reading of another hub than the one that `--namespace` and `--statefulset` name.
 
 3. Except under the caller's own `held` hold, no old client remains that a login service below the needed level may have signed in.
    Open clients count regardless of when they signed in.
@@ -73,6 +73,7 @@ No registry or Docker access is needed.
 
 4. The StatefulSet's status is current, every pod in its declared ordinal range is running on its update revision, and that revision's template carries the deny digest of the ConfigMap's `auth.conf`.
    A different revision names a rollout restart as the remedy, which the command never runs.
+   A ConfigMap without a callout refuses where that revision's template carries the annotation `envoy-infra.sjawhar.dev/auth-callout`: the hub's servers then read another file.
    A missing or different digest needs an apply of the hub's render: a restart preserves the template's digest.
 
 The census identifies an admitted client by `authorizedUser` of the form `<kind>/<id>`.
@@ -86,6 +87,8 @@ A refusal names the server, kind and number, never an individual client's id or 
 The census preserves those totals for 30 minutes while retaining all open and guarded recent connection rows for its other readers.
 
 `step-read` requires a callout, the same per-server level proof and the expected render's static-user denies.
+The expected render must also set the needed login level or a higher one; a render without a level counts as level 0.
+Its apply would else let login services below that level sign clients in again.
 It also checks that the tag of `--render-release` names a full commit at or after `--render-floor`, and that the floor is on `main`.
 An unstamped `0.0.0-dev` or a malformed version refuses.
 GitHub resolves the release tag when the check runs, so a moved tag can misname the rendering release.
@@ -95,7 +98,7 @@ The held command's post-apply proof still bounds that residual.
 
 A supplied hold id is accepted only while it matches the broker's verified row in `prepare` or `held`.
 A wrong, released, expired or never-used id refuses, even when no hold stands.
-Before deleting another caller's census Job, the starter checks the hold row.
+Before deleting any census Job but its own, the starter checks the hold row.
 Without an id, an active hold refuses.
 In `prepare`, old clients still refuse; only `held` lifts that rule.
 Every declared server must answer in either phase.
@@ -111,7 +114,8 @@ The 30-minute stock-server bound assumes the hub's rendered `max_pending` is at 
 `census-files-v1` also keeps the login services' connection names in two separate lists.
 `auth` contains only connections the closing round found open and subscribed to `$SYS.REQ.USER.AUTH`.
 `authEnded` contains every other one seen open or ended since the census began, including one not yet subscribed or refused by the hub.
-Only the former proves a service answers; guard 2 of a level raise needs an answering service and the new level offered by every name in both lists.
+Only the first list proves that a service answers.
+Before a raise, at least one service has to answer, and every name in both lists has to offer the new level.
 A withheld name offers no level.
 
 ## Results and rights
@@ -124,7 +128,8 @@ Prerequisites passed. Effective flow-control protection is not verified. Post-ap
 
 A refusal exits 1 and names its cause on standard error; a usage error exits 2.
 `--help` exits 0 without opening the stack.
-The commands allow the census its fifteen-minute bound rather than the former five-minute command bound.
+The census has its own bound of fifteen minutes, and a refusal at that bound names what the census waited for.
+The reads after it have five minutes.
 
 A pass proves the static rules rendered and the revision rolled, and which login services each running server accepts.
 It does not prove the static permissions a running server enforces: a reused revision can rest on reloads that nats-server refused.

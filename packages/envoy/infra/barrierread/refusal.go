@@ -21,6 +21,7 @@ const (
 
 	RuleNoLevelRecord    Rule = "no-level-record"
 	RuleNoServer         Rule = "no-server"
+	RuleOtherHub         Rule = "other-hub"
 	RuleServerSilent     Rule = "server-silent"
 	RuleServerUndeclared Rule = "server-undeclared"
 	RuleNoLoginLevels    Rule = "no-login-levels"
@@ -31,6 +32,7 @@ const (
 	RuleRevisionWithoutDenyRender Rule = "update-revision-without-deny-render"
 	RuleHubPodNotRunning          Rule = "hub-pod-not-running"
 	RuleHubPodOfOtherRevision     Rule = "hub-pod-of-other-revision"
+	RuleCalloutNotInConfigMap     Rule = "callout-not-in-configmap"
 	RuleNoReadableHubPod          Rule = "no-readable-hub-pod"
 	RuleFewerHubPods              Rule = "fewer-hub-pods-than-declared"
 
@@ -38,6 +40,7 @@ const (
 	RuleExpectedRenderInvalid    Rule = "expected-render-invalid"
 	RuleExpectedRenderNoCallout  Rule = "expected-render-no-callout"
 	RuleExpectedRenderNoUser     Rule = "expected-render-no-user"
+	RuleExpectedRenderBelowLevel Rule = "expected-render-below-level"
 	RuleNoRenderRelease          Rule = "no-render-release"
 	RuleUnstampedRenderRelease   Rule = "unstamped-render-release"
 	RuleNoReleaseVersion         Rule = "no-release-version"
