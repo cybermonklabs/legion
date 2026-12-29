@@ -57,14 +57,14 @@ func TestAPrivacyAnswerIsAbsentOnlyWhereItsLeaderSaysSo(t *testing.T) {
 	const leader = `"cluster":{"name":"hub","leader":"one"}`
 	for _, row := range []struct {
 		name, get, info string
-		refusal         string
+		refusal         any
 	}{
 		{"no bucket", noStoredStream, noStoredStream, ""},
 		{"no such key", noStoredMessage, `{"total":0,"state":{"messages":1},` + leader + `}`, ""},
-		{"no stream once the leader has answered", noStoredMessage, noStoredStream, "stream not found"},
-		{"a copy that is not the leader", noStoredMessage, `{"total":0,"state":{"messages":0}}`, "not its leader"},
-		{"a list shorter than its count", noStoredMessage, `{"total":1,"state":{"messages":1},` + leader + `}`, ErrIncompleteKeyList.Error()},
-		{"a list longer than its count", noStoredMessage, `{"total":0,"state":{"messages":1,"subjects":{"` + privacyAnswerSubject + `":1}},` + leader + `}`, ErrIncompleteKeyList.Error()},
+		{"no stream once the leader has answered", noStoredMessage, noStoredStream, nats.ErrStreamNotFound},
+		{"a copy that is not the leader", noStoredMessage, `{"total":0,"state":{"messages":0}}`, ErrKeyListBehind},
+		{"a list shorter than its count", noStoredMessage, `{"total":1,"state":{"messages":1},` + leader + `}`, ErrIncompleteKeyList},
+		{"a list longer than its count", noStoredMessage, `{"total":0,"state":{"messages":1,"subjects":{"` + privacyAnswerSubject + `":1}},` + leader + `}`, ErrIncompleteKeyList},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -74,8 +74,15 @@ func TestAPrivacyAnswerIsAbsentOnlyWhereItsLeaderSaysSo(t *testing.T) {
 			}
 			t.Cleanup(func() { closeClient(t, client) })
 			entry, err := ReadPrivacyAnswer(testwait.Context(t), client)
-			if entry.Kind != LeaderAbsent || (err == nil) != (row.refusal == "") || err != nil && !strings.Contains(err.Error(), row.refusal) {
-				t.Fatalf("read %+v, %v; want an absent answer, or an error that says %q", entry, err, row.refusal)
+			switch refusal := row.refusal.(type) {
+			case error:
+				if !errors.Is(err, refusal) {
+					t.Fatalf("read %+v, %v; want %v", entry, err, refusal)
+				}
+			case string:
+				if entry.Kind != LeaderAbsent || (err == nil) != (refusal == "") || err != nil && !strings.Contains(err.Error(), refusal) {
+					t.Fatalf("read %+v, %v; want an absent answer, or an error that says %q", entry, err, refusal)
+				}
 			}
 		})
 	}

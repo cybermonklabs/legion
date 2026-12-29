@@ -11,6 +11,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/eventline"
 )
 
 var ErrIncompleteKeyList = errors.New("the bucket's key list did not add up to one list")
@@ -31,6 +33,7 @@ func (kv KeyValue) HeldEntries(ctx context.Context, keys string) (StreamState, [
 	ctx, cancel := kv.owner.withinBucketRead(ctx)
 	defer cancel()
 	state, err := kv.ReadStreamState(ctx)
+	eventline.APIError("KeyValue.HeldEntries", "STREAM.INFO", err)
 	if err != nil {
 		return StreamState{}, nil, err
 	}
@@ -149,7 +152,9 @@ func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int) 
 	if err != nil {
 		return subjectsPage{}, err
 	}
-	return decodeSubjectsPage(answer.Data)
+	page, err := decodeSubjectsPage(answer.Data)
+	eventline.APIError("KeyValue.subjectsPageAt", "STREAM.INFO", err)
+	return page, err
 }
 
 func decodeSubjectsPage(data []byte) (subjectsPage, error) {
