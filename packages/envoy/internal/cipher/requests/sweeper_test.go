@@ -237,7 +237,7 @@ func TestSweeperDeletesOnlyExpiredGoogleAccountTokens(t *testing.T) {
 // TestSweeperLogsEachSweepsFailureOnceUntilItSucceedsAgain drives and fails under, held apart from
 // the table in sweeper.go, so a sweep dropped from that table fails the test rather than
 // shrinking it.
-const sweepsOfATick = 9
+const sweepsOfATick = 10
 
 // sweepLines renders the sweeps' own lines among records, each sweep's failure line and
 // SweepRecoveredMessage, as "LEVEL message sweep=<name>", leaving out a failure's error, whose
