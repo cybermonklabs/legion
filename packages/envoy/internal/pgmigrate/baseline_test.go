@@ -226,7 +226,7 @@ func TestABaselineManifestSurvivesAPermittedEditOfACoveredFile(t *testing.T) {
 	covers := coveredRecords(ordinary, 1, 2, 3)
 	baseline := baselineText(covers, "select 1;\n")
 	edited := craftedC + "\n-- a comment\n-- replaces: 0003_c.up.sql sha256:" + sha256Hex(craftedC) + "\n"
-	checkEdits(t, StatementRule, withFile(craftedOrdinary(), "0004_baseline.up.sql", baseline), withFile(withFile(craftedOrdinary(), "0004_baseline.up.sql", baseline), "0003_c.up.sql", edited), 3, 1)
+	checkEdits(t, withFile(craftedOrdinary(), "0004_baseline.up.sql", baseline), withFile(withFile(craftedOrdinary(), "0004_baseline.up.sql", baseline), "0003_c.up.sql", edited), 3, 1)
 	set := loadSet(t, withFile(withFile(craftedOrdinary(), "0004_baseline.up.sql", baseline), "0003_c.up.sql", edited))
 	if got := set[len(set)-1].Baseline.Covers[2]; got != covers[2] {
 		t.Errorf("the baseline's record of 0003_c = %+v, want the pinned %+v", got, covers[2])
