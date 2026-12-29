@@ -1,0 +1,61 @@
+name: Scratch run
+run-name: 'INFRA-8612 #14615 · last-join-8-testhooks · e93ae7ad3361'
+
+on:
+  push:
+    branches:
+      - 'scratch/INFRA-8612-gh-last-join-8-testhooks'
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 130
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 'e93ae7ad3361e3b09d29eedd9de5af3d5babaf85'
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Start the repository's own PostgreSQL
+        run: |
+          docker run -d --name pg --shm-size 1g -p 127.0.0.1::5432 -e POSTGRES_PASSWORD=throwaway ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442 postgres -c max_connections=400 >/dev/null
+          for _ in $(seq 180); do docker exec pg pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1 && break; sleep 0.5; done
+          docker exec pg pg_isready -h 127.0.0.1 -U postgres
+          port=$(docker port pg 5432/tcp)
+          for v in LEGION_TEST_PG_DSN DISPATCH_TEST_DATABASE_URL BROKER_TEST_DATABASE_URL; do
+            echo "$v=postgres://postgres:throwaway@127.0.0.1:${port##*:}/postgres?sslmode=disable" >> "$GITHUB_ENV"
+          done
+      - name: Run the commands
+        run: |
+          set +eo pipefail
+          export CGO_ENABLED=0 GOWORK=off; cd "$(git rev-parse --show-toplevel)/packages/envoy" || exit 2
+          s=0; tags='testhooks'; W=$(mktemp -d); git log -1 --format='HEAD %H'; echo "TAGS [$tags] on $(nproc) CPUs, $(df -h /dev/shm | awk 'END{print $4}') free in /dev/shm"
+          for p in internal/kvwatch internal/session internal/bus internal/testnats internal/roleframe listenerwire clock clock/clocktest cmd/listener; do
+            t=$(date +%s)
+            go test -tags "$tags" -ldflags=-X=github.com/nats-io/nats-server/v2/server.gitCommit=e2e7cb1 -count=1 -v -timeout 80m -parallel 8 $([ $p = cmd/listener ] && echo '-skip ^TestOneRecordThroughTheListenerPart[1-8]$') ./$p >$W/t.log 2>&1; r=$?; [ $r = 0 ] || s=1
+            echo "PACKAGE [$tags] $p exit=$r pass=$(grep -cE '^--- PASS' $W/t.log) fail=$(grep -cE '^--- FAIL' $W/t.log) skip=$(grep -cE '^--- SKIP' $W/t.log) in $(($(date +%s) - t)) s"
+            grep -E '^ *--- FAIL|^panic|^fatal error|DATA RACE|\[build failed\]' $W/t.log | cut -c1-200 | sed 's/^/RED /' | sed -n 1,60p
+            grep -E '^--- SKIP' $W/t.log | cut -c1-160
+            if [ $r != 0 ]; then
+              grep -E '\.go:[0-9]+:[0-9]+: ' $W/t.log | cut -c1-240 | sed -n 1,20p
+              for f in $(grep -E '^--- FAIL' $W/t.log | awk '{print $3}' | sort -u | sed -n 1,12p); do
+                go test -tags "$tags" -ldflags=-X=github.com/nats-io/nats-server/v2/server.gitCommit=e2e7cb1 -count=3 -timeout 20m -run "^$f\$" ./$p >$W/again.log 2>&1 && echo "AGAIN $f green 3 of 3 alone" || { echo "AGAIN $f red alone"; grep -E '^ *[a-z_]+_test\.go:[0-9]+: ' $W/again.log | grep -vE ' log:$' | cut -c1-420 | sed 's/^ */AGAIN   /' | sort -u | sed -n 1,4p; }
+              done
+            fi
+            grep -oE '^--- PASS: [^ ]+|^--- FAIL: [^ ]+|^--- SKIP: [^ ]+' $W/t.log | awk '{print $3}' | sort >$W/ran; echo "RAN [$tags] $p $(wc -l <$W/ran) $(sha256sum <$W/ran | cut -c1-12)"
+            [ $p = cmd/listener ] && grep -E '^--- [A-Z]+: ' $W/t.log | sed -E 's/^--- ([A-Z]+): ([^ ]+) \(([0-9.]+)s\)/\3 \1 \2/' | sort -rn | sed -n 1,8p | sed 's/^/SLOWEST /'
+          done
+          echo "END $s $(date -u +%T)"; exit $s
