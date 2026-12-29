@@ -8,13 +8,13 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
 // ReportLease is the lease under which one worker of the fleet writes each round of the coverage
@@ -78,11 +78,11 @@ type ReportDeps struct {
 // says that the round is whole. Its lines are written for an operator's alert rules, so a change
 // of their words or fields needs the rules changed first. A round that could not read the report,
 // or that runs before the counts are filled, writes one error and no counts. Once the search upkeep
-// answers, its activation has filled them; until then a recount (RunCounts) must have ended. The
-// report counts the items of every project for readers who may not see each project,
-// so no line names an item or a project or says how many projects there are. For the same reason
-// the error gives its cause from a closed list and the SQLSTATE, and never the text of the
-// database's error, which can quote a value.
+// answers, its activation has filled them. Until then a recount (RunCounts) must have ended, which
+// the round reads in the snapshot that its counts come from (readCoverage). The report counts the
+// items of every project for readers who may not see each project, so no line names an item or a
+// project or says how many projects there are. For the same reason the error gives its cause from a
+// closed list and the SQLSTATE, and never the text of the database's error, which can quote a value.
 func RunReport(ctx context.Context, deps ReportDeps) {
 	deps.Clock, deps.Logger = cmp.Or(deps.Clock, clock.Real()), cmp.Or(deps.Logger, slog.Default())
 	duty.RunLeasedOn(ctx, deps.Clock, deps.Logger, deps.Leases, ReportLease, deps.Interval, duty.TickAtStart, deps.round)
@@ -102,20 +102,18 @@ func (d ReportDeps) round(ctx context.Context) {
 }
 
 func (d ReportDeps) read(ctx context.Context) (model.SearchCoverage, error) {
-	gate, err := upkeep.ReadGate(ctx, d.Store.Pool)
-	if err != nil {
-		return model.SearchCoverage{}, fmt.Errorf("read which counts answer: %w", err)
+	return readCoverage(ctx, d.Store, d.Identity, checkRecounted)
+}
+
+func checkRecounted(ctx context.Context, tx pgx.Tx) error {
+	var recounted bool
+	if err := tx.QueryRow(ctx, `select exists (select from search_coverage_counts where kind = $1)`, recountedKind).Scan(&recounted); err != nil {
+		return coverageFailed(ctx, fmt.Errorf("read whether a recount has ended: %w", err))
 	}
-	if !gate.On && gate.KeptTriggers {
-		var recounted bool
-		if err := d.Store.Pool.QueryRow(ctx, `select exists (select from search_coverage_counts where kind = $1)`, recountedKind).Scan(&recounted); err != nil {
-			return model.SearchCoverage{}, fmt.Errorf("read whether a recount has ended: %w", err)
-		}
-		if !recounted {
-			return model.SearchCoverage{}, errNeverRecounted
-		}
+	if !recounted {
+		return errNeverRecounted
 	}
-	return Coverage(ctx, d.Store, d.Identity)
+	return nil
 }
 
 func (d ReportDeps) write(ctx context.Context, report model.SearchCoverage) {

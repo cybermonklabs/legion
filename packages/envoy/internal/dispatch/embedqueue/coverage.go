@@ -501,6 +501,10 @@ func planUpkeepCoverage(ctx context.Context, tx pgx.Tx) error {
 }
 
 func Coverage(ctx context.Context, database *store.Store, identity string) (model.SearchCoverage, error) {
+	return readCoverage(ctx, database, identity, nil)
+}
+
+func readCoverage(ctx context.Context, database *store.Store, identity string, checkKept func(context.Context, pgx.Tx) error) (model.SearchCoverage, error) {
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return model.SearchCoverage{}, fmt.Errorf("search coverage: %w", err)
@@ -528,6 +532,11 @@ func Coverage(ctx context.Context, database *store.Store, identity string) (mode
 			return model.SearchCoverage{}, coverageFailed(ctx, err)
 		}
 		return queryCoverage(ctx, tx, upkeepCoverageReadStatement, identity, upkeep.OwnSources)
+	}
+	if checkKept != nil {
+		if err := checkKept(ctx, tx); err != nil {
+			return model.SearchCoverage{}, err
+		}
 	}
 	return coverageRead(ctx, tx, identity)
 }
