@@ -1,6 +1,6 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7347,dispatch://INFRA-7349
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/envconf dispatch://INFRA-7347,dispatch://INFRA-7349
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7347,dispatch://INFRA-7349
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7486
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/envconf dispatch://INFRA-7180
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7180
 package main
 
 import (
@@ -37,6 +37,10 @@ import (
 )
 
 func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
+	refuseTestSettings(env, problems)
+	if problems.stop() {
+		return bootConfig{}
+	}
 	boot := bootConfig{
 		DatabaseURL:           strings.TrimSpace(env.get("DATABASE_URL")),
 		ProjectOwnerFallback:  strings.TrimSpace(env.get("DISPATCH_PROJECT_OWNER_FALLBACK")),
@@ -50,7 +54,6 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 		SignInGroup:           strings.TrimSpace(env.get("DISPATCH_SIGNIN_GROUP")),
 		SignInDomain:          strings.TrimSpace(env.get("DISPATCH_SIGNIN_DOMAIN")),
 		NATSDisabled:          env.get("DISPATCH_NATS_DISABLED") == "1",
-		TestHooksEnabled:      env.get("DISPATCH_TEST_HOOKS") == "1",
 		WebDist:               env.get("DISPATCH_WEB_DIST"),
 		FileStoreBucket:       strings.TrimSpace(env.get("DISPATCH_FILE_STORE_BUCKET")),
 		LargeFileStorage:      strings.TrimSpace(env.get(largeFileStorageVariable)),
@@ -70,9 +73,6 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	var perProcess int
 	if err == nil {
 		perProcess = poolDemand(boot.Roles, boot.PoolSizes, problems)
-	}
-	if boot.ExtraLeaseCaller = env.get("DISPATCH_TEST_EXTRA_LEASE_CALLER"); boot.ExtraLeaseCaller != "" && !boot.TestHooksEnabled {
-		problems.invalid("DISPATCH_TEST_EXTRA_LEASE_CALLER", errors.New("DISPATCH_TEST_EXTRA_LEASE_CALLER requires DISPATCH_TEST_HOOKS=1"))
 	}
 	if boot.DatabaseURL == "" {
 		problems.add("DATABASE_URL", "required", errors.New("DATABASE_URL required"))
