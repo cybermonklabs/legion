@@ -621,7 +621,7 @@ func recordRoomEditSource(service *Service, artifactID string, actor model.Actor
 	state := service.lockState(artifactID)
 	state.creditSeq.Add(1)
 	state.lastActor = new(actor)
-	state.unsettled = true
+	state.owed = owesStoredText
 	service.unlockState(artifactID, state)
 }
 
@@ -1594,7 +1594,7 @@ func TestARoomLoadDuringASocketsIssueReadReadsTheIssueItself(t *testing.T) {
 				alice = connectWithScope(t, server.URL, artifactID, "alice", "read-write", "Room cap probe.\n")
 			} else {
 				state := service.lockState(artifactID)
-				state.unsettled = true
+				state.owed = owesStoredText
 				state.recordIssueLocked(issueRead{open: true, at: time.Now()})
 				service.unlockState(artifactID, state)
 			}
@@ -2031,7 +2031,7 @@ func TestAListenerReconnectRechecksARecordHeldOnlyByPendingWork(t *testing.T) {
 			service, server := newHeldAppendsService(t, database)
 			writeIssueClosed(t, database, "DOC-1", !closed)
 			state := service.lockState(artifactID)
-			state.unsettled = true
+			state.owed = owesStoredText
 			state.recordIssueLocked(issueRead{open: closed, at: time.Now()})
 			service.unlockState(artifactID, state)
 			writeIssueClosed(t, database, "DOC-1", closed)

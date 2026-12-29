@@ -9,6 +9,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -22,6 +23,67 @@ const keptAfterEdit = 30 * time.Minute
 
 func (state *roomState) keptAtLocked(now time.Time) bool {
 	return now.Before(state.keptUntil)
+}
+
+// closeForRebuildWait is how long a rebuild waits for a reader or a save to leave the document it
+// closes. The process that asks for the close waits roomQueryWait for the answer.
+const closeForRebuildWait = 250 * time.Millisecond
+
+// closeForRebuild closes a document that an agent's edit keeps open, where nothing uses it but own,
+// the write that asks, and answers whether the document is closed. It waits for no gate: its caller
+// holds the document's lock, and a forced close holds the gate while it waits for an append that
+// waits for that lock.
+func (s *Service) closeForRebuild(ctx context.Context, room string, own *liveWrite) bool {
+	ctx, cancel := context.WithTimeout(withRoomClose(ctx), closeForRebuildWait)
+	defer cancel()
+	for wait := time.Duration(0); ; {
+		if !s.roomHeld(room) {
+			// Only a forced close takes a document away from a write that was read from it, and that
+			// write can then hold text that was never stored.
+			return own == nil || own.cold
+		}
+		if s.refusesRebuild(room, own) {
+			return false
+		}
+		closed, err := s.retireRoom(ctx, room, func(state *roomState, _ *crdt.Doc) bool {
+			return s.idleLocked(state, own) && !s.refusesRebuildLocked(room, state, own)
+		}, retireOptions{tryGate: true, leaveRows: true})
+		if closed {
+			return true
+		}
+		if err != nil && ctx.Err() == nil && !errors.Is(err, websocket.ErrRoomNotFound) {
+			s.log().Warn("dispatch: close a document for its rebuild", "room", room, "error", err)
+		}
+		wait = roomInUseBackoff.Next(wait)
+		if clock.Real().Sleep(ctx, wait) != nil {
+			return false
+		}
+	}
+}
+
+// refusesRebuild answers whether waiting cannot help a rebuild of the open document: it still loads,
+// or refusesRebuildLocked says so.
+func (s *Service) refusesRebuild(room string, own *liveWrite) bool {
+	if s.srv.GetDoc(room) == nil && s.roomHeld(room) {
+		return true
+	}
+	state := s.lockExistingState(room)
+	if state == nil {
+		return false
+	}
+	defer s.unlockState(room, state)
+	return s.refusesRebuildLocked(room, state, own)
+}
+
+// refusesRebuildLocked answers whether no agent's edit keeps the document open, a page has it open,
+// or, where no write asks, it was used in the last minute and holds a page's text that waits for its
+// save.
+func (s *Service) refusesRebuildLocked(room string, state *roomState, own *liveWrite) bool {
+	if state.keptUntil.IsZero() || len(state.connected) > 0 || state.admitting > 0 {
+		return true
+	}
+	return own == nil && state.owed == owesPageText &&
+		!s.unusedSince(room, s.roomIdleClock.Now().Add(-s.srv.RoomIdleTimeout))
 }
 
 func (s *Service) keepOpen(state *roomState) {

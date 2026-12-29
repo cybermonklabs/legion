@@ -286,6 +286,16 @@ func (r *roomQueries) query(ctx context.Context, payload string) {
 	}
 	answer := roomAnswerPart{Holds: true}
 	switch query.Kind {
+	case roomQueryHolds:
+		if !s.admit(&s.evictions) {
+			r.send(ctx, query, answer, nil, nil)
+			return
+		}
+		go func() {
+			defer s.evictions.Done()
+			s.closeForRebuild(ctx, query.Room, nil)
+			r.send(ctx, query, roomAnswerPart{Holds: s.roomHeld(query.Room)}, nil, nil)
+		}()
 	case roomQueryShare:
 		var updates []byte
 		shared, err := s.residentRoom(ctx, query.Room)

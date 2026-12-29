@@ -69,7 +69,7 @@ func readCreditState(service *Service, room string) creditState {
 	snapshot := creditState{
 		creditSeq: state.creditSeq.Load(),
 		lastActor: describeActor(state.lastActor),
-		unsettled: state.unsettled,
+		unsettled: state.owed != owesNoSave,
 		asks:      len(state.askAuthors),
 	}
 	for _, actor := range state.connected {

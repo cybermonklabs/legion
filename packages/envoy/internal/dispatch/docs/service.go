@@ -1043,7 +1043,7 @@ func (s *Service) Quiesce(ctx context.Context) error {
 		s.stopSettleTimer(state.settle)
 		state.settleFailures = 0
 		state.lastActor = nil
-		state.unsettled = false
+		state.owed = owesNoSave
 		state.mu.Unlock()
 		if err := s.evictRoom(ctx, room, state); err != nil && firstErr == nil {
 			firstErr = err
@@ -1058,7 +1058,7 @@ func (s *Service) Quiesce(ctx context.Context) error {
 		state.mu.Lock()
 		if !state.released && s.srv.GetDoc(room) == nil && state.settling == 0 && !s.isSettleTimerArmed(state.settle) {
 			state.lastActor = nil
-			state.unsettled = false
+			state.owed = owesNoSave
 		}
 		s.unlockState(room, state)
 		return true
@@ -2164,7 +2164,7 @@ func (s *Service) recordIssueChangeLocked(state *roomState, read issueRead) issu
 	}
 	if change.closesRoom() && !change.open {
 		state.lastActor = nil
-		state.unsettled = false
+		state.owed = owesNoSave
 	}
 	return change
 }

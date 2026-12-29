@@ -29,7 +29,7 @@ type roomState struct {
 	askAuthors        map[string]model.Actor
 	pendingAskAuthors map[string]model.Actor
 	lastActor         *model.Actor
-	unsettled         bool
+	owed              owedSave
 	updateClasses     []*queuedClass
 	pendingUpdates    int
 	queuedBytes       int
@@ -64,6 +64,17 @@ type roomState struct {
 	reservedFor       *crdt.Doc
 	released          bool
 }
+
+// owedSave says what the next save of an open document covers.
+type owedSave int
+
+const (
+	owesNoSave owedSave = iota
+	owesStoredText
+	// owesPageText is a save of what a page wrote. Where the stored rows no longer load, that text can
+	// stand in the open document alone.
+	owesPageText
+)
 
 type connectionIssueAdmission struct {
 	open   bool
@@ -217,7 +228,7 @@ func (s *Service) handOverFailedRoomLocked(room string, state *roomState) {
 
 // unusedLocked answers whether nothing uses the document and it owes no save.
 func (s *Service) unusedLocked(state *roomState) bool {
-	return s.idleLocked(state, nil) && !state.unsettled && !s.isSettleTimerArmed(state.settle)
+	return s.idleLocked(state, nil) && state.owed == owesNoSave && !s.isSettleTimerArmed(state.settle)
 }
 
 type parkedBytes struct {

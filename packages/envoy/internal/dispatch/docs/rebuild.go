@@ -209,8 +209,16 @@ func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID 
 		return "", fmt.Errorf("%w: document %s is already being rebuilt", ErrDocumentLive, artifactID)
 	}
 	ledgerFrom(ctx).holdRebuild(artifactID)
-	if open(artifactID) {
+	own := joinedLiveWrite(ctx, artifactID)
+	if open(artifactID) && s.refusesRebuild(artifactID, own) {
 		return roomOpenHere, nil
+	}
+	// Last, so a refusal of another process closes nothing here.
+	closeHere := func() string {
+		if (open(artifactID) || own != nil && !own.cold) && !s.closeForRebuild(ctx, artifactID, own) {
+			return roomOpenHere
+		}
+		return ""
 	}
 	answers, members, unanswered, err := s.roomQueries.askMembers(ctx, tx, artifactID, roomQueryHolds)
 	if err != nil {
@@ -222,7 +230,7 @@ func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID 
 		}
 	}
 	if !every {
-		return "", nil
+		return closeHere(), nil
 	}
 	if len(unanswered) > 0 {
 		return roomUnanswered, nil
@@ -239,7 +247,7 @@ func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID 
 	if len(live) > len(members) {
 		return roomUnanswered, nil
 	}
-	return "", nil
+	return closeHere(), nil
 }
 
 const (

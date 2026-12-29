@@ -128,25 +128,30 @@ func TestAnUploadsRebuildCountsAProcessOnTwoListenerConnectionsOnce(t *testing.T
 
 func attemptRebuild(service *Service, artifactID string, kind capRebuildKind, meanwhile func()) (kept *lossCheck, err error) {
 	err = joinedWrite(service, func(ctx context.Context) error {
-		op, err := service.openLiveOperation(ctx, artifactID)
-		if err != nil {
-			return err
-		}
-		defer op.abandon()
-		meanwhile()
-		valid, err := service.readForkTree(op.fork)
-		if err != nil {
-			return err
-		}
-		op.capRebuild = kind
-		if kind == capRebuildEdit {
-			op.write.loss = &lossCheck{client: op.write.clientID}
-		}
-		_, _, err = service.rebuildUpload(ctx, &op, valid.Node())
-		kept = op.write.loss
-		return err
+		var rebuildErr error
+		kept, rebuildErr = rebuildAtCap(ctx, service, artifactID, kind, meanwhile)
+		return rebuildErr
 	})
 	return kept, err
+}
+
+func rebuildAtCap(ctx context.Context, service *Service, artifactID string, kind capRebuildKind, meanwhile func()) (*lossCheck, error) {
+	op, err := service.openLiveOperation(ctx, artifactID)
+	if err != nil {
+		return nil, err
+	}
+	defer op.abandon()
+	meanwhile()
+	valid, err := service.readForkTree(op.fork)
+	if err != nil {
+		return nil, err
+	}
+	op.capRebuild = kind
+	if kind == capRebuildEdit {
+		op.write.loss = &lossCheck{client: op.write.clientID}
+	}
+	_, _, err = service.rebuildUpload(ctx, &op, valid.Node())
+	return op.write.loss, err
 }
 
 func rebuildRefused(t *testing.T, service *Service, artifactID, name string, err error, cause, next string, history historyCount) {

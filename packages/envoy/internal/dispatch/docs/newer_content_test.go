@@ -123,7 +123,7 @@ func TestSettlementSkipsADocumentHoldingNewerContent(t *testing.T) {
 	if state.settleFailures != 0 {
 		t.Fatalf("settlement recorded %d failures for a document holding newer content", state.settleFailures)
 	}
-	if !state.unsettled {
+	if state.owed == owesNoSave {
 		t.Fatal("settlement released the unsettled state of a document it could not read")
 	}
 }

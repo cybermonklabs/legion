@@ -248,7 +248,7 @@ func TestAForcedCloseKeepsWhatTheRoomThatReplacedItLoaded(t *testing.T) {
 		_, held := state.askBlocks["transport"]
 		blocks := state.askBlocks
 		lastActor := state.lastActor
-		unsettled := state.unsettled
+		unsettled := state.owed != owesNoSave
 		armed := service.isSettleTimerArmed(state.settle)
 		state.mu.Unlock()
 		if !held {

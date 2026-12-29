@@ -76,7 +76,7 @@ func TestSettlementSkipsACraftedTreeOutsideTheSchema(t *testing.T) {
 			if state.settleFailures != 0 {
 				t.Fatalf("settlement recorded %d failures for a document outside the schema", state.settleFailures)
 			}
-			if !state.unsettled {
+			if state.owed == owesNoSave {
 				t.Fatal("settlement that stopped at ErrDocSchema released the document's unsettled state")
 			}
 			if _, held := service.rooms.Load(artifactID); !held {

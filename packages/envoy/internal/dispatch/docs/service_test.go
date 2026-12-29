@@ -5791,7 +5791,7 @@ func (s *Service) recordActor(t *testing.T, room string, actor model.Actor) {
 	state := s.lockState(room)
 	state.creditSeq.Add(1)
 	state.lastActor = new(actor)
-	state.unsettled = true
+	state.owed = owesStoredText
 	s.unlockState(room, state)
 }
 

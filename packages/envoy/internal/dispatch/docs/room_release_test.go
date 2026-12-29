@@ -182,9 +182,9 @@ func TestAStateReleasedAsALookupFindsItTakesNoWrite(t *testing.T) {
 	state := value.(*roomState)
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	if state.released || state.lastActor == nil || *state.lastActor != actor || !state.unsettled {
+	if state.released || state.lastActor == nil || *state.lastActor != actor || state.owed == owesNoSave {
 		t.Fatalf("the document's state: released=%t lastActor=%v unsettled=%t, want the seed's author waiting for a settlement",
-			state.released, state.lastActor, state.unsettled)
+			state.released, state.lastActor, state.owed != owesNoSave)
 	}
 }
 

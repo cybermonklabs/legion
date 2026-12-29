@@ -181,9 +181,10 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		st.credit.consumeAskAuthorsLocked(st.reconciliation.indexedAskBlocks)
 		if state.roomGeneration == st.generation {
 			state.settleFailures = 0
-			state.unsettled = len(state.inflight) > 0
-			if !state.unsettled {
-				state.lastActor = nil
+			if len(state.inflight) > 0 {
+				state.owed = owesPageText
+			} else {
+				state.owed, state.lastActor = owesNoSave, nil
 			}
 		}
 	}); err != nil {

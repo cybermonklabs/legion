@@ -28,7 +28,14 @@ type keptDocument struct {
 
 func newKeptDocument(t *testing.T) keptDocument {
 	t.Helper()
-	handler, database, deps := newTestServer(t, testServerOptions{documentTestHooks: true, documentClock: clocktest.New(time.Now())})
+	return newKeptDocumentTo(t, testServerOptions{
+		documentClock: clocktest.New(time.Now()), docsTestOptions: docsTestOptions{documentTestHooks: true},
+	})
+}
+
+func newKeptDocumentTo(t *testing.T, options testServerOptions) keptDocument {
+	t.Helper()
+	handler, database, deps := newTestServer(t, options)
 	artifactID := createInteractionIssue(t, handler, "KEEP", "A document that agents edit", keptDocumentText()).PrimaryArtifactID
 	awaitSettledDocuments(t, database)
 	return keptDocument{handler: handler, database: database, documents: deps.Docs.(*docs.Service), artifactID: artifactID}

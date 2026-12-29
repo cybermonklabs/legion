@@ -527,12 +527,13 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	}
 	switch {
 	case !open || !mark.rowIsCurrent(state):
-	case owed && lastActor != nil:
-		state.lastActor = lastActor
-		state.unsettled = true
+	case owed && lastActor != nil && lastActor.Kind == "session":
+		state.lastActor, state.owed = lastActor, owesStoredText
+	case owed:
+		// Two people who wrote at once leave no last writer.
+		state.lastActor, state.owed = lastActor, owesPageText
 	default:
-		state.lastActor = nil
-		state.unsettled = false
+		state.lastActor, state.owed = nil, owesNoSave
 	}
 	if state.failed == nil && owed && !state.settleWarming {
 		s.scheduleSettleLocked(room, state)
@@ -781,7 +782,7 @@ func (s *Service) creditContentChange(room string, origin any, hold *roomHold, a
 	record.seq = state.creditSeq.Add(1)
 	state.inflight[record.seq] = record
 	state.lastActor = record.lastActor
-	state.unsettled = true
+	state.owed = owesPageText
 	return &UpdateCredit{service: s, room: room, state: state, record: record, hold: hold, askAuthors: askAuthors}
 }
 

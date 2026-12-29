@@ -115,6 +115,7 @@ The three share one module, which pins their dependency versions, and one image;
 - A process's open documents are held to a share of its memory limit too (`internal/dispatch/docs/roomlimit.go`): a document is charged from the size of its stored rows before it loads, the one that nothing has used for longest closes to make room, and a page whose document still does not fit is closed with 4503 and connects again by itself.
   An agent's write, a save, an edit and a page that joins an open document are never refused for that limit, since each would lose work or split a document's readers, so they can pass it.
   A document stays open for 30 minutes after an agent's edit (`internal/dispatch/docs/room_idle.go`), and it is the open document itself and no copy, because a copy would have to repeat each rule by which an open one learns of another server's write.
+  A rebuild closes such a document first, on every server, because an open one keeps the history that the rebuild replaces.
   Dispatch and not ygo closes the documents that nothing uses, because ygo has one timeout for all of them.
 
 - A source's question-map scope, revisions, body and copy sources share one read-only repeatable-read snapshot, so a concurrent edit cannot pair a new validator with an older answer.

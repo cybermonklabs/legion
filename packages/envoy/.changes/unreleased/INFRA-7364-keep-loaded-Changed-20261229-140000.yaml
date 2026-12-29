@@ -4,6 +4,7 @@ body: |-
   agent's edit does not load its whole stored history again. When the limit on open documents needs
   space, the process closes the unused document that was used longest ago first. `/debug/vars` gains
   `kept_rooms` under `dispatch_rooms`: the open documents that only such an edit keeps open.
+  A rebuild closes such a document first, so it is not refused because of it.
 time: 2026-12-29T14:00:00Z
 custom:
   Issue: INFRA-7364

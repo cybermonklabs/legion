@@ -526,7 +526,9 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 		s.recordPublishedLoss(write)
 		return
 	}
-	for index, update := range write.updates {
+	// What was written before a rebuild belongs to the history that it replaced.
+	for index := write.rebuiltAt; index < len(write.updates); index++ {
+		update := write.updates[index]
 		var shadow *roomShadow
 		if index == len(write.updates)-1 {
 			shadow = write.shadow

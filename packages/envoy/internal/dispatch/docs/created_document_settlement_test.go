@@ -86,7 +86,7 @@ func (f *createdDocuments) record(room string) (held, unsettled bool) {
 	if state == nil {
 		return false, false
 	}
-	unsettled = state.unsettled
+	unsettled = state.owed != owesNoSave
 	f.service.unlockState(room, state)
 	return true, unsettled
 }
@@ -169,7 +169,7 @@ func TestACreatedDocumentOwesASettlementOnlyWhereItsTreeNeedsOne(t *testing.T) {
 	if state == nil {
 		t.Fatal("the load of the plain document's room left no record of it")
 	}
-	armed, unsettled := service.isSettleTimerArmed(state.settle), state.unsettled
+	armed, unsettled := service.isSettleTimerArmed(state.settle), state.owed != owesNoSave
 	service.unlockState(plain.ID, state)
 	if armed || unsettled {
 		t.Errorf("the load of the plain document's room armed its settlement (%t) or marked its record unsettled (%t)", armed, unsettled)

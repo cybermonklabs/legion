@@ -983,7 +983,7 @@ func (l *Ledger) creditRooms() {
 		state := l.service.lockState(artifactID)
 		state.creditSeq.Add(1)
 		state.lastActor = new(seed.actor)
-		state.unsettled = true
+		state.owed = max(state.owed, owesStoredText)
 		state.registerAskAuthors(askBlockIDs(seed.rendered.tree), seed.actor)
 		l.service.unlockState(artifactID, state)
 	}
@@ -995,7 +995,7 @@ func (l *Ledger) creditRooms() {
 		state := l.service.lockState(artifactID)
 		state.creditSeq.Add(1)
 		state.lastActor = write.actor
-		state.unsettled = true
+		state.owed = max(state.owed, owesStoredText)
 		if write.actor != nil {
 			state.registerCarriedAskAuthors(write.carriedAskAuthors)
 			state.registerAskAuthors(write.addedAskBlockIDs, *write.actor)
