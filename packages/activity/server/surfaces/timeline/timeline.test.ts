@@ -1733,14 +1733,14 @@ test.each([
       async fetch(request) {
         const form = await request.formData();
         const sql = String(form.get("query")).replaceAll("\r\n", "\n");
-        if (sql === queries.intervalSizes) return new Response("");
+        if (sql === queries.intervalSizes) return storeAnswer("");
         if (
           sql === queries.recoverableWorkProofs &&
           !kind.startsWith("proof") &&
           phase === "failure"
         ) {
           const ids = String(form.get("param_sessions")).match(/saved|cold/g) ?? [];
-          return new Response(
+          return storeAnswer(
             ids
               .map((sessionId) =>
                 JSON.stringify({
@@ -1754,7 +1754,7 @@ test.each([
           );
         }
         expect([queries.recoverableWorkProofs, queries.recoverableWork]).toContain(sql);
-        if (phase !== "failure") return new Response("");
+        if (phase !== "failure") return storeAnswer("");
         refusals++;
         return new Response("Memory limit", {
           status: 500,

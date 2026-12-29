@@ -199,8 +199,13 @@ function writeVarint(out: number[], value: number) {
   out.push(rest);
 }
 
-// Elapsed milliseconds from the start of the hour to `offset`, from one stored row.
-export function workWithin(slope: number, edges: Uint8Array | null, offset: number): number {
+// Elapsed time from the start of one stored hour, in the same units as `offset`.
+export function workWithin(
+  slope: number,
+  edges: Uint8Array | null,
+  offset: number,
+  unitsPerMs = 1
+): number {
   let elapsed = 0;
   let at = 0;
   let active = slope;
@@ -214,7 +219,7 @@ export function workWithin(slope: number, edges: Uint8Array | null, offset: numb
       delta += (byte & 0x7f) * scale;
       scale *= 0x80;
     } while (byte & 0x80);
-    const next = at + delta;
+    const next = at + delta * unitsPerMs;
     if (next >= offset) break;
     elapsed += active * (next - at);
     at = next;
@@ -408,24 +413,53 @@ const retainedBounds = `FROM session_work_history h
   WHERE (h.host, h.session_id) = (c.host, c.session_id)
     AND h.generation_id = (SELECT id FROM generation)`;
 
+/** Whether the saved work sums describe the current generation. */
+export const workSumsCurrentSql =
+  "EXISTS (SELECT 1 FROM generation WHERE work_sums_generation_id = id)";
+
+/** The current generation records a failed recovery for this host-qualified session. */
+export function workRecoveryUnavailable(alias: string): string {
+  return `EXISTS (
+    SELECT 1 FROM uncounted_work u
+    WHERE (u.host, u.session_id) = (${alias}.host, ${alias}.session_id)
+      AND u.cause = 'recovery_unavailable'
+      AND EXISTS (SELECT 1 FROM generation WHERE uncounted_work_generation_id IS id)
+  )`;
+}
+
 /** Scalar lookups keep SQLite from materializing this query on the right of a LEFT JOIN. */
 export const verifiedWorkCoverage = `verified_work_coverage AS (
   SELECT c.host, c.session_id, c.complete_through,
     (SELECT h.from_at ${retainedBounds}) AS retained_from,
     (SELECT h.to_at ${retainedBounds}) AS retained_to,
-    EXISTS (
-      SELECT 1 FROM uncounted_work u
-      WHERE (u.host, u.session_id) = (c.host, c.session_id) AND u.cause = 'recovery_unavailable'
-        AND EXISTS (SELECT 1 FROM generation WHERE uncounted_work_generation_id IS id)
-    ) AS recovery_unavailable
+    ${workRecoveryUnavailable("c")} AS recovery_unavailable
   FROM session_work_coverage c
-  WHERE EXISTS (SELECT 1 FROM generation WHERE work_sums_generation_id = id)
+  WHERE ${workSumsCurrentSql}
 )`;
 
 export const transcriptCoverage = `transcript_coverage AS (
   SELECT host, max(complete_through) AS transcript_through
   FROM coverage WHERE source = 'transcripts' GROUP BY host
 )`;
+
+/**
+ * SQL for the confirmed cutoff of a group of hosts. A host whose last record and import
+ * are both older than the idle margin does not bound the group. If every host is idle,
+ * the cutoff is the window end. A host without a confirmed cutoff makes it unknown.
+ */
+export function workCutoffSql(spans: string, idleMs: number) {
+  return {
+    idleHosts: `idle_hosts AS MATERIALIZED (
+      SELECT h.host FROM transcript_coverage h
+      WHERE CASE WHEN h.transcript_through < $to - ${idleMs}
+        THEN (SELECT max(sp.to_at) FROM ${spans} sp WHERE sp.host = h.host) < $to - ${idleMs}
+      END
+    )`,
+    activityThrough: `CASE WHEN count(*) = count(transcript_through)
+      THEN coalesce(min(transcript_through) FILTER (WHERE i.host IS NULL), $to)
+    END`,
+  };
+}
 
 /**
  * A session whose last record is this close to its certified time may still be running. Replayed
@@ -506,25 +540,32 @@ const spanHourRows = hourRowsOf(measuredSpanPeriods);
 
 /**
  * The work of each row key in the `population` CTE that `base` defines, in [$from, $to).
- * It sums whole hours and decodes partial hours at the period edges. Use `oneSpan` only when
- * each row key and session has one span. Classified totals come first, then unclassified totals,
- * each in row key, state and classifier order.
+ * Use `oneSpan` only when each row key and session has one span. Trims narrow the first and
+ * last millisecond of the requested window. Classified totals come first, then unclassified.
  */
 export function readWork(
   db: Database,
   base: string,
   bindings: Bindings,
-  { oneSpan = false }: { oneSpan?: boolean } = {}
+  {
+    oneSpan = false,
+    fromTrimNs = 0,
+    toTrimNs = 0,
+  }: { oneSpan?: boolean; fromTrimNs?: number; toTrimNs?: number } = {}
 ): Work[] {
-  if (typeof bindings.from !== "number" || typeof bindings.to !== "number")
+  const { from, to } = bindings;
+  if (typeof from !== "number" || typeof to !== "number")
     throw new Error("A work read needs a numeric window.");
+  const unitsPerMs = fromTrimNs > 0 || toTrimNs > 0 ? 1_000_000 : 1;
   const byRow = new Map<string, Map<string, Work>>();
   const sql = base + (oneSpan ? spanHourRows : workHourRows);
   for (const row of db.query<HourRow, Bindings>(sql).all(bindings)) {
-    const whole =
-      row.hour >= Math.trunc((row.lo + workHourMs - 1) / workHourMs) * workHourMs &&
-      row.hour <= row.hi - workHourMs;
-    if (!whole && row.hour >= row.lo && row.hour <= row.hi - workHourMs) continue;
+    const lo = Math.max(row.lo, row.hour);
+    const hi = Math.min(row.hi, row.hour + workHourMs);
+    const start = (lo - row.hour) * unitsPerMs + (lo === from ? fromTrimNs : 0);
+    const end = (hi - row.hour) * unitsPerMs - (hi === to ? toTrimNs : 0);
+    if (end <= start) continue;
+    const whole = start === 0 && end === workHourMs * unitsPerMs;
     let totals = byRow.get(row.rowKey);
     if (totals === undefined) {
       totals = new Map();
@@ -538,9 +579,9 @@ export function readWork(
       totals.set(key, total);
     }
     total.ms += whole
-      ? row.ms
-      : workWithin(row.slope, row.edges, Math.min(row.hi, row.hour + workHourMs) - row.hour) -
-        workWithin(row.slope, row.edges, Math.max(row.lo, row.hour) - row.hour);
+      ? row.ms * unitsPerMs
+      : workWithin(row.slope, row.edges, end, unitsPerMs) -
+        workWithin(row.slope, row.edges, start, unitsPerMs);
   }
   const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
   const classified: Work[] = [];
@@ -551,5 +592,6 @@ export function readWork(
       .sort((a, b) => compare(a.state, b.state) || compare(a.classifier ?? "", b.classifier ?? ""));
     for (const work of works) (work.classifier === null ? unclassified : classified).push(work);
   }
-  return classified.concat(unclassified);
+  const rows = classified.concat(unclassified);
+  return unitsPerMs === 1 ? rows : rows.map((row) => ({ ...row, ms: row.ms / unitsPerMs }));
 }

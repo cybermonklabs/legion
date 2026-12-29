@@ -15,9 +15,8 @@ import type { Sources } from "../../sources/types";
 import { registerSurfaces } from "../../surface-registry";
 import { migrations as pullsMigrations } from "../pulls/schema";
 import { type Experiment, experimentSchema, toolCostCoverageSource } from "./contract";
-import { gradeMigrations } from "./grades";
-import { routes as experimentRoutes } from "./index";
-import { migrations, refresh } from "./storage";
+import { routes as experimentRoutes, migrations } from "./index";
+import { hostLoadsSql, refresh } from "./storage";
 
 const cut = {
   from: Date.parse("2026-12-27T06:00:00Z"),
@@ -61,6 +60,9 @@ function sources(population = members): Sources {
   };
 }
 
+const toolMs = (item: Experiment) =>
+  item.tools.state === "costed" ? (item.tools.classes[0]?.ms ?? null) : null;
+
 test.each(["before", "after", "core"] as const)(
   "Round 06 holds only selected hosts when the load appears at the %s check",
   async (fence) => {
@@ -95,49 +97,49 @@ test.each(["before", "after", "core"] as const)(
           });
         return;
       }
+      if (sql === hostLoadsSql) return;
       if (sql.startsWith("/* experiment:tools */")) {
         toolReads += 1;
-        for (const { host, sessionId } of members)
-          if (hosts.includes(host))
-            yield decode({
-              host,
-              sessionId,
-              hour: cut.from,
-              class: "git",
-              ms:
-                phase === "baseline"
-                  ? host === "host-a"
-                    ? 1500
-                    : 3500
-                  : host === "host-a"
-                    ? 2500
-                    : 4500,
-              calls: 1,
-            });
+        for (const { host, sessionId } of members) {
+          if (!hosts.includes(host)) continue;
+          const ms =
+            phase === "baseline"
+              ? host === "host-a"
+                ? 1500
+                : 3500
+              : host === "host-a"
+                ? 2500
+                : 4500;
+          yield decode({
+            host,
+            sessionId,
+            hour: cut.from,
+            class: "git",
+            ms,
+            calls: 1,
+            slices: [[0, ms, 1]],
+          });
+        }
         return;
       }
       if (sql.startsWith("/* experiment:cost */")) {
-        for (const { host, sessionId } of members)
-          if (hosts.includes(host))
-            yield decode({
-              host,
-              sessionId,
-              hour: cut.from,
-              usd:
-                phase === "baseline"
-                  ? host === "host-a"
-                    ? 2.75
-                    : 4.5
-                  : host === "host-a"
-                    ? 3.75
-                    : 5.5,
-              unpriced: 0,
-            });
+        for (const { host, sessionId } of members) {
+          if (!hosts.includes(host)) continue;
+          const usd =
+            phase === "baseline"
+              ? host === "host-a"
+                ? 2.75
+                : 4.5
+              : host === "host-a"
+                ? 3.75
+                : 5.5;
+          yield decode({ host, sessionId, hour: cut.from, usd, unpriced: 0, points: [[0, usd]] });
+        }
         return;
       }
       throw new Error(`Unexpected Experiment read: ${sql.slice(0, 60)}`);
     };
-    const model = openModel(":memory:", [...migrations, ...gradeMigrations, ...pullsMigrations]);
+    const model = openModel(":memory:", [...migrations, ...pullsMigrations]);
     const handle = createHandler(experimentRoutes({ model, store, sources: sources() }));
     const api = Bun.serve({
       hostname: "127.0.0.1",
@@ -162,7 +164,7 @@ test.each(["before", "after", "core"] as const)(
       Promise.all([read("trial-a"), read("trial-b"), read("trial-a", "trial-b")]);
     const values = (rows: Experiment[]) =>
       rows.map((row) => ({
-        ms: row.tools?.classes[0]?.ms ?? null,
+        ms: toolMs(row),
         usd: row.cost?.usd ?? null,
       }));
     const steps = refresh(store, { openLoadWait: null });
@@ -213,7 +215,7 @@ test.each(["before", "after", "core"] as const)(
         { ms: null, usd: null },
         { ms: null, usd: null },
       ]);
-      expect(held[0]?.tools?.through).toBe(before[0]?.tools?.through);
+      expect(held[0]?.tools).toEqual(before[0]?.tools);
       expect(
         held[0]?.receipt.coverage.find(({ source }) => source === toolCostCoverageSource)
       ).toBeUndefined();
@@ -221,7 +223,7 @@ test.each(["before", "after", "core"] as const)(
         held[1]?.receipt.coverage.find(({ source }) => source === toolCostCoverageSource)
       ).toMatchObject({
         state: "unknown",
-        through: before[1]?.tools?.through,
+        through: "2026-12-27T07:00:00.000Z",
         detail: expect.any(String),
       });
       expect(surfacePreparation(model.db, "experiment")?.completeFrom).toBe(
@@ -302,7 +304,7 @@ test.each([false, true])(
           });
         return;
       }
-      if (sql.startsWith("/* experiment:changes */")) return;
+      if (sql === hostLoadsSql || sql.startsWith("/* experiment:changes */")) return;
       const tools = sql.startsWith("/* experiment:tools */");
       if (!tools && !sql.startsWith("/* experiment:cost */"))
         throw new Error(`Unexpected read: ${sql.slice(0, 60)}`);
@@ -311,17 +313,12 @@ test.each([false, true])(
         if (!hosts.includes(host)) continue;
         for (const hour of [cut.from, historyHour]) {
           if (hour < Number(params.from) || hour >= Number(params.to)) continue;
+          const ms = host === "host-a" ? 1500 : 3500;
+          const usd = host === "host-a" ? 2.75 : 4.5;
           yield decode(
             tools
-              ? {
-                  host,
-                  sessionId,
-                  hour,
-                  class: "git",
-                  ms: host === "host-a" ? 1500 : 3500,
-                  calls: 1,
-                }
-              : { host, sessionId, hour, usd: host === "host-a" ? 2.75 : 4.5, unpriced: 0 }
+              ? { host, sessionId, hour, class: "git", ms, calls: 1, slices: [[0, ms, 1]] }
+              : { host, sessionId, hour, usd, unpriced: 0, points: [[0, usd]] }
           );
         }
       }
@@ -329,7 +326,7 @@ test.each([false, true])(
     const model = registerSurfaces(
       [
         {
-          migrations: [...migrations, ...gradeMigrations, ...pullsMigrations],
+          migrations: [...migrations, ...pullsMigrations],
           refresh: (reader) => refresh(reader, { openLoadWait: null }),
           routes: () => [],
         },
@@ -356,7 +353,7 @@ test.each([false, true])(
       const signal = new AbortController().signal;
       await model.refresh(historySources, failedCut, signal);
       const before = await read();
-      expect(before.tools?.classes[0]?.ms).toBe(5000);
+      expect(toolMs(before)).toBe(5000);
       expect(before.cost?.usd).toBe(7.25);
       const preparation = surfacePreparation(model.db, "experiment");
       expect(preparation?.completeFrom).toBe(Date.parse("2026-12-26T00:00:00Z"));
@@ -377,12 +374,20 @@ test.each([false, true])(
         answer.receipt.coverage.filter(({ source }) => source === toolCostCoverageSource);
       expect(details(after)).toEqual([]);
       if (held?.completeFrom == null) throw new Error("The refused history became complete.");
-      expect(details(await read(held.completeFrom, "trial-b"))).toEqual([]);
+      const covered = await read(held.completeFrom, "trial-b");
+      expect(details(covered)).toEqual([]);
+      expect(toolMs(covered)).toBe(afterProgress ? 7000 : 3500);
+      expect(covered.cost?.usd).toBe(afterProgress ? 9 : 4.5);
       expect(details(await read(failedCut.from, "trial-a"))).toEqual([]);
       const wide = await read(failedCut.from, "trial-b");
       expect(details(wide)).toMatchObject([{ state: "partial", detail: expect.any(String) }]);
-      expect(wide.tools?.classes[0]?.ms).toBe(afterProgress ? 7000 : 3500);
-      expect(wide.cost?.usd).toBe(afterProgress ? 9 : 4.5);
+      expect(wide.tools).toEqual({
+        state: "partial",
+        from: new Date(held.completeFrom).toISOString(),
+        through: "2026-12-27T07:00:00.000Z",
+        reason: expect.any(String),
+      });
+      expect(wide.cost).toBeNull();
       historyOpened = false;
       await model.refresh(
         historySources,
@@ -394,7 +399,7 @@ test.each([false, true])(
       await model.fillHistory(Date.now() + 5000, signal);
       const recovered = await read(failedCut.from, "trial-b");
       expect(details(recovered)).toEqual([]);
-      expect(recovered.tools?.classes[0]?.ms).toBe(7000);
+      expect(toolMs(recovered)).toBe(7000);
       expect(recovered.cost?.usd).toBe(9);
       expect(surfacePreparation(model.db, "experiment")?.completeFrom).toBeNull();
     } finally {

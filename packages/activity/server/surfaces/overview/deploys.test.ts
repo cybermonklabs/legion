@@ -7,7 +7,10 @@ import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
-import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import {
+  versionControlEnvironment,
+  versionControlIdentity,
+} from "@legion/test-fixtures/version-control-environment";
 import { migrate } from "../../model";
 import type { Params, StoreReader } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
@@ -97,12 +100,13 @@ async function importHistory(
   const addFile = (path: string, text: string) => {
     commands.push(`M 100644 inline ${path}\ndata ${Buffer.byteLength(text)}\n${text}`);
   };
+  const { JJ_USER: name, JJ_EMAIL: email } = versionControlIdentity;
   for (const [index, [, message, paths]] of history.entries()) {
     const mark = index + 1;
     commands.push(
       "commit refs/heads/main",
       `mark :${mark}`,
-      `committer Legion Test <legion-test@example.invalid> ${mark} +0000`,
+      `committer ${name} <${email}> ${mark} +0000`,
       `data ${Buffer.byteLength(message)}\n${message}`
     );
     if (index > 0) commands.push(`from :${index}`);
@@ -117,10 +121,13 @@ async function importHistory(
   );
   if (imported.code !== 0) throw new Error(`git fast-import: ${imported.stderr}`);
   const hashes = imported.stdout.trim().split("\n");
+  if (hashes.length !== history.length)
+    throw new Error("git fast-import did not return an ID for each commit");
   return Object.fromEntries(
     history.map(([name], index) => {
       const hash = hashes[index];
-      if (!hash) throw new Error(`git fast-import did not return the ${name} commit`);
+      if (hash === undefined || !/^[0-9a-f]{40}$/.test(hash))
+        throw new Error(`git fast-import returned an invalid ID for ${name}`);
       return [name, hash] as const;
     })
   );

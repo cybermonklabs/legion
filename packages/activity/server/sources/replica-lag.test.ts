@@ -4,7 +4,7 @@ import { withSelection } from "../selection";
 import { cutHostsSql } from "./cut-guard";
 import { createSources } from "./index";
 import { queries } from "./queries";
-import { proveReplica, ReplicaCutError, withReplicaScope } from "./replica";
+import { ReplicaCutError, withReplicaScope } from "./replica";
 import { createReader } from "./store";
 import { replicaStatusRows, storeAnswer } from "./store.fixture";
 import type { Sources } from "./types";
@@ -299,7 +299,9 @@ for (const state of lagStates) {
       }
       phase = "recovered";
       if ("lostPart" in state) {
-        const prove = withReplicaScope(() => proveReplica(read, signal));
+        const probe = read.proveReplica;
+        if (!probe) throw new Error("The store reader has no replica probe.");
+        const prove = withReplicaScope(() => probe(signal));
         const refusal = await prove().catch((cause: unknown) => cause);
         expect(refusal).toBeInstanceOf(ReplicaCutError);
         expect(refusal).toMatchObject({
