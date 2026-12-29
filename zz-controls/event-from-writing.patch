@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/outbox/role_tries.go
++++ b/packages/envoy/internal/dispatch/outbox/role_tries.go
+@@ -94,7 +94,7 @@
+ 
+-const roleTriedForSQL = `(select jsonb_object_agg(r.addressee, extract(epoch from now() - r.first_tried_at))
++const roleTriedForSQL = `(select jsonb_object_agg(r.addressee, extract(epoch from now() - e.created_at))
+ 	        from event_recipients r
+ 	        where r.event_id = e.id and r.addressee_kind = '` + model.RecipientKindRole + `' and r.first_tried_at is not null)`
+ 
+ const roleRowSQL = `(values (true)) one
+ 			left join event_recipients r on r.event_id = $1 and r.addressee_kind = '` + model.RecipientKindRole + `'

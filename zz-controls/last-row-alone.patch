@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/outbox/role_expiry.go
++++ b/packages/envoy/internal/dispatch/outbox/role_expiry.go
+@@ -143,7 +143,7 @@
+ 	var reason string
+ 	var firstTried pgtype.Timestamptz
+ 	if err := tx.QueryRow(ctx, `
+-		select coalesce(bool_or(outcome = $3 and keep_attempt <> $4), false), coalesce(bool_or(last_try_reason = $5), false),
++		select coalesce(bool_or(outcome = $3 and keep_attempt <> $4), false), coalesce(bool_or(last_try_reason = $5 and keep_attempt = $4), false),
+ 		       coalesce(max(last_try_reason) filter (where keep_attempt = $4), ''),
+ 		       (array_agg(case when not first_try_unknown then coalesce(first_tried_at, kept_at) end order by keep_attempt))[1]
+ 		from outbox_role_copy_expiries where event_id = $1 and role = $2
