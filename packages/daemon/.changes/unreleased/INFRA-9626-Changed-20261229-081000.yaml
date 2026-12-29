@@ -2,7 +2,7 @@ kind: Changed
 body: |-
   The daemon no longer asks NATS for the info of the stream `ENVOY_NOTIFICATIONS`, so it starts, restarts and reconciles where its user may not read it. It reads the Dispatch roster at each start and at once at each NATS connect, and that read repairs what a message lost from the stream would have changed. It no longer looks for lost messages while it stays connected.
 
-  With `scoped_nats_intake` off, the daemon now asks the stream about its Dispatch consumer through a short-lived probe consumer, as it does with the setting on, and no longer reads stored messages for it. While a probe gets no answer, the hold poller keeps the held roots, where it released them on the consumer's own count before. A recovery that reads the Dispatch listing is tried again while its probe gets no answer, where it waited for the last message of the whole stream before.
+  With `scoped_nats_intake` off, a recovery that reads the Dispatch listing is tried again while NATS does not confirm the last Dispatch event on the daemon's own subjects. Before, it waited for the last message of the whole stream.
 
   With `scoped_nats_intake` on, a start moves the open failures of Dispatch project events to the consumer that now takes those events. It moves those of an earlier stream too, and it no longer deletes one whose message that consumer already has a record of: that one stays under its old consumer and can be replayed after the daemon gives it up.
 
@@ -13,9 +13,6 @@ body: |-
   - `intake: could not compare the Dispatch consumer with the stream`
   - `intake: the Dispatch consumer position is beyond the stream`
   - `intake: the last stored message for the Dispatch consumer could not be read`
-  - `intake: the scoped Dispatch probe did not confirm idle`
-
-  `intake: the Dispatch consumer's next stored message could not be read` now always says that the consumer reads as not idle.
 time: 2026-12-29T08:10:00Z
 custom:
   Issue: INFRA-9626
