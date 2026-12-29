@@ -123,6 +123,8 @@ func (d Drop) summary() string {
 	switch {
 	case d.Reason == KeyConflict:
 		return "its key is already in use for another role"
+	case d.Reason == TooLarge && d.Forwarded:
+		return "it is too large for the message bus, and an earlier forward attempt may have reached a holder"
 	case d.Reason == TooLarge:
 		return "it is too large for the message bus"
 	case d.Reason == DeliveryMode && d.Unreadable:
