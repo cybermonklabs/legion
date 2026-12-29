@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -138,27 +139,85 @@ func (h *agentHost) start(cmd agentrun.Command) (*roleProcess, *os.File, *os.Fil
 	return process, write, read, nil
 }
 
-// Start starts the agent program and gives the runner its input and its output.
+// Start starts the agent program and gives the runner its input and its output. It starts it as a
+// generation of the role starts, under the manager's own lock: a stop that came first ends it here,
+// the launcher's own reaper cannot take it before the manager names it, and in a microVM the
+// launcher holds the role's user namespace, which is the only handle by which it reaches every
+// process of the role afterwards. The run is the launcher's child as soon as this returns.
 func (h *agentHost) Start(ctx context.Context, cmd agentrun.Command) (agentrun.Process, error) {
 	process, write, read, err := h.start(cmd)
 	if err != nil {
 		return nil, err
 	}
-	if err := process.start(); err != nil {
+	closePipes := func() {
 		_, _ = write.Close(), read.Close()
+		for _, held := range []any{process.cmd.Stdin, process.cmd.Stdout} {
+			if file, ok := held.(*os.File); ok {
+				_ = file.Close()
+			}
+		}
+	}
+	running := &agentProcess{m: h.m, cmd: process, active: h.active, in: write, out: read, ended: make(chan struct{})}
+	h.m.mu.Lock()
+	if err := h.refusalLocked(ctx); err != nil {
+		h.m.mu.Unlock()
+		closePipes()
+		if process.status != nil {
+			_ = process.status.Close()
+			_ = process.write.Close()
+		}
+		return nil, err
+	}
+	if err := process.start(); err != nil {
+		h.m.mu.Unlock()
+		closePipes()
 		return nil, fmt.Errorf("start the agent program: %w", err)
 	}
+	h.active.pid, h.active.process, h.active.cmd = process.cmd.Process.Pid, process.cmd.Process, process.cmd
+	h.active.status, h.active.output, h.active.waited = process.status, process.output, running.Wait
+	if h.m.namespaced && h.m.cfg.MicroVM {
+		user, err := holdRoleNamespace(h.active.pid)
+		if err != nil {
+			h.active.unheld = true
+			_ = h.active.process.Signal(syscall.SIGSTOP)
+			swept := h.active.sweep()
+			if swept == nil {
+				h.active.release()
+				_ = running.Wait()
+				_ = process.status.Close()
+				flushRoleOutput(process.output)
+			}
+			h.m.mu.Unlock()
+			for _, held := range []any{process.cmd.Stdin, process.cmd.Stdout} {
+				if file, ok := held.(*os.File); ok {
+					_ = file.Close()
+				}
+			}
+			_, _ = write.Close(), read.Close()
+			return nil, errors.Join(fmt.Errorf("hold role-init's user namespace, which the launcher ends the role's processes by: %w", err), swept)
+		}
+		h.active.user = user
+	}
+	h.m.child = h.active
+	h.m.mu.Unlock()
 	for _, held := range []any{process.cmd.Stdin, process.cmd.Stdout} {
 		if file, ok := held.(*os.File); ok {
 			_ = file.Close()
 		}
 	}
-	running := &agentProcess{m: h.m, cmd: process, active: h.active, in: write, out: read, ended: make(chan struct{})}
-	h.m.mu.Lock()
-	h.active.pid, h.active.process, h.active.cmd = process.cmd.Process.Pid, process.cmd.Process, process.cmd
-	h.active.status, h.active.output, h.active.waited = process.status, process.output, running.Wait
-	h.m.mu.Unlock()
+	close(h.active.agentSpawned)
 	return running, nil
+}
+
+// refusalLocked says why this run may not start now. The manager's lock is held.
+func (h *agentHost) refusalLocked(ctx context.Context) error {
+	switch {
+	case ctx.Err() != nil:
+		return errors.New("the launcher's container is stopping; no agent program starts")
+	case h.generation <= h.m.lastStop:
+		return fmt.Errorf("generation %d was stopped", h.generation)
+	}
+	return nil
 }
 
 // Run runs a command of the role to its end, beside the agent program and in a role-init of its own,
@@ -352,6 +411,7 @@ func (d *agentDaemon) Changed(state agentrun.State) {
 	} else {
 		d.active.agentRun = &shimwire.LauncherAgent{Session: state.Conversation, Conversation: state.Conversation, Turn: state.Turn}
 	}
+	d.active.keeper.follow(state.Conversation)
 	first := !d.active.agentOpened
 	d.active.agentOpened = true
 	d.m.mu.Unlock()
@@ -455,6 +515,10 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 		roleDir = generationDir(filepath.Join(m.cfg.fixedRoot(), RolePrivateDir), command.Generation)
 	}
 	roleSocket := filepath.Join(roleDir, agentSocketFile)
+	roleText, err := launcherPath("the text of the role", order.RoleTextFile, roleDir, dir)
+	if err != nil {
+		return agentrun.Settings{}, claudecode.Settings{}, err
+	}
 	for _, path := range []string{socket, roleSocket} {
 		if len(path) > 107 {
 			return agentrun.Settings{}, claudecode.Settings{}, fmt.Errorf("the agent's socket %s is longer than the 107 bytes a socket may have", path)
@@ -472,6 +536,7 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 		Socket:         socket,
 		Journal:        filepath.Join(state, agentJournalDir),
 		Saved:          filepath.Join(state, agentSavedDir),
+		Log:            m.agentLog(),
 	}
 	for _, each := range []string{settings.Journal, settings.Saved} {
 		if err := os.MkdirAll(each, 0o700); err != nil {
@@ -494,7 +559,7 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 		ConfigDir:   filepath.Join(state, agentConfigDir),
 		Temporary:   roleDir,
 		Socket:      roleSocket,
-		RoleText:    order.RoleTextFile,
+		RoleText:    roleText,
 		Model:       order.Model,
 		Plugins:     order.PluginDirs,
 		ToolServers: servers,
@@ -502,13 +567,40 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 	return settings, claude, nil
 }
 
+// agentLog is the logger of the runner of a run. It writes the role's log, which is the launcher's
+// own error output, and leaves out what the runner says at the debug level, because a line of the
+// agent's work belongs to nobody but the agent.
+func (m *manager) agentLog() *slog.Logger {
+	out := m.stderr
+	if out == nil {
+		out = io.Discard
+	}
+	return slog.New(slog.NewTextHandler(out, &slog.HandlerOptions{Level: slog.LevelInfo}))
+}
+
+// launcherPath gives the launcher's own view of a path that the order names as the role sees it.
+// The daemon writes the files of a start into the role's own private directory of the generation,
+// which the role sees at the fixed root and the launcher in the role's slot. A path that is not in
+// that directory, such as the one of another role, is refused by name: the launcher reads the files
+// of this role and of no other.
+func launcherPath(what, path, roleDir, dir string) (string, error) {
+	if path == "" || roleDir == dir {
+		return path, nil
+	}
+	rest, inside := strings.CutPrefix(path, roleDir+string(filepath.Separator))
+	if !inside || rest == "" {
+		return "", fmt.Errorf("%s, %s, is not in %s, which is where this role sees the files of its own start", what, path, roleDir)
+	}
+	return filepath.Join(dir, rest), nil
+}
+
 // agentFilesOfTheImage reads that each file of a run is in this pod's image before the run begins:
-// the program of the agent and every absolute path of its command, the skill installer, and Claude
-// Code itself. A file that is not there names itself, and nothing of the agent's task is touched.
-func agentFilesOfTheImage(order shimwire.LauncherAgentOrder, argv []string) error {
+// every absolute path that is a word of the program's command, and the skill installer. A relative
+// name is for the role's PATH, and Claude Code is not read, because the start script installs it.
+// The launcher knows no name of its image, so the error names the file, the sandbox and the pod.
+func (m *manager) agentFilesOfTheImage(order shimwire.LauncherAgentOrder, argv []string) error {
 	named := []struct{ what, path string }{
 		{"the skill installer of the role", order.SkillInstaller},
-		{"the agent program", order.Executable},
 	}
 	for _, each := range argv {
 		if filepath.IsAbs(each) {
@@ -520,7 +612,8 @@ func agentFilesOfTheImage(order shimwire.LauncherAgentOrder, argv []string) erro
 			continue
 		}
 		if _, err := os.Stat(each.path); err != nil {
-			return fmt.Errorf("%s is not in this pod's image at %s: %w", each.what, each.path, err)
+			return fmt.Errorf("%s is not at %s in the image of this pod, which runs sandbox %s as pod %s: %w",
+				each.what, each.path, m.cfg.Sandbox, m.cfg.PodUID, err)
 		}
 	}
 	return nil
@@ -528,12 +621,9 @@ func agentFilesOfTheImage(order shimwire.LauncherAgentOrder, argv []string) erro
 
 // startAgentRun starts a run of the new way. The runner starts the program through the host, so the
 // child of the generation is the program's process.
-func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherStart, env []string, dir string, active *child) error {
+func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherStart, env []string, dir string, active *child, mark startMark) error {
 	if command.Agent.Program != shimwire.AgentProgramClaudeCode {
 		return fmt.Errorf("this launcher runs no agent program %q; it runs %q", command.Agent.Program, agentPrograms)
-	}
-	if err := agentFilesOfTheImage(*command.Agent, command.Argv); err != nil {
-		return err
 	}
 	settings, claude, err := m.agentSettings(command, env, dir)
 	if err != nil {
@@ -547,6 +637,13 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	m.mu.Lock()
 	active.endRun = endRun
 	m.mu.Unlock()
+	go func() {
+		select {
+		case <-mark.stopped:
+			endRun()
+		case <-active.runEnded:
+		}
+	}()
 	host := &agentHost{m: m, generation: command.Generation, active: active}
 	daemon := &agentDaemon{m: m, generation: command.Generation, active: active}
 	started := make(chan error, 1)
@@ -563,12 +660,16 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	}()
 	select {
 	case err := <-started:
-		// The runner returned before the program ran: no agent started.
+		select {
+		case <-active.agentSpawned:
+			return nil
+		default:
+		}
 		if err == nil {
 			err = errors.New("the runner returned before the agent started")
 		}
 		return err
-	case <-active.agentStarted:
+	case <-active.agentSpawned:
 		return nil
 	}
 }

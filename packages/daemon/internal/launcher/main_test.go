@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -22,7 +23,7 @@ var helperChildVariables = []string{
 	roleInitEnv, roleProbeEnv, peerPlanEnv, peerStandInEnv, shardHelperEnv,
 }
 
-var mainHelpers = map[string]func(){mainHelperProbeEnv: mainHelperProbe}
+var mainHelpers = map[string]func(){mainHelperProbeEnv: mainHelperProbe, agentProgramEnv: agentruntest.Main}
 
 const (
 	mainHelperProbeEnv  = "LEGION_LAUNCHER_TEST_MAIN_HELPER_PROBE"

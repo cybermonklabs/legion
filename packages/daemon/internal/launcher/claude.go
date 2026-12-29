@@ -10,8 +10,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -129,6 +131,10 @@ type claudeKeeper struct {
 	done                  chan struct{}
 	saved                 func()
 	clock                 clock.Clock
+	earlier               []*keptFile
+	mu                    sync.Mutex
+	named                 string
+	opened                []string
 }
 
 type rowWrite func(ctx context.Context, conn *ompsessions.Conn, path string, saved int64, content []byte, mtime time.Time) error
@@ -157,6 +163,47 @@ type keptState struct {
 	mtime    time.Time
 }
 
+func agentKeeper(command shimwire.LauncherStart, env []string, clientURL string, log io.Writer) (*claudeKeeper, error) {
+	order := command.Agent
+	if order == nil {
+		return newClaudeKeeper(env, command.ResumeFile, clientURL, log)
+	}
+	k, err := newClaudeKeeper(mergeEnv(env, []string{
+		claudelaunch.SessionVariable + "=" + cmp.Or(order.Conversation, claudelaunch.NewSessionID()),
+		"CLAUDE_CONFIG_DIR=" + filepath.Join(shimwire.EnvValue(env, "XDG_STATE_HOME"), agentConfigDir),
+	}), "", clientURL, log)
+	if k == nil || order.Conversation == "" {
+		return k, err
+	}
+	directory := order.Directory
+	if resolved, err := filepath.EvalSymlinks(directory); err == nil {
+		directory = resolved
+	}
+	k.transcript.path = filepath.Join(k.configDir, "projects", projectOf(directory), k.session+".jsonl")
+	return k, nil
+}
+
+func projectOf(directory string) string {
+	return regexp.MustCompile("[^a-zA-Z0-9]").ReplaceAllString(directory, "-")
+}
+
+func (k *claudeKeeper) keep(session string) {
+	k.session = session
+	k.transcript = &keptFile{lines: true, marker: true, keptState: keptState{saved: ompsessions.Absent}}
+	k.record = &keptFile{path: filepath.Join(k.configDir, "legion-phase-stall-"+session+".json"), keptState: keptState{saved: ompsessions.Absent}}
+}
+
+func (k *claudeKeeper) follow(conversation string) {
+	if k == nil || conversation == "" {
+		return
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if conversation != k.named {
+		k.named, k.opened = conversation, append(k.opened, conversation)
+	}
+}
+
 func newClaudeKeeper(env []string, resume, clientURL string, log io.Writer) (*claudeKeeper, error) {
 	session := shimwire.EnvValue(env, claudelaunch.SessionVariable)
 	if session == "" || shimwire.EnvValue(env, ompsessions.StorageVariable) != ompsessions.SQLStorage {
@@ -177,11 +224,10 @@ func newClaudeKeeper(env []string, resume, clientURL string, log io.Writer) (*cl
 	if err != nil {
 		return nil, refuse("%v", err)
 	}
-	k := &claudeKeeper{log: log, sessions: sessions, configDir: configDir, session: session,
+	k := &claudeKeeper{log: log, sessions: sessions, configDir: configDir, named: session,
 		tablesOff: !ompsessions.CreatesTables(shimwire.EnvValue(env, ompsessions.CreateTableVariable)),
-		appendRow: ompsessions.Append, replaceRow: ompsessions.Replace, quit: make(chan struct{}), done: make(chan struct{}),
-		transcript: &keptFile{lines: true, marker: resume == "", keptState: keptState{saved: ompsessions.Absent}},
-		record:     &keptFile{path: filepath.Join(configDir, "legion-phase-stall-"+session+".json"), keptState: keptState{saved: ompsessions.Absent}}}
+		appendRow: ompsessions.Append, replaceRow: ompsessions.Replace, quit: make(chan struct{}), done: make(chan struct{})}
+	k.keep(session)
 	if resume != "" {
 		id, err := claudelaunch.ResumeSession(configDir, resume)
 		if err != nil {
@@ -190,7 +236,7 @@ func newClaudeKeeper(env []string, resume, clientURL string, log io.Writer) (*cl
 		if id != session {
 			return nil, refuse("the resumed transcript %s is session %s's", resume, id)
 		}
-		k.transcript.path = filepath.Clean(resume)
+		k.transcript.path, k.transcript.marker = filepath.Clean(resume), false
 	}
 	k.ctx, k.interrupt = context.WithCancel(context.Background())
 	return k, nil
@@ -208,6 +254,7 @@ func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) erro
 		closeSessions(conn)
 		return nil
 	}
+	ordered := k.transcript.marker && k.transcript.path != ""
 	ctx, cancel := context.WithTimeout(parent, k.sessions.lookup.bound())
 	defer cancel()
 	if conn != nil && k.ensureTables(ctx, conn) != nil {
@@ -217,7 +264,10 @@ func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) erro
 	if conn == nil {
 		var err error
 		if conn, err = k.sessions.dial(ctx, k.ensureTables); err != nil {
-			return fmt.Errorf("keep Claude Code session %s: %v", k.session, err)
+			if ordered {
+				err = fmt.Errorf("%w: %v", shimwire.SessionStoreUnreachable, err)
+			}
+			return fmt.Errorf("keep Claude Code session %s: %w", k.session, err)
 		}
 	}
 	k.conn = conn
@@ -228,6 +278,10 @@ func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) erro
 		if err := k.restore(ctx, f); err != nil {
 			return fmt.Errorf("keep Claude Code session %s: restore %s: %v", k.session, f.path, err)
 		}
+	}
+	if ordered && k.transcript.saved == ompsessions.Absent {
+		k.logf("the database holds no copy of %s", k.transcript.path)
+		return nil
 	}
 	return writeMarker(k.transcript.path)
 }
@@ -334,7 +388,22 @@ func (k *claudeKeeper) close() {
 }
 
 func (k *claudeKeeper) save(ctx context.Context) {
-	for _, f := range [...]*keptFile{k.transcript, k.record} {
+	k.mu.Lock()
+	opened := k.opened
+	k.opened = nil
+	k.mu.Unlock()
+	for _, session := range opened {
+		if !claudelaunch.IsSessionID(session) {
+			k.logf("does not keep the conversation %q, which is no session id", session)
+			continue
+		}
+		if k.transcript.path = cmp.Or(k.transcript.path, k.find()); k.transcript.path != "" {
+			k.earlier = append(k.earlier, k.transcript)
+		}
+		k.earlier = append(k.earlier, k.record)
+		k.keep(session)
+	}
+	for _, f := range slices.Concat(k.earlier, []*keptFile{k.transcript, k.record}) {
 		if f.stopped {
 			continue
 		}
