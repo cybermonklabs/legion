@@ -691,6 +691,7 @@ Its bounded startup check still refuses a confirmed missing notification stream 
 Provision the streams first with the held operator's [`envoy-infra streams update`](writer-hold.md#envoy-infra-streams), then start the clients in operator-made mode.
 Set the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE=true` only after every program beside the auth service runs in that mode.
 The auth service then removes stream create, update, delete and restore permissions from non-operator clients.
+The two audit drills, `audit-drill` and `audit-drill-control`, keep the delete of `audit/drill`, a stream that cannot exist.
 Unset or `false` renders no `ENVOY_STREAMS_OPERATOR_MADE` variable.
 The deployment sets the input together with the hub's callout.
 

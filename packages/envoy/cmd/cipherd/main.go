@@ -600,7 +600,8 @@ func main() {
 			"clickhouse", cfg.NATS.ClickHouseIssuer != "", "legion_projects", cfg.NATS.Protected.Projects(),
 			"listener_machine_ids", cfg.NATS.Protected.ListenerMachineIDs())
 		// The narrowing, only with its switch on (BROKER_NATS_STREAMS_OPERATOR_MADE): every client
-		// but the operator is answered without a stream create, update, delete or restore. With the
+		// but the operator is answered without a stream create, update, delete or restore, except that
+		// the two audit drills keep the delete of audit/drill, a stream that cannot exist. With the
 		// switch off each is answered its kind's grant whole.
 		deps := natscallout.Deps{
 			Introspect: natsIntrospect(provider), ServiceToken: natsTokens.Verify,

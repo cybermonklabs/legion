@@ -4,8 +4,9 @@ body: |-
   service once its broker's new `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true` (default `false`;
   `true`, `false` or unset, and any other value refuses the start). The service then answers every
   session and every service but the operator without a stream create, update, delete or restore
-  (`natsgrant.ForCallout`), and, once a hub's `streamsOperatorMade` input is true,
-  `core.Authorization` renders every static user beside its callout the same way. A
+  (`natsgrant.ForCallout`), except that the two audit drills, `audit-drill` and
+  `audit-drill-control`, keep the delete of `audit/drill`, a stream that cannot exist. Once a hub's
+  `streamsOperatorMade` input is true, `core.Authorization` renders every static user beside its callout the same way. A
   wider entry such as `$JS.API.>` stays, with a `deny` of each of those calls. Every program of the
   hub, its session listener among them, then starts with `ENVOY_STREAMS_OPERATOR_MADE=1`, and
   `envoy-infra streams update` makes each missing store but a copied bucket, whichever step a

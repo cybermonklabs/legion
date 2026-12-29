@@ -1235,13 +1235,18 @@ func TestOnlyTheOperatorCreatesOrChangesAStream(t *testing.T) {
 	}
 	require.Equal(t, 3, operator, "the table holds no row for each of the operator's three phases")
 	slices.Sort(offenders)
-	require.Empty(t, offenders, "the auth service's answer may make, change or remove a stream")
+	require.Equal(t, []string{
+		"AuditDrill(): $JS.API.STREAM.DELETE.audit/drill",
+		"AuditDrillControl(): $JS.API.STREAM.DELETE.audit/drill",
+	}, offenders, "the auth service's answers that hold a stream create, update, delete or restore")
 }
 
 func TestForCalloutKeepsEveryOtherCall(t *testing.T) {
 	for name, grant := range grantTable(t) {
 		answered := natsgrant.ForCallout(grant)
-		removed := streamConfigurationEntries(grant.Publish)
+		removed := slices.DeleteFunc(streamConfigurationEntries(grant.Publish), func(entry string) bool {
+			return entry == "$JS.API.STREAM.DELETE.audit/drill"
+		})
 		kept := slices.DeleteFunc(slices.Clone(grant.Publish), func(entry string) bool { return slices.Contains(removed, entry) })
 		require.Equal(t, kept, answered.Publish, "%s publish", name)
 		require.Equal(t, grant.Subscribe, answered.Subscribe, "%s subscribe", name)

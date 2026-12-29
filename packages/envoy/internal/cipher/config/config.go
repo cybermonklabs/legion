@@ -1205,7 +1205,8 @@ type Config struct {
 	// refusing every client but the operator until a row that verifies is written.
 	// BROKER_NATS_STREAMS_OPERATOR_MADE, true or false, default false, is whether the auth service
 	// answers every client but the operator without a stream create, update, delete or restore
-	// (natsgrant.ForCallout): false, every client is answered its kind's grant whole, stream calls
+	// (natsgrant.ForCallout), except that the two audit drills keep the delete of audit/drill, a
+	// stream that cannot exist: false, every client is answered its kind's grant whole, stream calls
 	// included, so a program that makes its own streams keeps the calls its start sends; true, only
 	// the operator makes, changes or removes a stream, for a hub whose every program beside the
 	// auth service starts with ENVOY_STREAMS_OPERATOR_MADE=1 and only reads its streams, so it is

@@ -942,6 +942,8 @@ func AuditRead() Permissions {
 // and at a restore, since it holds a path separator, so the delete always finds no stream.
 const AuditDrillStream = "audit/drill"
 
+const auditDrillDelete = jsAPI + "STREAM.DELETE." + AuditDrillStream
+
 const AuditDrillInbox = ReplyRoot + "._audit_drill"
 
 const AuditDrillControlInbox = ReplyRoot + "._audit_drill_control"
@@ -952,7 +954,7 @@ func AuditDrillControl() Permissions { return auditDrill(AuditDrillControlInbox)
 
 func auditDrill(inbox string) Permissions {
 	return Permissions{
-		Publish:   []string{jsAPI + "STREAM.DELETE." + AuditDrillStream, inbox + ".>"},
+		Publish:   []string{auditDrillDelete, inbox + ".>"},
 		Subscribe: []string{inbox + ".>"},
 	}
 }
@@ -1015,15 +1017,17 @@ var streamConfigurationCalls = []string{
 // allows, in lists of its own. An entry those calls contain (a create of one stream, or of every
 // stream) is dropped; an entry that reaches one of them and other subjects too (a wildcard such as
 // $JS.API.> or >) stays, and each call it reaches is added to the publish deny list, which
-// nats-server applies after the allow list. internal/cipher/natscallout answers every connection
-// but the operator's through it once the broker's BROKER_NATS_STREAMS_OPERATOR_MADE is true, and
-// infra/core renders every static user beside a callout through it once the hub's
-// streamsOperatorMade input is true (core.Authorization.StreamsOperatorMade), so no client but the
-// operator can make, change or remove a stream: a create or an update carries a configuration of
-// the caller's choosing, and a source or a republish in it reads every stream of the account, since
-// nats-server checks a republish destination only against the stream's own subjects. Every stream
-// is made at deploy time by the operator instead (envoy-infra streams), and a start beside the auth
-// service reads its streams and makes none (bus.StreamsOperatorMadeEnvVar).
+// nats-server applies after the allow list. One exception: the two audit drills keep the delete of
+// audit/drill, a stream that cannot exist, with no deny for it, since a deny wins over an allow.
+// internal/cipher/natscallout answers every connection but the operator's through it once the
+// broker's BROKER_NATS_STREAMS_OPERATOR_MADE is true, and infra/core renders every static user
+// beside a callout through it once the hub's streamsOperatorMade input is true
+// (core.Authorization.StreamsOperatorMade), so no client but the operator can make, change or
+// remove a stream: a create or an update carries a configuration of the caller's choosing, and a
+// source or a republish in it reads every stream of the account, since nats-server checks a
+// republish destination only against the stream's own subjects. Every stream is made at deploy time
+// by the operator instead (envoy-infra streams), and a start beside the auth service reads its
+// streams and makes none (bus.StreamsOperatorMadeEnvVar).
 //
 // A bucket's writer (KVWrite) keeps its stream info, its direct and stream gets, its key writes,
 // its watchers' consumer calls and their flow-control replies; the listener's grant keeps the
@@ -1040,6 +1044,10 @@ func ForCallout(p Permissions) Permissions {
 	}
 	deny := slices.Clone(p.PublishDeny)
 	for _, entry := range p.Publish {
+		if entry == auditDrillDelete {
+			publish = append(publish, entry)
+			continue
+		}
 		tokens := strings.Split(entry, ".")
 		if slices.ContainsFunc(streamConfigurationCallTokens, func(call []string) bool { return bus.TokensContain(call, tokens) }) {
 			continue

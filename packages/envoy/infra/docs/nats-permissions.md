@@ -1037,6 +1037,7 @@ nats-server refuses the stream name `audit/drill` at a create and at a restore, 
 A deployment lists the control's name in the reader's set of makers and leaves the other one out, so one delete opens the alert and the other does not.
 A client sends the delete as a plain request, because nats.go's `jetstream` package refuses the name before it sends the call.
 Each drill has a CONNECT user of its own, the name of its kind, so the account that runs the drills can also hold a `service` and a `capture-read` entry.
+While the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true`, the two audit drills, `audit-drill` and `audit-drill-control`, keep the delete of `audit/drill`, a stream that cannot exist: every other stream create, update, delete and restore is taken from every client but the operator (`natsgrant.ForCallout`).
 
 Each of the three kinds takes no machine id, `*` alone as its scope, and a Kubernetes service account.
 Each step of [the account layout](nats-hub.md#the-account-layout) places them in `CLIENTS`, which holds no stream, so the reader covers no step.

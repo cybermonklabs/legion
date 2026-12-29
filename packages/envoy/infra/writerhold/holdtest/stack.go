@@ -231,7 +231,8 @@ func StartWith[B any, I any](t testing.TB, deps StackDeps[B, I], opts Options) *
 	// floor of the row with its routes, as cmd/cipherd wires one process (deps.HoldView);
 	// with the hold read off it reads nothing. Its broker is one a hold runs beside, whose
 	// BROKER_NATS_STREAMS_OPERATOR_MADE is on unless opts turn it off: on, it answers every client
-	// but the operator without a stream create, update, delete or restore.
+	// but the operator without a stream create, update, delete or restore, except that the two audit
+	// drills keep the delete of audit/drill, a stream that cannot exist.
 	var hold *natscallout.HoldView
 	if !opts.NoHoldRead {
 		hold = deps.HoldView(false)

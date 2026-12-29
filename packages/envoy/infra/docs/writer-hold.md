@@ -26,6 +26,7 @@ envoy-infra hold broker-check  --broker-cluster C --broker-namespace N --broker-
 ## `envoy-infra streams`
 
 Behind the NATS auth service whose broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true`, no client but the operator may make or change a stream: the service answers every other connection without a stream create, update, delete or restore (`natsgrant.ForCallout`), and a create or an update would carry a configuration of the caller's choosing, whose source or republish reads every stream of the account.
+The two audit drills, `audit-drill` and `audit-drill-control`, keep the delete of `audit/drill`, a stream that cannot exist.
 With the setting `false`, its default, the service answers every client its kind's grant whole, as it did before the narrowing existed.
 Every stream Envoy declares is therefore made at deploy time, by the operator, and every program beside the auth service starts with `ENVOY_STREAMS_OPERATOR_MADE=1`, reads its streams and makes none.
 While that setting is `false`, a program that finds a store missing names it and the step that makes it: the topology Job, or a restart of the hub's session listener.
@@ -121,7 +122,7 @@ Its settings, as `update` and `census` take them too, are `--replicas`, `--strea
 It prints one line per failure and unknown read, then `CLEAN`, `FAIL` or `UNKNOWN`, and exits 0, 1 or 2.
 
 **The ordering this needs.** No hub sets `streamsOperatorMade` beside its callout before its static listener and Dispatch users start with `ENVOY_STREAMS_OPERATOR_MADE=1`, their streams made by `envoy-infra streams update`, or are removed: beside a callout, once that input is true, those users are rendered without their stream creates (see [NATS authorization](nats-authorization.md)), so a start that would make a stream is refused.
-In the same way no program that makes its own streams moves to a token beside the auth service before it starts with `ENVOY_STREAMS_OPERATOR_MADE=1`, and the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is set `true` only after every program beside the auth service starts so: from then the auth service answers every client but the operator without a stream create, update, delete or restore, so a start that would make a stream is refused there too.
+In the same way no program that makes its own streams moves to a token beside the auth service before it starts with `ENVOY_STREAMS_OPERATOR_MADE=1`, and the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is set `true` only after every program beside the auth service starts so: from then the auth service answers every client but the operator without a stream create, update, delete or restore, so a start that would make a stream is refused there too; the two audit drills, `audit-drill` and `audit-drill-control`, keep the delete of `audit/drill`, a stream that cannot exist.
 With the input unset a hub beside a callout renders every static user with the rules it holds, and with the broker's setting `false` the auth service answers every client its kind's grant whole, each as before the narrowing existed, so with both off a release that carries the narrowing changes no hub's users and no decision of the auth service.
 `gcp:ClusteredNatsHub` and `gcp:Dispatch` render `ENVOY_STREAMS_OPERATOR_MADE=1` with `streamsOperatorMade`, and only `gcp:ClusteredNatsHub`'s narrows a hub's static users.
 

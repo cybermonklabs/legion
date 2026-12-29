@@ -403,8 +403,9 @@ func TestProofFrontierGuardRefusesInvalidProgrammaticScopes(t *testing.T) {
 // No answer of the auth service whose broker's BROKER_NATS_STREAMS_OPERATOR_MADE is on can make,
 // change or remove a stream: a session's and every service kind's grant holds no publish entry that
 // reaches a stream create, update, delete or restore, by nats-server's own reading of two subjects
-// (server.SubjectsCollide). A create or an update carries a configuration of the caller's
-// choosing, and a source or a republish in it reads every stream of the account.
+// (server.SubjectsCollide), except that the two audit drills keep the delete of audit/drill, a
+// stream that cannot exist. A create or an update carries a configuration of the caller's choosing,
+// and a source or a republish in it reads every stream of the account.
 func TestNoAnswerCreatesOrChangesAStream(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
