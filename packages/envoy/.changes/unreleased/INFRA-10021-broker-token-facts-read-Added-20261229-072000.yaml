@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Dispatch's server can ask the secrets broker who used a session: `POST /v1/oauth/token-facts` takes up to 4,096 session names and answers, for each, every distinct set of person, service, person a machine's token is held for, project scope and projects that its access tokens were issued for, the deleted ones included, with the time of the first such token. It also tells apart a session whose uses are all known (`recorded`), one from before the broker kept them (`before_records`, with its recorded principals) and a name the broker does not know (`unknown`). Only an account that `BROKER_API_ACCOUNTS` lists as `dispatch` may ask, by a right that opens no other route. The read needs PostgreSQL 16 or later. Migration 0076 lets the trigger that keeps a changed token's facts run only where a fact or the request's time changes, so writing a token again for its session's mail path waits for no deletion.
+time: 2026-12-29T07:20:00Z
+custom:
+  Issue: INFRA-10021

@@ -108,6 +108,7 @@ const (
 	// is its row of appOperations, beside this; no operation mints a token, changes the App or its
 	// webhook, or hands over the App's JSON Web Token.
 	githubAppOperations
+	readsTokenFacts
 )
 
 // Account is a caller of the accountAuth routes: the name BROKER_API_ACCOUNTS gives its
@@ -142,7 +143,8 @@ func (a Account) ReadsTokensBack() bool { return a.may(readsTokensBack) }
 
 // accountPowers is the broker's whole table of caller names: every name BROKER_API_ACCOUNTS may
 // give a ServiceAccount, and what that name may do. dispatch is Dispatch's server, which relays a
-// person's decisions, reads tokens back and makes the GitHub App operations it needs; listener is
+// person's decisions, reads tokens back, makes the GitHub App operations it needs and reads what
+// each session's tokens were issued for; listener is
 // the Envoy listener, which reads a token back and relays no decision; access-review is the
 // identity a quarterly access review calls as, which reads the grant log and nothing else;
 // legion-daemond is the Legion daemons' service, which makes the App operations that read the App
@@ -154,7 +156,7 @@ func (a Account) ReadsTokensBack() bool { return a.may(readsTokensBack) }
 // table does not know refuses the broker's boot.
 var accountPowers = map[string]power{
 	"access-review":  readsGrantLog,
-	"dispatch":       readsTokensBack | relaysDecisions | githubAppOperations,
+	"dispatch":       readsTokensBack | relaysDecisions | githubAppOperations | readsTokenFacts,
 	"legion-daemond": githubAppOperations,
 	"listener":       readsTokensBack,
 }
@@ -509,6 +511,19 @@ func routes() []apiRoute {
 		// the introspection bucket once before verification and runs under the existing 45-second
 		// request deadline.
 		{http.MethodPost, "/v1/oauth/introspect/batch", introspectorAuth(readsTokensBack, (*server).introspectBatch)},
+		// Read what the access tokens of up to 4,096 named sessions were issued for, the tokens
+		// whose rows are deleted included: every distinct set of person, service, person a
+		// machine's token is held for, project scope and projects, with the time of the first such
+		// token. Each name also says whether those sets are all there were: a session the broker
+		// knew before it began to keep them can lack one, and names the identities recorded for it
+		// then, and a name the broker does not know is answered as unknown, which is not an answer
+		// that nobody used it. One statement reads the rows and the kept sets, and it starts after
+		// the request has arrived; no answer is kept or shared. It is the one route readsTokenFacts
+		// reaches, which Dispatch's server alone holds. It spends the introspection bucket once
+		// before verification. It works for at most 4 seconds (wire.RelayedDeadline), less than
+		// the 5 Dispatch waits, so a store that does not answer is 503 DATABASE_UNAVAILABLE before
+		// Dispatch gives up. Mounted only when the broker runs its OAuth provider.
+		{http.MethodPost, "/v1/oauth/token-facts", bounded(wire.RelayedDeadline, accountAuth(readsTokenFacts, (*server).tokenFacts))},
 		// End one of the broker's own access tokens (RFC 7009), an exchanged pod's or workflow
 		// run's included, which nothing else can end before its own expiry: the form names the
 		// token, the client it was issued to, and optionally which kind to look for first. It

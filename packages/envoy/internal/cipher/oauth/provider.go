@@ -468,6 +468,10 @@ func (p *Provider) ReleasePodSessions(ctx context.Context, registrar string, ses
 	return p.store.ReleasePodSessions(ctx, registrar, sessions)
 }
 
+func (p *Provider) TokenFacts(ctx context.Context, sessions []string) ([]oauthwire.SessionTokenFacts, error) {
+	return p.store.TokenFacts(ctx, sessions)
+}
+
 // writeError answers err as the library's OAuth error JSON, logging a server error's cause. A
 // request the store refused to keep (oauthstore.ErrUnstorableText, however the library wrapped it:
 // a control character in a form parameter or a DPoP proof's jti, or a proof's jti and target URI

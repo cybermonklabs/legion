@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # gazelle:exclude settings_backend_count_test.go
 
@@ -26,6 +26,7 @@ go_library(
         "handlers_revoke.go",
         "handlers_secrets.go",
         "handlers_session_path.go",
+        "handlers_token_facts.go",
         "handlers_ui_grants.go",
         "handlers_ui_machinelogin.go",
         "handlers_ui_pending.go",
@@ -200,6 +201,8 @@ go_test(
         "target_test.go",
         "testmain_test.go",
         "token_answer_routes_test.go",
+        "token_facts_right_test.go",
+        "token_facts_route_test.go",
         "token_facts_test.go",
         "token_login_roster_limiter_test.go",
         "token_login_test.go",
@@ -285,6 +288,29 @@ go_test(
         "@org_golang_google_grpc//codes",
         "@org_golang_x_oauth2//:oauth2",
     ],
+)
+
+# keep
+go_test_part(
+    name = "api_token_facts_test",
+    size = "small",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestTheTokenFactsRouteAnswersEachNamedSession",
+            "TestNoCallerButDispatchReadsTokenFacts",
+            "TestTheTokenFactsRouteHoldsItsBounds",
+            "TestNoLineAndNoAuditRowNamesWhoUsedASession",
+            "TestTheTokenFactsRightIsDispatchsAloneAndOpensOneRoute",
+            "TestEveryAccountAndPageRouteHasABucketIsolationRow",
+            "TestADrainedIntrospectionBucketRefusesNoApprovalPage",
+            "TestEachRouteAnswersAOneIssuerTokenOfAnotherIssuer",
+            "TestARouteStalledPastItsBoundFailsBeforeItsCallerGivesUp",
+        ]),
+    ],
+    deadline = 60,
+    shard_count = 1,
 )
 
 # keep

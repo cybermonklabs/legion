@@ -241,6 +241,7 @@ A caller's **name** decides which of those routes its account reaches, so listin
 not one authority but a choice between them. The broker knows five names: `dispatch`, which
 reaches every route Dispatch's server calls — the approval, denial, revocation and listing
 routes, `POST /v1/oauth/revoke`, `POST /v1/oauth/introspect`, `POST /v1/oauth/introspect/batch`,
+`POST /v1/oauth/token-facts` ([who used a session](#who-used-a-session)),
 and every operation of `POST /v1/github/app-operations`; `listener`, which reaches the two
 introspection routes alone, for a resource server such as the Envoy listener that reads the
 broker's access tokens and relays nobody's decision; `access-review`, which
@@ -249,7 +250,8 @@ who asked for what and who said yes, and changes nothing in it; and `legion-daem
 daemons' service, which reaches the App operations that read the App and its installations alone
 ([GitHub App operations](/legion/broker/concepts/#github-app-operations)). One name may be
 listed for several accounts, as each project's daemon is. The grant log is no part of what any
-name but `access-review` carries. A listed caller on a route its
+name but `access-review` carries, and the token facts are no part of what any name but `dispatch`
+carries. A listed caller on a route its
 name does not carry is answered `403 ACCOUNT_LACKS_POWER`, naming the caller and the route, and an
 entry naming a caller the broker does not know refuses the start, naming that name and the names
 it knows, so a typo cannot quietly produce a caller that reaches nothing.
@@ -2240,6 +2242,35 @@ An older Dispatch or listener also refuses the unknown `delegated` project scope
 serving the token as ordinary authority.
 This feature requires no deployment credential or project-configuration change.
 
+## Who used a session
+
+The broker keeps what each session's access tokens were issued for, also after it deletes a token's row, and `POST /v1/oauth/token-facts` answers it for named sessions.
+The right to read it belongs to Dispatch's server, which shows a session's output only once it knows who used the session.
+An account gets the right by its name `dispatch` in `BROKER_API_ACCOUNTS`, and no other name carries it, so a deployment that lists Dispatch's account has nothing to set.
+The right opens this one route.
+The answer names persons, services and projects, so list no account as `dispatch` but that of Dispatch's own server.
+
+```console
+$ curl -s -H @- -d '{"sessions":["example-session","older-session","nobodys-session"]}' "$AGENT_SECRETS_URL/v1/oauth/token-facts" < dispatch-authorization-header
+{"sessions":[{"session":"example-session","history":"recorded","uses":[{"person":"ada@example.com","service":"","held_for":null,"project_scope":"named","projects":["ACME"],"first_token_at":"2026-12-28T09:00:00Z"}],"principals":[]},{"session":"older-session","history":"before_records","uses":[],"principals":["account:system:serviceaccount:example-ns:example-worker"]},{"session":"nobodys-session","history":"unknown","uses":[],"principals":[]}]}
+```
+
+A request names 1 to 4,096 sessions, each 1 to 255 bytes, in a body of at most 1 MiB (`400 SESSIONS_INVALID`, `400 INVALID_REQUEST`, `413 REQUEST_TOO_LARGE`).
+The answer holds one item for each name, in the order of the request:
+
+- `uses` holds every distinct set of person, service, person a machine's token is held for, project scope and projects, with the time of the first such token.
+  An empty text or list says that the tokens named none, and a null that their rows did not say.
+  A null `first_token_at` says that the row of one of the tokens held no time that reads.
+- `history` is `recorded` where the uses are all there were.
+  It is `before_records` for a session that the broker knew before it kept these facts: a use from before can be missing, and `principals` names the identities recorded for the session on that day.
+  It is `unknown` for a name that the broker holds nothing of, which is no proof that nobody used it.
+- After a restore of the broker's database, the uses since the backup are missing, and the answer does not say so.
+
+Each request reads the database once, after it has arrived, and the broker keeps no answer.
+No log line and no audit row holds a session, a person or a project of a request or an answer.
+A failed read is `503 DATABASE_UNAVAILABLE` with the line `broker: read token facts failed`.
+A broker of a release before this route answers `404`, so roll the broker out before a Dispatch that asks it.
+
 ## Earlier clients' github_app field
 
 An `agent-secrets` of a release before `--target` narrows a stored `github-app` secret with
@@ -2600,7 +2631,7 @@ to start while the removed `BROKER_DATABASE_PASSWORD` is set or the URL names it
 
 | Dependency | What the broker needs from it |
 | --- | --- |
-| Postgres | A database the broker owns (`BROKER_DATABASE_URL`). The broker applies its own migrations at startup; they only move forward, so never run an older broker against a database a newer one has migrated. Each process also holds one connection outside its pool, for as long as it runs, to hear what the other processes reread ([Running more than one pod](#running-more-than-one-pod)). On Amazon RDS it can sign in by IAM token instead of a password ([Signing in to RDS by IAM token](#signing-in-to-rds-by-iam-token)). |
+| Postgres | A database the broker owns (`BROKER_DATABASE_URL`), of PostgreSQL 16 or later. The broker applies its own migrations at startup; they only move forward, so never run an older broker against a database a newer one has migrated. Each process also holds one connection outside its pool, for as long as it runs, to hear what the other processes reread ([Running more than one pod](#running-more-than-one-pod)). On Amazon RDS it can sign in by IAM token instead of a password ([Signing in to RDS by IAM token](#signing-in-to-rds-by-iam-token)). |
 | Rolling back | Once any secret carries `type`, never roll the broker back past the first release that reads it, the first whose `GET /v1/settings` answers `secret_type_tag: true`: that release is the rollback floor. Every broker from legion-envoy-v16.0.0 to the release before the floor reads only the old `kind` tag, and serves a secret that carries `type` alone as a stored secret, releasing its stored GitHub App key or refresh token to every grant as its value. The `mint-service-account: type-secret` tag `agent-secrets secret` writes beside every type does not stop such a broker: only the brokers from legion-envoy-v13.19.0 to the release before v16.0.0 read it, and refuse the secret as `mint-target-malformed`, while every broker from v16.0.0 to the release before the floor ignores it and one older than legion-envoy-v13.19.0 reads no such tag. A rolling deploy to the floor leaves the same hole while a pod of an earlier release still serves, so write no type until every pod runs the floor or later. To go back past the floor anyway, first disable every type secret's versions. |
 | Rolling back past the project tags | Never roll back past the release that reads `dispatch-project` and `project-channels` while any secret carries either tag without its rollback guard ([Rolling back past the project tags](#rolling-back-past-the-project-tags)). |
 | The secret store | The agent secrets: every secret whose name starts with `BROKER_SECRETS_PREFIX`, carrying `owner` and `tier` (AWS tags, Secret Manager annotations, or the fields of a 1Password item's `cipher` section), encrypted with the agent-secrets key (on 1Password, the vault's own), and holding a current value. A `type` tag makes the broker mint a release from that value. [Concepts](/legion/broker/concepts/#owner-and-tier-who-may-have-which-secret) describes the tags, the name each secret is asked for by, and how often the broker rereads them. `BROKER_SECRETS_STORE` names which store, and the rows below say what each needs. |
@@ -3858,7 +3889,7 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 
 ### Request bounds
 
-Each request is bounded to 45 seconds. Seven routes end sooner, below the timeout of every client
+Each request is bounded to 45 seconds. Eight routes end sooner, below the timeout of every client
 that calls them, so that a store or an upstream that does not answer ends the request as the
 broker's own failure while its caller still waits: the route writes its
 `broker: <operation> failed` line ([Health and logs](#health-and-logs)) and its answer is counted
@@ -3869,7 +3900,7 @@ every request would leave no line at all.
 | Routes | Bound | Their callers' timeouts |
 | --- | --- | --- |
 | `POST /v1/grants/{id}/values`, `POST /v1/secrets/{name}/reread` | 25 seconds | 30 seconds: `agent-secrets`, `agent-secrets-helper` and the broker's other Go clients |
-| `GET /v1/pending`, `POST /v1/grants/{id}/revoke-by-approver` | 4 seconds | 5 seconds: Dispatch, their one caller |
+| `GET /v1/pending`, `POST /v1/grants/{id}/revoke-by-approver`, `POST /v1/oauth/token-facts` | 4 seconds | 5 seconds: Dispatch, their one caller |
 | `POST /v1/oauth/device_authorization`, `POST /v1/oauth/token`, `POST /v1/oauth/revoke` | 8 seconds | 10 seconds for Dispatch's sign-in to a broker that is its issuer, the shortest; 15 seconds and more for the TypeScript client; 30 seconds for the Go clients |
 | The airlock's grant reads and hold check: those of each request on its proxy port, and those of each watch read of a grant that carried calls depend on ([The watch of carried calls](#the-watch-of-carried-calls)) | 25 seconds | The commands an agent runs through the airlock, whose timeouts are their own, or none |
 
@@ -3894,8 +3925,8 @@ does not. With the hold check's own ask of at most 3 seconds between them, every
 not name may see its projects and the approver's member kind, end 2.5 seconds before the route's
 4, the member kind 2 seconds after it starts if that comes first, so neither waits on Dispatch
 past 1.5 seconds into the request and the rest is left for the kept answers and the transaction.
-On the three bounded routes that check a caller's identity token, `GET /v1/pending`,
-`POST /v1/grants/{id}/revoke-by-approver` and `POST /v1/oauth/revoke`, the check's wait on the
+On the four bounded routes that check a caller's identity token, `GET /v1/pending`,
+`POST /v1/grants/{id}/revoke-by-approver`, `POST /v1/oauth/token-facts` and `POST /v1/oauth/revoke`, the check's wait on the
 issuer's key set ends about 2 seconds before the route's bound, and leaves the request after it no
 more than half of the time the request had left at the check: on the 4-second routes, whose bound
 starts before the check, it ends halfway to the bound, a little less than 2 seconds before it, and
