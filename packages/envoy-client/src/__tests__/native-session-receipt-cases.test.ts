@@ -58,6 +58,7 @@ for (const status of ["refused", "not_here", "future_status"]) {
     rig.word("m1", "never");
     expect(rig.calls("receipt")).toHaveLength(0);
     rig.answer("refuse", { status });
+    expect(rig.calls("receipt")).toHaveLength(1);
     expect(currentReceipt(rig).places.get(session)?.seq).toBe(1n);
     expect(currentReceipt(rig).handled).toBeNull();
     expect(rig.state.refusals.pending.size).toBe(0);

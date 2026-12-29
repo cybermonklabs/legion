@@ -157,6 +157,7 @@ test("LV7: live mail before the first page is discarded and remembered as reach"
 
 test("RC14: an empty visible page is receipted immediately with its own through", () => {
   const rig = new Rig().start().answer("mail", page([], 43n));
+  expect(rig.calls("receipt")).toHaveLength(1);
   expect(rig.last("receipt").request).toMatchObject({
     verb: "receipt",
     request: {

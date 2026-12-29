@@ -55,6 +55,7 @@ for (const source of ["page", "live"] as const) {
         .answer("mail", page())
         .event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: mail } })
         .run();
+    expect(rig.given()).toHaveLength(1);
     expect(rig.given()[0]).toMatchObject({
       item: { kind: "unreadable", messageId: "m1", reason: { kind: "newer_format" } },
     });

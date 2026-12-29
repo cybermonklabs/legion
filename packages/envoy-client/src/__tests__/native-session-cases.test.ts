@@ -259,6 +259,7 @@ test("RD10: answered heartbeats and unavailable reads never count as mail progre
         answer: { request_id: "x", refusal: { code: "unavailable", retry_after_ms: 20_000 } },
       })
       .run();
+    expect(rig.state.mailbox.reading).toBe("none");
     rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(1n) }).run();
   }
   expect(
@@ -277,6 +278,7 @@ test("GP1: gap heartbeats coalesce while held and stale pre-receipt gap answers 
     .event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail })
     .run()
     .answer("mail", page([], 0n, { gaps: [gap()] }));
+  expect(rig.given().filter((act) => act.item.kind === "gap")).toHaveLength(1);
   const fence = heartbeatFence(rig.state);
   for (let n = 0; n < 5; n++) rig.event({ kind: "heartbeat", fence, mail }).run();
   expect(rig.calls("mail")).toHaveLength(2);
