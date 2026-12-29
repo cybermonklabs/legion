@@ -12,9 +12,15 @@ export interface Wait {
   readonly until: number;
 }
 
-export function ask(call: number, now: number, random: () => number, before?: Wait): Wait {
+export function ask(
+  call: number,
+  now: number,
+  random: () => number,
+  before?: Wait,
+  most = REPEAT_MAX_MS
+): Wait {
   const tries = (before?.tries ?? 0) + 1;
-  const until = now + doubled(REPEAT_FIRST_MS, tries, REPEAT_MAX_MS, random);
+  const until = now + doubled(REPEAT_FIRST_MS, tries, most, random);
   const { since = now, missingSince = now } = before ?? {};
   return { call, since, missingSince, tries, until };
 }

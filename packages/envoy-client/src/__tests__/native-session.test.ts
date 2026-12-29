@@ -62,7 +62,7 @@ class Rig {
       session,
       options: { changes: [], isNew: false },
       capabilities: ["steer"],
-      limits: { hostCalls: limit, pageCopies: 100 },
+      limits: { hostCalls: limit },
     });
   }
   event(event: SessionEvent): this {
