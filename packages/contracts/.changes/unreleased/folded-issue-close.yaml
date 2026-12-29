@@ -1,0 +1,5 @@
+kind: Added
+body: Issue closes can carry a cancelled disposition with the receiving issue and reason. Readers who cannot see the receiving issue still see the cancellation.
+time: 2026-12-26T04:16:06Z
+custom:
+    Issue: INFRA-3570

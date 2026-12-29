@@ -181,7 +181,7 @@ func TestStepStandsReadsTheJoinedStepsStandingAndReport(t *testing.T) {
 		check(reviewer, 1, phase.Testing, true)
 		check(reviewer, 1, phase.Reviewing, false)
 		check(reviewer, 2, phase.Testing, false)
-		_, err = tx.Exec(ctx, `update plan_steps set role = 'implementer'
+		_, err = tx.Exec(ctx, `update retained_roles set role = 'implementer'
 			where issue = $1 and generation = 1 and task = $2 and position = 2`, key, plan.DefaultTask)
 		must(t, err)
 		check(tester, 1, phase.Testing, true)
@@ -191,7 +191,7 @@ func TestStepStandsReadsTheJoinedStepsStandingAndReport(t *testing.T) {
 		_, _, err = records.EndRun(ctx, tx, testerRun.Ref, "")
 		must(t, err)
 		check(reviewer, 1, phase.Testing, true)
-		_, err = tx.Exec(ctx, `update plan_steps set role = 'tester'
+		_, err = tx.Exec(ctx, `update retained_roles set role = 'tester'
 			where issue = $1 and generation = 1 and task = $2 and position = 2`, key, plan.DefaultTask)
 		must(t, err)
 		must(t, records.RetractJoinedReport(ctx, tx, key, 1, plan.DefaultTask, 2, 0))

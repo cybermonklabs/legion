@@ -95,6 +95,60 @@ func TestAFailedReadOfTheIssuesOwnRepositoryStillReadsTheLinks(t *testing.T) {
 	}
 }
 
+func TestSupersessionChecksTheForkWithoutRecheckingAnotherRepositoryAtTheSameCommit(t *testing.T) {
+	t.Parallel()
+	const own, linked, branch = parityRepo, parityLinkedRepo, "main"
+	const check = "k5"
+	github := &linkedGitHub{
+		held:  map[string][]string{own: {branchNewestC}, linked: {branchNewestC}},
+		pulls: map[string]string{own + "#31": "merged", linked + "#9": "merged"},
+		merged: map[string]linkedMerge{
+			own + "#31": {title: "The fork work", headRef: "work", headSHA: headCommit,
+				base: branch, mergeCommit: branchNewestC, mergedAt: "2026-11-20T12:00:00Z"},
+			linked + "#9": {title: "The linked work", headRef: "work", headSHA: newHeadCommit,
+				base: branch, mergeCommit: branchNewestC, mergedAt: "2026-11-19T12:00:00Z"},
+		},
+		branches:      map[string][]string{own + ":" + branch: {branchNewestC}, linked + ":" + branch: {branchNewestC}},
+		exactBranches: map[string]string{own + ":" + branch: branchNewestC},
+	}
+	handler, database := linkedRepositoriesGitHub(t, github)
+	issue := issueInRepository(t, handler, "SUPL", own, "Recover an observation in the issue's fork").Key
+	uploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", afterMergeAndDefaultChecks)
+	linkPullRequests(t, handler, issue, "https://github.com/acme/tools/pull/9")
+	writeHeadOnBase(t, database, own, 31, headCommit, "merged", issue, branch)
+	writeHeadOnBase(t, database, linked, 9, newHeadCommit, "merged", "", branch)
+	storeParityParentHead(t, database, 22415, headCommit, issue, databaseNow(t, database.Pool))
+
+	record := func(verdict string) displaymodel.CheckResult {
+		t.Helper()
+		extra := map[string]any{"run_branch": branch}
+		if verdict == "fail" {
+			extra["failed"] = 1
+		}
+		return recordBranchResultAsPerson(t, handler, issue, "bob", resultBody(check, verdict, branchNewestC, extra))
+	}
+	fail, pass, other := record("fail"), record("pass"), record("pass")
+	// Older writers stored the parent on fork results. The linked result is an observation
+	// of another repository that independently carries the same commit.
+	if _, err := database.Pool.Exec(t.Context(), `
+		update check_results set commit_repo = $1 where id in ($2, $3)`, parityParentRepo, fail.ID, pass.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `update check_results set commit_repo = $1 where id = $2`, linked, other.ID); err != nil {
+		t.Fatal(err)
+	}
+	assertLinked := func(before string) {
+		t.Helper()
+		stood := standsAt(t, readResults(t, handler, issue), check, other.ID, before, model.CommitAtBasis, false)
+		if stood.Basis == nil || stood.Basis.Repo != linked || stood.Basis.Branch != branch {
+			t.Fatalf("%s: linked observation stands at %+v, want %s of %s", before, stood, branch, linked)
+		}
+	}
+	assertLinked("the linked observation before the fork has a supersession")
+	annotateTestResult(t, handler, pass.ID, fail.ID)
+	assertLinked("the linked observation after the fork has a supersession")
+}
+
 func TestABeforeMergeResultAtALinkedCommitIsReadThroughThatRepository(t *testing.T) {
 	t.Parallel()
 	const pushedCommit = "9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c"

@@ -354,7 +354,7 @@ func TestAPodGoneOnARepositoryRoundReadsThePodsRepositoryOffTheRound(t *testing.
 	assertImplementerLost(t, rig, podUpdateDrift, true, podUpdateCorrectedRepo)
 }
 
-func TestAPodGoneAfterASecondCorrectionNamesThePodsRepositoryAndTheRecordsNow(t *testing.T) {
+func TestAPodGoneAfterASecondCorrectionEndsTheOldRound(t *testing.T) {
 	t.Parallel()
 	const third = "zeta/gadgets"
 	for _, tc := range []struct {
@@ -381,7 +381,7 @@ func TestAPodGoneAfterASecondCorrectionNamesThePodsRepositoryAndTheRecordsNow(t 
 	}
 }
 
-func TestACorrectionWhileAnAccountRoundRunsNamesThePodsRepositoryWhenThePodGoes(t *testing.T) {
+func TestACorrectionWhileAnAccountRoundRunsKeepsItsOriginalRepository(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
@@ -409,7 +409,7 @@ func TestACorrectionWhileAnAccountRoundRunsNamesThePodsRepositoryWhenThePodGoes(
 			rig.signal(claim.RoleTester, "a1b2c3d")
 			rig.tickBackIn(podUpdateReplacementPod)
 
-			assertImplementerLost(t, rig, podUpdateAccountDrift, !tc.created.IsZero(), podUpdateCorrectedRepo)
+			assertImplementerLost(t, rig, recordedReasons(podUpdateDrift), !tc.created.IsZero(), podUpdateCorrectedRepo)
 		})
 	}
 }
@@ -443,85 +443,78 @@ func TestARoundOpensOnlyOnATickThatReadThePodsRepository(t *testing.T) {
 
 func TestAReplacementOverAPassedOverRoleNamesThePodsRepositoryWhereTheIssueMoved(t *testing.T) {
 	t.Parallel()
-	madeBefore := podUpdateStart.Add(-time.Hour)
 	for _, tc := range []struct {
-		name             string
-		keptVolumeAt     *time.Time
-		corrected, fails bool
+		name, destination string
+		kept              bool
 	}{
-		{"an ephemeral disk of an issue that never moved", nil, false, false},
-		{"a kept volume of an issue that never moved", &madeBefore, false, false},
-		{"a read that fails on an issue that never moved", nil, false, true},
-		{"an ephemeral disk of an issue that moved", nil, true, false},
-		{"a kept volume of an issue that moved", &madeBefore, true, false},
-		{"a read that fails on an issue that moved", nil, true, true},
+		{"original repository and ephemeral disk", podUpdateRepo, false},
+		{"original repository and kept disk", podUpdateRepo, true},
+		{"corrected repository and ephemeral disk", podUpdateCorrectedRepo, false},
+		{"corrected repository and kept disk", podUpdateCorrectedRepo, true},
+		{"unreadable destination and ephemeral disk", "", false},
+		{"unreadable destination and kept disk", "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), queuedRole(claim.RolePlanner))
-			if tc.fails {
-				rig.rt.FailWorkspaceWork(podUpdateIssue, errPassedOverRead)
-			} else {
-				rig.rt.ScriptWorkspaceWork(podUpdateIssue, runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{passedOverCommit}, Count: 1})
-			}
-			if tc.keptVolumeAt != nil {
-				rig.rt.ScriptKeptVolume(podUpdateIssue, *tc.keptVolumeAt)
+			rig.rt.ScriptWorkspaceWork(podUpdateIssue, runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{passedOverCommit}, Count: 1})
+			if tc.kept {
+				rig.rt.ScriptKeptVolume(podUpdateIssue, podUpdateStart.Add(-time.Hour))
 			}
 			rig.drifts(roundBreakingDrift)
-
 			rig.tick()
 			rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
-			planner := rig.awaitRound(claim.RolePlanner, podUpdateRound)
-			if tc.corrected {
+			rig.awaitRound(claim.RolePlanner, podUpdateRound)
+			switch tc.destination {
+			case podUpdateCorrectedRepo:
 				rig.corrects(podUpdateCorrectedRepo, podUpdateCorrectedBranch)
+			case "":
+				rig.s.plan.recordedRepository = func(context.Context, string) (string, error) {
+					return "", errors.New("the issue repository could not be read")
+				}
 			}
 			rig.signal(claim.RoleImplementer, "a1b2c3d")
 			rig.settleAll()
 			calls := rig.awaitReplacement(1, "once the implementer answered")
-			if podOf(calls[0].Pod.Locator) != podUpdatePod || calls[0].Pod.Claim != rig.tokens[claim.RoleImplementer] {
-				t.Fatalf("ReplacePod called with %+v, want the implementer's process in pod %s", calls[0].Pod, podUpdatePod)
+			if calls[0].Pod.Claim != rig.tokens[claim.RoleImplementer] || podOf(calls[0].Pod.Locator) != podUpdatePod {
+				t.Fatalf("ReplacePod used %+v, want the implementer's process in %s", calls[0].Pod, podUpdatePod)
 			}
-			rig.awaitClaim(claim.RoleImplementer, "its round to end with the replacement", func(c supervise.Claim) bool { return c.UpdateRound == "" })
-			lines := loggedMessages(t, rig.logs.String(), podUpdateReplacedLine)
-			if len(lines) != 1 || lines[0]["round"] != podUpdateRound || lines[0]["pod"] != podUpdatePod {
-				t.Fatalf("replacement log = %+v, want one for round %s in pod %s", lines, podUpdateRound, podUpdatePod)
+			rig.awaitClaim(claim.RoleImplementer, "the replacement to end its round", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+			line := scopedReplacementOutcome(t, rig)
+			if line["issue"] != podUpdateIssue || line["round"] != podUpdateRound || line["pod"] != podUpdatePod ||
+				line["reasons"] != roundBreakingDrift || line["repository"] != podUpdateRepo {
+				t.Fatalf("replacement identified the wrong issue, round, pod, reason or original repository: %+v", line)
 			}
-			line := lines[0]
 			wantField(t, line, "notWaitedFor", claim.RolePlanner)
-			if (line["keptVolume"] == true) != (tc.keptVolumeAt != nil) {
-				t.Errorf("replacement log = %+v, want keptVolume=%t", line, tc.keptVolumeAt != nil)
+			wantRetainedVolume(t, line, tc.kept)
+			guidance := fmt.Sprint(line["recoveryGuidance"])
+			switch tc.destination {
+			case podUpdateRepo:
+				assertNoticeFacts(t, guidance, "fetch each task's assigned branch at origin")
+			case podUpdateCorrectedRepo:
+				assertNoticeFacts(t, guidance, "In the new pod, origin is the repository `"+podUpdateCorrectedRepo+"`.",
+					"fetch each task's assigned branch from the repository `"+podUpdateRepo+"`")
+			case "":
+				assertNoticeFacts(t, guidance, "could not read the repository", "does not know which repository is origin",
+					"fetch each task's assigned branch from the repository `"+podUpdateRepo+"`")
 			}
-
-			notice := roundWorkspaceTakenNotice(t, rig)
-			facts := []string{podUpdateIssue, podUpdatePod, podUpdateRound, roundBreakingDrift, string(planner.Token), string(planner.State)}
-			if tc.fails {
-				if line["workspaceReadError"] != errPassedOverRead.Error() || strings.Contains(notice, passedOverCommit) {
-					t.Errorf("failed workspace read logged %+v, notice %q, want error %q and no reported commit", line, notice, errPassedOverRead)
-				}
-				facts = append(facts, errPassedOverRead.Error())
-			} else if line["workspaceHead"] != passedOverHead || line["workspaceCommitCount"] != float64(1) {
-				t.Errorf("workspace read logged %+v, want head %s and one unpushed commit", line, passedOverHead)
+			if wantPath := tc.kept && tc.destination != podUpdateRepo; strings.Contains(guidance, podUpdateOldWorkspace) != wantPath {
+				t.Errorf("recovery guidance = %q, want original path present=%t", guidance, wantPath)
 			}
-			if tc.corrected {
-				facts = append(facts, podUpdateRepo)
+			assertNoticeFacts(t, guidance, "Fetch any recovery ref separately")
+			if reads := len(rig.rt.CallsOf("WorkspaceWork")) + len(rig.rt.CallsOf("PodWorkspaceWork")); reads != 0 {
+				t.Errorf("the round used %d workspace reads, want none", reads)
 			}
-			if !tc.fails {
-				facts = append(facts, passedOverCommit)
+			if _, present := line["workspaceHead"]; present || strings.Contains(guidance, passedOverCommit) || strings.Contains(guidance, passedOverHead) {
+				t.Errorf("the replacement reported unverified workspace data: %+v", line)
 			}
-			if (tc.keptVolumeAt == nil || !tc.corrected) && strings.Contains(notice, podUpdateOldWorkspace) {
-				t.Errorf("the notice names %s without a retained checkout in another repository: %s", podUpdateOldWorkspace, notice)
+			if messages := rig.messages(); len(messages) != 0 {
+				t.Errorf("confirmed replacement sent an unexpected departure report: %q", messages)
 			}
-			if tc.corrected {
-				if tc.keptVolumeAt != nil {
-					facts = append(facts, podUpdateRepo, podUpdateCorrectedRepo, podUpdateOldWorkspace)
-				}
-				facts = append(facts, podUpdateCorrectedRepo, podUpdateRepo)
-			}
-			assertNoticeFacts(t, notice, facts...)
 		})
 	}
 }
 
-func TestAPodGoneWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing.T) {
+func TestAPodGoneWhileTheRecordCannotBeReadEndsTheRound(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
@@ -551,11 +544,10 @@ func TestAPodGoneWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing.T) 
 	}
 }
 
-func TestAReplacementWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing.T) {
+func TestAReplacementSettlesWhenItsRepositoryBecomesUnreadable(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), queuedRole(claim.RolePlanner))
 	rig.s.runtime = &podUpdateCacheRuntime{Runtime: rig.rt, ready: map[ghrepo.Repository]bool{roundTestRepository: true}}
-	rig.rt.ScriptWorkspaceWork(podUpdateIssue, runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{passedOverCommit}, Count: 1})
 	rig.drifts(roundBreakingDrift)
 
 	rig.tick()
@@ -570,29 +562,32 @@ func TestAReplacementWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing
 	rig.signal(claim.RoleImplementer, "a1b2c3d")
 	rig.settleAll()
 	rig.awaitReplacement(1, "once the implementer answered")
-	rig.awaitClaim(claim.RoleImplementer, "its round to end with the replacement", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 
-	notice := roundWorkspaceTakenNotice(t, rig)
-	assertNoticeFacts(t, notice, podUpdateIssue, podUpdatePod, podUpdateRound, roundBreakingDrift,
-		string(rig.tokens[claim.RolePlanner]), string(supervise.StateQueued), podUpdateRepo, passedOverCommit, podUpdateRepo)
+	rig.awaitSwept(claim.RoleImplementer, "its round to end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+	if lines := loggedLines(t, rig.logs.String(), podUpdateReplacedLine); len(lines) != 1 {
+		t.Fatalf("replacement lines = %+v, want one", lines)
+	} else {
+		wantField(t, lines[0], "notWaitedFor", claim.RolePlanner)
+		if lines[0]["repository"] != podUpdateRepo || lines[0]["pod"] != podUpdatePod {
+			t.Errorf("replacement identifies the wrong original repository or pod: %+v", lines[0])
+		}
+		assertNoticeFacts(t, fmt.Sprint(lines[0]["recoveryGuidance"]), "could not read the repository",
+			"does not know which repository is origin", "fetch each task's assigned branch from the repository `"+podUpdateRepo+"`")
+	}
 }
 
-func TestARepositoryCorrectionReplacesThePodWhateverItsReadFinds(t *testing.T) {
+func TestARepositoryCorrectionBreaksItsPodButAnExplicitRequestDoesNot(t *testing.T) {
 	t.Parallel()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
 	for _, tc := range []struct {
-		name           string
-		corrected      bool
-		work           runtime.WorkspaceWork
-		replaced, told bool
+		name      string
+		corrected bool
 	}{
-		{"a correction over a read that finds work", true, roundUnpushed, true, true},
-		{"a correction over a clean read", true, roundClean, true, false},
-		{"control: the controller's round over a read that finds work", false, roundUnpushed, false, false},
+		{"repository correction", true},
+		{"explicit request", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-			rig.rt.ScriptWorkspaceWork(podUpdateIssue, tc.work)
 			if tc.corrected {
 				rig.corrects(podUpdateCorrectedRepo, podUpdateCorrectedBranch)
 			} else {
@@ -604,50 +599,29 @@ func TestARepositoryCorrectionReplacesThePodWhateverItsReadFinds(t *testing.T) {
 					t.Fatalf("the %s's round records the reasons %q, want them to break the pod only for a correction", role, c.UpdateReasons)
 				}
 			}
+			rig.tick()
+			if calls := rig.replacements(); len(calls) != 0 {
+				t.Fatalf("the open round replaced its pod before both roles answered: %+v", calls)
+			}
 			for _, role := range roles {
 				rig.signal(role, "a1b2c3d")
 			}
 			rig.settleAll()
-			if !tc.replaced {
-				for _, role := range roles {
-					rig.awaitSwept(role, "its round to end with the pod kept", func(c supervise.Claim) bool { return c.UpdateRound == "" })
-				}
-				if replaced := rig.replacements(); len(replaced) != 0 {
-					t.Fatalf("the pod was replaced %d times, want none: the controller's round, which does not break the pod, kept it", len(replaced))
-				}
-				if reason, _ := rig.keptReason(); reason == "" {
-					t.Fatalf("the issue holds no decline row, want the pod kept for the work its read found")
-				}
-				return
-			}
-			rig.awaitReplacement(1, "of the pod of the correction's round")
-			if reason, _ := rig.keptReason(); reason != "" {
-				t.Fatalf("the issue's decline row reads %q, want none: a correction's round never keeps its pod", reason)
-			}
-			if !tc.told {
-				if told := rig.architectNotices(record.WorkspaceTakenNotice); len(told) != 0 {
-					t.Fatalf("the architect was told %+v, want no workspace-taken notice", told)
-				}
-				return
-			}
-			rig.awaitClaim(claim.RoleImplementer, "its round to end with the replacement", func(c supervise.Claim) bool { return c.UpdateRound == "" })
-			notice := roundWorkspaceTakenNotice(t, rig)
-			assertNoticeFacts(t, notice, podUpdateIssue, podUpdatePod, podUpdateRound, podUpdateRepositoryReason,
-				podUpdateRepo, passedOverCommit, podUpdateRepo, podUpdateCorrectedRepo, podUpdateRepo)
-			for _, role := range roles {
-				if strings.Contains(notice, string(rig.tokens[role])) {
-					t.Errorf("the notice includes the %s that answered: %s", role, notice)
-				}
+			rig.awaitReplacement(1, "once both roles answered")
+			rig.awaitClaim(claim.RoleImplementer, "the replacement to end its round", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+			line := scopedReplacementOutcome(t, rig)
+			wantField(t, line, "notWaitedFor")
+			if messages := rig.messages(); len(messages) != 0 {
+				t.Errorf("confirmed replacement sent an unexpected departure report: %q", messages)
 			}
 		})
 	}
 }
 
-func TestARepositoryCorrectionsReplacementFinishedAfterARestartNamesTheRecordedRepository(t *testing.T) {
+func TestARepositoryCorrectionSettlesItsRecordedTargetAfterRestart(t *testing.T) {
 	t.Parallel()
 	const third, thirdBranch = "zeta/gadgets", "release/v10"
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
 	rig.rt.FailReplacePodAfterItsSuspension(errWaitedOut)
 	rig.corrects(podUpdateCorrectedRepo, podUpdateCorrectedBranch)
 	rig.tick()
@@ -660,15 +634,9 @@ func TestARepositoryCorrectionsReplacementFinishedAfterARestartNamesTheRecordedR
 	rig.settleAll()
 	rig.awaitReplacement(1, "for the call whose wait ran out once its suspension landed")
 
-	var held string
-	if err := rig.pool.QueryRow(rig.ctx, `select coalesce(record->>'repository', '') from pod_replacements where issue = $1`, podUpdateIssue).Scan(&held); err != nil {
-		t.Fatalf("read the record of the replacement: %v", err)
-	}
-	if held != podUpdateRepo {
-		t.Fatalf("the record of the replacement holds the repository %q, want %s, the one the round's pod was built from", held, podUpdateRepo)
-	}
-	if told := rig.architectNotices(record.WorkspaceTakenNotice); len(told) != 0 {
-		t.Fatalf("the architect was told %+v before the record was finished, want nothing yet", told)
+	rows, err := rig.st.PodReplacements(rig.ctx, podUpdateProject)
+	if err != nil || len(rows) != 1 || rows[0].PodUID != podUpdatePod {
+		t.Fatalf("pending replacements = %+v, %v; want one for %s", rows, err, podUpdatePod)
 	}
 
 	rig.corrects(third, thirdBranch)
@@ -676,21 +644,18 @@ func TestARepositoryCorrectionsReplacementFinishedAfterARestartNamesTheRecordedR
 	for _, role := range landedRoles {
 		next.awaitSwept(role, "its round to end as the replacement it was", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 	}
-	notice := roundWorkspaceTakenNotice(t, next)
-	assertNoticeFacts(t, notice, podUpdateIssue, podUpdatePod, podUpdateRound, podUpdateRepositoryReason,
-		podUpdateRepo, passedOverCommit, third, podUpdateRepo)
-}
-
-func roundWorkspaceTakenNotice(t *testing.T, rig *podUpdateRig) string {
-	t.Helper()
-	if messages := rig.messages(); len(messages) != 0 {
-		t.Errorf("the replacement posted on the issue: %q", messages)
+	if calls, pending := next.replacements(), next.replacementRecords(); len(calls) != 0 || pending != 0 {
+		t.Fatalf("after restart, replacement calls = %v and pending records = %d, want none", calls, pending)
 	}
-	told := rig.architectNotices(record.WorkspaceTakenNotice)
-	if len(told) != 1 {
-		t.Fatalf("the architect was told %+v, want one workspace-taken notice", told)
+	if messages := next.messages(); len(messages) != 0 {
+		t.Fatalf("a confirmed replacement was reported as an unexpected pod disappearance: %q", messages)
 	}
-	return told[0].Reason
+	line := scopedReplacementOutcome(t, next)
+	if line["repository"] != podUpdateRepo || line["pod"] != podUpdatePod || line["round"] != podUpdateRound {
+		t.Errorf("replay identifies the wrong original repository, pod or round: %+v", line)
+	}
+	assertNoticeFacts(t, fmt.Sprint(line["recoveryGuidance"]), "In the new pod, origin is the repository `"+third+"`.",
+		"fetch each task's assigned branch from the repository `"+podUpdateRepo+"`")
 }
 
 func tokensOf(claims []supervise.Claim) []claim.Token {

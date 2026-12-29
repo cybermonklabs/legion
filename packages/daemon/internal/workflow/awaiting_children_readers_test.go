@@ -10,29 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func TestASettlementOnAWaitingParentStartsNoRoleAndTellsNone(t *testing.T) {
-	t.Parallel()
-	rig := newWakeRig(t)
-	waited := wakeAt.Add(-time.Hour)
-	held := record.ChildrenWait{Start: phase.Implementing, Task: "Continue root. Issue: LEGION-208. Phase: implementing.", Since: waited,
-		Reason: "the admission pass stopped the implementer's implementing phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo)"}
-	seedAt(t, rig.pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.AwaitingChildren, Generation: wakeIssueGeneration,
-		Status: "in_progress", Rank: "U", LastDispatchSeq: 1, ChildrenWait: &held, ChildrenWaitedAt: &waited}, phase.AwaitingChildren)
-
-	rig.apply("settled", settlement("head1", "build"))
-
-	if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
-		t.Fatalf("supervise start rows after a settlement on a waiting parent = %+v, want none", starts)
-	}
-	if told := roleMessageTokens(t, rig.pool); len(told) != 0 {
-		t.Fatalf("role messages after a settlement on a waiting parent = %v, want none: no role of it, and not its architect, is told", told)
-	}
-	if got := storedIssue(t, rig.pool, "LEGION-208"); got.Phase != phase.AwaitingChildren || !sameChildrenWait(got.ChildrenWait, &held) {
-		t.Fatalf("the parent after the settlement = phase %s, held start %+v; want it waiting as it was", got.Phase, got.ChildrenWait)
-	}
-}
-
 func TestAWaitingParentThatLeavesTheWorkflowTakesItsHeldStartWithIt(t *testing.T) {
 	t.Parallel()
 	t.Run("a root a person moves to the backlog lingers", func(t *testing.T) {
@@ -74,4 +51,31 @@ func TestAWaitingParentThatLeavesTheWorkflowTakesItsHeldStartWithIt(t *testing.T
 			t.Fatalf("the closed child = waited at %v; want it kept from %v", got.ChildrenWaitedAt, waited)
 		}
 	})
+}
+
+func TestDispatchCheckFailureLeavesAWaitingParentsHeldStartAlone(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	waiting := cwSeedWaiting(t, pool, cwParent, phase.Testing)
+	seedMirrorChild(t, pool, cwChild, "todo", cwParent)
+	pr := recordedPR(t, pool, cwParent)
+	fact := intake.DispatchCheckState{
+		Key: cwParent, Repo: pr.Repo, Head: pr.HeadSHA, PullRequests: []int{pr.Number},
+		Checks: []string{"build"}, Check: "build", State: "no", Reason: "fail", CICase: "failure",
+		Results: []string{"ci-run:11"}, FailedCIRunIDs: []int64{11},
+		Mark: record.EventMark{Seq: waiting.LastDispatchSeq + 1, At: cwAt},
+	}
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	mustTake(t, "Dispatch's check failure", applyFacts(t, pool, engine)("waiting-check-failure", fact))
+	// ruling: check-state store removed; see TestTheEngineTakesAStateEventAndChangesNothing
+	got := storedIssue(t, pool, cwParent)
+	if got.Phase != phase.AwaitingChildren || !sameChildrenWait(got.ChildrenWait, waiting.ChildrenWait) {
+		t.Fatalf("the check failure moved the waiting parent to %s with held start %+v", got.Phase, got.ChildrenWait)
+	}
+	if starts := superviseRowsOf(t, pool, cwParent, "start"); len(starts) != 0 {
+		t.Fatalf("the failed check queued starts %+v for the waiting parent", starts)
+	}
+	if messages := roleMessagesOf(t, pool, cwParent); len(messages) != 0 {
+		t.Fatalf("the failed check queued role messages %+v for the waiting parent", messages)
+	}
 }

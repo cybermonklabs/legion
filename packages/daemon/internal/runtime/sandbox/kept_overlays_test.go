@@ -69,7 +69,7 @@ func toldKeptTester(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) strin
 	if kept.Sandbox.PodUID != loc.Sandbox.PodUID {
 		t.Fatalf("Resume replaced the pod %s with %s; this test is about the pod a launch keeps", loc.Sandbox.PodUID, kept.Sandbox.PodUID)
 	}
-	return startEnv(startSent(t, g, 2))["PI_CONFIG_FILES"]
+	return configuredWorkerOverlays(t, startEnv(startSent(t, g, 2))["PI_CONFIG_FILES"], 2)
 }
 
 func keptOf(t *testing.T, g *rig, r *Runtime, loc runtime.Locator, spec runtime.SpawnSpec) keptPod {
@@ -277,7 +277,7 @@ func TestAKeptPodsRoleIsToldTheEntriesItWasMadeFor(t *testing.T) {
 		if start.Generation != 1 {
 			t.Fatalf("the reviewer's launcher last received generation %d's start command, want generation 1's", start.Generation)
 		}
-		if got, want := startEnv(start)["PI_CONFIG_FILES"], strings.Join([]string{sharedOverlay, projectOverlay, reviewerOverlay}, ":"); got != want {
+		if got, want := configuredWorkerOverlays(t, startEnv(start)["PI_CONFIG_FILES"], 1), strings.Join([]string{sharedOverlay, projectOverlay, reviewerOverlay}, ":"); got != want {
 			t.Errorf("the reviewer's first generation in the kept pod is told PI_CONFIG_FILES = %q, want exactly %q: the pod's record holds these for the reviewer", got, want)
 		}
 	})
@@ -306,7 +306,7 @@ func TestAKeptPodsRoleKeepsAnOverlayWhoseVolumeChanged(t *testing.T) {
 	}
 	env := startEnv(startSent(t, g, 2))
 	want := []string{sharedOverlay, projectOverlay, testerOverlay, armOverlay}
-	got := strings.Split(env["PI_CONFIG_FILES"], ":")
+	got := strings.Split(configuredWorkerOverlays(t, env["PI_CONFIG_FILES"], 2), ":")
 	for _, overlay := range want {
 		if !slices.Contains(got, overlay) {
 			t.Errorf("the tester's generation 2 in the kept pod is not told %s, which its pod holds", overlay)
@@ -407,7 +407,7 @@ func TestABuiltPodsRoleIsToldEveryEntry(t *testing.T) {
 	}
 	g := newRig(t, nil, withOptions(configured))
 	loc := g.spawn(drawnIntoAlpha(t))
-	if got, want := startEnv(startSent(t, g, 1))["PI_CONFIG_FILES"], strings.Join([]string{sharedOverlay, projectOverlay, testerOverlay, armOverlay}, ":"); got != want {
+	if got, want := configuredWorkerOverlays(t, startEnv(startSent(t, g, 1))["PI_CONFIG_FILES"], 1), strings.Join([]string{sharedOverlay, projectOverlay, testerOverlay, armOverlay}, ":"); got != want {
 		t.Errorf("the tester's first generation in the pod its launch built is told PI_CONFIG_FILES = %q, want exactly %q", got, want)
 	}
 	record := overlayRecordOf(t, g, loc.Sandbox.Name)

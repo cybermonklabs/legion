@@ -13,6 +13,7 @@ import {
   MESSAGE_NOT_SENT_PREFIX,
   MINTED_DEDUPE_KEY_PATTERN,
   normalizeSubscriptionTopic,
+  type TranscriptSources,
 } from "@legion/contracts";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
@@ -415,6 +416,7 @@ export type SubscribeInput = {
   readonly clientInstanceID?: string;
   readonly registrationProof?: string;
   readonly plugin: { readonly name: string; readonly version: string };
+  readonly transcriptSources: TranscriptSources;
   readonly place?: TmuxPlace;
   readonly fenced?: () => boolean;
 };
@@ -806,7 +808,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
   const retryDraw = config.retryDraw ?? Math.random;
 
   const credential = config.credential;
-  const sent = new SentTokens();
+  const sent = new SentTokens(5);
   const tokens = (): readonly string[] => sent.with(credential?.secret() ?? "");
 
   const shown = (url: string): string => requestForText(baseUrl, url, ENVOY_URL_SETTING);
@@ -869,6 +871,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         ...init,
         headers,
         signal: deadline,
+        keepalive: false,
         redirect: "manual",
       });
     } catch (error) {
@@ -1041,6 +1044,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     ...(input.place === undefined ? {} : { tmux_place: input.place }),
     plugin: input.plugin.name,
     plugin_version: input.plugin.version,
+    transcript_sources: input.transcriptSources,
   });
 
   const removeTopics = async (

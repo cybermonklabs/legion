@@ -149,7 +149,7 @@ func OpenHandoffs(ctx context.Context, js jetstream.JetStream, pool store.TxPool
 		FilterSubject: listenerwire.LegionHandoffSubject(token, ">"),
 		AckPolicy:     jetstream.AckExplicitPolicy,
 		AckWait:       spec.AckWait,
-	}, false)
+	})
 	if err != nil {
 		names.close()
 		return nil, fmt.Errorf("open the hand-off durable consumer: %w", err)
@@ -180,27 +180,13 @@ func (h *Handoffs) Run(ctx context.Context, handle HandoffHandler) error {
 }
 
 func (h *Handoffs) consume(ctx context.Context, handle HandoffHandler) error {
-	consuming, err := h.consumer.Consume(func(message jetstream.Msg) {
-		metadata, err := message.Metadata()
-		if err != nil {
-			metadata = nil
-		}
+	reading, err := consumeOwn(h.consumer, h.names, h.run.spec, func(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
 		consumeHandoff(ctx, message, metadata, h.run, h.token, handle)
-	}, jetstream.PullMaxMessages(consumerFetchBatch))
+	})
 	if err != nil {
 		return err
 	}
-	select {
-	case <-ctx.Done():
-		consuming.Stop()
-		<-consuming.Closed()
-		return nil
-	case <-consuming.Closed():
-		if ctx.Err() != nil {
-			return nil
-		}
-		return fmt.Errorf("durable consumer %s stopped unexpectedly", h.consumer.CachedInfo().Name)
-	}
+	return reading.wait(ctx)
 }
 
 func consumeHandoff(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, token string, handle HandoffHandler) bool {
@@ -210,7 +196,7 @@ func consumeHandoff(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	}
 	decoded := decodedMessage{Source: handoff.Envelope.Source, EventID: handoff.Envelope.EventID}
 	mayHaveFailed := run.mayHaveFailed(metadata)
-	if metadata != nil && metadata.NumDelivered >= 2 {
+	if metadata.NumDelivered >= 2 {
 		if decided, handled := run.noteRedelivery(ctx, message, metadata, decoded); decided {
 			return handled
 		}
