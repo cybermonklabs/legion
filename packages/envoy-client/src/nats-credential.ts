@@ -660,11 +660,15 @@ function seconds(ms: number): number {
 }
 
 function owedReconnect(
-  credential: Pick<BrokerNatsCredential, "tokenGeneration">,
+  credential: Pick<BrokerNatsCredential, "tokenGeneration" | "tokenSession" | "asksAgain">,
   isWanted: () => boolean
 ): () => boolean {
   const generation = credential.tokenGeneration();
-  return () => isWanted() && credential.tokenGeneration() === generation;
+  const session = credential.tokenSession();
+  const isReplaced = () =>
+    credential.tokenGeneration() !== generation &&
+    !(credential.asksAgain() && credential.tokenSession() === session);
+  return () => isWanted() && !isReplaced();
 }
 
 export async function followNatsCredential(
