@@ -32,7 +32,7 @@ func newV1JudgeRun(t *testing.T) *v1JudgeRun {
 	run := &v1JudgeRun{mix: mustMix(t, v1JudgeMix), from: from, to: from.Add(30 * time.Minute), lines: map[string][]accessLine{}, sent: map[string]*wholeSummary{},
 		counts: map[string]int64{"v1-page": 164710, "v1-done": 116829, "v1-all": 164710, "v1-one-priority-1": 36152, "v1-slow-readers": 75580}}
 	add := func(form string, started time.Time, elapsed, firstByte int64) {
-		l := accessLine{At: started.Add(time.Duration(elapsed) * time.Millisecond), Method: http.MethodGet, Route: "/api/v1/issues", UserAgent: formAgent(form),
+		l := accessLine{At: started.Add(time.Duration(elapsed) * time.Millisecond), Method: http.MethodGet, Route: "/api/v1/issues", UserAgent: taggedAgent("loadgen/1 v1 1", formAgent(form)),
 			Status: http.StatusOK, ElapsedMs: elapsed, Bytes: 60_000, DBMs: elapsed / 2, DBWaitMs: 1}
 		if firstByte > 0 {
 			l.Streamed, l.StreamFetches, l.FirstByte, l.FirstByteMs = true, 9, true, firstByte
@@ -296,7 +296,7 @@ func TestTheV1FormsCommandReadsAStepsFiles(t *testing.T) {
 	var log strings.Builder
 	for i := range 40 {
 		at := from.Add(time.Duration(i)*200*time.Millisecond + 5*time.Second)
-		log.WriteString(withFields(line, map[string]string{"time": lineTime(at), "elapsed_ms": "5000", "first_byte_ms": "90", "user_agent": formAgent("v1-one-priority-1")}) + "\n")
+		log.WriteString(withFields(line, map[string]string{"time": lineTime(at), "elapsed_ms": "5000", "first_byte_ms": "90", "user_agent": strconv.Quote(taggedAgent("loadgen/1 v1 7", formAgent("v1-one-priority-1")))}) + "\n")
 	}
 	const row = "v1-one-priority-1 token GET /api/v1/issues?advances={il_largest_priority} identity"
 	write("dispatch.log", log.String())

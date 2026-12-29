@@ -114,6 +114,7 @@ The proof disables ordinary autovacuum only on the HNSW heaps, on the migrated d
 
 The [shared helper](lib/hnsw-freeze.md) builds the two actual server binaries and the unmodified seed command.
 `--base-commit` must name the recorded main commit, not a feature-disabled head binary.
+In a checkout with migration `20261228100954_drop_finished_fill_tables`, that commit must be `legion-envoy-v51.5.9` or later: every earlier release reads tables that the migration drops.
 Only seed-mode server builds use production's `-ldflags "-X main.buildCommit=<full-source-SHA>"` mechanism.
 The head binary is stamped with the checkout's `git rev-parse HEAD` value and is reused unchanged for warm, high and low.
 The separate main binary is stamped with the validated `--base-commit` value.

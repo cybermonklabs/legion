@@ -103,7 +103,7 @@ func TestTheLoadClientJudgesABodyToItsLastByte(t *testing.T) {
 				defer srv.Close()
 				mix := mustMix(t, "1 v1-x token GET /api/v1/issues "+encoding+" whole")
 				rt := &mix.Routes[0]
-				res, _ := rt.send(context.Background(), newAPI(srv.URL, "token", 1), "/api/v1/issues"+c.query, who{person: "person-0"})
+				res, _ := rt.send(context.Background(), newAPI(srv.URL, "token", 1), "/api/v1/issues"+c.query, who{person: "person-0"}, "")
 				summary := summarizeRequests([]reqRec{requestRecord(rt, res, "")}, 0, nil, 0, 0).Routes[rt.Name]
 				if c.cutAt > 0 || c.status != 0 {
 					if res.cut != (c.cutAt > 0) || res.whole != nil || summary.Whole != nil || summary.EarlyEnds != len(summary.Status)-min(1, c.status) || summary.Failures != 1 {
@@ -137,10 +137,12 @@ func TestTheLoadClientJudgesABodyToItsLastByte(t *testing.T) {
 func TestTheReadersTakeTheirBodySlowlyUntilTheWindowEnds(t *testing.T) {
 	body := issuesJSON("P01-1") + strings.Repeat(" ", 300_000)
 	var mu sync.Mutex
-	agents := map[string]int{}
+	agents, sent := map[string]int{}, map[uint64]bool{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
-		agents[r.Header.Get("User-Agent")+" "+r.Header.Get("Accept-Encoding")]++
+		_, seq, tag, _ := requestAgentParts(r.Header.Get("User-Agent"))
+		agents[tag+" "+r.Header.Get("Accept-Encoding")]++
+		sent[seq] = true
 		mu.Unlock()
 		_, _ = io.WriteString(w, body)
 	}))
@@ -159,13 +161,16 @@ func TestTheReadersTakeTheirBodySlowlyUntilTheWindowEnds(t *testing.T) {
 	st.openWindow(time.Now())
 	load := &requestLoad{recs: newCollector[reqRec](16)}
 	var wg sync.WaitGroup
-	st.startSlowReaders(context.Background(), newAPI(srv.URL, "token", 4), st.pops[0], load, &wg)
+	st.startSlowReaders(context.Background(), newAPI(srv.URL, "token", 4), st.pops[0], load, "loadgen/1 v1 ", &wg)
 	wg.Wait()
 	recs := load.recs.snapshot()
 	last := 0
 	for _, r := range recs {
 		if r.route != mix.Routes[1].Name || r.whole == nil || r.whole.count != 1 || r.latency < 295*time.Millisecond || r.at < st.winStart.UnixNano() || r.at >= st.winEnd.UnixNano() {
 			t.Errorf("a reader's read is %+v, want 300 KB whole over 0.3 s or more, begun in the window", r)
+		}
+		if !sent[r.seq] {
+			t.Errorf("a reader's read has the number %d, which no request carried", r.seq)
 		}
 		if r.at+int64(r.latency) >= st.winEnd.UnixNano() {
 			last++
@@ -325,7 +330,7 @@ func TestTheV1TenfoldMixReadsEachListAsOftenAsItsSizeAsks(t *testing.T) {
 		openLoopPlan(cfg.rngSeed, requestStream, st.requestPlan(st.pops[0]), st.winStart, st.winEnd, func(r *rand.Rand, at time.Time, in bool) bool {
 			rt, _, _ := picker.pick(r, at)
 			if in {
-				lines = append(lines, accessLine{At: at, Method: http.MethodGet, Route: "/api/v1/issues", UserAgent: formAgent(rt.Caller), Status: http.StatusOK})
+				lines = append(lines, accessLine{At: at, Method: http.MethodGet, Route: "/api/v1/issues", UserAgent: taggedAgent("loadgen/1 v1 1", formAgent(rt.Caller)), Status: http.StatusOK})
 				sent[rt.Name] = summaryReads{Count: sent[rt.Name].Count + 1}
 			}
 			return true
@@ -443,7 +448,7 @@ func TestTheV1TenfoldCountsCountWhatTheFormsList(t *testing.T) {
 			continue
 		}
 		rt.form.perSecond = 0
-		res, _ := rt.send(ctx, a, rt.render(seedIssue{}, "", ""), who{person: corpus.PinnedBy})
+		res, _ := rt.send(ctx, a, rt.render(seedIssue{}, "", nil, ""), who{person: corpus.PinnedBy}, "")
 		if res.whole == nil || res.whole.wrong != "" || res.whole.count != want || want == 0 {
 			t.Errorf("%s answers %d, %v and %+v, want its %d issues whole", rt.Caller, res.status, res.err, res.whole, want)
 		}

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,7 +26,8 @@ type route struct {
 	Name        string
 	Weight      float64
 	Caller      string
-	Identity    identity
+	Identity    requestReader
+	Trees       bool
 	Conditional bool
 	Group       int
 	Readers     int
@@ -40,14 +42,15 @@ type route struct {
 	cycle       *formCycle
 	due         float64
 	value       string
+	seedIDs     *routeSeedIDs
 }
 
-type identity string
+type requestReader string
 
 const (
-	identityPerson identity = "person"
-	identityAgent  identity = "agent"
-	identityToken  identity = "token"
+	identityPerson requestReader = "person"
+	identityAgent  requestReader = "agent"
+	identityToken  requestReader = "token"
 )
 
 const routePeople = 7
@@ -132,6 +135,9 @@ var routePlaceholders = func() []string {
 	for _, p := range pollsPlaceholders {
 		names = append(names, p.name)
 	}
+	for _, field := range routeSeedPlaceholders {
+		names = append(names, field.name)
+	}
 	return append(names, issueListPlaceholders...)
 }()
 
@@ -189,7 +195,7 @@ func parseRouteMix(source, text string) (routeMix, error) {
 			group, f = g, f[:last]
 		}
 		if len(f) < 5 || len(f) > 8 {
-			return fail("has %d fields besides a group marker, want 5 to 8: <weight> <caller> <person|person:<login>|agent|token> <GET|GET-IF> <path template> [identity|gzip [trees] [cycle-priority|cycle-advances] [%s]] [%s<n>|%s<n>]", len(f), wholeWord, groupMarker, readersMarker)
+			return fail("has %d fields besides a group marker, want 5 to 8: <weight> <caller> <person|person:<login>|agent|token> <GET|GET-IF> <path template> [trees | identity|gzip [trees] [cycle-priority|cycle-advances] [%s]] [%s<n>|%s<n>]", len(f), wholeWord, groupMarker, readersMarker)
 		}
 		if i := slices.IndexFunc(f[5:], func(word string) bool { return strings.HasPrefix(word, groupMarker) }); i >= 0 {
 			return fail("has the group marker %q before its last word: a row's group marker is its last word", f[5+i])
@@ -198,7 +204,7 @@ func parseRouteMix(source, text string) (routeMix, error) {
 		if err != nil || !finite(w) || w < 0 || (w == 0) != (readers > 0) {
 			return fail("weight %q is not a positive number, or 0 on a row of %s<n>, which no schedule sends", f[0], readersMarker)
 		}
-		ident, person := identity(f[2]), ""
+		ident, person := requestReader(f[2]), ""
 		if login, fixed := strings.CutPrefix(f[2], string(identityPerson)+":"); fixed {
 			if !isPersonLogin(login) {
 				return fail("identity %q names no login of the stack's people: person:<login> takes a login person-<n>", f[2])
@@ -221,7 +227,12 @@ func parseRouteMix(source, text string) (routeMix, error) {
 		if err != nil {
 			return fail("%v", err)
 		}
-		form, err := parseRouteForm(f[1], f[5:])
+		options := f[5:]
+		trees := len(options) == 1 && options[0] == treesWord
+		if trees {
+			options = nil
+		}
+		form, err := parseRouteForm(f[1], options)
 		if err != nil {
 			return fail("%v", err)
 		}
@@ -238,14 +249,14 @@ func parseRouteMix(source, text string) (routeMix, error) {
 		}
 		conditional := f[3] == conditionalMethod
 		if conditional && form != nil {
-			return fail("%s cannot use an issue-list form. Use GET for explicit encoding, trees and value cycles.", conditionalMethod)
+			return fail("%s cannot use an issue-list form. Use GET for explicit encoding and value cycles.", conditionalMethod)
 		}
 		if conditional {
 			if at := slices.IndexFunc(holes, isPagingHole); at >= 0 {
 				return fail("%s cannot use dynamic paging placeholder {%s}. Use GET for issue-list paging.", conditionalMethod, holes[at])
 			}
 		}
-		r := route{Name: f[1] + " " + f[3] + " " + f[4], Weight: w, Caller: f[1], Identity: ident, Group: group, Readers: readers, person: person,
+		r := route{Name: f[1] + " " + f[3] + " " + f[4], Weight: w, Caller: f[1], Identity: ident, Trees: trees, Group: group, Readers: readers, person: person,
 			Conditional: conditional, Template: f[4], holes: holes, lits: lits, need: need, form: form}
 		if err := r.initCycle(); err != nil {
 			return fail("%v", err)
@@ -364,6 +375,45 @@ func checkRouteMixSeed(m routeMix, ls *loopSeed) error {
 	return nil
 }
 
+const (
+	issueSubscribersRoute    = "/issues/{key}/subscribers"
+	documentSubscribersRoute = "/artifacts/{doc_id}/subscribers"
+)
+
+func (r route) reads(path string) bool {
+	return strings.HasSuffix(routeTemplatePath(r.Template), path)
+}
+
+func bindRouteSeedIDs(m routeMix, seedPath string) error {
+	var ids *routeSeedIDs
+	for i := range m.Routes {
+		rt := &m.Routes[i]
+		for _, hole := range rt.holes {
+			if !isRouteSeedID(hole) {
+				continue
+			}
+			if seedPath == "" {
+				return fmt.Errorf("route mix %s: %s uses {%s}, which needs IDs beside seed.json, not a loop seed", m.Source, rt.Name, hole)
+			}
+			if ids == nil {
+				path := filepath.Join(filepath.Dir(seedPath), routeSeedIDsFile)
+				var err error
+				if ids, err = readRouteSeedIDs(path); err != nil {
+					return fmt.Errorf("route mix %s: %s uses {%s}: %w", m.Source, rt.Name, hole, err)
+				}
+			}
+			if !ids.has(hole) {
+				return fmt.Errorf("route mix %s: %s uses {%s}, which %s does not fill", m.Source, rt.Name, hole, routeSeedIDsFile)
+			}
+			if rt.reads(documentSubscribersRoute) && !ids.hasDocTopics() {
+				return fmt.Errorf("route mix %s: %s reads document subscribers, and %s does not hold a follow topic for each document: seed again with stack.sh seed --force --asks-census FILE", m.Source, rt.Name, routeSeedIDsFile)
+			}
+			rt.seedIDs = ids
+		}
+	}
+	return nil
+}
+
 func checkRouteMixPolls(m routeMix, ps *pollsSeed) error {
 	for _, rt := range m.Routes {
 		for _, name := range rt.holes {
@@ -381,15 +431,16 @@ func checkRouteMixPolls(m routeMix, ps *pollsSeed) error {
 	return nil
 }
 
-func (r route) render(is seedIssue, project, eventHead string) string {
+func (r route) render(is seedIssue, project string, rng *rand.Rand, eventHead string) string {
+	if len(r.holes) == 0 {
+		return r.Template
+	}
+	var drawn [drawnRouteSeedIDs]string
 	var b strings.Builder
 	b.Grow(len(r.Template) + 64)
-	for i, lit := range r.lits {
-		b.WriteString(lit)
-		if i >= len(r.holes) {
-			break
-		}
-		switch hole := r.holes[i]; hole {
+	for i, hole := range r.holes {
+		b.WriteString(r.lits[i])
+		switch hole {
 		case "key":
 			b.WriteString(is.Key)
 		case "project":
@@ -401,10 +452,20 @@ func (r route) render(is seedIssue, project, eventHead string) string {
 		case eventHeadHole:
 			b.WriteString(eventHead)
 		default:
-			r.writeIssueList(&b, hole)
+			if index, ok := routeSeedPlaceholderIndex[hole]; ok {
+				b.WriteString(r.seedIDs.render(index, rng, &drawn))
+			} else {
+				r.writeIssueList(&b, hole)
+			}
 		}
 	}
+	b.WriteString(r.lits[len(r.holes)])
 	return b.String()
+}
+
+func (r route) call(ctx context.Context, a *api, path string, id who, userAgent string) callResult {
+	res, _ := a.sendRoute(ctx, &r, path, id, userAgent)
+	return res
 }
 
 func (r route) renderPolls(is seedIssue, project string, ps *pollsSeed, rng *rand.Rand, eventHead string) string {
@@ -484,7 +545,7 @@ func (r route) renderLoop(ls *loopSeed, at int, rng *rand.Rand, eventHead string
 	return b.String()
 }
 
-func routesUse(ident identity, mixes ...routeMix) bool {
+func routesUse(ident requestReader, mixes ...routeMix) bool {
 	for _, m := range mixes {
 		for _, rt := range m.Routes {
 			if rt.Identity == ident {

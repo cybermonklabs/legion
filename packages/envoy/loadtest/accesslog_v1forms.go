@@ -147,7 +147,7 @@ func v1FormsReportOf(lines []accessLine, mix *routeMix, sent map[string]summaryR
 	}
 	byForm := map[string][]accessLine{}
 	for _, l := range lines {
-		if form, ok := strings.CutPrefix(l.UserAgent, issueListUserAgent); ok && l.routeKey() == issueListV1Route && !l.started().Before(from) {
+		if form, ok := issueListFormOf(l.UserAgent); ok && l.routeKey() == issueListV1Route && !l.started().Before(from) {
 			byForm[form] = append(byForm[form], l)
 		}
 	}
