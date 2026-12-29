@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1020,17 +1021,26 @@ func (d *subArchitectDispatch) servePlanner(w http.ResponseWriter, req *http.Req
 		}
 		answer = report.LaunchExecutionReceipt{ScopeEnd: execution.ScopeEnd}
 	case req.Method == http.MethodPut && strings.HasPrefix(requestPath, launchPrefix):
+		number, unnumbered := strconv.ParseUint(strings.TrimPrefix(requestPath, launchPrefix), 10, 64)
 		var binding report.Binding
-		if err := json.NewDecoder(req.Body).Decode(&binding); err != nil || binding.TeamRun == "" ||
+		if err := json.NewDecoder(req.Body).Decode(&binding); err != nil || unnumbered != nil || number == 0 || binding.TeamRun == "" ||
 			binding.TeamRun != d.plannerTake.TeamRun || binding.BindingID == "" || binding.Repository != liveRepo ||
 			binding.ReadinessRevision != b.lastSeq(issue) || binding.Revision != "" && binding.Revision != subArchitectHead ||
 			req.URL.Query().Get("report_write_route") != report.DurableWriteRoute {
-			b.t.Errorf("confirm the planning launch of %s: %+v, decode error %v", issue, binding, err)
+			b.t.Errorf("confirm the planning launch %s of %s: %+v, decode error %v", requestPath, issue, binding, errors.Join(err, unnumbered))
 			w.WriteHeader(http.StatusBadRequest)
 			return true
 		}
-		if prior, ok := d.plannerLaunches[requestPath]; ok && (prior.retired || prior.binding.BindingID != binding.BindingID) {
-			answerRefusal(w, http.StatusConflict, "ISSUE_CHANGED", "another binding holds the planning launch")
+		latest := uint64(len(d.plannerLaunches))
+		held := d.plannerLaunches[fmt.Sprintf("%s%d", launchPrefix, latest)]
+		next := number == latest+1 && (latest == 0 || held.retired)
+		current := number == latest && !held.retired && held.binding.BindingID == binding.BindingID
+		if number > latest && !next {
+			b.t.Errorf("confirm the planning launch %d of %s while Dispatch holds launch %d (retired %t): Dispatch binds a new launch only as the next number after a retired one",
+				number, issue, latest, held.retired)
+		}
+		if !next && !current {
+			answerRefusal(w, http.StatusConflict, "RUN_REPORT_CONFLICT", "the planning launch is not current")
 			return true
 		}
 		d.plannerLaunches[requestPath] = subArchitectPlannerLaunch{binding: binding}

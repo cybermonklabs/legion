@@ -50,6 +50,8 @@ The fake runtime must launch that architect on the child's own issue, in T's tre
 
 The fixture uses `liveDispatch` for issue reads, admission and lifecycle history, a proof-local handler for C's selected planning task, and `noticeListener` for notice delivery.
 The planning handler answers each launch's binding, eligibility read, retirement and execution report.
+It binds a new launch only as the next number after a retired one, and fails the test on any other new number.
+Dispatch also takes a later number when the numbers between are sealed; the daemon seals none, so the handler does not model seals.
 It accepts an execution report only with the team and binding of a launch that it bound.
 When the failure step ends the planner's first process, the daemon queues that launch's report.
 The outbox sends the report later, so a run that ends quickly can end before it arrives.
