@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -98,7 +99,11 @@ func (c *cluster) reconnectOnce(t testing.TB, l *launch, s *started) ([]string, 
 	}
 	steps := []string{fmt.Sprintf("dropped the connections %q", dropped)}
 	var missing []string
-	if !testwait.Holds(eventSettle, eventPoll, func() bool {
+	poll := eventPoll
+	if every, err := time.ParseDuration(os.Getenv("STRESS_POLL")); err == nil {
+		poll = every
+	}
+	if !testwait.Holds(eventSettle, poll, func() bool {
 		missing = unreconnected(dropped, s.Output.String()[seen:])
 		return len(missing) == 0
 	}) {
@@ -141,6 +146,9 @@ func (c *cluster) reconnect(t testing.TB, l *launch, s *started) ([]string, erro
 	rounds, budget := 500, 10*time.Minute
 	if p.name == dispatchWorker {
 		budget = 25 * time.Minute
+	}
+	if more, err := strconv.Atoi(os.Getenv("STRESS_ROUNDS")); err == nil {
+		rounds, budget = more, 18*time.Minute
 	}
 	began := time.Now()
 	for round := 1; round <= rounds && time.Since(began) < budget; round++ {
