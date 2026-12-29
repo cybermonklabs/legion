@@ -1,0 +1,17 @@
+# visible-channel-project-ignored: the projects that only the caller can name are not counted.
+# package: ./internal/visible/
+# must fail: TestJudge/channel-of-a-private-project
+# must fail: TestJudge/limited-channel-of-an-own-and-a-private-project
+# must fail: TestJudge/too-large-of-a-private-project
+# must fail: TestJudge/too-large-of-a-lost-public-project
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -144,7 +144,7 @@
+ 	}
+ 	named, err := copied.projects(reader)
+ 	ofNone := err == nil && len(named)+len(copied.Projects) == 0
+-	worst := reader.seesProjectsOf(copied, private)
++	worst := seen
+ 	if reader.Member != FullMember {
+ 		worst = max(worst, reader.seesBesideProjects(copied, ofNone && !copied.ProjectsUnread))
+ 	}

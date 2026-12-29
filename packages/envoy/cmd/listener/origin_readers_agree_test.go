@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -44,7 +45,7 @@ func agreementOrigins(previous string) []string {
 func subjectReading(subject string) string {
 	form, isForm := contracts.PerSessionFormOf(subject)
 	project, repository, named := contracts.SubjectProject(subject)
-	return fmt.Sprintf("%t %+v %q %q %t %q %q", isForm, form, project, repository, named, contracts.SubjectProjects(subject), sessionNamedBy(subject))
+	return fmt.Sprintf("%t %+v %q %q %t %q %q", isForm, form, project, repository, named, contracts.SubjectProjects(subject), visible.SessionOf(subject))
 }
 
 type firsts map[string]bool

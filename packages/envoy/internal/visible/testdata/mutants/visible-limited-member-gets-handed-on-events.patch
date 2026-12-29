@@ -1,0 +1,18 @@
+# visible-limited-member-gets-handed-on-events: GitHub, team, Slack and meeting events count only by the subject that they are stored on.
+# package: ./internal/visible/
+# must fail: TestJudge/limited-github-event-handed-on
+# must fail: TestJudge/limited-slack-origin-on-own-subject
+# must fail: TestJudge/limited-meeting-origin-on-own-subject
+# must fail: TestJudge/limited-team-origin-on-own-subject
+# must fail: TestJudge/member-not-stated-slack-origin-on-own-subject
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -274,7 +274,7 @@
+ 
+ func (c Copy) isOf(kind eventKind) bool {
+ 	return slices.Contains(kind.sources, c.Text.Source) || slices.ContainsFunc(kind.topics, func(prefix string) bool {
+-		return strings.HasPrefix(c.Subject, prefix) || strings.HasPrefix(c.Origin, prefix)
++		return strings.HasPrefix(c.Subject, prefix)
+ 	})
+ }
+ 

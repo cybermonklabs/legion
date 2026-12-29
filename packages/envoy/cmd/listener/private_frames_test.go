@@ -149,6 +149,17 @@ func TestThePrivateRuleCutsWhatItsReaderMayNotSee(t *testing.T) {
 			t.Errorf("%s names PRIV: %t, and gets %s", sessionID, whole, seen)
 		}
 	}
+
+	replied := contracts.DispatchIssueSubject("INFRA", "INFRA-1", "comment.created")
+	quoting := routed(t, issueEvent("INFRA", "comment.created", map[string]any{
+		"id": commentID, "author": payloadPerson, "body": "This reply stays visible.",
+		"reply_block": model.ReplyBlock{Node: "comment/00000000-0000-4000-8000-000000000001#b2", BlockID: "b2", Text: "A quoted secret."},
+	}), replied, "")
+	relays.private = newPrivateProjects(nil, nil)
+	verdict := relays.privateWithholds("ses_without", bus.SessionMessage{Subject: replied, Data: quoting})
+	if seen := string(verdict.data(quoting)); verdict.action != framePass || !strings.Contains(seen, "This reply stays visible.") || strings.Contains(seen, "A quoted secret.") {
+		t.Errorf("without the list, a reply in the session's own project: action %d, reason %q, frame %s", verdict.action, verdict.reason, seen)
+	}
 }
 
 func TestPrivateProjectFramesOnAnAgentSubjectAreWithheld(t *testing.T) {

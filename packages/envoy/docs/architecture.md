@@ -136,9 +136,9 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
 - The subject a frame names: a frame and its notice name in `Envoy-Subject` the subject the message was stored on, or the session's agent subject for a copy on one of the session's own per-session forms, the one subject every deployed client takes as its own (`bus.RelayFrameSubjects`).
   The relay judges every frame by the copy's scope (`copyScopeOf`, `cmd/listener/copy_scope.go`): the session the subject it is stored on names, and the projects and repository of the subject it was first read on, which is the stored subject, or the `Envoy-Origin-Subject` that `bus.KeepOf` trusts on it.
   What the text alone names, and the cut of a Dispatch event for its reader, are in the package `internal/frameprojects`, which knows neither the subject nor the reader, so that another program can judge a stored message by the same rule.
-  A person's direct Dispatch message of no project is the reader's own where its `target`, and its `thread_target` where it has one, name the reader, or, for a copy on the reader's own three-token agent subject, the session that the copy's trusted origin names (`copyScope.ownDirectMessage`).
+  A person's direct Dispatch message of no project is the reader's own where its `target`, and its `thread_target` where it has one, name the reader, or, for a copy on the reader's own three-token agent subject, the session that the copy's trusted origin names (`visible.Copy.DirectTo`, `internal/visible/direct.go`).
   A hand-over leaves the payload as the replaced session's, so without the second case the successor would lose the message wherever the private-project rule or the edge rule applies.
-  A post to one session that a later Dispatch build writes as a comment with no issue and no document is judged alike, by the session that its delivery names (`directPostSession`).
+  A post to one session that a later Dispatch build writes as a comment with no issue and no document is judged alike, by the session that its delivery names (`visible.Copy.DirectTo` too).
   It withholds a copy on another session's form, or under a form's prefix naming no session, before any frame or notice: it is acknowledged undelivered, logged at INFO and counted under `reason="another_session_form"`.
   It withholds each session's list (`bus.ListTopicPrefix`), the session's own too, in the same way under `reason="session_list"`: no filter written today takes a list in, but a consumer can hold one that an older filter took in, and a restart has the server send an unconfirmed message again whatever the filter is by then.
   The relay names the subject the copy's projects are read from in `Envoy-Scope-Subject` where it is not `Envoy-Subject`: the per-session form a copy is stored on, or a trusted origin that is a per-session form, an agent subject, or a role subject or kept role lane that names a project; it names none for any other frame (`sessionRelays.sendFrame`).
@@ -2352,8 +2352,8 @@ that names `topic` or `role` under more than one key or under a key that differs
 only in case (`ambiguous_key`), so a later `"TOPIC"` or `"ROLE"` key withholds the frame there
 rather than leaving its role as it is, a frame with a top-level `__proto__` key, and a Dispatch
 frame whose payload is no event of a project the token lists, unless it is a person's message to
-the session in its own conversation (`directMessageSession`) or a post to the session that a later
-Dispatch build writes as a comment with no issue and no document (`directPostSession`), on its own
+the session in its own conversation or a post to the session that a later Dispatch build writes as a
+comment with no issue and no document (`visible.Copy.DirectTo` tells both), on its own
 agent subject or its own Dispatch form. It then
 judges a role message by its role only when its topic is a role lane or an agent subject in the old
 form or in the new form under one of the token's projects (`roleFrameVerdict`,

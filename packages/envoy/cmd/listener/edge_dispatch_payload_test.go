@@ -512,7 +512,7 @@ func directPostFrames() []directPostFrame {
 
 // TestTheEdgePassesADirectPostToItsOwnSession holds the edge's frame rule to a post to one
 // session that a later Dispatch build writes as a comment with no issue and no document
-// (directPostSession): its targeted comment.created frame on the session's own agent subject, in
+// (visible.Copy.DirectTo): its targeted comment.created frame on the session's own agent subject, in
 // either form, and on its Dispatch form of no project, passes for each of the six frames of such a conversation - the post that starts it,
 // a reply in it, a broadcast's copy and an Ask Rewrite side question, each under the header of its
 // stored event, a Define side question, which records no attempt and no event, under a header whose
@@ -706,61 +706,6 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 			})
 		}
 	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestADirectMessagesKeysAreTheOnesDispatchWrites(t *testing.T) {
-	t.Parallel()
-	excluded := map[string]string{
-		"trees":                              "model.Event: filled only for a caller that sent Dispatch-Trees: 1 and on /ws/live frames",
-		"references_changed":                 "model.ReferenceChangesPayload: a delivery frame carries model.ReferenceChanges{} (finishPendingMessageDelivery)",
-		"references_changed_truncated":       "model.ReferenceChangesPayload: as references_changed",
-		"references_changed_truncated_kinds": "model.ReferenceChangesPayload: as references_changed",
-		"thread_logins":                      "model.MessageEventPayload: carried by message.created and message.answered events, absent on a delivery frame",
-	}
-	for _, c := range []struct {
-		name    string
-		of      reflect.Type
-		allowed []string
-	}{
-		{"the event", reflect.TypeFor[model.Event](), directMessageEventKeys},
-		{"the message", reflect.TypeFor[model.MessageEventPayload](), directMessageKeys},
-	} {
-		keys := jsonKeysOf(c.of)
-		if len(keys) < 8 {
-			t.Fatalf("%s: read %d JSON keys of %s, too few to be the type's", c.name, len(keys), c.of)
-		}
-		for _, key := range keys {
-			if _, named := excluded[key]; !named && !slices.Contains(c.allowed, key) {
-				t.Errorf("%s: %s writes the key %q, which directMessageSession's list leaves out and this test names no reason for", c.name, c.of, key)
-			}
-		}
-		for _, key := range c.allowed {
-			if !slices.Contains(keys, key) {
-				t.Errorf("%s: directMessageSession's list holds %q, which %s does not write", c.name, key, c.of)
-			}
-		}
-	}
-}
-
-func jsonKeysOf(of reflect.Type) []string {
-	var keys []string
-	for index := range of.NumField() {
-		field := of.Field(index)
-		tag := field.Tag.Get("json")
-		name, _, _ := strings.Cut(tag, ",")
-		switch {
-		case name == "-":
-		case field.Anonymous && name == "" && field.Type.Kind() == reflect.Struct:
-			keys = append(keys, jsonKeysOf(field.Type)...)
-		case !field.IsExported():
-		case name == "":
-			keys = append(keys, field.Name)
-		default:
-			keys = append(keys, name)
-		}
-	}
-	return keys
 }
 
 func TestListenerScopesSourceSessionWithTheWorkflowActor(t *testing.T) {

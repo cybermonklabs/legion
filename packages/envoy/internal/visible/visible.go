@@ -1,0 +1,292 @@
+// Package visible judges whether a session may see a copy of a message now, and what has to be cut out
+// of the text first. The listener asks it before it relays a copy to a session that the rule for private
+// projects limits.
+//
+// Every fact comes in as a value: the package reads no store and no clock. A fact that its caller could
+// not read has a value of its own, and the answer is then NotNow wherever that fact decides. It is never
+// taken for a yes, and never for "nothing there". Only a member that the rights do not state needs no
+// such value: it counts as a limited one.
+//
+// What a topic of a list means is not judged here.
+package visible
+
+import (
+	"bytes"
+	"slices"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/frameprojects"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// Answer says what may happen with a copy.
+type Answer uint8
+
+const (
+	// NotNow means that the copy cannot be judged yet. It waits, and so does what comes after it for
+	// this session.
+	NotNow Answer = iota
+	// Whole means that the text goes out as it is stored.
+	Whole
+	// Cut means that the text goes out without what it says of projects that the session may not see.
+	Cut
+	// Withheld means that the session may not see the copy.
+	Withheld
+	// AnotherSession means an instruction of the daemon to a session that this one replaced. It was for
+	// that session alone, so unlike a withheld copy it leaves no trace with this one.
+	AnotherSession
+)
+
+// Verdict is the answer for one copy and one session.
+type Verdict struct {
+	Answer Answer
+	// Data is the text to give out with Whole and Cut.
+	//
+	// With NotNow it is nil, but for a text that quotes a reply of a project that nobody can tell now.
+	// Then it is the text without the quote. The listener gives that out. A caller that stores a copy, or
+	// hands it out only once, waits instead, since it would lose the quote for good.
+	Data []byte
+	// Err says why a Withheld text cannot be placed in a project. It is nil where the session's rights
+	// do not allow the copy.
+	Err error
+}
+
+// Member says which projects the person behind a session sees.
+type Member uint8
+
+const (
+	// LimitedMember sees only the projects that name them, public ones too. Their session gets the
+	// messages of those projects, its own mail and that of its roles, and nothing else. An event of a
+	// Slack channel, a team or a meeting counts as theirs where Copy.Projects holds one of those
+	// projects. An event of GitHub's never does: it can show what GitHub does not show them. Rights that
+	// do not say which member it is count as a limited one's, so this is the zero value.
+	LimitedMember Member = iota
+	// FullMember sees every public project. A service counts as one.
+	FullMember
+)
+
+// Reader is the session that a copy is for, with its rights of this moment.
+type Reader struct {
+	Session string
+	// Replaced holds the sessions whose direct mail comes to this one.
+	Replaced []string
+	// Projects are the projects that the rights name. They count only where RightsKnown is true.
+	Projects    []string
+	RightsKnown bool
+	Member      Member
+	// ScopeOpensMail is false for rights that open no mail at all. ReaderOf reads it from stated rights.
+	ScopeOpensMail bool
+}
+
+// ReaderOf returns the reader that stated rights make. They open mail where they open a role send, and
+// no scope word opens a private project: only the projects of the rights do.
+//
+// The member is the word of the sign-in, and a LimitedMember where the rights have no such word.
+func ReaderOf(session string, rights native.CanonicalScope, member Member) Reader {
+	return Reader{
+		Session: session, Projects: rights.Projects, RightsKnown: true, Member: member,
+		ScopeOpensMail: rights.MaySend(),
+	}
+}
+
+// ListState says how much of the list of private projects its reader has.
+type ListState uint8
+
+const (
+	// ListUnread means that no reading is young enough to count. The session's own projects still count.
+	ListUnread ListState = iota
+	// ListPartial means that the list answers without its key synced. That is the sign of a new or a
+	// restored store, so no copy that speaks of a project goes out, not even of the session's own.
+	ListPartial
+	// ListWhole means that each project outside the list is public.
+	ListWhole
+)
+
+// PrivateList is the list of private projects. Its projects count only where State is ListWhole.
+type PrivateList struct {
+	State    ListState
+	Projects []string
+}
+
+// Copy is a message as it is stored for a session.
+type Copy struct {
+	Subject string
+	// Origin is the first subject of the message, as bus.KeepOf reads it from the headers. On a subject
+	// where a sender could name another one, it is Subject.
+	Origin string
+	Text   frameprojects.Text
+	// Projects are those that the message belongs to and that neither its subjects nor its text show:
+	// the projects that name a Slack channel, a team or a meeting, public ones too, and the project of an
+	// event whose text was too large to keep, so that a word stands in its place.
+	Projects []string
+	// ProjectsUnread is true where the caller could not tell those projects.
+	ProjectsUnread bool
+	// TopicClosed is true where the deployment does not let this program follow the copy's topic.
+	TopicClosed bool
+}
+
+// Judge says whether reader may see copied now.
+//
+// A message to a session's own subject is not of the project that the subject names: that is the one the
+// session works for. The merge state of a pull request counts as GitHub's, though it comes on a lane of
+// the session's own.
+//
+// Of the projects that name a channel, a team or a meeting, one of a limited member's own is enough. The
+// others may be public, but a private one that the rights do not name still withholds the event.
+func Judge(reader Reader, private PrivateList, copied Copy) Verdict {
+	input := native.ParseAgentInputSubject(copied.Subject)
+	if input.Class == native.AgentInputInFamily && slices.Contains(reader.Replaced, input.Input.Session) {
+		return Verdict{Answer: AnotherSession}
+	}
+	if copied.TopicClosed || !reader.ScopeOpensMail {
+		return Verdict{Answer: Withheld}
+	}
+	named, err := copied.projects(reader)
+	ofNone := err == nil && len(named)+len(copied.Projects) == 0
+	worst := reader.seesProjectsOf(copied, private)
+	if reader.Member != FullMember {
+		worst = max(worst, reader.seesBesideProjects(copied, ofNone && !copied.ProjectsUnread))
+	}
+	for _, project := range named {
+		worst = max(worst, reader.sees(project, private))
+	}
+	if err != nil {
+		worst = max(worst, reader.seesEvery(private))
+	}
+	if copied.ProjectsUnread {
+		worst = max(worst, min(unread, reader.seesEvery(private)))
+	}
+	switch worst {
+	case hidden:
+		return Verdict{Answer: Withheld, Err: err}
+	case unread:
+		return Verdict{Answer: NotNow}
+	}
+	if err != nil || ofNone || copied.Text.Owner == "" {
+		return Verdict{Answer: Whole, Data: copied.Text.Data}
+	}
+	return cut(reader, private, copied.Text)
+}
+
+func cut(reader Reader, private PrivateList, text frameprojects.Text) Verdict {
+	if private.State == ListWhole && len(private.Projects) == 0 && reader.Member == FullMember {
+		return Verdict{Answer: Whole, Data: text.Data}
+	}
+	waits, quoteWaits := false, false
+	shown, err := text.Cut(func(project string) bool {
+		sees := reader.sees(project, private)
+		waits = waits || sees == unread
+		return sees == seen
+	}, func() bool {
+		sees := reader.seesEvery(private)
+		quoteWaits = sees == unread
+		return sees == seen
+	})
+	switch {
+	case err != nil:
+		return Verdict{Answer: Withheld, Err: err}
+	case waits:
+		return Verdict{Answer: NotNow}
+	case quoteWaits:
+		return Verdict{Answer: NotNow, Data: shown}
+	case bytes.Equal(shown, text.Data):
+		return Verdict{Answer: Whole, Data: text.Data}
+	}
+	return Verdict{Answer: Cut, Data: shown}
+}
+
+type sight uint8
+
+const (
+	seen sight = iota
+	unread
+	hidden
+)
+
+func (r Reader) sees(project string, private PrivateList) sight {
+	named := r.names(project)
+	beyond := r.seesBeyondRights()
+	switch {
+	case !named && beyond == hidden:
+		return hidden
+	case private.State == ListPartial:
+		return unread
+	case named:
+		return seen
+	case private.State != ListWhole:
+		return unread
+	case !slices.Contains(private.Projects, project):
+		return beyond
+	case r.RightsKnown:
+		return hidden
+	}
+	return unread
+}
+
+func (r Reader) names(project string) bool {
+	return r.RightsKnown && slices.Contains(r.Projects, project)
+}
+
+func (r Reader) seesBeyondRights() sight {
+	if r.Member == FullMember {
+		return seen
+	}
+	if r.RightsKnown {
+		return hidden
+	}
+	return unread
+}
+
+func (r Reader) seesEvery(private PrivateList) sight {
+	worst := r.seesBeyondRights()
+	if private.State != ListWhole {
+		return max(worst, unread)
+	}
+	for _, project := range private.Projects {
+		worst = max(worst, r.sees(project, private))
+	}
+	return worst
+}
+
+func (r Reader) seesProjectsOf(copied Copy, private PrivateList) sight {
+	if copied.isOf(channelEvents) {
+		r.Member = FullMember
+	}
+	worst := seen
+	for _, project := range copied.Projects {
+		worst = max(worst, r.sees(project, private))
+	}
+	return worst
+}
+
+type eventKind struct {
+	sources, topics []string
+}
+
+var (
+	githubEvents  = eventKind{sources: []string{"github"}, topics: []string{contracts.GithubTopicPrefix}}
+	channelEvents = eventKind{
+		sources: []string{"slack", "ghostwispr"},
+		topics:  []string{"notifications.slack.", "notifications.team.", contracts.GhostWisprTopicPrefix},
+	}
+)
+
+func (c Copy) isOf(kind eventKind) bool {
+	return slices.Contains(kind.sources, c.Text.Source) || slices.ContainsFunc(kind.topics, func(prefix string) bool {
+		return strings.HasPrefix(c.Subject, prefix) || strings.HasPrefix(c.Origin, prefix)
+	})
+}
+
+func (r Reader) seesBesideProjects(copied Copy, ofNone bool) sight {
+	addressed := r.is(SessionOf(copied.Subject)) || strings.HasPrefix(copied.Subject, contracts.RoleTopicPrefix)
+	ofOthers := copied.isOf(channelEvents) && !copied.ProjectsUnread && !slices.ContainsFunc(copied.Projects, r.names)
+	if copied.isOf(githubEvents) || ofOthers || ofNone && !addressed {
+		return r.seesBeyondRights()
+	}
+	return seen
+}
+
+func (r Reader) is(session string) bool {
+	return session != "" && (session == r.Session || slices.Contains(r.Replaced, session))
+}

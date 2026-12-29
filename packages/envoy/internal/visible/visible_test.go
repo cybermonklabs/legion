@@ -1,0 +1,432 @@
+package visible
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"maps"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/frameprojects"
+	"github.com/sjawhar/envoy/internal/roleframe"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+const (
+	reads    = "ses_c"
+	replaced = "ses_a"
+	other    = "ses_x"
+
+	ownSubject  = contracts.AgentTopicPrefix + reads
+	roleLane    = contracts.RoleTopicPrefix + "lead-reviewer"
+	githubLane  = contracts.GithubTopicPrefix + "acme.widgets.pr.7.opened"
+	mergeState  = native.GithubMergeStatePrefix + reads + ".acme.widgets.7"
+	slackLane   = "notifications.slack.t1.c1.message"
+	teamLane    = "notifications.team.standup"
+	meetingLane = contracts.GhostWisprTopicPrefix + "m1.ready"
+)
+
+func on(subject string, data []byte) Copy {
+	return Copy{Subject: subject, Origin: subject, Text: frameprojects.Read(data)}
+}
+
+func from(origin string, copied Copy) Copy {
+	copied.Origin = origin
+	return copied
+}
+
+func of(copied Copy, projects ...string) Copy {
+	copied.Projects = projects
+	return copied
+}
+
+func projectsUnread(copied Copy) Copy {
+	copied.ProjectsUnread = true
+	return copied
+}
+
+func encoded(t *testing.T, value any) string {
+	t.Helper()
+	data, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func envelope(t *testing.T, topic, source, payload string) []byte {
+	t.Helper()
+	return []byte(encoded(t, map[string]string{"topic": topic, "source": source, "payload": payload}))
+}
+
+func issueEvent(project, kind, payload string) string {
+	return `{"type":"` + kind + `","issue_key":"` + project + `-1","actor":{"kind":"user","id":"alice"},"payload":` + payload + `}`
+}
+
+func issueCopy(t *testing.T, project, kind, payload string) Copy {
+	t.Helper()
+	subject := contracts.DispatchIssueSubject(project, project+"-1", kind)
+	return on(subject, envelope(t, subject, "dispatch", issueEvent(project, kind, payload)))
+}
+
+func plain(t *testing.T, subject, source string) Copy {
+	t.Helper()
+	return on(subject, envelope(t, subject, source, "a text"))
+}
+
+func directMessage(t *testing.T, to string) []byte {
+	t.Helper()
+	target, created := "session:"+to, time.Date(2026, 11, 23, 20, 0, 0, 0, time.UTC)
+	person := model.Actor{Kind: "user", ID: "alice"}
+	event := model.Event{Type: "message.created", Actor: person, Payload: model.MessageEventPayload{Message: model.Message{
+		ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", Author: person, Body: "Look at the build.", Target: &target,
+		CreatedAt: created, Deliveries: []model.MessageDelivery{},
+	}}}
+	return envelope(t, contracts.LegacyAgentSubject(to), "dispatch", encoded(t, map[string]any{
+		"event": event, "delivery": map[string]any{"attempt": 1, "mode": "steer"},
+	}))
+}
+
+func directPost(t *testing.T, to string, more map[string]any) []byte {
+	t.Helper()
+	const id = "6f1c2a3b-4d5e-4f60-8a1b-2c3d4e5f6a7b"
+	target, created := "session:"+to, time.Date(2026, 11, 23, 20, 0, 0, 0, time.UTC)
+	person := model.Actor{Kind: "user", ID: "alice"}
+	payload := map[string]any{
+		"id": id, "issue_key": nil, "artifact_id": nil, "artifact_name": "", "direct_session_id": to, "broadcast_id": nil,
+		"author": person, "body": "Look at the build.", "body_truncated": false, "reply_to": nil, "answers": nil, "ask_id": nil,
+		"thread_root_id": id, "created_at": created, "edited_at": nil, "deleted_at": nil, "deleted_by": nil,
+		"mentions":    []model.Mention{{Target: target, Delivery: "steer", SessionID: &to}},
+		"deliveries":  []model.CommentDelivery{{CommentID: id, Target: target, Attempt: 1, Delivery: "steer", SessionID: &to, State: "sent"}},
+		"reply_block": nil,
+	}
+	maps.Copy(payload, more)
+	event := model.Event{ID: 41, Seq: 7, Type: "comment.created", Actor: person, Notify: true, CreatedAt: created, Payload: payload}
+	return envelope(t, contracts.LegacyAgentSubject(to), "dispatch", encoded(t, map[string]any{
+		"event": event, "delivery": map[string]any{"attempt": 1, "mode": "steer", "comment_id": id, "target": target},
+	}))
+}
+
+func full(projects ...string) Reader {
+	return Reader{Session: reads, Projects: projects, RightsKnown: true, Member: FullMember, ScopeOpensMail: true}
+}
+
+func limited(projects ...string) Reader {
+	reader := full(projects...)
+	reader.Member = LimitedMember
+	return reader
+}
+
+func memberNotStated(projects ...string) Reader {
+	return Reader{Session: reads, Projects: projects, RightsKnown: true, ScopeOpensMail: true}
+}
+
+func rightsUnread() Reader {
+	return Reader{Session: reads, Member: FullMember, ScopeOpensMail: true}
+}
+
+func successor(projects ...string) Reader {
+	reader := full(projects...)
+	reader.Replaced = []string{replaced}
+	return reader
+}
+
+func TestJudge(t *testing.T) {
+	t.Parallel()
+	const nothing, mentions = `{}`, `{"blocked_by":["PRIV-2","PUB-3"]}`
+	listed := PrivateList{State: ListWhole, Projects: []string{"PRIV"}}
+	allPublic := PrivateList{State: ListWhole}
+	partial := PrivateList{State: ListPartial}
+	unlisted := PrivateList{}
+
+	infra := issueCopy(t, "INFRA", "issue.updated", nothing)
+	pub := issueCopy(t, "PUB", "issue.updated", nothing)
+	priv := issueCopy(t, "PRIV", "issue.updated", nothing)
+	mentioning := issueCopy(t, "PUB", "issue.updated", mentions)
+	ownMentioning := func(blockers string) Copy {
+		return issueCopy(t, "INFRA", "issue.updated", `{"blocked_by":[`+blockers+`]}`)
+	}
+	quoting := issueCopy(t, "INFRA", "comment.created",
+		`{"id":"c1","author":{"kind":"user","id":"alice"},"body":"a plain reply","reply_block":{"node":"comment/1#b2","block_id":"b2","text":"a quoted secret"}}`)
+	child := issueCopy(t, "PUB", "child.status", `{"child_key":"PRIV-2","from":"todo","to":"done"}`)
+	ambiguous := on(infra.Subject, []byte(`{"topic":"`+infra.Subject+`","Topic":"`+priv.Subject+`"}`))
+	uncuttable := on(mentioning.Subject, append(bytes.TrimSuffix(bytes.Clone(mentioning.Text.Data), []byte("}")), `,"x":1,"X":2}`...))
+	sent := plain(t, ownSubject, "agent")
+	github, slack, team := plain(t, githubLane, "github"), plain(t, slackLane, "slack"), plain(t, teamLane, "program")
+	meeting := plain(t, meetingLane, "ghostwispr")
+	ofTeam := func(project, payload string) Copy {
+		return on(teamLane, envelope(t, teamLane, "dispatch", issueEvent(project, "issue.updated", payload)))
+	}
+	merged := plain(t, mergeState, "github")
+	started := on(dispatchStartedSubject, envelope(t, dispatchStartedSubject, "dispatch", `{"commit":"abc123","started_at":"2026-12-21T00:00:00Z"}`))
+	instruction := func(session string) Copy {
+		subject, err := native.AgentInputSubject("infra", session, native.AgentInputInstruction)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return plain(t, subject, "legion")
+	}
+	closed := pub
+	closed.TopicClosed = true
+	tooLarge := func(project string) Copy { return of(plain(t, ownSubject, "envoy"), project) }
+	scopeWithoutMail := full("INFRA")
+	scopeWithoutMail.ScopeOpensMail = false
+	limitedSuccessor := limited("INFRA")
+	limitedSuccessor.Replaced = []string{replaced}
+	limitedRightsUnread := limited("INFRA")
+	limitedRightsUnread.RightsKnown = false
+
+	for _, row := range []struct {
+		name   string
+		reader Reader
+		list   PrivateList
+		copied Copy
+		want   Answer
+		err    error
+		keeps  string
+		lacks  string
+	}{
+		{name: "own-project", reader: full("INFRA"), list: listed, copied: infra, want: Whole},
+		{name: "public-project", reader: full("INFRA"), list: listed, copied: pub, want: Whole},
+		{name: "private-project", reader: full("INFRA"), list: listed, copied: priv, want: Withheld},
+		{name: "private-project-in-the-rights", reader: full("INFRA", "PRIV"), list: listed, copied: priv, want: Whole},
+		{name: "private-event-on-a-lane-of-no-project", reader: full("INFRA"), list: listed,
+			copied: on(roleLane, envelope(t, roleLane, "dispatch", issueEvent("PRIV", "issue.updated", nothing))), want: Withheld},
+		{name: "event-of-a-private-child", reader: full("INFRA"), list: listed, copied: child, want: Withheld},
+		{name: "agent-message", reader: full("INFRA"), list: unlisted, copied: sent, want: Whole},
+		{name: "own-subject-under-a-private-project", reader: full("INFRA"), list: listed,
+			copied: plain(t, contracts.AgentSubject("PRIV", reads), "agent"), want: Whole},
+		{name: "direct-message", reader: full("INFRA"), list: listed, copied: on(ownSubject, directMessage(t, reads)), want: Whole},
+		{name: "direct-message-list-unread", reader: full("INFRA"), list: unlisted, copied: on(ownSubject, directMessage(t, reads)), want: Whole},
+		{name: "direct-post", reader: full("INFRA"), list: listed, copied: on(ownSubject, directPost(t, reads, nil)), want: Whole},
+		{name: "direct-post-with-the-command-that-answers-it", reader: full("INFRA"), list: listed,
+			copied: on(ownSubject, directPost(t, reads, map[string]any{"reply_with": map[string]any{"command": "dispatch message"}})), want: Whole},
+		{name: "direct-message-to-another-session", reader: full("INFRA"), list: listed,
+			copied: on(ownSubject, directMessage(t, other)), want: Withheld, err: frameprojects.ErrDispatchProjectUnread},
+		{name: "direct-message-on-another-sessions-subject", reader: full("INFRA"), list: listed,
+			copied: on(contracts.LegacyAgentSubject(other), directMessage(t, reads)), want: Withheld, err: frameprojects.ErrDispatchProjectUnread},
+		{name: "origin-of-a-private-project", reader: full("INFRA"), list: listed,
+			copied: from(native.NoticePrefix+"PRIV."+replaced, plain(t, ownSubject, "envoy")), want: Withheld},
+		{name: "github-event", reader: full("INFRA"), list: unlisted, copied: github, want: Whole},
+		{name: "merge-state", reader: full("INFRA"), list: unlisted, copied: merged, want: Whole},
+		{name: "announcement", reader: full("INFRA"), list: unlisted, copied: started, want: Whole},
+
+		{name: "mention-of-a-private-project", reader: full("INFRA"), list: listed, copied: mentioning, want: Cut, keeps: "PUB-3", lacks: "PRIV-2"},
+		{name: "mention-in-the-rights", reader: full("INFRA", "PRIV"), list: listed, copied: mentioning, want: Whole},
+		{name: "mention-no-project-private", reader: full("INFRA"), list: allPublic, copied: mentioning, want: Whole},
+		{name: "mention-of-an-own-project-list-unread", reader: full("INFRA"), list: unlisted, copied: ownMentioning(`"INFRA-2"`), want: Whole},
+		{name: "mention-list-unread", reader: full("INFRA"), list: unlisted, copied: ownMentioning(`"PUB-3"`), want: NotNow},
+		{name: "mention-rights-unread", reader: rightsUnread(), list: listed, copied: mentioning, want: NotNow},
+		{name: "mention-that-cannot-be-cut", reader: full("INFRA"), list: listed, copied: uncuttable, want: Withheld, err: roleframe.ErrAmbiguousKey},
+		{name: "quote-of-an-unnamed-project", reader: full("INFRA"), list: listed, copied: quoting, want: Cut, keeps: "a plain reply", lacks: "a quoted secret"},
+		{name: "quote-of-an-unnamed-project-all-in-the-rights", reader: full("INFRA", "PRIV"), list: listed, copied: quoting, want: Whole},
+		{name: "quote-of-an-unnamed-project-list-unread", reader: full("INFRA"), list: unlisted, copied: quoting, want: NotNow, keeps: "a plain reply", lacks: "a quoted secret"},
+		{name: "quote-of-an-unnamed-project-limited", reader: limited("INFRA"), list: unlisted, copied: quoting, want: Cut, keeps: "a plain reply", lacks: "a quoted secret"},
+
+		{name: "own-project-list-unread", reader: full("INFRA"), list: unlisted, copied: infra, want: Whole},
+		{name: "public-project-list-unread", reader: full("INFRA"), list: unlisted, copied: pub, want: NotNow},
+		{name: "own-project-list-partial", reader: full("INFRA"), list: partial, copied: infra, want: NotNow},
+		{name: "agent-message-list-partial", reader: full("INFRA"), list: partial, copied: sent, want: Whole},
+		{name: "github-event-list-partial", reader: full("INFRA"), list: partial, copied: github, want: Whole},
+		{name: "private-project-rights-unread", reader: rightsUnread(), list: listed, copied: priv, want: NotNow},
+		{name: "public-project-rights-unread", reader: rightsUnread(), list: listed, copied: pub, want: Whole},
+		{name: "ambiguous-text", reader: full("INFRA"), list: listed, copied: ambiguous, want: Withheld, err: roleframe.ErrAmbiguousKey},
+		{name: "ambiguous-text-all-in-the-rights", reader: full("INFRA", "PRIV"), list: listed, copied: ambiguous, want: Whole},
+		{name: "ambiguous-text-list-unread", reader: full("INFRA"), list: unlisted, copied: ambiguous, want: NotNow},
+		{name: "ambiguous-text-rights-unread", reader: rightsUnread(), list: listed, copied: ambiguous, want: NotNow},
+
+		{name: "channel-of-no-private-project", reader: full("INFRA"), list: listed, copied: slack, want: Whole},
+		{name: "channel-of-a-private-project", reader: full("INFRA"), list: listed, copied: of(slack, "PRIV"), want: Withheld},
+		{name: "channel-in-the-rights", reader: full("INFRA", "PRIV"), list: listed, copied: of(slack, "PRIV"), want: Whole},
+		{name: "channel-not-known", reader: full("INFRA"), list: listed, copied: projectsUnread(slack), want: NotNow},
+		{name: "channel-not-known-no-project-private", reader: full("INFRA"), list: allPublic, copied: projectsUnread(slack), want: Whole},
+		{name: "slack-source-on-own-subject", reader: full("INFRA"), list: listed, copied: plain(t, ownSubject, "slack"), want: Whole},
+		{name: "slack-origin-on-own-subject", reader: full("INFRA"), list: listed, copied: from(slackLane, sent), want: Whole},
+
+		{name: "limited-own-project", reader: limited("INFRA"), list: listed, copied: infra, want: Whole},
+		{name: "limited-public-project", reader: limited("INFRA"), list: listed, copied: pub, want: Withheld},
+		{name: "limited-public-project-list-unread", reader: limited("INFRA"), list: unlisted, copied: pub, want: Withheld},
+		{name: "limited-mention-of-a-public-project", reader: limited("INFRA"), list: listed, copied: ownMentioning(`"PUB-3","INFRA-2"`), want: Cut, keeps: "INFRA-2", lacks: "PUB-3"},
+		{name: "limited-github-event", reader: limited("INFRA"), list: listed, copied: github, want: Withheld},
+		{name: "limited-github-event-handed-on", reader: limited("INFRA"), list: listed, copied: from(githubLane, sent), want: Withheld},
+		{name: "limited-github-event-of-an-own-project", reader: limited("INFRA"), list: listed, copied: of(github, "INFRA"), want: Withheld},
+		{name: "limited-github-event-of-an-own-project-handed-on", reader: limited("INFRA"), list: listed, copied: of(from(githubLane, sent), "INFRA"), want: Withheld},
+		{name: "limited-github-source-of-an-own-project", reader: limited("INFRA"), list: listed, copied: of(plain(t, ownSubject, "github"), "INFRA"), want: Withheld},
+		{name: "limited-github-event-projects-unread", reader: limited("INFRA"), list: listed, copied: projectsUnread(github), want: Withheld},
+		{name: "limited-agent-message", reader: limited("INFRA"), list: listed, copied: sent, want: Whole},
+		{name: "limited-direct-message", reader: limited("INFRA"), list: listed, copied: on(ownSubject, directMessage(t, reads)), want: Whole},
+		{name: "limited-inherited-agent-message", reader: limitedSuccessor, list: listed,
+			copied: plain(t, contracts.LegacyAgentSubject(replaced), "agent"), want: Whole},
+		{name: "limited-role-message", reader: limited("INFRA"), list: listed, copied: plain(t, roleLane, "agent"), want: Whole},
+		{name: "limited-ambiguous-text", reader: limited("INFRA"), list: allPublic, copied: ambiguous, want: Withheld, err: roleframe.ErrAmbiguousKey},
+
+		{name: "limited-channel-of-no-project", reader: limited("INFRA"), list: listed, copied: slack, want: Withheld},
+		{name: "limited-channel-of-an-own-project", reader: limited("INFRA"), list: listed, copied: of(slack, "INFRA"), want: Whole},
+		{name: "limited-channel-of-an-own-project-list-unread", reader: limited("INFRA"), list: unlisted, copied: of(slack, "INFRA"), want: Whole},
+		{name: "limited-channel-of-an-own-project-list-partial", reader: limited("INFRA"), list: partial, copied: of(slack, "INFRA"), want: NotNow},
+		{name: "limited-channel-of-an-own-project-rights-unread", reader: limitedRightsUnread, list: listed, copied: of(slack, "INFRA"), want: NotNow},
+		{name: "limited-channel-in-the-rights", reader: limited("INFRA", "PRIV"), list: listed, copied: of(slack, "PRIV"), want: Whole},
+		{name: "limited-channel-of-another-project", reader: limited("INFRA"), list: listed, copied: of(slack, "PUB"), want: Withheld},
+		{name: "limited-channel-of-another-project-list-unread", reader: limited("INFRA"), list: unlisted, copied: of(slack, "PUB"), want: Withheld},
+		{name: "limited-channel-of-an-own-and-a-public-project", reader: limited("INFRA"), list: listed, copied: of(slack, "PUB", "INFRA"), want: Whole},
+		{name: "limited-channel-of-an-own-and-a-private-project", reader: limited("INFRA"), list: listed, copied: of(slack, "INFRA", "PRIV"), want: Withheld},
+		{name: "limited-channel-of-an-own-and-another-project-list-unread", reader: limited("INFRA"), list: unlisted, copied: of(slack, "INFRA", "PUB"), want: NotNow},
+		{name: "limited-channel-not-known", reader: limited("INFRA"), list: listed, copied: projectsUnread(slack), want: NotNow},
+		{name: "limited-channel-not-known-no-project-private", reader: limited("INFRA"), list: allPublic, copied: projectsUnread(slack), want: NotNow},
+		{name: "limited-slack-source-on-own-subject", reader: limited("INFRA"), list: listed, copied: plain(t, ownSubject, "slack"), want: Withheld},
+		{name: "limited-slack-source-of-an-own-and-a-public-project", reader: limited("INFRA"), list: listed, copied: of(plain(t, ownSubject, "slack"), "INFRA", "PUB"), want: Whole},
+		{name: "limited-slack-origin-on-own-subject", reader: limited("INFRA"), list: listed, copied: from(slackLane, sent), want: Withheld},
+		{name: "limited-slack-origin-of-an-own-and-a-public-project", reader: limited("INFRA"), list: listed, copied: of(from(slackLane, sent), "INFRA", "PUB"), want: Whole},
+		{name: "limited-meeting-of-no-project", reader: limited("INFRA"), list: listed, copied: meeting, want: Withheld},
+		{name: "limited-meeting-of-an-own-and-a-public-project", reader: limited("INFRA"), list: listed, copied: of(meeting, "INFRA", "PUB"), want: Whole},
+		{name: "limited-meeting-of-another-project", reader: limited("INFRA"), list: listed, copied: of(meeting, "PUB"), want: Withheld},
+		{name: "limited-meeting-not-known", reader: limited("INFRA"), list: listed, copied: projectsUnread(meeting), want: NotNow},
+		{name: "limited-meeting-source-on-own-subject", reader: limited("INFRA"), list: listed, copied: plain(t, ownSubject, "ghostwispr"), want: Withheld},
+		{name: "limited-meeting-origin-on-own-subject", reader: limited("INFRA"), list: listed, copied: from(meetingLane, sent), want: Withheld},
+		{name: "limited-team-origin-on-own-subject", reader: limited("INFRA"), list: listed, copied: from(teamLane, sent), want: Withheld},
+		{name: "limited-team-topic", reader: limited("INFRA"), list: listed, copied: team, want: Withheld},
+		{name: "limited-team-topic-of-an-own-and-a-public-project", reader: limited("INFRA"), list: listed, copied: of(team, "INFRA", "PUB"), want: Whole},
+		{name: "limited-team-topic-of-another-project", reader: limited("INFRA"), list: listed, copied: of(team, "PUB"), want: Withheld},
+		{name: "limited-team-topic-not-known", reader: limited("INFRA"), list: listed, copied: projectsUnread(team), want: NotNow},
+		{name: "limited-team-event-whose-text-is-of-another-project", reader: limited("INFRA"), list: listed, copied: of(ofTeam("PUB", nothing), "INFRA"), want: Withheld},
+		{name: "limited-team-event-that-mentions-another-project", reader: limited("INFRA"), list: listed,
+			copied: of(ofTeam("INFRA", `{"blocked_by":["PUB-3","INFRA-2"]}`), "INFRA"), want: Cut, keeps: "INFRA-2", lacks: "PUB-3"},
+		{name: "limited-other-topic-of-no-project", reader: limited("INFRA"), list: listed, copied: plain(t, "notifications.whatsapp.p1.j1.message", "whatsapp"), want: Withheld},
+		{name: "limited-merge-state", reader: limited("INFRA"), list: listed, copied: merged, want: Withheld},
+		{name: "limited-merge-state-of-an-own-project", reader: limited("INFRA"), list: listed, copied: of(merged, "INFRA"), want: Withheld},
+
+		{name: "member-not-stated-own-project", reader: memberNotStated("INFRA"), list: listed, copied: infra, want: Whole},
+		{name: "member-not-stated-agent-message", reader: memberNotStated("INFRA"), list: listed, copied: sent, want: Whole},
+		{name: "member-not-stated-public-project", reader: memberNotStated("INFRA"), list: listed, copied: pub, want: Withheld},
+		{name: "member-not-stated-github-event", reader: memberNotStated("INFRA"), list: listed, copied: github, want: Withheld},
+		{name: "member-not-stated-slack-event", reader: memberNotStated("INFRA"), list: listed, copied: slack, want: Withheld},
+		{name: "member-not-stated-channel-of-an-own-project", reader: memberNotStated("INFRA"), list: listed, copied: of(slack, "INFRA"), want: Whole},
+		{name: "member-not-stated-channel-not-known", reader: memberNotStated("INFRA"), list: allPublic, copied: projectsUnread(slack), want: NotNow},
+		{name: "member-not-stated-slack-source-on-own-subject", reader: memberNotStated("INFRA"), list: listed, copied: plain(t, ownSubject, "slack"), want: Withheld},
+		{name: "member-not-stated-slack-origin-on-own-subject", reader: memberNotStated("INFRA"), list: listed, copied: from(slackLane, sent), want: Withheld},
+		{name: "member-not-stated-team-topic", reader: memberNotStated("INFRA"), list: listed, copied: team, want: Withheld},
+
+		{name: "closed-topic", reader: full("INFRA"), list: listed, copied: closed, want: Withheld},
+		{name: "scope-without-mail", reader: scopeWithoutMail, list: listed, copied: sent, want: Withheld},
+		{name: "too-large", reader: full("INFRA"), list: listed, copied: tooLarge("INFRA"), want: Whole},
+		{name: "too-large-of-a-private-project", reader: full("INFRA"), list: listed, copied: tooLarge("PRIV"), want: Withheld},
+		{name: "too-large-of-a-lost-public-project", reader: limited("INFRA"), list: listed, copied: tooLarge("PUB"), want: Withheld},
+
+		{name: "inherited-direct-message", reader: successor("INFRA"), list: listed,
+			copied: on(contracts.LegacyAgentSubject(replaced), directMessage(t, replaced)), want: Whole},
+		{name: "inherited-private-event", reader: successor("INFRA"), list: listed,
+			copied: on(contracts.LegacyAgentSubject(replaced), envelope(t, contracts.LegacyAgentSubject(replaced), "dispatch", issueEvent("PRIV", "issue.updated", nothing))), want: Withheld},
+		{name: "handed-on-direct-message", reader: full("INFRA"), list: listed,
+			copied: from(contracts.LegacyAgentSubject(replaced), on(ownSubject, directMessage(t, replaced))), want: Whole},
+		{name: "instruction-to-the-replaced-session", reader: successor("INFRA"), list: listed, copied: instruction(replaced), want: AnotherSession},
+		{name: "own-instruction", reader: successor("INFRA"), list: listed, copied: instruction(reads), want: Whole},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			got := Judge(row.reader, row.list, row.copied)
+			if got.Answer != row.want || !errors.Is(got.Err, row.err) {
+				t.Fatalf("answer %d, error %v, want %d, %v", got.Answer, got.Err, row.want, row.err)
+			}
+			switch row.want {
+			case Whole:
+				if !bytes.Equal(got.Data, row.copied.Text.Data) {
+					t.Errorf("the text is %s, want the stored one %s", got.Data, row.copied.Text.Data)
+				}
+			case Cut:
+				if !bytes.Contains(got.Data, []byte(row.keeps)) || bytes.Contains(got.Data, []byte(row.lacks)) {
+					t.Errorf("the text is %s, want %q in it and not %q", got.Data, row.keeps, row.lacks)
+				}
+			default:
+				if row.keeps == "" && got.Data != nil {
+					t.Errorf("a copy that does not go out has the text %s", got.Data)
+				}
+				if row.keeps != "" && (!bytes.Contains(got.Data, []byte(row.keeps)) || bytes.Contains(got.Data, []byte(row.lacks))) {
+					t.Errorf("the text for the listener is %s, want %q in it and not %q", got.Data, row.keeps, row.lacks)
+				}
+			}
+		})
+	}
+}
+
+func TestOnlyNamedProjectsOpenAPrivateOneWhateverTheScope(t *testing.T) {
+	t.Parallel()
+	private := PrivateList{State: ListWhole, Projects: []string{"PRIV"}}
+	pub, priv := issueCopy(t, "PUB", "issue.updated", `{}`), issueCopy(t, "PRIV", "issue.updated", `{}`)
+	for _, row := range []struct {
+		name   string
+		rights native.CanonicalScope
+		opens  bool
+	}{
+		{"named", native.CanonicalScope{Scope: native.RoleScopeNamed}, true},
+		{"person", native.CanonicalScope{Scope: native.RoleScopePerson}, true},
+		{"public", native.CanonicalScope{Scope: native.RoleScopePublic}, true},
+		{"all", native.CanonicalScope{Scope: native.RoleScopeAll}, true},
+		{"read-only", native.CanonicalScope{Scope: native.RoleScopePerson, ReadOnly: true}, false},
+		{"approve-only", native.CanonicalScope{Scope: native.RoleScopePerson, ApproveOnly: true}, false},
+		{"none", native.CanonicalScope{Scope: native.RoleScopeNone}, false},
+		{"results", native.CanonicalScope{Scope: native.RoleScopeResults}, false},
+		{"unknown-word", native.CanonicalScope{Scope: "deploys"}, false},
+		{"no-word", native.CanonicalScope{}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			opened := Withheld
+			if row.opens {
+				opened = Whole
+			}
+			var notStated Member
+			readerOf := func(member Member, projects ...string) Reader {
+				rights := row.rights
+				rights.Projects = projects
+				return ReaderOf(reads, rights, member)
+			}
+			for _, asked := range []struct {
+				what   string
+				reader Reader
+				copied Copy
+				want   Answer
+			}{
+				{"a public project", readerOf(FullMember, "INFRA"), pub, opened},
+				{"a public project, the member not stated", readerOf(notStated, "INFRA"), pub, Withheld},
+				{"a private project outside the rights", readerOf(FullMember, "INFRA"), priv, Withheld},
+				{"a private project of the rights", readerOf(FullMember, "INFRA", "PRIV"), priv, opened},
+			} {
+				if got := Judge(asked.reader, private, asked.copied); got.Answer != asked.want {
+					t.Errorf("%s: answer %d, want %d", asked.what, got.Answer, asked.want)
+				}
+			}
+		})
+	}
+}
+
+func TestOneStoredCopyIsJudgedByTheRightsOfEachMoment(t *testing.T) {
+	t.Parallel()
+	event := issueCopy(t, "ACME", "issue.updated", `{"blocked_by":["PRIV-2","ACME-3"]}`)
+	stored := slices.Clone(event.Text.Data)
+	private := func(projects ...string) PrivateList { return PrivateList{State: ListWhole, Projects: projects} }
+	for _, moment := range []struct {
+		name   string
+		reader Reader
+		list   PrivateList
+		want   Answer
+	}{
+		{"the rights name both projects", full("ACME", "PRIV"), private("ACME", "PRIV"), Whole},
+		{"the session has lost the one that the text mentions", full("ACME"), private("ACME", "PRIV"), Cut},
+		{"the session has lost the event's own", full("PRIV"), private("ACME", "PRIV"), Withheld},
+		{"both have become public", full("INFRA"), private(), Whole},
+		{"the event's project has turned private again", full("INFRA"), private("ACME"), Withheld},
+		{"the list cannot be read any more", full("INFRA"), PrivateList{}, NotNow},
+		{"the member has become a limited one", limited("INFRA"), private(), Withheld},
+	} {
+		if got := Judge(moment.reader, moment.list, event); got.Answer != moment.want {
+			t.Errorf("%s: answer %d, want %d", moment.name, got.Answer, moment.want)
+		}
+	}
+	if !bytes.Equal(event.Text.Data, stored) {
+		t.Errorf("the judgements changed the stored text to %s", event.Text.Data)
+	}
+}

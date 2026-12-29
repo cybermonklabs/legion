@@ -1,0 +1,14 @@
+# visible-closed-topic-shown: a program still gets the copies of a topic that its deployment has closed.
+# package: ./internal/visible/
+# must fail: TestJudge/closed-topic
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -139,7 +139,7 @@
+ 	if input.Class == native.AgentInputInFamily && slices.Contains(reader.Replaced, input.Input.Session) {
+ 		return Verdict{Answer: AnotherSession}
+ 	}
+-	if copied.TopicClosed || !reader.ScopeOpensMail {
++	if !reader.ScopeOpensMail {
+ 		return Verdict{Answer: Withheld}
+ 	}
+ 	named, err := copied.projects(reader)

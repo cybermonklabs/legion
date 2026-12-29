@@ -1,0 +1,14 @@
+# visible-merge-state-is-own-mail: the merge state of a pull request counts as a limited member's own mail and not as GitHub's.
+# package: ./internal/visible/
+# must fail: TestJudge/limited-merge-state
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -281,7 +281,7 @@
+ func (r Reader) seesBesideProjects(copied Copy, ofNone bool) sight {
+ 	addressed := r.is(SessionOf(copied.Subject)) || strings.HasPrefix(copied.Subject, contracts.RoleTopicPrefix)
+ 	ofOthers := copied.isOf(channelEvents) && !copied.ProjectsUnread && !slices.ContainsFunc(copied.Projects, r.names)
+-	if copied.isOf(githubEvents) || ofOthers || ofNone && !addressed {
++	if copied.isOf(githubEvents) && !strings.HasPrefix(copied.Subject, native.GithubMergeStatePrefix) || ofOthers || ofNone && !addressed {
+ 		return r.seesBeyondRights()
+ 	}
+ 	return seen

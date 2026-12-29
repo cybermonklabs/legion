@@ -1,0 +1,15 @@
+# visible-unknown-channel-shown: a Slack channel whose project could not be told counts as one of no project.
+# package: ./internal/visible/
+# must fail: TestJudge/channel-not-known
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -154,9 +154,6 @@
+ 	if err != nil {
+ 		worst = max(worst, reader.seesEvery(private))
+ 	}
+-	if copied.ProjectsUnread {
+-		worst = max(worst, min(unread, reader.seesEvery(private)))
+-	}
+ 	switch worst {
+ 	case hidden:
+ 		return Verdict{Answer: Withheld, Err: err}

@@ -1,0 +1,14 @@
+# visible-instruction-of-another-session-shown: the instructions of the daemon to a replaced session reach the session that replaced it.
+# package: ./internal/visible/
+# must fail: TestJudge/instruction-to-the-replaced-session
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -137,7 +137,7 @@
+ func Judge(reader Reader, private PrivateList, copied Copy) Verdict {
+ 	input := native.ParseAgentInputSubject(copied.Subject)
+ 	if input.Class == native.AgentInputInFamily && slices.Contains(reader.Replaced, input.Input.Session) {
+-		return Verdict{Answer: AnotherSession}
++		return Verdict{Answer: Whole, Data: copied.Text.Data}
+ 	}
+ 	if copied.TopicClosed || !reader.ScopeOpensMail {
+ 		return Verdict{Answer: Withheld}
