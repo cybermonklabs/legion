@@ -98,7 +98,9 @@ function takeChanged(
   if (due === undefined || isSaving || !call.whole)
     return queueNews(due === undefined ? adopted : { ...adopted, due }, news);
   if (isRestore(call)) return queueNews({ ...adopted, whole: "none" }, news);
-  return queueNews({ ...adopted, due: "start", whole: "none" }, news);
+  const isAddedBack = news.takenOn.some(({ topic }) => !list.topics.includes(topic));
+  const next: Follows = { ...adopted, due: "start", whole: "none" };
+  return queueNews(isAddedBack ? { ...next, recovery: "saving" } : next, news);
 }
 
 export function wholeList(state: Follows, words: readonly TopicChange[] | "not-known"): Follows {
