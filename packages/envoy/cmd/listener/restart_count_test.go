@@ -572,12 +572,22 @@ func (r *restartRig) sweeps(t *testing.T, sweep *sessionConsumerSweep) {
 		testwait.Receive(t, "the sweep's timer to stop", done)
 		testwait.Receive(t, "the prune's timer to stop", pruned)
 	}()
-	loop := &sweepLoop{clock: r.fake, beside: 1}
-	loop.intervals(t, 2)
+	r.passes(t, interval, 2, 2)
 	if !r.relays.looks.remembers(landedCreateSession) {
 		t.Fatal("the listener forgot the session before the second retry of its delete")
 	}
-	loop.intervals(t, 1)
+	r.passes(t, interval, 2, 1)
+}
+
+func (r *restartRig) passes(t *testing.T, interval time.Duration, timers, n int) {
+	t.Helper()
+	at := r.fake.Now().Truncate(interval)
+	for range n {
+		at = at.Add(interval)
+		r.fake.AwaitArmedCountAt(t, "the timers' next pass", at, timers)
+		r.fake.Set(at)
+	}
+	r.fake.AwaitArmedCountAt(t, "the timers to wait again once their last pass returned", at.Add(interval), timers)
 }
 
 func (r *restartRig) losesItsLease(t *testing.T) {
@@ -592,12 +602,11 @@ func (r *restartRig) losesItsLease(t *testing.T) {
 		cancel()
 		testwait.Receive(t, "the prune's timer to stop", done)
 	}()
-	loop := &sweepLoop{clock: r.fake}
-	loop.intervals(t, 1)
+	r.passes(t, interval, 1, 1)
 	if !r.relays.looks.remembers(landedCreateSession) || len(r.recreatedRecords()) != owes {
 		t.Fatal("UNKNOWN: the listener forgot the ended session with its lease, or wrote its record, so the prune has nothing to do")
 	}
-	loop.intervals(t, 2)
+	r.passes(t, interval, 1, 2)
 	if got := len(r.recreatedRecords()) - owes; got != 1 {
 		t.Errorf("the listener without its lease wrote %d consumer_recreated records two to three intervals after the session's end, want the one it owed", got)
 	}

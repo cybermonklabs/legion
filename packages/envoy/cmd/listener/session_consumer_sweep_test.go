@@ -209,10 +209,7 @@ func (rig *sweepRig) awaitTermList(t *testing.T) {
 	})
 }
 
-type sweepLoop struct {
-	clock  *clocktest.Fake
-	beside int
-}
+type sweepLoop struct{ clock *clocktest.Fake }
 
 func newSweepLoopClock() *clocktest.Fake {
 	return clocktest.New(time.Date(2026, 12, 9, 9, 30, 1, 250_000_000, time.UTC))
@@ -235,10 +232,10 @@ func (rig *sweepRig) startLoop(t *testing.T, clk *clocktest.Fake) *sweepLoop {
 func (l *sweepLoop) intervals(t *testing.T, n int) {
 	t.Helper()
 	for i := range n {
-		armed := l.clock.AwaitArmed(t, fmt.Sprintf("the sweep's loop to wait for its next instant (%d of %d)", i+1, n), 1+l.beside)
+		armed := l.clock.AwaitArmed(t, fmt.Sprintf("the sweep's loop to wait for its next instant (%d of %d)", i+1, n), 1)
 		l.clock.Set(armed[0])
 	}
-	l.clock.AwaitArmed(t, "the sweep's loop to wait again once its last pass returned", 1+l.beside)
+	l.clock.AwaitArmed(t, "the sweep's loop to wait again once its last pass returned", 1)
 }
 
 type listWire struct {

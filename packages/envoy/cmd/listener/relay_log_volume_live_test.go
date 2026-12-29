@@ -21,7 +21,9 @@ import (
 // builds both head children through cmdtest. It skips in CI, which supplies no merge-base binary.
 // Two main runs first establish a stable baseline. Both the ordinary lifecycle and its rebind
 // window, the loss and gain of the first listener's lease, count every message, including new messages,
-// over the union of message names. Each restart of the lifecycle finds an unconfirmed message: the
+// over the union of message names. The durable reports a wake for each message that no session
+// completed, 9 s after it first held the message, so the ordinary window waits for all of them and
+// the next term finds none to report. Each restart of the lifecycle finds an unconfirmed message: the
 // first keeps the consumer, and the others make it again, since another pull request waits on it
 // (leavePullWaiting). The main build carries the lease too. The separate ownership row compares
 // tagged head's coalesced loss and gain of the lease with that build's ordered loss: another
@@ -60,6 +62,10 @@ func TestTheRelayLifecycleLogsAsMainWithTheRelayLogOff(t *testing.T) {
 }
 
 type volumeLifecycle struct{ ordinary, rebind map[string]int }
+
+// A term that must settle writes this line at its first read of the durable or a poll later, so a
+// window that holds such a term waits for it.
+const volumeSettleEnded = "settle hold ended; delivering the held messages in stream order"
 
 type volumeWindow struct {
 	listeners []*listenertest.Listener
@@ -239,6 +245,7 @@ func runVolumeLifecycle(t *testing.T, binary string) volumeLifecycle {
 			s.nextOf(t, s.first)
 		})
 	}
+	awaitVolumeLines(t, a, "listener agent wake reported", nil, 2*len(sessions))
 	ordinary := window.close(t)
 	window = openVolumeWindow(a, b)
 	if err := volumeLeases(t, publisher).Delete(bus.ListenerLeaseKey(machineA)); err != nil {
@@ -246,6 +253,7 @@ func runVolumeLifecycle(t *testing.T, binary string) volumeLifecycle {
 	}
 	awaitRelaying(t, a, []bool{true, false, true})
 	awaitVolumeLines(t, a, "durable receiving", nil, 2)
+	awaitVolumeLines(t, a, volumeSettleEnded, nil, 1)
 	const after = "ses_volume_after_rebind"
 	standIn := listenertest.StartStandIn(t, testnats.Connect(t, uri), after, listenertest.Done)
 	registerAsTheClientDoes(t, a.Port, consumerRegistration(after, "epoch-1"))
@@ -321,6 +329,7 @@ func runVolumeOwnership(t *testing.T, binary string, coalesced bool) map[string]
 		requireFrameOf(t, standIns[sessionID], publisher, sessionID, "completed work after the next term began")
 		awaitVolumeSettled(t, publisher, sessionID)
 	}
+	awaitVolumeLines(t, l, volumeSettleEnded, nil, 1)
 	output := l.Output.String()[window.starts[0]:]
 	if bad := linesIn(output, failed, nil); len(bad) != 0 {
 		t.Errorf("empty-pull retirement wrote failed rather than whole hand-over lines: %v", bad)
