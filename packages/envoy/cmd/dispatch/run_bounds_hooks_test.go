@@ -124,6 +124,12 @@ func reportLeaksOnSignal() {
 	go func() {
 		var marked goleak.Option
 		for range signals {
+			// The planner calls its models through http.DefaultTransport (agentloop), which keeps
+			// two idle connections to each host and dials more while four runs call at once, each
+			// with a reader and a writer goroutine. Closing the idle ones first leaves only the
+			// connections in use, so an idle connection dialed during the soak is no leak, and a
+			// connection still open is one.
+			http.DefaultTransport.(*http.Transport).CloseIdleConnections()
 			if marked == nil {
 				marked = goleak.IgnoreCurrent()
 				fmt.Fprintf(os.Stderr, runBoundsLeakLine, runtime.NumGoroutine(), "marked")
@@ -131,6 +137,7 @@ func reportLeaksOnSignal() {
 			}
 			var found error
 			for range 20 {
+				http.DefaultTransport.(*http.Transport).CloseIdleConnections()
 				if found = goleak.Find(marked); found == nil {
 					break
 				}

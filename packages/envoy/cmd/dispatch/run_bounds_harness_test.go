@@ -46,6 +46,7 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -337,11 +338,11 @@ func seedRunRows(t *testing.T, memory *memoryHarness, seed runSeed) {
 	t.Helper()
 	ctx := t.Context()
 	pool := memory.database.Pool
-	if _, err := pool.Exec(ctx, `insert into people (email, member_kind) select unnest($1::text[]), 'full' on conflict (email) do nothing`,
+	if err := seedExec(ctx, pool, `insert into people (email, member_kind) select unnest($1::text[]), 'full' on conflict (email) do nothing`,
 		runBoundsPeople); err != nil {
 		t.Fatalf("seed the runs' people: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `insert into issues (key, project_key, number, title, created_by, rank)
+	if err := seedExec(ctx, pool, `insert into issues (key, project_key, number, title, created_by, rank)
 		select 'MEM-' || n, 'MEM', n, 'Repaint the harbour hull, part ' || n, '{"kind":"user","id":"alice"}', 'U' || n
 		from generate_series(100000, 100000 + $1 - 1) n`, seed.issues); err != nil {
 		t.Fatalf("seed %d issues: %v", seed.issues, err)
@@ -351,7 +352,7 @@ func seedRunRows(t *testing.T, memory *memoryHarness, seed runSeed) {
 	more := seed.roster - len(runBoundsPeople)
 	for from := 1; from <= more; from += runBoundsRosterBatch {
 		to := min(more, from+runBoundsRosterBatch-1)
-		if _, err := pool.Exec(ctx, `insert into people (email, name, member_kind)
+		if err := seedExec(ctx, pool, `insert into people (email, name, member_kind)
 			select 'roster-' || n || '@example.com', 'Roster Person ' || n, 'full' from generate_series($1::int, $2::int) n`, from, to); err != nil {
 			t.Fatalf("seed people %d to %d of %d more: %v", from, to, more, err)
 		}
@@ -360,6 +361,24 @@ func seedRunRows(t *testing.T, memory *memoryHarness, seed runSeed) {
 
 // runBoundsRosterBatch is the most people one statement of seedRunRows inserts.
 const runBoundsRosterBatch = 200_000
+
+// seedExec runs one statement of the seed in a transaction of its own with the role's
+// statement_timeout off: the seed is no step the tests measure, and on a loaded pod 6,000 issues
+// and their triggers can take longer than that timeout.
+func seedExec(ctx context.Context, pool *store.Pool, statement string, args ...any) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '0', true)`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, statement, args...); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
 
 // runBoundsProse is plain prose of length bytes, in paragraphs of about a kilobyte, which a JSON
 // answer carries unescaped.
