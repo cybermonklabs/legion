@@ -384,6 +384,12 @@ The three share one module, which pins their dependency versions, and one image;
   A comment's copy that waits behind its own mentions and a role no claim can name need full resolution.
   A role bucket that does not answer hides every count while an unsent event needs it, and none otherwise.
   A claim read that the bus refuses leaves the role forward and a copy waiting on a pending role mention owed, as it does for the publisher.
+  A complete count omits string bodies only in its own event-row projection and builds validated routing metadata through the publisher's shared envelope helper; published payloads and the ordered oldest-item read retain every body.
+  Selected-plan dependents are read by page through the same plan decoder and newest-plan comparison that scalar callers use.
+  The count can use four read-only transactions importing one snapshot, one page of 1,000 events each, with one read-local role cache and a global limit of sixteen bucket reads.
+  Helper admission gets five milliseconds on the outbox clock; any acquisition failure with a live parent returns admitted helpers before counting serially.
+  The configured store pool skips idle health pings only for optional helper admission, refuses custom preparation hooks and new connections there, and preserves ordinary acquisition policy.
+  BEGIN, snapshot import and required reads use the parent deadline; their errors cancel and join the whole read before it returns nothing.
 
 - The oldest-item sampler uses that same resolver, with the role windows captured from the running product in the rig's existing configuration record.
   It refuses a missing captured value, an invalid duration or a different product commit before opening credentials.

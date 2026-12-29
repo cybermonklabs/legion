@@ -72,7 +72,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 			return roles.WatchControllerClaims(ctx, startup.natsClient, wake)
 		}
 		deps.QueueUndelivered = startup.background.QueueUndelivered
-		deps.TaskPlanDependents = workflowstore.DependentTaskPlanIssueKeys
+		deps.TaskPlanDependents = workflowstore.DependentTaskPlanIssueKeysOfSources
 		deps.PostIssueMessage = startup.background.PostSystemMessage
 		deps.PublishFailures = outboxPublishFailures
 		deps.RoleForwardsHeld = outboxRoleForwardsHeld

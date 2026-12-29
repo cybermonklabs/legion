@@ -4,6 +4,7 @@ package outbox
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const (
@@ -65,14 +67,27 @@ func OldestOwed(ctx context.Context, deps Deps) (*Owed, error) {
 }
 
 type owedReader struct {
-	deps    Deps
-	tx      pgx.Tx
-	holders *holderReads
+	deps     Deps
+	tx       pgx.Tx
+	holders  *holderReads
+	counting bool
+	bounded  bool
+	first    int64
+	last     int64
+	helpers  [owedCountWorkers - 1]context.Context
 }
 
 func readOwed(ctx context.Context, deps Deps, budget time.Duration, read func(context.Context, *owedReader) error) (err error) {
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
+	var helpers [owedCountWorkers - 1]context.Context
+	for index := range helpers {
+		var err error
+		helpers[index], err = poolguard.ForConcurrentRead(ctx)
+		if err != nil {
+			return fmt.Errorf("prepare an independent snapshot reader: %w", err)
+		}
+	}
 	tx, err := cmp.Or(deps.UnsentReads, deps.Store.Pool).BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return fmt.Errorf("begin the snapshot: %w", err)
@@ -85,23 +100,15 @@ func readOwed(ctx context.Context, deps Deps, budget time.Duration, read func(co
 	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(budget)); err != nil {
 		return fmt.Errorf("bound the snapshot's statements: %w", err)
 	}
-	return read(ctx, newOwedReader(deps, tx))
+	reader := newOwedReader(deps, tx)
+	reader.helpers = helpers
+	return read(ctx, reader)
 }
 
 func newOwedReader(deps Deps, tx pgx.Tx) *owedReader {
 	holders := newHolderReads(deps)
 	if dependents := deps.TaskPlanDependents; dependents != nil {
-		read := map[string][]string{}
-		deps.TaskPlanDependents = func(ctx context.Context, q store.Queryer, source string) ([]string, error) {
-			if issues, ok := read[source]; ok {
-				return issues, nil
-			}
-			issues, err := dependents(ctx, q, source)
-			if err == nil {
-				read[source] = issues
-			}
-			return issues, err
-		}
+		deps.TaskPlanDependents = memoizedPlanDependents(dependents)
 	}
 	deps.snapshot, deps.lanes, deps.roleHolder = tx, nil, holders.holder
 	return &owedReader{deps: deps, tx: tx, holders: holders}
@@ -204,8 +211,31 @@ var owedEventsSQL = eventRowsSQL(`(
 	order by r.created_at, r.id
 `
 
+const owedCountPayload = `case when jsonb_typeof(e.payload) = 'object'
+	and jsonb_typeof(e.payload -> 'body') = 'string' then e.payload - 'body' else e.payload end`
+
+func (r *owedReader) open(ctx context.Context) error {
+	query := owedEventsSQL
+	if r.counting {
+		if _, err := r.tx.Exec(ctx, "set local cursor_tuple_fraction = 1"); err != nil {
+			return err
+		}
+		bounds := ""
+		if r.bounded {
+			bounds = fmt.Sprintf(" and id >= %d and id <= %d", r.first, r.last)
+		}
+		query = eventRowsWithPayloadSQL(`(
+			select id, created_at, true as due, next_attempt_at, array[id] as candidates, 1 as window_size
+			from events where published_at is null and (payload ->> 'pending') is distinct from 'true'`+bounds+`
+			order by id
+		)`, "$1", owedCountPayload) + " order by r.id"
+	}
+	_, err := r.tx.Exec(ctx, "declare "+owedCursor+" no scroll cursor for "+query, model.RecordEventTypes)
+	return err
+}
+
 func (r *owedReader) each(ctx context.Context, page int, yield func(owedEvent) bool) error {
-	if _, err := r.tx.Exec(ctx, "declare "+owedCursor+" no scroll cursor for "+owedEventsSQL, model.RecordEventTypes); err != nil {
+	if err := r.open(ctx); err != nil {
 		return fmt.Errorf("open the read of the unsent events: %w", err)
 	}
 	for {
@@ -242,11 +272,56 @@ func (r *owedReader) fetch(ctx context.Context, page int) ([]*batchEvent, error)
 		}
 		events = append(events, newBatchEvent(item))
 	}
-	return events, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	if r.counting {
+		if err := r.restoreCountPayloads(ctx, events); err != nil {
+			return nil, err
+		}
+	}
+	return events, nil
+}
+
+func (r *owedReader) restoreCountPayloads(ctx context.Context, events []*batchEvent) error {
+	needed := map[int64]*batchEvent{}
+	for _, event := range events {
+		if event.failure == nil && countSummary(event.event, event.slug, event.record) == "" {
+			needed[event.event.ID] = event
+		}
+	}
+	if len(needed) == 0 {
+		return nil
+	}
+	rows, err := r.tx.Query(ctx, `select id, payload from events where id = any($1::bigint[])`, slices.Sorted(maps.Keys(needed)))
+	if err != nil {
+		return fmt.Errorf("read original count-validation payloads: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var raw []byte
+		if err := rows.Scan(&id, &raw); err != nil {
+			return err
+		}
+		event := needed[id]
+		if err := json.Unmarshal(raw, &event.event.Payload); err != nil {
+			event.failure = err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, event := range needed {
+		event.fullCountPayload = true
+	}
+	return nil
 }
 
 func (r *owedReader) resolve(ctx context.Context, events []*batchEvent) ([]owedEvent, error) {
 	deps := r.deps
+	deps.counting = r.counting
 	if err := resolveDestinations(ctx, deps, events); err != nil {
 		return nil, fmt.Errorf("resolve the unsent events' destinations: %w", err)
 	}

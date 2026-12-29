@@ -219,7 +219,7 @@ func run(ctx context.Context, args []string, commit string, stdout, stderr io.Wr
 	}
 	defer client.Close()
 	holders := roles.NewBuckets(client, windows)
-	deps := outbox.Deps{Store: database, UnsentReads: database.Pool, TaskPlanDependents: workflowstore.DependentTaskPlanIssueKeys, RoleClaims: holders, Sessions: holders}
+	deps := outbox.Deps{Store: database, UnsentReads: database.Pool, TaskPlanDependents: workflowstore.DependentTaskPlanIssueKeysOfSources, RoleClaims: holders, Sessions: holders}
 	read := func() error { return encoder.Encode(readOldest(ctx, deps)) }
 	if err := read(); err != nil {
 		return 1

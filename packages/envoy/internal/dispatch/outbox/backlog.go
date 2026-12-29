@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"slices"
 	"sync"
 	"time"
 
@@ -52,22 +51,25 @@ const owedRowsSQL = `
 `
 
 func (r *owedReader) kinds(ctx context.Context) (map[string]unsentKind, error) {
-	kinds := map[string]unsentKind{}
-	if err := r.each(ctx, owedReadPage, func(owed owedEvent) bool {
-		var counted []string
-		for _, to := range owed.destinations {
-			if !slices.Contains(counted, to.Kind) {
-				counted = append(counted, to.Kind)
-				kinds[to.Kind] = kinds[to.Kind].with(1, owed.event.event.CreatedAt)
-			}
-		}
-		return true
-	}); err != nil {
-		return nil, err
+	r.counting = true
+	ranges, err := r.countRanges(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("partition the count snapshot: %w", err)
 	}
+	var events int64
+	for _, bounds := range ranges {
+		events += bounds.count
+	}
+	if events <= owedReadPage || len(ranges) < owedCountWorkers {
+		return r.serialKinds(ctx)
+	}
+	return r.parallelKinds(ctx, ranges)
+}
+
+func (r *owedReader) addPendingKinds(ctx context.Context, kinds map[string]unsentKind) error {
 	rows, err := r.tx.Query(ctx, owedRowsSQL)
 	if err != nil {
-		return nil, fmt.Errorf("count the pending deliveries and expired role copies: %w", err)
+		return fmt.Errorf("count the pending deliveries and expired role copies: %w", err)
 	}
 	var kind string
 	var count int64
@@ -78,9 +80,9 @@ func (r *owedReader) kinds(ctx context.Context) (map[string]unsentKind, error) {
 		}
 		return nil
 	}); err != nil {
-		return nil, fmt.Errorf("count the pending deliveries and expired role copies: %w", err)
+		return fmt.Errorf("count the pending deliveries and expired role copies: %w", err)
 	}
-	return kinds, nil
+	return nil
 }
 
 type backlog struct {

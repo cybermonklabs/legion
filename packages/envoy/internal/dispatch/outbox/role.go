@@ -158,7 +158,7 @@ func readRoleHolder(ctx context.Context, deps Deps, role string) (roles.Resoluti
 const holderReadsAtOnce = 16
 
 type holderRead struct {
-	mu       sync.Mutex
+	gate     chan struct{}
 	claim    roleresolution.RoleClaim
 	claimErr error
 	claimed  bool
@@ -181,15 +181,19 @@ func (h *holderReads) entry(role string) *holderRead {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.read[role] == nil {
-		h.read[role] = &holderRead{}
+		h.read[role] = &holderRead{gate: make(chan struct{}, 1)}
 	}
 	return h.read[role]
 }
 
 func (h *holderReads) RoleClaim(ctx context.Context, role string) (roleresolution.RoleClaim, error) {
 	read := h.entry(role)
-	read.mu.Lock()
-	defer read.mu.Unlock()
+	select {
+	case read.gate <- struct{}{}:
+	case <-ctx.Done():
+		return roleresolution.RoleClaim{}, ctx.Err()
+	}
+	defer func() { <-read.gate }()
 	if read.claimed {
 		return read.claim, read.claimErr
 	}
@@ -212,8 +216,12 @@ func (h *holderReads) holder(ctx context.Context, role string) (roles.Resolution
 		return roles.Resolution{}, err
 	}
 	read := h.entry(role)
-	read.mu.Lock()
-	defer read.mu.Unlock()
+	select {
+	case read.gate <- struct{}{}:
+	case <-ctx.Done():
+		return roles.Resolution{}, ctx.Err()
+	}
+	defer func() { <-read.gate }()
 	if read.resolved {
 		return read.result.resolution, read.result.err
 	}

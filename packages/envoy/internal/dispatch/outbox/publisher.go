@@ -93,7 +93,7 @@ type Deps struct {
 	// store.Pool.Dedicated with store.OutboxListenerApplicationName.
 	Listen             func(ctx context.Context) (*pgx.Conn, error)
 	RunRankOrders      func(context.Context, <-chan struct{})
-	TaskPlanDependents func(ctx context.Context, q store.Queryer, source string) ([]string, error)
+	TaskPlanDependents func(context.Context, store.Queryer, []string) (map[string][]string, error)
 	// StoodBy runs each time a standby tries to take the publisher hold and finds it
 	// held by another process. Nil calls nothing.
 	StoodBy func()
@@ -178,7 +178,8 @@ type Deps struct {
 	// pass beside it arms to the moment it is next due - the earliest back-off of a delivery intent
 	// it can take, or its next adoption (Outbox.intentPasses) - the NATS-loss grace (natsLossGrace),
 	// the standby's wait for the current hold to lapse, and the kept lanes' probes: the bound of each
-	// read through KeptLanes and the expiry pass's wait for its probe (probeTimeout both). Nil is
+	// read through KeptLanes and the expiry pass's wait for its probe (probeTimeout both), and
+	// optional count-helper admission (owedCountAcquire). Nil is
 	// the real clock, as cmd/dispatch leaves it; a test outside this package sets a fake here and
 	// moves it. The ticker of the expiry pass that runs while nothing wakes the holder
 	// (keptExpiryReadEvery) and the bounds of the outbox's database statements (recordTimeout,
@@ -239,6 +240,7 @@ type Deps struct {
 	snapshot        store.Queryer
 	mentionAttempts mentionAttempts
 	roleHolder      func(ctx context.Context, role string) (roles.Resolution, error)
+	counting        bool
 }
 
 // intentStore is the store the intent pass and the claim renewal run on: IntentStore, or Store
@@ -1421,7 +1423,13 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 		if event.failure != nil || event.owner == "" {
 			continue
 		}
-		item, err := envelope(event.event, event.slug, event.record)
+		var item contracts.Envelope
+		var err error
+		if deps.counting && !event.fullCountPayload {
+			item, err = countEnvelope(event.event, event.slug, event.record)
+		} else {
+			item, err = envelope(event.event, event.slug, event.record)
+		}
 		if err == nil {
 			if err = item.Validate(); err != nil {
 				err = fmt.Errorf("validate envelope: %w", err)
@@ -1630,16 +1638,16 @@ func readTaskJoinedWakeTargets(ctx context.Context, db store.Queryer, eventIDs [
 // on it. A source never wakes itself, except a source in own, whose record no issue owns
 // (taskDependencySource): its own issue is one of its targets too.
 func readTaskDependentIssues(ctx context.Context, db store.Queryer, sources, own []string,
-	selectedPlanDependents func(context.Context, store.Queryer, string) ([]string, error),
+	selectedPlanDependents func(context.Context, store.Queryer, []string) (map[string][]string, error),
 ) (map[string][]taskDependentIssue, error) {
 	var planSources, planIssues []string
 	if selectedPlanDependents != nil {
+		dependents, err := selectedPlanDependents(ctx, db, sources)
+		if err != nil {
+			return nil, fmt.Errorf("read selected task plan dependents: %w", err)
+		}
 		for _, source := range sources {
-			issues, err := selectedPlanDependents(ctx, db, source)
-			if err != nil {
-				return nil, fmt.Errorf("read selected task plan dependents of %s: %w", source, err)
-			}
-			for _, issue := range issues {
+			for _, issue := range dependents[source] {
 				planSources = append(planSources, source)
 				planIssues = append(planIssues, issue)
 			}
@@ -2522,69 +2530,11 @@ func envelope(event model.Event, slug string, record *recordIssue) (contracts.En
 	if err != nil {
 		return contracts.Envelope{}, fmt.Errorf("encode event: %w", err)
 	}
-	var topic string
-	if record != nil {
-		if !slices.Contains(model.RecordEventTypes, event.Type) {
-			return contracts.Envelope{}, fmt.Errorf("a record row of type %s, which is no record type", event.Type)
-		}
-		topic = contracts.DispatchRecordSubject(record.project, record.key, event.Type)
-	} else if event.ArtifactID != nil {
-		if event.Project == "" || slug == "" {
-			return contracts.Envelope{}, fmt.Errorf("document event requires project and slug")
-		}
-		topic = documentTopicPrefix + event.Project + "." + slug + "." + event.Type
-	} else if event.IssueKey != nil {
-		topic = contracts.LegacyDispatchIssueSubject(*event.IssueKey, event.Type)
-	} else if event.Project != "" {
-		topic = dispatchTopicPrefix + "project." + event.Project + "." + event.Type
-	} else {
-		return contracts.Envelope{}, fmt.Errorf("event requires an owner")
+	item, err := envelopeMetadata(event, slug, record)
+	if err != nil {
+		return contracts.Envelope{}, err
 	}
-	eventID := events.EnvelopeEventID(event.ID)
-	item := contracts.Envelope{
-		EventID:        eventID,
-		Source:         "dispatch",
-		SourceEventID:  fmt.Sprint(event.ID),
-		Topic:          topic,
-		DedupeKey:      eventID,
-		IssuedAt:       event.CreatedAt.UnixMilli(),
-		PayloadSummary: payloadSummary(carried, slug),
-		Payload:        string(payload),
-		TraceID:        eventID,
-	}
-	if event.Actor.Kind == "session" {
-		item.SourceSession = event.Actor.ID
-	}
-	if event.Type == "ask.answered" || event.Type == "ask.resolved" {
-		item.InReplyTo = payloadString(event.Payload, "id")
-	}
-	if event.Type == "comment.created" || event.Type == "comment.answered" {
-		if replyTo := payloadString(event.Payload, "reply_to"); replyTo != "" {
-			item.InReplyTo = replyTo
-		}
-		// An ask reply is correlated to the question, not the thread root.
-		if askID := payloadString(event.Payload, "ask_id"); askID != "" {
-			item.InReplyTo = askID
-		}
-	}
-	if event.Type == "message.created" || event.Type == "message.answered" {
-		// A message reply correlates to the original message so the recipient's
-		// TOON renders "re: <message ref>" and the payload carries reply_body.
-		if inReplyTo := payloadString(event.Payload, "in_reply_to"); inReplyTo != "" {
-			item.InReplyTo = inReplyTo
-		}
-	}
-	if strings.HasPrefix(event.Type, "ask.") {
-		item.Urgency = payloadString(event.Payload, "urgency")
-	}
-	// An answered ask and an approved artifact are receipts: the event tells its reader what a
-	// person decided, and there is nothing to send back. The envelope leaves the field out all
-	// the same, as every other event type does, because a listener built before #2903 reads
-	// expects_reply only as a string: the literal false fails its decode, and the frame is
-	// acknowledged and dropped, so a Dispatch server rolled ahead of the listeners of its
-	// deployment would lose every answered ask and approved artifact. What removes the
-	// workaround: every listener of a deployment at or after #2903, after which these two types
-	// carry contracts.ExpectsReplyNone again and say "nothing wanted back" out loud.
+	item.PayloadSummary, item.Payload = payloadSummary(carried, slug), string(payload)
 	return item, nil
 }
 
@@ -2642,13 +2592,7 @@ func payloadSummary(event model.Event, slug string) string {
 		// so its summary names the rule that changed (api.DeliveryRankCutover).
 		detail = deliveryRankCutoverSummary
 	}
-	owner := ""
-	if event.ArtifactID != nil {
-		owner = event.Project + "/" + slug
-	} else if event.IssueKey != nil {
-		owner = *event.IssueKey
-	}
-	return contracts.DispatchPayloadSummary(owner, event.Type, detail)
+	return contracts.DispatchPayloadSummary(envelopeSummaryOwner(event, slug), event.Type, detail)
 }
 
 // stepSummary is what a step.recorded's summary says of the run: its role and place, or its kind

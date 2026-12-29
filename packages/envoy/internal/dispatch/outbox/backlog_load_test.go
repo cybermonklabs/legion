@@ -36,6 +36,8 @@ var (
 		"source of the role-claim RTT, explicitly observed or assumed")
 	backlogMaxBodyBytes = flag.Int("backlog-max-body-bytes", 0,
 		"the measured maximum comment body bytes for the peak-page cases")
+	backlogNonbodyBytes = flag.Int("backlog-nonbody-bytes", 0,
+		"captured retained nonbody payload bytes for the parallel heap fixture")
 	backlogRequestWorkers = flag.Int("backlog-request-workers", 0,
 		"concurrent request workers in the repeated-miss load measurement")
 	backlogPoolSize = flag.Int("backlog-pool-size", 0,
@@ -125,12 +127,33 @@ func measureBacklog(b *testing.B, database *store.Store, deps Deps, want map[str
 	b.ReportMetric(float64(slowest.Milliseconds()), "ms/slowest")
 }
 
+func measureCountBacklog(b *testing.B, deps Deps, want map[string]int64, trace *countSnapshotTrace, imports int) {
+	b.Helper()
+	var slowest time.Duration
+	for b.Loop() {
+		trace.mu.Lock()
+		trace.imports = nil
+		trace.mu.Unlock()
+		readBegan := time.Now()
+		got := unsentCounts(b, deps)
+		took := time.Since(readBegan)
+		requireCountImports(b, trace, imports)
+		if !maps.Equal(got, want) {
+			b.Fatalf("the read counted %v, want %v", got, want)
+		}
+		b.Logf("a whole read with %d snapshot imports took %s", imports, took)
+		slowest = max(slowest, took)
+	}
+	b.ReportMetric(float64(slowest.Milliseconds()), "ms/slowest")
+}
+
 // BenchmarkTheBacklogReadOf100000MixedEvents measures marked and unmarked reads with forty roles
 // per page, person and session authors, pending mentions and task dependencies.
 func BenchmarkTheBacklogReadOf100000MixedEvents(b *testing.B) {
 	requireBacklogInputs(b)
-	for _, marked := range []bool{true, false} {
-		b.Run(fmt.Sprintf("marked=%v", marked), func(b *testing.B) {
+	for _, arm := range countBenchmarkArms {
+		b.Run(fmt.Sprintf("marked=%v,path=%s", arm.marked, arm.path), func(b *testing.B) {
+			marked := arm.marked
 			const issues, each = 1000, 100
 			database := storetest.Open(b)
 			seedMixedBacklog(b, database, issues, each, marked)
@@ -139,13 +162,15 @@ func BenchmarkTheBacklogReadOf100000MixedEvents(b *testing.B) {
 				holders[fmt.Sprintf("reader-%d", n+1)] = fmt.Sprintf("holder-%d", n+1)
 			}
 			_, buckets := farHolders(b, *backlogNATSRTT, holders)
-			measureBacklog(b, database, Deps{
-				Store: farStore(b, database, *backlogPostgresRTT), RoleClaims: buckets, Sessions: buckets,
-				TaskPlanDependents: workflowstore.DependentTaskPlanIssueKeys,
+			trace := &countSnapshotTrace{}
+			measured := benchmarkCountPool(b, database, arm.connections, trace)
+			measureCountBacklog(b, Deps{
+				Store: measured, RoleClaims: buckets, Sessions: buckets,
+				TaskPlanDependents: workflowstore.DependentTaskPlanIssueKeysOfSources,
 			}, map[string]int64{
 				sendOwnerTopic: 100000, sendRoleForward: 90000,
 				sendIntent: 79000, sendTaskDependency: 1000,
-			})
+			}, trace, arm.imports)
 		})
 	}
 }

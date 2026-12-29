@@ -23,7 +23,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/roleresolution"
 )
 
@@ -75,11 +74,13 @@ func (t *backlogDiagnosticTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn,
 func backlogDiagnosticSQLPhase(query string) string {
 	query = strings.ToLower(strings.TrimSpace(query))
 	switch {
+	case strings.HasPrefix(query, "set transaction snapshot "):
+		return "sql.snapshot_import"
 	case strings.HasPrefix(query, "fetch forward"):
 		return "sql.fetch_scan"
 	case strings.HasPrefix(query, "declare "):
 		return "sql.declare"
-	case strings.Contains(query, "from workflow_nodes n join workflow_tuples membership"):
+	case strings.Contains(query, "from sources s join workflow_nodes n on"), strings.Contains(query, "select t.to_id, n.id, n.attributes, n.made_at"):
 		return "sql.selected_plan_dependents"
 	case strings.Contains(query, "with recursive ancestry"):
 		return "sql.dependency_targets"
@@ -201,19 +202,21 @@ func BenchmarkTheBacklogDiagnosticOf100000MixedEvents(b *testing.B) {
 	if !filepath.IsAbs(*backlogDiagnosticDir) || runtime.MemProfileRate <= 0 {
 		b.Fatal("give an absolute -backlog-diagnostic-dir and enable allocation sampling with -memprofilerate")
 	}
-	for _, marked := range []bool{true, false} {
-		b.Run(fmt.Sprintf("marked=%v", marked), func(b *testing.B) {
+	for _, arm := range countBenchmarkArms {
+		b.Run(fmt.Sprintf("marked=%v,path=%s", arm.marked, arm.path), func(b *testing.B) {
+			marked := arm.marked
 			b.StopTimer()
 			if b.N != 1 {
 				b.Fatal("diagnostic runs exactly one read per arm; use -benchtime=1x -count=1")
 			}
-			dir := filepath.Join(*backlogDiagnosticDir, fmt.Sprintf("marked-%v", marked))
+			dir := filepath.Join(*backlogDiagnosticDir, fmt.Sprintf("marked-%v-%s", marked, arm.path))
 			if err := os.Mkdir(dir, 0o700); err != nil {
 				b.Fatal(err)
 			}
 			const issues, each = 1000, 100
 			database := storetest.Open(b)
-			seedMixedBacklog(b, database, issues, each, marked)
+			seedMixedCountBacklog(b, database, marked)
+			reportCountPlans(b, database)
 			holders := make(map[string]string, issues)
 			for n := range issues {
 				holders[fmt.Sprintf("reader-%d", n+1)] = fmt.Sprintf("holder-%d", n+1)
@@ -222,30 +225,24 @@ func BenchmarkTheBacklogDiagnosticOf100000MixedEvents(b *testing.B) {
 			trace := &backlogDiagnosticTrace{}
 			database = farStore(b, database, *backlogPostgresRTT)
 			database = storetest.Reopened(b, database, func(config *pgxpool.Config) {
+				config.MaxConns, config.MinConns, config.MinIdleConns = 51, 0, 0
 				if prior := config.ConnConfig.Tracer; prior != nil {
 					config.ConnConfig.Tracer = multitracer.New(prior, trace)
 				} else {
 					config.ConnConfig.Tracer = trace
 				}
 			})
+			warmCountConnections(b, database.Pool, arm.connections)
+			var dependents atomic.Int64
 			deps := Deps{
 				Store: database, RoleClaims: backlogDiagnosticClaims{ClaimStore: buckets, trace: trace},
 				Sessions: backlogDiagnosticSessions{SessionLookup: buckets, trace: trace},
-				TaskPlanDependents: func(ctx context.Context, q store.Queryer, source string) ([]string, error) {
+				TaskPlanDependents: func(ctx context.Context, q store.Queryer, sources []string) (map[string][]string, error) {
 					began := time.Now()
-					issues, err := workflowstore.DependentTaskPlanIssueKeys(ctx, q, source)
+					issues, err := checkedPlanDependents(b, &dependents)(ctx, q, sources)
 					trace.add("callback.selected_plan_dependents", began, err)
 					return issues, err
 				},
-			}
-			if err := readOwed(b.Context(), deps, ampleBudget, func(ctx context.Context, reader *owedReader) error {
-				oldest, err := reader.oldest(ctx)
-				if err == nil && oldest == nil {
-					return fmt.Errorf("the warm-up found nothing owed")
-				}
-				return err
-			}); err != nil {
-				b.Fatalf("warm the oldest read as the mixed benchmark does: %v", err)
 			}
 			want := map[string]int64{
 				sendOwnerTopic: 100000, sendRoleForward: 90000,
@@ -289,12 +286,15 @@ func BenchmarkTheBacklogDiagnosticOf100000MixedEvents(b *testing.B) {
 			}
 			backlogDiagnosticAllocations(b, filepath.Join(dir, "allocs-after.pprof"))
 			phases, instrumented := trace.result()
+			if phases["sql.snapshot_import"].Calls != arm.imports || phases["sql.selected_plan_dependents"].Calls == 0 || dependents.Load() != 1000 {
+				b.Fatalf("%s diagnostic imports=%d dependents=%d phases=%+v", arm.path, phases["sql.snapshot_import"].Calls, dependents.Load(), phases)
+			}
 			if phases["sql.fetch_scan"].Calls == 0 || phases["kv.role_claim"].Calls == 0 ||
 				phases["kv.session"].Calls == 0 || phases["callback.selected_plan_dependents"].Calls == 0 {
 				b.Fatalf("diagnostic missed a required seam: %+v", phases)
 			}
 			record := map[string]any{
-				"schema": 1, "marked": marked, "events": issues * each, "counts": got,
+				"schema": 2, "marked": marked, "path": arm.path, "snapshot_imports": phases["sql.snapshot_import"].Calls, "events": issues * each, "counts": got,
 				"elapsed_seconds": elapsed.Seconds(), "instrumented_wall_seconds": instrumented.Seconds(),
 				"unattributed_wall_seconds": max(0, elapsed-instrumented).Seconds(), "phases": phases,
 				"body_bytes": *backlogBodyBytes, "postgres_rtt_seconds": backlogPostgresRTT.Seconds(),

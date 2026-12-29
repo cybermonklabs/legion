@@ -56,13 +56,14 @@ func logRefusal() {
 // pgx connections no decorator sees, so it asks CheckContext at each acquire and gives none under a
 // context a decorator refuses (refusePrepared). The nested-acquire guard runs before the Conn.
 type Pool struct {
-	pool        *pgxpool.Pool
-	conn        Conn
-	decorators  []Decorator
-	batchTracer pgx.BatchTracer
-	roles       roles.Set
-	poolSizes   effectivePoolSizes
-	baseAppName string
+	pool          *pgxpool.Pool
+	conn          Conn
+	decorators    []Decorator
+	batchTracer   pgx.BatchTracer
+	roles         roles.Set
+	poolSizes     effectivePoolSizes
+	baseAppName   string
+	optionalReads bool
 	// onPgError is the shared pool's handler of a Postgres error before WithIdleSessionEnded's report, which names the pool,
 	// so that each separate pool reports under its own name (ConfigNamed).
 	onPgError        pgconn.PgErrorHandler
@@ -2068,10 +2069,26 @@ func (p *Pool) BeginTxWithAcquireBound(ctx, acquireCtx context.Context, options 
 }
 
 func beginWithinAcquireBound(ctx, acquireCtx context.Context, pool *pgxpool.Pool, options pgx.TxOptions) (pgx.Tx, func(), error) {
+	optional := optionalReadAdmission(acquireCtx)
+	refused := func(err error) error {
+		if optional {
+			return &OptionalReadAcquireError{Err: err}
+		}
+		return err
+	}
+	if optional {
+		config := pool.Config()
+		if config.PrepareConn != nil || config.BeforeAcquire != nil {
+			return nil, nil, refused(errors.New("optional read cannot run a custom preparation hook"))
+		}
+		if pool.Stat().IdleConns() == 0 {
+			return nil, nil, refused(ErrAcquireWait)
+		}
+	}
 	waited := pool.Stat().EmptyAcquireCount()
 	conn, err := pool.Acquire(acquireCtx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, refused(err)
 	}
 	release := conn.Release
 	defer func() {
@@ -2080,12 +2097,12 @@ func beginWithinAcquireBound(ctx, acquireCtx context.Context, pool *pgxpool.Pool
 		}
 	}()
 	if err := acquireCtx.Err(); err != nil {
-		return nil, nil, err
+		return nil, nil, refused(err)
 	}
 	// The counter also includes other callers. Refresh when any wait overlaps
 	// this acquisition. Health pings and scheduling delays do not increment it.
 	if pool.Stat().EmptyAcquireCount() != waited {
-		return nil, nil, ErrAcquireWait
+		return nil, nil, refused(ErrAcquireWait)
 	}
 	tx, err := conn.BeginTx(ctx, options)
 	if err != nil {
