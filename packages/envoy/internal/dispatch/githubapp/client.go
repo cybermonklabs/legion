@@ -1289,7 +1289,7 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 	}
 	var limited *RateLimitError
 	var secondary bool
-	unfinished := bytes.HasPrefix(bytes.TrimSpace(body), []byte("{")) && !json.Valid(body)
+	unfinished := false
 	if unfinished {
 		limited, secondary = c.cutOffGraphQLLimit(status, header, body)
 	} else {
