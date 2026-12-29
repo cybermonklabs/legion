@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -126,11 +127,7 @@ func TestATaskThatHoldsADecisionIsWrittenApartFromAPassOverItsRows(t *testing.T)
 					func() error { return tc.write(r, architect, task) },
 				} {
 					go func() { done <- run() }()
-					testwait.Eventually(t, []string{"the pass to wait", "the task write to wait"}[i], func() bool {
-						var blocked int
-						err := r.store.Pool().QueryRow(r.ctx, "select count(*) from pg_stat_activity where datname = current_database() and "+lockwaittest.Waiting).Scan(&blocked)
-						return err == nil && blocked+r.store.Pool().FactGateWaiting() == i+1
-					})
+					testwait.Eventually(t, []string{"the pass to wait", "the task write to wait"}[i], func() bool { return r.waiting() == i+1 })
 				}
 				if err := stop.Commit(r.ctx); err != nil {
 					t.Fatalf("let the approval go: %v", err)
@@ -166,4 +163,80 @@ func TestATaskThatHoldsNothingDoesNotWaitForAPass(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("write a task that holds nothing during a pass: %v", err)
 	}
+}
+
+// The start has told what its task named, so its claim holds nothing. A write that takes the task back and whose commit
+// was not answered could still give the claim its hold again.
+func TestATaskThatToldWhatItNamedIsRetiredApartFromAPass(t *testing.T) {
+	t.Parallel()
+	r := newKeptRig(t)
+	architect, task := r.namedTask("LEGION-300")
+	task.DeliveredAt, task.ConfirmedAt = r.at, r.at
+	if err := r.store.PutDelivery(r.ctx, architect.Token, task); err != nil {
+		t.Fatalf("confirm the start's task: %v", err)
+	}
+	retired := make(chan error, 1)
+	if err := TransactAdmission(r.ctx, r.store.Pool(), func(context.Context, pgx.Tx) error {
+		go func() {
+			_, err := r.store.RetireDelivery(r.ctx, architect, task.ID)
+			retired <- err
+		}()
+		testwait.Eventually(t, "the retirement to wait for the pass, or to end", func() bool { return len(retired) == 1 || r.waiting() == 1 })
+		if len(retired) == 1 {
+			t.Error("the retirement ended during the pass")
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("run the pass: %v", err)
+	}
+	if err := testwait.Receive(t, "the retirement to end", retired); err != nil {
+		t.Fatalf("retire the task: %v", err)
+	}
+}
+
+func TestATaskWriteThatAPassOutlastsLandsAfterIt(t *testing.T) {
+	t.Parallel()
+	const ref = "dispatch://LEGION-300/ask/1"
+	r := newKeptRig(t)
+	architect, task := r.namedTask("LEGION-300")
+	task.DeliveredAt, task.ConfirmedAt = r.at, r.at
+	if err := TransactAdmission(r.ctx, r.store.Pool(), func(context.Context, pgx.Tx) error {
+		bounded, cancel := context.WithTimeout(r.ctx, time.Second)
+		defer cancel()
+		if err := r.store.PutDelivery(bounded, architect.Token, task); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("the confirmation during a longer pass ended with %v, want its own time limit", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("run the pass: %v", err)
+	}
+	if stands, _, heldBy, _ := r.row(ref); !stands || heldBy != string(architect.Token) {
+		t.Fatalf("after the write that ran out of time the decision stands %t, held by %q, want it held by the start", stands, heldBy)
+	}
+	if err := r.store.PutDelivery(r.ctx, architect.Token, task); err != nil {
+		t.Fatalf("write the confirmation again after the pass: %v", err)
+	}
+	if stands, _, _, _ := r.row(ref); stands {
+		t.Fatal("the decision is still owed after its confirmation")
+	}
+}
+
+func (r *keptRig) namedTask(tree string) (supervise.Claim, supervise.Delivery) {
+	r.t.Helper()
+	ref := "dispatch://" + tree + "/ask/1"
+	r.issue(tree, tree)
+	r.keep(tree, ref, 0)
+	architect, task := r.architect(tree), r.task("outbox:1", tree, ref)
+	if _, err := r.store.PutClaimAndDelivery(r.ctx, architect, task); err != nil {
+		r.t.Fatalf("queue the start's task: %v", err)
+	}
+	return architect, task
+}
+
+func (r *keptRig) waiting() int {
+	var blocked int
+	if err := r.store.Pool().QueryRow(r.ctx, "select count(*) from pg_stat_activity where datname = current_database() and "+lockwaittest.Waiting).Scan(&blocked); err != nil {
+		return -1
+	}
+	return blocked + r.store.Pool().FactGateWaiting()
 }
