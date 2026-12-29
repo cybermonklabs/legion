@@ -148,5 +148,11 @@ func TestASearchAtACutAnswersFromTheSearchVectorsAsFromEmbeddings(t *testing.T) 
 
 	exec(`update search_vectors_fill set ready = false`)
 	exec(`delete from search_vectors where md5(id) < '8'`)
-	t.Run("a copy that is half filled", func(t *testing.T) { check(t, "", 3, false) })
+	t.Run("a copy that is half filled", func(t *testing.T) {
+		check(t, "", 3, false)
+		trusting := statement("", func(sql string) string { return strings.ReplaceAll(sql, "public.search_vectors_ready()", "true") })
+		if answer(trusting) == answer(statement("", asWritten)) {
+			t.Error("the control, a search that takes the half-filled copy for whole, answers the same")
+		}
+	})
 }
