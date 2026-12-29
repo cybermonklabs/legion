@@ -203,6 +203,9 @@ func Open(dir string, now func() time.Time) (*Journal, error) {
 }
 
 func open(dir string, now func() time.Time, flock func(fd, how int) error, fsync func(*os.File) error) (*Journal, error) {
+	if dir != "" {
+		dir = filepath.Clean(dir)
+	}
 	j := &Journal{
 		path: filepath.Join(dir, fileName),
 		now:  now,
