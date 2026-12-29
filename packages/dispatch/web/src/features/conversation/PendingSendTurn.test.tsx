@@ -7,7 +7,6 @@ import { MemoryRouter } from "react-router-dom";
 import { disarm } from "../../__tests__/armed-press";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { HeldSend } from "./held-sends";
 import { PendingSendTurn } from "./PendingSendTurn";
@@ -94,7 +93,6 @@ test.each([
       ...state,
     } as unknown as HeldSend;
     const pressed: (readonly [string, HeldSend])[] = [];
-    const stopFocusFixup = emulateChromiumFocusFixup();
     const view = render(
       <MemoryRouter>
         <LeavingTurn held={held} onPress={(...made) => pressed.push(made)} />
@@ -112,7 +110,6 @@ test.each([
     } finally {
       disarm();
       view.unmount();
-      stopFocusFixup();
     }
   }
 );

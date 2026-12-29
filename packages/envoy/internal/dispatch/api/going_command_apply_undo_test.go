@@ -444,8 +444,6 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 	})
 }
 
-// approvedSuggestions is a claimed run with one approved row for each of documents, which suggests a
-// change of it, and the calls that carry the rows out.
 func (w commandWitness) approvedSuggestions(t *testing.T, documents ...commandDocumentFixture) (path string, client agentwire.Client, calls []agentwire.CallRequest) {
 	t.Helper()
 	var changes []agentwire.PlanChange
@@ -469,7 +467,6 @@ func (w commandWitness) approvedSuggestions(t *testing.T, documents ...commandDo
 	return path, client, calls
 }
 
-// beside is another document of f's issue, with the same text.
 func (f commandDocumentFixture) onAnotherIssue(t *testing.T) commandDocumentFixture {
 	t.Helper()
 	created := dispatchRequest(t, f.alice, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -503,8 +500,6 @@ func (e rowEnding) requireCarriedOut(t *testing.T) {
 	}
 }
 
-// refusedTurns counts the requests that a busy item refused, by outcome: "expired" at the end of
-// their wait, "full" where too many waited already.
 func refusedTurns(t *testing.T, registry *metrics.Registry, outcome string) int {
 	t.Helper()
 	const name = "envoy_dispatch_owner_turn_wait_seconds"
@@ -528,10 +523,12 @@ func TestABusyIssueNeverEndsAnApprovedRow(t *testing.T) {
 	for _, test := range []struct {
 		name, outcome string
 		waiting       int
-		limit         func(limits *store.TurnLimits)
+		limit         func(w commandWitness, limits *store.TurnLimits)
 	}{
-		{"at the end of its wait", "expired", 0, func(limits *store.TurnLimits) { limits.Wait = 200 * time.Millisecond }},
-		{"behind a full queue", "full", 2, func(limits *store.TurnLimits) { limits.Wait, limits.Requests = time.Minute, 2 }},
+		{"at the end of its own wait, where no request has a limit", "expired", 0, func(w commandWitness, _ *store.TurnLimits) {
+			w.server.goingTurnLimit = 200 * time.Millisecond
+		}},
+		{"behind a full queue", "full", 2, func(_ commandWitness, limits *store.TurnLimits) { limits.Requests = 2 }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -542,7 +539,7 @@ func TestABusyIssueNeverEndsAnApprovedRow(t *testing.T) {
 			issue := document.issue
 			path, client, calls := w.approvedSuggestions(t, document)
 			limits := w.db.Pool.TurnLimits()
-			test.limit(&limits)
+			test.limit(w, &limits)
 			w.db.Pool.SetTurnLimitsForTest(limits)
 
 			awaitSettled(t, w.db, document.artifact)
@@ -726,9 +723,7 @@ func TestABusyIssueNeverEndsTheUndoOfARow(t *testing.T) {
 	registry := metrics.New()
 	f.db.Pool.RegisterTurnMetrics(registry)
 	plan := f.approveDocument(t, commandDocumentWords, f.suggestChange(t), 0)
-	limits := f.db.Pool.TurnLimits()
-	limits.Wait = 200 * time.Millisecond
-	f.db.Pool.SetTurnLimitsForTest(limits)
+	f.server.goingTurnLimit = 200 * time.Millisecond
 	awaitSettled(t, f.db, f.artifact)
 	hold := holdIssueElsewhere(t, storetest.SecondProcess(t, f.db), f.issue)
 	undone := make(chan *httptest.ResponseRecorder, 1)

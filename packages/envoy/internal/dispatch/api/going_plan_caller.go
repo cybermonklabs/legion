@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -88,10 +89,6 @@ func (a *AgentListener) pendingGoingRows(ctx context.Context, caller resolvedCal
 	return rows, nil
 }
 
-// callApprovedRow carries out one row of an approved plan. A busy item refuses the row's write with
-// nothing stored, so that refusal says nothing of the change: the row stays approved and starts
-// again, from its first check, until the time of its call is over. It holds no connection between
-// two tries, and a call for a later row of the run waits until it has ended.
 func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.CallRequest, admitted resolvedCaller) (agentwire.CallAnswer, *agentwire.Error) {
 	leave, err := a.rows.enter(ctx, request.Run)
 	if err != nil {
@@ -110,9 +107,6 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 	}
 }
 
-// rowsInOrder lets one call at a time carry out a row of a run. The transaction that orders the
-// writes of a run ends between two tries of a row, and a call for the next row that came in there
-// would be refused, since the row before it still has to run.
 type rowsInOrder struct {
 	mu   sync.Mutex
 	runs map[string]*rowTurn
@@ -152,7 +146,6 @@ func (o *rowsInOrder) enter(ctx context.Context, run string) (leave func(), err 
 	}, nil
 }
 
-// tryApprovedRow sets busy, how long to wait before the next try, where a busy item refused the row.
 func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.CallRequest, admitted resolvedCaller, busy *time.Duration) (agentwire.CallAnswer, *agentwire.Error) {
 	var none agentwire.CallAnswer
 	denied := func(reason string) (agentwire.CallAnswer, *agentwire.Error) {
@@ -229,7 +222,11 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		return denied("this row is not approved for execution")
 	}
 	if err := a.s.confirmGoingApproval(ctx, guard, request.Run, plan.Number, caller.actor.ID); err != nil {
-		return denied("the reviewer's sign-in is no longer current")
+		var ended *apiError
+		if goingApprovalDenied(err) || errors.As(err, &ended) {
+			return denied("the reviewer's sign-in is no longer current")
+		}
+		return none, goingAgentRefusal(agentwire.CodeCallFailed, "the server could not check the approved row")
 	}
 	for _, earlier := range plan.Rows[:row.Number] {
 		if earlier.State == "approved" {
@@ -493,11 +490,10 @@ func readGoingApproval(ctx context.Context, q queryer, run string, plan int, log
 	return approval, nil
 }
 
-// serveGoingWrite runs a write route for a row of a plan. Where a busy item refused the write
-// (apicode.EditQueueFull), it also answers how long the refusal asks its caller to wait.
 func (s *server) serveGoingWrite(ctx context.Context, caller resolvedCaller, call goingplan.Call, mutation *goingRouteMutation) (agentwire.CallAnswer, time.Duration) {
 	ctx = context.WithValue(ctx, resolvedCallerKey{}, caller)
 	ctx = context.WithValue(ctx, goingMutationKey{}, mutation)
+	ctx = store.WithTurnWait(ctx, cmp.Or(s.goingTurnLimit, goingTurnWait))
 	r, err := http.NewRequestWithContext(ctx, call.Method, s.deps.Origins.Canonical()+call.Path, bytes.NewReader(call.Body))
 	if err != nil {
 		return agentwire.CallAnswer{Status: http.StatusInternalServerError}, 0
@@ -515,8 +511,6 @@ func (s *server) serveGoingWrite(ctx context.Context, caller resolvedCaller, cal
 	return answer, time.Duration(max(seconds, 1)) * time.Second
 }
 
-// serveGoingReversal sends the write that reverses a row again while a busy item refuses it, for as
-// long as the call that carried the row out had.
 func (s *server) serveGoingReversal(ctx context.Context, caller resolvedCaller, call goingplan.Call, mutation *goingRouteMutation) (agentwire.CallAnswer, error) {
 	end := s.clock().Now().Add(goingCallTime)
 	for {

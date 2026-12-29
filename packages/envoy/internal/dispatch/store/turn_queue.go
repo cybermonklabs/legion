@@ -28,17 +28,17 @@ const (
 	turnWorking
 )
 
-// TurnLimits bounds the writers of a process that wait for their turn (Pool.BeginInTurn).
+// TurnLimits bounds the writers of a process that wait for their turn (Pool.BeginInTurn). Wait is how
+// long one request waits in all, over each of its transactions, before its first commit, and Requests
+// is how many requests wait for one owner. Zero is no limit for either. Places is how many writers, for
+// all locks together, wait at a lock in Postgres, each with a connection.
 type TurnLimits struct {
-	// Wait is how long one request waits in all, over each of its transactions, before its first commit.
-	Wait time.Duration
-	// Requests is how many requests wait for one owner.
+	Wait     time.Duration
 	Requests int
-	// Places is how many writers, for all locks together, wait at a lock in Postgres, each with a connection.
-	Places int
+	Places   int
 }
 
-var defaultTurnLimits = TurnLimits{Wait: 10 * time.Second, Requests: 32, Places: 8}
+var defaultTurnLimits = TurnLimits{Places: 8}
 
 type turnQueue struct {
 	mu     sync.Mutex
@@ -240,7 +240,7 @@ func (q *turnQueue) wakeOn(locks []turnLock) {
 func (q *turnQueue) admit(t *turn) (full turnLock, admitted bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	limited := t.request.limited()
+	limited := q.limits.Requests > 0 && t.request.limited()
 	for _, lock := range t.order {
 		if t.waits[lock] {
 			continue

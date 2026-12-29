@@ -1,0 +1,16 @@
+# nats-session-path-changed-does-not-wait: the changed sessions do not wait for a change that is not committed.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestTheChangedSessionsWaitForAChangeThatHasItsTime
+# must fail: TestTheChangedSessionsWaitNoLongerThanTheirLimit
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -308,9 +308,6 @@
+ 		if _, err := tx.Exec(ctx, `set local lock_timeout = '2s'`); err != nil {
+ 			return false, fmt.Errorf("sessionpath: bound the wait for open changes: %w", err)
+ 		}
+-		if _, err := tx.Exec(ctx, `lock table `+changes+` in share mode`); err != nil {
+-			return false, fmt.Errorf("sessionpath: wait for open changes: %w", err)
+-		}
+ 		rows, err := tx.Query(ctx, `with changed as (
+ 				select distinct c.session from `+changes+` c where c.at >= $1 and c.session > $2 order by c.session limit $3
+ 			)

@@ -41,8 +41,6 @@ func turnIssueDocument(t *testing.T, handler http.Handler, issue, name, content 
 		map[string]any{"name": name, "content": content}, "alice"))).Artifact.ID
 }
 
-// turnScene is a busy owner: the write that holds it, the writes that need it, and a write that
-// needs nothing of it.
 type turnScene struct {
 	holds, free turnRequest
 	wait        []turnRequest
@@ -103,27 +101,42 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
+// The writers wait past the longest wait and the longest queue that a request may be refused for
+// once each write waits here. Until then none is refused.
 func TestOneWriterOfAProcessStandsAtALockAnotherProcessHolds(t *testing.T) {
 	t.Parallel()
+	const writers, longestWait = turnQueue + 8, 10 * time.Second
 	database := storetest.Open(t)
-	process := newTurnProcess(t, database, "turn-one", turnWriters+turnPoolSize)
+	process := newTurnProcess(t, database, "turn-one", writers+turnPoolSize)
 	turnProject(t, process.handler, "TEST")
 	busy := turnIssue(t, process.handler, "TEST", "Busy", "alpha\n")
 	other := holdIssueElsewhere(t, database, busy.Key)
 
-	waiting := process.sendAll(t, turnRequests(turnWriters, func(i int) turnRequest {
-		return turnComment(busy.Key, fmt.Sprintf("comment %d", i))
+	waiting := process.sendAll(t, turnRequests(writers, func(i int) turnRequest {
+		request := turnComment(busy.Key, fmt.Sprintf("comment %d", i))
+		request.key = fmt.Sprintf("behind-another-process-%d", i)
+		return request
 	}))
-	count := process.awaitPlaces(t, "each writer of the busy issue to wait somewhere", waiting...)
-	if count.AtLock != 1 || count.ForConnection != 0 || count.InMemory != turnWriters-1 {
-		t.Errorf("of %d writers behind another process's lock, %s; want 1 at the lock and %d in memory", turnWriters, count, turnWriters-1)
+	requireOneStands := func(when string) {
+		t.Helper()
+		count := process.awaitPlaces(t, "each writer of the busy issue to wait somewhere", waiting...)
+		if count.AtLock != 1 || count.ForConnection != 0 || count.InMemory != writers-1 {
+			t.Errorf("%s, of %d writers behind another process's lock, %s; want 1 at the lock and %d in memory", when, writers, count, writers-1)
+		}
+		if standing := lockWaitersOf(t, other, process); standing != 1 {
+			t.Errorf("%s, pg_stat_activity shows %d connections of the process at the lock, want 1", when, standing)
+		}
 	}
-	if standing := lockWaitersOf(t, other, process); standing != 1 {
-		t.Errorf("pg_stat_activity shows %d connections of the process at the lock, want 1", standing)
-	}
+	requireOneStands("at once")
+	testwait.Span(t, longestWait+time.Second, "the wait is the one that no writer may be refused for")
+	requireOneStands(fmt.Sprintf("after more than %s", longestWait))
 	other.Release()
 	requireTurnsSucceed(t, waiting...)
+	for _, call := range waiting {
+		if stored := commentsNamed(t, process.seen, busy.Key, call.name); stored != 1 {
+			t.Errorf("%s is stored %d times, want once", call.name, stored)
+		}
+	}
 }
 
 func whoWaitsForWhom(t *testing.T, database *store.Store) string {
@@ -254,6 +267,9 @@ func (p *turnProcess) requireToldToTryAgain(t *testing.T, call *turnCall, names 
 func TestTheWriterPastTheQueuesLengthIsToldToTryAgain(t *testing.T) {
 	t.Parallel()
 	process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
+	limits := process.store.Pool.TurnLimits()
+	limits.Requests = turnQueue
+	process.store.Pool.SetTurnLimitsForTest(limits)
 	turnProject(t, process.handler, "TEST")
 	busy := turnIssue(t, process.handler, "TEST", "Busy", "alpha\n")
 	holder := process.sendHeld(t, turnComment(busy.Key, "the comment that holds the issue"))

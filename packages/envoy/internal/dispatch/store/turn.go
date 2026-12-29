@@ -76,20 +76,32 @@ func (e *TurnRefusedError) Error() string {
 }
 
 type turnRequest struct {
+	ownWait   time.Duration
 	mu        sync.Mutex
 	number    uint64
 	waited    time.Duration
 	committed bool
 }
 
-type turnRequestKey struct{}
+type (
+	turnRequestKey struct{}
+	turnWaitKey    struct{}
+)
 
-// WithTurnRequest marks ctx as one request's, whose waits for its turn have a limit until the
+// WithTurnWait limits how long each request that starts under ctx (WithTurnRequest) waits for its
+// turn, where TurnLimits.Wait sets no shorter limit. It is for a caller in this process that holds
+// something while its request waits.
+func WithTurnWait(ctx context.Context, limit time.Duration) context.Context {
+	return context.WithValue(ctx, turnWaitKey{}, limit)
+}
+
+// WithTurnRequest marks ctx as one request's, whose waits for its turn can have a limit until the
 // first commit of a transaction that a Pool opened under ctx (Pool.BeginInTurn). A write under a
 // context without the mark waits without a limit, and so does one under WithoutBeforeCommit, whose
 // commit is no part of the request's own change.
 func WithTurnRequest(ctx context.Context) context.Context {
-	return context.WithValue(ctx, turnRequestKey{}, &turnRequest{})
+	ownWait, _ := ctx.Value(turnWaitKey{}).(time.Duration)
+	return context.WithValue(ctx, turnRequestKey{}, &turnRequest{ownWait: ownWait})
 }
 
 // WithoutTurnRequest takes the mark of WithTurnRequest off ctx.
@@ -152,6 +164,13 @@ func (r *turnRequest) left(limit time.Duration) time.Duration {
 	return limit - r.waited
 }
 
+func (r *turnRequest) waitWithin(limit time.Duration) time.Duration {
+	if r == nil || r.ownWait == 0 || limit > 0 && limit < r.ownWait {
+		return limit
+	}
+	return r.ownWait
+}
+
 // TurnLimits answers the limits of the writers that wait for their turn on p.
 func (p *Pool) TurnLimits() TurnLimits {
 	p.turns.mu.Lock()
@@ -183,7 +202,9 @@ func (p *Pool) BeginInTurn(ctx context.Context, opening func(ctx context.Context
 	if watch := watchedTurns.Load(); watch != nil {
 		watch.inTurn(p.pool.Config().ConnConfig.Database)
 	}
-	w := &turnWriter{pool: p, queue: p.turns, limits: p.TurnLimits(), request: turnRequestOf(ctx), opening: opening}
+	request, limits := turnRequestOf(ctx), p.TurnLimits()
+	limits.Wait = request.waitWithin(limits.Wait)
+	w := &turnWriter{pool: p, queue: p.turns, limits: limits, request: request, opening: opening}
 	return w.begin(ctx)
 }
 
@@ -277,7 +298,7 @@ func (w *turnWriter) await(ctx context.Context, elsewhere turnLock) (inLine bool
 }
 
 func (w *turnWriter) left() (time.Duration, bool) {
-	if !w.request.limited() {
+	if w.limits.Wait == 0 || !w.request.limited() {
 		return 0, false
 	}
 	return w.request.left(w.limits.Wait) - time.Since(w.started), true

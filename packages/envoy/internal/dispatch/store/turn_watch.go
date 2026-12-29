@@ -35,8 +35,6 @@ type turnOpening struct {
 
 var watchedTurns atomic.Pointer[turnWatch]
 
-// watchedTx is a transaction whose opener the watch knows until it ends. Its connection's next
-// transaction can come from elsewhere than the pool's BeginTx, which would note an opener of its own.
 type watchedTx struct {
 	pgx.Tx
 	forget func()
@@ -82,8 +80,6 @@ func (w *turnWatch) inTurn(database string) {
 	}
 }
 
-// fault reports what a transaction of the pool's does. One that the server opens by hand on a
-// connection locks no owner, so such a transaction is a test's own, with no opener to name.
 func (w *turnWatch) fault(q any, what string) {
 	on, ok := q.(interface{ Conn() *pgx.Conn })
 	if !ok {
@@ -109,9 +105,6 @@ var (
 
 var turnTestCode = regexp.MustCompile(`_test\.go$|test/[^/]+\.go$|/storetest/`)
 
-// turnOpener is the function that opened the transaction, and whether it is a test's own, such as a
-// helper that holds a lock for a test: a file of a test, or a package whose name ends in test or
-// that is below storetest.
 func turnOpener() (opener string, test bool) {
 	callers := make([]uintptr, 64)
 	frames := runtime.CallersFrames(callers[:runtime.Callers(2, callers)])

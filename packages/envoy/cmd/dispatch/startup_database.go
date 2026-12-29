@@ -82,7 +82,7 @@ func (startup *startupState) openDatabase() {
 		case <-ctx.Done():
 			startup.exitBoot()
 		}
-		if _, err := database.DecideSearchRanking(ctx); err != nil {
+		if err := database.DecideSearchRanking(ctx); err != nil {
 			slog.Error("dispatch: decide how keyword search ranks", "error", err)
 			startup.exitBoot()
 		}
@@ -90,21 +90,23 @@ func (startup *startupState) openDatabase() {
 		database, err = openServerStore(ctx, boot, startup.leaseCallers, idleSessionEnded)
 		if err != nil {
 			slog.Error("dispatch: open database", "error", err)
-			os.Exit(1)
+			startup.exit(1)
 		}
 		if err := database.MigrateForServing(ctx); err != nil {
 			slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
-			os.Exit(1)
+			startup.exit(1)
 		}
 	}
 	if err := events.RaiseIDs(ctx, database.Pool); err != nil {
 		slog.Error("dispatch: raise event ids", "error", err)
 		startup.exitBoot()
 	}
-	if err := settleSearchRanking(ctx, database); err != nil {
-		slog.Error("dispatch: settle how keyword search ranks", "error", err)
+	ranking, err := database.SearchRanking(ctx, database.Pool)
+	if err != nil {
+		slog.Error("dispatch: read how keyword search ranks", "error", err)
 		startup.exitBoot()
 	}
+	logSearchRanking(ranking)
 	if err := store.CheckTextTreesPartitioned(ctx, database.Pool, buildCommit); err != nil {
 		slog.Error("dispatch: text_trees is not partitioned; refusing to start", "error", err)
 		fmt.Fprintln(os.Stderr, err)
@@ -141,8 +143,12 @@ func (startup *startupState) openDatabase() {
 	}
 
 	mergeWindow, approvalCheck := boot.MergeWindowRepos, boot.MergeWindowApprovalCheck
-	if appCfg == nil || appCfg.PEM == "" {
+	if (appCfg == nil || appCfg.PEM == "") && boot.ResultsGitHubTokenSource == nil {
 		mergeWindow, approvalCheck = nil, mergewindow.ApprovalCheck{}
+	}
+	if err := delivery.ConfigureTaskReadinessRepositories(ctx, database.Pool, mergeWindow); err != nil {
+		slog.Error("dispatch: record the repositories GitHub readiness watches", "error", err)
+		startup.exitBoot()
 	}
 	mergeableReadSince, err := mergeBotReadSince(ctx, database.Pool, mergeWindow, boot.MergeBotModes)
 	if err != nil {
@@ -169,7 +175,7 @@ func (startup *startupState) openDatabase() {
 		} {
 			if err := releasePasses[pass.index].run(ctx, releaseEnv); err != nil {
 				slog.Error(pass.failure, "error", err)
-				os.Exit(1)
+				startup.exit(1)
 			}
 		}
 
@@ -180,7 +186,7 @@ func (startup *startupState) openDatabase() {
 		}
 		if err := releasePasses[dashboardReleasePass].run(ctx, releaseEnv); err != nil {
 			slog.Error("dispatch: publish dashboard assets", "error", err)
-			os.Exit(1)
+			startup.exit(1)
 		}
 	}
 

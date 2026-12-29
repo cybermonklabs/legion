@@ -57,6 +57,9 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
+	if !s.requireAskReads(w, r) {
+		return model.Ask{}, false
+	}
 
 	tx, err := s.beginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
 		unlockedAsk, err := s.loadAsk(ctx, tx, askID)

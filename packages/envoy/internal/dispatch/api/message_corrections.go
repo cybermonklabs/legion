@@ -61,6 +61,10 @@ func (s *server) beginMessageCorrection(
 	return nil, model.Message{}, time.Time{}, false
 }
 
+func (s *server) requireMessageReads(w http.ResponseWriter, r *http.Request) bool {
+	return s.requireCallerReads(w, r, pgx.ErrNoRows, projectPathMessage)
+}
+
 func (s *server) editMessage(w http.ResponseWriter, r *http.Request) {
 	if !requireUUIDPath(w, r, "message", apicode.MessageIDInput) {
 		return
@@ -85,6 +89,9 @@ func (s *server) editMessageAs(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	if err := blockBoundError(itemblocks.Check("body", input.Body)); err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !s.requireMessageReads(w, r) {
 		return
 	}
 	tx, message, editedAt, ok := s.beginMessageCorrection(w, r, actor, "edit", "edited")
@@ -170,6 +177,9 @@ func (s *server) deleteMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
+	if !s.requireMessageReads(w, r) {
+		return
+	}
 	tx, message, deletedAt, ok := s.beginMessageCorrection(w, r, actor, "delete", "deleted")
 	if !ok {
 		return
