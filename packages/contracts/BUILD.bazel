@@ -106,6 +106,26 @@ bun_script_test(
 )
 
 bun_script_test(
+    name = "typecheck_readers",
+    size = "small",
+    command = [
+        "bun",
+        "x",
+        "--no-install",
+        "tsgo",
+        "--noEmit",
+        "-p",
+        "tsconfig.readers.json",
+    ],
+    data = [
+        "tsconfig.readers.json",
+        ":srcs",
+    ],
+    overlay = API_GENERATED,
+    tools = ["node"],
+)
+
+bun_script_test(
     name = "build",
     size = "small",
     command = [
