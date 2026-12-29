@@ -13,7 +13,7 @@ import { type PostDeletion, postDeletion } from "../features/refs/post-marks";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
 import { ApiError, ambiguousItems } from "./client";
-import { correctedPostAddresses, rowsOf } from "./event-refresh";
+import { correctedPostAddresses, isBlockOfPost, rowsOf } from "./event-refresh";
 import type { ReferenceTargetsAnswer } from "./queries";
 import { replaceQueryData } from "./query-client";
 import type {
@@ -55,9 +55,7 @@ type PostMark =
 type RenamedVersion = NonNullable<CommentEventPayload["renamed_version"]>;
 
 interface CorrectedPost {
-  readonly kind: "comment" | "message";
   readonly id: string;
-  readonly blockNodes: string;
   readonly mark: PostMark;
   readonly names: ((address: string) => boolean) | undefined;
   readonly renamedVersion: RenamedVersion | undefined;
@@ -496,7 +494,6 @@ function keptCorrectionsOf(queryClient: QueryClient): KeptCorrection[] {
 }
 
 function correctedPost(event: DispatchEvent): CorrectedPost | undefined {
-  let kind: CorrectedPost["kind"];
   let mark: PostMark;
   switch (event.type) {
     case "comment.deleted":
@@ -505,7 +502,6 @@ function correctedPost(event: DispatchEvent): CorrectedPost | undefined {
       if (deletion === null) {
         return undefined;
       }
-      kind = event.type === "comment.deleted" ? "comment" : "message";
       const anchor = event.type === "comment.deleted" ? event.payload.anchor : undefined;
       mark = { deletion, kind: "deleted", quoteCleared: anchor?.quote === "" };
       break;
@@ -516,7 +512,6 @@ function correctedPost(event: DispatchEvent): CorrectedPost | undefined {
       if (at === undefined || at === null) {
         return undefined;
       }
-      kind = event.type === "comment.edited" ? "comment" : "message";
       mark = { at, kind: "edited" };
       break;
     }
@@ -527,9 +522,7 @@ function correctedPost(event: DispatchEvent): CorrectedPost | undefined {
   const renamedVersion =
     event.type === "comment.deleted" ? event.payload.renamed_version : undefined;
   return {
-    blockNodes: `${kind}/${id}#`,
     id,
-    kind,
     mark,
     names: correctedPostAddresses(event),
     renamedVersion,
@@ -625,14 +618,20 @@ function markedReplyBlock(
   block: ReplyBlockWithTrees | null,
   post: CorrectedPost
 ): ReplyBlockWithTrees | undefined {
-  if (block === null || !block.node.startsWith(post.blockNodes)) {
+  if (block === null || !isBlockOfPost(block.node, post.id)) {
     return undefined;
   }
   if (post.mark.kind === "edited") {
     return { ...block, edited_at: editedAfter(block.edited_at, post.mark.at) };
   }
-  const { deleted_by: _by, text_tree: _tree, ...kept } = block;
-  return { ...kept, ...deletionMarks(post.mark.deletion), removed: true, text: "" };
+  const { deleted_by: _by, occurrence: _occurrence, quote, text_tree: _tree, ...kept } = block;
+  return {
+    ...kept,
+    ...deletionMarks(post.mark.deletion),
+    ...(quote === undefined ? {} : { quote_withheld: true }),
+    removed: true,
+    text: "",
+  };
 }
 
 function markedComment(
@@ -734,21 +733,18 @@ function markedAgentRows(answer: unknown, post: CorrectedPost): AgentCommentRow[
   });
 }
 
-const POST_BODY_EVENTS: Record<
-  CorrectedPost["kind"],
-  Partial<Record<DispatchEvent["type"], true>>
-> = {
-  comment: {
-    "comment.anchor_refreshed": true,
-    "comment.answered": true,
-    "comment.created": true,
-    "comment.edited": true,
-    "comment.reopened": true,
-    "comment.resolved": true,
-    "suggestion.accepted": true,
-    "suggestion.rejected": true,
-  },
-  message: { "message.answered": true, "message.created": true, "message.edited": true },
+const POST_BODY_EVENTS: Partial<Record<DispatchEvent["type"], true>> = {
+  "comment.anchor_refreshed": true,
+  "comment.answered": true,
+  "comment.created": true,
+  "comment.edited": true,
+  "comment.reopened": true,
+  "comment.resolved": true,
+  "message.answered": true,
+  "message.created": true,
+  "message.edited": true,
+  "suggestion.accepted": true,
+  "suggestion.rejected": true,
 };
 
 type PostEvent = Extract<
@@ -756,14 +752,14 @@ type PostEvent = Extract<
   { readonly payload: CommentEventPayload | MessageEventPayload }
 >;
 
-function carriesPostBody(event: DispatchEvent, kind: CorrectedPost["kind"]): event is PostEvent {
-  return POST_BODY_EVENTS[kind][event.type] === true;
+function carriesPostBody(event: DispatchEvent): event is PostEvent {
+  return POST_BODY_EVENTS[event.type] === true;
 }
 
 const BODY_TREE = "payload.body";
 
 function markedEvent(event: DispatchEvent, post: CorrectedPost): DispatchEvent | undefined {
-  if (!carriesPostBody(event, post.kind) || event.payload.id !== post.id) {
+  if (!carriesPostBody(event) || event.payload.id !== post.id) {
     return undefined;
   }
   const { mark } = post;
@@ -810,9 +806,8 @@ function markedThreadPage(
 }
 
 function markedThreadRow(row: MyReplyRow, post: CorrectedPost): MyReplyRow | undefined {
-  const replyKind = row.kind === "message" || row.kind === "agent" ? "message" : "comment";
-  const root = row.kind === post.kind && row.thread_id === post.id;
-  const reply = replyKind === post.kind && row.reply.id === post.id;
+  const root = row.thread_id === post.id;
+  const reply = row.reply.id === post.id;
   if (post.mark.kind === "edited") {
     return root ? { ...row, edited_at: editedAfter(row.edited_at, post.mark.at) } : undefined;
   }
@@ -840,7 +835,7 @@ function markedThreadRow(row: MyReplyRow, post: CorrectedPost): MyReplyRow | und
 
 function markedPersonPage(page: PersonNodes, post: CorrectedPost): PersonNodes | undefined {
   const rows = markEach(page.rows, (row) =>
-    row.kind === post.kind && row.id === post.id ? markedPersonNode(row, post.mark) : undefined
+    row.id === post.id ? markedPersonNode(row, post.mark) : undefined
   );
   return rows === undefined ? undefined : { ...page, rows };
 }
@@ -855,7 +850,7 @@ function markedPersonNode(row: PersonNode, mark: PostMark): PersonNode {
 
 function markedSearch(answer: SearchResponse, post: CorrectedPost): SearchResponse | undefined {
   const results = markEach(answer.results, (hit) =>
-    hit.kind === post.kind && hit.id === post.id ? markedHit(hit, post.mark) : undefined
+    hit.id === post.id ? markedHit(hit, post.mark) : undefined
   );
   return results === undefined ? undefined : { ...answer, results };
 }
@@ -883,9 +878,7 @@ function markedRefusal(refusal: ApiError, post: CorrectedPost): ApiError | undef
 }
 
 function markedItem(item: IDCandidate, post: CorrectedPost): IDCandidate | undefined {
-  return item.kind === post.kind && item.id === post.id
-    ? markedCandidate(item, post.mark)
-    : undefined;
+  return item.id === post.id ? markedCandidate(item, post.mark) : undefined;
 }
 
 function markedCandidate(item: IDCandidate, mark: PostMark): IDCandidate {
@@ -940,10 +933,7 @@ function markedGraphNode(
   node: GraphReferences["node"],
   post: CorrectedPost
 ): GraphReferences["node"] | undefined {
-  const ofPost =
-    node.kind === "block"
-      ? node.id.startsWith(post.blockNodes)
-      : node.kind === post.kind && node.id === post.id;
+  const ofPost = node.kind === "block" ? isBlockOfPost(node.id, post.id) : node.id === post.id;
   if (!ofPost) {
     return undefined;
   }

@@ -609,12 +609,17 @@ export async function liveEntry(
 export interface OmpSession {
   readonly label: string;
   readonly sid: string;
-  send(command: Record<string, unknown>): void;
+  prompt(message: string): Promise<void>;
   settled(): Promise<void>;
   end(): Promise<void>;
 }
 
 const OmpState = z.object({ sessionId: z.string(), isSettled: z.boolean().optional() });
+const PromptAnswer = z.object({
+  success: z.boolean(),
+  code: z.string().optional(),
+  error: z.string().optional(),
+});
 
 export async function startOmpSession(
   binary: string,
@@ -648,17 +653,19 @@ export async function startOmpSession(
     },
     cleanup
   );
-  const state = async (): Promise<z.infer<typeof OmpState>> => {
+  const answerTo = async (command: Record<string, unknown>): Promise<Record<string, unknown>> => {
     const id = randomUUID();
     const answered = Promise.withResolvers<Record<string, unknown>>();
     waiting.set(id, answered.resolve);
     try {
-      rpc.send({ type: "get_state", id });
-      return OmpState.parse((await Promise.race([answered.promise, rpc.closed])).data);
+      rpc.send({ ...command, id });
+      return await Promise.race([answered.promise, rpc.closed]);
     } finally {
       waiting.delete(id);
     }
   };
+  const state = async (): Promise<z.infer<typeof OmpState>> =>
+    OmpState.parse((await answerTo({ type: "get_state" })).data);
   const { sessionId: sid } = await state();
   await until(`Oh My Pi session ${label} (${sid}) to register with the listener`, async () =>
     Promise.race([liveEntry(stack, sid), rpc.closed])
@@ -666,7 +673,18 @@ export async function startOmpSession(
   return {
     label,
     sid,
-    send: (command) => rpc.send(command),
+    prompt: async (message) => {
+      await until(
+        `Oh My Pi session ${label} (${sid}) to take the prompt "${message}"`,
+        async () => {
+          if ((await state()).isSettled !== true) return undefined;
+          const answer = PromptAnswer.parse(await answerTo({ type: "prompt", message }));
+          if (answer.success) return true;
+          if (answer.code === "session_busy") return undefined;
+          throw new Error(`Oh My Pi refused the prompt "${message}" of ${label}: ${answer.error}`);
+        }
+      );
+    },
     settled: async () => {
       await until(`Oh My Pi session ${label} (${sid}) to settle`, async () =>
         (await state()).isSettled === true ? true : undefined

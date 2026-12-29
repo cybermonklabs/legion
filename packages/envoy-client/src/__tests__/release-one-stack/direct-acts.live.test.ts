@@ -96,8 +96,7 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
           : undefined
       );
 
-      await s.settled();
-      s.send({ type: "prompt", message: asked });
+      await s.prompt(asked);
 
       const followUp = await until("S's follow-up", async () =>
         (await repliesTo(post.id)).find((reply) => reply.body === said)

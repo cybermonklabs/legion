@@ -3,15 +3,19 @@ package api
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
@@ -26,6 +30,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -297,7 +303,8 @@ func TestAnIdleWorkerSendsNoStatement(t *testing.T) {
 
 // A queue of rows that one full batch cannot write inside the statement_timeout is empty after one
 // pass of the worker, which ends in a rest. The limit ends every batch of more than one row here, so
-// the pass goes on with one row at once and arms no retry. A trigger raises the limit's error
+// the pass goes on with one row at once and arms no retry. The store's clock stands still, so the
+// batches grow however slow the machine is. A trigger raises the limit's error
 // (seedSearchItemsTheLimitEnds), since a real limit short enough for a test also ends other
 // statements on a busy machine.
 //
@@ -306,6 +313,7 @@ func TestAnIdleWorkerSendsNoStatement(t *testing.T) {
 func TestAWorkerPassDrainsRowsOneFullBatchCannotWrite(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	database.SetClockForTest(clocktest.New(time.Unix(0, 0).UTC()))
 	const rows = 7
 	seedSearchItemsTheLimitEnds(t, database, 1, strings.Split("slow"+strings.Repeat(",slow", rows-1), ",")...)
 	wake := make(chan struct{}, 1)
@@ -577,4 +585,352 @@ func followVisibilityOffTheTable(t *testing.T, database *store.Store, key search
 		t.Errorf("a read through %s %s's node answers its row to %s, whom the node is reserved from: the row names %s %s",
 			key.kind, key.id, searchItemsReader.ID, after.nodeKind, after.nodeID)
 	}
+}
+
+func loggedSearchWrites(t *testing.T, logged *logtest.Buffer, message string) map[searchItemKey][]time.Time {
+	t.Helper()
+	return loggedSearchTimes(t, logged, message, "committed_at")
+}
+
+func loggedSearchTimes(t *testing.T, logged *logtest.Buffer, message, attribute string) map[searchItemKey][]time.Time {
+	t.Helper()
+	stamps := map[searchItemKey][]time.Time{}
+	for _, line := range logtest.JSONLines(t, logged.String()) {
+		if line[slog.MessageKey] != message {
+			continue
+		}
+		kind, _ := line["kind"].(string)
+		id, _ := line["id"].(string)
+		stamp, _ := line[attribute].(string)
+		at, err := time.Parse(time.RFC3339Nano, stamp)
+		if err != nil || !strings.HasSuffix(stamp, "Z") {
+			t.Fatalf("the line %v names %s %q, which is no RFC 3339 time in UTC (%v)", line, attribute, stamp, err)
+		}
+		key := searchItemKey{kind, id}
+		stamps[key] = append(stamps[key], at)
+	}
+	return stamps
+}
+
+func queuedInTransaction(ctx context.Context, tx pgx.Tx, key searchItemKey) (bool, error) {
+	var queued bool
+	err := tx.QueryRow(ctx, `select exists (select from search_items_queue where kind = $1 and item_id = $2)`,
+		key.kind, key.id).Scan(&queued)
+	return queued, err
+}
+
+// Each write of a searchable kind logs store.SearchWriteCommittedLine for its item once its commit
+// has returned, one line stamped between the moment before that commit and the moment after it,
+// and none before it: an insert of each of the five kinds, sent as raw SQL through the store's
+// pool, which appends no event, as a maintenance writer or an older build writes it. A document's
+// insert queues its item twice, by its artifact and by its document_search row, and logs it once.
+//
+// Controls: a write in a transaction that rolls back, and one in a savepoint that its transaction
+// rolls back before the transaction commits, log no line, though each is queued inside its
+// transaction; the committed transaction's other write logs its own line. A write whose commit
+// fails after the commit sent its item's notice, at a deferred unique check queued after the
+// write's stamp, logs no line either, and its transaction answers the commit's error.
+//
+// Last, a write through a store opened on a database whose own client_min_messages is warning logs
+// its line too: the notice that names the item reaches the store at whatever level the database sets.
+// A migration's warning, raised on that write's connection, is logged beside it under the
+// migration's name: the write stamps and pgmigrate.LogWarning share the connection's one notice handler.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), which the store writes its lines to.
+func TestEachSearchableWriteLogsItsCommitOnceItHasReturned(t *testing.T) {
+	logged := &logtest.Buffer{}
+	logtest.SetDefault(t, slog.NewJSONHandler(logged, nil))
+	database := storetest.Open(t)
+	seedSearchItemsParent(t, database)
+	ctx := context.Background()
+	committed := func(key searchItemKey) []time.Time {
+		return loggedSearchWrites(t, logged, store.SearchWriteCommittedLine)[key]
+	}
+	within := func(stamp, before, after time.Time) bool { return !stamp.Before(before) && !stamp.After(after) }
+
+	document := searchItemKey{"document", uuid.NewString()}
+	comment := searchItemKey{"comment", uuid.NewString()}
+	ask := searchItemKey{"ask", uuid.NewString()}
+	message := searchItemKey{"message", uuid.NewString()}
+	for _, write := range []struct {
+		key        searchItemKey
+		statements []searchItemsStatement
+	}{
+		{searchItemKey{"issue", "SRCH-2"}, []searchItemsStatement{insertSearchIssue("SRCH-2", 2, "Issue zephyr")}},
+		{document, insertSearchDocument(document.id, "", "notes-md", "notes.md", "Notes on the walrus.")},
+		{comment, []searchItemsStatement{insertSearchComment(comment.id, "A comment about the pangolin.")}},
+		{ask, []searchItemsStatement{insertSearchAsk(ask.id, "Which index holds the tapir?")}},
+		{message, []searchItemsStatement{insertSearchMessage(message.id, "A message about the wombat.")}},
+	} {
+		var before time.Time
+		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+			if err := searchItemsRun(ctx, tx, write.statements); err != nil {
+				return err
+			}
+			if early := committed(write.key); len(early) > 0 {
+				t.Errorf("%s %s's write logged %v before its commit", write.key.kind, write.key.id, early)
+			}
+			before = time.Now()
+			return nil
+		}); err != nil {
+			t.Fatalf("write %s %s: %v", write.key.kind, write.key.id, err)
+		}
+		after := time.Now()
+		if stamps := committed(write.key); len(stamps) != 1 || !within(stamps[0], before, after) {
+			t.Errorf("%s %s's write logged %v, want one line stamped from %s to %s, around its commit",
+				write.key.kind, write.key.id, stamps, before.UTC().Format(time.RFC3339Nano), after.UTC().Format(time.RFC3339Nano))
+		}
+	}
+
+	rolledBack := searchItemKey{"comment", uuid.NewString()}
+	errRolledBack := errors.New("the control rolls its write back")
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if err := searchItemsRun(ctx, tx, []searchItemsStatement{insertSearchComment(rolledBack.id, "A comment that never was.")}); err != nil {
+			return err
+		}
+		if queued, err := queuedInTransaction(ctx, tx, rolledBack); err != nil || !queued {
+			t.Errorf("the control's comment is queued in its transaction: %v (%v), want true", queued, err)
+		}
+		return errRolledBack
+	}); !errors.Is(err, errRolledBack) {
+		t.Fatalf("the control's transaction ended with %v, want its rollback", err)
+	}
+	kept := searchItemKey{"comment", uuid.NewString()}
+	undone := searchItemKey{"ask", uuid.NewString()}
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if err := searchItemsRun(ctx, tx, []searchItemsStatement{insertSearchComment(kept.id, "A comment that stays.")}); err != nil {
+			return err
+		}
+		savepoint, err := tx.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		if err := searchItemsRun(ctx, savepoint, []searchItemsStatement{insertSearchAsk(undone.id, "Which ask was undone?")}); err != nil {
+			return err
+		}
+		if queued, err := queuedInTransaction(ctx, savepoint, undone); err != nil || !queued {
+			t.Errorf("the control's ask is queued in its savepoint: %v (%v), want true", queued, err)
+		}
+		return savepoint.Rollback(ctx)
+	}); err != nil {
+		t.Fatalf("the transaction with the rolled-back savepoint: %v", err)
+	}
+	failedCommit := searchItemKey{"comment", uuid.NewString()}
+	config := database.Pool.Config().ConnConfig.Copy()
+	collect := config.OnNotice
+	var stamped int
+	config.OnNotice = func(conn *pgconn.PgConn, notice *pgconn.Notice) {
+		if notice.Detail == failedCommit.kind+" "+failedCommit.id {
+			stamped++
+		}
+		collect(conn, notice)
+	}
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("connect with the store's configuration: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
+	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		return searchItemsRun(ctx, tx, []searchItemsStatement{
+			insertSearchComment(failedCommit.id, "A comment whose commit fails."),
+			searchItemsSQL(`create temporary table commit_fails (n int, constraint commit_fails_n unique (n) deferrable initially deferred) on commit drop`),
+			searchItemsSQL(`insert into commit_fails values (1)`),
+			searchItemsSQL(`insert into commit_fails values (1)`),
+		})
+	})
+	if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.UniqueViolation {
+		t.Fatalf("the transaction whose commit breaks a deferred unique constraint ended with %v, want the commit's unique violation", err)
+	}
+	if stamped != 1 {
+		t.Errorf("the failed commit sent %d notices for comment %s, want the one its stamp sends before the unique check fails it", stamped, failedCommit.id)
+	}
+	if stamps := committed(kept); len(stamps) != 1 {
+		t.Errorf("the comment committed beside the rolled-back savepoint logged %v, want one line", stamps)
+	}
+	for _, key := range []searchItemKey{rolledBack, undone, failedCommit} {
+		if stamps := committed(key); len(stamps) > 0 {
+			t.Errorf("%s %s, whose write rolled back, logged %v", key.kind, key.id, stamps)
+		}
+	}
+
+	seedExec(t, database, "set the database's client_min_messages to warning", `do $$ begin execute format('alter database %I set client_min_messages = warning', current_database()); end $$`)
+	quiet := storetest.SecondProcess(t, database)
+	heard := searchItemKey{"comment", uuid.NewString()}
+	if err := pgx.BeginFunc(ctx, quiet.Pool, func(tx pgx.Tx) error {
+		if err := searchItemsRun(ctx, tx, []searchItemsStatement{insertSearchComment(heard.id, "A comment on a quiet database.")}); err != nil {
+			return err
+		}
+		return pgmigrate.Exec(ctx, tx, pgmigrate.Migration{Version: 1, Name: "0001_warns.up.sql",
+			SQL: `do $$ begin raise warning 'two transactions are still open'; end $$;`}, nil)
+	}); err != nil {
+		t.Fatalf("write a comment, then run a migration that warns, on a database that sends no notice: %v", err)
+	}
+	if stamps := committed(heard); len(stamps) != 1 {
+		t.Errorf("the comment written on a database whose client_min_messages is warning logged %v, want one line", stamps)
+	}
+	if warning := `"migration":"0001_warns.up.sql","warning":"two transactions are still open"`; !strings.Contains(logged.String(), warning) {
+		t.Errorf("the migration's warning was not logged as %s", warning)
+	}
+}
+
+// The worker logs store.SearchWriteTakenLine once for each item its batch applied to search_items,
+// once the batch's commit has returned, stamped no earlier than the commit of any write of that
+// item the batch took: a comment written once and an issue retitled in two transactions, whose two
+// queue rows the batch takes together, log one line each. The seven comments before them are what
+// lets it: a new Store's batches start at one row and double.
+//
+// Each line gives the start of its batch's read too (read_at), by which a write pairs with the
+// batch that took it: a comment edited after a batch read it, and before that batch committed, is
+// taken by the next one, though the first one's line is stamped after the edit's.
+//
+// Control: a batch that waits on the search items lock until its context ends commits nothing and
+// logs no line; the next batch takes the same queue rows and logs them.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), which the store writes its lines to.
+func TestTheWorkerLogsEachItemItTookOnceItsBatchHasCommitted(t *testing.T) {
+	database := storetest.Open(t)
+	seedSearchItemsParent(t, database)
+	ctx := context.Background()
+	for range 7 {
+		searchItemsCommit(t, database, "write a comment before the batch", []searchItemsStatement{insertSearchComment(uuid.NewString(), "A comment about the wombat.")})
+	}
+	if _, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm); err != nil {
+		t.Fatalf("drain the seed's queue rows: %v", err)
+	}
+	logged := &logtest.Buffer{}
+	logtest.SetDefault(t, slog.NewJSONHandler(logged, nil))
+	comment := searchItemKey{"comment", uuid.NewString()}
+	issue := searchItemKey{"issue", "SRCH-1"}
+	searchItemsCommit(t, database, "write a comment on SRCH-1", []searchItemsStatement{insertSearchComment(comment.id, "A comment about the quokka.")})
+	searchItemsCommit(t, database, "retitle SRCH-1", []searchItemsStatement{searchItemsSQL(`update issues set title = 'The quokka issue' where key = $1`, issue.id)})
+	searchItemsCommit(t, database, "retitle SRCH-1 again", []searchItemsStatement{searchItemsSQL(`update issues set title = 'The okapi issue' where key = $1`, issue.id)})
+	written := loggedSearchWrites(t, logged, store.SearchWriteCommittedLine)
+	if len(written[comment]) != 1 || len(written[issue]) != 2 {
+		t.Fatalf("the writes logged %v for the comment and %v for the issue, want one line and two", written[comment], written[issue])
+	}
+
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the search items lock: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`); err != nil {
+		t.Fatalf("take the search items lock: %v", err)
+	}
+	waiting, stop := context.WithCancel(ctx)
+	defer stop()
+	ended := make(chan error, 1)
+	go func() {
+		_, err := database.DrainSearchItemsQueue(waiting, versions.HeadForm)
+		ended <- err
+	}()
+	waitForDatabaseLocks(t, holder, 1)
+	stop()
+	if err := testwait.Receive(t, "the batch that waited on the search items lock", ended); err == nil {
+		t.Fatal("the batch that waited on the search items lock until its context ended answered no error")
+	}
+	if took := loggedSearchWrites(t, logged, store.SearchWriteTakenLine); len(took[comment])+len(took[issue]) > 0 {
+		t.Errorf("the batch that never committed logged %v for the comment and %v for the issue", took[comment], took[issue])
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("let the search items lock go: %v", err)
+	}
+
+	if taken, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm); err != nil || taken != 3 {
+		t.Fatalf("the next batch took %d queue rows (%v), want the comment's one and the issue's two", taken, err)
+	}
+	took := loggedSearchWrites(t, logged, store.SearchWriteTakenLine)
+	for _, key := range []searchItemKey{comment, issue} {
+		if len(took[key]) != 1 {
+			t.Errorf("the batch logged %v for %s %s, want one line", took[key], key.kind, key.id)
+			continue
+		}
+		for _, write := range written[key] {
+			if took[key][0].Before(write) {
+				t.Errorf("the batch logged %s %s taken at %s, before its write committed at %s", key.kind, key.id,
+					took[key][0].Format(time.RFC3339Nano), write.Format(time.RFC3339Nano))
+			}
+		}
+	}
+	for _, commit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("caller commits %t", commit), func(t *testing.T) {
+			key := searchItemKey{"comment", uuid.NewString()}
+			searchItemsCommit(t, database, "write a caller-owned batch's comment",
+				[]searchItemsStatement{insertSearchComment(key.id, "A comment about the quokka.")})
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if batch, err := store.DrainSearchItemsQueueIn(ctx, tx, versions.HeadForm, store.SearchItemsQueueBatch); err != nil || batch.Taken != 1 {
+				t.Fatalf("the caller-owned batch took %d queue rows (%v), want one", batch.Taken, err)
+			}
+			var applied bool
+			if err := tx.QueryRow(ctx, `select exists (select from search_items where kind = $1 and id = $2)`,
+				key.kind, key.id).Scan(&applied); err != nil || !applied {
+				t.Fatalf("read the applied item in the caller's still-open transaction: %t, %v", applied, err)
+			}
+			if stamps := loggedSearchWrites(t, logged, store.SearchWriteTakenLine)[key]; len(stamps) != 0 {
+				t.Fatalf("the uncommitted batch logged %v, want no line", stamps)
+			}
+			if commit {
+				err = tx.Commit(ctx)
+			} else {
+				err = tx.Rollback(ctx)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := 0
+			if commit {
+				want = 1
+			}
+			if stamps := loggedSearchWrites(t, logged, store.SearchWriteTakenLine)[key]; len(stamps) != want {
+				t.Fatalf("the caller ended its transaction (commit %t) and logged %v, want %d lines", commit, stamps, want)
+			}
+			if !commit {
+				if taken, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm); err != nil || taken != 1 {
+					t.Fatalf("the batch after rollback took %d queue rows (%v), want one", taken, err)
+				}
+				if stamps := loggedSearchWrites(t, logged, store.SearchWriteTakenLine)[key]; len(stamps) != 1 {
+					t.Fatalf("the committed batch after rollback logged %v, want one line", stamps)
+				}
+			}
+		})
+	}
+	t.Run("edited after the batch read it", func(t *testing.T) {
+		key := searchItemKey{"comment", uuid.NewString()}
+		searchItemsCommit(t, database, "write a comment", []searchItemsStatement{insertSearchComment(key.id, "A comment about the numbat.")})
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if batch, err := store.DrainSearchItemsQueueIn(ctx, tx, versions.HeadForm, store.SearchItemsQueueBatch); err != nil || batch.Taken != 1 {
+			t.Fatalf("the first batch took %d queue rows (%v), want one", batch.Taken, err)
+		}
+		searchItemsCommit(t, database, "edit the comment the open batch has read",
+			[]searchItemsStatement{searchItemsSQL(`update comments set body = 'A comment about the bilby.', edited_at = now() where id = $1`, key.id)})
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if taken, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm); err != nil || taken != 1 {
+			t.Fatalf("the second batch took %d queue rows (%v), want the edit's one", taken, err)
+		}
+		writes := loggedSearchWrites(t, logged, store.SearchWriteCommittedLine)[key]
+		took := loggedSearchWrites(t, logged, store.SearchWriteTakenLine)[key]
+		read := loggedSearchTimes(t, logged, store.SearchWriteTakenLine, "read_at")[key]
+		if len(writes) != 2 || len(took) != 2 || len(read) != 2 {
+			t.Fatalf("the two writes logged %v and the two batches %v, read at %v, want two lines each", writes, took, read)
+		}
+		if took[0].Before(writes[1]) {
+			t.Fatalf("control: the first batch committed at %s, before the edit at %s, so its commit alone tells the two apart", took[0], writes[1])
+		}
+		for write, want := range []int{0, 1} {
+			if batch := slices.IndexFunc(read, func(at time.Time) bool { return at.After(writes[write]) }); batch != want {
+				t.Errorf("write %d, committed at %s, pairs with batch %d of those read at %v, want batch %d, the first that read its text",
+					write, writes[write].Format(time.RFC3339Nano), batch, read, want)
+			}
+		}
+	})
 }

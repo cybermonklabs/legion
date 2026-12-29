@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func searchComment(t *testing.T, handler http.Handler, issueKey, login, body string) string {
+func searchComment(t testing.TB, handler http.Handler, issueKey, login, body string) string {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/comments",
 		map[string]any{"body": body}, login)
@@ -538,7 +538,8 @@ func TestSearchHitOfAPostDeletedSinceCarriesItsDeleteMark(t *testing.T) {
 			t.Fatalf("after the delete, the search still finds the deleted comment %s, whose windows stand: %#v", id, hit)
 		}
 	}
-	if err := served.stampSearchPostMarks(context.Background(), page.Results); err != nil {
+	marks := searchParameters{viewer: everyProjectViewer}
+	if err := served.readAfterPage(withHeldViewer(context.Background(), everyProjectViewer), served.searchReads(marks).afterPage(), marks, page.Results); err != nil {
 		t.Fatalf("stamp the page answered before the delete: %v", err)
 	}
 	for _, want := range []struct {

@@ -75,7 +75,7 @@ func TestEachDirectPostFramePassesTheGuardsEdgeListener(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	listener := startEdgeListenerProcess(t, build.binary, uri, "release-one-edge", edgeProject, server.URL, edgeAccountToken)
-	listener.waitHealthy(t)
+	listener.waitHealth(t, "healthy", nil)
 	caller := ciphertokentest.NewCaller(t)
 	origin := "http://127.0.0.1:" + strconv.Itoa(listener.port)
 

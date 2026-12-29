@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func createIssueMessage(t *testing.T, handler http.Handler, issueKey string, input map[string]any, login string) model.Message {
+func createIssueMessage(t testing.TB, handler http.Handler, issueKey string, input map[string]any, login string) model.Message {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/messages", input, login)
 	if response.Code != http.StatusCreated {

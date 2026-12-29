@@ -11,10 +11,10 @@ body: |-
   arrives as a card and does not run, and the person gets no outcome; before release 1, Oh My Pi
   runs `/model` and `/compact`, and Claude Code runs `/effort` and `/compact`.
   A person's Stop no longer withdraws a Send that still waits: an Oh My Pi agent gets it at once
-  after the Stop, as a card, and starts to work on it. The person can end that work: press Stop
-  again once the page shows the new turn. A quick double press does not do it, and the message
-  stays in the agent's conversation. A Claude Code agent does not get it, and the page goes on
-  saying that it was sent.
+  after the Stop, as a card, and starts to work on it. In tests, a second Stop ended that work once
+  the page showed the new turn, and a quick double press did not. Those turns waited for the model;
+  no test stopped a running tool call. The message stays in the agent's conversation. A Claude Code
+  agent does not get it, and the page goes on saying that it was sent.
   Of a post over about
   32,000 characters the agent gets only the start. A still older plugin can miss the post. Dispatch
   tells the person nothing of this. Plugins read comments from pi-envoy 33.6.0, claude-envoy 18.6.0

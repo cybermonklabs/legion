@@ -61,7 +61,7 @@ describe.skipIf(!stackEnabled)("release 1 comments that reach a session again", 
           ]
         : undefined
     );
-    f.send({ type: "prompt", message: asked });
+    await f.prompt(asked);
     const listening = running(sessionStack, "the session stack");
     await until(`F to follow ${issue}`, async () => {
       const answer = await listenerGet(listening, "/v1/interests/");

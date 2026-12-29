@@ -253,7 +253,7 @@ func (s *server) replayIssueMessage(w http.ResponseWriter, r *http.Request, poin
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeRefreshed(w, r, http.StatusCreated, stored, messageOfComment(comment))
+	s.writeRefreshed(w, r, http.StatusCreated, stored, newShapedMessage(messageOfComment(comment), wantsDisplayTrees(r)))
 }
 
 func (s *server) rereadMessage(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {

@@ -96,6 +96,11 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 		"GET /api/v1/issues/{key}/asks askThreadPage 200":         {getPage("/api/v1/issues/" + f.issue + "/asks?order=activity&thread=1"), always("ask")},
 	}
 
+	plain := []string{
+		"POST /api/v1/comments/{id}/reply 200", "DELETE /api/v1/comments/{id} 200",
+		"PATCH /api/v1/messages/{id} 200", "DELETE /api/v1/messages/{id} 200",
+	}
+
 	issueFeed := "/api/v1/issues/" + f.issue + "/events"
 	inFeed := func(kind string) func(*testing.T, string) []json.RawMessage {
 		return func(t *testing.T, id string) []json.RawMessage {
@@ -136,7 +141,11 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 			for _, name := range row.carries(pass) {
 				step := fmt.Sprintf("pass %d, %s, the %s reply", pass, answer, name)
 				if pass == 1 && deleted[f.replies[name].answers] {
-					requireQuoted(t, step, response.Body.Bytes(), reply(name), unquoted)
+					want := withheld
+					if slices.Contains(plain, answer) {
+						want = unquoted
+					}
+					requireQuoted(t, step, response.Body.Bytes(), reply(name), want)
 					requireBlockMark(t, step, response.Body.Bytes(), reply(name), "deleted_at")
 					continue
 				}

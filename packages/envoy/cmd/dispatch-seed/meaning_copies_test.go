@@ -148,7 +148,7 @@ func TestSeedWritesItsVectorsWithoutThePerRowCopy(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	calls, statements := countPerRowCopies(t, database), countCopyStatements(t, database)
-	if _, err := seed(ctx, database, newSizes(copyScale), io.Discard); err != nil {
+	if _, err := seed(ctx, seedStoreOf(t, database), newSizes(copyScale), io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	vectors, copies := vectorsAndCopies(t, database)
@@ -303,7 +303,7 @@ func TestSeedThatFailsInItsVectorsLeavesThePerRowCopyEnabled(t *testing.T) {
 		`alter table public.meaning_vectors add constraint `+check+` check (id <> `+store.QuoteLiteral(refused)+`)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := seed(ctx, database, newSizes(copyScale), io.Discard); err == nil || !strings.Contains(err.Error(), check) {
+	if _, err := seed(ctx, seedStoreOf(t, database), newSizes(copyScale), io.Discard); err == nil || !strings.Contains(err.Error(), check) {
 		t.Fatalf("the seed answered %v; want its vector step refused by %s", err, check)
 	}
 	requirePerRowCopyEnabled(t, database)
@@ -512,7 +512,7 @@ func TestTheBatchCopyReadsEmbeddingsByItsKeyOnTheGenericPlan(t *testing.T) {
 				explaintest.Statement{SQL: kindsOnEmbeddings, Args: arguments}, "force_generic_plan", "json")
 		},
 	}}
-	if _, err := seed(ctx, database, sizes, steps); err != nil {
+	if _, err := seed(ctx, seedStoreOf(t, database), sizes, steps); err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"owed work", "embeddings"}; !slices.Equal(steps.ran, want) {

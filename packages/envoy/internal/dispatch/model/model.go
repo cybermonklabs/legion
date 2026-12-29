@@ -444,26 +444,6 @@ type AccessGroupEventPayload struct {
 
 //carry:part projects_model.go
 
-// GitHubRepositoryInvalidatedEvent is the type of the event that Dispatch's delivery intake
-// appends when a verified GitHub event ends the authority of one or more repositories
-// (delivery's applyGitHubAuthority). Its payload is GitHubRepositoryInvalidatedEventPayload.
-const GitHubRepositoryInvalidatedEvent = "github_repository.invalidated"
-
-// GitHubRepositoryInvalidatedEventPayload is `github_repository.invalidated`: a verified GitHub
-// event moved the invalidation generation of the repositories it names. RepositoryIDs are their
-// numeric GitHub ids as decimal strings, the ids that the snippet route sends in
-// X-Dispatch-Snippet-Repository-ID. EveryRepository is true where the event named every
-// repository, and then RepositoryIDs is empty. A browser deletes each snippet answer it keeps of a
-// named repository, and each kept answer without lines, which names no repository; it withdraws
-// those repositories' drawn snippets, discards a read of them still in flight and asks for none of
-// them again on a body already open. The event grants nothing, and it changes no document. A
-// repository belongs to no project, so the event names no owner: the outbox publishes it
-// nowhere, and it never notifies (events.Quiet).
-type GitHubRepositoryInvalidatedEventPayload struct {
-	RepositoryIDs   []string `json:"repository_ids"`
-	EveryRepository bool     `json:"every_repository"`
-}
-
 // GatedStepCriteria and GatedStepSpec are the two design-gate steps Project.GatedSteps names,
 // each one a document of the root issue: its Verification document and its primary document.
 // GatedStepsKnown is the set in the order the gate runs them, which the route checks a published
@@ -1658,9 +1638,9 @@ type Comment struct {
 // (comments.replies_to_quote and replies_to_occurrence, and the same two of messages): both or
 // neither, absent on a reply that quotes nothing, as the marks are absent where the post holds
 // none. A read leaves both out once the quoted post is deleted (refs.ReplyBlocks), as they are
-// words of that post, and QuoteWithheld then says that the reply stored a quote. It is no part of
-// this shape's document, because the plugins refuse an event whose reply_block holds a field they
-// do not know: the reads give it (api's replyBlockRead).
+// words of that post, and QuoteWithheld then says that the reply stored a quote. Only the reads
+// give it (api's replyBlockRead): an event's reply_block keeps to the fields of contracts' strict
+// WrittenReplyBlockSchema.
 type ReplyBlock struct {
 	Node       string     `json:"node"`
 	Ref        string     `json:"ref,omitempty"`

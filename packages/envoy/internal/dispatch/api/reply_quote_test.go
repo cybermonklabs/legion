@@ -148,12 +148,12 @@ func requireQuoted(t *testing.T, step string, body []byte, id string, want quote
 		quote, quoted := block["quote"]
 		occurrence, counted := block["occurrence"]
 		if mark, marked := block["quote_withheld"]; marked != want.withheld || marked && mark != true {
-			t.Fatalf("%s: reply %s's reply_block = %v, want %s", step, id, block, want)
+			t.Errorf("%s: reply %s's reply_block = %v, want %s", step, id, block, want)
 		}
 		if want.none && !quoted && !counted || !want.none && quote == want.quote && occurrence == float64(want.occurrence) {
 			continue
 		}
-		t.Fatalf("%s: reply %s's reply_block = %v, want %s", step, id, block, want)
+		t.Errorf("%s: reply %s's reply_block = %v, want %s", step, id, block, want)
 	}
 }
 
@@ -704,16 +704,17 @@ func deleteAsAnOlderBuild(t *testing.T, database *store.Store, id string) {
 }
 
 // R8 once the answered post is deleted: every answer that carries a reply's reply_block leaves
-// out quote and occurrence, says so with quote_withheld, and its deleted_at is set. The comment and the issue message are
-// deleted through their routes; a direct message and a broadcast's copy belong to no issue, which
-// no route deletes (NOT_AN_ISSUE_MESSAGE), so each is marked deleted with the store's statement, as
-// the project document's comment is, as an older build deletes it. The reads are the reply's own,
-// its owner's lists, the broadcast, the agent's conversations, and the answer of each write,
-// delivery and reply route, read by a repeat of the write's key. The store still holds both
-// values. The events written before the delete keep them, as they keep the block's text; an edit
+// out quote and occurrence, and its deleted_at is set. It says so with quote_withheld, but where the
+// route declares the plain stored post, as the comment reply for an attempt already answered does.
+// The comment and the issue message are deleted through their routes; a direct message and a
+// broadcast's copy belong to no issue, which no route deletes (NOT_AN_ISSUE_MESSAGE), so each is
+// marked deleted with the store's statement, as the project document's comment is, as an older
+// build deletes it. The reads are the reply's own, its owner's lists, the broadcast, the agent's
+// conversations, and the answer of each write, delivery and reply route, read by a repeat of the
+// write's key. The store still holds both values. The events written before the delete keep them, as they keep the block's text; an edit
 // of a reply written after the delete writes an event with neither; and the delete event of a
 // reply to a post that stands carries neither either, as it carries no text. No event carries
-// quote_withheld, which the plugins' strict reading of an event's reply_block refuses.
+// quote_withheld, which contracts' strict WrittenReplyBlockSchema does not hold.
 func TestADeletedPostLeavesNoQuoteOfItsWords(t *testing.T) {
 	t.Parallel()
 	f := newQuotedPosts(t)
@@ -771,7 +772,6 @@ func TestADeletedPostLeavesNoQuoteOfItsWords(t *testing.T) {
 		{"GET /api/v1/comments/{id}", "callback", get("/api/v1/comments/" + reply("callback"))},
 		{"GET /api/v1/issues/{key}/comments", "callback", get(issueComments)},
 		{"the repeat of POST /api/v1/comments/{id}/reply", "callback", repeat("callback")},
-		{"the repeat of POST /api/v1/comments/{id}/reply for an attempt already answered", "callback", repeat("callback again")},
 		{"GET /api/v1/comments/{id}", "document", get("/api/v1/comments/" + reply("document"))},
 		{"GET /api/v1/artifacts/{id}/comments", "document", get("/api/v1/artifacts/" + f.document + "/comments")},
 		{"the repeat of POST /api/v1/artifacts/{id}/comments", "document", repeat("document")},
@@ -800,6 +800,9 @@ func TestADeletedPostLeavesNoQuoteOfItsWords(t *testing.T) {
 		requireQuoted(t, step, body, reply(row.reply), withheld)
 		requireBlockMark(t, step, body, reply(row.reply), "deleted_at")
 	}
+	answered := repeat("callback again")(t)
+	requireQuoted(t, "the repeat of POST /api/v1/comments/{id}/reply for an attempt already answered", answered, reply("callback"), unquoted)
+	requireBlockMark(t, "the repeat of POST /api/v1/comments/{id}/reply for an attempt already answered", answered, reply("callback"), "deleted_at")
 	requireQuoted(t, "GET /api/v1/asks/{id}, the ask's reply", getRaw(t, handler, "/api/v1/asks/"+f.posts["ask"]),
 		reply("ask"), quoting(quotedWord, 1))
 	askPage := "/api/v1/issues/" + f.issue + "/asks?order=activity&thread=1"

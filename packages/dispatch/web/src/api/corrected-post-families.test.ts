@@ -113,6 +113,8 @@ function quotingReply(kind: "comment" | "message"): CommentWithTrees | MessageWi
   const reply_block = {
     block_id: "b1",
     node: `${kind}/${POST}#b1`,
+    occurrence: 1,
+    quote: OLD_WORDS,
     removed: false,
     text: OLD_WORDS,
     text_tree: WORDS_TREE,
@@ -297,6 +299,16 @@ const messageBlockReferences = (): IssueReferences => ({
   members: [],
   truncated: false,
 });
+
+const AUTHORED = {
+  created_at: "2026-11-19T00:00:00Z",
+  href: `/issues/CORE-1/comments/${POST}`,
+  id: POST,
+  kind: "comment",
+  relations: ["authored_by"],
+  title: OLD_WORDS,
+  title_tree: WORDS_TREE,
+};
 
 const ROWS: readonly WriteRow[] = [
   {
@@ -530,15 +542,7 @@ const ROWS: readonly WriteRow[] = [
           offset: 0,
           person: "alice",
           rows: [
-            {
-              created_at: "2026-11-19T00:00:00Z",
-              href: `/issues/CORE-1/comments/${POST}`,
-              id: POST,
-              kind: "comment",
-              relations: ["authored_by"],
-              title: OLD_WORDS,
-              title_tree: WORDS_TREE,
-            },
+            AUTHORED,
             {
               created_at: "2026-11-18T00:00:00Z",
               href: `/issues/CORE-1/comments/${OTHER}`,
@@ -701,6 +705,47 @@ for (const row of ROWS) {
     }
   });
 }
+
+test("a correction finds the post by its id, whichever kind its event and the kept copy name", () => {
+  const crossed = ROWS.flatMap((row) => {
+    const named = row.kind === "comment" ? ("message" as const) : ("comment" as const);
+    const anchored = JSON.stringify(row.answer).includes(INSERT_ANCHOR.mark_id);
+    return row.deleted !== undefined || (named === "message" && anchored) ? [] : [{ named, row }];
+  });
+  expect(new Set(crossed.map(({ row }) => row.family))).toEqual(
+    new Set([
+      "agents",
+      "comment",
+      "comments",
+      "events",
+      "issue",
+      "me answers",
+      "me replies",
+      "people",
+      "reference-targets",
+      "references to",
+      "search",
+    ])
+  );
+  for (const { named, row } of crossed) {
+    const what = `${named}.deleted in ${JSON.stringify(row.key)}`;
+    const client = new QueryClient();
+    client.setQueryData(row.key, row.answer);
+    markCorrectedPost(client, correction(named, POST, true));
+    expect(
+      row.copies(client.getQueryData(row.key)).map((copy) => copy.edited_at),
+      what
+    ).toEqual(row.copies(row.answer).map(() => EDITED_AT));
+    markCorrectedPost(client, POST_DELETES[named]);
+    const answer = client.getQueryData(row.key);
+    const marked = [...row.copies(answer), ...(row.deletedCopies?.(answer) ?? [])];
+    expect(
+      marked.map((copy) => copy.deleted_at),
+      what
+    ).toEqual(marked.map(() => DELETION.deleted_at));
+    expect(JSON.stringify(answer), what).not.toContain(OLD_WORDS);
+  }
+});
 
 test("a delete empties the name of an issue's references row whose node is the post or a block of it, and leaves another post's row as it was", () => {
   const reads = [
@@ -962,6 +1007,46 @@ test("an issue's references read whose refetch fails after a linking comment's d
   expect(read.after).toEqual({ ...DELETION, name: "" });
   expect(read.kept).not.toContain(OLD_WORDS);
 });
+
+for (const kind of ["comment", "message"] as const) {
+  test(`a reply that quotes a post keeps none of the quoted words, and says that they are withheld, when the read after the post's ${kind}.deleted fails`, async () => {
+    const nodes = [`comment/${POST}#b1`, `message/${POST}#b1`];
+    const read = await readAroundAFailedRefetch(
+      ["comments", "CORE-1"],
+      nodes.map((node) => {
+        const reply = quotingReply("comment");
+        return { ...reply, reply_block: { ...reply.reply_block, node } } as CommentWithTrees;
+      }),
+      correction(kind, POST, false),
+      (cached) => cached?.map((reply) => reply.reply_block)
+    );
+    expect(read.before?.map((block) => block?.quote)).toEqual([OLD_WORDS, OLD_WORDS]);
+    expect(read.after).toEqual(
+      nodes.map((node) => ({
+        block_id: "b1",
+        ...DELETION,
+        node,
+        quote_withheld: true,
+        removed: true,
+        text: "",
+      }))
+    );
+    expect(read.kept).not.toContain(OLD_WORDS);
+  });
+
+  test(`a person's page reads its rows again on a post's ${kind}.deleted, and keeps the mark and none of the words when that read fails`, async () => {
+    const page = { limit: 50, offset: 0, person: "alice", rows: [AUTHORED], total: 1 };
+    const read = await readAroundAFailedRefetch(
+      ["people", "alice", "nodes"],
+      { pageParams: [0], pages: [page] },
+      correction(kind, POST, false),
+      (cached) => cached?.pages[0]?.rows[0]
+    );
+    expect(read.before?.title).toBe(OLD_WORDS);
+    expect(read.after).toMatchObject({ ...DELETION, title: "" });
+    expect(read.kept).not.toContain(OLD_WORDS);
+  });
+}
 
 test("a correction is kept only while a read out at its arrival is out", async () => {
   const list = ["comments", "CORE-1"];

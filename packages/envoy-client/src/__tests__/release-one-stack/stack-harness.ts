@@ -604,7 +604,7 @@ export function createStackHarness(lane: Lane) {
           ]
         : undefined
     );
-    s.send({ type: "prompt", message: asked });
+    await s.prompt(asked);
     const listening = running(sessionStack, "the session stack");
     await until(`${s.label} to hold ${claimed}`, async () => {
       const answer = await listenerGet(listening, `/v1/roles/${encodeURIComponent(claimed)}`);
@@ -622,10 +622,9 @@ export function createStackHarness(lane: Lane) {
       throw withTrail(error, label, mark);
     });
   async function promptedTurn(s: OmpSession, prompt: string): Promise<ModelTurn> {
-    await s.settled();
     const said = `${prompt} ${randomUUID()}`;
     const mark = stand().turns.length;
-    s.send({ type: "prompt", message: said });
+    await s.prompt(said);
     return until(`${s.label}'s turn on "${said}"`, () =>
       turnsOf(s.label, mark).find((turn) => !turn.afterTool && newInputText(turn).includes(said))
     );
@@ -645,8 +644,7 @@ export function createStackHarness(lane: Lane) {
     });
     const view = await watchAgentStream(running(envoy, "the Envoy stack").natsUrl, s.sid);
     try {
-      await s.settled();
-      s.send({ type: "prompt", message: prompt });
+      await s.prompt(prompt);
       const turnId = await until(`${s.label}'s held turn on its live view`, () =>
         view.runningTurn()
       );
