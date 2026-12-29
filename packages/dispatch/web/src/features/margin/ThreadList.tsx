@@ -124,6 +124,11 @@ export function ThreadList({
     anchorElementFor
   );
 
+  const refusedWhileFolded =
+    showResolved || actionFailure === undefined
+      ? []
+      : resolvedThreads.filter((thread) => thread.key === actionFailure.id);
+
   const card = (thread: Thread, composerClassName?: string) => (
     <ThreadCard
       actionFailure={actionFailure?.id === thread.key ? actionFailure : undefined}
@@ -191,7 +196,9 @@ export function ThreadList({
             <section aria-label="Resolved" className="space-y-3">
               {resolvedThreads.map((thread) => card(thread))}
             </section>
-          ) : null}
+          ) : (
+            refusedWhileFolded.map((thread) => card(thread))
+          )}
         </>
       )}
     </div>
