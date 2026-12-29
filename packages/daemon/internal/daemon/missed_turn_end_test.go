@@ -39,6 +39,7 @@ const retriedTurn = `
 	printf '{"type":"agent_start"}\n'
 	printf '{"type":"tool_execution_start","toolCallId":"in-the-retry","toolName":"read","args":{}}\n'
 	await end
+	cp "$dir/stdin" "$dir/stdin-before-the-end"
 	printf '{"type":"agent_end","messages":[],"isTerminal":true,"yielded":true}\n'
 `
 
@@ -51,6 +52,7 @@ const waitingTurn = `
 
 func turnHarness(turn string) string {
 	return `dir=$LEGION_TEST_HARNESS
+: >"$dir/stdin"
 answer() { printf '{"type":"response","id":"%s","command":"%s","success":true%s}\n' "$1" "$2" "$3"; }
 await() { until [ -e "$dir/$1" ]; do [ -d "$dir" ] || exit; sleep 0.02; done; }
 (` + turn + `) &
@@ -103,16 +105,16 @@ func TestATaskHeldByATurnEndTheSocketLostReachesItsWorkerOnceTheShimReconnects(t
 		return held.Pending != nil
 	})
 	task := held.Pending.ID
-	if !held.InTurn || held.Pending.DeliveredAt != nil || harnessPrompted(t, harness, task) {
+	if !held.InTurn || held.Pending.DeliveredAt != nil || harnessPrompted(t, harness, "stdin", task) {
 		t.Fatalf("the claim is %s (inTurn %t) holding %+v, and the agent read a prompt of it: %t; want the task held, unsent, behind the turn",
-			held.State, held.InTurn, held.Pending, harnessPrompted(t, harness, task))
+			held.State, held.InTurn, held.Pending, harnessPrompted(t, harness, "stdin", task))
 	}
 
 	dropped := relay.dropTurnEnd()
 	touchHarness(t, filepath.Join(harness, "end"))
 	link := testwait.Receive(t, "the relay to drop the turn's agent_end and cut its connection", dropped)
 
-	if !testwait.Holds(lostEndBound, testwait.Poll, func() bool { return harnessPrompted(t, harness, task) }) {
+	if !testwait.Holds(lostEndBound, testwait.Poll, func() bool { return harnessPrompted(t, harness, "stdin", task) }) {
 		c := d.claim(token)
 		lastEnd := "none"
 		if c.LastTurnEnd != nil {
@@ -136,18 +138,21 @@ func TestARetrysAgentEndLeavesTheTurnOpenAndTheTaskHeldBehindIt(t *testing.T) {
 	d, token, harness, task := taskHeldBehindATurn(t, retriedTurn)
 
 	touchHarness(t, filepath.Join(harness, "agent-end"))
-	var retried api.OperatorClaim
 	testwait.Eventually(t, "the daemon to read the tool call that follows the retry's agent_end", func() bool {
-		retried = d.claim(token)
-		return retried.Step != nil && retried.Step.CallID == "in-the-retry"
+		step := d.claim(token).Step
+		return step != nil && step.CallID == "in-the-retry"
 	})
-	if prompted := harnessPrompted(t, harness, task); !retried.InTurn || retried.LastTurnEnd != nil || retried.Pending == nil || retried.Pending.DeliveredAt != nil || prompted {
+	prompted := testwait.Holds(time.Second, testwait.Poll, func() bool { return harnessPrompted(t, harness, "stdin", task) })
+	if retried := d.claim(token); !retried.InTurn || retried.LastTurnEnd != nil || retried.Pending == nil || retried.Pending.DeliveredAt != nil || prompted {
 		t.Fatalf("while the agent retries the claim is %s (inTurn %t, last turn end %v) holding %+v, and the agent read a prompt of the task: %t; want the turn open and the task unsent",
 			retried.State, retried.InTurn, retried.LastTurnEnd, retried.Pending, prompted)
 	}
 
 	touchHarness(t, filepath.Join(harness, "end"))
-	testwait.Eventually(t, "the turn's own end to send the task", func() bool { return harnessPrompted(t, harness, task) })
+	testwait.Eventually(t, "the turn's own end to send the task", func() bool { return harnessPrompted(t, harness, "stdin", task) })
+	if harnessPrompted(t, harness, "stdin-before-the-end", task) {
+		t.Fatalf("the agent read the task %s before it sent the turn's own end", task)
+	}
 }
 
 func TestTheAgentEndOfAnAgentThatWaitsForABackgroundJobSendsTheHeldTask(t *testing.T) {
@@ -155,7 +160,7 @@ func TestTheAgentEndOfAnAgentThatWaitsForABackgroundJobSendsTheHeldTask(t *testi
 	d, token, harness, task := taskHeldBehindATurn(t, waitingTurn)
 
 	touchHarness(t, filepath.Join(harness, "agent-end"))
-	if !testwait.Holds(lostEndBound, testwait.Poll, func() bool { return harnessPrompted(t, harness, task) }) {
+	if !testwait.Holds(lostEndBound, testwait.Poll, func() bool { return harnessPrompted(t, harness, "stdin", task) }) {
 		c := d.claim(token)
 		t.Fatalf("the task %s did not reach the agent within %s of the agent_end of an agent that waits for a background job: the claim is %s (inTurn %t) holding %+v",
 			task, lostEndBound, c.State, c.InTurn, c.Pending)
@@ -191,7 +196,7 @@ func taskHeldBehindATurn(t *testing.T, turn string) (d *daemon, token claim.Toke
 		held = d.claim(token)
 		return held.Pending != nil
 	})
-	if !held.InTurn || held.Pending.DeliveredAt != nil || harnessPrompted(t, harness, held.Pending.ID) {
+	if !held.InTurn || held.Pending.DeliveredAt != nil || harnessPrompted(t, harness, "stdin", held.Pending.ID) {
 		t.Fatalf("the claim is %s (inTurn %t) holding %+v; want the task held, unsent, behind the turn", held.State, held.InTurn, held.Pending)
 	}
 	return d, token, harness, held.Pending.ID
@@ -229,10 +234,10 @@ func touchHarness(t *testing.T, path string) {
 	}
 }
 
-func harnessPrompted(t *testing.T, harness, delivery string) bool {
+func harnessPrompted(t *testing.T, harness, input, delivery string) bool {
 	t.Helper()
-	body, err := os.ReadFile(filepath.Join(harness, "stdin"))
-	if err != nil && !os.IsNotExist(err) {
+	body, err := os.ReadFile(filepath.Join(harness, input))
+	if err != nil {
 		t.Fatal(err)
 	}
 	for line := range strings.Lines(string(body)) {

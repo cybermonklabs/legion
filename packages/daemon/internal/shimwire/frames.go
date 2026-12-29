@@ -445,10 +445,11 @@ type AgentStart struct {
 	DeliveryID string `json:"deliveryId,omitempty"`
 }
 
-// AgentEnd is the end of a turn. TurnEnd is the shim's number of it, counted from 1 in each
-// shim process, which the daemon acknowledges with a TurnEndAck once it has recorded the end;
-// it is 0 from a shim that numbers no turn end. IsTerminal and Yielded are the agent's own, and
-// the shim sends neither to the daemon: Continues reads them.
+// AgentEnd is the end of a turn, or from the agent also an end it goes on from, which Continues
+// tells apart by the agent's own IsTerminal and Yielded; the shim sends the daemon only the end of
+// a turn, without the two. TurnEnd is the shim's number of it, counted from 1 in each shim
+// process, which the daemon acknowledges with a TurnEndAck once it has recorded the end; it is 0
+// from a shim that numbers no turn end.
 type AgentEnd struct {
 	TurnEnd    uint64 `json:"turnEnd,omitempty"`
 	IsTerminal *bool  `json:"isTerminal,omitempty"`
