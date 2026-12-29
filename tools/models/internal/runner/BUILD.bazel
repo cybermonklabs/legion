@@ -115,6 +115,7 @@ go_test(
     data = glob(["testdata/**"]) + [
         "replacements_test.go",
         "//bazel/go:test2json",
+        "//packages/envoy/internal/dispatch/outbox:publish_order_model",
         "//tests/models:manifest.json",
     ],  # keep
     deadline = 120,  # keep

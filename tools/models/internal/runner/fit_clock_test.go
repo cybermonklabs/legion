@@ -742,6 +742,60 @@ func TestFitMatchesRunnerOnAFakeClock(t *testing.T) {
 	}
 }
 
+func TestPublishOrderRootedFitMatchesRunnerOnAFakeClock(t *testing.T) {
+	const jobs = 4
+	models := fitModels(t)
+	i := slices.IndexFunc(models, func(m manifest.Model) bool { return m.ID == "publish-order" })
+	if i < 0 {
+		t.Fatal("the manifest has no publish-order model")
+	}
+	source := filepath.Join("..", "..", "..", "..")
+	root := t.TempDir()
+	if err := copyPaths(t.Context(), source, root, []string{manifest.Path, models[i].Dir}, copyMode{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range models[i].GoTests {
+		file(t, root, filepath.Join(test.Module, "go.mod"), "module example.com/catalogfit\n\ngo 1.27.3\n")
+	}
+	catalog, err := manifest.Load(t.Context(), root, "publish-order")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded := catalog.Models()
+	if len(loaded) != 1 || loaded[0].ID != "publish-order" {
+		t.Fatalf("named catalog contains %d models, want publish-order alone", len(loaded))
+	}
+	model := loaded[0]
+	families := fitTree(t, root, model)
+	var tests []string
+	for _, name := range model.Quint.Tests {
+		tests = append(tests, filepath.Join(model.Dir, name))
+	}
+	if err := copyPaths(t.Context(), source, root, tests, copyMode{}); err != nil {
+		t.Fatal(err)
+	}
+	at := manifest.FitAt(model, "deep", "", manifest.HostedRunner, jobs)
+	if !at.Fits || math.Round(at.WorstMinutes*100)/100 != 252.17 {
+		t.Fatalf("rooted publish-order FitAt = %+v, want a fit at 252.17 minutes", at)
+	}
+	selected := fitSelect(t, root, model, "", jobs)
+	end, meter := fitRun(t, root, selected, families, jobs, fitRunOptions{syntheticGit: true})
+	t.Logf("rooted_catalog_fit model=%s jobs=%d at_minutes=%g at_fits=%t end_ns=%d commands=%d peak_slots=%d peak_heap_gib=%g at_heap_gib=%g",
+		model.ID, jobs, at.WorstMinutes, at.Fits, end.Nanoseconds(), meter.commands, meter.peakSlots, meter.peakHeap, at.HeapGiB)
+	if meter.commands == 0 || end <= 0 {
+		t.Fatal("the fake clock ran no bounded commands")
+	}
+	if end.Minutes() > at.WorstMinutes {
+		t.Errorf("runner ended at %s after rooted bound of %g minutes", end, at.WorstMinutes)
+	}
+	if want := manifest.PeakSlots(model, "deep", "", jobs); meter.peakSlots > want {
+		t.Errorf("runner used %d slots, above bound of %d", meter.peakSlots, want)
+	}
+	if meter.peakHeap > at.HeapGiB {
+		t.Errorf("runner used %g GiB of heaps, above bound of %g GiB", meter.peakHeap, at.HeapGiB)
+	}
+}
+
 // Use MODELS_FIT_DURATION_SAMPLES and MODELS_FIT_ZERO_GIT_SAMPLES to choose trial counts.
 // The second cohort runs every Git command at zero time and every other command at its cap.
 // Neither cohort proves a bound on shorter runs.
