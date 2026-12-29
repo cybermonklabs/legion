@@ -129,17 +129,18 @@ fn a_server_that_units_started_together_or_that_was_there_before_them_is_theirs(
     let (scratch, mut settings) = ready("together-server");
     settings.accepted.push(observer::PLUG_IN.to_owned());
     let mut worker = start(&settings, &scratch.at);
-    let together = ["serve before", "begin one", "begin two", "call before", "serve ours", "call ours", "end two"];
-    for order in [&together[..], &["call ours", "end one", "begin three", "call ours", "end three"]].concat() {
+    let all = ["serve before", "begin one", "begin two", "begin three", "call before", "serve ours", "call ours"];
+    let fewer = ["end three", "call ours", "end two", "call ours", "end one", "begin four", "call ours", "end four"];
+    for order in [&all[..], &fewer].concat() {
         assert_eq!(worker.ask(order), "ok", "{order}");
     }
-    for unit in ["one", "two"] {
+    for unit in ["one", "two", "three"] {
         let seen = worker.watched.seen(unit, &[], &[]);
         assert_eq!(seen.gaps, Vec::<String>::new(), "{unit}");
         assert!(!seen.accepted.iter().any(|what| what.contains("the plug-in started")), "{unit}: {:?}", seen.accepted);
     }
-    let three = worker.watched.seen("three", &[], &[]);
-    assert!(three.gaps.iter().any(|gap| gap.contains("another unit of this process started it")), "{:?}", three.gaps);
+    let four = worker.watched.seen("four", &[], &[]);
+    assert!(four.gaps.iter().any(|gap| gap.contains("another unit of this process started it")), "{:?}", four.gaps);
     worker.end();
 }
 

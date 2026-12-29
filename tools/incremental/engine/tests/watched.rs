@@ -526,6 +526,11 @@ fn what_lies_at_a_file_of_the_start_counts_only_where_the_program_looked_after_i
     fs::rename(project.scratch.path("prog"), project.scratch.path("far")).unwrap();
     symlink("far", project.scratch.path("prog")).unwrap();
     assert_eq!(project.ran(), ["late"]);
+    // Now a look at the path says nothing of the file.
+    fs::hard_link(project.scratch.path("far"), project.scratch.path("further")).unwrap();
+    fs::remove_file(project.scratch.path("prog")).unwrap();
+    symlink("further", project.scratch.path("prog")).unwrap();
+    assert_eq!(project.ran(), ["late"]);
 }
 
 /// Where one process does several units, the code of the first has run before the second one's look.
