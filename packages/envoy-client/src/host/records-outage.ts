@@ -1,7 +1,7 @@
 import { envoyNoticeText } from "../delivery-ledger";
 import type { Unavailable } from "./records";
 
-const TOLD_AFTER_MS = 60_000;
+const TOLD_AFTER_MS = 0;
 
 export interface RecordsOutageOptions {
   readonly show: (text: string) => void;
