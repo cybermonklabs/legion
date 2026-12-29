@@ -1,0 +1,41 @@
+{
+  "markdown": ":::plan_task{#child steps=\"implementer\" issue=\"dispatch://ACME-2\"}\nBuild the parser.\n:::\n",
+  "number": 1,
+  "named": false,
+  "summary": null,
+  "authors": [
+    {
+      "kind": "user",
+      "id": "alice",
+      "proven": true
+    }
+  ],
+  "created_at": "2026-12-08T13:04:51.866442Z",
+  "size": 89,
+  "sha256": "defde0df86c9ccb588be75eaf5733d0f804d23cf049239670cf17d31d678eb44",
+  "blocks": [
+    {
+      "id": "child",
+      "type": "plan_task",
+      "from": 0,
+      "to": 88,
+      "token": "sha256:d7b67e38caebdf89e964945e452f8ee1d1adfc97be8f401464487b4d9c4237ee",
+      "references": {
+        "comments": 0,
+        "asks": 0
+      },
+      "attributes": [
+        {
+          "name": "steps",
+          "value": "implementer",
+          "kind": "string"
+        },
+        {
+          "name": "issue",
+          "value": "dispatch://ACME-2",
+          "kind": "issue"
+        }
+      ]
+    }
+  ]
+}

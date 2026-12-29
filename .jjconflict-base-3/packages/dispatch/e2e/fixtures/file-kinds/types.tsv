@@ -1,0 +1,10 @@
+chart.svg	image/svg+xml	c-pictures
+chart-untyped.svg	application/octet-stream	c-pictures
+pixel.bmp	image/bmp	c-pictures
+archive.bin	application/octet-stream	c-other
+not-a-picture.png	application/octet-stream	c-other
+log.txt	text/plain	c-text
+change.patch	application/octet-stream	c-text
+latin1.txt	text/plain	c-text
+utf8.txt	text/plain	c-text
+not-a-table.json	application/json	c-logged-table
