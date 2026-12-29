@@ -133,15 +133,18 @@ func TestAHangingDispatchAdmitsAKeptNotHeldSessionWithinTheDecisionsBudget(t *te
 	require.Zero(t, refusedFor(t, registry, labelBudget))
 }
 
+type inFlightRow struct {
+	name    string
+	held    bool
+	outage  bool
+	noSaved bool
+	short   bool
+	joins   bool
+	phase   time.Duration
+}
+
 func TestAnInFlightHoldAnswerBoundsTheNATSSession(t *testing.T) {
-	for _, row := range []struct {
-		name    string
-		held    bool
-		outage  bool
-		noSaved bool
-		short   bool
-		joins   bool
-	}{
+	runInFlightRows(t, false, []inFlightRow{
 		{name: "held answer refuses the reconnect", held: true},
 		{name: "not held answer allows the reconnect"},
 		{name: "known outage keeps the normal lifetime", outage: true},
@@ -149,8 +152,24 @@ func TestAnInFlightHoldAnswerBoundsTheNATSSession(t *testing.T) {
 		{name: "no time to ask with a saved answer", held: true, short: true},
 		{name: "no time to ask without a saved answer", held: true, short: true, noSaved: true},
 		{name: "joining an older question keeps its original cutoff", held: true, joins: true},
-	} {
+	})
+}
+
+func TestAJoiningSessionKeepsTheQuestionsCutoffEarlyOrLateInItsSecond(t *testing.T) {
+	t.Parallel()
+	runInFlightRows(t, true, []inFlightRow{
+		{name: "asked early in its second", held: true, joins: true, phase: 250 * time.Millisecond},
+		{name: "asked late in its second", held: true, joins: true, phase: 850 * time.Millisecond},
+	})
+}
+
+func runInFlightRows(t *testing.T, parallel bool, rows []inFlightRow) {
+	t.Helper()
+	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
+			if parallel {
+				t.Parallel()
+			}
 			const person = "ada@example.com"
 			st := storetest.Open(t)
 			session := newSession(t, "ses_provisional", 15*time.Minute)
@@ -240,9 +259,13 @@ func TestAnInFlightHoldAnswerBoundsTheNATSSession(t *testing.T) {
 			phase.Store(true)
 			var askBefore, askedAt time.Time
 			if row.joins {
+				if row.phase > 0 {
+					time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second + row.phase)))
+				}
 				askBefore = time.Now()
 				go gate.Decide(t.Context(), person)
 				askedAt = testwait.Receive(t, "Dispatch to receive the original question", started)
+				t.Logf("Dispatch received the original question %s into its second", askedAt.Sub(askedAt.Truncate(time.Second)))
 				timer := time.NewTimer(time.Until(askedAt.Add(hold.AskTimeout / 2)))
 				defer timer.Stop()
 				<-timer.C
@@ -302,6 +325,11 @@ func TestAnInFlightHoldAnswerBoundsTheNATSSession(t *testing.T) {
 				require.Equal(t, "Authentication Expired", closed.Reason)
 				require.LessOrEqual(t, closed.Stop.Sub(first.at), 5*time.Second)
 				t.Logf("NATS expired the connection %s after the admission decision", closed.Stop.Sub(first.at))
+				if row.phase > 0 {
+					cutoff := first.d.Expires.Add(time.Second - time.Nanosecond).Truncate(time.Second)
+					require.False(t, closed.Stop.Before(cutoff),
+						"NATS ended the joining session at %s, before the original question's cutoff %s", closed.Stop, cutoff)
+				}
 			case <-time.After(wait):
 				require.NoError(t, conn.FlushTimeout(time.Second), "the connection should still be usable for the long-lifetime control")
 				t.Fatalf("connection admitted at R+%s still open 5s after admission; JWT expires %s after the Dispatch ask began",
