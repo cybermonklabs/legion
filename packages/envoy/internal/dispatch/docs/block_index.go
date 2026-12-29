@@ -535,7 +535,7 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 	case unreadable || !hasState:
 		markdown, blocks = stored, nil
 	case markdown != stored:
-		if err := pmdoc.AdmitDeclared(declared); err != nil {
+		if err := pmdoc.AdmitDeclared(declared, stored); err != nil {
 			return false, newerContent(err)
 		}
 		markdown, blocks, err = heldVersionBlocks(ctx, s.logger, tx, artifactID, stored, markdown, blocks,
@@ -933,7 +933,7 @@ func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artif
 		return model.Event{}, err
 	}
 	if ledger := queueFor(ctx, tx); ledger != nil {
-		if err := ledger.runQueue(ctx, nil); err != nil {
+		if err := ledger.writes.Send(ctx); err != nil {
 			return model.Event{}, err
 		}
 	}

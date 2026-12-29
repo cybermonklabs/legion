@@ -55,7 +55,7 @@ type Document struct {
 }
 
 func (d Document) admit() error {
-	return versions.Stored{SchemaVersion: d.SchemaVersion}.Admit()
+	return versions.Stored{SchemaVersion: d.SchemaVersion, Text: d.Markdown}.Admit()
 }
 
 type Record struct {

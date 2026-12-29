@@ -133,6 +133,8 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	problems.invalid("DISPATCH_SEARCH_FILL", err)
 	boot.TextTreeFillOff, err = fillOff(env, "DISPATCH_TEXT_TREE_FILL")
 	problems.invalid("DISPATCH_TEXT_TREE_FILL", err)
+	boot.VersionPassOff, err = fillOff(env, "DISPATCH_VERSION_PASS")
+	problems.invalid("DISPATCH_VERSION_PASS", err)
 	boot.TextFillPauseBackends, err = positiveSetting(env, "DISPATCH_TEXT_FILL_PAUSE_BACKENDS")
 	problems.invalid("DISPATCH_TEXT_FILL_PAUSE_BACKENDS", err)
 	boot.TextFillPauseBackends = cmp.Or(boot.TextFillPauseBackends, textversions.DefaultPauseBackends)

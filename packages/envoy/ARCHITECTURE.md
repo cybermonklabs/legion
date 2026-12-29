@@ -79,6 +79,11 @@ The three share one module, which pins their dependency versions, and one image;
   Admission holds the record before its issue read, and read-start ordering prevents an older result from replacing a newer one.
   A room load reuses an admission's issue read only when the socket that starts the load still holds that same record; other loads read the issue themselves.
 
+- A transaction's writes wait in the platform's queue (`internal/dispatch/platform/writequeue`) until its commit, so the transaction reads before it writes and holds its written rows for the shortest time.
+  The queue knows no subject.
+  A subject that holds state beside the transaction ties it to the commit through the queue's hooks: documents lock their rooms before the commit and update and release them after it.
+  Documents and events are published only after a commit that succeeded, by the caller of `Commit` and not by the queue.
+
 - An open document sends every reader the same marks, and the same record beside each comment's mark, and some readers may not see the agent that wrote one.
   So a new mark or record names a person, and `unknown` for an agent (`docs.MarkWriter`); the comment routes name the agent.
   A mark that an earlier build wrote keeps its agent's id.
@@ -231,6 +236,10 @@ The three share one module, which pins their dependency versions, and one image;
 - The `/api/v2` issue list holds its reader's access rule: no row names or counts an issue its reader may not read, and a walk up or down a chain stops at the first such issue.
   A row's inherited priority is the exception: `resolved_priority` and `priority=` read its whole parent chain for every reader, as the issue read does, and `priority_from` is null where the reader may not read the project of the issue it names.
   `/api/v1` does not hold that rule.
+
+- A document's newest version is stored whole and each older one as a delta against a later version, with a whole text at most 15 steps from any version, so nothing writes another text into a stored version.
+  A save stores its version whole, and the version pass of the `worker` role turns older ones into deltas later.
+  Every reader of a version's text goes through `internal/dispatch/versions`, which refuses a rebuilt text whose SHA-256 is not the stored one (`docs/site/src/content/docs/dispatch/server/processes.md`, "Stored versions").
 
 - A table derived from other rows is kept in one of two ways.
   Row or statement triggers on the rows it derives from write it in the writing transaction.

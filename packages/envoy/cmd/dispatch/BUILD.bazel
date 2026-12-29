@@ -20,15 +20,29 @@ workspace_sources(name = "tree")
 # gazelle:build_tags odatrace
 # gazelle:build_tags testhooks
 # gazelle:build_tags twobuild
+# gazelle:build_tags versionmeasure
 
 # gazelle:exclude proof_failover_test.go
+# gazelle:exclude version_size_test.go
+# gazelle:exclude versions_repack_check_test.go
+# gazelle:exclude versions_repack_check_timeouts_test.go
 
 # keep
 _EVENT_STORE_PARTS = [
     (
         "event_store_boot_test",
         "TestDispatchAppliesTheEventStoreAtBoot",
-        "clickhouse_before_starting_state",
+        "clickhouse_migrated",
+        {"tags": [
+            "cpu:4",
+            "exclusive-if-local",
+            "resources:memory:1500",
+        ]},
+    ),
+    (
+        "event_store_delivery_test",
+        "TestDispatchSendsTheEventStoreLateCIAndEachEventOnce",
+        "clickhouse_migrated",
         {"tags": [
             "cpu:4",
             "exclusive-if-local",
@@ -380,6 +394,18 @@ _LIVE_BINARIES = [_PLAIN_BINARY] + [
 
 # keep
 _DISPATCH_TEST_PARTS = [
+    dict(
+        cases = ["TestDispatchBootsWhileItsEventStoreRefuses"],
+        rule = dict(
+            name = "event_store_refused_boot_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres_dispatch"],
+            shared = True,
+        ),
+    ),
     dict(
         args = ["-test.parallel=1"],
         cases = [
@@ -1368,6 +1394,7 @@ dispatch_build_test(
             "TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource",
             "TestTwoBuildsKeepThePriorityMembersEqualToTheWalk",
         ]),
+        DISPATCH_TWOBUILD_READ_BACK_RESTORE = "off",
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
@@ -1466,7 +1493,10 @@ dispatch_build_test(
         "resources:memory:3700",
         "x86_64",
     ],
-    tools = ["bun"],
+    tools = [
+        "bun",
+        "postgresql",
+    ],
 )
 
 # keep
