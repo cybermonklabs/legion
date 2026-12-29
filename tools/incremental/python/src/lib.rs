@@ -522,7 +522,9 @@ fn noted(
     units: Vec<String>,
 ) -> PyResult<HashMap<String, String>> {
     let found = py.detach(|| {
-        let store = Store::open(&store)?;
+        let Some(store) = Store::open_there(&store)? else {
+            return Ok(HashMap::new());
+        };
         let of = |unit: &String| {
             let record = store.records(unit).first()?;
             let mut notes = record.notes.iter().flat_map(|list| list.iter());
@@ -544,7 +546,9 @@ fn noted(
 #[pyfunction]
 fn given_by_hand(py: Python, store: PathBuf, units: Vec<String>) -> PyResult<HashMap<String, u64>> {
     let found = py.detach(|| {
-        let store = Store::open(&store)?;
+        let Some(store) = Store::open_there(&store)? else {
+            return Ok(HashMap::new());
+        };
         let of = |unit: &String| {
             let record = store.records(unit).first()?;
             (record.observed_by == Some(Observer::User)).then_some(record.at_ms)
@@ -567,7 +571,10 @@ fn outputs_in_place(
     units: Vec<String>,
 ) -> PyResult<HashMap<String, bool>> {
     let found = py.detach(|| {
-        let (store, world) = (Store::open(&store)?, World::new(root));
+        let Some(store) = Store::open_there(&store)? else {
+            return Ok(HashMap::new());
+        };
+        let world = World::new(root);
         let of = |unit: &String| {
             let record = store.records(unit).first()?;
             let has = |kept: &Kept| match kept {
