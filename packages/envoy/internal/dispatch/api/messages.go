@@ -83,7 +83,7 @@ func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, input 
 			return
 		}
 		if actor, err := s.recordedActor(r, caller, human, input.Actor); err == nil && actor.Kind == "user" {
-			if target, delivery, err = s.threadDelivery(r.Context(), key, *input.InReplyTo); err != nil {
+			if target, delivery, err = s.threadDelivery(r.Context(), key, *input.InReplyTo, messageMentionSQL); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
@@ -138,7 +138,7 @@ func (s *server) messageReplyParentRefusal(ctx context.Context, inReplyTo *strin
 	return nil
 }
 
-func (s *server) threadDelivery(ctx context.Context, key, id string) (*string, string, error) {
+func (s *server) threadDelivery(ctx context.Context, key, id string, recipientSQL func(post string) string) (*string, string, error) {
 	if _, err := uuid.Parse(id); err != nil {
 		return nil, "", nil
 	}
@@ -147,7 +147,7 @@ func (s *server) threadDelivery(ctx context.Context, key, id string) (*string, s
 		with head as (select coalesce(c.reply_to, c.id) as id from comments c where c.id = $1 and c.issue_key = $2),
 		thread as (
 			select head.id,
-			       `+messageMentionSQL("head.id")+` as target
+			       `+recipientSQL("head.id")+` as target
 			from head)
 		select thread.target,
 		       (select d.delivery from comment_deliveries d join comments t on t.id = d.comment_id

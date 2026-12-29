@@ -14,7 +14,9 @@ body: |-
   waits for a session that the listener does not know yet. A reply on a question and a comment on a
   passage do not. In the web app a reply that names nobody
   goes to the `addressed_to` of its thread's first post, in the mode of the newest delivery between
-  the two, and to nobody where there is none.
+  the two, and to nobody where there is none. The server gives a person's reply that recipient too
+  where its request has no `mentions`, as from a page that was open before the switch; an empty
+  `mentions` list leaves that recipient out.
 
   A post or an edit through a message route mentions the message's `target` alone, not the sessions
   and roles its text names.

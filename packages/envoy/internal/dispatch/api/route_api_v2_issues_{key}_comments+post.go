@@ -9,7 +9,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodPost, Pattern: "/issues/{key}/comments", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2, TargetsPathIssue: true,
 		Sight: sightPath,
 		Description: "Comment on an issue, a quote of one of its documents, or an ask, a bearer naming its session in actor. " +
-			limitedCommentMentionDescription +
+			limitedCommentMentionDescription + replyRecipientDescription +
 			"A reply names the comment it answers in reply_to and one block of it in reply_to_block; with ask_id in place of " +
 			"reply_to, reply_to_block names one part of that ask. mentions target (role:<name> or session:<id>; at " +
 			"most 10 parties that get the comment delivered, those the body names outside code included) deliver the " +

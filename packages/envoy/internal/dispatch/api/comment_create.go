@@ -578,6 +578,12 @@ func (s *server) validateAndWriteComment(w http.ResponseWriter, r *http.Request,
 		if actor, ok = s.requireActor(w, r, input.Actor); !ok {
 			return
 		}
+		if actor.Kind == "user" && !onMessageRoute(r.Context()) {
+			if err := s.addressReply(r.Context(), owner, &input); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		}
 	}
 	input.Body = pmdoc.LineFeeds(input.Body)
 	if input.Suggestion != nil {
@@ -617,6 +623,28 @@ func (s *server) validateAndWriteComment(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	s.writeComment(w, r, owner, validatedComment{input: input, actor: actor, visibility: visibility, delivery: delivery, parties: parties, direct: direct})
+}
+
+// addressReply gives a person's reply on an issue the recipient of its thread (Comment.AddressedTo of
+// the first post) where the request has no mentions, in the request's delivery where it gives one. A
+// page of the build before release 1 sends such a reply, since it knows no addressed_to. A request
+// with an empty mentions list reaches nobody but whom its text names.
+func (s *server) addressReply(ctx context.Context, owner owner, input *commentInput) error {
+	if owner.IssueKey == nil || input.ReplyTo == nil || input.AskID != nil || input.Anchor != nil ||
+		input.Mentions != nil {
+		return nil
+	}
+	target, delivery, err := s.threadDelivery(ctx, *owner.IssueKey, *input.ReplyTo, addressedToSQL)
+	if err != nil || target == nil {
+		return err
+	}
+	input.Mentions = append(input.Mentions, struct {
+		Target string `json:"target" required:"true"`
+	}{*target})
+	if input.Delivery == nil {
+		input.Delivery = &delivery
+	}
+	return nil
 }
 
 type validatedComment struct {

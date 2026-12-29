@@ -151,11 +151,15 @@ func messageMentionOf(comment model.Comment) *string {
 // messageMentionSQL is messageMentionOf in SQL for the post whose id is the expression post, but for
 // an agent's answer, whose target answerTargets reads.
 func messageMentionSQL(post string) string {
-	return `coalesce(
-		(select min(sent.target) from comment_deliveries sent
-		 where sent.comment_id = ` + post + ` and sent.queues_unknown_session having count(distinct sent.target) = 1),
+	return `coalesce(` + addressedToSQL(post) + `,
 		(select min(written.target) from comment_mentions written
 		 where written.comment_id = ` + post + ` and written.added_at is null having count(*) = 1))`
+}
+
+// addressedToSQL is Comment.AddressedTo in SQL for the post whose id is the expression post.
+func addressedToSQL(post string) string {
+	return `(select min(sent.target) from comment_deliveries sent
+		 where sent.comment_id = ` + post + ` and sent.queues_unknown_session having count(distinct sent.target) = 1)`
 }
 
 func (s *server) messageMention(ctx context.Context, id string) (*string, error) {

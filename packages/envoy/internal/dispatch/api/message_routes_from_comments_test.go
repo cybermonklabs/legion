@@ -1119,7 +1119,7 @@ func TestACommentsReadNamesTheOneAgentItWasSentToAsAMessageIs(t *testing.T) {
 		input      map[string]any
 		want       string
 	}{
-		{"a message", on + "/messages", map[string]any{"target": "session:s1"}, "session:s1"},
+		{"a message", on + "/messages", map[string]any{"target": "session:s1", "delivery": "steer"}, "session:s1"},
 		{"a person's comment to one agent, whose text names another", on + "/comments", map[string]any{
 			"body": "Can [@s2](dispatch://agent/s2)'s work ship?", "delivery": "aside", "mentions": one,
 		}, "session:s1"},
@@ -1216,6 +1216,91 @@ func TestAPostToOneAgentWhoseTextNamesAnotherIsThatAgentsMessageOnEveryRoute(t *
 	answered := bearerRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+id+"/reply", sessionAnswer(directSession, "They pass."))
 	if answered.Code != http.StatusCreated || decodeBody[model.Message](t, answered).InReplyTo == nil {
 		t.Errorf("S's answer to its message: status=%d body=%s, want 201", answered.Code, answered.Body.String())
+	}
+}
+
+// A page of the build before release 1 that stays open sends a person's reply as {body, reply_to},
+// with delivery where its text names an agent and never with mentions, whether its thread is an old
+// message's or a New thread. The reply goes to the agent that the
+// thread's first post was sent to, in its own delivery or else the mode of the newest one between the
+// two, and is sent as a message is. A thread whose first post was sent to nobody so keeps such a reply to itself, as do an
+// empty mentions list and an agent's own reply.
+func TestAPersonsReplyThatNamesNoRecipientGoesToTheAgentOfItsThread(t *testing.T) {
+	t.Parallel()
+	rig := newMessageRouteRig(t)
+	comments := "/api/v1/issues/" + rig.issue + "/comments"
+	toS, toT := "session:"+directSession, "session:"+strangerSession
+	one := []map[string]any{{"target": toS}}
+	start := func(input map[string]any) func(t *testing.T) string {
+		return func(t *testing.T) string {
+			t.Helper()
+			created := sendAs(t, rig.handler, comments, input)
+			if created.Code != http.StatusCreated {
+				t.Fatalf("start the thread: status=%d body=%s", created.Code, created.Body.String())
+			}
+			id := postID(t, created)
+			awaitIntentsSettled(t, rig.database, id)
+			return id
+		}
+	}
+	oldMessage := func(t *testing.T) string { return rig.issuePost(t, movedPost).id }
+	newThread := start(map[string]any{"body": "Can this ship?", "delivery": "btw", "mentions": one})
+	answered := func(t *testing.T) string {
+		t.Helper()
+		head := newThread(t)
+		start(map[string]any{"body": "And the slow checks?", "reply_to": head, "delivery": "aside", "mentions": one})(t)
+		return head
+	}
+	for _, row := range []struct {
+		name   string
+		head   func(t *testing.T) string
+		input  map[string]any
+		sentTo string
+		mode   string
+		others []string
+	}{
+		{name: "an old message", head: oldMessage, sentTo: toS, mode: "steer"},
+		{name: "a New thread", head: newThread, sentTo: toS, mode: "btw"},
+		{name: "a New thread after a delivery in another mode", head: answered, sentTo: toS, mode: "aside"},
+		{name: "a text that names the thread's agent", head: newThread,
+			input: map[string]any{"body": "[@S](dispatch://agent/" + directSession + ") and now?"}, sentTo: toS, mode: "btw"},
+		{name: "a text that names another agent", head: newThread,
+			input: map[string]any{"body": "[@T](dispatch://agent/" + strangerSession + ") knows."}, sentTo: toS, mode: "btw", others: []string{toT}},
+		{name: "a text that names another agent, and a delivery", head: newThread,
+			input: map[string]any{"body": "[@T](dispatch://agent/" + strangerSession + ") knows.", "delivery": "steer"}, sentTo: toS, mode: "steer", others: []string{toT}},
+		{name: "an empty mentions list", head: newThread, input: map[string]any{"mentions": []any{}}},
+		{name: "an agent as the writer", head: newThread, input: map[string]any{"actor": sessionActorOf(strangerSession)}},
+		{name: "an agent's comment that mentions S", head: start(map[string]any{
+			"body": "Please look.", "mentions": one, "actor": sessionActorOf(strangerSession),
+		})},
+		{name: "a person's comment whose text names S", head: start(map[string]any{
+			"body": "[@S](dispatch://agent/" + directSession + ") can this ship?",
+		})},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			input := map[string]any{"body": "And now?", "reply_to": row.head(t)}
+			maps.Copy(input, row.input)
+			created := sendAs(t, rig.handler, comments, input)
+			if created.Code != http.StatusCreated {
+				t.Fatalf("the reply: status=%d body=%s", created.Code, created.Body.String())
+			}
+			reply := decodeBody[struct {
+				AddressedTo string `json:"addressed_to"`
+				Deliveries  []struct{ Target, Delivery string }
+			}](t, created)
+			got, want := map[string]string{}, map[string]string{}
+			for _, attempt := range reply.Deliveries {
+				got[attempt.Target] = attempt.Delivery
+			}
+			for _, target := range append(row.others, row.sentTo) {
+				if target != "" {
+					want[target] = row.mode
+				}
+			}
+			if reply.AddressedTo != row.sentTo || len(reply.Deliveries) != len(want) || !maps.Equal(got, want) {
+				t.Errorf("the reply is addressed to %q and sent as %v, want %q and %v: %s", reply.AddressedTo, got, row.sentTo, want, created.Body.String())
+			}
+		})
 	}
 }
 

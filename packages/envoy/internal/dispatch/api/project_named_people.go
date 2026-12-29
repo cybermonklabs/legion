@@ -15,6 +15,8 @@ const limitedAssigneeDescription = projectNamesDescription + "Other emails are r
 const limitedLinkMentionDescription = "A limited member's Markdown mention of anyone outside that set does not notify them or list them in people. "
 const limitedCommentMentionDescription = projectNamesDescription + limitedLinkMentionDescription + "An explicit person mention outside that set is refused with 400 MENTION_INPUT. "
 
+const replyRecipientDescription = "A person's reply with no mentions goes to its thread's addressed_to, in delivery's mode or else that of the newest delivery between the two; an empty mentions list leaves that recipient out. "
+
 func restrictedPersonViewer(ctx context.Context) (model.Viewer, bool) {
 	viewer, carried := cachedViewerFrom(ctx, false)
 	return viewer, carried && !viewer.Open
