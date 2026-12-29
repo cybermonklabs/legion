@@ -236,10 +236,23 @@ func recordKeptSources(ctx context.Context, deps Deps) (int64, error) {
 func recordSources(ctx context.Context, database *store.Store) (int64, error) {
 	var recorded int64
 	for {
-		tag, err := database.Pool.Exec(ctx, recordIssueSources, coverageStatementRows)
-		if err != nil || tag.RowsAffected() == 0 {
+		rows, err := recordSourcesPage(ctx, database)
+		if err != nil || rows == 0 {
 			return recorded, err
 		}
-		recorded += tag.RowsAffected()
+		recorded += rows
 	}
+}
+
+func recordSourcesPage(ctx context.Context, database *store.Store) (rows int64, err error) {
+	err = pgx.BeginTxFunc(ctx, database.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		kept, err := upkeep.HoldKeptTriggers(ctx, tx)
+		if err != nil || !kept {
+			return err
+		}
+		tag, err := tx.Exec(ctx, recordIssueSources, coverageStatementRows)
+		rows = tag.RowsAffected()
+		return err
+	})
+	return rows, err
 }

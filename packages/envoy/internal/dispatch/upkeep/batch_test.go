@@ -67,7 +67,7 @@ func TestAWriteIsAppliedAfterItsCommit(t *testing.T) {
 func TestEachOwedWriteIsAppliedOnce(t *testing.T) {
 	for _, batches := range []string{"one batch", "two batches"} {
 		t.Run(batches, func(t *testing.T) {
-			f := openFixture(t, false)
+			f := openBeforeUpkeepSwitch(t)
 			f.api(t)
 			w, _ := f.worker(t)
 			must(t, w.Activate(t.Context()))
@@ -108,7 +108,7 @@ func TestEachOwedWriteIsAppliedOnce(t *testing.T) {
 		})
 	}
 	t.Run("a satisfied edit is superseded", func(t *testing.T) {
-		f := openFixture(t, false)
+		f := openBeforeUpkeepSwitch(t)
 		f.api(t)
 		w, _ := f.worker(t)
 		must(t, w.Activate(t.Context()))
