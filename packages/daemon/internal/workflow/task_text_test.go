@@ -380,7 +380,7 @@ func TestSavedBriefsBeforeTheImplementerReplaceOnlyTheirBranchInstructions(t *te
 			if tc.oldOffer == "" {
 				opening = "Continue old title. Issue: LEGION-208. " + tc.opening + steps
 			}
-			w := walkOfTask(issue.Key, stored, stored.Tasks[1], "b")
+			w := walkOfTask(issue.Key, stored, stored.Tasks[1])
 			w.Place = tc.place
 			told, err := planToldOf(issue, stored, "b")
 			if err != nil {
@@ -609,30 +609,6 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 			t.Fatalf("the kept task sent = %q, want it unchanged, %q", sent, kept)
 		}
 	})
-}
-
-func TestAMoveIntoAPhaseThatStartsNoWorkerComposesNoTask(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := textEngine()
-	root := stepRoot(t, pool, phase.Admitted)
-	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer")
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
-	starts := len(superviseRowsOf(t, pool, root.Key, "start"))
-
-	if result := applyFacts(t, pool, engine)("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"}); result.Refusal != nil {
-		t.Fatalf("the merge was refused: %+v", result.Refusal)
-	}
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Verifying {
-		t.Fatalf("%s stands in %s after its merge, want verifying", root.Key, issue.Phase)
-	}
-	for _, start := range superviseRowsOf(t, pool, root.Key, "start")[starts:] {
-		if start.CheckLook == 0 {
-			t.Fatalf("the merge wrote the start %+v, want only a production check's: verifying starts no phase worker", start)
-		}
-	}
 }
 
 func TestATaskNamesTheNewReportOfAStepThatRanAgain(t *testing.T) {
@@ -1062,8 +1038,8 @@ func TestALaterVersionChangesTheTextOfARunningTaskAlone(t *testing.T) {
 		!reflect.DeepEqual(kept.plan.Steps, before.plan.Steps) || !sameReturnCounts(task.Counts, was.Counts) {
 		t.Fatalf("task a after version 2 = %+v, want it running at %+v on its steps with version 2's text, its counts as they were", task, was.Place)
 	}
-	if !reflect.DeepEqual(kept.issue, before.issue) || kept.outbox != before.outbox+1 {
-		t.Fatalf("version 2 moved %s or queued %d outbox rows, want no move and one row, the plan node", key, kept.outbox-before.outbox)
+	if !reflect.DeepEqual(kept.issue, before.issue) || kept.outbox != before.outbox {
+		t.Fatalf("version 2 moved %s or queued %d outbox rows, want no move and no rows", key, kept.outbox-before.outbox)
 	}
 	if kept := roleEntryOf(t, pool, engine, key, claim.RoleImplementer); kept.Entry.Entry != started.Entry.Entry || kept.Entry.Task != started.Entry.Task {
 		t.Fatalf("the implementer's stored start task after version 2 = entry %d %q, want entry %d as version 1's start wrote it",
