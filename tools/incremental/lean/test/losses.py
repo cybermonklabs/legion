@@ -1446,6 +1446,9 @@ import Give
 def beside : Nat := other
 """, [GONE], {"Used": "loads `Give` once more", "Data": "prints all names of `Give`"})
 
+# In this case and in `no-module-of-the-project` the old files that Lean finds are those of the program itself, which built the
+# project before the edit. A noted difference: the engine's program takes away only files that it made. In a build directory
+# that `lake build` filled, the old files of such a module stay, and the result is Lake's, not that of a build from nothing.
 case("import-by-hand-gone", "deleted", "a module is gone that compile-time code of another one looks for by itself", """
 == Give
 def give : Nat := 1
@@ -2867,6 +2870,7 @@ def beside : Nat := 1
 """, [("lakefile", 'moreLeanArgs = ["-Dpp.unicode.fun=true"]\n', "")], {"Used": "prints `fun` in another way"},
      lakefile='moreLeanArgs = ["-Dpp.unicode.fun=true"]\n')
 
+# The difference noted at `import-by-hand-gone` holds here too.
 case("no-module-of-the-project", "import", "the library of the project counts a module as its own no longer, whose files are still there", """
 == Give
 def give : Nat := 1
