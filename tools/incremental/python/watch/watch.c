@@ -24,6 +24,7 @@
 //   l                      a link or a real path that was read, after the call, where there was an answer
 //   m                      a directory that was made, after the call, where it was
 //   v                      a variable asked for
+//   p <name>               a program asked for by a name that PATH gives nowhere (execvp, posix_spawnp and the like)
 //   P <process> <parent>   a program has this library
 //   X <process> <path>     that process is about to become this program; x: it did not
 //   S <process> <path>     a program was started as that process
@@ -236,7 +237,7 @@ static int seen_before(uint64_t hash) {
 // an audit event: the event marks the thread, and the next call of its kind from the interpreter there is left out. A look
 // from the interpreter is left out always. Where Python has no audit hooks, so is each call from it.
 
-enum announced { OPENS = 1, LISTS = 2, MAKES = 4, RENAMES = 8, LINKS = 16, LOOKS = 32 };
+enum announced { OPENS = 1, LISTS = 2, MAKES = 4, RENAMES = 8, LINKS = 16, LOOKS = 32, SCANS = 64 };
 static __thread unsigned announced __attribute__((tls_model("initial-exec")));
 static int hooked = -1;
 static int in_stage;
@@ -245,6 +246,7 @@ static struct {
 } interpreter[8];
 static int interpreters = -1;
 
+// Python's own hooks ask who called (sys._getframe, frame.f_code); those events do nothing else, so they keep the mark.
 static int hear_python(const char *event, void *args, void *data) {
     (void)args, (void)data;
     unsigned now = 0;
@@ -252,11 +254,14 @@ static int hear_python(const char *event, void *args, void *data) {
         if (!strcmp(event, "open")) now = OPENS;
         else if (event[1] == 's' && event[2] == '.') {
             const char *rest = event + 3;
-            if (!strcmp(rest, "listdir") || !strcmp(rest, "scandir")) now = LISTS;
+            if (!strcmp(rest, "listdir")) now = LISTS;
+            else if (!strcmp(rest, "scandir")) now = SCANS;
             else if (!strcmp(rest, "mkdir")) now = MAKES;
             else if (!strcmp(rest, "rename")) now = RENAMES;
             else if (!strcmp(rest, "link") || !strcmp(rest, "symlink")) now = LINKS;
-        }
+        } else if (!strcmp(event, "object.__getattr__")) return 0;
+    } else if (event[0] == 's' && (!strcmp(event, "sys._getframe") || !strcmp(event, "sys._getframemodulename"))) {
+        return 0;
     }
     if (announced != now) announced = now;
     return 0;
@@ -282,15 +287,44 @@ static int find_interpreter(struct dl_phdr_info *info, size_t size, void *first)
     return 0;
 }
 
+static int from_interpreter(const void *from) {
+    for (int i = 0; i < interpreters; i++)
+        if ((uintptr_t)from >= interpreter[i].from && (uintptr_t)from < interpreter[i].to) return 1;
+    return 0;
+}
+
 static int left_out(unsigned what, int dir, const void *from) {
-    if (!in_stage || !what) return 0;
-    int mine = 0;
-    for (int i = 0; i < interpreters && !mine; i++) mine = (uintptr_t)from >= interpreter[i].from && (uintptr_t)from < interpreter[i].to;
-    if (!mine) return 0;
+    if (!in_stage || !what || !from_interpreter(from)) return 0;
     if (what == LOOKS || hooked != 1) return dir == AT_FDCWD;
     unsigned had = announced;
     if (had & what) announced = had & ~what;
     return dir == AT_FDCWD && (had & what);
+}
+
+// os.scandir gives DirEntry.stat, which Python does not announce: a look from the interpreter at a path in a directory that
+// it listed so is an r, since what it found counts. The directories, as their paths were given, by a hash.
+#define SCANNED 64
+static uint64_t scanned[SCANNED];
+static _Atomic unsigned scans;
+
+static uint64_t directory_key(const char *path, size_t size) {
+    while (size && path[size - 1] == '/') size--;
+    return hash_of(0x9e3779b97f4a7c15u, path, size);
+}
+
+static void remember_scan(const char *path, const void *from) {
+    if (in_stage && hooked == 1 && (announced & SCANS) && path && from_interpreter(from))
+        scanned[atomic_fetch_add(&scans, 1) % SCANNED] = directory_key(path, strlen(path));
+}
+
+static int in_scanned(int dir, const char *path, const void *from) {
+    unsigned count = atomic_load_explicit(&scans, memory_order_relaxed);
+    if (!count || dir != AT_FDCWD || !path || !in_stage || !from_interpreter(from)) return 0;
+    const char *slash = strrchr(path, '/');
+    uint64_t key = slash ? directory_key(path, (size_t)(slash - path)) : 0;
+    for (unsigned i = 0; slash && i < count && i < SCANNED; i++)
+        if (scanned[i] == key) return 1;
+    return 0;
 }
 
 // A note of a path that was named, with the directory before it where it is relative. `from` is who called, `what` the
@@ -331,6 +365,15 @@ static void note_at(char kind, unsigned what, int dir, const char *path, const v
 // After a look: a note where it found nothing.
 static long looked(long answer, int dir, const char *path, const void *from) {
     if (answer < 0 && (errno == ENOENT || errno == ENOTDIR)) note_at('s', LOOKS, dir, path, from);
+    return answer;
+}
+
+// After a look of the stat family: an r where it found a file by a DirEntry.stat of os.scandir, else as `looked`.
+static long looked_stat(long answer, mode_t mode, int dir, const char *path, const void *from) {
+    int error = errno;
+    if (answer || !S_ISREG(mode) || !in_scanned(dir, path, from)) return looked(answer, dir, path, from);
+    note_at('r', 0, dir, path, from);
+    errno = error;
     return answer;
 }
 
@@ -658,6 +701,8 @@ static int run_execve(const char *path, char *const argv[], char *const envp[]) 
     return -1;
 }
 
+// Where PATH leads for a name, as execvp does it. A name that it gives nowhere is noted (p): a program that comes there
+// later changes what runs.
 static int find(const char *file, char *into) {
     if (strchr(file, '/')) {
         size_t n = strnlen(file, PATH_MAX - 1);
@@ -675,7 +720,7 @@ static int find(const char *file, char *into) {
             memcpy(into + m, file, length + 1);
             if (K4(SYS_faccessat, AT_FDCWD, into, X_OK, 0) == 0) return 1;
         }
-        if (!at[n]) return 0;
+        if (!at[n]) return put('p', &(struct part){file, length}, 1), 0;
         at += n + 1;
     }
 }
@@ -954,67 +999,76 @@ OUT FILE *freopen64(const char *p, const char *m, FILE *f) {
 
 OUT DIR *opendir(const char *p) {
     REAL(opendir, NULL);
-    note_at('d', LISTS, AT_FDCWD, p, FROM);
+    remember_scan(p, FROM);
+    note_at('d', LISTS | SCANS, AT_FDCWD, p, FROM);
     return real_(p);
 }
 OUT DIR *fdopendir(int d) {
     REAL(fdopendir, NULL);
-    note_at('d', LISTS, d, ".", FROM);
+    note_at('d', LISTS | SCANS, d, ".", FROM);
     return real_(d);
 }
 typedef int (*chooser)(const struct dirent *);
 typedef int (*order)(const struct dirent **, const struct dirent **);
 OUT int scandir(const char *p, struct dirent ***l, chooser f, order c) {
     REAL(scandir, -1);
-    note_at('d', LISTS, AT_FDCWD, p, FROM);
+    note_at('d', LISTS | SCANS, AT_FDCWD, p, FROM);
     return real_(p, l, f, c);
 }
 OUT int scandir64(const char *p, struct dirent64 ***l, int (*f)(const struct dirent64 *),
                   int (*c)(const struct dirent64 **, const struct dirent64 **)) {
     REAL(scandir64, -1);
-    note_at('d', LISTS, AT_FDCWD, p, FROM);
+    note_at('d', LISTS | SCANS, AT_FDCWD, p, FROM);
     return real_(p, l, f, c);
 }
 OUT int scandirat(int d, const char *p, struct dirent ***l, chooser f, order c) {
     REAL(scandirat, -1);
-    note_at('d', LISTS, d, p, FROM);
+    note_at('d', LISTS | SCANS, d, p, FROM);
     return real_(d, p, l, f, c);
 }
 
 OUT int stat(const char *p, struct stat *s) {
     REAL(stat, -1);
-    return (int)looked(real_(p, s), AT_FDCWD, p, FROM);
+    int answer = real_(p, s);
+    return (int)looked_stat(answer, answer ? 0 : s->st_mode, AT_FDCWD, p, FROM);
 }
 OUT int stat64(const char *p, struct stat64 *s) {
     REAL(stat64, -1);
-    return (int)looked(real_(p, s), AT_FDCWD, p, FROM);
+    int answer = real_(p, s);
+    return (int)looked_stat(answer, answer ? 0 : s->st_mode, AT_FDCWD, p, FROM);
 }
 OUT int lstat(const char *p, struct stat *s) {
     REAL(lstat, -1);
-    return (int)looked(real_(p, s), AT_FDCWD, p, FROM);
+    int answer = real_(p, s);
+    return (int)looked_stat(answer, answer ? 0 : s->st_mode, AT_FDCWD, p, FROM);
 }
 OUT int lstat64(const char *p, struct stat64 *s) {
     REAL(lstat64, -1);
-    return (int)looked(real_(p, s), AT_FDCWD, p, FROM);
+    int answer = real_(p, s);
+    return (int)looked_stat(answer, answer ? 0 : s->st_mode, AT_FDCWD, p, FROM);
 }
 OUT int fstatat(int d, const char *p, struct stat *s, int f) {
     REAL(fstatat, -1);
-    return (int)looked(real_(d, p, s, f), d, p, FROM);
+    int answer = real_(d, p, s, f);
+    return (int)looked_stat(answer, answer ? 0 : s->st_mode, d, p, FROM);
 }
 OUT int fstatat64(int d, const char *p, struct stat64 *s, int f) {
     REAL(fstatat64, -1);
-    return (int)looked(real_(d, p, s, f), d, p, FROM);
+    int answer = real_(d, p, s, f);
+    return (int)looked_stat(answer, answer ? 0 : s->st_mode, d, p, FROM);
 }
 OUT int statx(int d, const char *restrict p, int f, unsigned m, struct statx *restrict s) {
     REAL(statx, -1);
-    return (int)looked(real_(d, p, f, m, s), d, p, FROM);
+    int answer = real_(d, p, f, m, s);
+    return (int)looked_stat(answer, answer ? 0 : s->stx_mode, d, p, FROM);
 }
 // The names of the same looks before glibc 2.33. Programs that were built on an older system ask for these.
 #define OLD(name, type) \
     extern int name(int, const char *, struct type *); \
     OUT int name(int v, const char *p, struct type *s) { \
         REAL(name, -1); \
-        return (int)looked(real_(v, p, s), AT_FDCWD, p, FROM); \
+        int answer = real_(v, p, s); \
+        return (int)looked_stat(answer, answer ? 0 : s->st_mode, AT_FDCWD, p, FROM); \
     }
 OLD(__xstat, stat)
 OLD(__xstat64, stat64)
@@ -1024,7 +1078,8 @@ OLD(__lxstat64, stat64)
     extern int name(int, int, const char *, struct type *, int); \
     OUT int name(int v, int d, const char *p, struct type *s, int f) { \
         REAL(name, -1); \
-        return (int)looked(real_(v, d, p, s, f), d, p, FROM); \
+        int answer = real_(v, d, p, s, f); \
+        return (int)looked_stat(answer, answer ? 0 : s->st_mode, d, p, FROM); \
     }
 OLD_AT(__fxstatat, stat)
 OLD_AT(__fxstatat64, stat64)
@@ -1365,6 +1420,7 @@ OUT int watch_begin(const char *notes) {
     _Atomic uint64_t *table = atomic_load(&noted);
     if (table) K6(SYS_mmap, table, NOTED * 8, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
     hook_python();
+    atomic_store(&scans, 0);
     if (interpreters < 0) {
         int first_one = 1;
         interpreters = 0;
