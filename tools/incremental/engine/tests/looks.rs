@@ -24,6 +24,9 @@ fn later() {
 static READS: Mutex<()> = Mutex::new(());
 
 const FILES: usize = 40;
+/// How often a path is followed in the run of [`a_path_is_followed_once_for_each_question_where_nothing_changed`]: one for
+/// each of the [`FILES`] questions that are compared, and one for each of the 36 outputs that the records of the makers name.
+const FOLLOWED: usize = 76;
 const UNITS: usize = 8;
 
 /// Units one behind the other, each of which reads the same files.
@@ -414,6 +417,28 @@ fn whose_output_a_question_falls_on_is_worked_out_once() {
     let ends = drive(&mut engine, &[], 4).unwrap();
     assert!(ends.len() == UNITS + UNITS / 2 && ends.values().all(|end| *end == KEPT), "{ends:?}");
     assert_eq!(engine.compared(), FILES);
+}
+
+/// What the following of links costs where nothing changed: each question that is compared with the outputs has its path
+/// followed once, and a directory on the way is followed once for all of them, not once for each.
+#[test]
+fn a_path_is_followed_once_for_each_question_where_nothing_changed() {
+    let scratch = Scratch::new();
+    let mut units = chain(&scratch);
+    for (place, unit) in units.iter_mut().enumerate() {
+        unit.makes = place % 2 == 0;
+    }
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Units(Some(of)) => value(json!([unit(&format!("of {of}"))])),
+        _ => yes(asked),
+    };
+    let mut plugin = Closures::new(units, answer, |name| reads_all(&scratch, name));
+    scratch.drive(&mut plugin);
+    scratch.drive(&mut plugin);
+    let mut engine = scratch.engine(&mut plugin);
+    let ends = drive(&mut engine, &[], 4).unwrap();
+    assert!(ends.values().all(|end| *end == KEPT), "{ends:?}");
+    assert_eq!((engine.compared(), engine.followed()), (FILES, FOLLOWED), "{FILES} files");
 }
 
 /// What [`incremental::reads::Reads`] keeps from one listing to the next gives what a comparison of each path with each
