@@ -28,10 +28,12 @@ func TestPublicationDoesNotWaitForOtherRegionsSourceList(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 	defer cancel()
 	published := make(chan struct{})
+	var westListed atomic.Bool
 	stuck := errors.New("storage refused east region")
 	ops := jobOperations{
 		writeSources: func(ctx context.Context, bucket string) error {
 			if bucket == "example-store-west" {
+				westListed.Store(true)
 				return nil
 			}
 			select {
@@ -41,7 +43,12 @@ func TestPublicationDoesNotWaitForOtherRegionsSourceList(t *testing.T) {
 				return ctx.Err()
 			}
 		},
-		build: func(context.Context, *buildJob) (preparedBuild, error) { return preparedBuild{}, nil },
+		build: func(context.Context, *buildJob) (preparedBuild, error) {
+			if !westListed.Load() {
+				return preparedBuild{}, errors.New("build began before a regional source list finished")
+			}
+			return preparedBuild{}, nil
+		},
 		publish: func(ctx context.Context, bucket string, _ preparedBuild) (codegraphbases.BucketResult, int64, error) {
 			if bucket != "example-store-west" || ctx.Err() != nil {
 				return codegraphbases.BucketResult{}, 0, errors.New("healthy region was unable to publish independently")
@@ -55,6 +62,31 @@ func TestPublicationDoesNotWaitForOtherRegionsSourceList(t *testing.T) {
 	}
 	if j.result.Buckets["example-east"].Result != "upload" || j.result.Buckets["example-west"].Entry != "the-west-generation" || j.result.Bytes != 27 {
 		t.Fatalf("regional result = %+v", j.result)
+	}
+}
+
+func TestBuildSkipsEngineWhenBothRegionalSourceListsFail(t *testing.T) {
+	t.Parallel()
+	j := testBuildJob(jobspec.Update)
+	denied := errors.New("source list write denied")
+	built := false
+	ops := jobOperations{
+		writeSources: func(context.Context, string) error { return denied },
+		build: func(context.Context, *buildJob) (preparedBuild, error) {
+			built = true
+			return preparedBuild{}, nil
+		},
+	}
+	if err := j.run(t.Context(), ops); !errors.Is(err, denied) || built {
+		t.Fatalf("build ran=%v with both source lists denied (error=%v)", built, err)
+	}
+	for region, result := range j.result.Buckets {
+		if result.Result != "upload" {
+			t.Fatalf("region %s result = %q", region, result.Result)
+		}
+	}
+	if len(j.result.Buckets) != 2 {
+		t.Fatalf("reported %d regional results", len(j.result.Buckets))
 	}
 }
 
