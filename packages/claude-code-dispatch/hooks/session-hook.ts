@@ -1,6 +1,7 @@
 import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import type { OpenAsksResponse } from "@legion/contracts";
 import { scrubProcessStreams } from "@legion/contracts/held-secrets";
 import type { ActiveDispatchConfig } from "@legion/envoy-client/dispatch-config";
 import { formatOpenAsksSummary, linkBaseOf } from "@legion/envoy-client/dispatch-execute";
@@ -131,7 +132,7 @@ async function openAsks(raw: unknown): Promise<void> {
 }
 
 type OpenAsksRead =
-  | { readonly snapshot: unknown; readonly asOf?: string | undefined }
+  | { readonly snapshot: OpenAsksResponse; readonly asOf?: string | undefined }
   | { readonly reason: string };
 
 function openAsksBoundMs(): number {

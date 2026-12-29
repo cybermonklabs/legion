@@ -185,18 +185,14 @@ export function createSubscriberHandler(
 
     const rendered = renderFromEvent(personEvent) as RenderInboundResult;
 
+    const fh = personEvent.firstHandling;
     const frame =
       personEvent.storedAt !== undefined
         ? {
             storedAt: personEvent.storedAt,
             receivedAtMonotonicMs: performance.now(),
             claimFirstHandling:
-              personEvent.firstHandling !== undefined
-                ? () => ({
-                    key: personEvent.firstHandling?.key,
-                    token: personEvent.firstHandling?.token,
-                  })
-                : undefined,
+              fh !== undefined ? () => ({ key: fh.key, token: fh.token }) : undefined,
           }
         : undefined;
 

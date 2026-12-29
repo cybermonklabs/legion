@@ -1,12 +1,13 @@
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { sessionConfigFile, sessionDispatchSettings } from "@legion/envoy-client/session-settings";
-import type { HostAbiLifecycleEvent } from "@legion/host-abi";
 import {
   discoverSocketPath,
   HostAbiClient,
   type HostAbiConnection,
   HostAbiError,
+  type HostAbiEvent,
+  type HostAbiLifecycleEvent,
 } from "@legion/host-abi";
 import {
   type DispatchLiveView,
@@ -87,10 +88,11 @@ async function createDispatchClient(
 }
 
 export async function runDispatchServer(): Promise<void> {
-  const hostAbi = await resolveHostAbiClient(process.env);
-  if (hostAbi === undefined) {
+  const resolved = await resolveHostAbiClient(process.env);
+  if (resolved === undefined) {
     return refuseWithoutEnvoy();
   }
+  const hostAbi: HostAbiClient = resolved;
 
   const session = sessionId(process.env);
 
