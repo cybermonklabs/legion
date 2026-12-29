@@ -79,7 +79,7 @@ async function runHarness<T>(
   delete process.env.DISPATCH_E2E_AGENT_SECRETS_URL;
   // No docs capture runs the browser suite's real-broker approval cases.
   process.env.DISPATCH_E2E_REAL_BROKER = "0";
-  const { startHarness } = await import("@legion/dispatch-e2e/harness-start");
+  const { crashReport, startHarness } = await import("@legion/dispatch-e2e/harness-start");
   const interrupted = new AbortController();
   const starting = startHarness({ logDir: join(WORK, "harness"), signal: interrupted.signal });
   const onSignal = () => {
@@ -116,13 +116,9 @@ async function runHarness<T>(
     const hung = error instanceof HarnessHang;
     if (hung && dispatch !== undefined) await dumpGoroutines(dispatch);
     for (const entry of processes) {
-      if ((hung && entry === dispatch) || entry.log === undefined) continue;
-      if (entry.child.exitCode !== null && entry.child.exitCode !== 0) {
-        const tail = readFileSync(entry.log, "utf8").split("\n").slice(-20).join("\n");
-        console.error(
-          `--- ${entry.listener.id} exited ${entry.child.exitCode}; last lines:\n${tail}`
-        );
-      }
+      if (hung && entry === dispatch) continue;
+      const report = crashReport(entry);
+      if (report !== undefined) console.error(report);
     }
     throw error;
   } finally {

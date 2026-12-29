@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  The Slack posting tool reports the signal that stopped its poster before an answer arrived.
+  It reports a timeout when its own deadline stops the poster.
+time: 2026-12-29T04:11:52Z

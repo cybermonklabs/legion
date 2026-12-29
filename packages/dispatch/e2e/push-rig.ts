@@ -191,23 +191,22 @@ export const pushTest = test.extend<{ rig: PushRig; requireSessionCookie: boolea
           startStandby: async () => {
             if (!server || cookieGate || standby)
               throw new Error("A standby needs one direct server");
-            const primary = server.processes.find(
-              ({ listener }) => listener.key === "dispatch"
-            )?.child;
+            const primary = server.processes.find(({ listener }) => listener.key === "dispatch");
             standby = await start(webDistOf("a"), info.outputPath("standby"));
             const peer = standby.processes.find(
               ({ listener }) => listener.key === "dispatch"
             )?.child;
-            if (!primary?.pid || !peer?.pid)
+            const primaryPID = primary?.child.pid;
+            if (primary === undefined || !primaryPID || !peer?.pid)
               throw new Error("The fixture did not launch two processes");
             return {
               origin: `http://127.0.0.1:${standby.env.DISPATCH_E2E_PORT}`,
-              primaryPID: primary.pid,
+              primaryPID,
               standbyPID: peer.pid,
               crashPrimary: async () => {
-                const exit = Promise.withResolvers<NodeJS.Signals | null>();
-                primary.once("exit", (_code, signal) => exit.resolve(signal));
-                if (!primary.kill("SIGKILL") || (await exit.promise) !== "SIGKILL") {
+                process.kill(primaryPID, "SIGKILL");
+                await primary.exited;
+                if (primary.child.signalCode !== "SIGKILL") {
                   throw new Error("The primary Dispatch process did not crash");
                 }
               },

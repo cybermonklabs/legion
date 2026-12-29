@@ -1,8 +1,8 @@
-import { type SpawnSyncReturns, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { endedHow } from "@legion/test-fixtures/child-ending";
 
 import { titleSeparator } from "../configurations";
 import { median, type ShardWeights } from "../shard-split";
@@ -120,7 +120,12 @@ class Stop extends Error {
   }
 }
 
-export type GhResult = Pick<SpawnSyncReturns<Buffer>, "status" | "stderr" | "stdout">;
+export interface GhResult {
+  readonly status: number | null;
+  readonly signal?: number | string | undefined;
+  readonly stderr: Buffer;
+  readonly stdout: Buffer;
+}
 
 export type Reach = {
   readonly gh: (args: readonly string[]) => GhResult;
@@ -128,16 +133,40 @@ export type Reach = {
 };
 
 const hostReach: Reach = {
-  gh: (args) => spawnSync("gh", args, { maxBuffer: 1 << 30 }),
+  gh: (args) => runTool("gh", args),
   table: new URL("../shard-weights.json", import.meta.url),
 };
 
-function gh(reach: Reach, args: readonly string[]): Buffer {
-  const result = reach.gh(args);
+function runTool(file: string, args: readonly string[]): GhResult {
+  const cmd = [file, ...args];
+  let child: Bun.SyncSubprocess<"pipe", "pipe">;
+  try {
+    child = Bun.spawnSync(cmd, { maxBuffer: 1 << 30, stdin: "ignore" });
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Stop(`${cmd.join(" ")} could not start: ${reason}`, 1);
+  }
+  if (child.exitedDueToMaxBuffer) {
+    throw new Stop(`${cmd.join(" ")} exceeded its output limit:\n${child.stderr}`, 1);
+  }
+  return {
+    status: child.exitCode,
+    signal: child.signalCode,
+    stderr: child.stderr,
+    stdout: child.stdout,
+  };
+}
+
+function outputOf(result: GhResult, cmd: readonly string[]): Buffer {
   if (result.status !== 0) {
-    throw new Stop(`gh ${args.join(" ")} exited ${result.status}:\n${result.stderr}`, 1);
+    const ending = endedHow({ exitCode: result.status, signalCode: result.signal ?? null });
+    throw new Stop(`${cmd.join(" ")} ${ending}:\n${result.stderr}`, 1);
   }
   return result.stdout;
+}
+
+function gh(reach: Reach, args: readonly string[]): Buffer {
+  return outputOf(reach.gh(args), ["gh", ...args]);
 }
 
 type Artifact = {
@@ -236,11 +265,8 @@ function readReport(
   try {
     if (!existsSync(file)) {
       writeFileSync(zip, gh(reach, ["api", `repos/{owner}/{repo}/actions/artifacts/${id}/zip`]));
-      const unzip = spawnSync("unzip", ["-p", zip, "report.json"], { maxBuffer: 1 << 30 });
-      if (unzip.status !== 0) {
-        throw new Stop(`unzip -p ${zip} report.json exited ${unzip.status}:\n${unzip.stderr}`, 1);
-      }
-      writeFileSync(file, unzip.stdout);
+      const args = ["-p", zip, "report.json"];
+      writeFileSync(file, outputOf(runTool("unzip", args), ["unzip", ...args]));
     }
   } finally {
     rmSync(zip, { force: true });

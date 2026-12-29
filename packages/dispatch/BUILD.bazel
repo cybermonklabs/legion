@@ -244,6 +244,7 @@ bun_test(
         "e2e/playwright-argv.ts",
         "e2e/process-control.ts",
         "e2e/psql.ts",
+        "e2e/run-file.ts",
         "//packages/test-fixtures:srcs",
     ],
     script = "test:harness",
@@ -265,6 +266,99 @@ bun_test(
         "//packages/test-fixtures:srcs",
     ],
     script = "test:harness",
+)
+
+_HARNESS_RUNTIME_INPUTS = [
+    "e2e/harness-broker.ts",
+    "e2e/harness-embedder.ts",
+    "e2e/harness-github-events.ts",
+    "e2e/harness-ports.ts",
+    "e2e/harness-processes.ts",
+    "e2e/harness-real-broker.ts",
+    "e2e/harness-reaper.ts",
+    "e2e/harness-signin.ts",
+    "e2e/pg-url.ts",
+    "e2e/playwright-argv.ts",
+    "e2e/psql.ts",
+    "e2e/run-file.ts",
+    "//packages/test-fixtures:srcs",
+] + E2E_READS["e2e/harness-reaper.ts"]
+
+_HARNESS_START_INPUTS = _HARNESS_RUNTIME_INPUTS + [
+    "e2e/configurations.ts",
+    "e2e/cross-build-channel.ts",
+    "e2e/harness-listeners.ts",
+    "e2e/harness-start.ts",
+    "e2e/local-instance-support.ts",
+    "e2e/process-control.ts",
+    "//packages/contracts:srcs",
+]
+
+bun_test(
+    name = "harness_start_test",
+    size = "small",
+    srcs = ["e2e/harness-start.test.ts"],
+    bun_args = ["e2e/harness-start.test.ts"],
+    data = _HARNESS_START_INPUTS,
+    script = "test:harness",
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+[
+    bun_test(
+        name = "harness_endings_" + part + "_test",
+        size = "small",
+        srcs = ["e2e/harness-endings.test.ts"],
+        bun_args = [
+            "e2e/harness-endings.test.ts",
+            "--test-name-pattern",
+            "^" + group + " ",
+        ],
+        data = _HARNESS_START_INPUTS + [
+            "e2e/disk-stall.ts",
+            "e2e/harness-bus.ts",
+            "e2e/harness-pool.ts",
+            "e2e/harness-postgres.ts",
+            "e2e/migrate-database.sh",
+            "e2e/signal-ignores.ts",
+            "//packages/envoy/scripts:reads_dispatch",
+        ] + E2E_READS["e2e/disk-stall.ts"],
+        script = "test:harness",
+        target_compatible_with = ["@platforms//os:linux"],
+    )
+    for part, group in [
+        ("binaries", "Postgres binaries"),
+        ("image", "Postgres image"),
+        ("commands", "Harness commands"),
+    ]
+]
+
+bun_test(
+    name = "harness_child_diagnostics_test",
+    size = "small",
+    srcs = ["e2e/harness-child-diagnostics.test.ts"],
+    bun_args = ["e2e/harness-child-diagnostics.test.ts"],
+    data = _HARNESS_RUNTIME_INPUTS + [
+        "e2e/configurations.ts",
+        "e2e/shard-split.ts",
+        "e2e/tools/shard-weights.ts",
+    ],
+    script = "test:harness",
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+bun_test(
+    name = "run_file_test",
+    size = "small",
+    srcs = ["e2e/run-file.test.ts"],
+    bun_args = ["e2e/run-file.test.ts"],
+    data = [
+        "e2e/run-file.ts",
+        "//packages/test-fixtures:srcs",
+    ],
+    script = "test:harness",
+    target_compatible_with = ["@platforms//os:linux"],
+    tools = ["node"],
 )
 
 bun_test(
@@ -548,6 +642,7 @@ filegroup(
         "e2e/psql.ts",
         "e2e/reset.ts",
         "e2e/run-server.sh",
+        "e2e/run-file.ts",
         "e2e/seed.ts",
         "e2e/session-ids.ts",
         "e2e/settled.ts",

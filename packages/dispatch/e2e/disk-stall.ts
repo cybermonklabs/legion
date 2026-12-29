@@ -1,12 +1,9 @@
-import { execFile } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 
 import { sql } from "./psql";
-
-const execFileAsync = promisify(execFile);
+import { runFile } from "./run-file";
 
 export const diskStallVariable = "DISPATCH_E2E_PG_STALL_DIR";
 
@@ -54,7 +51,7 @@ export async function buildStallLibrary(dir: string): Promise<void> {
   rmSync(stallEnvironment(dir).PG_STALL_FILE, { force: true });
   const built = join(dir, library);
   try {
-    await execFileAsync(process.env.CC || "cc", ["-shared", "-fPIC", "-O2", "-o", built, source]);
+    await runFile(process.env.CC || "cc", ["-shared", "-fPIC", "-O2", "-o", built, source]);
   } catch (error) {
     throw new Error(
       `The Dispatch e2e harness cannot start: ${diskStallVariable} is set, and building ${source} ` +

@@ -6,9 +6,9 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { createWriteStream, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import type { Readable } from "node:stream";
 import { text } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
+import { endedHow } from "@legion/test-fixtures/child-ending";
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
@@ -79,10 +79,10 @@ function reported(
     match = report.exec(line);
     if (match !== null) found.resolve(match);
   };
-  const read = async (stream: Readable) => {
+  const read = async (stream: AsyncIterable<Uint8Array>) => {
     const decoder = new TextDecoder();
     let partial = "";
-    for await (const chunk of stream as AsyncIterable<Uint8Array>) {
+    for await (const chunk of stream) {
       file?.write(chunk);
       const lines = (partial + decoder.decode(chunk, { stream: true })).split("\n");
       partial = lines.pop() ?? "";
@@ -95,12 +95,11 @@ function reported(
     async () => {
       file?.end();
       if (match !== null) return;
-      const code = await running.exited.catch((error: unknown) => String(error));
-      found.reject(
-        new Error(
-          `${name} exited ${code ?? running.child.signalCode} before it reported:\n${tail.join("\n")}`
-        )
+      const how = await running.exited.then(
+        () => endedHow(running.child),
+        (error: unknown) => `could not be started: ${String(error)}`
       );
+      found.reject(new Error(`${name} ${how} before it reported:\n${tail.join("\n")}`));
     }
   );
   return found.promise;
@@ -134,7 +133,7 @@ const servedTest = test.extend<Record<never, never>, { rig: ServedAddressesRig }
           .toBe(true);
         if (!existsSync(portFile)) {
           throw new Error(
-            `the port keeper exited ${kept.child.exitCode ?? kept.child.signalCode}: ${(await keeperError).trim()}`
+            `the port keeper ${endedHow(kept.child)}: ${(await keeperError).trim()}`
           );
         }
         const serverPort = Number(readFileSync(portFile, "utf8").trim());

@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { type EndedChild, endedHow } from "@legion/test-fixtures/child-ending";
 
 export interface Cleanup {
   readonly group?: number;
@@ -63,7 +64,7 @@ function reaperEnvironment(): Record<string, string> {
 }
 
 interface Reaper {
-  readonly child: ChildProcess;
+  child?: ChildProcess | Bun.Subprocess<"pipe", "pipe", "inherit">;
   readonly list: string;
   readonly started: Promise<number>;
   failed?: Error;
@@ -81,13 +82,10 @@ function ensureReaper(base = tmpdir()): Reaper {
   if (reaper !== undefined) return reaper;
   const list = join(mkdtempSync(join(base, "dispatch-e2e-reaper-")), "list.json");
   writeList(list);
-  const child = spawn("bun", [reaperScript, list, String(process.pid)], {
-    detached: true,
-    env: reaperEnvironment(),
-    stdio: ["pipe", "pipe", "inherit"],
-  });
+  const argv = [reaperScript, list, String(process.pid)];
+  const env = reaperEnvironment();
   const started = Promise.withResolvers<number>();
-  const own: Reaper = { child, list, started: started.promise };
+  const own: Reaper = { list, started: started.promise };
   let ready = false;
   const fail = (why: string): void => {
     if (own.failed !== undefined) return;
@@ -107,27 +105,54 @@ function ensureReaper(base = tmpdir()): Reaper {
   };
   const hangGuard = setTimeout(() => {
     fail(`said nothing within ${readyBoundMs / 1000} s`);
-    child.kill("SIGKILL");
+    own.child?.kill("SIGKILL");
   }, readyBoundMs);
   hangGuard.unref();
   let printed = "";
-  child.stdout?.on("data", (chunk: Buffer) => {
-    printed += chunk.toString();
-    if (ready || own.failed !== undefined || !printed.split("\n").includes(readyLine)) return;
+  const saw = (chunk: Uint8Array): boolean => {
+    printed += Buffer.from(chunk).toString();
+    if (ready || own.failed !== undefined || !printed.split("\n").includes(readyLine)) return false;
     ready = true;
     clearTimeout(hangGuard);
-    child.stdout?.destroy();
-    started.resolve(child.pid ?? 0);
-  });
-  child.once("exit", (code, signal) =>
-    fail(
-      `exited ${code ?? signal} ${ready ? "after it said it was ready" : "before it said it was ready"}`
-    )
-  );
-  child.once("error", (error) => fail(`did not start: ${error.message}`));
-  started.promise.catch(() => {});
-  child.unref();
-  (child.stdin as { unref?: () => void } | null)?.unref?.();
+    started.resolve(own.child?.pid ?? 0);
+    return true;
+  };
+  const ended = (child: EndedChild): void =>
+    fail(`${endedHow(child)} ${ready ? "after it said it was ready" : "before it said it was ready"}`);
+  const didNotStart = (error: unknown): void =>
+    fail(`did not start: ${error instanceof Error ? error.message : String(error)}`);
+  if (typeof Bun === "undefined") {
+    const child = spawn("bun", argv, { detached: true, env, stdio: ["pipe", "pipe", "inherit"] });
+    own.child = child;
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (saw(chunk)) child.stdout.destroy();
+    });
+    child.once("exit", (exitCode, signalCode) => ended({ exitCode, signalCode }));
+    child.once("error", didNotStart);
+    child.unref();
+    if ("unref" in child.stdin && typeof child.stdin.unref === "function") child.stdin.unref();
+  } else {
+    try {
+      const child = Bun.spawn(["bun", ...argv], {
+        detached: true,
+        env,
+        stdio: ["pipe", "pipe", "inherit"],
+      });
+      own.child = child;
+      void child.exited.then(() => ended(child), didNotStart);
+      const readReady = async () => {
+        for await (const chunk of child.stdout) {
+          if (saw(chunk)) break;
+        }
+      };
+      void readReady().catch(didNotStart);
+      child.unref();
+      child.stdin.unref();
+    } catch (error) {
+      didNotStart(error);
+    }
+  }
+  void started.promise.catch(() => {});
   reaper = own;
   return own;
 }

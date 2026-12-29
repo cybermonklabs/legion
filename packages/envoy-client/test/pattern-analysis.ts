@@ -123,7 +123,11 @@ export async function rewritePatternRecord(
   const slow: Record<string, PatternAnalysis> = {};
   for (const name of Object.keys(patterns)) {
     const run = Bun.spawnSync([process.execPath, Bun.main, name], { stderr: "inherit" });
-    if (!run.success) throw new Error(`the analysis of ${name} exited with ${run.exitCode}`);
+    if (!run.success) {
+      const ending =
+        run.exitCode === null ? `was killed by signal ${run.signalCode}` : `exited with ${run.exitCode}`;
+      throw new Error(`the analysis of ${name} ${ending}`);
+    }
     const analysis = PatternAnalysis.parse(JSON.parse(run.stdout.toString()));
     process.stdout.write(`${reading(name, analysis)} (${analysis.ms} ms)\n`);
     if (analysis.ms > MOMENT_MS || analysis.status === "no verdict") slow[name] = analysis;

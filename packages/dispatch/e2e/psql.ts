@@ -1,12 +1,11 @@
-import { type ChildProcessWithoutNullStreams, execFile, spawn } from "node:child_process";
+import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import type { Readable } from "node:stream";
-import { promisify } from "node:util";
+import { endedHow } from "@legion/test-fixtures/child-ending";
 
 import { stackValue } from "./harness-ports";
 import { splitDatabaseUrl } from "./pg-url";
-
-const execFileAsync = promisify(execFile);
+import { runFile } from "./run-file";
 
 export const harnessApplicationName = "dispatch-e2e-harness";
 
@@ -135,9 +134,13 @@ function startSession(url: string): Session {
     started.errors.fail(error);
   };
   child.on("error", lose);
-  child.on("exit", (code, signal) =>
-    lose(new Error(`psql exited (code ${code}, signal ${signal})`))
-  );
+  child.on("exit", (exitCode, signalCode) => {
+    const ending =
+      exitCode === 0 && signalCode === null
+        ? "closed"
+        : endedHow({ exitCode, signalCode });
+    lose(new Error(`psql ${ending} before it finished the query`));
+  });
   child.stdin.on("error", () => {});
   child.stdout.on("error", lose);
   child.stderr.on("error", lose);
@@ -230,7 +233,7 @@ export async function sqlAt(
     "-tA",
     ...statements.flatMap((statement) => ["-c", statement]),
   ]);
-  const { stdout } = await execFileAsync("psql", command.args, { env: command.env, signal });
+  const { stdout } = await runFile("psql", command.args, { env: command.env, signal });
   return stdout.trim();
 }
 

@@ -15,7 +15,8 @@
     },
     "./child-ending": {
       "types": "./src/child-ending.ts",
-      "bun": "./src/child-ending.ts"
+      "bun": "./src/child-ending.ts",
+      "default": "./src/child-ending.ts"
     },
     "./cipher-exchange": {
       "types": "./src/cipher-exchange.ts",

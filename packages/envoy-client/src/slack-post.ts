@@ -346,7 +346,11 @@ export async function postSlackReply(
     }
   );
   const timeoutMs = options.timeoutMs ?? POST_TIMEOUT_MS;
-  const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = child.exitCode === null && child.signalCode === null;
+    child.kill("SIGKILL");
+  }, timeoutMs);
   const [stdout, stderr, code] = await Promise.all([
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
@@ -360,7 +364,7 @@ export async function postSlackReply(
   const line = posterLine(stdout);
   if (line === undefined) {
     const detail = beforeInjection === "" ? "" : ` (${beforeInjection})`;
-    if (child.signalCode === "SIGKILL") {
+    if (timedOut) {
       if (injectedAt < 0) {
         throw new Error(
           `the secrets broker did not release ${secretName} within ${timeoutMs / 1000} s${detail}; nothing was posted`
@@ -383,8 +387,10 @@ export async function postSlackReply(
         `the secrets broker did not release ${secretName} (${beforeInjection}); nothing was posted`
       );
     }
+    const ending =
+      child.signalCode === null ? `exited ${code}` : `was killed by signal ${child.signalCode}`;
     throw new Error(
-      `slack_post's poster exited ${code} without an answer${detail}: ${MAY_HAVE_POSTED}`
+      `slack_post's poster ${ending} without an answer${detail}: ${MAY_HAVE_POSTED}`
     );
   }
   if (line.unsent !== undefined) {

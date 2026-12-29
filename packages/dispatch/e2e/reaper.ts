@@ -1,7 +1,7 @@
-import { spawnSync } from "node:child_process";
 import { readFileSync, rmSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { endedHow } from "@legion/test-fixtures/child-ending";
 
 import { type Cleanup, type ProcStat, procStat, readyLine } from "./harness-reaper";
 
@@ -123,15 +123,24 @@ const realCollaborators: Collaborators = {
   },
   run: ([file, ...args]) => {
     if (file === undefined) return "is empty";
-    const result = spawnSync(file, args, {
-      encoding: "utf8",
-      killSignal: "SIGKILL",
-      stdio: ["ignore", "ignore", "pipe"],
-      timeout: commandBoundMs,
-    });
-    if (result.error !== undefined) return result.error.message;
-    if (result.status === 0) return undefined;
-    return `exited ${result.status ?? result.signal}: ${result.stderr.trim()}`;
+    try {
+      const result = Bun.spawnSync([file, ...args], {
+        killSignal: "SIGKILL",
+        maxBuffer: 1024 * 1024,
+        stdio: ["ignore", "ignore", "pipe"],
+        timeout: commandBoundMs,
+      });
+      const stderr = result.stderr.toString().trim();
+      if (result.exitedDueToTimeout) {
+        return `did not finish within ${commandBoundMs / 1000} s: ${stderr}`;
+      }
+      if (result.exitedDueToMaxBuffer) return `exceeded its output limit: ${stderr}`;
+      if (result.exitCode === 0) return undefined;
+      const ending = endedHow({ exitCode: result.exitCode, signalCode: result.signalCode ?? null });
+      return `${ending}: ${stderr}`;
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
   },
   stat: procStat,
 };

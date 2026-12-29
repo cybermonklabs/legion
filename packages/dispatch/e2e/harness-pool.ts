@@ -1,4 +1,3 @@
-import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeSync } from "node:fs";
@@ -9,7 +8,6 @@ import { isAbsolute, join, resolve } from "node:path";
 import { text } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import { type StackBus, stackBus } from "./harness-bus";
 import { githubEventsRun, webhookSecretVariable } from "./harness-github-events";
 import { type HarnessListener, harnessSigningKey } from "./harness-listeners";
@@ -34,10 +32,10 @@ import {
   processLogVariable,
   type StartProcessOptions,
 } from "./process-control";
+import { runFile } from "./run-file";
 import { armsStopListener } from "./signal-ignores";
 
 const named = "e2e/harness-pool.ts";
-const execFileAsync = promisify(execFile);
 const dispatchPackage = fileURLToPath(new URL("..", import.meta.url));
 const envoyDirectory = fileURLToPath(new URL("../../envoy", import.meta.url));
 const migrateDatabase = fileURLToPath(new URL("./migrate-database.sh", import.meta.url));
@@ -53,7 +51,7 @@ function templateMigration(env: NodeJS.ProcessEnv): ((url: string) => Promise<vo
   const exports = rule === undefined ? [] : [`DISPATCH_PARENT_STATUS_RULE_PROJECTS=${rule}`];
   return async (url) => {
     try {
-      await execFileAsync(
+      await runFile(
         "bash",
         [migrateDatabase, resolve(dispatchPackage, server), url, webDistOf("a"), ...exports],
         { cwd: envoyDirectory, env: settings, maxBuffer: 64 * 1024 * 1024 }

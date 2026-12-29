@@ -1,8 +1,6 @@
-import { execFile } from "node:child_process";
 import { accessSync, constants, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 
 import {
   announceWait,
@@ -12,8 +10,7 @@ import {
   startRefusal,
   watchOutput,
 } from "./local-instance-support";
-
-const execFileAsync = promisify(execFile);
+import { runFile } from "./run-file";
 
 const busBinDirVariable = "DISPATCH_E2E_BROKER_BIN_DIR";
 
@@ -55,17 +52,18 @@ async function natsdBinary(env: NodeJS.ProcessEnv, signal?: AbortSignal): Promis
   mkdirSync(builtDir, { recursive: true });
   const binary = join(builtDir, "natsd");
   try {
-    await execFileAsync(
+    await runFile(
       "flock",
       [join(builtDir, ".build.lock"), "go", "build", "-o", binary, "./internal/testnats/cmd/natsd"],
       { cwd: envoyDir, env, maxBuffer: 16 * 1024 * 1024, signal }
     );
   } catch (error) {
     if (signal?.aborted === true) throw new Interrupted();
-    const failure = error as Error & { stderr?: string };
+    const failure = error as Error & { stderr?: string; signal?: number | string | null };
+    const detail = failure.signal == null ? failure.stderr?.trim() : undefined;
     throw new Error(
       "The Dispatch e2e harness cannot start a bus: `go build ./internal/testnats/cmd/natsd` in " +
-        `${envoyDir} failed: ${(failure.stderr ?? "").trim() || failure.message}`
+        `${envoyDir} failed: ${detail || failure.message}`
     );
   }
   return binary;

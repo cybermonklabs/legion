@@ -52,6 +52,7 @@ _RUNTIME_READS = {
     "test/fixtures/standalone-nkey.conf": "src/__tests__/standalone-nkey.test.ts",
     "test/gated-cli.ts": "test/gated-step.ts",
     "test/nats-server.ts": "src/__tests__/child-ending.test.ts",
+    "test/pattern-analysis.ts": "src/__tests__/pattern-analysis.test.ts",
     ":kind_at_cut_recordings": "test/kind-at-cut/recordings.ts",
 }
 

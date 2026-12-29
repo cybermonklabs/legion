@@ -1,4 +1,3 @@
-import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -16,7 +15,7 @@ import {
 import { basename, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
+import { endedAs, endedHow } from "@legion/test-fixtures/child-ending";
 import { goOutput } from "@legion/test-fixtures/go-command";
 
 import {
@@ -34,8 +33,7 @@ import {
   watchOutput,
 } from "./local-instance-support";
 import { sqlAt } from "./psql";
-
-const execFileAsync = promisify(execFile);
+import { runFile, type StartedChild, startWithOutput } from "./run-file";
 
 export const pgImageVariable = "DISPATCH_E2E_PG_IMAGE";
 export const pgBinVariable = "DISPATCH_E2E_PG_BIN";
@@ -172,11 +170,11 @@ async function restorePreviousPostgres(
       throw new Error("the previous Dispatch PostgreSQL archive digest does not match");
     }
     mkdirSync(data);
-    await execFileAsync("tar", ["-xzf", archive.path, "-C", data], { signal });
+    await runFile("tar", ["-xzf", archive.path, "-C", data], { signal });
     if (readFileSync(join(data, "dispatch-e2e-template-key"), "utf8") !== expected) {
       throw new Error("the previous Dispatch PostgreSQL archive key does not match");
     }
-    const { stdout, stderr } = await execFileAsync(join(bin, "pg_controldata"), [data], {
+    const { stdout, stderr } = await runFile(join(bin, "pg_controldata"), [data], {
       env: { ...process.env, LC_ALL: "C" },
       signal,
     });
@@ -344,13 +342,12 @@ function startLogged(
 ): LoggedStart {
   const { env, signal, killSignal = "SIGTERM" } = options;
   const output = openSync(log, "a");
-  let child: ChildProcess;
+  let child: StartedChild;
   try {
-    child = spawn(file, args, { env, stdio: ["ignore", output, output] });
+    child = startWithOutput(file, args, output, env);
   } finally {
     closeSync(output);
   }
-  const ended = Promise.withResolvers<void>();
   const tail = (): string => {
     try {
       return readFileSync(log, "utf8").trimEnd().split("\n").slice(-logTailLines).join("\n");
@@ -362,24 +359,17 @@ function startLogged(
     child.kill(killSignal);
   };
   signal?.addEventListener("abort", interrupt, { once: true });
-  child.once("error", (error) => {
-    signal?.removeEventListener("abort", interrupt);
-    ended.reject(error);
-  });
-  child.once("exit", (code, exitSignal) => {
-    signal?.removeEventListener("abort", interrupt);
-    if (code === 0) ended.resolve();
-    else {
-      ended.reject(
-        new Error(
-          `\`${[basename(file), ...args].join(" ")}\` exited ${code ?? exitSignal} (${log}): ${tail()}`
-        )
+  const ended = child.ended
+    .then((ending) => {
+      if (endedAs(ending) === "0") return;
+      throw new Error(
+        `\`${[basename(file), ...args].join(" ")}\` ${endedHow(ending)} (${log}): ${tail()}`
       );
-    }
-  });
+    })
+    .finally(() => signal?.removeEventListener("abort", interrupt));
   if (signal?.aborted === true) interrupt();
-  ended.promise.catch(() => {});
-  return { ended: ended.promise, pid: child.pid };
+  ended.catch(() => {});
+  return { ended, pid: child.pid };
 }
 
 async function startCluster(
@@ -433,7 +423,7 @@ async function startCluster(
     await starting.ended;
     reapIfAbandoned(clusterKey(data), { commands: [stop] });
   } catch (error) {
-    await execFileAsync(pgCtl, stopArgs).catch(() => {});
+    await runFile(pgCtl, stopArgs).catch(() => {});
     if (signal?.aborted === true) killServersOf(data);
     stopReaping(clusterKey(data));
     if (signal?.aborted === true) throw interruptedBefore(`${what} took connections`, since);
@@ -565,7 +555,7 @@ function binariesProvider(
     const templateDir = join(dir, "template");
     const data = join(templateDir, "pgdata");
     mkdirSync(templateDir, { recursive: true });
-    await execFileAsync(join(bin, "initdb"), initializeArgs(data), {
+    await runFile(join(bin, "initdb"), initializeArgs(data), {
       env: { ...process.env, TZ: "UTC" },
     });
     await stall?.built();
@@ -579,7 +569,7 @@ function binariesProvider(
       signal
     );
     const stop = async (): Promise<void> => {
-      await execFileAsync(join(bin, "pg_ctl"), ["-D", data, "-m", "fast", "-w", "stop"]);
+      await runFile(join(bin, "pg_ctl"), ["-D", data, "-m", "fast", "-w", "stop"]);
       stopReaping(clusterKey(data));
     };
     try {
@@ -676,16 +666,16 @@ function binariesProvider(
         }
         if (templateArchive !== undefined) {
           mkdirSync(data);
-          await execFileAsync("tar", ["-xf", templateArchive, "-C", data], { signal });
+          await runFile("tar", ["-xf", templateArchive, "-C", data], { signal });
         } else {
           template ??= makeTemplate(signal);
-          await execFileAsync("cp", ["-a", await template, data]);
+          await runFile("cp", ["-a", await template, data]);
         }
         console.error(`startup phase ${Date.now() / 1000} stack ${index}'s Postgres files ready`);
         const what = `stack ${index}'s Postgres`;
         await startCluster(bin, data, stackDir, what, env, server, signal);
         const stop = async (): Promise<void> => {
-          await execFileAsync(join(bin, "pg_ctl"), ["-D", data, "-m", "immediate", "-w", "stop"]);
+          await runFile(join(bin, "pg_ctl"), ["-D", data, "-m", "immediate", "-w", "stop"]);
           stopReaping(clusterKey(data));
         };
         const url = socketUrl("postgres", databaseName, stackDir);
@@ -702,7 +692,7 @@ function binariesProvider(
 
 async function containerLog(container: string, tail: "20" | "all" = "20"): Promise<string> {
   try {
-    const { stdout, stderr } = await execFileAsync("docker", ["logs", "--tail", tail, container], {
+    const { stdout, stderr } = await runFile("docker", ["logs", "--tail", tail, container], {
       maxBuffer: 64 * 1024 * 1024,
     });
     const lines = `${stdout}${stderr}`.trim();
@@ -755,11 +745,11 @@ function imageProvider(
         const key = `Postgres container ${container}`;
         const removal = ["rm", "--force", "--volumes", container];
         const remove = async (): Promise<void> => {
-          await execFileAsync("docker", removal).catch(() => {});
+          await runFile("docker", removal).catch(() => {});
           stopReaping(key);
         };
         try {
-          const running = execFileAsync("docker", [
+          const running = runFile("docker", [
             "run",
             "--detach",
             "--shm-size",
@@ -783,9 +773,9 @@ function imageProvider(
             ...started.flatMap((setting) => ["-c", setting]),
           ]);
           reapIfAbandoned(key, {
-            awaits: running.child.pid,
+            awaits: running.pid,
             commands: [["docker", ...removal]],
-            start: startTimeOf(running.child.pid),
+            start: startTimeOf(running.pid),
           });
           await running;
           reapIfAbandoned(key, { commands: [["docker", ...removal]] });
@@ -799,7 +789,7 @@ function imageProvider(
         }
         const watching = new AbortController();
         let exited = false;
-        execFileAsync("docker", ["wait", container], { signal: watching.signal }).then(
+        runFile("docker", ["wait", container], { signal: watching.signal }).then(
           () => {
             exited = true;
           },
@@ -833,7 +823,7 @@ function imageProvider(
                   (await containerLog(container, "all"))
               );
             }
-            await execFileAsync("docker", removal);
+            await runFile("docker", removal);
             stopReaping(key);
           },
         };

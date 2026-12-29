@@ -1,10 +1,10 @@
-import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
+import { endedAs, endedHow } from "@legion/test-fixtures/child-ending";
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
 
 import { type HarnessListener, targetedListeners } from "./harness-listeners";
@@ -16,6 +16,7 @@ import {
   Interrupted,
   interruptedBefore,
   type PipedRunning,
+  type SupervisedChild,
   Supervisor,
   startCheck,
   startFailure,
@@ -43,9 +44,18 @@ function keeperDirectory(ids: readonly string[]): string {
 
 export interface HarnessProcess {
   readonly listener: HarnessListener;
-  readonly child: ChildProcess;
+  readonly child: SupervisedChild;
+  readonly exited: Promise<void>;
   readonly log: string | undefined;
   readonly drained: Promise<void>;
+}
+
+export function crashReport(entry: HarnessProcess): string | undefined {
+  const { child, listener, log } = entry;
+  const ending = endedAs(child);
+  if (log === undefined || ending === undefined || ending === "0") return undefined;
+  const tail = readFileSync(log, "utf8").split("\n").slice(-20).join("\n");
+  return `--- ${listener.id} ${endedHow(child)}; last lines:\n${tail}`;
 }
 
 export interface HarnessProcessControl {
@@ -111,7 +121,7 @@ function watch(
     },
     copy
   );
-  return { ...output, listener, reported: () => port };
+  return { ...output, exited: running.exited, listener, reported: () => port };
 }
 
 function refusal(watched: Watched, given: number, what: string): Error {
@@ -123,7 +133,7 @@ function refusal(watched: Watched, given: number, what: string): Error {
   return startRefusal(watched, head);
 }
 
-function pidOf(child: ChildProcess): string {
+function pidOf(child: SupervisedChild): string {
   return child.pid === undefined ? "" : ` (pid ${child.pid})`;
 }
 
@@ -204,8 +214,8 @@ async function keepPort(
       }
       if (child.exitCode !== null || child.signalCode !== null) {
         throw new Error(
-          `The Dispatch e2e harness cannot start: ${name} exited ` +
-            `${child.exitCode ?? child.signalCode}: ${(await stderr).trim()}`
+          `The Dispatch e2e harness cannot start: ${name} ${endedHow(child)}: ` +
+            (await stderr).trim()
         );
       }
       try {

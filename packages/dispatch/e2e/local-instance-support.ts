@@ -1,9 +1,8 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createWriteStream, writeSync } from "node:fs";
-import type { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { LIVE_SOCKET_WEB_BUILD_PARAM } from "@legion/contracts/dispatch-api-limits";
-import { type EndedChild, endedAs } from "@legion/test-fixtures/child-ending";
+import { type EndedChild, endedAs, endedHow } from "@legion/test-fixtures/child-ending";
 import type { Ask, InboxRow } from "../web/src/api/types";
 import { groupKey, reapIfAbandoned, startTimeOf, stopReaping } from "./harness-reaper";
 
@@ -38,19 +37,63 @@ interface Group {
   readonly exited: Promise<unknown>;
 }
 
+export interface SupervisedChild extends EndedChild {
+  readonly pid: number | undefined;
+}
+
+export interface PipedChild extends SupervisedChild {
+  readonly stdout: AsyncIterable<Uint8Array>;
+  readonly stderr: AsyncIterable<Uint8Array>;
+}
+
 interface Running extends Group {
   readonly name: string;
-  readonly child: ChildProcess;
-  readonly exited: Promise<number | null>;
+  readonly child: SupervisedChild;
+  readonly exited: Promise<void>;
 }
 
 export interface PipedRunning extends Running {
-  readonly child: ChildProcess & { readonly stdout: Readable; readonly stderr: Readable };
+  readonly child: PipedChild;
 }
 
-interface Tracked extends Group {
-  readonly name: string;
+interface Tracked extends Running {
   expectedStop: boolean;
+}
+
+const noOutput: AsyncIterable<Uint8Array> = { async *[Symbol.asyncIterator]() {} };
+
+function startChild(
+  argv: readonly string[],
+  cwd: string,
+  env: Record<string, string | undefined>,
+  output: "inherit" | "pipe"
+): { readonly child: SupervisedChild; readonly exited: Promise<void> } {
+  if (typeof Bun === "undefined") {
+    const [command, ...rest] = argv;
+    const child = spawn(command, rest, { cwd, detached: true, env, stdio: ["ignore", output, output] });
+    const exited = Promise.withResolvers<void>();
+    child.once("exit", () => exited.resolve());
+    child.once("error", exited.reject);
+    return { child, exited: exited.promise };
+  }
+  try {
+    const child = Bun.spawn([...argv], {
+      cwd,
+      detached: true,
+      env: { ...env },
+      stdio: ["ignore", output, output],
+    });
+    return { child, exited: child.exited.then(() => undefined) };
+  } catch (error) {
+    const unstarted: PipedChild = {
+      exitCode: null,
+      pid: undefined,
+      signalCode: null,
+      stderr: noOutput,
+      stdout: noOutput,
+    };
+    return { child: unstarted, exited: Promise.reject(error) };
+  }
 }
 
 function signalGroups(running: readonly Group[], signal: NodeJS.Signals): void {
@@ -99,10 +142,6 @@ export class Supervisor {
     return untilAborted(step, this.#stopping.signal);
   }
 
-  start(name: string, argv: readonly string[], cwd: string): Running {
-    return this.#spawn(name, argv, cwd, process.env, "inherit");
-  }
-
   startPiped(
     name: string,
     argv: readonly string[],
@@ -112,35 +151,28 @@ export class Supervisor {
     return this.#spawn(name, argv, cwd, env, "pipe") as PipedRunning;
   }
 
-  #spawn<const Output extends "inherit" | "pipe">(
+  #spawn(
     name: string,
     argv: readonly string[],
     cwd: string,
     env: Record<string, string | undefined>,
-    output: Output
-  ) {
+    output: "inherit" | "pipe"
+  ): Tracked {
     if (this.#stopping.signal.aborted) throw new Interrupted(`${name}: the harness is stopping`);
-    const [command, ...rest] = argv;
-    const child = spawn(command, rest, {
-      cwd,
-      detached: true,
-      env,
-      stdio: ["ignore", output, output],
-    });
-    const ended = Promise.withResolvers<number | null>();
+    const { child, exited } = startChild(argv, cwd, env, output);
     const key = child.pid === undefined ? undefined : groupKey(child.pid);
-    child.once("exit", (code) => {
-      if (key !== undefined) stopReaping(key);
-      ended.resolve(code);
-    });
-    child.once("error", (error) => ended.reject(error));
-    const tracked = { child, exited: ended.promise, expectedStop: false, name };
-    ended.promise.then(
-      (code) => {
+    const tracked: Tracked = {
+      child,
+      exited: exited.finally(() => {
+        if (key !== undefined) stopReaping(key);
+      }),
+      expectedStop: false,
+      name,
+    };
+    tracked.exited.then(
+      () => {
         if (!tracked.expectedStop) {
-          this.#unexpectedExit.reject(
-            new Error(`${name} exited ${code ?? child.signalCode} while the harness was up`)
-          );
+          this.#unexpectedExit.reject(new Error(`${name} ${endedHow(child)} while the harness was up`));
         }
       },
       (error) => {
@@ -161,50 +193,12 @@ export class Supervisor {
     env: NodeJS.ProcessEnv = process.env
   ): Promise<void> {
     const name = argv.join(" ");
-    let ended: EndedChild;
-    if (typeof Bun === "undefined") {
-      const step = this.#spawn(name, argv, cwd, env, "inherit");
-      step.expectedStop = true;
-      const exitCode = await this.untilInterrupted(step.exited);
-      this.#forget(step);
-      ended = { exitCode, signalCode: step.child.signalCode };
-    } else {
-      const step = this.#spawnUnderBun(name, argv, cwd, env);
-      await this.untilInterrupted(step.exited);
-      this.#forget(step);
-      ended = step.child;
-    }
-    const ending = endedAs(ended);
-    if (ending === "0") return;
-    throw new Error(
-      ended.signalCode === null ? `${name} exited ${ending}` : `${name} was killed by ${ending}`
-    );
-  }
-
-  #spawnUnderBun(
-    name: string,
-    argv: readonly string[],
-    cwd: string,
-    env: Record<string, string | undefined>
-  ) {
-    if (this.#stopping.signal.aborted) throw new Interrupted(`${name}: the harness is stopping`);
-    const child = Bun.spawn([...argv], {
-      cwd,
-      detached: true,
-      env: { ...env },
-      stdio: ["ignore", "inherit", "inherit"],
-    });
-    const key = groupKey(child.pid);
-    const tracked = {
-      child,
-      exited: child.exited.finally(() => stopReaping(key)),
-      expectedStop: true,
-      name,
-    };
-    this.#children.push(tracked);
-    const start = startTimeOf(child.pid);
-    if (start !== undefined) reapIfAbandoned(key, { group: child.pid, start });
-    return tracked;
+    const step = this.#spawn(name, argv, cwd, env, "inherit");
+    step.expectedStop = true;
+    await this.untilInterrupted(step.exited);
+    this.#forget(step);
+    if (endedAs(step.child) === "0") return;
+    throw new Error(`${name} ${endedHow(step.child)}`);
   }
 
   #forget(step: Tracked): void {
@@ -216,7 +210,7 @@ export class Supervisor {
     return this.#unexpectedExit.promise;
   }
 
-  #untrack(child: ChildProcess): Tracked | undefined {
+  #untrack(child: SupervisedChild): Tracked | undefined {
     const index = this.#children.findIndex((entry) => entry.child === child);
     if (index === -1) return undefined;
     const [tracked] = this.#children.splice(index, 1);
@@ -225,7 +219,7 @@ export class Supervisor {
   }
 
   async stopOne(
-    child: ChildProcess,
+    child: SupervisedChild,
     forceAfterMs = 10_000,
     signal?: NodeJS.Signals
   ): Promise<boolean> {
@@ -234,7 +228,7 @@ export class Supervisor {
     return stopGroups([tracked], forceAfterMs, signal);
   }
 
-  async killOne(child: ChildProcess): Promise<void> {
+  async killOne(child: SupervisedChild): Promise<void> {
     const tracked = this.#untrack(child);
     if (tracked === undefined) return;
     if (child.pid !== undefined) {
@@ -258,7 +252,7 @@ export class Supervisor {
 const tailLines = 20;
 
 export interface WatchedOutput {
-  readonly child: ChildProcess;
+  readonly child: PipedChild;
   readonly log: string | undefined;
   readonly tail: readonly string[];
   readonly drained: Promise<void>;
@@ -287,10 +281,10 @@ export function watchOutput(
     if (tail.length > tailLines) tail.shift();
     see(line);
   };
-  const pump = async (stream: Readable) => {
+  const pump = async (stream: AsyncIterable<Uint8Array>) => {
     const decoder = new TextDecoder();
     let partial = "";
-    for await (const chunk of stream as AsyncIterable<Uint8Array>) {
+    for await (const chunk of stream) {
       if (file === undefined) process.stderr.write(chunk);
       else file.write(chunk);
       kept?.write(chunk);
@@ -335,7 +329,7 @@ export function startCheck(
     if (failed !== undefined) throw refuse(`could not be started: ${failed.message}`);
     if (child.exitCode !== null || child.signalCode !== null) {
       await Promise.race([watched.drained, sleep(1000)]);
-      throw refuse(`exited ${child.exitCode ?? child.signalCode} before it ${fact}`);
+      throw refuse(`${endedHow(child)} before it ${fact}`);
     }
     try {
       await supervisor.untilInterrupted(sleep(100));
