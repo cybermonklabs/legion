@@ -201,6 +201,46 @@ func TestACutKeepsOnlyTheReadersSettledMentionKey(t *testing.T) {
 	}
 }
 
+func TestACutAsksForMentionKeysOnlyWhereAnotherSessionHasOne(t *testing.T) {
+	t.Parallel()
+	const own, another = `"ses_reader":"agent.ses_reader.k"`, `"ses_other":"agent.ses_other.k"`
+	event := issueEvent("issue.updated", `"project":"ACME","issue_key":"ACME-1",`, `{"title":"unchanged"}`)
+	plain := stored(t, lane, "dispatch", event)
+	with := func(keys string) []byte {
+		return append(bytes.TrimSuffix(bytes.Clone(plain), []byte("}")), `,"mention_dedupe_keys":`+keys+`}`...)
+	}
+	for _, row := range []struct {
+		name        string
+		data, shown []byte
+		asked       int
+		fails       bool
+	}{
+		{"no keys", plain, plain, 0, false},
+		{"null", with(`null`), with(`null`), 0, false},
+		{"an empty list", with(`{}`), with(`{}`), 0, false},
+		{"the reader's own", with(`{` + own + `}`), with(`{` + own + `}`), 0, false},
+		{"another's", with(`{` + another + `}`), plain, 1, false},
+		{"both", with(`{` + own + `,` + another + `}`), with(`{` + own + `}`), 1, false},
+		{"a shape that nobody writes", with(`[]`), nil, 1, true},
+	} {
+		for _, public := range []bool{false, true} {
+			asked := 0
+			shown, err := Read(row.data).Cut(Reader{Session: "ses_reader", Sees: func(string) bool { return true }, SeesUnplaced: func() bool {
+				asked++
+				return public
+			}})
+			want, fails := row.shown, row.fails
+			if public {
+				want, fails = row.data, false
+			}
+			if (err != nil) != fails || !bytes.Equal(shown, want) || asked != row.asked {
+				t.Errorf("%s, to a reader who sees every session %t: %s, %v after %d questions, want %s after %d, an error %t",
+					row.name, public, shown, err, asked, want, row.asked, fails)
+			}
+		}
+	}
+}
+
 func TestACutHidesHistoricalSuppressedAuthors(t *testing.T) {
 	t.Parallel()
 	event := issueEvent("comment.created", `"project":"ACME","issue_key":"ACME-1",`,

@@ -120,25 +120,9 @@ func (t Text) Cut(reader Reader) (shown []byte, err error) {
 	if err != nil {
 		return nil, ErrDispatchProjectUnread
 	}
-	var mentionKeys map[string]string
-	mentionKeysHidden := false
-	if !reader.seesUnplaced() {
-		raw, _, err := roleframe.JSONField(roleframe.TrimBOM(t.Data), "mention_dedupe_keys")
-		if err != nil {
-			return nil, err
-		}
-		if len(raw) != 0 {
-			if err := json.Unmarshal(raw, &mentionKeys); err != nil {
-				return nil, err
-			}
-			maps.DeleteFunc(mentionKeys, func(session, _ string) bool {
-				if session == reader.Session {
-					return false
-				}
-				mentionKeysHidden = true
-				return true
-			})
-		}
+	mentionKeys, mentionKeysHidden, err := reader.keepOwnMentionKey(t.Data)
+	if err != nil {
+		return nil, err
 	}
 	if !actorHidden && projected == nil && !payloadActorHidden && !mentionKeysHidden {
 		return t.Data, nil
@@ -167,6 +151,25 @@ func (t Text) Cut(reader Reader) (shown []byte, err error) {
 			envelope["payload_summary"], _ = json.Marshal(contracts.DispatchPayloadSummary(owner, kind, detail))
 		}
 	})
+}
+
+func (r Reader) keepOwnMentionKey(data []byte) (kept map[string]string, hidden bool, err error) {
+	var keys map[string]string
+	raw, _, err := roleframe.JSONField(roleframe.TrimBOM(data), "mention_dedupe_keys")
+	if err == nil && len(raw) != 0 {
+		err = json.Unmarshal(raw, &keys)
+	}
+	own, named := keys[r.Session]
+	if err == nil && (len(keys) == 0 || named && len(keys) == 1) || r.seesUnplaced() {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if named {
+		kept = map[string]string{r.Session: own}
+	}
+	return kept, true, nil
 }
 
 // WithoutListenerFields returns a message without what its Dispatch event holds for the servers alone

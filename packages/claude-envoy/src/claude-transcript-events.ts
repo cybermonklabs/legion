@@ -668,17 +668,21 @@ export interface ClaudeTranscriptFollowing {
   readonly backfill: (rows: readonly PositionedAgentStreamEvent[], through: number) => void
   readonly warn: (message: string) => void
   readonly failed: () => void
+  readonly row?: (row: Record<string, unknown>) => void
+  readonly caughtUp?: () => void
   readonly discover?: typeof waitForTranscript
 }
 
 export function followClaudeTranscriptEvents({
   backfill,
+  caughtUp,
   configDir,
   discover = waitForTranscript,
   failed,
   place,
   ready,
   record,
+  row: onRow,
   sessionId,
   warn,
 }: ClaudeTranscriptFollowing): ClaudeTranscriptFollower | undefined {
@@ -718,6 +722,13 @@ export function followClaudeTranscriptEvents({
             return
           }
           const row = fields(raw)
+          if (onRow !== undefined && row !== undefined && row["sessionId"] === sessionId) {
+            try {
+              onRow(row)
+            } catch (error) {
+              warn(`the live view could not read a work row — ${messageFor(error)}`)
+            }
+          }
           const timeline = row === undefined ? undefined : claudeTimelineRow(row, sessionId)
           if (row === undefined || timeline === undefined) return
           const { event, time, uuid: id } = timeline
@@ -753,6 +764,7 @@ export function followClaudeTranscriptEvents({
         },
         {
           name: "Claude Code",
+          ...(caughtUp === undefined ? {} : { caughtUp }),
           warn: (message) => {
             if (!abort.signal.aborted) warn(message)
           },
