@@ -34,7 +34,8 @@ func TestTaskLaunchDeliversSelectedBriefAndExactEvidence(t *testing.T) {
 		]},
 		"attempts":[
 			{"id":"a73401a7-e801-46bd-b838-598b80b0cae1","task":"build","task_key":"LEGION-209/plan-md#build@1",
-			 "definition":{"id":"build","role":"implementer","agent":"brief-worker","model":"saved-model","text":"Old task wording.","role_prompt":"Old same-role prompt.","repository":"acme/widgets","pull_request":17},
+			 "definition":{"id":"build","role":"implementer","agent":"brief-worker","model":"saved-model","text":"Old task wording.","role_prompt":"Old same-role prompt.","repository":"acme/widgets","pull_request":17,
+			 "dependency_inputs":[{"issue":"LEGION-210","task_key":"default/work","repository":"acme/widgets","revision":"3333333333333333333333333333333333333333","evidence":"42017"}]},
 			 "inputs":[{"attempt":"input"}],"findings":["review-finding","test-finding","missing-finding","review-finding"]},
 			{"id":"input","task":"prepare","task_key":"default/prepare","report":{"id":"input-report","run":"input","commit":"0123456789abcdef0123456789abcdef01234567","summary":"Prepared the exact input."}},
 			{"id":"review","task":"review","task_key":"default/review","report":{"id":"review-finding","run":"review","commit":"1111111111111111111111111111111111111111","summary":"Review found an early retry.","body":"The caller retries before observing cancellation."}},
@@ -77,6 +78,11 @@ func TestTaskLaunchDeliversSelectedBriefAndExactEvidence(t *testing.T) {
 		if strings.Contains(got, excluded) {
 			t.Errorf("worker brief included %q:\n%s", excluded, got)
 		}
+	}
+	briefParagraphWith(t, got, "Dependency LEGION-210 task default/work in acme/widgets",
+		"at revision 3333333333333333333333333333333333333333.")
+	if strings.Contains(got, "/events?ids=42017") {
+		t.Errorf("worker brief linked to a task evidence event without an owning issue:\n%s", got)
 	}
 	if strings.Contains(got, "/reports/missing-finding") {
 		t.Fatalf("worker brief supplied a link for a report outside its snapshot:\n%s", got)
