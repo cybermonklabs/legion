@@ -1610,11 +1610,14 @@ What most of the release passes leave, and how some of them fail:
   `release_pass_receipts` for this build, as the decisions step's first phase does.
 - The decisions step's first phase records a receipt in `release_pass_receipts`, keyed by the pass
   and this build. The build is the name the build claims for itself: the stamped commit; in a build
-  that was not stamped, the Go build ID in the first note of the executable's ELF
-  `.note.go.buildid` section (`go tool buildid` prints it), when that ID has the four 20-character
-  chunks a default `go build` or Bazel link derives from the linked bytes and is not rules_go's
-  all-zero placeholder; and otherwise the executable's SHA-256, as for an executable that is not
-  ELF, keeps its build ID elsewhere, holds that placeholder, or was linked with `-buildid=redacted`.
+  that was not stamped, its Go build ID, when the first note of the executable's ELF
+  `.note.go.buildid` section and the first Go build ID note behind its `PT_NOTE` program headers
+  (the note `go tool buildid` reads) hold the same ID, that ID has the four 20-character chunks a
+  default `go build` or Bazel link derives from the linked bytes, and it is not rules_go's all-zero
+  placeholder; and otherwise the executable's SHA-256, as for an executable that is not ELF, keeps
+  its build ID elsewhere, holds the ID in only one of those two notes or two different IDs in them,
+  holds that placeholder, or was linked with `-buildid=redacted`. So an unstamped build is named by
+  the ID `go tool buildid` prints or by its SHA-256, never by another ID.
   Two builds stamped with one commit share their receipts, and so do two unstamped builds linked
   with one hand-set `-buildid` of that shape, and a binary and its `strip`ped copy, which keep one
   build ID.

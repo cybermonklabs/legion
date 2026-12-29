@@ -1,16 +1,19 @@
 kind: Changed
 body: |-
   A build without a stamped commit names its release build, the key of its release-pass receipts
-  and of readiness, by the Go build ID in the first note of its ELF `.note.go.buildid` section
-  (`go tool buildid` prints it), when that ID has the four 20-character chunks a default
-  `go build` or Bazel link derives from the linked bytes and is not rules_go's all-zero
-  placeholder. Otherwise it still names the build by the executable's SHA-256, and only then reads
-  the whole executable on start: an executable that is not ELF, holds the placeholder, or holds an
-  ID of another shape. The release build is the build's own claim of identity: two builds stamped
-  with one commit share their receipts, and so do two unstamped builds linked with one hand-set
-  `-buildid` of that shape, and a binary and its `strip`ped copy, which keep one build ID. An
-  unstamped deployment that runs `migrate` as its own step runs it with the new binary before the
-  server starts, as after any rebuild. A stamped build still uses its commit.
+  and of readiness, by its Go build ID when the first note of its ELF `.note.go.buildid` section
+  and the first Go build ID note behind its `PT_NOTE` program headers (the note `go tool buildid`
+  reads) hold the same ID, that ID has the four 20-character chunks a default `go build` or Bazel
+  link derives from the linked bytes, and it is not rules_go's all-zero placeholder. Otherwise it
+  still names the build by the executable's SHA-256, and only then reads the whole executable on
+  start: an executable that is not ELF, holds the placeholder, holds an ID of another shape, or
+  holds the ID in only one of those two notes or two different IDs in them. So an unstamped build
+  is named by the ID `go tool buildid` prints or by its SHA-256, never by another ID. The release
+  build is the build's own claim of identity: two builds stamped with one commit share their
+  receipts, and so do two unstamped builds linked with one hand-set `-buildid` of that shape, and a
+  binary and its `strip`ped copy, which keep one build ID. An unstamped deployment that runs
+  `migrate` as its own step runs it with the new binary before the server starts, as after any
+  rebuild. A stamped build still uses its commit.
   Boot no longer lexes an embedded migration whose text does not hold the literal `-- pgmigrate:`
   prefix to look for a misplaced directive.
 time: 2026-12-28T11:56:32Z

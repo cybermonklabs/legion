@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"debug/elf"
 	"encoding/binary"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -52,6 +54,8 @@ func TestAnUnstampedReleaseBuildIsTheExecutablesContentBuildID(t *testing.T) {
 	zeroSum := hex.EncodeToString(make([]byte, sha256.Size))
 	zeroSum += zeroSum
 	rulesGoPlaceholder := zeroSum[0:20] + "/" + zeroSum[20:40] + "/" + zeroSum[40:60] + "/" + zeroSum[60:80]
+	fiveChunks := goBuildID + "/" + goBuildID[:20]
+	outsideTheAlphabet := strings.Replace(goBuildID, "_", "+", 1)
 	noteKind := uint32(elf.SHT_NOTE)
 	dir := t.TempDir()
 	for _, layout := range []elfLayout{
@@ -76,36 +80,43 @@ func TestAnUnstampedReleaseBuildIsTheExecutablesContentBuildID(t *testing.T) {
 			section string
 			kind    uint32
 			note    []byte
-			segment bool
+			segment []byte
+			align   uint64
+			noted   string
 			id      string
 		}{
-			{name: "a go build ID", section: elfGoBuildIDSection, kind: noteKind, note: goNote(goBuildID), id: goBuildID},
-			{name: "a rules_go build ID", section: elfGoBuildIDSection, kind: noteKind, note: goNote(rulesGoBuildID), id: rulesGoBuildID},
-			{name: "redacted", section: elfGoBuildIDSection, kind: noteKind, note: goNote("redacted")},
-			{name: "empty", section: elfGoBuildIDSection, kind: noteKind, note: goNote("")},
-			{name: "rules_go's placeholder left unpatched", section: elfGoBuildIDSection, kind: noteKind, note: goNote(rulesGoPlaceholder)},
-			{name: "a package's two chunks", section: elfGoBuildIDSection, kind: noteKind, note: goNote(goBuildID[:41])},
-			{name: "a fifth chunk", section: elfGoBuildIDSection, kind: noteKind, note: goNote(goBuildID + "/" + goBuildID[:20])},
-			{name: "a chunk outside the alphabet", section: elfGoBuildIDSection, kind: noteKind, note: goNote(strings.Replace(goBuildID, "_", "+", 1))},
-			{name: "another note name", section: elfGoBuildIDSection, kind: noteKind, note: note("GNU\x00", elfGoBuildIDTag, goBuildID)},
-			{name: "another note tag", section: elfGoBuildIDSection, kind: noteKind, note: note("Go\x00\x00", 3, goBuildID)},
-			{name: "a go build ID behind another note", section: elfGoBuildIDSection, kind: noteKind, note: append(note("GNU\x00", 3, goBuildID[:20]), goNote(goBuildID)...), segment: true},
-			{name: "a description past the section", section: elfGoBuildIDSection, kind: noteKind, note: goNote(goBuildID)[:40]},
-			{name: "a description without its padding", section: elfGoBuildIDSection, kind: noteKind, note: goNote(goBuildID)[:16+len(goBuildID)]},
-			{name: "a section that is not a note", section: elfGoBuildIDSection, kind: 1, note: goNote(goBuildID)},
-			{name: "no build ID section", section: ".note.gnu.build-id", kind: noteKind, note: goNote(goBuildID)},
-			{name: "a go build ID only behind a program header", section: ".note", kind: noteKind, note: goNote(goBuildID), segment: true},
+			{name: "a go build ID", section: elfGoBuildIDSection, kind: noteKind, note: goNote(goBuildID), segment: goNote(goBuildID), noted: goBuildID, id: goBuildID},
+			{name: "a rules_go build ID", section: elfGoBuildIDSection, kind: noteKind, note: goNote(rulesGoBuildID), segment: goNote(rulesGoBuildID), noted: rulesGoBuildID, id: rulesGoBuildID},
+			{name: "redacted", section: elfGoBuildIDSection, kind: noteKind, note: goNote("redacted"), segment: goNote("redacted"), noted: "redacted"},
+			{name: "empty", section: elfGoBuildIDSection, kind: noteKind, note: goNote(""), segment: goNote("")},
+			{name: "rules_go's placeholder left unpatched", section: elfGoBuildIDSection, kind: noteKind, note: goNote(rulesGoPlaceholder), segment: goNote(rulesGoPlaceholder), noted: rulesGoPlaceholder},
+			{name: "a package's two chunks", section: elfGoBuildIDSection, kind: noteKind, note: goNote(goBuildID[:41]), segment: goNote(goBuildID[:41]), noted: goBuildID[:41]},
+			{name: "a fifth chunk", section: elfGoBuildIDSection, kind: noteKind, note: goNote(fiveChunks), segment: goNote(fiveChunks), noted: fiveChunks},
+			{name: "a chunk outside the alphabet", section: elfGoBuildIDSection, kind: noteKind, note: goNote(outsideTheAlphabet), segment: goNote(outsideTheAlphabet), noted: outsideTheAlphabet},
+			{name: "another note name", section: elfGoBuildIDSection, kind: noteKind, note: note("GNU\x00", elfGoBuildIDTag, goBuildID), segment: goNote(goBuildID), noted: goBuildID},
+			{name: "another note tag", section: elfGoBuildIDSection, kind: noteKind, note: note("Go\x00\x00", 3, goBuildID), segment: goNote(goBuildID), noted: goBuildID},
+			{name: "a go build ID behind another note", section: elfGoBuildIDSection, kind: noteKind, note: slices.Concat(note("GNU\x00", 3, goBuildID[:20]), goNote(goBuildID)), segment: slices.Concat(note("GNU\x00", 3, goBuildID[:20]), goNote(goBuildID)), noted: goBuildID},
+			{name: "a description past the section", section: elfGoBuildIDSection, kind: noteKind, note: goNote(goBuildID)[:40], segment: goNote(goBuildID), noted: goBuildID},
+			{name: "a description without its padding", section: elfGoBuildIDSection, kind: noteKind, note: goNote(goBuildID)[:16+len(goBuildID)], segment: goNote(goBuildID), noted: goBuildID},
+			{name: "a section that is not a note", section: elfGoBuildIDSection, kind: 1, note: goNote(goBuildID), segment: goNote(goBuildID), noted: goBuildID},
+			{name: "no build ID section", section: ".note.gnu.build-id", kind: noteKind, note: goNote(goBuildID), segment: goNote(goBuildID), noted: goBuildID},
+			{name: "a go build ID only behind a program header", section: ".note", kind: noteKind, note: goNote(goBuildID), segment: goNote(goBuildID), noted: goBuildID},
+			{name: "a go build ID in the section alone", section: elfGoBuildIDSection, kind: noteKind, note: goNote(goBuildID)},
+			{name: "a note segment without a go build ID", section: elfGoBuildIDSection, kind: noteKind, note: goNote(goBuildID), segment: note("GNU\x00", 3, goBuildID[:20])},
+			{name: "another build ID in the note segment", section: elfGoBuildIDSection, kind: noteKind, note: goNote(goBuildID), segment: goNote(rulesGoBuildID), noted: rulesGoBuildID},
+			{name: "another build ID first in the note segment", section: elfGoBuildIDSection, kind: noteKind, note: goNote(goBuildID), segment: slices.Concat(goNote(rulesGoBuildID), goNote(goBuildID)), noted: rulesGoBuildID},
+			{name: "a go build ID behind another note in the note segment", section: elfGoBuildIDSection, kind: noteKind, note: goNote(goBuildID), segment: slices.Concat(note("GNU\x00", 3, goBuildID[:20]), goNote(goBuildID)), noted: goBuildID, id: goBuildID},
+			{name: "a go build ID behind another note in a note segment aligned to 8 bytes", section: elfGoBuildIDSection, kind: noteKind, note: goNote(goBuildID), segment: slices.Concat(note("GNU\x00", 3, goBuildID[:20]), make([]byte, 4), goNote(goBuildID)), align: 8, noted: goBuildID, id: goBuildID},
+			{name: "a note segment description without its padding", section: elfGoBuildIDSection, kind: noteKind, note: goNote(goBuildID), segment: goNote(goBuildID)[:16+len(goBuildID)], noted: goBuildID},
 		} {
 			t.Run(layout.name+"/"+tc.name, func(t *testing.T) {
 				path := filepath.Join(dir, layout.name+"-"+strings.ReplaceAll(tc.name, " ", "-"))
-				contents := layout.withSection(tc.section, tc.kind, tc.note, tc.segment)
+				contents := layout.withSection(tc.section, tc.kind, tc.note, tc.segment, cmp.Or(tc.align, 4))
 				if err := os.WriteFile(path, contents, 0o600); err != nil {
 					t.Fatal(err)
 				}
-				if tc.segment {
-					if id, err := goBuildIDInNoteSegments(path); err != nil || id != goBuildID {
-						t.Fatalf("the note segment holds %q, %v; want %q", id, err, goBuildID)
-					}
+				if noted, err := goBuildIDInNoteSegments(path); err != nil || noted != tc.noted {
+					t.Fatalf("the note segment holds %q, %v; want %q", noted, err, tc.noted)
 				}
 				want := tc.id
 				if want == "" {
@@ -160,24 +171,32 @@ func goBuildIDInNoteSegments(path string) (string, error) {
 	}
 	defer file.Close()
 	for _, prog := range file.Progs {
-		if prog.Type != elf.PT_NOTE {
+		if prog.Type != elf.PT_NOTE || prog.Filesz < 16 {
 			continue
 		}
 		notes, err := io.ReadAll(prog.Open())
 		if err != nil {
 			return "", err
 		}
-		for len(notes) >= 12 {
+		for off := prog.Off; len(notes) >= 16; {
 			nameSize, descSize, tag := file.ByteOrder.Uint32(notes), file.ByteOrder.Uint32(notes[4:]), file.ByteOrder.Uint32(notes[8:])
-			descAt := 12 + (uint64(nameSize)+3)&^3
-			end := descAt + (uint64(descSize)+3)&^3
-			if end > uint64(len(notes)) {
+			if nameSize == 4 && 16+uint64(descSize) <= uint64(len(notes)) && tag == 4 && string(notes[12:16]) == "Go\x00\x00" {
+				return string(notes[16 : 16+uint64(descSize)]), nil
+			}
+			size := 12 + (uint64(nameSize)+3)&^3 + (uint64(descSize)+3)&^3
+			if uint64(len(notes)) <= size {
 				break
 			}
-			if tag == 4 && string(notes[12:12+nameSize]) == "Go\x00\x00" {
-				return string(notes[descAt : descAt+uint64(descSize)]), nil
+			off += size
+			if prog.Align != 0 {
+				aligned := (off + prog.Align - 1) &^ (prog.Align - 1)
+				size += aligned - off
+				off = aligned
 			}
-			notes = notes[end:]
+			if size > uint64(len(notes)) {
+				break
+			}
+			notes = notes[size:]
 		}
 	}
 	return "", nil
@@ -200,16 +219,17 @@ type elfLayout struct {
 	machine elf.Machine
 }
 
-func (layout elfLayout) withSection(name string, kind uint32, contents []byte, segment bool) []byte {
+func (layout elfLayout) withSection(name string, kind uint32, contents, segment []byte, align uint64) []byte {
 	const headerSize, programHeaderSize, sectionHeaderSize = 64, 56, 64
 	programHeaders, programHeadersAt := 0, 0
-	if segment {
+	if segment != nil {
 		programHeaders, programHeadersAt = 1, headerSize
 	}
 	names := "\x00.shstrtab\x00" + name + "\x00"
 	namesAt := headerSize + programHeaders*programHeaderSize
 	contentsAt := namesAt + len(names)
-	sectionsAt := (contentsAt + len(contents) + 7) &^ 7
+	segmentAt := (contentsAt + len(contents) + 7) &^ 7
+	sectionsAt := (segmentAt + len(segment) + 7) &^ 7
 	order := layout.order
 	out := []byte{0x7f, 'E', 'L', 'F', byte(elf.ELFCLASS64), byte(layout.data), byte(elf.EV_CURRENT)}
 	out = append(out, make([]byte, elf.EI_NIDENT-len(out))...)
@@ -226,18 +246,20 @@ func (layout elfLayout) withSection(name string, kind uint32, contents []byte, s
 	out = order.AppendUint16(out, sectionHeaderSize)
 	out = order.AppendUint16(out, 3)
 	out = order.AppendUint16(out, 1)
-	if segment {
+	if segment != nil {
 		out = order.AppendUint32(out, uint32(elf.PT_NOTE))
 		out = order.AppendUint32(out, uint32(elf.PF_R))
-		out = order.AppendUint64(out, uint64(contentsAt))
+		out = order.AppendUint64(out, uint64(segmentAt))
 		out = order.AppendUint64(out, 0)
 		out = order.AppendUint64(out, 0)
-		out = order.AppendUint64(out, uint64(len(contents)))
-		out = order.AppendUint64(out, uint64(len(contents)))
-		out = order.AppendUint64(out, 4)
+		out = order.AppendUint64(out, uint64(len(segment)))
+		out = order.AppendUint64(out, uint64(len(segment)))
+		out = order.AppendUint64(out, align)
 	}
 	out = append(out, names...)
 	out = append(out, contents...)
+	out = append(out, make([]byte, segmentAt-len(out))...)
+	out = append(out, segment...)
 	out = append(out, make([]byte, sectionsAt-len(out))...)
 	section := func(nameAt, kind uint32, at, size int) {
 		out = order.AppendUint32(out, nameAt)
