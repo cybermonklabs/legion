@@ -13,7 +13,7 @@ var tool_dispatch_deploy = dispatchToolEntry{
 		Arguments: []ToolField{
 			{Name: "repo", Kind: ToolFieldString, Required: true, Description: "The deployed repository, owner/repo."},
 			{Name: "program", Kind: ToolFieldString, Required: true, Description: "The deployed program, 1 to 64 lowercase letters, digits or hyphens."},
-			{Name: "commit", Kind: ToolFieldString, Required: true, Description: "The deployed build, 40 lowercase hex characters, or 64 for a SHA-256 repository."},
+			{Name: "commit", Kind: ToolFieldString, Required: true, Description: "The deployed build, 40 lowercase hex characters."},
 			{Name: "deployed_at", Kind: ToolFieldString, Description: "Deployment time in RFC 3339 format. Omit to use the server's clock. The time cannot be more than five minutes ahead."},
 			{Name: "url", Kind: ToolFieldString, Description: "The deployment's URL, if it has one."},
 			{Name: "json", Kind: ToolFieldBoolean, Description: "Print the full response as JSON."},
