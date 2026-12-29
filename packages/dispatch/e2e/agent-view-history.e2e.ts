@@ -952,7 +952,7 @@ test("a picture in a person's message shows from its pieces, read through the hi
 const MEASURED_PICTURES = 20;
 const PICTURE_SIDE = 366;
 
-function noisePictures(count: number, side: number): string[] {
+function noisePictures([count, side]: readonly [number, number]): string[] {
   return Array.from({ length: count }, () => {
     const canvas = document.createElement("canvas");
     canvas.width = side;
@@ -1006,10 +1006,10 @@ test("twenty pictures of about 400 KB show in the live view within its first-scr
     { ...session, session_id: plain },
   ]);
   const maker = await asUser(browser, "alice");
-  const pictures = await (await maker.newPage()).evaluate(
-    ([count, side]) => noisePictures(count, side),
-    [MEASURED_PICTURES, PICTURE_SIDE] as const
-  );
+  const pictures = await (await maker.newPage()).evaluate(noisePictures, [
+    MEASURED_PICTURES,
+    PICTURE_SIDE,
+  ] as const);
   await maker.close();
   const sizes = pictures.map((data) => Buffer.from(data, "base64").length);
   for (const [index, data] of pictures.entries()) {
