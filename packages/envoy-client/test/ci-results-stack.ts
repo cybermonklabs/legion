@@ -73,7 +73,7 @@ export const PROBE_CHECK = "probe-passes";
 const OTHER_JOBS_CHECK = "second-probe-passes";
 
 const DPOP_KEY_LINE = "broker: the proxy's DPoP key";
-const ACCESS_LINE = 'msg="dispatch: request"';
+const ACCESS_MESSAGE = "dispatch: request";
 
 const PROBE_SPEC = `---
 type: requirement
@@ -155,7 +155,7 @@ export interface LogMark {
 
 export interface LogLines {
   readonly brokers: readonly (readonly Record<string, unknown>[])[];
-  readonly access: readonly string[];
+  readonly access: readonly Record<string, unknown>[];
 }
 
 const IntrospectionSchema = z.object({
@@ -581,8 +581,8 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
           brokers: brokerLogs.map((log, i) =>
             records(linesAfter(log, mark.brokers[i] ?? 0).join("\n"))
           ),
-          access: linesAfter(dispatchLog, mark.dispatch).filter((line) =>
-            line.includes(ACCESS_LINE)
+          access: records(linesAfter(dispatchLog, mark.dispatch).join("\n")).filter(
+            (record) => record.message === ACCESS_MESSAGE
           ),
         };
       },

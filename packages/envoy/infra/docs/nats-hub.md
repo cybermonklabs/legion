@@ -2406,9 +2406,9 @@ ready in the Service while `GET /v1/sessions` and `GET /v1/interests/` answer th
 `refilling`.
 A listener build without the delivery lease answers `/healthz` 200 `starting`, with no `role`, from
 its first answer, before its `/v1` opens, so its pod is Ready before it serves.
-The PodDisruptionBudget `<n>-listener` allows one unavailable pod, so a node drain or an
-Autopilot upgrade moves the pod rather than stalling on it. The pod-down alert below names this
-pod and its container.
+The PodDisruptionBudget `<n>-listener` allows no eviction of the pod, so emptying its node
+[waits for it](clustered-nats-hub.md#the-session-listener). The pod-down alert below names this pod
+and its container.
 
 ### Metrics and alerts
 
