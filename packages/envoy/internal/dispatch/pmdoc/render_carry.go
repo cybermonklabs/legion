@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type carryHead struct {
@@ -301,9 +303,9 @@ func buildCarryRecord(node *Node, context *renderer, prefix string, heads []carr
 		}
 		r.emptyCode = node.Type == "code_block" && emptyCode(node)
 		if node.Type == "code_block" {
-			for _, text := range node.Children {
-				for line := range strings.SplitSeq(text.Text, "\n") {
-					colons := fenceColons(line)
+			for _, written := range node.Children {
+				for line := range strings.SplitSeq(written.Text, "\n") {
+					colons := text.ClosingColons(line)
 					if colons < 3 {
 						continue
 					}
