@@ -90,7 +90,9 @@ async function session(
         frame.done();
         delivered.resolve(envelope);
       },
-      gap: (notice) => log(notice.message),
+      gap: (notice) => {
+        log(notice.message);
+      },
       log,
     },
     publish: (reply, body) => conn.publish(reply, body),
@@ -120,6 +122,7 @@ async function session(
         selfSubscribed: true,
         delivery: request,
         plugin: { name: "@legion/envoy-client", version: "standalone-nkey" },
+        transcriptSources: { kind: "none" },
       }),
     answered: (result) => delivery.answered(result.delivery),
     drop: (topics, reason) => log(`dropped ${topics.join(", ")}`, reason),
