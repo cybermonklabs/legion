@@ -1074,7 +1074,7 @@ func (c *countingQueryer) Query(ctx context.Context, sql string, args ...any) (p
 // scan that read the lookups more than once - per event, per owner, or once again - fails it. The
 // second issue's events ask a kind the first's ask too (a reply to a message on it), so a read per
 // owner runs that kind's statement twice.
-func TestABatchThatAsksEveryLookupKindRunsNineLookupStatements(t *testing.T) {
+func TestABatchThatAsksEveryLookupKindRunsOneStatementPerKind(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
@@ -1182,8 +1182,11 @@ func TestABatchThatAsksEveryLookupKindRunsNineLookupStatements(t *testing.T) {
 	if _, err := loadLookups(ctx, counted, want); err != nil {
 		t.Fatalf("read the batch's lookups: %v", err)
 	}
-	if counted.statements != 9 {
-		t.Fatalf("the batch of %d events ran %d lookup statements, want 9: one per kind (loadLookups)", len(seeded), counted.statements)
+	// The batch reads its issues' architects in addition to the nine ordinary lookups.
+	const lookupKinds = 10
+	if _, readsArchitects := counted.sql[issueArchitectRoutesSQL]; counted.statements != lookupKinds || !readsArchitects {
+		t.Fatalf("the batch of %d events ran %d lookup statements, architect lookup present=%t; want %d including the architect lookup",
+			len(seeded), counted.statements, readsArchitects, lookupKinds)
 	}
 	t.Logf("the batch of %d events ran %d lookup statements", len(seeded), counted.statements)
 
@@ -1196,8 +1199,8 @@ func TestABatchThatAsksEveryLookupKindRunsNineLookupStatements(t *testing.T) {
 			scanned++
 		}
 	}
-	if scanned != 9 {
-		t.Fatalf("the scan of the batch ran %d lookup statements, want 9: it reads the batch's lookups once (resolveDestinations, loadLookups)", scanned)
+	if scanned != lookupKinds {
+		t.Fatalf("the scan of the batch ran %d lookup statements, want %d: one per kind", scanned, lookupKinds)
 	}
 	t.Logf("the scan of the batch ran %d lookup statements", scanned)
 

@@ -2,14 +2,19 @@ package outbox
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/roleresolution"
 )
@@ -171,6 +176,14 @@ func privateChildFactWaitsForArchitect(t *testing.T, next string) {
 	if got := topics(); published || !slices.Equal(owed, []string{model.OwedIssueArchitect}) || !slices.Equal(got, ownerTopics) {
 		t.Fatalf("private fact reached %v, published=%t, owed=%v. Want only %v with custody retained", got, published, owed, ownerTopics)
 	}
+	exec(`update issues set route = 'session:replacement-route' where key = 'TT-1'`)
+	selected, err := SelectWriteDestinations(ctx, deps, []int64{fact.ID})
+	if err != nil || len(selected) != 1 {
+		t.Fatalf("read the fact's pending recipients: %+v, %v", selected, err)
+	}
+	if !selected[0].AwaitingArchitect || len(selected[0].Subjects) != 0 || len(selected[0].Items) != 0 {
+		t.Fatalf("write selection for an architect-only fact = %+v, want only pending custody", selected[0])
+	}
 	exec(`update issue_role_session_holders set session = $1 where issue_key = 'TT-1' and role = 'architect'`, next)
 	expanded = true
 	exec(`update events set next_attempt_at = now() - interval '1 second' where id = $1`, fact.ID)
@@ -196,5 +209,76 @@ func TestWriteRecipientSelectionListsADispatchFormDestinationAsRouted(t *testing
 	}
 	if !reflect.DeepEqual(answer.Subjects, []string{topic}) || !reflect.DeepEqual(answer.Items, want) {
 		t.Fatalf("the answer lists subjects %v and recipients %+v, want %v and %+v", answer.Subjects, answer.Items, []string{topic}, want)
+	}
+}
+
+type refusedRecipientQuery struct {
+	store.Queryer
+	part string
+	err  error
+	hits int
+}
+
+func (q *refusedRecipientQuery) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if strings.Contains(sql, q.part) {
+		q.hits++
+		return nil, q.err
+	}
+	return q.Queryer.Query(ctx, sql, args...)
+}
+
+func TestAFailedRecipientLookupLeavesAnotherOwnersRouteAvailable(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssue(t, database, "TT-1", nil)
+	seedSecondIssue(t, database, "TT-2")
+	ctx := t.Context()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	ask := seedAsk(t, database, "TT-1", model.Actor{Kind: "session", ID: "asker"}, "Approve?")
+	for _, tc := range []struct {
+		name, queryPart string
+		event           model.Event
+	}{
+		{"carried approval", "select answer.id", model.Event{
+			ID: 1, IssueKey: new("TT-1"), Actor: alice, Type: "ask.answered",
+			Payload: map[string]any{"id": ask, "kind": "approval"},
+		}},
+		{"private project", "from projects where key = any", model.Event{
+			ID: 2, IssueKey: new("TT-1"), Actor: alice, Type: contracts.DispatchChildStatus, Notify: true,
+			Payload: map[string]any{contracts.DispatchChildKeyField: "PRIV-1"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := &batchEvent{pendingEvent: pendingEvent{event: tc.event, routing: routing{route: new("session:should-not-send")}}}
+			unrelated := &batchEvent{pendingEvent: pendingEvent{
+				event:   model.Event{ID: 3, IssueKey: new("TT-2"), Actor: alice, Type: "issue.updated", Notify: true},
+				routing: routing{route: new("session:other-owner")},
+			}}
+			want := newWanted()
+			for _, item := range []*batchEvent{bad, unrelated} {
+				_, _ = eventDestinations(item, want)
+			}
+			fault := errors.New("one recipient statement refused")
+			db := &refusedRecipientQuery{Queryer: database.Pool, part: tc.queryPart, err: fault}
+			found, err := loadLookups(ctx, db, want)
+			if err != nil || db.hits != 1 {
+				t.Fatalf("batch lookup hit the planted fault %d times and returned %v, want the other reads retained", db.hits, err)
+			}
+			selected, err := eventDestinations(bad, found)
+			if !errors.Is(err, fault) {
+				t.Fatalf("affected event error = %v, want %v", err, fault)
+			}
+			if slices.ContainsFunc(selected.list, func(d destination) bool {
+				return d.subject == contracts.LegacyAgentSubject("should-not-send")
+			}) {
+				t.Fatalf("affected event selected its route without the recipient lookup: %+v", selected.list)
+			}
+			other, err := eventDestinations(unrelated, found)
+			if err != nil || !slices.ContainsFunc(other.list, func(d destination) bool {
+				return d.subject == contracts.LegacyAgentSubject("other-owner")
+			}) {
+				t.Fatalf("unrelated event's destinations = %+v, error %v; want the other owner's route", other, err)
+			}
+		})
 	}
 }

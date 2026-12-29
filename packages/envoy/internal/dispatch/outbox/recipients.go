@@ -162,6 +162,10 @@ func addIssueArchitect(item *batchEvent, look lookup, d *destinations) error {
 	}
 	route, err := look.issueArchitect(*event.IssueKey, childProject)
 	if err != nil {
+		if childProject != "" && item.routing.route != nil {
+			route := *item.routing.route
+			d.list = slices.DeleteFunc(d.list, func(dest destination) bool { return dest.id == route })
+		}
 		return err
 	}
 	if !item.architectOnly && comment && !route.primary && commentedDocument(event) == "" {

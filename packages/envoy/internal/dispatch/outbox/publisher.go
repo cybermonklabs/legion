@@ -1917,7 +1917,16 @@ func addFollowerRoutes(event model.Event, look lookup, d *destinations) error {
 		if err != nil {
 			return err
 		}
-	case newAskAnswer(event) && (payloadString(event.Payload, "kind") != "approval" || !look.carriedApprovalAnswer(event.ID)):
+	case newAskAnswer(event):
+		if payloadString(event.Payload, "kind") == "approval" {
+			carried, err := look.carriedApprovalAnswer(event.ID)
+			if err != nil {
+				return err
+			}
+			if carried {
+				break
+			}
+		}
 		author = look.askAuthor(askID)
 	}
 	for _, follower := range followers {

@@ -950,6 +950,8 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		return err
 	}
 	var holderEpoch uint64
+	var controllers map[string]struct{}
+	var readControllers bool
 	for scanned := 0; ; scanned++ {
 		if scanned >= cfg.keptScanBound() || result.forwarded >= cfg.keptDrainBound() {
 			result.end = roleKeepWorkLeft
@@ -982,6 +984,19 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		}
 		claim := keptCopyClaimOf(head.cursor, stored.Sequence)
 		judged := judgeKeptRoleCopy(cfg, role, holder, entry, stored, claim, now, seen)
+		if judged.step == keptCopyForward && bus.IsRoutineDispatchRoleCopy(judged.item, role) {
+			if !readControllers {
+				controllers, err = roles.NewBuckets(cfg.client, roles.Windows{}).ReadControllerHolders(ctx)
+				if err != nil {
+					result.end = roleKeepDrainFailed
+					return result, fmt.Errorf("read controller holders for role %s's kept lane: %w", role, err)
+				}
+				readControllers = true
+			}
+			if _, controller := controllers[holder]; controller {
+				judged.step = keptCopyEnd
+			}
+		}
 		if judged.publishes {
 			report := judged.report
 			judged.report = func() { owe(report) }

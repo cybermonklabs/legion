@@ -609,6 +609,15 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role st
 	if err != nil || handover == nil {
 		return err
 	}
+	if bus.IsRoutineDispatchRoleCopy(item, role) {
+		controllers := readControllerRecipients(reads, deps)
+		if controllers.unread != nil {
+			return controllers.unread
+		}
+		if _, controller := controllers.holders[handover.holder]; controller {
+			return nil
+		}
+	}
 	stamped := keptAt.UnixMilli()
 	item.KeptAt = &stamped
 	if err := <-handover.forward(deps, sender, item); err != nil {

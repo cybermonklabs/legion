@@ -27,7 +27,7 @@ import (
 type lookup interface {
 	followers(askID string) ([]string, error)
 	askAuthor(askID string) string
-	carriedApprovalAnswer(eventID int64) bool
+	carriedApprovalAnswer(eventID int64) (bool, error)
 	answeredCommentAuthor(commentID string) (string, error)
 	rootComment(commentID string) (threadRoot, error)
 	messageAuthor(messageID string) (model.Actor, bool, error)
@@ -80,9 +80,9 @@ func (w *wanted) followers(askID string) ([]string, error) {
 
 func (w *wanted) askAuthor(string) string { return "" }
 
-func (w *wanted) carriedApprovalAnswer(eventID int64) bool {
+func (w *wanted) carriedApprovalAnswer(eventID int64) (bool, error) {
 	w.approvalAnswers = append(w.approvalAnswers, eventID)
-	return false
+	return false, nil
 }
 
 func (w *wanted) answeredCommentAuthor(commentID string) (string, error) {
@@ -190,11 +190,13 @@ type lookups struct {
 	leaves                                          map[string][]string
 	eventIntents                                    map[int64][]eventIntent
 	carriedAnswers                                  map[int64]struct{}
+	carriedAnswerErr                                error
 	askAuthors, answeredAuthors, messageRootAuthors map[string]string
 	controllerRecipients
 	failed map[string]error
 
 	privateArchitectProjects map[string]bool
+	privateArchitectErr      error
 	unreadableChildFacts     map[childArchitectScope]bool
 }
 
@@ -210,9 +212,9 @@ func (l *lookups) askAuthor(askID string) string {
 	return l.askAuthors[canonicalID(askID)]
 }
 
-func (l *lookups) carriedApprovalAnswer(eventID int64) bool {
+func (l *lookups) carriedApprovalAnswer(eventID int64) (bool, error) {
 	_, carried := l.carriedAnswers[eventID]
-	return carried
+	return carried, l.carriedAnswerErr
 }
 
 func (l *lookups) answeredCommentAuthor(commentID string) (string, error) {
@@ -269,6 +271,9 @@ func (l *lookups) primaryDocumentAuthors(issueKey string) ([]string, error) {
 }
 
 func (l *lookups) issueArchitect(issueKey, childProject string) (architectRoute, error) {
+	if childProject != "" && l.privateArchitectErr != nil {
+		return architectRoute{}, l.privateArchitectErr
+	}
 	route := l.architects[issueKey]
 	route.scopePending = l.unreadableChildFacts[childArchitectScope{issueKey, childProject}]
 	return route, l.failed["architect:"+issueKey]
@@ -339,7 +344,7 @@ func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups,
 		return nil, err
 	}
 	if err := loadCarriedApprovalAnswers(ctx, db, want.approvalAnswers, found); err != nil {
-		return nil, err
+		found.carriedAnswerErr = &unansweredRecipients{err: err}
 	}
 	_ = loadRecipients(ctx, db, loadRootComments, comments, "comment", found.roots, found.failed)
 	if ids := validIDs(want.answeredComments, "answer-comment", "load answered comment %q", found.failed); len(ids) > 0 {
@@ -364,7 +369,7 @@ func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups,
 	if len(want.childArchitects) != 0 {
 		private, err := loadPrivateArchitectProjects(ctx, db, want.childArchitects)
 		if err != nil {
-			return nil, err
+			found.privateArchitectErr = &unansweredRecipients{err: err}
 		}
 		found.privateArchitectProjects = private
 	}
