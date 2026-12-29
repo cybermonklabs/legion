@@ -24138,7 +24138,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/telemetry:telemetry_test	go	["TestTheNkeyConfigDiffersFromTheReaderConfigOnlyInEachInputsAuth"]	300	-
 //packages/envoy/internal/dispatch/telemetry:telemetry_test	go	["TestTheReaderConfigBindsBothDurablesAndInsertsIntoBusIn"]	300	-
 //packages/envoy/internal/dispatch/telemetry:telemetry_test	go	["TestTheReadersStatementsKeepTheViewersProjects"]	300	-
-//packages/envoy/internal/dispatch/telemetry:telemetry_test	go	["TestTheReferencePageCheckFindsAColumnThePageLacks"]	300	-
 //packages/envoy/internal/dispatch/text/mentions:mentions_test	go	["TestADashboardURLOfEitherOriginIsAReference"]	300	-
 //packages/envoy/internal/dispatch/text/mentions:mentions_test	go	["TestAHeadCutKeepsALinkAtAServedOrFormerAddressWhole"]	300	-
 //packages/envoy/internal/dispatch/text/mentions:mentions_test	go	["TestAKeptHeadIsTheCutOfItsOwnText"]	300	-

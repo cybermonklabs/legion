@@ -1,3 +1,4 @@
+import { UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts"
 import { z } from "zod"
 import { renderInbound } from "../../envoy-client/src/delivery"
 import type {
@@ -459,6 +460,7 @@ export async function executeFallbackTool(
           driving: false,
           delivery: { consumer: true, epoch: topicTracker.epoch },
           plugin: { name: "envoy-fallback", version: "1.0.0" },
+          transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES,
         })
         return { added, ...result }
       } catch (error) {
