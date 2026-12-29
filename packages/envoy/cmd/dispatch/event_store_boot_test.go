@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -37,8 +38,6 @@ const eventStoreAppliedLine = `msg="dispatch: the ClickHouse event store is at i
 const eventStoreCIReadDeadline = 3 * time.Minute
 
 const eventStoreQuietAfter = 10 * time.Second
-
-const eventStoreFirstPendingVersion = "20261224013000"
 
 func openEventStorePostgres(t *testing.T) *store.Store {
 	t.Helper()
@@ -58,42 +57,38 @@ func openEventStorePostgres(t *testing.T) *store.Store {
 	return database
 }
 
+// TestDispatchAppliesTheEventStoreAtBoot boots Dispatch on a store that holds every migration but the
+// record of the newest one. The runner records a version after the last statement of its file, so a
+// boot that ended before that leaves the store like this, and the next one applies the file again.
+// One pending migration keeps the boot's time apart from their number;
+// TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes covers a pass that applies several.
 func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
 	databaseURL := openEventStorePostgres(t).Pool.Config().ConnString()
-	settings := eventStoreSettings(store.URL)
-	boot := func(env map[string]string) *dispatchProcess {
-		t.Helper()
-		return bootEventStoreDispatch(t, databaseURL, store.NATSURL, env)
-	}
-
+	newest := forgetNewestMigration(t, store)
 	prepared := recordedVersions(t, store)
 	const versionsQuery = "SELECT version, checksum, applied_at FROM events.legion_schema_versions FINAL"
-	const prior = " WHERE version < " + eventStoreFirstPendingVersion + " ORDER BY version"
+	prior := " WHERE version < " + newest + " ORDER BY version"
 	before := store.Query(t, telemetrytest.Admin, versionsQuery+prior)
 	if before == "" {
-		t.Fatal("step 1: the built store has no version records before " + eventStoreFirstPendingVersion)
+		t.Fatal("step 1: the built store has no version records before " + newest)
 	}
-	if pending := store.Query(t, telemetrytest.Admin, "SELECT count() FROM events.legion_schema_versions FINAL WHERE version >= "+eventStoreFirstPendingVersion); pending != "0" {
-		t.Fatalf("step 1: the built store already records %s versions at or after %s", pending, eventStoreFirstPendingVersion)
+	if pending := store.Query(t, telemetrytest.Admin, "SELECT count() FROM events.legion_schema_versions FINAL WHERE version >= "+newest); pending != "0" {
+		t.Fatalf("step 1: the built store already records %s versions at or after %s", pending, newest)
 	}
 	began := store.Query(t, telemetrytest.Admin, "SELECT now64(3, 'UTC')")
-	first := boot(settings)
+	first := bootEventStoreDispatch(t, databaseURL, store)
 	first.awaitLog(t, eventStoreAppliedLine)
 	versions := recordedVersions(t, store)
 	pending := slices.DeleteFunc(slices.Clone(versions), func(version string) bool { return slices.Contains(prepared, version) })
-	applied := "[" + strings.Join(pending, " ") + "]"
-	if strings.Contains(applied, " ") {
-		applied = strconv.Quote(applied)
-	}
-	applied = "applied=" + applied
-	if len(pending) == 0 || pending[0] != eventStoreFirstPendingVersion || !first.logged(eventStoreAppliedLine, applied) {
-		t.Fatalf("step 1: want the first boot to apply versions starting at %s; the store had %v and records new versions %v; Dispatch logged:\n%s", eventStoreFirstPendingVersion, prepared, pending, first.Output)
+	applied := "applied=[" + strings.Join(pending, " ") + "]"
+	if !slices.Equal(pending, []string{newest}) || !first.logged(eventStoreAppliedLine, applied) {
+		t.Fatalf("step 1: want the first boot to apply %s alone; the store had %v and records new versions %v; Dispatch logged:\n%s", newest, prepared, pending, first.Output)
 	}
 	if after := store.Query(t, telemetrytest.Admin, versionsQuery+prior); after != before {
 		t.Errorf("step 1: the first boot changed the existing version records from\n%s\nto\n%s", before, after)
 	}
-	if early := store.Query(t, telemetrytest.Admin, "SELECT count() FROM events.legion_schema_versions FINAL WHERE version >= "+eventStoreFirstPendingVersion+" AND applied_at < toDateTime64('"+began+"', 3, 'UTC')"); early != "0" {
+	if early := store.Query(t, telemetrytest.Admin, "SELECT count() FROM events.legion_schema_versions FINAL WHERE version >= "+newest+" AND applied_at < toDateTime64('"+began+"', 3, 'UTC')"); early != "0" {
 		t.Errorf("step 1: %s of the pending versions record an applied_at before the boot began at %s", early, began)
 	}
 	if early := store.Query(t, telemetrytest.Admin, "SELECT count() FROM events.legion_schema_versions FINAL WHERE applied_at < toDateTime64('"+began+"', 3, 'UTC')"); early != strconv.Itoa(len(prepared)) {
@@ -144,7 +139,7 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 		}
 	}
 	recorded := store.Query(t, telemetrytest.Admin, versionsQuery+" ORDER BY version")
-	second := boot(settings)
+	second := bootEventStoreDispatch(t, databaseURL, store)
 	second.awaitLog(t, eventStoreAppliedLine, "applied=[]")
 	if again := store.Query(t, telemetrytest.Admin, versionsQuery+" ORDER BY version"); again != recorded {
 		t.Errorf("step 4: the second boot changed the version rows from\n%s\nto\n%s", recorded, again)
@@ -170,11 +165,7 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 
 	second.Terminate(t)
 	second.WaitExit(t, "SIGTERM")
-	errorsByCode := store.Query(t, telemetrytest.Admin, "SELECT name, code, value FROM system.errors ORDER BY code")
-	t.Logf("step 6: ClickHouse's system.errors (name, code, count):\n%s", errorsByCode)
-	if nats := store.Query(t, telemetrytest.Admin, "SELECT name, value FROM system.errors WHERE name ILIKE '%NATS%'"); nats != "" {
-		t.Errorf("step 6: ClickHouse's system.errors holds a NATS error, though no table of the store reads NATS:\n%s", nats)
-	}
+	requireNoNATSError(t, store)
 }
 
 func TestDispatchSendsTheEventStoreLateCIAndEachEventOnce(t *testing.T) {
@@ -182,7 +173,8 @@ func TestDispatchSendsTheEventStoreLateCIAndEachEventOnce(t *testing.T) {
 	options.WithoutCI = true
 	store := telemetrytest.Start(t, options)
 	databaseURL := openEventStorePostgres(t).Pool.Config().ConnString()
-	first := bootEventStoreDispatch(t, databaseURL, store.NATSURL, eventStoreSettings(store.URL))
+	first := bootEventStoreDispatch(t, databaseURL, store)
+	first.awaitLog(t, eventStoreAppliedLine)
 	store.StartReader(t)
 	store.GrantReaders(t)
 
@@ -260,11 +252,7 @@ func TestDispatchSendsTheEventStoreLateCIAndEachEventOnce(t *testing.T) {
 	if absent == 0 {
 		t.Errorf("step 6: the reader logged no failed connect of its CI input while the CI stream was absent, so its log was not read: a reader started with no CI durable fails that input's connect at each try\nthe reader's log:\n%s", store.ReaderLog(t))
 	}
-	errorsByCode := store.Query(t, telemetrytest.Admin, "SELECT name, code, value FROM system.errors ORDER BY code")
-	t.Logf("step 6: ClickHouse's system.errors (name, code, count):\n%s", errorsByCode)
-	if nats := store.Query(t, telemetrytest.Admin, "SELECT name, value FROM system.errors WHERE name ILIKE '%NATS%'"); nats != "" {
-		t.Errorf("step 6: ClickHouse's system.errors holds a NATS error, though no table of the store reads NATS:\n%s", nats)
-	}
+	requireNoNATSError(t, store)
 
 	t.Logf("step 7: step 2 returned %d owners and %d content keys", step2.owners, step2.content)
 	if step2.owners != 2 || step2.content == 0 || step2.content >= step2.owners {
@@ -275,13 +263,11 @@ func TestDispatchSendsTheEventStoreLateCIAndEachEventOnce(t *testing.T) {
 }
 
 func TestDispatchBootsWhileItsEventStoreRefuses(t *testing.T) {
-	natsURL := telemetrytest.EnvOptions().NATSURL
-	if natsURL == "" {
-		t.Fatal("TELEMETRY_NATS_URL is unset: run bazel test <the test's target>, whose nats_event_store service starts one and sets it")
-	}
-	telemetrytest.ProvisionNotifications(t, natsURL)
-	databaseURL := openEventStorePostgres(t).Pool.Config().ConnString()
-	third := bootEventStoreDispatch(t, databaseURL, natsURL, eventStoreSettings("http://"+testport.Refused(t)))
+	_, natsURL := testnats.Start(t)
+	third := startDispatchProcessWith(t, storetest.Open(t).Pool.Config().ConnString(), dispatchOptions{
+		NATSURL: natsURL, Env: eventStoreSettings("http://" + testport.Refused(t)),
+	})
+	third.waitHealthy(t)
 	third.awaitLog(t, "level=ERROR", telemetry.FailedLine)
 	requireAPIAnswers(t, third, "step 5")
 	if failed := third.logLines("level=ERROR", telemetry.FailedLine); len(failed) != 1 {
@@ -298,11 +284,33 @@ func eventStoreSettings(clickHouseURL string) map[string]string {
 	}
 }
 
-func bootEventStoreDispatch(t *testing.T, databaseURL, natsURL string, env map[string]string) *dispatchProcess {
+func bootEventStoreDispatch(t *testing.T, databaseURL string, store *telemetrytest.Store) *dispatchProcess {
 	t.Helper()
-	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: natsURL, SkipProvision: true, Env: env})
+	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: store.NATSURL, SkipProvision: true, Env: eventStoreSettings(store.URL)})
 	process.waitHealthy(t)
 	return process
+}
+
+func requireNoNATSError(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	errorsByCode := store.Query(t, telemetrytest.Admin, "SELECT name, code, value FROM system.errors ORDER BY code")
+	t.Logf("step 6: ClickHouse's system.errors (name, code, count):\n%s", errorsByCode)
+	if nats := store.Query(t, telemetrytest.Admin, "SELECT name, value FROM system.errors WHERE name ILIKE '%NATS%'"); nats != "" {
+		t.Errorf("step 6: ClickHouse's system.errors holds a NATS error, though no table of the store reads NATS:\n%s", nats)
+	}
+}
+
+func forgetNewestMigration(t *testing.T, store *telemetrytest.Store) string {
+	t.Helper()
+	versions := recordedVersions(t, store)
+	if len(versions) == 0 {
+		t.Fatal("the built store has no version records")
+	}
+	newest := versions[len(versions)-1]
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "ALTER TABLE events.legion_schema_versions DELETE WHERE version = "+newest+" SETTINGS mutations_sync = 2"); err != nil {
+		t.Fatalf("remove the record of migration %s, as a boot that ended before it wrote one leaves the store: %v", newest, err)
+	}
+	return newest
 }
 
 func recordedVersions(t *testing.T, store *telemetrytest.Store) []string {

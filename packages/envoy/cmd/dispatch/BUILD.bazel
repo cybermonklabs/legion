@@ -27,11 +27,7 @@ _EVENT_STORE_PARTS = [
     (
         "event_store_boot_test",
         "TestDispatchAppliesTheEventStoreAtBoot",
-        [
-            "clickhouse_before_starting_state",
-            "nats_event_store",
-            "postgres_dispatch",
-        ],
+        "clickhouse_migrated",
         {"tags": [
             "cpu:4",
             "exclusive-if-local",
@@ -41,11 +37,7 @@ _EVENT_STORE_PARTS = [
     (
         "event_store_delivery_test",
         "TestDispatchSendsTheEventStoreLateCIAndEachEventOnce",
-        [
-            "clickhouse_migrated",
-            "nats_event_store",
-            "postgres_dispatch",
-        ],
+        "clickhouse_migrated",
         {"tags": [
             "cpu:4",
             "exclusive-if-local",
@@ -53,35 +45,15 @@ _EVENT_STORE_PARTS = [
         ]},
     ),
     (
-        "event_store_refused_boot_test",
-        "TestDispatchBootsWhileItsEventStoreRefuses",
-        [
-            "nats_event_store",
-            "postgres_dispatch",
-        ],
-        {"tags": [
-            "cpu:4",
-            "exclusive-if-local",
-        ]},
-    ),
-    (
         "event_store_late_repository_test",
         "TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot",
-        [
-            "clickhouse_migrated",
-            "nats_event_store",
-            "postgres_dispatch",
-        ],
+        "clickhouse_migrated",
         {"tags": ["resources:memory:1500"]},
     ),
     (
         "event_store_reader_filter_test",
         "TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository",
-        [
-            "clickhouse_migrated",
-            "nats_event_store",
-            "postgres_dispatch",
-        ],
+        "clickhouse_migrated",
         {"tags": ["resources:memory:1500"]},
     ),
 ]
@@ -382,6 +354,18 @@ _LIVE_TESTS = {
 
 # keep
 _DISPATCH_TEST_PARTS = [
+    dict(
+        cases = ["TestDispatchBootsWhileItsEventStoreRefuses"],
+        rule = dict(
+            name = "event_store_refused_boot_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres_dispatch"],
+            shared = True,
+        ),
+    ),
     dict(
         args = ["-test.parallel=1"],
         cases = [
@@ -1164,11 +1148,15 @@ dispatch_test_parts([
                 "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
                 "SERVED_ADDRESSES_E2E_DISPATCH_CLI": "$(rlocationpath //plugins/pi-dispatch:dispatch_cli_bundle)",
             },
-            services = services,
+            services = [
+                clickhouse,
+                "nats_event_store",
+                "postgres_dispatch",
+            ],
             shared = True,
         ) | attrs,
     )
-    for name, case, services, attrs in _EVENT_STORE_PARTS
+    for name, case, clickhouse, attrs in _EVENT_STORE_PARTS
 ])
 
 test_suite(
