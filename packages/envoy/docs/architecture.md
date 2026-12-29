@@ -1088,6 +1088,9 @@ A message the stream removed before any relay framed it has no record of whom it
 
 The session relay also uses this bus proof for a CI-copy reference whose exact GET on `ENVOY_CI_COPIES` answers not-found.
 The proof names that copy stream and the epoch recorded in the reference.
+Its session-serving NATS grant holds the exact `$JS.API.STREAM.INFO.ENVOY_CI_COPIES` beside the existing copy GET.
+`natsgrant.Listener` supplies it to `ListenerHost` and `Edge`, not to the base shared by Host and Dispatch.
+The [capability and deployment rules](../infra/docs/nats-permissions.md#listener-grant) cover static rendering, callout renewal and account imports.
 Only a proven absence acknowledges the frame as `ci_copy_absent`; a readable copy or unknown final proof keeps it unacknowledged, logs the cause and uses the existing NAK retry.
 
 Dispatch's interior CI receipt recovery uses the same bus batch proof.

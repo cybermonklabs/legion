@@ -564,6 +564,16 @@ refuses the nkey (`nats: nkeys not supported by the server`) instead of connecti
 3. Before allowing new copies, check that no old Dispatch pod is pulling `ENVOY_NOTIFICATIONS.dispatch-ci` and that its pending records are no longer needed. The hub operator can then retire that old consumer under the normal hold procedure. Do not delete `ENVOY_CI_COPIES.dispatch-ci`.
 4. Run the activation gate. Enable copying only after it passes, then check that a real GitHub delivery advances the copy consumer's acknowledgement floor and Dispatch's applied counter. Keep polling on if either observation is missing.
 
+Before a session-serving listener uses the exact-copy absence proof, install `$JS.API.STREAM.INFO.ENVOY_CI_COPIES` beside its existing copy GET.
+For static users, apply a hub render from the updated infrastructure plugin; add the same exact allow to an explicit `permissions` user whose configuration copies an edge grant.
+For callout users, deploy the updated auth service to every answering replica and reconnect the listeners afterward so their issued grants include it.
+A reload does not rewrite issued claims; a reconnecting client receives the grant its answering auth replica issues.
+At `first-hold`, `CLIENTS` reaches the copy stream through the whole JetStream API import from `JETSTREAM`; at `containment`, the exact INFO and GET are already imported from `STORE`.
+No new bridge, advisory, body-read or write permission is required.
+Check the INFO response through the listener's real credential and account, including its copy-stream name, epoch and detailed deletion metadata.
+Then observe one retained copy delivered, one genuinely expired reference settled, and an unknown or denied proof left pending with its stored copy intact.
+Grant arrays and local rendered fixtures do not establish that these rights reached a deployed connection.
+
 ### Per-message expiry
 
 GitHub CI copies and receipts use their own stream age limits. Leave per-message expiry off for that rollout.

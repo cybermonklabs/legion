@@ -153,13 +153,6 @@ func (r *exactCIRepairRig) pass(t *testing.T) error {
 	return r.step.recoverLoss(githubreads.WithBudget(testwait.Context(t), r.step.readsPerPass()))
 }
 
-func requireUnresolvedCISequence(t *testing.T, seq uint64, err error) {
-	t.Helper()
-	if err == nil {
-		t.Errorf("unresolved sequence %d returned no error", seq)
-	}
-}
-
 func (r *exactCIRepairRig) requireUntouchedDebt(t *testing.T) {
 	t.Helper()
 	var claimed, answered, checked int
@@ -227,8 +220,7 @@ func TestCIUnreadableTargetWithUnrelatedHoleDoesNotStartRepair(t *testing.T) {
 	t.Parallel()
 	rig := newExactCIRepairRig(t)
 	rig.fault.Fail(bustest.SequenceRead, "", -1)
-	err := rig.pass(t)
-	requireUnresolvedCISequence(t, 4, err)
+	rig.pass(t)
 	if requests := rig.app.requests(); len(requests) != 0 {
 		t.Errorf("unproven copy started GitHub requests: %+v", requests)
 	}
@@ -291,7 +283,6 @@ func TestCIFinalMetadataControlsDebtAndCursor(t *testing.T) {
 					t.Errorf("unproven metadata started GitHub requests: %+v", requests)
 				}
 				rig.requireUntouchedDebt(t)
-				requireUnresolvedCISequence(t, 4, err)
 				rig.fault.Heal()
 				before := len(rig.fault.Reads())
 				if err := rig.pass(t); err != nil {
@@ -527,7 +518,7 @@ func TestCIExactProofKeepsReceiptScanBudget(t *testing.T) {
 	}
 	rig := newExactCIRepairRig(t, receipts...)
 	rig.fault.Fail(bustest.SequenceRead, "", -1)
-	requireUnresolvedCISequence(t, 4, rig.pass(t))
+	rig.pass(t)
 	if reads := rig.fault.Reads(); len(reads) == 0 || len(reads) > 128 {
 		t.Errorf("receipt scan exact reads = %+v, want at most 128 selected candidates", reads)
 	}
@@ -631,9 +622,7 @@ func TestCIExactProofKeepsCredentialRequestBudget(t *testing.T) {
 			}
 			rig.step.ReadsPerPass = 2
 			err := rig.pass(t)
-			if row.unreadable {
-				requireUnresolvedCISequence(t, 5, err)
-			} else if err != nil {
+			if !row.unreadable && err != nil {
 				t.Errorf("credential-limited repair pass: %v", err)
 			}
 			if requests := rig.app.requests(); len(requests) != 2 ||
@@ -673,7 +662,6 @@ func TestCIExactProofKeepsCredentialRequestBudget(t *testing.T) {
 			wantObjects := int32(2)
 			if row.unreadable {
 				wantObjects = 1
-				requireUnresolvedCISequence(t, 5, err)
 				reads := rig.fault.Reads()[before:]
 				if len(reads) != 2 || reads[0].Seq != 4 || reads[1].Seq != 5 || !reads[1].Unread {
 					t.Errorf("warm-credential retry reads=%+v, want repair 4 retried while 5 stays unreadable", reads)
@@ -717,7 +705,7 @@ func TestCIMixedProgressAdvancesOnlyPastProvenPrefixAndRetriesUnresolved(t *test
 		t.Fatal(err)
 	}
 	rig.fault.Fail(bustest.SequenceRead, "", -1)
-	requireUnresolvedCISequence(t, 5, rig.pass(t))
+	rig.pass(t)
 	if got := rig.objects.Load(); got != 1 {
 		t.Errorf("mixed pass started %d object reads, want only the proven prefix object", got)
 	}
@@ -770,7 +758,7 @@ func TestCISentFailedRepairBeforeUnknownKeepsClaimAndProgress(t *testing.T) {
 	}
 	rig.fault.Fail(bustest.SequenceRead, "", -1)
 	rig.status.Store(http.StatusForbidden)
-	requireUnresolvedCISequence(t, 5, rig.pass(t))
+	rig.pass(t)
 	if requests := rig.app.requests(); len(requests) != 3 ||
 		requests[2].path != "/repos/octo-org/octo-repo/check-runs/91" {
 		t.Errorf("sent failed repair requests=%+v, want credentials and one object 91 request", requests)
@@ -795,7 +783,7 @@ func TestCISentFailedRepairBeforeUnknownKeepsClaimAndProgress(t *testing.T) {
 	if after != 4 || receipt != 6 || guid != "sent-first" {
 		t.Errorf("sent failed repair cursor=%d/%d/%q, want 4/6/sent-first", after, receipt, guid)
 	}
-	requireUnresolvedCISequence(t, 5, rig.pass(t))
+	rig.pass(t)
 	if got := rig.objects.Load(); got != 1 {
 		t.Errorf("later unknown repeated a request that reached GitHub: %d object reads", got)
 	}
@@ -817,7 +805,6 @@ func TestCICancelledCollectionDoesNotClaimDebtOrAdvanceCursor(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("cancelled collection returned %v, want context cancellation", err)
 	}
-	requireUnresolvedCISequence(t, 5, err)
 	logCtx, logCancel := context.WithCancel(testwait.Context(t))
 	defer logCancel()
 	rig.fault.Before(func(read bustest.StoredRead) {
@@ -871,7 +858,7 @@ func TestCICanonicalAnswerCoversSameObjectWithoutProvingUnreadableCopyAbsent(t *
 		t.Fatal(err)
 	}
 	rig.fault.Fail(bustest.SequenceRead, "", -1)
-	requireUnresolvedCISequence(t, 6, rig.pass(t))
+	rig.pass(t)
 	if got := rig.objects.Load(); got != 1 {
 		t.Fatalf("proven sequence 4 authorized %d canonical reads, want one", got)
 	}

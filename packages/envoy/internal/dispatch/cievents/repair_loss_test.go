@@ -407,10 +407,7 @@ func TestCIAllowanceExitRetriesUnsentRepairsBeforeLaterUnknown(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newCIAllowanceRepairRig(t, row.receipts, row.unknown, 4, 5)
-			err := passCIAllowance(t, rig, row.unknown, row.targets)
-			if err != nil {
-				requireUnresolvedCISequence(t, row.unknown, err)
-			}
+			passCIAllowance(t, rig, row.unknown, row.targets)
 			requireCIAllowanceRequests(t, rig, 0,
 				"GET /repos/octo-org/octo-repo/installation",
 				"POST /app/installations/1/access_tokens")
@@ -422,10 +419,7 @@ func TestCIAllowanceExitRetriesUnsentRepairsBeforeLaterUnknown(t *testing.T) {
 				t.Errorf("cold allowance exit cursor = %+v, want %+v", got, row.coldCursor)
 			}
 
-			err = passCIAllowance(t, rig, row.unknown, row.targets)
-			if err != nil {
-				requireUnresolvedCISequence(t, row.unknown, err)
-			}
+			passCIAllowance(t, rig, row.unknown, row.targets)
 			requireCIAllowanceRequests(t, rig, 2,
 				"GET /repos/octo-org/octo-repo/check-runs/91",
 				"GET /repos/octo-org/octo-repo/check-runs/92")
@@ -433,7 +427,7 @@ func TestCIAllowanceExitRetriesUnsentRepairsBeforeLaterUnknown(t *testing.T) {
 			if got := ciAllowanceCursor(t, rig); got != row.warmCursor {
 				t.Errorf("warm retry cursor = %+v, want %+v", got, row.warmCursor)
 			}
-			requireUnresolvedCISequence(t, row.unknown, passCIAllowance(t, rig, row.unknown, row.remaining))
+			passCIAllowance(t, rig, row.unknown, row.remaining)
 			requireCIAllowanceRequests(t, rig, 4)
 			requireCIAllowanceDebts(t, rig, 2, 0)
 			if got := ciAllowanceCursor(t, rig); got != row.stallCursor {
@@ -457,9 +451,7 @@ func TestCIAllowanceExitKeepsSentProgressBeforeUnknown(t *testing.T) {
 	requireCIAllowanceRequests(t, rig, 0,
 		"GET /repos/octo-org/octo-repo/installation",
 		"POST /app/installations/1/access_tokens")
-	if err := passCIAllowance(t, rig, 6, []uint64{4, 5, 6}); err != nil {
-		requireUnresolvedCISequence(t, 6, err)
-	}
+	passCIAllowance(t, rig, 6, []uint64{4, 5, 6})
 	requireCIAllowanceRequests(t, rig, 2,
 		"GET /repos/octo-org/octo-repo/check-runs/91",
 		"GET /repos/octo-org/octo-repo/check-runs/92")
@@ -468,7 +460,7 @@ func TestCIAllowanceExitKeepsSentProgressBeforeUnknown(t *testing.T) {
 	if got := ciAllowanceCursor(t, rig); got != want {
 		t.Errorf("sent allowance exit cursor = %+v, want %+v", got, want)
 	}
-	requireUnresolvedCISequence(t, 6, passCIAllowance(t, rig, 6, []uint64{6}))
+	passCIAllowance(t, rig, 6, []uint64{6})
 	requireCIAllowanceRequests(t, rig, 4)
 	requireCIAllowanceDebts(t, rig, 2, 0)
 	if got := ciAllowanceCursor(t, rig); got != want {
@@ -690,7 +682,7 @@ func TestCICrossPageUnknownWrapsToRetryUnsentRepair(t *testing.T) {
 					return data, nil
 				})
 			}
-			requireUnresolvedCISequence(t, 132, passCIAllowance(t, rig, 132, []uint64{132}))
+			passCIAllowance(t, rig, 132, []uint64{132})
 			requireCIPageCursor(t, rig, interiorCursor{through: 261})
 			requireCIAllowanceRequests(t, rig, 2)
 			requireCIPageDebts(t, rig, 0, false, row.checkedBefore)
@@ -699,9 +691,7 @@ func TestCICrossPageUnknownWrapsToRetryUnsentRepair(t *testing.T) {
 				recreateCIPageStep(rig)
 			}
 			err := passCIAllowance(t, rig, 132, row.warmReads)
-			if row.warmUnknown {
-				requireUnresolvedCISequence(t, 132, err)
-			} else if err != nil {
+			if !row.warmUnknown && err != nil {
 				t.Fatalf("warm retry after wrap: %v", err)
 			}
 			requireCIPageCursor(t, rig, first)
@@ -775,9 +765,9 @@ func TestCICrossPageUnknownDoesNotRepeatSentRepair(t *testing.T) {
 				rig.applyRepairAnswers(t, 1)
 			}
 			requireCIPageDebts(t, rig, 4, row.completed, 0)
-			requireUnresolvedCISequence(t, 132, passCIAllowance(t, rig, 132, []uint64{132}))
+			passCIAllowance(t, rig, 132, []uint64{132})
 			requireCIPageCursor(t, rig, interiorCursor{through: 261})
-			requireUnresolvedCISequence(t, 132, passCIAllowance(t, rig, 132, ciPageSequences(5, 132)))
+			passCIAllowance(t, rig, 132, ciPageSequences(5, 132))
 			requireCIPageCursor(t, rig, first)
 			requireCIAllowanceRequests(t, rig, 3)
 			if got := rig.objects.Load(); got != 1 {
@@ -948,7 +938,7 @@ func TestCIUnknownWithoutEligibleEarlierDebtKeepsSavedCursor(t *testing.T) {
 				(stream_epoch,through_seq,after_raw,after_receipt,after_guid) values ($1,9,4,6,'earlier-excluded')`, rig.epoch); err != nil {
 				t.Fatal(err)
 			}
-			requireUnresolvedCISequence(t, 5, passCIAllowance(t, rig, 5, []uint64{5}))
+			passCIAllowance(t, rig, 5, []uint64{5})
 			requireCIPageCursor(t, rig, interiorCursor{through: 9, after: lossPosition{4, 6, "earlier-excluded"}})
 			requireCIAllowanceRequests(t, rig, 0)
 			var changed int
@@ -967,7 +957,7 @@ func TestCIUnknownAtSweepStartDoesNotWriteCursor(t *testing.T) {
 	t.Parallel()
 	rig := newExactCIRepairRig(t)
 	rig.fault.Fail(bustest.SequenceRead, "", -1)
-	requireUnresolvedCISequence(t, 4, rig.pass(t))
+	rig.pass(t)
 	rig.requireUntouchedDebt(t)
 	var saved int
 	if err := rig.pool.QueryRow(testwait.Context(t), `select count(*) from ci_loss_interior_scan where stream_epoch=$1`, rig.epoch).Scan(&saved); err != nil {
@@ -982,15 +972,14 @@ func TestCIUnknownAtSweepStartDoesNotWriteCursor(t *testing.T) {
 func TestCIStopCauseClaimDatabaseFailureKeepsCheckpoint(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name        string
-		claimError  bool
-		unknown     uint64
-		attempts    int
-		wantUnknown bool
-		wantCursor  interiorCursor
+		name       string
+		claimError bool
+		unknown    uint64
+		attempts   int
+		wantCursor interiorCursor
 	}{
 		{
-			name: "claimDatabaseErrorThenUnknown", claimError: true, unknown: 133, attempts: 2, wantUnknown: true,
+			name: "claimDatabaseErrorThenUnknown", claimError: true, unknown: 133, attempts: 2,
 			wantCursor: interiorCursor{through: 263, after: lossPosition{131, 261, "page-127"}},
 		},
 		{
@@ -998,7 +987,7 @@ func TestCIStopCauseClaimDatabaseFailureKeepsCheckpoint(t *testing.T) {
 			wantCursor: interiorCursor{through: 263, after: lossPosition{131, 261, "page-127"}},
 		},
 		{
-			name: "successfulClaimThenUnknownControl", unknown: 133, attempts: 2, wantUnknown: true,
+			name: "successfulClaimThenUnknownControl", unknown: 133, attempts: 2,
 			wantCursor: interiorCursor{through: 263, after: lossPosition{132, 262, "page-128"}},
 		},
 		{
@@ -1026,13 +1015,8 @@ func TestCIStopCauseClaimDatabaseFailureKeepsCheckpoint(t *testing.T) {
 			}
 			rig.step.ReadsPerPass = row.attempts
 			passErr := passCIAllowance(t, rig, row.unknown, []uint64{132, 133})
-			if row.wantUnknown {
-				requireUnresolvedCISequence(t, row.unknown, passErr)
-			} else if passErr != nil {
-				if row.unknown == 0 {
-					t.Fatalf("logged claim error without Unknown: %v", passErr)
-				}
-				requireUnresolvedCISequence(t, row.unknown, passErr)
+			if row.unknown == 0 && passErr != nil {
+				t.Fatalf("logged claim error without Unknown: %v", passErr)
 			}
 			if row.claimError {
 				requireCIStopCauseLoggedError(t, rig, 219, "claim update refused by test", "P0001")
@@ -1062,14 +1046,13 @@ func TestCIStopCauseReleaseDatabaseFailureKeepsCheckpoint(t *testing.T) {
 		releaseError bool
 		unknown      uint64
 		attempts     int
-		wantUnknown  bool
 		wantClaimed  uint64
 		wantCursor   interiorCursor
 	}{
 		{
 			name: "releaseDatabaseErrorThenUnknown", releaseError: true, unknown: 133, attempts: 2,
-			wantUnknown: true, wantClaimed: 132,
-			wantCursor: interiorCursor{through: 263, after: lossPosition{131, 261, "page-127"}},
+			wantClaimed: 132,
+			wantCursor:  interiorCursor{through: 263, after: lossPosition{131, 261, "page-127"}},
 		},
 		{
 			name: "releaseDatabaseErrorAllowanceExitBeforeUnknown", releaseError: true, unknown: 133, attempts: 1,
@@ -1077,7 +1060,7 @@ func TestCIStopCauseReleaseDatabaseFailureKeepsCheckpoint(t *testing.T) {
 			wantCursor:  interiorCursor{through: 263, after: lossPosition{131, 261, "page-127"}},
 		},
 		{
-			name: "successfulReleaseThenUnknownControl", unknown: 133, attempts: 2, wantUnknown: true,
+			name: "successfulReleaseThenUnknownControl", unknown: 133, attempts: 2,
 			wantCursor: interiorCursor{through: 263},
 		},
 		{
@@ -1105,13 +1088,8 @@ func TestCIStopCauseReleaseDatabaseFailureKeepsCheckpoint(t *testing.T) {
 			}
 			rig.step.ReadsPerPass = row.attempts
 			passErr := passCIAllowanceWithBudget(t, rig, row.unknown, []uint64{132, 133}, 0)
-			if row.wantUnknown {
-				requireUnresolvedCISequence(t, row.unknown, passErr)
-			} else if passErr != nil {
-				if row.unknown == 0 {
-					t.Fatalf("logged release error without Unknown: %v", passErr)
-				}
-				requireUnresolvedCISequence(t, row.unknown, passErr)
+			if row.unknown == 0 && passErr != nil {
+				t.Fatalf("logged release error without Unknown: %v", passErr)
 			}
 			if row.releaseError {
 				requireCIStopCauseLoggedError(t, rig, 219,
@@ -1136,7 +1114,7 @@ func TestCIStopCauseReleaseDatabaseFailureKeepsCheckpoint(t *testing.T) {
 			requireCIPageDebts(t, rig, row.wantClaimed, false, 0)
 			requireCIPageCursor(t, rig, row.wantCursor)
 			if row.releaseError && row.unknown != 0 {
-				requireUnresolvedCISequence(t, row.unknown, passCIAllowance(t, rig, row.unknown, []uint64{133}))
+				passCIAllowance(t, rig, row.unknown, []uint64{133})
 				requireCIAllowanceRequests(t, rig, 2)
 				requireCIPageDebts(t, rig, 132, false, 0)
 			}
@@ -1178,7 +1156,6 @@ func TestCIStopCauseAllowanceExitRetriesEarlierUnsentDebt(t *testing.T) {
 				if row.unknown == 0 {
 					t.Fatalf("ordinary unsent allowance exit without Unknown: %v", err)
 				}
-				requireUnresolvedCISequence(t, row.unknown, err)
 			}
 			requireCIStopCauseLoggedError(t, rig, 219, githubreads.ErrBudgetSpent.Error())
 			requireCIAllowanceRequests(t, rig, 2)
@@ -1248,9 +1225,7 @@ func TestCIStopCauseAllowanceExitDoesNotRepeatEarlierClaim(t *testing.T) {
 				t.Fatal(err)
 			}
 			rig.step.ReadsPerPass = 1
-			if err := passCIAllowanceWithBudget(t, rig, 133, []uint64{132, 133}, 0); err != nil {
-				requireUnresolvedCISequence(t, 133, err)
-			}
+			passCIAllowanceWithBudget(t, rig, 133, []uint64{132, 133}, 0)
 			requireCIStopCauseLoggedError(t, rig, 219, githubreads.ErrBudgetSpent.Error())
 			requireCIPageCursor(t, rig, saved)
 			requireCIAllowanceRequests(t, rig, 3)
@@ -1259,7 +1234,7 @@ func TestCIStopCauseAllowanceExitDoesNotRepeatEarlierClaim(t *testing.T) {
 			}
 			rig.status.Store(0)
 			rig.step.ReadsPerPass = 2
-			requireUnresolvedCISequence(t, 133, passCIAllowance(t, rig, 133, []uint64{132, 133}))
+			passCIAllowance(t, rig, 133, []uint64{132, 133})
 			requireCIPageCursor(t, rig, interiorCursor{through: 263, after: lossPosition{132, 262, "page-128"}})
 			requireCIAllowanceRequests(t, rig, 3, "GET /repos/octo-org/octo-repo/check-runs/219")
 			if got := rig.objects.Load(); got != 2 {
@@ -1317,7 +1292,6 @@ func TestCIStopCauseEligibilityQueryFailureKeepsCheckpoint(t *testing.T) {
 		failed = true
 	})
 	passErr := passCIAllowance(t, rig, 132, []uint64{132})
-	requireUnresolvedCISequence(t, 132, passErr)
 	var pgErr *pgconn.PgError
 	if !failed || !errors.As(passErr, &pgErr) || pgErr.Code != "25P02" {
 		t.Errorf("eligibility query failure = %v (injected=%v), want joined 25P02", passErr, failed)

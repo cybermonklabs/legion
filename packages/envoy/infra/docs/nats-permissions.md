@@ -42,9 +42,8 @@ Below, `<m>` is the machine id as `bus.ListenerDurable` spells it: each space as
 
 ### Listener grant
 
-`ListenerPermissions(machineID)` is what `envoy-listener` needs as that machine. Every entry below
-but the session consumers' and the merge-state purge is the base `HostPermissions` and
-`DispatchPermissions` are built from.
+`ListenerPermissions(machineID)` is what `envoy-listener` needs as that machine.
+The base that `HostPermissions` and `DispatchPermissions` use excludes the copy-stream reads, session-consumer and selection-bucket calls, repair claims, merge-state purge and direct-send origin records.
 It publishes to:
 
 - every notification topic, `notifications.>`: the subjects of the `ENVOY_NOTIFICATIONS` stream,
@@ -64,6 +63,12 @@ It publishes to:
   neither, so a session holding that set alone reads no stored message itself and takes its own
   from the consumer its listener relays. `DaemonPermissions` holds the stored-message get, for
   `legion state`'s read of each durable consumer's lag (below), and not `$JS.API.STREAM.NAMES`;
+- `$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES` and the exact `$JS.API.STREAM.INFO.ENVOY_CI_COPIES`.
+  A session-serving listener reads the original copy by sequence.
+  When that read answers not-found, it requests detailed metadata from the copy stream's leader and proves absence against the reference's recorded stream epoch.
+  `ListenerHostPermissions` and `EdgePermissions` inherit both reads; `HostPermissions` inherits neither.
+  Dispatch already holds the metadata read for its CI intake and gains no permission here.
+  The metadata read adds no body read, stream write, advisory subscription or access to another stream.
 - for each key-value bucket, `envoy_interests`, `envoy_roles`, `envoy_sessions`,
   `envoy_known_sessions`, `legion_agents` (the Legion agent registry), `envoy_ci_state`,
   `envoy_merge_state` and `envoy_dpop_proofs`, the calls nats.go's key-value store makes: the info,
@@ -202,6 +207,18 @@ It publishes to:
   Merge-state delivery needs that listener and the reader in `envoy-dispatch` both. A rollback
   keeps the bucket and these grants while any upgraded listener remains, so a later upgrade
   finds every identity already sent.
+
+Apply the copy-stream INFO permission before deploying session listeners that use the absence proof.
+For a static listener user, update the infrastructure plugin and reapply the hub so its rendered `auth.conf` carries the new allow.
+The hub's `listenerMachineId` and own-listener users use the shared builders; an explicit `permissions` user, including a copied edge grant, needs the exact allow in its deployment configuration.
+For callout users, deploy the auth service that issues the updated `listener` and `edge-listener` grants, then reconnect their listeners after every serving auth replica has updated.
+A reload does not rewrite issued claims; a reconnecting client receives the grant its answering auth replica issues.
+With an account layout, `CLIENTS` already imports the whole JetStream API from `JETSTREAM` at `first-hold`.
+At `containment`, it imports this exact INFO and GET from `STORE`; `clientsStreamCalls` builds those crossings from the copy stream's topology row.
+No account crossing or response alias needs to change.
+Confirm both requests through the listener's actual credential and account, then confirm retained delivery, expired-reference settlement and unknown-proof retry.
+A rendered fixture or a grant-builder list proves no deployed connection has the permission.
+The [CI rollout guide](../../deploy/README.md#rolling-out-dedicated-github-ci-streams) gives the deployment order.
 
 Each bucket in the entries above is granted to every user built on this set: the listener's own,
 the host user a host's sessions share (`HostPermissions`) and Dispatch's.

@@ -21,7 +21,7 @@ type SequenceBinding struct {
 	Epoch    int64
 }
 
-// SequenceTarget optionally requires a CI receipt to remain within the final observed tail.
+// SequenceTarget optionally requires a CI receipt from the requested stream to remain within its final observed tail.
 type SequenceTarget struct {
 	Sequence        uint64
 	ReceiptSequence uint64

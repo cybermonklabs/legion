@@ -15,11 +15,10 @@ func ciEventsAdmits(publish []string, subject string) bool {
 	return slices.ContainsFunc(publish, func(entry string) bool { return natsserver.SubjectMatchesFilter(subject, entry) })
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheWebhookListenersGrantsCreateTheCIEventsStreamAndChangeNothingOfIt(t *testing.T) {
 	t.Parallel()
 	const stream = topology.CIEventsStream
-	created := []string{topology.CICopiesSubjects, topology.CIReceiptsSubjects, "$JS.API.STREAM.INFO.ENVOY_CI_COPIES", "$JS.API.STREAM.INFO." + stream, "$JS.API.STREAM.CREATE." + stream}
+	created := []string{topology.CICopiesSubjects, topology.CIReceiptsSubjects, "$JS.API.STREAM.INFO." + stream, "$JS.API.STREAM.CREATE." + stream}
 	forbidden := []string{
 		"$JS.API.STREAM.UPDATE." + stream,
 		"$JS.API.STREAM.MSG.GET." + stream,
@@ -43,7 +42,6 @@ func TestTheWebhookListenersGrantsCreateTheCIEventsStreamAndChangeNothingOfIt(t 
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestADurableDeclaredOnTheCIEventsRowReachesTheWebhookListenersGrants(t *testing.T) {
 	t.Parallel()
 	const stream = topology.CIEventsStream
@@ -101,8 +99,8 @@ func TestCopyIncarnationAdvisoriesReachOnlyWebhookListeners(t *testing.T) {
 		"Edge": edge, "Host": Host("test-host"), "Dispatch": Dispatch("test-dispatch"), "Session": session,
 	} {
 		require.False(t, subscribes(grant), "%s receives a copy-stream advisory", name)
-		if name != "Dispatch" {
-			require.False(t, ciEventsAdmits(grant.Publish, info), "%s can read the publisher's copy incarnation", name)
+		if name == "Host" || name == "Session" {
+			require.False(t, ciEventsAdmits(grant.Publish, info), "%s can read copy-stream metadata", name)
 		}
 	}
 	for _, grant := range []Permissions{WebhookListener("test-webhook"), WebhookListenerHost("test-hub")} {
