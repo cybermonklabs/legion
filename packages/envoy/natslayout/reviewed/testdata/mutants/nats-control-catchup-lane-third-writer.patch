@@ -5,7 +5,7 @@
 # must fail: TestTheVerifierRefuses/third-writer-under-catchup-lane
 --- a/packages/envoy/natslayout/reviewed/families.json
 +++ b/packages/envoy/natslayout/reviewed/families.json
-@@ -201,10 +201,10 @@
+@@ -209,10 +209,10 @@
    },
    {
      "pattern": "notifications.envoy.control.catchup.>",
@@ -13,8 +13,8 @@
 +    "writers": ["catchup-store", "fanout"],
      "except": [],
      "class": "never-joins",
--    "writer_accounts": { "first-hold": ["CATCHUP_STORE"], "containment": ["CATCHUP_STORE"] },
-+    "writer_accounts": { "first-hold": ["CATCHUP_STORE", "FANOUT"], "containment": ["CATCHUP_STORE", "FANOUT"] },
-     "capture_account": { "first-hold": "JETSTREAM", "containment": "STORE" }
+-    "writer_accounts": { "containment": ["CATCHUP_STORE"] },
++    "writer_accounts": { "containment": ["CATCHUP_STORE", "FANOUT"] },
+     "capture_account": { "containment": "STORE" }
    },
    {

@@ -1,9 +1,7 @@
 # nats-verify-catchup-session-import-exported-name-only: catchup-session-import reads only the subject an account exports, so an import that puts another subject onto catch-up's session subjects passes.
 # package: ./natslayout/verify/
 # must fail: TestTheVerifierRefuses/catchup-session-import-onto-the-local-name
-# must fail: TestTheVerifierRefuses/catchup-session-import-onto-the-local-name-at-containment
 # must fail: TestTheVerifierRefuses/catchup-session-stream-onto-the-local-name
-# must fail: TestTheVerifierRefuses/catchup-session-stream-onto-the-local-name-at-containment
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
 @@ -1011,7 +1011,7 @@

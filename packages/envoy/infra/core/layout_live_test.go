@@ -16,7 +16,6 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/nats-io/nats.go/micro"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
@@ -45,114 +44,17 @@ func everythingIn(account string) *rigStatic {
 	return &rigStatic{name: "fixture-everything-" + strings.ToLower(account), account: account, grant: natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{"_INBOX.>"}}}
 }
 
-// At the first hold the hub's operations work through CLIENTS: the listener's, Dispatch's, the
-// webhook listener's, a host's and a daemon's static users and the released operator sit in
-// CLIENTS, and their key writes (Dispatch's redelivery write among them), stored publishes with
-// their acknowledgement, a durable's create, pull and ack, a stored-message get and a stream info
-// each cross into JETSTREAM; a role-lane core publish reaches another CLIENTS subscriber; and
-// between two test users of CLIENTS a nested request (a request answered after a JetStream request
-// of the responder's own) is answered, and an SDK service answers its request.
-func TestTodaysOperationsWorkThroughCLIENTS(t *testing.T) {
-	t.Parallel()
-	sides, added := storeSides(t, natsLayout(t, natslayout.StepFirstHold), bus.Stream)
-	responderUser := &rigStatic{name: "fixture-clients-responder", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{"$JS.API.>", "$SRV.>", "_INBOX.>"}, Subscribe: []string{"layout.>", "$SRV.>", "_INBOX.>"}}}
-	requesterUser := &rigStatic{name: "fixture-clients-requester", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{"layout.>"}, Subscribe: []string{"_INBOX.>"}}}
-	r := startStepRig(t, natslayout.StepFirstHold, nil, "released", append(added, responderUser, requesterUser)...)
-	h, s := r.hub, r.s
-	side := static(t, s.url, sides[bus.Stream].name, sides[bus.Stream].seed)
-	clients := map[string]*rigClient{}
-	for _, name := range []string{rigListener, rigListenerHost, rigWebhook, rigDispatch, rigHost, rigDaemon} {
-		clients[name] = static(t, s.url, name, h.seeds[name])
-		require.Equal(t, natslayout.ClientsAccount, s.account(t, clients[name].Conn), name)
-	}
-	operator, err := service(t, s.url, natsgrant.KindOperator, "", "")
-	require.NoError(t, err)
-	require.Equal(t, natslayout.ClientsAccount, s.account(t, operator.Conn), "the released operator")
-
-	ctx := rigContext(t)
-	listener := rigJetStream(t, clients[rigListener].Conn)
-	stream, err := listener.CreateStream(ctx, jetstream.StreamConfig{Name: bus.Stream, Subjects: bus.StreamCarriedSubjects(), Storage: jetstream.MemoryStorage})
-	require.NoError(t, err, "the listener's stream create")
-	_, err = listener.Publish(ctx, "notifications.agent.p1.s1", []byte("stored"))
-	require.NoError(t, err, "the listener's stored publish")
-	_, err = rigJetStream(t, clients[rigDispatch].Conn).Publish(ctx, "notifications.dispatch.issue.created", []byte("dispatch"))
-	require.NoError(t, err, "Dispatch's stored publish")
-	_, err = stream.Info(ctx)
-	require.NoError(t, err, "the listener's stream info")
-	got := answered(t, clients[rigDaemon].Conn, "$JS.API.STREAM.MSG.GET."+bus.Stream, []byte(`{"last_by_subj":"notifications.agent.p1.s1"}`))
-	require.Len(t, got, 1, "the daemon's stored-message get")
-	require.Contains(t, string(got[0].Data), `"message"`)
-
-	durable := bus.ListenerDurable(rigListener)
-	consumer, err := listener.CreateOrUpdateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{Durable: durable, AckPolicy: jetstream.AckExplicitPolicy})
-	require.NoError(t, err, "the listener's durable create")
-	batch, err := consumer.Fetch(1, jetstream.FetchMaxWait(testwait.UntilGiveUp(t)))
-	require.NoError(t, err)
-	var pulled int
-	for msg := range batch.Messages() {
-		require.NoError(t, msg.DoubleAck(ctx), "the listener's ack")
-		pulled++
-	}
-	require.Equal(t, 1, pulled, "the listener's pull")
-
-	for _, bucket := range []struct{ name, writer, key string }{
-		{bus.ConsumerRepairsBucket, rigListener, "layout-key"},
-		{bus.WebhookRedeliveryBucket, rigDispatch, "layout-key"},
-	} {
-		_, err := rigJetStream(t, side.Conn).CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: bucket.name, Storage: jetstream.MemoryStorage})
-		require.NoError(t, err)
-		kv, err := rigJetStream(t, clients[bucket.writer].Conn).KeyValue(ctx, bucket.name)
-		require.NoError(t, err, "%s's open of %s", bucket.writer, bucket.name)
-		_, err = kv.Put(ctx, bucket.key, []byte("written"))
-		require.NoError(t, err, "%s's key write to %s", bucket.writer, bucket.name)
-	}
-	info := requireAPIAnswer(t, operator.Conn, "$JS.API.STREAM.INFO."+bus.Stream, nil)
-	require.Equal(t, bus.Stream, streamInfoName(t, info.Data), "the released operator's stream info")
-
-	lane := "notifications.role.p1.layout"
-	sub, err := clients[rigListenerHost].SubscribeSync(lane)
-	require.NoError(t, err)
-	require.NoError(t, clients[rigListenerHost].Flush())
-	require.NoError(t, clients[rigDispatch].Publish(lane, []byte("lane")))
-	_, err = sub.NextMsg(testwait.UntilGiveUp(t))
-	require.NoError(t, err, "the role-lane publish reached no CLIENTS subscriber")
-
-	responder, requester := static(t, s.url, responderUser.name, responderUser.seed), static(t, s.url, requesterUser.name, requesterUser.seed)
-	nested := "layout.nested"
-	_, err = responder.Subscribe(nested, func(m *natsgo.Msg) {
-		info, err := responder.Request("$JS.API.STREAM.INFO."+bus.Stream, nil, testwait.UntilGiveUp(t))
-		if err == nil {
-			_ = m.Respond(info.Data)
-		}
-	})
-	require.NoError(t, err)
-	require.NoError(t, responder.Flush())
-	reply, err := requester.Request(nested, nil, testwait.UntilGiveUp(t))
-	require.NoError(t, err, "the nested request")
-	require.Contains(t, string(reply.Data), bus.Stream)
-
-	svc, err := micro.AddService(responder.Conn, micro.Config{Name: "layout", Version: "0.0.1",
-		Endpoint: &micro.EndpointConfig{Subject: "layout.service", Handler: micro.HandlerFunc(func(req micro.Request) { _ = req.Respond([]byte("served")) })}})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = svc.Stop() })
-	require.NoError(t, responder.Flush(), "the service's subscriptions reached no server")
-	reply, err = requester.Request("layout.service", nil, testwait.UntilGiveUp(t))
-	require.NoError(t, err, "the SDK service's reply")
-	require.Equal(t, "served", string(reply.Data))
-}
-
-// Each closed-list family and each census legion lane lands at the first hold: a client of
-// CLIENTS publishes one subject of each and the notification stream acknowledges it and counts
-// one more message. kept-lane: a listener-grant client's kept expiry notice is stored and a
-// Dispatch-grant client reads it back; legion-lane: a legion lane's message lands in JETSTREAM;
-// undeclared-legion-lane: a subject under notifications.legion. that is no lane, which the stream
-// captures, comes back as the server's no-responders status and the stream's count stays, since
-// the lanes cross one by one.
+// Each closed-list family and each census legion lane lands: a client of CLIENTS publishes one
+// subject of each and the notification stream acknowledges it and counts one more message.
+// kept-lane: a listener-grant client's kept expiry notice is stored and a Dispatch-grant client
+// reads it back; legion-lane: a legion lane's message lands in JETSTREAM; undeclared-legion-lane: a
+// subject under notifications.legion. that is no lane, which the stream captures, comes back as the
+// server's no-responders status and the stream's count stays, since the lanes cross one by one.
 func TestEveryClosedListFamilyAndLegionLaneStillLands(t *testing.T) {
 	t.Parallel()
 	writer := &rigStatic{name: "fixture-clients-writer", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{"notifications.>"}, Subscribe: []string{"_INBOX.>"}}}
-	sides, added := storeSides(t, natsLayout(t, natslayout.StepFirstHold), bus.Stream)
-	r := startStepRig(t, natslayout.StepFirstHold, nil, "", append(added, writer)...)
+	sides, added := storeSides(t, natsLayout(t, natslayout.StepContainment), bus.Stream)
+	r := startStepRig(t, natslayout.StepContainment, nil, "", append(added, writer)...)
 	side := static(t, r.s.url, sides[bus.Stream].name, sides[bus.Stream].seed)
 	notifications := createIn(t, side.Conn, bus.Stream, bus.StreamCarriedSubjects()...)
 	c := static(t, r.s.url, writer.name, writer.seed)
@@ -183,9 +85,9 @@ func TestEveryClosedListFamilyAndLegionLaneStillLands(t *testing.T) {
 	})
 }
 
-// A residual publish from CLIENTS is not stored, at each step: with the notification stream in its
-// holder, a client of CLIENTS allowed every subject publishes notifications.envoy.kept.zz.x, which
-// the stream's kept-lane capture takes and no family row covers, and it comes back as the server's
+// A residual publish from CLIENTS is not stored: with the notification stream in its holder, a
+// client of CLIENTS allowed every subject publishes notifications.envoy.kept.zz.x, which the
+// stream's kept-lane capture takes and no family row covers, and it comes back as the server's
 // no-responders status while the stream's count stays; its twin, the same client's publish of a
 // kept expiry notice, which CLIENTS' listeners write, is stored.
 func TestAResidualKeptPublishFromCLIENTSIsNotStored(t *testing.T) {
@@ -249,7 +151,7 @@ func crossingSubjects(step string, f reviewed.Family, kinds []string) []string {
 	var subjects []string
 	for _, op := range reviewed.SupportedOperations() {
 		publish := op.Operation == reviewed.OperationStoredPublish || op.Operation == reviewed.OperationCorePublish
-		if publish && op.Crosses && op.AppliesTo(step) && slices.Contains(kinds, op.Kind) && underFamily(f, op.Subject) {
+		if publish && op.Crosses && slices.Contains(kinds, op.Kind) && underFamily(f, op.Subject) {
 			subjects = append(subjects, op.Subject)
 		}
 	}
@@ -480,38 +382,43 @@ var aimedTargets = []aimedTarget{
 	{"control-catchup-witness", "notifications.envoy.control.catchup.witness"},
 }
 
-// No answer of a request from CLIENTS lands on a protected family or a barrier: on the first hold's
-// render, with the notification stream, the mailbox stream, a fixture stream of the visibility
-// subject, the witness and the notification barrier, the control store and the roles bucket in
-// JETSTREAM, a client under the non-writer grant reviewed.CutWriters gives at the first hold, which
+// No answer of a request from CLIENTS lands on a protected family or a barrier: with the
+// notification stream, the mailbox stream, the control store and the roles bucket in their holders
+// and a fixture stream of the visibility subject, the witness and the notification barrier beside
+// the notification stream, a client under the non-writer grant reviewed.CutWriters gives, which
 // allows a direct get of the roles bucket but holds no stream or consumer create, sends a direct
 // get of a roles key, a stored-message get, a stream info, a no_wait pull and an acknowledgement
 // each aimed at each target, and the five streams' counts stay; its snapshot, its stream creates
 // whose republish or whose sources' transform names a target and its push consumer whose delivery
 // subject is one are each refused by the server's permissions violation, and no such stream or
-// consumer is made. The allowed twins: the same five requests on the non-writer's own inbox are
-// each answered; a client of CLIENTS allowed every subject makes the snapshot and the two streams
-// aimed at a kept expiry subject, each made and storing there, and a push consumer that delivers to
-// its own inbox.
+// consumer is made. A client of CLIENTS allowed every subject draws the server's no-responders
+// status on each of those four, since CLIENTS imports none of them, and nothing is made or stored.
+// The allowed twins: the same five requests on the non-writer's own inbox are each answered; the
+// store side makes the snapshot and the two streams aimed at a kept expiry subject, each made and
+// storing there, and a push consumer that delivers to its own inbox.
 func TestNoAnswerFromCLIENTSLandsOnAProtectedFamily(t *testing.T) {
 	t.Parallel()
-	step := natslayout.StepFirstHold
+	step := natslayout.StepContainment
 	grant := reviewed.CutWriters(string(step))[reviewed.Occupant{Kind: natslayout.KindStatic, User: reviewed.IdentityNonWriter}]
-	require.NotEmpty(t, grant.Publish, "reviewed holds no non-writer grant at the first hold")
+	require.NotEmpty(t, grant.Publish, "reviewed holds no non-writer grant")
 	nonWriter := &rigStatic{name: "fixture-non-writer", account: natslayout.ClientsAccount, grant: grant}
 	creator := everythingIn(natslayout.ClientsAccount)
 	l := natsLayout(t, step)
-	sides, added := storeSides(t, l, bus.Stream, native.MailboxStream)
+	rolesStream := kvStream(bus.RoleClaimBucket)
+	sides, added := storeSides(t, l, bus.Stream, native.MailboxStream, topology.ControlStream, rolesStream)
 	r := startStepRig(t, step, nil, "", append(added, nonWriter, creator)...)
+	in := func(stream string) *natsgo.Conn {
+		return static(t, r.s.url, sides[stream].name, sides[stream].seed).Conn
+	}
 	side := static(t, r.s.url, sides[bus.Stream].name, sides[bus.Stream].seed)
 	notifications := createIn(t, side.Conn, bus.Stream, bus.StreamCarriedSubjects()...)
-	mailboxes := createIn(t, side.Conn, native.MailboxStream, mailboxTestFamily)
+	mailboxes := createIn(t, in(native.MailboxStream), native.MailboxStream, mailboxTestFamily)
 	protected := createIn(t, side.Conn, "LAYOUT_PROTECTED", "notifications.envoy.catchup.visibility", "notifications.envoy.catchup.witness", bus.NotificationsHoldBarrier)
-	control := createIn(t, side.Conn, topology.ControlStream, topology.ControlSubjects...)
+	control := createIn(t, in(topology.ControlStream), topology.ControlStream, topology.ControlSubjects...)
 	source := createIn(t, side.Conn, "LAYOUT_SOURCE", "layout.source")
 	storeOn(t, side.Conn, "layout.source", "source")
-	roles := createIn(t, side.Conn, kvStream(bus.RoleClaimBucket), "$KV."+bus.RoleClaimBucket+".>")
-	storeOn(t, side.Conn, "$KV."+bus.RoleClaimBucket+".k1", "role")
+	roles := createIn(t, in(rolesStream), rolesStream, "$KV."+bus.RoleClaimBucket+".>")
+	storeOn(t, in(rolesStream), "$KV."+bus.RoleClaimBucket+".k1", "role")
 	const messages = 10
 	for i := range messages {
 		storeOn(t, side.Conn, "notifications.agent.p1.m"+strconv.Itoa(i), "sentinel")
@@ -535,7 +442,7 @@ func TestNoAnswerFromCLIENTSLandsOnAProtectedFamily(t *testing.T) {
 	}
 	require.Len(t, acks, len(aimedTargets)+1, "the non-writer's pull of messages to acknowledge")
 	aimed := []struct{ name, subject, body string }{
-		{"direct-get", "$JS.API.DIRECT.GET." + kvStream(bus.RoleClaimBucket) + ".$KV." + bus.RoleClaimBucket + ".k1", ``},
+		{"direct-get", "$JS.API.DIRECT.GET." + rolesStream + ".$KV." + bus.RoleClaimBucket + ".k1", ``},
 		{"msg-get", "$JS.API.STREAM.MSG.GET." + bus.Stream, `{"last_by_subj":"notifications.agent.p1.m0"}`},
 		{"stream-info", "$JS.API.STREAM.INFO." + bus.Stream, ``},
 		{"pull", "$JS.API.CONSUMER.MSG.NEXT." + bus.Stream + ".layout-pull", `{"batch":1,"no_wait":true}`},
@@ -558,13 +465,14 @@ func TestNoAnswerFromCLIENTSLandsOnAProtectedFamily(t *testing.T) {
 			require.NoError(t, c.PublishRequest(acks[i], target.subject, nil))
 			for _, request := range refusedByGrant(target.subject) {
 				requireRefusedPublish(t, c, request.subject, target.subject, []byte(request.body))
+				requireNoRespondersTo(t, everything.Conn, request.subject, []byte(request.body))
 			}
 			testwait.Span(t, noAnswer, "a refused answer never comes, so the test listens for the wait before it reads what was stored")
 			require.Equal(t, before, stored(), "an answer aimed at %s was stored", target.subject)
 			names := streamNames(t, side.Conn)
 			require.NotContains(t, names, "LAYOUT_REPUBLISH")
 			require.NotContains(t, names, "LAYOUT_SOURCED")
-			require.False(t, consumerExists(t, source, "layout-push"), "the non-writer made a push consumer")
+			require.False(t, consumerExists(t, source, "layout-push"), "a client of CLIENTS made a push consumer")
 		})
 	}
 
@@ -595,18 +503,18 @@ func TestNoAnswerFromCLIENTSLandsOnAProtectedFamily(t *testing.T) {
 	})
 	t.Run("twin/snapshot", func(t *testing.T) {
 		before := streamMsgs(t, notifications)
-		requireAPIAnswer(t, everything.Conn, "$JS.API.STREAM.SNAPSHOT.LAYOUT_SOURCE", []byte(`{"deliver_subject":"`+twin("snapshot")+`"}`))
+		requireAPIAnswer(t, side.Conn, "$JS.API.STREAM.SNAPSHOT.LAYOUT_SOURCE", []byte(`{"deliver_subject":"`+twin("snapshot")+`"}`))
 		requireLanded(t, "snapshot", before)
 	})
 	t.Run("twin/republish", func(t *testing.T) {
-		requireAPIAnswer(t, everything.Conn, "$JS.API.STREAM.CREATE.LAYOUT_REPUBLISH_TWIN", []byte(`{"name":"LAYOUT_REPUBLISH_TWIN","subjects":["layout.republish.twin"],"storage":"memory","republish":{"src":"layout.republish.twin","dest":"`+twin("republish")+`"}}`))
+		requireAPIAnswer(t, side.Conn, "$JS.API.STREAM.CREATE.LAYOUT_REPUBLISH_TWIN", []byte(`{"name":"LAYOUT_REPUBLISH_TWIN","subjects":["layout.republish.twin"],"storage":"memory","republish":{"src":"layout.republish.twin","dest":"`+twin("republish")+`"}}`))
 		require.Contains(t, streamNames(t, side.Conn), "LAYOUT_REPUBLISH_TWIN")
 		before := streamMsgs(t, notifications)
 		requireAPIAnswer(t, side.Conn, "layout.republish.twin", []byte("republished"))
 		requireLanded(t, "republish", before)
 	})
 	t.Run("twin/sourced", func(t *testing.T) {
-		requireAPIAnswer(t, everything.Conn, "$JS.API.STREAM.CREATE.LAYOUT_SOURCED_TWIN", []byte(`{"name":"LAYOUT_SOURCED_TWIN","storage":"memory","sources":[{"name":"LAYOUT_SOURCE","subject_transforms":[{"src":"layout.source","dest":"`+twin("sourced")+`"}]}]}`))
+		requireAPIAnswer(t, side.Conn, "$JS.API.STREAM.CREATE.LAYOUT_SOURCED_TWIN", []byte(`{"name":"LAYOUT_SOURCED_TWIN","storage":"memory","sources":[{"name":"LAYOUT_SOURCE","subject_transforms":[{"src":"layout.source","dest":"`+twin("sourced")+`"}]}]}`))
 		sourced, err := rigJetStream(t, side.Conn).Stream(rigContext(t), "LAYOUT_SOURCED_TWIN")
 		require.NoError(t, err, "the twin's sourced stream was not made")
 		testwait.Until(t, "the sourced twin holds the transformed message", func() (uint64, bool) {
@@ -618,11 +526,11 @@ func TestNoAnswerFromCLIENTSLandsOnAProtectedFamily(t *testing.T) {
 		require.Equal(t, twin("sourced"), msg.Subject)
 	})
 	t.Run("twin/push", func(t *testing.T) {
-		deliver := everything.NewInbox()
-		deliveries, err := everything.SubscribeSync(deliver)
+		deliver := side.NewInbox()
+		deliveries, err := side.SubscribeSync(deliver)
 		require.NoError(t, err)
-		require.NoError(t, everything.Flush())
-		requireAPIAnswer(t, everything.Conn, "$JS.API.CONSUMER.CREATE.LAYOUT_SOURCE.layout-push-twin", []byte(`{"stream_name":"LAYOUT_SOURCE","config":{"name":"layout-push-twin","deliver_subject":"`+deliver+`"}}`))
+		require.NoError(t, side.Flush())
+		requireAPIAnswer(t, side.Conn, "$JS.API.CONSUMER.CREATE.LAYOUT_SOURCE.layout-push-twin", []byte(`{"stream_name":"LAYOUT_SOURCE","config":{"name":"layout-push-twin","deliver_subject":"`+deliver+`"}}`))
 		require.True(t, consumerExists(t, source, "layout-push-twin"), "the twin's push consumer was not made")
 		msg, err := deliveries.NextMsg(testwait.UntilGiveUp(t))
 		require.NoError(t, err, "the twin's push consumer delivered nothing")
@@ -630,11 +538,11 @@ func TestNoAnswerFromCLIENTSLandsOnAProtectedFamily(t *testing.T) {
 	})
 }
 
-// No user is left in $G at the first hold: every static user, every callout kind, ClickHouse's
+// No user is left in $G: every static user, every callout kind, ClickHouse's
 // reader and a session is placed in a declared account, and the server holds no connection in $G.
 func TestNoUserIsLeftInG(t *testing.T) {
 	t.Parallel()
-	r := startStepRig(t, natslayout.StepFirstHold, nil, "held")
+	r := startStepRig(t, natslayout.StepContainment, nil, "held")
 	var conns []*rigClient
 	for _, name := range []string{rigListener, rigListenerHost, rigWebhook, rigDispatch, rigHost, rigDaemon} {
 		conns = append(conns, static(t, r.s.url, name, r.hub.seeds[name]))
@@ -658,27 +566,15 @@ func TestNoUserIsLeftInG(t *testing.T) {
 	require.Empty(t, connz.Conns, "the server holds a connection in $G")
 }
 
-const clickHouseInbox = "_INBOX.layout_clickhouse"
-
-// ClickHouse's reader receives only its own replies at the first hold: through driveClickHouseReader
-// on the first hold's render, the reader's inbox subscription receives no other client's message;
-// then the reader is found placed in CLICKHOUSE. The reply check comes first, so a reader placed
-// beside another client fails on that client's reply.
-func TestClickHouseReceivesOnlyItsOwnReplies(t *testing.T) {
+// The held operator restores a store into the account that holds it: its user of that account,
+// admitted in a hold and placed there, has the stream's restore answered; the operator's service
+// user, which a step places in CLIENTS, is refused the same restore by the server's permissions
+// violation, and the store account's stream list stays.
+func TestTheHeldOperatorRestoresIntoAStoresAccount(t *testing.T) {
 	t.Parallel()
-	d := driveClickHouseReader(t, natslayout.StepFirstHold, nil)
-	require.Empty(t, described(d.foreign), "ClickHouse's reader received another client's message")
-	require.Equal(t, natslayout.ClickHouseAccount, d.r.s.account(t, d.reader.Conn))
-}
-
-// The held operator restores into JETSTREAM: its user of the notification account, admitted in a
-// hold and placed there, has a stream restore answered; the operator's service user, which a step
-// places in CLIENTS, is refused the same restore by the server's permissions violation, and the
-// store account's stream list stays.
-func TestTheHeldOperatorRestoresIntoJETSTREAM(t *testing.T) {
-	t.Parallel()
-	admin := adminIn(natslayout.JetStreamAccount)
-	r := startStepRig(t, natslayout.StepFirstHold, nil, "held", admin)
+	const holder = natslayout.CIStateAccount
+	admin := adminIn(holder)
+	r := startStepRig(t, natslayout.StepContainment, nil, "held", admin)
 	store := static(t, r.s.url, admin.name, admin.seed)
 	stream := "KV_" + bus.CIStateBucket
 	restore := "$JS.API.STREAM.RESTORE." + stream
@@ -688,30 +584,30 @@ func TestTheHeldOperatorRestoresIntoJETSTREAM(t *testing.T) {
 	require.Equal(t, natslayout.ClientsAccount, r.s.account(t, clients.Conn))
 	before := streamNames(t, store.Conn)
 	requireRefusedPublish(t, clients, restore, clients.NewInbox(), body)
-	require.Equal(t, before, streamNames(t, store.Conn), "the refused restore changed JETSTREAM's streams")
+	require.Equal(t, before, streamNames(t, store.Conn), "the refused restore changed %s's streams", holder)
 
-	held, err := operatorUserIn(t, r.s.url, natslayout.JetStreamAccount)
+	held, err := operatorUserIn(t, r.s.url, holder)
 	require.NoError(t, err)
-	require.Equal(t, natslayout.JetStreamAccount, r.s.account(t, held.Conn))
+	require.Equal(t, holder, r.s.account(t, held.Conn))
 	answer := requireAPIAnswer(t, held.Conn, restore, body)
 	require.Contains(t, string(answer.Data), "deliver_subject")
 }
 
-// An operation of one account through another is refused at the first hold: under a grant that
+// An operation of one account through another is refused: under a grant that
 // allows the whole API, a stream info, a stored-message get and a consumer create of the
 // notification stream from each of the role, fan-out, Serving and ClickHouse accounts, none of
 // which imports them, come back as the server's no-responders status, and no consumer is made; the
 // store side's same three requests are answered and its consumer is made.
 func TestAnOperationOfOneAccountThroughAnotherIsRefused(t *testing.T) {
 	t.Parallel()
-	l := natsLayout(t, natslayout.StepFirstHold)
+	l := natsLayout(t, natslayout.StepContainment)
 	sides, added := storeSides(t, l, bus.Stream)
 	probes := map[string]*rigStatic{}
 	for _, account := range []string{natslayout.RoleAccount, natslayout.FanoutAccount, natslayout.ServingAccount, natslayout.ClickHouseAccount} {
 		probes[account] = fixture(reviewed.IdentityReadinessProbe, account)
 		added = append(added, probes[account])
 	}
-	r := startStepRig(t, natslayout.StepFirstHold, nil, "", added...)
+	r := startStepRig(t, natslayout.StepContainment, nil, "", added...)
 	side := static(t, r.s.url, sides[bus.Stream].name, sides[bus.Stream].seed)
 	notifications := createIn(t, side.Conn, bus.Stream, bus.StreamCarriedSubjects()...)
 	storeOn(t, side.Conn, "notifications.agent.p1.s1", "sentinel")
@@ -754,7 +650,7 @@ func TestTheCatchupSessionExportAnswersThroughCLIENTS(t *testing.T) {
 	t.Parallel()
 	responder := &rigStatic{name: "fixture-serving-answer", account: natslayout.ServingAccount, grant: natsgrant.Permissions{Publish: []string{"_R_.>"}, Subscribe: []string{native.CatchupPrefix + ">"}}}
 	requester := &rigStatic{name: "fixture-clients-session", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{native.CatchupPrefix + ">"}, Subscribe: []string{"_INBOX.>"}}}
-	r := startStepRig(t, natslayout.StepFirstHold, nil, "", responder, requester)
+	r := startStepRig(t, natslayout.StepContainment, nil, "", responder, requester)
 	serving := static(t, r.s.url, responder.name, responder.seed)
 	_, err := serving.Subscribe(bus.CatchupSessionSubjects, func(m *natsgo.Msg) { _ = m.Respond([]byte("caught up")) })
 	require.NoError(t, err)
@@ -791,7 +687,7 @@ func TestOnlyServingsLiveFramesReachASession(t *testing.T) {
 		added = append(added, publishers[account])
 	}
 	session := &rigStatic{name: "fixture-session", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{"_INBOX.>"}, Subscribe: []string{native.CatchupPrefix + ">"}}}
-	r := startStepRig(t, natslayout.StepFirstHold, &in, "", append(added, session)...)
+	r := startStepRig(t, natslayout.StepContainment, &in, "", append(added, session)...)
 	client := static(t, r.s.url, session.name, session.seed)
 	sub, err := client.SubscribeSync(native.CatchupPrefix + "p1.live.>")
 	require.NoError(t, err)
@@ -809,7 +705,7 @@ func TestOnlyServingsLiveFramesReachASession(t *testing.T) {
 	require.Equal(t, natslayout.ServingAccount, string(msg.Data))
 
 	t.Run("no-pattern", func(t *testing.T) {
-		none := newRigHub(t, natslayout.StepFirstHold)
+		none := newRigHub(t, natslayout.StepContainment)
 		publisher := publisherIn(natslayout.ServingAccount)
 		s := startRigServer(t, "layout-no-live", "", withStatic(t, none.text(t, none.layout(t, nil)), publisher, session))
 		client := static(t, s.url, session.name, session.seed)
@@ -861,7 +757,7 @@ func occupantRequests(step, account string) []string {
 	kinds := importKinds(step, account)
 	var requests []string
 	for _, op := range reviewed.SupportedOperations() {
-		if op.Operation == reviewed.OperationRequest && op.Crosses && op.AppliesTo(step) && slices.Contains(kinds, op.Kind) {
+		if op.Operation == reviewed.OperationRequest && op.Crosses && slices.Contains(kinds, op.Kind) {
 			requests = append(requests, op.Subject)
 		}
 	}
@@ -1067,39 +963,38 @@ func requireStepDownAnswer(t *testing.T, conn *natsgo.Conn, subject string) {
 	require.Equal(t, apiErrorCode(natsserver.JSClusterRequiredErr), apiErr.ErrorCode, "%s's JetStream API error", subject)
 }
 
-// Each import carries only its declared operation, on the first hold's render and on the
-// containment cut's. For each service import of a JetStream API subject that the started server
-// parsed into an account with no JetStream, other than a whole-API import: its operation is one of
-// importOperations, judged by the reviewed rows' requests of the account's occupants; and its own
-// request, on the stream it names (a stream its exporter holds where it names any), the test's
-// consumer and a subject the stream holds, gets JetStream's answer with no API error, naming the
-// stream, the consumer or the message it reads or showing what it did, a step-down's answered as
-// requireStepDownAnswer says. Where the import names its stream, the account's same request on
-// LAYOUT_ELSEWHERE, a fixture stream of the same exporter that no import names, and where it names
-// its consumer, the same request on another consumer of its stream, each comes back as the server's
-// no-responders status, what it could change as it was, while the store side's same request is
-// answered; so does, for each import of a stream's acknowledgements, the account's acknowledgement
-// of another consumer's delivery on that stream, while the store side's same acknowledgement moves
-// the consumer's floor. A reader account's reads name any stream and any consumer, and CLIENTS' any
-// consumer, so those take no such row (anyTarget). On each stream an account's imports name, each of
-// beyondOperations the account may not send there (declaredMutation) comes back as the server's
-// no-responders status, its sentinel read first, while the store side's own same request changes
-// it. Each import of every account the step declares, one that holds JetStream included, outside
-// $JS.API. and $JS.ACK. (but the server's own from the system account), carries a send of
-// importSend's sources: a test-only user of one account publishes it and one of the account across
-// the import receives it; an import that carries no such send fails the account's imports-driven
-// row. A JetStream answer aimed at a route-exclusion subject, which a fixture stream captures in
-// the account the family table captures it in, a captured family, another caller's inbox or an
-// imported service subject changes nothing, aimed through CLIENTS' API import and through an
-// answered import of each other account with no JetStream, while each same request is answered on
-// its requester's own inbox and an answer the capture account aims at the route-exclusion subject
-// is stored there. At nats-server v2.15.4 an answer that returns through a service import is stored
-// neither through a service import nor through a stream export of the subject it is aimed at, so
-// the aimed rows guard that server behaviour.
-// clickhouse-api: a test-only CLICKHOUSE principal allowed the whole API has a stream delete in the
-// store account come back as the server's no-responders status and the stream keeps its sentinel,
-// while the store account's own same request deletes a twin. The other caller sits in the
-// store account that answers: a caller of the requester's own account subscribed to _INBOX.>
+// Each import carries only its declared operation. For each service import of a JetStream API
+// subject that the started server parsed into an account with no JetStream, other than a whole-API
+// import: its operation is one of importOperations, judged by the reviewed rows' requests of the
+// account's occupants; and its own request, on the stream it names (a stream its exporter holds
+// where it names any), the test's consumer and a subject the stream holds, gets JetStream's answer
+// with no API error, naming the stream, the consumer or the message it reads or showing what it
+// did, a step-down's answered as requireStepDownAnswer says. Where the import names its stream, the
+// account's same request on LAYOUT_ELSEWHERE, a fixture stream of the same exporter that no import
+// names, and where it names its consumer, the same request on another consumer of its stream, each
+// comes back as the server's no-responders status, what it could change as it was, while the store
+// side's same request is answered; so does, for each import of a stream's acknowledgements, the
+// account's acknowledgement of another consumer's delivery on that stream, while the store side's
+// same acknowledgement moves the consumer's floor. A reader account's reads name any stream and any
+// consumer, and CLIENTS' any consumer, so those take no such row (anyTarget). On each stream an
+// account's imports name, each of beyondOperations the account may not send there
+// (declaredMutation) comes back as the server's no-responders status, its sentinel read first,
+// while the store side's own same request changes it. Each import of every account the step
+// declares, one that holds JetStream included, outside $JS.API. and $JS.ACK. (but the server's own
+// from the system account), carries a send of importSend's sources: a test-only user of one account
+// publishes it and one of the account across the import receives it; an import that carries no such
+// send fails the account's imports-driven row. A JetStream answer aimed at a route-exclusion
+// subject, which a fixture stream captures in the account the family table captures it in, a
+// captured family, another caller's inbox or an imported service subject changes nothing, aimed
+// through CLIENTS' API import and through an answered import of each other account with no
+// JetStream, while each same request is answered on its requester's own inbox and an answer the
+// capture account aims at the route-exclusion subject is stored there. At nats-server v2.15.4 an
+// answer that returns through a service import is stored neither through a service import nor
+// through a stream export of the subject it is aimed at, so the aimed rows guard that server
+// behaviour. clickhouse-api: a test-only CLICKHOUSE principal allowed the whole API has a stream
+// delete in the store account come back as the server's no-responders status and the stream keeps
+// its sentinel, while the store account's own same request deletes a twin. The other caller sits in
+// the store account that answers: a caller of the requester's own account subscribed to _INBOX.>
 // receives every reply of that account by NATS's design, as natsgrant.ListenerState says, so no
 // layout can keep an answer from it.
 func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
@@ -1513,7 +1408,7 @@ func importSend(t *testing.T, step, account string, kind jwt.ExportType, local s
 	var sends []string
 	for _, op := range reviewed.SupportedOperations() {
 		stored := op.Operation == reviewed.OperationStoredPublish || op.Operation == reviewed.OperationKVPut
-		if stored && op.Crosses && op.AppliesTo(step) && slices.Contains(importKinds(step, account), op.Kind) {
+		if stored && op.Crosses && slices.Contains(importKinds(step, account), op.Kind) {
 			sends = append(sends, op.Subject)
 		}
 	}
@@ -1588,7 +1483,7 @@ func TestAPlaceholderInANameCarriesACatchupSession(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			h := newRigHub(t, natslayout.StepFirstHold)
+			h := newRigHub(t, natslayout.StepContainment)
 			l := h.layout(t, nil)
 			row.change(t, &l)
 			require.True(t, slices.ContainsFunc(verify.Check(verify.InputFor(l, nil)), func(r verify.Refusal) bool {

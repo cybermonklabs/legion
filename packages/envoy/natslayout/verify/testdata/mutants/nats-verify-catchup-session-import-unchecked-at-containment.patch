@@ -1,4 +1,4 @@
-# nats-verify-catchup-session-import-containment-only: catchup-session-import judges the containment cut alone, so at the first hold any account imports catch-up's session subjects.
+# nats-verify-catchup-session-import-unchecked-at-containment: catchup-session-import does not judge the containment cut, so there any account imports catch-up's session subjects.
 # package: ./natslayout/verify/
 # must fail: TestTheVerifierRefuses/catchup-session-import-elsewhere
 # must fail: TestTheVerifierRefuses/catchup-session-from-another-exporter
@@ -6,12 +6,13 @@
 # must fail: TestTheVerifierRefuses/catchup-session-stream-under-a-prefix
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -953,7 +953,7 @@
+@@ -952,6 +952,9 @@
  }
  
  func catchupSessionImport(j *judge) {
--	if !beforeSession(j.l.Step) {
-+	if j.l.Step != natslayout.StepContainment {
- 		return
- 	}
++	if j.l.Step == natslayout.StepContainment {
++		return
++	}
  	reached := func(subjects ...string) bool {
+ 		return slices.ContainsFunc(subjects, func(subject string) bool { return natsgrant.SubjectsOverlap(subject, bus.CatchupSessionSubjects) })
+ 	}

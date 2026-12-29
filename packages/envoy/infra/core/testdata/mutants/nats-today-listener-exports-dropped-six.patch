@@ -8,13 +8,13 @@
 # must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/listener-export-store
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -294,6 +294,9 @@
+@@ -281,6 +281,9 @@
+ 		b.stream(JetStreamAccount, ClientsAccount, root+"."+AccountWord(JetStreamAccount)+".>")
  	}
- 	if step == StepContainment {
- 		for _, account := range storeAccounts {
-+			if slices.Contains([]string{MailboxesAccount, RoleLeasesAccount, RoleSuccessionAccount, PresenceAccount, RedeliveryAccount, StoreAccount}, account) {
-+				continue
-+			}
- 			b.stream(account, ClientsAccount, natsgrant.ListenerAccountReplyPattern(AccountWord(account)))
- 		}
+ 	for _, account := range storeAccounts {
++		if slices.Contains([]string{MailboxesAccount, RoleLeasesAccount, RoleSuccessionAccount, PresenceAccount, RedeliveryAccount, StoreAccount}, account) {
++			continue
++		}
+ 		b.stream(account, ClientsAccount, natsgrant.ListenerAccountReplyPattern(AccountWord(account)))
  	}
+ 	edgeStreams := []string{bus.Stream}

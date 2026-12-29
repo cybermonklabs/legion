@@ -5,12 +5,14 @@
 # must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/family-layout-listener/unswitched-notifications
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -285,7 +285,7 @@
+@@ -278,6 +278,10 @@
  		roots = append(roots, natsgrant.EdgeInboxPrefix(machine))
  	}
  	for _, root := range roots {
--		if step == StepFirstHold {
-+		if step == StepFirstHold || root == strings.TrimSuffix(nats.InboxPrefix, ".") {
- 			b.stream(JetStreamAccount, ClientsAccount, root+".>")
- 		} else {
- 			b.stream(JetStreamAccount, ClientsAccount, root+"."+AccountWord(JetStreamAccount)+".>")
++		if root == strings.TrimSuffix(nats.InboxPrefix, ".") {
++			b.stream(JetStreamAccount, ClientsAccount, root+".>")
++			continue
++		}
+ 		b.stream(JetStreamAccount, ClientsAccount, root+"."+AccountWord(JetStreamAccount)+".>")
+ 	}
+ 	for _, account := range storeAccounts {
