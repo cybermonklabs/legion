@@ -25,8 +25,10 @@ const (
 	KindCheck       = "check"
 )
 
-// TupleOfIssue, TupleServes and AttributeRank are the tuples only a requirement or a check carries:
-// the issue it belongs to, a requirement a check serves, and its place among its siblings.
+// TupleOfIssue and TupleServes are the tuples only a requirement or a check carries: the issue it
+// belongs to and a requirement a check serves. AttributeRank is the place a write named for a node
+// of the conversation tree among its siblings (SiblingPlaceSQL): a requirement, a check, an ask or a
+// comment written with after.
 const (
 	TupleOfIssue  = "of_issue"
 	TupleServes   = "serves"
