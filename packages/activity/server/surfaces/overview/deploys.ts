@@ -308,7 +308,8 @@ export function deploysStep({
 }: DeploysOptions): RefreshStep {
   return {
     surface: deploysSurface,
-    async prepare(cut, signal, { db, last, budgetEndsAt }) {
+    needsPullCredits: true,
+    async prepare(cut, signal, { db, last, budgetEndsAt, pullCredits }) {
       const observedAt = cut.observedAt ?? cut.to;
       const deploys = await collect(
         store(currentDeploysSql, { observedAt }, (raw) => deployRow.parse(raw), signal, 30)
@@ -348,11 +349,12 @@ export function deploysStep({
         const key = `${merge.repo}#${merge.number}`;
         if (merge.receivedAt >= (merged.get(key)?.receivedAt ?? 0)) merged.set(key, merge);
       }
-      const credited = db
-        .query<{ repo: string; number: number }, []>(creditedMergesSql)
-        .all()
-        .map(({ repo, number }) => `${repo.toLowerCase()}#${number}`);
-      const merges = [...new Set(credited)]
+      const credited = pullCredits
+        ? await pullCredits
+        : db.query<{ repo: string; number: number }, []>(creditedMergesSql).all();
+      signal.throwIfAborted();
+      const keys = new Set(credited.map(({ repo, number }) => `${repo.toLowerCase()}#${number}`));
+      const merges = [...keys]
         .flatMap((key) => merged.get(key) ?? [])
         .sort((a, b) => (a.repo < b.repo ? -1 : a.repo > b.repo ? 1 : a.number - b.number));
       const known = keptPaths(db, repositories);

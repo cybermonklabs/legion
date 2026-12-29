@@ -1,6 +1,6 @@
 import type { Database, SQLQueryBindings } from "bun:sqlite";
 import type { PartialWrite, RefreshStep, SurfaceStepContext, WriteGeneration } from "../../model";
-import { keepUnknownReplicaCoverage } from "../../model/surface-steps";
+import { keepUnknownReplicaCoverage, type MergedPullCredit } from "../../model/surface-steps";
 import { unavailableReplicaStatus, withReplicaScope } from "../../sources/replica";
 import type { Params, StoreReader } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
@@ -75,6 +75,19 @@ function census(credits: readonly Credit[], observedAt: number) {
     result.set(key, { repo, number, terminal: `${state}:${at}:${shown}` });
   }
   return result;
+}
+
+function mergedPullCredits(credits: readonly Credit[]): readonly MergedPullCredit[] {
+  const seen = new Set<string>();
+  const merged = new Map<string, MergedPullCredit>();
+  for (const { issueKey, repo, number, terminal } of credits) {
+    const pull = pullKey(repo, number);
+    const credit = `${issueKey}\u0000${pull}`;
+    if (seen.has(credit)) continue;
+    seen.add(credit);
+    if (terminal === "merged") merged.set(pull, { repo, number });
+  }
+  return [...merged.values()];
 }
 
 function interner() {
@@ -669,6 +682,7 @@ export function pullsStep(
         async (reading: AbortSignal) => {
           for await (const row of read("credits", queries.credits, {}, decode.credits, reading))
             credits.push(row);
+          context.preparePullCredits?.(mergedPullCredits(credits));
         },
       ];
       if (!keepsNewest)

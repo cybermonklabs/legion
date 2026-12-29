@@ -3,10 +3,15 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { openModel } from "../../model";
+import { prepareSurfaces, surfaceGenerationRead, writeSurfaces } from "../../model/surface-steps";
 import type { Params, StoreReader } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
 import { visibleRepositoriesSql } from "../../sources/visibility";
 import type { Git } from "../change-effect/mirror";
+import { migrations as pullsMigrations } from "../pulls/schema";
+import { queries as pullsQueries } from "../pulls/source";
+import { pullsStep } from "../pulls/storage";
 import {
   currentDeploysSql,
   deploysMigrations,
@@ -201,3 +206,104 @@ test("a repository with no workflow run, and so never shown visible, has its mer
     [[widgets], "since"],
   ]);
 });
+
+async function publishCredits(
+  db: Database,
+  cut: ReadCut,
+  generation: string,
+  credit: number,
+  refusesCredits = false
+) {
+  const world = { runs: everyRun, merges, hidden: new Set<string>() };
+  const pullStore: StoreReader = async function* (sql, _params, decode) {
+    if (sql === pullsQueries.credits) {
+      if (refusesCredits) throw new Error("The fixture refused the credit read.");
+      const row = {
+        repo: widgets,
+        number: credit,
+        project: "DEMO",
+        issueKey: "DEMO-1",
+        terminal: "merged",
+        terminalAt: at("08:00:00"),
+      };
+      if (credit === 2) {
+        yield decode({ ...row, number: 1, terminal: "closed" });
+        yield decode({ ...row, number: 1 });
+      }
+      yield decode(row);
+    }
+  };
+  const deployment = deploysStep({
+    store: storeOf(world, []),
+    git: noGit,
+    root: mirrors,
+    repository: {
+      programFolders: () => Promise.reject(new Error("no folder read without a mirror")),
+      changedPaths: () => Promise.reject(new Error("no path read without a mirror")),
+    },
+  });
+  const budget = 60_000;
+  const steps = [deployment, pullsStep(pullStore)];
+  const prepared = await prepareSurfaces(
+    db,
+    surfaceGenerationRead(db, "experiment_memberships"),
+    steps,
+    cut,
+    new AbortController().signal,
+    budget
+  );
+  return db
+    .transaction(() => writeSurfaces(db, prepared, generation, cut.observedAt ?? cut.to, budget))
+    .immediate();
+}
+
+const deployedMigrations = [...pullsMigrations, ...deploysMigrations];
+
+test("Overview places the Pulls credits that publish at the same observation", async () => {
+  const kept = openModel(":memory:", deployedMigrations);
+  const cold = openModel(":memory:", deployedMigrations);
+  try {
+    expect(await publishCredits(kept.db, first, "first", 1)).toHaveLength(2);
+    expect(mergedKeys(tables(kept.db).placed)).toEqual([`${widgets}#1`]);
+    expect(await publishCredits(kept.db, second, "incremental", 2)).toHaveLength(2);
+    expect(await publishCredits(cold.db, second, "cold", 2)).toHaveLength(2);
+    const final = tables(kept.db);
+    expect(mergedKeys(final.placed)).toEqual([`${widgets}#2`]);
+    expect(final.production?.get(`${widgets}#1`)?.reason).toMatch(/production data does not cover/);
+    expect(final.production?.get(`${widgets}#2`)?.reason).toMatch(/mirror holds no copy/);
+    expect(final).toEqual(tables(cold.db));
+  } finally {
+    kept.close();
+    cold.close();
+  }
+});
+
+test.each(["read", "write"])(
+  "Overview keeps its last publication when Pulls cannot %s",
+  async (failure) => {
+    const model = openModel(":memory:", deployedMigrations);
+    try {
+      expect(await publishCredits(model.db, first, "first", 1)).toHaveLength(2);
+      const before = tables(model.db);
+      if (failure === "write")
+        model.db.run(`CREATE TRIGGER refuse_pull_publication BEFORE INSERT ON pulls_cut
+          BEGIN SELECT RAISE(ABORT, 'The fixture refused the Pulls publication.'); END`);
+      expect(await publishCredits(model.db, second, "failed", 2, failure === "read")).toEqual([]);
+      expect(tables(model.db)).toEqual(before);
+      expect(
+        model.db.query("SELECT number FROM pulls_credit WHERE terminal = 'merged'").all()
+      ).toEqual([{ number: 1 }]);
+      expect(
+        model.db
+          .query(`SELECT surface, generation_id AS generation FROM surface_preparations
+            WHERE failed_at = ? ORDER BY surface`)
+          .all(second.observedAt ?? second.to)
+      ).toEqual([
+        { surface: "overview-deploys", generation: "first" },
+        { surface: "pulls", generation: "first" },
+      ]);
+    } finally {
+      model.close();
+    }
+  }
+);

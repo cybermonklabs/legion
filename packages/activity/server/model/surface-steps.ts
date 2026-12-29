@@ -6,6 +6,15 @@ import type { ReadCut } from "../sources/types";
 
 export type WriteGeneration = (db: Database, generation: string) => undefined;
 
+export interface MergedPullCredit {
+  repo: string;
+  number: number;
+}
+
+const pullsSurface = "pulls";
+const pullCreditsNotPrepared = "the Pulls credits for this observation could not be prepared";
+const pullCreditsNotPublished = "the Pulls credits for this observation could not be published";
+
 /**
  * A write that leaves earlier data for later. Data is complete from `completeFrom` to the cut's
  * end. The surface's own rows and the checkpoint publish together.
@@ -51,6 +60,10 @@ export interface SurfaceStepContext {
   last: SurfacePreparation | null;
   /** A stored read without the current replica checks cannot serve as an incremental base. */
   resetCheckpoint?: boolean;
+  /** The merged credits the Pulls step is preparing for this publication. */
+  pullCredits?: Promise<readonly MergedPullCredit[]>;
+  /** Supplies the prepared merged credits from the Pulls step. */
+  preparePullCredits?(credits: readonly MergedPullCredit[]): void;
   /** When the budget ends (`Date.now()` milliseconds). A partial step stops early enough to write. */
   budgetEndsAt: number;
 }
@@ -89,6 +102,8 @@ export function surfaceGenerationRead(
 export interface RefreshStep {
   /** The surface that owns the step. Steps with one name are kept or dropped together. */
   surface: string;
+  /** Publishes only with the Pulls credits it used while preparing. */
+  needsPullCredits?: true;
   /**
    * Reads what the surface needs. `signal` aborts when the refresh stops or when the step passes
    * the budget; let the abort throw. The returned write runs in the publish transaction, in a
@@ -184,12 +199,13 @@ type Prepared =
       completeFrom: number | null;
       historyAdvanced: boolean;
       preparedMs: number;
+      needsPullCredits: boolean;
     }
   | { surface: string; steps: readonly RefreshStep[]; reason: string };
 
 /**
- * Prepares every surface at the same time, each within the budget, counted from now. Only an
- * abort of `signal` (the refresh stopping) throws; a surface that fails is returned with its reason.
+ * Prepares surfaces within the same budget. Steps that use new Pulls credits can await them
+ * while the rest of preparation continues. Only an abort of `signal` throws.
  */
 export async function prepareSurfaces(
   db: Database,
@@ -230,11 +246,27 @@ export async function prepareSurfaces(
       return [name, { last: resetCheckpoint ? null : last, resetCheckpoint }];
     })
   );
+  const pullCredits =
+    bySurface.has(pullsSurface) && steps.some((step) => step.needsPullCredits)
+      ? Promise.withResolvers<readonly MergedPullCredit[]>()
+      : undefined;
+  void pullCredits?.promise.catch(() => undefined);
   db.run("PRAGMA query_only = ON");
   try {
     return await Promise.all(
       [...bySurface].map(async ([surface, list]): Promise<Prepared> => {
-        const context = { db, generation, last: null, ...lasts.get(surface), budgetEndsAt };
+        const needsPullCredits =
+          pullCredits !== undefined && list.some((step) => step.needsPullCredits);
+        const producesPullCredits = surface === pullsSurface;
+        const context = {
+          db,
+          generation,
+          last: null,
+          ...lasts.get(surface),
+          budgetEndsAt,
+          pullCredits: needsPullCredits ? pullCredits.promise : undefined,
+          preparePullCredits: producesPullCredits ? pullCredits?.resolve : undefined,
+        };
         // The steps of one surface are kept or dropped together, so one that fails stops the rest.
         const local = new AbortController();
         const surfaceSignal = AbortSignal.any([stepSignal, local.signal]);
@@ -274,6 +306,7 @@ export async function prepareSurfaces(
             steps: list,
             writes,
             completeFrom,
+            needsPullCredits,
             historyAdvanced:
               previousCompleteFrom !== null &&
               completeFrom !== null &&
@@ -289,6 +322,8 @@ export async function prepareSurfaces(
               : `its refresh failed: ${readFailureCause(error)}`;
           console.error(`Activity could not prepare the ${surface} surface: ${reason}.`, error);
           return { surface, steps: list, reason };
+        } finally {
+          if (producesPullCredits) pullCredits?.reject(new StepResultError(pullCreditsNotPrepared));
         }
       })
     );
@@ -316,9 +351,19 @@ export function writeSurfaces(
   const fail = db.query(`INSERT INTO surface_preparations VALUES (?1, NULL, NULL, NULL, ?2, ?3)
     ON CONFLICT (surface) DO UPDATE SET failed_at = coalesce(failed_at, ?2), reason = ?3`);
   const kept: RefreshStep[] = [];
-  for (const item of [...prepared].sort((a, b) => (a.surface < b.surface ? -1 : 1))) {
+  const ordered = [...prepared].sort((a, b) => (a.surface < b.surface ? -1 : 1));
+  const dependentIndex = ordered.findIndex((item) => !("reason" in item) && item.needsPullCredits);
+  const pullIndex = ordered.findIndex((item) => item.surface === pullsSurface);
+  if (dependentIndex >= 0 && pullIndex > dependentIndex)
+    ordered.splice(dependentIndex, 0, ...ordered.splice(pullIndex, 1));
+  let publishedPulls = false;
+  for (const item of ordered) {
     if ("reason" in item) {
       fail.run(item.surface, observedAt, item.reason);
+      continue;
+    }
+    if (item.needsPullCredits && !publishedPulls) {
+      fail.run(item.surface, observedAt, pullCreditsNotPublished);
       continue;
     }
     const started = performance.now();
@@ -358,6 +403,7 @@ export function writeSurfaces(
     if (reason === null) {
       db.run("RELEASE surface_step");
       kept.push(...item.steps);
+      if (item.surface === pullsSurface) publishedPulls = true;
     } else {
       db.run("ROLLBACK TO surface_step");
       db.run("RELEASE surface_step");
