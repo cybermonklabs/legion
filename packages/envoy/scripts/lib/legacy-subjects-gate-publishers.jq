@@ -27,10 +27,8 @@ def rendered_user:
 
 def auth_conf:
   "U[A-Z0-9]{55}" as $user_key
-  | ["^    issuer: \"[A-Z0-9]{56}\"$", "^    auth_users: \\[(\"\($user_key)\"(, \"\($user_key)\")*(, \"envoy-login-level-(0|[1-9][0-9]*)\")?)?\\]$", "^    xkey: \"[A-Z0-9]{56}\"$"] as $callout_lines
-  | ("^no_auth_user: \"\($user_key)\"$|^ping_interval: \"[0-9]+[a-z]+\"$|^ping_max: [0-9]+$|^server_tags: \\[\"envoy-private-projects\"\\]$"
-      + (if ([split("\n")[] | select(startswith("server_metadata:"))] | length) == 1
-         then "|^server_metadata: \\{\"envoy-login-level\": \"(0|[1-9][0-9]*)\"\\}$" else "" end)) as $tail_line
+  | ["^    issuer: \"[A-Z0-9]{56}\"$", "^    auth_users: \\[(\"\($user_key)\"(, \"\($user_key)\")*)?\\]$", "^    xkey: \"[A-Z0-9]{56}\"$"] as $callout_lines
+  | "^no_auth_user: \"\($user_key)\"$|^ping_interval: \"[0-9]+[a-z]+\"$|^ping_max: [0-9]+$|^server_tags: \\[\"envoy-private-projects\"\\]$" as $tail_line
   | split("\n") as $lines
   | reduce range(0; $lines | length) as $i ({state: "header", users: [], name: null, callout: false, error: null};
       if .error != null then .
