@@ -598,7 +598,12 @@ pub(crate) fn read_lines<T: DeserializeOwned + Send + 'static>(
             if let Ok(Some(ran)) = one.as_mut().map(ran)
                 && let Some(clock) = clock.lock().unwrap_or_else(PoisonError::into_inner).as_ref()
             {
-                ran.said_at = Some(clock.take(ran.outputs.values()));
+                // A number is known to who takes the line. Most files lie where the root is.
+                let file = |named: &Named| match named {
+                    Named::Full(question) => question.file(),
+                    Named::Number(_) => Some(String::new()),
+                };
+                ran.said_at = Some(clock.take(&ran.wrote_where(file)));
             }
             if say.send(one).is_err() {
                 return;

@@ -209,8 +209,8 @@ impl Plugin for Closures<'_> {
             let mut ran = (self.run)(&unit.unit);
             // As a plug-in does: it waits until the clock moved after the unit's writes, and the line comes.
             if let Some(clock) = &self.clock {
-                settle(&clock.paths(ran.outputs.values()));
-                ran.said_at = Some(clock.take(ran.outputs.values()));
+                settle(&clock.paths(&ran.wrote()));
+                ran.said_at = Some(clock.take(&ran.wrote()));
             }
             if !self.shared.is_empty() {
                 ran.shared.push(shared.clone());

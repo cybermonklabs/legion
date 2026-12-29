@@ -336,17 +336,19 @@ fn whole(
             was.display()
         );
     }
-    let starter = if asked.watch {
-        Starter::Watched(Watch {
+    let starter = if asked.command.is_empty() {
+        None // the host starts the units itself
+    } else if asked.watch {
+        Some(Starter::Watched(Watch {
             given: asked.given,
             accepted: asked.accepted,
             stamps: store.stamps()?,
             unmarked: false,
-        })
+        }))
     } else {
-        Starter::Plain(Plain {
+        Some(Starter::Plain(Plain {
             given: Some(asked.given),
-        })
+        }))
     };
     let mut plugin = Inside {
         host,
@@ -360,7 +362,7 @@ fn whole(
         events: VecDeque::new(),
         open: HashMap::new(),
         ended: 0,
-        starter: Some(starter),
+        starter,
         command: asked.command,
         process: None,
         clock,
@@ -396,7 +398,8 @@ fn whole(
 /// run units and comes back at once. While `look` is the same number, what the host read of the project for one answer serves
 /// the others ([`Plugin::look`]); where it is `None`, nothing does.
 ///
-/// `command` starts the units, and starts itself with the first one that runs. Where `watch` is true it runs under the general
+/// `command` starts the units, and starts itself with the first one that runs. Where it is empty the host starts them, and
+/// then nobody can watch. Where `watch` is true it runs under the general
 /// recorder, which says what each unit used beside what the host says. Where it is false nobody watches, and a unit is kept
 /// only where the host vouches for its record.
 ///

@@ -8,7 +8,7 @@ use crate::message::{
     Answer, Asked, Asks, Before, Complete, Do, Ended, Fact, Full, Given, Kept, Load, Observer, Output, Question, Ran,
     Unit, Verdict, Why,
 };
-use crate::place::Search;
+use crate::place::{Below, Search};
 use crate::plugin::{Event, Plugin, Program};
 use crate::profile;
 use crate::reads::{Places, Reads};
@@ -1603,7 +1603,7 @@ impl<'a> Engine<'a> {
         let mut outputs = BTreeMap::new();
         if ran.ended == Ended::Done {
             // Where nobody took the times when the line came, the plug-in is in this process and says it now.
-            let said = ran.said_at.take().unwrap_or_else(|| self.clock().take(ran.outputs.values()));
+            let said = ran.said_at.take().unwrap_or_else(|| self.clock().take(&ran.wrote()));
             let mut search = self.world.places().search();
             for (name, output) in &ran.outputs {
                 let kept = self.keep(output, &mut search)?;
@@ -1636,6 +1636,23 @@ impl<'a> Engine<'a> {
             }
             for place in search.found() {
                 used.extend(self.knows(place));
+            }
+            for question in ran.sets.iter().filter(|question| World::answers(question)) {
+                let Question::File(path) = question else {
+                    return Err(Error::new(format!("{unit} sets {}, which is no file", text(question))));
+                };
+                // The look first: what changes after it has a later time than the line.
+                let answer = self.world.answer(question);
+                let at = self.world.places().at(&Below { place: String::new(), path: path.clone() });
+                let doubt = match (&answer, at) {
+                    (None, _) | (_, None) => Some("nobody knows what it holds".to_owned()),
+                    (Some(Answer::Absent), Some(at)) if !at.exists() => None,
+                    (Some(_), Some(at)) => said.changed(&at).map(|doubt| doubt.why),
+                };
+                used.extend(answer.map(|answer| Asked::Got(question.clone(), answer)));
+                if let Some(why) = doubt.filter(|_| !matches!(ran.complete, Complete::No(_))) {
+                    ran.complete = Complete::No(format!("{path}, which it read and wrote, {why}"));
+                }
             }
             if let Some(why) = self.other_maker(&unit, &outputs) {
                 ran.ended = Ended::Failed;
@@ -1840,7 +1857,7 @@ impl<'a> Engine<'a> {
         let is_set = |note: &NoteNo| {
             let question = self.store.facts.question(*note);
             let says = |one: &Asked| matches!(one, Asked::Got(of, _) | Asked::Said(of, ..) if of == question);
-            sets.contains(question) && ran.asked.iter().any(says)
+            sets.contains(question) && ran.asked.iter().chain(&used).any(says)
         };
         let before: Vec<NoteNo> = held.before.iter().copied().filter(|note| !is_set(note)).collect();
         let asks_all = held.asks.complete == Complete::Yes;
