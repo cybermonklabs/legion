@@ -130,6 +130,8 @@ export const FramedThread = createContext(false);
 
 export const ThreadFrameHead = createContext<ReactNode>(null);
 
+export const ColumnThread = createContext(false);
+
 const ThreadTurnView = memo(function ThreadTurnView({
   first,
   threadOn,
@@ -299,7 +301,8 @@ function ThreadTurns({
   unread: ReadonlySet<string>;
 }): ReactNode {
   const framed = useContext(FramedThread);
-  const held = usePaneHoldsFoot() && framed;
+  const columnThread = useContext(ColumnThread);
+  const held = usePaneHoldsFoot() && (framed || columnThread);
   const [order, setOrder] = useThreadOrder();
   const firstUnread = useRef<HTMLDivElement>(null);
   const { composerFirst, folded, shown } = useSteadyThreadLayout(held, threadId, {

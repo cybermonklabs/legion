@@ -13,9 +13,10 @@ import { isDecisionAsk } from "./ask-decision";
 import { useInboxAskRead, useInboxOpenResult } from "./inbox-open-timing";
 import { rowApprovalGate, threadOwner } from "./list-row";
 import { type DocumentAtBlock, DocumentPane, PaneFrame } from "./PaneDocument";
-import { PANE_CARD_COLUMN, PANE_FILL, usePaneScroll } from "./pane-scroll";
+import { PANE_CARD_COLUMN, PANE_FILL, PaneCardColumn, usePaneScroll } from "./pane-scroll";
 import { ApprovalLines } from "./ReadingPaneHead";
 import {
+  ColumnThread,
   FramedThread,
   replyAskIssueHead,
   ThreadBody,
@@ -100,6 +101,15 @@ function ThreadPaneCard({
   );
 }
 
+function AnchoredThreadCard({ children }: { children: ReactNode }): ReactNode {
+  const pane = usePaneScroll();
+  return (
+    <article className={pane === null ? ASK_CARD_FRAME : `${ASK_CARD_FRAME} ${PANE_CARD_COLUMN}`}>
+      {pane === null ? children : <PaneCardColumn pane={pane}>{children}</PaneCardColumn>}
+    </article>
+  );
+}
+
 function ThreadBodyPane({
   frame,
   ...pane
@@ -166,7 +176,6 @@ function ThreadDocumentBody({
         )
       }
       around={(document, at) => around(document, at)}
-      aroundScrolls={body === "ask"}
       head={() => null}
       hostedBlockId={hostedBlockId}
       issueKey={issueKey}
@@ -288,11 +297,15 @@ export function ThreadPane({
       <ThreadDocumentBody
         anchoredThread={{
           blockId,
-          children: <ThreadBody thread={thread} turnActions={turnActions} />,
+          children: (
+            <ColumnThread value={true}>
+              <ThreadBody thread={thread} turnActions={turnActions} />
+            </ColumnThread>
+          ),
           markId: anchor.mark_id,
         }}
         around={(document, at) => (
-          <article className={ASK_CARD_FRAME}>
+          <AnchoredThreadCard>
             <ThreadPaneHead
               sectionBlockId={row.document === undefined ? undefined : at.sectionBlockId}
               thread={row}
@@ -301,7 +314,7 @@ export function ThreadPane({
               <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread: row })} />
               {document}
             </div>
-          </article>
+          </AnchoredThreadCard>
         )}
         artifactId={anchor.artifact_id}
         blockId={blockId}

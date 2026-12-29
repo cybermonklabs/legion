@@ -14,6 +14,7 @@ import {
   createProjectDocument,
   listAgentMessages,
   listAgents,
+  listArtifactComments,
   listComments,
   listIssueMessages,
   listMyReplies,
@@ -76,9 +77,7 @@ const documentContent = [
   ]).flat(),
 ].join("\n");
 
-test("the pane opens an anchored thread's document at its section, quote lit, thread under its block", async ({
-  browser,
-}) => {
+async function seedAnchoredThread() {
   await createProject({ key: "CORE", name: "Core" });
   const document = await createProjectDocument("CORE", {
     content: documentContent,
@@ -97,6 +96,13 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
     { body: "One hour, then it gives up.", reply_to: root.id },
     asSession()
   );
+  return { artifactId: document.artifact.id, blockId, markId, root };
+}
+
+test("the pane opens an anchored thread's document at its section, quote lit, thread under its block", async ({
+  browser,
+}) => {
+  const { blockId, markId, root } = await seedAnchoredThread();
 
   const alice = await asUser(browser, "alice");
   try {
@@ -159,6 +165,48 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
     const settled = await placement();
     expect(settled.anchored ?? 0).toBeGreaterThanOrEqual(settled.top);
     expect(settled.anchored ?? 0).toBeLessThan(settled.bottom);
+  } finally {
+    await alice.close();
+  }
+});
+
+test("an anchored thread's reply box stands in the column's held foot and sends into its thread", async ({
+  browser,
+}) => {
+  const { artifactId, blockId, root } = await seedAnchoredThread();
+  const reply = "Two hours on a cold start, then it gives up.";
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await holdReadMarks(page);
+    await page.goto("/");
+    await selectRow(page, replyRowId(root.id));
+
+    const pane = inboxPane(page);
+    const anchored = pane.locator(`[data-dispatch-thread-anchor="${blockId}"]`);
+    await expect(anchored.locator("[data-inbox-thread-body]")).toBeVisible();
+    await expect(anchored).toContainText("One hour, then it gives up.");
+    const foot = pane.locator("[data-held-foot]");
+    const box = foot.getByRole("textbox", { name: "Reply" });
+    await expect(box).toBeVisible();
+    await expect(anchored.getByRole("textbox", { name: "Reply" })).toHaveCount(0);
+
+    await box.click();
+    await expect(box).toBeFocused();
+    await page.keyboard.type(reply);
+    const send = foot.getByRole("button", { name: /^(Send|Sending…)$/ });
+    await send.focus();
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(async () =>
+        (await listArtifactComments(artifactId)).map((comment) => [comment.body, comment.reply_to])
+      )
+      .toContainEqual([reply, root.id]);
+    await expect(anchored).toContainText(reply);
+    await expect(box).toHaveValue("");
+    await expect(send).toHaveText("Send");
+    await expect(send).toBeFocused();
   } finally {
     await alice.close();
   }
