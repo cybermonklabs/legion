@@ -1097,10 +1097,10 @@ func TestALaterAttemptBeforeTheUpgradeMovesNoDeploy(t *testing.T) {
 	r.requireDeploy("after attempt 2's listing", 100, 1, r.at(5), r.at(5), false)
 }
 
-// TestADeployThePreviousReleaseNamedMovesToNoEarlierAttempt: while the settings named no apply
-// step, the release before recorded run 100's deploy at attempt 2's production job, which skipped the
-// step. Once the settings name it, this release lists both attempts, and attempt 1's job passes the
-// rule: the deploy stays on attempt 2.
+// TestADeployThePreviousReleaseNamedMovesToNoEarlierAttempt keeps run 200's attempt 1 job before
+// the previous release records a deploy from attempt 2 without requiring the apply step. The
+// current rule requires the step, which attempt 1 passed and attempt 2 skipped. The deploy stays
+// on attempt 2.
 func TestADeployThePreviousReleaseNamedMovesToNoEarlierAttempt(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -1110,16 +1110,17 @@ func TestADeployThePreviousReleaseNamedMovesToNoEarlierAttempt(t *testing.T) {
 	step := *settings.ProductionApplyStepName
 	created := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	at := func(minutes int) time.Time { return created.Add(time.Duration(minutes) * time.Minute) }
+	r := deployAttemptRig{t: t, ctx: ctx, pool: pool, settings: settings, created: created}
+	r.run(200, 1, at(1), new(at(10)), "success")
+	storeRunListing(t, ctx, pool, settings.Production(), 200, 1,
+		listedDeployJob{name: settings.ProductionJobNames[0], started: at(2), done: new(at(5)), conclusion: "success", step: step, stepConclusion: "success"})
 	previous := previousRelease{t: t, ctx: ctx, pool: pool}
 	previous.run(previousRun(200, 2, created, at(20), new(at(30))))
 	previous.jobs("acme/widgets", 200, []DeliveryRunJob{previousJob(200, settings.ProductionJobNames[0], at(21), new(at(25)), DeliveryJobConclusionSuccess)})
 	if written := previous.deploys(noStep); written != 1 {
 		t.Fatalf("the release before recorded %d deploys, want run 200's", written)
 	}
-	r := deployAttemptRig{t: t, ctx: ctx, pool: pool, settings: settings, created: created}
-	r.run(200, 1, at(1), new(at(10)), "success")
-	storeRunListing(t, ctx, pool, settings.Production(), 200, 1,
-		listedDeployJob{name: settings.ProductionJobNames[0], started: at(2), done: new(at(5)), conclusion: "success", step: step, stepConclusion: "success"})
+
 	r.run(200, 2, at(20), new(at(30)), "success")
 	storeRunListing(t, ctx, pool, settings.Production(), 200, 2,
 		listedDeployJob{name: settings.ProductionJobNames[0], started: at(21), done: new(at(25)), conclusion: "success", step: step, stepConclusion: "skipped"})

@@ -23,14 +23,15 @@ const (
 )
 
 type rerunJob struct {
-	name           string
-	id             int64
-	conclusion     string
-	started, ended string
-	copied         bool
-	noteLost       bool
-	runLost        bool
-	unlisted       bool
+	name              string
+	id                int64
+	conclusion        string
+	started, ended    string
+	copied            bool
+	noteLost          bool
+	runLost           bool
+	unlisted          bool
+	listedAttemptLost bool
 }
 
 type rerunAttempt struct {
@@ -134,10 +135,14 @@ func (h *harness) rerunListed(a rerunAttempt, earlier ...rerunAttempt) {
 			if job.unlisted || i < len(earlier) {
 				continue
 			}
-			jobs = append(jobs, object{
-				"id": job.id, "name": job.name, "run_attempt": a.number, "status": status, "head_sha": headSHA,
+			answer := object{
+				"id": job.id, "name": job.name, "status": status, "head_sha": headSHA,
 				"check_run_url": fmt.Sprintf("https://api.github.com/repos/%s/check-runs/%d", gitHubRepository, job.id),
-			})
+			}
+			if !job.listedAttemptLost {
+				answer["run_attempt"] = a.number
+			}
+			jobs = append(jobs, answer)
 		}
 	}
 	status := "completed"
@@ -292,6 +297,7 @@ func TestARerunSettlesWithTheJobsItKept(t *testing.T) {
 		{"every job ran again, red", rerunAllJobs("failure"), 1, 1, 2, 0},
 		{"the failed jobs ran again, green", rerunFailedJobs("success"), 2, 0, 2, 1},
 		{"the failed jobs ran again, red", rerunFailedJobs("failure"), 1, 1, 2, 1},
+		{"a kept job's listing names no attempt", rerunFailedJobs("failure").but("build", func(j *rerunJob) { j.listedAttemptLost = true }), 1, 1, 2, 1},
 		{"every job ran again and one job's attempt was lost", rerunAllJobs("success").but("build", func(j *rerunJob) { j.noteLost = true }), 2, 0, 2, 1},
 		{"every job ran again and the failed one's run was lost", rerunAllJobs("failure").but("test", func(j *rerunJob) { j.noteLost, j.runLost = true, true }), 1, 1, 2, 1},
 		{"every job ran again and no webhook of a job arrived", rerunAllJobs("failure").jobsLost(), 1, 1, 2, 1},
