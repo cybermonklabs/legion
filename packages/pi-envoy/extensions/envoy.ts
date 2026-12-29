@@ -3725,7 +3725,7 @@ function* acceptPersonTurn(
       reservePendingInput({ owner, claim, reserved: held });
     };
     const inFlight = acceptingDispatchAttempts.get(scoped);
-    if (inFlight !== undefined) yield* awaited(inFlight);
+    if (inFlight !== undefined && !answers.has(scoped)) yield* awaited(inFlight);
     if (held.cancellation.signal.aborted) return undefined;
     const answering = answers.get(scoped);
     if (answering !== undefined) {

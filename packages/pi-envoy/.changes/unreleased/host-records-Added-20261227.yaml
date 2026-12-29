@@ -23,6 +23,8 @@ body: |-
   A Stop takes back a `!` command that has not started, also while it waits for Dispatch or behind
   another message's picture. No copy or Retry of a started command runs it again, and a `!` or `/`
   command that the session could not start within 60 seconds does not run.
+  A command returned during a session move shares its pending refusal without holding later messages
+  behind the old acceptance continuation or its earlier journal save.
   A Retry of a message that the session took before this update does not show for 72 hours after
   that, and its person is told so.
   A fork keeps the newest follows and unfollows without copying the original session's mail position.
