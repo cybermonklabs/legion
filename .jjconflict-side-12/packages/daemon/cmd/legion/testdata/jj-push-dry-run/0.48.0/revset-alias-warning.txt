@@ -1,0 +1,10 @@
+jj git push --dry-run --ignore-working-copy --color=never --bookmark described
+Warning: Failed to load `revset-aliases.foo(`:  --> 1:5
+  |
+1 | foo(
+  |     ^---
+  |
+  = expected <strict_identifier>
+Changes to push to origin:
+  bookmark: described [add to 3ed29613ea9f]
+Dry-run requested, not pushing.

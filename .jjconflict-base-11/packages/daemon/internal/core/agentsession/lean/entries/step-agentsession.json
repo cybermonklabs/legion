@@ -1,0 +1,333 @@
+{
+  "id": "step-agentsession",
+  "protocol": "the agent-session core's step: the next state and effects of a harness session after each log event or driver event, and the gateway's ack and the log's fenced-write rule (internal/core/agentsession)",
+  "owner": "INFRA-9156",
+  "limit": "60s",
+  "code": ["packages/daemon/internal/core/agentsession/"],
+  "lean": {
+    "modules": [
+      "Cores.AgentSession.Proofs",
+      "Cores.AgentSession.Faults.AckNextSeq",
+      "Cores.AgentSession.Faults.AcceptIgnoresExpiry",
+      "Cores.AgentSession.Faults.CancelAppliedNeedsCancel",
+      "Cores.AgentSession.Faults.CancelKillsNothing",
+      "Cores.AgentSession.Faults.CompactFailedEndsAtOnce",
+      "Cores.AgentSession.Faults.CompactSplits",
+      "Cores.AgentSession.Faults.EndsTurnIgnored",
+      "Cores.AgentSession.Faults.EndsTurnEarly",
+      "Cores.AgentSession.Faults.ModelCallAfterEnd",
+      "Cores.AgentSession.Faults.ListsUnseenInput",
+      "Cores.AgentSession.Faults.LimitKillsNothing",
+      "Cores.AgentSession.Faults.NoLeaseCheck",
+      "Cores.AgentSession.Faults.OpenedAtPlanned",
+      "Cores.AgentSession.Faults.RunInDoubt",
+      "Cores.AgentSession.Wire"
+    ],
+    "archive": "Cores.AgentSession.Link"
+  },
+  "go": {
+    "packages": ["./internal/core/agentsession/leancopy/..."],
+    "fuzz": {
+      "package": "./internal/core/agentsession/leancopy",
+      "target": "FuzzStepAgreesWithLean"
+    }
+  },
+  "theorems": [
+    {
+      "name": "AgentSession.noSecondRun",
+      "module": "Cores.AgentSession.Proofs",
+      "test": "TestLean_noSecondRun"
+    },
+    {
+      "name": "AgentSession.noEffectAfterLeaseLost",
+      "module": "Cores.AgentSession.Proofs",
+      "test": "TestLean_noEffectAfterLeaseLost"
+    },
+    {
+      "name": "AgentSession.checkpointKeepsPairs",
+      "module": "Cores.AgentSession.Proofs",
+      "test": "TestLean_checkpointKeepsPairs"
+    },
+    {
+      "name": "AgentSession.cancelKillsRunning",
+      "module": "Cores.AgentSession.Proofs",
+      "test": "TestLean_cancelKillsRunning"
+    },
+    {
+      "name": "AgentSession.ackAfterCommit",
+      "module": "Cores.AgentSession.Proofs",
+      "test": "TestLean_ackAfterCommit"
+    },
+    {
+      "name": "AgentSession.noStaleWrite",
+      "module": "Cores.AgentSession.Proofs",
+      "test": "TestLean_noStaleWrite"
+    },
+    {
+      "name": "AgentSession.endsTurnAfterAllResults",
+      "module": "Cores.AgentSession.Proofs",
+      "test": "TestLean_endsTurnAfterAllResults"
+    },
+    {
+      "name": "AgentSession.limitKillsRunning",
+      "module": "Cores.AgentSession.Proofs",
+      "test": "TestLean_limitKillsRunning"
+    },
+    {
+      "name": "AgentSession.noLostInput",
+      "module": "Cores.AgentSession.Proofs",
+      "test": "TestLean_noLostInput"
+    },
+    {
+      "name": "AgentSession.state_get_put",
+      "module": "Cores.AgentSession.Wire",
+      "test": "TestLean_state_get_put"
+    },
+    {
+      "name": "AgentSession.event_get_put",
+      "module": "Cores.AgentSession.Wire",
+      "test": "TestLean_event_get_put"
+    },
+    {
+      "name": "AgentSession.effect_get_put",
+      "module": "Cores.AgentSession.Wire",
+      "test": "TestLean_effect_get_put"
+    },
+    {
+      "name": "Codec.decode_encode",
+      "module": "Cores.AgentSessionCodec",
+      "test": "TestLean_decode_encode"
+    },
+    {
+      "name": "Codec.getCount_putCount",
+      "module": "Cores.AgentSessionCodec",
+      "test": "TestLean_getCount_putCount"
+    },
+    {
+      "name": "Codec.getU64_putU64",
+      "module": "Cores.AgentSessionCodec",
+      "test": "TestLean_getU64_putU64"
+    },
+    {
+      "name": "Codec.getList_put",
+      "module": "Cores.AgentSessionCodec",
+      "test": "TestLean_getList_put"
+    },
+    {
+      "name": "Codec.int64_get_put",
+      "module": "Cores.AgentSessionCodec",
+      "test": "TestLean_int64_get_put"
+    },
+    {
+      "name": "Codec.bool_get_put",
+      "module": "Cores.AgentSessionCodec",
+      "test": "TestLean_bool_get_put"
+    },
+    {
+      "name": "Codec.string_get_put",
+      "module": "Cores.AgentSessionCodec",
+      "test": "TestLean_string_get_put"
+    },
+    {
+      "name": "Codec.list_get_put",
+      "module": "Cores.AgentSessionCodec",
+      "test": "TestLean_list_get_put"
+    }
+  ],
+  "faults": [
+    {
+      "id": "lean-ends-turn-early",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.EndsTurnEarly",
+      "refutes": "AgentSession.endsTurnAfterAllResults",
+      "witness": "AgentSession.Faults.EndsTurnEarly.breaks_endsTurnAfterAllResults",
+      "test": "TestLean_Faults_EndsTurnEarly_breaks",
+      "valid": "AgentSession.Faults.EndsTurnEarly.valid",
+      "valid_test": "TestLean_Faults_EndsTurnEarly_valid"
+    },
+    {
+      "id": "lean-model-call-after-end",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.ModelCallAfterEnd",
+      "refutes": "AgentSession.endsTurnAfterAllResults",
+      "witness": "AgentSession.Faults.ModelCallAfterEnd.breaks_endsTurnAfterAllResults",
+      "test": "TestLean_Faults_ModelCallAfterEnd_breaks",
+      "valid": "AgentSession.Faults.ModelCallAfterEnd.valid",
+      "valid_test": "TestLean_Faults_ModelCallAfterEnd_valid"
+    },
+    {
+      "id": "lean-no-lease-check",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.NoLeaseCheck",
+      "refutes": "AgentSession.noEffectAfterLeaseLost",
+      "witness": "AgentSession.Faults.NoLeaseCheck.breaks_noEffectAfterLeaseLost",
+      "test": "TestLean_Faults_NoLeaseCheck_breaks",
+      "valid": "AgentSession.Faults.NoLeaseCheck.valid",
+      "valid_test": "TestLean_Faults_NoLeaseCheck_valid"
+    },
+    {
+      "id": "lean-accept-ignores-expiry",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.AcceptIgnoresExpiry",
+      "refutes": "AgentSession.noStaleWrite",
+      "witness": "AgentSession.Faults.AcceptIgnoresExpiry.breaks_noStaleWrite",
+      "test": "TestLean_Faults_AcceptIgnoresExpiry_breaks",
+      "valid": "AgentSession.Faults.AcceptIgnoresExpiry.valid",
+      "valid_test": "TestLean_Faults_AcceptIgnoresExpiry_valid"
+    },
+    {
+      "id": "lean-run-in-doubt",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.RunInDoubt",
+      "refutes": "AgentSession.noSecondRun",
+      "witness": "AgentSession.Faults.RunInDoubt.breaks_noSecondRun",
+      "test": "TestLean_Faults_RunInDoubt_breaks",
+      "valid": "AgentSession.Faults.RunInDoubt.valid",
+      "valid_test": "TestLean_Faults_RunInDoubt_valid"
+    },
+    {
+      "id": "lean-compact-splits",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.CompactSplits",
+      "refutes": "AgentSession.checkpointKeepsPairs",
+      "witness": "AgentSession.Faults.CompactSplits.breaks_checkpointKeepsPairs",
+      "test": "TestLean_Faults_CompactSplits_breaks",
+      "valid": "AgentSession.Faults.CompactSplits.valid",
+      "valid_test": "TestLean_Faults_CompactSplits_valid"
+    },
+    {
+      "id": "lean-cancel-kills-nothing",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.CancelKillsNothing",
+      "refutes": "AgentSession.cancelKillsRunning",
+      "witness": "AgentSession.Faults.CancelKillsNothing.breaks_cancelKillsRunning",
+      "test": "TestLean_Faults_CancelKillsNothing_breaks",
+      "valid": "AgentSession.Faults.CancelKillsNothing.valid",
+      "valid_test": "TestLean_Faults_CancelKillsNothing_valid"
+    },
+    {
+      "id": "lean-ack-next-seq",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.AckNextSeq",
+      "refutes": "AgentSession.ackAfterCommit",
+      "witness": "AgentSession.Faults.AckNextSeq.breaks_ackAfterCommit",
+      "test": "TestLean_Faults_AckNextSeq_breaks",
+      "valid": "AgentSession.Faults.AckNextSeq.valid",
+      "valid_test": "TestLean_Faults_AckNextSeq_valid"
+    },
+    {
+      "id": "lean-opened-at-planned",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.OpenedAtPlanned",
+      "refutes": "AgentSession.checkpointKeepsPairs",
+      "witness": "AgentSession.Faults.OpenedAtPlanned.breaks_checkpointKeepsPairs",
+      "test": "TestLean_Faults_OpenedAtPlanned_breaks",
+      "valid": "AgentSession.Faults.OpenedAtPlanned.valid",
+      "valid_test": "TestLean_Faults_OpenedAtPlanned_valid"
+    },
+    {
+      "id": "lean-ends-turn-ignored",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.EndsTurnIgnored",
+      "refutes": "AgentSession.endsTurnAfterAllResults",
+      "witness": "AgentSession.Faults.EndsTurnIgnored.breaks_endsTurnAfterAllResults",
+      "test": "TestLean_Faults_EndsTurnIgnored_breaks",
+      "valid": "AgentSession.Faults.EndsTurnIgnored.valid",
+      "valid_test": "TestLean_Faults_EndsTurnIgnored_valid"
+    },
+    {
+      "id": "lean-limit-kills-nothing",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.LimitKillsNothing",
+      "refutes": "AgentSession.limitKillsRunning",
+      "witness": "AgentSession.Faults.LimitKillsNothing.breaks_limitKillsRunning",
+      "test": "TestLean_Faults_LimitKillsNothing_breaks",
+      "valid": "AgentSession.Faults.LimitKillsNothing.valid",
+      "valid_test": "TestLean_Faults_LimitKillsNothing_valid"
+    },
+    {
+      "id": "lean-compact-failed-ends-at-once",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.CompactFailedEndsAtOnce",
+      "refutes": "AgentSession.limitKillsRunning",
+      "witness": "AgentSession.Faults.CompactFailedEndsAtOnce.breaks_limitKillsRunning",
+      "test": "TestLean_Faults_CompactFailedEndsAtOnce_breaks",
+      "valid": "AgentSession.Faults.CompactFailedEndsAtOnce.valid",
+      "valid_test": "TestLean_Faults_CompactFailedEndsAtOnce_valid"
+    },
+    {
+      "id": "go-cancel-closes-started",
+      "kind": "go",
+      "test": "TestCompactKeepsEachCallWithItsReply",
+      "refutes": "TestCompactKeepsEachCallWithItsReply"
+    },
+    {
+      "id": "go-old-turn-ended",
+      "kind": "go",
+      "test": "TestAcquireResumesNoEndedTurn",
+      "refutes": "TestAcquireResumesNoEndedTurn"
+    },
+    {
+      "id": "lean-lists-unseen-input",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.ListsUnseenInput",
+      "refutes": "AgentSession.noLostInput",
+      "witness": "AgentSession.Faults.ListsUnseenInput.breaks_noLostInput",
+      "test": "TestLean_Faults_ListsUnseenInput_breaks",
+      "valid": "AgentSession.Faults.ListsUnseenInput.valid",
+      "valid_test": "TestLean_Faults_ListsUnseenInput_valid"
+    },
+    {
+      "id": "lean-cancel-applied-needs-cancel",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.CancelAppliedNeedsCancel",
+      "refutes": "AgentSession.limitKillsRunning",
+      "witness": "AgentSession.Faults.CancelAppliedNeedsCancel.breaks_limitKillsRunning",
+      "test": "TestLean_Faults_CancelAppliedNeedsCancel_breaks",
+      "valid": "AgentSession.Faults.CancelAppliedNeedsCancel.valid",
+      "valid_test": "TestLean_Faults_CancelAppliedNeedsCancel_valid"
+    },
+    {
+      "id": "go-old-limit",
+      "kind": "go",
+      "test": "TestAcquireMatchesHolder",
+      "refutes": "TestAcquireMatchesHolder"
+    },
+    {
+      "id": "go-lists-joined",
+      "kind": "go",
+      "test": "TestNoInputLost",
+      "refutes": "TestNoInputLost"
+    },
+    {
+      "id": "go-opened-at-planned",
+      "kind": "go",
+      "test": "TestCompactKeepsEachCallWithItsReply",
+      "refutes": "TestCompactKeepsEachCallWithItsReply"
+    },
+    {
+      "id": "go-run-a-started-call",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean/RunTool_for_a_started_call",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "go-not-started-dropped",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean/a_not_started_result_dropped",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "go-not-started-closes",
+      "kind": "go",
+      "test": "TestNotStartedResultClosesItsCall",
+      "refutes": "TestNotStartedResultClosesItsCall"
+    },
+    {
+      "id": "go-accept-ignores-expiry",
+      "kind": "go",
+      "test": "TestRulesAgreeWithLean/an_Accept_that_ignores_expiry",
+      "refutes": "TestRulesAgreeWithLean"
+    }
+  ]
+}

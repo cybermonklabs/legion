@@ -1,0 +1,30 @@
+-- 20261111002445_drop_events_person_words.up.sql
+-- replaces: 20261111002445_drop_events_person_words.up.sql sha256:afbe3069b4ea235a0e4021e7b4958179a86cfc95b8e5222477a433b6aa2bbac8
+-- events_person_words, `events (created_at desc, id desc)` where the actor is a person and the
+-- type is one of ask.answered, comment.created, message.created and message.answered (0145), was
+-- built for the one read that lists what people wrote to a session
+-- (sessionanswers.List). That read names five types now and reads
+-- events_person_words_with_declines (20261111002444) instead, so this index serves nothing and is
+-- write cost on every event Dispatch appends, on the largest table it holds.
+-- Dropping it in the same release as the wider index is safe while the release before this one
+-- still serves: that build's read names four of the five types the wider index is partial on, and
+-- a query over a subset of a predicate's values implies that predicate, so the planner uses the
+-- wider index for the four-type read as it used this one. An index is not a shape the running
+-- code reads, so neither release loses an answer, only a plan choice.
+-- `drop index` takes ACCESS EXCLUSIVE on events for the instant it unlinks the index, inside the
+-- runner's one transaction, so every read and write of an event waits behind it for that moment;
+-- it reads and rewrites no table row. RESTRICT, the default, drops no dependent object.
+-- The catalog unlink's work does not grow with the table.
+--
+-- The fifth type is `ask.resolved`: the answers route lists an ask a person chose not to answer
+-- when its event's `published_destinations` contains the session's topic. The four-type predicate
+-- cannot serve that five-type read.
+--
+-- `api.TestTheAnswersListHoldsADeclineForEachSessionItReached` required the five-type index for
+-- both historical `= any` reads on seeded `events` rows, and, from a later release on,
+-- `events_person_words_destinations` for its `@>` read.
+--
+-- An index build and index drop each refuse and rewrite no row.
+-- replaces: 20261111002445_drop_events_person_words.up.sql sha256:66b20107129f6ada87e5b7534c4767871fd013f33cce69cc0af253eaa0455a36
+-- replaces: 20261111002445_drop_events_person_words.up.sql sha256:e956ad86aa4d68a0a4ff38452f068c165c885512be19dcc1f54d4f899b63955a
+drop index events_person_words;

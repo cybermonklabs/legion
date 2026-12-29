@@ -1,0 +1,5 @@
+kind: Fixed
+body: Read only the requested issue's pull requests and standing pod hold when serving its record.
+time: 2026-12-11T11:36:46.904945549Z
+custom:
+    Issue: pr8946
