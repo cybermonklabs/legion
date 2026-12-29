@@ -8,6 +8,7 @@ import {
   retryHookTake,
   takeInbox,
 } from "../src/codex/codex-inbox"
+import { rolloutThreadId } from "../src/codex/codex-rollout-name"
 import {
   codexHookContextDigest,
   completeCodexHookOutput,
@@ -23,27 +24,6 @@ import {
 } from "../src/legion/codex-role-binding"
 import { recordTakenMessage } from "../src/taken-messages"
 import { readUpdateAnsweredMark } from "../src/update-answered-marker"
-
-const UUID = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
-const ROLLOUT_FILE_NAME = new RegExp(
-  `^rollout-(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2})-(\\d{2})-(\\d{2})-(${UUID})(?:_${UUID})?\\.jsonl(?:\\.zst)?$`,
-)
-
-function rolloutThreadId(transcriptPath: unknown): string | undefined {
-  if (typeof transcriptPath !== "string") return undefined
-  const [, year, month, day, hour, minute, second, thread] =
-    ROLLOUT_FILE_NAME.exec(basename(transcriptPath)) ?? []
-  if (thread === undefined) return undefined
-  const date = new Date(0)
-  date.setUTCFullYear(Number(year), Number(month) - 1, Number(day))
-  const valid =
-    date.getUTCMonth() === Number(month) - 1 &&
-    date.getUTCDate() === Number(day) &&
-    Number(hour) < 24 &&
-    Number(minute) < 60 &&
-    Number(second) < 60
-  return valid ? thread.toLowerCase() : undefined
-}
 
 async function managedParent(sessionID: string) {
   const home = process.env["CODEX_HOME"]
@@ -86,9 +66,10 @@ async function postToolUse(text: string): Promise<void> {
   const pluginData = pluginDataDirectory(process.env, "codex")
   if (typeof sessionId !== "string" || sessionId === "" || !pluginData) return
   if ("agent_id" in input && typeof input.agent_id === "string" && input.agent_id !== "") return
+  const transcriptPath = "transcript_path" in input ? input.transcript_path : undefined
   if (
-    !("transcript_path" in input) ||
-    rolloutThreadId(input.transcript_path) !== sessionId.toLowerCase()
+    typeof transcriptPath !== "string" ||
+    rolloutThreadId(basename(transcriptPath)) !== sessionId.toLowerCase()
   )
     return
   const turnId = "turn_id" in input && typeof input.turn_id === "string" ? input.turn_id : undefined

@@ -371,6 +371,7 @@ function childRollouts(
 async function codexRollout(
   lines: readonly string[],
   children?: ReadonlyMap<string, readonly string[]>,
+  name: (id: string) => string = (id) => `rollout-2026-12-28T00-00-00-${id}.jsonl`,
 ): Promise<{ codexHome?: string; inboxDirectory: string; path: string }> {
   const directory = temp()
   const path = join(directory, "rollout.jsonl")
@@ -382,7 +383,7 @@ async function codexRollout(
   const day = join(codexHome, "sessions", "2026", "12", "28")
   await mkdir(day, { recursive: true })
   for (const [id, body] of children) {
-    await writeFile(join(day, `rollout-2026-12-28T00-00-00-${id}.jsonl`), `${body.join("\n")}\n`)
+    await writeFile(join(day, name(id)), `${body.join("\n")}\n`)
   }
   return { codexHome, inboxDirectory, path }
 }
@@ -438,6 +439,51 @@ test("a Codex session watched before its read sends the work its rollout and eac
         ],
       })
       expect(warnings.filter((warning) => warning.includes("work event"))).toEqual([])
+    } finally {
+      follower.stop()
+      stream.stop()
+      await nats.close()
+    }
+  }
+})
+
+test("a Codex child whose rollout name adds a rollout id after its thread id ends with its own turn", async () => {
+  const rolloutId = "01a2be8c-0000-7000-8000-000000000000"
+  for (const [how, now, children, endedAt] of [
+    [
+      "named with a rollout id",
+      BEFORE_ROWS,
+      childRollouts("work-0.174.0-collaboration"),
+      1_798_493_189_481,
+    ],
+  ] as const) {
+    const rollout = await codexRollout(
+      fixture("codex/work-0.174.0-collaboration.jsonl"),
+      children,
+      (id) => `rollout-2026-12-28T00-00-00-${id}_${rolloutId}.jsonl`,
+    )
+    const nats = new FakeNats()
+    const stream = startCodexAgentStream({
+      connection: nats,
+      now: () => now,
+      sessionId: CODEX_SESSION,
+    })
+    const watched = await watchedCodex(nats)
+    const follower = followRollout({ ...rollout, pollMs: 20, stream, warn: () => {} })
+    const ended = [
+      {
+        endedAt,
+        id: "01a2be8c-3403-70a3-985b-6200990553ea",
+        startedAt: 1_798_493_189_132,
+        state: "completed",
+        title: "notes_checker",
+      },
+    ]
+    try {
+      await follower.read()
+      await until(`the child's end when its rollout is ${how}`, () =>
+        Bun.deepEquals(shown(workFrames(nats, CODEX_SESSION, watched)).subagents, ended),
+      )
     } finally {
       follower.stop()
       stream.stop()

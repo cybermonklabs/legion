@@ -18,10 +18,16 @@ function childLines(dir: string, id: string): string {
   )
 }
 
-async function rollout(home: string, id: string, body: string, stamp = "2026-12-29T00-12-49") {
+async function rollout(
+  home: string,
+  id: string,
+  body: string,
+  stamp = "2026-12-29T00-12-49",
+  suffix = "",
+) {
   const day = join(home, "sessions", "2026", "12", "29")
   await mkdir(day, { recursive: true })
-  const path = join(day, `rollout-${stamp}-${id}.jsonl`)
+  const path = join(day, `rollout-${stamp}-${id}${suffix}.jsonl`)
   await writeFile(path, body)
   return path
 }
@@ -146,6 +152,20 @@ test("children of one home are each found in their own rollout, and the newest o
   await until("both reads end", () => late.open() === 0 && other.open() === 0)
   expect(late.outcomes()).toEqual(LATE_TURNS)
   expect(other.turns.map(({ id }) => id)).toEqual([OTHER, OTHER])
+  late.follower.stop()
+  other.follower.stop()
+})
+
+test("a child's rollout whose name adds a rollout id after the thread id is found, and one that adds anything else is not", async () => {
+  const home = temp()
+  await rollout(home, LATE, childLines("late", LATE), undefined, `_${OTHER}`)
+  await rollout(home, OTHER, childLines("many-turns", OTHER), undefined, "_not-a-rollout-id")
+  const late = watched(home, LATE)
+  const other = watched(home, OTHER)
+  await until("the child's turns", () => late.turns.length === 4)
+  expect(late.outcomes()).toEqual(LATE_TURNS)
+  await span(60, "a follower that took the other name would have read it by now")
+  expect(other.turns).toEqual([])
   late.follower.stop()
   other.follower.stop()
 })

@@ -1,5 +1,6 @@
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import type { ChildFollower } from "../child-followers"
+import { rolloutThreadId } from "./codex-rollout-name"
 import {
   type CodexTranscriptEvent,
   followTranscript,
@@ -93,12 +94,10 @@ async function rollouts(home: string, ids: ReadonlySet<string>): Promise<Found> 
   try {
     const glob = new Bun.Glob("**/rollout-*.jsonl")
     for await (const path of glob.scan({ absolute: true, cwd: join(home, "sessions") })) {
-      const name = path.slice(path.lastIndexOf("/") + 1, -".jsonl".length)
-      for (let dash = name.indexOf("-"); dash !== -1; dash = name.indexOf("-", dash + 1)) {
-        const id = name.slice(dash + 1)
-        const known = found.get(id)
-        if (ids.has(id) && (known === undefined || known < path)) found.set(id, path)
-      }
+      const id = rolloutThreadId(basename(path))
+      if (id === undefined || !ids.has(id)) continue
+      const known = found.get(id)
+      if (known === undefined || known < path) found.set(id, path)
     }
   } catch {
     return found
