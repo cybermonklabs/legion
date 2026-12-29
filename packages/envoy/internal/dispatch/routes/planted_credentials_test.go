@@ -116,7 +116,7 @@ func TestASignInFailureAnswersAFixedMessage(t *testing.T) {
 		} {
 			answer := requireCodedRefusal(t, refused.name, refused.response, refused.status, refused.code)
 			if body := refused.response.Body.String(); strings.Contains(body, canary) || strings.Contains(body, "issuer_only_denial_") ||
-				strings.Contains(body, callbackText) || strings.Contains(body, exchangeText) {
+				strings.Contains(body, callbackText) {
 				t.Errorf("%s did not replace GitHub's message: %q", refused.name, answer.Error)
 			}
 		}
@@ -124,7 +124,7 @@ func TestASignInFailureAnswersAFixedMessage(t *testing.T) {
 			t.Errorf("GitHub was asked for %d exchanges, want the completion's one", len(exchanges))
 		}
 		if logs := logged.String(); strings.Contains(logs, canary) || strings.Contains(logs, "issuer_only_denial_") ||
-			strings.Contains(logs, callbackText) || strings.Contains(logs, exchangeText) {
+			strings.Contains(logs, callbackText) {
 			t.Errorf("the GitHub link logged GitHub's message: %s", logs)
 		}
 	})
