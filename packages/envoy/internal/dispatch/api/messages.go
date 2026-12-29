@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -47,6 +48,7 @@ type createMessageInput struct {
 	sendRequestKey *string
 	liveView       bool
 	returnPending  bool
+	searchIntake   bool
 	mentionPeople  *[]string
 	recordWith     func(b *store.WriteBatch, messageID string)
 }
@@ -103,6 +105,11 @@ func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 	input.mentionPeople = &people
 	message, advice, err := s.createStoredMessage(r.Context(), "", &issueKey, input, delivery, false, actor)
 	if err != nil {
+		var rejected *pgconn.PgError
+		if input.searchIntake && errors.As(err, &rejected) && rejected.ConstraintName == "search_intake_relay_ready" {
+			writeError(w, r, apicode.EnvoyUnavailable, "the search intake relay is not ready; retry the message")
+			return
+		}
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -515,6 +522,10 @@ func (s *server) createStoredMessage(
 				attempt, err = scanMessageDelivery(row)
 				return err
 			})
+			reason := model.IntentReasonDirect
+			if input.searchIntake {
+				reason = model.IntentReasonSearchIntake
+			}
 			queueLatestEventDeliveryIntent(b, deliveryIntentInsert{
 				postKind:      model.IntentPostMessage,
 				postID:        messageID,
@@ -522,7 +533,7 @@ func (s *server) createStoredMessage(
 				attempt:       1,
 				eventOwner:    messageEventOwnerKey(message, *message.Target),
 				addressee:     intentAddressee(*message.Target),
-				reason:        model.IntentReasonDirect,
+				reason:        reason,
 				delivery:      delivery,
 				connectedOnly: connectedOnly,
 				dedupeID:      model.MessageIdempotencyKey(messageID, delivery),
@@ -542,6 +553,18 @@ func (s *server) createStoredMessage(
 			IntentIDs: intentIDs,
 		}); err != nil {
 			return model.Message{}, nil, err
+		}
+	}
+	if input.searchIntake {
+		if err := lockNewIssueSettings(ctx, tx); err != nil {
+			return model.Message{}, nil, err
+		}
+		set, err := s.configuredNewIssue(ctx, tx)
+		if err != nil {
+			return model.Message{}, nil, err
+		}
+		if set.Session == "" || messageTarget(input.Target) != "session:"+set.Session {
+			return model.Message{}, nil, errorf(apicode.PreconditionFailed, searchIntakeChanged)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {

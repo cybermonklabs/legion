@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -15,6 +16,10 @@ type issuesDeps struct {
 	// carries no label; NewIssueSession empty is an issue made with no conversation started on it.
 	NewIssueLabel   string
 	NewIssueSession string
+	// ControllerHolders reads the sessions that hold a controller role now. The Search intake
+	// route hides such a session from the new-issue settings and refuses to send its automatic
+	// first message there. Nil reads no holder, and the route then sends nothing automatically.
+	ControllerHolders func(context.Context) (map[string]struct{}, error)
 	// IssueCreateScope requires person or issue-create before createIssueFrom writes anything
 	// (cmd/dispatch: DISPATCH_ISSUE_CREATE_SCOPE). False preserves existing create behavior.
 	IssueCreateScope bool
@@ -44,6 +49,8 @@ type IssuesDepsInput struct {
 	// than one an issue may carry, or a session id that is no session id, refuses startup.
 	NewIssueLabel   string
 	NewIssueSession string
+	// ControllerHolders reads the sessions that hold a controller role; see Deps.ControllerHolders.
+	ControllerHolders func(context.Context) (map[string]struct{}, error)
 	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE. See Deps.IssueCreateScope.
 	IssueCreateScope bool
 	// AllowOmittedArchitectSession is the compatibility phase of outside task takes.
@@ -69,6 +76,7 @@ func newIssuesDeps(input IssuesDepsInput) (issuesDeps, error) {
 	return issuesDeps{
 		NewIssueLabel:                newIssue.Label,
 		NewIssueSession:              newIssue.Session,
+		ControllerHolders:            input.ControllerHolders,
 		IssueCreateScope:             input.IssueCreateScope,
 		AllowOmittedArchitectSession: input.AllowOmittedArchitectSession,
 		OutageIssueProjects:          input.OutageIssueProjects,

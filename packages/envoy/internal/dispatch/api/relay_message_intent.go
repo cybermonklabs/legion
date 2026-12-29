@@ -209,14 +209,18 @@ func (m *messageRelay) answer(ctx context.Context, outcome sendOutcome) (relayAn
 					return m.validateFixFinding(ctx, ResolvedMention{SessionID: &renewed.resolved.attemptSessionID})
 				}
 			}
-			outcome, answer.cutoff = m.s.queueForUnknownSession(
-				ctx, m.message, m.pending, m.intent.DedupeID, contracts.ExpectsReplyOptional, outcome.failure, beforePublish)
-			if errors.Is(outcome.beforeSendErr, errStaleFixFinding) {
-				outcome = sendOutcome{failure: errStaleFixFinding.Error()}
-			} else if outcome.beforeSendErr != nil {
-				return relayAnswer{}, outcome.beforeSendErr
+			if failure := m.s.searchIntakeFailure(ctx, m.intent, m.pending.resolved.attemptSessionID); failure != "" {
+				outcome = sendOutcome{failure: failure}
+			} else {
+				outcome, answer.cutoff = m.s.queueForUnknownSession(
+					ctx, m.message, m.pending, m.intent.DedupeID, contracts.ExpectsReplyOptional, outcome.failure, beforePublish)
+				if errors.Is(outcome.beforeSendErr, errStaleFixFinding) {
+					outcome = sendOutcome{failure: errStaleFixFinding.Error()}
+				} else if outcome.beforeSendErr != nil {
+					return relayAnswer{}, outcome.beforeSendErr
+				}
+				answer.secondarySend = true
 			}
-			answer.secondarySend = true
 		}
 		answer.handOn = held
 	}
