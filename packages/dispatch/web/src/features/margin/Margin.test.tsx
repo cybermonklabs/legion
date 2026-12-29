@@ -3576,6 +3576,50 @@ for (const name of ["Send", "Ask"] as const) {
   });
 }
 
+for (const [key, press] of [
+  ["Ctrl+Enter", "{Control>}{Enter}{/Control}"],
+  ["Enter", "{Enter}"],
+] as const) {
+  test(`${key} on Allow multiple hands the focus on once the ask it sent lands`, async () => {
+    const user = userEvent.setup();
+    const restoreWidth = stubViewport(1280);
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const fake = fakeBridge((markId) => ({
+      markId: `${markId}-ask`,
+      placement: null,
+      quote: "selected",
+    }));
+    const asked = Promise.withResolvers<Ask>();
+    const createAsk = spyOn(api, "createAsk").mockReturnValue(asked.promise);
+    const view = renderMarginWithBridge(fake.bridge);
+    try {
+      await user.click(screen.getByRole("button", { name: "Compose first" }));
+      const form = within(await screen.findByRole("form", { name: "Comment composer" }));
+      await user.click(
+        within(form.getByRole("group", { name: "Kind" })).getByRole("button", { name: "Ask" })
+      );
+      await user.type(form.getByLabelText("Question"), "Why?");
+      const box = form.getByRole("checkbox", { name: "Allow multiple" });
+      act(() => box.focus());
+      await user.keyboard(press);
+      await waitFor(() => expect(createAsk).toHaveBeenCalledTimes(1));
+      expect(box).toHaveFocus();
+      await act(async () => asked.resolve(anchoredAsk));
+      expect(box).not.toBeInTheDocument();
+      await afterFrameAndTasks();
+      const comments = screen.getByRole("tab", { name: "Comments" });
+      expect(document.activeElement).toBe(comments);
+      expect(comments).toHaveAttribute("aria-selected", "true");
+    } finally {
+      asked.resolve(anchoredAsk);
+      view.unmount();
+      createAsk.mockRestore();
+      stopFocusFixup();
+      restoreWidth();
+    }
+  });
+}
+
 test.each(["reader request", "stored arrival"] as const)(
   "after the reader closes Details, a compose's %s keeps its own opening behavior",
   async (source) => {

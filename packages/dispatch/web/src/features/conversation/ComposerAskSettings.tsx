@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 
 import type { AskUrgency } from "../../api/types";
 import { Chip } from "../../components/Chip";
+import { heldField } from "../../components/held-press";
 import { ASK_URGENCIES_ASCENDING, URGENCY_LABELS } from "../../components/list/urgency-words";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
@@ -50,6 +51,7 @@ export function ComposerAskSettings({
           label="Allow multiple"
           onCheckedChange={onMultipleChange}
           onKeyDown={(event) => submitOnModifiedEnter(event)}
+          onKeyDownCapture={heldField(sending).onKeyDownCapture}
           weight="medium"
         />
       </div>
