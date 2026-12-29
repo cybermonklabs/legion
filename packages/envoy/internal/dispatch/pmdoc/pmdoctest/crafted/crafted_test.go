@@ -12,10 +12,10 @@ import (
 func TestNestedLinkUpdatePreservesWrittenAttributeJSON(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name        string
-		nested      any
-		wireLength  byte
-		wantJSON    string
+		name       string
+		nested     any
+		wireLength byte
+		wantJSON   string
 	}{
 		{"nil", nil, 44, `{"href":"https://example.com","nested":null}`},
 		{"text", "text", 46, `{"href":"https://example.com","nested":"text"}`},

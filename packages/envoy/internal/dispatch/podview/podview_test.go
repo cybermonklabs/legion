@@ -185,8 +185,8 @@ func TestBigQueryRejectsNonfiniteSpend(t *testing.T) {
 
 func TestBigQueryRequestKeepsItsWireForm(t *testing.T) {
 	for _, row := range []struct {
-		name string
-		ids []string
+		name   string
+		ids    []string
 		values string
 	}{
 		{"null input", nil, "[]"},
