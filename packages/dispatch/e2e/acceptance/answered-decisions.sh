@@ -12,6 +12,8 @@ Usage: DATABASE_URL=${LEGION_TEST_PG_DSN%/*}/infra_1150_answered_decisions?sslmo
        (run from packages/dispatch; DATABASE_URL names a database on this machine whose name
        begins infra_1150_, which this run drops and creates again. BASELINE_SHA is required and
        has no default; BASELINE_BINARY must be the server built from it and stamped with it.
+       The baseline must be older than e8ab7618 (6 December 2026): from that commit on no server
+       keeps `decisions` as a gated step, and the seed needs it kept.
        The Go test it runs creates a database of its own on the server DISPATCH_TEST_DATABASE_URL
        names, or else LEGION_TEST_PG_DSN, one of which is required)
 USAGE
@@ -1076,7 +1078,7 @@ while true; do
 done
 query step "read the newest event before the step's ticks" "select coalesce(max(id), 0) from events"
 readonly before_ticks="$answer"
-baseline_extra_env=(DISPATCH_TEST_HOOKS=1)
+baseline_extra_env=()
 baseline_boot head-unheld "$head_binary" "$baseline_database_url"
 head_pid="$baseline_boot_pid"
 server="$baseline_boot_url"
