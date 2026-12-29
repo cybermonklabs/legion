@@ -224,6 +224,35 @@ func TestMergeBotRecoveryAdmitsNoRunOutsideItsRef(t *testing.T) {
 	}
 }
 
+func TestMergeBotRecoveryAdmitsNoRunOnItsOwnNumberUnderTheBuildServicePrefix(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.g.noRuns = true
+	r.step(t)
+	own := r.first(t).Pushes[0].Ref
+	build, found := strings.CutPrefix(own, "automation/merge-bot/")
+	if !found {
+		t.Fatalf("the GitHub tester's first push is %q, not under automation/merge-bot/", own)
+	}
+	r.g.noRuns = false
+	r.g.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 100, Attempt: 1, Completed: true, Conclusion: "success"},
+		Branch: "automation/merge-bot-build/" + build}}
+	r.step(t)
+	if s := r.first(t); len(s.Pushes) != 1 || s.Pushes[0].Run != 0 || !s.Pushes[0].CompletedAt.IsZero() || len(s.Cancels) != 0 || s.Verdict != "" {
+		t.Fatalf("a run on %s was bound or completed the push to %s: %+v", r.g.runs[0].Branch, own, s)
+	}
+	r.g.runs[0].Branch = own
+	for range 3 {
+		if r.first(t).Verdict != "" {
+			break
+		}
+		r.step(t)
+	}
+	if got := r.first(t); got.Verdict != mergebot.StagingPassed || got.Pushes[0].Run != 100 {
+		t.Fatalf("own-ref control did not pass: %+v", got)
+	}
+}
+
 func TestMergeBotRecoveryAFailFastCancelOfUnrelatedFailureCountsThrice(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
