@@ -287,6 +287,12 @@ const (
 
 const graphPassReserve = 3
 
+// DeferredMigrationSharedPool is the smallest shared pool in which a process that builds its deferred
+// index migrations itself (MigrateDeferredIndexes) serves every caller while its meaning graphs build
+// with cpus CPUs: such a migration keeps two connections, its own and its lock watch's, until the graph
+// builds that it waits for end.
+func DeferredMigrationSharedPool(cpus int) int { return graphPassReserve + 2*2*cpus + 2 }
+
 func noGraphBuildWatch(context.Context) (*pgx.Conn, func(), error) {
 	return nil, nil, errors.New("the shared pool is too small for a lock watch beside each meaning graph build")
 }

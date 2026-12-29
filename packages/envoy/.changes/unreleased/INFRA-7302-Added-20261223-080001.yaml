@@ -13,7 +13,8 @@ body: |-
   decisions step, so the least `DISPATCH_POOL_SIZE_SHARED` is now 4, not 2, and `envoy-infra`'s
   `gcp:Dispatch` refuses a `poolSizes.shared` below it. A worker with `DISPATCH_MIGRATE_STEP=off`
   needs at least 9, and 4 more for each build CPU above one: an index migration that it builds in
-  the background keeps two connections until the graph builds that it waits for end. A search at a past time is answered for a time after a running graph
+  the background keeps two connections until the graph builds that it waits for end. With fewer it
+  logs a warning at its start. A search at a past time is answered for a time after a running graph
   build began. Every other concurrent index build keeps the migration
   runner's serial 1 GB rule, and `pgmigrate` refuses sized settings on a build that is not HNSW.
   Graph builds and the search index build keep out of each other: each graph build's connection
