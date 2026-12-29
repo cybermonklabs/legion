@@ -12,7 +12,11 @@ _PACKAGE = glob(
     ],
 )
 
-_BUILD_SOURCES = _PACKAGE + [
+_HOST_ABI_SOURCES = [
+    "//plugins/host-abi:srcs",
+]
+
+_BUILD_SOURCES = _PACKAGE + _HOST_ABI_SOURCES + [
     "//packages/contracts:daemon_api_fixtures",
     "//packages/envoy-client:dispatch_cli",
     "//packages/envoy-client:srcs",
@@ -438,7 +442,7 @@ filegroup(
 
 filegroup(
     name = "channel_server",
-    srcs = _PACKAGE + [
+    srcs = _PACKAGE + _HOST_ABI_SOURCES + [
         "//packages/envoy-client:srcs",
         "//packages/pi-shared:srcs",
     ],
@@ -479,6 +483,18 @@ filegroup(
         exclude = ["**/*.test.ts"],
     ) + ["package.json"],
     visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
+    name = "reads_claude_code_dispatch",
+    srcs = glob(
+        ["src/**"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "package.json",
+        "tsconfig.json",
+    ],
+    visibility = ["//packages/claude-code-dispatch:__pkg__"],
 )
 
 filegroup(

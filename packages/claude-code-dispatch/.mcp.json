@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "dispatch": {
+      "command": "bun",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/dist/dispatch-server.js"],
+      "env": {
+        "CLAUDE_PROJECT_DIR": "${CLAUDE_PROJECT_DIR}"
+      }
+    }
+  }
+}

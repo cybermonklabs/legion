@@ -58,6 +58,17 @@ import {
   inboundUnavailableNoticeText,
   UNREACHED_RETRY_TEXT,
 } from "@legion/envoy-client/inbound-outage"
+import {
+  type AcpContentBlock,
+  type ConversationState,
+  type ConversationWatcher,
+  createLauncherClient,
+  LAUNCHER_SOCKET_VARIABLE,
+  type LauncherClient,
+  type LauncherDeliveryOutcome,
+  type LauncherRefusal,
+  TurnDelivery,
+} from "@legion/envoy-client/launcher-client"
 import type { RelayOutage } from "@legion/envoy-client/listener-relay"
 import { lostAnswerNotice } from "@legion/envoy-client/lost-answer"
 import { machineID } from "@legion/envoy-client/machine"
@@ -113,6 +124,12 @@ import {
   type SubscribeResult,
   withoutCredentialOncePerSession,
 } from "@legion/envoy-client/transport"
+import {
+  HostAbiDeliveryError,
+  type HostAbiServer,
+  hostAbiPointerFilename,
+  startHostAbiServer,
+} from "@legion/host-abi"
 import { isUserTurnCandidate } from "@legion/pi-shared/accept-user-turn"
 import {
   handledAttemptKey,
@@ -122,6 +139,7 @@ import {
 } from "@legion/pi-shared/dispatch-user-turn"
 import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record"
 import { replayPendingTaskReports } from "@legion/pi-shared/legion-phase-ops"
+import { bypassesSubscriber, parseDisposition } from "@legion/pi-shared/person-turn-event"
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
@@ -164,6 +182,7 @@ import {
   claudeSessionId,
   configuredValue,
   findClaudeTranscript,
+  launcherSocketPathOf,
   pluginDataDirectory,
   transcriptSessionId,
 } from "./claude-session"
@@ -200,6 +219,7 @@ import {
   LEGION_TOOL_NAME,
   type LegionToolRuntime,
   legionToolDefinition,
+  MANAGED_EXCLUDED_OPS,
 } from "./legion-tool"
 import { type ModLink, startModLink } from "./mod-link"
 import { type MessageEnd, type ModSession, type ModStopSession, modSession } from "./mod-session"
@@ -999,7 +1019,13 @@ interface ChannelSessionOf<Event> {
   capabilitiesChanged(): void
   observe(event: Event): void
   messageOf(row: string): string | undefined
+  turnState(): UserTurnState | undefined
   shutdown(retainRegistration?: () => Promise<boolean>): Promise<void>
+  setLauncherDeliver?(
+    fn:
+      | ((frame: ConsumerFrame, claim: DeliveryClaim) => Promise<"done" | "nak" | "fallthrough">)
+      | undefined,
+  ): void
 }
 
 export type ChannelSession = ChannelSessionOf<ModEvent>
@@ -2577,6 +2603,18 @@ function installRelay(
     return handoff.closing
   }
 
+  let launcherFirstDeliver:
+    | ((frame: ConsumerFrame, claim: DeliveryClaim) => Promise<"done" | "nak" | "fallthrough">)
+    | undefined
+
+  const setLauncherDeliver = (
+    fn:
+      | ((frame: ConsumerFrame, claim: DeliveryClaim) => Promise<"done" | "nak" | "fallthrough">)
+      | undefined,
+  ): void => {
+    launcherFirstDeliver = fn
+  }
+
   const deliverRelayed = async (owner: Relay, frame: ConsumerFrame): Promise<void> => {
     if (!relayOpen(owner)) {
       frame.nak(closedRelayRefusal())
@@ -2593,6 +2631,23 @@ function installRelay(
       frame.done()
       return
     }
+
+    if (launcherFirstDeliver !== undefined) {
+      const result = await launcherFirstDeliver(frame, claim)
+      if (result === "done") {
+        claim.settle()
+        frame.done()
+        if (identityOf !== undefined) await ledger.recordDeliveredFor(owner.sessionID, identityOf)
+        owner.delivery.persist()
+        return
+      }
+      if (result === "nak") {
+        claim.release()
+        frame.nak("other")
+        return
+      }
+    }
+
     const handoff: RelayHandoff = {
       frame,
       claim,
@@ -3028,6 +3083,7 @@ function installRelay(
     releaseAtListener,
     inboundOutage,
     registrations,
+    setLauncherDeliver,
   }
 }
 
@@ -3755,6 +3811,9 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     messageOf(row) {
       return turnMessageOf({ vars, row })
     },
+    turnState() {
+      return vars.routing?.state
+    },
     async rememberRole(role) {
       await serialized(() => rememberHeldRole({ options, identity, vars, writeRoleRecord, role }))
     },
@@ -3809,6 +3868,13 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       )
       await vars.stateWriter?.idle()
       for (const idle of dispatchIdles({ routers, landing })) await idle
+    },
+    setLauncherDeliver(
+      fn:
+        | ((frame: ConsumerFrame, claim: DeliveryClaim) => Promise<"done" | "nak" | "fallthrough">)
+        | undefined,
+    ): void {
+      relayPart.setLauncherDeliver(fn)
     },
   }
 }
@@ -4072,8 +4138,11 @@ export async function runEnvoyChannelServer(): Promise<void> {
       DISPATCH_IN_PROCESS_DEADLINE_MS,
     )
   }
+  const launcherSocketPath = launcherSocketPathOf(process.env[LAUNCHER_SOCKET_VARIABLE])
+  const launcherConfigured = launcherSocketPath !== undefined
+
   const phaseHook =
-    pane === undefined || daemon === undefined
+    pane === undefined || daemon === undefined || launcherConfigured
       ? undefined
       : createPhaseHookEndpoint({
           stateFile: phaseStallFile(pane.configDir, identity.id),
@@ -4100,7 +4169,12 @@ export async function runEnvoyChannelServer(): Promise<void> {
         })
   const toolDefinitions = [
     ...channelToolDefinitions(),
-    ...(daemon === undefined ? [] : [legionToolDefinition(), phaseHookToolDefinition()]),
+    ...(daemon === undefined
+      ? []
+      : [
+          legionToolDefinition({ managed: launcherConfigured }),
+          ...(launcherConfigured ? [] : [phaseHookToolDefinition()]),
+        ]),
   ]
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: toolDefinitions }))
   server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
@@ -4108,6 +4182,15 @@ export async function runEnvoyChannelServer(): Promise<void> {
       return mcpResult(await phaseHook.handle(request.params.arguments))
     }
     if (daemon !== undefined && request.params.name === LEGION_TOOL_NAME) {
+      if (launcherConfigured) {
+        const args = request.params.arguments as Record<string, unknown> | undefined
+        const op = args?.["op"] as string | undefined
+        if (op !== undefined && (MANAGED_EXCLUDED_OPS as readonly string[]).includes(op)) {
+          throw new Error(
+            `${op} is not available when the launcher socket is configured: the launcher owns report delivery`,
+          )
+        }
+      }
       const legionRuntime: LegionToolRuntime = {
         daemon,
         claim: activeClaim,
@@ -4266,6 +4349,10 @@ export async function runEnvoyChannelServer(): Promise<void> {
   }
 
   let connection: ChannelConnection | undefined
+  let hostAbiServer: HostAbiServer | undefined
+  let launcherClient: LauncherClient | undefined
+  let conversationWatcher: ConversationWatcher | undefined
+  let unwatchHostAbiTurns: (() => void) | undefined
   try {
     const { inbound } = envoy
     if ("off" in inbound) {
@@ -4425,6 +4512,377 @@ export async function runEnvoyChannelServer(): Promise<void> {
       })
     }
     runtime = { identity, client, session, clientInstanceID }
+
+    if (session !== undefined && !stopping) {
+      const live = session
+
+      let hostAbiTurnState:
+        | {
+            readonly running: false
+            readonly lastEnded?: { readonly turn: string; readonly reason: string }
+          }
+        | { readonly running: true; readonly turn: string } = { running: false }
+
+      if (live.turnStop?.watchTurns !== undefined) {
+        unwatchHostAbiTurns = live.turnStop.watchTurns((state) => {
+          if (state === undefined) return
+          hostAbiTurnState = state
+        })
+      }
+
+      hostAbiServer = await startHostAbiServer({
+        hostPid: process.ppid,
+        pointerFile: join(stateDirectory, hostAbiPointerFilename(process.ppid)),
+      })
+      const gateGeneration = hostAbiServer.register({
+        session: identity.id,
+        major: 1,
+        capabilities: ["turn", "stop", "conversation"],
+      })
+
+      if (launcherSocketPath !== undefined) {
+        launcherClient = createLauncherClient({
+          socketPath: launcherSocketPath,
+          signal: booting.signal,
+          onError: (err) => serverStderr(`envoy-channel: launcher client error: ${err.message}\n`),
+          onDisconnected: () => serverStderr("envoy-channel: launcher socket disconnected\n"),
+        })
+        const launcher = launcherClient
+
+        const activeTurnDeliveries = new Map<
+          string,
+          { delivery: TurnDelivery; conversation: string; mode: string }
+        >()
+
+        const otherConvPending = new Map<
+          string,
+          {
+            messageId: string
+            blocks: readonly { type: "text"; text: string }[]
+            resolve: (v: "done" | "nak" | "fallthrough") => void
+            old: TurnDelivery
+          }
+        >()
+
+        let watcherConversation = identity.id
+
+        conversationWatcher = launcherClient.watchConversation((state: ConversationState) => {
+          if (state.state === "not-open") {
+            hostAbiTurnState = { running: false }
+            return
+          }
+          const newConv = state.conversation ?? watcherConversation
+          const convChanged = newConv !== watcherConversation
+          watcherConversation = newConv
+
+          if (state.turn !== undefined) {
+            hostAbiTurnState = { running: true, turn: state.turn }
+          } else {
+            hostAbiTurnState = {
+              running: false,
+              ...(state.ended !== undefined
+                ? { lastEnded: { turn: state.ended.turn, reason: state.ended.reason } }
+                : {}),
+            }
+            if (state.ended !== undefined) {
+              for (const entry of activeTurnDeliveries.values()) {
+                if (entry.conversation === newConv) entry.delivery.resume()
+              }
+            }
+          }
+
+          if (convChanged && otherConvPending.size > 0) {
+            for (const [key, pending] of otherConvPending) {
+              otherConvPending.delete(key)
+              pending.old.cancel()
+              activeTurnDeliveries.delete(key)
+              const d = new TurnDelivery({
+                socket: launcher.socket,
+                conversation: newConv,
+                messageId: pending.messageId,
+                blocks: pending.blocks,
+                onConfirmed: () => {
+                  activeTurnDeliveries.delete(key)
+                  otherConvPending.delete(key)
+                  pending.resolve("done")
+                },
+                onBusy: () => {},
+                onRefused: (code: LauncherRefusal) => {
+                  if (code === "stopped") return
+                  activeTurnDeliveries.delete(key)
+                  otherConvPending.delete(key)
+                  pending.resolve("nak")
+                },
+                onError: (err: Error) => {
+                  activeTurnDeliveries.delete(key)
+                  otherConvPending.delete(key)
+                  serverStderr(`envoy-channel: launcher delivery error (re-eval): ${err.message}\n`)
+                  pending.resolve("nak")
+                },
+                signal: booting.signal,
+              })
+              activeTurnDeliveries.set(key, { delivery: d, conversation: newConv, mode: "aside" })
+              void d.request()
+            }
+          }
+        })
+
+        live.setLauncherDeliver?.(async (frame, _claim) => {
+          const identityOf = deliveryIdentity(frame.data)
+          if (identityOf === undefined) return "fallthrough"
+
+          const rendered = renderInbound(frame.data, identity.id, frame.subject)
+          if (rendered.skip || rendered.delivery === undefined) return "fallthrough"
+
+          if (rendered.envelope?.source === undefined || rendered.dispatchActor === undefined) {
+            return "fallthrough"
+          }
+
+          const messageId = rendered.delivery.id
+
+          if (bypassesSubscriber(rendered.delivery)) {
+            return "fallthrough"
+          }
+
+          const firstHandling = frame.claimFirstHandling?.()
+          let acceptedBody: string | undefined
+          let acceptedMode: string | undefined
+          let acceptedConversation: string | undefined
+          try {
+            const decision = await hostAbiServer?.deliver(identity.id, messageId, {
+              type: "person-turn",
+              content: rendered.content,
+              session: identity.id,
+              generation: gateGeneration,
+              conversation: watcherConversation,
+              delivery: rendered.delivery,
+              envelopeSource: rendered.envelope?.source,
+              actor: rendered.dispatchActor,
+              storedAt: frame.storedAt,
+              ...(firstHandling !== undefined
+                ? { firstHandling: { key: firstHandling.key, token: firstHandling.token } }
+                : {}),
+            })
+            if (decision === undefined) {
+              serverStderr(
+                `envoy-channel: host-abi server not available for delivery of ${messageId}\n`,
+              )
+              return "nak"
+            }
+            const disp = parseDisposition(decision.result)
+            if (disp === undefined) {
+              serverStderr(
+                `envoy-channel: subscriber returned unparseable disposition for ${messageId}\n`,
+              )
+              return "nak"
+            }
+            if (disp.messageId !== messageId) {
+              serverStderr(`envoy-channel: disposition messageId mismatch for ${messageId}\n`)
+              return "nak"
+            }
+            if (disp.kind === "accepted") {
+              if (!decision.accepted) {
+                serverStderr(
+                  `envoy-channel: disposition is accepted but outer flag is false for ${messageId}\n`,
+                )
+                return "nak"
+              }
+              if (typeof disp.body !== "string" || disp.body === "") {
+                serverStderr(`envoy-channel: accepted disposition for ${messageId} has no body\n`)
+                return "nak"
+              }
+              if (disp.mode === undefined) {
+                serverStderr(`envoy-channel: accepted disposition for ${messageId} has no mode\n`)
+                return "nak"
+              }
+              if (disp.conversation === undefined) {
+                serverStderr(
+                  `envoy-channel: accepted disposition for ${messageId} has no conversation\n`,
+                )
+                return "nak"
+              }
+              acceptedBody = disp.body
+              acceptedMode = disp.mode
+              acceptedConversation = disp.conversation
+            } else if (disp.kind === "withdrawn") {
+              if (decision.accepted) {
+                serverStderr(
+                  `envoy-channel: disposition is withdrawn but outer flag is true for ${messageId}\n`,
+                )
+                return "nak"
+              }
+              return "done"
+            } else {
+              if (decision.accepted) {
+                serverStderr(
+                  `envoy-channel: disposition is refused but outer flag is true for ${messageId}\n`,
+                )
+                return "nak"
+              }
+              return "nak"
+            }
+          } catch (err) {
+            if (err instanceof HostAbiDeliveryError && err.code === "STANDALONE") {
+              acceptedBody = rendered.content
+              acceptedMode = rendered.delivery.mode
+              acceptedConversation = watcherConversation
+            } else {
+              return "nak"
+            }
+          }
+
+          const resolvedMode = acceptedMode ?? rendered.delivery.mode
+          const resolvedConversation = acceptedConversation ?? watcherConversation
+          const resolvedBody = acceptedBody ?? rendered.content
+
+          const { promise, resolve } = Promise.withResolvers<"done" | "nak" | "fallthrough">()
+          const replyKey = frame.reply ?? messageId
+          const acceptedBlocks: readonly { type: "text"; text: string }[] = [
+            { type: "text" as const, text: resolvedBody },
+          ]
+          const delivery = new TurnDelivery({
+            socket: launcher.socket,
+            conversation: resolvedConversation,
+            messageId,
+            blocks: acceptedBlocks,
+            onConfirmed: () => {
+              activeTurnDeliveries.delete(replyKey)
+              resolve("done")
+            },
+            onBusy: () => {},
+            onRefused: (code: LauncherRefusal) => {
+              if (code === "stopped") {
+                return
+              }
+              activeTurnDeliveries.delete(replyKey)
+              if (code === "closing") {
+                resolve("nak")
+                return
+              }
+              if (code === "other-conversation") {
+                otherConvPending.set(replyKey, {
+                  messageId,
+                  blocks: acceptedBlocks,
+                  resolve,
+                  old: delivery,
+                })
+                return
+              }
+              resolve("nak")
+            },
+            onError: (err: Error) => {
+              activeTurnDeliveries.delete(replyKey)
+              serverStderr(`envoy-channel: launcher delivery error: ${err.message}\n`)
+              resolve("nak")
+            },
+            signal: booting.signal,
+          })
+          activeTurnDeliveries.set(replyKey, {
+            delivery,
+            conversation: resolvedConversation,
+            mode: resolvedMode,
+          })
+          void delivery.request()
+          return promise
+        })
+      }
+
+      hostAbiServer.onMethod("turn", async (_session, params) => {
+        const p = params as
+          | {
+              conversation?: string
+              message?: string
+              blocks?: readonly { type: string; text?: string }[]
+              existing?: { turn?: string; row?: string }
+            }
+          | undefined
+        if (p?.message === undefined || p.blocks === undefined) {
+          return { state: "refused", code: "not-open" }
+        }
+
+        if (launcherClient !== undefined) {
+          const outcome: LauncherDeliveryOutcome = await launcherClient.deliver(
+            p.conversation ?? identity.id,
+            p.message,
+            p.blocks as readonly AcpContentBlock[],
+            p.existing,
+          )
+          if (outcome.outcome === "confirmed") {
+            return { state: "started", turn: outcome.turn, proof: outcome.proof }
+          }
+          if (outcome.outcome === "busy") {
+            return { state: "busy", turn: outcome.turn }
+          }
+          if (outcome.outcome === "stopped") {
+            return { state: "refused", code: "stopped" }
+          }
+          if (outcome.outcome === "refused") {
+            return { state: "refused", code: outcome.code }
+          }
+          if (outcome.outcome === "closing") {
+            return { state: "refused", code: "closing" }
+          }
+        }
+
+        if (hostAbiTurnState.running) {
+          return { state: "busy", turn: hostAbiTurnState.turn }
+        }
+        return { state: "refused", code: "not-open" }
+      })
+
+      hostAbiServer.onMethod("stop", async (_session, params) => {
+        const p = params as { conversation?: string; turn?: string } | undefined
+        if (p?.turn === undefined) {
+          return { state: "nothing" }
+        }
+
+        if (launcherClient !== undefined) {
+          const result = await launcherClient.stop(p.conversation ?? identity.id, p.turn)
+          return { state: result.state }
+        }
+
+        if (live.turnStop === undefined) {
+          return { state: "nothing" }
+        }
+        if (!hostAbiTurnState.running || hostAbiTurnState.turn !== p.turn) {
+          return { state: "nothing" }
+        }
+        const result = await live.turnStop.stopTurn(p.turn)
+        return { state: result.outcome === "stopped" ? "stopped" : "nothing" }
+      })
+
+      hostAbiServer.onMethod("conversation", async () => {
+        const result: Record<string, unknown> = {
+          state: "open",
+          conversation: identity.id,
+          cwd: directory,
+        }
+        if (hostAbiTurnState.running) {
+          result["turn"] = hostAbiTurnState.turn
+        } else if ("lastEnded" in hostAbiTurnState && hostAbiTurnState.lastEnded !== undefined) {
+          result["ended"] = hostAbiTurnState.lastEnded
+        }
+        return result
+      })
+
+      hostAbiServer.onMethod("turn-state", async (_session, params) => {
+        const p = params as { action?: string; key?: string } | undefined
+        const state = live.turnState()
+        if (state === undefined || typeof p?.key !== "string") {
+          return { error: "no state or missing key" }
+        }
+        if (p.action === "handled") {
+          return { handled: state.handled(p.key) }
+        }
+        if (p.action === "handle") {
+          await state.handle(p.key)
+          return { ok: true }
+        }
+        return { error: `unknown action: ${p.action}` }
+      })
+
+      hostAbiServer.onMethod("ping", async () => "pong")
+    }
     if (pane !== undefined && daemon !== undefined && !stopping) {
       claim = startLegionClaim({
         pane,
@@ -4440,6 +4898,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           reportFirstTurn = started
         },
         replayTaskReports: (sessionID, signal) => {
+          if (launcherConfigured) return
           if (sessionID === identity.id) {
             void replayPendingTaskReports({
               session: sessionID,
@@ -4463,5 +4922,9 @@ export async function runEnvoyChannelServer(): Promise<void> {
       await closeUnstartedConnection(connection)
     }
     await server.close().catch(() => undefined)
+    conversationWatcher?.stop()
+    launcherClient?.destroy()
+    unwatchHostAbiTurns?.()
+    await hostAbiServer?.stop().catch(() => undefined)
   }
 }

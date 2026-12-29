@@ -24,6 +24,7 @@ export function inboundOffChannelSession(options: {
     capabilitiesChanged: () => undefined,
     observe: () => undefined,
     messageOf: () => undefined,
+    turnState: () => undefined,
     async rememberRole(role) {
       if (stopping()) return
       await writePersistedRole(roleStateFile(stateDirectory, identity.id), {

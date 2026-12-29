@@ -376,7 +376,7 @@ test("Claude sends a bound review using the head in the report, not the review c
     session: "ses_reviewer",
     summary: "Reviewed.",
     body: report,
-    status: "applied",
+    status: "accepted",
   }
   const sent: Request[] = []
   const fetchReport = (async (input, init) => {
@@ -472,7 +472,13 @@ test("Claude completes a bound retro through Dispatch with its optional plan rat
   const input = {
     op: "handoff_complete",
     summary: receipt.summary,
-    task_report: { run, launch: 2, binding_id: binding, phase: "step", report_write_route: "reports" },
+    task_report: {
+      run,
+      launch: 2,
+      binding_id: binding,
+      phase: "step",
+      report_write_route: "reports",
+    },
   }
   const reason = "The plan matched the work."
   await expect(
@@ -486,7 +492,11 @@ test("Claude completes a bound retro through Dispatch with its optional plan rat
       method: "PUT",
       path: `/api/v2/issues/${claim.issue}/runs/${run}/reports`,
       body: {
-        launch: 2, binding_id: binding, summary: receipt.summary, rating: 5, rating_reason: reason,
+        launch: 2,
+        binding_id: binding,
+        summary: receipt.summary,
+        rating: 5,
+        rating_reason: reason,
       },
     },
     {

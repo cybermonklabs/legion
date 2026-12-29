@@ -7,6 +7,7 @@ import {
   legionToolDescription,
   PHASE_OP_SENTENCES,
   PHASE_OPS,
+  type PhaseOp,
   type PhaseOpRuntime,
   phaseOpParameters,
   pluginBuildOf,
@@ -19,7 +20,43 @@ const BUILD = pluginBuildOf(pkg, import.meta.dir)
 
 export const LEGION_TOOL_NAME = "legion"
 
-export function legionToolDefinition() {
+export const MANAGED_EXCLUDED_OPS: readonly PhaseOp[] = ["handoff_complete", "declare_wait"]
+
+const MANAGED_OPS = PHASE_OPS.filter(
+  (op): op is Exclude<PhaseOp, "handoff_complete" | "declare_wait"> =>
+    !MANAGED_EXCLUDED_OPS.includes(op),
+)
+
+const MANAGED_BACKWARD_MOVE_BOUNDARY =
+  "Return a required check that fails on the change alone with the bound task report that"
+
+function managedDescription(): string {
+  const full = PHASE_OP_SENTENCES.requestBackwardMove
+  const cut = full.indexOf(MANAGED_BACKWARD_MOVE_BOUNDARY)
+  const requestBackward = cut > 0 ? `${full.slice(0, cut).trimEnd()}\n\n` : full
+  return (
+    "Read your issue's record and report defects with `legion`. " +
+    "Dispatch report delivery and Dispatch declare-wait are managed by the launcher.\n\n" +
+    PHASE_OP_SENTENCES.readRecord +
+    requestBackward +
+    PHASE_OP_SENTENCES.reportDefect +
+    PHASE_OP_SENTENCES.readBuild
+  )
+}
+
+export function legionToolDefinition(options?: { readonly managed?: boolean }) {
+  if (options?.managed) {
+    return {
+      name: LEGION_TOOL_NAME,
+      description: managedDescription(),
+      inputSchema: z.toJSONSchema(
+        z.object({
+          op: z.enum(MANAGED_OPS as unknown as [string, ...string[]]),
+          ...phaseOpParameters(z),
+        }),
+      ),
+    }
+  }
   return {
     name: LEGION_TOOL_NAME,
     description: legionToolDescription({

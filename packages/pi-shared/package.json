@@ -169,6 +169,10 @@
       "types": "./src/update-answered.ts",
       "bun": "./src/update-answered.ts"
     },
+    "./person-turn-event": {
+      "types": "./src/person-turn-event.ts",
+      "bun": "./src/person-turn-event.ts"
+    },
     "./test/daemon-state": {
       "types": "./test/daemon-state.ts",
       "bun": "./test/daemon-state.ts"
