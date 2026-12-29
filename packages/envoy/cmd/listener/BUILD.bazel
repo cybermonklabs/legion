@@ -90,6 +90,9 @@ go_library(
         "apiauth.go",
         "body_limit.go",
         "brokerauth.go",
+        "census_record_hooks.go",
+        "census_record_hooks_control.go",
+        "census_records.go",
         "ci_copy_epoch.go",
         "ci_lane.go",
         "ci_repairs.go",
@@ -112,6 +115,7 @@ go_library(
         "edge_frames.go",
         "edge_nats.go",
         "edge_repositories.go",
+        "event_log_hooks_control.go",
         "expiry_access.go",
         "expiry_memory.go",
         "expiry_notice.go",
@@ -580,6 +584,11 @@ go_binary(
 
 _OBSERVATION_DEFS = {
     "observation": [("main.storeRequestWaitBuild", "150s")],
+    "census_records": [
+        ("main.censusProcessRecordIntervalBuild", "2s"),
+        ("main.stopHTTPGraceBuild", "3s"),
+        ("main.eventMarkIntervalBuild", "1s"),
+    ],
     "observation_fast_health": [
         ("main.storeRequestWaitBuild", "150s"),
         ("main.selfHealthIntervalBuild", "250ms"),
@@ -587,6 +596,21 @@ _OBSERVATION_DEFS = {
     "observation_role_keep": [
         ("main.storeRequestWaitBuild", "150s"),
         ("main.roleKeepWindowBuild", "20s"),
+    ],
+    "event_lines": [
+        ("main.storeRequestWaitBuild", "150s"),
+        ("main.roleKeepWindowBuild", "10s"),
+        ("main.eventMarkIntervalBuild", "2s"),
+    ] + _IDENTITY_ARMED_DEFS,
+    "held_exits": [
+        ("main.stopHTTPGraceBuild", "3s"),
+        ("main.censusProcessRecordIntervalBuild", "50ms"),
+        ("main.eventMarkIntervalBuild", "50ms"),
+    ],
+    "queue_gaps": [
+        ("main.eventQueueLengthBuild", "1"),
+        ("main.eventMarkIntervalBuild", "1h"),
+        ("main.censusProcessRecordIntervalBuild", "1h"),
     ],
     "observation_paced_moves": [
         ("main.storeRequestWaitBuild", "150s"),
@@ -600,6 +624,26 @@ _OBSERVATION_DEFS = {
         ("main.sessionPullExpiresBuild", "6s"),
     ],
 }
+
+# keep
+go_binary(
+    name = "listener_test_event_lines",
+    embed = [":listener_lib"],
+    gotags = ["envoy_observation_test"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = {key: value for key, value in _OBSERVATION_DEFS["event_lines"]},
+)
+
+# keep
+go_binary(
+    name = "listener_test_census_records",
+    embed = [":listener_lib"],
+    gotags = ["envoy_observation_test"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = {key: value for key, value in _OBSERVATION_DEFS["census_records"]},
+)
 
 # keep
 go_binary(
@@ -648,6 +692,24 @@ go_binary(
     x_defs = {key: value for key, value in _OBSERVATION_DEFS["observation_role_keep"]},
 )
 
+# keep
+go_binary(
+    name = "listener_test_held_exits",
+    embed = [":listener_lib"],
+    gotags = ["envoy_observation_test"],
+    race = "off",
+    x_defs = {key: value for key, value in _OBSERVATION_DEFS["held_exits"]},
+)
+
+# keep
+go_binary(
+    name = "listener_test_queue_gaps",
+    embed = [":listener_lib"],
+    gotags = ["envoy_observation_test"],
+    race = "off",
+    x_defs = {key: value for key, value in _OBSERVATION_DEFS["queue_gaps"]},
+)
+
 _LISTENER_BINARIES = [
     {
         "flags": [
@@ -681,8 +743,11 @@ _LISTENER_TEST_DATA = glob(
 ) + [
     ":listener_test_alone",
     ":listener_test_armed",
+    ":listener_test_census_records",
+    ":listener_test_event_lines",
     ":listener_test_fast_health_held_windows",
     ":listener_test_held_bounds",
+    ":listener_test_held_exits",
     ":listener_test_held_interest_scan",
     ":listener_test_held_request_wait",
     ":listener_test_held_windows",
@@ -693,6 +758,7 @@ _LISTENER_TEST_DATA = glob(
     ":listener_test_observation_role_keep",
     ":listener_test_plain",
     ":listener_test_prompt",
+    ":listener_test_queue_gaps",
     ":listener_test_short_budget",
     ":listener_test_short_grant",
     ":listener_test_silent_cut",
@@ -710,6 +776,7 @@ _LISTENER_TEST_DATA = glob(
     "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",
     "//packages/envoy/scripts:files_fixtures_github_recorded_any",
     "//packages/envoy:docs/architecture.md",
+    "//bazel/tools:duckdb",
 ]
 
 go_test(
@@ -741,6 +808,9 @@ go_test(
         "caller_loss_test.go",
         "caller_record_test.go",
         "callers_loss_recovery_test.go",
+        "census_records_live_helpers_test.go",
+        "census_records_live_test.go",
+        "census_records_test.go",
         "chunked_left_out_test.go",
         "ci_copy_epoch_test.go",
         "ci_copy_epoch_webhook_test.go",
@@ -784,6 +854,7 @@ go_test(
         "delivery_transcript_test.go",
         "delivery_unplaceable_test.go",
         "deployed_dispatch_compatibility_test.go",
+        "deregistration_lines_test.go",
         "dispatch_endpoints_mode_test.go",
         "dispatch_endpoints_resolve_test.go",
         "dispatch_endpoints_standby_test.go",
@@ -835,6 +906,10 @@ go_test(
         "edge_roles_test.go",
         "edge_server_written_test.go",
         "edge_withheld_log_test.go",
+        "event_lines_live_drive_test.go",
+        "event_lines_live_run_test.go",
+        "event_lines_live_test.go",
+        "event_queue_gaps_test.go",
         "event_store_route_test.go",
         "expiry_create_test.go",
         "expiry_facts_test.go",
@@ -907,6 +982,7 @@ go_test(
         "heartbeat_wiring_test.go",
         "heartbeat_writes_test.go",
         "held_answer_test.go",
+        "held_exits_test.go",
         "hidden_target_test.go",
         "host_stream_test.go",
         "hub_entrance_test.go",
@@ -1255,6 +1331,7 @@ go_test(
         "session_consumer_clean_stop_test.go",
         "session_consumer_deployed_subjects_test.go",
         "session_consumer_filter_fence_test.go",
+        "session_consumer_finished_delete_test.go",
         "session_consumer_private_row_test.go",
         "session_consumer_reap_test.go",
         "session_consumer_reap_wiring_test.go",
@@ -1262,6 +1339,7 @@ go_test(
         "session_consumer_sweep_test.go",
         "session_consumer_unanswered_registration_test.go",
         "session_delivery_drain_test.go",
+        "session_delivery_late_test.go",
         "session_delivery_test.go",
         "session_deregister_test.go",
         "session_filter_held_counter_test.go",
@@ -1369,7 +1447,10 @@ go_test(
     data = _LISTENER_TEST_DATA,  # keep
     deadline = 270,  # keep
     embed = [":listener_lib"],
-    env = {"ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES},  # keep
+    env = {
+        "DUCKDB": "$(rlocationpath //bazel/tools:duckdb)",
+        "ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES,
+    },  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
     shards = 21,  # keep
@@ -1432,6 +1513,7 @@ go_test(
         "//packages/envoy/internal/lastseqfault/asks",
         "//packages/envoy/internal/legionagents",
         "//packages/envoy/internal/legionclaim",
+        "//packages/envoy/internal/linequery",
         "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
