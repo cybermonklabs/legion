@@ -1070,8 +1070,8 @@ func TestConfiguredStagingActionsNames(t *testing.T) {
 func TestMergeBotViewKeepsNoTakeThatRestsOnCIStoppedAtItsLimit(t *testing.T) {
 	t.Parallel()
 	pr := ownCIPullRequest(ownCINumber, ownCIHead, ownCIHeadBranch, "main")
-	pr.FailedChecks = []string{mergebot.CICheck}
-	pr.CheckRuns = []mergewindow.CheckRun{{Name: mergebot.CICheck, Conclusion: "failure", Failed: true}}
+	pr.FailedChecks = []string{"ci"}
+	pr.CheckRuns = []mergewindow.CheckRun{{Name: "ci", Conclusion: "failure", Failed: true}}
 	snapshot := mergewindow.Snapshot{Repo: ownCIRepo, DefaultBranch: "main", RequiredChecks: []string{"private-names"},
 		PullRequests: []mergewindow.PullRequest{pr}, Bot: &mergewindow.BotFacts{Revisions: map[int]string{pr.Number: "revision-1"}}}
 	var mu sync.Mutex
@@ -1107,8 +1107,8 @@ func TestMergeBotViewKeepsNoTakeThatRestsOnCIStoppedAtItsLimit(t *testing.T) {
 	}
 
 	passed := pr
-	passed.FailedChecks, passed.PassedChecks = nil, append(slices.Clone(pr.PassedChecks), mergebot.CICheck)
-	passed.CheckRuns = []mergewindow.CheckRun{{Name: mergebot.CICheck, Conclusion: "success"}}
+	passed.FailedChecks, passed.PassedChecks = nil, append(slices.Clone(pr.PassedChecks), "ci")
+	passed.CheckRuns = []mergewindow.CheckRun{{Name: "ci", Conclusion: "success"}}
 	snapshot.PullRequests = []mergewindow.PullRequest{passed}
 	setFact(mergebot.OwnCI{State: mergebot.OwnCIPassed, Run: 1002})
 	if got := view.WouldTake(t.Context(), snapshot, passed); !got.Take || readCount() != 3 {
@@ -1125,8 +1125,8 @@ func TestMergeBotViewKeepsNoTakeThatRestsOnCIStoppedAtItsLimit(t *testing.T) {
 func TestMergeBotViewReadsARerunOfCIStoppedAtItsLimitAgain(t *testing.T) {
 	t.Parallel()
 	pr := ownCIPullRequest(ownCINumber, ownCIHead, ownCIHeadBranch, "main")
-	pr.FailedChecks = []string{mergebot.CICheck}
-	pr.CheckRuns = []mergewindow.CheckRun{{Name: mergebot.CICheck, Conclusion: "failure", Failed: true}}
+	pr.FailedChecks = []string{"ci"}
+	pr.CheckRuns = []mergewindow.CheckRun{{Name: "ci", Conclusion: "failure", Failed: true}}
 	snapshot := mergewindow.Snapshot{Repo: ownCIRepo, DefaultBranch: "main", RequiredChecks: []string{"private-names"},
 		PullRequests: []mergewindow.PullRequest{pr}, Bot: &mergewindow.BotFacts{Revisions: map[int]string{pr.Number: "revision-1"}}}
 	var mu sync.Mutex
