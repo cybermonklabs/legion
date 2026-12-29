@@ -1,0 +1,14 @@
+# nats-verify-hub-link-rule-dropped: a step may declare the link between the hubs, so a render of a hub in use opens it.
+# package: ./natslayout/verify/
+# must fail: TestNoDeclarationHoldsTheHubLink/its_account
+# must fail: TestNoDeclarationHoldsTheHubLink/a_mirror's_deliveries
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -59,7 +59,6 @@
+ 	readerReset,
+ 	closedListCaptured,
+ 	closedListCrossed,
+-	hubLink,
+ }
+ 
+ var (
