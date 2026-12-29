@@ -466,6 +466,7 @@ var checkKinds = map[string]checkClass{
 	"workflow_run_reports.workflow_run_reports_check":                                 rowInvariant,
 	"workflow_run_reports.workflow_run_reports_rating_pair":                           rowInvariant,
 	"workflow_run_reports.workflow_run_reports_state_check":                           words("report.Receipt.Status's enum", enumWords[report.Receipt]("Status"), false),
+	"workflow_step_fill.workflow_step_fill_singleton_check":                           singleton,
 	"write_suggestions.write_suggestions_check":                                       rowInvariant,
 	"write_suggestions.write_suggestions_check1":                                      rowInvariant,
 	"write_suggestions.write_suggestions_check2":                                      rowInvariant,
