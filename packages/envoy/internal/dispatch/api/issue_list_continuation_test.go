@@ -575,7 +575,7 @@ func pageItemRows(rep issueScanReport, planKind string) (own, children, blockers
 			lastEvent += scan.RowsRead
 		case scan.Node.Alias == "c" || strings.HasPrefix(scan.Node.Alias, "c_"):
 			children += scan.RowsRead
-		case scan.Node.Alias == "blocker" || strings.HasPrefix(scan.Node.Alias, "blocker_"):
+		case scan.CTE == "page_targets":
 			blockers += scan.RowsRead
 		default:
 			own += scan.RowsRead
@@ -2160,7 +2160,9 @@ func judgeKeyReads(second, last keyRowsRead, chunkBlocks float64) []string {
 // statement each later page sent (readKeyRows): the second page (place 250, chunk 1) and the last
 // page (place 2,500, chunk 10) each read one key row, and the last page's shared blocks are at most
 // the second page's plus the blocks of one chunk row (judgeKeyReads); a page at place 125 with
-// limit=250 reads two. Its negative control runs the same statements from chunk 0 to the chunk of
+// limit=250 reads two. Each of these pages gives its read by key exactly the keys of the issues
+// it answers: a later page answers every key it reads, or is refused with PAGE_TOKEN_EXPIRED.
+// Its negative control runs the same statements from chunk 0 to the chunk of
 // each page's own last place, a prefix read, which reads 2 rows on the second page and 11 on the
 // last page, and requires judgeKeyReads to fail it naming that growth.
 func TestALaterPageReadsAtMostTwoKeyRowsWhateverItsPlace(t *testing.T) {
@@ -2184,11 +2186,31 @@ func TestALaterPageReadsAtMostTwoKeyRowsWhateverItsPlace(t *testing.T) {
 	if chunks := len(readStoredContinuation(t, database, token.ID).chunks); token.Place != 250 || chunks != 11 {
 		t.Fatalf("the first page's token names place %d of a continuation of %d chunks, want 250 and 11", token.Place, chunks)
 	}
+	byKeyText := builtV2IssueListTexts(rig.served)["key_paged"]
 	keyStatement := func(t *testing.T, label, target string) speedStatement {
 		t.Helper()
 		answer := rig.get(t, reader, target)
 		if answer.resp.Code != http.StatusOK {
 			t.Fatalf("%s: status=%d body=%s", label, answer.resp.Code, answer.resp.Body.String())
+		}
+		var read []string
+		for _, statement := range answer.statements {
+			if statement.sent == byKeyText {
+				keysLimitOffset := statement.arguments[len(statement.arguments)-3:]
+				keys, ok := keysLimitOffset[0].([]string)
+				if !ok {
+					t.Fatalf("%s: its read by key takes a %T before its limit and offset, want the page's keys", label, keysLimitOffset[0])
+				}
+				read = append(read, keys...)
+			}
+		}
+		if answered := v2ItemKeys(decodeV2IssueListPage(t, answer.resp).Items); !slices.Equal(read, answered) {
+			same := 0
+			for same < min(len(read), len(answered)) && read[same] == answered[same] {
+				same++
+			}
+			t.Errorf("%s: its read by key takes %d keys, want exactly the %d of the issues it answers: at place %d it reads %q, and the page answers %q",
+				label, len(read), len(answered), same, read[same:min(same+1, len(read))], answered[same:min(same+1, len(answered))])
 		}
 		return sentKeyStatement(t, label, answer.statements)
 	}
