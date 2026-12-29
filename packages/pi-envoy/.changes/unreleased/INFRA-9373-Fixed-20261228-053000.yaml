@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A notice about Envoy's inbound that comes during a turn reaches the session as soon as it is idle
+  after that turn, where it waited for the next heartbeat.
+time: 2026-12-28T05:30:00Z
+custom:
+  Issue: INFRA-9373

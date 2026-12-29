@@ -156,8 +156,8 @@ func TestChooseNATSConnectionNamesTheUserTheDaemonConnectsAs(t *testing.T) {
 				t.Fatalf("chooseNATSConnection = %s, %v; want %s", name[nc.seed], err, name[tc.seed])
 			}
 			var out bytes.Buffer
-			nc.log(slog.New(slog.NewTextHandler(&out, nil)))
-			want := `level=INFO msg="legion daemon connects to NATS" ` + tc.line + "\n"
+			nc.log(slog.New(slog.NewTextHandler(&out, nil)), false)
+			want := `level=INFO msg="legion daemon connects to NATS" ` + tc.line + " scopedIntake=false\n"
 			if !strings.HasSuffix(out.String(), want) || strings.Count(out.String(), "\n") != 1 {
 				t.Errorf("log = %q, want one line ending %q", out.String(), want)
 			}
@@ -185,8 +185,8 @@ func TestChooseNATSConnectionNamesTheUserTheDaemonConnectsAs(t *testing.T) {
 					nc.credential.Source(), presented, account, file, tokenAccount)
 			}
 			var out bytes.Buffer
-			nc.log(slog.New(slog.NewTextHandler(&out, nil)))
-			want := `level=INFO msg="legion daemon connects to NATS" user=` + tokenAccount + " paneUser=false seed=service-token\n"
+			nc.log(slog.New(slog.NewTextHandler(&out, nil)), true)
+			want := `level=INFO msg="legion daemon connects to NATS" user=` + tokenAccount + " paneUser=false seed=service-token scopedIntake=true\n"
 			if !strings.HasSuffix(out.String(), want) || strings.Count(out.String(), "\n") != 1 {
 				t.Errorf("log = %q, want one line ending %q", out.String(), want)
 			}

@@ -64,12 +64,12 @@ in its agent's `BUN_OPTIONS` (`--preload=/opt/legion/pi-legion/preload/not-dumpa
 its own pid in `LEGION_NOT_DUMPABLE_PARENT`: Bun runs it in Oh My Pi's process before Oh My Pi's
 own code, it makes that process alone not dumpable (`prctl(PR_SET_DUMPABLE, 0)`), and every
 process that loads it drops its own `--preload` word from `BUN_OPTIONS`, keeping the others, and
-drops `LEGION_NOT_DUMPABLE_PARENT`, from `process.env` and the C environment alike. Its header
-says why; `test/not-dumpable-preload.test.ts` runs it, on the pinned Oh My Pi too.
+drops `LEGION_NOT_DUMPABLE_PARENT`, from `process.env` and the C environment alike.
+`ARCHITECTURE.md` says why; `test/not-dumpable-preload.test.ts` runs it, on the pinned Oh My Pi too.
 
-`scripts/pi-plugin-prepack.sh` at the repository root is both plugins' `prepack`: it builds the one
-entry, writes the notices (for pi-legion, also the licence of each package the tarball bundles
-whole, `scripts/bundled-dependencies.ts`), stages this package's partition of `skills/`, and takes
+`scripts/pi-plugin-prepack.sh` at the repository root is the Oh My Pi plugins' `prepack`: it builds
+the entry, writes the notices (for pi-legion, also the licence of each package the tarball bundles
+whole, `scripts/bundled-dependencies.ts`), stages this package's skills of `skills/`, and takes
 group and other write from every path the pack ships (each `files` entry, each bundled package,
 the manifest and the root's README and licence files), so the tarball's modes do not depend on
 the packer's umask. It refuses to pack

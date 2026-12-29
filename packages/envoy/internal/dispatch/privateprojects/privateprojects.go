@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/pace"
 )
 
 // Interval is the longest a Writer waits between two passes with no wake: a project made private
@@ -39,7 +40,8 @@ type Writer struct {
 	Logger   *slog.Logger
 	Interval time.Duration
 
-	state outcome
+	missingLine pace.Repeat
+	state       outcome
 }
 
 type outcome int
@@ -67,6 +69,8 @@ func (w *Writer) Run(ctx context.Context) {
 	})
 }
 
+// pass makes one Sync of the bucket, under passTimeout, and logs what changed: each key it put or
+// deleted, and its outcome (report).
 func (w *Writer) pass(ctx context.Context) {
 	passCtx, cancel := context.WithTimeout(ctx, passTimeout)
 	defer cancel()
@@ -81,8 +85,20 @@ func (w *Writer) pass(ctx context.Context) {
 	for _, key := range result.Deleted {
 		logger.Info("dispatch: removed a project that is not private from the private-projects bucket", "project", key)
 	}
+	w.report(logger, err)
+}
+
+// report logs a pass's outcome where it differs from the last pass's, and that the bucket is missing
+// again at least each pace.MissingStoreLine while it is.
+func (w *Writer) report(logger *slog.Logger, err error) {
 	state := outcomeOf(err)
-	if state != w.state {
+	repeat := false
+	if state == missing {
+		repeat = w.missingLine.Due(time.Now(), cmp.Or(w.Interval, Interval))
+	} else {
+		w.missingLine.End()
+	}
+	if state != w.state || repeat {
 		w.state = state
 		switch state {
 		case synced:

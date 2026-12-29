@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -13,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
-
-const storedBeforeTheRelease = `update refs_one_source_seed_cursor set after_id = null, done_at = null`
 
 func oneSourceOwedRows(t *testing.T, database *store.Store) map[string]time.Time {
 	t.Helper()

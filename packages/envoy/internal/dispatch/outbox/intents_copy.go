@@ -100,6 +100,20 @@ func intentCopyTargets(sessionID string, targets []string) []string {
 	return named
 }
 
+// copyWaitsForIntentAttempt is whether a copy bound for sessionID waits for the pending attempt
+// read (D4). An attempt that names sessionID, or whose target is session:<sessionID>, is the
+// mention on its way to it, and the copy waits for its outcome.
+//
+// An attempt of a role target that names no session yet is on its way to that role's holder
+// alone, which the batch resolves here (resolveRole, the claim store the outbox reads, not the
+// listener the relay resolves through): only the holder's copy waits for it. Were every session's
+// copy to wait, each comment that mentions a role would cost one extra batch, and a relay whose
+// role lookup keeps failing would hold every session's copy - and the owner's later events to
+// those sessions - for as long as the intent retries (model.IntentMaxRetryAge, a day).
+//
+// A role whose holder cannot be read may be held by sessionID, so the copy waits, until the
+// attempt reads abandoned (model.MentionAbandonedSQL): no send is coming for the attempt while it
+// reads so, and the copy goes out rather than waiting on a holder nothing can name.
 func copyWaitsForIntentAttempt(
 	ctx context.Context, deps Deps, read intentCopyAttempt, sessionID string,
 ) bool {
@@ -150,6 +164,18 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 	return unsent, nil
 }
 
+// decideKeptIntentCopy decides the copy of a comment that a role route keeps for role, which no
+// session holds now, on behalf of an event whose comment has delivery intents. It reads the
+// attempts of targets, the event's own intents' targets, once the intents ahead of the copy on its
+// chain have settled:
+//   - an attempt of a mention of role itself that is taken (sent, or queued as the listener's own
+//     keep for that role) delivered the comment to the role's next holder already, so the copy is
+//     skipped;
+//   - otherwise the keep goes out carrying, for each session a mention of the comment named, the
+//     key of that session's settled mention (contracts.Envelope.MentionDedupeKeys,
+//     roleForward.keep): a delivered mention beats a failed one, and of two of one kind the lowest
+//     target wins (settledMention.beats). The session that claims the role next drops the copy when
+//     its host already holds that mention.
 func decideKeptIntentCopy(
 	ctx context.Context, deps Deps, commentID, role string, targets []string,
 ) (skip bool, settledKeys map[string]string, err error) {
@@ -196,4 +222,21 @@ func decideKeptIntentCopy(
 			*read.sessionID, model.CommentMentionIdempotencyKey(commentID, read.target, read.mode))
 	}
 	return false, settledKeys, nil
+}
+
+type settledMention struct {
+	target    string
+	delivered bool
+}
+
+// beats reports whether this mention names the session's settled key in place of current. A
+// mention that delivered wins over one that only failed: its key is the one that session's host
+// claimed when the send landed, while the key of a mention that never landed is one no host has
+// claimed. Of two mentions of one kind the lowest target wins, so one reading of a comment names
+// one key per session.
+func (m settledMention) beats(current settledMention) bool {
+	if m.delivered != current.delivered {
+		return m.delivered
+	}
+	return m.target < current.target
 }

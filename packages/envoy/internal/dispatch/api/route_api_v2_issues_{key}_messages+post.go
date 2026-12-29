@@ -4,7 +4,7 @@ import (
 	"net/http"
 )
 
-var _ = declareRow(func(s *server) routeRow {
+var routePostIssuesKeyMessages = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/messages", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
@@ -24,6 +24,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{Status: http.StatusCreated, Response: issueMessageResponse{}, Advice: writeAdvice{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		Replay:   replayRecovered(s, s.replayIssueMessage),
-		Refusals: messageWriteRefusals(issueMissingRefusal),
+		Refusals: messageWriteRefusals(issueMissingRefusal, recoveryUnreadableRefusal),
 	}
 })

@@ -17,18 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation reads the older release's
-// up-migration identities from testdata/older_migrations.txt and body digests from
-// testdata/older_migration_bodies.txt. It keeps a migration in the initial fixture only when
-// olderFixtureKeeps accepts both its historical identity and body digest. It applies every other
-// embedded migration in version order over that fixture, keeping SQL rewrites under the same
-// lock checks as new versions. It reads from pg_locks every lock each migration's connection
-// holds on a table or view that
-// existed before this change's migrations ran, and it logs every lock above ACCESS SHARE. No
-// migration of this change takes ACCESS EXCLUSIVE on a relation of the held list, the 28 tables
-// that long reads hold. The held list is this test's own rule. Each of this change's migrations
-// has an exact list of locks above ACCESS SHARE; a later migration added to migrations/ enters the
-// selected set without an edit to this test and is held to the held-list check.
 func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -62,16 +50,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Fatalf("testdata/older_migration_bodies.txt names %d files that testdata/older_migrations.txt does not", extra)
 	}
 
-	// The comment of 20261125125702_after_merge_states.up.sql was corrected after the fixture's
-	// commit: it printed the drops and the delete of its down file as separate statements to copy.
-	// A database of the older release recorded the identity the fixture lists and applied that text,
-	// and the runner accepts that row against the corrected file, through the file's replaces line
-	// (pgmigrate.Reconcile), so it applies the file nowhere. The test prepares
-	// the file with the rest rather than selecting it: selected, it would be missing from the
-	// preparation when 20261203074731_deploy_fan_out, which the fixture lists unchanged, alters its
-	// deploys. olderFixtureKeeps keeps it as it keeps every file whose replaces lines accept the
-	// listed identity and whose body is the listed one; a text of the file whose body changed would
-	// be selected, as every changed file is, so the test stops here instead.
 	afterMergeStatesListed := pgmigrate.Identity{Name: "20261125125702_after_merge_states.up.sql", Checksum: "a8befc85b8bc53b6679e2d6f7829ca99018c6492df49baeaeaf04facbd61bd1c"}
 	if older[afterMergeStatesListed.Name] != afterMergeStatesListed.Checksum {
 		t.Fatalf("testdata/older_migrations.txt does not list %s", afterMergeStatesListed)
@@ -536,17 +514,12 @@ func migrationBodyChecksum(text string) string {
 	return pgmigrate.Checksum([]byte(directives.String()))
 }
 
-// TestMigrationLockFixtureKeepsSQLChangesPending checks the same predicate the lock test uses,
-// loading edited migration files without a database.
 func TestMigrationLockFixtureKeepsSQLChangesPending(t *testing.T) {
 	t.Parallel()
 	rows := []struct {
 		name string
-		// old is the older release's file of the version, "" where it held none.
-		old string
-		// now is this change's file, given the replaces line that declares old's identity.
-		now func(accepting string) string
-		// kept says the fixture keeps the file; the lock test applies it as pending otherwise.
+		old  string
+		now  func(accepting string) string
 		kept bool
 	}{
 		{

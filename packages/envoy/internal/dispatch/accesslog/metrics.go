@@ -16,6 +16,58 @@ import (
 // method, route and status class.
 const RequestDurationMetric = "envoy_dispatch_http_request_duration_seconds"
 
+// PrioritiesRequestDurationMetric records request duration by priorities form.
+const PrioritiesRequestDurationMetric = "envoy_dispatch_priorities_request_duration_seconds"
+
+type prioritiesAPI uint8
+
+const (
+	// PrioritiesV1 is the v1 priorities read.
+	PrioritiesV1 prioritiesAPI = iota + 1
+	// PrioritiesV2 is the v2 priorities read.
+	PrioritiesV2
+)
+
+// PrioritiesForm is the answer form the priorities handler chose.
+type PrioritiesForm bool
+
+const (
+	// PrioritiesFull is the full priorities answer.
+	PrioritiesFull PrioritiesForm = false
+	// PrioritiesSummary is the summary priorities answer.
+	PrioritiesSummary PrioritiesForm = true
+)
+
+// Label is the API version's metric label, or empty for an unnoted read.
+func (a prioritiesAPI) Label() string {
+	switch a {
+	case PrioritiesV1:
+		return "v1"
+	case PrioritiesV2:
+		return "v2"
+	default:
+		return ""
+	}
+}
+
+// Label is the answer form's metric label.
+func (f PrioritiesForm) Label() string {
+	if f == PrioritiesSummary {
+		return "summary"
+	}
+	return "full"
+}
+
+type prioritiesLabels struct {
+	api  prioritiesAPI
+	form PrioritiesForm
+}
+
+type prioritiesSeriesKey struct {
+	prioritiesLabels
+	code string
+}
+
 // OtherMethod is the method label of a request whose method no mount of the router takes, so a
 // caller that sends made-up methods cannot grow the series without bound.
 const OtherMethod = "other"
@@ -39,10 +91,12 @@ const OtherMethod = "other"
 // snapshot of every series made so far. The first request of a method, route and status class
 // makes its series under mu and stores a new snapshot that holds it.
 type Observer struct {
-	histogram *metrics.Histogram
-	methods   atomic.Pointer[map[string]bool]
-	series    atomic.Pointer[map[seriesKey]*metrics.HistogramSeries]
-	mu        sync.Mutex
+	histogram           *metrics.Histogram
+	prioritiesHistogram *metrics.Histogram
+	priorities          atomic.Pointer[map[prioritiesSeriesKey]*metrics.HistogramSeries]
+	methods             atomic.Pointer[map[string]bool]
+	series              atomic.Pointer[map[seriesKey]*metrics.HistogramSeries]
+	mu                  sync.Mutex
 }
 
 type seriesKey struct{ method, route, code string }
@@ -55,6 +109,10 @@ func NewObserver(registry *metrics.Registry, methods []string) *Observer {
 			"The server's time for each answered request, from the route taking it to the end of its last write, or to its first byte for a response that streams (an upgrade's 101, an event stream, an attachment), by method, route pattern and status class.",
 			metrics.LimitBuckets),
 	}
+	observer.prioritiesHistogram = registry.NewHistogram(PrioritiesRequestDurationMetric,
+		"The server's time for each priorities read whose form the handler chose, from the route taking it to the end of its last write, by API version, read form and status class.",
+		metrics.LimitBuckets)
+	observer.priorities.Store(&map[prioritiesSeriesKey]*metrics.HistogramSeries{})
 	observer.Mount(methods)
 	observer.series.Store(&map[seriesKey]*metrics.HistogramSeries{})
 	return observer
@@ -99,6 +157,33 @@ func (o *Observer) observe(method, route string, status int, took time.Duration)
 		series = o.made(key)
 	}
 	series.Observe(took.Seconds())
+}
+
+func (o *Observer) observePriorities(status int, took time.Duration, labels prioritiesLabels) {
+	if labels.api == 0 {
+		return
+	}
+	key := prioritiesSeriesKey{labels, statusClass(status)}
+	series := (*o.priorities.Load())[key]
+	if series == nil {
+		series = o.madePriorities(key)
+	}
+	series.Observe(took.Seconds())
+}
+
+func (o *Observer) madePriorities(key prioritiesSeriesKey) *metrics.HistogramSeries {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	current := *o.priorities.Load()
+	if series := current[key]; series != nil {
+		return series
+	}
+	series := o.prioritiesHistogram.Series([2]string{"api", key.api.Label()}, [2]string{"form", key.form.Label()}, [2]string{"code", key.code})
+	next := make(map[prioritiesSeriesKey]*metrics.HistogramSeries, len(current)+1)
+	maps.Copy(next, current)
+	next[key] = series
+	o.priorities.Store(&next)
+	return series
 }
 
 func (o *Observer) made(key seriesKey) *metrics.HistogramSeries {

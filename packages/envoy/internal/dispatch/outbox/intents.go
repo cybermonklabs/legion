@@ -60,7 +60,7 @@ func intentKey(intent model.DeliveryIntent, roleHolder string) string {
 const intentSelectColumns = `id::text, post_kind, post_id::text, target, attempt, event_id,
 	coalesce(event_owner, ''), coalesce(event_seq, 0), addressee, reason, delivery, connected_only,
 	dedupe_id, state, attempt_count, next_attempt_at, claimed_at, first_tried_at, last_error,
-	created_at, settled_at`
+	created_at, settled_at, (select e.created_at from events e where e.id = d.event_id) as event_created_at`
 
 func scanIntent(row pgx.Row, extra ...any) (model.DeliveryIntent, error) {
 	var intent model.DeliveryIntent
@@ -69,7 +69,7 @@ func scanIntent(row pgx.Row, extra ...any) (model.DeliveryIntent, error) {
 		&intent.EventOwner, &intent.EventSeq, &intent.Addressee, &intent.Reason, &intent.Delivery,
 		&intent.ConnectedOnly, &intent.DedupeID, &intent.State, &intent.AttemptCount,
 		&intent.NextAttemptAt, &intent.ClaimedAt, &intent.FirstTriedAt, &intent.LastError,
-		&intent.CreatedAt, &intent.SettledAt,
+		&intent.CreatedAt, &intent.SettledAt, &intent.EventCreatedAt,
 	}
 	return intent, row.Scan(append(into, extra...)...)
 }
@@ -115,6 +115,11 @@ func intentPastBoundOf(row string) string {
 		strconv.FormatInt(int64(model.IntentMaxRetryAge/time.Second), 10) + ` seconds')`
 }
 
+// loadEventIntents reads the intents of the batch's events, their bound on the database's clock,
+// and whether a newer pending intent shares the same (post_kind, post_id, target, dedupe_id).
+// An event's intents map is populated for every event_id that has at least one delivery_intents
+// row (pending or settled), so an event with none is one of a build that wrote no intents, or one
+// that names nobody.
 func loadEventIntents(ctx context.Context, db store.Queryer, eventIDs []int64, found *lookups) error {
 	if len(eventIDs) == 0 {
 		return nil

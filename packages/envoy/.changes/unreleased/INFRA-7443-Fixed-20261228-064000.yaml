@@ -1,0 +1,5 @@
+kind: Fixed
+body: The priority list tests of `api_alone_test` no longer run out of their target's 300 seconds. The streamed issue list's tests, which shared that limit and first made a corpus of 75,580 issues, run in `api_issue_list_stream_test` and read 30,000 issues, about production's size. `DISPATCH_ISSUE_LIST_LARGE_SCALE` names the size, and the load-test Job still reads 75,580. The seed of such a corpus writes each session's title once, not once for every event, which took 28 of its 97 seconds. `api_xid_window_test`, which ends in seconds, has a limit of 60 seconds in place of 300.
+time: 2026-12-28T06:40:00Z
+custom:
+    Issue: INFRA-7443

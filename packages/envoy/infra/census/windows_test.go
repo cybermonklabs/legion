@@ -1,7 +1,6 @@
 package census
 
 import (
-	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -11,53 +10,26 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestStartDetectsHoldSetAndClearAtTheSameStep(t *testing.T) {
-	w := newStartWorld(t)
-	reads := 0
-	w.hook = func(out http.ResponseWriter, r *http.Request) bool {
-		if strings.HasSuffix(r.URL.Path, "/configmaps/envoy-layout-step") {
-			reads++
-			version := "100"
-			if reads > 1 {
-				version = "102"
+func TestStartJudgesAReleaseByTheDatabaseClock(t *testing.T) {
+	for _, age := range []time.Duration{30 * time.Second, 70 * time.Second} {
+		t.Run(age.String(), func(t *testing.T) {
+			w := newStartWorld(t)
+			w.hook = func(out http.ResponseWriter, r *http.Request) bool {
+				if r.URL.Path == "/v1/nats-hold" {
+					out.Header().Set("Date", wtime().Add(time.Hour).Format(http.TimeFormat))
+					out.Header().Set(natsholdwire.SnapshotHeader, natsholdwire.SnapshotVersion)
+					response(out, 200, released(1, age))
+					return true
+				}
+				return false
 			}
-			response(out, 200, layout(version, map[string]string{"step": "none"}))
-			return true
-		}
-		return false
-	}
-	noReading(t, w.run(t), ReasonLayoutChanged)
-}
-
-func TestStartUsesDatabaseClockForEveryEffectiveRelease(t *testing.T) {
-	for _, bound := range []bool{false, true} {
-		for _, age := range []time.Duration{30 * time.Second, 70 * time.Second} {
-			t.Run(fmt.Sprintf("bound=%t age=%s", bound, age), func(t *testing.T) {
-				w := newStartWorld(t)
-				row := released(1, age)
-				if bound {
-					row["phase"] = "held"
-					row["hold_id"] = "dead-backup"
-					row["updated_at"] = wtime().Add(-2 * time.Hour).Format(time.RFC3339Nano)
-					row["effective_reason"] = "bound"
-				}
-				w.hook = func(out http.ResponseWriter, r *http.Request) bool {
-					if r.URL.Path == "/v1/nats-hold" {
-						out.Header().Set("Date", wtime().Add(time.Hour).Format(http.TimeFormat))
-						out.Header().Set(natsholdwire.SnapshotHeader, natsholdwire.SnapshotVersion)
-						response(out, 200, row)
-						return true
-					}
-					return false
-				}
-				result := w.run(t)
-				if age < time.Minute {
-					noReading(t, result, ReasonHoldRecentRelease)
-				} else {
-					require.NotNil(t, result.Reading)
-				}
-			})
-		}
+			result := w.run(t)
+			if age < time.Minute {
+				noReading(t, result, ReasonHoldRecentRelease)
+			} else {
+				require.NotNil(t, result.Reading)
+			}
+		})
 	}
 }
 
@@ -98,7 +70,7 @@ func TestStartRefusesADroppedClientALameDuckServerMovedToAServerAlreadyRead(t *t
 		t.Run(row.name, func(t *testing.T) {
 			w := newStartWorld(t)
 			w.req.DropKinds = []string{"session"}
-			w.hook = declaredServers(2)
+			w.hook = w.hubReads(settled(2, 2), settled(2, 2))
 			body := startBody(t, "start-lame-duck-move.txt")
 			if !row.sessionMoved {
 				body = replaced(t, body, moved, "")

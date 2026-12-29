@@ -47,7 +47,6 @@ type Result struct {
 	RoleLeaseKeys []string
 }
 
-// passed is the first line of a pass as the command prints it.
 const passed = "Prerequisites passed. Effective flow-control protection is not verified. Post-apply proof is required before dependent operations or hold release."
 
 // String is the pass as the command prints it: passed, then a line naming the role-lease keys every
@@ -265,8 +264,6 @@ func StepRead(ctx context.Context, src Source, rel Release, in Inputs) (Result, 
 	return Result{Authority: PrerequisitesOnly}, nil
 }
 
-// readHub is the hub's StatefulSet. A stack with none has no clustered hub: a VM hub runs no layout
-// step and no barrier capture.
 func readHub(ctx context.Context, src Source, in Inputs) (StatefulSet, error) {
 	sts, err := src.StatefulSet(ctx, in.Namespace, in.HubStatefulSet)
 	if errors.Is(err, ErrNotFound) {
@@ -281,7 +278,6 @@ func readHub(ctx context.Context, src Source, in Inputs) (StatefulSet, error) {
 	return sts, nil
 }
 
-// readAuthConf is the auth.conf the hub's ConfigMap holds.
 func readAuthConf(ctx context.Context, src Source, in Inputs) ([]byte, error) {
 	authConf, err := src.AuthConf(ctx, in.Namespace, in.HubConfigMap)
 	if err != nil {
@@ -291,15 +287,11 @@ func readAuthConf(ctx context.Context, src Source, in Inputs) ([]byte, error) {
 	return authConf, nil
 }
 
-// invalidAuthConf refuses the hub's auth.conf, which err says cannot be read as an auth.conf.
 func invalidAuthConf(in Inputs, err error) error {
 	return &Refusal{Rule: RuleAuthConfInvalid, Object: in.HubConfigMap, Err: err,
 		message: fmt.Sprintf("the hub's auth.conf: %v", err)}
 }
 
-// condition1 refuses each user of what, the auth.conf in object, that admits one of the four
-// subjects every static user must be refused (core.AdmittedRequiredDenySubjects), naming the user
-// and each subject it admits.
 func condition1(what, object string, users []core.ConfUser) error {
 	if admitting := admittingUsers(users, core.AdmittedRequiredDenySubjects); len(admitting) > 0 {
 		return &Refusal{Rule: RuleUserAdmitsRequiredDeny, Object: object, Users: admitting,
@@ -309,8 +301,6 @@ func condition1(what, object string, users []core.ConfUser) error {
 	return nil
 }
 
-// roleLeaseCondition refuses each user of what, the auth.conf in object, that admits one of keys,
-// the role-lease keys, by condition 1's rule, naming the user and each key it admits.
 func roleLeaseCondition(what, object string, keys []string, users []core.ConfUser) error {
 	admitted := func(publish *core.Rules) []string { return core.AdmittedSubjects(publish, keys) }
 	if admitting := admittingUsers(users, admitted); len(admitting) > 0 {
@@ -321,8 +311,6 @@ func roleLeaseCondition(what, object string, keys []string, users []core.ConfUse
 	return nil
 }
 
-// admittingUsers is each of users whose publish rules admit a subject, by admitted, with the
-// subjects it admits.
 func admittingUsers(users []core.ConfUser, admitted func(*core.Rules) []string) []AdmittingUser {
 	var admitting []AdmittingUser
 	for _, u := range users {
@@ -333,8 +321,6 @@ func admittingUsers(users []core.ConfUser, admitted func(*core.Rules) []string) 
 	return admitting
 }
 
-// hasCallout is whether authConf's authorization block holds a callout block, as nats-server
-// reads it: under either of its names, auth_callout or auth_hook, its keys in any case.
 func hasCallout(authConf []byte) (bool, error) {
 	parsed, err := conf.Parse(string(authConf))
 	if err != nil {
@@ -353,18 +339,10 @@ func confKey(fields map[string]any, key string) any {
 	return nil
 }
 
-// restartRemedy is RemedyRestartHubPods as a refusal's message names it: the restart that makes
-// every hub pod again from the update revision's template, after the auth service's rollout. The
-// read never runs it.
 func restartRemedy(statefulSet string) string {
 	return fmt.Sprintf("a rollout restart of the hub's pods (kubectl rollout restart statefulset/%s), once the auth service's rollout has ended, satisfies it", statefulSet)
 }
 
-// condition3 holds the hub's pods to the deny digest of the render its ConfigMap holds: the
-// StatefulSet's status is current, its update revision's template carries authConf's deny digest,
-// every pod of its declared replicas is running, on that revision, and, with a callout, started
-// after the auth service's rollout ended. A pod of the update revision was made from that
-// template, so it started after a render with that digest applied.
 func condition3(ctx context.Context, src Source, in Inputs, sts StatefulSet, authConf []byte, callout bool, rolloutEnded time.Time) error {
 	if sts.ObservedGeneration != sts.Generation {
 		return &Refusal{Rule: RuleStatefulSetNotCurrent, Object: in.HubStatefulSet,
@@ -422,8 +400,6 @@ func condition3(ctx context.Context, src Source, in Inputs, sts StatefulSet, aut
 	return nil
 }
 
-// revisionLabel is the label the StatefulSet's controller gives each pod: the revision it was made
-// from.
 const revisionLabel = "controller-revision-hash"
 
 func formatTime(t time.Time) string {
@@ -433,9 +409,6 @@ func formatTime(t time.Time) string {
 	return t.UTC().Format(time.RFC3339)
 }
 
-// checkExpectedRender holds the auth.conf at path, the one the step's apply writes, to condition
-// 1. It refuses no path, a file it cannot read, text nats-server's parser refuses, and text that is
-// not a step's render: no authorization block holding a callout block, or no user.
 func checkExpectedRender(path string) error {
 	if path == "" {
 		return &Refusal{Rule: RuleNoExpectedRender,
@@ -464,18 +437,12 @@ func checkExpectedRender(path string) error {
 	return condition1("the expected render "+path, path, users)
 }
 
-// renderTagPrefix is the prefix of each release tag of the envoy-infra plugin.
 const renderTagPrefix = "envoy-infra-v"
 
-// unstampedVersion is the version of a build no release stamped.
 const unstampedVersion = "0.0.0-dev"
 
-// releaseVersion is a release version as Semantic Versioning writes one, with no build metadata,
-// as daemon-release-gate.sh reads one.
 var releaseVersion = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$`)
 
-// checkRenderVersion refuses no render release, the unstamped build's version, and one that is no
-// release version.
 func checkRenderVersion(version string) error {
 	switch {
 	case version == "":

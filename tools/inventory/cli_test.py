@@ -267,13 +267,19 @@ class TreeCommitTests(unittest.TestCase):
     def git(self, *args):
         return cli._git(str(self.root), *args)
 
-    def plan(self, *, saved_as):
-        """The exit code and the plan of this tree, whose query answers one target."""
+    def plan(self, *, saved_as, during=lambda: None):
+        """The exit code and the plan of this tree, whose query answers one target. `during` is
+        done while Bazel answers."""
         out = self.root / "out"
         out.mkdir(exist_ok=True)
         (out / "executables.tsv").write_text("//p:shell_test\tp/shell_test\n")
         lines = [rule("//p:shell_test", "sh_test", srcs=["//p:run.sh"])]
-        with mock.patch("bazel_patterns.query_lines", return_value=lines), \
+
+        def answer(*_, **__):
+            during()
+            return lines
+
+        with mock.patch("bazel_patterns.query_lines", side_effect=answer), \
                 mock.patch.object(cli.bun_timeouts, "tracked_files", return_value=set()):
             code = cli.main(["plan", "--rules", str(out / saved_as), "--root", str(self.root),
                              "--executables", str(out / "executables.tsv"),
@@ -300,6 +306,15 @@ class TreeCommitTests(unittest.TestCase):
                 self.git("checkout", "-q", "--", ".")
                 self.git("clean", "-qf")
                 self.assertEqual(self.plan(saved_as=name)[0], 2)
+
+    def test_a_tree_that_changed_while_bazel_answered_gives_the_graph_no_commit(self):
+        code, document = self.plan(
+            saved_as="rules.jsonl",
+            during=lambda: (self.root / "BUILD.bazel").write_text("two\n"))
+        self.assertEqual((code, document["commit"]), (2, None))
+        line, = document["unknown"]
+        self.assertIn("after it, so nothing says what the rule graph is of", line)
+        self.assertFalse((self.root / "out/rules.jsonl.commit").exists())
 
     def test_the_commit_of_an_answer_that_is_gone_is_not_the_new_ones(self):
         (self.root / "out").mkdir()

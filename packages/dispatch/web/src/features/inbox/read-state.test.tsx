@@ -41,6 +41,7 @@ import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { Inbox } from "./Inbox";
 import { mockCommentThreadReads } from "./inbox-fixture";
+import { widenToReadingPane } from "./inbox-page-fixture";
 import { ThreadRowCard } from "./ThreadRowCard";
 
 beforeAll(async () => {
@@ -142,16 +143,6 @@ function newestTurn(id: string): Element {
   return watched;
 }
 
-function widenToReadingPane(): () => void {
-  const window_ = window as unknown as {
-    happyDOM: { setViewport(size: { width: number }): void };
-    innerWidth: number;
-  };
-  const was = window_.innerWidth;
-  window_.happyDOM.setViewport({ width: 1440 });
-  return () => window_.happyDOM.setViewport({ width: was });
-}
-
 function mockCommentReads(): void {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   spy("getCredentialPending", { pending: [] });
@@ -242,6 +233,7 @@ test("a row read in the column stays in the list after the selection moves off i
     expect(document.querySelector('[data-inbox-row="reply:comment-1"]')).not.toBeNull();
   } finally {
     viewport.restore();
+    cleanup();
     narrow();
   }
 });

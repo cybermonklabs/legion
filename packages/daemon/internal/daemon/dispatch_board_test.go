@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchbody"
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -428,6 +429,28 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			w.Header().Set(dispatch.IdempotencyKeyHeader, idempotencyKey)
 		}
 		b.record(liveDispatchWrite{Issue: key, Body: b.decode(req, w)}, w)
+	case req.Method == http.MethodPost && key != "" && path == "/api/v2/issues/"+key+"/notice-comments":
+		var input struct {
+			Body    string                        `json:"body"`
+			Refusal *dispatchbody.ArtifactRefusal `json:"artifact_refusal"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&input); err != nil {
+			b.t.Errorf("decode the notice to %s: %v", req.URL.Path, err)
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		if input.Refusal != nil {
+			var err error
+			input.Body, err = dispatchbody.AppendNoticeRefusal(input.Body, *input.Refusal)
+			if err != nil {
+				answerRefusal(w, http.StatusBadRequest, "NOTICE_ARTIFACT_REFUSAL_INVALID", err.Error())
+				return
+			}
+		}
+		if idempotencyKey := req.Header.Get(dispatch.IdempotencyKeyHeader); idempotencyKey != "" {
+			w.Header().Set(dispatch.IdempotencyKeyHeader, idempotencyKey)
+		}
+		b.record(liveDispatchWrite{Issue: key, Body: dispatchbody.EscapeNoticeParties(input.Body)}, w)
 	case req.Method == http.MethodPost && key != "" && path == "/api/v2/issues/"+key+"/status-writes":
 		b.takeStatusWrite(key, true, req, w)
 	case req.Method == http.MethodPatch && key != "" && path == "/api/v1/issues/"+key:
