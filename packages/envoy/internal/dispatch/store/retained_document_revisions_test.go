@@ -28,7 +28,7 @@ func TestRetainedDocumentRevisionMigrationMatchesCanonicalSources(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			path := "migrations/20261226000502_retained_document_revisions." + direction + ".sql"
+			path := "migrations/20261229080223_retained_document_revisions." + direction + ".sql"
 			var stored []byte
 			if *updateContentRowSecurity {
 				if err := os.WriteFile(path, []byte(rendered), 0o644); err != nil {

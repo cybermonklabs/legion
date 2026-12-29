@@ -34,9 +34,9 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		up   func() (string, error)
 		down func() (string, error)
 	}{
-		{"20261226000502_retained_document_revisions", RowSecurityDocumentRevisionsSQL, RowSecurityDocumentRevisionsDownSQL},
-		{"20261226000504_issue_sessions_parent", func() (string, error) { return RowSecurityIssueSessionsSQL(RowSecurityClasses) }, RowSecurityIssueSessionsDownSQL},
-		{"20261227043000_session_tuple_marks", func() (string, error) { return RowSecuritySessionTuplesSQL(RowSecurityClasses) }, func() (string, error) {
+		{"20261229080223_retained_document_revisions", RowSecurityDocumentRevisionsSQL, RowSecurityDocumentRevisionsDownSQL},
+		{"20261229080225_issue_sessions_parent", func() (string, error) { return RowSecurityIssueSessionsSQL(RowSecurityClasses) }, RowSecurityIssueSessionsDownSQL},
+		{"20261229080234_session_tuple_marks", func() (string, error) { return RowSecuritySessionTuplesSQL(RowSecurityClasses) }, func() (string, error) {
 			if *updateContentRowSecurity {
 				return rowSecuritySessionTuplesDownSQL(os.DirFS("."))
 			}
@@ -114,7 +114,7 @@ func heldMigration(t *testing.T, path string) string {
 
 func matchCoverageStamps(t *testing.T) {
 	t.Helper()
-	const path = "migrations/20261226000503_retained_search_maintenance.up.sql"
+	const path = "migrations/20261229080224_retained_search_maintenance.up.sql"
 	written, _, found := strings.Cut(heldMigration(t, path), "create or replace function public.search_coverage_issues_row_security_stamp()")
 	if !found {
 		t.Fatalf("%s has no coverage stamper", path)
@@ -128,7 +128,7 @@ func matchCoverageStamps(t *testing.T) {
 
 func matchIssueListStamps(t *testing.T) {
 	t.Helper()
-	const path = "migrations/20261227153100_issue_list_and_run_security.up.sql"
+	const path = "migrations/20261229080235_issue_list_and_run_security.up.sql"
 	written, _, found := strings.Cut(heldMigration(t, path), "create or replace function public.issues_never_appended_row_security_stamp()")
 	if !found {
 		t.Fatalf("%s has no stamp of issues_never_appended", path)
@@ -174,7 +174,7 @@ func TestContentMigrationColumnsPrecedeStampers(t *testing.T) {
 // TestTheReleaseBeforeWritesAfterEachFileOfTheStamps: its servers write while the files are applied, and they name no
 // key. From the file with the triggers on, a new row and a changed older one get the project of their issue.
 func TestTheReleaseBeforeWritesAfterEachFileOfTheStamps(t *testing.T) {
-	const first, triggers = 20261225193553, 20261225193612
+	const first, triggers = 20261229080204, 20261229080211
 	last := migrationBefore(t, first)
 	database := openMigratedTestStore(t, last)
 	seedContentProjects(t, database)
@@ -217,7 +217,7 @@ func TestContentRowSecurityDownFilesRestoreTheirPredecessors(t *testing.T) {
 	migrations := shippedMigrations(t)
 	ladder := newDownFileLadder(t, migrations)
 	for index, migration := range migrations {
-		if migration.Version < 20261226000502 || migration.Version > 20261226000504 || migration.DownName == "" {
+		if migration.Version < 20261229080223 || migration.Version > 20261229080225 || migration.DownName == "" {
 			continue
 		}
 		t.Run(fmt.Sprint(migration.Version), func(t *testing.T) {
@@ -235,7 +235,7 @@ func TestContentRowSecurityDownFilesRestoreTheirPredecessors(t *testing.T) {
 // TestAContentFileOfOneTableHoldsNoOtherWhileItWaits: a file that waits for a reader of its table must stop nobody at
 // another table meanwhile.
 func TestAContentFileOfOneTableHoldsNoOtherWhileItWaits(t *testing.T) {
-	const comments = "20261225192501_content_columns_comments"
+	const comments = "20261229080039_content_columns_comments"
 	columns := RowSecurityMigration{Name: comments, Up: heldMigration(t, "migrations/"+comments+".up.sql")}
 	for _, migration := range []RowSecurityMigration{columns} {
 		t.Run(migration.Name, func(t *testing.T) {

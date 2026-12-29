@@ -23,7 +23,7 @@ var goingItemTextQuery = `with wanted as (
     from unnest($1::text[], $2::text[], $3::text[]) as w(kind, id, block)
 )
 select 'document', w.id, substr(v.markdown, greatest(1, strpos(v.markdown, t.text) - 150), $4::int),
-       null::text, null::text, null::int, null::text[], null::text, null::text, null::text
+       null::text, null::text, null::int, null::text[], null::text, null::text, null::text, null::text
   from wanted w
   join lateral (select ` + versions.TextOf("a") + ` as markdown from artifact_versions a where a.artifact_id = w.uuid order by a.number desc limit 1) v on true
   join lateral (select b.text from document_block_history b where b.artifact_id = w.uuid and b.block_id = w.block order by b.version desc limit 1) t on true
@@ -31,7 +31,7 @@ select 'document', w.id, substr(v.markdown, greatest(1, strpos(v.markdown, t.tex
 union all
 select 'issue', i.key, null, i.status, i.assignee,
        children.open, children.elsewhere,
-       i.claimed_by->>'kind', i.claimed_by->>'id',
+       i.claimed_by->>'kind', i.claimed_by->>'id', i.claimed_by->>'project',
        (select string_agg('#' || p.number || coalesce(' (' || p.state || ')', ''), ', ' order by p.number desc)
                  filter (where p.place <= 10)
                || case when count(*) > 10 then ', and ' || (count(*) - 10) || ' more' else '' end
@@ -55,7 +55,9 @@ select 'issue', i.key, null, i.status, i.assignee,
   ) children
  where w.kind = 'issue'`
 
-func goingItemText(ctx context.Context, pool *store.Pool, viewer model.Viewer, hits []going.Hit, runes int) (texts map[string]going.Body, counted []string, err error) {
+type goingSource struct{ kind, id string }
+
+func goingItemText(ctx context.Context, pool *store.Pool, viewer model.Viewer, hits []going.Hit, runes int) (texts map[string]going.Body, sources []goingSource, err error) {
 	texts = map[string]going.Body{}
 	var kinds, ids, blocks []string
 	for _, hit := range hits {
@@ -76,13 +78,15 @@ func goingItemText(ctx context.Context, pool *store.Pool, viewer model.Viewer, h
 	defer rows.Close()
 	for rows.Next() {
 		var kind, id string
-		var passage, status, assignee, claimKind, claimID, pulls *string
+		var passage, status, assignee, claimKind, claimID, claimProject, pulls *string
 		var openChildren *int32
 		var elsewhere []string
-		if err := rows.Scan(&kind, &id, &passage, &status, &assignee, &openChildren, &elsewhere, &claimKind, &claimID, &pulls); err != nil {
+		if err := rows.Scan(&kind, &id, &passage, &status, &assignee, &openChildren, &elsewhere, &claimKind, &claimID, &claimProject, &pulls); err != nil {
 			return nil, nil, err
 		}
-		counted = append(counted, elsewhere...)
+		for _, child := range elsewhere {
+			sources = append(sources, goingSource{kind: "issue", id: child})
+		}
 		key := going.Hit{Kind: kind, ID: id}.Key()
 		switch {
 		case kind == "issue":
@@ -93,6 +97,12 @@ func goingItemText(ctx context.Context, pool *store.Pool, viewer model.Viewer, h
 			body := texts[key]
 			body.Fields = issueFields(deref(status), deref(assignee), open, deref(claimKind), deref(claimID), deref(pulls))
 			texts[key] = body
+			if deref(claimKind) == "session" && deref(claimID) != "" {
+				sources = append(sources, goingSource{kind: "session", id: *claimID})
+				if project := deref(claimProject); project != "" {
+					sources = append(sources, goingSource{kind: "project", id: project})
+				}
+			}
 		case passage != nil && strings.TrimSpace(*passage) != "":
 			texts[key] = going.Body{Passage: *passage}
 		}
@@ -100,7 +110,7 @@ func goingItemText(ctx context.Context, pool *store.Pool, viewer model.Viewer, h
 	if err := rows.Err(); err != nil {
 		return nil, nil, err
 	}
-	return texts, counted, nil
+	return texts, sources, nil
 }
 
 func issueFields(status, assignee string, openChildren int, claimKind, claimID, pulls string) string {

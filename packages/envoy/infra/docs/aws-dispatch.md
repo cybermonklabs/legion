@@ -30,7 +30,7 @@ under a key of its own. The bootstrap task then makes Dispatch's database and lo
 server, whichever server it is, and three roles: the read role `dispatch_reader`, whose columns
 Dispatch's migrations grant, and `dispatch_app` and `dispatch_row_limited`, which they need to
 exist. It lets Dispatch's login take `dispatch_app`. Dispatch's login is `NOCREATEROLE`, so
-its migrations `20261224052013_dispatch_reader_columns` and `20261225163000_request_roles` cannot
+its migrations `20261224052013_dispatch_reader_columns` and `20261229080131_request_roles` cannot
 make the roles. The bootstrap runs again only when an
 apply changes its task definition, and `image` is a separate input, so apply the component version
 that makes the roles before moving `image` to a Dispatch release that holds those migrations; a
@@ -286,7 +286,7 @@ The database must hold version 0.7.0 or later, and the pgvector installed on the
 
 ### Loading `pg_textsearch`
 
-Keyword search ranks with BM25 where the database holds the extension `pg_textsearch`, and with PostgreSQL's built-in text search where it does not, or is still moving to BM25.
+Keyword search ranks with BM25 where the database holds the extension `pg_textsearch`, and with PostgreSQL's built-in text search where it does not.
 Dispatch starts and searches without it.
 AWS offers `pg_textsearch` for no Aurora release, so the component's cluster runs without it.
 If AWS offers it later, load it by hand:

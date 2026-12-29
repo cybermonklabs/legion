@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-const sessionTupleMarksDDL = `-- 20261227043000_session_tuple_marks.up.sql — marks for sessions named by more than 200 graph tuples.
+const sessionTupleMarksDDL = `-- 20261229080234_session_tuple_marks.up.sql — marks for sessions named by more than 200 graph tuples.
 set local lock_timeout = '500ms';
 create table public.session_tuple_marks (
   session_id text primary key,
@@ -88,7 +88,7 @@ func rowSecuritySessionTuplesDownSQL(files fs.FS) (string, error) {
 	}
 	definitions := map[string]string{}
 	for _, entry := range entries {
-		if !strings.HasSuffix(entry.Name(), ".up.sql") || entry.Name() >= "20261227043000_" {
+		if !strings.HasSuffix(entry.Name(), ".up.sql") || entry.Name() >= "20261229080234_" {
 			continue
 		}
 		content, err := fs.ReadFile(files, "migrations/"+entry.Name())

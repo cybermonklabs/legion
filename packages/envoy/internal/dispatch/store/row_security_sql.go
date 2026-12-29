@@ -107,6 +107,9 @@ func RowSecurityPredicate(classes RowSecurityList, name, alias string, viewer Ro
 	if table.Class == RowSecurityServer {
 		return "false", nil
 	}
+	if table.Class == RowSecurityOpen {
+		return "", fmt.Errorf("row security: nobody has judged whose rows %s holds", name)
+	}
 	if table.Class == RowSecurityNone {
 		return "true", nil
 	}
@@ -308,7 +311,7 @@ func dropStampSQL(name string) string {
 }
 
 var contentStampsAlone = tableStage{
-	Step: "content_row_security", First: "20261225193620", Wait: "1500ms",
+	Step: "content_row_security", First: "20261229080212", Wait: "1500ms",
 	About: "The stored keys of %s are stamped from here on. One table alone can wait for its writers.",
 }
 
@@ -338,9 +341,9 @@ func RowSecurityContentMigrations() ([]RowSecurityMigration, error) {
 		return nil, err
 	}
 	return append([]RowSecurityMigration{
-		{Name: "20261225193554_content_writer_keys", Up: writerKeys},
-		{Name: "20261225193611_content_row_security_functions", Up: functions},
-		{Name: "20261225193612_content_row_security", Up: triggers},
+		{Name: "20261229080205_content_writer_keys", Up: writerKeys},
+		{Name: "20261229080210_content_row_security_functions", Up: functions},
+		{Name: "20261229080211_content_row_security", Up: triggers},
 	}, stamps...), nil
 }
 

@@ -43,7 +43,7 @@ var propagatedKeyRuns = map[string]string{
 type keyWork struct{ ran, written, notified []string }
 
 // TestAPropagatedKeyDoesNoOtherWork gives a stored row of every table that a propagation updates its first keys, with the
-// assignment that the propagation sends. PostgreSQL counts the functions that run, the rows that change in any other table,
+// assignment that the propagation sends, and directly, as the fill of the table does. PostgreSQL counts the functions that run, the rows that change in any other table,
 // and what is sent. The control plants a trigger that writes and sends.
 func TestAPropagatedKeyDoesNoOtherWork(t *testing.T) {
 	t.Parallel()
@@ -151,6 +151,7 @@ func workOfFirstKeys(t *testing.T, database *Store, columns map[string]string) k
 					"set local session_replication_role = replica",
 					"update " + relation + " set " + strings.Join(unkeyed, ", "),
 					"set local session_replication_role = origin",
+					"set local " + keyFillTable + " = '" + table + "'",
 				} {
 					if _, err := tx.Exec(ctx, statement); err != nil {
 						return fmt.Errorf("%s: %w", statement, err)
@@ -182,7 +183,9 @@ func workOfFirstKeys(t *testing.T, database *Store, columns map[string]string) k
 				if others != "" {
 					work.written = append(work.written, table+": "+others)
 				}
-				return nil
+				// The counts of this transaction would stand among those of the next one.
+				_, err := tx.Exec(ctx, "select pg_stat_force_next_flush()")
+				return err
 			}); err != nil {
 				return err
 			}
