@@ -691,7 +691,6 @@ test("the dialog that unfollows an agent with an open request says that answers 
   });
 });
 
-// SLOW(>=2s): a question's page loads three times, and its dialog is read after each load.
 test("the dialog that unfollows an agent with a wider subscription too says that answers still reach it, before a request, during it and after its report", async ({
   browser,
 }) => {
@@ -721,6 +720,7 @@ test("the dialog that unfollows an agent with a wider subscription too says that
   });
 });
 
+// SLOW(>=2s): the page tries a failed read three times, half a second apart, before it says so.
 test("the dialog that unfollows an agent says that answers may still reach it until the page has read who is subscribed", async ({
   browser,
 }) => {
