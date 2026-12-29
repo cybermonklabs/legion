@@ -33,6 +33,7 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 	for _, member := range s.Members {
 		leaves := func(issue, fact string) {
 			left := stagingLeft(s, member, LeftNotReady, run, fact)
+			left.Named = []int{}
 			if issue != "" {
 				left.IssueKey = issue
 			}

@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The merge window and the merge bot keep, with each text about a pull request, which other pull requests that text names: in the verdicts of `merge_bot_groups` and in `merge_bot_staging_left.named_pull_requests`. A text whose names are not known, such as one that an older server wrote, keeps none.
+  Nothing answers from these lists yet.
+time: 2026-12-28T23:20:00Z
+custom:
+  Issue: INFRA-10020

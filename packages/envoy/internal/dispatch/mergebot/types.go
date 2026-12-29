@@ -86,6 +86,7 @@ type WindowVerdict struct {
 	Fact          string
 	Trunk         string
 	DefaultBranch string
+	Named         []int
 }
 
 // The snapshot facts for which the merge window gives a pull request of its read no verdict.
@@ -403,6 +404,8 @@ type RetryPair struct {
 
 // StagingLeft is one member's notice. Unknown notices come from staging members,
 // not departure rows, and carry Detail rather than a failed Test.
+// Named is each other pull request that Test, Log and Detail may name: nil where that is not
+// known, and empty where they name none.
 type StagingLeft struct {
 	Repo         string
 	Staging      uuid.UUID
@@ -416,6 +419,7 @@ type StagingLeft struct {
 	Detail       string
 	UnknownCount int
 	RetryAfter   time.Time
+	Named        []int
 }
 
 // StagingLeftTold is a departure with its persisted report state. A tell can have

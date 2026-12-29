@@ -137,3 +137,6 @@ func QuestionsOf(s Snapshot, number int) []conflicts.Question {
 	}
 	return out
 }
+
+// CountsUnnamedEntry is whether the wait counts a queue entry that GitHub gave no pull request.
+func (w CapWait) CountsUnnamedEntry() bool { return slices.Contains(w.counted, 0) }
