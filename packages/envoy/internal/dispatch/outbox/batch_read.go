@@ -33,6 +33,9 @@ type pendingEvent struct {
 	failureLog   string
 	record       *recordIssue
 	asksUnfollow bool
+	roleTriedFor map[string]float64
+	readAt       time.Time
+	earlierTrace bool
 }
 
 type recordIssue struct {
@@ -113,7 +116,10 @@ const readBatchSQL = `
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 	       ` + recipients.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
-	       r.window_size, ri.key, ri.project_key, ` + eventRecipientsSQL + `
+	       r.window_size, ri.key, ri.project_key, ` + eventRecipientsSQL + `, ` + roleTriedForSQL + `,
+	       e.attempt_count <> 0 or coalesce(cardinality(e.published_destinations), 0) <> 0
+	           or coalesce(e.refused_destinations, '{}'::jsonb) <> '{}'::jsonb
+	           or coalesce(cardinality(e.owed_keys), 0) <> 0
 	from ranked r
 	cross join lateral (select * from events where id = r.id limit 1) e
 	left join issues i on i.key = e.issue_key
@@ -142,6 +148,8 @@ type eventRecipient struct {
 	Reason    string `json:"reason"`
 	Follows   bool   `json:"follows_thread"`
 	Place     int    `json:"-"`
+
+	try *roleTry
 }
 
 func decodeRecipients(raw []byte, recipients *[]eventRecipient) error {
@@ -160,13 +168,14 @@ func readBatch(ctx context.Context, deps Deps) (pending []pendingEvent, stopped,
 func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pendingEvent, stopped bool, err error) {
 	deps.lanes.lock()
 	defer deps.lanes.unlock()
+	readAt := deps.now()
 	rows, err := deps.Store.Pool.Query(ctx, readBatchSQL, batchSize, inFlight, model.RecordEventTypes, recordLanePrefix, controllerFeedOwnerPrefix)
 	if err != nil {
 		return nil, false, fmt.Errorf("read the outbox's batch: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var item pendingEvent
+		item := pendingEvent{readAt: readAt}
 		var actor, payload, refused, recorded []byte
 		var destinations []pgtype.Text
 		var owner, recordKey, recordProject *string
@@ -197,6 +206,8 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			&recordProject,
 			&item.marked,
 			&recorded,
+			&item.roleTriedFor,
+			&item.earlierTrace,
 		); err != nil {
 			item.failure = fmt.Errorf("read event: %w", err)
 			item.failureLog = "dispatch outbox: read event"
