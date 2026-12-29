@@ -6,12 +6,7 @@
 # must fail: TestTheHubEndsEachLoginOfTheReadServiceAfterItsLifeAndTakesItsTokenAgain
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -219,7 +219,7 @@
- func longestLogin(kind config.NATSServiceKind) time.Duration {
- 	switch kind {
- 	case config.NATSCatchupStore, config.NATSCatchupAnswer:
--		return natsgrant.MailLoginLife
-+		return longestServiceToken
- 	default:
- 		return longestServiceToken
- 	}
+@@ -231,2 +231,2 @@
+-	case config.NATSCatchupStore, config.NATSCatchupAnswer:
++	case config.NATSServiceKind(""):
+ 		return natsgrant.MailLoginLife
