@@ -79,9 +79,17 @@ pub struct Record {
     /// [`Question::MayKeep`](crate::message::Question::MayKeep), the second of
     /// [`Question::Asks`](crate::message::Question::Asks).
     pub notes: Vec<Notes>,
+    /// Whether the last list of [`Record::notes`] holds what earlier runs of the unit asked and this one did not, each with
+    /// its answer when this run was decided ([`Unit::carry_runs`](crate::message::Unit::carry_runs)).
+    pub carried: bool,
 }
 
 impl Record {
+    /// What its run asked itself, and what it carries from earlier runs.
+    pub fn asked_and_carried(&self) -> (&[Notes], &[Notes]) {
+        self.notes.split_at(self.notes.len() - usize::from(self.carried))
+    }
+
     /// The name of the record of the run.
     pub fn first(&self) -> &str {
         self.of.as_deref().unwrap_or(&self.id)
@@ -328,12 +336,12 @@ impl Store {
         &all[..all.len().min(LOOKED_AT)]
     }
 
-    /// The questions of the one record that the other does not have.
+    /// The questions that the run of the one record asked itself and the other record does not have.
     pub fn new_questions(&self, old: &Record, new: &Record) -> Vec<Question> {
-        let questions = |record: &Record| -> BTreeSet<Question> {
-            record.notes.iter().flat_map(|list| list.iter()).map(|note| self.facts.question(*note).clone()).collect()
+        let questions = |lists: &[Notes]| -> BTreeSet<Question> {
+            lists.iter().flat_map(|list| list.iter()).map(|note| self.facts.question(*note).clone()).collect()
         };
-        questions(new).difference(&questions(old)).cloned().collect()
+        questions(new.asked_and_carried().0).difference(&questions(&old.notes)).cloned().collect()
     }
 
     /// The records of this unit with the same result for the same answers, itself included.
