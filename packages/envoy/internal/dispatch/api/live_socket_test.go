@@ -59,7 +59,7 @@ func (rig *liveSocketRig) hubOnClock(fake *clocktest.Fake) *hubRig {
 	hub := &hubRig{
 		handler: rig.handler, database: rig.database, deps: rig.served.deps,
 		hub: rig.served.deliveryHub, relay: rig.served.eventRelay,
-		hubStore: rig.served.deps.System, clock: clock,
+		hubStore: rig.served.deps.System, hubRequests: rig.served.deps.Store, clock: clock,
 	}
 	hub.hub.clock = clock
 	hub.observeHub()
@@ -508,6 +508,7 @@ func hubConnCount(hub *deliveryHub) int {
 type heldWrites struct {
 	mu      sync.Mutex
 	gate    chan struct{}
+	passing atomic.Int32
 	waiting atomic.Int32
 }
 
@@ -517,8 +518,14 @@ func (held *heldWrites) listen(listener net.Listener) net.Listener {
 
 func (held *heldWrites) hold(t *testing.T) {
 	t.Helper()
+	held.holdAfter(t, 0)
+}
+
+func (held *heldWrites) holdAfter(t *testing.T, writesOfEach int32) {
+	t.Helper()
 	held.mu.Lock()
 	defer held.mu.Unlock()
+	held.passing.Store(writesOfEach)
 	if held.gate == nil {
 		held.gate = make(chan struct{})
 	}
@@ -563,6 +570,7 @@ func (l heldListener) Accept() (net.Conn, error) {
 type heldConn struct {
 	net.Conn
 	held     *heldWrites
+	passed   atomic.Int32
 	mu       sync.Mutex
 	deadline time.Time
 }
@@ -584,7 +592,7 @@ func (c *heldConn) setWriteDeadline(at time.Time) {
 }
 
 func (c *heldConn) Write(p []byte) (int, error) {
-	if gate := c.held.current(); gate != nil {
+	if gate := c.held.current(); gate != nil && c.passed.Add(1) > c.held.passing.Load() {
 		reached := time.Now()
 		c.held.waiting.Add(1)
 		<-gate
@@ -778,9 +786,11 @@ func TestARevokedBearerClosesItsSocketWithPolicyViolation(t *testing.T) {
 	t.Parallel()
 	resolutions := clocktest.New(time.Now())
 	opened := resolutions.Now()
-	rig := newLiveSocketRig(t, testServerOptions{clock: resolutions, liveSocketClock: clocktest.Held()}, nil)
+	answer := newPrivacyAnswer(t, resolutions)
+	rig := newLiveSocketRig(t, testServerOptions{clock: resolutions, liveSocketClock: clocktest.Held(), privacyAnswer: answer}, nil)
 	check := rig.served.deps.CredentialCheck
 	minted := mintAgentToken(t, rig.handler)
+	requireHeldOpen(t, answer, rig.database)
 	client := rig.dial(t, withBearer(minted.Token))
 
 	next := driveHeartbeats(t, resolutions, opened.Add(check), 3, check, 1)

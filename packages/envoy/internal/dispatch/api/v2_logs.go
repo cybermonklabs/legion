@@ -185,25 +185,21 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 		after = *positions.after
 	}
 	arguments := []any{after, through}
-	statement := eventSelect + ` where e.id > $1 and e.id <= $2 and ` + eventPeopleKnown
+	var before string
 	if positions.before != nil {
 		arguments = append(arguments, *positions.before)
-		statement += ` and e.id < $3`
+		before = ` and e.id < $3`
 	}
 	who := s.requestReader(r)
-	marks, arguments, err := s.ownMarksInSight(r.Context(), who, arguments)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	prefix, visible, arguments, err := eventLogRecordVisibility(r.Context(), who, arguments)
+	selection, seen, arguments, err := s.eventsInSight(r.Context(), who, arguments)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	arguments = append(arguments, query.Limit, query.Offset)
-	statement += marks + visible + fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, sqlDirection(order), len(arguments)-1, len(arguments))
-	events, err := answerEvents(s.readEventRows(r.Context(), who, prefix+statement, arguments...))
+	statement := selection + ` where e.id > $1 and e.id <= $2` + before + ` and ` + seen +
+		fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, sqlDirection(order), len(arguments)-1, len(arguments))
+	events, err := answerEvents(s.readEventRows(r.Context(), who, statement, arguments...))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

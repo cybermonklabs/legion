@@ -31,7 +31,6 @@ func TestResultEventsConcealThePrivateRecordingIssue(t *testing.T) {
 	type reader struct {
 		name   string
 		sees   bool
-		noFeed bool
 		get    func(t *testing.T, path string) *httptest.ResponseRecorder
 		header func(t *testing.T) http.Header
 	}
@@ -45,12 +44,10 @@ func TestResultEventsConcealThePrivateRecordingIssue(t *testing.T) {
 			header: func(*testing.T) http.Header { return asUser(login) },
 		}
 	}
-	limitedMember := person("a limited member", limited, false)
-	limitedMember.noFeed = true
 	readers := []reader{
 		person("a member of both projects", brokerTestPerson, true),
 		person("a full member outside", outsider, false),
-		limitedMember,
+		person("a limited member", limited, false),
 		{
 			name: "a token of the visible project",
 			get: func(t *testing.T, path string) *httptest.ResponseRecorder {
@@ -65,10 +62,6 @@ func TestResultEventsConcealThePrivateRecordingIssue(t *testing.T) {
 	after := eventHead(t, rig.database)
 	live := make([]*socketClient, len(readers))
 	for index, as := range readers {
-		if as.noFeed {
-			requireNoLiveFeed(t, server, as.header(t))
-			continue
-		}
 		live[index] = dialEvents(t, server, rig.database, as.header(t))
 		subscribeEvents(t, live[index], "events", nil)
 	}
@@ -160,9 +153,6 @@ func TestResultEventsConcealThePrivateRecordingIssue(t *testing.T) {
 				t.Errorf("v2 counts %d events and lists %d", events.Total, len(events.Items))
 			}
 
-			if as.noFeed {
-				return
-			}
 			requireEvents(t, as.sees, eventsUntilIssue(t, live[index], last))
 			replay := dialEvents(t, server, rig.database, as.header(t))
 			if start := subscribeEventsStart(t, replay, "events", &after); !start.ReplayComplete {

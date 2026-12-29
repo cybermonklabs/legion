@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type agentStreamHistoryQuery struct {
@@ -40,10 +41,31 @@ func (s *server) getAgentStreamHistory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.StreamUnavailable, "this deployment has no agent conversation relay (it needs NATS)")
 		return
 	}
-	readerCtx := withSocketRequestReader(r.Context(), s.requestReader(r))
-	ctx, cancel := s.clock().WithTimeout(readerCtx, agentStreamReplayTimeout)
+	allowed, err := s.mayRelaySession(r.Context(), r, sessionID, s.requestViewer)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	ctx, cancel := s.clock().WithTimeout(r.Context(), agentStreamReplayTimeout)
 	defer cancel()
-	frame, err := source.History(ctx, sessionID, before)
+	var frame agentstream.Frame
+	if allowed {
+		frame, err = source.History(ctx, sessionID, before)
+	} else {
+		err = agentstream.ErrNoResponder
+	}
+	if err == nil {
+		allowed, err = s.mayRelaySession(r.Context(), r, sessionID, func(ctx context.Context) (model.Viewer, error) {
+			return s.resolveSocketViewer(ctx, s.requestReader(r))
+		})
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if !allowed {
+			frame, err = nil, agentstream.ErrNoResponder
+		}
+	}
 	switch {
 	case r.Context().Err() != nil:
 		return

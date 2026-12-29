@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -20,9 +21,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// If this test fails because it is brittle, delete it.
-// If this test fails because it is brittle, delete it.
-//
 //nolint:paralleltest // it swaps the process-wide default logger (captureLog, logtest.SetDefault).
 func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 	testnats.RequireSocketQueues(t)
@@ -34,6 +32,7 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 		{"request still running after the background joins", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			database := storetest.Open(t)
 			_, url := testnats.Start(t)
 			bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 			hold := testnats.StartHandshakeHold(t, url)
@@ -53,7 +52,7 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			}
 			lifetime, stop := context.WithCancel(t.Context())
 			defer stop()
-			served := register(http.NewServeMux(), lifetime, Deps{AgentPublisher: publisher})
+			served := register(http.NewServeMux(), lifetime, Deps{System: database, AgentPublisher: publisher})
 
 			pending := pendingMessageDelivery{resolved: ResolvedMention{attemptSessionID: "ses_stalled", Delivery: "send"}}
 			queue := func(key string) (sendOutcome, error) {

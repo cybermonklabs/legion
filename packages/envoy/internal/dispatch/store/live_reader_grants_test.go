@@ -14,7 +14,7 @@ import (
 )
 
 func TestLiveSchemaProducersGrantOnlyNamedReaderColumns(t *testing.T) {
-	database := openContentReaderGrantStore(t)
+	database := openContentReaderGrantStore(t, 20261225163050)
 	var readerPresent bool
 	if err := database.Pool.QueryRow(t.Context(), `select to_regrole('dispatch_reader') is not null`).Scan(&readerPresent); err != nil || readerPresent {
 		t.Fatalf("private-cluster reader present before prerequisites = %t, error %v; want false", readerPresent, err)

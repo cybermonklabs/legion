@@ -29,7 +29,7 @@ type relationshipReadMigration struct {
 func testRelationshipReadMigrations(t *testing.T, version int, migrations []relationshipReadMigration) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	database := openContentReaderGrantStore(t)
+	database := openContentReaderGrantStore(t, 20261225163050)
 	var exists bool
 	if err := database.Pool.QueryRow(ctx, `select exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader')`).Scan(&exists); err != nil || exists {
 		t.Fatalf("the private reader-grant server already has dispatch_reader: exists = %t, %v", exists, err)

@@ -119,11 +119,12 @@ func newDocumentSocketTokenRig(t *testing.T, check time.Duration, fake *clocktes
 	rig.sessions = peoplestore.NewPgSessionStore(rig.database.Pool)
 	person := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: rig.sessions}
 	rig.logins = &countedLogins{Identity: person}
+	requests := storetest.Request(t, rig.database)
 	broker := events.NewBroker()
 	rig.documents = docs.New(docs.Deps{Store: rig.database, Events: broker, Identity: person, Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), rig.documents) })
 	deps, err := NewDeps(DepsInput{
-		Store: storetest.RequestAsReleased(t, rig.database), System: rig.database, Identity: rig.logins, AgentTokens: sharedAgentTokens(t, "agent-token"),
+		Store: requests, System: rig.database, Identity: rig.logins, AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL: testServerURL, Docs: rig.documents, Events: broker, OIDC: serviceVerifier,
 		BrokerTokens: rig.verifier, CredentialCheck: check, Clock: beats, IdentityCache: identityCache,
 	})
@@ -454,22 +455,6 @@ func TestADocumentSocketHeartbeatRefusesABrokerTokenNoAdmissionRecorded(t *testi
 	}
 }
 
-// A document socket's heartbeat runs from its upgrade's decision of its caller
-// (whileCallerResolves), on what that decision admitted, and its read of the room's project only
-// from the admission's hand-off (seenDocumentSocket), so an admission that takes longer than a
-// heartbeat, or than the project read's interval, is checked while it waits and decided, not cut
-// short. Here a broker token's upgrade waits in its sight gate's read of the caller's viewer
-// (VisibleProjectsSQL) behind a lock the row holds on the projects table, while the server's clock
-// moves a heartbeat at a time past roomReadInterval: each heartbeat finds the token live, and no
-// project read starts. Let go, the admission admits the socket, which syncs its document, and the
-// socket stays open through two heartbeats after that and still serves. The session's first use is
-// recorded before the lock: that write reads the projects too, and an upgrade that makes it has no
-// heartbeat yet. Controls, each a planted
-// edit: documentSocketStillResolves answering errSocketNotAdmitted for a broker token whatever its
-// decided caller refuses the slow admission at its first heartbeat, which arms no heartbeat after
-// it, and the row fails at its wait for the next; whileCallerResolves arming the project read's
-// timer at its loop's start, not at the hand-off, starts a read on the lock at roomReadInterval,
-// and the row fails at its count of project reads.
 func TestADocumentSocketWhoseAdmissionOutlastsAHeartbeatIsAdmitted(t *testing.T) {
 	t.Parallel()
 	const heartbeat = time.Second
@@ -482,9 +467,12 @@ func TestADocumentSocketWhoseAdmissionOutlastsAHeartbeatIsAdmitted(t *testing.T)
 	answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
 	rig.broker.Says(token, answer)
 	rig.createSpec(t)
-	recorded := httptest.NewRecorder()
-	rig.api.ServeHTTP(recorded, caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
-	requireTaken(t, "record the first use of the token's session", recorded, http.StatusOK)
+	settled := httptest.NewRecorder()
+	rig.api.ServeHTTP(settled, caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+	if settled.Code != http.StatusOK {
+		t.Fatalf("whoami under the token before its upgrade answered %d %s, want 200", settled.Code, settled.Body.String())
+	}
+	wantSessionUse(t, rig.database, answer.Session, "", "", answer.Person)
 
 	lock, err := rig.database.Pool.Begin(t.Context())
 	if err != nil {

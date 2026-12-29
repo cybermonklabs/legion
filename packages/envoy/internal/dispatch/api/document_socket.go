@@ -23,8 +23,14 @@ func (s *server) documentSocketHandler(socket documentSocket) http.Handler {
 	if named, ok := socket.(interface{ ProcessName() string }); ok {
 		process = named.ProcessName()
 	}
-	room := s.holdUntilPrivate("GET "+documentSocketPattern, s.documentSocketViewer, s.writeAuthenticationError,
-		s.seenDocumentSocket(socket))
+	room := func(w http.ResponseWriter, r *http.Request) {
+		r, _, _, err := s.documentSocketViewer(r)
+		if err != nil {
+			s.writeAuthenticationError(w, r, err)
+			return
+		}
+		s.seenDocumentSocket(socket)(w, r)
+	}
 	checks := s.whileCallerResolves(s.documentSocketStillResolves, s.documentSocketStillReadsRoom, room)
 	caller := s.decideDocumentSocketCaller(s.refuseUnstorableParameters(documentSocketPattern, observeUpgradeAuth(checks)))
 	decide := s.decideBrokerToken(s.trackTransactions(s.socketGate(documentSocketPattern, caller)))
@@ -37,13 +43,15 @@ type documentSocketReaderKey struct{}
 type documentSocketReader struct {
 	actor      model.Actor
 	credential socketProjectCredential
+	privacy    *documentSocketPrivacy
 	admitted   admittedCredential
 	handOff    *roomHandOff
 }
 
 type roomHandOff struct {
-	done chan struct{}
-	at   time.Time
+	done  chan struct{}
+	at    time.Time
+	epoch <-chan struct{}
 }
 
 func withDocumentSocketCaller(ctx context.Context, caller docs.SocketCaller, actor model.Actor) (context.Context, error) {
@@ -53,7 +61,8 @@ func withDocumentSocketCaller(ctx context.Context, caller docs.SocketCaller, act
 	}
 	credential := socketProjectCredential(argument)
 	return context.WithValue(docs.WithDecidedSocketCaller(ctx, caller, credential.canReadRoom), documentSocketReaderKey{}, documentSocketReader{
-		actor: actor, credential: credential, admitted: admissionOf(pageCaller{caller: actor}), handOff: &roomHandOff{done: make(chan struct{})},
+		actor: actor, credential: credential, privacy: &documentSocketPrivacy{},
+		admitted: admissionOf(pageCaller{caller: actor}), handOff: &roomHandOff{done: make(chan struct{})},
 	}), nil
 }
 
@@ -72,11 +81,11 @@ func (s *server) documentSocketStillReadsRoom(r *http.Request) error {
 	room := r.PathValue("room")
 	allowed, err := reader.credential.canReadRoom(r.Context(), s.deps.System.Pool, room)
 	if err != nil {
-		s.log().Error("dispatch: read the project of a document socket's room", "room", room, "error", err)
+		s.log().Error("dispatch: read the protected row of a document socket's room", "room", room, "error", err)
 		return err
 	}
 	if !allowed {
-		return errorf(apicode.ArtifactNotFound, "the admitted credential no longer reads the project of document %s", room)
+		return errorf(apicode.ArtifactNotFound, "document not found")
 	}
 	return nil
 }
@@ -168,14 +177,19 @@ func (s *server) decideDocumentSocketCaller(next http.HandlerFunc) http.HandlerF
 type socketProjectCredential []byte
 
 func (credential socketProjectCredential) canReadRoom(ctx context.Context, q store.Queryer, room string) (bool, error) {
+	if socketProjectAccessError != nil {
+		return false, socketProjectAccessError
+	}
 	var allowed bool
 	err := q.QueryRow(ctx, socketProjectAccessSQL, room, []byte(credential)).Scan(&allowed)
 	return allowed, err
 }
 
-var socketProjectAccessSQL = `
-	with current_viewer as materialized (select ` + access.ResolveArgumentSQL("$2") + ` as arg)
-	select ` + access.ViewerFlag("current_viewer.arg", "open") + ` and
-		(a.project_key is null or ` + access.ProjectClause("a.project_key", "current_viewer.arg") + `)
-	from public.artifacts a cross join current_viewer
-	where a.id = $1`
+var socketRoomPredicate, socketProjectAccessError = store.RowSecurityPredicate(store.RowSecurityClasses, "artifacts", "a", store.RowSecurityViewer{
+	Projects: `array(select jsonb_array_elements_text(current_viewer.arg->'sees'))`,
+	Open:     access.ViewerFlag("current_viewer.arg", "open"),
+	Parties:  `array_remove(array['person:' || (current_viewer.arg->>'person')], null)::text[]`,
+})
+
+var socketProjectAccessSQL = `with current_viewer as materialized (select ` + access.ResolveArgumentSQL("$2") + ` as arg)
+		select exists (select from public.artifacts a cross join current_viewer where a.id = $1 and ` + socketRoomPredicate + `)`

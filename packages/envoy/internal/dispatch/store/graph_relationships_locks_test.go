@@ -355,7 +355,7 @@ func TestGraphSourceLocksTouchOnlyTheTablesThatTheirInputsName(t *testing.T) {
 func TestGraphSourceLockFunctionRejectsTheReadLoginAndPublic(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	database := openContentReaderGrantStore(t)
+	database := openContentReaderGrantStore(t, 20261225163050)
 	migrateSubset(t, ctx, database, migrationFiles, func(version int) bool {
 		return version >= 20261225163050
 	})

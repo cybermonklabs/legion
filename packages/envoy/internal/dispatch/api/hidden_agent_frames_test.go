@@ -18,7 +18,7 @@ import (
 
 // TestNoLiveOrReplayedFrameNamesAHiddenAgent searches the whole bytes of each frame that the event feed sends a reader
 // outside the agent's project, over the socket as it is written and as it is replayed. The control in each case is the
-// reader who sees the agent. A limited member has no live feed.
+// reader who sees the agent.
 func TestNoLiveOrReplayedFrameNamesAHiddenAgent(t *testing.T) {
 	t.Parallel()
 	f, project := newProjectEventFixture(t, nil)
@@ -62,8 +62,7 @@ func TestNoLiveOrReplayedFrameNamesAHiddenAgent(t *testing.T) {
 		}
 	}
 
-	requireNoLiveFeed(t, server, asUser(accessRestricted))
-	readers := map[string]agentframetest.Reader{accessOwner: agentframetest.Inside, accessFull: agentframetest.Outside}
+	readers := map[string]agentframetest.Reader{accessOwner: agentframetest.Inside, accessFull: agentframetest.Outside, accessRestricted: agentframetest.Limited}
 	live, liveFrames, replayed := map[string]*socketClient{}, map[string]map[int64][]byte{}, map[string]map[int64][]byte{}
 	for login := range readers {
 		live[login], liveFrames[login], replayed[login] = dial(login), map[int64][]byte{}, map[int64][]byte{}
@@ -93,92 +92,11 @@ func TestNoLiveOrReplayedFrameNamesAHiddenAgent(t *testing.T) {
 		readTo(client, last, replayed[login])
 	}
 
-	used := map[string]bool{}
 	for way, frames := range map[string]map[string]map[int64][]byte{"live": liveFrames, "replay": replayed} {
 		for login, reader := range readers {
 			for index, event := range framed {
-				t.Run(way+"/"+string(reader)+"/"+event.Name, func(t *testing.T) {
-					frame := frames[login][ids[index]]
-					if reader == agentframetest.Outside {
-						frame = withoutExcused(t, scene.Agent, event.Event.Type, frame, used)
-					}
-					event.Check(t, reader, frame)
-				})
+				t.Run(way+"/"+string(reader)+"/"+event.Name, func(t *testing.T) { event.Check(t, reader, frames[login][ids[index]]) })
 			}
 		}
 	}
-	for _, excuse := range excusedFrameFields {
-		if !used[excuse.what] {
-			t.Errorf("no frame names %s to the outside reader any more: take away its excuse (%s)", excuse.what, excuse.why)
-		}
-	}
-}
-
-// excusedFrameFields are the fields of a payload that still name a hidden agent to a reader outside its project, each with the reason.
-// Without kinds an entry holds for every event, and with a list for each entry of that list.
-var excusedFrameFields = []struct {
-	what, why string
-	kinds     []string
-	list      string
-	fields    []string
-}{
-	{"the receiver in the event of a delivery", "INFRA-10021 hides the receiver of a delivery: remove this once that is in",
-		[]string{"comment.delivery", "message.delivery", "message.accepted", "message.withdrawn"}, "", []string{"session_id", "title", "error"}},
-	{"the receivers of a post", "INFRA-10021 hides the receiver of a delivery: remove this once that is in",
-		nil, "deliveries", []string{"session_id", "error", "resolve_error"}},
-	{"the agents that a comment mentions", "INFRA-10021 hides the receiver of a delivery: remove this once that is in",
-		nil, "mentions", []string{"session_id"}},
-	{"the subscriber in the event of a removed subscription", "INFRA-10021 leaves a hidden subscriber out: remove this once that is in",
-		[]string{"subscription.remove_requested", "subscription.removed"}, "", []string{"session_id"}},
-}
-
-// withoutExcused takes the excused fields that name agent out of a frame, notes in used which excuses they needed, and leaves every
-// other field of the event to be judged.
-func withoutExcused(t *testing.T, agent agentframetest.Agent, kind string, frame []byte, used map[string]bool) []byte {
-	t.Helper()
-	if frame == nil {
-		return nil
-	}
-	var sent map[string]json.RawMessage
-	var event map[string]json.RawMessage
-	var payload map[string]any
-	if err := json.Unmarshal(frame, &sent); err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(sent["event"], &event); err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(event["payload"], &payload); err != nil {
-		t.Fatal(err)
-	}
-	for _, excuse := range excusedFrameFields {
-		if excuse.kinds != nil && !slices.Contains(excuse.kinds, kind) {
-			continue
-		}
-		holders := []any{payload}
-		if excuse.list != "" {
-			holders, _ = payload[excuse.list].([]any)
-		}
-		for _, holder := range holders {
-			fields := holder.(map[string]any)
-			for _, field := range excuse.fields {
-				if text, _ := fields[field].(string); len(agent.NamedIn([]byte(text))) != 0 {
-					used[excuse.what] = true
-					delete(fields, field)
-				}
-			}
-		}
-	}
-	var err error
-	if event["payload"], err = json.Marshal(payload); err != nil {
-		t.Fatal(err)
-	}
-	if sent["event"], err = json.Marshal(event); err != nil {
-		t.Fatal(err)
-	}
-	rest, err := json.Marshal(sent)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return rest
 }

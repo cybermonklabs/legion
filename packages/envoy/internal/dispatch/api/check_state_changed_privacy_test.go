@@ -504,19 +504,3 @@ func TestAnEventPageIsReadAgainWhenAHiddenIssueLinksItsPullRequest(t *testing.T)
 		t.Fatalf("the visible issue's log moved from %d to %d, so its own events could have ended the reuse", before, after)
 	}
 }
-
-func TestALiveCheckStateIsReadForItsReader(t *testing.T) {
-	t.Parallel()
-	event := model.Event{
-		Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Project: "CHKOPEN",
-		Payload: json.RawMessage(`{"repo":"acme/widgets","pull_requests":[8103]}`),
-	}
-	if !liveEventNeedsProjection(event) {
-		t.Error("a live check state goes out without a read of its reader")
-	}
-	seeded := event
-	seeded.Type = "seeded"
-	if liveEventNeedsProjection(seeded) {
-		t.Error("the payload or the actor alone has this event read for its reader, so the type is not what the test holds")
-	}
-}
