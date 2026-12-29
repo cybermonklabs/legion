@@ -28,6 +28,7 @@ const (
 	issueFactAdvance
 	issueFactAdvanceRevision
 	issueFactRankRevision
+	issueFactCancelledClose
 	issueFactOwner
 	issueFactOwnerComponent
 	issueFactProjectRepo
@@ -77,6 +78,13 @@ var issueFactReads = [issueFactCount]issueFactRead{
 	issueFactRankRevision: {
 		places: `k.place`, number: `r.revision`,
 		from: `listed k join delivery_rank_issue_revisions r on r.issue_key = k.key`,
+	},
+	issueFactCancelledClose: {
+		places: `k.place`, number: `c.seq`,
+		from: `listed k join events c on c.issue_key = k.key and c.type = 'issue.closed' and c.payload #>> '{close,disposition}' = 'cancelled'
+			where not exists (
+				select from events later where later.issue_key = c.issue_key and later.type = 'issue.closed' and later.seq > c.seq
+			)`,
 	},
 	issueFactOwner: {
 		first: `ic.issue_key`, second: `ic.mode`, optional: `ic.reason`,
@@ -318,12 +326,18 @@ func (run *issueRun) fill(place int, project string, row *issueSummaryRow) {
 		rankRevision = ranks.number[at]
 	}
 	row.issue.RankRevision = &rankRevision
+	if row.issue.Status == "done" {
+		closes := &facts[issueFactCancelledClose]
+		for _, at := range closes.at(place) {
+			row.issue.CancelledCloseSeq = closes.number[at]
+		}
+	}
 }
 
 var issueRowsQuery = `select i.key, i.project_key, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
 	       ` + issueMovedColumns + `,
 	       i.assignee, i.route, i.updated_at, i.last_seq, i.created_by, i.created_at, ` + issueClaimColumns + `,
-	       i.tasks_done, i.tasks_total, i.repo, to_char(i.due_date, 'YYYY-MM-DD'), i.closed_at, ` + cancelledCloseSequence + `
+	       i.tasks_done, i.tasks_total, i.repo, to_char(i.due_date, 'YYYY-MM-DD'), i.closed_at
 	from (select $1::text[] as keys offset 0) block
 	cross join lateral (
 		select ` + issueListRowColumns + `
@@ -349,7 +363,7 @@ func newIssueBlock(moved bool) *issueBlock {
 		&row.issue.Key, &block.project, &row.issue.Title, &row.issue.Status, &row.issue.Priority, &row.issue.Rank, &row.issue.Labels, &row.issue.Parent,
 		&row.issue.MovedAt, &row.movedBy,
 		&row.issue.Assignee, &row.issue.Route, &row.issue.UpdatedAt, &row.issue.LastSeq, &row.createdBy, &row.issue.CreatedAt, &row.claim.actor, &row.claim.at,
-		&row.progress.tasksDone, &row.progress.tasksTotal, &row.repo.own, &row.issue.DueDate, &row.issue.ClosedAt, &row.issue.CancelledCloseSeq,
+		&row.progress.tasksDone, &row.progress.tasksTotal, &row.repo.own, &row.issue.DueDate, &row.issue.ClosedAt,
 	}
 	return block
 }
