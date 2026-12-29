@@ -481,23 +481,43 @@ describe("Codex dispatch tool subcommand classification", () => {
     const bundleText = await readFile(dispatchBundle, "utf8")
     const baseline = scanBundle(bundleText)
 
-    // Inject an aliased execFile call in a launcher-cli module section.
-    // The alias import already exists in the bundle; this adds a new call site.
-    const injectedLine = '    const injectedChild = execFile2("node", ["--version"], {'
-    const injectionPoint = bundleText.indexOf("const ghChild = execFile")
-    expect(injectionPoint).toBeGreaterThan(0)
-    const eol = bundleText.indexOf("\n", injectionPoint)
-    const injectedBundle =
-      bundleText.slice(0, eol + 1) + injectedLine + "\n" + bundleText.slice(eol + 1)
-    const injectedScan = scanBundle(injectedBundle)
+    // Find the actual compiled identifier used at the ghChild call site.
+    const ghCallMatch = /const ghChild = (\w+)\(/.exec(bundleText)
+    expect(ghCallMatch).not.toBeNull()
+    const compiledId = ghCallMatch![1]!
 
-    // The injected call should appear as one extra site, normalized to the canonical name
+    // If the bundler aliased execFile, use that alias; otherwise create
+    // a realistic fixture with a distinct alias import and call.
+    let injectedBundle: string
+    if (compiledId !== "execFile") {
+      const injectedLine = `    const injectedChild = ${compiledId}("node", ["--version"], {`
+      const eol = bundleText.indexOf("\n", ghCallMatch!.index)
+      injectedBundle =
+        bundleText.slice(0, eol + 1) + injectedLine + "\n" + bundleText.slice(eol + 1)
+    } else {
+      // No alias exists; add a child_process import with a synthetic
+      // alias and a matching call in the launcher-cli module section.
+      const syntheticAlias = "execFile_control"
+      const importLine = `import { execFile as ${syntheticAlias} } from "child_process";`
+      const callLine = `    const injectedChild = ${syntheticAlias}("node", ["--version"], {`
+      const launcherMarker = "// ../envoy-client/src/dispatch-launcher-cli.ts"
+      const markerIdx = bundleText.indexOf(launcherMarker)
+      expect(markerIdx).toBeGreaterThan(0)
+      const afterMarker = bundleText.indexOf("\n", markerIdx) + 1
+      injectedBundle =
+        bundleText.slice(0, afterMarker) +
+        importLine +
+        "\n" +
+        callLine +
+        "\n" +
+        bundleText.slice(afterMarker)
+    }
+
+    const injectedScan = scanBundle(injectedBundle)
     expect(injectedScan.sites.length).toBe(baseline.sites.length + 1)
     const extraSites = injectedScan.sites.filter((s) => !baseline.sites.includes(s))
     expect(extraSites).toHaveLength(1)
-    // Normalized to canonical execFile, not the aliased execFile2
     expect(extraSites[0]).toContain('execFile("node"')
-    expect(extraSites[0]).not.toContain("execFile2")
   })
 })
 
