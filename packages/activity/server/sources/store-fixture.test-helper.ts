@@ -1,0 +1,78 @@
+import { test } from "bun:test";
+import { createReader, type Params } from "./store";
+
+const hasStore = Boolean(process.env.TRANSCRIPT_STORE_URL && process.env.TRANSCRIPT_STORE_TOKEN_FILE);
+export const storeTest = test.skipIf(!hasStore);
+
+export const quote = (v: string) =>
+  `'${v
+    .replaceAll("\\", "\\\\")
+    .replaceAll("'", "\\'")
+    .replaceAll("\n", "\\n")
+    .replaceAll("\r", "\\r")
+    .replaceAll("\t", "\\t")}'`;
+
+export const inline = (type: string, rows: readonly string[]) =>
+  `values(${quote(type)}, ${rows.join(", ")})`;
+
+type Relation = string | ((args: Readonly<Record<string, string>>) => string);
+
+function namedArguments(text: string) {
+  const args: Record<string, string> = {};
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i <= text.length; i++) {
+    const c = text.charAt(i);
+    if (c === "(" || c === "[") depth++;
+    if (c === ")" || c === "]") depth--;
+    if ((c === "," && depth === 0) || i === text.length) {
+      const [name = "", ...value] = text.slice(start, i).split("=");
+      args[name.trim()] = value.join("=").trim();
+      start = i + 1;
+    }
+  }
+  return args;
+}
+
+export async function runOn(
+  sql: string,
+  relations: Readonly<Record<string, Relation>>,
+  params: Params = {}
+) {
+  let local = sql;
+  for (const [name, rows] of Object.entries(relations)) {
+    const from = `FROM ${name}`;
+    let start = local.indexOf(from);
+    if (start < 0) throw new Error(`the statement reads no ${name}`);
+    while (start >= 0) {
+      let end = start + from.length;
+      let args: Record<string, string> = {};
+      if (local.startsWith(" FINAL", end)) end += " FINAL".length;
+      else if (local[end] === "(") {
+        const open = end;
+        let depth = 0;
+        do {
+          if (local[end] === "(") depth++;
+          if (local[end] === ")") depth--;
+          end++;
+        } while (depth > 0 && end < local.length);
+        args = namedArguments(local.slice(open + 1, end - 1));
+      }
+      const literal = typeof rows === "string" ? rows : rows(args);
+      if (!literal.startsWith("values(")) throw new Error(`use literal values for ${name}`);
+      const stand = `FROM ${literal}`;
+      local = `${local.slice(0, start)}${stand}${local.slice(end)}`;
+      start = local.indexOf(from, start + stand.length);
+    }
+  }
+  local = local
+    .replace(/(\s)PREWHERE (.*(?:\n\s*AND .*)*)\n(\s*)WHERE /g, "$1WHERE ($2)\n$3AND ")
+    .replace(/(\s)PREWHERE /g, "$1WHERE ");
+  const unquoted = local.replace(/\/\*[\s\S]*?\*\/|--[^\n]*/g, " ").replace(/["`]/g, "");
+  if (/\b(?:events|transcripts|system)\s*\./i.test(unquoted))
+    throw new Error("literal SQL fixture still names a production relation");
+  if (!hasStore) throw new Error("the stand-in runs need the store");
+  const store = createReader(process.env);
+  const decode = (raw: unknown) => raw as Record<string, unknown>;
+  return Array.fromAsync(store(local, params, decode, AbortSignal.timeout(25_000)));
+}

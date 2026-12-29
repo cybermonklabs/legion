@@ -87,7 +87,7 @@ const viewTime = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace
  * Each session's tool time from `{from}` to `{to}`, split by UTC hour and by the pipeline's class.
  * A view row holds a call's time inside one UTC day (`seconds`); a call that crosses midnight
  * continues on the next day's row from its start. So a row runs from the later of its start and
- * its day's start, for its `seconds`. A call counts once, in the hour it started.
+ * its day's start, for its `seconds`. A call counts once if its original start is inside the window.
  */
 export const toolHoursSql = `/* experiment:tools */
   WITH calls AS (
@@ -98,11 +98,11 @@ export const toolHoursSql = `/* experiment:tools */
       hosts = {hosts:Array(String)}, days = [], starts_only = false)
   )
   SELECT host, session_id AS sessionId, class, h AS hour,
-    toInt64(sum(least(e, h + ${hourMs}) - greatest(s, h))) AS ms,
-    toUInt32(countIf(started = 1 AND s >= h)) AS calls
+    toInt64(sum(least(e, h + ${hourMs}) - greatest(s, h, {from:Int64}))) AS ms,
+    toUInt32(countIf(started = 1 AND s >= greatest(h, {from:Int64}))) AS calls
   FROM calls
   ARRAY JOIN range(intDiv(greatest(s, {from:Int64}), ${hourMs}) * ${hourMs}, e, ${hourMs}) AS h
-  WHERE e > s
+  WHERE e > s AND e > {from:Int64}
   GROUP BY host, session_id, class, h`;
 
 /** Each session's model cost from `{from}` to `{to}` by UTC hour, and its calls with no price. */
