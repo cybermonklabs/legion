@@ -99,6 +99,7 @@ func stores() []store {
 	bucket(consumernames.SessionBucket, StoreAccount, todaysCalls)
 	bucket(bus.ConsumerRepairsBucket, StoreAccount, todaysCalls)
 	rows = append(rows, store{topology.ControlStream, StoreAccount, noCalls})
+	rows = append(rows, store{topology.MarkedExpiryStream, StoreAccount, noCalls})
 	bucket(native.MarksBucket, StoreAccount, noCalls)
 	bucket(native.FanoutBucket, StoreAccount, flowReplies)
 	bucket(topology.FanoutLivenessBucket, StoreAccount, flowReplies)
@@ -272,7 +273,12 @@ func declare(step Step, in Inputs) (Layout, error) {
 		for _, read := range natsgrant.DispatchControlReads() {
 			b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})
 		}
+		marked := topology.MarkedExpiryStream + "." + topology.MarkedExpiryDurable
+		b.service(holder(topology.MarkedExpiryStream), ClientsAccount, jsAPI+"CONSUMER.INFO."+marked, Response{})
+		b.service(holder(topology.MarkedExpiryStream), ClientsAccount, jsAPI+"CONSUMER.MSG.NEXT."+marked, streamedResponse)
+		b.service(holder(topology.MarkedExpiryStream), ClientsAccount, jsAck+marked+".>", Response{})
 	}
+	b.service(holder(topology.MarkedExpiryStream), ClientsAccount, topology.MarkedExpirySubject, Response{})
 	for _, family := range clientsFamilies() {
 		b.service(holder(bus.Stream), ClientsAccount, family, Response{})
 	}

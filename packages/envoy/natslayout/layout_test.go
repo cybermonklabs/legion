@@ -58,6 +58,7 @@ var containmentHolders = map[string]string{
 	"KV_envoy_transfers":          "STORE",
 	"KV_envoy_sender_budget":      "STORE",
 	"ENVOY_CONTROL":               "STORE",
+	"DISPATCH_MARKED_EXPIRIES":    "STORE",
 }
 
 var containmentWords = map[string]string{
@@ -1106,6 +1107,7 @@ var writerFamilyRows = []struct {
 	{"notifications.envoy.kept.daemon.>", "ENVOY_NOTIFICATIONS", []string{"ROLE"}},
 	{"notifications.envoy.deadletter.r.*.*", "ENVOY_NOTIFICATIONS", []string{"ROLE"}},
 	{"notifications.envoy.kept.expired.>", "ENVOY_NOTIFICATIONS", []string{"CLIENTS", "ROLE"}},
+	{"envoy.dispatch.marked-expiry.v1", "DISPATCH_MARKED_EXPIRIES", []string{"CLIENTS"}},
 }
 
 // Each protected family whose writer sits in FANOUT or ROLE crosses at each step from the account

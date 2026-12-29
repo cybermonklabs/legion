@@ -109,7 +109,8 @@ type Deps struct {
 	// sweep (handOverKept) - which is what this package's tests that publish through a stand-in
 	// with no stream behind it leave it to. A nil reader reads no notice either. New bounds each
 	// of its calls at probeTimeout (boundedKeptLanes).
-	KeptLanes KeptLaneReader
+	KeptLanes          KeptLaneReader
+	ReadMarkedExpiries func(context.Context, int) ([]bus.MarkedExpiryDelivery, error)
 	// QueueUndelivered queues, in tx, the comment about an event's copy or a kept delivery that this
 	// outbox ends undelivered in tx, and answers what commits both, or nil where no comment tells of
 	// that end. cmd/dispatch passes the API server's own (api.Background.QueueUndelivered). It is set

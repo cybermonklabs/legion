@@ -64,6 +64,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		deps.UnsentReads = database.Pool
 		deps.Publisher = natsClient
 		deps.KeptLanes = natsClient
+		deps.ReadMarkedExpiries = natsClient.ReadMarkedExpiries
 		deps.QueueUndelivered = startup.background.QueueUndelivered
 		deps.TaskPlanDependents = workflowstore.DependentTaskPlanIssueKeys
 		deps.PostIssueMessage = startup.background.PostSystemMessage

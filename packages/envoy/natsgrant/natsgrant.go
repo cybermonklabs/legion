@@ -122,6 +122,7 @@ func Listener(machineID string) Permissions {
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
 	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
+	grant.Publish = append(grant.Publish, topology.MarkedExpirySubject)
 	return built(grant)
 }
 
@@ -370,7 +371,8 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	listener := Listener(machineID)
 	for _, entry := range listener.Publish {
 		switch {
-		case slices.Contains(removed, entry), configuresStream(entry), entry == bus.DirectSendOriginSubject:
+		case slices.Contains(removed, entry), configuresStream(entry), entry == bus.DirectSendOriginSubject,
+			entry == topology.MarkedExpirySubject:
 		case entry == kvSubjects+consumernames.SessionBucket+".>":
 			publish = append(publish, edgeSelectionWrites(machineID)...)
 		default:
@@ -572,6 +574,12 @@ func Dispatch(machineID string) Permissions {
 	listener = publishing(listener, githubLane)
 	publish := listener.Publish
 	publish = append(publish, bus.DirectSendOriginSubject)
+	markedConsumer := topology.MarkedExpiryStream + "." + topology.MarkedExpiryDurable
+	publish = append(publish, topology.MarkedExpirySubject,
+		jsAPI+"CONSUMER.INFO."+markedConsumer,
+		jsAPI+"CONSUMER.MSG.NEXT."+markedConsumer,
+		jsAck+markedConsumer+".>",
+	)
 	for _, durable := range DispatchDurables() {
 		publish = append(publish,
 			jsAPI+"CONSUMER.INFO."+bus.Stream+"."+durable,

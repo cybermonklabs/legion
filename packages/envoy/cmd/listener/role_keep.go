@@ -1565,11 +1565,12 @@ func endKeptCopyWithDeadLetter(ctx context.Context, lane *roleKeepLaneCursor, ke
 }
 
 type keptCopyPublish struct {
-	judged  keptCopyVerdict
-	claim   string
-	publish func(ctx context.Context) error
-	what    string
-	report  keptCopyEndReport
+	judged        keptCopyVerdict
+	claim         string
+	publish       func(ctx context.Context) error
+	what          string
+	report        keptCopyEndReport
+	requireStored bool
 }
 
 func endKeptCopyWithPublish(ctx context.Context, lane *roleKeepLaneCursor, kept uint64, stored bus.StoredMessage, end keptCopyPublish) (ended, unconfirmed bool, err error) {
@@ -1577,9 +1578,9 @@ func endKeptCopyWithPublish(ctx context.Context, lane *roleKeepLaneCursor, kept 
 		return false, false, err
 	}
 	published := end.publish(ctx)
-	if published != nil && !forwardRefused(published) {
+	if published != nil && (end.requireStored || !forwardRefused(published)) {
 		failure := fmt.Errorf("%s: %w", end.what, published)
-		if !bus.RequestUnsent(published) {
+		if !bus.RequestUnsent(published) && !(end.requireStored && forwardRefused(published)) {
 			return false, false, failure
 		}
 		var forwardUnconfirmed uint64
@@ -1656,10 +1657,11 @@ func endKeptCopyWithExpiryNotice(ctx context.Context, lane *roleKeepLaneCursor, 
 	cfg, role := lane.cfg, lane.role
 	notice := keptCopyExpiry(role, stored, judged.item, judged.at, judged.drop.Forwarded)
 	return endKeptCopyWithPublish(ctx, lane, kept, stored, keptCopyPublish{
-		judged:  judged,
-		claim:   claimReason(judged.drop),
-		publish: func(ctx context.Context) error { return cfg.publishExpiryNotice(ctx, notice) },
-		what:    fmt.Sprintf("tell Dispatch role %s's kept message %s ended", role, judged.item.EventID),
+		judged:        judged,
+		claim:         claimReason(judged.drop),
+		requireStored: notice.DeferredForOrdinaryHolder,
+		publish:       func(ctx context.Context) error { return cfg.publishExpiryNotice(ctx, notice) },
+		what:          fmt.Sprintf("tell Dispatch role %s's kept message %s ended", role, judged.item.EventID),
 		report: keptCopyEndReport{
 			counter:     cfg.roleKeptExpiryNotices,
 			storedLine:  roleExpiryNoticeLine,

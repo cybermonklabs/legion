@@ -85,7 +85,7 @@ func runOutboxThrough(t *testing.T, harness listenerDeliveryHarness, database *d
 	runOutboxWithRoleWake(t, harness, database, broker, publisher, intents, true)
 }
 
-func runOutboxWithRoleWake(t *testing.T, harness listenerDeliveryHarness, database *dispatchstore.Store, broker *events.Broker, publisher outbox.Publisher, intents model.RelayFunc, watch bool) func() {
+func runOutboxWithRoleWake(t *testing.T, harness listenerDeliveryHarness, database *dispatchstore.Store, broker *events.Broker, publisher outbox.Publisher, intents model.RelayFunc, watch bool, configure ...func(*outbox.Deps)) func() {
 	t.Helper()
 	holders := roles.NewBuckets(harness.client, roles.Windows{Now: harness.sessionClock.Now})
 	var claims roles.ClaimStore = holders
@@ -95,10 +95,14 @@ func runOutboxWithRoleWake(t *testing.T, harness listenerDeliveryHarness, databa
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
-		outbox.New(outbox.Deps{
+		deps := outbox.Deps{
 			Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener,
 			RoleClaims: claims, Sessions: holders, KeptLanes: harness.client, Intents: intents,
-		}).Run(ctx)
+		}
+		for _, apply := range configure {
+			apply(&deps)
+		}
+		outbox.New(deps).Run(ctx)
 		close(stopped)
 	}()
 	stop := sync.OnceFunc(func() {
@@ -423,6 +427,7 @@ func TestADeferredRoutineNoticeWaitsWhenItsHolderClaimsControllerAtCursorAck(t *
 func TestAnExpiredDeferredRoutineNoticeNamesItsOriginalKeptCopy(t *testing.T) {
 	t.Parallel()
 	rig := newHourRig(t)
+	provisionMarkedExpiryTestQueue(t, rig.client().JS())
 	listener := rig.listeners[0]
 	const role, holder = "kept-reviewer", "ses_kept_dual"
 	routine := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "dispatch-41")
@@ -456,8 +461,27 @@ func TestAnExpiredDeferredRoutineNoticeNamesItsOriginalKeptCopy(t *testing.T) {
 	rig.moveClock(time.Hour + time.Minute)
 	rig.sweep()
 	notices := rig.expiryNotices(role)
-	if len(notices) != 2 {
-		t.Fatalf("listener wrote %d expiry notices, want one for each outbox attempt: %+v", len(notices), notices)
+	if len(notices) != 1 || notices[0].notice.Sequence != normal {
+		t.Fatalf("ordinary expiry stream = %+v, want only the original admitted copy at %d", notices, normal)
+	}
+	marked, err := rig.client().JS().GetLastMsg(markedExpiryTestStream, markedExpiryTestSubject)
+	if err != nil {
+		t.Fatalf("read the parked expiry from its own stream: %v", err)
+	}
+	streamID, err := rig.client().StreamID(rig.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parkedNotice bus.KeptCopyExpiry
+	if err := json.Unmarshal(marked.Data, &parkedNotice); err != nil || parkedNotice.SourceStreamID != streamID {
+		t.Fatalf("parked expiry %s (%v), want original stream %q", marked.Data, err, streamID)
+	}
+	notices = append(notices, storedNotice{
+		stored: bus.StoredMessage{Data: marked.Data, Sequence: marked.Sequence, Subject: marked.Subject},
+		notice: parkedNotice,
+	})
+	if info, err := rig.client().JS().StreamInfo(markedExpiryTestStream); err != nil || info.State.Msgs != 1 {
+		t.Fatalf("marked stream state = %+v (%v), want one parked expiry", info, err)
 	}
 	for _, want := range []struct {
 		sequence uint64

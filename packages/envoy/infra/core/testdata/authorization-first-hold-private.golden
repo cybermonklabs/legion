@@ -9,6 +9,7 @@ accounts {
       {"accounts": ["CLIENTS"], "response_type": "stream", "service": "$JS.API.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.ACK.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.FC.>"}
+      {"accounts": ["CLIENTS"], "service": "envoy.dispatch.marked-expiry.v1"}
       {"accounts": ["CLIENTS"], "service": "notifications.agent.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.dispatch.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.github.>"}
@@ -99,6 +100,7 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.ACK.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.FC.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "envoy.dispatch.marked-expiry.v1"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.agent.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.dispatch.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.github.>"}}
