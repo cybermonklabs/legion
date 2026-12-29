@@ -20,7 +20,7 @@
 ALTER TABLE events.issue_timeline_rows_refresh MODIFY QUERY
 WITH
     toDateTime64('2200-01-01 00:00:00', 3, 'UTC') AS no_end,
-    (SELECT max(through) FROM events.issue_timeline_rows) AS mark,
+    (toDateTime64('1970-01-01 00:00:00', 3, 'UTC'), '', '') AS mark,
     (SELECT groupArray((p, k, first)) FROM (
         SELECT c.project AS p, c.issue_key AS k, min((c.changed_at, toString(c.project), c.issue_key)) AS first
         FROM events.timeline_changes AS c
