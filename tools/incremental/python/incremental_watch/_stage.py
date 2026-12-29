@@ -117,6 +117,10 @@ class Seen:
         self.variables[name] = None
         if by_project:
             self.of_project.add(name)
+            if name in _OF_A_SESSION:
+                self.missed[
+                    f"it asked for {name}, which is not compared: each session has its own"
+                ] = None
 
     def search(self, program: str) -> None:
         self.searched.add(program)
@@ -276,6 +280,10 @@ def _settle() -> Seen | None:
         if _notes is not None:
             _merge(seen, _notes)
         _find_searches(seen)
+        if replaced := _hooks.replaced():
+            seen.missed[
+                f"something else stands for {replaced}; what was asked there is unknown"
+            ] = None
     _notes = None
     return seen
 
@@ -460,7 +468,7 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
         path
         for path in {**seen.links, **before.links}
         if path not in whole_files and path not in _dirs and counts(path)
-        if path.startswith(_places.root) or not os.path.isdir(path)
+        if not _places.root.startswith(path + "/")  # which is there, since the project is
     ]
     dirs = [path for path in {**seen.lists, **before.lists} if path not in _dirs and counts(path)]
     made_in = collections.defaultdict[str, list[str]](list)

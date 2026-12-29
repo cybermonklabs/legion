@@ -7,6 +7,7 @@ import importlib.util
 import os
 import pathlib
 import pickle
+import posix
 import shutil
 import subprocess
 import sys
@@ -444,6 +445,58 @@ def test_a_look_from_a_deleted_directory_finds_nothing(root: pathlib.Path, stage
             os.chdir(root)
 
     stage(work)
+
+
+def test_a_directory_outside_counts(
+    root: pathlib.Path, stage: Finish, tmp_path: pathlib.Path
+) -> None:
+    (tmp_path / "far").mkdir()
+
+    def work() -> None:
+        assert (tmp_path / "far").is_dir()
+        assert tmp_path.is_dir()
+
+    assert used(stage(work)) == {"links": [str(tmp_path / "far")]}
+
+
+def test_a_replaced_function_is_said(stage: Finish, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(os, "stat", posix.stat)
+    assert stage(lambda: None)["missed"] == [
+        "something else stands for os.stat; what was asked there is unknown"
+    ]
+    monkeypatch.undo()
+    monkeypatch.setattr(os, "environ", {"LEVEL": "new"})
+    assert stage(lambda: None)["missed"] == [
+        "something else stands for os.environ; what was asked there is unknown"
+    ]
+    monkeypatch.undo()
+    assert stage(lambda: None)["missed"] == []
+
+
+def test_only_the_projects_own_code_can_make_a_parameter_of_a_variable(stage: Finish) -> None:
+    def work() -> None:
+        shutil.get_terminal_size()
+        tempfile._candidate_tempdir_list()  # pyright: ignore[reportAttributeAccessIssue]
+
+    record = stage(work)
+    assert "COLUMNS" in record["variables"]
+    assert record["of_project"] == record["missed"] == []
+    assert stage(lambda: os.getenv("PWD"))["missed"] == [
+        "it asked for PWD, which is not compared: each session has its own"
+    ]
+
+
+def test_a_variable_with_a_short_name_counts_after_a_copy(
+    stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("A", "1")
+
+    def work() -> None:
+        for name in os.environ:
+            assert name
+        assert os.environ["A"]
+
+    assert "A" in stage(work)["variables"]
 
 
 def test_a_path_is_asked_for_its_text_once(root: pathlib.Path, stage: Finish) -> None:

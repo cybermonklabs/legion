@@ -7,6 +7,7 @@ get a function of ours before their own.
 
 from __future__ import annotations
 
+import _collections_abc
 import functools
 import os
 import pathlib
@@ -23,6 +24,12 @@ _IMPORTS = "<frozen importlib"
 _SOURCES = (".py", ".pyc", ".so")
 _MESSAGES = ("/warnings.py", "/traceback.py")
 _OF_PATHS = (os.path.dirname(pathlib.__file__), "<frozen genericpath>", "<frozen posixpath>")
+_OF_VARIABLES = {
+    "<frozen os>",
+    "<frozen _collections_abc>",
+    os.__file__,
+    _collections_abc.__file__,
+}
 _ASKS_ALL = {"stat", "lstat", "getsize", "getmtime", "getatime", "getctime"}
 _STARTS = {
     "subprocess.Popen",
@@ -59,6 +66,8 @@ _libraries: tuple[str, ...] = ()
 # The names that `os.environ` gave to somebody who went through all of them.
 _passed: dict[int, str | bytes] = {}
 _is_installed = False
+_looks: dict[str, Callable[..., Any]] = {}
+_kind_of_environment = type(os.environ)
 
 
 def install(own: tuple[str, ...]) -> None:
@@ -87,6 +96,15 @@ def _asker(depth: int = 2) -> str:
     while frame is not None and frame.f_code.co_filename.startswith(STANDARD_LIBRARY):
         frame = frame.f_back
     return "" if frame is None else frame.f_code.co_filename
+
+
+def _is_asked_by_project() -> bool:
+    """Whether the project's own code names the variable, and no library that it calls."""
+    frame = sys._getframe(2)
+    while frame is not None and frame.f_code.co_filename in _OF_VARIABLES:
+        frame = frame.f_back
+    name = "" if frame is None else frame.f_code.co_filename
+    return not name.startswith((*STANDARD_LIBRARY, *_libraries))
 
 
 def _asks_all(look: str) -> bool:
@@ -176,6 +194,14 @@ def _looked_for() -> str | None:
     return None
 
 
+def replaced() -> str | None:
+    """What the project put something else in the place of, so that it is not heard."""
+    for name, look in _looks.items():
+        if getattr(os, name) is not look:
+            return f"os.{name}"
+    return None if type(os.environ) is _kind_of_environment else "os.environ"
+
+
 def _put_before(name: str) -> None:
     real: Callable[..., Any] = getattr(posix, name)
 
@@ -195,6 +221,7 @@ def _put_before(name: str) -> None:
 
     look.__module__ = "os"  # where pickle finds it
     setattr(os, name, look)
+    _looks[name] = look
     for group in ("supports_dir_fd", "supports_fd", "supports_follow_symlinks"):
         if real in getattr(os, group):
             getattr(os, group).add(look)
@@ -203,18 +230,17 @@ def _put_before(name: str) -> None:
 
 
 def _put_before_variables() -> None:
-    kind: Any = type(os.environ)
+    kind: Any = _kind_of_environment
     get, each = kind.__getitem__, kind.__iter__
 
     def __getitem__(self: Any, key: Any) -> Any:
         told = listener
         if told is not None and isinstance(key, str | bytes) and id(key) not in _passed:
-            by = _asker()
             if key in {"PATH", b"PATH"} and (program := _looked_for()) is not None:
                 if program:
                     told.search(program)
-            elif not by.startswith(_own):
-                told.variable(os.fsdecode(key), by_project=not by.startswith(_libraries))
+            elif not _asker().startswith(_own):
+                told.variable(os.fsdecode(key), by_project=_is_asked_by_project())
         return get(self, key)
 
     def __iter__(self: Any) -> Iterator[Any]:
