@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestARequestTakesNoStoredMessageForItsAnswer: the server delivers a stored `{"allowed":true}` on the exact address of a
-// request that waits, and Dispatch refuses the request after it. Control: let askOnOwnReply take its first message.
 func TestARequestTakesNoStoredMessageForItsAnswer(t *testing.T) {
 	t.Parallel()
 	client := keptClient(t)

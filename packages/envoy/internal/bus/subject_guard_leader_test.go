@@ -119,8 +119,6 @@ func TestExpectEmptyGuardRefusesALeaderlessAnswer(t *testing.T) {
 	}
 }
 
-// TestExpectEmptyGuardRefusesAListThatDiffersFromItsCount: such a list does not show that the asked subject holds nothing.
-// Control: drop the comparison with the count from subjectReads.listed.
 func TestExpectEmptyGuardRefusesAListThatDiffersFromItsCount(t *testing.T) {
 	t.Parallel()
 	const stream, subject = "KV_miscounted", "$KV.miscounted.key"

@@ -187,7 +187,6 @@ func newPrivacyAnswerHub(t *testing.T, machine string) privacyAnswerHub {
 // TestAHostForgesNoReadOfThePrivacyAnswer: under its own grant a host has the server deliver a stored leader answer that
 // says open on the shared inbox of a listener's connection, while the bucket holds restricted. The read through nats.go's
 // own request takes some of them, which shows that the forgeries arrive while a read waits.
-// Control: let ReadPrivacyAnswer ask through nats.go's request.
 func TestAHostForgesNoReadOfThePrivacyAnswer(t *testing.T) {
 	t.Parallel()
 	hub := newPrivacyAnswerHub(t, "forged-answer")
@@ -199,8 +198,6 @@ func TestAHostForgesNoReadOfThePrivacyAnswer(t *testing.T) {
 // TestAHostReachesNoAddressOfThePrivacyAnswer: a client that sees the address of a read or a write can answer there before
 // the server's own answer has come to the asker. The direct get shows that it needs no publish right for that: the server
 // answers it with what the host stored, on whatever address the host names.
-// Control: give listenerGrant the subscription to bus.PrivacyAnswerReplyPrefix, or let ReadPrivacyAnswer or
-// WritePrivacyAnswer take an address under the connection's own inbox.
 func TestAHostReachesNoAddressOfThePrivacyAnswer(t *testing.T) {
 	t.Parallel()
 	hub := newPrivacyAnswerHub(t, "watched-answer")

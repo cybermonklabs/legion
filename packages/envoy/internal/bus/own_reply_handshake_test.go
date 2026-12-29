@@ -99,8 +99,6 @@ func TestARequestWhoseCallerHasGivenUpIsNotSent(t *testing.T) {
 	requireNoOwnReplySend(t, asked, client)
 }
 
-// TestARequestThatWaitedForTheConnectionPastItsCallerIsNotSent: the caller gives up while the request waits for nats.go's
-// connection lock to subscribe its address. Control: take the look at ctx right before the send out of askOnce.
 func TestARequestThatWaitedForTheConnectionPastItsCallerIsNotSent(t *testing.T) {
 	t.Parallel()
 	client, hold := heldHandshakeClient(t)
@@ -134,10 +132,6 @@ func (c *lookedContext) Err() error {
 	return err
 }
 
-// TestARequestOnItsOwnReplyEndsWithItsContextWhileALockIsHeld: nats.go holds its connection lock through a reconnect's
-// handshake, and a client holds its own while it waits for that one. A caller can hold a lock too. Controls: call askOnce in
-// the caller's own goroutine; take the connection's inbox before askOnOwnReply; let watchConnectionWithin read the client's
-// connection in the caller's own goroutine.
 func TestARequestOnItsOwnReplyEndsWithItsContextWhileALockIsHeld(t *testing.T) {
 	t.Parallel()
 	for held, hold := range map[string]func(*testing.T, *Client, *testnats.HandshakeHold) (release func()){

@@ -45,9 +45,6 @@ func privacyAnswerHub(t *testing.T, get, info func() string) (url string) {
 
 func always(answer string) func() string { return func() string { return answer } }
 
-// TestAPrivacyAnswerIsAbsentOnlyWhereItsLeaderSaysSo: a server that still starts its copy of the stream answers a stream's
-// info with "stream not found", after another one has read the stream. The hub here answers by hand.
-// Control: let readPrivacyAnswer take that answer to its second request for LeaderAbsent.
 func TestAPrivacyAnswerIsAbsentOnlyWhereItsLeaderSaysSo(t *testing.T) {
 	t.Parallel()
 	const leader = `"cluster":{"name":"hub","leader":"one"}`
@@ -77,8 +74,6 @@ func TestAPrivacyAnswerIsAbsentOnlyWhereItsLeaderSaysSo(t *testing.T) {
 	}
 }
 
-// TestAPrivacyAnswerListedAfterTheFirstMissIsReadAgain: a write can finish between the first message read and the list.
-// Control: return the first miss without reading a listed answer.
 func TestAPrivacyAnswerListedAfterTheFirstMissIsReadAgain(t *testing.T) {
 	t.Parallel()
 	var gets atomic.Int64
@@ -184,8 +179,6 @@ func TestAPrivacyAnswerReadAfterTheFormerLeaderRejoinsFindsRestricted(t *testing
 	}
 }
 
-// TestAStoredPrivacyAnswerThatItsLeaderCannotOpenIsNoAbsentOne: a listener takes an answer that was never stored for
-// PrivacyAnswerOpen. Control: let readPrivacyAnswer answer LeaderAbsent at the leader's first "message not found".
 func TestAStoredPrivacyAnswerThatItsLeaderCannotOpenIsNoAbsentOne(t *testing.T) {
 	t.Parallel()
 	skipAsRoot(t)

@@ -574,8 +574,6 @@ func TestThePrivateListHoldsUnderEveryStoredAnswer(t *testing.T) {
 	}
 }
 
-// TestAnEdgeKeepsNoEnvelopeForAReceiverWhoSeesAll has an answer say what bus.ServeDispatchSessionAccess never tells an edge.
-// Control: read SeesAll at an edge as well.
 func TestAnEdgeKeepsNoEnvelopeForAReceiverWhoSeesAll(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeAccessRig(t)

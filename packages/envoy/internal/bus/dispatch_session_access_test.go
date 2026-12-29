@@ -66,8 +66,6 @@ func TestAnAbsentSessionAccessServiceNeverAuthorizes(t *testing.T) {
 	}
 }
 
-// TestSessionAccessPoolsAreBoundedApart: sixteen requests of one pool wait at Dispatch. The seventeenth is refused, and each
-// other pool still answers. Control: give an edge's requests the slots of the cluster's.
 func TestSessionAccessPoolsAreBoundedApart(t *testing.T) {
 	t.Parallel()
 	type pool struct{ atEdge, item bool }
@@ -144,8 +142,6 @@ func TestSessionAccessPoolsAreBoundedApart(t *testing.T) {
 	}
 }
 
-// TestAnEdgeIsKnownByTheSubjectItAsksOnAndGetsAVerdictAlone: what a request says of itself changes nothing. Control: read
-// AtEdge from the request's body, or answer an edge with the whole answer.
 func TestAnEdgeIsKnownByTheSubjectItAsksOnAndGetsAVerdictAlone(t *testing.T) {
 	t.Parallel()
 	client := keptClient(t)

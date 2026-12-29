@@ -69,9 +69,6 @@ func namingAnother(t *testing.T) contracts.Envelope {
 	return item
 }
 
-// TestAFrameKeepsItsBytesWhileNothingIsHidden reads the answer that Dispatch stores while the row rules are on, and has
-// nothing hidden. The session gets what the listener sends under an `open` answer: all but what the event holds for the
-// servers alone. Control: let the first stage go by the stored answer.
 func TestAFrameKeepsItsBytesWhileNothingIsHidden(t *testing.T) {
 	t.Parallel()
 	acting := issueEvent("INFRA", "comment.created", json.RawMessage(
@@ -122,9 +119,6 @@ func TestAFrameKeepsItsBytesWhileNothingIsHidden(t *testing.T) {
 	}
 }
 
-// TestALimitedPersonsFrameIsWhatDispatchAnswers has no private project and a limited person behind the session. The listener
-// asks about the event as it is stored, since Dispatch alone knows what that person may read. Controls: let the first stage
-// go by the stored answer; keep the envelope without Dispatch's word that its receiver sees all.
 func TestALimitedPersonsFrameIsWhatDispatchAnswers(t *testing.T) {
 	t.Parallel()
 	const quote = `"node":"comment/00000000-0000-4000-8000-000000000742#b2","block_id":"b2"`

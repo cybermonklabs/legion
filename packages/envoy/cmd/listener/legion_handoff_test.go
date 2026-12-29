@@ -421,9 +421,6 @@ func TestHandOffToLegionKeysOnTheLastStatedAnsweringFlag(t *testing.T) {
 	}
 }
 
-// TestAHandOffHoldsWhatDispatchAnswersForItsAgent: the daemon answers from the agent's conversation, so what it gets is held
-// to what that agent may read. Controls: hand over the envelope as it is without Dispatch's word that the agent sees all,
-// or take its other sessions out in spite of that word.
 func TestAHandOffHoldsWhatDispatchAnswersForItsAgent(t *testing.T) {
 	t.Parallel()
 	const another = "ses-another"

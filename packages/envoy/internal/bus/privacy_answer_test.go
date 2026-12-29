@@ -29,8 +29,6 @@ func TestPrivacyAnswerNeverCreatesAMissingBucket(t *testing.T) {
 	require.ErrorIs(t, err, nats.ErrStreamNotFound)
 }
 
-// TestAMissingPrivacyAnswerBucketIsUnknownWhereOnlyAnOperatorMakesOne: there, a missing bucket says that a step was left
-// out, and not that nothing is private. Control: let readPrivacyAnswer answer LeaderAbsent for it in each setting.
 func TestAMissingPrivacyAnswerBucketIsUnknownWhereOnlyAnOperatorMakesOne(t *testing.T) {
 	t.Parallel()
 	owner := keptClient(t)
