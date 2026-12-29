@@ -165,8 +165,8 @@ func TestARepairedDroppedRunPlacesItsJobPastAnOverflowedRecord(t *testing.T) {
 			if len(store.attempts) != tc.attempts {
 				t.Fatalf("the fold wrote %d job attempts (%+v), want %d", len(store.attempts), store.attempts, tc.attempts)
 			}
-			if tc.attempts == 1 && (store.attempts[0].JobID != 11 || store.attempts[0].Attempt != 2) {
-				t.Fatalf("the fold wrote job attempt %+v, want job 11 in attempt 2", store.attempts[0])
+			if tc.attempts == 1 && (store.attempts[0].JobID != 11 || store.attempts[0].Attempt != 2 || store.attempts[0].SuiteID != "900") {
+				t.Fatalf("the fold wrote job attempt %+v, want job 11 in attempt 2 of suite 900, so the store can refuse a job its record trimmed", store.attempts[0])
 			}
 			if tc.acked && (msg.acked != 1 || msg.nacked != 0) {
 				t.Fatalf("acked %d and handed back %d times, want acknowledged once", msg.acked, msg.nacked)

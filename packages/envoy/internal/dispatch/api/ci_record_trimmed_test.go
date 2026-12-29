@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -61,18 +62,31 @@ func (h *ciTrimHead) workflowRun(suite uint64, path, event string, attempt int, 
 
 func (h *ciTrimHead) run(suite uint64, name, conclusion string, attempt int, started, completed time.Time) {
 	h.t.Helper()
+	run := h.queued(suite, name, attempt)
+	run.Status, run.Conclusion, run.ObservedAt = "completed", conclusion, completed.Format(time.RFC3339)
+	run.StartedAt, run.CompletedAt = started.Format(time.RFC3339), completed.Format(time.RFC3339)
+	h.observe(run)
+}
+
+func (h *ciTrimHead) queued(suite uint64, name string, attempt int) ciTrimRun {
 	h.nextID++
-	run := ciTrimRun{
+	return ciTrimRun{
 		Name: name, CheckRunID: h.nextID,
 		URL:    fmt.Sprintf("https://github.com/%s/%s/actions/runs/%d/job/%d?%s", ciTrimOwner, ciTrimRepo, 9000+suite, h.nextID, strings.Repeat("x", 1900)),
-		Status: "completed", Conclusion: conclusion, ObservedAt: completed.Format(time.RFC3339),
-		AppID: contracts.GithubActionsAppID, SuiteID: strconv.FormatUint(suite, 10),
-		StartedAt: started.Format(time.RFC3339), CompletedAt: completed.Format(time.RFC3339), RunAttempt: attempt,
+		Status: "queued", AppID: contracts.GithubActionsAppID, SuiteID: strconv.FormatUint(suite, 10), RunAttempt: attempt,
 	}
+}
+
+func (h *ciTrimHead) observe(run ciTrimRun) {
+	h.t.Helper()
 	h.rig.recordRun(contracts.CIObservation{Owner: ciTrimOwner, Repo: ciTrimRepo, Number: strconv.Itoa(ciTrimNumber), SHA: ciTrimSHA,
-		CheckName: name, CheckRunID: run.CheckRunID, URL: run.URL, Status: run.Status, Conclusion: run.Conclusion,
+		CheckName: run.Name, CheckRunID: run.CheckRunID, URL: run.URL, Status: run.Status, Conclusion: run.Conclusion,
 		ObservedAt: run.ObservedAt, StartedAt: run.StartedAt, CompletedAt: run.CompletedAt,
-		AppID: run.AppID, SuiteID: run.SuiteID, RunAttempt: attempt})
+		AppID: run.AppID, SuiteID: run.SuiteID, RunAttempt: run.RunAttempt})
+	if i := slices.IndexFunc(h.runs, func(held ciTrimRun) bool { return held.CheckRunID == run.CheckRunID }); i >= 0 {
+		h.runs[i] = run
+		return
+	}
 	h.runs = append(h.runs, run)
 }
 
@@ -301,5 +315,43 @@ func TestAHeadPastItsRecordsBoundReadsAsTheRecordOfEveryRun(t *testing.T) {
 	}
 	if state, _ := h.recorded(); !cistore.SettlementReady(state) {
 		t.Fatal("the record of the head, every suite completed, is not ready to settle")
+	}
+}
+
+// A run that ends skipped proves nothing, so a reader of a check whose newest run skipped reads the
+// newest run before it that ran. A newer run still queued may yet end so: while it is queued, the
+// record keeps the suite of the check's newest completed run that ran, and reads, before and after
+// the queued run skips, as a record that kept every run, whether that earlier run failed or passed.
+func TestATrimKeepsTheRunAReaderFallsBackToWhileANewerRunIsQueued(t *testing.T) {
+	t.Parallel()
+	for _, earlier := range []string{"failure", "success"} {
+		t.Run("an earlier "+earlier, func(t *testing.T) {
+			t.Parallel()
+			h := &ciTrimHead{t: t, rig: newListenerCIRig(t), facts: map[string]cistore.SuiteFacts{}}
+			base := time.Date(2026, 12, 28, 15, 54, 0, 0, time.UTC)
+			h.workflowRun(400, ciTrimCI, "push", 1, base)
+			h.run(400, "deploy", earlier, 1, base.Add(time.Minute), base.Add(2*time.Minute))
+			h.suiteCompleted(400, earlier, base.Add(3*time.Minute), 1)
+			h.workflowRun(401, ciTrimCI, "push", 1, base.Add(4*time.Minute))
+			newer := h.queued(401, "deploy", 1)
+			newer.ObservedAt = base.Add(5 * time.Minute).Format(time.RFC3339)
+			h.observe(newer)
+
+			const dispatches = 36
+			for i := range dispatches {
+				h.dispatched(i, dispatches-1, base.Add(time.Duration((i+1)*10)*time.Minute))
+			}
+			if state, _ := h.recorded(); state.Suites["1000"].TrimmedAttempt == 0 {
+				t.Fatal("fixture did not reach compaction")
+			}
+			h.compare("with the newer deploy run queued")
+
+			end := base.Add(time.Duration((dispatches+1)*10) * time.Minute)
+			newer.Status, newer.Conclusion, newer.ObservedAt = "completed", "skipped", end.Add(time.Minute).Format(time.RFC3339)
+			newer.StartedAt, newer.CompletedAt = end.Format(time.RFC3339), end.Add(time.Minute).Format(time.RFC3339)
+			h.observe(newer)
+			h.suiteCompleted(401, "skipped", end.Add(2*time.Minute), 1)
+			h.compare("after the newer deploy run skipped")
+		})
 	}
 }

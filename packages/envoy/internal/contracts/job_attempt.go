@@ -4,11 +4,14 @@ import "math"
 
 // JobAttempt is what a workflow_job delivery says of its job's place in its check suite: the job's
 // id, which is its check run's id and so typed as CIObservation.CheckRunID is, and the attempt of
-// its workflow run it ran in (run_attempt), at the commit SHA of the repository Owner/Repo. The CI
-// store counts a suite's re-run by it (cistore.Store.NoteJobAttempt).
+// its workflow run it ran in (run_attempt), at the commit SHA of the repository Owner/Repo. RunID
+// names the job's workflow run where a workflow_job delivery gives it; SuiteID names the job's check
+// suite where the writer knows it, as the listener's repair of a check run does. The CI store
+// counts a suite's re-run by it (cistore.Store.NoteJobAttempt), and by either name refuses a job
+// its record trimmed.
 type JobAttempt struct {
 	Owner, Repo, SHA string
-	RunID            string
+	RunID, SuiteID   string
 	JobID            uint64
 	Attempt          int
 }

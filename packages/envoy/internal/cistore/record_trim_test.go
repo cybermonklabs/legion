@@ -822,11 +822,24 @@ func TestRedeliveredNotesCannotRestoreTrimmedRunEvidence(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	st = getState(t, s, h.owner, h.repo, h.number, h.sha)
-	if st.JobAttempts[100] != 0 || st.JobAttempts[101] != 2 || st.JobAttempts[99] != 2 {
-		t.Fatalf("stored job attempts = %+v, want only the newer job and the job from another workflow run", st.JobAttempts)
+	for _, id := range []uint64{98, 102} {
+		o := droppedRun(h, h.number, id)
+		o.SuiteID = "10"
+		if err := s.NoteDroppedRun(t.Context(), o); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.NoteJobAttempt(t.Context(), contracts.JobAttempt{
+			Owner: h.owner, Repo: h.repo, SHA: h.sha, SuiteID: o.SuiteID, JobID: id, Attempt: 2,
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if got := st.DroppedRuns["10"]; len(got) != 1 || got[0] != 101 {
-		t.Fatalf("stored dropped runs = %v, want only the newer run 101", got)
+	st = getState(t, s, h.owner, h.repo, h.number, h.sha)
+	if st.JobAttempts[100] != 0 || st.JobAttempts[101] != 2 || st.JobAttempts[99] != 2 ||
+		st.JobAttempts[98] != 0 || st.JobAttempts[102] != 2 {
+		t.Fatalf("stored job attempts = %+v, want only the newer jobs, by workflow run or by a repair's suite, and the job from another workflow run", st.JobAttempts)
+	}
+	if got := st.DroppedRuns["10"]; !slices.Equal(got, []checkRunID{101, 102}) {
+		t.Fatalf("stored dropped runs = %v, want only the newer runs 101 and 102", got)
 	}
 }
