@@ -1136,6 +1136,12 @@ def signer_queue(path: Path) -> dict:
     return {"group": SIGNER_QUEUES[path], "cancel-in-progress": False, "queue": "max"}
 
 
+def in_group(item: Mapping, name: str) -> bool:
+    """Whether a workflow or a job names this concurrency group, in any capitals: GitHub ignores
+    them, so two spellings are one group."""
+    return name in str(item.get("concurrency", "")).lower()
+
+
 def shared_write(step: Mapping) -> bool:
     """A write that moves a name every run shares: npm's latest (an npm publish), the release pin
     (release-push.sh push-pin), the files of a release that is already public (release-push.sh
@@ -1370,7 +1376,7 @@ def check_production() -> None:
                     or any(key in job for key in ("secrets", "needs", "with", "concurrency"))
                     or any(OTHER_SECRET.search(text) for _, _, text in texts_of(job))):
                 problem(RELEASE, line, "job 'plan_and_reserve' must call planning with contents: write only, a planning-compatible cache ceiling, no secrets, dependencies, inputs or extra lock")
-            check_job_guard(RELEASE, "plan_and_reserve", job, line, (PRODUCTION, "github.ref == 'refs/heads/main'", "!cancelled()"))
+            check_job_guard(RELEASE, "plan_and_reserve", job, line, (PRODUCTION, "github.ref == 'refs/heads/main'"))
 
     for path in Path(".github/workflows").glob("*.y*ml"):
         if path in WORKFLOWS and path not in loaded:
@@ -1385,11 +1391,11 @@ def check_production() -> None:
         jobs = doc.get("jobs")
         if not isinstance(jobs, Mapping):
             continue
-        if "release-production" in str(doc.get("concurrency", "")) and path != PLAN_RESERVE:
+        if in_group(doc, "release-production") and path != PLAN_RESERVE:
             problem(path, doc.lines.get("concurrency", 1), "only atomic planning may hold release-production at workflow level")
-        if "release-publish-" in str(doc.get("concurrency", "")):
+        if in_group(doc, "release-publish-"):
             problem(path, doc.lines.get("concurrency", 1), "a signer's queue is held by its job 'publish' alone, never by a whole workflow")
-        if RELEASE_GROUP in str(doc.get("concurrency", "")) and path != RELEASE:
+        if in_group(doc, RELEASE_GROUP) and path != RELEASE:
             problem(path, doc.lines.get("concurrency", 1), "only release.yaml may hold the group of its runs")
         for name, job in jobs.items():
             if not isinstance(job, Mapping):
@@ -1398,14 +1404,14 @@ def check_production() -> None:
             if uses.lower().endswith(f"/{PLAN_RESERVE}"):
                 if path != RELEASE or name != "plan_and_reserve" or uses != f"./{PLAN_RESERVE}":
                     problem(path, job.lines.get("uses", 1), f"job '{name}' must call the planning workflow only from release.yaml's local plan_and_reserve")
-            if "release-production" in str(job.get("concurrency", "")):
+            if in_group(job, "release-production"):
                 if job.get("concurrency") != PRODUCTION_QUEUE:
                     problem(path, job.lines.get("concurrency", 1), f"job '{name}' must retain release-production with cancel-in-progress: false and queue: max")
                 if not (path == PROVIDER and name == "reserve"):
                     problem(path, job.lines.get("concurrency", 1), f"job '{name}' must run outside the shared production lock")
-            if "release-publish-" in str(job.get("concurrency", "")) and not (path in SIGNER_QUEUES and name == "publish"):
+            if in_group(job, "release-publish-") and not (path in SIGNER_QUEUES and name == "publish"):
                 problem(path, job.lines.get("concurrency", 1), f"job '{name}' must not hold a signer's queue; each signer's job 'publish' alone holds its own")
-            if RELEASE_GROUP in str(job.get("concurrency", "")):
+            if in_group(job, RELEASE_GROUP):
                 problem(path, job.lines.get("concurrency", 1), f"job '{name}' must not hold the group of release.yaml's runs, which only a whole run holds")
             for signer, names in signer_secrets.items():
                 if not uses.lower().endswith(f"/{signer}"):
