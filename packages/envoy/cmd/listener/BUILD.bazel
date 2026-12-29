@@ -678,6 +678,7 @@ go_test(
         "consumer_hold_test.go",
         "consumer_naming_test.go",
         "consumer_repair_rewrite_test.go",
+        "copy_on_dispatch_form_test.go",
         "copy_scope_test.go",
         "current_registration_test.go",
         "cut_rewatch_test.go",
