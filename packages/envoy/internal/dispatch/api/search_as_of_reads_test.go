@@ -200,7 +200,7 @@ func TestASearchAtACutWalksNoVectorIndex(t *testing.T) {
 	built := newCutReadsCorpus(t, cutReadsCounts, false)
 	at := store.TextVersions{Cut: built.cut.Time()}
 	unsorted := append(slices.Clone(searchMeaningScan), "set local enable_sort = off")
-	walked := func(project, sql string) []string {
+	walked := func(project string, ranksFirst bool, sql string) []string {
 		t.Helper()
 		bound, err := asof.Bind(sql, built.cut)
 		if err != nil {
@@ -208,7 +208,7 @@ func TestASearchAtACutWalksNoVectorIndex(t *testing.T) {
 		}
 		parameters := searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit,
 			who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
-		args := searchMeaningArgumentsAtACut(t, built.database, built.cut, parameters, true, (&fakeEmbedder{}).Identity())
+		args := searchMeaningArgumentsAtACut(t, built.database, built.cut, parameters, ranksFirst, (&fakeEmbedder{}).Identity())
 		var indexes []string
 		for _, node := range explaintest.Nodes(t, explainSearch(t, built.database, explaintest.Statement{SQL: bound, Args: args}, unsorted, "costs", "search at the cut", 1)) {
 			if strings.HasPrefix(node.Index, "embeddings_cosine") {
@@ -225,10 +225,10 @@ func TestASearchAtACutWalksNoVectorIndex(t *testing.T) {
 			if project != "" {
 				sql = searchAsOfMeaningScopedQuery(at, ranksFirst, 0)
 			}
-			if got := walked(project, sql); len(got) != 0 {
+			if got := walked(project, ranksFirst, sql); len(got) != 0 {
 				t.Errorf("with no sort a search of the project %q that ranks first %t walks %v, want no vector index: the walk is approximate and can miss a text", project, ranksFirst, got)
 			}
-			if got := walked(project, strings.ReplaceAll(sql, searchComparedDistance, "x.embedding <=> $9::vector")); !slices.Equal(got, walks) {
+			if got := walked(project, ranksFirst, strings.ReplaceAll(sql, searchComparedDistance, "x.embedding <=> $9::vector")); !slices.Equal(got, walks) {
 				t.Errorf("the control, a search of the project %q that ranks first %t and orders by the distance alone, walks %v, want %v", project, ranksFirst, got, walks)
 			}
 		}
