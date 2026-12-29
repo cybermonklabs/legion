@@ -54,7 +54,11 @@ type Record struct {
 	IsMissing bool
 	// Place is the copy up to which the session has handled its mail.
 	Place marks.Copy
-	// IsUnfinished is true while the mailbox of a session that this one replaced is not finished.
+	// IsUnfinished is true while a mailbox is not finished whose chain in the log ends at this session. It is not
+	// finished while the slice that copies for it has not passed the newest of these places: each handover on the way
+	// from the replaced session to this one, and this session's own last sign-in. Nor is it while its row names a higher
+	// copy than the place up to which the session's record says that it was handled. A name in the record whose chain
+	// does not end here counts for nothing.
 	IsUnfinished bool
 	// Store is the identity of the store in which the session itself stated what it replaces.
 	Store string

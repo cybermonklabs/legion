@@ -248,28 +248,27 @@ func (c *rigCase) copied(session string) {
 	})
 }
 
-func (c *rigCase) finished(session string) { c.t.Helper(); c.hasUnfinished(session, false) }
-
-func (c *rigCase) unfinished(session string) { c.t.Helper(); c.hasUnfinished(session, true) }
-
-// staysUnfinished has the read service look at the sessions that session replaced. It counts each of them until then.
-func (c *rigCase) staysUnfinished(session string) {
+func (c *rigCase) mailGoes(session, to string) {
 	c.t.Helper()
 	ctx, cancel := c.context()
 	defer cancel()
-	require.NoError(c.t, c.reads.keeps(ctx, session))
-	stored, _, err := readRecord(ctx, c.api, session)
-	require.NoError(c.t, err)
-	require.NotEmpty(c.t, stored.Unfinished, "the read service still counts a session that "+session+" replaced")
+	testwait.Eventually(c.t, "the mail of "+session+" goes to "+to, func() bool {
+		end, _, err := chain(ctx, c.api, session)
+		return err == nil && end == to
+	})
 }
 
-func (c *rigCase) hasUnfinished(session string, want bool) {
+func (c *rigCase) finished(session string) {
 	c.t.Helper()
 	ctx, cancel := c.context()
 	defer cancel()
-	testwait.Eventually(c.t, fmt.Sprintf("the record of %s names an unfinished session: %v", session, want), func() bool {
+	testwait.Eventually(c.t, session+" has finished the mailbox of each session that it replaced", func() bool {
 		stored, _, err := readRecord(ctx, c.api, session)
-		return err == nil && (len(stored.Unfinished) > 0) == want
+		if err != nil {
+			return false
+		}
+		names, err := unfinished(ctx, c.api, session, stored)
+		return err == nil && len(names) == 0
 	})
 }
 

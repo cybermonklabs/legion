@@ -92,7 +92,9 @@ func (m *Marks) NewestRose(session string) {
 	}
 }
 
-// ListChanged says that the slice has read an entry on the subject of session's list.
+// ListChanged says that the slice has read an entry on the subject of session's list, or a handover on the subject of
+// another session's list whose chain ends at session: unread mail in the mailbox of a session that it replaced wakes
+// it too. The sessions of a chain can belong to different slices, and the slice of the last one calls.
 func (m *Marks) ListChanged(session string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

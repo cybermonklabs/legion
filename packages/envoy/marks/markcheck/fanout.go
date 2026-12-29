@@ -41,6 +41,10 @@ type listEntry struct {
 	StatedLogID string   `json:"stated_log_id"`
 	Ended       bool     `json:"ended"`
 	LeftBy      string   `json:"left_by"`
+	// LeadsTo makes the entry a handover: it names the session that gets the mail of this one.
+	LeadsTo string `json:"leads_to"`
+	// First is the number of the first writing in an entry that is written again for its age. lastList fills it in.
+	First uint64 `json:"first"`
 }
 
 type fanout struct {
@@ -275,7 +279,22 @@ func lastList(ctx context.Context, api bus.JetStreamAPI, session string) (entry 
 	if err == nil && stored.Data != nil {
 		err = json.Unmarshal(stored.Data, &entry)
 	}
+	if entry.First == 0 {
+		entry.First = stored.Seq
+	}
 	return entry, err
+}
+
+// chain follows the handovers from session. It returns the session that gets its mail and the number of the newest
+// handover on the way.
+func chain(ctx context.Context, api bus.JetStreamAPI, session string) (end string, newest uint64, err error) {
+	for {
+		entry, err := lastList(ctx, api, session)
+		if err != nil || entry.LeadsTo == "" {
+			return session, newest, err
+		}
+		session, newest = entry.LeadsTo, max(newest, entry.First)
+	}
 }
 
 func (s *slice) copyNext(ctx context.Context) (bool, error) {
@@ -311,6 +330,10 @@ func (s *slice) copyNext(ctx context.Context) (bool, error) {
 		if err := json.Unmarshal(next.Data, &entry); err != nil {
 			return false, err
 		}
+		end, _, err := chain(ctx, s.api, session)
+		if err != nil {
+			return false, err
+		}
 		s.mu.Lock()
 		s.lists[session] = entry
 		s.mu.Unlock()
@@ -319,6 +342,9 @@ func (s *slice) copyNext(ctx context.Context) (bool, error) {
 			return false, err
 		}
 		s.marks.ListChanged(session)
+		if end != session {
+			s.marks.ListChanged(end)
+		}
 		return true, nil
 	}
 	for _, session := range s.receivers(next.Subject) {
@@ -372,7 +398,7 @@ func (s *slice) receivers(subject string) []string {
 	var receivers []string
 	for session, list := range s.lists {
 		for _, followed := range list.Topics {
-			if followed == topic && !list.Ended {
+			if followed == topic && !list.Ended && list.LeadsTo == "" {
 				receivers = append(receivers, session)
 			}
 		}
@@ -472,7 +498,7 @@ func (s *slice) List(session string) fanoutmarks.List {
 }
 
 func listOf(entry listEntry) fanoutmarks.List {
-	return fanoutmarks.List{IsStated: entry.ListID != "" && !entry.Ended, IsEnded: entry.Ended, Owner: entry.Owner,
+	return fanoutmarks.List{IsStated: entry.ListID != "" && !entry.Ended && entry.LeadsTo == "", IsEnded: entry.Ended, Owner: entry.Owner,
 		Projects: entry.Projects, Log: entry.StatedLogID, IsMove: entry.LeftBy != ""}
 }
 
@@ -600,8 +626,12 @@ func (s *slice) Record(ctx context.Context, session string) (fanoutmarks.Record,
 	if err != nil {
 		return fanoutmarks.Record{}, err
 	}
+	names, err := unfinished(ctx, s.api, session, record)
+	if err != nil {
+		return fanoutmarks.Record{}, err
+	}
 	return fanoutmarks.Record{IsMissing: revision == 0, Place: marks.Copy{Number: record.Place, Mailbox: record.Mailbox},
-		IsUnfinished: len(record.Unfinished) > 0, Store: record.StatedRecordsID}, nil
+		IsUnfinished: len(names) > 0, Store: record.StatedRecordsID}, nil
 }
 
 func (s *slice) IsServedByListener(ctx context.Context, session string) (bool, error) {

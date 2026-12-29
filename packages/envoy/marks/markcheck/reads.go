@@ -20,14 +20,21 @@ import (
 )
 
 type record struct {
-	Owner           string    `json:"owner"`
-	Place           uint64    `json:"place"`
-	Mailbox         string    `json:"mailbox"`
-	Replaced        []string  `json:"replaced"`
-	Unfinished      []string  `json:"unfinished"`
-	TakenAt         cursor    `json:"taken_at"`
-	StatedRecordsID string    `json:"stated_records_id"`
-	Written         time.Time `json:"written"`
+	Owner   string `json:"owner"`
+	Place   uint64 `json:"place"`
+	Mailbox string `json:"mailbox"`
+	// Replaced holds each session that this one replaced, with the place up to which its mailbox was handled.
+	Replaced        map[string]uint64 `json:"replaced"`
+	StatedRecordsID string            `json:"stated_records_id"`
+	Written         time.Time         `json:"written"`
+}
+
+// placeIn returns the place in the mailbox of from up to which session, whose record this is, has handled it.
+func (r record) placeIn(session, from string) uint64 {
+	if from == session {
+		return r.Place
+	}
+	return r.Replaced[from]
 }
 
 func recordKey(session string) key { return key{recordsStore, "record." + session} }
@@ -87,22 +94,19 @@ func (r *reads) states(ctx context.Context, session string, said statement) (lis
 	if err != nil {
 		return "", err
 	}
-	end, err := bus.ReadStreamSummary(ctx, r.api, logStore)
-	if err != nil {
-		return "", err
-	}
 	stored, revision, err := readRecord(ctx, r.api, session)
 	if err != nil {
 		return "", err
 	}
 	stored.Owner, stored.StatedRecordsID, stored.Written = said.owner, stores.Records, time.Now()
 	if stored.Mailbox != stores.Mailbox {
-		stored.Place, stored.Mailbox = 0, stores.Mailbox
+		stored.Place, stored.Mailbox, stored.Replaced = 0, stores.Mailbox, nil
 	}
-	if len(said.replaces) > 0 {
-		stored.Replaced, stored.TakenAt = said.replaces, cursor{stores.Log, end.LastSeq}
+	replaced := map[string]uint64{}
+	for _, former := range said.replaces {
+		replaced[former] = stored.Replaced[former]
 	}
-	stored.Unfinished = stored.Replaced
+	stored.Replaced = replaced
 	if _, err := write(ctx, r.conn, recordKey(session), stored, revision); err != nil {
 		return "", err
 	}
@@ -160,7 +164,7 @@ func (r *reads) beats(ctx context.Context, session, listID string) (stands bool,
 	if err := r.hears(ctx, session); err != nil {
 		return false, err
 	}
-	return entry.ListID == listID && !entry.Ended && entry.StatedLogID == stores.Log &&
+	return entry.ListID == listID && !entry.Ended && entry.LeadsTo == "" && entry.StatedLogID == stores.Log &&
 		stored.StatedRecordsID == stores.Records && stored.Mailbox == stores.Mailbox, nil
 }
 
@@ -178,13 +182,14 @@ func (r *reads) mail(ctx context.Context, session string) (page, error) {
 	if err != nil {
 		return page{}, err
 	}
+	names, err := unfinished(ctx, r.api, session, stored)
+	if err != nil {
+		return page{}, err
+	}
 	given := page{upTo: map[string]uint64{}}
-	for _, from := range append(slices.Clone(stored.Unfinished), session) {
-		held, _, err := readRecord(ctx, r.api, from)
-		if err != nil {
-			return page{}, err
-		}
-		place := held.Place
+	for _, from := range append(names, session) {
+		handled := stored.placeIn(session, from)
+		place := handled
 		for {
 			next, err := bus.NextValue(ctx, r.api, mailboxStore, mailboxPrefix+from, place+1)
 			if errors.Is(err, bus.ErrNoMessage) {
@@ -196,7 +201,7 @@ func (r *reads) mail(ctx context.Context, session string) (page, error) {
 			place = next.Seq
 			given.texts, given.upTo[from] = append(given.texts, string(next.Data)), next.Seq
 		}
-		newest, err := r.newest(ctx, from)
+		newest, err := newestOf(ctx, r.api, from)
 		if err != nil {
 			return page{}, err
 		}
@@ -204,7 +209,7 @@ func (r *reads) mail(ctx context.Context, session string) (page, error) {
 		if err != nil {
 			return page{}, err
 		}
-		if newest > held.Place && first > held.Place+1 {
+		if newest > handled && first > handled+1 {
 			given.isMissing, given.upTo[from] = true, max(newest, place)
 		}
 	}
@@ -219,32 +224,37 @@ func (r *reads) firstHeld(ctx context.Context) (uint64, error) {
 	return mailbox.CachedInfo().State.FirstSeq, nil
 }
 
-func (r *reads) newest(ctx context.Context, session string) (uint64, error) {
-	stores, err := present(ctx, r.api)
+func newestOf(ctx context.Context, api bus.JetStreamAPI, session string) (uint64, error) {
+	stores, err := present(ctx, api)
 	if err != nil {
 		return 0, err
 	}
 	var last newestCopy
-	if _, err := read(ctx, r.api, key{fanoutStore, "newest." + session}, &last); err != nil || last.Mailbox != stores.Mailbox {
+	if _, err := read(ctx, api, key{fanoutStore, "newest." + session}, &last); err != nil || last.Mailbox != stores.Mailbox {
 		return 0, err
 	}
 	return last.Number, nil
 }
 
-func (r *reads) receipt(ctx context.Context, given page) error {
+func (r *reads) receipt(ctx context.Context, session string, given page) error {
+	if len(given.upTo) == 0 {
+		return nil
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for session, number := range given.upTo {
-		stored, revision, err := readRecord(ctx, r.api, session)
-		if err != nil {
-			return err
-		}
-		stored.Place = max(stored.Place, number)
-		if _, err := write(ctx, r.conn, recordKey(session), stored, revision); err != nil {
-			return err
+	stored, revision, err := readRecord(ctx, r.api, session)
+	if err != nil {
+		return err
+	}
+	for from, number := range given.upTo {
+		if from == session {
+			stored.Place = max(stored.Place, number)
+		} else {
+			stored.Replaced[from] = max(stored.Replaced[from], number)
 		}
 	}
-	return nil
+	_, err = write(ctx, r.conn, recordKey(session), stored, revision)
+	return err
 }
 
 func (r *reads) ends(ctx context.Context, session, listID, leftBy string) error {
@@ -254,7 +264,7 @@ func (r *reads) ends(ctx context.Context, session, listID, leftBy string) error 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	entry, err := lastList(ctx, r.api, session)
-	if err != nil || entry.ListID != listID || entry.Ended {
+	if err != nil || entry.ListID != listID || entry.Ended || entry.LeadsTo != "" {
 		return err
 	}
 	stores, err := present(ctx, r.api)
@@ -289,13 +299,8 @@ func (r *reads) keeps(ctx context.Context, session string) error {
 	if err != nil {
 		return err
 	}
-	unfinished, err := r.unfinished(ctx, stored)
-	if err != nil {
-		return err
-	}
-	if !slices.Equal(unfinished, stored.Unfinished) {
-		stored.Unfinished = unfinished
-		if revision, err = write(ctx, r.conn, recordKey(session), stored, revision); err != nil {
+	for former := range stored.Replaced {
+		if revision, err = r.handsOver(ctx, former, session, stored, revision); err != nil {
 			return err
 		}
 	}
@@ -306,7 +311,7 @@ func (r *reads) keeps(ctx context.Context, session string) error {
 		return err
 	}
 	entry, err := lastList(ctx, r.api, session)
-	if err != nil || entry.ListID == "" || entry.Ended {
+	if err != nil || entry.ListID == "" || entry.Ended || entry.LeadsTo != "" {
 		return err
 	}
 	if err := r.log(ctx, session, entry); err != nil {
@@ -317,26 +322,62 @@ func (r *reads) keeps(ctx context.Context, session string) error {
 	return err
 }
 
-func (r *reads) unfinished(ctx context.Context, stored record) ([]string, error) {
-	var unfinished []string
-	for _, former := range stored.Replaced {
+// handsOver has the log lead the mail of former to session once former is gone. The record of session names the mailbox
+// and its place before that.
+func (r *reads) handsOver(ctx context.Context, former, session string, stored record, revision uint64) (uint64, error) {
+	entry, err := lastList(ctx, r.api, former)
+	if err != nil || entry.LeadsTo != "" {
+		return revision, err
+	}
+	if isKept, err := r.isKept(ctx, entry.Owner, former); isKept || err != nil {
+		return revision, err
+	}
+	held, _, err := readRecord(ctx, r.api, former)
+	if err != nil {
+		return revision, err
+	}
+	stored.Replaced[former] = max(stored.Replaced[former], held.Place)
+	if revision, err = write(ctx, r.conn, recordKey(session), stored, revision); err != nil {
+		return revision, err
+	}
+	entry.LeadsTo, entry.First = session, 0
+	return revision, r.log(ctx, former, entry)
+}
+
+// unfinished returns each session whose mailbox is not finished for session, as fanoutmarks.Record says it.
+func unfinished(ctx context.Context, api bus.JetStreamAPI, session string, stored record) (names []string, err error) {
+	if len(stored.Replaced) == 0 {
+		return nil, nil
+	}
+	own, err := lastList(ctx, api, session)
+	if err != nil {
+		return nil, err
+	}
+	stores, err := present(ctx, api)
+	if err != nil {
+		return nil, err
+	}
+	for former, place := range stored.Replaced {
+		end, handover, err := chain(ctx, api, former)
+		if err != nil {
+			return nil, err
+		}
+		if end != session {
+			continue
+		}
 		var at cursor
-		if _, err := read(ctx, r.api, (&slice{index: sliceOf(former)}).cursorKey(), &at); err != nil {
+		if _, err := read(ctx, api, (&slice{index: sliceOf(former)}).cursorKey(), &at); err != nil {
 			return nil, err
 		}
-		newest, err := r.newest(ctx, former)
+		newest, err := newestOf(ctx, api, former)
 		if err != nil {
 			return nil, err
 		}
-		held, _, err := readRecord(ctx, r.api, former)
-		if err != nil {
-			return nil, err
-		}
-		if at.Log != stored.TakenAt.Log || at.Number < stored.TakenAt.Number || newest > held.Place {
-			unfinished = append(unfinished, former)
+		if at.Log != stores.Log || at.Number < max(handover, own.First) || newest > place {
+			names = append(names, former)
 		}
 	}
-	return unfinished, nil
+	return names, nil
 }
 
 func (r *reads) isKept(ctx context.Context, owner, session string) (bool, error) {
@@ -434,7 +475,7 @@ func (a *agent) works(ctx context.Context) error {
 		a.gaps++
 	}
 	a.mu.Unlock()
-	return a.reads.receipt(ctx, given)
+	return a.reads.receipt(ctx, a.session, given)
 }
 
 func (a *agent) freezes() {

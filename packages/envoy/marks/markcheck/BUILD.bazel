@@ -196,6 +196,12 @@ _FAULTS = [
         "the mark of a1 has ended",
     ),
     (
+        "handover-tells-nobody",
+        ":markcheck",
+        "TestSuspend8AHandoverInAnotherSliceWakesTheSuccessor",
+        "the handover wakes the successor",
+    ),
+    (
         "hold-from-the-last-sight-of-an-unknown-mark",
         ":markcheck",
         "TestLoss3TheMarksAreLostAndTheOwnerNeverComesBack",
@@ -256,6 +262,12 @@ _FAULTS = [
         "the role of a1 is kept",
     ),
     (
+        "name-without-a-handover-counts",
+        ":markcheck",
+        "TestSuspend8AHandoverInAnotherSliceWakesTheSuccessor",
+        "mail of a session that is open again wakes no other one",
+    ),
+    (
         "no-mark-before-the-store-answers",
         "//packages/envoy/internal/fanout/marks",
         "TestSuspend10ASliceThatStartsWithoutTheStoreOfMarksWakes",
@@ -301,7 +313,7 @@ _FAULTS = [
         "only-what-the-other-mailbox-holds-now",
         ":markcheck",
         "TestSuspend8AHeldSliceAndAReplacedSessionThatWakes",
-        "the read service still counts a session that a1 replaced",
+        "the owner gives the suspend of a1 up",
     ),
     (
         "only-what-the-reader-sent",
@@ -368,6 +380,12 @@ _FAULTS = [
         ":markcheck",
         "TestLoss2TheMarksAreLostWhileTheOwnerIsStopped",
         "the soft claim of",
+    ),
+    (
+        "sign-in-is-no-place",
+        ":markcheck",
+        "TestSuspend8AHeldSliceAndAReplacedSessionThatWakes",
+        "the owner gives the suspend of a1 up",
     ),
     (
         "undecodable-value-is-left-standing",

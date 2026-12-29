@@ -267,6 +267,7 @@ func TestSuspend8NoAgentIsFrozenWhileMailOfASessionThatItReplacedCanCome(t *test
 	next := c.agent("a1", statement{replaces: []string{"b1"}})
 	next.set(func(a *agent) { a.leaves = true })
 	c.owns(next)
+	c.mailGoes("b1", "a1")
 	c.givesUp("a1")
 	next.set(func(a *agent) { a.leaves = false })
 	testwait.Eventually(t, "the successor has the copy", func() bool { return next.has("unread") })
@@ -276,10 +277,7 @@ func TestSuspend8NoAgentIsFrozenWhileMailOfASessionThatItReplacedCanCome(t *test
 
 func TestSuspend8AHeldSliceAndAReplacedSessionThatWakes(t *testing.T) {
 	t.Parallel()
-	c := begin(t, func(w *world) {
-		w.withoutMinute = true
-		w.ages.giveUp, w.ages.renew = time.Second, time.Second
-	})
+	c := begin(t, func(w *world) { w.withoutMinute, w.ages.giveUp = true, time.Second })
 	former := c.agent("b1", statement{})
 	reached, release := c.hold("fanout-1 copies in slice 1")
 	c.publishes(directPrefix+"b1", "held")
@@ -287,22 +285,55 @@ func TestSuspend8AHeldSliceAndAReplacedSessionThatWakes(t *testing.T) {
 	former.set(func(a *agent) { a.isAway = true })
 	next := c.agent("a1", statement{replaces: []string{"b1"}})
 	c.owns(next)
-	c.staysUnfinished("a1")
+	c.mailGoes("b1", "a1")
 	c.givesUp("a1")
 	release()
 	testwait.Eventually(t, "the successor has the copy", func() bool { return next.has("held") })
 	c.finished("a1")
+
+	reached, release = c.hold("fanout-1 copies in slice 1")
+	next.follows()
+	reached()
+	c.givesUp("a1")
+	release()
 	c.freezesAtLast("a1")
 
-	passed, _ := c.hold("fanout-1 has passed the list of a1 in slice 0")
-	passed()
+	former.set(func(a *agent) { a.isAway, a.leaves = false, true })
+	c.mailGoes("b1", "b1")
 	c.publishes(directPrefix+"b1", "later")
+	c.copied("a1")
 	c.copied("b1")
-	c.unfinished("a1")
+	passed, _ := c.hold("fanout-1 has passed the list of b1 in slice 0")
+	former.set(func(a *agent) { a.isAway = true })
+	passed()
 	c.fanout.ends()
 	require.True(t, next.frozen())
 	c.fanout = c.startFanout("fanout-2", 0, 1)
 	testwait.Eventually(t, "the successor is started and has the later copy", func() bool { return next.has("later") })
+}
+
+func TestSuspend8AHandoverInAnotherSliceWakesTheSuccessor(t *testing.T) {
+	t.Parallel()
+	c := begin(t, func(w *world) { w.withoutMinute = true })
+	former := c.agent("b1", statement{})
+	former.set(func(a *agent) { a.isAway = true })
+	next := c.agent("a1", statement{replaces: []string{"b1"}})
+	c.owns(next)
+	c.mailGoes("b1", "a1")
+	c.finished("a1")
+	c.freezes("a1")
+
+	former.set(func(a *agent) { a.isAway, a.leaves = false, true })
+	c.mailGoes("b1", "b1")
+	c.publishes(directPrefix+"b1", "later")
+	c.copied("b1")
+	c.fanout.ends()
+	c.fanout = c.startFanout("fanout-2", 0, 1)
+	c.passes(5)
+	require.True(t, next.frozen(), "mail of a session that is open again wakes no other one")
+
+	former.set(func(a *agent) { a.isAway = true })
+	testwait.Eventually(t, "the handover wakes the successor, which has the copy", func() bool { return next.has("later") })
 }
 
 func TestSuspend9AnOwnerReadsNothingOfAnotherOwner(t *testing.T) {
