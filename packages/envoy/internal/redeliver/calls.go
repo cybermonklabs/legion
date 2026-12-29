@@ -42,7 +42,7 @@ const (
 // charged by now free, up to callsLive later, and then for the next sweep, up to Interval after, so
 // one GitHub keeps no longer than both may expire before the allowance has a call for it again.
 // The slow schedule of a refusal ends this near the delivery's expiry too (refusedUntil).
-const expiringWithin = callsLive + Interval
+const expiringWithin = callsCount
 
 // callSend is the longest a GitHub call of a sweep may take, from before it asks the allowance for
 // its permit to the last send under it (Sweeper.callContext): a call whose permit comes later sends
