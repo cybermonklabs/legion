@@ -161,15 +161,34 @@ func walkStatuses(t *testing.T, db *store.Store) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
+	if _, err := tx.Exec(ctx, `insert into issue_links (issue_key, kind, target_key) values ('REV-5', 'blocked_by', 'REV-1')`); err != nil {
+		t.Fatalf("give REV-1 and REV-2 the same effective rank: %v", err)
+	}
+	starting := []string{"REV-1", "REV-2", "REV-4"}
+	activeFirst := []string{"REV-2", "REV-1", "REV-4"}
+	before, beforeRevisions := readRankInputs(t, tx, "REV", starting)
+	if len(before.answer.Bands) != 1 || !slices.Equal(before.answer.Bands[0].Starting, starting) {
+		t.Fatalf("both in todo: bands %v, want starting order %v", before.answer.Bands, starting)
+	}
 	for _, step := range []struct {
 		status string
 		moves  bool
-	}{{"in_progress", false}, {"needs_review", false}, {"done", true}, {"todo", true}} {
-		before, beforeRevisions := readRankInputs(t, tx, "REV", []string{"REV-1", "REV-2", "REV-4"})
+		order  []string
+	}{
+		{"in_progress", true, activeFirst},
+		{"needs_review", false, activeFirst},
+		{"todo", true, starting},
+		{"in_progress", true, activeFirst},
+		{"done", true, starting},
+		{"todo", true, starting},
+	} {
 		if _, err := tx.Exec(ctx, `update issues set status = $1 where key = 'REV-2'`, step.status); err != nil {
 			t.Fatalf("set REV-2 %s: %v", step.status, err)
 		}
-		after, afterRevisions := readRankInputs(t, tx, "REV", []string{"REV-1", "REV-2", "REV-4"})
+		after, afterRevisions := readRankInputs(t, tx, "REV", starting)
+		if len(after.answer.Bands) != 1 || !slices.Equal(after.answer.Bands[0].Starting, step.order) {
+			t.Errorf("REV-2 to %s: bands %v, want starting order %v", step.status, after.answer.Bands, step.order)
+		}
 		moved, advanced := !reflect.DeepEqual(before, after), advancedKeys(beforeRevisions, afterRevisions)
 		if step.moves && (!moved || !slices.Equal(advanced, []string{"issue REV-2"})) {
 			t.Errorf("REV-2 to %s: inputs moved %t, the revisions of %v advanced; want both, the revision of issue REV-2 alone",
@@ -178,6 +197,7 @@ func walkStatuses(t *testing.T, db *store.Store) {
 		if !step.moves && (moved || len(advanced) != 0) {
 			t.Errorf("REV-2 to %s: inputs moved %t, the revisions of %v advanced; want neither", step.status, moved, advanced)
 		}
+		before, beforeRevisions = after, afterRevisions
 	}
 }
 
