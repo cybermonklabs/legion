@@ -11,7 +11,9 @@
 -- statement writes nothing. A refused report of the release before rolls back with its event, and
 -- the session's next report, which a build of this release answers, reads the receipt as stored.
 -- Each move this release makes raises the rank, so the trigger refuses none of its writes, and it
--- fires only where an update changes the value.
+-- fires only where an update changes the value. So it protects a receipt only while a build of the
+-- release before writes this table, during a rolling update or after an image rollback to that
+-- release; it never refuses a write of this release.
 --
 -- create trigger takes SHARE ROW EXCLUSIVE on comment_deliveries, which waits for each open write
 -- of it, until the migration commits; the migration reads and writes no row. Half a second of
