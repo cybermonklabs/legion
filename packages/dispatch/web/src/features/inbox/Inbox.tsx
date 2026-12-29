@@ -3183,7 +3183,7 @@ function InboxBody({
       keys: "j",
       label: "Next row",
       palette: false,
-      run: (event) => move(1, event, undefined, mode === "columns" && !done),
+      run: (event) => move(-1, event, undefined, mode === "columns" && !done),
       when: () => listRef.current?.querySelector(ROW_SELECTOR) != null,
     },
     {
