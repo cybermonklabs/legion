@@ -1117,7 +1117,7 @@ Production promises no bound on distinct deliveries: receipt state kept across l
 
 `expired` counts a message whose owed copy the delivery path dropped, by `reason`:
 
-- `kept_hour`: a kept role copy past its hour (`keptRoleDroppedReport`).
+- `kept_hour`: a kept role copy past the end of its keep window, an hour unless its keep is longer (`keptRoleDroppedReport`).
 
 - `stream_removed`: a framed copy that the stream removed before the session completed it and before the relay acknowledged it, which the presence observer (below) finds by the copy's stored sequence, not only by the stream's first sequence, so a copy removed from the middle of the stream counts too; under interest retention it counts such a copy only once the stream's first sequence passes it.
 
@@ -2030,6 +2030,7 @@ None reaches the sender in these cases:
 
 - The relay no longer holds the message when its `done` comes: it was removed from the stream, it left the record at the record's limit ("What the record holds", above), or a floor dropped it after another path, such as a role takeover, acknowledged it.
 - The session's client took the notice of a too-large message and its whole copy as one delivery, and answered the notice first.
+- An anonymous message (`Envoy-Receipt-Project`) was taken over before its first holder answered it, since the next forward owes no receipt.
 - Storing the receipt failed for a reason that can pass, and the relay had already acknowledged the message or no copy of it comes again, so the receipt counts `not_stored`.
 - The receipt is refused for good, so it is not sent again and counts `refused`.
 
