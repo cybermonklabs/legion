@@ -291,6 +291,12 @@ Use each other check name in the same `LIVE_STOP_ONLY` form.
   The reply must equal that native context report, not the printed-nothing fallback.
   The same native process/session must remain, and the live page, reload and replay must show the command once without its native echo.
 
+- `claude-tmux-admission-hold`: A separate interactive tmux session with a running turn.
+  A first Send reaches the mod as a queued row.
+  The rig then holds every state answer of the mod, so the second Send waits for its admission.
+  Chromium presses Stop while that answer is held, and the rig releases the answers after the Stop answer.
+  Neither Send may run in the five minutes after Stop, Stop must withdraw both, and Dispatch and the page must show the held Send as they show the queued one.
+
 - `claude-tmux-note-control`: Three fresh runs with only the note append removed from an archived scratch copy.
   Saves the exact mutation diff, withdrawn token, marker-file outcome and native tool-call outcome.
   It requires the first conversation request after Stop to lack the note.

@@ -3,10 +3,10 @@
 registry_head_bazel holds the Bazel that such a map runs, made from the checkout's own pins, and the
 tree of the head's files that the bazel_format fixture runs it in.
 
-This file loads the head's package list, so Bazel fetches @registry_head_bazel again when a package
-is added or removed. The rule refuses a label attribute: bazel-diff would have every repository that
-can name @registry_head_bazel, @bun among them, depend on a target that such an attribute names, and
-with it on this list (inputs.bzl).
+This file loads the head's package list, so when a package is added or removed, Bazel fetches
+@registry_head_bazel again and ci selects the targets that use it. The rule refuses a label
+attribute: bazel-diff would have every repository that can name @registry_head_bazel, @bun among
+them, depend on a target that such an attribute names, and with it on this list (inputs.bzl).
 
 No BUILD file may `load` a value from a repository whose rule is defined here: before 9.3.0, Bazel can
 then keep an old version of this file in a running server
