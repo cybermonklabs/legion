@@ -97,6 +97,48 @@ func newRateReadingGitHub(t *testing.T, coreReset, graphQLReset time.Time, insta
 	return github, githubtest.Server(t, githubtest.Spec{Handle: github.serve})
 }
 
+func TestDispatchRateReadingUsesRecentCoreHeadersFromOrdinaryTraffic(t *testing.T) {
+	t.Parallel()
+	start := time.Now().Truncate(time.Second)
+	github, base := newRateReadingGitHub(t, start.Add(time.Hour), start.Add(time.Hour),
+		rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreLimit: 5000, coreUsed: 17, graphQLLimit: 5000})
+	clock := clocktest.New(start)
+	client := rateReadingClient(t, base, githubapp.WithRateCounter(githubrate.NewCounterWithClock(clock.Now)))
+	var written logtest.Buffer
+	reader := newRateReading(client, slog.New(slog.NewJSONHandler(&written, nil)), "test", clock, githubrate.BeforeReset)
+	ctx := githubrate.WithCaller(t.Context(), rateReadingCaller)
+	reader.pass(ctx)
+
+	ordinary := githubrate.WithCaller(t.Context(), "api")
+	token, err := client.Token(ordinary, 101)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, status, _, err := client.ReadPastHold(ordinary, token, "/repos/acme/widgets/pulls/1")
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("ordinary pull request read got status %d, error %v", status, err)
+	}
+	reader.pass(ctx)
+	github.mu.Lock()
+	probes := len(github.workflowReads)
+	github.mu.Unlock()
+	if probes != 1 {
+		t.Errorf("GitHub answered %d workflow probes across boot and a pass with a fresh ordinary REST response, want 1", probes)
+	}
+	lines := readingLines(t, &written)
+	if len(lines) != 2 || lines[1]["core_used"] != float64(17) || lines[1]["graphql_limit"] != float64(5000) {
+		t.Fatalf("the two passes logged %v, want the core headers and GraphQL counter in the second reading", lines)
+	}
+
+	clock.Set(start.Add(2 * time.Minute))
+	reader.pass(ctx)
+	github.mu.Lock()
+	defer github.mu.Unlock()
+	if probes := len(github.workflowReads); probes != 2 {
+		t.Errorf("GitHub answered %d workflow probes after the ordinary response aged out, want 2", probes)
+	}
+}
+
 func TestTheRateReadingSkipsASuspendedInstallationAndLogsItOnce(t *testing.T) {
 	start := time.Now()
 	fake, base := newRateReadingGitHub(t, start.Add(time.Hour), start.Add(time.Hour),

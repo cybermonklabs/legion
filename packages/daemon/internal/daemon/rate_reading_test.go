@@ -529,6 +529,49 @@ func checkErrorLineAt(t *testing.T, line rateLine, want string, beforeReset bool
 	}
 }
 
+//nolint:paralleltest // newRateRig sets the process-wide REST transport.
+func TestRateReadingUsesRecentCoreHeadersFromOrdinaryTraffic(t *testing.T) {
+	installation := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets", coreAhead: time.Hour}
+	github := rateStandIn(t, installation)
+	app := config.GitHubApp{AppID: "1", PrivateKey: github.key}
+	rig := newRateRig(t, github, config.GitHubApps{Implement: app, Review: app})
+	ctx := t.Context()
+
+	rig.reader.pass(ctx)
+	ordinary := githubrate.WithCaller(ctx, callerOutbox)
+	lease, err := rig.tokens.ReadToken(ordinary, appauth.Implement, installation.owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(github.url, ghrepo.MustParse(installation.repository))}
+	if err := client.Get(ordinary, "/pulls/1", nil); err != nil {
+		t.Fatal(err)
+	}
+	rig.reader.pass(ctx)
+
+	const probe = "/repos/acme/widgets/actions/workflows"
+	if got := github.callsTo("77", probe); got != 1 {
+		t.Errorf("GitHub answered %d workflow probes across boot and a pass with a fresh ordinary REST response, want 1", got)
+	}
+	if got := github.callsTo("77", "/rate_limit"); got != 2 {
+		t.Errorf("GitHub answered %d /rate_limit requests, want 2", got)
+	}
+	lines := rateLines(t, rig.logs.String())
+	if len(lines) != 2 {
+		t.Fatalf("the two passes produced %d readings, want 2", len(lines))
+	}
+	checkReadLine(t, github, lines[1], installation)
+	if got := lines[1].CoreOwn[callerOutbox]; got != 1 {
+		t.Errorf("outbox core calls = %d, want 1", got)
+	}
+
+	rig.clock.set(github.start.Add(2 * time.Minute))
+	rig.reader.pass(ctx)
+	if got := github.callsTo("77", probe); got != 2 {
+		t.Errorf("GitHub answered %d workflow probes after the ordinary response aged out, want 2", got)
+	}
+}
+
 //nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 func TestRateReadingIsOneJSONLine(t *testing.T) {
 	installations := []rateInstallation{

@@ -1617,6 +1617,15 @@ func (c *Client) mintedToken(token string) (mintedToken, bool) {
 	return minted, ok
 }
 
+// RecentCore returns the installation's recent core headers from ordinary
+// traffic, if they cover the known reset.
+func (c *Client) RecentCore(installationID int64, reset, now time.Time) (githubrate.Bucket, bool) {
+	if c == nil {
+		return githubrate.Bucket{}, false
+	}
+	return c.rate.RecentCore(strconv.FormatInt(installationID, 10), reset, now)
+}
+
 // RateBucket validates a reading against this process's established counter window.
 // A client without a Counter returns the reading unchanged.
 func (c *Client) RateBucket(installationID int64, resource string, bucket githubrate.Bucket) (githubrate.Bucket, error) {
@@ -1667,10 +1676,9 @@ func (c *Client) SecondaryUntil(installationID int64) time.Time {
 // a refusal at the limit among them, so that hold would keep the reading from the hour it is most
 // needed for: one in which the installation spent its budget, whose reading before the reset would
 // otherwise be an error with no count. GitHub asks that a client send nothing while limited, and
-// this read does send past a primary limit: one core request of a held installation a pass (two at
-// its first pass and after a 404, when its repository is listed again), and a pass every ten
-// minutes and before each counter reset of every installation, so about 6 + 2N core requests of a
-// held installation an hour from each process reading, N being the App's installations. The part
+// this read can send a core probe on a pass without recent headers for the
+// installation, plus a repository listing at its first probe or after a 404.
+// A pass is due every ten minutes and before each known counter reset. The part
 // of a hold that holds every transport (Limits.SharedWait), a secondary limit or one whose kind no
 // reader can tell, holds it as it holds Read, since GitHub may ban an integration that goes on
 // through a secondary limit. The REST transport still records and notes any limit GitHub answers,

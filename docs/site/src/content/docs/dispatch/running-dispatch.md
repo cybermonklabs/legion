@@ -871,10 +871,13 @@ reading lists the App's installations, reads first the ones in a counter's last 
 one `github_rate_reading` line for each live one to stderr. An installation GitHub lists as
 suspended has no line, since GitHub mints no token of it; the server logs `dispatch: skipped a
 suspended GitHub App installation` once for it. The line is JSON, though the rest of the log is
-text, so a log store such as Cloud Logging keeps its fields. A reading sends each live installation
-one REST core request; an unchanged answer returned as `304` costs no rate-limit point.
-It sends one more request when the server lists the installation's repositories again: at
-its first reading, and after GitHub no longer has the repository it read before. It holds:
+text, so a log store such as Cloud Logging keeps its fields.
+The reading uses core quota headers from a successful request the server made for other work in the past minute when the headers name the installation's known reset.
+A reading in the last minute before the core reset uses only headers received in that minute.
+When the reading lacks those headers, it asks GitHub for the installation's core quota through a workflow-list request.
+An unchanged answer returned as `304` costs no primary quota.
+The first probe and the first probe after a `404` also list the installation's repositories.
+The line holds:
 
 - `program` (`dispatch`), `process` (the server's host name), `process_started_at` (when the
   server's process started, in RFC 3339 with nanoseconds) and `project` (empty). A restarted

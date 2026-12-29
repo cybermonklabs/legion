@@ -38,7 +38,7 @@ const (
 	callerAppKeyProof       = "app_key_proof"
 	callerIntakePrepare     = "intake_prepare"
 	callerBootRename        = "boot_rename"
-	callerRateReading       = "rate_reading"
+	callerRateReading       = githubrate.ReadingCaller
 )
 
 const rateReadBound = 30 * time.Second
@@ -396,8 +396,12 @@ func (r *rateReader) readCounters(ctx context.Context, app rateApp, installation
 	if lease.Installation != installation.ID {
 		return core, graphQL, coreSchedule, fmt.Errorf("the %s App's read token on %s is of installation %q, not of the installation GitHub lists", app.role, installation.Owner, lease.Installation)
 	}
-	if core, err = r.core(ctx, installation.ID, lease.Token, state); err != nil {
-		return core, graphQL, coreSchedule, err
+	var recent bool
+	core, recent = r.counter.RecentCore(installation.ID, state.core.at, r.now())
+	if !recent {
+		if core, err = r.core(ctx, installation.ID, lease.Token, state); err != nil {
+			return core, graphQL, coreSchedule, err
+		}
 	}
 	accepted, conflict := r.counter.Observe(installation.ID, githubrate.Core, core)
 	coreSchedule = accepted.Reset

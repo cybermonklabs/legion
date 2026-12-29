@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-const rateReadingCaller = "rate_reading"
+const rateReadingCaller = githubrate.ReadingCaller
 
 func runRateReading(ctx context.Context, client *githubapp.Client, log *slog.Logger, beforeReset time.Duration, scopes *githubRateScopes) {
 	readRates(ctx, client, log, nil, beforeReset, scopes)
@@ -276,9 +276,12 @@ func (r *rateReading) read(ctx context.Context, installation int64, reading *git
 	if err != nil {
 		return core, graphql, fmt.Errorf("mint a token of installation %d: %w", installation, err)
 	}
-	core, err = r.core(ctx, installation, token)
-	if err != nil {
-		return core, graphql, err
+	var recent bool
+	core, recent = r.client.RecentCore(installation, r.installations[installation].resets.core.at, r.clock.Now())
+	if !recent {
+		if core, err = r.core(ctx, installation, token); err != nil {
+			return core, graphql, err
+		}
 	}
 	accepted, conflict := r.client.RateBucket(installation, githubrate.Core, core)
 	githubrate.WriteConflict(r.log, reading, githubrate.Core, &core, conflict)

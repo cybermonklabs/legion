@@ -31,6 +31,9 @@ const resetDrift = 5 * time.Minute
 
 const Msg = "github_rate_reading"
 
+// ReadingCaller identifies the timer that samples installation quotas.
+const ReadingCaller = "rate_reading"
+
 const ConflictMsg = "github_rate_conflict"
 
 const Other = "other"
@@ -124,6 +127,12 @@ type counted struct {
 	ownUsed      int
 	points       map[string]int
 	bound        map[string]int
+	coreSample   coreSample
+}
+
+type coreSample struct {
+	bucket Bucket
+	at     time.Time
 }
 
 type resetUsed struct {
@@ -425,7 +434,7 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 	case digest.present && registered && held.installationAt(now):
 		call.Installation = held.installation
 		if paid && headers != nil && (call.Resource == Core || call.Resource == GraphQL) {
-			call.Points = c.countWindow(held.installation, call.Resource, call.Caller, answer, now)
+			call.Points = c.countWindow(held.installation, call.Resource, call.Caller, answer, now, call.Status)
 		}
 	case app != "":
 		call.Installation = app
@@ -464,12 +473,16 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 	}
 }
 
-func (c *Counter) countWindow(installation, resource, kind string, answer Bucket, now time.Time) int {
+func (c *Counter) countWindow(installation, resource, kind string, answer Bucket, now time.Time, status int) int {
 	counts, accepted := c.observe(installation, resource, answer, now)
 	if !accepted || counts == nil {
 		return 0
 	}
 	counts.byKind[kind]++
+	if resource == Core && kind != ReadingCaller && status >= 200 && status < 300 &&
+		answer.Used >= 0 && answer.Limit > 0 && answer.Reset.After(now) {
+		counts.coreSample = coreSample{bucket: answer, at: now}
+	}
 	if resource != GraphQL || answer.Used <= counts.ownUsed {
 		return 0
 	}
@@ -601,6 +614,25 @@ func (c *Counter) Observe(installation, resource string, bucket Bucket) (Bucket,
 			resource, bucket.Reset.UTC().Format(time.RFC3339), counts.reset.UTC().Format(time.RFC3339))
 	}
 	return held, nil
+}
+
+// RecentCore returns the core headers of ordinary installation traffic for a
+// known live reset. A final-minute reading needs an answer from that minute.
+func (c *Counter) RecentCore(installation string, reset, now time.Time) (Bucket, bool) {
+	if c == nil || !reset.After(now) {
+		return Bucket{}, false
+	}
+	cutoff := now.Add(-LastMinute)
+	if InLastMinute(now, reset) {
+		cutoff = reset.Add(-LastMinute)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	counts := c.counts[window{installation: installation, counter: Core}]
+	if counts == nil || !counts.coreSample.bucket.Reset.Equal(reset) || counts.coreSample.at.Before(cutoff) {
+		return Bucket{}, false
+	}
+	return counts.coreSample.bucket, true
 }
 
 func WriteConflict(log *slog.Logger, reading *Reading, resource string, answer *Bucket, conflict error) {

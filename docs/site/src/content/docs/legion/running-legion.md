@@ -268,19 +268,16 @@ another window. The conflict does not move the own-call ledger or its schedule. 
 starts only after the stored reset passes.
 The own counts include idle answers in the live window but exclude conflicting non-idle answers.
 They count calls, not quota: GraphQL queries can spend several points, and GitHub can charge
-nothing for a REST call, so subtracting own counts measures nobody's use. The reading mints a
-read token of each installation and reads the
-headers of `GET /repos/OWNER/REPO/actions/workflows?per_page=1` on the first repository the
-installation lists, even when that call is refused; where the listing of its repositories names
-no repository to read though GitHub answered it (a refusal, no repository, a name that is no
-repository's, a body that is no JSON), it reads the counter from the listing's answer instead. It
-reads the GraphQL counter from `GET /rate_limit`, which costs nothing. So each pass costs each
-installation one core call, the workflows read, and two where the first repository is listed
-first: on the installation's first pass, and on the pass after its repository answered 404; an
-installation whose listing names no repository costs one, the listing, on every pass. The first
-mint of each App also reads its bot user once under that installation's token. A reading whose
-counter resets between the counter read and the read of the own counts is an error ("the reading
-spans two rate windows"), since the two would be of different hours.
+nothing for a REST call, so subtracting own counts measures nobody's use.
+The reading obtains a read token for each installation.
+It uses core quota headers from a successful request the daemon made for other work in the past minute when the headers name the installation's known reset.
+A reading in the last minute before the core reset uses only headers received in that minute.
+When the reading lacks those headers, it reads `GET /repos/OWNER/REPO/actions/workflows?per_page=1` on the first repository the installation lists, even when GitHub refuses the workflow read.
+If the repository listing supplies no usable repository, the reading takes the core headers from the listing's answer.
+The first probe and the first probe after a `404` also list the installation's repositories.
+The reading gets the GraphQL counter from `GET /rate_limit`, which costs no primary REST quota.
+The first mint of each App also reads its bot user under the installation's token.
+A reading returns an error if a counter resets between the counter read and the snapshot of the daemon's own counts.
 
 Each App's list has thirty seconds to finish, and each installation's mint and reads share a
 separate thirty-second bound, so one stalled installation does not stop every later reading. An
