@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -45,8 +44,6 @@ type answerOptions struct {
 	WriteBlock     func(context.Context, pgx.Tx, model.Ask, model.AskAnswer) error
 	NamedTargets   []string
 }
-
-var answeredBefore sync.Map
 
 func answerTransition(actor model.Actor, selected []string, text *string, options answerOptions) askTransition {
 	var previousAnswer *model.AskAnswer
@@ -94,10 +91,6 @@ func answerTransition(actor model.Actor, selected []string, text *string, option
 			answeredAt, err := ledger.Now(ctx)
 			if err != nil {
 				return model.Ask{}, err
-			}
-			answeredAt = answeredAt.Truncate(100 * time.Microsecond).Add(11 * time.Microsecond)
-			if _, again := answeredBefore.LoadOrStore(ask.ID, true); again {
-				answeredAt = answeredAt.Add(-time.Microsecond)
 			}
 			answer := model.AskAnswer{User: actor.ID, Selected: selected, Text: text, At: answeredAt.UTC(), Act: actor.Act}
 			if options.WriteBlock != nil {

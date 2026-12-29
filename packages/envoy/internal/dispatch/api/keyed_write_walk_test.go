@@ -827,9 +827,11 @@ func (change keyedChange) variesFrom(twin keyedChange) map[string]bool {
 func (before keyedState) change(t *testing.T, after keyedState) keyedChange {
 	t.Helper()
 	change := keyedChange{tables: map[string]keyedRowChange{}, counts: map[string]int{}, broker: map[string]string{}}
+	events := slices.Concat(before.rows["events"], after.rows["events"])
 	names := keyedNames{
 		before: before, after: after, objects: map[string]string{}, places: map[keyedColumn]map[string]string{},
-		asks: keyedAskOrderOf(t, slices.Concat(before.rows["events"], after.rows["events"])),
+		asks:  keyedAskOrderOf(t, events),
+		times: keyedVersionTimes(t, slices.Concat(before.rows["artifact_versions"], after.rows["artifact_versions"]), events),
 	}
 	for table, rows := range after.rows {
 		if slices.Contains(besideKeyedWrites, table) {
@@ -1102,11 +1104,55 @@ func keyedGoneBlocks(row map[string]json.RawMessage) string {
 	return "gone blocks of " + document + " in " + string(row["source_event"])
 }
 
+func keyedVersionTimes(t *testing.T, versions, events []string) map[string]int {
+	t.Helper()
+	type slot struct {
+		artifact string
+		number   int
+	}
+	widths := map[slot]int{}
+	for _, row := range versions {
+		var version struct {
+			Artifact string `json:"artifact_id"`
+			Number   int
+			Markdown string
+		}
+		if err := json.Unmarshal([]byte(row), &version); err != nil {
+			t.Fatalf("read a version for the times in its text: %v", err)
+		}
+		widths[slot{version.Artifact, version.Number}] = len(version.Markdown) - len(readerTimePattern.ReplaceAllString(version.Markdown, ""))
+	}
+	times := map[string]int{}
+	for _, row := range events {
+		var event struct {
+			ID      json.Number
+			Type    string
+			Payload json.RawMessage
+		}
+		if err := json.Unmarshal([]byte(row), &event); err != nil {
+			t.Fatalf("read an event for the version it names: %v", err)
+		}
+		if event.Type != "artifact.version" {
+			continue
+		}
+		var written struct {
+			Artifact string `json:"artifact_id"`
+			Version  struct{ Number int }
+		}
+		if err := json.Unmarshal(event.Payload, &written); err != nil {
+			t.Fatalf("read the version event %s names: %v", event.ID, err)
+		}
+		times[event.ID.String()] = widths[slot{written.Artifact, written.Version.Number}]
+	}
+	return times
+}
+
 type keyedNames struct {
 	before, after keyedState
 	objects       map[string]string
 	places        map[keyedColumn]map[string]string
 	asks          keyedAskOrder
+	times         map[string]int
 }
 
 func (names *keyedNames) rows(t *testing.T, table string, rows []string) []keyedRow {
@@ -1132,8 +1178,18 @@ func (names *keyedNames) row(t *testing.T, table, text string) keyedRow {
 		}
 	}
 	if table == "events" {
-		if seqs, shared := names.asks.seqs[fmt.Sprint(value["id"])]; shared {
+		id := fmt.Sprint(value["id"])
+		if seqs, shared := names.asks.seqs[id]; shared {
 			value["seq"] = seqs
+		}
+		payload, _ := value["payload"].(map[string]any)
+		version, _ := payload["version"].(map[string]any)
+		if stored, sized := version["size"].(json.Number); sized {
+			size, err := strconv.Atoi(stored.String())
+			if err != nil {
+				t.Fatalf("read the version size of event %s: %v", id, err)
+			}
+			version["size"] = json.Number(strconv.Itoa(size - names.times[id]))
 		}
 	}
 	if inputs, held := value["inputs"].(string); held && table == "search_coverage_issues" {
