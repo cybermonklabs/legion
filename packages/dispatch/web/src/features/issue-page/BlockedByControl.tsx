@@ -1,10 +1,11 @@
+import { Field, Input, PaletteScope } from "@legion/design/ui";
 import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import type { IssueDetails } from "../../api/types";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
-import { pageFailedText, pageField } from "../../theme/classes";
+import { pageFailedText } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
 import { blockedByControlName } from "./details-names";
@@ -105,15 +106,22 @@ export function BlockedByControl({
           onSubmit={save}
           ref={editorLeft}
         >
-          <input
-            aria-describedby="issue-blocked-by-help"
-            aria-label={`Issues ${issue.key} waits on`}
-            className={`w-full rounded-[7px] border px-2 py-1 text-sm outline-none ${pageField}`}
-            onChange={(event) => onDraft(event.target.value)}
-            placeholder={`${issue.project}-12 ${issue.project}-13`}
-            ref={input}
-            value={draft}
-          />
+          <div className="w-full">
+            <PaletteScope name="page">
+              <Field
+                describedBy="issue-blocked-by-help"
+                label={`Issues ${issue.key} waits on`}
+                labelHidden
+              >
+                <Input
+                  onChange={(event) => onDraft(event.target.value)}
+                  placeholder={`${issue.project}-12 ${issue.project}-13`}
+                  ref={input}
+                  value={draft}
+                />
+              </Field>
+            </PaletteScope>
+          </div>
           <FormActions
             cancel={close}
             saveLabel={write.pending ? ANSWER_LINES.saving_field : CONTROL_LABELS.save_blocked_by}

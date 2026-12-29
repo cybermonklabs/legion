@@ -1,11 +1,12 @@
+import { Field, Input, PaletteScope } from "@legion/design/ui";
 import { type FormEvent, type ReactNode, useEffect, useRef } from "react";
 
 import type { IssueDetails } from "../../api/types";
+import { heldField } from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { focusBorder, pageFailedText, pageHairBorder, pagePaperBg } from "../../theme/classes";
+import { pageFailedText, pagePaperBg } from "../../theme/classes";
 import {
   focusVisibleRing,
-  pageInkText,
   pageLineBorder,
   pageMutedText,
   pageQuietText,
@@ -17,7 +18,6 @@ import { PROPERTY_LABELS } from "./property-labels";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 
 const ON_PAGE = {
-  box: `${pageHairBorder} ${pagePaperBg} ${pageInkText} placeholder:text-page-quiet ${focusBorder}`,
   cancel: `${pageQuietText} not-refused:hover:text-page-muted`,
   failure: pageFailedText,
   save: `${pageLineBorder} ${pagePaperBg} ${pageMutedText} not-refused:hover:text-page-ink refused:text-page-quiet`,
@@ -157,20 +157,19 @@ function RouteForm({
   };
   return (
     <EditorForm cancel={cancel} onSubmit={save}>
-      {}
-      <label className="sr-only" htmlFor="issue-route" {...pageChrome}>
-        {PROPERTY_LABELS.route}
-      </label>
-      <input
-        aria-describedby="issue-route-help"
-        className={`w-full min-w-0 rounded-sm border px-2 py-1 text-sm outline-none focus-visible:ring-2 ${ON_PAGE.box} ${focusVisibleRing}`}
-        disabled={isClosed}
-        id="issue-route"
-        onChange={(event) => drafts.writeRoute(event.target.value)}
-        placeholder="role:legion-controller-core"
-        ref={input}
-        value={drafts.route}
-      />
+      <div className="w-full min-w-0">
+        <PaletteScope name="page">
+          <Field describedBy="issue-route-help" label={PROPERTY_LABELS.route} labelHidden>
+            <Input
+              {...heldField(isClosed)}
+              onChange={(event) => drafts.writeRoute(event.target.value)}
+              placeholder="role:legion-controller-core"
+              ref={input}
+              value={drafts.route}
+            />
+          </Field>
+        </PaletteScope>
+      </div>
       <FormActions
         cancel={cancel}
         saveLabel={CONTROL_LABELS.save_route}
@@ -216,20 +215,19 @@ function ParentForm({
   };
   return (
     <EditorForm cancel={cancel} onSubmit={save}>
-      {}
-      <label className="sr-only" htmlFor="issue-parent" {...pageChrome}>
-        {PROPERTY_LABELS.parent}
-      </label>
-      <input
-        aria-describedby="issue-parent-help"
-        className={`w-full min-w-0 rounded-sm border px-2 py-1 text-sm outline-none focus-visible:ring-2 ${ON_PAGE.box} ${focusVisibleRing}`}
-        disabled={isClosed}
-        id="issue-parent"
-        onChange={(event) => drafts.writeParent(event.target.value)}
-        placeholder={`${issue.project}-12`}
-        ref={input}
-        value={drafts.parent}
-      />
+      <div className="w-full min-w-0">
+        <PaletteScope name="page">
+          <Field describedBy="issue-parent-help" label={PROPERTY_LABELS.parent} labelHidden>
+            <Input
+              {...heldField(isClosed)}
+              onChange={(event) => drafts.writeParent(event.target.value)}
+              placeholder={`${issue.project}-12`}
+              ref={input}
+              value={drafts.parent}
+            />
+          </Field>
+        </PaletteScope>
+      </div>
       <FormActions
         cancel={cancel}
         saveLabel={CONTROL_LABELS.save_parent}

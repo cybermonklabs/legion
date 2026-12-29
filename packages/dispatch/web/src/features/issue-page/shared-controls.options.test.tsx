@@ -2733,13 +2733,21 @@ const fieldIssue: IssueDetails = {
 
 const fieldState: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 };
 
-function OpenFieldForm({ field, onClose }: { field: IssueField; onClose: () => void }): ReactNode {
+function OpenFieldForm({
+  field,
+  isClosed = false,
+  onClose,
+}: {
+  field: IssueField;
+  isClosed?: boolean;
+  onClose: () => void;
+}): ReactNode {
   const writes = useIssueHeaderWrites(fieldIssue, fieldState);
   const [open, setOpen] = useState<IssueField | null>(field);
   return (
     <IssueFieldForms
       field={open}
-      isClosed={false}
+      isClosed={isClosed}
       issue={fieldIssue}
       onClose={() => {
         onClose();
@@ -2786,6 +2794,43 @@ test("Escape in the route box closes the box and leaves Details open", async () 
 test("Escape in the parent box closes the box and leaves Details open", async () => {
   await escapeInFieldBox("parent", PROPERTY_LABELS.parent);
 });
+
+test.each(["route", "parent"] as const)(
+  "an issue closed elsewhere holds the open %s box read-only and leaves the focus in it",
+  async (field) => {
+    const user = userEvent.setup();
+    const patchIssue = spyOn(api, "patchIssue");
+    const closed: string[] = [];
+    let closeIssue = () => {};
+    const Closing = (): ReactNode => {
+      const [isClosed, setClosed] = useState(false);
+      closeIssue = () => setClosed(true);
+      return <OpenFieldForm field={field} isClosed={isClosed} onClose={() => closed.push("box")} />;
+    };
+    const view = draw(<Closing />, "inside");
+    try {
+      const box = within(view.container).getByRole<HTMLInputElement>("textbox", {
+        name: PROPERTY_LABELS[field],
+      });
+      await waitFor(() => expect(document.activeElement).toBe(box));
+      const typed = field === "route" ? "role:reviewer" : "CORE-12";
+      await user.clear(box);
+      await user.keyboard(typed);
+      act(() => closeIssue());
+      expect(document.activeElement).toBe(box);
+      expect(box).toHaveAttribute("aria-disabled", "true");
+      await user.keyboard("9{Enter}");
+      expect(box).toHaveValue(typed);
+      expect(patchIssue).not.toHaveBeenCalled();
+      expect(closed).toEqual([]);
+      await user.keyboard("{Escape}");
+      expect(closed).toEqual(["box"]);
+    } finally {
+      undraw(view);
+      patchIssue.mockRestore();
+    }
+  }
+);
 
 function HeldSaveForm({
   onCancel,

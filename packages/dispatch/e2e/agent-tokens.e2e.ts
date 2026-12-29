@@ -1322,29 +1322,7 @@ test("at 390 px with a coarse pointer each scope box of the New token dialog kee
   for (let index = 0; index < count; index += 1) {
     const box = boxes.nth(index);
     const name = (await box.getAttribute("aria-label")) ?? `scope box ${index}`;
-    const drawn = await box.evaluate((button) => {
-      button.scrollIntoView({ block: "center" });
-      const label = button.closest("label");
-      if (label === null) throw new Error("a scope box needs its label");
-      const mark = button.getBoundingClientRect();
-      const face = label.getBoundingClientRect();
-      const before = getComputedStyle(label, "::before");
-      let [left, top, right, bottom] = [face.left, face.top, face.right, face.bottom];
-      if (before.position === "absolute") {
-        const width = Number.parseFloat(before.width);
-        const height = Number.parseFloat(before.height);
-        const x = face.left + face.width / 2;
-        const y = face.top + face.height / 2;
-        left = Math.min(left, x - width / 2);
-        right = Math.max(right, x + width / 2);
-        top = Math.min(top, y - height / 2);
-        bottom = Math.max(bottom, y + height / 2);
-      }
-      return {
-        mark: { width: mark.width, height: mark.height },
-        target: { width: right - left, height: bottom - top },
-      };
-    });
+    const drawn = await markAndTarget(box);
     expect(drawn.mark, `${name}'s mark`).toEqual({ width: 16, height: 16 });
     expect(drawn.target.width, `${name}'s target width`).toBeGreaterThanOrEqual(44);
     expect(drawn.target.height, `${name}'s target height`).toBeGreaterThanOrEqual(44);
@@ -1359,6 +1337,221 @@ test("at 390 px with a coarse pointer each scope box of the New token dialog kee
     }
   }
 });
+
+test("at 390 px with a coarse pointer each expiry choice of the New token dialog keeps its 16 px mark in a label with a 44 px target inside the dialog, and a tap on the label picks it @phone @phone-only", async ({
+  page,
+}) => {
+  await page.goto("/settings");
+  const coarse = await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches);
+  expect(coarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+  const dialog = await openNewToken(page);
+  for (const name of ["7 days", "30 days", "366 days", "A date…", "90 days"]) {
+    const choice = dialog.getByRole("radio", { exact: true, name });
+    const drawn = await markAndTarget(choice);
+    expect(drawn.mark, `${name}'s mark`).toEqual({ height: 16, width: 16 });
+    expect(drawn.target.width, `${name}'s target width`).toBeGreaterThanOrEqual(44);
+    expect(drawn.target.height, `${name}'s target height`).toBeGreaterThanOrEqual(44);
+    await expect(dialog.getByText(name, { exact: true }), `${name} in the window`).toBeInViewport({
+      ratio: 1,
+    });
+    await dialog.getByText(name, { exact: true }).tap();
+    await expect(dialog.getByRole("radio", { checked: true })).toHaveAccessibleName(name);
+  }
+});
+
+test("Settings fetches the New token form once it has drawn, and New token opens by mouse and by keyboard with the focus in Label and gives it back", async ({
+  page,
+}) => {
+  const form = /\/assets\/NewTokenDialogBody-[\w-]+\.js$/;
+  const fetched: string[] = [];
+  page.on("response", (answer) => {
+    const path = new URL(answer.url()).pathname;
+    if (form.test(path) && answer.ok()) fetched.push(path);
+  });
+  await page.goto("/settings");
+  const opener = page.getByRole("button", { exact: true, name: "New token" });
+  await expect(opener).toBeVisible();
+  await expect
+    .poll(() => fetched.length, { message: "Settings fetched the New token form" })
+    .toBe(1);
+
+  const dialog = page.getByRole("dialog", { name: "New token" });
+  const label = dialog.getByLabel("Label", { exact: true });
+  await opener.click();
+  await expect(dialog).toBeVisible();
+  await expect(label, "the focus after a press of New token").toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(opener, "the focus after Escape").toBeFocused();
+
+  await page.keyboard.press("Enter");
+  await expect(dialog).toBeVisible();
+  await expect(label, "the focus after Enter on New token").toBeFocused();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(opener, "the focus after Cancel").toBeFocused();
+  expect(fetched, "the form was fetched once, before the press").toHaveLength(1);
+});
+
+// SLOW(>=2s): the form is held on its way, then refused, and the page is loaded three times.
+test("a press of New token before its form has arrived moves nothing and keeps the focus; a form that cannot load offers Close and Reload to retry", async ({
+  context,
+  page,
+}) => {
+  const form = /\/assets\/NewTokenDialogBody-[\w-]+\.js$/;
+  let release = Promise.withResolvers<"continue" | "abort">();
+  let asked = 0;
+  await page.route(form, async (route) => {
+    asked += 1;
+    const answer = await release.promise;
+    await (answer === "abort" ? route.abort() : route.continue());
+  });
+  const opener = page.getByRole("button", { exact: true, name: "New token" });
+  const dialog = page.getByRole("dialog", { name: "New token" });
+  const label = dialog.getByLabel("Label", { exact: true });
+  const list = page.getByText("No agent tokens yet.");
+  const places = async () => [await opener.boundingBox(), await list.boundingBox()];
+
+  await page.goto("/settings");
+  await expect(list).toBeVisible();
+  await expect.poll(() => asked, { message: "Settings asked for the form" }).toBe(1);
+  const before = await places();
+  await opener.click();
+  await expect(page.getByRole("status").filter({ hasText: "Loading New token…" })).toHaveCount(1);
+  await expect(opener, "the focus while the form is on its way").toBeFocused();
+  expect(await places(), "the page while the form is on its way").toEqual(before);
+  release.resolve("continue");
+  await expect(label, "the focus once the form has arrived").toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(opener, "the focus after Escape").toBeFocused();
+
+  release = Promise.withResolvers();
+  await page.reload();
+  await expect(list).toBeVisible();
+  await expect.poll(() => asked, { message: "the reloaded page asked for the form" }).toBe(2);
+  await opener.click();
+  const panel = page.getByRole("region", { name: "New token" });
+  await context.setOffline(true);
+  try {
+    release.resolve("abort");
+    await expect(panel.getByRole("alert")).toContainText("Could not load New token");
+    await panel.getByRole("button", { name: "Close" }).click();
+    await expect(panel).toHaveCount(0);
+    await expect(opener, "the focus after Close").toBeFocused();
+    await opener.press("Enter");
+    await expect(panel.getByRole("alert")).toBeVisible();
+  } finally {
+    await context.setOffline(false);
+  }
+  await page.unroute(form);
+  await Promise.all([
+    page.waitForEvent("load"),
+    panel.getByRole("button", { name: "Reload to retry" }).click(),
+  ]);
+  await opener.click();
+  await expect(label).toBeFocused();
+});
+
+test("at 1280 px with a coarse pointer no press area of the New token dialog's expiry choices and date covers another", async ({
+  browser,
+}) => {
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    const page = await alice.newPage();
+    await page.goto("/settings");
+    const coarse = await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches);
+    expect(coarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+    const dialog = await openNewToken(page);
+    await dialog.getByText("A date…", { exact: true }).tap();
+    const date = dialog.getByLabel("Expiry date", { exact: true });
+    await expect(date).toBeVisible();
+    const areas: { name: string; area: Edges }[] = [];
+    for (const name of ["7 days", "30 days", "90 days", "366 days", "A date…"]) {
+      areas.push({ area: await pressArea(dialog.getByRole("radio", { exact: true, name })), name });
+    }
+    areas.push({ area: await pressArea(date), name: "Expiry date" });
+    for (const { name, area } of areas) {
+      expect(
+        area.bottom - area.top,
+        `${name}: the height of its press area`
+      ).toBeGreaterThanOrEqual(44);
+    }
+    for (const [index, one] of areas.entries()) {
+      for (const other of areas.slice(index + 1)) {
+        const covered =
+          one.area.left < other.area.right &&
+          other.area.left < one.area.right &&
+          one.area.top < other.area.bottom &&
+          other.area.top < one.area.bottom;
+        expect(covered, `${one.name} and ${other.name} cover each other`).toBe(false);
+      }
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+interface Edges {
+  readonly bottom: number;
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+}
+
+async function pressArea(control: Locator): Promise<Edges> {
+  return control.evaluate((node) => {
+    const frame = node.closest("label") ?? node.parentElement ?? node;
+    const face = frame.getBoundingClientRect();
+    const before = getComputedStyle(frame, "::before");
+    let [left, top, right, bottom] = [face.left, face.top, face.right, face.bottom];
+    if (before.position === "absolute") {
+      const width = Number.parseFloat(before.width);
+      const height = Number.parseFloat(before.height);
+      const x = face.left + face.width / 2;
+      const y = face.top + face.height / 2;
+      left = Math.min(left, x - width / 2);
+      right = Math.max(right, x + width / 2);
+      top = Math.min(top, y - height / 2);
+      bottom = Math.max(bottom, y + height / 2);
+    }
+    return { bottom, left, right, top };
+  });
+}
+
+async function markAndTarget(box: Locator): Promise<Record<"mark" | "target", Size>> {
+  return box.evaluate((button) => {
+    button.scrollIntoView({ block: "center" });
+    const label = button.closest("label");
+    if (label === null) throw new Error("a choice needs its label");
+    const mark = button.getBoundingClientRect();
+    const face = label.getBoundingClientRect();
+    const before = getComputedStyle(label, "::before");
+    let [left, top, right, bottom] = [face.left, face.top, face.right, face.bottom];
+    if (before.position === "absolute") {
+      const width = Number.parseFloat(before.width);
+      const height = Number.parseFloat(before.height);
+      const x = face.left + face.width / 2;
+      const y = face.top + face.height / 2;
+      left = Math.min(left, x - width / 2);
+      right = Math.max(right, x + width / 2);
+      top = Math.min(top, y - height / 2);
+      bottom = Math.max(bottom, y + height / 2);
+    }
+    return {
+      mark: { width: mark.width, height: mark.height },
+      target: { width: right - left, height: bottom - top },
+    };
+  });
+}
+
+interface Size {
+  readonly height: number;
+  readonly width: number;
+}
 
 async function tapLabelAwayFromMark(
   page: Page,

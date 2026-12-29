@@ -32,7 +32,12 @@ import { useDispatchSignIn } from "../credentials/logic/capabilities";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { refusedNote, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { signedInLogin } from "../writes/write-store";
-import { EditTokenDialog, NewTokenDialog, type NewTokenInput } from "./AgentTokenDialogs";
+import {
+  EditTokenDialog,
+  NewTokenDialog,
+  type NewTokenInput,
+  warmNewTokenDialog,
+} from "./AgentTokenDialogs";
 import { isLive, type TokenActions, TokenList } from "./AgentTokenList";
 import {
   heldScopes,
@@ -94,6 +99,10 @@ export function AgentTokensSection(): ReactNode {
   const signInServed = useDispatchSignIn();
   /** Whether the New token dialog is open. */
   const [newTokenOpen, setNewTokenOpen] = useState(false);
+  useEffect(() => {
+    const warm = setTimeout(warmNewTokenDialog, 0);
+    return () => clearTimeout(warm);
+  }, []);
   /** The id of the token whose dialog is open. */
   const [editing, setEditing] = useState<string>();
   const [shownToken, setShownToken] = useState<CreatedAgentToken>();
