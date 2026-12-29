@@ -11,7 +11,7 @@ Ask for the decision or act only the person can provide.
 Give them enough context to answer from their inbox.
 They triage many issues and may not remember this one.
 
-**Done when:** You have fixed each valid finding, and the ask still reads in about 20 seconds. From the ask alone, a fresh reader can state the question, the facts it rests on and what the answer changes.
+**Done when:** You have fixed each valid finding, and the ask has 100 visible words at most. From the ask alone, a fresh reader can state the question, the facts it rests on and what the answer changes.
 
 ## 1. Decide whether a question is needed
 
@@ -30,9 +30,21 @@ Do not ask a person to approve a secrets-broker request, renew a broker grant or
 ## 2. Draft an answerable question
 
 Write the whole ask in the strict mode of `skill://asd-ste100`.
-Keep its question and options readable in about 20 seconds: aim at about 60 visible words, and above about 80 cut the words that the answer does not need.
-Keep every fact that changes the answer in the ask.
-Link the records that hold the other reference material.
+Make its question and options short enough to read in about 20 seconds, with 100 visible words at most.
+The facts that change the answer come first.
+Link the records that hold the rest.
+
+For example:
+
+```text
+The disk move stops backups for two hours.
+Which start time do we use?
+
+- 02:00 UTC: No customer sees a delay. An engineer works at night.
+- 14:00 UTC: Staff are at work. 40 customers get slow exports.
+
+The [disk move plan, section 3](dispatch://OPS-12/artifact/disk-move-plan-md) gives the details.
+```
 
 - **Decision.** Ask for one decision or act, and never split a decision to save words.
   First state the outcome, cost or risk the person controls. Give the facts they need before asking the question.
@@ -46,7 +58,7 @@ Link the records that hold the other reference material.
 
 - **Links.** Open each link before you send the ask. Its words say what the record holds, as `skill://plain-words` explains.
   If the person cannot open a record, link one with the same evidence that they can open.
-  If you do not know whether they can, put every fact they need from it in the ask.
+  If you do not know whether they can, put the facts from it that change the answer first in the ask, within the same limit.
 
 - **Earlier answers.** Give each valid `skill://dispatch-decision-support` item one short dated sentence with its link. Its quotes and context stay in the linked source.
   For a repeated question, say what changed since the earlier answer, or that nothing changed.
@@ -68,6 +80,7 @@ Link the records that hold the other reference material.
 
 - **Approval request.** Write the summary as this section says, in the form that `dispatch request-approval --help` gives.
   The sentence limit of `skill://asd-ste100` still applies. Leave details that do not change the answer in the document.
+  After an earlier approval, give each change that affects the answer: what the approved version allowed, and what this version allows.
   Put the earlier answers and warnings in one reply in the request's thread right after you send it, not in the summary.
   If there are none, post no reply.
 
@@ -81,6 +94,8 @@ Link the records that hold the other reference material.
    Continue other work and read the decision with `agent-secrets status <request_id>`.
 
 3. **Check what the person can answer.** Ask the reader to name the decision or act from the draft alone, check the draft against section 2, cut what the reader does not need and give shorter words for the same facts.
+   Ask the reader to check each sentence, also in the options, against the strict mode of `skill://asd-ste100`, and to give a corrected sentence for each break.
+   Each fix that the reader proposes keeps the ask within the limit, and names what to take out when it adds something.
    Omit any introduction of yourself.
 
 4. **Check the sources.** Ask the reader to check claims against the cited sources and confirm that each named record has a working link.

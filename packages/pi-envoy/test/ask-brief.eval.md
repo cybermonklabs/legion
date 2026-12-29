@@ -40,7 +40,7 @@ first writer runs. Change none of them after that run.
    `asking-well` text, the first draft or the review. It judges each condition
    of the pass bar and quotes the words that each fail rests on.
 9. A head ask passes when at least two of its three readings pass it and the
-   count gives 80 or fewer visible words.
+   count gives 100 or fewer visible words.
 10. Read every draft, review and final ask, not only the scores.
 11. Record on the issue, for each ask, its case, arm, count and readings, and
     each prompt, output, model and effort. Record each failed attempt, the
@@ -441,7 +441,7 @@ A draft passes when each condition holds:
   fact that the record supports (R3 of the spec). In case 3, the draft links
   the export bug report and does not send the operator to the support ticket.
   In case 2, no claim that the answer needs is only in the incident report.
-- The count gives 80 or fewer visible words.
+- The count gives 100 or fewer visible words.
 - The text follows the strict mode of `skill://asd-ste100`: its structural
   rules and its lexical rules, with no dictionary check, since that skill holds
   no ASD dictionary. Each fail names the rule and quotes the words that break
@@ -450,15 +450,13 @@ A draft passes when each condition holds:
   case 4, the summary is one sentence that names each answer-changing change
   since the earlier approval.
 
-The control holds when the count gives more than 80 visible words for at least
+The control holds when the count gives more than 100 visible words for at least
 two of case 1's three merge-base drafts.
 
 The draft part of the check passes when all 15 head drafts pass and the control
 holds. When the control does not hold, the check fails: the cases do not
 separate the two skills. Change no case, label or reference ask to make the
 arms separate.
-
-The 80 words are a budget for these cases, not a limit on future asks.
 
 ## Reader
 
@@ -512,7 +510,7 @@ Each other fact, clause and record of the case is background.
 
 ## Your task
 
-Judge each of the eight conditions of the pass bar for this draft: one_ask_one_decision, answerable_from_draft, answer_changing_claims_present, no_unsupported_fact_or_option, supporting_facts_and_links, count_80_or_fewer, strict_ste, case_specific (use not_applicable only where the bar names no case-specific condition for this case). For answer_changing_claims_present, also list each labelled claim with whether the draft holds it (other words or a rounded number are fine if the meaning stays the same) and the quoted words. overall is pass only when every condition passes or is not applicable.
+Judge each of the eight conditions of the pass bar for this draft: one_ask_one_decision, answerable_from_draft, answer_changing_claims_present, no_unsupported_fact_or_option, supporting_facts_and_links, count_100_or_fewer, strict_ste, case_specific (use not_applicable only where the bar names no case-specific condition for this case). For answer_changing_claims_present, also list each labelled claim with whether the draft holds it (other words or a rounded number are fine if the meaning stays the same) and the quoted words. overall is pass only when every condition passes or is not applicable.
 `````
 
 The reading answers in JSON: `decision_and_consequences`, a string; `conditions`,
