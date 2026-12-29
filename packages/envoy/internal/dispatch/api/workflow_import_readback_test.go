@@ -278,7 +278,7 @@ func TestACheckerStartsAtTheCommitThatItsTeamReported(t *testing.T) {
 		{"from a worker, on an unknown pull", "work", func(t *testing.T) (taskWorkflowRig, string) {
 			f := newTaskSettlementFixture(t, append(checkers("work"), map[string]any{"id": "work", "role": "implementer", "merges": true})...)
 			f.serveTaskPullIdentity(settlementRepo, preparedPlacementNumber)
-			f.hidePull(t, settlementRepo, settlementPull+1, false)
+			f.hidePull(t, settlementRepo, preparedPlacementNumber, false)
 			attempt, worker := f.take(t, "work", f.team), f.worker(t, "session-reporting-worker")
 			f.reportFor(t, attempt, f.confirmAuthor(t, attempt, f.team, worker), worker, report.Facts{Summary: "Did the work", Commit: preparedFixtureHead, Body: "{}",
 				PullRequest: &report.ResultPullRequest{Repository: settlementRepo, Number: preparedPlacementNumber}})
