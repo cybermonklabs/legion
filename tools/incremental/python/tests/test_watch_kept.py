@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -316,6 +318,46 @@ def test_the_other_hooks_of_the_process_hear_nothing_of_it(
     is_on = False
     assert "open" in heard
     assert "builtins.id" not in heard
+
+
+def test_each_module_is_gone_through_once_at_a_begin(
+    stage: Finish, load: Callable[..., types.ModuleType], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    load(WAYS["a dictionary"])
+    stage(lambda: None)
+    done = list[object]()
+    state = _kept._state
+
+    def counted(space: _kept._Space, seen: set[int]) -> list[int]:
+        done.append(space.get("__name__"))
+        return state(space, seen)
+
+    monkeypatch.setattr(_kept, "_state", counted)
+    stage(lambda: None)
+    load(WAYS["a class"], "later_tables")
+    stage(lambda: None)
+    assert done == ["later_tables"]
+    assert stage(read_own)["files"] == ["own.txt"]
+    assert stage(lambda: None)["files"] == []
+
+
+def test_what_only_an_earlier_stage_used_is_said(
+    stage: Finish, load: Callable[..., types.ModuleType], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LEVEL", "1")
+    monkeypatch.setenv("OTHER", "1")
+    settings = load("variables = {}", "settings")
+
+    def work() -> None:
+        settings.variables.update(os.environ)
+        os.environ.get("LEVEL")
+        os.environ.get("OTHER")
+        shutil.which("cat")
+
+    first, second = stage(work), stage(lambda: os.environ.get("OTHER"))
+    keys = ("earlier_variables", "earlier_searched", "earlier_missed")
+    assert [first[key] for key in keys] == [[], [], []]
+    assert [second[key] for key in keys] == [["LEVEL"], ["cat"], first["missed"]]
 
 
 def test_a_large_array_counts_as_changed(

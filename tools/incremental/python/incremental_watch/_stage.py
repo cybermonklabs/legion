@@ -19,7 +19,7 @@ from typing import TypedDict
 import incremental_watch._hooks as _hooks
 import incremental_watch._library as _library
 from incremental_watch._kept import Kept
-from incremental_watch._places import Places, normal, on_path, there
+from incremental_watch._places import Places, normal, on_path, places, there
 
 
 class Record(TypedDict):
@@ -44,6 +44,9 @@ class Record(TypedDict):
     """What nobody watched, each in words for the user."""
     earlier: list[str]
     """Those of `files`, `links` and `dirs` that only an earlier stage of this process used."""
+    earlier_variables: list[str]
+    earlier_searched: list[str]
+    earlier_missed: list[str]
     of_project: list[str]
     """Those of `variables` that the project's own code asked for."""
     began: int
@@ -99,7 +102,7 @@ class Seen:
         self.is_deaf = False  # a program ran that nobody heard
         self.removed: set[str] = set()
         # The names in a directory before the stage changed them, if they were those of its begin.
-        self.names: dict[str, set[str] | None] = {}
+        self.names: dict[str, dict[str, str] | None] = {}
         self.since: dict[str, int] = {}  # when the stage began that used it, for earlier ones
         self.began = time.time_ns()
 
@@ -163,7 +166,8 @@ class Seen:
         if before is None:
             return False
         own = self.changed()
-        return own.issuperset(f"{folder}/{name}" for name in _names(folder) ^ before)
+        others = _names(folder).items() ^ before.items()
+        return own.issuperset(f"{folder}/{name}" for name, _ in others)
 
     def variable(self, name: str, *, by_project: bool) -> None:
         self.variables[name] = None
@@ -241,7 +245,7 @@ class _Forked:
 
 
 _held: _library.Library | None = None
-_places = Places("/")
+_places: Places
 _files: frozenset[str] = frozenset()
 _dirs: frozenset[str] = frozenset()
 _running: Seen | None = None
@@ -296,15 +300,22 @@ def begin(
     _start(root, scratch, aside)
 
 
-def _names(folder: str) -> set[str]:
-    """Nobody is told of this look."""
+def _names(folder: str) -> dict[str, str]:
+    """Each with what it is. Nobody is told of this look."""
     told, _hooks.listener = _hooks.listener, None
     try:
-        return set(posix.listdir(folder))
+        with posix.scandir(folder) as entries:
+            return {entry.name: _kind(entry) for entry in entries}
     except OSError:
-        return set()
+        return {}
     finally:
         _hooks.listener = told
+
+
+def _kind(entry: os.DirEntry[str]) -> str:
+    if entry.is_symlink():
+        return "link"
+    return "dir" if entry.is_dir(follow_symlinks=False) else "file"
 
 
 def _find_askers(path: str) -> None:
@@ -317,7 +328,7 @@ def _find_askers(path: str) -> None:
 
 def _start(root: str, scratch: str, aside: Iterable[str]) -> None:
     global _places, _notes, _running
-    _places = Places(root, [*aside, scratch])
+    _places = places(root, [*aside, scratch])
     _running = seen = Seen()
     if _held is not None:
         try:
@@ -566,6 +577,11 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
         "programs": list(+seen.programs),
         "missed": list({**seen.missed, **before.missed}),
         "earlier": sorted(short(path) for path in {*files, *links, *dirs} - own),
+        "earlier_variables": sorted(
+            before.variables.keys() - seen.variables.keys() - _OF_A_SESSION
+        ),
+        "earlier_searched": sorted(before.searched - seen.searched),
+        "earlier_missed": [said for said in before.missed if said not in seen.missed],
         "of_project": sorted((seen.of_project | before.of_project) - _OF_A_SESSION),
         "began": seen.began,
         "as_of": {short(path): moment for path, moment in _as_of(seen, files, links, dirs).items()},

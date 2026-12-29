@@ -16,7 +16,7 @@ import sys
 import time
 import types
 import zlib
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 type _Space = Mapping[Any, Any]
@@ -41,37 +41,48 @@ class Kept:
         self._is_of_project = is_of_project
         self._modules: dict[int, _Space] = {}
         self._imported = 0
-        self._known = set[int]()
-        self._before: list[int] | None = []
+        self._before: dict[int, list[int]] | None = {}
+        self._seen = set[int]()
         self._libraries: dict[int, tuple[_Space, list[int]]] = {}
 
     def begin(self) -> None:
         """A stage begins. What was imported since the last one is not of this stage."""
-        if self._before is not None and not self._spaces().keys() <= self._known:
-            self._before = self._state()
+        spaces = self._spaces()
+        if self._before is not None and not spaces.keys() <= self._before.keys():
+            new = {at: space for at, space in spaces.items() if at not in self._before}
+            self._before |= self._states(new)
+            self._forget_too_much()
 
     def asked_by(self, frame: types.FrameType | None, own: tuple[str, ...]) -> None:
         """A library that looks at a file can keep it too: those on the way to the look count."""
         while frame is not None and not (name := frame.f_code.co_filename).startswith(own):
             space = frame.f_globals
             if _address(space) not in self._libraries and not self._is_of_project(name):
-                self._libraries[_address(space)] = space, _state([space])
+                self._libraries[_address(space)] = space, _state(space, set())
             frame = frame.f_back
 
     def is_something(self) -> bool:
         """Whether a module holds something else than when this was asked last."""
-        if self._before is None:
+        before, libraries = self._before, self._libraries
+        if before is None:
             return True
-        state, libraries = self._state(), self._libraries
-        self._libraries = {at: (space, _state([space])) for at, (space, _) in libraries.items()}
-        is_changed = state != self._before or self._libraries != libraries
-        self._before = state if len(state) < _MOST else None
+        self._libraries = {
+            at: (space, _state(space, set())) for at, (space, _) in libraries.items()
+        }
+        spaces, self._seen = self._spaces(), set()
+        # In the order of the last time, since each thing is listed where it is found first.
+        self._before = self._states({at: spaces[at] for at in {**before, **spaces} if at in spaces})
+        is_changed = self._before != before or self._libraries != libraries
+        self._forget_too_much()
         return is_changed or self._before is None
 
-    def _state(self) -> list[int]:
-        spaces = self._spaces()
-        self._known = set(spaces)
-        return _state(spaces.values())
+    def _states(self, spaces: Mapping[int, _Space]) -> dict[int, list[int]]:
+        return {at: _state(space, self._seen) for at, space in spaces.items()}
+
+    def _forget_too_much(self) -> None:
+        if len(self._seen) >= _MOST:
+            self._before = None
+            self._seen.clear()
 
     def _spaces(self) -> dict[int, _Space]:
         """The names of the project's modules, and what else is the same one in each stage."""
@@ -94,24 +105,24 @@ class Kept:
         }
 
 
-def _state(spaces: Iterable[_Space]) -> list[int]:
-    """The addresses of all that they lead to, in one order as long as nothing changes."""
-    spaces = list(spaces)
-    modules = {space.get("__name__") for space in spaces}
+def _state(space: _Space, seen: set[int]) -> list[int]:
+    """The addresses of all that it leads to and that is not in `seen` yet. They have one order as
+    long as nothing changes."""
+    module = space.get("__name__")
     found = list[int]()
-    seen = set[int]()
-    left = [value for space in spaces for value in _named(space)]
-    while left and len(found) < _MOST:
+    left = _named(space)
+    while left and len(seen) < _MOST:
         found += map(_address, left)
         leads_on, more = list[Any](), list[Any]()
         for value in left:
             kind = type(value)
             if kind in _LEAVES or _address(value) in seen:
                 continue
+            if issubclass(kind, type) and value.__module__ != module:
+                continue  # it is followed where it is from
             seen.add(_address(value))
             if issubclass(kind, type):
-                if value.__module__ in modules:
-                    more += _named(vars(value))
+                more += _named(vars(value))
             elif kind is dict and ("__builtins__" in value or "__build_class__" in value):
                 pass  # the names of a module, to which each of its functions leads
             elif issubclass(kind, logging.Filterer):

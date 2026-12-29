@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import functools
 import os
 import posix
 import sys
@@ -30,7 +31,8 @@ class Places:
     Below the root only what is installed below the root is left out.
     """
 
-    def __init__(self, root: str, own: Iterable[str] = ()) -> None:
+    def __init__(self, root: str, own: Iterable[str], entries: Iterable[str]) -> None:
+        """`entries` has the places from which modules are imported."""
         self.root = root.rstrip("/") + "/"
         self.own = tuple(os.path.join(path, "") for path in own)
         found = dict.fromkeys(
@@ -38,9 +40,9 @@ class Places:
             for path in (*_SYSTEM, sys.prefix, sys.base_prefix, *self.own)
             for place in (path, os.path.realpath(path))
         )
-        for entry in sys.path:
-            path = os.path.join(os.path.abspath(entry), "")
-            if entry and not path.startswith(self.root) and not self.root.startswith(path):
+        for entry in entries:
+            path = os.path.join(entry, "")
+            if not path.startswith(self.root) and not self.root.startswith(path):
                 found[path] = None
         self._installed = tuple(found)
         self._below = tuple(place for place in found if place.startswith(self.root))
@@ -58,6 +60,15 @@ class Places:
         if path.startswith(self.root):
             return path[len(self.root) :]
         return "." if path + "/" == self.root else path
+
+
+def places(root: str, own: Iterable[str] = ()) -> Places:
+    entries = tuple(os.path.abspath(entry) for entry in sys.path if entry)
+    return _places(root, tuple(own), entries)
+
+
+# It is the same for each stage of a process, and to find it takes longer than all else at a begin.
+_places = functools.lru_cache(maxsize=4)(Places)
 
 
 def whole(path: str | bytes | os.PathLike[str] | os.PathLike[bytes]) -> str:
