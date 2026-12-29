@@ -328,29 +328,22 @@ func TestAnOwnersProcessesOnThreeServers(t *testing.T) {
 		require.Equal(t, took[0].Found, look(t, sides[0], native.MarkKindMark, took[0].Key.Session).Found)
 	})
 
-	t.Run("a server that is behind gives an older value, on which the store takes no write", func(t *testing.T) {
+	t.Run("a look from before a newer mark cannot end it, also over another server", func(t *testing.T) {
 		ctx := testwait.Context(t)
 		leader := cluster.Member(streamLeader(t, js))
 		writer, follower := sides[leader], sides[(leader+1)%3]
-		at := look(t, writer, native.MarkKindMark, "ses_behind")
-		older := testwait.Until(t, "an older value from a follower", func() (markstore.Look, bool) {
-			revision, err := writer.Set(ctx, "identity-a", at, standsAs(first))
-			require.NoError(t, err)
-			at = testwait.Until(t, "the write", func() (markstore.Look, bool) {
-				found := look(t, writer, native.MarkKindMark, "ses_behind")
+		revision := set(t, writer, "ses_behind", first)
+		shows := func(side *markstore.Owner) markstore.Look {
+			return testwait.Until(t, "the first write", func() (markstore.Look, bool) {
+				found := look(t, side, native.MarkKindMark, "ses_behind")
 				return found, found.Revision == revision
 			})
-			_, err = writer.Set(ctx, "identity-a", at, standsAs(second))
-			require.NoError(t, err)
-			found := look(t, follower, native.MarkKindMark, "ses_behind")
-			at = testwait.Until(t, "the second write", func() (markstore.Look, bool) {
-				newest := look(t, writer, native.MarkKindMark, "ses_behind")
-				return newest, newest.Revision > revision
-			})
-			return found, found.Revision == revision
-		})
+		}
+		older := shows(follower)
+		_, err := writer.Set(ctx, "identity-a", shows(writer), standsAs(second))
+		require.NoError(t, err)
 		require.Equal(t, marks.ActEnd, marks.Agent{}.JudgeMark("identity-a", older.Found, nil))
-		_, err := follower.End(ctx, older, native.MarkEndResumed, time.Now())
+		_, err = follower.End(ctx, older, native.MarkEndResumed, time.Now())
 		require.ErrorIs(t, err, markstore.ErrChanged)
 		reading, err := over(t, connect(t, cluster.URL())).Read(ctx, owner, "ses_behind")
 		require.NoError(t, err)
