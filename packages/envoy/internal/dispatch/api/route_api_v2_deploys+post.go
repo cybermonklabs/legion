@@ -39,6 +39,7 @@ var _ = declareRow(func(s *server) routeRow {
 		DeploysScope: true,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal,
+			ownerBusyRefusal,
 			{Condition: apicode.DeployInputInvalid, Code: apicode.DeployInput},
 			{Condition: apicode.DeployRecorderRowNotGranted, Code: apicode.DeploysOnlyToken},
 			{Condition: apicode.DeployCommitAbsent, Code: apicode.DeployCommitUnknown},
