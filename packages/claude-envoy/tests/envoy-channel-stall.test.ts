@@ -258,23 +258,26 @@ describe.skipIf(!envoyStackEnabled)(
         const firstRedial = proxy.connections.length
         proxy.stallNext(1)
         const frozenAt = proxy.freeze()
+        const afterHungRedial = () =>
+          proxy.connections
+            .slice(firstRedial + 1)
+            .find((opened) => opened.subscribedAt !== undefined)
         await waitFor(
           () =>
             proxy.connections[firstRedial]?.closedAt !== undefined &&
-            proxy.connections.some(
-              (opened) => opened.acceptedAt >= frozenAt && opened.subscribedAt !== undefined,
-            ),
+            afterHungRedial() !== undefined,
           frozenAt + natsRecoveryBoundMs(FREEZE_NATS_TIMING),
           "the hung redial's close and the session's next subscription",
         )
-        const resubscribed = proxy.connections.find(
-          (opened) => opened.acceptedAt >= frozenAt && opened.subscribedAt !== undefined,
-        )
+        const resubscribed = afterHungRedial()
         expect(
           (resubscribed?.subscribedAt ?? Number.POSITIVE_INFINITY) - frozenAt,
           "the session subscribed again within the recovery bound",
         ).toBeLessThan(natsRecoveryBoundMs(FREEZE_NATS_TIMING))
         const hung = proxy.connections[firstRedial]
+        console.log(
+          `claude-envoy hung redial: closed ${(((hung?.closedAt ?? Number.NaN) - (hung?.acceptedAt ?? 0)) / 1000).toFixed(1)} s after its accept, the session subscribed again ${(((resubscribed?.subscribedAt ?? Number.NaN) - frozenAt) / 1000).toFixed(1)} s after the freeze`,
+        )
         expect(
           hung?.closedAt,
           "the hung redial's socket closed before the session subscribed again",
