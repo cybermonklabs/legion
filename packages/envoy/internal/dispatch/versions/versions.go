@@ -316,7 +316,8 @@ func (f Form) CopyVersions(ctx context.Context, tx Copier, rows [][]any) error {
 }
 
 const DeleteVersionsOf = `
-	with gone as (delete from artifact_versions where artifact_id = $1 returning id)
+	with gone as (delete from artifact_versions where artifact_id = $1 returning id),
+	owed as (delete from public.artifact_version_pass_owed where artifact_id = $1)
 	delete from public.artifact_version_forms version_form using gone where version_form.version_id = gone.id`
 
 type Stored struct {
@@ -328,7 +329,7 @@ type Stored struct {
 }
 
 func (s Stored) Admit() error {
-	return pmdoc.AdmitDeclared(s.SchemaVersion)
+	return pmdoc.AdmitDeclared(s.SchemaVersion, s.Text)
 }
 
 func (s Stored) Tree() (*pmdoc.Node, error) {
