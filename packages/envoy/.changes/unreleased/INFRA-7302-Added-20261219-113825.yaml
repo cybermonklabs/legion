@@ -15,9 +15,7 @@ body: |-
   apply the statement to its other projects. The server logs one warning for each rise of a
   project's relist count that a walk sees, as it begins or while it runs, and logs
   `dispatch: no project is on the search word counts' list, so the triggers keep every project's counts`,
-  with the total of relists, when the walk's loop starts and after a walk once no project is listed. The code-rule analyzer
-  `searchitemswriters` holds every writer of `search_items` to the search items lock and keeps them
-  out of every route's path.
+  with the total of relists, when the walk's loop starts and after a walk once no project is listed.
 time: 2026-12-19T11:38:25Z
 custom:
   Issue: INFRA-7302
