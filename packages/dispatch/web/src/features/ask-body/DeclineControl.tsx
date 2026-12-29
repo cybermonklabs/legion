@@ -118,7 +118,7 @@ function DeclineAct({
     );
   }
   return (
-    // biome-ignore lint/plugin/native-control: the shared Button has no issue page colours
+    // biome-ignore lint/plugin/native-control: these two buttons move to the shared Button in a later change
     <button
       className={PAGE_ACTS[look]}
       {...heldOrDisabled(pending, refused !== undefined)}
