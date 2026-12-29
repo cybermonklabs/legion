@@ -22,6 +22,10 @@ function openable(subagent: AgentStreamSubagent | undefined): subagent is Openab
   return subagent?.transcriptCursor !== undefined;
 }
 
+export function sendsTranscripts(frame: AgentStreamSubagentsFrame | undefined): boolean {
+  return frame?.subagents.some(openable) ?? false;
+}
+
 function stateFields(state: unknown): Readonly<Record<string, unknown>> {
   return typeof state === "object" && state !== null ? (state as Record<string, unknown>) : {};
 }
@@ -34,36 +38,54 @@ function markedChild(state: unknown, sessionId: string): string | undefined {
 export interface OpenedSubagent {
   readonly back: () => void;
   readonly child: OpenableSubagent | null;
+  readonly listed: boolean;
   readonly open: OpenSubagent;
   readonly viewRef: RefObject<HTMLElement | null>;
 }
 
-export function useOpenedSubagent(
-  sessionId: string,
-  frame: AgentStreamSubagentsFrame | undefined,
-  returnTo: RefObject<HTMLElement | null>
-): OpenedSubagent {
+export function useOpenedSubagent({
+  front,
+  holdParent,
+  returnTo,
+  root,
+  sessionId,
+  subagents,
+}: {
+  front: boolean;
+  holdParent: () => (() => void) | undefined;
+  returnTo: RefObject<HTMLElement | null>;
+  root: RefObject<HTMLElement | null>;
+  sessionId: string;
+  subagents: AgentStreamSubagentsFrame | undefined;
+}): OpenedSubagent {
   const navigate = useNavigate();
   const location = useLocation();
   const navigationType = useNavigationType();
   const [child, setChild] = useState<OpenableSubagent | null>(null);
-  const listed = child === null ? undefined : frame?.subagents.find(({ id }) => id === child.id);
-  if (child !== null && openable(listed) && listed !== child) setChild(listed);
+  const entry = child === null ? undefined : subagents?.subagents.find(({ id }) => id === child.id);
+  if (child !== null && openable(entry) && entry !== child) setChild(entry);
   const opener = useRef<HTMLElement | null>(null);
   const viewRef = useRef<HTMLElement | null>(null);
+  const parentLine = useRef<(() => void) | null>(null);
+  const used = useRef(false);
 
   const open = useCallback<OpenSubagent>(
     (subagent, from) => {
       if (!openable(subagent)) return;
       opener.current = from;
+      used.current = true;
+      parentLine.current ??= holdParent() ?? null;
       setChild(subagent);
       const { hash, pathname, search, state } = location;
       void navigate(
         { hash, pathname, search },
-        { state: { ...stateFields(state), [CHILD_MARK]: { id: subagent.id, session: sessionId } } }
+        {
+          replace: stateFields(state)[CHILD_MARK] !== undefined,
+          state: { ...stateFields(state), [CHILD_MARK]: { id: subagent.id, session: sessionId } },
+        }
       );
     },
-    [location, navigate, sessionId]
+    [holdParent, location, navigate, sessionId]
   );
 
   const back = useCallback(() => {
@@ -77,18 +99,41 @@ export function useOpenedSubagent(
     seenKey.current = location.key;
     if (navigationType !== NavigationType.Pop) return;
     const marked = markedChild(location.state, sessionId);
-    const entry = frame?.subagents.find(({ id }) => id === marked);
-    setChild((shown) => {
-      if (marked !== undefined && shown?.id === marked) return shown;
-      return openable(entry) ? entry : null;
-    });
-  }, [frame, location.key, location.state, navigationType, sessionId]);
+    setChild((shown) => (shown !== null && shown.id === marked ? shown : null));
+  }, [location.key, location.state, navigationType, sessionId]);
+
+  const backNow = useRef(back);
+  useLayoutEffect(() => {
+    backNow.current = back;
+  }, [back]);
+  const opened = child !== null;
+  useEffect(() => {
+    if (!opened || !front) return;
+    const note = (event: Event) => {
+      used.current = event.target instanceof Node && root.current?.contains(event.target) === true;
+    };
+    const leave = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      const inView = event.target instanceof Node && root.current?.contains(event.target) === true;
+      if (!inView && !(event.target === document.body && used.current)) return;
+      event.preventDefault();
+      backNow.current();
+    };
+    document.addEventListener("pointerdown", note, true);
+    document.addEventListener("focusin", note, true);
+    document.addEventListener("keydown", leave);
+    return () => {
+      document.removeEventListener("pointerdown", note, true);
+      document.removeEventListener("focusin", note, true);
+      document.removeEventListener("keydown", leave);
+    };
+  }, [front, opened, root]);
 
   const openId = child?.id;
   const wasOpen = useRef(false);
   useLayoutEffect(() => {
     if (openId !== undefined) {
-      if (!wasOpen.current) viewRef.current?.focus({ preventScroll: true });
+      viewRef.current?.focus({ preventScroll: true });
       wasOpen.current = true;
       return;
     }
@@ -97,7 +142,12 @@ export function useOpenedSubagent(
     const from = opener.current;
     opener.current = null;
     (from?.isConnected === true ? from : returnTo.current)?.focus({ preventScroll: true });
+    const release = parentLine.current;
+    parentLine.current = null;
+    if (release !== null) requestAnimationFrame(() => requestAnimationFrame(release));
   }, [openId, returnTo]);
 
-  return { back, child, open, viewRef };
+  useEffect(() => () => parentLine.current?.(), []);
+
+  return { back, child, listed: entry !== undefined, open, viewRef };
 }

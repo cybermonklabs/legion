@@ -181,6 +181,9 @@ function SubagentRow({ now, subagent }: { now: number; subagent: AgentStreamSuba
             {activity}
           </TruncatedText>
         )}
+        {open !== null && transcriptCursor === undefined ? (
+          <span className={`text-xs ${textMutedOnCanvas}`}>No transcript is recorded</span>
+        ) : null}
       </div>
     </>
   );
