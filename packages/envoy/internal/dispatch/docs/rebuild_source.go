@@ -99,14 +99,15 @@ func storedText(source RebuildSource, maxItems int) (held storedDocument, refuse
 	if source.Doc == nil {
 		return storedDocument{}, source.Refused, nil
 	}
+	if source.Doc.GetXmlFragment(fragmentName).Len() == 0 {
+		return storedDocument{}, errNoStoredText, nil
+	}
 	tree, err := treeOf(source.Doc)
 	switch {
 	case errors.Is(err, ErrDocNewerContent):
 		return storedDocument{}, nil, err
 	case err != nil:
 		return storedDocument{}, err, nil
-	case len(tree.Children) == 0:
-		return storedDocument{}, errNoStoredText, nil
 	}
 	if _, _, err := renderTreeWithOffsets(tree); err != nil {
 		return storedDocument{}, err, nil
