@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
 	"github.com/sjawhar/envoy/sessiontiming"
 	"github.com/sjawhar/envoy/subjectforms"
@@ -42,16 +43,6 @@ var noticeReholdDelays = [...]time.Duration{30 * time.Second, pluginHeartbeat, m
 
 var errNoticeException = errors.New("malformed role-lane exception")
 
-type roleLaneException struct {
-	OriginalTopic    string `json:"original_topic"`
-	EventID          string `json:"event_id"`
-	Reason           string `json:"reason"`
-	RecipientSession string `json:"recipient_session"`
-	PayloadSummary   string `json:"payload_summary"`
-	Payload          string `json:"payload"`
-	DedupeKey        string `json:"dedupe_key"`
-}
-
 func subscribeNoticeExceptions(conn *nats.Conn, rehold func(data []byte)) (*nats.Subscription, error) {
 	sub, err := conn.Subscribe(noticeExceptionSubjects, func(msg *nats.Msg) { rehold(msg.Data) })
 	if err != nil {
@@ -75,7 +66,7 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 	if envelope.Source != "envoy" || strings.TrimSpace(envelope.EventID) == "" {
 		return fmt.Errorf("%w: envelope %q from source %q", errNoticeException, envelope.EventID, envelope.Source)
 	}
-	var exception roleLaneException
+	var exception listenerwire.RoleLaneException
 	if err := json.Unmarshal([]byte(envelope.Payload), &exception); err != nil {
 		return fmt.Errorf("%w: decode exception %s: %w", errNoticeException, envelope.EventID, err)
 	}
@@ -383,14 +374,15 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 			return r.noReaderRecordEnded(ctx, issue, source, notice, store.NoReaderArchitect, mark, "not delivered: its architect stopped with its finished tree")
 		}
 	}
-	if notice.Resends >= len(noticeReholdDelays) {
+	switch {
+	case notice.Resends < 0:
+		r.log.Warn("outbox notice not re-held: it names a negative count of copies sent",
+			"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "resends", notice.Resends)
+		return r.endNotice(ctx, reported, fmt.Sprintf("not delivered: the listener could not forward it (%s), and it names a negative count of copies sent", reason))
+	case notice.Resends >= len(noticeReholdDelays):
 		r.log.Warn("outbox notice not re-held again: it was queued again the most times a notice is",
 			"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "resends", notice.Resends)
-		if notice.CatchUp != nil && notice.CatchUp.Kept != nil {
-			return r.spentKept(ctx, issue, reported.claims, key)
-		}
-		return r.noReaderRecordEnded(ctx, issue, source, notice, store.NoReaderArchitect, mark,
-			fmt.Sprintf("not delivered: the listener could not forward it (%s), and it was sent again the most times a notice is", reason))
+		return r.endNotice(ctx, reported, fmt.Sprintf("not delivered: the listener could not forward it (%s), and it was sent again the most times a notice is", reason))
 	}
 	due := r.now().Add(noticeReholdDelays[notice.Resends])
 	if copyDueAtOnce(held.Claim, notice.Resends, recipient) {
@@ -484,6 +476,18 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	return nil
 }
 
+func (r *outbox) endNotice(ctx context.Context, reported reportedNotice, outcome string) error {
+	source, _, _, ok := record.ParseOutboxKey(reported.key)
+	if !ok {
+		return fmt.Errorf("end the notice for %s: the key %q of the attempt that ended names no outbox row", reported.issue, reported.key)
+	}
+	key, notice := record.OutboxKey(source), reported.notice
+	if notice.CatchUp != nil && notice.CatchUp.Kept != nil {
+		return r.spentKept(ctx, reported.issue, reported.claims, key)
+	}
+	return r.noReaderRecordEnded(ctx, reported.issue, source, notice, store.NoReaderArchitect, reholdMark(key, notice.Resends), outcome)
+}
+
 func (r *outbox) issueTree(ctx context.Context, issue string) (root string, lingers bool, err error) {
 	err = store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		recorded, err := r.records.Issue(ctx, tx, issue)
@@ -522,7 +526,7 @@ type reportedNotice struct {
 	claims    int64
 }
 
-func (r *outbox) exceptionNotice(ctx context.Context, exception roleLaneException) (reportedNotice, bool, error) {
+func (r *outbox) exceptionNotice(ctx context.Context, exception listenerwire.RoleLaneException) (reportedNotice, bool, error) {
 	row, createdAt, _, ok := record.ParseOutboxKey(exception.DedupeKey)
 	if !ok {
 		return reportedNotice{}, false, nil
@@ -558,7 +562,40 @@ func (r *outbox) exceptionNotice(ctx context.Context, exception roleLaneExceptio
 	return reportedNotice{issue: issue, notice: notice, key: exception.DedupeKey, architect: architect}, true, nil
 }
 
+func (r *outbox) beginNotice(row record.OutboxRow) {
+	if row.Kind != record.OutboxKindNotice {
+		return
+	}
+	r.readiedMu.Lock()
+	defer r.readiedMu.Unlock()
+	if r.readied == nil {
+		r.readied = map[int64][]claim.Token{}
+	}
+	r.readied[row.ID] = nil
+}
+
+func (r *outbox) noteReadied(architects []claim.Token) {
+	r.readiedMu.Lock()
+	defer r.readiedMu.Unlock()
+	for id := range r.readied {
+		r.readied[id] = append(r.readied[id], architects...)
+	}
+}
+
+func (r *outbox) endNotice(id int64) []claim.Token {
+	r.readiedMu.Lock()
+	defer r.readiedMu.Unlock()
+	architects := r.readied[id]
+	delete(r.readied, id)
+	return architects
+}
+
 func (r *outbox) releaseWaiting(ctx context.Context, architects ...claim.Token) error {
+	r.noteReadied(architects)
+	return r.releaseNotices(ctx, 0, architects)
+}
+
+func (r *outbox) releaseNotices(ctx context.Context, attempted int64, architects []claim.Token) error {
 	now := r.now()
 	released := []record.OutboxRow{}
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -574,6 +611,9 @@ func (r *outbox) releaseWaiting(ctx context.Context, architects ...claim.Token) 
 			}
 			notice, ok := payload.(record.Notice)
 			if !ok || notice.PacedAt.After(now) {
+				continue
+			}
+			if attempted != 0 && row.ID != attempted && notice.Resends > 0 {
 				continue
 			}
 			issue, route, err := r.readNoticeRoute(ctx, tx, row.Issue, routes)
