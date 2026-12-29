@@ -128,8 +128,8 @@ func TestAWakeWithNoLaneGoesThroughTheListener(t *testing.T) {
 	}
 }
 
-// A listener that failed or was busy is sent the wake again under the same key. One that refused it
-// is not: the wake ends with a warning that names it.
+// A listener that failed, was busy or did not admit the broker's token is sent the wake again under
+// the same key. One that refused the wake itself is not: the wake ends with a warning that names it.
 func TestTheListenersAnswerSaysWhetherAWakeIsSentAgain(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -139,6 +139,8 @@ func TestTheListenersAnswerSaysWhetherAWakeIsSentAgain(t *testing.T) {
 		{http.StatusInternalServerError, true},
 		{http.StatusServiceUnavailable, true},
 		{http.StatusTooManyRequests, true},
+		{http.StatusUnauthorized, true},
+		{http.StatusForbidden, true},
 		{http.StatusBadRequest, false},
 		{http.StatusNotFound, false},
 	} {

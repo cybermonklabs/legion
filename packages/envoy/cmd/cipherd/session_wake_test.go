@@ -45,7 +45,7 @@ authorization {
   users = [
     { user: "admin", password: "admin" }
     { nkey: %q }
-    { user: "service", password: %q, permissions: { publish: "notifications.envoy.brokerwake.*", subscribe: "_INBOX_broker_wake.>" } }
+    { user: "service", password: %q, permissions: { publish: "notifications.envoy.brokerwake.*", subscribe: "_INBOX_envoy._broker_wake.>" } }
   ]
 }
 `, keys.ServicePublic, token), []string{"-js"}, false)

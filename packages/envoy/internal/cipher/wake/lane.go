@@ -16,7 +16,7 @@ import (
 
 // LaneInbox is the inbox prefix of the lane's connection, under which the stream's acknowledgements
 // come back: the one subject family the connection's grant must let it subscribe to.
-const LaneInbox = "_INBOX_broker_wake"
+const LaneInbox = "_INBOX_envoy._broker_wake"
 
 // Lane publishes wakes on the broker's wake lane, notifications.envoy.brokerwake.<session>, over a
 // connection of its own.

@@ -73,7 +73,8 @@ func (w *Wakes) Record(ctx context.Context, tx pgx.Tx, sessionID, requestID, sta
 	return nil
 }
 
-// SendOwed sends each wake that is due at now, and deletes each that was stored or refused. A wake
+// SendOwed sends each wake that is due at now, and deletes each that was stored or refused. The
+// listener refuses a wake by any 4xx but 401 and 403, which judge the broker's token, and 429. A wake
 // that failed any other way stays and is due again after a pause that grows with its age. The
 // answer is the count of those and the first one's failure. A wake as old as the stream's duplicate
 // window is deleted unsent, since the stream could store its repeat a second time.

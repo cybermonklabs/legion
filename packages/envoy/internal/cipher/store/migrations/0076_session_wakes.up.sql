@@ -1,4 +1,4 @@
--- packages/envoy/internal/cipher/store/migrations/0075_session_wakes.up.sql
+-- packages/envoy/internal/cipher/store/migrations/0076_session_wakes.up.sql
 -- The wakes the broker owes its sessions (wake.Wakes): one row for each request that the sweep
 -- expired or denied, written in the transaction that ended the request, before the wake's first
 -- send, and deleted once the wake is stored.
