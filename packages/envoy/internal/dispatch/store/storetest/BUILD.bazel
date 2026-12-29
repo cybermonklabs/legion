@@ -25,6 +25,7 @@ go_library(
         "log.go",
         "machine_login_revocations.go",
         "migration_deadline.go",
+        "places.go",
         "plans.go",
         "question_map_revisions.go",
         "race_disabled.go",
