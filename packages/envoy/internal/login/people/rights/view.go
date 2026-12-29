@@ -1,0 +1,177 @@
+// Package rights intersects verified session authority with Dispatch's applied access list.
+// It knows no token encoding, clock, database or connection.
+package rights
+
+import (
+	"errors"
+	"slices"
+
+	"github.com/sjawhar/envoy/accesswire"
+	"github.com/sjawhar/envoy/internal/fold"
+)
+
+// Member is the membership word carried by verified authority. Unknown proves no membership loss.
+type Member string
+
+const (
+	MemberUnknown Member = ""
+	MemberFull    Member = "full"
+	MemberLimited Member = "limited"
+)
+
+const (
+	ScopeNamed     = "named"
+	ScopePerson    = "person"
+	ScopePublic    = "public"
+	ScopeConsented = "consented"
+)
+
+var (
+	ErrNoList = errors.New("rights: no applied access list")
+	ErrScope  = errors.New("rights: authority does not permit a session")
+	ErrHeld   = errors.New("rights: the represented person is on hold")
+	ErrRenew  = errors.New("rights: authority has changed; get a new token")
+)
+
+// Subject carries already verified authority. Granted alone gives project rights. Omitted contains
+// verified issuer omissions and is used only to reconstruct the request for comparison. Colleague
+// is independent evidence: neither an address nor MemberFull establishes it.
+type Subject struct {
+	Person        string
+	Service       string
+	Colleague     bool
+	SharedMachine bool
+	Scope         string
+	ReadOnly      bool
+	ApproveOnly   bool
+	Member        Member
+	Granted       []string
+	Omitted       []string
+}
+
+// Requested returns the original request's normalized keys. It does not grant any of them.
+func (s Subject) Requested() []string {
+	keys := make([]string, 0, len(s.Granted)+len(s.Omitted))
+	keys = append(keys, s.Granted...)
+	keys = append(keys, s.Omitted...)
+	slices.Sort(keys)
+	return slices.Compact(keys)
+}
+
+// View is one applied list. The zero value establishes no authority.
+type View struct {
+	list     accesswire.List
+	projects map[string]accesswire.Project
+}
+
+// New takes a verified list. Its slices must remain unchanged while the view is used.
+func New(list accesswire.List) View {
+	projects := make(map[string]accesswire.Project, len(list.Projects))
+	for _, project := range list.Projects {
+		if _, found := projects[project.Key]; !found {
+			projects[project.Key] = project
+		}
+	}
+	return View{list: list, projects: projects}
+}
+
+// Check refuses authority that the current list no longer permits. It cannot widen the token's
+// operation or project restrictions, and its errors contain no identity or project key.
+func (v View) Check(s Subject) error {
+	if !s.session() {
+		return ErrScope
+	}
+	if v.projects == nil {
+		return ErrNoList
+	}
+	if v.held(s) {
+		return ErrHeld
+	}
+	if s.Person != "" && s.Member == MemberFull && (!s.Colleague || v.limited(s)) {
+		return ErrRenew
+	}
+	for _, key := range s.Granted {
+		if !v.sees(s, key) {
+			return ErrRenew
+		}
+	}
+	return nil
+}
+
+func (s Subject) session() bool {
+	if s.ReadOnly || s.ApproveOnly || s.Person == "" && s.Service == "" {
+		return false
+	}
+	switch s.Member {
+	case MemberUnknown, MemberFull, MemberLimited:
+	default:
+		return false
+	}
+	switch s.Scope {
+	case ScopeNamed, ScopePublic:
+		return true
+	case ScopePerson, ScopeConsented:
+		return s.Person != ""
+	default:
+		return false
+	}
+}
+
+func (v View) held(s Subject) bool {
+	return s.Person != "" && slices.Contains(v.list.OnHold, fold.ASCII(s.Person))
+}
+
+func (v View) limited(s Subject) bool {
+	return s.Person != "" && slices.Contains(v.list.Limited, fold.ASCII(s.Person))
+}
+
+func (v View) sees(s Subject, key string) bool {
+	project, found := v.projects[key]
+	if !found {
+		return false
+	}
+	identity := s.Person
+	if identity == "" {
+		identity = s.Service
+	}
+	if !v.list.Sees(identity, key) {
+		return false
+	}
+	if s.SharedMachine && project.State != accesswire.Public {
+		return false
+	}
+	if s.Person != "" && !s.Colleague && project.State == accesswire.Public {
+		return slices.Contains(project.Named, fold.ASCII(identity))
+	}
+	return true
+}
+
+// Loss identifies newly lost admitted authority, not permanent credential ends. A hold reaches
+// every connection of the person, so it needs no separate project or membership cause.
+type Loss struct {
+	Hold       bool
+	Membership bool
+	Projects   []string
+}
+
+// Any reports whether the comparison found a loss.
+func (l Loss) Any() bool { return l.Hold || l.Membership || len(l.Projects) != 0 }
+
+// Losses compares the same admitted authority under two applied lists. A missing before view
+// reconciles that authority against the first list. A missing after view proves no new loss.
+func (v View) Losses(after View, s Subject) Loss {
+	if !s.session() || after.projects == nil {
+		return Loss{}
+	}
+	if after.held(s) && !v.held(s) {
+		return Loss{Hold: true}
+	}
+	loss := Loss{Membership: s.Member == MemberFull && s.Colleague && after.limited(s) && !v.limited(s)}
+	for _, key := range s.Granted {
+		if (v.projects == nil || v.sees(s, key)) && !after.sees(s, key) && !slices.Contains(loss.Projects, key) {
+			loss.Projects = append(loss.Projects, key)
+		}
+	}
+	slices.Sort(loss.Projects)
+	return loss
+}

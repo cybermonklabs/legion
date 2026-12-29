@@ -53,11 +53,11 @@ var DefaultTokenLimit = ratelimit.Limit{Every: 500 * time.Millisecond, Burst: 60
 var DefaultAccountLimit = ratelimit.Limit{Every: 20 * time.Millisecond, Burst: 200}
 
 // DefaultIntrospectionLimit bounds routes declaring readsTokensBack, independently of
-// DefaultAccountLimit: 2,800 requests a second, burst 22,400, per source address and process.
+// DefaultAccountLimit: 3,617 requests a second, burst 28,936, per source address and process.
 // A request spends once before caller verification, even with a forged token.
-// The burst is eight seconds of refill. The rate covers twice the projected per-process
-// demand when 21,700 live tokens are checked once every eight seconds across two processes.
-var DefaultIntrospectionLimit = ratelimit.PerSecond(2800, 22400)
+// The burst is eight seconds of refill. The rate is ceil(2 × 21,700 / (2 × 6)):
+// twice the per-process demand across two processes, also enough for one survivor.
+var DefaultIntrospectionLimit = ratelimit.PerSecond(3617, 28936)
 
 const DefaultRereadBurst = 30
 
