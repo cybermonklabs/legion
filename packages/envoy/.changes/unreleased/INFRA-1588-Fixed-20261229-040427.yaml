@@ -1,0 +1,5 @@
+kind: Fixed
+body: "A command-bar message goes on an issue only when the request means its agent there or asks for the message there, not on an issue that is only news inside the message. The bar asks when it is not sure which issue."
+time: 2026-12-29T04:04:27Z
+custom:
+  Issue: INFRA-1588

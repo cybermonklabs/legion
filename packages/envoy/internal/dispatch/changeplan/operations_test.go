@@ -68,7 +68,7 @@ func TestAMessageGoesToThePickedAgentOnTheIssueItWorksOn(t *testing.T) {
 			body = "Please triage OPS-31 today."
 		}
 		source := scripted{issues: board(demo("DEMO-15", nil), demo("DEMO-16", nil), Issue{Key: "OPS-31", Project: "OPS"}), agents: agents,
-			yes:     map[string]bool{"op:send": true, "pick:send:" + tc.pick: true},
+			yes:     map[string]bool{"op:send": true, "pick:send:" + tc.pick: true, "on:send:session-impl-01:DEMO-15": true},
 			choices: map[string]string{"val:send:" + tc.pick + ":delivery": "steer"},
 			bodies:  `{"items":[{"id":"send:` + tc.pick + `","body":"` + body + `"}]}`}
 		if got := calls(t, source, tc.request); !slices.Equal(got, []string{tc.want}) {
@@ -99,7 +99,7 @@ func TestFieldChangesComeBeforeTheWordsThatGoWithThem(t *testing.T) {
 	t.Parallel()
 	reviewer := Agent{ID: "session-reviewer-01", Title: "Reviewer of DEMO-22", Role: "reviewer", Issues: []string{"DEMO-22"}}
 	source := scripted{issues: board(demo("DEMO-22", nil)), agents: map[string][]Agent{"DEMO-22": {reviewer}},
-		yes:     map[string]bool{"op:priority": true, "only:priority": true, "op:send": true, "this": true, "pick:send:session-reviewer-01": true},
+		yes:     map[string]bool{"op:priority": true, "only:priority": true, "op:send": true, "this": true, "pick:send:session-reviewer-01": true, "on:send:session-reviewer-01:DEMO-22": true},
 		choices: map[string]string{"priority:DEMO-22": "1", "val:send:session-reviewer-01:delivery": "aside"},
 		bodies:  `{"items":[{"id":"send:session-reviewer-01","body":"Please finish the review today."}]}`}
 	got := calls(t, source, Request{Words: "make this P1 and tell the reviewer to finish the review today", Issue: "DEMO-22", Project: "DEMO"})
@@ -138,10 +138,10 @@ func TestWhatACommentOrAMessageSaysIsNotAChangeOfItsOwn(t *testing.T) {
 			[]string{"op:comment", "op:block", "only:block", "only:comment", "pick:comment:DEMO-14", "wait:DEMO-7:DEMO-14"},
 			[]string{`dispatch_issue_blocker_add {"blocked_by":["DEMO-14"],"issue":"DEMO-7"}`, `dispatch_comment {"body":"Said.","issue":"DEMO-14"}`}},
 		"a message the comment question also heard": {"tell the planner on DEMO-7: are you stuck?",
-			[]string{"op:comment", "op:send", "pick:comment:DEMO-7", "pick:send:session-planner-01"},
+			[]string{"op:comment", "op:send", "pick:comment:DEMO-7", "pick:send:session-planner-01", "on:send:session-planner-01:DEMO-7"},
 			[]string{`dispatch_send_to_agent {"body":"Said.","delivery":"aside","issue":"DEMO-7","session":"session-planner-01"}`}},
 		"a comment and a message both asked": {"comment on DEMO-7 that the order is per person and tell the planner too",
-			[]string{"op:comment", "op:send", "only:comment", "pick:comment:DEMO-7", "pick:send:session-planner-01"},
+			[]string{"op:comment", "op:send", "only:comment", "pick:comment:DEMO-7", "pick:send:session-planner-01", "on:send:session-planner-01:DEMO-7"},
 			[]string{`dispatch_comment {"body":"Said.","issue":"DEMO-7"}`, `dispatch_send_to_agent {"body":"Said.","delivery":"aside","issue":"DEMO-7","session":"session-planner-01"}`}},
 	} {
 		yes := map[string]bool{}
