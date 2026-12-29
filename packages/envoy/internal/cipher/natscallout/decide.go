@@ -42,6 +42,7 @@ type Deps struct {
 	Paths            func(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error)
 	NativeGrant      func(session string) (natsgrant.Permissions, error)
 	Lists            func(ctx context.Context, session string, list sessionlist.List, lasts time.Duration) (id string, differs []string, err error)
+	Member           sessionpath.MemberOf
 	Label            func() (label func(kind, id string) string, unread ReadResult)
 	Ended            func(ctx context.Context, pod, account string, issued time.Time) (bool, error)
 	Now              func() time.Time
@@ -151,6 +152,9 @@ const (
 	labelPathAnotherList   = "path_another_list"
 	labelLoginDatabase     = "login_database_unread"
 	labelServiceEnded      = "service_ended"
+	labelAccessLost        = "access_lost"
+	labelAccessContactLost = "access_contact_lost"
+	labelAccessListUnread  = "access_list_unread"
 )
 
 func credentialKind(req Request) string {
@@ -496,6 +500,18 @@ func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error
 	if refused := valid.refusal(deps.clock().Now()); refused != nil {
 		return Decision{}, refused
 	}
+	if deps.Member != nil {
+		read, cancel := deps.clock().WithTimeout(ctx, memberLimit)
+		right := sessionpath.RightOf(read, answer, deps.Member)
+		cancel()
+		if err := right.Known(); err != nil {
+			return Decision{}, pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(err)
+		}
+		valid.right = &right
+		if refused := valid.refusal(deps.clock().Now()); refused != nil {
+			return Decision{}, refused
+		}
+	}
 	return onStoredPath(ctx, deps, valid, decision)
 }
 
@@ -524,6 +540,7 @@ func sessionRefusal(err error) *Refusal {
 type answerDeadline struct {
 	answer oauthwire.Introspection
 	at     time.Time
+	right  *sessionpath.Right
 }
 
 // refusal is nil while now is before the deadline, and otherwise the refusal of an answer that

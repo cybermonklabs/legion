@@ -137,6 +137,7 @@ type rowAndNewestChange struct {
 	found             bool
 	newest            latestChange
 	firstReplacedPath *Path
+	access            *people.State
 }
 
 func (n rowAndNewestChange) path() (Path, error) {
@@ -147,27 +148,32 @@ func (n rowAndNewestChange) path() (Path, error) {
 func (n rowAndNewestChange) place() *int64 { return &n.newest.place }
 
 func (s Store) selectRowAndNewestChange() string {
-	return `select p.session is not null, ` + pathColumns + `,
+	return `with access as (` + people.SelectReading(s.Schema, "$4") + `)
+		select p.session is not null, ` + pathColumns + `,
 			coalesce(c.place, 0), coalesce(c.link, ''), coalesce(c.to_path, ''),
 			case when p.session is null then (select p.path from unnest($3::text[]) with ordinality as replaced (session, place)
 				join ` + s.table("session_paths") + ` p on p.session = replaced.session and p.holder = $2 and ` + countsAtTheStart + `
-				order by replaced.place limit 1) end
+				order by replaced.place limit 1) end, access.*
 		from (select $1::text as session) asked
 		left join ` + s.table("session_paths") + ` p on p.session = asked.session and ` + countsAtTheStart + `
 		left join lateral (select n.place, n.link, n.to_path from ` + s.table("session_path_changes") + ` n
-			where n.session = asked.session order by n.place desc limit 1) c on true`
+			where n.session = asked.session order by n.place desc limit 1) c on true
+		left join access on true`
 }
 
 func (s Store) rowAndNewestChange(ctx context.Context, session, holder string, replaces []string) (rowAndNewestChange, error) {
 	var now rowAndNewestChange
-	if err := s.Pool.QueryRow(ctx, s.selectRowAndNewestChange(), session, holder, replaces[:min(len(replaces), ReplacesLimit)]).
-		Scan(&now.found, &now.row.path, &now.row.link, &now.row.holder, &now.row.programs, &now.row.actor, &now.row.usedLongAgo,
-			&now.newest.place, &now.newest.link, &now.newest.to, &now.firstReplacedPath); err != nil {
+	reading := s.Access.Reading()
+	path := []any{&now.found, &now.row.path, &now.row.link, &now.row.holder, &now.row.programs, &now.row.actor, &now.row.usedLongAgo,
+		&now.newest.place, &now.newest.link, &now.newest.to, &now.firstReplacedPath}
+	if err := s.Pool.QueryRow(ctx, s.selectRowAndNewestChange(), session, holder, replaces[:min(len(replaces), ReplacesLimit)], reading.Known()).
+		Scan(append(path, reading.Into()...)...); err != nil {
 		return rowAndNewestChange{}, fmt.Errorf("sessionpath: read the stored path, the newest change and the path of a replaced session: %w", err)
 	}
 	if now.found && !now.row.path.Known() {
 		return rowAndNewestChange{}, ErrUnknownPath
 	}
+	now.access = reading.State()
 	return now, nil
 }
 
@@ -242,13 +248,14 @@ func (s Store) Serves(ctx context.Context, rules Rules, l Login) (Standing, erro
 		if err != nil {
 			return Standing{}, err
 		}
+		refused := l.Refused || l.judgeAccess(now.access) != nil
 		kept := true
 		switch {
-		case path == "" && (l.Refused || l.firstPath() != Legacy || rules.judge(l, "").refused != ""):
-			return Standing{Path: StoredNone, Place: now.place(), Problem: TryAgain}, nil
+		case path == "" && (refused || l.firstPath() != Legacy || rules.judge(l, "").refused != ""):
+			return Standing{Path: StoredNone, Place: now.place(), Problem: TryAgain, Refused: refused}, nil
 		case path == "":
 			path = Legacy
-			kept, err = s.storeFirst(ctx, l, path, logindb.NewID(), l.programs())
+			kept, _, err = s.storeFirst(ctx, l, path, logindb.NewID(), l.programs(), now.access)
 		case path == Legacy:
 			kept, err = s.note(ctx, l.Session, now.row, "", nil, false, true)
 		}
@@ -256,7 +263,9 @@ func (s Store) Serves(ctx context.Context, rules Rules, l Login) (Standing, erro
 			return Standing{}, err
 		}
 		if kept {
-			return rules.standing(l, path, now.place()), nil
+			standing := rules.standing(l, path, now.place())
+			standing.Refused = standing.Refused || refused
+			return standing, nil
 		}
 	}
 }
@@ -408,6 +417,9 @@ func (s Store) Admit(ctx context.Context, rules Rules, l Login) (Admission, *Ref
 		if judged.refused != "" {
 			return Admission{}, &Refused{Code: judged.refused}, nil
 		}
+		if cause := l.judgeAccess(access); cause != nil {
+			return Admission{}, &Refused{Code: RefusedByAccessList, Cause: cause}, nil
+		}
 		var kept bool
 		if found {
 			kept, err = s.note(ctx, l.Session, stored, l.Holder, programs, l.Actor, true)
@@ -415,7 +427,7 @@ func (s Store) Admit(ctx context.Context, rules Rules, l Login) (Admission, *Ref
 			if path == "" {
 				path, link = l.firstPath(), logindb.NewID()
 			}
-			kept, err = s.storeFirst(ctx, l, path, link, programs)
+			kept, _, err = s.storeFirst(ctx, l, path, link, programs, access)
 		}
 		if err != nil {
 			return Admission{}, nil, err
@@ -427,16 +439,37 @@ func (s Store) Admit(ctx context.Context, rules Rules, l Login) (Admission, *Ref
 }
 
 func (s Store) insertPath() string {
-	return `insert into ` + s.table("session_paths") + ` as p (session, path, link, set_at, used_at, holder, programs, actor)
-		values ($1, $2, $3, clock_timestamp(), clock_timestamp(), nullif($4, ''), $5, $6)` + overARowThatCountsAsNone
+	return `with access as (` + people.SelectReading(s.Schema, "$8") + `), stored as (
+		insert into ` + s.table("session_paths") + ` as p (session, path, link, set_at, used_at, holder, programs, actor)
+		select $1::text, $2::text, $3::text, clock_timestamp(), clock_timestamp(), nullif($4::text, ''), $5::text[], $6::boolean
+		where $7::text is null or $7 = (select hash from access)` + overARowThatCountsAsNone + `
+		returning session)
+		select exists(select from stored), access.* from (values (true)) asked left join access on true`
 }
 
-func (s Store) storeFirst(ctx context.Context, l Login, path Path, link string, programs []Path) (bool, error) {
-	tag, err := s.Pool.Exec(ctx, s.insertPath(), l.Session, path, link, l.Holder, programs, l.Actor)
-	if err != nil {
-		return false, fmt.Errorf("sessionpath: store a session's first path: %w", err)
+func (s Store) storeFirst(ctx context.Context, l Login, path Path, link string, programs []Path, judged *people.State) (bool, *people.State, error) {
+	var hash *string
+	if judged != nil {
+		hash = &judged.Hash
 	}
-	return tag.RowsAffected() == 1, nil
+	reading := s.Access.Reading()
+	var kept bool
+	err := s.Pool.QueryRow(ctx, s.insertPath(), l.Session, path, link, l.Holder, programs, l.Actor, hash, reading.Known()).
+		Scan(append([]any{&kept}, reading.Into()...)...)
+	if err != nil {
+		return false, nil, fmt.Errorf("sessionpath: store a session's first path: %w", err)
+	}
+	return kept, reading.State(), nil
+}
+
+func (l Login) judgeAccess(state *people.State) error {
+	if state == nil {
+		return nil
+	}
+	if l.Judge == nil {
+		return people.ErrMember
+	}
+	return l.Judge(state)
 }
 
 // Sweep deletes the rows that count as none, the longest unused first and at most 10,000. It asks for
