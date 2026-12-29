@@ -443,6 +443,9 @@ function gitLsRemote(repository: string): Promise<{ ok: true; stdout: string } |
           GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o ConnectTimeout=10",
           ...(process.env.GH_TOKEN !== undefined && { GH_TOKEN: process.env.GH_TOKEN }),
           ...(process.env.GITHUB_TOKEN !== undefined && { GITHUB_TOKEN: process.env.GITHUB_TOKEN }),
+          ...(process.env.GH_CONFIG_DIR !== undefined && {
+            GH_CONFIG_DIR: process.env.GH_CONFIG_DIR,
+          }),
           ...(process.env.XDG_CONFIG_HOME !== undefined && {
             XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
           }),

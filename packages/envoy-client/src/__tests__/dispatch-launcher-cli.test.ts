@@ -5896,3 +5896,396 @@ describe("push check argument shape boundaries", () => {
     expect(code).not.toBe(1);
   });
 });
+
+describe("push check PATH-stub integration (no injected lookups)", () => {
+  /**
+   * Create stub executables for git and gh in a temp directory.
+   * Each stub writes its argv and selected env vars to JSON files,
+   * then produces the specified stdout/stderr/exit code.
+   *
+   * The git stub also needs to produce branch-tip output so
+   * checkCommitPushed can parse it.
+   */
+  function makeStubBin(opts: {
+    gitStdout: string;
+    gitExit: number;
+    ghStdout: string;
+    ghStderr: string;
+    ghExit: number;
+  }): { binDir: string; captureDir: string } {
+    const captureDir = tempDir();
+    const binDir = join(captureDir, "bin");
+    mkdirSync(binDir, { recursive: true });
+
+    const gitScript = join(binDir, "git");
+    writeFileSync(
+      gitScript,
+      [
+        "#!/bin/sh",
+        `printf '%s\\n' "$@" > "${captureDir}/git-argv.txt"`,
+        `env > "${captureDir}/git-env.txt"`,
+        `printf '%s' '${opts.gitStdout.replace(/'/g, "'\\''")}'`,
+        `exit ${opts.gitExit}`,
+      ].join("\n") + "\n"
+    );
+    chmodSync(gitScript, 0o755);
+
+    const ghScript = join(binDir, "gh");
+    writeFileSync(
+      ghScript,
+      [
+        "#!/bin/sh",
+        `printf '%s\\n' "$@" > "${captureDir}/gh-argv.txt"`,
+        `env > "${captureDir}/gh-env.txt"`,
+        `printf '%s' '${opts.ghStdout.replace(/'/g, "'\\''")}'`,
+        `printf '%s' '${opts.ghStderr.replace(/'/g, "'\\''")}'  >&2`,
+        `exit ${opts.ghExit}`,
+      ].join("\n") + "\n"
+    );
+    chmodSync(ghScript, 0o755);
+
+    return { binDir, captureDir };
+  }
+
+  function readCapture(captureDir: string, name: string): string {
+    const p = join(captureDir, name);
+    return existsSync(p) ? readFileSync(p, "utf8") : "";
+  }
+
+  function envMap(raw: string): Map<string, string> {
+    const m = new Map<string, string>();
+    for (const line of raw.split("\n")) {
+      const eq = line.indexOf("=");
+      if (eq > 0) m.set(line.slice(0, eq), line.slice(eq + 1));
+    }
+    return m;
+  }
+
+  async function runWithStubs(
+    body: Record<string, unknown>,
+    binDir: string,
+    extraEnv?: Record<string, string>
+  ): Promise<{
+    code: number;
+    stderr: string[];
+    savedDir: string;
+  }> {
+    const savedDir = tempDir();
+    const { socketPath } = mockLauncherSocket(savedDir);
+    const { io, stderr } = collectIo();
+    io.fetchImpl = Object.assign(
+      async (_input: RequestInfo | URL, init?: RequestInit) =>
+        echoKeyResponse(init, JSON.stringify({ status: "accepted" }), 200),
+      { preconnect(): void {} }
+    );
+    // Do NOT inject resolveGitRemote or queryPullRequest
+
+    const origPath = process.env.PATH;
+    const origGhToken = process.env.GH_TOKEN;
+    const origGithubToken = process.env.GITHUB_TOKEN;
+    const origGhConfigDir = process.env.GH_CONFIG_DIR;
+    const origXdgConfigHome = process.env.XDG_CONFIG_HOME;
+    try {
+      process.env.PATH = `${binDir}:${origPath}`;
+      if (extraEnv) {
+        for (const [k, v] of Object.entries(extraEnv)) {
+          process.env[k] = v;
+        }
+      }
+      const code = await runReportCommand(
+        ["--body", JSON.stringify(body)],
+        {
+          [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+          DISPATCH_URL: "http://localhost:9999",
+          DISPATCH_TOKEN: "tok",
+        },
+        io
+      );
+      return { code, stderr, savedDir };
+    } finally {
+      process.env.PATH = origPath;
+      if (origGhToken === undefined) delete process.env.GH_TOKEN;
+      else process.env.GH_TOKEN = origGhToken;
+      if (origGithubToken === undefined) delete process.env.GITHUB_TOKEN;
+      else process.env.GITHUB_TOKEN = origGithubToken;
+      if (origGhConfigDir === undefined) delete process.env.GH_CONFIG_DIR;
+      else process.env.GH_CONFIG_DIR = origGhConfigDir;
+      if (origXdgConfigHome === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = origXdgConfigHome;
+    }
+  }
+
+  const SYNTH_GH_TOKEN = "gho_synth_test_token_000";
+  const SYNTH_GITHUB_TOKEN = "ghp_synth_github_token_111";
+  const SYNTH_GH_CONFIG_DIR = "/tmp/synth-gh-config";
+  const SYNTH_XDG_CONFIG_HOME = "/tmp/synth-xdg-config";
+  const TEST_REPO = "acme/widgets";
+  const TEST_PR = 42;
+  const TEST_COMMIT = "a".repeat(40);
+
+  test("git stub receives exact URL, --heads flag, noninteractive env, and forwarded auth", async () => {
+    const { binDir, captureDir } = makeStubBin({
+      gitStdout: `${TEST_COMMIT}\trefs/heads/main\n`,
+      gitExit: 0,
+      ghStdout: "",
+      ghStderr: "",
+      ghExit: 1,
+    });
+
+    await runWithStubs(
+      {
+        outcome: "completed",
+        pull_request: { repository: TEST_REPO, number: TEST_PR },
+        commit: TEST_COMMIT,
+      },
+      binDir,
+      {
+        GH_TOKEN: SYNTH_GH_TOKEN,
+        GITHUB_TOKEN: SYNTH_GITHUB_TOKEN,
+        GH_CONFIG_DIR: SYNTH_GH_CONFIG_DIR,
+        XDG_CONFIG_HOME: SYNTH_XDG_CONFIG_HOME,
+      }
+    );
+
+    const gitArgv = readCapture(captureDir, "git-argv.txt").trim().split("\n");
+    expect(gitArgv).toEqual(["ls-remote", "--heads", "--", `https://github.com/${TEST_REPO}.git`]);
+
+    const gitEnv = envMap(readCapture(captureDir, "git-env.txt"));
+    expect(gitEnv.get("GIT_TERMINAL_PROMPT")).toBe("0");
+    expect(gitEnv.get("GIT_SSH_COMMAND")).toBe("ssh -o BatchMode=yes -o ConnectTimeout=10");
+    expect(gitEnv.get("GH_TOKEN")).toBe(SYNTH_GH_TOKEN);
+    expect(gitEnv.get("GITHUB_TOKEN")).toBe(SYNTH_GITHUB_TOKEN);
+    expect(gitEnv.get("GH_CONFIG_DIR")).toBe(SYNTH_GH_CONFIG_DIR);
+    expect(gitEnv.get("XDG_CONFIG_HOME")).toBe(SYNTH_XDG_CONFIG_HOME);
+  });
+
+  test("gh stub receives exact API path, fixed --jq, github.com host, and forwarded auth", async () => {
+    const { binDir, captureDir } = makeStubBin({
+      gitStdout: "deadbeef\trefs/heads/main\n",
+      gitExit: 0,
+      ghStdout: JSON.stringify({ merged: true, head_sha: TEST_COMMIT }),
+      ghStderr: "",
+      ghExit: 0,
+    });
+
+    await runWithStubs(
+      {
+        outcome: "completed",
+        pull_request: { repository: TEST_REPO, number: TEST_PR },
+        commit: TEST_COMMIT,
+      },
+      binDir,
+      {
+        GH_TOKEN: SYNTH_GH_TOKEN,
+        GITHUB_TOKEN: SYNTH_GITHUB_TOKEN,
+        GH_CONFIG_DIR: SYNTH_GH_CONFIG_DIR,
+        XDG_CONFIG_HOME: SYNTH_XDG_CONFIG_HOME,
+      }
+    );
+
+    const ghArgv = readCapture(captureDir, "gh-argv.txt").trim().split("\n");
+    expect(ghArgv).toEqual([
+      "api",
+      `repos/${TEST_REPO}/pulls/${TEST_PR}`,
+      "--jq",
+      "{merged: .merged, head_sha: .head.sha}",
+    ]);
+
+    const ghEnv = envMap(readCapture(captureDir, "gh-env.txt"));
+    expect(ghEnv.get("GH_HOST")).toBe("github.com");
+    expect(ghEnv.get("GH_NO_UPDATE_NOTIFIER")).toBe("1");
+    expect(ghEnv.get("GH_PROMPT_DISABLED")).toBe("1");
+    expect(ghEnv.get("GH_TOKEN")).toBe(SYNTH_GH_TOKEN);
+    expect(ghEnv.get("GITHUB_TOKEN")).toBe(SYNTH_GITHUB_TOKEN);
+    expect(ghEnv.get("GH_CONFIG_DIR")).toBe(SYNTH_GH_CONFIG_DIR);
+    expect(ghEnv.get("XDG_CONFIG_HOME")).toBe(SYNTH_XDG_CONFIG_HOME);
+  });
+
+  test("synthetic secrets absent from stderr diagnostics", async () => {
+    const { binDir, captureDir } = makeStubBin({
+      gitStdout: "",
+      gitExit: 0,
+      ghStdout: "",
+      ghStderr: "gh: Not Found (HTTP 404)\n",
+      ghExit: 1,
+    });
+
+    const { stderr } = await runWithStubs(
+      {
+        outcome: "completed",
+        pull_request: { repository: TEST_REPO, number: TEST_PR },
+        commit: TEST_COMMIT,
+      },
+      binDir,
+      {
+        GH_TOKEN: SYNTH_GH_TOKEN,
+        GITHUB_TOKEN: SYNTH_GITHUB_TOKEN,
+        GH_CONFIG_DIR: SYNTH_GH_CONFIG_DIR,
+        XDG_CONFIG_HOME: SYNTH_XDG_CONFIG_HOME,
+      }
+    );
+
+    const allStderr = stderr.join("");
+    expect(allStderr).toContain("push first");
+    expect(allStderr).not.toContain(SYNTH_GH_TOKEN);
+    expect(allStderr).not.toContain(SYNTH_GITHUB_TOKEN);
+    expect(allStderr).not.toContain(SYNTH_GH_CONFIG_DIR);
+    expect(allStderr).not.toContain(SYNTH_XDG_CONFIG_HOME);
+
+    // gh stub was actually called (not just skipped)
+    expect(readCapture(captureDir, "gh-argv.txt")).not.toBe("");
+  });
+
+  test("synthetic secrets absent from saved request file", async () => {
+    const { binDir } = makeStubBin({
+      gitStdout: `${TEST_COMMIT}\trefs/heads/main\n`,
+      gitExit: 0,
+      ghStdout: "",
+      ghStderr: "",
+      ghExit: 1,
+    });
+
+    const { savedDir, code } = await runWithStubs(
+      {
+        outcome: "completed",
+        pull_request: { repository: TEST_REPO, number: TEST_PR },
+        commit: TEST_COMMIT,
+      },
+      binDir,
+      {
+        GH_TOKEN: SYNTH_GH_TOKEN,
+        GITHUB_TOKEN: SYNTH_GITHUB_TOKEN,
+        GH_CONFIG_DIR: SYNTH_GH_CONFIG_DIR,
+        XDG_CONFIG_HOME: SYNTH_XDG_CONFIG_HOME,
+      }
+    );
+
+    // commit is pushed (branch tip match), so the report should be saved
+    expect(code).not.toBe(1);
+    const savedFiles = readdirSync(savedDir).filter((f) => f.endsWith(".json"));
+    expect(savedFiles.length).toBeGreaterThan(0);
+    for (const f of savedFiles) {
+      const content = readFileSync(join(savedDir, f), "utf8");
+      expect(content).not.toContain(SYNTH_GH_TOKEN);
+      expect(content).not.toContain(SYNTH_GITHUB_TOKEN);
+      expect(content).not.toContain(SYNTH_GH_CONFIG_DIR);
+      expect(content).not.toContain(SYNTH_XDG_CONFIG_HOME);
+    }
+  });
+
+  test("gh 404 produces not_found through the real code path", async () => {
+    const { binDir, captureDir } = makeStubBin({
+      gitStdout: "deadbeef\trefs/heads/main\n",
+      gitExit: 0,
+      ghStdout: "",
+      ghStderr: "gh: Not Found (HTTP 404)\n",
+      ghExit: 1,
+    });
+
+    const { code, stderr } = await runWithStubs(
+      {
+        outcome: "completed",
+        pull_request: { repository: TEST_REPO, number: TEST_PR },
+        commit: TEST_COMMIT,
+      },
+      binDir
+    );
+
+    expect(code).toBe(1);
+    expect(stderr.join("")).toContain("push first");
+    expect(readCapture(captureDir, "gh-argv.txt")).not.toBe("");
+  });
+
+  test("gh 5xx produces unreachable (report proceeds)", async () => {
+    const { binDir, captureDir } = makeStubBin({
+      gitStdout: "deadbeef\trefs/heads/main\n",
+      gitExit: 0,
+      ghStdout: "",
+      ghStderr: "gh: Bad Gateway (HTTP 502)\n",
+      ghExit: 1,
+    });
+
+    const { code, stderr } = await runWithStubs(
+      {
+        outcome: "completed",
+        pull_request: { repository: TEST_REPO, number: TEST_PR },
+        commit: TEST_COMMIT,
+      },
+      binDir
+    );
+
+    expect(code).not.toBe(1);
+    expect(stderr.join("")).not.toContain("push first");
+    expect(readCapture(captureDir, "gh-argv.txt")).not.toBe("");
+  });
+
+  test("gh merged match returns merged_head (report proceeds)", async () => {
+    const { binDir } = makeStubBin({
+      gitStdout: "deadbeef\trefs/heads/main\n",
+      gitExit: 0,
+      ghStdout: JSON.stringify({ merged: true, head_sha: TEST_COMMIT }),
+      ghStderr: "",
+      ghExit: 0,
+    });
+
+    const { code, stderr } = await runWithStubs(
+      {
+        outcome: "completed",
+        pull_request: { repository: TEST_REPO, number: TEST_PR },
+        commit: TEST_COMMIT,
+      },
+      binDir
+    );
+
+    expect(code).not.toBe(1);
+    expect(stderr.join("")).not.toContain("push first");
+  });
+
+  test("gh bad JSON returns unreachable (report proceeds)", async () => {
+    const { binDir } = makeStubBin({
+      gitStdout: "deadbeef\trefs/heads/main\n",
+      gitExit: 0,
+      ghStdout: "not valid json{{{",
+      ghStderr: "",
+      ghExit: 0,
+    });
+
+    const { code, stderr } = await runWithStubs(
+      {
+        outcome: "completed",
+        pull_request: { repository: TEST_REPO, number: TEST_PR },
+        commit: TEST_COMMIT,
+      },
+      binDir
+    );
+
+    expect(code).not.toBe(1);
+    expect(stderr.join("")).not.toContain("push first");
+  });
+
+  test("tool-provided repository path does not alter the fixed github.com URL prefix", async () => {
+    const { binDir, captureDir } = makeStubBin({
+      gitStdout: `${TEST_COMMIT}\trefs/heads/main\n`,
+      gitExit: 0,
+      ghStdout: "",
+      ghStderr: "",
+      ghExit: 1,
+    });
+
+    await runWithStubs(
+      {
+        outcome: "completed",
+        pull_request: { repository: "evil-org/evil-repo", number: 1 },
+        commit: TEST_COMMIT,
+      },
+      binDir
+    );
+
+    const gitArgv = readCapture(captureDir, "git-argv.txt").trim().split("\n");
+    // The URL must always start with https://github.com/ regardless of the repo name
+    expect(gitArgv[3]).toBe("https://github.com/evil-org/evil-repo.git");
+    expect(gitArgv[0]).toBe("ls-remote");
+    expect(gitArgv[1]).toBe("--heads");
+    expect(gitArgv[2]).toBe("--");
+  });
+});
