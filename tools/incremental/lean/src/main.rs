@@ -1,0 +1,138 @@
+//! `leanplug`: builds the modules of a Lake project as `lake build` does, and compiles again only those that used something
+//! that changed.
+
+use incremental::drive::{End, drive};
+use incremental::engine::Engine;
+use incremental::profile;
+use incremental::say::line;
+use incremental::store::{Maker, Store};
+use incremental::world::World;
+use incremental::{Error, On, Result};
+use leanplug::graph::Graph;
+use leanplug::plug::{Compiler, Lake, Lean};
+use leanplug::project::Project;
+use leanplug::taken::Taken;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Instant;
+
+const USAGE: &str = "\
+usage: leanplug run --store <dir> [--root <dir>] [--cache <dir>] [--jobs <n>] [--from-runs] [--taken <dir>] [<module>...]
+
+Builds these modules of the Lake project in the root, or those of its default targets, with all that they import, and says of
+each what became of it.
+
+--store      where the results are kept
+--cache      where it keeps what saves time in the next run: `cache` in the store where it is not given
+--jobs       how many modules compile at once
+--from-runs  compares each module with the records of its own last compile alone, whatever later runs found: a check
+--taken      a test: takes the files of each module that has to compile from the build of the same project in this directory
+
+The program `lakeside` has to be in the directory of this one, or at the path that LAKESIDE names.
+
+Exit status 0: every module has a result. 1: one has none. 2: it could not do its work.";
+
+struct Options {
+    store: PathBuf,
+    root: PathBuf,
+    cache: PathBuf,
+    jobs: usize,
+    is_from_runs: bool,
+    taken: Option<PathBuf>,
+    modules: Vec<String>,
+}
+
+fn options(mut given: impl Iterator<Item = String>) -> Result<Options> {
+    let usage = |what: String| Error::new(format!("{what}\n{USAGE}"));
+    if given.next().as_deref() != Some("run") {
+        return Err(usage("it can only run".to_owned()));
+    }
+    let (mut store, mut root, mut cache, mut taken) = (None, PathBuf::from("."), None, None);
+    let mut jobs = std::thread::available_parallelism().map_or(1, usize::from);
+    let (mut is_from_runs, mut modules) = (false, Vec::new());
+    while let Some(option) = given.next() {
+        let mut value = || given.next().ok_or_else(|| usage(format!("{option} needs a value")));
+        match option.as_str() {
+            "--store" => store = Some(PathBuf::from(value()?)),
+            "--root" => root = value()?.into(),
+            "--cache" => cache = Some(PathBuf::from(value()?)),
+            "--jobs" => jobs = value()?.parse().map_err(|_| usage("--jobs needs a number".to_owned()))?,
+            "--from-runs" => is_from_runs = true,
+            "--taken" => taken = Some(PathBuf::from(value()?)),
+            module if !module.starts_with('-') => modules.push(module.to_owned()),
+            _ => return Err(usage(format!("{option} is no option"))),
+        }
+    }
+    let store = store.ok_or_else(|| usage("--store is missing".to_owned()))?;
+    let cache = cache.unwrap_or_else(|| store.join("cache"));
+    Ok(Options { store, root, cache, jobs, is_from_runs, taken, modules })
+}
+
+fn lakeside() -> Result<PathBuf> {
+    if let Some(path) = std::env::var_os("LAKESIDE") {
+        return Ok(path.into());
+    }
+    let here = std::env::current_exe().on("the path of this program")?;
+    Ok(here.with_file_name("lakeside"))
+}
+
+fn run(options: Options) -> Result<bool> {
+    let open = profile::Span::new(profile::Class::Open);
+    let root = options.root.canonicalize().on(options.root.display())?;
+    let store = Store::open(&options.store)?;
+    for refused in &store.refused {
+        eprintln!("not used: {refused}");
+    }
+    let world = World::new(root.clone());
+    let _lock = world.lock()?;
+    drop(open);
+    let start = profile::Span::new(profile::Class::Start);
+    let project = Project::load(&lakeside()?, &root, &options.cache)?;
+    for other in &project.others {
+        eprintln!("leanplug: `lake build` makes {other} too, and this program does not");
+    }
+    let graph = Graph::find(&project, &options.cache)?;
+    let compiler: Box<dyn Compiler> = match options.taken {
+        Some(from) => Box::new(Taken { from }),
+        None => Box::new(Lean),
+    };
+    let mut plugin = Lake::new(project, graph, compiler, options.jobs);
+    drop(start);
+    let mut engine = Engine::new(world, store, Some(&mut plugin), Maker::default())?;
+    if options.is_from_runs {
+        engine.compare_with_runs();
+    }
+    let ends = drive(&mut engine, &options.modules, options.jobs)?;
+    let counts = engine.counts();
+    profile::note("answers_from_layers", counts.kept as u64);
+    profile::note("questions_to_the_plug_in", counts.asked as u64);
+    profile::note("paths_looked_at", engine.paths_looked_at() as u64);
+    drop(engine);
+    for (unit, end) in &ends {
+        println!("{}", line(unit, end, ""));
+    }
+    for (why, count) in plugin.counts() {
+        eprintln!("leanplug: {count} modules compile again whenever something below them changes: {why}");
+    }
+    let doubtful = plugin.doubtful();
+    if let Some(first) = doubtful.first() {
+        eprintln!("leanplug: the records of {} modules do not say all, such as that of {first}", doubtful.len());
+    }
+    Ok(ends.values().all(End::is_good))
+}
+
+fn main() -> ExitCode {
+    let began = Instant::now();
+    let done = options(std::env::args().skip(1)).and_then(run);
+    if profile::is_on() {
+        profile::write(began);
+    }
+    match done {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(error) => {
+            eprintln!("leanplug: {error}");
+            ExitCode::from(2)
+        }
+    }
+}

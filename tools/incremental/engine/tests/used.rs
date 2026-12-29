@@ -413,6 +413,29 @@ fn an_output_that_someone_changes_while_units_run() {
     assert!(ran_without(&ends["u"], "changed while it ran"), "{ends:?}");
 }
 
+/// As when many units write beside each other for the first time.
+#[test]
+fn a_directory_of_what_it_sees_gets_other_files_while_it_runs() {
+    let (scratch, language) = (three(), Language::default());
+    let mut plugin = language.plugin(&scratch);
+    plugin.run = Box::new(|unit| {
+        let ran = language.run(&scratch, unit);
+        match unit {
+            "a" => {
+                scratch.write("out/deep/a", &scratch.read("out/a"));
+                with_path(ran, "names", "out/deep/a")
+            }
+            "u" => {
+                scratch.write("out/deep/more", "");
+                scratch.write("out/more", "");
+                ran
+            }
+            _ => ran,
+        }
+    });
+    runs_then_keeps(&scratch, &mut plugin);
+}
+
 #[test]
 fn a_unit_that_sees_a_module_in_another_way() {
     let scratch = Scratch::new();

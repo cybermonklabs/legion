@@ -608,7 +608,9 @@ impl Engine<'_> {
         self.keep_lists(kept)
     }
 
-    /// Whether an output that a unit saw is another one now, or may have been one since this moment.
+    /// Whether an output that a unit saw is another one now, or was changed since this moment. By saying what it used, a run
+    /// says that it saw these outputs. So a directory on the way that got other files in the meantime, where only its own
+    /// time could show that it was another directory for a while, is no reason to doubt that.
     fn moved_since(&self, note: NoteNo, at: Moment) -> bool {
         let note = self.store.facts.notes.get(note);
         let Question::Output(unit, name) = self.store.facts.questions.get(note.question) else { return false };
@@ -618,7 +620,7 @@ impl Engine<'_> {
             Some(Kept::Path(path, content)) => {
                 let question = self.world.question(path, content);
                 self.world.answer(&question).as_ref() != Some(&note.answer)
-                    || self.world.since(&question, at, true) != Since::Same
+                    || self.world.since(&question, at, true) == Since::Changed
             }
             None => true,
         }

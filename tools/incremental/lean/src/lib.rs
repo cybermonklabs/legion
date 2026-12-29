@@ -1,0 +1,13 @@
+//! The Lean plug-in of the engine: it decides with Lean's short records (`.qkeys`, `.qcontrib`) which modules of a Lake
+//! project compile again, and compiles them as `lake build` does.
+
+pub mod compile;
+pub mod contrib;
+pub mod dec;
+pub mod graph;
+pub mod heads;
+pub mod keys;
+pub mod plug;
+pub mod project;
+pub mod rule;
+pub mod taken;
