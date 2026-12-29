@@ -366,7 +366,7 @@ subject of the Legion task bucket `legion_tasks`.
 The topology service keeps the stream's info, create and update calls because its table declares
 the store (see [Topology](topology.md)).
 
-The topology provisioner creates `envoy_private_projects`, which holds one key per private Dispatch project and the completion marker `synced`.
+The topology provisioner creates `envoy_private_projects`, which holds one key per Dispatch project that is private or turns private, and the completion marker `synced`.
 Dispatch binds it and writes keys; its auth-service grant (`natsgrant.PrivateProjectsWrite`) contains the five listener reads and `$KV.envoy_private_projects.>` for puts and deletes, but no stream create or update.
 The topology service receives the stream's info, create and update calls from the table.
 The auth service grants listeners and webhook listeners the five reads (`natsgrant.PrivateProjectsRead`); an edge listener receives neither grant.
@@ -811,6 +811,10 @@ the drill consumer push copies to a subject of its choosing. Any subscriber to t
 receive those copies, and a stream that captures the subject can store them while a client
 subscribes. Use a separate account only for the drill and remove its entry afterwards.
 
+`session-move/-/*=<account>` names the account of the tool that moves sessions between mail paths, as a
+caller of the broker's `/v1/nats/sessions` routes. The kind has no grant, so the auth service refuses its
+sign-in at the hub.
+
 A verification workload uses `capture-read/-/*=system:serviceaccount:<namespace>:<name>`, with the CONNECT user
 `capture-read`, its projected token as the password, and `_INBOX_envoy._capture_read` as the inbox
 prefix. It can read `ENVOY_NOTIFICATIONS` stream info, stored messages, and the
@@ -835,7 +839,8 @@ Before enabling it, [audit access to the operator identity](writer-hold.md#audit
 
 `natsgrant.Operator(phase)` is the
 deployment's one operator identity's grant, a function of the NATS writer hold's phase, which the
-hold's row in the secrets broker's Postgres holds and the auth service reads at each decision. Each
+hold's row holds and the auth service reads at each decision. The row stands in the login's database,
+which `BROKER_NATS_LOGIN_DATABASE_URL` names, or in the secrets broker's own where that is unset. Each
 phase holds the one before it, and every phase subscribes `_INBOX_envoy._operator.>` alone, so an
 operator connects with that inbox prefix, which sits under the one reply root `_INBOX_envoy`
 (`natsgrant.ReplyRoot`), the token a render that gives JetStream its own account exports:
