@@ -13,7 +13,7 @@ import {
   TradeUnansweredError,
 } from "@legion/cipher-client/token-errors";
 import { scrub } from "@legion/contracts/held-secrets";
-import type { Auth, ErrorCode, Events, NatsConnection, Status } from "nats";
+import type { Auth, NatsConnection, Status } from "@nats-io/nats-core";
 import {
   type BrokerSessionName,
   brokerTokenFor,
@@ -23,7 +23,14 @@ import {
   type TradedToken,
 } from "./broker-credential";
 import type { NatsSeed } from "./envoy-settings";
-import { LoggableError, messageFor, natsFailureReason } from "./errors";
+import {
+  LoggableError,
+  messageFor,
+  type NatsRefusal,
+  natsFailureReason,
+  natsRefusal,
+} from "./errors";
+import { reconnectAfterFlush } from "./nats-reconnect";
 import { tradeFailureReason } from "./trade-failure";
 
 export const NATS_AUTH_VAR = "NATS_AUTH";
@@ -43,7 +50,7 @@ export interface BrokerNatsCredential {
   needsReconnect(): boolean;
   tokenGeneration(): number;
   tokenSession(): string | undefined;
-  refused(code: string): BrokerTokenRefusal | undefined;
+  refused(error: unknown): BrokerTokenRefusal | undefined;
   admitted(dialedAt?: number): void;
   admissions(): NatsAdmissions;
 }
@@ -345,9 +352,7 @@ const RETRY_LAST_MS = 60_000;
 const RETRY_LEAST_MS = 1_000;
 const WARN_AGAIN_MS = 30 * 60_000;
 const REFUSALS_BEFORE_DROP = 2;
-const REFUSED_CODE: `${ErrorCode}` = "AUTHORIZATION_VIOLATION";
-const ERRORED: `${Events.Error}` = "error";
-const RECONNECTED: `${Events.Reconnect}` = "reconnect";
+const REFUSAL_OF_THE_CREDENTIAL: NatsRefusal = "Authorization Violation";
 
 export interface BrokerTokenRefusal {
   readonly droppedBefore: boolean;
@@ -363,16 +368,17 @@ export interface RefusalCountedToken {
 }
 
 export function brokerTokenRefusals(token: RefusalCountedToken): {
-  readonly refused: (code: string) => BrokerTokenRefusal | undefined;
+  readonly refused: (error: unknown) => BrokerTokenRefusal | undefined;
   readonly reset: () => void;
 } {
   let refusals = 0;
   let counting = token.tokenGeneration();
   const droppedFor = new Set<string>();
   return {
-    refused: (code) => {
+    refused: (error) => {
       const live = token.expiresAt().getTime() > Date.now();
-      if (code !== REFUSED_CODE || !live || token.needsReconnect()) return undefined;
+      const counts = natsRefusal(error) === REFUSAL_OF_THE_CREDENTIAL;
+      if (!counts || !live || token.needsReconnect()) return undefined;
       const generation = token.tokenGeneration();
       if (generation !== counting) {
         counting = generation;
@@ -425,7 +431,10 @@ function renewDelay(expiry: number, landed: number, now: number): number {
 }
 
 export function keepNatsCredential(
-  connection: Pick<NatsConnection, "reconnect" | "isClosed" | "closed" | "status">,
+  connection: Pick<
+    NatsConnection,
+    "reconnect" | "isClosed" | "closed" | "status" | "flush" | "stats"
+  >,
   credential: SessionNatsCredential,
   warn: (text: string) => void
 ): () => void {
@@ -485,7 +494,10 @@ export function keepNatsCredential(
       await credential.renew(AbortSignal.timeout(TRADE_DEADLINE_MS));
       landed = Date.now();
       if (stopped) return;
-      if (credential.needsReconnect()) await connection.reconnect();
+      if (credential.needsReconnect()) {
+        const isOwed = owedReconnect(credential);
+        await reconnectAfterFlush(connection, () => !stopped && isOwed());
+      }
     } catch (error) {
       if (stopped) return;
       if (error instanceof SessionMovedError) {
@@ -535,16 +547,16 @@ export function keepNatsCredential(
   void (async () => {
     for await (const status of statuses) {
       if (stopped) return;
-      if (status.type === RECONNECTED) {
+      if (status.type === "reconnect") {
         credential.admitted();
         refusal.reset();
         continue;
       }
-      if (status.type !== ERRORED || typeof status.data !== "string") continue;
-      const counted = credential.refused(status.data);
+      if (status.type !== "error") continue;
+      const counted = credential.refused(status.error);
       if (counted === undefined) continue;
       refusal.warn(
-        `the NATS server refused the connection's live broker token (${status.data}): the auth service is away, or the token was revoked; the connection keeps redialling, and ${
+        `the NATS server refused the connection's live broker token (${natsRefusal(status.error)}): the auth service is away, or the token was revoked; the connection keeps redialling, and ${
           counted.droppedBefore
             ? "this session's token was dropped and another traded once already, so none is dropped again until the connection is back"
             : "at the second refusal the token is dropped and another traded"
@@ -570,17 +582,12 @@ function watchFileCredential(
   let warned = false;
   void (async () => {
     for await (const status of statuses) {
-      if (status.type === RECONNECTED) {
+      if (status.type === "reconnect") {
         credential.admitted();
         warned = false;
-      } else if (
-        status.type === ERRORED &&
-        typeof status.data === "string" &&
-        status.data.startsWith(`${TOKEN_FILE_UNAVAILABLE}: `) &&
-        !warned
-      ) {
+      } else if (status.type === "error" && status.error instanceof NatsTokenFileError && !warned) {
         warned = true;
-        warn(status.data.slice(TOKEN_FILE_UNAVAILABLE.length + 2));
+        warn(status.error.message);
       }
     }
   })().catch((error: unknown) => {
@@ -598,8 +605,18 @@ function seconds(ms: number): number {
   return Math.round(ms / 100) / 10;
 }
 
+function owedReconnect(
+  credential: Pick<BrokerNatsCredential, "needsReconnect" | "tokenGeneration">
+): () => boolean {
+  const generation = credential.tokenGeneration();
+  return () => credential.needsReconnect() && credential.tokenGeneration() === generation;
+}
+
 export async function followNatsCredential(
-  connection: Pick<NatsConnection, "reconnect" | "status" | "closed">,
+  connection: Pick<
+    NatsConnection,
+    "reconnect" | "isClosed" | "closed" | "status" | "flush" | "stats"
+  >,
   credential: SessionNatsCredential,
   boundMs: number = FOLLOW_DEADLINE_MS
 ): Promise<void> {
@@ -607,7 +624,7 @@ export async function followNatsCredential(
     await credential.ready({ boundMs });
     return;
   }
-  const started = Date.now();
+  const started = performance.now();
   const bound = Math.max(0, Math.min(FOLLOW_DEADLINE_MS, boundMs));
   const tradeMs = bound - Math.min(FOLLOW_RECONNECT_MS, bound / 2);
   try {
@@ -620,14 +637,19 @@ export async function followNatsCredential(
     );
   }
   if (!credential.needsReconnect()) return;
-  const reconnectMs = Math.max(0, Math.min(FOLLOW_RECONNECT_MS, bound - (Date.now() - started)));
+  const left = bound - (performance.now() - started);
+  const reconnectMs = Math.max(0, Math.min(FOLLOW_RECONNECT_MS, left));
   const deadline = AbortSignal.timeout(reconnectMs);
+  const reconnect = () => {
+    const isOwed = owedReconnect(credential);
+    return reconnectAfterFlush(connection, () => !connection.isClosed() && isOwed());
+  };
   const statuses: AsyncIterable<Status> & { stop?: () => void } = connection.status();
   const back = (async () => {
     for await (const status of statuses) {
-      if (status.type !== RECONNECTED) continue;
+      if (status.type !== "reconnect") continue;
       if (!credential.needsReconnect()) return;
-      connection.reconnect().catch(() => {});
+      reconnect().catch(() => {});
     }
     throw new LoggableError(
       "the NATS connection's status ended before it came back as the new session"
@@ -645,14 +667,12 @@ export async function followNatsCredential(
     );
   if (deadline.aborted) expire();
   else deadline.addEventListener("abort", expire, { once: true });
+  const outcome = Promise.race([back, closed, late.promise]);
   try {
-    await connection.reconnect();
-    await Promise.race([back, closed, late.promise]);
+    await Promise.race([reconnect(), outcome]);
+    await outcome;
   } finally {
     deadline.removeEventListener("abort", expire);
     statuses.stop?.();
-    back.catch(() => {});
-    closed.catch(() => {});
-    late.promise.catch(() => {});
   }
 }

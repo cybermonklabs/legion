@@ -14,7 +14,7 @@ func TestACallThatCreatesNothingDeletesAConvertsFixedNameBeforeItClosesTheReplac
 	calls := map[string]func(context.Context, *Names) error{
 		"Resolve": func(ctx context.Context, n *Names) error { _, err := n.Resolve(ctx, key); return err },
 		"Delete":  func(ctx context.Context, n *Names) error { _, err := n.Delete(ctx, key, nil); return err },
-		"Cleanup": func(ctx context.Context, n *Names) error { _, err := n.Cleanup(ctx, key); return err },
+		"Cleanup": func(ctx context.Context, n *Names) error { _, _, err := n.Cleanup(ctx, key); return err },
 	}
 	for _, name := range []string{"Resolve", "Delete", "Cleanup"} {
 		call := calls[name]
