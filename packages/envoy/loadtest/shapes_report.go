@@ -262,7 +262,7 @@ func readRecalls(args shapeRecallArgs, judged []judgedRun, dryRun bool) ([]shape
 		}
 		var hosts []judgedRun
 		for _, j := range judged {
-			if j.run.Instance.Name == r.Instance && j.run.Record.Copy == a.copy && j.run.Record.Kind != shapeKindControl {
+			if j.run.Instance.Name == r.Instance && j.run.Record.checkedCopy() == a.copy && j.run.Record.Kind != shapeKindControl {
 				hosts = append(hosts, j)
 			}
 		}
