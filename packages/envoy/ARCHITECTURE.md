@@ -701,6 +701,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   That code knows no clock, no network, no lock and no goroutine: it takes an event and the time, and says what is due.
   So a test plays every order of a few events against it in a second, and a fault in the order of two answers shows there and not in a play of whole sessions.
   What comes under another number, from another store or under older rights is judged there too, so the loop that calls the service decides nothing.
+  A list, its position and stay, its answer gap and its loss notices cross the host boundary in one durable save, so a restart cannot keep the replacement list while losing its warning.
+  The host supplies the saved start of possible missing mail before mail opens; a later heartbeat cannot narrow a loss that is already open.
+  The host marks a waiting follow whose topic it had before, and the library uses that mark up only in the save that tells the agent of the loss, so a topic lost with its list is told also where no saved list proves it.
+  Only a heartbeat that confirms the host's saved number and write advances the evidence times, since fan-out may not yet have read a newly stored list.
 
 - `attributiontext` owns the public pull-request attribution inputs that Dispatch reads.
   The webhook normalizer and that package use one parser, `internal/prtext`, which imports the standard library alone so intake links no Dispatch implementation.

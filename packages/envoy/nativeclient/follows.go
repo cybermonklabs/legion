@@ -1,7 +1,6 @@
 package nativeclient
 
 import (
-	"maps"
 	"slices"
 	"time"
 
@@ -20,6 +19,14 @@ type followChange struct {
 	since  time.Time
 	at     time.Time
 	told   bool
+	id     string
+	before []followChange
+
+	wasFollowed bool
+}
+
+func (c *followChange) provesFollow() bool {
+	return !c.ends && c.wasFollowed || slices.ContainsFunc(c.before, func(old followChange) bool { return !old.ends && old.wasFollowed })
 }
 
 type followed struct {
@@ -29,6 +36,11 @@ type followed struct {
 	leftOut      uint64
 	leftOutSince uint64
 	path         string
+	at           *native.SessionListBase
+	cameBy       uint64
+	listID       string
+	context      string
+	wasAsked     bool
 }
 
 type followAnswer struct {
@@ -39,12 +51,25 @@ type followAnswer struct {
 }
 
 type followNews struct {
-	number   uint64
-	gone     bool
-	list     *followed
-	takenOn  map[string]string
-	answered []followAnswer
-	waits    []followChange
+	number        uint64
+	answer        uint64
+	gone          bool
+	list          *followed
+	takenOff      map[string]string
+	takenOn       map[string]string
+	answered      []followAnswer
+	changes       []followChange
+	gap           *native.SessionMailPageGap
+	followsSlept  bool
+	listWasAsked  bool
+	listAskIsOver bool
+
+	own      map[string]bool
+	later    []string
+	added    []string
+	restored []string
+	marker   *followed
+	prepared bool
 }
 
 type followLimits struct {
@@ -63,6 +88,7 @@ type followDue struct {
 	asksHost bool
 	waits    []followWait
 	refused  string
+	token    bool
 }
 
 type followNeed struct {
@@ -81,29 +107,38 @@ type followSent struct {
 	isWhole bool
 	base    *native.SessionListBase
 	changes []uint64
-	saved   []string
-	ends    bool
+	start   bool
+	request native.SessionListRequest
+	context string
+	at      time.Time
+	other   string
+	passive bool
 }
 
 type follows struct {
 	limits followLimits
 	online bool
 
-	fresh  bool
-	ready  bool
-	listed bool
-	first  listNumber
-	base   *native.SessionListBase
-	listID string
-	log    string
-	left   map[string]bool
-	signs  followNeed
-	owes   followNeed
+	fresh     bool
+	listed    bool
+	first     listNumber
+	base      *native.SessionListBase
+	listID    string
+	log       string
+	left      map[string]bool
+	signs     followNeed
+	owes      followNeed
+	reconcile followNeed
+	restate   followNeed
 
-	asksHost bool
-	asked    bool
-	hasWhole bool
-	whole    []string
+	asksHost     bool
+	asked        bool
+	hasWhole     bool
+	whole        []string
+	listWasAsked bool
+	adoption     *followAdoption
+	noBaseline   bool
+	wholeChanges []uint64
 
 	changes  []*followChange
 	numbers  uint64
@@ -126,16 +161,32 @@ type follows struct {
 	given  bool
 	newsAt time.Time
 
+	context       string
+	tokenAsked    bool
+	freshFor      string
+	restated      map[followContexts]time.Time
+	restateAt     time.Time
+	restateTries  int
+	sign          uint64
+	noListIn      uint64
+	pagedIn       uint64
+	confirmed     time.Time
+	gapped        map[native.SessionListBase]bool
 	ending, ended bool
 }
 
 func newFollows(limits followLimits, fresh bool, saved followed, changes []followChange) *follows {
 	f := &follows{
-		limits: limits, fresh: fresh, left: map[string]bool{}, known: saved, latest: saved, signs: followNeed{is: true}, owes: followNeed{is: true},
+		limits: limits, fresh: fresh, left: map[string]bool{}, known: saved, latest: saved,
+		signs: followNeed{is: true}, owes: followNeed{is: true}, base: saved.at,
+		listID: saved.listID, listWasAsked: saved.wasAsked,
+		restated: map[followContexts]time.Time{}, gapped: map[native.SessionListBase]bool{},
+	}
+	if saved.at != nil {
+		f.log = saved.at.LogID
 	}
 	for _, c := range changes {
-		f.numbers = max(f.numbers, c.number)
-		f.changes = append(f.changes, &c)
+		f.addChange(c)
 	}
 	return f
 }
@@ -145,7 +196,7 @@ func (f *follows) connect(changed bool, now time.Time) {
 	f.call.connected(now)
 	if changed {
 		f.listed, f.first = false, listNumber{}
-		f.owes = followNeed{is: true, since: f.calls}
+		f.owes = followNeed{true, f.calls}
 	}
 }
 
@@ -162,32 +213,71 @@ func (f *follows) pending(topic string) *followChange {
 	return f.changes[at]
 }
 
-func (f *follows) wishes(topic string, ends bool, now time.Time) (number uint64) {
+func (f *follows) addChange(c followChange) {
+	if c.id == "" {
+		f.numbers = max(f.numbers, c.number)
+	}
+	if old := f.pending(c.topic); old != nil {
+		if c.number == old.number && c.id == old.id {
+			return
+		}
+		prior := *old
+		prior.before = nil
+		c.before = append(append(slices.Clone(old.before), prior), c.before...)
+	}
+	f.changes = slices.DeleteFunc(f.changes, func(old *followChange) bool { return old.topic == c.topic })
+	f.changes = append(f.changes, &c)
+	f.saved = slices.DeleteFunc(f.saved, func(t string) bool { return t == c.topic })
+}
+
+func (f *follows) wishes(topic string, ends, wasFollowed bool, now time.Time) uint64 {
 	if f.ending {
 		return 0
 	}
 	f.numbers++
-	f.changes = slices.DeleteFunc(f.changes, func(c *followChange) bool { return c.topic == topic })
-	f.changes = append(f.changes, &followChange{topic: topic, ends: ends, number: f.numbers, since: now})
-	f.saved = slices.DeleteFunc(f.saved, func(t string) bool { return t == topic })
+	f.addChange(followChange{topic: topic, ends: ends, number: f.numbers, since: now, wasFollowed: wasFollowed})
 	return f.numbers
 }
 
-func (f *follows) hostList(topics []string, known bool, now time.Time) {
+func (f *follows) hostList(changes []followChange, known bool, now time.Time) {
 	if !f.asksHost {
 		return
 	}
 	f.asksHost = false
+	var topics []string
 	if known {
-		f.known.topics = topics
-		f.sendsWhole(topics, now)
+		for _, c := range changes {
+			if !c.ends {
+				topics = append(topics, c.topic)
+			}
+			f.addChange(c)
+		}
+	}
+	if a := f.adoption; a != nil {
+		f.adoption = nil
+		if known {
+			a.news.restored = f.restored(a.result.List)
+		}
+		a.news.own = f.ownChanges()
+		f.adopt(a.result, a.news, now)
 		return
 	}
-	f.tell(followNews{gone: true})
+	if !known {
+		f.tell(followNews{gone: true, listWasAsked: true})
+		return
+	}
+	f.listWasAsked = true
+	f.sendsWhole(topics, now)
+	f.wholeChanges = nil
+	for _, c := range changes {
+		if !c.ends {
+			f.wholeChanges = append(f.wholeChanges, c.number)
+		}
+	}
 }
 
 func (f *follows) sendsWhole(topics []string, now time.Time) {
-	f.hasWhole, f.whole = true, topics
+	f.hasWhole, f.whole = true, slices.Clone(topics)
 	f.call.at = now
 }
 
@@ -197,15 +287,19 @@ func (f *follows) signInAgain() {
 	}
 	f.base, f.listed, f.first, f.log = nil, false, listNumber{}, ""
 	f.signs, f.owes = followNeed{true, f.calls}, followNeed{true, f.calls}
+	f.call.stale = f.call.number != 0
 }
 
 func (f *follows) otherLog(id string) {
-	if f.log != "" && id != f.log && !f.left[id] {
+	if !f.ending && f.log != "" && id != f.log && !f.left[id] && !f.recoveryOpen() {
 		f.signInAgain()
 	}
 }
 
 func (f *follows) mailHasNoList(now time.Time) {
+	if f.ending {
+		return
+	}
 	f.owes = followNeed{true, f.calls}
 	f.call.at = now.Add(f.limits.spread(doubled(f.limits.repeat, f.mailless, f.limits.repeatMost)))
 	f.mailless++
@@ -215,21 +309,21 @@ func (f *follows) mailCame() { f.mailless = 0 }
 
 func (f *follows) end(now time.Time) {
 	f.ending, f.changes, f.saved, f.news, f.given = true, nil, nil, nil, false
-	f.asksHost, f.hasWhole, f.whole = false, false, nil
+	f.asksHost, f.hasWhole, f.whole, f.adoption = false, false, nil, nil
 	f.ended = f.listID == "" && !f.signing
 	if f.call.number == 0 && !f.call.named {
-		f.call.at = now
+		f.call = boxCall{at: now}
 	}
 }
 
 func (f *follows) isWanted(now time.Time) bool {
-	switch {
-	case f.ending:
+	if f.ending {
 		return !f.ended
-	case f.asksHost || slices.ContainsFunc(f.news, func(n *followNews) bool { return n.gone }):
+	}
+	if f.asksHost || slices.ContainsFunc(f.news, func(n *followNews) bool { return n.listWasAsked || len(n.restored) > 0 }) {
 		return false
 	}
-	return f.signs.is || f.owes.is || len(f.saved) > 0 || slices.ContainsFunc(f.changes, func(c *followChange) bool { return !now.Before(c.at) })
+	return f.signs.is || f.owes.is || f.restate.is || f.reconcile.is || f.foreignRights() || len(f.saved) > 0 || slices.ContainsFunc(f.changes, func(c *followChange) bool { return !now.Before(c.at) })
 }
 
 func (f *follows) next(now time.Time) (due followDue) {
@@ -246,12 +340,23 @@ func (f *follows) next(now time.Time) (due followDue) {
 		due.refused, f.refusedNow = f.refusal, false
 	}
 	if len(f.news) > 0 && !f.given && !now.Before(f.newsAt) {
-		f.given = true
-		due.news = f.compared(*f.news[0])
+		if !f.news[0].prepared {
+			f.news[0] = f.compared(*f.news[0])
+			f.news[0].prepared = true
+		}
+		f.given, due.news = true, f.news[0]
 	}
-	if f.online && f.call.isDue(now) && (f.call.number != 0 || f.isWanted(now)) {
-		due.list = f.request(now)
+	if !f.online || !f.call.isDue(now) || f.call.number == 0 && !f.isWanted(now) {
+		return due
 	}
+	if f.tokenAsked || f.passiveUntil().After(now) {
+		return due
+	}
+	if !f.ending && f.foreignRights() && f.freshFor != f.latest.context {
+		f.tokenAsked, due.token = true, true
+		return due
+	}
+	due.list = f.request(now)
 	return due
 }
 
@@ -259,50 +364,55 @@ func (f *follows) request(now time.Time) *native.SessionListRequest {
 	f.calls++
 	f.call.goes(f.calls, now, f.limits.repeat, f.limits.repeatMost, f.limits.spread)
 	r := &native.SessionListRequest{RequestID: callID(f.calls)}
-	f.sent = followSent{base: f.base}
+	f.sent = followSent{base: f.base, context: f.context, at: now, passive: f.isPassive()}
+	if f.foreignRights() {
+		f.sent.other = f.latest.context
+	}
 	if f.ending && !f.signing {
-		r.End, f.sent.ends = f.listID, true
+		r.End = f.listID
+		f.sent.request = *r
 		return r
 	}
 	r.Start, r.Base, r.NewSession = f.signs.is || f.ending, f.base, f.fresh
+	f.sent.start = r.Start
 	if r.Start {
 		r.PathChangeSaved, f.signing = f.known.path, true
 	}
 	if f.hasWhole {
 		r.Whole, r.Add = true, slices.Clone(f.whole)
-		f.sent.isWhole = true
-	} else if f.signs.is || f.owes.is {
-		return r
-	}
-	ends := f.oneByOne && slices.ContainsFunc(f.changes, func(c *followChange) bool { return c.ends })
-	for _, c := range f.changes {
-		switch {
-		case f.hasWhole && c.ends:
-			r.Add = slices.DeleteFunc(r.Add, func(t string) bool { return t == c.topic })
-		case f.hasWhole:
-			if !slices.Contains(r.Add, c.topic) {
+		f.sent.isWhole, f.sent.topics, f.sent.base = true, r.Add, r.Base
+		f.sent.changes = slices.Clone(f.wholeChanges)
+	} else if !f.signs.is && !f.owes.is && !f.restate.is {
+		ends := f.oneByOne && slices.ContainsFunc(f.changes, func(c *followChange) bool { return c.ends })
+		for _, c := range f.changes {
+			switch {
+			case now.Before(c.at):
+				continue
+			case c.ends:
+				r.Remove = append(r.Remove, c.topic)
+			case f.oneByOne && (ends || len(r.Add) > 0):
+				continue
+			default:
 				r.Add = append(r.Add, c.topic)
 			}
-		case now.Before(c.at):
-			continue
-		case c.ends:
-			r.Remove = append(r.Remove, c.topic)
-		case f.oneByOne && (ends || len(r.Add) > 0):
-			continue
-		default:
-			r.Add = append(r.Add, c.topic)
+			f.sent.changes = append(f.sent.changes, c.number)
 		}
-		f.sent.changes = append(f.sent.changes, c.number)
-	}
-	if !f.hasWhole {
 		r.Saved = slices.Clone(f.saved)
+		f.sent.topics = r.Add
 	}
-	f.sent.topics, f.sent.saved = r.Add, r.Saved
+	f.sent.request = *r
 	return r
 }
 
 func (f *follows) answered(number uint64, a *native.SessionCallAnswer[native.SessionListResult], now time.Time) {
-	if a == nil || !f.call.ends(number) {
+	if a == nil || a.Result == nil && a.Refusal == nil || a.RequestID != "" && a.RequestID != callID(number) || !f.call.ends(number) {
+		return
+	}
+	if f.call.stale {
+		f.call = boxCall{at: now}
+		if a.Refusal != nil && a.Refusal.Code == native.SessionCallRefusalUnavailable {
+			f.call.refused(*a.Refusal, now, f.limits.spread)
+		}
 		return
 	}
 	f.answers++
@@ -313,39 +423,25 @@ func (f *follows) answered(number uint64, a *native.SessionCallAnswer[native.Ses
 	f.refusal, f.signing = "", false
 	paused := f.call
 	f.call = boxCall{at: now}
-	switch r := a.Result; r.Status {
+	r := a.Result
+	switch r.Status {
 	case native.SessionListStatusStored:
-		f.isStored(number, r, now)
+		if r.List != nil {
+			f.isStored(number, r, now)
+		}
 	case native.SessionListStatusChanged:
-		if b := f.sent.base; b != nil && *b == r.List.SessionListBase {
-			f.call = paused
-		}
-		if f.log != "" && f.log != r.List.LogID {
-			f.signInAgain()
-		}
-		f.takes(r.List)
-		f.hears(r.List, nil)
-		if f.sent.isWhole {
-			var alone []followChange
-			for _, topic := range f.sent.topics {
-				if !slices.Contains(r.List.Topics, topic) && f.pending(topic) == nil {
-					f.wishes(topic, false, now)
-					alone = append(alone, *f.pending(topic))
-				}
-			}
-			f.hasWhole, f.whole = false, nil
-			f.tell(followNews{waits: alone})
-		}
-	case native.SessionListStatusNoList:
-		f.signInAgain()
-		if f.sent.isWhole {
+		if r.List == nil {
 			f.call = paused
 			return
 		}
-		f.asksHost, f.asked = !f.ending, false
-		f.ended = f.ending
+		if b := f.sent.base; b != nil && *b == r.List.SessionListBase {
+			f.call = paused
+		}
+		f.isChanged(number, r, now)
+	case native.SessionListStatusNoList:
+		f.noList(r, paused, now)
 	case native.SessionListStatusEnded:
-		f.ended = f.sent.ends
+		f.ended = true
 	}
 }
 
@@ -362,7 +458,9 @@ func (f *follows) isRefused(r native.SessionCallRefusal, now time.Time) {
 		}
 		c := f.changes[at]
 		f.changes = slices.Delete(f.changes, at, at+1)
-		f.tell(followNews{answered: []followAnswer{{c.topic, false, c.number, &native.SessionTopicRefusal{Topic: c.topic, Reason: r.Code}}}})
+		n := followNews{}
+		f.answersChange(&n, c, &native.SessionTopicRefusal{Topic: c.topic, Reason: r.Code})
+		f.tell(n)
 		return
 	}
 	f.call.refused(r, now, f.limits.spread)
@@ -371,16 +469,16 @@ func (f *follows) isRefused(r native.SessionCallRefusal, now time.Time) {
 	}
 }
 
-func (f *follows) isStored(number uint64, r *native.SessionListResult, now time.Time) {
-	f.takes(r.List)
-	if !f.listed {
-		f.first = listNumber{f.log, r.List.ListSeq}
+func (f *follows) answersChange(n *followNews, c *followChange, no *native.SessionTopicRefusal) {
+	for _, old := range c.before {
+		n.answered = append(n.answered, followAnswer{old.topic, old.ends, old.number, no})
 	}
-	f.signs.paidBy(number)
-	f.owes.paidBy(number)
-	f.fresh, f.ready, f.listed = false, true, !f.signs.is
-	f.saved = slices.DeleteFunc(f.saved, func(t string) bool { return slices.Contains(f.sent.saved, t) })
-	news := followNews{}
+	n.answered = append(n.answered, followAnswer{c.topic, c.ends, c.number, no})
+}
+
+func (f *follows) isStored(number uint64, r *native.SessionListResult, now time.Time) {
+	wasReading := f.mail().reads
+	n := f.answerNews(r, now)
 	refusals := map[string]*native.SessionTopicRefusal{}
 	for _, no := range r.Refused {
 		refusals[no.Topic] = &no
@@ -390,6 +488,7 @@ func (f *follows) isStored(number uint64, r *native.SessionListResult, now time.
 	if r.Later != nil {
 		later, again = r.Later.Topics, now.Add(f.limits.spread(waitOf(r.Later.RetryAfterMs).wait))
 	}
+	n.later = slices.Clone(later)
 	f.changes = slices.DeleteFunc(f.changes, func(c *followChange) bool {
 		if !slices.Contains(f.sent.changes, c.number) {
 			return false
@@ -398,49 +497,75 @@ func (f *follows) isStored(number uint64, r *native.SessionListResult, now time.
 			c.at = again
 			return false
 		}
-		news.answered = append(news.answered, followAnswer{c.topic, c.ends, c.number, refusals[c.topic]})
+		f.answersChange(&n, c, refusals[c.topic])
 		return true
 	})
 	if f.sent.isWhole {
 		for _, topic := range f.sent.topics {
+			c := f.pending(topic)
 			switch {
-			case f.pending(topic) != nil || slices.ContainsFunc(news.answered, func(a followAnswer) bool { return a.topic == topic }):
-			case slices.Contains(later, topic):
-				f.wishes(topic, false, now)
-				c := f.pending(topic)
-				c.at = again
-				news.waits = append(news.waits, *c)
+			case c != nil && c.ends:
 			case refusals[topic] != nil:
-				news.answered = append(news.answered, followAnswer{topic: topic, refused: refusals[topic]})
+				if !slices.ContainsFunc(n.answered, func(a followAnswer) bool { return a.topic == topic }) {
+					n.answered = append(n.answered, followAnswer{topic: topic, refused: refusals[topic]})
+				}
+			case !slices.Contains(later, topic):
+			case c != nil:
+				c.at = again
+			default:
+				f.deferred(&n, r.List.ListID, topic, again, now)
 			}
 		}
-		f.hasWhole, f.whole = false, nil
+		f.hasWhole, f.whole, f.wholeChanges = false, nil, nil
 	}
 	if !slices.ContainsFunc(f.changes, func(c *followChange) bool { return !c.ends }) {
 		f.oneByOne = false
 	}
-	f.added = r.Added
-	f.confirms()
-	f.hears(r.List, r)
-	f.tell(news)
+	f.signs.paidBy(number)
+	f.owes.paidBy(number)
+	f.restate.paidBy(number)
+	f.reconcile.paidBy(number)
+	f.fresh = false
+	if f.sent.other != "" && !f.sent.isWhole {
+		f.restated[followContexts{f.sent.context, f.sent.other}] = f.sent.at
+	}
+	f.restateAt, f.restateTries = time.Time{}, 0
+	f.added = slices.Clone(r.Added)
+	n.added = slices.Clone(r.Added)
+	f.adopt(r, n, now)
+	if !f.listed {
+		f.first = listNumber{r.List.LogID, r.List.ListSeq}
+	}
+	f.listed = !f.signs.is && !f.owes.is
+	f.freshFor = ""
+	f.savedTopics()
+	if !wasReading && f.mail().reads {
+		f.sign++
+	}
 }
 
-func (f *follows) confirms() {
+func (f *follows) savedTopics() {
+	f.saved = slices.DeleteFunc(f.saved, func(topic string) bool { return f.latest.takenOff[topic] == "" && !slices.Contains(f.added, topic) })
 	for _, t := range f.added {
 		if slices.Contains(f.known.topics, t) && f.pending(t) == nil && !slices.Contains(f.saved, t) {
+			f.saved = append(f.saved, t)
+		}
+	}
+	for t, reason := range f.latest.takenOff {
+		if f.known.takenOff[t] == reason && f.pending(t) == nil && !slices.Contains(f.saved, t) {
 			f.saved = append(f.saved, t)
 		}
 	}
 }
 
 func (f *follows) takes(l *native.SessionList) {
+	if f.log != "" && f.log != l.LogID {
+		f.left[f.log] = true
+		f.first = listNumber{}
+	}
 	f.log, f.listID, f.base = l.LogID, l.ListID, &l.SessionListBase
-	f.falls(l.ListSeq)
-}
-
-func (f *follows) falls(seq uint64) {
-	if f.listed {
-		f.first.seq = min(f.first.seq, seq)
+	if f.first.logID != l.LogID || f.first.seq > l.ListSeq {
+		f.first = listNumber{l.LogID, l.ListSeq}
 	}
 }
 
@@ -454,38 +579,12 @@ func reasons(takenOff map[string][]string) map[string]string {
 	return by
 }
 
-func (f *follows) hears(l *native.SessionList, r *native.SessionListResult) {
-	has := followed{
-		topics: l.Topics, leaves: map[string][]string{}, takenOff: reasons(l.TakenOff),
-		leftOut: l.LeftOut, leftOutSince: l.LeftOutSince, path: f.latest.path,
-	}
+func (f *follows) listOf(l *native.SessionList) followed {
+	has := followed{topics: slices.Clone(l.Topics), leaves: map[string][]string{}, takenOff: reasons(l.TakenOff), leftOut: l.LeftOut, leftOutSince: l.LeftOutSince, path: f.latest.path, at: &l.SessionListBase, cameBy: l.CameBy, listID: l.ListID}
 	for _, gap := range l.LeavesOut {
-		has.leaves[gap.Topic] = gap.What
+		has.leaves[gap.Topic] = slices.Clone(gap.What)
 	}
-	if r != nil && r.PathChangeSaved != "" {
-		has.path = r.PathChangeSaved
-	}
-	f.isTold(has)
-}
-
-func (f *follows) isTold(has followed) {
-	maps.DeleteFunc(f.known.takenOff, func(t, _ string) bool { return has.takenOff[t] == "" })
-	for t, reason := range has.takenOff {
-		if f.known.takenOff[t] == reason && f.pending(t) == nil && !slices.Contains(f.saved, t) {
-			f.saved = append(f.saved, t)
-		}
-	}
-	isNews := !f.latest.isLike(has)
-	f.latest = has
-	if isNews {
-		f.tell(followNews{list: &has})
-	}
-}
-
-func (h followed) isLike(o followed) bool {
-	return slices.Equal(slices.Sorted(slices.Values(h.topics)), slices.Sorted(slices.Values(o.topics))) &&
-		maps.EqualFunc(h.leaves, o.leaves, slices.Equal) && !hasMore(o.takenOff, h.takenOff) &&
-		h.leftOut == o.leftOut && h.leftOutSince == o.leftOutSince && h.path == o.path
+	return has
 }
 
 func hasMore(a, than map[string]string) bool {
@@ -498,29 +597,53 @@ func hasMore(a, than map[string]string) bool {
 }
 
 func (f *follows) tell(n followNews) {
-	if f.ending || n.list == nil && len(n.answered) == 0 && len(n.waits) == 0 && !n.gone {
+	if f.ending || n.list == nil && len(n.answered) == 0 && len(n.changes) == 0 && !n.gone && !n.listWasAsked && !n.listAskIsOver {
 		return
 	}
 	last := len(f.news) - 1
-	if last < 0 || last == 0 && f.given || n.gone || f.news[last].gone {
-		f.numbers++
-		n.number = f.numbers
-		f.news = append(f.news, &n)
+	if last >= 0 && !f.news[last].prepared && !n.standsAlone() && !f.news[last].standsAlone() {
+		old := f.news[last]
+		if n.list != nil {
+			old.list = n.list
+			old.answer = max(old.answer, n.answer)
+			for topic, wish := range n.own {
+				if old.own == nil {
+					old.own = map[string]bool{}
+				}
+				old.own[topic] = wish
+			}
+			old.later = n.later
+			old.added = n.added
+		}
+		old.answered = append(old.answered, n.answered...)
+		old.changes = append(old.changes, n.changes...)
+		old.listWasAsked = old.listWasAsked || n.listWasAsked
+		old.listAskIsOver = old.listAskIsOver || n.listAskIsOver
 		return
 	}
-	if n.list != nil {
-		f.news[last].list = n.list
-	}
-	f.news[last].answered = append(f.news[last].answered, n.answered...)
-	f.news[last].waits = append(f.news[last].waits, n.waits...)
+	f.numbers++
+	n.number = f.numbers
+	f.news = append(f.news, &n)
+}
+
+func (n *followNews) standsAlone() bool {
+	return n.gap != nil || n.listWasAsked || len(n.restored) > 0
 }
 
 func (f *follows) compared(n followNews) *followNews {
 	if n.list == nil {
 		return &n
 	}
-	list := *n.list
-	list.takenOff, n.takenOn = maps.Clone(list.takenOff), map[string]string{}
+	n.takenOff, n.takenOn = map[string]string{}, map[string]string{}
+	for t, reason := range n.list.takenOff {
+		if f.known.takenOff[t] != reason {
+			n.takenOff[t] = reason
+		}
+	}
+	for _, t := range n.restored {
+		n.takenOn[t] = changedElsewhere
+	}
+	valid := f.compares(n.list.cameBy)
 	told := slices.Clone(f.known.topics)
 	for _, a := range n.answered {
 		told = slices.DeleteFunc(told, func(t string) bool { return t == a.topic })
@@ -528,21 +651,32 @@ func (f *follows) compared(n followNews) *followNews {
 			told = append(told, a.topic)
 		}
 	}
-	for _, t := range told {
-		if !slices.Contains(list.topics, t) && list.takenOff[t] == "" && f.pending(t) == nil {
-			list.takenOff[t] = changedElsewhere
+	explains := func(t string, present bool) bool {
+		own, wanted := n.own[t]
+		return wanted && own == present
+	}
+	if valid {
+		for _, t := range told {
+			switch {
+			case slices.Contains(n.restored, t):
+			case slices.Contains(n.list.topics, t) || n.list.takenOff[t] != "" || slices.Contains(n.later, t):
+			case explains(t, false):
+			default:
+				n.takenOff[t] = changedElsewhere
+			}
 		}
 	}
-	for _, t := range list.topics {
+	for _, t := range n.list.topics {
 		switch {
-		case slices.Contains(told, t) || f.pending(t) != nil:
-		case slices.Contains(f.added, t):
+		case slices.Contains(n.added, t):
 			n.takenOn[t] = takenOnByMove
+		case !valid || slices.Contains(told, t):
 		default:
-			n.takenOn[t] = changedElsewhere
+			if !explains(t, true) {
+				n.takenOn[t] = changedElsewhere
+			}
 		}
 	}
-	n.list = &list
 	return &n
 }
 
@@ -552,16 +686,33 @@ func (f *follows) isSaved(number uint64, now time.Time) {
 	}
 	n := f.news[0]
 	f.news, f.given = f.news[1:], false
+	f.newsAt = now
+	if n.listWasAsked {
+		f.listWasAsked = true
+	}
+	if n.listAskIsOver {
+		f.listWasAsked = false
+	}
+	if n.marker != nil {
+		f.sendsWhole(n.marker.topics, now)
+	}
 	if n.gone {
-		f.known, f.latest = followed{path: f.known.path}, followed{path: f.latest.path}
+		f.noBaseline = true
 		f.sendsWhole(nil, now)
-		return
 	}
 	if n.list != nil {
 		f.known = *n.list
-		f.known.takenOff = maps.Clone(n.list.takenOff)
-		f.confirms()
-		f.isTold(f.latest)
+		f.noBaseline = false
+		for _, c := range f.changes {
+			if n.takenOn[c.topic] == "" {
+				continue
+			}
+			c.wasFollowed = false
+			for i := range c.before {
+				c.before[i].wasFollowed = false
+			}
+		}
+		f.savedTopics()
 	}
 }
 
@@ -576,38 +727,47 @@ type followBeat struct {
 	takenOff map[string][]string
 	names    bool
 	answers  uint64
+	write    string
+	listRead bool
+	gaps     bool
+	sent     time.Time
 }
 
-func (f *follows) beats(h followBeat, now time.Time) {
-	if !f.online || f.ended {
-		return
+func (f *follows) beats(h followBeat, now time.Time) bool {
+	confirmed := f.confirms(h)
+	if confirmed && h.sent.After(f.confirmed) {
+		f.confirmed = h.sent
+	}
+	if !f.online {
+		return false
 	}
 	if f.call.beat {
 		f.call.beat, f.call.at = false, now
 	}
-	if f.ending || f.base == nil || h.answers != f.answers {
-		return
-	}
-	switch {
-	case h.list.logID != f.log:
-		f.otherLog(h.list.logID)
-		return
-	case h.list.seq == 0:
-		f.signInAgain()
-		return
-	case h.list.seq < f.base.ListSeq:
-		f.base = &native.SessionListBase{LogID: f.log, ListSeq: h.list.seq}
-		f.falls(h.list.seq)
+	if f.base == nil || h.answers != f.answers {
+		return confirmed
 	}
 	if h.names {
-		f.signs, f.owes = followNeed{true, f.calls}, followNeed{true, f.calls}
+		f.signs = followNeed{true, f.calls}
 	}
-	has := f.latest
-	has.takenOff = reasons(h.takenOff)
-	has.topics = slices.DeleteFunc(slices.Clone(has.topics), func(t string) bool { return has.takenOff[t] != "" })
-	if hasMore(has.takenOff, f.latest.takenOff) {
-		f.isTold(has)
+	if !f.recoveryOpen() {
+		switch {
+		case h.list.logID != f.log:
+			f.otherLog(h.list.logID)
+			return confirmed
+		case h.list.seq != f.base.ListSeq || h.write != f.base.Write:
+			f.reconcile = followNeed{true, f.calls}
+		}
 	}
+	if hasMore(reasons(h.takenOff), f.latest.takenOff) {
+		has := f.latest
+		has.takenOff = reasons(h.takenOff)
+		has.topics = slices.DeleteFunc(slices.Clone(has.topics), func(t string) bool { return has.takenOff[t] != "" })
+		f.latest = has
+		f.tell(followNews{list: &has, own: f.ownChanges()})
+	}
+	f.savedTopics()
+	return confirmed
 }
 
 func (f *follows) wake(now time.Time) (at time.Time) {
@@ -629,6 +789,7 @@ func (f *follows) wake(now time.Time) (at time.Time) {
 	}
 	if f.online && !f.call.beat && (f.call.number != 0 || f.isWanted(now)) {
 		soon(f.call.at)
+		soon(f.passiveUntil())
 	}
 	return at
 }

@@ -9,21 +9,25 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// coverageWord says that mail of a project may be missing from since to until. Without a project nobody can say which
-// one it is, and without times the record of what is missing was lost.
 type coverageWord struct {
 	project      string
 	since, until time.Time
 }
 
-// coverage keeps from when mail was not copied for this session, until a list under its own rights copies it again.
-// A loss is open under its project, and under "" where the service gives no name.
+type coverageAnswer struct {
+	answer    uint64
+	lacks     *native.SessionListLacks
+	projects  []string
+	ownRights bool
+	bound, at time.Time
+}
+
 type coverage struct {
-	bound time.Time
-	open  map[string]time.Time
-	heard native.SessionListBase
-	words []coverageWord
-	given int
+	bound   time.Time
+	open    map[string]time.Time
+	heard   native.SessionListBase
+	answers []coverageAnswer
+	words   []coverageWord
 }
 
 type coverageRecord struct {
@@ -46,40 +50,76 @@ func newCoverage(bound time.Time, record string) *coverage {
 	return c
 }
 
-// isConfirmed takes a later start for the losses that are still to be heard. One that is open keeps its own: mail can
-// have been missing from there on, whatever a heartbeat confirms since.
 func (c *coverage) isConfirmed(sent time.Time) {
 	if sent.After(c.bound) {
 		c.bound = sent
 	}
 }
 
-func (c *coverage) isChanged(list native.SessionListBase, lacks *native.SessionListLacks, projects []string, ownRights bool, now time.Time) {
-	if list == c.heard {
-		return
-	}
-	c.heard = list
-	c.misses(lacks)
-	if ownRights {
-		c.closes(projects, now)
+func (c *coverage) isChanged(answer uint64, list native.SessionListBase, lacks *native.SessionListLacks, projects []string, ownRights bool, now time.Time) {
+	c.adopts(list, coverageAnswer{answer: answer, lacks: lacks, projects: projects, ownRights: ownRights, at: now})
+}
+
+func (c *coverage) isStored(answer uint64, list native.SessionListBase, projects []string, now time.Time) {
+	c.adopts(list, coverageAnswer{answer: answer, projects: projects, ownRights: true, at: now})
+}
+
+func (c *coverage) hasNoList(answer uint64, lacks *native.SessionListLacks) {
+	if lacks != nil {
+		c.hears(coverageAnswer{answer: answer, lacks: lacks})
 	}
 }
 
-func (c *coverage) hasNoList(lacks *native.SessionListLacks) { c.misses(lacks) }
+func (c *coverage) adopts(list native.SessionListBase, a coverageAnswer) {
+	if list == c.heard {
+		a.lacks, a.ownRights = nil, false
+	}
+	c.heard = list
+	c.hears(a)
+}
 
-func (c *coverage) isStored(projects []string, now time.Time) { c.closes(projects, now) }
+func (c *coverage) hears(a coverageAnswer) {
+	a.bound = c.bound
+	c.answers = append(c.answers, a)
+}
 
-func (c *coverage) misses(lacks *native.SessionListLacks) {
-	if lacks == nil {
+func (c *coverage) waits() bool { return len(c.answers) > 0 }
+
+func (c *coverage) gives(answer uint64) (record string, words []coverageWord) {
+	through := 0
+	for through < len(c.answers) && c.answers[through].answer <= answer {
+		through++
+	}
+	for _, a := range c.answers[:through] {
+		c.misses(a)
+		if a.ownRights {
+			c.closes(a.projects, a.at)
+		}
+	}
+	c.answers = c.answers[through:]
+	saved := coverageRecord{Open: map[string]int64{}}
+	for project, since := range c.open {
+		saved.Open[project] = since.UnixMilli()
+	}
+	text, err := json.Marshal(saved)
+	if err != nil {
+		panic(err)
+	}
+	words, c.words = c.words, nil
+	return string(text), words
+}
+
+func (c *coverage) misses(a coverageAnswer) {
+	if a.lacks == nil {
 		return
 	}
-	names := slices.Clone(lacks.Projects)
-	if lacks.Others {
+	names := slices.Clone(a.lacks.Projects)
+	if a.lacks.Others {
 		names = append(names, "")
 	}
 	for _, project := range names {
 		if _, isOpen := c.open[project]; !isOpen {
-			c.open[project] = c.bound
+			c.open[project] = a.bound
 		}
 	}
 }
@@ -94,30 +134,10 @@ func (c *coverage) closes(projects []string, now time.Time) {
 }
 
 func (c *coverage) tells(word coverageWord) {
-	for i := c.given; i < len(c.words); i++ {
-		if w := &c.words[i]; w.project == word.project && !w.until.IsZero() {
-			w.until = word.until
-			return
-		}
+	at := slices.IndexFunc(c.words, func(w coverageWord) bool { return w.project == word.project && !w.until.IsZero() })
+	if at < 0 {
+		c.words = append(c.words, word)
+		return
 	}
-	c.words = append(c.words, word)
+	c.words[at].until = word.until
 }
-
-// gives is what the host saves in the same write as the list, so that a crash leaves the loss either in this record or
-// to be heard again on the older list.
-func (c *coverage) gives() (record string, words []coverageWord) {
-	saved := coverageRecord{Open: map[string]int64{}}
-	for project, since := range c.open {
-		saved.Open[project] = since.UnixMilli()
-	}
-	text, err := json.Marshal(saved)
-	if err != nil {
-		panic(err)
-	}
-	c.given = len(c.words)
-	return string(text), slices.Clone(c.words)
-}
-
-func (c *coverage) isSaved() { c.words, c.given = c.words[c.given:], 0 }
-
-func (c *coverage) isPutOff() { c.given = 0 }
