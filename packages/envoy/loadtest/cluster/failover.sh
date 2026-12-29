@@ -12,7 +12,8 @@ cmd_failover() {
   local inst part delete_after reuse f total
   dispatch_env_split "$@"
   graph_bound_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
-  parse "$UP_VALUE_FLAGS instance earlier-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy failover-lead failover-tail failover-wait harness-commit intake-merge intake-requirement $SQL_PROXY_FLAGS $REPLAY_MIX_VALUE_FLAGS" \
+  flag_differs_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
+  parse "$UP_VALUE_FLAGS instance earlier-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy failover-lead failover-tail failover-wait harness-commit intake-merge intake-requirement $SQL_PROXY_FLAGS $PRODUCTION_FLAGS $REPLAY_MIX_VALUE_FLAGS" \
     "$UP_BOOLEAN_FLAGS make-regional drop-neighbours keep-earlier" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
   inst=${OPT[instance]:-} part=${OPT[earlier-part]:-} delete_after=${OPT[delete-after]:-} reuse=${OPT[reuse-copy]:-}

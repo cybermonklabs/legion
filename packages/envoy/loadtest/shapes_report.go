@@ -763,6 +763,7 @@ type shapeRun struct {
 	Reasons            []string                `json:"reasons,omitempty"`
 	Lines              []shapeLine             `json:"lines"`
 	IndexUpkeep        *shapeUpkeepHour        `json:"index_upkeep,omitempty"`
+	ProductionFlags    *shapeProductionFlags   `json:"production_flags,omitempty"`
 	Readings           map[string]float64      `json:"readings"`
 	Neighbour          []shapeNeighbourReached `json:"neighbour,omitempty"`
 	DiskReads          *shapeDiskReads         `json:"disk_reads,omitempty"`
@@ -1018,6 +1019,9 @@ type shapeSettings struct {
 	StartBy            *time.Time        `json:"start_by"`
 	Late               json.RawMessage   `json:"late"`
 	IndexUpkeep        *shapeIndexUpkeep `json:"index_upkeep"`
+	Settings           struct {
+		ProductionFlags *shapeProductionFlags `json:"production_flags"`
+	} `json:"settings"`
 }
 
 // shapeSQLProxy is run.json's record of the Auth Proxy that Dispatch's servers and the driver's

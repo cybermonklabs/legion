@@ -209,6 +209,7 @@ type campaignState struct {
 	RecallVersions  []*campaignRecallVersion `json:"recall_versions,omitempty"`
 	SwapAgain       []string                 `json:"swap_again,omitempty"`
 	Records         *campaignRecordsClaim    `json:"records,omitempty"`
+	ProductionFlags []campaignFlagsReading   `json:"production_flags,omitempty"`
 	Dumps           []*campaignDump          `json:"dumps"`
 	Jobs            []*campaignJob           `json:"jobs"`
 	Waves           []*campaignWaveState     `json:"waves"`
@@ -1098,6 +1099,7 @@ type campaignTools interface {
 	MeaningBounds(ctx context.Context, binary, repo, commit, out string, constants []string) (string, error)
 	ListInstances(ctx context.Context, project, prefix string) ([]json.RawMessage, error)
 	MemoryMax(ctx context.Context, project, instance string, from, to time.Time) (float64, bool, error)
+	ProductionFlags(ctx context.Context, project, instance string, at time.Time) (productionFlags, error)
 	StoreMigrations(ctx context.Context, repo, commit string) (map[string]string, error)
 	SeedFetch(ctx context.Context, clusterSh, namespace, manifest, issue, dir string) error
 	SeedCarry(ctx context.Context, clusterSh, namespace, job, manifest, dir, log string) error
@@ -2718,7 +2720,7 @@ var campaignSetFlags = []string{"--namespace", "--prepared", "--instance-part", 
 	"--prewarm-scope-bytes", "--warmup", "--duration", "--fault-delay", "--dump-bucket", "--dump-prefix", "--seed-manifest", "--seed-issue",
 	"--before-multiply-sql", "--shapes", "--hub-claim-bytes", "--pause-after-measured", "--pause-max", "--mark-sql", "--guard-sql", "--neighbour-prefix",
 	"--start-by", "--schedule", "--schedule-start-minute", "--neighbour-start-minute", "--prepare-record", "--search-index-fix", "--swap-index", "--swap-index-bytes",
-	"--production-env", "--database-gauge-project", "--graph-kinds",
+	"--production-env", "--database-gauge-project", "--graph-kinds", "--production-flags", "--production-flags-no-record",
 	"--sql-proxy-image", "--sql-proxy-service-account", "--sql-proxy-admin-address", "--driver-sql-proxy-cpu", "--driver-sql-proxy-memory"}
 
 func (c *campaign) toolArgs() []string {

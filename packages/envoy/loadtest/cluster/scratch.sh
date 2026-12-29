@@ -475,6 +475,21 @@ sql_proxy_opts() {
     die "$cmd: recording the Auth Proxy failed"
 }
 
+PRODUCTION_FLAGS="production-flags production-flags-no-record"
+
+flag_differs_split() {
+  REST_ARGS=()
+  while [ $# -gt 0 ]; do
+    if [ "$1" != --flag-differs ]; then
+      REST_ARGS+=("$1")
+      shift
+      continue
+    fi
+    [ $# -ge 2 ] || die "$CMD: --flag-differs needs a value: NAME=REASON"
+    shift 2
+  done
+}
+
 # The connection name comes from the tool's own line of the instance the run made, never from a flag,
 # so no proxy of the run can name another instance.
 sql_proxy_connection() {
@@ -609,6 +624,7 @@ seed_check_opts() {
 cmd_prepare() {
   scratch_shape_split "$@"
   dispatch_env_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
+  flag_differs_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   local rest=() i
   PREPARE_BEFORE=()
   for ((i = 0; i < ${#REST_ARGS[@]}; i++)); do
@@ -621,7 +637,7 @@ cmd_prepare() {
       rest+=("${REST_ARGS[i]}")
     fi
   done
-  parse "$UP_VALUE_FLAGS instance-part delete-after tool-configmap tool-key scratch-sql-image dump-bucket dump-prefix seed-manifest seed-issue seed-wait restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects neighbour-profile neighbour-schema graph-build-timeout mark-sql guard-sql neighbour-prefix" "$UP_BOOLEAN_FLAGS" ${rest[@]+"${rest[@]}"}
+  parse "$UP_VALUE_FLAGS instance-part delete-after tool-configmap tool-key scratch-sql-image dump-bucket dump-prefix seed-manifest seed-issue seed-wait restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects neighbour-profile neighbour-schema graph-build-timeout mark-sql guard-sql neighbour-prefix $PRODUCTION_FLAGS" "$UP_BOOLEAN_FLAGS" ${rest[@]+"${rest[@]}"}
   positional 0 "no positional arguments"
   local part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-}
   neighbour_seed_files
@@ -1231,7 +1247,7 @@ prepare_before_multiply() {
 }
 
 SCRATCH_SETTINGS_SQL="select name || '=' || current_setting(name) from pg_settings"
-SCRATCH_RAW_SETTINGS_SQL="select name || '=' || setting from pg_settings"
+SCRATCH_RAW_SETTINGS_SQL="select json_object_agg(name, json_build_array(setting, current_setting(name))) from pg_settings"
 SCRATCH_EXTENSIONS_SQL="select extname || '=' || extversion from pg_extension order by 1"
 
 scratch_track_io() {
@@ -1255,9 +1271,8 @@ scratch_track_io() {
 scratch_flags() {
   local raw=$1 file=$CLUSTER_ROOT/instances/instance-$SCRATCH_SQL_NAME.json apart
   # shellcheck disable=SC2016
-  SCRATCH_FLAGS=$(jq -cn --slurpfile i "$file" --arg raw "$raw" '
-    ([$raw | split("\n")[] | select(contains("=")) | {key: sub("=.*$"; ""), value: sub("^[^=]*="; "")}] | from_entries) as $held
-    | ($i[0].databaseFlags // {}) | to_entries | map({name: .key, flag: (.value | tostring), setting: $held[.key]})') ||
+  SCRATCH_FLAGS=$(jq -c --slurpfile i "$file" '. as $held
+    | ($i[0].databaseFlags // {}) | to_entries | map({name: .key, flag: (.value | tostring), setting: $held[.key][0]})' <<<"$raw") ||
     die "$CMD: reading $SCRATCH_SQL_NAME's flags from the tool's answer $file beside the database's settings failed"
   apart=$(jq -r 'def n: . as $v | try tonumber catch $v;
     [.[] | select(.setting != null and (.setting | n) != (.flag | n)) | "\(.name) (the flag \(.flag), the database \(.setting))"] | join(", ")' <<<"$SCRATCH_FLAGS")
@@ -1668,8 +1683,9 @@ run_requests_of() {
 
 cmd_derive() {
   scratch_shape_split "$@"
+  flag_differs_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   local up_flags=" $UP_VALUE_FLAGS "
-  parse "${up_flags/ mix / } prepared instance-part delete-after tool-configmap tool-key scratch-sql-image shapes prepare-record search-index-fix" "$UP_BOOLEAN_FLAGS print-requests" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
+  parse "${up_flags/ mix / } prepared instance-part delete-after tool-configmap tool-key scratch-sql-image shapes prepare-record search-index-fix $PRODUCTION_FLAGS" "$UP_BOOLEAN_FLAGS print-requests" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
   if [ -n "${OPT[print-requests]:-}" ]; then
     HUB_CLAIM_GI=$HUB_CLAIM_FLOOR_GI SQL_PROXY=null
@@ -1761,9 +1777,9 @@ cmd_calibrate() {
         ;;
     esac
   done
-  set -- ${args[@]+"${args[@]}"}
-  parse "${up_flags/ mix / } instance-part delete-after tier tool-configmap tool-key scratch-sql-image neighbour-profile neighbour-schema profile-wait warmup neighbour-conns $SQL_PROXY_FLAGS" \
-    "$UP_BOOLEAN_FLAGS keep-instance no-trial" "$@"
+  flag_differs_split ${args[@]+"${args[@]}"}
+  parse "${up_flags/ mix / } instance-part delete-after tier tool-configmap tool-key scratch-sql-image neighbour-profile neighbour-schema profile-wait warmup neighbour-conns $SQL_PROXY_FLAGS $PRODUCTION_FLAGS" \
+    "$UP_BOOLEAN_FLAGS keep-instance no-trial" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
   part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-} tier=${OPT[tier]:-}
   scratch_target_opts calibrate

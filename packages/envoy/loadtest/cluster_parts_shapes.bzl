@@ -32,6 +32,7 @@ CLUSTER_TEST_PARTS_SHAPES = [
     "calibrate-profile-stops",
     "calibrate-run-stops",
     "calibrate-no-trial",
+    "calibrate-flags",
     "embed-query-delays",
     "run-job-shape",
     "own-names",
