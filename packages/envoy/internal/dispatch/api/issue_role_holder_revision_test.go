@@ -246,7 +246,9 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 			t.Run("a republication of the stored pairs and a change of daemon_proven leave it", func(t *testing.T) {
 				issue := rig.issue(t, nil, "", "")
 				revision := stores(t, shared, issue, first)
-				if again := stores(t, shared, issue, reversedTour(first)); again != revision {
+				reordered := slices.Clone(first)
+				slices.Reverse(reordered)
+				if again := stores(t, shared, issue, reordered); again != revision {
 					t.Errorf("the stored pairs again, in another order, answered revision %d, want %d", again, revision)
 				}
 				if republished := stores(t, daemon, issue, first); republished != revision {
@@ -401,6 +403,8 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 				}
 				before := readStoredRoleHolders(t, rig.database, issue)
 				sequence := issueLastSeq(t, rig.database, issue)
+				reordered := slices.Clone(second)
+				slices.Reverse(reordered)
 				for _, attempt := range []struct {
 					name     string
 					holders  []issueRoleHolder
@@ -408,7 +412,7 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 				}{
 					{"other pairs at an older revision", first, revision - 1},
 					{"the stored pairs at an older revision", second, revision - 1},
-					{"the stored pairs in another order at an older revision", reversedTour(second), revision - 1},
+					{"the stored pairs in another order at an older revision", reordered, revision - 1},
 					{"the stored pairs at a revision the set never had", second, revision + 1},
 					{"other pairs at revision 0", third, 0},
 				} {
