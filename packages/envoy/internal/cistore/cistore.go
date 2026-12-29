@@ -844,10 +844,7 @@ func (s *Store) wholeListing(listing HeadListing) func(*State) bool {
 			changed = noteDropped(st, run) || changed
 		}
 		for _, suite := range listing.Suites {
-			if held := st.Suites[suite.SuiteID]; held.LatestRuns != 0 && held.ObservedAt == suite.ObservedAt {
-				suite.SuiteLatestRuns, suite.SuiteNoRuns = 0, false
-			}
-			if applied, _ := s.applySuite(st, suite); applied {
+			if applied, _ := s.applyListedSuite(st, suite); applied {
 				changed = true
 			}
 		}
@@ -2233,9 +2230,13 @@ func (s *Store) RecordSuite(ctx context.Context, observation contracts.CIObserva
 }
 
 func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObservation, source writeSource) (bool, Decision, error) {
+	apply := s.applySuite
+	if source == byRead {
+		apply = s.applyListedSuite
+	}
 	var decision Decision
 	changed, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", identified(observation.Repository, s.marked(source, func(st *State) bool {
-		applied, decided := s.applySuite(st, observation)
+		applied, decided := apply(st, observation)
 		decision = decided
 		return applied
 	})))
@@ -2243,6 +2244,13 @@ func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObserva
 		return false, "", err
 	}
 	return changed, decision, nil
+}
+
+func (s *Store) applyListedSuite(st *State, suite contracts.CIObservation) (bool, Decision) {
+	if held := st.Suites[suite.SuiteID]; held.LatestRuns != 0 && held.ObservedAt == suite.ObservedAt {
+		suite.SuiteLatestRuns, suite.SuiteNoRuns = 0, false
+	}
+	return s.applySuite(st, suite)
 }
 
 func (s *Store) applySuite(st *State, observation contracts.CIObservation) (bool, Decision) {

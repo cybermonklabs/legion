@@ -402,6 +402,80 @@ func TestHeadEvidenceBatchKeepsAnotherCommitSuiteOnItsOwnRecord(t *testing.T) {
 	}
 }
 
+func TestAListedRunCountNeverReplacesTheRecordedOneOfTheSameCompletion(t *testing.T) {
+	t.Parallel()
+	h := newHeadBatchRig(t)
+	const otherSHA = "0123456789abcdef0123456789abcdef01234567"
+	other := h.head
+	other.sha = otherSHA
+	listed := func(count int64) []github.CheckSuite {
+		suite := headBatchSuite(101, otherSHA, "failure")
+		suite.LatestCheckRunsCount = new(count)
+		return []github.CheckSuite{suite}
+	}
+	runs := []github.CheckRun{{
+		ID: new(int64(17)), Name: new("test"), HeadSHA: new(otherSHA), App: listed(2)[0].App,
+		CheckSuite: &github.CheckSuite{ID: new(int64(101))}, Status: new("completed"), Conclusion: new("success"),
+	}}
+	empty := headBatchSuite(102, otherSHA, "success")
+	empty.LatestCheckRunsCount = new(int64(0))
+	for _, write := range []struct {
+		name string
+		do   func() bool
+	}{
+		{"the commit's own listing, with the count of 2", func() bool {
+			_, ok := h.r.record(t.Context(), h.writer, other, headAnswer{runs: runs, suites: listed(2)})
+			return ok
+		}},
+		{"the commit's own listing again", func() bool {
+			_, ok := h.r.record(t.Context(), h.writer, other, headAnswer{runs: runs, suites: listed(1)})
+			return ok
+		}},
+		{"a listing of another commit", func() bool {
+			_, ok := h.r.record(t.Context(), h.writer, h.head, headAnswer{suites: listed(1)})
+			return ok
+		}},
+		{"the commit's own listing, refused whole for its size", func() bool {
+			refusals := 1
+			h.calls.before = func(int) error {
+				if refusals == 0 {
+					return nil
+				}
+				refusals--
+				return bus.ErrTooLarge
+			}
+			_, ok := h.r.record(t.Context(), h.writer, other, headAnswer{runs: runs, suites: append(listed(1), empty)})
+			st, _ := h.stored(otherSHA)
+			return ok && refusals == 0 && st.Suites["102"].ID == "102"
+		}},
+	} {
+		if !write.do() {
+			t.Fatalf("%s: not recorded", write.name)
+		}
+		if st, _ := h.stored(otherSHA); st.Suites["101"].LatestRuns != 2 || cistore.SettlementReady(st) {
+			t.Errorf("%s: suite %+v, ready %v; want the count of 2 kept and the commit held for its second run", write.name, st.Suites["101"], cistore.SettlementReady(st))
+		}
+	}
+	fewer, mapped := githubCheckSuiteObservation(&listed(1)[0], h.head.owner, h.head.repo, h.head.number)
+	if !mapped {
+		t.Fatal("the listed suite maps to no observation")
+	}
+	if _, err := h.listener.RecordSuite(t.Context(), fewer); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := h.stored(otherSHA); st.Suites["101"].LatestRuns != 1 || !cistore.SettlementReady(st) {
+		t.Fatalf("suite %+v, ready %v; want a webhook to correct the count at the same time", st.Suites["101"], cistore.SettlementReady(st))
+	}
+	later := listed(3)
+	later[0].UpdatedAt = &github.Timestamp{Time: headBatchTime.Add(time.Minute)}
+	if _, ok := h.r.record(t.Context(), h.writer, h.head, headAnswer{suites: later}); !ok {
+		t.Fatal("the later completion was not recorded")
+	}
+	if st, _ := h.stored(otherSHA); st.Suites["101"].LatestRuns != 3 || cistore.SettlementReady(st) {
+		t.Fatalf("suite %+v, ready %v; want the count of a later completion, and the commit held for its runs", st.Suites["101"], cistore.SettlementReady(st))
+	}
+}
+
 func TestHeadEvidenceBatchInvalidStatusesDoNotRejectValidPeers(t *testing.T) {
 	t.Parallel()
 	h := newHeadBatchRig(t)

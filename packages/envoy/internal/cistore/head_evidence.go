@@ -44,7 +44,7 @@ func (w *Writer) RecordHeadEvidence(ctx context.Context, head contracts.CIHead, 
 				continue
 			}
 			if identified(suite.Repository, s.marked(byRead, func(st *State) bool {
-				applied, _ := s.applySuite(st, suite)
+				applied, _ := s.applyListedSuite(st, suite)
 				return applied
 			}))(st) {
 				changed = true
