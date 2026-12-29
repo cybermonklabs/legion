@@ -171,8 +171,9 @@ export class Lists {
     if ("code" in result) return result;
     if ((gapDue || result.gaps.length > 0) && !this.ledger.state.settings.canNoteGaps)
       return { code: "unavailable", retry_after_ms: 1_000 };
-    if (gapDue) this.ledger.note(session, { open_start: true });
-    for (const since of result.gaps) this.ledger.note(session, { since });
+    const waited = result.gaps.map((since) => ({ since }));
+    if (gapDue) this.ledger.noteLostList(session, waited);
+    else this.ledger.noteFound(session, waited);
     record.context = context;
     if (change.start) record.stated_records_id = this.ledger.state.records.id;
     delete record.whole_wanted;

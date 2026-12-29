@@ -292,14 +292,14 @@ const ORDERS = [
     events:
       "Grow log-1 to 3. Send list on base log-1/3, then resend that same base with whole true and ACME-1, ACME-2 and ACME-3.",
     wants:
-      "The first answer is no_list with open_start losses starting 72 hours before time 1800000000000; the whole retry stores all three topics. A service rewrite must not make base 3 look merely older.",
+      "The first answer is no_list, and the two losses are one gap with open_start, one millisecond more than 72 hours before time 1800000000000; the whole retry stores all three topics. A service rewrite must not make base 3 look merely older.",
     calls: "Part 2: If it has not, the service notes a gap, and the answer is `no_list`.",
     play: async () => {
       const { service, program } = await lostThird();
       service.growLog(3n);
       const base = { log_id: "log-1", list_seq: 3n };
       expect(await program.list({ base })).toEqual({ status: "no_list" });
-      expect(service.gaps(SESSION)).toEqual([openLost(0), openLost(1)]);
+      expect(service.gaps(SESSION)).toEqual([openLost(-1)]);
       expect(await program.stored({ whole: true, base, add: [A, B, C] })).toMatchObject({
         list: { log_id: "log-1", topics: [A, B, C] },
       });
@@ -312,7 +312,7 @@ const ORDERS = [
     events:
       "Grow log-1 to 2; ask list on base 3. After 1000 milliseconds heartbeat with mail. Then grow to 3, heartbeat again, retry base 3, and send the whole three-topic list on that base.",
     wants:
-      "The first list is unavailable/1000, the first heartbeat mail is unknown/1000, and no write takes number 3. Once the log reaches 3, retry gets no_list with open_start losses starting 72 hours before time 1800000001000, and the whole list stores all three topics.",
+      "The first list is unavailable/1000, the first heartbeat mail is unknown/1000, and no write takes number 3. Once the log reaches 3, retry gets no_list, and the two losses are one gap with open_start, one millisecond more than 72 hours before time 1800000001000, and the whole list stores all three topics.",
     calls:
       "Part 2, How a list goes back: Under the same `log_id` no entry goes in before the log's last number has reached fan-out's place and each number that the copy, the row or a `base` names for this session.",
     play: async () => {
@@ -326,7 +326,7 @@ const ORDERS = [
       service.growLog(3n);
       await program.known();
       expect(await program.list({ base })).toEqual({ status: "no_list" });
-      expect(service.gaps(SESSION)).toEqual([openLost(1_000), openLost(1_001)]);
+      expect(service.gaps(SESSION)).toEqual([openLost(999)]);
       expect(await program.stored({ whole: true, base, add: [A, B, C] })).toMatchObject({
         list: { topics: [A, B, C] },
       });
