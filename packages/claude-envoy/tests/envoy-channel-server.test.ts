@@ -341,6 +341,7 @@ async function paneSendHarness(
     readonly acceptGate?: { readonly messageId: string; readonly waiting: Promise<void> }
     readonly acceptedBody?: string
     readonly replyGate?: Promise<void> | ((messageId: string) => Promise<void> | undefined)
+    readonly replyWire?: (request: Request) => Response | Promise<Response>
     readonly runGate?: Promise<void>
     readonly deregisterGate?: (sessionId: string) => Promise<void> | undefined
     readonly pictureGate?: Promise<void>
@@ -391,19 +392,24 @@ async function paneSendHarness(
     port: 0,
     fetch: keyedLayer(
       async (request: Request) => {
+        const { pathname: path, search } = new URL(request.url)
+        const repliedTo = /^\/api\/v1\/messages\/([^/]+)\/reply$/.exec(path)?.[1]
+        const answer = request.method === "POST" && repliedTo !== undefined
+          ? options.replyWire
+          : undefined
+        const original = answer === undefined ? undefined : request.clone()
         const { body: read, refusal } = await readStandinBody(request)
         if (refusal !== undefined) return refusal
-        const { pathname: path, search } = new URL(request.url)
         if (request.method === "GET" && path === "/api/v1/agents/ses_claude/artifacts/picture") {
           pictureReads.push(path)
           await options.pictureGate
           return new Response(null, { status: 404 })
         }
-        const repliedTo = /^\/api\/v1\/messages\/([^/]+)\/reply$/.exec(path)?.[1]
         if (request.method === "POST" && repliedTo !== undefined) {
           replies.push({ messageId: repliedTo, query: search, request: read })
           const { replyGate } = options
           await (typeof replyGate === "function" ? replyGate(repliedTo) : replyGate)
+          if (answer !== undefined && original !== undefined) return answer(original)
           return Response.json({})
         }
         const commentReplied = /^\/api\/v1\/comments\/[^/]+\/(?:direct-replies|reply)$/.test(path)
@@ -1729,6 +1735,130 @@ test("an accepted Send whose host write fails returns without a moved reply", as
     await stop()
   }
 })
+
+for (const [branch, quotaFirst] of [
+  ["plain", false],
+  ["queued-command", false],
+  ["plain", true],
+  ["queued-command", true],
+] as const) {
+  test(`a closed Claude relay acknowledges an unconfirmed ${branch} reply (${quotaFirst ? "after quota" : "clean"})`, async () => {
+    const origin = process.env["GATEWAY_CLAUDE_REPLY_ORIGIN"]
+    const root = process.env["GATEWAY_CLAUDE_REPLY_MESSAGE"] ?? FIRST_SEND
+    const recipient = "ses_claude"
+    const attempts: { method: string; route: string; key: string | null; body: string; status: number }[] = []
+    const warnings: string[] = []
+    const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+      warnings.push(String(chunk))
+      return true
+    })
+    const wire = async (request: Request) => {
+      const url = new URL(request.url)
+      const key = request.headers.get("Idempotency-Key")
+      const body = await request.text()
+      const status = quotaFirst && attempts.length === 0 ? 429 : 409
+      const response =
+        origin !== undefined
+          ? await fetch(new URL(url.pathname + url.search, origin), {
+              method: request.method,
+              headers: request.headers,
+              body,
+              redirect: "manual",
+            })
+          : status === 429
+            ? Response.json(
+                { code: "FIRST_QUOTA", error: "the gateway could not confirm the reply" },
+                { status, headers: { "Retry-After": "1" } },
+              )
+            : Response.json(
+                { code: IDEMPOTENCY_KEY_COMMITTED, error: "the committed answer could not be recovered" },
+                { status, headers: key === null ? {} : { "Idempotency-Key": key } },
+              )
+      attempts.push({
+        method: request.method,
+        route: url.pathname + url.search,
+        key,
+        body,
+        status: response.status,
+      })
+      return response
+    }
+    const harness = await paneSendHarness({
+      acceptedBody: branch === "queued-command" ? "/compact" : "A message waiting for the pane.",
+      replyWire: wire,
+    }).catch((error: unknown) => {
+      stderr.mockRestore()
+      throw error
+    })
+    const { accepts, firstWrite, modCalls, move, nats, secondWrite, stateDirectory, stop, writes } =
+      harness
+    const frame = listenerSend("terminal-close", { messageId: root, recipient })
+    const file = userTurnStateFile(stateDirectory, recipient)
+    try {
+      relayed(nats, 1, deliveryRaw)
+      await waitFor(async () => writes.length === 1, "the old session's first card started writing")
+      const storedAt = relayed(nats, 2, frame)
+      await waitFor(
+        async () =>
+          branch === "queued-command"
+            ? (await readUserTurnState(file)).commands[0]?.[1] === "queued"
+            : accepts.length === 1,
+        "the old session accepted the frame before moving",
+      )
+      secondWrite.resolve()
+      await move("ses_new")
+      const firstAck = await nats.settled("_INBOX.2")
+      const afterFirst = attempts.length
+
+      await move(recipient)
+      firstWrite.resolve()
+      nats.emitRelay(recipient, {
+        subject: legacyAgentSubject(recipient),
+        seq: 2,
+        raw: frame,
+        storedAt,
+        delivered: 2,
+        reply: "_INBOX.3",
+      })
+      const repeatedAck = await nats.settled("_INBOX.3")
+      expect({ firstAck, repeatedAck, afterFirst, total: attempts.length }).toEqual({
+        firstAck: "done",
+        repeatedAck: "done",
+        afterFirst: quotaFirst ? 2 : 1,
+        total: quotaFirst ? 2 : 1,
+      })
+      const first = attempts[0]
+      if (first === undefined) throw new Error("the moved reply reached no socket")
+      expect(first.key).toMatch(/^\S+$/)
+      expect(first.method).toBe("POST")
+      expect(first.route).toBe(`/api/v1/messages/${root}/reply`)
+      expect(attempts).toEqual(quotaFirst ? [first, { ...first, status: 409 }] : [first])
+      expect(attempts.map(({ status }) => status)).toEqual(quotaFirst ? [429, 409] : [409])
+      expect(modCalls).toEqual([])
+      expect(accepts.map(({ messageId }) => messageId)).toEqual([root])
+      const notice = [...warnings, ...writes.slice(1).map(({ content }) => content)]
+        .filter((text) => text.includes(`dispatch api --path`) && text.includes(`/api/v1/messages/${root}`))
+      expect(notice).toHaveLength(1)
+      expect(notice[0]).toContain(quotaFirst ? "FIRST_QUOTA" : IDEMPOTENCY_KEY_COMMITTED)
+      expect(notice[0]).not.toMatch(/was stored|was posted|reply was sent/i)
+      if (origin !== undefined) {
+        const read = await fetch(new URL(`/api/v1/messages/${root}`, origin), {
+          headers: { "X-Fixture-Reader": "alice" },
+        })
+        expect(read.status).toBe(200)
+        expect(await read.json()).toMatchObject({
+          message: { id: root },
+          replies: [{ body: JSON.parse(first.body).body }],
+        })
+      }
+    } finally {
+      firstWrite.resolve()
+      secondWrite.resolve()
+      await stop()
+      stderr.mockRestore()
+    }
+  })
+}
 
 for (const host of ["Claude Code", "Codex"] as const) {
   test(`a closed ${host} relay refuses a queued BTW before settling it`, async () => {

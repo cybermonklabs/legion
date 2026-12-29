@@ -321,7 +321,7 @@ func newSpecResultsRig(t *testing.T) *specResultsRig {
 	return newSpecResultsRigOn(t, testServerOptions{})
 }
 
-func newSpecResultsRigOn(t *testing.T, serving testServerOptions) *specResultsRig {
+func newSpecResultsRigOn(t *testing.T, serving testServerOptions, options ...func(*ciphertoken.Options)) *specResultsRig {
 	t.Helper()
 	github := &specGitHub{
 		checkRuns: map[int64]specCheckRunAnswer{specResultsCheckRun: {name: "go-checks", headSHA: specResultsCommit}},
@@ -331,7 +331,7 @@ func newSpecResultsRigOn(t *testing.T, serving testServerOptions) *specResultsRi
 	pemText := fixtureAppPEM(t)
 	serving.app = &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText}
 	serving.githubAPIBase = github.serve(t)
-	rig := newBrokerTokenRigOn(t, serving)
+	rig := newBrokerTokenRigOn(t, serving, options...)
 	for _, project := range []string{specResultsProject, "OTHER"} {
 		if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
 			t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())

@@ -832,6 +832,98 @@ describe("dispatch result --project, as a CI job writes it", () => {
     }, 30_000);
   }
 
+  for (const [name, quotaFirst, status, body, replayed, outcome] of [
+    ["invalid 201", false, 201, {}, false, "ANSWER_INVALID"],
+    ["first quota then invalid 201", true, 201, {}, false, "FIRST_QUOTA"],
+    [
+      "committed key",
+      false,
+      409,
+      { code: "KEY_COMMITTED", error: "the saved answer was lost" },
+      false,
+      "KEY_COMMITTED",
+    ],
+    [
+      "replayed result without an answer",
+      false,
+      201,
+      { code: "ANSWER_NOT_KEPT", error: "the saved answer was too large" },
+      true,
+      "ANSWER_NOT_KEPT",
+    ],
+    [
+      "first quota then committed key",
+      true,
+      409,
+      { code: "KEY_COMMITTED", error: "the saved answer was lost" },
+      false,
+      "FIRST_QUOTA",
+    ],
+  ] as const) {
+    test(`result answer over a socket: ${name} ends without confirmation`, async () => {
+      useRowGuard(30_000);
+      const attempts: Omit<Seen, "body" | "dpop">[] = [];
+      const replies: number[] = [];
+      const path = "/api/v1/projects/ACME/results";
+      const server = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        async fetch(request) {
+          const key = request.headers.get("Idempotency-Key");
+          attempts.push({
+            method: request.method,
+            path: new URL(request.url).pathname,
+            authorization: request.headers.get("Authorization"),
+            key,
+            text: await request.text(),
+          });
+          if (quotaFirst && attempts.length === 1) {
+            replies.push(429);
+            return Response.json(
+              { code: "FIRST_QUOTA", error: "the gateway could not confirm this write" },
+              { status: 429, headers: { "Retry-After": "1" } }
+            );
+          }
+          replies.push(status);
+          const headers = new Headers();
+          if (key !== null) headers.set("Idempotency-Key", key);
+          if (replayed) headers.set("Idempotency-Replayed", "?1");
+          return Response.json(body, { status, headers });
+        },
+      });
+      try {
+        const ran = await spawnJob(record, {
+          ...jobEnvironment(),
+          DISPATCH_URL: `http://127.0.0.1:${server.port}`,
+          NO_PROXY: process.env.NO_PROXY,
+          no_proxy: process.env.no_proxy,
+        });
+        const first = attempts[0];
+        expect(first?.method).toBe("POST");
+        expect(first?.path).toBe(path);
+        expect(first?.authorization).toBe(`DPoP ${PLACEHOLDER}`);
+        expect(attempts.every(({ authorization }) => !authorization?.includes(RESULTS_TOKEN))).toBe(true);
+        expect(first?.key).toMatch(/^[0-9a-f-]{36}$/);
+        expect(JSON.parse(first?.text ?? "{}")).toMatchObject({
+          check: "p-1",
+          commit: SPEC_COMMIT,
+          verdict: "pass",
+        });
+        expect(attempts).toEqual(quotaFirst ? [first, first] : [first]);
+        expect(replies).toEqual(quotaFirst ? [429, status] : [status]);
+        expect(ran.code, ran.stdout + ran.stderr).toBe(1);
+        expect(JSON.parse(ran.stdout)).toMatchObject({
+          write_outcome_unknown: outcome,
+          status: quotaFirst ? 429 : status,
+          read_back: `dispatch api --path "${path}?commit=${SPEC_COMMIT}&check=p-1"`,
+        });
+        expect(ran.stdout).not.toContain("landed_without_answer");
+      } finally {
+        server.stop(true);
+      }
+    }, 30_000);
+  }
+
   const { predicate, subject } = stored.attestation;
   const another = (change: Partial<typeof stored.attestation>): typeof stored => ({
     ...stored,

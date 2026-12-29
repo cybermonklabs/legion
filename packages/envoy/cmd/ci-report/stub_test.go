@@ -26,8 +26,10 @@ cat > "$calls/$n.stdin"
 printf '%s' "${DISPATCH_RESULTS_TOKEN-unset}" > "$calls/$n.token"
 env | sed -n 's/^\(ACTIONS_ID_TOKEN_[A-Za-z0-9_]*\)=.*/\1/p' > "$calls/$n.oidc"
 check=
+commit=
 while [ $# -gt 0 ]; do
   if [ "$1" = --check ]; then check=$2; fi
+  if [ "$1" = --commit ]; then commit=$2; fi
   shift
 done
 case $CI_REPORT_STUB_MODE in
@@ -44,6 +46,8 @@ answer-lost) echo '{"landed_without_answer":"` + answerLost + `"}'; exit 0 ;;
 no-id) echo '{"landed_without_answer":""}'; exit 0 ;;
 unknown) echo '{"write_outcome_unknown":"ECONNRESET"}'; exit 1 ;;
 unknown-exit-0) echo '{"write_outcome_unknown":"ECONNRESET"}'; exit 0 ;;
+unknown-status) printf '{"write_outcome_unknown":"FIRST_QUOTA","status":429,"read_back":"dispatch api --path \\"/api/v1/projects/ACME/results?commit=%s&check=%s\\""}\n' "$commit" "$check"; exit 1 ;;
+interrupted) kill -TERM "$$" ;;
 quote-token) printf '%s%s%s\n' ` + shellWord(quotedTokenBefore) + ` "$DISPATCH_RESULTS_TOKEN" ` + shellWord(quotedTokenAfter) + ` >&2; printf '%s\n' ` + shellWord(quotedTokenRefusal) + `; exit 1 ;;
 hang) sh -c 'echo $$ > "$1"; exec sleep 3600' sh "$calls/$n.held" & if [ -n "$CI_REPORT_STUB_READY" ]; then echo ready > "$CI_REPORT_STUB_READY"; fi; exec sleep 3600 ;;
 store-held) sh -c 'echo $$ > "$1"; exec sleep 3600' sh "$calls/$n.held" & ;;
@@ -68,7 +72,7 @@ cat <<EOF
 EOF
 `
 
-const stubModes = "store refuse grant-ended ends-after-first grant-refused grant-ended-unknown tunnel-unknown tunnel-503 tunnel-407-other landed answer-lost no-id unknown unknown-exit-0 quote-token hang store-held"
+const stubModes = "store refuse grant-ended ends-after-first grant-refused grant-ended-unknown tunnel-unknown tunnel-503 tunnel-407-other landed answer-lost no-id unknown unknown-exit-0 unknown-status interrupted quote-token hang store-held"
 
 func airlockLine(status int, code, said string) string {
 	var line bytes.Buffer

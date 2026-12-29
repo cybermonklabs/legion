@@ -14,7 +14,7 @@ import * as path from "node:path";
 import { goOutput } from "@legion/test-fixtures/go-command";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { timeLeft, until } from "@legion/test-fixtures/wait";
-import { SQL, type Subprocess } from "bun";
+import { type Server, SQL, type Subprocess } from "bun";
 import { z } from "zod";
 import { dispatchJsonLogLine } from "../../../scripts/e2e/lib/dispatch-log-line";
 import { type DispatchStack, startDispatchStack, testDatabaseServer } from "./dispatch-stack";
@@ -199,6 +199,7 @@ export interface CIResultsStack {
 export interface CIResultsStackOptions {
   readonly work: string;
   readonly reportStartFailure?: StartFailureReporter;
+  readonly resultsGateway?: (request: Request, origin: URL) => Response | Promise<Response>;
 }
 
 export function useCIResultsStackDirectory(): string {
@@ -312,8 +313,10 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
   const fronts: Subprocess[] = [];
   const brokers: Subprocess[] = [];
   let dispatch: DispatchStack | undefined;
+  let resultsGateway: Server<undefined> | undefined;
   let created = false;
   const stop = async (): Promise<void> => {
+    resultsGateway?.stop(true);
     await dispatch?.stop();
     for (const broker of brokers) await stopProcess(broker, "SIGTERM");
     for (const front of fronts) await stopProcess(front, "SIGTERM");
@@ -417,7 +420,16 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
         : { reportStartFailure: options.reportStartFailure }),
     });
     const dispatchLog = path.join(dispatchWork, "dispatch.log");
-    const dispatchAddress = new URL(dispatch.url).host;
+    const dispatchOrigin = new URL(dispatch.url);
+    const intercept = options.resultsGateway;
+    if (intercept !== undefined) {
+      resultsGateway = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch: (request) => intercept(request, dispatchOrigin),
+      });
+    }
+    const dispatchAddress = resultsGateway?.url.host ?? dispatchOrigin.host;
 
     const memorySecrets = path.join(work, "memory-secrets.json");
     writeFileSync(memorySecrets, JSON.stringify({ secrets: [] }), { mode: 0o600 });

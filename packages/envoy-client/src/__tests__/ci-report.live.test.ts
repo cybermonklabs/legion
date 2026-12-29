@@ -23,6 +23,7 @@ import {
   useCIResultsStackDirectory,
   WORKFLOW,
 } from "../../test/ci-results-stack";
+import { dispatchEntry } from "../../test/dispatch-entry";
 import { dispatchStackEnabled } from "../../test/dispatch-stack";
 import { checkoutBinaries } from "../../test/envoy-stack";
 import { gatedStepOf } from "../../test/gated-step";
@@ -65,6 +66,9 @@ describe.skipIf(!dispatchStackEnabled)(
     let ciReport = "";
     let specCheck = "";
     const cliState = join(work, "cli-state");
+    let maskResult:
+      | ((request: Request, forward: () => Promise<Response>) => Promise<Response>)
+      | undefined;
 
     function running(): CIResultsStack {
       if (stack === undefined) throw new Error("the CI results stack did not start");
@@ -199,7 +203,27 @@ describe.skipIf(!dispatchStackEnabled)(
       });
       ciReport = join(bin, "ci-report");
       specCheck = join(bin, "spec-check");
-      stack = await startCIResultsStack({ work: stackDirectory });
+      stack = await startCIResultsStack({
+        work: stackDirectory,
+        resultsGateway(request, origin) {
+          const url = new URL(request.url);
+          const forward = () =>
+            fetch(new URL(url.pathname + url.search, origin), {
+              method: request.method,
+              headers: request.headers,
+              body: request.body,
+              redirect: "manual",
+            });
+          if (
+            maskResult === undefined ||
+            request.method !== "POST" ||
+            url.pathname !== `/api/v1/projects/${running().project}/results`
+          ) {
+            return forward();
+          }
+          return maskResult(request, forward);
+        },
+      });
     }, 600_000);
     afterAll(async () => {
       await stack?.stop();
@@ -566,6 +590,70 @@ describe.skipIf(!dispatchStackEnabled)(
         })),
         counted: /; (\d+ results written, \d+ calls failed)$/m.exec(reported.stderr)?.[1],
       };
+    }
+
+    for (const committed of [false, true]) {
+      test(`ci-report gives read-back for an invalid 201 with ${committed ? "one" : "zero"} stored results`, async () => {
+        const checkout = checkoutOf(`terminal-answer-${committed}`, SPEC_WITHOUT_SECOND);
+        const attempts: { path: string; key: string | null; body: string; status: number }[] = [];
+        let storedId: string | undefined;
+        maskResult = async (request, forward) => {
+          const body = await request.clone().text();
+          const path = new URL(request.url).pathname;
+          const key = request.headers.get("Idempotency-Key");
+          let status = 0;
+          if (committed) {
+            const accepted = await forward();
+            status = accepted.status;
+            expect(status).toBe(201);
+            const originReceipt = (await accepted.json()) as StoredResult;
+            const independentlyRead = await running().results(checkout.sha);
+            expect(independentlyRead.map(({ id }) => id)).toEqual([originReceipt.id]);
+            storedId = originReceipt.id;
+          }
+          attempts.push({ path, key, body, status });
+          const headers = new Headers();
+          if (key !== null) headers.set("Idempotency-Key", key);
+          return Response.json({}, { status: 201, headers });
+        };
+        try {
+          const reported = await lastStep(
+            checkout,
+            jobOf(checkout, committed ? 957 : 956),
+            "go-test-all-pass.jsonl",
+            { dispatchCli: `${process.execPath} ${dispatchEntry()}` }
+          );
+          const rows = await running().results(checkout.sha);
+          expect(rows.map(({ id }) => id)).toEqual(committed ? [storedId] : []);
+          expect(attempts).toEqual([
+            {
+              path: `/api/v1/projects/${running().project}/results`,
+              key: expect.stringMatching(/^[0-9a-f-]{36}$/),
+              body: expect.any(String),
+              status: committed ? 201 : 0,
+            },
+          ]);
+          expect(JSON.parse(attempts[0]?.body ?? "{}")).toMatchObject({
+            commit: checkout.sha,
+            check: PROBE,
+          });
+          const answer = stepAnswer(reported);
+          expect(answer).toMatchObject({
+            code: 1,
+            counted: "0 results written, 1 calls failed",
+            lines: [{ check: PROBE, exit: 1, result_id: "" }],
+          });
+          const why = answer.lines[0]?.why ?? "";
+          expect(why).toContain("201");
+          expect(why).toContain("ANSWER_INVALID");
+          expect(why).toContain(
+            `dispatch api --path "/api/v1/projects/${running().project}/results?commit=${checkout.sha}&check=${PROBE}"`
+          );
+          expect(why).not.toContain("the result was stored");
+        } finally {
+          maskResult = undefined;
+        }
+      }, 120_000);
     }
 
     test("a write whose 201 echoes its key and gives no stored result counts as written, and its line says that the answer was lost", async () => {

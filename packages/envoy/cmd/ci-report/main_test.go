@@ -295,6 +295,36 @@ func TestEachAnswerOfTheDispatchCommand(t *testing.T) {
 	})
 }
 
+func TestUnconfirmedResultChildAlwaysGivesReadBack(t *testing.T) {
+	t.Parallel()
+	binary := cmdtest.Build(t, "ci-report")
+	p := newProbe(t)
+	for _, mode := range []string{"landed", "answer-lost", "unknown", "unknown-exit-0", "unknown-status", "grant-ended-unknown", "tunnel-unknown", "interrupted"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			dir, commit := checkout(t, probeSpec)
+			stub := newStub(t)
+			got := runReporter(t, binary, dir, stub.env(mode), p.args(stub.path)...)
+			expectCalls(t, stub, p.wantCalls(t, commit))
+			if got.code != 1 || !strings.HasSuffix(got.stderr, "; 0 results written, 3 calls failed\n") {
+				t.Errorf("%s wrote or counted an unconfirmed result: exit=%d stderr=%s", mode, got.code, got.stderr)
+			}
+			for _, row := range parseLines(t, got.stdout) {
+				if !slices.Contains(recordedChecks, row.Check) {
+					continue
+				}
+				want := fmt.Sprintf(`dispatch api --path "/api/v1/projects/ACME/results?commit=%s&check=%s"`, commit, row.Check)
+				if row.ResultID != "" || !strings.Contains(row.Why, want) || strings.Contains(row.Why, "the result was stored") {
+					t.Errorf("%s: want an empty result ID and read-back %q for %s: %+v", mode, want, row.Check, row)
+				}
+				if mode == "unknown-status" && (!strings.Contains(row.Why, "FIRST_QUOTA") || !strings.Contains(row.Why, "429")) {
+					t.Errorf("the child's safe status and code were dropped: %s", row.Why)
+				}
+			}
+		})
+	}
+}
+
 func TestAWhyHoldsNoResultsToken(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "ci-report")

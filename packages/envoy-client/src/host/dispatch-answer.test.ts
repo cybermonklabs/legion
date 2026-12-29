@@ -80,6 +80,63 @@ const waitsOf = (tries: readonly number[]) =>
   tries.slice(1).map((at, index) => (at - (tries[index] ?? 0)) / 1_000);
 
 describe("sendDispatchAnswer", () => {
+  test("a terminal message reply over a socket ends the host send without confirmation", async () => {
+    jest.useRealTimers();
+    const origin = process.env.GATEWAY_CLAUDE_REPLY_ORIGIN;
+    const root = process.env.GATEWAY_CLAUDE_REPLY_MESSAGE ?? POST;
+    const path = `/api/v1/messages/${root}/reply`;
+    const delivery: DispatchDelivery = { ...DELIVERY, id: root, resource: "message", mode: "steer", replyFields: {} };
+    const notices: AnswerNotice[] = [];
+    const writes: { method: string; path: string; key: string | null; body: string }[] = [];
+    const socket = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const url = new URL(request.url);
+        const key = request.headers.get("Idempotency-Key");
+        const body = await request.text();
+        writes.push({ method: request.method, path: url.pathname + url.search, key, body });
+        if (origin !== undefined) {
+          return fetch(new URL(url.pathname + url.search, origin), {
+            method: request.method,
+            headers: request.headers,
+            body,
+          });
+        }
+        return Response.json(
+          { code: "KEY_COMMITTED", error: "the committed answer could not be recovered" },
+          { status: 409, headers: key === null ? {} : { "Idempotency-Key": key } }
+        );
+      },
+    });
+    try {
+      const end = await sendDispatchAnswer({
+        delivery,
+        result: { body: ANSWER },
+        post: (options) =>
+          postDeliveryReply(
+            { url: socket.url.origin, credential: bearerCredential("fixture-reply-caller") },
+            "ses_claude",
+            delivery,
+            { body: ANSWER },
+            undefined,
+            options
+          ),
+        signal: AbortSignal.timeout(3_000),
+        tell: (notice) => { notices.push(notice); },
+      });
+      expect(writes).toEqual([
+        { method: "POST", path, key: expect.stringMatching(/^\S+$/), body: expect.any(String) },
+      ]);
+      expect(end.kind, "KEY_COMMITTED cannot confirm the requested reply").not.toBe("stored");
+      expect(notices).toHaveLength(1);
+      expect(notices[0]?.text).toContain("dispatch api --path");
+      expect(notices[0]?.text).toContain(`/api/v1/messages/${root}`);
+    } finally {
+      socket.stop(true);
+    }
+  });
+
   test("a refusal for good is told before the caller hears of it", async () => {
     const { end, steps, tries } = send(() => NOT_ALLOWED);
 
