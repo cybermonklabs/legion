@@ -123,7 +123,8 @@ func TestIdleRigANewControllerSessionIsGivenTheHoldItsPredecessorWasAwayFor(t *t
 
 func newIdleRigControllerRig(t *testing.T) *idleWakeRig {
 	t.Helper()
-	return newIdleWakeRigWith(t, idleRigOptions{ListenerEnv: idleRigControllerListenerEnv, Clock: supervise.RealClock{}}, map[string]idleRigPlan{
+	return newIdleWakeRigWith(t, idleRigOptions{ListenerEnv: idleRigControllerListenerEnv, Clock: supervise.RealClock{},
+		podLoadSettle: idleRigFastPodLoadSettle}, map[string]idleRigPlan{
 		idleRigHeld: {TakeTurn: true, ExitsAsReleasedInProduction: true},
 	}, idleRigHeld)
 }
