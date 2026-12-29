@@ -348,10 +348,6 @@ type claimedCommentDelivery struct {
 	attemptClaim
 }
 
-// openCommentDeliveryAttempt writes the next attempt of the comment's mention of target. The attempt
-// waits for a session the listener does not know where an earlier attempt of the mention does, and
-// at the comment's AnswerTarget: an answer is stored with no attempt, so its first Retry has none to
-// take that from.
 func openCommentDeliveryAttempt(
 	ctx context.Context, tx pgx.Tx, comment model.Comment, target ResolvedMention, requester []byte,
 ) (attemptClaim, error) {
@@ -377,7 +373,7 @@ func lockCommentMention(ctx context.Context, tx pgx.Tx, commentID, target string
 }
 
 func (s *server) claimCommentDeliveryAttempt(
-	ctx context.Context, comment model.Comment, target ResolvedMention, actor model.Actor,
+	ctx context.Context, commentID string, target ResolvedMention, actor model.Actor,
 	retry func(context.Context, pgx.Tx, claimedCommentDelivery) error,
 ) (claimedCommentDelivery, error) {
 	requester, err := json.Marshal(actor)
@@ -389,15 +385,22 @@ func (s *server) claimCommentDeliveryAttempt(
 		return claimedCommentDelivery{}, err
 	}
 	defer tx.Rollback(ctx)
-	stored, err := s.lockedCommentAllowingClosed(ctx, tx, comment.ID)
+	stored, err := s.lockedCommentAllowingClosed(ctx, tx, commentID)
 	if err != nil {
 		return claimedCommentDelivery{}, err
 	}
 	if stored.DeletedAt != nil {
 		return claimedCommentDelivery{}, deletedPostError(refs.ItemComment)
 	}
+	if onMessageRoute(ctx) {
+		answered := []model.Comment{stored}
+		if err := loadAnswerTargets(ctx, tx, answered); err != nil {
+			return claimedCommentDelivery{}, err
+		}
+		stored = answered[0]
+	}
 	claimed := claimedCommentDelivery{comment: stored}
-	if comment.AnswerTarget != nil {
+	if stored.AnswerTarget != nil {
 		mention := mentionForTarget(target.Target, target.Delivery)
 		if _, err := tx.Exec(ctx, `
 			insert into comment_mentions (comment_id, target, delivery, resolved_session_id, added_at)
@@ -414,7 +417,7 @@ func (s *server) claimCommentDeliveryAttempt(
 	`, stored.ID, target.Target).Scan(&claimed.mentionMode); err != nil {
 		return claimedCommentDelivery{}, err
 	}
-	if claimed.attemptClaim, err = openCommentDeliveryAttempt(ctx, tx, comment, target, requester); err != nil {
+	if claimed.attemptClaim, err = openCommentDeliveryAttempt(ctx, tx, stored, target, requester); err != nil {
 		return claimedCommentDelivery{}, err
 	}
 	if err := retry(ctx, tx, claimed); err != nil {
@@ -816,12 +819,6 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 	}
 	comment.Mentions = mentions[comment.ID]
 	if onMessageRoute(r.Context()) {
-		answered := []model.Comment{comment}
-		if err := loadAnswerTargets(r.Context(), s.deps.Store.Pool, answered); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		comment = answered[0]
 		if input.Target, err = s.messageMention(r.Context(), comment.ID); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -840,7 +837,7 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 	mention := ResolvedMention{Target: target, Delivery: input.Delivery}
 	var attempt model.CommentDelivery
 	var committed retriedIntent
-	if _, err := s.claimCommentDeliveryAttempt(r.Context(), comment, mention, actor,
+	if _, err := s.claimCommentDeliveryAttempt(r.Context(), comment.ID, mention, actor,
 		func(ctx context.Context, tx pgx.Tx, claimed claimedCommentDelivery) error {
 			var err error
 			attempt, committed, err = s.commitMentionRetryIntent(ctx, tx, origin, target, claimed)

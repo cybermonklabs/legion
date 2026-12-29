@@ -11,7 +11,7 @@ import { useEffect, useRef } from "react";
 import { isRefusal } from "../../../api/client";
 import { queryRetry } from "../../../api/query-client";
 import { askQuery, commentQuery, EVENT_FRESH } from "../../refs/reference-target";
-import { quoteOf, type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
+import { quotesWords, type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
 
 export type ThreadLookup =
   | { readonly kind: "held" }
@@ -60,8 +60,7 @@ export function useThreadLookup(
   const ask = useQuery({ ...askRead, ...lookup });
   const comment = useQuery({ ...commentRead, ...lookup });
   const reply = comment.data?.comment;
-  const quotedReply =
-    reply !== undefined && reply.issue_key === issueKey && quoteOf(reply) !== undefined;
+  const quotedReply = reply !== undefined && reply.issue_key === issueKey && quotesWords(reply);
   const head =
     quotedReply && reply.reply_to !== null && reply.ask_id === null ? reply.reply_to : undefined;
   const replyAsk =

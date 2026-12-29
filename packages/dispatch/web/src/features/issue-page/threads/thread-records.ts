@@ -58,11 +58,13 @@ interface Part<P extends Post> {
   readonly answers: string | undefined;
 }
 
-export function quoteOf(post: {
-  readonly reply_block: { readonly quote?: string } | null;
-}): string | undefined {
+function quoteOf(post: Pick<Post, "reply_block">): string | undefined {
   const quote = post.reply_block?.quote ?? "";
   return quote === "" ? undefined : quote;
+}
+
+export function quotesWords(post: Pick<Post, "reply_block">): boolean {
+  return quoteOf(post) !== undefined || post.reply_block?.quote_withheld === true;
 }
 
 function partsOf<P extends Post>(
@@ -79,14 +81,13 @@ function partsOf<P extends Post>(
     const named = answered(reply);
     const held = partOf.get(named);
     const parent = held ?? root;
-    const quote = quoteOf(reply);
-    if (quote !== undefined && !parent.onText) {
+    if (quotesWords(reply) && !parent.onText) {
       const own: Part<P> = {
         answers: held === undefined ? undefined : named,
         id: reply.id,
         onText: true,
         posts: [reply],
-        quote,
+        quote: quoteOf(reply),
       };
       parts.push(own);
       partOf.set(reply.id, own);
@@ -96,13 +97,6 @@ function partsOf<P extends Post>(
     }
   }
   return parts;
-}
-
-function onTextIn(parts: readonly Part<Post>[]): boolean {
-  return parts.some(
-    ({ onText, posts }) =>
-      onText || posts.some((post) => post.reply_block?.quote_withheld === true)
-  );
 }
 
 function postWrite(post: Post): RecordWrite {
@@ -200,7 +194,7 @@ function askRecords(
     entry: (id) => (id === ask.id ? askNode : commentNode(id)),
     lastActivity,
     thread: ask.id,
-    threadOnText: onTextIn(parts),
+    threadOnText: parts.some(({ onText }) => onText),
     threadWriters: people([
       ask.author,
       ...comments.map((comment) => comment.author),
@@ -234,13 +228,12 @@ function commentRecords(
   replies: readonly CommentWithTrees[],
   lastActivity: string | undefined
 ): ThreadRecord[] {
-  const headQuote = quoteOf(head);
   const root: Part<CommentWithTrees> = {
     answers: undefined,
     id: head.id,
-    onText: head.anchor !== null || headQuote !== undefined,
+    onText: head.anchor !== null || quotesWords(head),
     posts: [head],
-    quote: head.anchor?.quote ?? headQuote,
+    quote: head.anchor?.quote ?? quoteOf(head),
   };
   const parts = partsOf(root, replies, (reply) => reply.answers ?? head.id);
   const history = historyIds([head, ...replies], undefined);
@@ -248,7 +241,7 @@ function commentRecords(
     entry: drawnEntry(history),
     lastActivity,
     thread: head.id,
-    threadOnText: onTextIn(parts),
+    threadOnText: parts.some(({ onText }) => onText),
     threadWriters: people([head, ...replies].map((comment) => comment.author)),
     waitsOn: undefined,
     whole: parts.length === 1,

@@ -1,6 +1,7 @@
 import {
   type Artifact,
   type Comment,
+  type CommentReplyRead,
   type CommentWriteResponse,
   type CreateCommentInput,
   DELIVERY_DUPLICATE_WINDOW_HOURS,
@@ -12,7 +13,6 @@ import {
   type DispatchClient,
   DispatchNoRouteError,
   DispatchWriteLandedError,
-  DispatchWriteUnsettledError,
   writeMayBeStored,
   writeOutcomeUnknown,
 } from "../dispatch-http";
@@ -39,11 +39,11 @@ import { anchor, readRefOwner, resolveArtifact } from "./document-targets";
 import {
   dispatchAnswered,
   dispatchNotFound,
+  failureWithAccount,
   refusalWithCode,
   refuseMissingOfRef,
   refuseMissingPost,
   throughPostCorrections,
-  unsettledWithAccount,
   withAccount,
 } from "./failures";
 import {
@@ -619,7 +619,7 @@ async function definitionAnswerCommand(
 ): Promise<DispatchToolResult> {
   if (argumentsAnAnswerDrops(args).length > 0 || pictures.length > 0) throw noComment;
   const body = stringArg(args, "body");
-  const kept = await client
+  const kept: Pick<CommentReplyRead, "body"> = await client
     .directReply(id, { body, attempt: 1, actor }, { followUp: true })
     .catch((error: unknown) => {
       if (dispatchAnswered(error, 404) && !(error instanceof DispatchNoRouteError)) throw noComment;
@@ -632,9 +632,12 @@ async function definitionAnswerCommand(
         error.message = `${error.outcome}: no read shows the answer that a definition keeps, so ${repeat}.`;
         throw error;
       }
-      const again = `no read shows whether the definition holds this answer, so ${repeat}`;
-      if (error instanceof DispatchWriteUnsettledError) throw unsettledWithAccount(error, again);
-      throw writeOutcomeUnknown(error) ? withAccount(error, again) : error;
+      throw writeOutcomeUnknown(error)
+        ? failureWithAccount(
+            error,
+            `no read shows whether the definition holds this answer, so ${repeat}`
+          )
+        : error;
     });
   const posted = sameButForLineEnds(kept.body, body);
   return {

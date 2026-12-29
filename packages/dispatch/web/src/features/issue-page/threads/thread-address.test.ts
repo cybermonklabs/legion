@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import type { MessageThreadPage } from "@legion/contracts";
+import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
 
-import { movedThreadPage } from "../../../__tests__/comment-fixture";
-import type { CommentWithTrees, MessageRead } from "../../../api/types";
+import { movedThreadPage, withQuotedPostDeleted } from "../../../__tests__/comment-fixture";
+import type { CommentRead, CommentWithTrees, MessageRead } from "../../../api/types";
+import commentQuoteReplyBody from "./fixtures/comment-quote-reply.json";
+import commentsInBody from "./fixtures/comments-in.json";
 import messagesBareBody from "./fixtures/messages-bare.json";
 import messagesNoneBody from "./fixtures/messages-none.json";
 import { focusedEntry, recordChoice } from "./thread-address";
@@ -34,6 +36,10 @@ const DAEMON = threadOf(
   ({ message }) => message.author.id === `legion-daemon:${PROJECT}`,
   "thread the Legion daemon began"
 );
+const ANCHOR = (commentsInBody as unknown as CommentThreadPage).threads?.find(
+  ({ comment }) => comment.anchor !== null
+)?.comment.anchor;
+const { reply_block: QUOTED } = (commentQuoteReplyBody as unknown as CommentRead).comment;
 const PERSON = threadOf(
   ({ message, replies }) => message.author.kind === "user" && (replies ?? []).length > 0,
   "thread a person began"
@@ -63,18 +69,21 @@ describe("the choice a record opens under", () => {
     expect(choicesOf(PERSON)).toEqual(["all"]);
   });
 
-  test.each([
-    ["rests on a document's text", { anchor: { quote: "The mirror's clock" } }, {}],
-    ["quotes a post in a reply", {}, { reply_block: { quote: "its own clock" } }],
-    ["quotes a deleted post in a reply", {}, { reply_block: { quote_withheld: true } }],
+  type Shape = (comment: CommentWithTrees) => CommentWithTrees;
+  const same: Shape = (comment) => comment;
+  const quoting: Shape = (reply) => ({ ...reply, reply_block: QUOTED });
+  test.each<[string, Shape, Shape]>([
+    ["rests on a document's text", (root) => ({ ...root, anchor: ANCHOR ?? null }), same],
+    ["quotes a post in a reply", same, quoting],
+    ["quotes a deleted post in a reply", same, (reply) => withQuotedPostDeleted(quoting(reply))],
   ])("a thread between agents that %s opens under All, each of its records", (_, root, reply) => {
     const row = AGENTS_PAGE.threads?.[0];
     const [answer, ...later] = row?.replies ?? [];
     if (row === undefined || answer === undefined) throw new Error("The page holds no answer.");
     const records = threadRecords({
       ...row,
-      comment: { ...row.comment, ...root } as CommentWithTrees,
-      replies: [{ ...answer, ...reply } as CommentWithTrees, ...later],
+      comment: root(row.comment),
+      replies: [reply(answer), ...later],
     });
     expect(records.length).toBeGreaterThan(0);
     expect(records.map((record) => recordChoice(record, PROJECT))).toEqual(

@@ -45,6 +45,7 @@ import {
   type ClosingNote,
   closeAccount,
   dispatchAnswered,
+  failureWithAccount,
   refusalWithCode,
   searchNotRun,
   unsettledWithAccount,
@@ -331,8 +332,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
         ? "the reason may or may not have been posted, and the close was not sent: read the issue's comments before retrying, since retrying this call posts its reason again"
         : "the reason was not posted, so the close was not sent";
       if (error instanceof DispatchServiceError) throw refusalWithCode(error, told);
-      if (error instanceof DispatchWriteUnsettledError) throw unsettledWithAccount(error, told);
-      throw withAccount(error, told);
+      throw failureWithAccount(error, told);
     }
   }
   if (issuesBefore !== undefined) {

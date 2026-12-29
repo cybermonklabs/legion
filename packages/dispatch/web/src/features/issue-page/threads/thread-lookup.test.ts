@@ -3,6 +3,7 @@ import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-
 import { act, type RenderHookResult, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
+import { withQuotedPostDeleted } from "../../../__tests__/comment-fixture";
 import { jump, realClock, tick } from "../../../__tests__/fake-clock";
 import { ApiError, api, NetworkError } from "../../../api/client";
 import { routeUrl } from "../../../api/paths";
@@ -46,7 +47,7 @@ interface Held {
   readonly reject: (error: unknown) => void;
 }
 
-function routes(): Routes {
+function routes(replyTo: CommentRead = REPLY_TO): Routes {
   const held: Record<Route, Held> = {
     ask: Promise.withResolvers(),
     comment: Promise.withResolvers(),
@@ -58,7 +59,7 @@ function routes(): Routes {
   }) as unknown as typeof api.getAsk);
   const getComment = spyOn(api, "getComment").mockImplementation(((id: string) => {
     asked.comment.push(id);
-    return id === REPLY_TO_ID ? Promise.resolve(REPLY_TO) : held.comment.promise;
+    return id === REPLY_TO_ID ? Promise.resolve(replyTo) : held.comment.promise;
   }) as unknown as typeof api.getComment);
   return {
     again: (route) => {
@@ -207,13 +208,24 @@ describe("one route answers with a record of this issue and the other answers 40
   });
 });
 
-test("a comment reply with a quote is read once more by its reply_to, whose thread gives its record", async () => {
+test.each<[string, (read: CommentRead) => CommentRead]>([
+  ["a quote", (read) => read],
+  [
+    "a quote of a deleted post",
+    ({ comment, replies }) => ({
+      comment: comment.id === QUOTE_REPLY_ID ? withQuotedPostDeleted(comment) : comment,
+      replies: replies?.map((reply) =>
+        reply.id === QUOTE_REPLY_ID ? withQuotedPostDeleted(reply) : reply
+      ),
+    }),
+  ],
+])("a comment reply with %s is read once more by its reply_to, whose thread gives its record", async (_, served) => {
   jest.useFakeTimers();
-  reads = routes();
+  reads = routes(served(REPLY_TO));
   view = lookUp(KEY, QUOTE_REPLY_ID);
   await jump(0);
   await reads.answer("ask", { error: ASK_404() });
-  await reads.answer("comment", { body: QUOTE_REPLY });
+  await reads.answer("comment", { body: served(QUOTE_REPLY) });
   await jump(0);
   const lookup = view.result.current;
   expect(recordOf(lookup)).toBe(QUOTE_REPLY_ID);

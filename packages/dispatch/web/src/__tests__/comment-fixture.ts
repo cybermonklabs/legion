@@ -142,6 +142,22 @@ export function movedThreads(threads: readonly MessageRead[]): CommentWithTrees[
   ]);
 }
 
+export function withQuotedPostDeleted<C extends CommentWithTrees>(reply: C): C {
+  const { reply_block } = reply;
+  if (reply_block === null) throw new Error(`The reply ${reply.id} answers no block.`);
+  const { occurrence: _, quote: __, ...block } = reply_block;
+  return {
+    ...reply,
+    reply_block: {
+      ...block,
+      deleted_at: reply.created_at,
+      quote_withheld: true,
+      removed: true,
+      text: "",
+    },
+  };
+}
+
 export function agentRow(read: AgentConversationRead): AgentCommentRow {
   const root = read.message;
   return {

@@ -5,7 +5,7 @@ import {
   DispatchGatewayError,
   DispatchNoRouteError,
   DispatchServiceError,
-  type DispatchWriteUnsettledError,
+  DispatchWriteUnsettledError,
 } from "../dispatch-http";
 import type { Owner } from "../dispatch-owner";
 import { messageFor } from "../errors";
@@ -233,6 +233,12 @@ export function withAccount(error: unknown, account: string): Error {
     ? `${message} ${account.charAt(0).toUpperCase()}${account.slice(1)}`
     : `${message}; ${account}`;
   return new Error(told, { cause: error });
+}
+
+export function failureWithAccount(error: unknown, account: string): Error {
+  return error instanceof DispatchWriteUnsettledError
+    ? unsettledWithAccount(error, account)
+    : withAccount(error, account);
 }
 
 export function dispatchNotFound(error: unknown): error is DispatchServiceError {

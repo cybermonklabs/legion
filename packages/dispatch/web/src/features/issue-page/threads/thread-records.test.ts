@@ -7,7 +7,7 @@ import type {
   MessageThreadPage,
 } from "@legion/contracts";
 
-import { movedThreadPage } from "../../../__tests__/comment-fixture";
+import { movedThreadPage, withQuotedPostDeleted } from "../../../__tests__/comment-fixture";
 
 import type { AskRead, CommentRead } from "../../../api/types";
 import askBody from "./fixtures/ask.json";
@@ -54,11 +54,20 @@ function shape(records: readonly ThreadRecord[]) {
   }));
 }
 
-test("a reply with a quote on a post begins a record of its own, on text, in the post's thread", () => {
-  const [quoting, post] = threadRecords(commentRow("18ddeb81"));
+test.each([
+  ["with a quote on a post", "twenty threads"],
+  ["with a quote on a post that was deleted", undefined],
+])("a reply %s begins a record of its own, on text, in the post's thread", (_, quote) => {
+  const row = commentRow("18ddeb81");
+  const [quoting, post] = threadRecords({
+    ...row,
+    replies: (row.replies ?? []).map((reply) =>
+      quote === undefined && reply.id.startsWith("b6099daa") ? withQuotedPostDeleted(reply) : reply
+    ),
+  });
   expect(quoting?.id.slice(0, 8)).toBe("b6099daa");
   expect(quoting?.onText).toBe(true);
-  expect(quoting?.quote).toBe("twenty threads");
+  expect(quoting?.quote).toBe(quote);
   expect(post?.id.slice(0, 8)).toBe("18ddeb81");
   expect(post?.onText).toBe(false);
   expect(quoting?.thread).toBe(post?.thread ?? "");
