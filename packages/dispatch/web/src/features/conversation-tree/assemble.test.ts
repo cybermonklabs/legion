@@ -1,0 +1,410 @@
+import { expect, test } from "bun:test";
+
+import {
+  answerRowId,
+  askedBy,
+  assembleTree,
+  checksServingOnly,
+  hereOf,
+  isRemoved,
+  rowIdOf,
+  treeMap,
+  visibleRows,
+  waitsOnReader,
+} from "./assemble";
+import type { ConversationNode } from "./conversation-wire";
+import { AGENT, answered, IDS, KEY, READER, sampleNodes, treeNode } from "./tree-fixtures";
+import { keepStanding } from "./tree-standing";
+
+const Q1 = rowIdOf("ask", IDS.q1);
+const ANSWER = answerRowId(Q1);
+const R1 = rowIdOf("requirement", IDS.r1);
+const R2 = rowIdOf("requirement", IDS.r2);
+const R3 = rowIdOf("requirement", IDS.r3);
+const C1 = rowIdOf("check", IDS.c1);
+const C2 = rowIdOf("check", IDS.c2);
+const POST = rowIdOf("comment", IDS.post);
+
+test("an answered question gives its answer its own row, and what was written under the question after the answer stands under the answer in stored order", () => {
+  const tree = assembleTree(sampleNodes());
+  expect(tree.order).toEqual([
+    Q1,
+    ANSWER,
+    rowIdOf("comment", IDS.reply1),
+    R1,
+    C1,
+    R2,
+    rowIdOf("ask", IDS.q2),
+    POST,
+    rowIdOf("comment", IDS.reply2),
+    R3,
+    C2,
+    rowIdOf("constraint", IDS.constraint),
+  ]);
+  expect(tree.rows.get(rowIdOf("comment", IDS.reply1))).toMatchObject({ depth: 2, parent: ANSWER });
+  const answer = tree.rows.get(ANSWER);
+  expect(answer).toMatchObject({
+    by: READER,
+    chosen: ["Under the answer"],
+    depth: 1,
+    kind: "answer",
+    parent: Q1,
+    person: true,
+  });
+  expect(tree.rows.get(R1)).toMatchObject({
+    address: `dispatch://requirement/${IDS.r1}`,
+    depth: 2,
+    kind: "requirement",
+    parent: ANSWER,
+    state: "proposed",
+  });
+  expect(tree.rows.get(C1)).toMatchObject({ depth: 3, kind: "check", parent: R1 });
+  expect(tree.rows.get(rowIdOf("ask", IDS.q2))?.children).toEqual([]);
+  expect(tree.byAddress.get(`dispatch://check/${IDS.c2}`)).toBe(C2);
+});
+
+test("a post made before the answer stays under the question above the answer, and the answer's arrival moves no row", () => {
+  const question = treeNode({
+    id: IDS.q1,
+    kind: "ask",
+    made_at: "2026-12-20T10:00:00Z",
+    text: "Which order?",
+  });
+  const before = treeNode(
+    {
+      author: [READER],
+      id: IDS.reply1,
+      kind: "comment",
+      made_at: "2026-12-20T10:30:00Z",
+      text: "One note first.",
+    },
+    question
+  );
+  const unanswered = assembleTree([question, before]);
+  const REPLY = rowIdOf("comment", IDS.reply1);
+  expect(unanswered.order).toEqual([Q1, REPLY]);
+  const asked = answered(question, { at: "2026-12-20T11:00:00Z" });
+  const after = treeNode(
+    {
+      author: [READER],
+      id: IDS.reply2,
+      kind: "comment",
+      made_at: "2026-12-20T11:10:00Z",
+      text: "Written after.",
+    },
+    asked
+  );
+  const tree = assembleTree([asked, after, before]);
+  const AFTER = rowIdOf("comment", IDS.reply2);
+  expect(tree.order).toEqual([Q1, REPLY, ANSWER, AFTER]);
+  expect(tree.rows.get(REPLY)).toMatchObject({ depth: 1, parent: Q1 });
+  expect(tree.rows.get(AFTER)).toMatchObject({ depth: 2, parent: ANSWER });
+  expect(tree.order.slice(0, 2)).toEqual([...unanswered.order]);
+});
+
+test("a node whose parent the read does not hold stands at the root", () => {
+  const stray = treeNode({ id: "c-stray", kind: "comment", text: "A reply to a thread left out." });
+  const tree = assembleTree([
+    { ...stray, parent: { first_line: "", id: "absent", kind: "comment", supertag: "comment" } },
+  ]);
+  expect(tree.roots).toEqual(["comment/c-stray"]);
+  expect(tree.rows.get("comment/c-stray")?.depth).toBe(0);
+});
+
+test("siblings keep the read's order, also when their times say otherwise", () => {
+  const late = treeNode({
+    id: "c-late",
+    kind: "comment",
+    made_at: "2026-12-22T09:00:00Z",
+    text: "Written last, placed first.",
+  });
+  const early = treeNode({
+    id: "c-early",
+    kind: "comment",
+    made_at: "2026-12-20T09:00:00Z",
+    text: "Written first, placed second.",
+  });
+  const middle = treeNode({
+    id: "c-middle",
+    kind: "comment",
+    made_at: "2026-12-21T09:00:00Z",
+    text: "Placed third.",
+  });
+  expect(assembleTree([late, early, middle]).roots).toEqual([
+    "comment/c-late",
+    "comment/c-early",
+    "comment/c-middle",
+  ]);
+  const parent = treeNode({ id: "c-parent", kind: "comment", text: "A post with replies." });
+  const second = treeNode(
+    { id: "c-second", kind: "comment", made_at: "2026-12-20T08:00:00Z", text: "Second." },
+    parent
+  );
+  const first = treeNode(
+    { id: "c-first", kind: "comment", made_at: "2026-12-23T08:00:00Z", text: "First." },
+    parent
+  );
+  expect(assembleTree([parent, first, second]).rows.get("comment/c-parent")?.children).toEqual([
+    "comment/c-first",
+    "comment/c-second",
+  ]);
+});
+
+function withState(
+  nodes: readonly ConversationNode[],
+  id: string,
+  change: Partial<ConversationNode>
+): ConversationNode[] {
+  return nodes.map((node) => (node.id === id ? { ...node, ...change } : node));
+}
+
+test("a row that is gone stands in its place with what is under it, and no longer counts or waits", () => {
+  const before = assembleTree(sampleNodes());
+  const nodes = withState(
+    withState(sampleNodes(), IDS.r1, {
+      deleted_at: "2026-12-22T09:00:00Z",
+      deleted_by: READER,
+      state: "gone",
+    }),
+    IDS.r3,
+    { deleted_at: "2026-12-22T09:05:00Z", deleted_by: AGENT, state: "gone" }
+  );
+  const tree = assembleTree(nodes);
+  expect(tree.order).toEqual(before.order);
+  expect(tree.rows.get(R1)).toMatchObject({ parent: ANSWER, state: "gone" });
+  expect(tree.rows.get(R1)?.node.deleted_by).toEqual(READER);
+  expect(tree.rows.get(C1)?.parent).toBe(R1);
+  expect(tree.rows.get(R3)).toMatchObject({ parent: POST, state: "gone" });
+  expect(tree.rows.get(C2)?.parent).toBe(R3);
+  expect([isRemoved("gone"), isRemoved("overtaken"), isRemoved("proposed")]).toEqual([
+    true,
+    false,
+    false,
+  ]);
+  const map = treeMap(tree, true, READER.id);
+  expect(map.find((entry) => entry.id === ANSWER)?.requirements).toBe(1);
+  expect(map.find((entry) => entry.id === POST)?.requirements).toBe(0);
+  const r3 = tree.rows.get(R3);
+  if (r3 === undefined) throw new Error("the tree holds no row that is gone");
+  expect(waitsOnReader(r3, true, READER.id)).toBe(false);
+});
+
+test("a requirement that goes takes the checks that serve only it, and leaves a check that also serves another live requirement", () => {
+  const nodes = withState(sampleNodes(), IDS.c2, {
+    serves: [`dispatch://requirement/${IDS.r3}`, `dispatch://requirement/${IDS.r1}`],
+  });
+  const tree = assembleTree(nodes);
+  expect(checksServingOnly(tree, R1)).toEqual([C1]);
+  expect(checksServingOnly(tree, R3)).toEqual([]);
+  const r1Gone = assembleTree(withState(nodes, IDS.r1, { state: "gone" }));
+  expect(checksServingOnly(r1Gone, R3)).toEqual([C2]);
+});
+
+test("the map lists each root, the rows that hold requirements, and marks what waits: an open question for any reader, a proposal only for a reader who may settle", () => {
+  const tree = assembleTree(sampleNodes());
+  const settling = treeMap(tree, true, READER.id);
+  expect(settling.map((entry) => [entry.id, entry.sub, entry.requirements, entry.waiting])).toEqual(
+    [
+      [Q1, false, 2, true],
+      [ANSWER, true, 2, true],
+      [rowIdOf("ask", IDS.q2), false, 0, true],
+      [POST, false, 1, true],
+      [rowIdOf("constraint", IDS.constraint), false, 0, false],
+    ]
+  );
+  expect(
+    treeMap(tree, false, READER.id)
+      .filter((entry) => entry.waiting)
+      .map((entry) => entry.id)
+  ).toEqual([rowIdOf("ask", IDS.q2)]);
+});
+
+test("the map marks a row as waiting while a proposal anywhere under it waits, also under a requirement that is gone", () => {
+  const nodes = withState(withState(sampleNodes(), IDS.r1, { state: "gone" }), IDS.r2, {
+    state: "settled",
+  });
+  const tree = assembleTree(nodes);
+  expect(tree.rows.get(C1)).toMatchObject({ parent: R1, state: "proposed" });
+  const answer = treeMap(tree, true, READER.id).find((entry) => entry.id === ANSWER);
+  expect(answer).toMatchObject({ requirements: 1, waiting: true });
+});
+
+test("the map marks a branch whose only waiting row is an open question under it", () => {
+  let nodes = sampleNodes();
+  for (const id of [IDS.r1, IDS.r2, IDS.r3, IDS.c1, IDS.c2]) {
+    nodes = withState(nodes, id, { state: "settled" });
+  }
+  const settled = treeMap(assembleTree(nodes), true, READER.id);
+  expect(settled.find((entry) => entry.id === ANSWER)?.waiting).toBe(false);
+  const under = nodes.find((node) => node.id === IDS.r1)?.parent;
+  if (under == null) throw new Error("the sample's requirement stands under nothing");
+  const map = treeMap(assembleTree(withState(nodes, IDS.q2, { parent: under })), true, READER.id);
+  expect(map.find((entry) => entry.id === Q1)?.waiting).toBe(true);
+  expect(map.find((entry) => entry.id === ANSWER)?.waiting).toBe(true);
+});
+
+test("under a requirement its checks stand first, before the replies written under it, also replies the read lists earlier", () => {
+  const nodes = sampleNodes();
+  const r1 = nodes.find((node) => node.id === IDS.r1);
+  if (r1 === undefined) throw new Error("the sample holds no requirement");
+  const reply = treeNode(
+    { id: "c-reply-under-r1", kind: "comment", made_at: "2026-12-20T09:00:00Z", text: "A reply." },
+    r1
+  );
+  const at = nodes.findIndex((node) => node.id === IDS.c1);
+  const tree = assembleTree([...nodes.slice(0, at), reply, ...nodes.slice(at)]);
+  const children = tree.rows.get(R1)?.children ?? [];
+  expect(children).toEqual([C1, rowIdOf("comment", "c-reply-under-r1")]);
+  expect(tree.order.indexOf(C1)).toBe(tree.order.indexOf(R1) + 1);
+});
+
+test("nothing is folded unless the reader folds it, and a folded row hides its whole branch", () => {
+  const tree = assembleTree(sampleNodes());
+  expect(visibleRows(tree, new Set())).toEqual(tree.order);
+  const shown = visibleRows(tree, new Set([ANSWER]));
+  expect(shown).toContain(ANSWER);
+  expect(shown).not.toContain(R1);
+  expect(shown).not.toContain(C1);
+  expect(shown).not.toContain(rowIdOf("comment", IDS.reply1));
+  expect(shown).toContain(rowIdOf("ask", IDS.q2));
+});
+
+const ISSUE_PARENT = { first_line: "", id: KEY, kind: "issue", supertag: "issue" } as const;
+
+function underTheIssue(): ConversationNode[] {
+  const post = treeNode({
+    author: [READER],
+    id: IDS.post,
+    kind: "comment",
+    made_at: "2026-12-20T10:00:00Z",
+    parent: ISSUE_PARENT,
+    text: "A log in order.",
+  });
+  const ask = answered(
+    treeNode(
+      { id: IDS.q1, kind: "ask", made_at: "2026-12-20T10:01:00Z", text: "Which order?" },
+      post
+    ),
+    { at: "2026-12-20T10:02:00Z", selected: ["Write order"] }
+  );
+  const requirement = treeNode(
+    {
+      id: IDS.r1,
+      kind: "requirement",
+      made_at: "2026-12-20T10:03:00Z",
+      state: "proposed",
+      text: "Reads keep the order.",
+    },
+    ask
+  );
+  return [post, ask, requirement];
+}
+
+test("the issue as the read's parent is the top of the tree, and a node under a question stands under its answer", () => {
+  const flat = underTheIssue().map((node) => ({ ...node, parent: ISSUE_PARENT }));
+  expect(assembleTree(flat).roots).toEqual([POST, Q1, R1]);
+  const tree = assembleTree(underTheIssue());
+  expect(tree.roots).toEqual([POST]);
+  expect(tree.rows.get(Q1)).toMatchObject({ depth: 1, parent: POST });
+  expect(tree.rows.get(R1)).toMatchObject({ depth: 3, parent: ANSWER });
+});
+
+test("you are here: what waits on the reader in the branch they wrote in last, else what waits anywhere, newest first, else the newest", () => {
+  const nodes = underTheIssue();
+  const tree = assembleTree(nodes);
+  expect(hereOf(tree, READER.id, true)).toBe(R1);
+  expect(hereOf(tree, READER.id, false)).toBe(R1);
+  const other = treeNode({
+    id: IDS.q2,
+    kind: "ask",
+    made_at: "2026-12-20T10:05:00Z",
+    parent: ISSUE_PARENT,
+    text: "A question in another branch.",
+  });
+  const two = assembleTree([...nodes, other]);
+  expect(hereOf(two, READER.id, true)).toBe(R1);
+  expect(hereOf(two, "someone-else", true)).toBe(rowIdOf("ask", IDS.q2));
+  const settled = assembleTree(withState(nodes, IDS.r1, { state: "settled" }));
+  expect(hereOf(settled, READER.id, true)).toBe(R1);
+  expect(hereOf(assembleTree([]), READER.id, true)).toBe(undefined);
+});
+
+test("a question closed with no answer, or a post that is gone, no longer waits on the reader", () => {
+  const open = treeNode({ id: IDS.q2, kind: "ask", text: "A question nobody answered." });
+  const closed: ConversationNode = {
+    ...open,
+    resolution: { at: "2026-12-22T10:00:00Z", by: READER, kind: "declined", reason: "" },
+  };
+  const rowOf = (node: ConversationNode) => {
+    const row = assembleTree([node]).rows.get(rowIdOf("ask", IDS.q2));
+    if (row === undefined) throw new Error("the tree holds no question");
+    return row;
+  };
+  expect(waitsOnReader(rowOf(open), true, READER.id)).toBe(true);
+  expect(waitsOnReader(rowOf(closed), true, READER.id)).toBe(false);
+  expect(isRemoved("gone")).toBe(true);
+});
+
+test("a node the read drops while a written row stands under it or after it stays in its place as gone", () => {
+  const previous = sampleNodes();
+  const read = previous.filter((node) => node.id !== IDS.r2);
+  expect(keepStanding(read, previous, new Set())).toBe(read);
+  expect(assembleTree(keepStanding(read, previous, new Set([R3]))).rows.has(R2)).toBe(false);
+  const kept = keepStanding(read, previous, new Set([R2]));
+  const tree = assembleTree(kept);
+  expect(tree.rows.get(R2)).toMatchObject({ parent: ANSWER, state: "gone" });
+  expect(tree.rows.get(ANSWER)?.children).toEqual([rowIdOf("comment", IDS.reply1), R1, R2]);
+  expect(tree.order).toEqual(assembleTree(previous).order);
+  expect(keepStanding(previous, kept, new Set([R2]))).toBe(previous);
+  const gone = withState(previous, IDS.r2, { deleted_by: AGENT, state: "gone" });
+  const again = keepStanding(read, gone, new Set([R2]));
+  expect(assembleTree(again).rows.get(R2)?.node.deleted_by).toEqual(AGENT);
+});
+
+test("a question the reader asked never waits on the reader and is not where she is; to another reader it waits", () => {
+  const elsewhere = treeNode({
+    id: "a-elsewhere",
+    kind: "ask",
+    made_at: "2026-12-19T10:00:00Z",
+    text: "Which name does the store take?",
+  });
+  const post = treeNode({
+    id: "c-own-post",
+    kind: "comment",
+    text: "A store that keeps its order.",
+  });
+  const own = treeNode(
+    {
+      author: [READER],
+      id: "a-own",
+      kind: "ask",
+      made_at: "2026-12-20T11:00:00Z",
+      text: "Does the order hold after a restart?",
+    },
+    post
+  );
+  const tree = assembleTree([elsewhere, post, own]);
+  const row = tree.rows.get(rowIdOf("ask", "a-own"));
+  if (row === undefined) throw new Error("the tree holds no question");
+  const other = rowIdOf("ask", "a-elsewhere");
+  expect(askedBy(row, READER.id)).toBe(true);
+  expect(waitsOnReader(row, true, READER.id)).toBe(false);
+  expect(waitsOnReader(row, true, "someone-else")).toBe(true);
+  expect(hereOf(tree, READER.id, true)).toBe(other);
+  const waiting = (reader: string) =>
+    treeMap(tree, true, reader)
+      .filter((entry) => entry.waiting)
+      .map((entry) => entry.id);
+  expect(waiting(READER.id)).toEqual([other]);
+  expect(waiting("someone-else")).toEqual([other, rowIdOf("comment", "c-own-post"), row.id]);
+});
+
+test("the map lists a question nested under a post, with no requirement under it, and marks it while it waits", () => {
+  const post = treeNode({ id: "c-top", kind: "comment", text: "A first thought." });
+  const nested = treeNode({ id: "a-nested", kind: "ask", text: "Which store first?" }, post);
+  const map = treeMap(assembleTree([post, nested]), true, READER.id);
+  expect(map.map((entry) => [entry.id, entry.sub, entry.waiting])).toEqual([
+    [rowIdOf("comment", "c-top"), false, true],
+    [rowIdOf("ask", "a-nested"), true, true],
+  ]);
+});
