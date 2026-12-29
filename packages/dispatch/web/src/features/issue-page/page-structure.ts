@@ -19,6 +19,9 @@ export const authorText: Readonly<Record<string, string>> = freeze({
   [AUTHOR_TEXT_ATTRIBUTE]: "",
 });
 
+export const pressLine =
+  "xl:any-pointer-coarse:flex xl:any-pointer-coarse:min-h-11 xl:any-pointer-coarse:items-center";
+
 export const MARGIN_SECTION_ORDER = freeze(["development", "people", "references"] as const);
 
 export type MarginSection = (typeof MARGIN_SECTION_ORDER)[number];

@@ -3,19 +3,31 @@
     "reported": false,
     "kind": "settings",
     "seq": 1794614360000001,
-    "v": 1
+    "v": 1,
+    "transcriptSources": {
+      "kind": "incomplete",
+      "sessions": []
+    }
   },
   {
     "entries": [],
     "kind": "plan",
     "seq": 1794614360000002,
-    "v": 1
+    "v": 1,
+    "transcriptSources": {
+      "kind": "incomplete",
+      "sessions": []
+    }
   },
   {
     "kind": "subagents",
     "seq": 1794614360000003,
     "subagents": [],
-    "v": 1
+    "v": 1,
+    "transcriptSources": {
+      "kind": "incomplete",
+      "sessions": []
+    }
   },
   {
     "kind": "message",
@@ -112,7 +124,11 @@
     "thinking": null,
     "kind": "settings",
     "seq": 1794614360000008,
-    "v": 1
+    "v": 1,
+    "transcriptSources": {
+      "kind": "incomplete",
+      "sessions": []
+    }
   },
   {
     "kind": "message",

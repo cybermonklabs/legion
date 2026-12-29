@@ -62,6 +62,8 @@ func calloutGrant(t *testing.T, kind string) natsgrant.Permissions {
 	var grant natsgrant.Permissions
 	var err error
 	switch kind {
+	case natsgrant.KindBrokerWake:
+		grant = natsgrant.BrokerWake()
 	case natsgrant.KindDispatch:
 		grant = natsgrant.FamilyDeny(natsgrant.Dispatch(rigDispatch), natsgrant.FamilyGrantListener)
 	case natsgrant.KindListener:

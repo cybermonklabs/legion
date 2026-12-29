@@ -169,7 +169,7 @@ type LeaderRevisionReads interface {
 }
 
 func (kv KeyValue) GetRevisionFromLeader(ctx context.Context, key string, revision uint64) (nats.KeyValueEntry, error) {
-	if err := kv.RefusesRead(key); err != nil {
+	if err := refusedKey(key, kv.leaderReadCheck(key)); err != nil {
 		return nil, err
 	}
 	if reads, ok := kv.legacy.(LeaderRevisionReads); ok {
@@ -198,7 +198,7 @@ type LeaderReads interface {
 }
 
 func (kv KeyValue) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
-	if err := kv.RefusesRead(key); err != nil {
+	if err := refusedKey(key, kv.leaderReadCheck(key)); err != nil {
 		return nil, err
 	}
 	if reads, ok := kv.legacy.(LeaderReads); ok {
