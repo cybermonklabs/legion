@@ -60,7 +60,6 @@ type localActor struct {
 	proc                *process
 	processBootTemplate *ateapi.ObjectRef
 	activation          string
-	lease               actorLease
 }
 
 type worker struct {
@@ -81,6 +80,7 @@ type Server struct {
 	cfg         Config
 	gates       *preview.Gates
 	actors      map[actorID]*localActor
+	actorLeases map[actorID]*actorLease
 	workers     map[string]*worker
 	nodes       map[string]nodeState
 	orphans     map[*process]*localActor
@@ -134,6 +134,7 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{cfg: cfg, gates: gates, actors: make(map[actorID]*localActor), workers: make(map[string]*worker, len(workers)), faults: make(map[string]fault), closed: make(chan struct{}), budgetTimer: time.After}
+	s.actorLeases = make(map[actorID]*actorLease)
 	s.nodes = make(map[string]nodeState, len(workers))
 	s.orphans = make(map[*process]*localActor)
 	for name, labels := range workers {
@@ -183,7 +184,7 @@ func (s *Server) Paths(ref *ateapi.ObjectRef) (Paths, error) {
 	defer s.mu.Unlock()
 	a, err := s.find(refID(ref))
 	if err != nil {
-		return Paths{}, err
+		return Paths{}, grpcError(actorReadError(refID(ref), err))
 	}
 	return a.paths, nil
 }
@@ -212,9 +213,16 @@ func bump(m *ateapi.ResourceMetadata) {
 func (s *Server) find(id actorID) (*localActor, error) {
 	a := s.actors[id]
 	if a == nil {
-		return nil, grpcError(apierror.NotFound("Actor %s not found", resources.ActorRef{Atespace: id.space, Name: id.name}))
+		return nil, store.ErrNotFound
 	}
 	return a, nil
+}
+
+func actorReadError(id actorID, err error) error {
+	if errors.Is(err, store.ErrNotFound) {
+		return apierror.NotFound("Actor %s not found", resources.ActorRef{Atespace: id.space, Name: id.name}).WithCause(err)
+	}
+	return err
 }
 
 func (s *Server) template(ref *ateapi.ObjectRef) (Template, error) {
@@ -243,11 +251,11 @@ func (s *Server) CreateActor(ctx context.Context, r *ateapi.CreateActorRequest) 
 		if _, err := s.template(in.GetActorTemplate()); err != nil {
 			return nil, err
 		}
-		if in.GetSourceTag() != nil {
-			return nil, status.Error(codes.Unimplemented, "source tags are not supported by the local fake")
-		}
 		if s.actors[id] != nil {
 			return nil, grpcError(apierror.AlreadyExists("Actor %s already exists", id.name))
+		}
+		if in.GetSourceTag() != nil {
+			return nil, status.Error(codes.Unimplemented, "source tags are not supported by the local fake")
 		}
 		a := proto.CloneOf(in)
 		a.Metadata = newMetadata(id.space, id.name)
@@ -273,9 +281,10 @@ func (s *Server) GetActor(ctx context.Context, r *ateapi.GetActorRequest) (*atea
 		return nil, err
 	}
 	return call(ctx, s, "GetActor", nil, func() (*ateapi.Actor, error) {
-		a, err := s.find(refID(r.GetActor()))
+		id := refID(r.GetActor())
+		a, err := s.find(id)
 		if err != nil {
-			return nil, err
+			return nil, actorReadError(id, err)
 		}
 		return proto.CloneOf(a.record), nil
 	})
@@ -317,25 +326,20 @@ func (s *Server) UpdateActor(ctx context.Context, r *ateapi.UpdateActorRequest) 
 	}
 	ref := resources.ActorRefFromActor(in)
 	precondition := store.PreconditionFrom(in)
-	var leased *localActor
-	var lease uint64
-	defer func() { s.releaseLease(leased, lease) }()
+	id := metaID(in.GetMetadata())
+	var lease *actorLease
+	defer func() { s.releaseActorLease(id, lease) }()
 	return call(ctx, s, "UpdateActor", func() error {
-		if a := s.actors[metaID(in.GetMetadata())]; a != nil {
-			var err error
-			if lease, err = a.lease.acquire(ctx); err != nil {
-				return err
-			}
-			leased = a
-		}
-		return nil
+		var err error
+		lease, err = s.acquireActorLease(ctx, id)
+		return err
 	}, func() (*ateapi.Actor, error) {
 		if err := precondition.ValidateRequired(); err != nil {
 			return nil, actorWriteError(ref, precondition.UID, err)
 		}
-		a := s.actors[metaID(in.GetMetadata())]
-		if a == nil {
-			return nil, actorWriteError(ref, precondition.UID, store.ErrNotFound)
+		a, err := s.find(id)
+		if err != nil {
+			return nil, actorWriteError(ref, precondition.UID, err)
 		}
 		if err := precondition.Check(a.record.Metadata); err != nil {
 			return nil, actorWriteError(ref, precondition.UID, err)

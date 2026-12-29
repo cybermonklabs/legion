@@ -2,11 +2,14 @@ package atefake
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/atefake/internal/fork/apierror"
 	"github.com/sjawhar/legion/atefake/internal/fork/apivalidation"
+	"github.com/sjawhar/legion/atefake/internal/fork/store"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -242,17 +245,23 @@ func (s *Server) DeleteWorker(ctx context.Context, r *ateapi.DeleteWorkerRequest
 		if err != nil {
 			return nil, err
 		}
-		if err := toPreconditions(r.GetOptions()).Check(w.record.Metadata); err != nil {
-			return nil, status.Error(codes.Aborted, "worker UID/version changed")
+		precondition := toPreconditions(r.GetOptions())
+		switch err := precondition.Check(w.record.Metadata); {
+		case errors.Is(err, store.ErrUIDConflict):
+			return nil, apierror.Aborted("Worker %s does not have uid %s", w.record.Metadata.Name, precondition.UID).WithCause(err)
+		case errors.Is(err, store.ErrVersionConflict):
+			return nil, apierror.Aborted("concurrent update conflict, please retry").WithCause(err)
+		case err != nil:
+			return nil, err
 		}
 		markDraining(w)
 		terminate := s.nodes[w.record.NodeName].answering()
 		busy := 0
-		for _, a := range s.actors {
+		for id, a := range s.actors {
 			if !a.assignedTo(w) {
 				continue
 			}
-			if a.lease.held() {
+			if s.actorLeases[id].held() {
 				busy++
 				continue
 			}

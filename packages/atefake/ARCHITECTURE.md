@@ -51,11 +51,13 @@ The fake matches the pinned fork in three areas:
    The fixture keeps no limits of its own on request fields.
 
 2. Store outcomes.
-   Each write meets the checks of the fork's store in the fork's order:
-   an update needs its UID and version guards before the fake looks up its target,
-   `CreateActor` resolves the actor template before it looks for a duplicate name,
-   a missing actor template or egress policy parent is a failed precondition,
-   and `UpdateActor` guards on the actor's lifecycle lease, not its state, and refuses an actor that is being deleted.
+   The fixture follows the fork's store checks for the resources it models.
+   An actor update takes the name's lease, then checks its UID and version guards before looking up its target.
+   `CreateActor` resolves the actor template before it looks for a duplicate name.
+   For a tagged request with a valid template, an existing name returns `AlreadyExists` and a new name returns `Unimplemented`.
+   The fork resolves and validates the tag before attempting to insert the actor.
+   A missing actor template or egress policy parent is a failed precondition.
+   `UpdateActor` refuses an actor that is being deleted.
    The handlers turn these outcomes into codes and messages with the fork's own error mappers,
    copied and compared in the same way from `cmd/ateapi/internal/controlapi` and `cmd/ateapi/internal/store`,
    and an `apierror` from any layer reaches the caller with its own code and message, as the fork's server interceptor returns it.
