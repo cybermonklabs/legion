@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/natscred"
@@ -32,6 +33,8 @@ const (
 	rowOverdue = 8 * time.Second
 
 	hubPart = "hub"
+
+	kindUnknown = "kind_unknown"
 
 	endsPoolSize = 3
 
@@ -49,7 +52,8 @@ func newCutMetrics(registry *metrics.Registry) *cutMetrics {
 		overdue: registry.NewCounter("broker_nats_cut_overdue_total",
 			"Ended rights whose connections at the hub were not known to be gone 8 seconds after a look first found the end, each counted once by each auth "+
 				"process, by reason: server_silent (a server of BROKER_NATS_SERVER_NAMES gave no whole list of its connections in time), "+
-				"server_unnamed (a server answered that the setting does not name) and connection_stays (a connection was still listed)."),
+				"server_unnamed (a server answered that the setting does not name), connection_stays (a connection was still listed) and "+
+				"kind_unknown (a newer release wrote the end, and this one does not know what it ends)."),
 		late: registry.NewCounter("broker_nats_cut_looks_late_total",
 			"Looks for the connections of ended rights that began more than 4 seconds after any auth process was last done with one, by part: hub (the ends are read, and the hub's servers are asked)."),
 		unlabelled: registry.NewCounter("broker_nats_cut_unlabelled_total",
@@ -58,6 +62,7 @@ func newCutMetrics(registry *metrics.Registry) *cutMetrics {
 	for _, reason := range []closer.State{closer.ServerSilent, closer.ServerUnnamed, closer.ConnectionStays} {
 		m.overdue.Declare([2]string{"reason", string(reason)})
 	}
+	m.overdue.Declare([2]string{"reason", kindUnknown})
 	part := [2]string{"part", hubPart}
 	m.late.Declare(part)
 	m.unlabelled.Declare()
@@ -78,6 +83,7 @@ type cutLooks struct {
 	clock        clock.Clock
 	metrics      *cutMetrics
 	overdue      map[int64]bool
+	unknown      map[int64]bool
 	unheld       string
 	listsFailing bool
 }
@@ -97,6 +103,7 @@ func (l *cutLooks) look(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	open = l.withoutUnknown(open)
 	looks, listsErr := l.lists.OpenLooks(ctx)
 	if len(open)+len(looks) > 0 {
 		report, err := l.askAbout(ctx, open, l.inquiries(looks))
@@ -109,6 +116,29 @@ func (l *cutLooks) look(ctx context.Context) error {
 	}
 	l.logLists(listsErr)
 	return l.ends.Looked(ctx, hubPart)
+}
+
+func (l *cutLooks) withoutUnknown(open []ends.Row) []ends.Row {
+	var known, late []ends.Row
+	counted := map[int64]bool{}
+	for _, row := range open {
+		switch {
+		case natscallout.IsLabelKind(row.Kind):
+			known = append(known, row)
+		case l.unknown[row.Number]:
+			counted[row.Number] = true
+		case row.Age >= rowOverdue:
+			counted[row.Number] = true
+			late = append(late, row)
+			l.metrics.overdue.Inc([2]string{"reason", kindUnknown})
+		}
+	}
+	l.unknown = counted
+	if len(late) > 0 {
+		slog.Warn("broker: a newer release ended rights of a kind that this one does not know, so their NATS connections are not cut until that release runs again",
+			"ends", len(late), "first", late[0].Number, "kind", late[0].Kind)
+	}
+	return known
 }
 
 func (l *cutLooks) inquiries(looks []sessionlist.Look) []closer.Inquiry {

@@ -60,15 +60,20 @@ func newLooksRig(t *testing.T) *looksRig {
 
 func (r *looksRig) write(t *testing.T, record string, found time.Duration, state closer.State) int64 {
 	t.Helper()
+	return r.writeKind(t, "path", record, found, state)
+}
+
+func (r *looksRig) writeKind(t *testing.T, kind, record string, found time.Duration, state closer.State) int64 {
+	t.Helper()
 	var number int64
 	if err := logindb.InTx(t.Context(), r.ends.Pool, pgx.TxOptions{}, func(tx pgx.Tx) (bool, error) {
 		var err error
-		number, err = r.ends.Write(t.Context(), tx, "path", record, "a test")
+		number, err = r.ends.Write(t.Context(), tx, kind, record, "a test")
 		return true, err
 	}); err != nil {
 		t.Fatal(err)
 	}
-	r.states["label-of-path-"+record] = state
+	r.states["label-of-"+kind+"-"+record] = state
 	r.exec(t, `update nats_cuts set found_at = clock_timestamp() - $2::interval where number = $1`, number, found)
 	return number
 }
@@ -105,7 +110,8 @@ func (r *looksRig) requireSeries(t *testing.T, when string, want map[string]stri
 func cutSeries(more map[string]string) map[string]string {
 	series := map[string]string{
 		`overdue_total{reason="server_silent"}`: "0", `overdue_total{reason="server_unnamed"}`: "0", `overdue_total{reason="connection_stays"}`: "0",
-		`looks_late_total{part="hub"}`: "0", "unlabelled_total": "0",
+		`overdue_total{reason="kind_unknown"}`: "0",
+		`looks_late_total{part="hub"}`:         "0", "unlabelled_total": "0",
 	}
 	maps.Copy(series, more)
 	return series
@@ -276,6 +282,28 @@ func TestARowThatIsStillOpenEightSecondsAfterItsFindCountsOnceByItsReason(t *tes
 	r.looks(t, 1)
 	want[`overdue_total{reason="server_silent"}`] = "3"
 	r.requireSeries(t, "after another row", want)
+}
+
+func TestAnEndOfAKindThatNoConnectionCarriesStaysOpen(t *testing.T) {
+	t.Parallel()
+	r := newLooksRig(t)
+	unknown := r.writeKind(t, "of-a-newer-release", "one", 9*time.Second, closer.Finished)
+	want := cutSeries(map[string]string{`overdue_total{reason="kind_unknown"}`: "1"})
+	r.looks(t, 2)
+	if len(r.asked) != 0 {
+		t.Errorf("the hub was asked about %v, which it cannot know", r.asked)
+	}
+	r.requireSeries(t, "after two looks at an end of an unknown kind", want)
+	known := r.write(t, "gone", 9*time.Second, closer.Finished)
+	r.looks(t, 1)
+	if len(r.asked) != 1 || len(r.asked[0]) != 1 || r.asked[0][0].Number != known {
+		t.Errorf("the hub was asked about %v, want the row %d alone", r.asked, known)
+	}
+	open, err := r.ends.Open(t.Context())
+	if err != nil || len(open) != 1 || open[0].Number != unknown {
+		t.Errorf("the open ends are %+v (%v), want the row %d alone", open, err, unknown)
+	}
+	r.requireSeries(t, "after a look at both", want)
 }
 
 func TestLoginExpiryCannotFinishACutWithASilentServer(t *testing.T) {
