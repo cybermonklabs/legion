@@ -1489,7 +1489,7 @@ func (e *StoreNotMadeError) Repair() Repair { return MissingStoreRepair(e.Stream
 // removal too: a store with a row has the topology Job alone as its maker.
 func (e *StoreNotMadeError) Error() string {
 	repair := e.Repair()
-	message := fmt.Sprintf("%s is missing, and %v: %v", e.Stream, ErrStreamNotMade, repair)
+	message := fmt.Sprintf("%s is missing, and %v", e.Stream, ErrStreamNotMade)
 	if repair == RepairSessionListener && e.ProcessMakesIt {
 		message += ", or remove " + StreamsOperatorMadeEnvVar + " from this process"
 	}
