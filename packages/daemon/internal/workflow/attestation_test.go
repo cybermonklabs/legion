@@ -556,7 +556,7 @@ func TestAnInputsHeadIsNotToldToTheWorkerOfARoleThatLeftThePlace(t *testing.T) {
 		record.RunEntry{Entry: 1, Task: "implement"}, stepClock, false)
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(t.Context(), `update step_starts set role = 'reviewer', claim = $2, run = 'ended', entry = 3, entry_task = 'review'
-			where issue = $1 and task = 'm' and place = 2`, f.issue.Key, string(agentClaim(t, f.issue.Key, "review-m"))); err != nil {
+			where issue = $1 and task = 'm' and (attempt).place = 2`, f.issue.Key, string(agentClaim(t, f.issue.Key, "review-m"))); err != nil {
 			return err
 		}
 		return f.engine.store.SetStepWait(t.Context(), tx, f.issue.Key, 1, "m", record.StepWaitAgent, &stepClock)
