@@ -46,12 +46,12 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("retention gap after real JetStr
       retention: "limits" as never,
       storage: "memory" as never,
     });
-  }, NATS_START_HOOK_MS);
+  });
 
   afterAll(async () => {
     await nc?.drain().catch(() => undefined);
     await server.stop(natsHookDeadline(NATS_STOP_HOOK_MS));
-  }, NATS_STOP_HOOK_MS);
+  });
 
   test("purge sets first_seq above resume — gap told, restart retells until gapDisplayed", async () => {
     const js = jetstream(nc);
