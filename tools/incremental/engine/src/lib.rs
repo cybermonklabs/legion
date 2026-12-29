@@ -38,6 +38,7 @@ use std::fmt;
 pub struct Error {
     what: String,
     early: Option<Box<Early>>,
+    starts_over: bool,
 }
 
 /// Why a run ended whose results may come from what a unit of the same run made anew after it was read.
@@ -66,13 +67,24 @@ pub type Result<T> = std::result::Result<T, Error>;
 impl Error {
     /// An error that says this.
     pub fn new(what: impl Into<String>) -> Self {
-        Self { what: what.into(), early: None }
+        Self { what: what.into(), early: None, starts_over: false }
     }
 
     /// The error of a run that read something too early. Another run repairs that.
     pub fn read_too_early(early: Early) -> Self {
         let what = format!("{early}. Run again: this run may have used the old one");
-        Self { what, early: Some(Box::new(early)) }
+        Self { what, early: Some(Box::new(early)), starts_over: false }
+    }
+
+    /// The error of a run that began on a guess that does not hold ([`engine::Engine::behind`]). It did nothing that stays,
+    /// and has to begin once more without that guess.
+    pub fn guessed_wrong(what: impl Into<String>) -> Self {
+        Self { starts_over: true, ..Self::new(what) }
+    }
+
+    /// Whether it is one of [`Error::guessed_wrong`].
+    pub fn starts_over(&self) -> bool {
+        self.starts_over
     }
 
     /// What was read too early, where it is one of [`Error::read_too_early`].
