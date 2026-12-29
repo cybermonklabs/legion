@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math/rand/v2"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -48,6 +50,7 @@ var (
 func (c *cluster) send(t testing.TB, l *launch, s *started, events []event) []sent {
 	t.Helper()
 	var all []sent
+	defer func() { t.Logf("STRESS sent process=%s answered=%s", l.process.name, time.Now().UTC().Format(stamp)) }()
 	for _, event := range events {
 		steps, err := event.send(c, t, l, s)
 		done := sent{Event: event.name, Steps: steps}
@@ -86,7 +89,7 @@ func (l *launch) front(s *started) *started {
 	return s
 }
 
-func (c *cluster) reconnect(t testing.TB, l *launch, s *started) ([]string, error) {
+func (c *cluster) reconnectOnce(t testing.TB, l *launch, s *started) ([]string, error) {
 	t.Helper()
 	seen := len(s.Output.String())
 	dropped := c.kick(t, l.process.user())
@@ -102,6 +105,107 @@ func (c *cluster) reconnect(t testing.TB, l *launch, s *started) ([]string, erro
 		return steps, fmt.Errorf("the output logged no reconnect of %q within %s", missing, eventSettle)
 	}
 	return append(steps, "each connection logged its reconnect"), nil
+}
+
+func sweepLines(output, message string) []string {
+	var lines []string
+	for line := range strings.Lines(output) {
+		if got, ok := attribute(strings.TrimSpace(line), "msg"); ok && got == message {
+			lines = append(lines, strings.TrimSpace(line))
+		}
+	}
+	return lines
+}
+
+func lastSweep(s *started) string {
+	lines := sweepLines(s.Output.String(), "webhook redelivery sweep")
+	if len(lines) == 0 {
+		return "-"
+	}
+	at, _ := attribute(lines[len(lines)-1], "time")
+	return at
+}
+
+const stamp = time.RFC3339Nano
+
+func (c *cluster) reconnect(t testing.TB, l *launch, s *started) ([]string, error) {
+	t.Helper()
+	p := l.process
+	mode := os.Getenv("STRESS")
+	if mode == "phase" {
+		sweep, kicked := lastSweep(s), time.Now()
+		steps, err := c.reconnectOnce(t, l, s)
+		t.Logf("STRESS phase process=%s sweep=%s kicked=%s logged=%s err=%v", p.name, sweep, kicked.UTC().Format(stamp), time.Now().UTC().Format(stamp), err)
+		return steps, err
+	}
+	rounds, budget := 500, 10*time.Minute
+	if p.name == dispatchWorker {
+		budget = 25 * time.Minute
+	}
+	began := time.Now()
+	for round := 1; round <= rounds && time.Since(began) < budget; round++ {
+		aimed := false
+		switch {
+		case p.name != dispatchWorker:
+		case mode == "aim":
+			before := lastSweep(s)
+			for wait := time.Now(); lastSweep(s) == before && time.Since(wait) < 10*time.Second; {
+				time.Sleep(5 * time.Millisecond)
+			}
+			aimed = true
+			time.Sleep(1750*time.Millisecond + rand.N(300*time.Millisecond))
+		default:
+			time.Sleep(rand.N(2 * time.Second))
+		}
+		sweep, kicked := lastSweep(s), time.Now()
+		_, err := c.reconnectOnce(t, l, s)
+		logged := time.Now()
+		failed := ""
+		for _, e := range p.events[1:] {
+			if _, eventErr := e.send(c, t, l, s); eventErr != nil {
+				failed += e.name + ": " + eventErr.Error() + "; "
+			}
+		}
+		answered := time.Now()
+		status, answer := s.call(t, http.MethodGet, p.ready.path, "", nil, p.ready.timeout)
+		read := time.Since(answered)
+		recovered := time.Duration(0)
+		if status < 200 || status > 299 {
+			for again := 0; (again < 200) && (status < 200 || status > 299); again++ {
+				time.Sleep(20 * time.Millisecond)
+				status, _ = s.call(t, http.MethodGet, p.ready.path, "", nil, p.ready.timeout)
+			}
+			recovered = time.Since(answered)
+			t.Logf("STRESS unready process=%s round=%d after_reconnect_line=%s read_took=%s recovered_after=%s answer=%s", p.name, round, answered.Sub(logged), read, recovered, answer)
+		}
+		t.Logf("STRESS round process=%s n=%d aimed=%t sweep=%s kicked=%s logged=%s answered=%s ready=%t err=%v events=%q", p.name, round, aimed, sweep,
+			kicked.UTC().Format(stamp), logged.UTC().Format(stamp), answered.UTC().Format(stamp), recovered == 0, err, failed)
+	}
+	time.Sleep(6 * time.Second)
+	for _, line := range sweepLines(s.Output.String(), "webhook redelivery sweep failed") {
+		t.Logf("STRESS sweep-failed %s", line)
+	}
+	t.Logf("STRESS sweeps process=%s done=%d", p.name, len(sweepLines(s.Output.String(), "webhook redelivery sweep")))
+	return []string{"stress"}, nil
+}
+
+func (c *cluster) phases(t testing.TB, p process) {
+	t.Helper()
+	c.fillFull(t, p)
+	got := c.judge(t, p, run{hub: hubFull, grant: grantOf(t, p), starts: 1, window: 7 * time.Second})
+	t.Logf("STRESS phase-run process=%s problems=%d", p.name, len(got.Problems))
+}
+
+func TestStressPhases(t *testing.T) {
+	name := os.Getenv("STRESS_PROCESS")
+	if name == "" {
+		t.Skip("STRESS_PROCESS names no process")
+	}
+	onAHubOfItsOwn(t, "phases", 16, func(t testing.TB, accounts []*cluster) {
+		for _, c := range accounts {
+			c.phases(t, processNamed(t, name))
+		}
+	})
 }
 
 func unreconnected(dropped []string, output string) []string {
