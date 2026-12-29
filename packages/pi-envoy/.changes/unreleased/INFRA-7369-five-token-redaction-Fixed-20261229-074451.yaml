@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Error messages from a `dispatch` read redact the first token even when the same read has
+  presented five different tokens.
+time: 2026-12-29T07:44:51Z
+custom:
+  Issue: INFRA-7369

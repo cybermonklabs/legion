@@ -82,7 +82,7 @@ export function redirectOrigin(
   return shown === "" ? undefined : shown;
 }
 
-const SENT_TOKENS_KEPT = 4;
+const SENT_TOKENS_KEPT = 5;
 
 export class SentTokens {
   readonly #tokens: string[] = [];

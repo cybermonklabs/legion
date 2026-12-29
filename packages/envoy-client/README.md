@@ -1422,7 +1422,7 @@ A silent first request goes on beside the repeat. The first whole answer counts 
 request, but a 408, 429 or 5xx ends nothing while the other request still runs: a busy Dispatch may
 refuse the repeat of a read it is about to answer. One repeat is all a read gets, however often it is sent, and the client's deadline
 bounds every send. A server that no connection reaches gets no repeat,
-and a read that ends within those 10 s, as a hook's does, starts no timer for them.
+and a read whose deadline is 10 s away or less, as a hook's is, starts no timer for them.
 No Dispatch request follows a redirect
 (`redirect: "manual"`): Dispatch's API
 answers none, and followed, a 301, 302 or 303 turns a write's `POST` into a `GET` whose 2xx would
