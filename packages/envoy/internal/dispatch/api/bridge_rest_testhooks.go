@@ -48,6 +48,8 @@ type DefinitionAnswerReadForTest = definitionAnswerRead
 
 const DefinitionClaimWaitForTest = definitionClaimWait
 
+var DeleteUnlistedRecipientsForTest = deleteUnlistedRecipients
+
 type DrainedBodyFieldsForTest struct {
 	Ended bool
 }

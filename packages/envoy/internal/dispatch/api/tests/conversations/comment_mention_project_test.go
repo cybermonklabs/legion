@@ -135,7 +135,7 @@ func TestACommentsMentionFrameNamesItsOwnersProject(t *testing.T) {
 	owed := map[string]string{}
 	for name, row := range rows {
 		owed[name] = apitest.DecodeMentionedComment(t, apitest.KeyedRequest(t, handler, http.MethodPost, row.path, body, "alice", "owed-"+row.project)).ID
-		asAnOlderBuildsAttempts(t, database, owed[name], 2*time.Minute)
+		apitest.AsAnOlderBuildsAttempts(t, database, owed[name], 2*time.Minute)
 	}
 
 	for name, row := range rows {
