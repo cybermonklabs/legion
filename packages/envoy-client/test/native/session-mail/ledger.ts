@@ -5,7 +5,7 @@ import type {
   SessionMailPageGap,
   SessionPlace,
 } from "@legion/contracts/envoy-native";
-import { noteGap } from "./gaps";
+import { asOne, type Loss, noteGap, noteLostList } from "./gaps";
 import type { Clock, Entry, Presence, ServiceState, SessionRecord, StoredList } from "./types";
 
 export const RETAIN_MS = 72 * 60 * 60 * 1_000;
@@ -20,11 +20,6 @@ export function maySee(copy: SessionMailCopy, scope: CanonicalScope): boolean {
   );
 }
 
-interface GapSpec {
-  readonly since?: number;
-  readonly open_start?: true;
-}
-
 interface Recovery {
   readonly record: SessionRecord;
   readonly chosen?: StoredList;
@@ -32,7 +27,7 @@ interface Recovery {
   readonly identityLoss: boolean;
   readonly listLoss: boolean;
   readonly both: boolean;
-  readonly lossGap?: GapSpec;
+  readonly losses: readonly Loss[];
   readonly untold: readonly Entry[];
 }
 
@@ -132,22 +127,28 @@ export class Ledger {
 
   note(
     session: string,
-    options: {
-      readonly last_lost?: bigint;
-      readonly since?: number;
-      readonly kind?: string;
-      readonly open_start?: true;
-    } = {}
+    { kind = "lost", ...loss }: Partial<Loss> & { readonly kind?: string } = {}
   ): SessionMailPageGap {
-    const open = options.open_start === true;
-    return noteGap(this.record(session), {
-      kind: options.kind ?? "lost",
-      session,
-      mailbox_id: this.state.mailboxes.id,
-      since: options.since ?? (open ? this.clock.now() - RETAIN_MS : this.clock.now()),
-      ...(options.last_lost === undefined ? {} : { last_lost: options.last_lost }),
-      ...(open ? { open_start: true as const } : {}),
-    });
+    return noteGap(this.record(session), this.#named(session, loss, kind));
+  }
+
+  /** @internal What one call finds at once for one mailbox is one gap. */
+  noteFound(session: string, [first, ...others]: readonly Loss[]): void {
+    if (first !== undefined) this.note(session, asOne(first, ...others));
+  }
+
+  noteLostList(session: string, found: readonly Loss[] = []): void {
+    const loss = asOne(this.#unknown(), ...found);
+    noteLostList(this.record(session), this.#named(session, loss));
+  }
+
+  #named(session: string, loss: Partial<Loss>, kind = "lost"): SessionMailPageGap {
+    const known = loss.open_start === true ? this.#unknown() : { since: this.clock.now() };
+    return { kind, session, mailbox_id: this.state.mailboxes.id, ...known, ...loss };
+  }
+
+  #unknown(): Loss {
+    return { since: this.clock.now() - RETAIN_MS, open_start: true };
   }
 
   write(
@@ -244,7 +245,11 @@ export class Ledger {
         logged.count < chosen.count ||
         logged.write_id !== chosen.write_id);
     const listLoss = rewrite && !newLog;
-    const lossGap = this.#lossGap(record, newMailbox, newLog, newRecords, listLoss);
+    const losses: Loss[] = [
+      ...(newMailbox ? [this.#recovered(mailboxes.recovery, record.mailbox_id)] : []),
+      ...(newLog ? [this.#recovered(log.recovery, record.log_id)] : []),
+      ...(newRecords || listLoss ? [this.#unknown()] : []),
+    ];
     this.#cut(session, record);
     if (missing) record.stated_records_id = "";
     record.told = record.told.filter((seq) =>
@@ -266,35 +271,33 @@ export class Ledger {
       identityLoss,
       listLoss,
       both: newLog && newRecords,
-      lossGap,
+      losses: [...losses, ...this.#entriesLost(session, untold)],
       untold,
     };
   }
 
-  #lossGap(
-    record: SessionRecord,
-    newMailbox: boolean,
-    newLog: boolean,
-    newRecords: boolean,
-    listLoss: boolean
-  ): GapSpec | undefined {
-    const { log, mailboxes } = this.state;
-    const parts: { readonly since: number; readonly open: boolean }[] = [];
-    const unknown = this.clock.now() - RETAIN_MS;
-    const add = (
-      recovery: { readonly before: string; readonly at: number } | undefined,
-      before: string
-    ) => {
-      const match = recovery !== undefined && recovery.before === before;
-      parts.push({ since: match ? recovery.at : unknown, open: !match });
-    };
-    if (newMailbox) add(mailboxes.recovery, record.mailbox_id);
-    if (newLog) add(log.recovery, record.log_id);
-    if (newRecords || listLoss) parts.push({ since: unknown, open: true });
-    const first = parts[0];
-    if (first === undefined) return undefined;
-    const since = parts.reduce((min, part) => (part.since < min ? part.since : min), first.since);
-    return parts.some((part) => part.open) ? { since, open_start: true } : { since };
+  #recovered(
+    recovery: { readonly before: string; readonly at: number } | undefined,
+    before: string
+  ): Loss {
+    return recovery?.before === before ? { since: recovery.at } : this.#unknown();
+  }
+
+  #entriesLost(session: string, untold: readonly Entry[]): readonly Loss[] {
+    const gaps = untold.flatMap((entry) =>
+      entry.type === "gap" ? [{ since: entry.first_at }] : []
+    );
+    const copies = untold.filter((entry) => entry.type === "copy");
+    const [first] = copies;
+    const last = copies.at(-1);
+    if (first === undefined || last === undefined) return gaps;
+    const all = this.entries(session);
+    const before = all[all.indexOf(first) - 1];
+    const isKnown =
+      before !== undefined && !this.gone(before) && !copies.some((entry) => this.expired(entry));
+    const since = before?.type === "gap" ? before.first_at : before?.storedAt;
+    const loss = isKnown && since !== undefined ? { since } : this.#unknown();
+    return [...gaps, { ...loss, last_lost: last.seq }];
   }
 
   #copyList(session: string, recovery: Recovery): void {
@@ -323,26 +326,24 @@ export class Ledger {
         record.list_floor = floor;
     }
     const recovery = this.#recovery(session);
-    const { record, chosen, rewrite, identityLoss, listLoss, both, lossGap, untold } = recovery;
+    const { record, chosen, rewrite, identityLoss, listLoss, both, losses, untold } = recovery;
     const { log, records, mailboxes, settings } = this.state;
     const named = record.list_floor?.log_id === log.id ? record.list_floor.list_seq : 0n;
     if (log.last < named) return false;
     if (rewrite && chosen?.list.log_id === log.id && log.last < chosen.list.list_seq) return false;
     const inForce = chosen?.list.log_id === log.id ? chosen.list.list_seq : 0n;
     const lostBase = named > inForce && (record.whole_wanted?.above ?? 0n) < named;
-    if ((identityLoss || listLoss || lostBase || untold.length > 0) && !settings.canNoteGaps)
-      return false;
+    if ((losses.length > 0 || lostBase) && !settings.canNoteGaps) return false;
     records.sessions.set(session, record);
-    if (lossGap !== undefined) {
-      this.note(session, lossGap);
-      if (both || chosen === undefined)
-        record.whole_wanted = { log_id: log.id, since: this.clock.now() };
-    }
+    if (listLoss) this.noteLostList(session, losses);
+    else this.noteFound(session, losses);
+    if ((identityLoss || listLoss) && (both || chosen === undefined))
+      record.whole_wanted = { log_id: log.id, since: this.clock.now() };
     if (record.whole_wanted !== undefined && record.whole_wanted.log_id !== log.id)
       record.whole_wanted = { log_id: log.id, since: record.whole_wanted.since };
     if (lostBase) {
       if (record.whole_wanted === undefined || record.whole_wanted.above !== undefined)
-        this.note(session, { open_start: true });
+        this.noteLostList(session);
       record.whole_wanted = {
         log_id: log.id,
         above: named,
@@ -356,37 +357,8 @@ export class Ledger {
     record.records_id = records.id;
     record.writtenAt = this.clock.now();
     this.#copyList(session, recovery);
-    const isCovered = identityLoss && lossGap?.open_start === true;
-    this.#noteUntold(session, record, isCovered, untold);
+    record.told.push(...untold.map(({ seq }) => seq));
     return true;
-  }
-
-  #noteUntold(
-    session: string,
-    record: SessionRecord,
-    isCovered: boolean,
-    untold: readonly Entry[]
-  ): void {
-    if (!isCovered) {
-      const copies = untold.filter((entry) => entry.type === "copy");
-      const first = copies[0];
-      const last = copies.at(-1);
-      if (first !== undefined && last !== undefined) {
-        const all = this.entries(session);
-        const prev = all[all.indexOf(first) - 1];
-        if (
-          !copies.some((entry) => this.expired(entry)) &&
-          prev?.type === "copy" &&
-          !this.gone(prev)
-        )
-          this.note(session, { last_lost: last.seq, since: prev.storedAt });
-        else this.note(session, { last_lost: last.seq, open_start: true });
-      }
-    }
-    for (const entry of untold) {
-      if (entry.type === "gap") this.note(session, { since: entry.first_at });
-      record.told.push(entry.seq);
-    }
   }
 
   place(session: string): SessionPlace {
