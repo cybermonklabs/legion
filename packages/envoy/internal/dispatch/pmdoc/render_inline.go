@@ -163,12 +163,16 @@ func delimiterRunAfter(nodes []*Node, index int, next, following []Mark) bool {
 }
 
 func opensLabel(marks, following []Mark, after *Node) bool {
-	_, _, linked := imageLink(after)
-	if linked || after.Type == "footnote_reference" {
+	if after.Type == "footnote_reference" || after.Type == "image" && linkedImageNode(after) {
 		return len(marks) == 0
 	}
 	shared := sharedMarks(marks, following)
 	return shared == len(marks) && shared < len(following) && following[shared].Type == "link"
+}
+
+func linkedImageNode(node *Node) bool {
+	_, _, linked := imageLink(node)
+	return linked
 }
 
 func imageLink(node *Node) (link, linkTitle string, linked bool) {
