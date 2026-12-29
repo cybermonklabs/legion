@@ -33,6 +33,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { afterTask, OWN_SEND_SIZES, pressDown, rest } from "../../__tests__/inbox-send-fixture";
 import { pickIn } from "../../__tests__/issue-picks";
+import { expectReplaced, refusal } from "../../__tests__/kept-page";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { type FocusMove, layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
@@ -100,7 +101,7 @@ import type {
   MyReplyRow,
   Project,
 } from "../../api/types";
-import { focusableIn, focusLost, pressMadeIn } from "../../components/focus-place";
+import { focusableIn, focusLost, outOfSight, pressMadeIn } from "../../components/focus-place";
 import { credentialPendingQuery } from "../credentials/pending";
 import { IssueHeader } from "../issue/IssueHeader";
 import { stateForIssue } from "../issue/pins";
@@ -12644,7 +12645,11 @@ for (const [host, column] of LIST_WIDTHS) {
       disarm();
     });
 
-    async function owedDismiss(user: UserEvent, scrollY = 0): Promise<OwedPress> {
+    async function owedDismiss(
+      user: UserEvent,
+      scrollY = 0,
+      page: Parameters<typeof renderInbox>[1] = {}
+    ): Promise<OwedPress> {
       if (column) restores.push(widenToReadingPane());
       restores.push(listThreads(12));
       const settle = Promise.withResolvers<{ dismissed: number }>();
@@ -12657,7 +12662,7 @@ for (const [host, column] of LIST_WIDTHS) {
       restores.push(layRowsDown(scrollY));
       const moves = watchMoves();
       restores.push(moves.restore);
-      const { queryClient, unmount } = renderInbox("/?group=none");
+      const { queryClient, unmount } = renderInbox("/?group=none", page);
       restores.push(unmount);
       await waitFor(() => expect(rowIds()).toHaveLength(12));
       if (column) {
@@ -12771,6 +12776,49 @@ for (const [host, column] of LIST_WIDTHS) {
       expect(parkedOn?.options).toEqual({ preventScroll: true });
       expect(held.scrolled()).toEqual([]);
       expect(window.scrollY).toBe(4 * LAID_ROW_PX);
+    });
+
+    test("Owed: a read Dispatch refuses while the focus is parked on the mark of the row marked last hands it to the error's Retry", async () => {
+      const user = userEvent.setup();
+      const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+      const held = await owedDismiss(user, 0, { client, main: true });
+      expect(focusPlace()).toBe(`the mark of ${held.last}`);
+      spyOn(api, "getInbox").mockRejectedValue(refusal());
+      await act(async () => {
+        await client.refetchQueries({ queryKey: ["inbox"] });
+      });
+      await screen.findByText("Could not load your inbox.");
+      await afterFrameAndTasks();
+      expectReplaced("Could not load your inbox.");
+    });
+
+    test("Owed: once the reader has scrolled the parked mark out of sight, its row's going hands the focus to the list's own stop before the landing, and the row they scrolled to stays at its place", async () => {
+      const user = userEvent.setup();
+      const held = await owedDismiss(user);
+      const stop = screen.getByTestId("inbox-list");
+      const mark = markOf(held.last);
+      expect(focusPlace()).toBe(`the mark of ${held.last}`);
+      act(() => {
+        mark.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
+        window.scrollBy(0, 4 * LAID_ROW_PX);
+      });
+      await act(afterTask);
+      await afterFrameAndTasks();
+      expect(focusPlace()).toBe(`the mark of ${held.last}`);
+      expect(outOfSight(mark)).toBe(true);
+      expect(shortRow(held.next).getBoundingClientRect().top).toBe(0);
+      const from = held.focused.length;
+      await held.letGo();
+      await landsOn(held.next);
+      const moves = held.focused.slice(from).map(({ options, target }) => {
+        const to = target === stop ? "the stop" : focusedInboxRowOf(target);
+        return `${to} ${JSON.stringify(options)}`;
+      });
+      expect(moves).toEqual([
+        'the stop {"preventScroll":true}',
+        `${held.next} {"preventScroll":true}`,
+      ]);
+      expect(shortRow(held.next).getBoundingClientRect().top).toBe(0);
     });
 
     test("Landed: once the two rows have gone, the focus lands once on the row after them, with no scroll", async () => {

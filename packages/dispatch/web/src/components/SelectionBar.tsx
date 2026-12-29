@@ -43,6 +43,7 @@ import {
   visibleMarkPoint,
   type WritePress,
   yieldMarkPressTo,
+  yieldPressTo,
 } from "./focus-place";
 import { PanelTrigger } from "./PanelTrigger";
 import { ROW_SELECTOR } from "./row-marker";
@@ -329,18 +330,22 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
       landNow(live, place.kind === "place" ? place.last : null, to);
     });
   }, [landNow, settle]);
+  const parkedLandingOwed = useCallback(
+    () => (owed.current !== null || pending.current !== null) && !focusedOutOfSight(),
+    []
+  );
   const parkOrLand = useCallback(
     (live: MarkedList, last: string | null, to?: LandingTarget) => {
       if (anyLeaving(live)) {
         if (focusOnDocument()) {
-          park(live, last, to);
+          park(live, last, parkedLandingOwed, to);
           owedFocus.current = document.activeElement;
         }
         return;
       }
       landAfterFootPass();
     },
-    [landAfterFootPass]
+    [landAfterFootPass, parkedLandingOwed]
   );
   const landingOwed = useCallback(() => {
     if (owed.current !== null) return true;
@@ -561,7 +566,12 @@ function afterAnswer(
   return () => end(false);
 }
 
-function park(list: MarkedList, last: string | null, to?: LandingTarget): void {
+function park(
+  list: MarkedList,
+  last: string | null,
+  landingOwed: () => boolean,
+  to?: LandingTarget
+): void {
   const mark = last === null || (to !== undefined && to() === null) ? null : list.control(last);
   const bar = list.bar();
   const foot = barAtFoot(bar);
@@ -570,6 +580,7 @@ function park(list: MarkedList, last: string | null, to?: LandingTarget): void {
     focusListStop(list.list());
     return;
   }
+  yieldPressTo(landingOwed);
   focusNoScroll(mark);
 }
 

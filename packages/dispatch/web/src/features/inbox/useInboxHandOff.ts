@@ -25,6 +25,7 @@ import {
   pressMadeIn,
   pressOfWrite,
   pressOnRowMark,
+  pressYields,
   stopFollowing,
   useFocusLossOwner,
   useFocusPlace,
@@ -263,7 +264,7 @@ export function useInboxHandOff({
       stopFollowing(press);
       return true;
     }
-    if (pressOnRowMark()) return false;
+    if (pressOnRowMark() || pressYields()) return false;
     const press = pressOfWrite();
     if (press === null || !(causedByReader(place.element) || pressMadeIn(place.container))) {
       return false;

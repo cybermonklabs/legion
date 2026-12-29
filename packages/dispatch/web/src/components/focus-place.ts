@@ -2051,6 +2051,14 @@ export function yieldMarkPressTo(landingOwed: () => boolean): void {
   if (armed !== null && pressOnRowMark()) armed.yieldsTo = landingOwed;
 }
 
+export function yieldPressTo(landingOwed: () => boolean): void {
+  if (armed !== null) armed.yieldsTo ??= landingOwed;
+}
+
+export function pressYields(): boolean {
+  return armed?.yieldsTo?.() === true;
+}
+
 interface Spot {
   readonly next: Node | null;
   readonly node: Node;
