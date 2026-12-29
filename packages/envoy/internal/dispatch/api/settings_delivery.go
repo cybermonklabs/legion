@@ -1,11 +1,14 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -122,7 +125,12 @@ func (s *server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 		*workflow.path = path
 	}
 
-	settings, err := delivery.PutSettings(ctx, s.deps.Store.Pool, delivery.DeliverySettings{
+	mutation := goingMutation(ctx)
+	if mutation != nil && mutation.item != "delivery" {
+		s.writeHandlerError(w, r, errGoingMutation)
+		return
+	}
+	settings, err := delivery.PutSettingsKept(ctx, s.deps.Store.Pool, delivery.DeliverySettings{
 		DeployRepo:              repoOwner + "/" + repoName,
 		DeployWorkflowPath:      input.DeployWorkflowPath,
 		ProductionJobNames:      productionJobNames,
@@ -133,7 +141,9 @@ func (s *server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 		StagingE2EJobName:       optionalJobName(input.StagingE2EJobName),
 		StagingApplyJobName:     optionalJobName(input.StagingApplyJobName),
 		PRChecksRollupJobName:   optionalJobName(input.PRChecksRollupJobName),
-	}, actor)
+	}, actor, func(ctx context.Context, tx pgx.Tx) error {
+		return mutation.keep(ctx, tx, nil, http.StatusOK)
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

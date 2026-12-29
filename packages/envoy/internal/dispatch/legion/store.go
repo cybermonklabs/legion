@@ -166,6 +166,10 @@ func GetSettings(ctx context.Context, db store.Queryer, project string) (Setting
 	return settings, nil
 }
 
+// Kept is a step a caller takes inside the transaction of a write of a project's Legion setting.
+// before is the address the setting named before the write, "" where the project had none.
+type Kept func(ctx context.Context, tx pgx.Tx, before string) error
+
 // PutSettings sets the daemon a project is read from, and answers the row as it stands. created_by
 // is the actor that first set the project's setting: a later write changes the URL and the time
 // and keeps it.
@@ -176,6 +180,14 @@ func GetSettings(ctx context.Context, db store.Queryer, project string) (Setting
 // (writeSetting), a new setting's included, so two writes of one project take turns and each
 // compares its URL with the one the write before it left.
 func PutSettings(ctx context.Context, pool *store.Pool, project, stateURL string, actor model.Actor) (Settings, error) {
+	return PutSettingsKept(ctx, pool, project, stateURL, actor, nil)
+}
+
+// PutSettingsKept writes the setting as PutSettings does and takes kept inside the write's own
+// transaction, with the URL the setting named before the write, so a caller can record there what
+// the write changed.
+func PutSettingsKept(ctx context.Context, pool *store.Pool, project, stateURL string, actor model.Actor,
+	kept Kept) (Settings, error) {
 	createdBy, err := json.Marshal(actor)
 	if err != nil {
 		return Settings{}, fmt.Errorf("encode the Legion setting's author: %w", err)
@@ -191,6 +203,11 @@ func PutSettings(ctx context.Context, pool *store.Pool, project, stateURL string
 	}
 	if err := settingWritten(ctx, tx, project, before, stateURL); err != nil {
 		return Settings{}, err
+	}
+	if kept != nil {
+		if err := kept(ctx, tx, before); err != nil {
+			return Settings{}, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return Settings{}, fmt.Errorf("commit the Legion setting of %s: %w", project, err)
@@ -242,6 +259,13 @@ func writeSetting(ctx context.Context, tx pgx.Tx, project, stateURL string, crea
 // resets the project's cursor in the same transaction (settingWritten), by the rule resetCursor and
 // cursor.reset hold whole (read-rule-cases row 6.5).
 func DeleteSettings(ctx context.Context, pool *store.Pool, project string) (bool, error) {
+	return DeleteSettingsKept(ctx, pool, project, nil)
+}
+
+// DeleteSettingsKept removes the setting as DeleteSettings does and takes kept inside the delete's
+// own transaction, with the URL the setting named, so a caller can record there what it removed.
+// A project with no setting writes nothing and takes no step.
+func DeleteSettingsKept(ctx context.Context, pool *store.Pool, project string, kept Kept) (bool, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return false, fmt.Errorf("open the transaction of the Legion setting of %s: %w", project, err)
@@ -257,6 +281,11 @@ func DeleteSettings(ctx context.Context, pool *store.Pool, project string) (bool
 	}
 	if err := settingWritten(ctx, tx, project, before, ""); err != nil {
 		return false, err
+	}
+	if kept != nil {
+		if err := kept(ctx, tx, before); err != nil {
+			return false, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, fmt.Errorf("commit the delete of the Legion setting of %s: %w", project, err)

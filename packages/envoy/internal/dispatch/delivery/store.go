@@ -51,7 +51,18 @@ func GetSettings(ctx context.Context, q store.Queryer) (DeliverySettings, error)
 	return settings, nil
 }
 
+// Kept is a step a caller takes inside the transaction of a write of the delivery settings, so
+// it can record there what the write changed.
+type Kept func(ctx context.Context, tx pgx.Tx) error
+
 func PutSettings(ctx context.Context, pool *store.Pool, settings DeliverySettings, actor model.Actor) (DeliverySettings, error) {
+	return PutSettingsKept(ctx, pool, settings, actor, nil)
+}
+
+// PutSettingsKept writes the settings as PutSettings does, in a transaction of its own, and takes
+// kept inside it before it commits.
+func PutSettingsKept(ctx context.Context, pool *store.Pool, settings DeliverySettings, actor model.Actor,
+	kept Kept) (DeliverySettings, error) {
 	actorJSON, err := json.Marshal(actor)
 	if err != nil {
 		return DeliverySettings{}, fmt.Errorf("encode delivery settings author: %w", err)
@@ -63,7 +74,12 @@ func PutSettings(ctx context.Context, pool *store.Pool, settings DeliverySetting
 	if excludedRepos == nil {
 		excludedRepos = []string{}
 	}
-	return ScanSettings(pool.QueryRow(ctx, `
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return DeliverySettings{}, fmt.Errorf("open the transaction of the delivery settings: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	written, err := ScanSettings(tx.QueryRow(ctx, `
 		with cleared as (delete from delivery_reconcile_progress)
 		insert into delivery_settings (
 			singleton, deploy_repo, deploy_workflow_path, production_job_names, production_apply_step_name,
@@ -92,6 +108,18 @@ func PutSettings(ctx context.Context, pool *store.Pool, settings DeliverySetting
 		settings.PRChecksWorkflowPath, populationAuthors, excludedRepos,
 		settings.StagingE2EJobName, settings.StagingApplyJobName, settings.PRChecksRollupJobName, actorJSON,
 	))
+	if err != nil {
+		return DeliverySettings{}, err
+	}
+	if kept != nil {
+		if err := kept(ctx, tx); err != nil {
+			return DeliverySettings{}, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return DeliverySettings{}, fmt.Errorf("commit the delivery settings: %w", err)
+	}
+	return written, nil
 }
 
 func RecordEventAt(ctx context.Context, pool *store.Pool) error {

@@ -1,12 +1,15 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -55,7 +58,16 @@ func (s *server) putLegionSetting(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	settings, err := legion.PutSettings(r.Context(), s.deps.Store.Pool, project, stateURL, actor)
+	mutation := goingMutation(r.Context())
+	if mutation != nil && mutation.item != project {
+		s.writeHandlerError(w, r, errGoingMutation)
+		return
+	}
+	settings, err := legion.PutSettingsKept(r.Context(), s.deps.Store.Pool, project, stateURL, actor,
+		func(ctx context.Context, tx pgx.Tx, before string) error {
+			return mutation.keepSetting(ctx, tx, project, "",
+				goingDaemonValues(before), goingDaemonValues(stateURL), http.StatusOK)
+		})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -89,7 +101,16 @@ func (s *server) deleteLegionSetting(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	deleted, err := legion.DeleteSettings(r.Context(), s.deps.Store.Pool, project)
+	mutation := goingMutation(r.Context())
+	if mutation != nil && mutation.item != project {
+		s.writeHandlerError(w, r, errGoingMutation)
+		return
+	}
+	deleted, err := legion.DeleteSettingsKept(r.Context(), s.deps.Store.Pool, project,
+		func(ctx context.Context, tx pgx.Tx, before string) error {
+			return mutation.keepSetting(ctx, tx, project, "",
+				goingDaemonValues(before), goingDaemonValues(""), http.StatusNoContent)
+		})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -149,4 +170,10 @@ func legionStateURL(raw string) (string, string) {
 		return "", "state_url " + refusal
 	}
 	return stateURL, ""
+}
+
+// goingDaemonValues reads the address a project's Legion daemon reads its state from as a
+// setting row names it. An empty address is a project with no daemon.
+func goingDaemonValues(stateURL string) map[string]json.RawMessage {
+	return map[string]json.RawMessage{"legion_daemon": goingValue(stateURL)}
 }
