@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  Dispatch's shared-index keyword search over all five kinds now gathers candidates in one
+  score-ordered pass. Its depth follows the searched projects' estimated share of the table,
+  with a fixed maximum. A kind that remains short after a full pass runs its filtered fallback
+  in the same statement. Search records mark that shared-index read as `wide-fallback` when
+  any fallback ran, including one that found no row; both `wide` and `wide-fallback` use the
+  shared index. Searches for fewer kinds keep their separate scans.
+time: 2026-12-29T13:15:00Z
+custom:
+  Issue: INFRA-7302

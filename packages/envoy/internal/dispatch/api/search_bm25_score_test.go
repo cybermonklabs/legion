@@ -190,6 +190,64 @@ func TestTheWideReadScoresEachKindsFirstCandidatesFromTheirText(t *testing.T) {
 	}
 }
 
+func TestTheWideReadScansEveryKindTogether(t *testing.T) {
+	t.Parallel()
+	w := newConditionWorld(t, "WIDEPASS", 3)
+	parameters := conditionSearch("lantern keeper")
+	drainSearchItems(t, t.Context(), w.database)
+	tx, err := w.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	engine, err := readSearchEngine(t.Context(), tx, parameters.text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, read, _, err := parameters.candidateRead(t.Context(), tx, engine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := explainBM25Read(t, t.Context(), w.database, "explain (analyze, format json) ", read, searchBM25Wide, parameters)
+	scans := 0
+	for _, node := range explaintest.Nodes(t, plan) {
+		if node.Index == searchBM25Index && strings.Contains(node.OrderBy, "<@>") && node.Loops > 0 {
+			scans++
+		}
+	}
+	if scans != 1 {
+		t.Errorf("the all-kind wide read ran %d ranked body scans, want one shared pass", scans)
+	}
+}
+
+func TestTheSharedReadIsExactAtItsLimitAndBelowIt(t *testing.T) {
+	t.Parallel()
+	w := newConditionWorld(t, "PASSEND", 3)
+	p := conditionSearch("lantern keeper")
+	drainSearchItems(t, t.Context(), w.database)
+	var matches int
+	if err := w.database.Pool.QueryRow(t.Context(), `select count(*) from search_items where search @@ 'lantern | keeper'::tsquery`).Scan(&matches); err != nil {
+		t.Fatal(err)
+	}
+	if matches < 2 {
+		t.Fatalf("the fixture holds %d matches, want more than one", matches)
+	}
+	want := bm25ReadAnswerOf(t, t.Context(), w.database, bm25ReadOn(p, searchBM25Wide), searchBM25Wide, p)
+	for _, extra := range []int{0, 1} {
+		depths := searchBM25ProductionDepths
+		depths.pass = matches + extra
+		read, _ := searchBM25ReadSQL(searchOneProject, searchSince, 0, 0, searchBM25Wide, depths)
+		got := bm25ReadAnswerOf(t, t.Context(), w.database, read, searchBM25Wide, p)
+		requireBM25ReadEqual(t, fmt.Sprintf("pass %d, index %d", depths.pass, matches), got, want)
+		if got.fallback != (extra == 0) {
+			t.Errorf("pass %d, index %d: fallback=%t, want %t", depths.pass, matches, got.fallback, extra == 0)
+		}
+		if slices.Contains(got.kinds, "ask") {
+			t.Error("the read answered an ask, but the fixture has none")
+		}
+	}
+}
+
 func bm25Padding(words int) string {
 	var pad strings.Builder
 	for i := range words {
