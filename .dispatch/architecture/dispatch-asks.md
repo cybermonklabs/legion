@@ -10,4 +10,5 @@ paths:
   - packages/envoy/internal/dispatch/api/apicode/asks_conditions.go
   - packages/envoy/dispatchwire/asks
   - packages/envoy/dispatchwire/events/asks.go
+  - packages/envoy/internal/dispatch/api/testserver_asks_test.go
 ---
