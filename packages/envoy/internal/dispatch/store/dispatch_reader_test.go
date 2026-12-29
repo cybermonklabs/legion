@@ -42,6 +42,18 @@ const (
 	readerEventHourColumn        = "priority_members.newest_event_hour"
 )
 
+var readerLegionFenceColumns = []string{
+	"issue_role_holder_revisions.issue_key",
+	"issue_role_holder_revisions.revision",
+	"issue_role_holder_revisions.xid",
+	"legion_fences.epoch",
+	"legion_fences.project_key",
+	"legion_fences.raised_at",
+	"legion_fences.raised_by",
+	"server_process_fence_protocols.fence_protocol",
+	"server_process_fence_protocols.instance",
+}
+
 var readerRunReportColumns = []string{
 	"duty_lease_generations.generation",
 	"duty_lease_generations.name",
@@ -145,6 +157,19 @@ func readerSQL(t *testing.T, tx pgx.Tx, sql string) {
 	}
 }
 
+func grantReaderUnread(t *testing.T, tx pgx.Tx, names []string) {
+	t.Helper()
+	unread := unreadColumns(readColumnCensus(t, tx))
+	for _, name := range names {
+		if !slices.Contains(unread, name) {
+			t.Errorf("before its grant the census finds %v unread, want %s among them", unread, name)
+			continue
+		}
+		table, column, _ := strings.Cut(name, ".")
+		readerSQL(t, tx, "grant select ("+column+") on "+table+" to dispatch_reader")
+	}
+}
+
 func readerTx(t *testing.T, st *Store) pgx.Tx {
 	t.Helper()
 	tx, err := st.Pool.Begin(t.Context())
@@ -189,6 +214,7 @@ func TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	tx := readerTx(t, st)
+	grantReaderUnread(t, tx, readerLegionFenceColumns)
 	columns := readColumnCensus(t, tx)
 	want := []string{readerEventHourColumn, readerColumnBeforeTheCutover}
 	if unread := unreadColumns(columns); !slices.Equal(unread, want) {
@@ -249,6 +275,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				"pull_request_heads.commit_trailer_keys",
 				"pull_request_heads.read_inputs_digest",
 			)
+			wantUnread = append(wantUnread, readerLegionFenceColumns...)
 			slices.Sort(wantUnread)
 			if unread := unreadColumns(readColumnCensus(t, tx)); !slices.Equal(unread, wantUnread) {
 				t.Errorf("before the additive grant the census finds %v unread, want %v", unread, wantUnread)

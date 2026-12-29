@@ -231,12 +231,12 @@ func TestAWriteAfterItsTransactionStoredTheRoomsLingeringUpdateForksTheRoom(t *t
 			return fmt.Errorf("snapshot the document: %w", err)
 		}
 		tx, _ := txFromContext(ctx)
-		head, err := transactionHead(ctx, tx, artifactID)
+		stored, err := transactionHistoryHead(ctx, tx, artifactID)
 		if err != nil {
 			return fmt.Errorf("read the transaction's head: %w", err)
 		}
-		if head <= held {
-			return fmt.Errorf("the snapshot stored nothing of the room's held update: the transaction's head is %d, the stored head was %d", head, held)
+		if stored.head <= held {
+			return fmt.Errorf("the snapshot stored nothing of the room's held update: the transaction's head is %d, the stored head was %d", stored.head, held)
 		}
 		if through := cursor.heldThrough(); through != held {
 			return fmt.Errorf("the room's cursor stands at %d inside the transaction, want %d: the snapshot's versions are not committed", through, held)

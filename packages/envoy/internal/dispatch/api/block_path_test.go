@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -262,6 +263,8 @@ func TestAnAnchoredReadNamesADocumentErrorAsTheBlockRouteDoes(t *testing.T) {
 		{"a room failed by an error that wraps a closed issue's refusal", failedRoom(fmt.Errorf("ygo/websocket: inject refused: %w", docs.ErrIssueClosed)), http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name()},
 		{"a room failed by an invalid operation's error", failedRoom(&docs.ErrInvalidOp{Field: "markdown", Reason: "a fragment the document cannot hold"}), http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name()},
 		{"a room failed by a missing block's error", failedRoom(fmt.Errorf("place block: %w", pmdoc.ErrTargetNotFound)), http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name()},
+		{"a room failed by another write's stale-epoch refusal at its COMMIT", failedRoom(&store.BeforeCommitError{Err: &legion.StaleEpochError{Project: "FENCEA", Epoch: 1, Fence: 2}}), http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name()},
+		{"a room failed by another write's isolation refusal at its COMMIT", failedRoom(&store.BeforeCommitError{Err: fmt.Errorf("%w: repeatable read", legion.ErrFenceIsolation)}), http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name()},
 		{"a live tree outside the schema", outsideSchema, http.StatusInternalServerError, apicode.DocSchema.V1Name()},
 		{"an unclassified failure", errors.New("unexpected document failure"), http.StatusInternalServerError, apicode.InternalError.V1Name()},
 	} {
@@ -369,8 +372,13 @@ func (s outsideSchemaStore) document() *crdt.Doc {
 	return doc
 }
 
-func (s outsideSchemaStore) Load(context.Context, string) (persistence.LoadResult, error) {
-	return persistence.LoadResult{Update: crdt.EncodeStateAsUpdateV1(s.document(), nil)}, nil
+func (s outsideSchemaStore) LoadRoom(context.Context, string) (docs.StoredLoad, error) {
+	return docs.StoredLoad{Update: crdt.EncodeStateAsUpdateV1(s.document(), nil)}, nil
+}
+
+func (s outsideSchemaStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	loaded, err := s.LoadRoom(ctx, room)
+	return persistence.LoadResult{Update: loaded.Update, Version: loaded.Version}, err
 }
 
 func (s outsideSchemaStore) LoadDocument(ctx context.Context, room string) (docs.LoadedDocument, error) {
@@ -378,5 +386,6 @@ func (s outsideSchemaStore) LoadDocument(ctx context.Context, room string) (docs
 	if err != nil {
 		return docs.LoadedDocument{}, err
 	}
-	return docs.LoadedDocument{Doc: s.document(), Stamp: loaded.Stamp}, nil
+	loaded.Doc = s.document()
+	return loaded, nil
 }
