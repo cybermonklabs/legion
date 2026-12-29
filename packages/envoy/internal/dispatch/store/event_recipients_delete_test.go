@@ -87,6 +87,7 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 	if deleted, err := DeleteUnlistedRecipients(ctx, store.Pool, before, func() bool { return true }); err != nil || deleted != 0 {
 		t.Fatalf("a pass stopped before its first statement deleted %d rows and answered %v; want none and no error", deleted, err)
 	}
+	requireAMarkOnlyWithAllItsRows(t, store, before, ids, len(events), written)
 	deleted, err := DeleteUnlistedRecipients(ctx, store.Pool, before, func() bool { return false })
 	if err != nil {
 		t.Fatalf("run the deletion pass for the events created before %s: %v", before, err)
@@ -132,6 +133,42 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 		if !want[row] {
 			t.Errorf("the pass kept %s, which no reader lists", row)
 		}
+	}
+}
+
+func requireAMarkOnlyWithAllItsRows(t *testing.T, store *Store, before time.Time, ids map[int64]string, marked int, written []deletionRow) {
+	t.Helper()
+	asked := 0
+	if _, err := DeleteUnlistedRecipients(t.Context(), store.Pool, before, func() bool { asked++; return asked > 1 }); err != nil {
+		t.Fatalf("run a pass that stops between its two statements: %v", err)
+	}
+	wrote := map[string]int{}
+	for _, row := range written {
+		wrote[row.event]++
+	}
+	rows, err := store.Pool.Query(t.Context(), `
+		select w.event_id, (select count(*) from event_recipients r where r.event_id = w.event_id) from event_recipients_written w`)
+	if err != nil {
+		t.Fatalf("read the marks that the stopped pass left: %v", err)
+	}
+	defer rows.Close()
+	kept := 0
+	for rows.Next() {
+		var id int64
+		var held int
+		if err := rows.Scan(&id, &held); err != nil {
+			t.Fatalf("read the marks that the stopped pass left: %v", err)
+		}
+		kept++
+		if held != wrote[ids[id]] {
+			t.Errorf("a pass stopped between its two statements left the mark of %s with %d of its %d rows; a replay of its write would answer too few recipients", ids[id], held, wrote[ids[id]])
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the marks that the stopped pass left: %v", err)
+	}
+	if kept == marked {
+		t.Errorf("a pass stopped between its two statements left all %d marks; want those of the old published events deleted first", marked)
 	}
 }
 
