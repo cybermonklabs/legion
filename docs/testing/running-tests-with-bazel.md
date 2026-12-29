@@ -21,6 +21,11 @@ Separately, the deployment runs `bazel test //...` and publishes `legion/full-su
 Bazel reuses results where every declared input matches.
 
 What a test needs beyond `bazel test --config=ci` is an attribute of its target: `race = "on"`, a Go build tag (`gotags`, or `go_tagged_test`), a `deadline`, and the variables it reads in `env_inherit`, as the top of `.bazelrc` says.
+A target's `gotags` reach a third-party package only if the tag selects files of the standard library, as `netgo` does, or if `_THIRD_PARTY_TAGS` in [`rules_go-control-patch-config.patch`](../../bazel/patches/rules_go-control-patch-config.patch) lists it, as it lists `pgquery_cgo`.
+For every other tag in `gotags`, all targets share one build of each third-party package, compiled as if the tag were not set.
+`race` always reaches third-party packages.
+A package is third-party if its import path starts with none of that patch's `_MAIN_IMPORTPATHS`.
+Gazelle also leaves out a module's files that need a tag such as `pgquery_cgo`, unless a `go_deps.gazelle_override` in `MODULE.bazel` gives that module the directive `gazelle:build_tags <tag>`; no module has one today.
 On Linux, when Go needs an external linker, it uses the pinned Zig toolchain.
 Final Go links do not build the C++ standard library unless a dependency requests it explicitly with `-lc++`.
 This keeps Go's small linker feature probes from compiling an unused C++ runtime in each fresh sandbox.
@@ -98,6 +103,10 @@ Bun enforces any lower native timeout while the case runs; the checker applies t
 These are safety bounds, not speed targets.
 
 The check names the public target, case, measured seconds, cap and its source.
+A target that fails by a cap alone has no `--- FAIL` line: look for `; cap <cap> s` in the last lines of its log.
+Before you call the case the change's or `main`'s, run its whole shard at both commits on the same kind of machine.
+The case can be in another shard at the other commit: "A case can be in another shard at another commit" below says how to find it.
+A case of a `medium` or larger target can be over its cap on `main` while the `ci` and `main-cache` jobs pass, since both run `small` tests alone.
 A missing or incomplete runner report fails instead of appearing as a fast test.
 If a new case exceeds the cap, shorten its work or split independent assertions; do not add an exception.
 Existing exceptions can only tighten.
@@ -136,8 +145,13 @@ bazel test --test_output=all --test_arg=--case=TestEveryGitHubCallerCountsUnderI
 
 The checker lists the built binary without running the cases, verifies the partition, and fails if no shard lists that name.
 Use the reported one-based number: shard 1 is `dispatch_test`; shard N is `dispatch_test_shard_N` for N greater than 1.
+The test's own log counts from 0, so `wrapper.sh: shard 13 of 48` is `_shard_14`.
 A shard lists every case its partition holds, including the cases its wrapper then skips with `-test.skip`, so the checker can name a shard that does not run the case.
 Where a `go_test_part` takes those cases, run them under that part instead: `sandbox_test` and its shards skip the cases that `sandbox_postgres_test` runs.
+
+A case can be in another shard at another commit.
+The shards take the tests by their place in the binary's list, so one test added before a case moves the case to the next shard.
+To compare a slow or failing case at two commits, ask the checker at each commit and compare the two shards that it names.
 
 Remove stale rows when deleting statically enumerated cases.
 Without an explicit run filter, a tag-selected Go census accepts the tag alone or `tag && testhooks`.

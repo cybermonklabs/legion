@@ -4,10 +4,17 @@ package api
 
 import (
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -18,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type routeTour struct {
@@ -229,4 +237,71 @@ func (tour *routeTour) eventsBesideReceipts(t *testing.T) int {
 func (tour *routeTour) walking(table []apiRoute) *routeTour {
 	tour.routes = v2BoundRoutes(table)
 	return tour
+}
+
+const (
+	tourExclusionProject = "TOURROSTER"
+	tourExclusionService = "roster-reader"
+)
+
+const tourSourceMap = "index-tour.js.map"
+
+const tourSession = "session-tour-0123456789"
+
+const tourRecipient = "session-tour-recipient"
+
+func tourDeliveryListener(t *testing.T, upstream string) string {
+	t.Helper()
+	target, err := url.Parse(upstream)
+	if err != nil {
+		t.Fatalf("read the fake listener's URL: %v", err)
+	}
+	forward := httputil.NewSingleHostReverseProxy(target)
+	recipients := `[{"session_id":"` + tourRecipient + `","title":"tour recipient","dir":"/w/tour","machine_id":"m1",` +
+		`"roles":[],"capabilities":["aside","btw","steer"]}]`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
+			writeSessionRecord(t, w, recipients, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+			WriteJSON(w, http.StatusOK, map[string]string{"event_id": "tour-envelope-" + uuid.NewString(), "recipient": tourRecipient})
+		default:
+			forward.ServeHTTP(w, r)
+		}
+	}))
+	testcleanup.Add(t, server.Close)
+	return server.URL
+}
+
+type tourGitHub struct {
+	mu      sync.Mutex
+	answers map[string]http.HandlerFunc
+}
+
+func (g *tourGitHub) answer(method, path string, handler http.HandlerFunc) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.answers[method+" "+path] = handler
+}
+
+func (g *tourGitHub) serve(w http.ResponseWriter, r *http.Request) {
+	g.mu.Lock()
+	handler, ok := g.answers[r.Method+" "+r.URL.Path]
+	g.mu.Unlock()
+	if !ok {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+		return
+	}
+	handler(w, r)
+}
+
+func v2BoundRoutes(table []apiRoute) map[string]apiRoute {
+	routes := map[string]apiRoute{}
+	for _, route := range table {
+		if route.v2Bound() {
+			routes[route.Method+" "+route.Pattern] = route
+		}
+	}
+	return routes
 }
