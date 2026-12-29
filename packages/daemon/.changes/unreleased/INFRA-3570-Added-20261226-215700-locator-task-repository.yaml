@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Daemon API contract entry 20261226215213 (`locator-task-repository`) records
+  `locator.sandbox.taskRepository` on every claim view of `GET /legion/v1/state`, of `GET
+  /legion/v1/issues/{key}/record` and of the operator's claim routes: the repository a task pod
+  was launched for, which the sandbox runtime writes on that pod's locator alone. The key arrived
+  with the task-taking work and no entry had recorded it. A caller below the entry is served every
+  claim view without the key.
+time: 2026-12-26T21:57:00Z
+custom:
+  Issue: INFRA-3570
