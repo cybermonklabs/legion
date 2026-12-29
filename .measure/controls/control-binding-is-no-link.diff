@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261226234600_pull_request_item_claims.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261226234600_pull_request_item_claims.up.sql
+@@ -459,7 +459,7 @@
+             else false
+         end as own_decided,
+         (
+-            exists (select from heads where attribution_source in ('external_link', 'github_issue_link', 'task_binding'))
++            exists (select from heads where attribution_source in ('external_link', 'github_issue_link'))
+             or (not exists (select from heads) and exists (select from deliveries where issue_key is not null))
+             or exists (select from linked)
+         ) as is_linked
