@@ -131,6 +131,18 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		for _, statement := range []string{
+			`set local session_replication_role = replica`,
+			`insert into user_agent_thread_dismissed (login, message_id, dismissed_at)
+				select case n % 50 when 0 then 'alice' else 'person-' || n % 50 end, gen_random_uuid(),
+				       timestamptz '2026-10-01' + n * interval '1 hour'
+				from generate_series(1, 2000) n`,
+			`analyze user_agent_thread_dismissed`,
+		} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				t.Fatalf("seed the dismissal marks: %v", err)
+			}
+		}
 		const replyIndex = "user_threads_dismissed_covering"
 		const agentIndex = "user_agent_thread_dismissed_login_dismissed_at"
 		type read struct {
