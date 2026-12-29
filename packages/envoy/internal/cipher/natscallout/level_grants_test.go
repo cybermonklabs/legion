@@ -66,7 +66,7 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 		}
 	}
 	require.Positive(t, stores, "no layout step declares a store account")
-	for _, kind := range config.NATSServiceKinds() {
+	for _, kind := range hubServiceKinds(t) {
 		phases := []natsgrant.OperatorPhase{""}
 		if kind == config.NATSOperator {
 			phases = operatorPhases

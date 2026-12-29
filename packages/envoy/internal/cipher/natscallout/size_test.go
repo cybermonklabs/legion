@@ -3,6 +3,7 @@
 package natscallout
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"slices"
@@ -16,6 +17,9 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -65,7 +69,17 @@ func newSizeRig(t *testing.T, url string, keys testnats.CalloutKeys, kinds ...co
 	t.Helper()
 	r := &sizeRig{placementRig: newPlacementRig(t, kinds...)}
 	r.session = newSession(t, "01234567-89ab-7cde-8f01-23456789abcd", 15*time.Minute)
+	r.session.answer.Person, r.session.answer.Service = "", "example-fleet"
+	r.session.answer.Records = oauthwire.TokenRecords{Request: "request", Credential: "credential", SignIn: "sign-in", Registration: "registration", Binding: "binding"}
 	r.deps.Introspect = introspector(r.session)
+	r.deps.Paths = pathAnswer(sessionpath.Admission{Path: sessionpath.Legacy, Link: linkOf("ses_a")}, nil, nil)
+	r.deps.Label = readLabel(newLabel(t, labelKey(1)))
+	caller := r.deps.ServiceToken
+	r.deps.ServiceToken = func(ctx context.Context, raw string) (identity.Caller, error) {
+		answer, err := caller(ctx, raw)
+		answer.Pod = "example-pod"
+		return answer, err
+	}
 	r.setPhase(t, natsgrant.OperatorPhaseReleased)
 	for index := range r.services {
 		entry := &r.services[index]
@@ -157,7 +171,7 @@ func (r *sizeRig) sent(t *testing.T, settings Settings, subject answerSubject) i
 
 func sizedSubjects(t *testing.T) []answerSubject {
 	t.Helper()
-	require.ElementsMatch(t, config.NATSServiceKinds(), sizedKinds, "a kind that this test does not measure")
+	require.ElementsMatch(t, hubServiceKinds(t), sizedKinds, "a kind that this test does not measure")
 	var subjects []answerSubject
 	for _, step := range []natslayout.Step{"", "first-hold", "containment"} {
 		subjects = append(subjects, answerSubject{kind: "session", step: step}, answerSubject{kind: "clickhouse", step: step})
@@ -292,6 +306,7 @@ func TestLoginSizeNamesTheClient(t *testing.T) {
 	}{
 		{answerSubject{kind: "session"}, "kind session"},
 		{answerSubject{kind: "session", step: "containment"}, "kind session (layout step containment)"},
+		{answerSubject{kind: "session", path: "native", step: "containment"}, "kind session (path native, layout step containment)"},
 		{answerSubject{kind: "operator", user: "example-user", phase: "held"}, "kind operator (user example-user, hold phase held)"},
 		{answerSubject{kind: "operator", user: "example-user", phase: "held", step: "containment"}, "kind operator (user example-user, hold phase held, layout step containment)"},
 	} {
@@ -340,6 +355,54 @@ func TestLoginSizeStartsWithAShortListAndNoHub(t *testing.T) {
 	service, err := start(t.Context(), r.listing(t, 1), r.deps, Decide)
 	require.NoError(t, err)
 	service.Close()
+}
+
+// TestLoginSizeNeedsNoLabelKey starts the service before the login's database has given it the labels' key.
+func TestLoginSizeNeedsNoLabelKey(t *testing.T) {
+	t.Parallel()
+	r := newSizeRig(t, noHub, testnats.NewCalloutKeys(t), sizedKinds...)
+	settings := r.listing(t, 1)
+	labelled := r.measured(t, settings)
+	r.deps.Label = func() (func(kind, id string) string, ReadResult) { return nil, NoAnswer }
+	require.Equal(t, labelled, r.measured(t, settings))
+	service, err := start(t.Context(), settings, r.deps, Decide)
+	require.NoError(t, err)
+	service.Close()
+	r.deps.Label = nil
+	for subject, bytes := range r.measured(t, settings) {
+		require.Less(t, bytes, labelled[subject], "%s without labels", subject)
+	}
+}
+
+func TestLoginSizeLeavesTheMoveToolOut(t *testing.T) {
+	t.Parallel()
+	r := newSizeRig(t, noHub, testnats.NewCalloutKeys(t), config.NATSSessionMove, config.NATSProbe)
+	settings := r.listing(t, 1)
+	measured := atAnyStep(r.measured(t, settings))
+	require.Contains(t, measured, answerSubject{kind: string(config.NATSProbe)})
+	require.NotContains(t, measured, answerSubject{kind: string(config.NATSSessionMove)})
+	service, err := start(t.Context(), settings, r.deps, Decide)
+	require.NoError(t, err)
+	service.Close()
+}
+
+func TestLoginSizeCountsASessionsNativeGrant(t *testing.T) {
+	t.Parallel()
+	r := newSizeRig(t, noHub, testnats.NewCalloutKeys(t))
+	settings := r.listing(t, 1)
+	native := answerSubject{kind: "session", path: sessionpath.Native}
+	require.NotContains(t, atAnyStep(r.measured(t, settings)), native)
+	r.deps.NativeGrant = fixtureNativeGrant
+	r.deps.Paths = pathAnswer(sessionpath.Admission{Path: sessionpath.Native, Link: linkOf("ses_a")}, nil, nil)
+	longest := 0
+	for _, step := range []natslayout.Step{"", "first-hold", "containment"} {
+		longest = max(longest, r.sent(t, settings, answerSubject{kind: "session", step: step}))
+	}
+	require.Equal(t, longest, atAnyStep(r.measured(t, settings))[native])
+	r.deps.NativeGrant = func(string) (natsgrant.Permissions, error) {
+		return natsgrant.Permissions{Publish: numbered("example.%0100d", 6000), Subscribe: []string{"example.>"}}, nil
+	}
+	require.ErrorContains(t, r.check(settings), "kind session (path native")
 }
 
 func TestLoginSizeCountsOnlyWhatTheDeploymentAdmits(t *testing.T) {

@@ -608,7 +608,7 @@ func TestLoginLevelFollowNamesEachKind(t *testing.T) {
 	files := newLevelFiles(t)
 	hub := withHubTimeout(t, "jetstream {}\n"+files.text(t, 1, false), patientTimeout(t))
 	server, url := testnats.StartConfig(t, hub, []string{"-js"}, false, testnats.AwaitSeed(files.readySeed))
-	r := newPlacementRig(t, config.NATSServiceKinds()...)
+	r := newPlacementRig(t, hubServiceKinds(t)...)
 	r.setPhase(t, natsgrant.OperatorPhaseReleased)
 	settings := serviceSettings(t, url, files.keys)
 	settings.Services = r.services
@@ -617,7 +617,7 @@ func TestLoginLevelFollowNamesEachKind(t *testing.T) {
 	_, err := connectSession(t, url, r.session, nil)
 	require.NoError(t, err)
 	users := map[string]nats.Option{natsgrant.KindClickHouse: nats.UserInfo(natscred.ClickHouseUser, r.clickHouse)}
-	for _, kind := range config.NATSServiceKinds() {
+	for _, kind := range hubServiceKinds(t) {
 		users[string(kind)] = nats.UserInfo(config.NATSService{Kind: kind}.User(), string(kind)+"-token")
 	}
 	for kind, user := range users {

@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/natsconn"
+	"github.com/sjawhar/envoy/natsurl"
 )
 
 type reconnectErrThrottle struct {
@@ -234,6 +235,7 @@ type connectCallbacks struct {
 	asyncErr     func(*nats.Conn, error)
 	state        func(*nats.Conn, bool)
 	eachAddress  bool
+	notConnected func(error)
 }
 
 func options(lines *callbackLines, name string, urls []string, callbacks connectCallbacks, now func() time.Time) nats.Options {
@@ -357,8 +359,13 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 			}
 		}()
 	}
+	pools := [][]string{urls}
+	if callbacks.notConnected != nil && len(urls) > 1 {
+		pools = slices.Collect(slices.Chunk(natsurl.Named(urls), 1))
+	}
+	oneByOne := len(pools) > 1
 	var lastErr error
-	for range tries {
+	for try := range tries * len(pools) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -368,13 +375,17 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 				return nil, err
 			}
 		}
+		if oneByOne {
+			next.Servers = pools[try%len(pools)]
+			next.Secure = next.Secure || slices.ContainsFunc(urls, natsurl.AsksForTLS)
+		}
 		dial := (&net.Dialer{Timeout: next.Timeout}).DialContext
 		if dialer != nil {
 			dial = dialer.DialContext
 		}
 		if callbacks.eachAddress {
 			next.IgnoreDiscoveredServers = true
-			if len(urls) > 1 {
+			if len(next.Servers) > 1 {
 				next.Servers = slices.Concat(urls[1:], urls[:1])
 				dial = skipDials(dial, len(urls)-1)
 			}
@@ -393,10 +404,16 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 		}()
 		select {
 		case connected := <-result:
+			if connected.err == nil && oneByOne {
+				return withServers(connected.conn, natsurl.Named(urls))
+			}
 			if connected.err == nil {
 				return connected.conn, nil
 			}
 			lastErr = connected.err
+			if callbacks.notConnected != nil {
+				callbacks.notConnected(lastErr)
+			}
 		case <-ctx.Done():
 			attempt.sever()
 			go func() {
@@ -407,7 +424,7 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 			}()
 			return nil, ctx.Err()
 		}
-		if wait > 0 {
+		if wait > 0 && (try+1)%len(pools) == 0 {
 			if err := dialClock.Sleep(ctx, wait); err != nil {
 				return nil, err
 			}
@@ -419,4 +436,12 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 		}
 	}
 	return nil, natsconn.ConnectionError(lastErr)
+}
+
+func withServers(nc *nats.Conn, urls []string) (*nats.Conn, error) {
+	if err := nc.SetServerPool(urls); err != nil {
+		nc.Close()
+		return nil, err
+	}
+	return nc, nil
 }

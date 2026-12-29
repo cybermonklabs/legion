@@ -13,6 +13,8 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 )
@@ -23,14 +25,25 @@ const unencodable = math.MaxInt
 
 const measuredSession = "00000000-0000-7000-8000-000000000000"
 
+// A label is as long whatever its record's id is, so any id measures it.
+const measuredID = "measured"
+
+var measuredLogin = oauthwire.Introspection{Service: measuredID, Records: oauthwire.TokenRecords{
+	Request: measuredID, Credential: measuredID, SignIn: measuredID, Registration: measuredID, Binding: measuredID,
+}}
+
 type answerSubject struct {
 	kind, user string
+	path       sessionpath.Path
 	phase      natsgrant.OperatorPhase
 	step       natslayout.Step
 }
 
 func (s answerSubject) String() string {
 	var details []string
+	if s.path != "" {
+		details = append(details, "path "+string(s.path))
+	}
 	if s.user != "" {
 		details = append(details, "user "+s.user, "hold phase "+string(s.phase))
 	}
@@ -65,7 +78,16 @@ func checkAnswerSize(settings Settings, deps Deps, level int, issuer, xkey nkeys
 		largest.subject, size, answerLimit, len(settings.Protected.Projects()), len(settings.Protected.ListenerMachineIDs()))
 }
 
+// answerSizes makes its labels with a key of its own, since the service starts before the login's
+// database has given it the real one. A label is as long whatever the key is.
 func answerSizes(settings Settings, deps Deps, level int, issuer, xkey nkeys.KeyPair, account string) ([]answerSize, error) {
+	if deps.Label != nil {
+		label, err := NewLabel(make([]byte, labelKeyBytes))
+		if err != nil {
+			return nil, err
+		}
+		deps.Label = func() (func(kind, id string) string, ReadResult) { return label, ReadOK }
+	}
 	req, serverXKey, err := throwawayRequest()
 	if err != nil {
 		return nil, err
@@ -120,23 +142,40 @@ func throwawayRequest() (req Request, serverXKey string, err error) {
 
 type admittedClient struct {
 	subject answerSubject
+	labels  []string
 	decide  func(natslayout.Layout) (decision Decision, admitted bool, err error)
 }
 
 func admittedClients(settings Settings, deps Deps, userKey string) []admittedClient {
-	clients := []admittedClient{{answerSubject{kind: credentialSession}, func(layout natslayout.Layout) (Decision, bool, error) {
+	labels := func(records ...record) []string {
+		longest, _ := deps.labelsWhereRead(records...)
+		return longest
+	}
+	session := labels(sessionRecords(measuredLogin, measuredID)...)
+	clients := []admittedClient{{answerSubject{kind: credentialSession}, session, func(layout natslayout.Layout) (Decision, bool, error) {
 		decision, err := sessionDecision(measuredSession, layout)
 		return decision, true, err
 	}}}
+	if deps.NativeGrant != nil {
+		clients = append(clients, admittedClient{answerSubject{kind: credentialSession, path: sessionpath.Native}, session, func(layout natslayout.Layout) (Decision, bool, error) {
+			decision, err := sessionDecision(measuredSession, layout)
+			if err != nil {
+				return Decision{}, false, err
+			}
+			decision.Grant, err = deps.NativeGrant(measuredSession)
+			return decision, true, err
+		}})
+	}
 	if deps.ClickHouseIssuer != "" {
-		clients = append(clients, admittedClient{answerSubject{kind: credentialClickHouse}, func(layout natslayout.Layout) (Decision, bool, error) {
+		clients = append(clients, admittedClient{answerSubject{kind: credentialClickHouse}, labels(clickHouseRecord), func(layout natslayout.Layout) (Decision, bool, error) {
 			return clickHouseDecision(userKey, layout), true, nil
 		}})
 	}
 	for _, entry := range settings.Services {
+		service := labels(serviceRecords(entry.Account.Address, measuredID)...)
 		if entry.Kind != config.NATSOperator {
 			if grant, admitted := longestGrant(deps, entry); admitted {
-				clients = append(clients, admittedClient{answerSubject{kind: string(entry.Kind)}, func(layout natslayout.Layout) (Decision, bool, error) {
+				clients = append(clients, admittedClient{answerSubject{kind: string(entry.Kind)}, service, func(layout natslayout.Layout) (Decision, bool, error) {
 					return serviceDecision(entry, entry.User(), grant, layout), true, nil
 				}})
 			}
@@ -147,7 +186,7 @@ func admittedClients(settings Settings, deps Deps, userKey string) []admittedCli
 		}
 		for _, user := range entry.Users() {
 			for _, phase := range natsgrant.OperatorPhases() {
-				clients = append(clients, admittedClient{answerSubject{kind: string(entry.Kind), user: user, phase: phase}, func(layout natslayout.Layout) (Decision, bool, error) {
+				clients = append(clients, admittedClient{answerSubject{kind: string(entry.Kind), user: user, phase: phase}, service, func(layout natslayout.Layout) (Decision, bool, error) {
 					return operatorDecision(entry, user, layout, phase)
 				}})
 			}
@@ -160,6 +199,9 @@ func admittedClients(settings Settings, deps Deps, userKey string) []admittedCli
 // none. A daemon's projects do not depend on which of its issuers signed its token, and a connection
 // that names one consumer gets a part of the grant.
 func longestGrant(deps Deps, entry config.NATSService) (grant natsgrant.Permissions, admitted bool) {
+	if entry.Kind == config.NATSSessionMove {
+		return natsgrant.Permissions{}, false
+	}
 	issuers := entry.Issuers
 	if len(issuers) == 0 {
 		issuers = []string{""}
@@ -197,7 +239,7 @@ func longestDecisions(clients []admittedClient, account string) ([]clientDecisio
 			if !admitted {
 				continue
 			}
-			decision.Account = cmp.Or(decision.Account, account)
+			decision.Account, decision.Labels = cmp.Or(decision.Account, account), client.labels
 			client.subject.step = layout.Step
 			same := slices.IndexFunc(longest[first:], func(kept clientDecision) bool {
 				kept.decision.Account = decision.Account

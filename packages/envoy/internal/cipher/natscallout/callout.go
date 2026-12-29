@@ -211,7 +211,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		clock: clk,
 		answer: &answerer{issuer: issuer, xkey: xkey, account: account, protected: settings.Protected, level: slices.Max(offered), deps: deps, services: settings.Services, decide: decide,
 			clock: clk, refusalWork: rs.refusalWork, drops: &drops{}, hub: newHubClock(),
-			dropped: &tally{clock: clk}, refusals: &tally{clock: clk}, failures: &tally{clock: clk}},
+			dropped: &tally{clock: clk}, refusals: &tally{clock: clk}, failures: &tally{clock: clk}, sessions: &refusedSessions{clock: clk}},
 		login:        newLoginStatus(clk.Now()),
 		offered:      offered,
 		loginStopped: make(chan struct{}),
@@ -331,6 +331,7 @@ type answerer struct {
 	refusalWork                 func()
 	drops                       *drops
 	dropped, refusals, failures *tally
+	sessions                    *refusedSessions
 	hub                         *hubClock
 }
 
@@ -394,10 +395,12 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 		ClientName: claims.ConnectOptions.Name,
 		ServerTags: claims.Server.Tags,
 	}
+	if claims.IssuedAt > 0 {
+		req.IssuedAt = time.Unix(claims.IssuedAt, 0)
+	}
 	kind := credentialKind(req)
 	var decision Decision
 	var refused *Refusal
-	var anchor time.Time
 	switch {
 	case serverXKey == "":
 		refused = refuse(labelUnsealed, "the authorization request was not sealed to the service's key")
@@ -408,10 +411,9 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 		}
 		return
 	default:
-		anchor = a.deps.now()
 		decision, refused = settle(req)
 	}
-	user, refused := admit(a.account, a.protected, a.level, req, anchor, decision, refused)
+	user, refused := admit(a.account, a.protected, a.level, req, a.deps.now(), decision, refused)
 	if refused != nil && a.refusalWork != nil {
 		a.refusalWork()
 	}
@@ -425,6 +427,9 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 			}
 			return detail
 		})
+		if refused.Session != "" {
+			a.sessions.add(refused.Session, refused.Label)
+		}
 	}
 }
 
@@ -463,11 +468,23 @@ func asRefusal(err error) *Refusal {
 	return refuse(labelServiceFailed, "the service failed").because(err)
 }
 
+const userLife = natsgrant.CalloutUserLife
+
+const unnamedTimeReserve = 2 * time.Minute
+
+func loginEnd(issued, now, expires time.Time) (time.Time, bool) {
+	left := min(userLife, expires.Sub(now))
+	if issued.IsZero() {
+		issued, left = now.Truncate(time.Second), left-unnamedTimeReserve
+	}
+	return issued.Add((left + time.Second - 1).Truncate(time.Second)), left > 0
+}
+
 func issued(protected *natsgrant.ProtectedConsumers, decision Decision) natsgrant.Permissions {
 	return natsgrant.FamilyDeny(protected.Deny(decision.Grant, decision.Owner), decision.Families)
 }
 
-func admit(account string, protected *natsgrant.ProtectedConsumers, level int, req Request, anchor time.Time, decision Decision, refused *Refusal) (*jwt.UserClaims, *Refusal) {
+func admit(account string, protected *natsgrant.ProtectedConsumers, level int, req Request, now time.Time, decision Decision, refused *Refusal) (*jwt.UserClaims, *Refusal) {
 	if refused != nil {
 		return nil, refused
 	}
@@ -478,14 +495,15 @@ func admit(account string, protected *natsgrant.ProtectedConsumers, level int, r
 	if refused := guard(account, decision); refused != nil {
 		return nil, refused
 	}
-	expires := anchor.Add(natsgrant.CalloutUserLife)
-	if decision.Expires.Before(expires) {
-		expires = decision.Expires
+	expires, live := loginEnd(req.IssuedAt, now, decision.Expires)
+	if !live {
+		return nil, refuse(labelTokenNotLive, "the login has no time left")
 	}
 	user := jwt.NewUserClaims(req.UserNkey)
 	user.Audience = account
 	user.Name = decision.Name
 	user.Tags.Add(natslevel.Tag(level))
+	user.Tags.Add(decision.Labels...)
 	user.Expires = expires.Unix()
 	user.Pub.Allow = distinct(decision.Grant.Publish)
 	user.Sub.Allow = distinct(decision.Grant.Subscribe)
