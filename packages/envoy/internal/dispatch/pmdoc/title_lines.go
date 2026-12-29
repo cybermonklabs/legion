@@ -7,10 +7,10 @@ const titleLineFeed = "&#10;"
 // RawTitles is how many link and image titles of doc hold a line feed that markdown, doc's rendering, holds as it
 // is and not as a reference (renderDocument).
 func RawTitles(doc *Node, markdown string) (int, error) {
-	if len(markdown)*len(titleLineFeed) <= MaxDocumentBytes {
+	if len(titlesOverLines(doc)) == 0 {
 		return 0, nil
 	}
-	titles := titlesOverLines(doc)
+	titles := titlesOverLines(asWritten(doc))
 	if len(titles) == 0 {
 		return 0, nil
 	}
@@ -47,7 +47,8 @@ func WithRawTitles(doc *Node, markdown string) (string, error) {
 	return r.b.String(), nil
 }
 
-// titlesOverLines is each title of doc that holds a line feed, one for each link or image.
+// titlesOverLines is each title of doc that holds a line feed, one for each link or image. Front matter is written
+// without marks.
 func titlesOverLines(doc *Node) (titles []string) {
 	add := func(title string) {
 		if strings.Contains(title, "\n") {
@@ -55,6 +56,9 @@ func titlesOverLines(doc *Node) (titles []string) {
 		}
 	}
 	Walk(doc, func(node *Node) bool {
+		if node.Type == "frontmatter" {
+			return true
+		}
 		for index, child := range node.Children {
 			if image, ok := child.Attrs.Core.(ImageAttrs); ok {
 				add(image.Title.Value())

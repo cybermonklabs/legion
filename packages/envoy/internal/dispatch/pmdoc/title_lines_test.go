@@ -115,6 +115,57 @@ func TestRawTitlesAreToldFromTheSameWordsElsewhere(t *testing.T) {
 	}
 }
 
+func TestRawTitlesAsksATitleThatIsWritten(t *testing.T) {
+	t.Parallel()
+	for name, unwritten := range map[string]*Node{
+		"on a lone line feed": {Type: "paragraph", Children: []*Node{{Type: "text", Text: "x"}, titledText("\n", "c\nd"), {Type: "text", Text: "y"}}},
+		"in front matter":     {Type: "frontmatter", Children: []*Node{titledText("---\nk: v\n---", "c\nd")}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			doc := grownTo(t, "```\n \"c&#10;d\"\n```\n\n[x](u \"a&#10;b\")\n\n", MaxDocumentBytes+1)
+			doc.Children = append([]*Node{unwritten}, doc.Children...)
+			EnsureBlockIDs(doc)
+			last := doc.Children[len(doc.Children)-1].Children[0]
+			last.Text = last.Text[:len(last.Text)-len(mustRenderReferenced(t, doc))+MaxDocumentBytes+1]
+			markdown := mustRender(t, doc)
+			if !strings.Contains(markdown, "[x](u \"a\nb\")") || strings.Contains(markdown, "(u \"c") {
+				t.Fatalf("Render() opens %.90q, want the second title alone, with its line feed", markdown)
+			}
+			if held, err := RawTitles(doc, markdown); err != nil || held != 1 {
+				t.Errorf("RawTitles() = %d, %v, want 1", held, err)
+			}
+		})
+	}
+}
+
+func TestARawTextFarBelowTheBoundCountsItsTitle(t *testing.T) {
+	t.Parallel()
+	doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
+		titledText("x", "a\n\nb"), {Type: "text", Text: "*" + strings.Repeat("~", 180_000) + "*"},
+	}}}}
+	markdown := mustRender(t, doc)
+	if referenced := len(mustRenderReferenced(t, doc)); referenced <= MaxDocumentBytes || len(markdown) > MaxDocumentBytes/5 {
+		t.Fatalf("the document is %d bytes with references and stored as %d, want it past the bound and below a fifth of it", referenced, len(markdown))
+	}
+	if held, err := RawTitles(doc, markdown); err != nil || held != 1 {
+		t.Errorf("RawTitles() = %d, %v, want 1", held, err)
+	}
+}
+
+func titledText(text, title string) *Node {
+	return &Node{Type: "text", Text: text, Marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("u"), Title: Some(title)}}}}}
+}
+
+func mustRenderReferenced(t *testing.T, doc *Node) string {
+	t.Helper()
+	r, err := renderTitles(doc, maxSpanCells, true, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.b.String()
+}
+
 func TestAnEditPastTheBoundIsJudgedInTheSpellingItIsStoredIn(t *testing.T) {
 	t.Parallel()
 	for _, title := range []string{"a&#10;b", "a&#10;&#10;b", "a&#10;&#10;<div>&#10;&#10;b"} {
