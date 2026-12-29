@@ -260,12 +260,20 @@ describe.skipIf(!envoyStackEnabled)(
         const frozenAt = proxy.freeze()
         await waitFor(
           () =>
+            proxy.connections[firstRedial]?.closedAt !== undefined &&
             proxy.connections.some(
               (opened) => opened.acceptedAt >= frozenAt && opened.subscribedAt !== undefined,
             ),
           frozenAt + natsRecoveryBoundMs(FREEZE_NATS_TIMING),
-          "the session to subscribe again after the hung redial",
+          "the hung redial's close and the session's next subscription",
         )
+        const resubscribed = proxy.connections.find(
+          (opened) => opened.acceptedAt >= frozenAt && opened.subscribedAt !== undefined,
+        )
+        expect(
+          (resubscribed?.subscribedAt ?? Number.POSITIVE_INFINITY) - frozenAt,
+          "the session subscribed again within the recovery bound",
+        ).toBeLessThan(natsRecoveryBoundMs(FREEZE_NATS_TIMING))
         const hung = proxy.connections[firstRedial]
         expect(
           hung?.closedAt,
