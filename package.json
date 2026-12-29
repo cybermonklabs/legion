@@ -36,7 +36,8 @@
     "packages/test-fixtures",
     "packages/envoy/internal/dispatch/pmdoc/gen",
     "docs/site",
-    "scripts"
+    "scripts",
+    "plugins/host-abi"
   ],
   "catalog": {
     "@milkdown/core": "^7.22.1",

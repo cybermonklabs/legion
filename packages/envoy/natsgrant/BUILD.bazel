@@ -84,13 +84,7 @@ go_test(
         "task_bucket_test.go",
         "webhook_ci_stream_test.go",
     ],
-    data = glob(
-        [
-            "*.go",
-            "testdata/**",
-        ],
-        exclude = ["*_test.go"],
-    ) + [
+    data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/session-grant.json",  # keep
     ],
     embed = [":natsgrant"],
