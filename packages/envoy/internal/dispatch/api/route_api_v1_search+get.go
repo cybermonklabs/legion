@@ -44,10 +44,10 @@ var _ = declareRoute(routeDecl{
 		"timeout returns 503 SEARCH_TIMEOUT. The web app and CLI do not automatically retry that refusal. The " +
 		"web app does not repeat a search just because the answer says meaning_timeout. " +
 		fmt.Sprintf("When all %d meaning slots are held, a search waits up to %s for a slot, then searches by keywords alone. A nonempty fallback answers with degraded: \"embedder_unavailable\"; an empty fallback returns 503 SEARCH_BUSY with Retry-After: %d. ",
-			meaningSearchLimit, secondsDescription(meaningSlotWait), searchBusyRetryAfterSeconds) +
+			DefaultMeaningSlots, secondsDescription(meaningSlotWait), searchBusyRetryAfterSeconds) +
 		"The web app uses that header to wait before retrying; the CLI sends the search once and tells the agent to " +
 		"continue without it. Keyword-only searches take no meaning slot. " +
-		"Related-item checks can use at most " + countWord(meaningSearchLimit-1) + " of the " + countInWords(meaningSearchLimit, "meaning slot") +
+		"Related-item checks can use at most " + countWord(DefaultMeaningSlots-1) + " of the " + countInWords(DefaultMeaningSlots, "meaning slot") +
 		". GET /api/v1/search/results declares number_project, status, " +
 		"author, updated_since, keywords_only, and kind. Send those filters there. This route still reads " +
 		"them and returns 400 with INVALID_NUMBER_PROJECT, INVALID_STATUS, INVALID_AUTHOR, " +
