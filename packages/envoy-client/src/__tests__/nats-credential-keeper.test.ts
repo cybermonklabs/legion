@@ -282,23 +282,28 @@ describe("keepNatsCredential", () => {
 			expect(logged[0]).toContain("landed no new token");
 			expect(logged[0]).toContain("1 renewal failed since");
 
-			// Advance 2 s. Retries at 1 s intervals fire through expiration.
-			// The last retry in this window lands at or after the token's expiry
-			// and throws → catch path with "could not be renewed".
-			jest.advanceTimersByTime(2_000);
+			// Retry after 1 s (retries=1, step=2000, left=2000, delay=1000).
+			// Token still live at t=3000 → sameToken again.
+			jest.advanceTimersByTime(1_000);
+			await turnsUntil("second sameToken", () => logged.length >= 2);
+			expect(renewedAt[1]?.live).toBe(true);
+			expect(logged[1]).toContain("landed no new token");
+			expect(logged[1]).toContain("2 renewals failed since");
+
+			// Retry after 1 s (retries=2, step=4000, left=1000, delay=1000).
+			// Token expired at t=4000 → throw → catch path.
+			jest.advanceTimersByTime(1_000);
 			await turnsUntil("catch failure", () =>
 				logged.some((e) => e.includes("could not be renewed")),
 			);
-			const catchEntry = logged.find((e) => e.includes("could not be renewed"));
-			expect(catchEntry).toContain("broker down");
 			const catchRenewal = renewedAt.find((r) => !r.live);
 			expect(catchRenewal).toBeDefined();
+			const catchEntry = logged.find((e) => e.includes("could not be renewed"));
+			expect(catchEntry).toContain("broker down");
+			expect(catchEntry).toContain("3 renewals failed since");
 
 			// Recovery: retries=3, step=8000, left=0 → delay=8000.
 			succeed = true;
-			const failureCount = logged.filter((e) =>
-				e.includes("failed since"),
-			).length;
 			jest.advanceTimersByTime(8_000);
 			await turnsUntil("recovery", () =>
 				logged.some((e) => e.includes("renewal recovered after")),
@@ -306,9 +311,7 @@ describe("keepNatsCredential", () => {
 			const recovery = logged.find((e) =>
 				e.includes("renewal recovered after"),
 			);
-			expect(recovery).toContain(
-				`renewal recovered after ${failureCount} failure`,
-			);
+			expect(recovery).toContain("renewal recovered after 3 failure");
 
 			// Every recoverable failure was logged, never warned.
 			expect(warnings).toEqual([]);
