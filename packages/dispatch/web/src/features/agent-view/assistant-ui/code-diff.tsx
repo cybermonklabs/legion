@@ -145,7 +145,9 @@ function Hunk({
         data-testid="agent-diff-line"
         key={`${index}-${line.text}`}
       >
-        <span className={`w-10 shrink-0 pr-2 text-right select-none ${textMutedOnCanvas}`}>
+        <span
+          className={`w-10 shrink-0 pr-2 text-right select-none ${line.kind === "context" ? textMutedOnCanvas : ""}`}
+        >
           {number}
         </span>
         <span className="w-4 shrink-0 select-none" aria-hidden="true">
