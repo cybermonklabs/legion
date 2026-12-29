@@ -11,6 +11,7 @@ use serde_json::json;
 use std::cell::Cell;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::sync::{Mutex, PoisonError};
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -18,6 +19,9 @@ use std::time::{Duration, Instant, SystemTime};
 fn later() {
     sleep(Duration::from_millis(60));
 }
+
+/// The files that this process read are one list, and asking empties it: one test at a time.
+static READS: Mutex<()> = Mutex::new(());
 
 const FILES: usize = 40;
 const UNITS: usize = 8;
@@ -378,6 +382,7 @@ fn what_the_load_of_the_host_did_not_find_and_a_unit_then_made_ends_the_run_with
 
 #[test]
 fn a_host_can_ask_which_files_were_read() {
+    let _alone = READS.lock().unwrap_or_else(PoisonError::into_inner);
     let scratch = Scratch::new();
     scratch.write("in", "1");
     let run = |name: &str| done(name, vec![Asked::Alone(file("in"))]);
@@ -417,6 +422,7 @@ fn a_file_where_the_directory_of_a_missing_file_would_be_is_another_answer() {
 /// A copy of a project has the same content under other times, and nobody has to run anything there.
 #[test]
 fn a_look_without_a_run_keeps_the_digests_that_it_worked_out() {
+    let _alone = READS.lock().unwrap_or_else(PoisonError::into_inner);
     let scratch = Scratch::new();
     scratch.write("in", "1");
     let mut plugin =

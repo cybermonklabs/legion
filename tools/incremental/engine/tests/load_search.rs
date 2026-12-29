@@ -1803,6 +1803,24 @@ fn a_unit_that_ran_on_the_output_of_a_keep_on_the_load_runs_again_once_that_keep
     assert_eq!(case.out(2), case.made_from(2, 1), "{errors}");
 }
 
+/// Several outputs that the load reads are made one after the other, so the units are decided again after each, and a pass
+/// can end before it comes to u4, which an earlier one ran. An empty store has nothing to keep, so the run says "ran" of
+/// each unit (seed 71 of the search).
+#[test]
+fn a_unit_that_an_earlier_pass_ran_is_told_so_where_a_pass_between_did_not_come_to_it() {
+    let units: [(&str, &[&str]); 5] = [
+        ("p2", &["e:hidfile", "e:lazy", "via"]),
+        ("p2", &["q:out:u0", "e:out:u0", "q:lazy", "needs:u0", "writes"]),
+        ("p0", &["e:var", "e:out:u1", "q:lazy", "needs:u1"]),
+        ("p1", &["q:hid", "q:hid", "q:lazy", "needs:u0", "free"]),
+        ("p1", &["e:lazy", "needs:u1", "via", "free", "writes"]),
+    ];
+    let case = Case::new("between", &units);
+    let (said, errors) = case.run();
+    assert!(errors.matches("load: the units are decided again").count() >= 1, "there was one pass: {errors}");
+    assert!(said.len() == units.len() && said.values().all(|word| word == "ran"), "{said:?} {errors}");
+}
+
 /// The load reads an output that is another one each time that it is made, as one with a time in it, so what u1 made from
 /// the load is never made from what is there at the end. Each run loads the project three times more, and ends with an error.
 #[test]
