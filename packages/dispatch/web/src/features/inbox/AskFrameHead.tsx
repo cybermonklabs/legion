@@ -1,4 +1,4 @@
-import { KindGlyph } from "@legion/design/ui";
+import { Button, KindGlyph } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useId, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -14,7 +14,7 @@ import {
   MoreIcon,
 } from "../../components/design-controls";
 import { firstFocusableIn } from "../../components/focus-place";
-import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
+import { armHeldClick, heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { PriorityControl } from "../../components/list/priority";
 import { StatusGlyph } from "../../components/list/status";
 import { UrgencyHeadWord } from "../../components/list/urgency";
@@ -280,18 +280,19 @@ function HeadAssign({
   const held = useHeldThroughAnswer(write.pending);
   if (!unassigned && !write.pending && !write.failed) return null;
   return (
-    <span className="relative inline-flex shrink-0">
-      {/* biome-ignore lint/plugin/native-control: the head's ghost control (dsGhostControl: 8 px inset, 28 px tall, 36 px on touch); the design Button draws a 12 px inset and takes no className, so it cannot draw it unchanged */}
-      <button
+    <span className="relative inline-flex shrink-0 items-center xl:any-pointer-coarse:min-h-11">
+      <Button
         aria-label={write.pending ? `Assigning ${issueKey} to you…` : `Assign ${issueKey} to me`}
-        className={dsGhostControl}
         data-inbox-assign=""
-        {...heldPress(held, () => write.submit(viewer))}
+        onClick={(event) => {
+          armHeldClick(event);
+          write.submit(viewer);
+        }}
+        pending={held}
         role={inMenu ? "menuitem" : undefined}
-        type="button"
       >
         {write.pending ? "Assigning…" : "Assign to me"}
-      </button>
+      </Button>
       {!write.failed ? null : (
         <span
           // biome-ignore lint/plugin/literal-style: the head's lasting notes keep main's page-menu layer (pageMenu, z-30); main's dialogs (DeclineControl, ComposeDialog, ShortcutHelp) stand at z-40 and z-50, so --layer-popup (400) would draw this note over them

@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, expect, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { test } from "../../__tests__/unmounting-test";
@@ -134,7 +135,8 @@ test("a pane within its thread's issue names that issue neither in its head nor 
   const within = await drawnPane("CORE-1");
 
   expect(issueLinks(within)).toEqual([]);
-  expect(screen.getByRole("link", { name: "Open page" })).toBeTruthy();
+  await userEvent.setup().click(screen.getByRole("button", { name: "More" }));
+  expect(screen.getByRole("menuitem", { name: "Open page" })).toBeTruthy();
   expect(within.querySelectorAll("[data-inbox-thread-turn]")).toHaveLength(2);
 });
 
