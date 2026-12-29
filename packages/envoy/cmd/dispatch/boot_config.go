@@ -73,7 +73,6 @@ type bootConfig struct {
 	MachineID                     string
 	TestHooksEnabled              bool
 	ExtraLeaseCaller              string
-	TestCutoverHoldDirectory      string
 	BlockIndexTestWake            bool
 	SettleDelay                   time.Duration
 	SettlementResumePeriod        time.Duration
