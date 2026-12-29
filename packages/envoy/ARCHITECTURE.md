@@ -445,6 +445,14 @@ The three share one module, which pins their dependency versions, and one image;
   The operator's rights to make and set each store, and to make, set back and delete the consumers of the two streams that a mirror copies, hang on that tag and never on a hold, since a hub in use would otherwise give them in every hold.
   Only the command that moves the stores writes the tag and takes it out, so no deploy closes a hub in use or opens a closed one.
 
+- `natslayout.CloseHub` and `OpenHub` close the `auth.conf` of that new hub and open it again, and `LinkOldHub` and `UnlinkOldHub` do the same with the old hub's side of the link between the two, over which the new hub's mirrors read the two streams.
+  The command that moves the stores calls them, and the layout's verifier refuses the link in a declaration, so no render holds it.
+  They put in and take out text and touch nothing else, so a file goes back byte for byte, and a file with only a part of an addition is an error and never passes for one state or the other.
+  The link's account on the new hub holds no user and carries only what the two mirrors send and take, and a file that lets a client in past the auth service is not closed.
+  nats-server opens and closes a listener for leaf connections only as it starts, so the new hub takes both changes by a restart and refuses them by a reload, while the old hub, which opens the connection, opens and closes it by a reload.
+  An old server keeps the mapped name of its API until it restarts, and judges a call under it as the call itself.
+  The old hub's file names the environment variable that holds the link's seed, never the seed.
+
 - The [infrastructure component](infra/ARCHITECTURE.md#nats-authorization) owns the hub's authorization assembly and the checks on static users.
 
 ### The infrastructure module

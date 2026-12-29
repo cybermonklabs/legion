@@ -1,0 +1,14 @@
+# nats-hub-link-no-callout: a file without an auth_callout is closed, though its server judges each client itself.
+# package: ./natslayout/
+# must fail: TestAHubThatLetsAClientInHoldsNoLink/no_auth_service
+--- a/packages/envoy/natslayout/hub_link.go
++++ b/packages/envoy/natslayout/hub_link.go
+@@ -305,7 +305,7 @@
+ }
+ 
+ func (h *hubFile) admitsNoClient() error {
+-	if lowerFields(lowerFields(h.root["authorization"])["auth_callout"]) == nil {
++	if lowerFields(lowerFields(h.root["authorization"])["auth_callout"]) == nil && h.root["authorization"] == nil {
+ 		return errors.New("natslayout: this auth.conf's authorization has no auth_callout, so the server judges its clients itself")
+ 	}
+ 	if at := pastTheAuthService("", h.root); at != "" {
