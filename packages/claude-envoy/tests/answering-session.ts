@@ -35,6 +35,7 @@ import {
   useScratchState,
 } from "./channel-session-harness"
 import { inputRows, writeRollout } from "./codex-record-fixture"
+import { NO_TRANSCRIPT } from "./no-transcript"
 
 export const SESSION = "33333333-3333-4333-8333-333333333333"
 export const ANSWER = "The migration guard.\nIt waits for the second replica."
@@ -356,6 +357,7 @@ export function useAnsweringSessions() {
       }
     const claudeRouter = (turns: Turns) =>
       createUserTurnRouter({
+        ...NO_TRANSCRIPT,
         ...turns,
         dispatch,
         effortPicked: () => undefined,
