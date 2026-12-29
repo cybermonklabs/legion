@@ -179,6 +179,15 @@ func TestEachRefusalReachesTheStopRegisterWithItsInstallation(t *testing.T) {
 			t.Fatalf("a held query reached GitHub %d times", n)
 		}
 	})
+	t.Run("GraphQL 403 with limit headers from a client with no shared holds", func(t *testing.T) {
+		client, _ := stopsClient(t, nil, func(w http.ResponseWriter, _ *http.Request, _ int) bool {
+			writePrimaryLimit(w, http.StatusForbidden, "graphql", `{"message":"API rate limit exceeded for installation ID 4242."}`, false)
+			return true
+		})
+		ctx, stops := githubreads.WithStops(t.Context())
+		_, _, _, _ = client.GraphQL(ctx, meterToken, statusContextQuery, map[string]any{})
+		requireRefusal(t, stops, limited)
+	})
 }
 
 // rememberingLimits is the shared ledger that holds each scope for the wait last recorded under
