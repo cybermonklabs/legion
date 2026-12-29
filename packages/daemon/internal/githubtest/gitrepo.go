@@ -747,7 +747,7 @@ func refAnswer(ref, sha string) map[string]any {
 
 func orZero(old string) string {
 	if old == "" {
-		if os.Getenv("LEGION_TESTER_OBJECT_FORMAT") == "sha256" {
+		if os.Getenv("LEGION_TEST_OBJECT_FORMAT") == "sha256" {
 			return strings.Repeat("0", 64)
 		}
 		return strings.Repeat("0", 40)
@@ -765,7 +765,7 @@ var branchPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9
 var commitPattern = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
 func testerFormat(argv []string) []string {
-	format := os.Getenv("LEGION_TESTER_OBJECT_FORMAT")
+	format := os.Getenv("LEGION_TEST_OBJECT_FORMAT")
 	if format == "" {
 		return argv
 	}
