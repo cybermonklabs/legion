@@ -328,6 +328,115 @@ func TestClosedOperatorCreatesAndUpdatesEachDestinationStore(t *testing.T) {
 	notifications.granted(t, "$JS.API.STREAM.UPDATE."+bus.Stream, storeOf(bus.Stream, "memory"))
 }
 
+// makeBarrierStores makes each of streams that takes the hold's barrier, with the subjects of its bucket
+// or its barrier's own, and returns the barrier of each.
+func makeBarrierStores(t *testing.T, observer *nats.Conn, streams []string) map[string]string {
+	t.Helper()
+	js, err := observer.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	barriers := map[string]string{}
+	for _, stream := range streams {
+		barrier := holdBarrierOf(stream)
+		if barrier == "" {
+			continue
+		}
+		subject := barrier
+		if bucket, ok := strings.CutPrefix(stream, "KV_"); ok {
+			subject = "$KV." + bucket + ".>"
+		}
+		_, err := js.AddStream(&nats.StreamConfig{Name: stream, Subjects: []string{subject}, Storage: nats.MemoryStorage, MaxMsgsPerSubject: 1})
+		require.NoError(t, err, stream)
+		barriers[stream] = barrier
+	}
+	return barriers
+}
+
+// putsBarriers puts the barriers of two holds, one after the other, on each store of barriers. The
+// acknowledgement of each put names the store and the sequence at which the observer then reads that
+// hold's id as the key's one message.
+func (o *operatorConn) putsBarriers(t *testing.T, observer *nats.Conn, barriers map[string]string) {
+	t.Helper()
+	js, err := observer.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	for stream, barrier := range barriers {
+		for index, hold := range []string{"hold-1", "hold-2"} {
+			var ack nats.PubAck
+			require.NoError(t, json.Unmarshal(o.granted(t, barrier, []byte(hold)).raw, &ack))
+			require.Equal(t, stream, ack.Stream, barrier)
+			require.EqualValues(t, index+1, ack.Sequence, barrier)
+			stored, err := js.GetLastMsg(stream, barrier)
+			require.NoError(t, err, barrier)
+			require.Equal(t, ack.Sequence, stored.Sequence, barrier)
+			require.Equal(t, hold, string(stored.Data), barrier)
+		}
+		info, err := js.StreamInfo(stream)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, info.State.Msgs, "the messages of %s after two holds", stream)
+	}
+}
+
+// The held operator puts the hold's barrier on each store that takes one, and the store acknowledges
+// it: on a closed hub before the hold and on a hub in use under it, each account's user on the stores of
+// its account, and on the old hub, whose one account holds every store, the user service. The user of
+// another account is refused each by name, and so is the user service of the old hub before the hold
+// and while one is prepared.
+func TestTheHeldOperatorPutsTheHoldBarrierOnItsOwnStoresAlone(t *testing.T) {
+	t.Parallel()
+	accounts := declaredLayout(t, natslayout.StepContainment).StoreAccounts()
+	for _, row := range []struct {
+		name  string
+		phase natsgrant.OperatorPhase
+		tags  []string
+	}{
+		{"closed-hub", natsgrant.OperatorPhaseReleased, []string{containmentTag, closedTag}},
+		{"hub-in-use", natsgrant.OperatorPhaseHeld, []string{containmentTag}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newPlacementRig(t, config.NATSOperator)
+			r.setPhase(t, row.phase)
+			hub := startStoreHub(t, row.tags...)
+			answeredBy(t, r, hub.url, hub.keys)
+			for index, account := range accounts {
+				observer := hub.observer(t, account.Name)
+				barriers := makeBarrierStores(t, observer, account.JetStream.Streams)
+				require.NotEmpty(t, barriers, account.Name)
+				hub.operator(t, account.Name).putsBarriers(t, observer, barriers)
+				other := hub.operator(t, accounts[(index+1)%len(accounts)].Name)
+				for _, barrier := range barriers {
+					other.refused(t, barrier, []byte("hold-1"))
+				}
+			}
+		})
+	}
+	t.Run("old-hub", func(t *testing.T) {
+		t.Parallel()
+		r := newPlacementRig(t, config.NATSOperator)
+		keys := testnats.NewCalloutKeys(t)
+		seed, public := testnats.User(t)
+		url := testnats.StartWithCallout(t, keys, testnats.StaticUser{NKey: public, Publish: []string{">"}, Subscribe: []string{">"}})
+		answeredBy(t, r, url, keys)
+		observer, err := testnats.ConnectSeed(t, url, seed)
+		require.NoError(t, err)
+		t.Cleanup(observer.Close)
+		testnats.AwaitJetStream(t, observer)
+		var streams []string
+		for _, account := range accounts {
+			streams = append(streams, account.JetStream.Streams...)
+		}
+		barriers := makeBarrierStores(t, observer, streams)
+		for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare} {
+			r.setPhase(t, phase)
+			operator := connectWith(t, url, nats.UserInfo(natscred.ServiceUser, operatorToken), natsgrant.OperatorInbox)
+			for _, barrier := range barriers {
+				operator.refused(t, barrier, []byte("hold-1"))
+			}
+		}
+		r.setPhase(t, natsgrant.OperatorPhaseHeld)
+		connectWith(t, url, nats.UserInfo(natscred.ServiceUser, operatorToken), natsgrant.OperatorInbox).putsBarriers(t, observer, barriers)
+	})
+}
+
 // Before the hold, on a closed hub, the operator makes a consumer of each mirrored stream at a
 // position in the middle of the stream, sets it to a later one and deletes it: the one that fills
 // ClickHouse, a listener's and a session's on the notification stream, and ClickHouse's on the CI
