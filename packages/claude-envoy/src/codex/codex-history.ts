@@ -47,6 +47,7 @@ export interface CodexRowSource {
   readonly user?: { readonly read: RolloutRead; readonly id: string }
   readonly context: CodexRowContext
   readonly toolName?: string
+  readonly failed?: true
 }
 
 interface DrawnRow extends CodexRowSource {
@@ -76,6 +77,7 @@ const DRAWS_ROWS: Readonly<Record<CodexTranscriptEvent["kind"], boolean>> = {
   settings: false,
   subagent: false,
   "tool-call": true,
+  "tool-failed": false,
   "tool-result": true,
   "turn-ended": false,
   "turn-started": false,
@@ -289,7 +291,7 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
       const row =
         event === undefined
           ? undefined
-          : codexRow(event, drawn.timestamp, drawn.context, drawn.toolName)
+          : codexRow(event, drawn.timestamp, drawn.context, drawn.toolName, drawn.failed === true)
       if (
         row === undefined ||
         row.message.role !== entry.role ||
