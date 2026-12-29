@@ -163,13 +163,7 @@ func TestAStoredMessageKeepsItsDirectGetHeaders(t *testing.T) {
 	}
 }
 
-// StoredMessageExists reads the one sequence it is given: true for a message the stream holds,
-// false for one a DeleteMsg removed from inside the stream, though the stream holds the message
-// after it, and false for a sequence past the stream's last. The stream's state counts that hole
-// (sessionStreamState.numDeleted), and counted none before the delete, and so does the read the
-// presence observer makes of it (SessionConsumers.StreamPresence). A read the stream does not
-// answer with a message or its absence proves nothing, and is an error: here, with no stream.
-func TestStoredMessageExistsReadsOneSequence(t *testing.T) {
+func TestSequencePresenceReadsExactSequences(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
 	var stored []uint64
@@ -191,25 +185,85 @@ func TestStoredMessageExistsReadsOneSequence(t *testing.T) {
 	}
 	ctx := testwait.Context(t)
 	for _, read := range []struct {
-		what string
-		seq  uint64
-		want bool
+		what      string
+		seq       uint64
+		want      bool
+		wantError bool
 	}{
-		{"the first message", stored[0], true},
-		{"the message deleted from inside the stream", stored[1], false},
-		{"the last message", stored[2], true},
-		{"the sequence past the stream's last", stored[2] + 1, false},
+		{"the first message", stored[0], true, false},
+		{"the message deleted from inside the stream", stored[1], false, false},
+		{"the last message", stored[2], true, false},
+		{"the sequence past the stream's last", stored[2] + 1, false, true},
 	} {
-		if exists, err := owner.StoredMessageExists(ctx, read.seq); err != nil || exists != read.want {
-			t.Errorf("StoredMessageExists of %s, %d = %t, %v; want %t", read.what, read.seq, exists, err, read.want)
+		result := owner.ReadSequencePresence(ctx, SequenceBinding{StreamID: presence.StreamID}, []SequenceTarget{{Sequence: read.seq}})[0]
+		if (result.Err != nil) != read.wantError || (result.Presence == SequencePresent) != read.want {
+			t.Errorf("ReadSequencePresence of %s, %d = %+v; want present=%t, error=%t", read.what, read.seq, result, read.want, read.wantError)
 		}
 	}
-
 	if err := owner.JS().DeleteStream(Stream); err != nil {
 		t.Fatalf("delete the stream: %v", err)
 	}
-	if exists, err := owner.StoredMessageExists(ctx, stored[0]); !errors.Is(err, nats.ErrStreamNotFound) || exists {
-		t.Fatalf("StoredMessageExists without the stream = %t, %v; want false and nats.ErrStreamNotFound", exists, err)
+	result := owner.ReadSequencePresence(ctx, SequenceBinding{StreamID: presence.StreamID}, []SequenceTarget{{Sequence: stored[0]}})[0]
+	if !errors.Is(result.Err, nats.ErrStreamNotFound) || result.Presence != SequenceUnknown {
+		t.Fatalf("ReadSequencePresence without the stream = %+v; want unresolved nats.ErrStreamNotFound", result)
+	}
+}
+
+func TestAReadOfOneSequenceTellsAMessageThatLeftFromAServerThatLags(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	infos := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+Stream)
+	client, err := ConnectOwningStream([]string{infos.URL()}, WithKeepInterval(time.Hour))
+	if err != nil {
+		t.Fatalf("connect through the relay: %v", err)
+	}
+	t.Cleanup(client.Close)
+	const agent, form = "notifications.agent.ses_one_sequence", "notifications.dispatch.agent.INFRA.ses_one_sequence"
+	deleted, stored := publishStored(t, client, agent, "deleted"), publishStored(t, client, form, "held")
+	if err := client.JS().DeleteMsg(Stream, deleted); err != nil {
+		t.Fatalf("delete %d: %v", deleted, err)
+	}
+	ctx := testwait.Context(t)
+
+	held, err := client.StoredCopyAt(ctx, stored)
+	if err != nil || held.Sequence != stored || held.Subject != form || string(held.Data) != "held" || held.Keep.Origin != form {
+		t.Errorf("the read of a held message answered %+v, %v; want the message at %d of %s", held, err, stored, form)
+	}
+	if _, err := client.StoredCopyAt(ctx, deleted); !errors.Is(err, nats.ErrMsgNotFound) {
+		t.Errorf("the read of a deleted message answered %v, want nats.ErrMsgNotFound", err)
+	}
+	if _, err := client.StoredCopyAt(ctx, stored+1); !errors.Is(err, ErrStreamWentBack) || errors.Is(err, nats.ErrMsgNotFound) {
+		t.Errorf("the read of a message past the stream's end answered %v, want ErrStreamWentBack", err)
+	}
+	follower, answers := testnats.Connect(t, url), "test.one-sequence-follower"
+	t.Cleanup(follower.Close)
+	testnats.RespondOn(t, follower, answers, `{"state":{"last_seq":9},"cluster":{"leader":"n1","replicas":[{"name":"n1","current":true}]}}`)
+	infos.Misdirect(0, 1, answers)
+	if _, err := client.StoredCopyAt(ctx, deleted); err == nil || errors.Is(err, nats.ErrMsgNotFound) {
+		t.Errorf("a miss that no leader confirmed answered %v, want an error that says nothing of the message", err)
+	}
+}
+
+func TestStoredMessageExistsReadsOneSequence(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.agent.ses_exists"
+	owner, _ := sessionConsumersOnStream(t)
+	present, deleted := publishStored(t, owner, subject, "present"), publishStored(t, owner, subject, "deleted")
+	publishStored(t, owner, subject, "after the deleted one")
+	if err := owner.JS().DeleteMsg(Stream, deleted); err != nil {
+		t.Fatalf("delete %d: %v", deleted, err)
+	}
+	ctx := testwait.Context(t)
+	for sequence, want := range map[uint64]bool{present: true, deleted: false} {
+		if exists, err := owner.StoredMessageExists(ctx, sequence); err != nil || exists != want {
+			t.Errorf("StoredMessageExists of %d = %t, %v; want %t", sequence, exists, err, want)
+		}
+	}
+	if err := owner.JS().DeleteStream(Stream); err != nil {
+		t.Fatalf("delete the stream: %v", err)
+	}
+	if exists, err := owner.StoredMessageExists(ctx, present); !errors.Is(err, nats.ErrStreamNotFound) || exists {
+		t.Errorf("StoredMessageExists without the stream = %t, %v; want false and nats.ErrStreamNotFound", exists, err)
 	}
 }
 
