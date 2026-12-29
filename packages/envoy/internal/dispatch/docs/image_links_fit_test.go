@@ -187,3 +187,49 @@ func TestAWriteTooLargeWithAndWithoutItsImageLinksIsRefusedAsWithoutThem(t *test
 		t.Fatalf("a document too heavy either way is refused with its link as %v and without as %v", linked, unlinked)
 	}
 }
+
+func TestAnUploadPastTheBoundByALinkedImagesTitleIsStoredWithoutTheLink(t *testing.T) {
+	t.Parallel()
+	const linked = "[![x](i \"a\nb\")](https://u.test)\n\n"
+	filler := strings.Repeat("a", pmdoc.MaxDocumentBytes-len(linked)-1) + "\n"
+	stored, err := SeedRendering(linked + filler)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "![x](i \"a&#10;b\")\n\n" + filler; stored != want {
+		t.Errorf("SeedRendering() is %d bytes opening %.60q, want %d opening %.60q", len(stored), stored, len(want), want)
+	}
+}
+
+func TestAWriteThatFitsOnlyWithoutImageLinksAndTitleReferencesIsStoredSo(t *testing.T) {
+	t.Parallel()
+	const text = "[![x](i \"a&#10;b\")](https://u.test) and [y](https://u.test \"c&#10;d\")\n\n"
+	const unlinked = "![x](i \"a&#10;b\") and [y](https://u.test \"c&#10;d\")\n\n"
+	raw := strings.ReplaceAll(unlinked, "&#10;", "\n")
+	for _, bound := range []struct{ name, head string }{
+		{"the references fit without the link", unlinked},
+		{"nothing fits but the line feeds without the link", raw},
+	} {
+		filler := strings.Repeat("a", pmdoc.MaxDocumentBytes-len(bound.head)-1)
+		want := bound.head + filler + "\n"
+		t.Run(bound.name, func(t *testing.T) {
+			t.Parallel()
+			if stored, err := SeedRendering(text + filler + "\n"); err != nil || stored != want {
+				t.Errorf("an upload is stored as %d bytes opening %.80q (%.300v), want %d opening %.80q", len(stored), stored, err, len(want), want)
+			}
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, text)
+			if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: filler}}, editingSession, nil); err != nil {
+				t.Fatalf("the edit = %.300v, want it taken", err)
+			}
+			if stored := liveMarkdownOf(t, service, artifactID); stored != want {
+				t.Errorf("an edit is stored as %d bytes opening %.80q, want %d opening %.80q", len(stored), stored, len(want), want)
+			}
+		})
+	}
+	past := strings.Repeat("a", pmdoc.MaxDocumentBytes-len(raw)) + "\n"
+	if _, err := SeedRendering(text + past); !errors.Is(err, ErrDocumentTooLarge) {
+		t.Errorf("one byte more = %.300v, want ErrDocumentTooLarge", err)
+	}
+}

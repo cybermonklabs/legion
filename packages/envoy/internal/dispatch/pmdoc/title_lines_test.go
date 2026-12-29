@@ -215,3 +215,21 @@ func TestASpliceThatTakesATitledDocumentOverTheBoundRendersItWhole(t *testing.T)
 		}
 	}
 }
+
+func TestALinkedImagesTitlesAreReferencesPastTheBoundToo(t *testing.T) {
+	t.Parallel()
+	const linked, plain = "[![x](i \"a&#10;&#10;b\")](https://u.test \"c&#10;&#10;d\")", "[y](https://u.test \"e&#10;f\")"
+	doc := grownTo(t, linked+" "+plain+"\n\n", MaxDocumentBytes+1)
+	markdown := mustRender(t, doc)
+	want := linked + " " + strings.ReplaceAll(plain, titleLineFeed, "\n") + "\n\n"
+	if !strings.HasPrefix(markdown, want) {
+		t.Errorf("Render() opens %.110q, want %q", markdown, want)
+	}
+	if titles, err := RawTitles(doc, markdown); err != nil || titles != 1 {
+		t.Errorf("RawTitles() = %d, %v, want the one title of the link that is no image's", titles, err)
+	}
+	unlinked, _ := WithoutImageLinks(doc)
+	if markdown := mustRender(t, unlinked); !strings.HasPrefix(markdown, "![x](i \"a&#10;&#10;b\") "+plain) {
+		t.Errorf("Render() without the image's link opens %.90q, want both titles with references", markdown)
+	}
+}

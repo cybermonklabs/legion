@@ -533,27 +533,26 @@ func TestRenderWritesALinkedImage(t *testing.T) {
 					wanted, _ := linked.JSON()
 					t.Fatalf("ParseForWrite(%q) = %s, %v, want %s", markdown, got, err, wanted)
 				}
-				unlinked := strings.ReplaceAll(title.value, "\r", "&#13;")
-				for _, base := range []struct {
+				for _, other := range []struct {
 					name, inline, want string
 					set                func(*Node)
 				}{
-					{"a text link's title", "[x](https://u.com)", "[x](https://u.com \"" + unlinked + "\")", func(node *Node) {
+					{"a text link's title", "[x](https://u.com)", "[x](https://u.com \"" + title.written + "\")", func(node *Node) {
 						for index, mark := range node.Marks {
 							if mark.Type == "link" {
 								node.Marks[index].Attrs = MarkAttrs{Core: LinkAttrs{Href: Some("https://u.com"), Title: Some(title.value)}}
 							}
 						}
 					}},
-					{"an image's own title", "![x](i.png)", "![x](i.png \"" + unlinked + "\")", func(node *Node) {
+					{"an image's own title", "![x](i.png)", "![x](i.png \"" + title.written + "\")", func(node *Node) {
 						if node.Type == "image" {
 							node.Attrs = attrsWithJSONValue(t, node, "title", title.value)
 						}
 					}},
 				} {
-					want := strings.Replace(block.template, "X", base.want, 1)
-					if markdown, err := Render(in(t, block.template, base.inline, base.set)); err != nil || markdown != want {
-						t.Errorf("%s renders %q, %v, want the base's %q", base.name, markdown, err, want)
+					want := strings.Replace(block.template, "X", other.want, 1)
+					if markdown, err := Render(in(t, block.template, other.inline, other.set)); err != nil || markdown != want {
+						t.Errorf("%s renders %q, %v, want %q", other.name, markdown, err, want)
 					}
 				}
 			})
