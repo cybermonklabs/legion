@@ -50,6 +50,8 @@ type turnRequest struct {
 	name, method, target string
 	body                 any
 	login, key           string
+	request              *http.Request
+	run                  func(context.Context) error
 }
 
 type commitHold struct {
@@ -247,16 +249,30 @@ func (p *turnProcess) start(t *testing.T, call *turnCall) *turnCall {
 	t.Helper()
 	call.response, call.done = httptest.NewRecorder(), make(chan struct{})
 	call.conns = map[uint32]*turnTransaction{}
-	request := newDispatchRequest(t, call.method, call.target, call.body, cmp.Or(call.login, "alice"))
+	request := call.request
+	if request == nil {
+		method, target := cmp.Or(call.method, http.MethodGet), cmp.Or(call.target, "/")
+		request = newDispatchRequest(t, method, target, call.body, cmp.Or(call.login, "alice"))
+	}
 	if call.key != "" {
 		request.Header.Set("Idempotency-Key", call.key)
 	}
-	request = request.WithContext(accesslog.WithObserver(context.WithValue(request.Context(), turnCallKey{}, call), p.requests))
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	request = request.WithContext(accesslog.WithObserver(context.WithValue(ctx, turnCallKey{}, call), p.requests))
 	go func() {
 		defer close(call.done)
-		p.handler.ServeHTTP(call.response, request)
+		if call.run != nil {
+			if err := call.run(request.Context()); err != nil {
+				http.Error(call.response, err.Error(), http.StatusInternalServerError)
+			} else {
+				call.response.WriteHeader(http.StatusOK)
+			}
+		} else {
+			p.handler.ServeHTTP(call.response, request)
+		}
 	}()
 	testcleanup.Add(t, func() {
+		cancel()
 		for _, hold := range p.holds {
 			hold.release()
 		}
@@ -318,7 +334,7 @@ func (p *turnProcess) count(t *testing.T, calls []*turnCall) turnCount {
 			count.Answered++
 		case atLock:
 			count.AtLock++
-		case call.gaveBack:
+		case call.gaveBack && len(call.conns) == 0 && call.acquiring == 0:
 			count.InMemory++
 		case call.acquiring > 0 && exhausted:
 			count.ForConnection++
