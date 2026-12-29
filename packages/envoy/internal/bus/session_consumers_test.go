@@ -3667,18 +3667,18 @@ func TestAPassedOverCountKeepsAnUnsentConnectionLoss(t *testing.T) {
 			filters := SessionConsumerFilters(SessionOwnSubjects(session), []string{agent})
 			call := func() error {
 				if row.fresh {
-					_, err := consumers.freshRestartAtFloor(ctx, session, []string{agent}, false)
+					_, err := consumers.freshRestartAtFloor(ctx, session, []string{agent}, dropNothing)
 					return err
 				}
 				if row.restart {
-					_, err := consumers.restartAtFloor(ctx, session, []string{agent}, false)
+					_, err := consumers.restartAtFloor(ctx, session, []string{agent}, dropNothing)
 					return err
 				}
 				_, err := consumers.update(ctx, session, start.Name, info, filters)
 				return err
 			}
 			if row.restart {
-				if cause := consumers.recreateBeforeKeep(info, filters, false); cause != recreateFilterChanged {
+				if cause := consumers.recreateBeforeKeep(info, filters, dropNothing); cause != recreateFilterChanged {
 					t.Fatalf("the restart makes the consumer again for %q, want %q: its unacknowledged messages and the changed filter require it", cause, recreateFilterChanged)
 				}
 				streamRequests := make(chan *nats.Msg, 1)
