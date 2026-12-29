@@ -1,4 +1,14 @@
 {
+  "v1/agent-no-answer": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/agents/6aa5f170-2fe7-4444-a65a-01da43530be1/interrupts\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"AGENT_NO_ANSWER\",\"error\":\"no session is listening for the stop request\",\"cause\":\"no_responder\"}\n"
+  },
   "v1/agents-envoy-unavailable": {
     "status": 503,
     "content_type": "application/json",
@@ -58,6 +68,16 @@
       ]
     },
     "body": "{\"code\":\"SOURCE_ACCESS\",\"error\":\"the branch does not exist: main on legion/arch\"}\n"
+  },
+  "v1/artifact-deleted": {
+    "status": 410,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/artifacts/f0000100-0000-4000-8000-000000000003\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"ARTIFACT_DELETED\",\"deleted_at\":\"2026-01-01T00:00:00Z\",\"deleted_by\":{\"kind\":\"user\",\"id\":\"alice\"},\"error\":\"artifact edit-fixture-md (edit-fixture.md) was deleted by user alice at 2026-01-01T00:00:00Z; this Dispatch does not restore documents yet\"}\n"
   },
   "v1/authentication": {
     "status": 401,
@@ -162,6 +182,16 @@
     },
     "body": "{\"code\":\"GRANT_SHIFTING\",\"error\":\"a code a newer broker answers\",\"answer_id\":\"answer-fixed-2\"}\n"
   },
+  "v1/claim-contended": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/issues/TEST-2/claim\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"claim\":{\"actor\":{\"kind\":\"session\",\"id\":\"session-three\",\"origin\":{\"session_title\":\"worker session-three\"}},\"at\":\"2026-01-01T00:00:00Z\"},\"code\":\"CLAIM_CONTENDED\",\"error\":\"session session-three (worker session-three) holds the claim on TEST-2 as of this read; it changed twice while this request ran, so nothing was applied — read the issue and try again\"}\n"
+  },
   "v1/claim-envoy-unavailable": {
     "status": 503,
     "content_type": "application/json",
@@ -202,6 +232,16 @@
     },
     "body": "{\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"the deploy token cannot record this repository and program\"}\n"
   },
+  "v1/doc-schema": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/artifacts/{id}?include=text\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"DOC_SCHEMA\",\"delete_count\":0,\"error\":\"document is outside the Proof schema: outside Proof schema: typed block \\\"callout\\\" content \\\"block+\\\" requires one or more blocks. A replacement from markdown discards every part of the document's current content that the markdown leaves out. A person decides whether to replace the document\"}\n"
+  },
   "v1/drain-replaces-refusal": {
     "status": 413,
     "content_type": "application/json",
@@ -222,6 +262,16 @@
     },
     "body": "{\"code\":\"EDIT_LOST_TO_CONCURRENT_CHANGE\",\"error\":\"the text operation 0 wrote was removed by a concurrent change to the document before this write could be versioned, so nothing was written (the document's other participants: user:bob); re-read the document and decide again\",\"lost_ops\":[0],\"participants\":[{\"kind\":\"user\",\"id\":\"bob\"}]}\n"
   },
+  "v1/edit-lost-suggestion": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/artifacts/f0000100-0000-4000-8000-000000000003/edits\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"EDIT_LOST_TO_CONCURRENT_CHANGE\",\"error\":\"the accepted suggestion's text was removed by a concurrent change to the document before this write could be versioned, so nothing was written (the document's other participants: user:bob); re-read the document and decide again\",\"participants\":[{\"kind\":\"user\",\"id\":\"bob\"}],\"suggestion\":\"Changed.\"}\n"
+  },
   "v1/edit-precondition": {
     "status": 409,
     "content_type": "application/json",
@@ -231,6 +281,16 @@
       ]
     },
     "body": "{\"code\":\"PRECONDITION_FAILED\",\"current\":{\"blocks\":[],\"document\":\"sha256:6b8d9ac62eb97a6cf98dc58dcd22862412f1cb9960836327c964f9550e9e234d\"},\"error\":\"document edit precondition failed: document changed\",\"mismatches\":[{\"scope\":\"document\",\"expected\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"current\":\"sha256:6b8d9ac62eb97a6cf98dc58dcd22862412f1cb9960836327c964f9550e9e234d\"}]}\n"
+  },
+  "v1/file-upload-precondition": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/issues/TEST-1/artifacts\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"PRECONDITION_FAILED\",\"current\":{\"blocks\":[],\"document\":\"sha256:a18990231a2bd0b4c7926c8d866816489b791537a501a84ff621f6504d162c42\",\"version\":1},\"error\":\"picture upload precondition failed: \\\"diagram.png\\\" stands at version 1, whose token is not the one this upload names; read the picture with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as the upload's precondition, `{\\\"document\\\":\\\"sha256:…\\\"}`\",\"mismatches\":[{\"scope\":\"document\",\"expected\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"current\":\"sha256:a18990231a2bd0b4c7926c8d866816489b791537a501a84ff621f6504d162c42\"}]}\n"
   },
   "v1/foreign-child-open": {
     "status": 409,
@@ -333,6 +393,16 @@
       ]
     },
     "body": "{\"code\":\"SOURCE_ACCESS\",\"error\":\"the branch does not exist: main on legion/arch\"}\n"
+  },
+  "v1/map-too-large": {
+    "status": 422,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/issues/MAP-1/map\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"MAP_TOO_LARGE\",\"error\":\"issue map walk found 2 issues, above the limit of 1\",\"found\":2,\"limit\":1}\n"
   },
   "v1/message-reply-role-envoy-unavailable": {
     "status": 503,
@@ -497,6 +567,16 @@
     },
     "body": "{\"code\":\"ENVOY_UNSUBSCRIBE_FAILED\",\"error\":\"envoy listener unavailable: POST /v1/interests/unsubscribe returned 503\"}\n"
   },
+  "v1/upload-precondition": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/issues/TEST-1/artifacts\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"PRECONDITION_FAILED\",\"current\":{\"blocks\":[],\"document\":\"sha256:0b8757f19f557f0d5d5d74586baef5f1862b9fb6d6d159f15f580c3aa072af7b\",\"version\":2},\"error\":\"document edit precondition failed: document changed; read the document with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as the upload's precondition, `{\\\"document\\\":\\\"sha256:…\\\"}`\",\"mismatches\":[{\"scope\":\"document\",\"expected\":\"sha256:0391664dbcb51c8a91281b2eb93f3725c63aa85b967b42601302ee2f65da0cea\",\"current\":\"sha256:0b8757f19f557f0d5d5d74586baef5f1862b9fb6d6d159f15f580c3aa072af7b\"}]}\n"
+  },
   "v1/user-state-stale": {
     "status": 409,
     "content_type": "application/json",
@@ -506,6 +586,18 @@
       ]
     },
     "body": "{\"code\":\"STATE_STALE\",\"error\":\"user state was updated by another write\",\"state\":{\"pinned\":false,\"last_read_seq\":0,\"dismissed\":[\"kept\"],\"seq\":1}}\n"
+  },
+  "v2/agent-no-answer": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"AGENT_NO_ANSWER\",\"error\":\"no session is listening for the stop request\",\"cause\":\"no_responder\"}\n"
+  },
+  "v2/artifact-deleted": {
+    "status": 410,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"ARTIFACT_DELETED\",\"deleted_at\":\"2026-01-01T00:00:00Z\",\"deleted_by\":{\"kind\":\"user\",\"id\":\"alice\"},\"error\":\"artifact edit-fixture-md (edit-fixture.md) was deleted by user alice at 2026-01-01T00:00:00Z; this Dispatch does not restore documents yet\"}\n"
   },
   "v2/broker-declared": {
     "status": 403,
@@ -651,6 +743,12 @@
     "headers": {},
     "body": "{\"code\":\"UNAUTHORIZED\",\"error\":\"invalid bearer token\"}\n"
   },
+  "v2/map-too-large": {
+    "status": 422,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"MAP_TOO_LARGE\",\"error\":\"issue map walk found 2 issues, above the limit of 1\",\"found\":2,\"limit\":1}\n"
+  },
   "v2/mark-stale": {
     "status": 409,
     "content_type": "application/json",
@@ -692,6 +790,12 @@
     "content_type": "application/json",
     "headers": {},
     "body": "{\"code\":\"TEST_HOOK_UNAVAILABLE\",\"error\":\"this process's test-hook listener did not take its lock: closed pool\"}"
+  },
+  "v2/upload-precondition": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"PRECONDITION_FAILED\",\"current\":{\"blocks\":[],\"document\":\"sha256:0b8757f19f557f0d5d5d74586baef5f1862b9fb6d6d159f15f580c3aa072af7b\",\"version\":2},\"error\":\"document edit precondition failed: document changed; read the document with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming that token as the upload's precondition, `{\\\"document\\\":\\\"sha256:…\\\"}`\",\"mismatches\":[{\"scope\":\"document\",\"expected\":\"sha256:0391664dbcb51c8a91281b2eb93f3725c63aa85b967b42601302ee2f65da0cea\",\"current\":\"sha256:0b8757f19f557f0d5d5d74586baef5f1862b9fb6d6d159f15f580c3aa072af7b\"}]}\n"
   },
   "ws/deploys-only-token": {
     "status": 403,

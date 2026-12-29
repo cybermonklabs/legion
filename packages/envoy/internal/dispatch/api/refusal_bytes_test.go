@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var updateRefusalGoldens = flag.Bool("updateRefusalGoldens", false, "rewrite testdata/refusal-bytes.json")
@@ -91,34 +93,51 @@ func compareRefusalRows[T any](t *testing.T, got, want map[string]T) {
 }
 
 // TestEachAPIRefusalKeepsItsBytes holds the status, content type, kept headers and body of each
-// refusal kind package api answers, on both versions and from each layer that writes one, to
-// testdata/refusal-bytes.json. Rewrite the file with -updateRefusalGoldens only where an answer is
-// meant to change.
+// refusal it brings about to its row of testdata/refusal-bytes.json: the refusals of each layer
+// that writes one, on both versions, a kept refusal's replay, and each rich body a handler writes
+// that a request to a test server can bring about with stable bytes. A refusal whose bytes change
+// on every run, as an upstream's error text with a random port does, has no row. Rewrite the file
+// with -updateRefusalGoldens only where an answer is meant to change; the test compares or writes
+// it only once every group of rows ran to its end.
 func TestEachAPIRefusalKeepsItsBytes(t *testing.T) {
 	t.Parallel()
+	storetest.SkipWithoutDatabase(t)
 	databases := []struct {
 		name string
 		rows func(*testing.T, apiRefusalRows)
 	}{
 		{"tokens, subscribers and one server", onOneRefusalDatabase(apiBrokerRefusalRows, apiBoxSignInRefusalRows,
 			apiLimitedTokenRefusalRows, apiINFRA979TokenRefusalRows, apiSubscriberRefusalRows, apiOneServerRefusalRows)},
-		{"linked read and claim", onOneRefusalDatabase(apiLinkedReadRefusalRows, apiClaimListenerRefusalRows)},
-		{"architecture, spec form and broadcast", onOneRefusalDatabase(apiArchitectureSourceRefusalRows, apiSpecFormRefusalRows,
-			apiBroadcastRefusalRows)},
-		{"check run, message replies and test hooks", onOneRefusalDatabase(apiCheckRunRefusalRows, apiMessageReplyRefusalRows,
-			apiTestHookRefusalRows)},
-		{"kept role reply", onOneRefusalDatabase(apiKeptRoleReplyRefusalRows)},
+		{"linked read, claim and map", onOneRefusalDatabase(apiLinkedReadRefusalRows, apiClaimListenerRefusalRows,
+			apiIssueMapRefusalRows)},
+		{"architecture, spec form, broadcast and upload", onOneRefusalDatabase(apiArchitectureSourceRefusalRows, apiSpecFormRefusalRows,
+			apiBroadcastRefusalRows, apiUploadPreconditionRefusalRows)},
+		{"check run, message replies, contended claim and test hooks", onOneRefusalDatabase(apiCheckRunRefusalRows,
+			apiMessageReplyRefusalRows, apiContendedClaimRefusalRows, apiTestHookRefusalRows)},
+		{"kept role reply, schema and stop", onOneRefusalDatabase(apiKeptRoleReplyRefusalRows, apiOutsideSchemaRefusalRows,
+			apiAgentStopRefusalRows)},
 	}
 	found := make([]apiRefusalRows, len(databases))
+	ended := make([]bool, len(databases))
 	t.Run("databases", func(t *testing.T) {
 		for index, database := range databases {
 			found[index] = make(apiRefusalRows)
 			t.Run(database.name, func(t *testing.T) {
 				t.Parallel()
 				database.rows(t, found[index])
+				ended[index] = true
 			})
 		}
 	})
+	var unended []string
+	for index, database := range databases {
+		if !ended[index] {
+			unended = append(unended, database.name)
+		}
+	}
+	if len(unended) > 0 {
+		t.Fatalf("the rows of %s did not run to their end, so the golden is neither compared nor written", strings.Join(unended, "; "))
+	}
 	rows := make(apiRefusalRows)
 	for _, group := range found {
 		for name, row := range group {
@@ -340,6 +359,12 @@ func (lostRefusalEdit) ApplyOps(_ context.Context, _ string, _ []model.EditOp, _
 	return docs.EditOutcome{}, &docs.ErrEditLost{Ops: []int{0}, Participants: []model.Actor{{Kind: "user", ID: "bob"}}}
 }
 
+type lostSuggestionEdit struct{ docs.API }
+
+func (lostSuggestionEdit) ApplyOps(_ context.Context, _ string, _ []model.EditOp, _ model.Actor, _ *model.EditPrecondition) (docs.EditOutcome, error) {
+	return docs.EditOutcome{}, &docs.ErrEditLost{Suggestion: "Changed.", Participants: []model.Actor{{Kind: "user", ID: "bob"}}}
+}
+
 func apiDocumentRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler, served *server) {
 	t.Helper()
 	issue := createInteractionIssue(t, handler, "DOCS", "Refusals on document edits", "Body.\n\nShared line.\n\nShared line.\n")
@@ -365,6 +390,19 @@ func apiDocumentRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Hand
 	response := sessionRequest(t, handler, http.MethodPost, path, body)
 	served.deps.Docs = original
 	rows.record(t, "v1/edit-lost", "EDIT_LOST_TO_CONCURRENT_CHANGE", 409, response)
+	served.deps.Docs = lostSuggestionEdit{original}
+	response = sessionRequest(t, handler, http.MethodPost, path, body)
+	served.deps.Docs = original
+	rows.record(t, "v1/edit-lost-suggestion", "EDIT_LOST_TO_CONCURRENT_CHANGE", 409, response)
+
+	seedExec(t, served.deps.Store, "a delete mark at a fixed time",
+		`insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
+		 values ($1, $2, '{"kind":"user","id":"alice"}', 1)`,
+		editID, refusalFixtureTime)
+	for _, version := range []string{"v1", "v2"} {
+		rows.record(t, version+"/artifact-deleted", "ARTIFACT_DELETED", http.StatusGone,
+			dispatchRequest(t, handler, http.MethodGet, "/api/"+version+"/artifacts/"+editID, nil, "alice"))
+	}
 }
 
 func apiSpecFormRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
@@ -592,6 +630,104 @@ func apiClaimListenerRefusalRows(t *testing.T, rows apiRefusalRows, database *st
 	holderUnread.Store(true)
 	rows.record(t, "v1/claim-envoy-unavailable", "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable,
 		bearerRequest(t, claims, http.MethodPost, claim, map[string]any{"actor": claimActorBody("tester", "tester")}))
+}
+
+func apiContendedClaimRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
+	t.Helper()
+	changes := []string{"session-two", "session-three"}
+	live := &liveRegistry{}
+	live.set("session-one", "session-two", "session-three", "session-nine")
+	lookups := make(chan int, 8)
+	held := make([]<-chan struct{}, len(changes))
+	releases := make([]func(), len(changes))
+	for attempt := range changes {
+		held[attempt], releases[attempt] = heldUntilReleased(t)
+	}
+	listener := claimListener(t, live, func(lookup int) {
+		lookups <- lookup
+		if lookup <= len(changes) {
+			<-held[lookup-1]
+		}
+	})
+	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, store: database})
+	key := claimIssueKey(t, handler, "todo")
+	claim := func(id string) *httptest.ResponseRecorder {
+		return bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
+			"actor": claimActorBody(id, "worker "+id),
+		})
+	}
+	requireRefusalSetup(t, claim("session-one"), http.StatusOK)
+	contested := make(chan *httptest.ResponseRecorder, 1)
+	go func() { contested <- claim("session-nine") }()
+	for attempt, next := range changes {
+		awaitLookup(t, lookups, attempt+1)
+		requireRefusalSetup(t, dispatchRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/claim", nil, "alice"), http.StatusOK)
+		requireRefusalSetup(t, claim(next), http.StatusOK)
+		seedExec(t, database, "the new holder's claim at a fixed time", `update issues set claimed_at = $1 where key = $2`, refusalFixtureTime, key)
+		releases[attempt]()
+	}
+	rows.record(t, "v1/claim-contended", "CLAIM_CONTENDED", http.StatusConflict,
+		testwait.Receive(t, "the contested claim's answer once every attempt's lookup was let go", contested))
+}
+
+func apiIssueMapRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
+	t.Helper()
+	tree := newIssueMapFixtureWithOptions(t, testServerOptions{issueMapWalkLimit: 1, store: database})
+	root := tree.create(t, "Root", "", "")
+	tree.create(t, "First child", "Root", "")
+	tree.create(t, "Second child", "Root", "")
+	for _, version := range []string{"v1", "v2"} {
+		rows.record(t, version+"/map-too-large", "MAP_TOO_LARGE", http.StatusUnprocessableEntity,
+			dispatchRequest(t, tree.handler, http.MethodGet, "/api/"+version+"/issues/"+root+"/map", nil, "alice"))
+	}
+}
+
+func apiUploadPreconditionRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
+	t.Helper()
+	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour, store: database})
+	issue := createArtifactIssue(t, handler)
+	artifactID := seedUploadedDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nbefore\n")
+	stale := uploadBase(t, handler, artifactID)
+	requireRefusalSetup(t, postUpload(t, handler, issue.Key, map[string]any{
+		"name": "notes.md", "content": "# Notes\n\nfirst\n", "precondition": stale,
+	}), http.StatusCreated)
+	for _, version := range []string{"v1", "v2"} {
+		rows.record(t, version+"/upload-precondition", "PRECONDITION_FAILED", http.StatusConflict,
+			dispatchRequest(t, handler, http.MethodPost, "/api/"+version+"/issues/"+issue.Key+"/artifacts", map[string]any{
+				"name": "notes.md", "content": "# Notes\n\nsecond\n", "precondition": stale,
+			}, "alice"))
+	}
+
+	path := "/api/v1/issues/" + issue.Key + "/artifacts"
+	requireRefusalSetup(t, multipartRequest(t, handler, path, map[string]string{"name": "diagram.png"},
+		"diagram.png", "image/png", []byte("\x89PNG\r\n\x1a\nfirst"), "alice"), http.StatusCreated)
+	rows.record(t, "v1/file-upload-precondition", "PRECONDITION_FAILED", http.StatusConflict, multipartRequest(t, handler, path,
+		map[string]string{"name": "diagram.png", "precondition": `{"document":"sha256:` + strings.Repeat("0", 64) + `"}`},
+		"diagram.png", "image/png", []byte("\x89PNG\r\n\x1a\nsecond"), "alice"))
+}
+
+func apiOutsideSchemaRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
+	t.Helper()
+	handler, _, _ := newTestServer(t, testServerOptions{testHooks: true, store: database})
+	issue := createInteractionIssue(t, handler, "SCHM", "A document outside the schema", "Spec.\n")
+	document := createIssueDocument(t, handler, issue.Key, "notes.md", "Notes.\n")
+	seeded := readPageWriteState(t, database, document.ID)
+	requireRefusalSetup(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/_test/outside-schema", nil, "alice"),
+		http.StatusNoContent)
+	pollUntil(t, 20*time.Second, "the write that put the document outside the schema stored", func() bool {
+		return readPageWriteState(t, database, document.ID).updates > seeded.updates
+	})
+	rows.record(t, "v1/doc-schema", "DOC_SCHEMA", http.StatusConflict,
+		withLinkID(dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/text", nil, "alice"), document.ID))
+}
+
+func apiAgentStopRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
+	t.Helper()
+	handler, _, _ := newTestServer(t, testServerOptions{agentStream: agentstream.NewMemory(), store: database})
+	for _, version := range []string{"v1", "v2"} {
+		rows.record(t, version+"/agent-no-answer", "AGENT_NO_ANSWER", http.StatusConflict,
+			dispatchRequest(t, handler, http.MethodPost, "/api/"+version+interruptTestPath, agentInterruptInput{TurnID: "absent"}, "alice"))
+	}
 }
 
 func apiKeptRoleReplyRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
