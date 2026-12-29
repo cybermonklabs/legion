@@ -234,7 +234,7 @@ impl World {
 
         let mut state = self.state();
         let target = state.spans.target(tid);
-        state.spans.targets[target].note(Item::Whole);
+        state.spans.note(target, Item::Whole, UNKNOWN);
     }
 }
 
