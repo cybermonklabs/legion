@@ -118,7 +118,7 @@ func TestTheDaemonsBrokerTradeRecordsATLSHandshakeTimeout(t *testing.T) {
 	t.Cleanup(func() { cipherclient.SetTransport(nil) })
 	host := tlstimeouttest.Silent(t)
 	cfg := config.Config{Project: "EXAMPLE", DispatchTokenBroker: true}
-	client, _, err := daemonBrokerClient(cfg, brokerReason(cfg), getenvOf(podIdentity(t, "https://"+host)), quietLogger(), nil, nil)
+	client, _, err := daemonBrokerClient(cfg, brokerReason(cfg), getenvOf(podIdentity(t, "https://"+host)), quietLogger(), nil)
 	if err != nil {
 		t.Fatalf("daemonBrokerClient: %v", err)
 	}
@@ -157,7 +157,7 @@ func TestTheDaemonsMachineIdentityExchangeRecordsATLSHandshakeTimeout(t *testing
 		cipherclient.MachineAudienceVar:            audience,
 	}
 	cfg := config.Config{Project: "EXAMPLE", DispatchTokenBroker: true}
-	client, _, err := daemonBrokerClient(cfg, brokerReason(cfg), getenvOf(env), quietLogger(), nil, nil)
+	client, _, err := daemonBrokerClient(cfg, brokerReason(cfg), getenvOf(env), quietLogger(), nil)
 	if err != nil {
 		t.Fatalf("daemonBrokerClient: %v", err)
 	}

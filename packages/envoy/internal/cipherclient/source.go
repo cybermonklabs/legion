@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 
@@ -50,9 +51,12 @@ func (p *ProjectedToken) Describe() string {
 	return "the projected service-account token " + setting + " names"
 }
 
+type MetadataTokenError = googleidentity.TokenError
+
 type MetadataIdentity struct {
-	Audience   string
-	FromBroker bool
+	Audience      string
+	FromBroker    bool
+	WrapTransport func(http.RoundTripper) http.RoundTripper
 }
 
 func NewMetadataIdentity(audience string) *MetadataIdentity {
@@ -60,7 +64,7 @@ func NewMetadataIdentity(audience string) *MetadataIdentity {
 }
 
 func (m *MetadataIdentity) Token(ctx context.Context) (string, string, error) {
-	token, err := googleidentity.Token(ctx, m.Audience)
+	token, err := googleidentity.TokenWithTransport(ctx, m.Audience, m.WrapTransport)
 	if err != nil {
 		return "", "", err
 	}

@@ -81,6 +81,7 @@ func TestProbeCredentialsCommand(t *testing.T) {
 		whoami   = "GET /api/v1/whoami"
 		project  = "GET /api/v1/projects/EXAMPLE/legion/daemon"
 		listener = "GET /v1/roles/legion-example-controller"
+		metadata = "GET /computeMetadata/v1/instance/service-accounts/default/identity"
 		inactive = `{"error":"unauthorized","code":"BROKER_TOKEN_NOT_ACTIVE"}`
 		// words marks where an answer holds serviceWords of the credential its request presented, as
 		// a JSON string; line where it holds them on one line of HTTP; raw where it holds the
@@ -126,6 +127,8 @@ func TestProbeCredentialsCommand(t *testing.T) {
 		answers                                                 map[int]answer
 		dispatchBearer, listenerBearer, noIdentity, absentToken bool
 		noConfig, stopped, timedOut, dispatchDown               bool
+		metadataIdentity                                        bool
+		brokerWaits                                             int
 		issued                                                  string
 		late, dialFails, interruptedDial                        int
 		stopOnRead                                              int
@@ -220,6 +223,20 @@ func TestProbeCredentialsCommand(t *testing.T) {
 			absentToken: true,
 			stderr:      "legion probe-credentials: refused service=local-identity step=trade kind=unreadable setting=AGENT_SECRETS_MACHINE_TOKEN_FILE\n",
 			requests:    []string{},
+		},
+		{
+			name: "metadata refuses the identity token request", exit: 1,
+			metadataIdentity: true,
+			answers:          map[int]answer{1: refuse(403, `{"error":`+words+`}`)},
+			stderr:           "legion probe-credentials: refused service=local-identity step=trade kind=refused status=403\n",
+			requests:         []string{"GET /computeMetadata/v1/instance/service-accounts/default/identity"},
+		},
+		{
+			name: "the broker hangs without answering the trade", exit: 1,
+			parentLimit: 300 * time.Millisecond,
+			answers:     map[int]answer{1: {hold: true}},
+			stderr:      "legion probe-credentials: refused service=secrets-broker step=trade kind=timed-out\n",
+			requests:    []string{"POST /v1/oauth/token"},
 		},
 		{
 			name: "the caller stops before the request", exit: 1,
@@ -1067,6 +1084,18 @@ func TestProbeCredentialsCommand(t *testing.T) {
 			requests: []string{trade, whoami, project, listener},
 		},
 		{
+			name: "listener 200 empty holder state", exit: 1,
+			answers:  map[int]answer{4: refuse(200, `{"holder":"controller-session","holder_state":""}`)},
+			stderr:   "legion probe-credentials: refused service=envoy-listener step=role-lookup kind=unexpected-state status=200\n",
+			requests: []string{"POST /v1/oauth/token", "GET /api/v1/whoami", "GET /api/v1/projects/EXAMPLE/legion/daemon", "GET /v1/roles/legion-example-controller"},
+		},
+		{
+			name: "listener 200 omitted holder state", exit: 1,
+			answers:  map[int]answer{4: refuse(200, `{"holder":"controller-session"}`)},
+			stderr:   "legion probe-credentials: refused service=envoy-listener step=role-lookup kind=unexpected-state status=200\n",
+			requests: []string{"POST /v1/oauth/token", "GET /api/v1/whoami", "GET /api/v1/projects/EXAMPLE/legion/daemon", "GET /v1/roles/legion-example-controller"},
+		},
+		{
 			name: "listener 404 unexpected state", exit: 1,
 			answers:  map[int]answer{4: refuse(404, `{"error":"refused","holder":"controller-session"}`)},
 			stderr:   "legion probe-credentials: refused service=envoy-listener step=role-lookup kind=unexpected-state status=404\n",
@@ -1097,6 +1126,23 @@ func TestProbeCredentialsCommand(t *testing.T) {
 			requests: []string{trade, whoami, project, listener, listener},
 		},
 		{
+			name: "listener 403 ends before the body is complete", exit: 0,
+			answers: map[int]answer{4: partialBody("403 Forbidden", false)},
+			stderr:  "legion probe-credentials: transient service=envoy-listener step=role-lookup kind=unread status=403\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{"POST /v1/oauth/token", "GET /api/v1/whoami", "GET /api/v1/projects/EXAMPLE/legion/daemon", "GET /v1/roles/legion-example-controller", "GET /v1/roles/legion-example-controller"},
+		},
+		{
+			name: "listener 403 body read times out", exit: 0,
+			answers:         map[int]answer{4: partialBody("403 Forbidden", false)},
+			interruptedDial: 3, interruptedErr: context.DeadlineExceeded,
+			stderr: "legion probe-credentials: transient service=envoy-listener step=role-lookup kind=timed-out status=403\n",
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{"POST /v1/oauth/token", "GET /api/v1/whoami", "GET /api/v1/projects/EXAMPLE/legion/daemon", "GET /v1/roles/legion-example-controller", "GET /v1/roles/legion-example-controller"},
+		},
+		{
 			name: "listener unanswered", exit: 0,
 			answers: map[int]answer{4: noAnswer},
 			stderr:  "legion probe-credentials: transient service=envoy-listener step=role-lookup kind=unanswered network=other\n",
@@ -1121,6 +1167,20 @@ func TestProbeCredentialsCommand(t *testing.T) {
 			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
 				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
 			requests: []string{trade, whoami, whoami, project, listener},
+		},
+		{
+			name: "Dispatch sends 103 and holds the connection until the deadline", exit: 1,
+			parentLimit: 300 * time.Millisecond,
+			answers:     map[int]answer{2: {raw: "HTTP/1.1 103 Early Hints\r\nLink: </fixture>\r\n\r\n", hold: true}},
+			stderr:      "legion probe-credentials: refused service=dispatch step=whoami kind=timed-out status=103\n",
+			requests:    []string{"POST /v1/oauth/token", "GET /api/v1/whoami"},
+		},
+		{
+			name: "the final Dispatch answer replaces 103", exit: 1,
+			answers: map[int]answer{2: written("HTTP/1.1 103 Early Hints\r\nLink: </fixture>\r\n\r\n" +
+				"HTTP/1.1 403 Forbidden\r\nContent-Length: 2\r\n\r\n{}")},
+			stderr:   "legion probe-credentials: refused service=dispatch step=whoami kind=refused status=403\n",
+			requests: []string{"POST /v1/oauth/token", "GET /api/v1/whoami"},
 		},
 		{
 			name: "the listener answers after the probe deadline", exit: 1,
@@ -1179,16 +1239,26 @@ func TestProbeCredentialsCommand(t *testing.T) {
 			requests: []string{trade, whoami, whoami},
 		},
 		{
+			name: "broker Retry-After fits the time left on the probe clock", exit: 0,
+			parentLimit:  2500 * time.Millisecond,
+			clockElapsed: time.Second,
+			brokerWaits:  1,
+			answers:      map[int]answer{1: written("HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\nContent-Length: 2\r\n\r\n{}")},
+			stdout: "probe-credentials: passed service=dispatch credential=broker status=200 session=legion-daemon:EXAMPLE\n" +
+				"probe-credentials: passed service=envoy-listener credential=broker status=200 holder=held state=live\n",
+			requests: []string{"POST /v1/oauth/token", "POST /v1/oauth/token", "GET /api/v1/whoami", "GET /api/v1/projects/EXAMPLE/legion/daemon", "GET /v1/roles/legion-example-controller"},
+		},
+		{
 			name: "broker Retry-After outlasts the probe deadline", exit: 1,
 			answers:      map[int]answer{1: written("HTTP/1.1 503 Service Unavailable\r\nRetry-After: 60\r\nContent-Length: 2\r\n\r\n{}")},
 			clockElapsed: 30 * time.Second,
 			stderr: "legion probe-credentials: transient service=secrets-broker step=trade kind=outage status=503\n" +
-				"legion probe-credentials: transient service=secrets-broker step=trade kind=outage\n" +
-				"legion probe-credentials: transient service=secrets-broker step=trade kind=outage\n" +
-				"legion probe-credentials: transient service=secrets-broker step=trade kind=outage\n" +
-				"legion probe-credentials: transient service=secrets-broker step=trade kind=outage\n" +
+				"legion probe-credentials: transient service=secrets-broker step=trade kind=outage status=503\n" +
+				"legion probe-credentials: transient service=secrets-broker step=trade kind=outage status=503\n" +
+				"legion probe-credentials: transient service=secrets-broker step=trade kind=outage status=503\n" +
+				"legion probe-credentials: transient service=secrets-broker step=trade kind=outage status=503\n" +
 				"legion probe-credentials: refused service=secrets-broker step=trade kind=outage status=503 retries=4\n",
-			requests: []string{trade},
+			requests: []string{"POST /v1/oauth/token"},
 		},
 		{
 			name: "Dispatch stays down until the probe deadline", exit: 1,
@@ -1255,7 +1325,11 @@ func TestProbeCredentialsCommand(t *testing.T) {
 				if key == trade && (credential != probePodToken || r.Header.Get("DPoP") == "") {
 					t.Error("the trade did not present the pod token and proof")
 				}
-				if key != trade && (credential != issued || r.Header.Get("DPoP") == "" || r.Header.Get(dispatch.DaemonContractHeader) != "") {
+				if key == metadata && (r.Header.Get("Metadata-Flavor") != "Google" ||
+					r.URL.Query().Get("audience") != "example-audience" || r.URL.Query().Get("format") != "full") {
+					t.Error("the local identity request did not request a full token for the test audience")
+				}
+				if key != trade && key != metadata && (credential != issued || r.Header.Get("DPoP") == "" || r.Header.Get(dispatch.DaemonContractHeader) != "") {
 					t.Errorf("%s did not present the broker's token with a proof, or declared the daemon contract", key)
 				}
 				w.Header().Set("Content-Type", "application/json")
@@ -1328,6 +1402,11 @@ func TestProbeCredentialsCommand(t *testing.T) {
 			}
 			t.Setenv("AGENT_SECRETS_MACHINE_TOKEN_FILE", tokenFile)
 			t.Setenv("AGENT_SECRETS_MACHINE_IDENTITY", map[bool]string{false: "kubernetes", true: ""}[tc.noIdentity])
+			if tc.metadataIdentity {
+				t.Setenv("AGENT_SECRETS_MACHINE_IDENTITY", "metadata")
+				t.Setenv("AGENT_SECRETS_MACHINE_AUDIENCE", "example-audience")
+				t.Setenv("GCE_METADATA_HOST", server.Listener.Addr().String())
+			}
 			config := `project: EXAMPLE
 postgres_dsn: postgres://legion@127.0.0.1:1/legion
 state_dir: ./state
@@ -1432,9 +1511,9 @@ runtime:
 			if code != tc.exit {
 				t.Errorf("exit %d, want %d", code, tc.exit)
 			}
-			transients := strings.Count(stderr.String(), "legion probe-credentials: transient ")
-			if waits := clock.waited(); waits != transients {
-				t.Errorf("the probe waited %d times on its clock and printed %d transient lines", waits, transients)
+			transients := strings.Count(tc.stderr, "legion probe-credentials: transient ")
+			if waits := clock.waited(); waits != transients+tc.brokerWaits {
+				t.Errorf("the probe waited %d times on its clock, want %d retry waits and %d broker waits", waits, transients, tc.brokerWaits)
 			}
 			if got := clock.Now().Sub(start); tc.clockElapsed != 0 && got != tc.clockElapsed {
 				t.Errorf("the probe clock advanced %v, want %v", got, tc.clockElapsed)

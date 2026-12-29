@@ -184,7 +184,7 @@ func TestTheBootRefusesAnUnreadablePodTokenFile(t *testing.T) {
 
 	transport, err := settledDispatch(ctx, brokerConfig(dispatchServer.URL), getenvOf(env), quietLogger())
 	var identity *cipherclient.ProjectedTokenError
-	if !errors.As(err, &identity) || !strings.Contains(err.Error(), cipherclient.MachineTokenFileVar) || transport != nil || ctx.Err() != nil {
+	if !errors.As(err, &identity) || !strings.Contains(err.Error(), "AGENT_SECRETS_MACHINE_TOKEN_FILE") || transport != nil || ctx.Err() != nil {
 		t.Errorf("boot returned %v, %v (context %v); want a local token-file refusal before the deadline", transport, err, ctx.Err())
 	}
 	if trades := broker.trades.Load(); trades != 0 {

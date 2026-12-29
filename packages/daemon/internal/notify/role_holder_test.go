@@ -36,6 +36,7 @@ func TestRoleHolderNamesEveryHolderTheListenerNames(t *testing.T) {
 		fails         string
 	}{
 		{"a live holder", http.StatusOK, `{"role":"legion-x","holder":"ses_s","holder_state":"live","last_seen":1}`, "ses_s", "live", ""},
+		{"an older listener's live holder with no state", 200, `{"holder":"ses_s"}`, "ses_s", "live", ""},
 		{"a live holder with many capabilities", http.StatusOK, string(long), "ses_s", "live", ""},
 		{"an unresponsive holder", http.StatusNotFound, `{"error":"…","reason":"holder_lapsed","holder":"ses_s","holder_state":"unresponsive"}`, "ses_s", "unresponsive", ""},
 		{"a gone holder whose claim stands", http.StatusNotFound, `{"error":"…","reason":"holder_lapsed","holder":"ses_s","holder_state":"gone"}`, "ses_s", "gone", ""},

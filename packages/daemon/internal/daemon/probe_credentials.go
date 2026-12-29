@@ -680,10 +680,15 @@ func reportedTransient(ctx context.Context, transient func(error) bool) func(err
 			return false
 		}
 		f := run.fault(err)
+		if f.Service == ServiceLocalIdentity && f.Kind == KindRefused {
+			return false
+		}
 		run.mu.Lock()
 		cachedOutage := run.service == ServiceUnknown && f.Kind == KindOutage &&
 			run.last != nil && run.last.Kind == KindOutage && run.last.Step == f.Step && run.last.Service == f.Service
-		if !cachedOutage {
+		if cachedOutage {
+			f.Status = run.last.Status
+		} else {
 			run.last = &f
 		}
 		run.mu.Unlock()
@@ -794,6 +799,7 @@ func faultOf(err error) ProbeFault {
 	var (
 		setting    *settingError
 		identity   *cipherclient.ProjectedTokenError
+		metadata   *cipherclient.MetadataTokenError
 		mismatch   *callerMismatch
 		refused    *cipherclient.RefusedError
 		outage     *cipherclient.UnavailableError
@@ -837,6 +843,16 @@ func faultOf(err error) ProbeFault {
 			f.Network = networkOf(failure.err)
 		case KindAnswerInterrupted:
 			f.Network = interruptionOf(failure.err)
+		}
+	case errors.As(err, &metadata):
+		f.Service = ServiceLocalIdentity
+		switch metadata.Status / 100 {
+		case 4:
+			f.Kind = KindRefused
+		case 5:
+			f.Kind = KindOutage
+		case 1, 3:
+			f.Kind = KindUnexpectedStatus
 		}
 	case errors.As(err, &refusal):
 		f.Service, f.Kind = ServiceDispatch, KindRefused
@@ -1000,7 +1016,14 @@ func (t presentingTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 	}
 	t.sent.add(r.Header.Get("DPoP"))
 	var answered atomic.Bool
-	traced := r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{GotFirstResponseByte: func() { answered.Store(true) }}))
+	trace := &httptrace.ClientTrace{
+		GotFirstResponseByte: func() { answered.Store(true) },
+		Got1xxResponse: func(status int, _ textproto.MIMEHeader) error {
+			run.answer(t.service, status)
+			return nil
+		},
+	}
+	traced := r.WithContext(httptrace.WithClientTrace(r.Context(), trace))
 	traced.Cancel = nil
 	traced.Close = true
 	response, err := t.base.RoundTrip(traced)
@@ -1064,12 +1087,9 @@ type answerBody struct {
 func (b answerBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
 	if err != nil && !errors.Is(err, io.EOF) {
-		kind := KindUnread
-		switch b.ctx.Err() {
-		case context.Canceled:
-			kind = KindStopped
-		case context.DeadlineExceeded:
-			kind = KindTimedOut
+		kind := responseFailureKind(b.ctx, err, true)
+		if kind != KindStopped && kind != KindTimedOut {
+			kind = KindUnread
 		}
 		err = &requestFailure{service: b.service, kind: kind, err: err}
 	}

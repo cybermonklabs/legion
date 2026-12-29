@@ -16,6 +16,8 @@ type (
 	Token                  = internal.Token
 	Source                 = internal.Source
 	ProjectedTokenError    = internal.ProjectedTokenError
+	MetadataIdentity       = internal.MetadataIdentity
+	MetadataTokenError     = internal.MetadataTokenError
 	RefusedError           = internal.RefusedError
 	UnavailableError       = internal.UnavailableError
 	AnswerError            = internal.AnswerError

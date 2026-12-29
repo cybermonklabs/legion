@@ -61,6 +61,7 @@ Run `legion probe-credentials --config <legion.yaml>` in an isolated candidate p
 Keep the incumbent daemon running.
 The command trades the daemon's pod identity for a broker token, calls Dispatch's `whoami` and project read, and reads the project's controller role from the Envoy listener.
 If the projected token file named by `AGENT_SECRETS_MACHINE_TOKEN_FILE` cannot be read, the command refuses with `service=local-identity kind=unreadable` before it contacts the broker.
+If the metadata server answers an identity token request with a readable HTTP 4xx response, the command stops with `service=local-identity kind=refused` and the metadata server's status.
 It does not start a daemon or worker, renew its token, declare a Dispatch contract, take a claim or lease, or write to the listener's registry.
 All credential checks share one 30-second limit; a full daemon start can keep retrying after the probe would stop.
 
@@ -82,7 +83,7 @@ probe-credentials: passed service=envoy-listener credential=broker status=200 ho
 
 - `holder=held` says that the listener's authenticated role lookup named a holder of the project's controller role.
   `state` is that holder's state: `live`, `unresponsive` or `gone`, the states the listener sends.
-  The probe refuses a lookup that names a holder in another state.
+  The probe refuses a lookup that names a holder with an empty, missing or unrecognized state.
   `holder=none` says that the role is unclaimed.
   The probe does not print the holder's session: the listener chose that word, and it can hold a credential.
 
@@ -120,11 +121,10 @@ Each field comes from a fixed set or is a number:
     When the request is cancelled, it is `stopped`.
     `other` is a failure of no kind above.
 
-- `status` is the HTTP status of the service's latest request in the failed attempt.
+- A line carries `status=` whenever the service answered in that attempt, even if the latest complete answer was informational.
   A new request clears the service's previous status, including on a redirect.
-  Setting faults have no status since the probe made no request to the service.
-  The HTTP client returns no response object for `unanswered`, `header-unread`, `answer-unread` or `answer-interrupted`, so these kinds have no status.
-  `timed-out`, `stopped` and `other` can also omit the status when the probe has no response for the failed attempt.
+  When the broker's requested wait suppresses another trade, its last outage status still applies.
+  Setting faults and requests with no complete HTTP status have no `status`.
 
 - `code`: the broker's OAuth error where a specification registers it, or Dispatch's code where Dispatch's API declares it; `code=(not-printed)` says that the answer named another code.
 
@@ -141,7 +141,7 @@ Both streams also withhold each credential the probe presented, raw or encoded.
 A line whose replacement still contains a credential becomes `legion: probe output withheld`.
 If that sentence also contains a credential the probe presented, it omits the line.
 
-If the role lookup returns HTTP 500, the probe refuses with `service=envoy-listener kind=refused status=500` and prints no credential results.
+If the role lookup returns HTTP 500 and its body can be read, the probe refuses with `service=envoy-listener kind=refused status=500` and prints no credential results.
 Startup can continue after a listener fault behind the credential check; the probe cannot verify a role read from a 500, which can also come from a proxy.
 If Dispatch returns HTTP 401 with `BROKER_TOKEN_NOT_ACTIVE`, the probe trades for a fresh token and tries the read again once.
 Other Dispatch HTTP 401 or 403 responses stop the probe at once.

@@ -42,30 +42,50 @@ func tokenURL(audience string) string {
 	return metadataURL(identityPath) + "?audience=" + url.QueryEscape(audience) + "&format=full"
 }
 
+// TokenError reports how far the metadata identity-token request got.
+type TokenError struct {
+	Status int
+	err    error
+}
+
+func (e *TokenError) Error() string { return e.err.Error() }
+func (e *TokenError) Unwrap() error { return e.err }
+
 func Token(ctx context.Context, audience string) (string, error) {
+	return TokenWithTransport(ctx, audience, nil)
+}
+
+// TokenWithTransport reads an identity token using the metadata transport wrapped by wrap, if set.
+func TokenWithTransport(ctx context.Context, audience string, wrap func(http.RoundTripper) http.RoundTripper) (string, error) {
 	callURL, at := tokenURL(audience), server()
 	ctx, cancel := context.WithTimeout(ctx, tokenTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, callURL, nil)
 	if err != nil {
-		return "", fmt.Errorf("ask %s: %w", at, redact.Class(err))
+		return "", &TokenError{err: fmt.Errorf("ask %s: %w", at, redact.Class(err))}
 	}
 	req.Header.Set("Metadata-Flavor", "Google")
-	resp, err := client.Do(req)
+	httpClient := client
+	if wrap != nil {
+		wrapped := *client
+		wrapped.Transport = wrap(wrapped.Transport)
+		httpClient = &wrapped
+	}
+	resp, err := httpClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("%s could not be reached: %w", at, redact.Class(err))
+		return "", &TokenError{err: fmt.Errorf("%s could not be reached: %w", at, redact.Class(err))}
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return "", fmt.Errorf("read the answer of %s: %w", at, redact.Class(err))
+		return "", &TokenError{Status: resp.StatusCode, err: fmt.Errorf("read the answer of %s: %w", at, redact.Class(err))}
 	}
 	if resp.StatusCode/100 != 2 {
-		return "", fmt.Errorf("%s answered HTTP %d", at, resp.StatusCode)
+		return "", &TokenError{Status: resp.StatusCode, err: fmt.Errorf("%s answered HTTP %d", at, resp.StatusCode)}
 	}
 	token := strings.TrimSpace(string(body))
 	if token == "" {
-		return "", fmt.Errorf("%s answered an empty identity token", at)
+		return "", &TokenError{Status: resp.StatusCode, err: fmt.Errorf("%s answered an empty identity token", at)}
 	}
 	return token, nil
 }

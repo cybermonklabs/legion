@@ -95,7 +95,7 @@ func tradeBrokerCredential(ctx context.Context, cfg config.Config, getenv func(s
 	if why == "" {
 		return nil, nil, nil
 	}
-	client, broker, err := daemonBrokerClient(cfg, why, getenv, log, presentedIn(ctx), probeRunIn(ctx).now())
+	client, broker, err := daemonBrokerClient(cfg, why, getenv, log, probeRunIn(ctx))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -205,7 +205,11 @@ func lookUpListener(ctx context.Context, cfg config.Config, envoyToken string, b
 		transport:     cipherclient.NewTokenTransport(brokerClient, presentedIn(ctx).transport(ServiceEnvoyListener, http.DefaultTransport)),
 		sourceSession: dispatch.DaemonSession(cfg.Project),
 	}
-	lookup := credential.publisher(cfg.EnvoyURL).RoleHolder
+	publisher := credential.publisher(cfg.EnvoyURL)
+	lookup := publisher.RoleHolder
+	if probeRunIn(ctx) != nil {
+		lookup = publisher.ProbeRoleHolder
+	}
 	var found listenerLookup
 	err = bootprobe.RunOn(ctx, probeRunIn(ctx).waits(), "Envoy listener role lookup under the daemon's broker token", readinessRetry, log, readinessStepAttempt(StepRoleLookup, func(ctx context.Context) error {
 		holder, err := lookup(ctx, string(claim.ControllerToken(project)))
@@ -281,8 +285,16 @@ func renewBrokerCredential(ctx context.Context, client *cipherclient.Client, hel
 // daemonBrokerClient trades the daemon's pod identity at the broker; sent, when not nil, is the
 // probe's: it records each subject token the trades present, and each proof their requests carry,
 // and no TLS-timeout recorder is installed, since one writes a library's text to the process's
-// stderr. now, when not nil, is the client's clock.
-func daemonBrokerClient(cfg config.Config, why string, getenv func(string) string, log *slog.Logger, sent *presentedCredentials, now func() time.Time) (*cipherclient.Client, cipheraddr.Address, error) {
+// stderr. The probe also supplies the clock and wait used for the broker's Retry-After.
+func daemonBrokerClient(cfg config.Config, why string, getenv func(string) string, log *slog.Logger, run *probeRun) (*cipherclient.Client, cipheraddr.Address, error) {
+	var sent *presentedCredentials
+	var wait func(context.Context, time.Duration) error
+	if run != nil {
+		sent = run.sent
+		if run.clock != nil {
+			wait = run.waits().Sleep
+		}
+	}
 	if sent == nil {
 		RecordBrokerTLSTimeouts(tlsTimeouts)
 	}
@@ -295,6 +307,11 @@ func daemonBrokerClient(cfg config.Config, why string, getenv func(string) strin
 		return nil, cipheraddr.Address{}, settingErr(ServiceLocalIdentity, KindUnset, SettingMachineIdentity,
 			fmt.Errorf("%s, so the daemon's credential is its own pod identity traded at the secrets broker, and %s names none: a daemon pod sets it to %s, with %s naming its projected service-account token",
 				why, cipherclient.IdentityVar, cipherclient.IdentityKubernetes, cipherclient.MachineTokenFileVar))
+	}
+	if metadata, ok := identity.(*cipherclient.MetadataIdentity); ok && sent != nil {
+		metadata.WrapTransport = func(base http.RoundTripper) http.RoundTripper {
+			return sent.transport(ServiceLocalIdentity, base)
+		}
 	}
 	broker := cipheraddr.New(strings.TrimSpace(getenv(cipherclient.BrokerURLVar)))
 	if broker.Empty() {
@@ -309,7 +326,7 @@ func daemonBrokerClient(cfg config.Config, why string, getenv func(string) strin
 	}
 	client, err := cipherclient.New(cipherclient.Config{
 		BrokerURL: broker, Key: key, Subject: sent.source(identity), Session: dispatch.DaemonSession(cfg.Project),
-		NoLauncherCredential: true, HTTP: sent.client(ServiceSecretsBroker, cipherclient.HTTPClient()), Log: log, Now: now,
+		NoLauncherCredential: true, HTTP: sent.client(ServiceSecretsBroker, cipherclient.HTTPClient()), Log: log, Now: run.now(), WaitForRetry: wait,
 	})
 	if err != nil {
 		return nil, cipheraddr.Address{}, settingErr(ServiceSecretsBroker, KindInvalid, SettingBrokerURL, fmt.Errorf("%s: %w", why, err))

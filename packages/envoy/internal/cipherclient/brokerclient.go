@@ -200,6 +200,7 @@ type Config struct {
 	Log                  *slog.Logger
 	Now                  func() time.Time
 	After                func(time.Duration) <-chan time.Time
+	WaitForRetry         func(context.Context, time.Duration) error
 }
 
 type Client struct {
@@ -222,6 +223,7 @@ type Client struct {
 	log                  *slog.Logger
 	now                  func() time.Time
 	after                func(time.Duration) <-chan time.Time
+	waitForRetry         func(context.Context, time.Duration) error
 	timeouts             clock.Timeouts
 	wake                 chan struct{}
 
@@ -267,6 +269,7 @@ func New(cfg Config) (*Client, error) {
 		log:                  cfg.Log,
 		now:                  cfg.Now,
 		after:                cfg.After,
+		waitForRetry:         cfg.WaitForRetry,
 	}
 	if client.http == nil {
 		client.http = http.DefaultClient
@@ -360,11 +363,21 @@ func waitOut[T any](ctx context.Context, c *Client, attempt func() (T, error)) (
 			}
 			return none, fmt.Errorf("%w; tried for %s, and the wait of %s the broker asked for runs past %s", err, now.Sub(started), left, bound)
 		}
-		select {
-		case <-ctx.Done():
+		if waitErr := c.waitForOutageRetry(ctx, left); waitErr != nil {
 			return none, fmt.Errorf("%w; tried for %s, until the call's context ended", err, c.now().Sub(started))
-		case <-c.after(left):
 		}
+	}
+}
+
+func (c *Client) waitForOutageRetry(ctx context.Context, d time.Duration) error {
+	if c.waitForRetry != nil {
+		return c.waitForRetry(ctx, d)
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.after(d):
+		return nil
 	}
 }
 

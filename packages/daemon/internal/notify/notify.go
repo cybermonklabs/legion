@@ -358,6 +358,15 @@ func (p *HTTPPublisher) ReadSessionRegistration(ctx context.Context, session str
 func (p *HTTPPublisher) WaitsForAnswer() bool { return false }
 
 func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (Holder, error) {
+	return p.roleHolder(ctx, role, false)
+}
+
+// ProbeRoleHolder checks the wire state and body without applying older listeners' default states.
+func (p *HTTPPublisher) ProbeRoleHolder(ctx context.Context, role string) (Holder, error) {
+	return p.roleHolder(ctx, role, true)
+}
+
+func (p *HTTPPublisher) roleHolder(ctx context.Context, role string, strict bool) (Holder, error) {
 	target := fmt.Sprintf("%s/v1/roles/%s", p.baseURL, url.PathEscape(role))
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
@@ -374,6 +383,12 @@ func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (Holder, er
 	refused := func(reason string, undecoded error) error {
 		return fmt.Errorf("look up the holder of role %s: %w", role, &RoleLookupRefused{Status: response.StatusCode, Reason: reason, Undecoded: undecoded})
 	}
+	holder := func(session, state, fallback string) Holder {
+		if !strict {
+			state = cmp.Or(state, fallback)
+		}
+		return Holder{Session: session, State: state, Side: Listener}
+	}
 	answerKind, failure := fault.EnvoyStatus(fault.EnvoyRoleLookup, response.StatusCode)
 	if answerKind == fault.EnvoyWithBody {
 		body, cut, readErr := redact.ReadBounded(response.Body, answerBodyLimit)
@@ -384,9 +399,12 @@ func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (Holder, er
 		if undecoded := json.Unmarshal(body, &answer); undecoded != nil || answer.Holder == "" {
 			return Holder{}, refused("the listener's answer names no holder: "+excerpt(body, cut), undecoded)
 		}
-		return Holder{Session: answer.Holder, State: cmp.Or(string(answer.HolderState), StateLive), Side: Listener}, nil
+		return holder(answer.Holder, string(answer.HolderState), StateLive), nil
 	}
 	body, cut, readErr := redact.ReadBounded(response.Body, refusalBodyLimit)
+	if strict && readErr != nil {
+		return Holder{}, unreadAnswer("look up the holder of role "+role, response.Status, readErr)
+	}
 	if answerKind == fault.EnvoyRoleRefusal {
 		refusal, bodyFailure := fault.EnvoyRoleRefusalBody(fault.EnvoyRoleLookup, body, cut, readErr)
 		if bodyFailure.Class == fault.Transient {
@@ -400,7 +418,7 @@ func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (Holder, er
 		}
 		switch {
 		case refusal.Holder != "":
-			return Holder{Session: refusal.Holder, State: cmp.Or(string(refusal.HolderState), "lapsed"), Side: Listener}, nil
+			return holder(refusal.Holder, string(refusal.HolderState), "lapsed"), nil
 		case refusal.Reason == roleholder.Unclaimed:
 			return Holder{}, nil
 		}
