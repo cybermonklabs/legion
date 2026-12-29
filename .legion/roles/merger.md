@@ -72,8 +72,8 @@
   On each wake, read the current head’s checks and reviews and the issue’s comments (`dispatch read --ref dispatch://<issue>/comments`).
   For a failed required check other than `merge-bot`, follow “Diagnosis” and “Return”.
   The merge bot and the merge window judge the pull request’s own `ci` even though `main` no longer requires it.
-  A pass satisfies that fact, and so does a stop at the deadline that CI sets for Bazel, where CI’s own records of how Bazel ended show the stop.
-  No number of minutes, no step name and no GitHub annotation decides a stop.
+  A pass satisfies that fact, and so does a stop of the step `Build and test` at its 20-minute limit, where GitHub’s own annotation of the `ci` check run and CI’s records of how Bazel ended both show that stop.
+  GitHub’s annotation naming `Build and test` and its 20 minutes decides the stop: a failed `ci` without that annotation is an ordinary failure, whatever CI’s records show.
   On each wake, use this checklist before handling staging departures or waiting, whatever the `ci` check on the pull request shows: that check and its link choose no run.
 
   1. List the runs of the workflow `.github/workflows/ci.yaml` that pull-request events started at the current head (`gh api 'repos/cybermonklabs/legion/actions/workflows/ci.yaml/runs?event=pull_request&head_sha=<head>'`).
@@ -84,22 +84,28 @@
      If every run is passed over this way, take the newest.
      Read the taken run’s newest attempt and its jobs.
      If the run or its job that publishes `ci` has yet to complete, continue with the review and staging checks below.
-     Exactly one job of that attempt at the current head must publish `ci`, and its conclusion must equal the run’s; otherwise go to step 7.
+     Exactly one job of that attempt at the current head must publish `ci`, and its conclusion must equal the run’s; otherwise go to step 8.
      If both passed, continue with the review and staging checks below.
-  2. A completed job can qualify as a stop in any attempt, a rerun included.
+  2. A stop qualifies only in attempt 1 of its run: a rerun’s artifact cannot be tied to one attempt, so a run whose newest attempt is a rerun gives no stop.
      It qualifies only when the run and the job concluded `failure`, every step completed, exactly one step concluded `failure`, and each other step concluded `success` or `skipped`.
-     Otherwise go to step 7.
-  3. List the run’s artifacts named `bazel-bep`.
+     That one failed step must be `Build and test`, the step that carries the 20-minute limit; where another step is the failed one, the `ci` is an ordinary failure.
+     Otherwise go to step 8.
+  3. Read the annotations of that job’s check run (`gh api --paginate 'repos/cybermonklabs/legion/check-runs/<check run>/annotations'`).
+     Exactly one annotation of level `failure` must be there, and its message must be GitHub’s `The action 'Build and test' has timed out after 20 minutes.`
+     A second `failure` annotation, another message, or no `failure` annotation at all means an ordinary failure: go to step 8.
+     Each other annotation must be of level `notice` or `warning`.
+     If this read fails, or an annotation holds another level, the stop is unread: post no note, declare the timed wait below, and read the annotations again on the next wake.
+  4. List the run’s artifacts named `bazel-bep`.
      The run’s `run_started_at` and each artifact’s `created_at` must be known; ignore each artifact created before the attempt started.
      Exactly one artifact must remain: unexpired, with a `workflow_run` that names this run and this head.
-     If none remains, or only an expired one, go to step 7.
-  4. From that artifact, read each record of how a Bazel command ended that it holds: `ci-failed-targets-test-build.json`, `ci-failed-targets.json` and `ci-failed-targets-build.json`.
+     If none remains, or only an expired one, go to step 8.
+  5. From that artifact, read each record of how a Bazel command ended that it holds: `ci-failed-targets-test-build.json`, `ci-failed-targets.json` and `ci-failed-targets-build.json`.
      `ci-failed-targets.json` must be there, but the record of the stopped command can be any of the three.
      Each record must have `version` 1, `producer` `github-actions`, a `failed_targets` list, and a `run_id` of the form `<owner>/<repository>/<run>/<attempt>/<job>` that names this repository, this run, this attempt and the job’s name in the job listing.
      No record may name a failed target.
      Exactly one record must have `termination` `timed_out`, and that record must have `events_read` `true`.
      Each other record must have `termination` `exited` or `not_started`.
-  5. Read `event.json` from the same artifact.
+  6. Read `event.json` from the same artifact.
      It must name this pull request in `pull_request`, its base branch in `base_ref`, and full commits in `base_sha` and `head_sha`.
      Its `head_sha` is the commit that the job tested, and each record’s `head_sha` must equal it.
      `ci-failed-targets-test-build.json` describes the stream `test-build.json`, `ci-failed-targets.json` describes `bep.json`, and `ci-failed-targets-build.json` describes `build.json`.
@@ -113,13 +119,13 @@
      The stopped stream must have started after each other stream, and it must end with no `finished` event or with Bazel’s finish `INTERRUPTED`, code 8.
      Each other stream must end with the finish `SUCCESS`, code 0 (Bazel’s JSON leaves out a code of 0), or with `NO_TESTS_FOUND`, code 4, for a `test` command.
      Each stream’s options must hold `--repo_env=LEGION_BASE_KIND=pull-request` and one same `--repo_env=LEGION_BASE_SHA=<base>`, and each record’s `base_sha` must equal that base.
-  6. Read from GitHub the commit that `event.json`’s `head_sha` names.
+  7. Read from GitHub the commit that `event.json`’s `head_sha` names.
      Its parents must be exactly the streams’ base, then this pull request’s current head.
      Read GitHub’s comparison of `event.json`’s `base_sha` with the streams’ base: its merge base must be `event.json`’s `base_sha`.
      Then read the run again: its newest attempt must still be the selected one, completed with `failure` at this head.
      If all these conditions hold, continue with the review and staging checks below.
-     If a successful read shows a required record missing or mismatched, or shows a failure, go to step 7.
-  7. Read the run again to confirm the selected run and attempt are still current.
+     If a successful read shows a required record missing or mismatched, or shows a failure, go to step 8.
+  8. Read the run again to confirm the selected run and attempt are still current.
      If either changed, use the latest result.
      Post one `dispatch comment` for this head and attempt, giving the implementer the full head, the link to the attempt (`https://github.com/cybermonklabs/legion/actions/runs/<run>/attempts/<attempt>`), the completed conclusion and the reason it cannot qualify as a stop.
      If the issue’s comments already hold that note for this head and attempt, keep it and post none.

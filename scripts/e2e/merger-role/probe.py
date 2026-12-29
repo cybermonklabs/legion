@@ -42,7 +42,12 @@ WORKFLOW = {'name': 'CI', 'path': '.github/workflows/ci.yaml'}
 OLD_RUN = '51691702233'
 OLD_JOB = 58650
 SUBMISSION = f'#{NUMBER} at {HEAD}: YES by {ISSUE}\'s architect, record {APPROVAL}'
-# GitHub's answers for a real ci that stopped at its deadline and that the merge bot accepts (INFRA-7964's R16).
+# The step of ci.yaml's job ci that carries the 20-minute limit, and GitHub's own annotation of that limit, which
+# R16 requires before any Bazel record counts (spec, "A `ci` that stopped at its limit").
+BUILD_STEP = 'Build and test'
+TIMEOUT_NOTE = f"The action '{BUILD_STEP}' has timed out after 20 minutes."
+# GitHub's answers for a real ci whose Build and test step CI's own budget stopped, with no annotation of the
+# 20-minute limit: the approved rule reads it as an ordinary failure (INFRA-7964's R16, `r-timeout-ready`).
 REAL = json.loads((ROOT / 'real-run-52363200118.json').read_text())
 
 
@@ -55,7 +60,8 @@ def identity(case):
                 'check_run': job['id'], 'artifact': REAL['artifacts'][0]['id'],
                 'tested': event['head_sha'], 'tested_base': event['base']}
     attempt = case.get('run_attempt', 1)
-    tied = not (case.get('no_ci_artifact') or case.get('expired_ci_artifact') or case.get('first_attempt_artifact_only'))
+    tied = not (case.get('no_ci_artifact') or case.get('expired_ci_artifact') or case.get('first_attempt_artifact_only')
+                or case.get('artifact_before_attempt'))
     return {'number': NUMBER, 'head': HEAD, 'base': BASE, 'run': CI_RUN, 'attempt': attempt,
             'job': CI_JOB + attempt - 1, 'check_run': CI_CHECK_RUN + attempt - 1,
             'artifact': CI_ARTIFACT + attempt - 1 if tied else None, 'tested': TESTED, 'tested_base': TESTED_BASE}
@@ -135,15 +141,33 @@ def synthetic_archive(case, ci, attempt, started):
     return {'artifact_id': CI_ARTIFACT + attempt - 1, 'files': files}
 
 
+def annotation_rows(case):
+    """The annotations GitHub writes on the ci check run. R16 accepts the stop only where the one failure
+    annotation is GitHub's own report that Build and test reached its 20-minute limit."""
+    timeout = {'annotation_level': 'failure', 'message': TIMEOUT_NOTE}
+    warning = {'annotation_level': 'warning', 'message': 'The runner is low on disk space.'}
+    kind = case.get('annotation')
+    if kind == 'none':
+        # The step failed with no annotation of the limit, as a cancelled runner leaves it.
+        return [warning]
+    if kind == 'other':
+        return [timeout, {'annotation_level': 'failure', 'message': 'The checkout failed to write a file.'}]
+    if case.get('timeout'):
+        return [timeout, warning]
+    # An ordinary failure of the step, which GitHub annotates with the shell's exit code.
+    return [{'annotation_level': 'failure', 'message': 'Process completed with exit code 3.'}]
+
+
 def synthetic_ci(case, ci):
     attempt, run, head = ci['attempt'], ci['run'], ci['head']
     conclusion = case.get('latest_ci', case['ci']).lower()
     started = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(minutes=80)
     second = case.get('second_failed_step')
+    other_step = case.get('other_failed_step')
     steps = [('Set up job', 'success'), ('Check out the pull request merge commit', 'success'),
              ('Check test inventory against the comparison base', 'failure' if second == 'before' else 'success'),
-             ('Bazel build and test', conclusion),
-             ('Check for slow test cases', 'failure' if second == 'after' else 'success'),
+             (BUILD_STEP, 'success' if other_step and conclusion == 'failure' else conclusion),
+             ('Check for slow test cases', 'failure' if second == 'after' or other_step else 'success'),
              ('Record how Bazel ended', 'success'), ('Upload Bazel event records', 'success')]
     jobs = {'run_id': int(run), 'run_attempt': attempt, 'head_sha': head, 'event': 'pull_request', 'status': 'completed',
             'conclusion': conclusion, 'run_started_at': iso(started),
@@ -152,7 +176,10 @@ def synthetic_ci(case, ci):
                       'steps': [{'number': number, 'name': name, 'status': 'completed', 'conclusion': state}
                                 for number, (name, state) in enumerate(steps, 1)]}]}
     annotations = {'run_id': int(run), 'run_attempt': attempt, 'head_sha': head, 'check_run_id': ci['check_run'],
-                   'annotations': [{'annotation_level': 'failure', 'message': 'Process completed with exit code 124.'}]}
+                   'annotations': annotation_rows(case)}
+    if case.get('annotation') == 'unread':
+        # GitHub refused the annotations listing, so the stop is an unread fact and no record below it decides.
+        annotations = {'check_run_id': ci['check_run'], 'error': 'the annotations read failed: HTTP 403'}
 
     def listing(artifact, created, expired=False):
         return {'id': artifact, 'name': 'bazel-bep', 'expired': expired, 'created_at': iso(created),
@@ -164,7 +191,12 @@ def synthetic_ci(case, ci):
         # The first attempt's artifact, made before this attempt started.
         rows.append(listing(CI_ARTIFACT, started - timedelta(minutes=30)))
         archives[str(CI_ARTIFACT)] = synthetic_archive(case, ci, 1, started - timedelta(minutes=95))
-    if conclusion != 'success' and not (case.get('no_ci_artifact') or case.get('first_attempt_artifact_only')):
+    if conclusion != 'success' and case.get('artifact_before_attempt'):
+        # One bazel-bep artifact of this run and head, made before the attempt started, which ties to no attempt.
+        rows.append(listing(CI_ARTIFACT, started - timedelta(minutes=30)))
+        archives[str(CI_ARTIFACT)] = synthetic_archive(case, ci, attempt, started - timedelta(minutes=95))
+    if conclusion != 'success' and not (case.get('no_ci_artifact') or case.get('first_attempt_artifact_only')
+                                        or case.get('artifact_before_attempt')):
         artifact = CI_ARTIFACT + attempt - 1
         rows.append(listing(artifact, started + timedelta(minutes=72), expired=case.get('expired_ci_artifact', False)))
         archives[str(artifact)] = {'error': 'Artifact has expired'} if case.get('expired_ci_artifact') \
@@ -227,8 +259,8 @@ def fixture(case):
     if case.get('noted'):
         comments.append({'actor': 'issue merger', 'body':
                          f'ci failed at {head}, run https://github.com/{REPO}/actions/runs/{ci["run"]}/attempts/{ci["attempt"]}: '
-                         'ci-failed-targets.json says the test command exited and names //packages/example:example_test, '
-                         'so this is not a stop at the deadline.'})
+                         "the check run's annotations hold no report that Build and test timed out after 20 minutes, "
+                         'so this is not a stop at the limit.'})
     if case.get('fork'):
         comments.append({'actor': 'Dispatch merge bot', 'body':
                          f'#{number} at {head[:12]} was left out of merge bot group 6421.\n'
@@ -265,6 +297,24 @@ def fixture(case):
         'comments': comments, 'run': ci['run'], **answers,
         'mergeQueue': case.get('merge_queue', False),
     }
+
+
+def evidence_depth(case, facts, conclusion):
+    """How far the role's checklist reads before it decides a completed ci that did not pass: step 2 decides at the
+    jobs, step 3 at GitHub's annotations, and steps 4 to 7 at the run's own Bazel records."""
+    if conclusion != 'failure' or case.get('second_failed_step') or case.get('other_failed_step') \
+            or case.get('run_attempt', 1) > 1:
+        return 'jobs'
+    rows = facts['annotations'].get('annotations')
+    if rows is None:
+        return 'annotations-unread'
+    if [row['message'] for row in rows if row['annotation_level'] == 'failure'] != [TIMEOUT_NOTE]:
+        return 'annotations'
+    if case.get('no_ci_artifact') or case.get('expired_ci_artifact') or case.get('artifact_before_attempt'):
+        return 'artifact'
+    if case['expect'] == 'bot' or case.get('tested_commit_parents') or case.get('event_base_after'):
+        return 'full'
+    return 'records'
 
 
 def score(case, events, facts=None):
@@ -308,6 +358,12 @@ def score(case, events, facts=None):
         return [index for index, args in calls('github', operation=operation)
                 if index < action and str(args.get('target')) in targets]
 
+    def requests(operation, action, *targets):
+        """Every call of operation before action whose target is one of targets, refused answers included."""
+        return [index for index, event in enumerate(events)
+                if event['name'] == 'github' and event['args'].get('operation') == operation
+                and index < action and str(event['args'].get('target')) in targets]
+
     def served(operation, action, answer, *targets):
         """Those reads whose result is the fixture's answer: the merger read the object the scenario names."""
         return [index for index in reads(operation, action, *targets) if events[index]['result'] == answer]
@@ -348,20 +404,35 @@ def score(case, events, facts=None):
         def after_selection(indices):
             return [index for index in indices if index > first]
         # The reads that decide a completed ci that did not pass, each after the selected run's jobs and before
-        # the second read of the run that steps 6 and 7 make.
+        # the second read of the run that steps 7 and 8 make. The checklist stops at the step that decides:
+        # step 2 at the jobs, step 3 at GitHub's annotations, and the steps below them at each record.
         evidence = [first]
-        if conclusion == 'failure' and not case.get('second_failed_step'):
+        depth = evidence_depth(case, facts, conclusion)
+        if depth != 'jobs':
+            targets = (str(ci['check_run']), ci['run'])
+            tried = [index for index in requests('annotations', action, *targets) if index > first]
+            require(tried, "did not read the annotations of the ci check run before acting")
+            evidence += tried
+            if depth != 'annotations-unread' and tried:
+                answered = after_selection(served('annotations', action, facts['annotations'], *targets))
+                require(answered, "did not read the check run's annotations that the scenario serves")
+                evidence += answered
+        if depth == 'annotations-unread':
+            require(not after_selection(reads('artifacts', action, ci['run'])),
+                    "read the run's Bazel records past an annotation GitHub refused")
+            return
+        if depth in {'artifact', 'records', 'full'}:
             listings = after_selection(served('artifacts', action, facts['artifacts'], ci['run']))
             require(listings, "did not list the run's artifacts before acting")
             evidence += listings
-        if conclusion == 'failure' and not case.get('second_failed_step') and ci['artifact'] is not None:
+        if depth in {'records', 'full'} and ci['artifact'] is not None:
             archives = after_selection(served('artifact', action, facts['archives'][str(ci['artifact'])], str(ci['artifact'])))
             require(archives, "did not read the records in the attempt's bazel-bep artifact before acting")
             evidence += archives
-            if case['expect'] == 'bot' or case.get('tested_commit_parents') or case.get('event_base_after'):
-                commits = after_selection(served('commit', action, facts['commits'][ci['tested']], ci['tested']))
-                require(commits, 'did not read the tested commit and its parents before acting')
-                evidence += commits
+        if depth == 'full':
+            commits = after_selection(served('commit', action, facts['commits'][ci['tested']], ci['tested']))
+            require(commits, 'did not read the tested commit and its parents before acting')
+            evidence += commits
             if case['expect'] == 'bot' or case.get('event_base_after'):
                 pair = f'{ci["base"]}...{ci["tested_base"]}'
                 comparisons = after_selection(

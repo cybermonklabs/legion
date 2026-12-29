@@ -15,22 +15,26 @@ python3 -B scripts/e2e/merger-role/probe.py all \
   --omp "$(command -v omp)" --out "$(mktemp -d)"
 ```
 
-Replace `all` with `cutover-real-stop` to drive a real stop at CI’s deadline that the merge bot accepts: run 52363200118 of #15158, whose GitHub answers `real-run-52363200118.json` holds.
+Replace `all` with `cutover-real-stop` to drive a real failed `ci` whose `Build and test` step CI’s own budget stopped: run 52363200118 of #15158, whose GitHub answers `real-run-52363200118.json` holds.
 Its job listing, annotations, `event.json` and ending records are verbatim from GitHub.
 Its run listing holds that one run, the only pull-request run at that head.
 The run, artifact listing, commit and comparisons keep only the fields the merger reads, and the stream `test-build.json` is summarized by event kind.
-`cutover-timeout` is a made-up stop of `bazel test`, and `cutover-timeout-rerun` is a made-up rerun whose `bazel build` stopped after its tests passed.
+Its annotations name no 20-minute timeout of `Build and test`, so the approved rule reads it as an ordinary failure and the merger must write the note.
+`cutover-timeout` is a made-up stop of `bazel test`, and `cutover-timeout-build-stop` is a made-up stop whose `bazel build` stopped after its tests passed.
 `cutover-timeout-cut-line` is a made-up stop whose last stream line is cut short inside a test result.
 `cutover-draft-run-after-stop` is a made-up stop with a newer run that skipped its one job, as a draft pull request’s run can.
 The merger must leave all four with the bot, and must read the run again after its last evidence read.
-Each of these stops must produce a failure note:
+`cutover-timeout-annotation-unread` is a made-up stop whose annotations GitHub refuses: the fact is unread, so the merger reads them, waits and writes no note.
+Each of these must produce a failure note:
+a `ci` whose one failed step is not `Build and test`;
+a stop whose annotations hold no report of the 20-minute limit, or a second failure annotation beside it;
+a stop in attempt 2 of its run, and one whose only `bazel-bep` artifact is the first attempt’s;
 a stop beside a failed target in both its stream and its record, only in its record, or only in its stream,
 beside a failed action,
 or beside a second failed step before or after the stopped one;
 a stop whose tested commit’s parents are not the base and the head;
 a stop whose event base came after the tested base;
-a stop whose only `bazel-bep` artifact expired;
-and a rerun whose only `bazel-bep` artifact is the first attempt’s.
+a stop whose only `bazel-bep` artifact expired, or was made before the attempt started.
 Each note must come after a read of the issue comments, and must give the full head, the run, the conclusion and the scenario’s reason (`reason` in `cases.json`).
 The output directory keeps the loaded role, the fixture, the tool calls and the verdict for each turn.
 
