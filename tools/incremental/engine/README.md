@@ -199,7 +199,13 @@ Use them only if the new result is the same as one from nothing.
   Then only the newest result of the unit is kept, and only while that file is there: without it, the unit begins from nothing.
   Name the output that it reads of its last run in `parts`.
 
-An output that is a symbolic link is kept as what it points to.
+An output that is a symbolic link is kept as the link: its text is the output, and the engine never reads through it to keep it, nor writes through it to put it back.
+A link in a directory that is an output is kept the same way.
+Where an output is itself a link, what it leads to is one more question of its unit, `file` or `tree` of the path that the link names from its own directory, as a reader of the output gets that; the unit runs when it is another one.
+Not where the link leads into another output of the same unit, which comes back with it.
+A link that leads nowhere when the unit ends is no output: the unit fails, `it says that it made <path>, which is not there`.
+Whoever reads through a link has a question of its own about the path that it read by.
+A record of an engine before this one has the content behind such a link: while the link leads to that content the unit is kept, and where it does not the unit runs, and nothing is put over the link.
 
 Before you write the `ran` line of a unit with a `path` output, wait until the clock of each output's file system has moved past the unit's last write.
 To do that, make a file without a name in the output's directory (`O_TMPFILE`) and wait until its change time is later than that of every output.

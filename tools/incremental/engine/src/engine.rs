@@ -20,7 +20,9 @@ use crate::world::{self, At, Moment, Since, Stamps, WRITTEN_TO, Ways, World};
 use crate::{Early, Error, On, Result, foreseen};
 use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -1845,6 +1847,15 @@ impl<'a> Engine<'a> {
         })
     }
 
+    /// Why a unit that [`Engine::hold`] said to restore runs, where its record has a file or a directory for an output that
+    /// is not in its place, and a symbolic link stands there now: a record of an engine that kept a link as what it led to,
+    /// or somebody's link. Nobody can tell which, so nothing is put over the link.
+    fn link_in_place(&self, name: &str, path: &Below, content: &str) -> Option<String> {
+        let why =
+            || format!("its output {name} is a symbolic link now, and the record has a file or a directory there");
+        (world::kind_of(content).0 != world::Kind::Link && self.world.is_link(path)).then(why)
+    }
+
     /// How the outputs of a unit that [`Engine::hold`] said to restore are put in their places, as the run puts them there
     /// and a status foresees it: each that is not there, with its place, its content and the directory that is made
     /// writable for it first, where one is. `writable` has the directories that are made writable before. It checks all
@@ -1862,6 +1873,9 @@ impl<'a> Engine<'a> {
             let Kept::Path(path, content) = kept else { continue };
             if matches!(self.world.has(path, content), Ok(true)) {
                 continue;
+            }
+            if let Some(why) = self.link_in_place(name, path, content) {
+                return Placing::Runs(Why::Excluded(why));
             }
             let Some(at) = places.at(path).filter(|_| places.is_below(path)) else {
                 return Placing::Runs(Why::OutputLost(name.clone()));
@@ -2236,6 +2250,25 @@ impl<'a> Engine<'a> {
                     ran.complete = Complete::No(format!("its output {name} {}", doubt.why));
                 }
             }
+            // An output that is a link counts as there only while what it leads to is as it was then: a directory whole.
+            for led_to in self.led_to(&outputs) {
+                match led_to {
+                    Ok(path) => {
+                        let file = Question::File(path.clone());
+                        let answer = self.world.answer(&file);
+                        let (question, answer) = match answer {
+                            Some(Answer::Found(kind)) if kind == "directory" => {
+                                let tree = Question::Tree(path);
+                                (tree.clone(), self.world.answer(&tree))
+                            }
+                            answer => (file, answer),
+                        };
+                        used.extend(answer.map(|answer| Asked::Got(question, answer)));
+                    }
+                    Err(why) if !matches!(ran.complete, Complete::No(_)) => ran.complete = Complete::No(why),
+                    Err(_) => {}
+                }
+            }
             for place in search.found() {
                 used.extend(self.knows(place));
             }
@@ -2320,10 +2353,60 @@ impl<'a> Engine<'a> {
         if !places.is_below(path) {
             return Ok(Err(format!("it says that it made {:?}, which is no path below the project", path.path)));
         }
+        let not_there = || format!("it says that it made {path}, which is not there");
         Ok(match self.store.put(&at, search)? {
+            // A link that leads nowhere is not there for whoever reads the output, as for the client's own check.
+            Some(content) if world::link_target(&content).is_some() => match fs::metadata(&at) {
+                Ok(_) => Ok(Kept::Path(places.relative(path), content)),
+                Err(error)
+                    if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory)
+                        || error.raw_os_error() == Some(libc::ELOOP) =>
+                {
+                    Err(not_there())
+                }
+                Err(error) => {
+                    Err(format!("it says that it made {path}, a link that leads to what can't be read: {error}"))
+                }
+            },
             Some(content) => Ok(Kept::Path(places.relative(path), content)),
-            None => Err(format!("it says that it made {path}, which is not there")),
+            None => Err(not_there()),
         })
+    }
+
+    /// The path that each output that is a symbolic link leads to, as the link names it from its own directory. Such an
+    /// output counts as there only while that has the answer that it had when the unit ended, as what it leads to is what
+    /// a reader of the output gets. Not where it leads into an output of the same unit, which comes back with the record,
+    /// and not for a link in a directory that is an output: that is its text, as a run from nothing makes it, and whoever
+    /// reads through it asks about its path. Why not, where the path is no text.
+    fn led_to(&self, outputs: &BTreeMap<String, Kept>) -> Vec<std::result::Result<String, String>> {
+        let is_link = |kept: &Kept| matches!(kept, Kept::Path(_, content) if world::link_target(content).is_some());
+        if !outputs.values().any(is_link) {
+            return Vec::new();
+        }
+        let places = self.world.places();
+        let mut ways = Ways::new(&self.world);
+        let at = |kept: &Kept| match kept {
+            Kept::Path(path, _) => places.at(path),
+            Kept::Text(_) => None,
+        };
+        let own: Vec<At> = outputs.values().filter_map(at).map(|path| ways.of_output(&path)).collect();
+        let mut found = Vec::new();
+        for (name, kept) in outputs {
+            let (Some(link), Kept::Path(_, content)) = (at(kept), kept) else { continue };
+            let Some(to) = world::link_target(content) else { continue };
+            let to = Path::new(OsStr::from_bytes(&to));
+            let leads_to: PathBuf = link.parent().map_or_else(|| to.to_owned(), |dir| dir.join(to));
+            let Some(path) = leads_to.strip_prefix(self.world.root()).unwrap_or(&leads_to).to_str() else {
+                found.push(Err(format!("its output {name} is a link to {}, which is no text", leads_to.display())));
+                continue;
+            };
+            let is_own =
+                ways.of(&Question::File(path.to_owned())).is_some_and(|at| own.iter().any(|one| at.is_in(one)));
+            if !is_own {
+                found.push(Ok(path.to_owned()));
+            }
+        }
+        found
     }
 
     /// Makes the records of all units that ran and have none yet, for a host. Gives the units whose result was given out
@@ -2595,10 +2678,17 @@ impl<'a> Engine<'a> {
         }
         if asks_all {
             let known: Set<QuestionNo> = held.before.iter().map(|note| facts.notes.get(*note).question).collect();
+            let led_to: BTreeSet<String> = self.led_to(&outputs).into_iter().flatten().collect();
             for note in notes.iter().flat_map(|list| list.iter()) {
                 let question = facts.question(*note);
-                // A place is no input that the plug-in forgot. The engine found that the unit knows it.
-                if !matches!(question, Question::Place(_)) && !known.contains(&facts.notes.get(*note).question) {
+                // A place is no input that the plug-in forgot, nor what an output that is a link leads to. The engine found
+                // these itself.
+                let is_found = match question {
+                    Question::Place(_) => true,
+                    Question::File(path) | Question::Tree(path) => led_to.contains(path),
+                    _ => false,
+                };
+                if !is_found && !known.contains(&facts.notes.get(*note).question) {
                     miss(format!("it asked {}, which was not known before", text(question)));
                 }
             }
