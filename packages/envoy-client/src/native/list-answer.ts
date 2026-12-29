@@ -291,7 +291,6 @@ function differences(
     (topic) =>
       !now.has(topic) &&
       !explained.has(topic) &&
-      !again.has(topic) &&
       !asksTo("unfollow", state.changes.get(topic)) &&
       !isAdding(topic)
   );
