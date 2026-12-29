@@ -725,6 +725,7 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 		live := reader.live()
 		if view.closeChecks {
 			live.trace = &factTrace{blocks: cloneCheckBlocks(checks)}
+			reader.asked = &closeKeySet{}
 		}
 		if gate != nil {
 			live.gateHeads = gate.heads

@@ -1055,7 +1055,7 @@ func TestACloseSnapshotThatLacksAFactAnswersItNotKnown(t *testing.T) {
 	t.Run("a landing set", func(t *testing.T) {
 		t.Parallel()
 		facts := lacking()
-		if pulls, err := facts.Landings(t.Context(), closeCheckRepo, branch, headCommit); !errors.Is(err, errCloseFactMissing) || pulls != nil {
+		if pulls, err := facts.Landings(t.Context(), closeCheckRepo, branch); !errors.Is(err, errCloseFactMissing) || pulls != nil {
 			t.Errorf("the landings of a set no statement read = %v, %v; want the set unread", pulls, err)
 		}
 		if facts.misses.keys.size() != 1 {

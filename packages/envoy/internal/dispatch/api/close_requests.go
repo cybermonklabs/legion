@@ -22,6 +22,7 @@ type closeRequest struct {
 	predicates map[[2]string]predicateAnswer
 	holds      map[[3]string]delivery.HoldAnswer
 	defaults   map[string]defaultBranchAnswer
+	branches   map[[3]string]*delivery.BranchComparison
 	wholeReads []delivery.CIWholeRead
 	flushed    int
 }
@@ -77,6 +78,15 @@ func (r *closeRequest) predicateOf(repo, sha string) (predicateAnswer, bool) {
 		return predicateAnswer{}, false
 	}
 	answer, held := r.predicates[[2]string{strings.ToLower(repo), sha}]
+	return answer, held
+}
+
+func (r *closeRequest) keepPulls(repo, sha string, answer commitPullsAnswer) {
+	keepAnswer(&r.pulls, [2]string{strings.ToLower(repo), sha}, answer)
+}
+
+func (r *closeRequest) pullsAt(repo, sha string) (commitPullsAnswer, bool) {
+	answer, held := r.pulls[[2]string{strings.ToLower(repo), sha}]
 	return answer, held
 }
 

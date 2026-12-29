@@ -382,7 +382,7 @@ func (s *server) closeRunOf(ctx context.Context, reader *comparisonReader) (*clo
 			return nil, err
 		}
 	}
-	run := &closeRun{live: live, blocks: trace.blocks, words: reader.words, discovers: live.Discovers(), keys: trace.keys.clone()}
+	run := &closeRun{live: live, blocks: trace.blocks, words: reader.words, discovers: live.Discovers(), keys: reader.asked.clone()}
 	for _, block := range trace.blocks {
 		for _, result := range block.Results {
 			run.commits = append(run.commits, result.CommitSHA)
@@ -490,7 +490,7 @@ func (s *server) decideFromStorage(ctx context.Context, q queryer, key string, r
 	facts.discovers = run.discovers
 	facts.server, facts.q = s, q
 	reader := newReader(s, noCommitNamed, facts, map[string]repositoryAnswer{})
-	reader.words = run.words
+	reader.words, reader.asked = run.words, &closeKeySet{}
 	blocks := cloneCheckBlocks(run.blocks)
 	if _, err := s.decideChecks(ctx, reader, key, blocks, nil); err != nil {
 		return storedDecision{}, err
@@ -499,7 +499,7 @@ func (s *server) decideFromStorage(ctx context.Context, q queryer, key string, r
 	for _, block := range blocks {
 		answers[block.BlockID] = block.PassStands.Answer
 	}
-	return storedDecision{answers: answers, wanted: facts.wanted, misses: facts.misses}, nil
+	return storedDecision{answers: answers, wanted: *reader.asked, misses: facts.misses}, nil
 }
 
 func (s *server) decideCloseAgain(ctx context.Context, q queryer, key string, read *closeCheckRead, snapshot delivery.CloseSnapshot) error {

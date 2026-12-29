@@ -987,27 +987,35 @@ func closeParentPlacedFailRig(t *testing.T, _ closePath) closeRig {
 	return p.arm(t, false, nil)
 }
 
-func closeLinkedBranchTurnsRig(t *testing.T, _ closePath) closeRig {
-	const (
-		ownHead    = "d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5"
-		ownMerge   = "d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6"
-		toolsHead  = "d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7"
-		toolsMerge = "d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8"
-		shared     = "d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9"
-	)
-	rig := closeCompareRig(t, map[string]bool{closeCheckRepo: true, closeTools: true}, closeBehind())
-	rig.open(t, "A linked repository's branch takes a failed commit after the read", ciCheckBlock("k1", ciCheckOrdinary+` when="after_merge"`))
-	writeKnownMergeOnBase(t, rig.database, closeCheckRepo, 12, ownHead, rig.issue, "main", ownMerge)
-	writeKnownMergeOnBase(t, rig.database, closeTools, 70, toolsHead, "", "main", toolsMerge)
-	linkPullRequests(t, rig.handler, rig.issue, "https://github.com/acme/tools/pull/70")
-	rig.record(t, "k1", "fail", shared, closeTools)
-	rig.record(t, "k1", "pass", shared, closeCheckRepo)
-	writeBranchAnswer(t, rig.database, closeCheckRepo, "main", shared, true)
-	closeHolds(t, rig.database, closeCheckRepo, shared, ownMerge, true)
-	writeBranchAnswer(t, rig.database, closeTools, "main", shared, false)
-	closeHolds(t, rig.database, closeTools, shared, toolsMerge, true)
-	rig.atFirstConfirmation(func() { writeBranchAnswer(t, rig.database, closeTools, "main", shared, true) })
-	return rig
+func closeLinkedBranchTurnsRig(storedHold bool) func(t *testing.T, path closePath) closeRig {
+	return func(t *testing.T, _ closePath) closeRig {
+		const (
+			ownHead    = "d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5"
+			ownMerge   = "d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6"
+			toolsHead  = "d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7"
+			toolsMerge = "d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8"
+			shared     = "d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9"
+		)
+		answer := closeBehind()
+		if !storedHold {
+			answer = closeBehind([2]string{shared, toolsMerge})
+		}
+		rig := closeCompareRig(t, map[string]bool{closeCheckRepo: true, closeTools: true}, answer)
+		rig.open(t, "A linked repository's branch takes a failed commit after the read", ciCheckBlock("k1", ciCheckOrdinary+` when="after_merge"`))
+		writeKnownMergeOnBase(t, rig.database, closeCheckRepo, 12, ownHead, rig.issue, "main", ownMerge)
+		writeKnownMergeOnBase(t, rig.database, closeTools, 70, toolsHead, "", "main", toolsMerge)
+		linkPullRequests(t, rig.handler, rig.issue, "https://github.com/acme/tools/pull/70")
+		rig.record(t, "k1", "fail", shared, closeTools)
+		rig.record(t, "k1", "pass", shared, closeCheckRepo)
+		writeBranchAnswer(t, rig.database, closeCheckRepo, "main", shared, true)
+		closeHolds(t, rig.database, closeCheckRepo, shared, ownMerge, true)
+		writeBranchAnswer(t, rig.database, closeTools, "main", shared, false)
+		if storedHold {
+			closeHolds(t, rig.database, closeTools, shared, toolsMerge, true)
+		}
+		rig.atFirstConfirmation(func() { writeBranchAnswer(t, rig.database, closeTools, "main", shared, true) })
+		return rig
+	}
 }
 
 func closeScopedRoutingRig(t *testing.T, _ closePath) closeRig {
