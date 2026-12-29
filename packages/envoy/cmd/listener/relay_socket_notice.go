@@ -40,7 +40,11 @@ func (socket *relaySocket) frameVerdict(shown string, msg *nats.Msg) (frameVerdi
 	if relayNoticeClaimed(msg.Data) {
 		return socket.noticeVerdict(msg, subject)
 	}
-	return edgeFrameVerdict(socket.repositories, socket.admitted.Projects, copyScopeOf(socket.session, subject, origin, msg.Data)), nil
+	checked, refusal := copyrules.ReadStoredFrame(subject, msg.Data)
+	if refusal != "" {
+		return frameEnds(refusal), nil
+	}
+	return edgeFrameVerdict(socket.repositories, socket.admitted.Projects, checkedCopyScope(socket.session, origin, checked)), nil
 }
 
 func relayFrameCopy(shown string, header nats.Header) (subject, origin string, ok bool) {
@@ -85,14 +89,18 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg, stored string) (frameVer
 	if err != nil {
 		return noticeHold(withheldNoticeUnread), err
 	}
+	checked, refusal := copyrules.ReadStoredFrame(original.Subject, original.Data)
+	if refusal != "" {
+		return frameVerdict{action: frameEnd, reason: refusal, storedSubject: original.Subject}, nil
+	}
 	if reason := copyrules.LaneMessageRefusal(original.Subject, original.HeaderBlock); reason != "" {
 		return frameVerdict{action: frameEnd, reason: reason, storedSubject: original.Subject}, nil
 	}
 	if bytes.Equal(msg.Data, original.Data) {
 		socket.endNoticeHolds()
-		return edgeFrameVerdict(socket.repositories, socket.admitted.Projects, copyScopeOf(socket.session, original.Subject, original.Keep.Origin, msg.Data)), nil
+		return edgeFrameVerdict(socket.repositories, socket.admitted.Projects, checkedCopyScope(socket.session, original.Keep.Origin, checked)), nil
 	}
-	verdict := edgeFrameVerdict(socket.repositories, socket.admitted.Projects, copyScopeOf(socket.session, original.Subject, original.Keep.Origin, original.Data))
+	verdict := edgeFrameVerdict(socket.repositories, socket.admitted.Projects, checkedCopyScope(socket.session, original.Keep.Origin, checked))
 	if verdict.action != framePass {
 		return verdict, nil
 	}

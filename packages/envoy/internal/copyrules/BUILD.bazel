@@ -34,7 +34,7 @@ go_test(
     ],
     data = [
         "//packages/contracts:fixtures/envoy-native/lane-message-id.json",  # keep
-        "//packages/contracts:fixtures/envoy-native/topic-comparison.json",  # keep
+        "testdata/topic-comparison.json",  # keep
     ],
     embed = [":copyrules"],
     deps = [

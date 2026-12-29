@@ -800,7 +800,7 @@ func TestAStoredRoleMessageOnAWildcardSubjectLeavesNoKeptCopy(t *testing.T) {
 		rig.makePrivate(t, "PRIV")
 		deliver := func(subject string) contracts.Envelope {
 			item := listenerCopy(role, "ses_priv_role_sender", "a stored message for the role")
-			listenerDeliveryHandler(rig.harness.config)(deliveryMessage{data: marshalListenerEnvelope(t, item), mode: durableDelivery, subject: subject, msg: &natsgo.Msg{}})
+			jetStreamDeliveryHandler(rig.harness.config)(t.Context(), &natsgo.Msg{Subject: subject, Data: marshalListenerEnvelope(t, item)})
 			return item
 		}
 		wildcard, concrete := deliver(wild), deliver(named)

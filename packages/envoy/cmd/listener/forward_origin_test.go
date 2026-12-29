@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -81,7 +82,11 @@ func TestEachListenerForwardNamesTheSubjectItsMessageWasFirstPublishedOn(t *test
 		const arrival = "notifications.role._." + role
 		claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "origin-stale-forward")
-		forward, ok := resolveRoleForward(harness.config, item, arrival)
+		frame, refusal := copyrules.ReadStoredFrame(arrival, marshalListenerEnvelope(t, item))
+		if refusal != "" {
+			t.Fatal(refusal)
+		}
+		forward, ok := resolveRoleForward(harness.config, item, frame)
 		if !ok {
 			t.Fatal("the role's live holder was not resolved")
 		}
