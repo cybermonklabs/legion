@@ -557,11 +557,12 @@ class Step {
   }
 
   #passesAt(call: LeaseCall | undefined, open: LeaseCall | undefined): number {
-    const { up, lease, leaseWait, releaseRest } = this.#role;
+    const { up, lease, leaseWait, releaseRest, letGoBy } = this.#role;
     if (call === undefined || leaseWait === undefined || !up) return Infinity;
     if (leaseWait.call === undefined) return call.verb === "release" ? releaseRest : Infinity;
     if (open === undefined || open.verb === "release" || open.verb === call.verb) return Infinity;
-    return (open.verb === "read" ? lease.lookedAt : lease.claimedAt) + REPEAT_FIRST_MS;
+    if (open.verb === "claim") return lease.claimedAt + REPEAT_FIRST_MS;
+    return Math.min(lease.lookedAt + REPEAT_FIRST_MS, letGoBy);
   }
 
   #leaseRequest(call: LeaseCall): RoleRequest {
