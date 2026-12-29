@@ -1210,7 +1210,7 @@ func (c *stepClaimant) workAlone(sh *shim, d *daemon, reply func(shimwire.Frame)
 	if c.role != claim.RoleArchitect {
 		return false
 	}
-	if _, step := taskStepOf(prompt); step && c.walksSteps.Load() {
+	if _, step := taskStepOf(prompt); c.walksSteps.Load() && (step || prompt.TaskLaunch != nil) {
 		return false
 	}
 	c.mu.Lock()
