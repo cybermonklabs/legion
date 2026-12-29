@@ -538,6 +538,63 @@ def taken_back(builds, cases, number):
     cases.say(number, "import: an edit taken back, and all as from nothing, the setup file of what came back too", holds)
     builds.drop(ours, lake, source)
     return number + 1
+# The projects of `reads/` whose native code reads a file that an argument of the library names: the change that makes
+# that file another one in the second checkout, and the units that have to run there.
+CHECKOUTS = {
+    "include": ([("native/shim.h", "n + 3", "n + 4")], ["D:c.o", "X"]),
+    "link-static": ([("native/foo.c", "n + 3", "n + 4"), ("sh", "sh setup.sh")], ["D:shared", "X"]),
+}
+
+
+def checkouts(builds, cases, number):
+    """Each project of `CHECKOUTS` in two directories that share one store, as two checkouts of one person do: one
+    directory builds, and then another one with the same sources, once with the file that the tool reads as it was and
+    once with another one. With the same file every unit is kept or put back; with another one the step and the module
+    that loads its code run. Each tree is held against a build from nothing of its sources at its own path. `lake
+    build` does the same beside it, with one cache for both directories, and the output says what it kept there."""
+    for project, (change, must_run) in CHECKOUTS.items():
+        for differs in (False, True):
+            source, ours, lake = f"source-{project}", f"ours-{number}", f"lake-{number}"
+            first = {who: f"first-{who}" for who in (ours, lake)}
+            shutil.rmtree(builds.work / source, ignore_errors=True)
+            shutil.copytree(HERE / "reads" / project, builds.work / source, symlinks=True,
+                            ignore=shutil.ignore_patterns(".lake"))
+            if (builds.work / source / "setup.sh").exists():
+                change_trees(builds, ("once", "sh setup.sh"), [source], builds.work)
+            for who in (ours, lake):
+                shutil.copytree(builds.work / source, builds.work / first[who], symlinks=True)
+            # the first directory of each program, with the store and the cache that the second one gets
+            tree = builds.work / first[ours]
+            command = [str(builds.bin / "leanplug"), "run", "--store", str(builds.work / f"{ours}-store"),
+                       "--root", str(tree), "--jobs", builds.jobs]
+            builds.run(command, builds.logs / f"{number}-first-ours.log", tree, ours, check=False)
+            builds.run(["lake", "build", "-v"], builds.logs / f"{number}-first-lake.log",
+                       builds.work / first[lake], lake, check=False)
+            for who in (ours, lake):
+                shutil.copytree(builds.work / source, builds.work / who, symlinks=True)
+            if differs:
+                change_trees(builds, change, [ours, lake], builds.work)
+            built, _, lake_failed = builds.lake(f"{number}", lake, check=False)
+            ends, _ = builds.leanplug(f"{number}", ours, check=False)
+            units = lists(ends, built)
+            back = restored(ends)
+            print(f"   put back: {', '.join(back) or 'none'}; Lake failed: {', '.join(lake_failed) or 'none'}")
+            for unit in must_run:
+                print(f"   {builds.said.get(unit, f'nothing about {unit}')[:400]}")
+            same = against_nothing(builds, cases, number, ours, lake, ends)
+            if differs:
+                runs = [unit for unit in must_run if unit not in units]
+                for unit in runs:
+                    print(f"   {unit} did not run in the second directory")
+                holds = None if same is None else same and not runs
+                title = "another directory and the same store, with another file for the tool to read"
+            else:
+                holds = None if same is None else same and not units
+                title = "another directory and the same store, with the same files: every unit is kept or put back"
+            cases.say(number, f"{project}: {title}", holds)
+            number += 1
+            builds.drop(ours, lake, source, *first.values())
+    return number
 
 
 def make_control(repo, rev, out):
@@ -572,7 +629,7 @@ def main():
     if options.only_reads:
         builds, cases = Builds(options, None), Cases()
         builds.start()
-        last = taken_back(builds, cases, reads(builds, cases, FIRST_READ))
+        last = checkouts(builds, cases, taken_back(builds, cases, reads(builds, cases, FIRST_READ)))
         good = all(verdict == "holds" for verdict in cases.verdicts.values()) and len(cases.verdicts) == last - FIRST_READ
         print(f"all: {cases.verdicts}")
         return 0 if good else 1
@@ -699,7 +756,7 @@ def main():
 
     last = loads(builds, cases, 9)
     assert last == FIRST_READ, f"the cases of reads/ begin at {last}"
-    last = taken_back(builds, cases, reads(builds, cases, last))
+    last = checkouts(builds, cases, taken_back(builds, cases, reads(builds, cases, last)))
     good = all(verdict == "holds" for verdict in cases.verdicts.values()) and len(cases.verdicts) == last - 1
     print(f"all: {cases.verdicts}")
     return 0 if good else 1
