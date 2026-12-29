@@ -165,8 +165,8 @@ func TestAnIssueLinkWhosePostCommitStepNeverRanIsStillReadByTheWindow(t *testing
 			t.Fatalf("the window posted a success on %s (%s) while the read #401's link owes was not made", posted.Head, posted.Title)
 		}
 	}
-	x.w.require(t, "the committed link, before any read: T keeps its verdict while only #401's facts are owed",
-		windowCreate(x.s, "failure", "Not judged: the Dispatch issue of #401"))
+	x.w.require(t, "the committed link, before any read: S and T keep their check runs while #401's facts are owed")
+	requireMissingFact(t, x.h, "the Dispatch issue of #401")
 	if reads := x.h.GitHub.PullReads(); len(reads) != 0 {
 		t.Fatalf("REST reads before the window's pass = %+v, want none", reads)
 	}
@@ -179,7 +179,7 @@ func TestAnIssueLinkWhosePostCommitStepNeverRanIsStillReadByTheWindow(t *testing
 		t.Fatal("#401 still owes the window a read after the window's scheduled pass read it")
 	}
 	x.h.Pass()
-	x.w.require(t, "the scheduled pass that applies the link", windowPatch(x.s, "Held by #402"), windowCreate(x.tt, "success", windowFree(402)))
+	x.w.require(t, "the scheduled pass that applies the link", windowCreate(x.s, "failure", "Held by #402"), windowCreate(x.tt, "success", windowFree(402)))
 	reads := x.h.GitHub.PullReads()
 	if len(reads) != 1 || reads[0].Path != "/repos/"+mergewindowtest.Repo+"/pulls/401" || !x.h.GitHub.Minted(reads[0].Token) {
 		t.Fatalf("REST reads of pull requests = %+v, want one of #401 with an installation token the App minted, and none of #402", reads)

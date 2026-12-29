@@ -81,7 +81,10 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 	if err != nil || issue == nil {
 		return nil, err
 	}
-	if !taskSynchronize || issue.ClosedOnChecksAt == nil || issue.Parent != nil || !claim.IsTreeRoot(issue.Key, issue.Tree) {
+	proof := intake.TaskIndependentRootProofOf(ctx, issue.Key, issue.LastDispatchSeq)
+	provenIndependent := proof != nil && proof.Project == issue.Project && proof.Tree == issue.Tree &&
+		proof.Generation == issue.Generation && issue.ClosedOnChecksAt != nil && proof.ClosedAt.Equal(*issue.ClosedOnChecksAt)
+	if !taskSynchronize || issue.ClosedOnChecksAt == nil || issue.Parent != nil && !provenIndependent || !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return nil, nil
 	}
 	if record.OnNextChange(*issue) && issue.Phase != phase.Done {
@@ -146,6 +149,9 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 	started.MergerCompletionOwed, started.StandingToldAt = false, nil
 	if place.Tree != "" {
 		started.Tree, started.Parent = place.Tree, place.Parent
+		if provenIndependent {
+			started.Parent = record.ParentOf(proof.Parent)
+		}
 	}
 	started, err = e.writeIssue(ctx, tx, started)
 	if err != nil {

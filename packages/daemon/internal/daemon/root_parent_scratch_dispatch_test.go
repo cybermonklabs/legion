@@ -3,17 +3,24 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -176,6 +183,7 @@ func TestAnEditThatLinksARootPassesNoUnseenVerifiedClose(t *testing.T) {
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 			admission := admit.New(records, engine, 2, "LEGION", quietLogger())
 			queue := nativeStopQueue(t, pool, records, board, admit.Handlers(records, "LEGION", engine, admission)...)
+			queue.work.engine = engine
 			queue.client = nativeRecoverySnapshots{snapshot: &snapshot}
 			hint := intake.IssueHint{Issue: root, Kind: "issue.updated", Event: 1004, Revision: 4, Parent: true, Lifecycle: tc.status == "backlog"}
 			if err := queue.reconcile(ctx, hint); err != nil {
@@ -238,7 +246,11 @@ func TestASessionsTodoResumesNoRootUnderAParentOfItsProject(t *testing.T) {
 			}}
 			snapshot := dispatch.WorkflowSnapshot{Issue: root, Project: "LEGION", Open: true, Labeled: true, Status: "todo", Revision: 3,
 				Parent: &dispatch.WorkflowTaskReference{Issue: parent}}
-			if _, err := nativeStopQueue(t, pool, records, board).applyLifecycle(ctx, snapshot, nativeLifecycleHint(root, 3)); err != nil {
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+			admission := admit.New(records, engine, 2, "LEGION", quietLogger())
+			queue := nativeStopQueue(t, pool, records, board, admit.Handlers(records, "LEGION", engine, admission)...)
+			queue.work.engine = engine
+			if _, err := queue.applyLifecycle(ctx, snapshot, nativeLifecycleHint(root, 3)); err != nil {
 				t.Fatal(err)
 			}
 			if got := readIssue(t, pool, root).StoppedBy; got != tc.held {
@@ -262,6 +274,9 @@ func TestASecondLinkOfARootPassesNoUnseenVerifiedClose(t *testing.T) {
 				putOutboxIssue(t, pool, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 					Project: "LEGION", Tree: root, Title: root, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
 					DispatchStatus: "in_progress", Rank: "A", LastDispatchSeq: 1, HandedOver: true, HandoutSeq: 1})
+				seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+					return records.StartHandout(ctx, tx, root)
+				})
 				move := func(seq int64, status, parent string, changed ...string) json.RawMessage {
 					return nativeStatusMove(root, seq, nativePerson, status, map[string]any{"parent": parent, "changed": changed})
 				}
@@ -275,6 +290,7 @@ func TestASecondLinkOfARootPassesNoUnseenVerifiedClose(t *testing.T) {
 				engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 				admission := admit.New(records, engine, 2, "LEGION", quietLogger())
 				queue := nativeStopQueue(t, pool, records, board, admit.Handlers(records, "LEGION", engine, admission)...)
+				queue.work.engine = engine
 				queue.client = nativeRecoverySnapshots{snapshot: &snapshot}
 				if err := queue.reconcile(ctx, intake.IssueHint{Issue: root, Kind: "issue.updated", Event: 1002, Revision: 2, Parent: true}); err != nil {
 					t.Fatalf("apply the first link: %v", err)
@@ -328,14 +344,15 @@ func TestATodoAfterAGuardedLinkAndParkKeepsItsHoldAndEvent(t *testing.T) {
 	t.Parallel()
 	const root, parent, other = "LEGION-450", "LEGION-451", "LEGION-452"
 	for _, setup := range []struct {
-		name   string
-		linked bool
-		closed bool
-		missed bool
+		name    string
+		linked  bool
+		closed  bool
+		missed  bool
+		resumes bool
 	}{
 		{name: "a guarded first link and park", closed: true},
-		{name: "a missed park after a linked verified close", linked: true, closed: true, missed: true},
-		{name: "control a missed park without a close", linked: true, missed: true},
+		{name: "a missed park after a linked verified close", linked: true, closed: true, missed: true, resumes: true},
+		{name: "control a missed park without a close", linked: true, missed: true, resumes: true},
 	} {
 		for _, rawParent := range []struct {
 			name string
@@ -352,24 +369,43 @@ func TestATodoAfterAGuardedLinkAndParkKeepsItsHoldAndEvent(t *testing.T) {
 				putOutboxIssue(t, pool, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 					Project: "LEGION", Tree: root, Title: root, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
 					DispatchStatus: "in_progress", Rank: "A", LastDispatchSeq: 1, HandedOver: true, HandoutSeq: 1})
+				seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+					return records.StartHandout(ctx, tx, root)
+				})
 				move := func(seq int64, status, under string, changed ...string) json.RawMessage {
 					return nativeStatusMove(root, seq, nativePerson, status, map[string]any{"parent": record.ParentOf(under), "changed": changed})
 				}
-				snapshot := dispatch.WorkflowSnapshot{Issue: root, Project: "LEGION", Open: true, Labeled: true, Status: "in_progress", Revision: 1}
+				snapshot := dispatch.WorkflowSnapshot{Issue: root, Project: "LEGION", Open: true, Labeled: true, Status: "in_progress", Revision: 1,
+					Admission: dispatch.WorkflowAdmission{Eligible: true}}
 				board := &historicParkBoard{nativeRecoveryBoard: &nativeRecoveryBoard{
 					nativeStopBoard: &nativeStopBoard{events: map[int64]json.RawMessage{}},
 					log:             map[string][]json.RawMessage{root: {move(1, "in_progress", "", "title")}}, snapshot: &snapshot,
 				}, row: dispatch.Issue{Key: root, Project: "LEGION", Title: root, Status: "in_progress",
 					HandedOver: true, LastSeq: 1, ResolvedRepo: "acme/widgets"}}
-				engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-				admission := admit.New(records, engine, 2, "LEGION", quietLogger())
-				queue := nativeStopQueue(t, pool, records, board, admit.Handlers(records, "LEGION", engine, admission)...)
-				queue.client = nativeRecoverySnapshots{snapshot: &snapshot}
+				show := func(seq int64, status, under string) {
+					snapshot.Revision, snapshot.Status, snapshot.Parent = seq, status, nil
+					if under != "" {
+						snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: under}
+					}
+					board.row.LastSeq, board.row.Status, board.row.Parent = seq, status, record.ParentOf(under)
+				}
+				var queue *taskIssueQueue
+				reconstruct := func() {
+					t.Helper()
+					engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
+						Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+					admission := admit.New(records, engine, 2, "LEGION", quietLogger())
+					queue = nativeStopQueue(t, pool, records, board, admit.Handlers(records, "LEGION", engine, admission)...)
+					queue.client = nativeRecoverySnapshots{snapshot: &snapshot}
+					w := queue.work
+					w.engine, w.admission, w.handlers, w.taskIssues = engine, admission, queue.lifecycleHandlers, queue
+				}
+				reconstruct()
 				if setup.linked {
 					linked := move(2, "in_progress", parent, "parent")
 					board.log[root] = append(board.log[root], linked)
 					board.events[1002] = linked
-					snapshot.Revision, board.row.LastSeq, board.row.Parent = 2, 2, new(parent)
+					show(2, "in_progress", parent)
 					if err := queue.reconcile(ctx, intake.IssueHint{Issue: root, Kind: "issue.updated", Event: 1002, Revision: 2, Parent: true}); err != nil {
 						t.Fatalf("apply the first link: %v", err)
 					}
@@ -396,8 +432,7 @@ func TestATodoAfterAGuardedLinkAndParkKeepsItsHoldAndEvent(t *testing.T) {
 				park := move(4, "backlog", parent, parkChanged...)
 				board.log[root] = append(board.log[root], park)
 				board.events[1004] = park
-				snapshot.Status, snapshot.Revision = "backlog", 4
-				board.row.Status, board.row.LastSeq, board.row.Parent = "backlog", 4, new(parent)
+				show(4, "backlog", parent)
 				if !setup.missed {
 					if err := queue.reconcile(ctx, intake.IssueHint{Issue: root, Kind: "issue.updated", Event: 1004, Revision: 4, Parent: true, Lifecycle: true}); err != nil {
 						t.Fatalf("apply the guarded link and park: %v", err)
@@ -414,42 +449,95 @@ func TestATodoAfterAGuardedLinkAndParkKeepsItsHoldAndEvent(t *testing.T) {
 				todo := move(5, "todo", rawParent.key, todoChanged...)
 				board.log[root] = append(board.log[root], todo)
 				board.events[1005] = todo
-				snapshot.Status, snapshot.Revision, board.row.Status, board.row.LastSeq = "todo", 5, "todo", 5
-				board.row.Parent = record.ParentOf(rawParent.key)
-				for _, hint := range []intake.IssueHint{nativeLifecycleHint(root, 5), {Issue: root, Revision: 5, Reload: true}, nativeLifecycleHint(root, 5)} {
-					if err := queue.reconcile(ctx, hint); err != nil {
-						t.Fatalf("read the first todo after the guarded park: %v", err)
+				show(5, "todo", rawParent.key)
+				listed := dispatch.IssueSummary{Key: root, ResolvedRepo: "acme/widgets", Title: root, Status: "todo", Rank: "A",
+					Parent: record.ParentOf(rawParent.key), HandedOver: true, LastSeq: 5}
+				starts := func() int {
+					t.Helper()
+					var count int
+					if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`,
+						root).Scan(&count); err != nil {
+						t.Fatal(err)
 					}
+					return count
+				}
+				if started := starts(); started != 0 {
+					t.Fatalf("premise: %s holds %d durable start requests before its first todo, want none", root, started)
+				}
+				settle := func(pass string) {
+					t.Helper()
+					w := queue.work
+					if _, err := w.applyOwedAdmissionPass(ctx, "guarded-root-"+pass, intake.OwedPass{Since: time.Now()}); err != nil {
+						t.Fatalf("settle admission after %s: %v", pass, err)
+					}
+					drainFixtureRank(t, pool, w.admission, &listingDispatch{summaries: []dispatch.IssueSummary{listed}}, w.handlers...)
+				}
+				check := func(when string) {
+					t.Helper()
 					got := readIssue(t, pool, root)
 					var stopActor string
 					if err := pool.QueryRow(ctx, `select stop_actor from issues where key = $1`, root).Scan(&stopActor); err != nil {
 						t.Fatal(err)
 					}
-					if setup.closed {
-						wantSeq, wantParent := int64(1), ""
-						if setup.linked {
-							wantSeq, wantParent = 2, parent
-						}
-						if got.StoppedBy != root || got.StopSeq != 4 || stopActor != record.StopActorOf(nativePerson.Kind, nativePerson.ID, false) ||
-							got.LastDispatchSeq != wantSeq || (got.Parent == nil) != (wantParent == "") || got.Parent != nil && *got.Parent != wantParent ||
-							got.Tree != root || got.Generation != 1 || got.ReadmittedSeq != 0 || got.ClosedOnChecksAt != nil {
-							t.Errorf("todo after the unsettled close = %+v, want the person's hold at 4, cursor %d, parent %q and generation 1 kept",
-								got, wantSeq, wantParent)
-						}
-					} else if got.StoppedBy != "" || got.StopSeq != 0 || stopActor != "" || got.LastDispatchSeq != 5 ||
-						(got.Parent == nil) != (rawParent.key == "") || got.Parent != nil && *got.Parent != rawParent.key ||
-						got.Tree != root || got.Generation != 2 || got.ReadmittedSeq != 5 || got.ClosedOnChecksAt != nil {
-						t.Errorf("todo after a close-free park = %+v, want its own tree under %q resumed once at generation 2 on sequence 5", got, rawParent.key)
-					}
-					taken, err := intake.Applied(ctx, pool, "dispatch", []string{intake.DispatchEventID(1005)})
+					closeID, todoID := intake.DispatchEventID(1003), intake.DispatchEventID(1005)
+					taken, err := intake.Applied(ctx, pool, "dispatch", []string{closeID, todoID})
 					if err != nil {
 						t.Fatal(err)
 					}
-					if taken[intake.DispatchEventID(1005)] != !setup.closed {
-						t.Errorf("first todo processed = %t, want %t while verified-close recovery is unsettled",
-							taken[intake.DispatchEventID(1005)], !setup.closed)
+					if !setup.resumes {
+						if got.StoppedBy != root || got.StopSeq != 4 || stopActor != record.StopActorOf(nativePerson.Kind, nativePerson.ID, false) ||
+							got.LastDispatchSeq != 1 || got.Parent != nil || got.Tree != root || got.Generation != 1 || got.ReadmittedSeq != 0 ||
+							got.ClosedOnChecksAt != nil {
+							t.Errorf("%s after the unsettled close = %+v, want the person's hold at 4, cursor 1, no parent and generation 1 kept", when, got)
+						}
+						if taken[todoID] {
+							t.Errorf("%s spent the first todo while verified-close recovery is unsettled", when)
+						}
+						return
+					}
+					if got.StoppedBy != "" || got.StopSeq != 0 || stopActor != "" || got.LastDispatchSeq != 5 ||
+						(got.Parent == nil) != (rawParent.key == "") || got.Parent != nil && *got.Parent != rawParent.key ||
+						got.Tree != root || got.Generation != 2 || got.ReadmittedSeq != 5 || !taken[todoID] {
+						t.Fatalf("%s = %+v actor=%q todo processed=%t, want its own tree under %q resumed once at generation 2 on todo 5 with the hold cleared",
+							when, got, stopActor, taken[todoID], rawParent.key)
+					}
+					closedAt := time.Date(2026, 10, 23, 17, 0, 2, 0, time.UTC)
+					if setup.closed && (!taken[closeID] || got.ClosedOnChecksAt == nil || !got.ClosedOnChecksAt.Equal(closedAt)) {
+						t.Fatalf("%s holds verified close %v with event 3 processed=%t, want the exact close at %s recovered under its own event",
+							when, got.ClosedOnChecksAt, taken[closeID], closedAt)
+					}
+					if !setup.closed && got.ClosedOnChecksAt != nil {
+						t.Fatalf("%s holds verified close %s from a close-free history", when, got.ClosedOnChecksAt)
+					}
+					if started := starts(); started != 1 {
+						t.Fatalf("%s leaves %d durable start requests, want one", when, started)
 					}
 				}
+				deliver := func(when string, hint intake.IssueHint) {
+					t.Helper()
+					if err := queue.reconcile(ctx, hint); err != nil {
+						t.Fatalf("%s: %v", when, err)
+					}
+					if setup.resumes {
+						settle(when)
+					}
+					check(when)
+				}
+				deliver("the first todo", nativeLifecycleHint(root, 5))
+				deliver("a reload at the first todo", intake.IssueHint{Issue: root, Revision: 5, Reload: true})
+				deliver("a second delivery of the first todo", nativeLifecycleHint(root, 5))
+				if !setup.resumes {
+					return
+				}
+				deliver("the late delivery of the missed park", nativeLifecycleHint(root, 4))
+				reconstruct()
+				const relisted = "a listing after the queue is reconstructed"
+				if err := queue.work.reconcileTaskAdmission(ctx, []dispatch.IssueSummary{listed}, false); err != nil {
+					t.Fatalf("%s: %v", relisted, err)
+				}
+				settle(relisted)
+				check(relisted)
+				deliver("the first todo after the queue is reconstructed", nativeLifecycleHint(root, 5))
 			})
 		}
 	}
@@ -494,6 +582,9 @@ func TestAListingReplaysTheFirstPersonTodoOfALinkedStoppedRoot(t *testing.T) {
 					move(3, tc.mover, "todo", rawParent.key, todoChanged...),
 				}
 				w, board, _ := writeBoard(t, "todo", 3, log[:2], nil)
+				seedCatchUp(t, w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+					return records.DeletePlan(ctx, tx, writeChild, 2)
+				})
 				board.issues = map[string]dispatch.Issue{
 					writeRoot: {Key: writeRoot, Project: "CAPTURE", Title: writeRoot, Status: "in_progress",
 						HandedOver: true, LastSeq: 1, ResolvedRepo: "acme/widgets"},
@@ -503,6 +594,10 @@ func TestAListingReplaysTheFirstPersonTodoOfALinkedStoppedRoot(t *testing.T) {
 				putOutboxIssue(t, w.pool, w.records, record.Issue{Key: writeChild, Tree: writeChild, Project: "CAPTURE", Title: writeChild,
 					Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "B", LastDispatchSeq: 1,
 					HandedOver: true, HandoutSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+				openTree(t, w.pool, "CAPTURE", writeChild)
+				seedCatchUp(t, w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+					return records.StartHandout(ctx, tx, writeChild)
+				})
 				if _, err := w.pool.Exec(ctx, `update issues set stopped_by = key, stop_actor = $2, stop_seq = 1 where key = $1`,
 					writeChild, record.StopActorOf(nativeManager.Kind, nativeManager.ID, false)); err != nil {
 					t.Fatal(err)
@@ -561,10 +656,25 @@ func TestAListingReplaysTheFirstPersonTodoOfALinkedStoppedRoot(t *testing.T) {
 				list("first-linked-root-listing")
 				wantResume := !tc.missingRead && tc.mover.Kind == "user"
 				if !tc.eventFirst && wantResume {
+					drainFixtureRank(t, w.pool, w.admission, w.dispatch, w.handlers...)
 					got := readIssue(t, w.pool, writeChild)
-					if got.StoppedBy != writeChild || got.StopSeq != 1 || got.Generation != 1 || got.ReadmittedSeq != 0 ||
-						got.LastDispatchSeq != 2 || got.Parent == nil || *got.Parent != writeRoot || got.Tree != writeChild {
-						t.Fatalf("listing overtook the unprocessed todo: %+v, want its own held tree under %s at generation 1 and cursor 2", got, writeRoot)
+					var stopActor string
+					var starts int
+					if err := w.pool.QueryRow(ctx, `select stop_actor,
+						(select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start')
+						from issues where key = $1`, writeChild).Scan(&stopActor, &starts); err != nil {
+						t.Fatal(err)
+					}
+					id := intake.DispatchEventID(1003)
+					taken, err := intake.Applied(ctx, w.pool, "dispatch", []string{id})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got.StoppedBy != "" || got.StopSeq != 0 || stopActor != "" || got.Generation != 2 || got.ReadmittedSeq != 3 ||
+						got.LastDispatchSeq != 3 || (got.Parent == nil) != (rawParent.key == "") ||
+						got.Parent != nil && *got.Parent != rawParent.key || got.Tree != writeChild || !taken[id] || starts != 1 {
+						t.Fatalf("listing did not apply original todo 3 once: issue=%+v actor=%q processed=%t starts=%d",
+							got, stopActor, taken[id], starts)
 					}
 				}
 				close(ready)
@@ -608,12 +718,1056 @@ func TestAListingReplaysTheFirstPersonTodoOfALinkedStoppedRoot(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if taken[intake.DispatchEventID(1003)] != wantResume {
-					t.Fatalf("first todo processed = %t, want %t", taken[intake.DispatchEventID(1003)], wantResume)
+				id := intake.DispatchEventID(1003)
+				if wantResume && !taken[id] || tc.missingRead && taken[id] {
+					t.Fatalf("first todo processed = %t, resumed=%t deferred=%t", taken[id], wantResume, tc.missingRead)
+				}
+				if !wantResume && !tc.missingRead {
+					if err := queue.reconcile(ctx, nativeLifecycleHint(writeChild, 3)); err != nil {
+						t.Fatalf("replay the refused session todo: %v", err)
+					}
+					list("replayed-session-root-listing")
+					again := readIssue(t, w.pool, writeChild)
+					var starts int
+					if err := w.pool.QueryRow(ctx, `select count(*) from outbox where issue = $1
+						and kind = 'supervise' and payload->>'op' = 'start'`, writeChild).Scan(&starts); err != nil {
+						t.Fatal(err)
+					}
+					replayed, err := intake.Applied(ctx, w.pool, "dispatch", []string{id})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if again.StoppedBy != got.StoppedBy || again.StopSeq != got.StopSeq || again.Generation != 1 ||
+						again.ReadmittedSeq != 0 || again.LastDispatchSeq != 3 || again.Tree != writeChild ||
+						intake.ParentKey(again.Parent) != rawParent.key || starts != 0 || replayed[id] != taken[id] {
+						t.Fatalf("replaying a refused session todo changed its held root: %+v starts=%d processed=%t, previously %t",
+							again, starts, replayed[id], taken[id])
+					}
 				}
 			})
 		}
 	}
+}
+
+type parentRootOrderRig struct {
+	t        *testing.T
+	w        *workflowRuntime
+	board    *parentRootListingBoard
+	snapshot dispatch.WorkflowSnapshot
+	queue    *taskIssueQueue
+	ready    chan struct{}
+	cancel   context.CancelFunc
+}
+
+func newParentRootOrderRig(t *testing.T, events []json.RawMessage) *parentRootOrderRig {
+	t.Helper()
+	seed := []json.RawMessage{
+		nativeStatusMove(writeChild, 1, nativePerson, "in_progress", map[string]any{"parent": writeRoot}),
+		nativeStatusMove(writeChild, 2, nativePerson, "backlog", map[string]any{"parent": writeRoot}),
+	}
+	w, board, _ := writeBoard(t, "backlog", 2, append(seed, events...), nil)
+	seedCatchUp(t, w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		return records.DeletePlan(ctx, tx, writeChild, 2)
+	})
+	board.issues = map[string]dispatch.Issue{
+		writeRoot:     {Key: writeRoot, Project: "CAPTURE", Title: writeRoot, Status: "in_progress", LastSeq: 1, HandedOver: true, ResolvedRepo: "acme/widgets"},
+		"CAPTURE-872": {Key: "CAPTURE-872", Project: "CAPTURE", Title: "CAPTURE-872", Status: "in_progress", LastSeq: 1, HandedOver: true, ResolvedRepo: "acme/widgets"},
+	}
+	putOutboxIssue(t, w.pool, w.records, record.Issue{Key: writeChild, Tree: writeChild, Project: "CAPTURE", Title: writeChild,
+		Parent: new(writeRoot), Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "B",
+		LastDispatchSeq: 2, HandedOver: true, HandoutSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+	openTree(t, w.pool, "CAPTURE", writeChild)
+	if _, err := w.pool.Exec(t.Context(), `update issues set stopped_by = key, stop_actor = $2, stop_seq = 2 where key = $1`,
+		writeChild, record.StopActorOf(nativePerson.Kind, nativePerson.ID, false)); err != nil {
+		t.Fatal(err)
+	}
+	seedCatchUp(t, w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		if err := records.StartHandout(ctx, tx, writeChild); err != nil {
+			return err
+		}
+		return records.ConfirmNeverMerged(ctx, tx, writeChild)
+	})
+	r := &parentRootOrderRig{t: t, w: w, board: &parentRootListingBoard{eventLogDispatch: board},
+		snapshot: dispatch.WorkflowSnapshot{Issue: writeChild, Project: "CAPTURE", Open: true, Labeled: true, Status: "backlog", Revision: 2,
+			Admission: dispatch.WorkflowAdmission{Eligible: true}}}
+	w.dispatch = r.board
+	r.reconstruct()
+	return r
+}
+
+func parentRootOrderMove(seq int64, actor dispatch.Actor, status, parent string, changed ...string) json.RawMessage {
+	return nativeStatusMove(writeChild, seq, actor, status, map[string]any{"parent": record.ParentOf(parent), "rank": "B", "changed": changed})
+}
+
+func (r *parentRootOrderRig) reconstruct() {
+	r.t.Helper()
+	if r.cancel != nil {
+		r.cancel()
+		r.drain()
+	}
+	r.w.engine = workflow.New(r.w.records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	r.w.admission = admit.New(r.w.records, r.w.engine, 2, "CAPTURE", quietLogger())
+	q, err := newTaskIssueQueue(r.w, nativeRecoverySnapshots{snapshot: &r.snapshot},
+		func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	life, cancel := context.WithCancel(r.t.Context())
+	r.cancel, r.ready, r.queue = cancel, make(chan struct{}), q
+	r.t.Cleanup(cancel)
+	q.life, q.ready = life, r.ready
+	q.lifecycleHandlers = admit.Handlers(r.w.records, "CAPTURE", r.w.engine, r.w.admission)
+	r.w.handlers, r.w.taskIssues, r.w.life = q.lifecycleHandlers, q, life
+}
+
+func (r *parentRootOrderRig) show(seq int64) {
+	r.t.Helper()
+	raw, found, err := storedEvent(r.board.logs[writeChild], writeChild, 1000+seq)
+	if err != nil || !found {
+		r.t.Fatalf("show revision %d: found=%t error=%v", seq, found, err)
+	}
+	fact, _, err := intake.DecodeDispatchEvent("CAPTURE", writeChild, raw)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	issue := fact.(intake.DispatchIssue)
+	r.snapshot.Revision, r.snapshot.Status, r.snapshot.Labeled = seq, issue.Status, issue.HandedOver
+	r.snapshot.Parent = nil
+	if issue.Parent != "" {
+		r.snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: issue.Parent}
+	}
+	for i := range r.board.listed {
+		if r.board.listed[i].Key == writeChild {
+			r.board.listed[i].Status, r.board.listed[i].LastSeq, r.board.listed[i].Parent = issue.Status, seq, record.ParentOf(issue.Parent)
+			r.board.listed[i].HandedOver = issue.HandedOver
+		}
+	}
+	r.board.issues[writeChild] = dispatch.Issue{Key: writeChild, Project: "CAPTURE", Title: writeChild, Status: issue.Status,
+		Parent: record.ParentOf(issue.Parent), Rank: "B", HandedOver: issue.HandedOver, LastSeq: seq, ResolvedRepo: "acme/widgets"}
+}
+
+func (r *parentRootOrderRig) deliver(seq int64) error {
+	r.t.Helper()
+	raw, found, err := storedEvent(r.board.logs[writeChild], writeChild, 1000+seq)
+	if err != nil || !found {
+		r.t.Fatalf("deliver revision %d: found=%t error=%v", seq, found, err)
+	}
+	var event struct {
+		Payload struct {
+			Changed []string `json:"changed"`
+		} `json:"payload"`
+	}
+	if err := json.Unmarshal(raw, &event); err != nil {
+		r.t.Fatal(err)
+	}
+	return r.queue.reconcile(r.t.Context(), intake.IssueHint{Issue: writeChild, Kind: "issue.updated", Event: 1000 + seq, Revision: seq,
+		Lifecycle: slices.Contains(event.Payload.Changed, "status"), Parent: slices.Contains(event.Payload.Changed, "parent")})
+}
+
+func (r *parentRootOrderRig) listingRead() {
+	r.t.Helper()
+	var summary dispatch.IssueSummary
+	for _, listed := range r.board.listed {
+		if listed.Key == writeChild {
+			summary = listed
+		}
+	}
+	if err := r.w.reconcileTaskAdmission(r.t.Context(), []dispatch.IssueSummary{summary}, false); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *parentRootOrderRig) listing() {
+	r.t.Helper()
+	r.listingRead()
+	if _, err := r.w.applyOwedAdmissionPass(r.t.Context(), "ordered-root-"+time.Now().Format(time.RFC3339Nano), intake.OwedPass{Since: time.Now()}); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *parentRootOrderRig) release() {
+	r.t.Helper()
+	if r.ready != nil {
+		close(r.ready)
+		r.ready = nil
+	}
+	r.drain()
+}
+
+func (r *parentRootOrderRig) drain() {
+	r.t.Helper()
+	testwait.Eventually(r.t, "the ordered root's queued reads to settle", func() bool {
+		r.queue.mu.Lock()
+		defer r.queue.mu.Unlock()
+		return len(r.queue.issues) == 0
+	})
+}
+
+func (r *parentRootOrderRig) marks(seq int64) bool {
+	r.t.Helper()
+	id := intake.DispatchEventID(1000 + seq)
+	taken, err := intake.Applied(r.t.Context(), r.w.pool, "dispatch", []string{id})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return taken[id]
+}
+
+func (r *parentRootOrderRig) starts() int {
+	r.t.Helper()
+	var count int
+	if err := r.w.pool.QueryRow(r.t.Context(), `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`,
+		writeChild).Scan(&count); err != nil {
+		r.t.Fatal(err)
+	}
+	return count
+}
+
+func (r *parentRootOrderRig) held(cursor, stop int64, parent string) {
+	r.t.Helper()
+	got := readIssue(r.t, r.w.pool, writeChild)
+	var actor string
+	if err := r.w.pool.QueryRow(r.t.Context(), `select stop_actor from issues where key = $1`, writeChild).Scan(&actor); err != nil {
+		r.t.Fatal(err)
+	}
+	if got.Tree != writeChild || got.Generation != 1 || got.ReadmittedSeq != 0 || got.StoppedBy != writeChild || got.StopSeq != stop ||
+		actor != record.StopActorOf(nativePerson.Kind, nativePerson.ID, false) || got.LastDispatchSeq != cursor ||
+		(got.Parent == nil) != (parent == "") || got.Parent != nil && *got.Parent != parent || r.starts() != 0 {
+		r.t.Fatalf("held root = %+v actor=%q starts=%d, want original generation, stop %d, cursor %d, parent %q and no start",
+			got, actor, r.starts(), stop, cursor, parent)
+	}
+}
+
+func (r *parentRootOrderRig) resumed(todo, cursor int64, parent string) {
+	r.t.Helper()
+	if _, err := r.w.applyOwedAdmissionPass(r.t.Context(), "ordered-root-result-"+time.Now().Format(time.RFC3339Nano),
+		intake.OwedPass{Since: time.Now()}); err != nil {
+		r.t.Fatal(err)
+	}
+	drainFixtureRank(r.t, r.w.pool, r.w.admission, r.board, r.w.handlers...)
+	got := readIssue(r.t, r.w.pool, writeChild)
+	var actor string
+	if err := r.w.pool.QueryRow(r.t.Context(), `select stop_actor from issues where key = $1`, writeChild).Scan(&actor); err != nil {
+		r.t.Fatal(err)
+	}
+	starts := r.starts()
+	if got.Tree != writeChild || got.Generation != 2 || got.ReadmittedSeq != todo || got.StoppedBy != "" || got.StopSeq != 0 || actor != "" ||
+		got.LastDispatchSeq != cursor || (got.Parent == nil) != (parent == "") || got.Parent != nil && *got.Parent != parent ||
+		!r.marks(todo) || starts != 1 {
+		accepted, rank := r.w.admission.RankDecision()
+		r.t.Logf("admission=%+v rank accepted=%d decision=%+v members owed=%t handout=%d", r.snapshot.Admission, accepted, rank, got.MembersOwed, got.HandoutSeq)
+		r.t.Fatalf("resumed root = %+v actor=%q todo processed=%t starts=%d, want generation 2 from original todo %d, cursor %d, parent %q and one durable start request",
+			got, actor, r.marks(todo), starts, todo, cursor, parent)
+	}
+}
+
+func TestNativeIndependentRootOrderedCatchUp(t *testing.T) {
+	for _, tc := range []struct {
+		id        string
+		todoFirst bool
+		parent    string
+		metadata  bool
+		schedule  string
+	}{
+		{id: "P1", todoFirst: true, schedule: "in-order"},
+		{id: "P2", todoFirst: true, schedule: "reverse"},
+		{id: "P3", todoFirst: true, schedule: "listing"},
+		{id: "P4", todoFirst: true, schedule: "later-restart"},
+		{id: "P5", schedule: "in-order"},
+		{id: "P6", schedule: "reverse"},
+		{id: "P7", schedule: "listing"},
+		{id: "P8", schedule: "listing-restart"},
+		{id: "P9", todoFirst: true, parent: "CAPTURE-872", schedule: "reverse"},
+		{id: "P10", parent: "CAPTURE-872", schedule: "reverse"},
+		{id: "P11", todoFirst: true, parent: writeRoot, metadata: true, schedule: "reverse"},
+		{id: "P12", todoFirst: true, parent: writeRoot, metadata: true, schedule: "listing"},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			parentChanged := "parent"
+			if tc.metadata {
+				parentChanged = "title"
+			}
+			todo := int64(4)
+			events := []json.RawMessage{
+				parentRootOrderMove(3, nativePerson, "backlog", tc.parent, parentChanged),
+				parentRootOrderMove(4, nativePerson, "todo", tc.parent, "status"),
+			}
+			if tc.todoFirst {
+				todo = 3
+				events = []json.RawMessage{
+					parentRootOrderMove(3, nativePerson, "todo", writeRoot, "status"),
+					parentRootOrderMove(4, nativePerson, "todo", tc.parent, parentChanged),
+				}
+			}
+			r := newParentRootOrderRig(t, events)
+			deliver := func(seq int64) {
+				t.Helper()
+				if err := r.deliver(seq); err != nil {
+					t.Fatal(err)
+				}
+			}
+			checkpoint := func() {
+				t.Helper()
+				if readIssue(t, r.w.pool, writeChild).Generation == 2 {
+					r.resumed(todo, 4, tc.parent)
+				} else {
+					r.held(2, 2, writeRoot)
+					if r.marks(todo) || r.marks(4) {
+						t.Fatal("the deferred interval marked an original event processed")
+					}
+				}
+			}
+			switch tc.schedule {
+			case "in-order":
+				r.board.logs[writeChild] = r.board.logs[writeChild][:3]
+				r.show(3)
+				deliver(3)
+				if tc.todoFirst {
+					r.resumed(3, 3, writeRoot)
+				}
+				r.board.logs[writeChild] = append(r.board.logs[writeChild], events[1])
+				r.show(4)
+				deliver(4)
+			case "reverse", "later-restart":
+				r.show(4)
+				deliver(4)
+				if tc.todoFirst {
+					checkpoint()
+				}
+				if tc.schedule == "later-restart" {
+					r.reconstruct()
+					r.listing()
+					r.release()
+					r.resumed(todo, 4, tc.parent)
+				}
+				deliver(3)
+			case "listing", "listing-restart":
+				r.show(4)
+				if tc.schedule == "listing-restart" {
+					r.reconstruct()
+					if err := r.w.reconcileTaskAdmissionAtBoot(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					r.listingRead()
+				}
+				r.release()
+			}
+			r.resumed(todo, 4, tc.parent)
+			deliver(4)
+			deliver(3)
+			r.release()
+			r.listing()
+			r.drain()
+			r.reconstruct()
+			r.listing()
+			r.release()
+			r.resumed(todo, 4, tc.parent)
+		})
+	}
+}
+
+func TestNativeIndependentRootOrderedAuthorityBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		id      string
+		actor   dispatch.Actor
+		changed []string
+	}{
+		{id: "B5", actor: nativeManager, changed: []string{"status"}},
+		{id: "B6", actor: dispatch.Actor{Kind: "session", ID: "ses-controller"}, changed: []string{"status"}},
+		{id: "B7", actor: nativePerson, changed: []string{"title"}},
+		{id: "B11", actor: dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(writeChild)}, changed: []string{"status"}},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			first := parentRootOrderMove(3, tc.actor, "todo", writeRoot, tc.changed...)
+			if tc.id == "B6" {
+				first = nativeStatusMove(writeChild, 3, tc.actor, "todo", map[string]any{"parent": writeRoot, "rank": "B",
+					"status_role": "controller", "changed": tc.changed})
+			}
+			r := newParentRootOrderRig(t, []json.RawMessage{first})
+			r.show(3)
+			if err := r.deliver(3); err != nil {
+				t.Fatal(err)
+			}
+			r.held(3, 2, writeRoot)
+			got := readIssue(t, r.w.pool, writeChild)
+			if got.StoppedBy != writeChild || got.StopSeq != 2 || got.Generation != 1 || r.starts() != 0 {
+				t.Fatalf("unauthorized observation resumed the root: %+v, starts=%d", got, r.starts())
+			}
+			var stopActor string
+			if err := r.w.pool.QueryRow(t.Context(), `select stop_actor from issues where key = $1`, writeChild).Scan(&stopActor); err != nil {
+				t.Fatal(err)
+			}
+			if stopActor != record.StopActorOf(nativePerson.Kind, nativePerson.ID, false) || got.ReadmittedSeq != 0 {
+				t.Fatalf("refused todo changed stop actor %q or readmission %d", stopActor, got.ReadmittedSeq)
+			}
+			r.board.logs[writeChild] = append(r.board.logs[writeChild],
+				parentRootOrderMove(4, nativePerson, "backlog", writeRoot, "status"),
+				parentRootOrderMove(5, nativePerson, "todo", writeRoot, "status"))
+			r.show(5)
+			if err := r.deliver(5); err != nil {
+				t.Fatal(err)
+			}
+			r.resumed(5, 5, writeRoot)
+		})
+	}
+	t.Run("B4", func(t *testing.T) {
+		r := newParentRootOrderRig(t, []json.RawMessage{
+			parentRootOrderMove(3, nativePerson, "todo", writeRoot, "status"),
+			parentRootOrderMove(4, nativePerson, "todo", "", "parent"),
+		})
+		r.show(4)
+		r.board.missingRead = true
+		r.board.missingTodo = true
+		_ = r.deliver(4)
+		r.held(2, 2, writeRoot)
+		if r.marks(3) || r.marks(4) {
+			t.Fatal("unreadable authority spent an original event")
+		}
+		r.board.missingRead = false
+		r.board.missingTodo = false
+		if err := r.deliver(4); err != nil {
+			t.Fatal(err)
+		}
+		r.resumed(3, 4, "")
+
+		r.board.logs[writeChild] = append(r.board.logs[writeChild],
+			parentRootOrderMove(5, nativePerson, "in_progress", "", "status"),
+			parentRootOrderMove(6, nativeManager, "backlog", writeRoot, "status", "parent"))
+		r.show(6)
+		if err := r.deliver(6); err != nil {
+			t.Fatal(err)
+		}
+		before := readIssue(t, r.w.pool, writeChild)
+		sessionActor := record.StopActorOf(nativeManager.Kind, nativeManager.ID, false)
+		var actor string
+		if err := r.w.pool.QueryRow(t.Context(), `select stop_actor from issues where key = $1`, writeChild).Scan(&actor); err != nil {
+			t.Fatal(err)
+		}
+		if before.Generation != 2 || before.LastDispatchSeq != 6 || before.StoppedBy != writeChild || before.StopSeq != 6 ||
+			actor != sessionActor || intake.ParentKey(before.Parent) != writeRoot || r.starts() != 1 {
+			t.Fatalf("the later real session park did not establish the race baseline: issue=%+v actor=%q starts=%d", before, actor, r.starts())
+		}
+		r.board.logs[writeChild] = append(r.board.logs[writeChild],
+			parentRootOrderMove(7, nativePerson, "todo", writeRoot, "status"),
+			parentRootOrderMove(8, nativePerson, "todo", "", "parent"))
+		r.show(8)
+		r.board.during = func() {
+			if err := store.Transact(t.Context(), r.w.pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := r.w.records.MarkStoppedBy(ctx, tx, []string{writeRoot, writeChild}, writeRoot,
+					record.StopActorOf(nativePerson.Kind, nativePerson.ID, false))
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := r.deliver(8); err != nil {
+			t.Fatal(err)
+		}
+		if r.board.during != nil || !r.queue.owesRetry() {
+			t.Fatalf("the stale replay did not race and defer a fresh read: armed=%t retry=%t", r.board.during != nil, r.queue.owesRetry())
+		}
+		assertConcurrentHold := func() {
+			t.Helper()
+			got := readIssue(t, r.w.pool, writeChild)
+			if err := r.w.pool.QueryRow(t.Context(), `select stop_actor from issues where key = $1`, writeChild).Scan(&actor); err != nil {
+				t.Fatal(err)
+			}
+			if got.Generation != 2 || got.ReadmittedSeq != 3 || got.StoppedBy != writeChild || got.StopSeq != 6 ||
+				actor != record.StopActorOf(nativePerson.Kind, nativePerson.ID, false) || got.LastDispatchSeq != 6 ||
+				intake.ParentKey(got.Parent) != writeRoot || got.TodoMoveSeq != before.TodoMoveSeq ||
+				got.ClosedOnChecksAt != nil || r.marks(7) || r.marks(8) || r.starts() != 1 {
+				t.Fatalf("stale prehistory custody was adopted or spent: issue=%+v actor=%q todo=%t parent=%t starts=%d",
+					got, actor, r.marks(7), r.marks(8), r.starts())
+			}
+			var defects int
+			if err := r.w.pool.QueryRow(t.Context(), `select count(*) from defects where issue = $1`, writeChild).Scan(&defects); err != nil {
+				t.Fatal(err)
+			}
+			if defects != 0 {
+				t.Fatalf("the stale replay retained %d close/result effects", defects)
+			}
+		}
+		assertConcurrentHold()
+	})
+	t.Run("B8", func(t *testing.T) {
+		r := newParentRootOrderRig(t, []json.RawMessage{
+			parentRootOrderMove(3, nativePerson, "todo", writeRoot, "status"),
+			parentRootOrderMove(4, nativePerson, "backlog", writeRoot, "status"),
+			parentRootOrderMove(5, nativePerson, "backlog", "", "parent"),
+		})
+		if _, err := r.w.pool.Exec(t.Context(), `update issues set stopped_by = '', stop_actor = '', stop_seq = 0, status = 'in_progress', dispatch_status = 'in_progress' where key = $1`, writeChild); err != nil {
+			t.Fatal(err)
+		}
+		r.show(5)
+		if err := r.deliver(5); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.deliver(3); err != nil {
+			t.Fatal(err)
+		}
+		r.held(5, 4, "")
+		r.board.logs[writeChild] = append(r.board.logs[writeChild], parentRootOrderMove(6, nativePerson, "todo", "", "status"))
+		r.show(6)
+		if err := r.deliver(6); err != nil {
+			t.Fatal(err)
+		}
+		r.resumed(6, 6, "")
+	})
+}
+
+func TestNativeIndependentRootOrderedOwnWriteEntries(t *testing.T) {
+	t.Run("listing-entry", func(t *testing.T) {
+		r := newParentRootOrderRig(t, []json.RawMessage{
+			parentRootOrderMove(3, dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(writeChild)}, "todo", writeRoot, "status"),
+			parentRootOrderMove(4, nativePerson, "todo", "", "parent"),
+		})
+		recordOwnWriteIn(t, r.w.pool, record.OwnWriteAsker{Issue: writeChild, ReadingSeq: 2, Status: "todo",
+			Requester: record.RequesterPerson, Person: nativePerson.ID, Operation: "listed-ordered-root-todo"})
+		r.show(4)
+		for pass := range 2 {
+			left := r.w.reconcileIssues(t.Context(), "ordered-own-todo-listing", []string{writeChild})
+			if left.all || len(left.issues) != 0 {
+				t.Fatalf("listing pass %d left issue reconciliation owed: %+v", pass, left)
+			}
+			r.resumed(3, 4, "")
+		}
+		var remaining int
+		if err := r.w.pool.QueryRow(t.Context(), `select count(*) from own_write_askers where issue = $1`, writeChild).Scan(&remaining); err != nil {
+			t.Fatal(err)
+		}
+		if remaining != 0 {
+			t.Fatalf("listing recovery retained %d interrupted askers", remaining)
+		}
+		r.reconstruct()
+		if err := r.w.reconcileTaskAdmissionAtBoot(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		r.release()
+		r.listing()
+		for _, seq := range []int64{4, 3} {
+			if err := r.deliver(seq); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r.resumed(3, 4, "")
+		id := ownWriteCatchUpID(writeChild, 3)
+		applied, err := intake.Applied(t.Context(), r.w.pool, catchUpSource, []string{id})
+		if err != nil || applied[id] {
+			t.Fatalf("listing recovery consumed a synthetic own-write event: processed=%t error=%v", applied[id], err)
+		}
+	})
+	for _, route := range []string{"B9", "B10"} {
+		t.Run(route, func(t *testing.T) {
+			t.Run("own-write-readable-prefix", func(t *testing.T) {
+				events := []json.RawMessage{
+					parentRootOrderMove(3, dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(writeChild)}, "todo", writeRoot, "status"),
+					parentRootOrderMove(4, nativePerson, "backlog", writeRoot, "status"),
+					parentRootOrderMove(5, nativePerson, "backlog", "", "parent"),
+					parentRootOrderMove(6, nativePerson, "backlog", "", "title"),
+				}
+				for seq := int64(7); seq <= 203; seq++ {
+					events = append(events, issueEvent(writeChild, seq, "comment.created", nativePerson, map[string]any{"body": "history"}))
+				}
+				events = append(events, parentRootOrderMove(204, nativePerson, "backlog", "", "title"))
+				r := newParentRootOrderRig(t, events)
+				asker := record.OwnWriteAsker{Issue: writeChild, ReadingSeq: 2, Status: "todo",
+					Requester: record.RequesterPerson, Person: nativePerson.ID, Operation: "partial-ordered-root-todo"}
+				recordOwnWriteIn(t, r.w.pool, asker)
+				r.show(204)
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+					if request.Method != http.MethodGet || request.URL.Path != "/api/v1/issues/"+writeChild+"/events" ||
+						request.URL.Query().Get("limit") != "200" {
+						t.Errorf("unexpected history request: %s %s", request.Method, request.URL.RequestURI())
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					switch request.URL.Query().Get("after") {
+					case "2":
+						w.Header().Set("Content-Type", "application/json")
+						if err := json.NewEncoder(w).Encode(r.board.logs[writeChild][2:202]); err != nil {
+							t.Error(err)
+						}
+					case "202":
+						http.Error(w, "the next own-write history page is unavailable", http.StatusServiceUnavailable)
+					default:
+						t.Errorf("unexpected history cursor: %s", request.URL.RawQuery)
+						w.WriteHeader(http.StatusBadRequest)
+					}
+				}))
+				t.Cleanup(server.Close)
+				r.w.dispatch = &parentRootPagedOwnWriteBoard{Client: r.board,
+					history: dispatch.New(server.URL, api.DaemonAPIVersion(), server.Client().Transport)}
+				catchUp := func() error {
+					if route == "B9" {
+						fact, _, err := intake.DecodeDispatchEvent("CAPTURE", writeChild, r.board.logs[writeChild][203])
+						if err != nil {
+							t.Fatal(err)
+						}
+						return r.w.catchUpPendingOwnWrite(t.Context(), fact.(intake.DispatchIssue))
+					}
+					_, err := r.w.catchUpListedOwnWrites(t.Context(), []dispatch.IssueSummary{summaryOf(r.board.issues[writeChild])})
+					return err
+				}
+				finish := r.w.pool.InFlight().Begin(asker.Operation)
+				err := catchUp()
+				finish()
+				var waiting *intake.RetryLater
+				if route == "B9" && !errors.As(err, &waiting) || route == "B10" && err != nil {
+					t.Fatalf("an active writer did not retain its existing wait: %v", err)
+				}
+				r.held(2, 2, writeRoot)
+				err = catchUp()
+				var refusal *dispatch.Error
+				if route == "B9" && (!errors.As(err, &refusal) || refusal.Status != http.StatusServiceUnavailable) ||
+					route == "B10" && err != nil {
+					t.Fatalf("own-write catch-up returned %v, want the route's existing later-page failure handling", err)
+				}
+				r.held(2, 4, writeRoot)
+				if r.marks(3) || r.marks(4) || r.marks(5) || r.marks(204) {
+					t.Fatalf("own-write recovery spent partial history: marks=%t,%t,%t,%t",
+						r.marks(3), r.marks(4), r.marks(5), r.marks(204))
+				}
+				var pending int
+				var reading, landed int64
+				var requester string
+				if err := r.w.pool.QueryRow(t.Context(), `select count(*), min(reading_seq), min(landed_seq), min(requester)
+					from own_write_askers where issue = $1`, writeChild).Scan(&pending, &reading, &landed, &requester); err != nil {
+					t.Fatal(err)
+				}
+				if pending != 1 || reading != 2 || landed != 0 || requester != string(record.RequesterPerson) {
+					t.Fatalf("partial history changed interrupted attribution: askers=%d reading=%d landed=%d requester=%q",
+						pending, reading, landed, requester)
+				}
+			})
+			r := newParentRootOrderRig(t, []json.RawMessage{parentRootOrderMove(3,
+				dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(writeChild)}, "todo", writeRoot, "status"),
+				parentRootOrderMove(4, nativePerson, "todo", "", "parent")})
+			asker := record.OwnWriteAsker{Issue: writeChild, ReadingSeq: 2, Status: "todo", Requester: record.RequesterPerson,
+				Person: nativePerson.ID, Operation: "ordered-root-todo"}
+			recordOwnWriteIn(t, r.w.pool, asker)
+			if r.w.pool.InFlight().Active(asker.Operation) {
+				t.Fatal("the interrupted landing still has an active writer")
+			}
+			r.show(4)
+			recover := func() error {
+				if route == "B9" {
+					return r.queue.applyRootParent(t.Context(), r.snapshot, intake.IssueHint{
+						Issue: writeChild, Kind: "issue.updated", Event: 1004, Revision: 4, Parent: true})
+				}
+				got := readIssue(t, r.w.pool, writeChild)
+				return r.w.applyStoppedTodo(t.Context(), got, r.board.logs[writeChild], 4)
+			}
+			unlinkFact, _, err := intake.DecodeDispatchEvent("CAPTURE", writeChild, r.board.logs[writeChild][len(r.board.logs[writeChild])-1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.board.missingRead = true
+			r.board.missingTodo = true
+			if err := r.w.catchUpPendingOwnWrite(t.Context(), unlinkFact.(intake.DispatchIssue)); !errors.Is(err, errTaskRootHistoryPending) {
+				t.Fatalf("own-write catch-up on an incomplete interval returned %v, want pending history", err)
+			}
+			if err := recover(); !errors.Is(err, errTaskRootHistoryPending) {
+				t.Fatalf("the assigned recovery entry returned %v without readable todo authority", err)
+			}
+			r.held(2, 2, writeRoot)
+			var pending int
+			var reading, landed int64
+			var requester string
+			if err := r.w.pool.QueryRow(t.Context(), `select count(*), min(reading_seq), min(landed_seq), min(requester)
+				from own_write_askers where issue = $1`, writeChild).Scan(&pending, &reading, &landed, &requester); err != nil {
+				t.Fatal(err)
+			}
+			if reading != 2 || landed != 0 || requester != string(record.RequesterPerson) {
+				t.Fatalf("the incomplete interval changed interrupted attribution: reading=%d landed=%d requester=%q", reading, landed, requester)
+			}
+			catchUpID := ownWriteCatchUpID(writeChild, 3)
+			before, err := intake.Applied(t.Context(), r.w.pool, catchUpSource, []string{catchUpID})
+			if err != nil || pending != 1 || r.marks(3) || r.marks(4) || before[catchUpID] {
+				t.Fatalf("unreadable own todo lost its asker or replayability: askers=%d original=%t later=%t synthetic=%t error=%v",
+					pending, r.marks(3), r.marks(4), before[catchUpID], err)
+			}
+			r.board.missingRead = false
+			r.board.missingTodo = false
+			if err := recover(); err != nil {
+				t.Fatal(err)
+			}
+			got := readIssue(t, r.w.pool, writeChild)
+			if got.Generation != 2 || got.ReadmittedSeq != 3 || got.StoppedBy != "" || !r.marks(3) {
+				t.Fatalf("the assigned recovery entry did not apply original todo 3: %+v processed=%t", got, r.marks(3))
+			}
+			r.resumed(3, 4, "")
+			var remaining int
+			if err := r.w.pool.QueryRow(t.Context(), `select count(*) from own_write_askers where issue = $1`, writeChild).Scan(&remaining); err != nil {
+				t.Fatal(err)
+			}
+			if remaining != 0 {
+				t.Fatalf("successful lifecycle application retained %d askers", remaining)
+			}
+			catchUp, err := intake.Applied(t.Context(), r.w.pool, catchUpSource, []string{catchUpID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if catchUp[catchUpID] {
+				t.Fatal("ordered lifecycle recovery also consumed a synthetic own-write event")
+			}
+		})
+	}
+}
+
+type parentRootPagedOwnWriteBoard struct {
+	dispatch.Client
+	history *dispatch.HTTPClient
+}
+
+func (b *parentRootPagedOwnWriteBoard) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
+	return b.history.EventsAfter(ctx, key, after)
+}
+
+func (b *parentRootPagedOwnWriteBoard) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
+	return b.history.EventsPage(ctx, key, after)
+}
+
+func TestNativeIndependentRootOrderedClosedHistory(t *testing.T) {
+	for _, id := range []string{"B1", "B2", "B3"} {
+		t.Run(id, func(t *testing.T) {
+			const retained, retracted = "44bd3c8a-265d-4a38-9331-f85e15c5f301", "44bd3c8a-265d-4a38-9331-f85e15c5f302"
+			result := func(seq int64, kind, receipt string) json.RawMessage {
+				return issueEvent(writeChild, seq, kind, nativePerson, map[string]any{"issue": writeChild, "check_issue": writeChild,
+					"result_id": receipt, "check_block_id": "verify-doc", "verdict": "fail",
+					"commit_sha": "8d393bec13e211a3d9c8d00b5ea2fa543897ebea"})
+			}
+			finalParent := ""
+			if id == "B3" {
+				finalParent = "CAPTURE-872"
+			}
+			events := []json.RawMessage{
+				parentRootVerifiedClose(writeChild, writeRoot, 3),
+				result(4, "result.recorded", retained),
+				result(5, "result.recorded", retracted),
+				result(6, "result.retracted", retracted),
+				parentRootOrderMove(7, nativePerson, "backlog", writeRoot, "status", "closed_at"),
+				parentRootOrderMove(8, nativePerson, "backlog", finalParent, "parent"),
+				parentRootOrderMove(9, nativePerson, "todo", finalParent, "status"),
+			}
+			if id == "B3" {
+				events[5] = nativeStatusMove(writeChild, 8, nativePerson, "backlog", map[string]any{
+					"parent": finalParent, "rank": "B", "changed": []string{"parent", "external_links"},
+					"external_links": []map[string]string{{"url": "https://github.com/acme/widgets/pull/8", "kind": "url"}},
+				})
+				events[6] = nativeStatusMove(writeChild, 9, nativePerson, "todo", map[string]any{
+					"parent": finalParent, "rank": "B", "changed": []string{"status", "external_links"},
+					"external_links": []map[string]string{{"url": "https://github.com/acme/widgets/pull/9", "kind": "url"}},
+				})
+			}
+			if id == "B1" {
+				events = events[:len(events)-1]
+			}
+			r := newParentRootOrderRig(t, events)
+			if id == "B3" {
+				seedCatchUp(t, r.w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+					return records.ReplacePullRequestLinks(ctx, tx, writeChild,
+						[]record.PullRequestLink{{Issue: writeChild, Repo: "acme/widgets", Number: 8}})
+				})
+			}
+			assertLinks := func() {
+				t.Helper()
+				if id != "B3" {
+					return
+				}
+				links, err := store.ReadOnly(t.Context(), r.w.pool, "read the recovered root's pull-request links",
+					func(ctx context.Context, tx pgx.Tx) ([]record.PullRequestLink, error) {
+						return r.w.records.PullRequestLinksOf(ctx, tx, writeChild)
+					})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(links) != 1 || links[0].Repo != "acme/widgets" || links[0].Number != 9 {
+					t.Fatalf("the exact recovered todo left stale pull-request links: %+v, want only acme/widgets#9", links)
+				}
+			}
+			revision := int64(9)
+			if id == "B1" {
+				revision = 8
+			}
+			r.show(revision)
+			transport := errors.New("the next exact history read lost its transport")
+			switch id {
+			case "B1":
+				r.board.pageRead = func(_ context.Context, key string, after int64) (dispatch.EventPage, error) {
+					if after >= 7 {
+						return dispatch.EventPage{}, transport
+					}
+					return dispatch.EventPage{Events: slices.Clone(r.board.logs[key][2:7]), Last: 7, More: true}, nil
+				}
+				r.listingRead()
+				r.held(2, 7, writeRoot)
+				if !r.queue.owesRetry() || r.marks(3) || r.marks(7) || r.marks(revision) {
+					t.Fatalf("the parked listing lost its safety hold or retry: retry=%t close=%t park=%t parent=%t",
+						r.queue.owesRetry(), r.marks(3), r.marks(7), r.marks(revision))
+				}
+				if err := r.deliver(revision); !errors.Is(err, transport) {
+					t.Fatalf("the readable park's later page failure was hidden: %v", err)
+				}
+				r.held(2, 7, writeRoot)
+				if r.marks(3) || r.marks(7) || r.marks(revision) {
+					t.Fatal("the partial history spent close, safety park or parent observation")
+				}
+				r.board.pageRead = nil
+				r.board.missingResult = true
+				r.listingRead()
+				r.held(2, 7, writeRoot)
+				if !r.queue.owesRetry() || r.marks(3) || r.marks(7) || r.marks(revision) {
+					t.Fatal("the unresolved parked listing spent its interval or lost its retry")
+				}
+				_ = r.deliver(revision)
+				r.held(2, 7, writeRoot)
+				if r.marks(revision) {
+					t.Fatal("unresolved closed history spent the parent observation")
+				}
+				r.board.missingResult = false
+				replay := func() {
+					t.Helper()
+					r.listingRead()
+					if err := r.deliver(revision); err != nil {
+						t.Fatal(err)
+					}
+					r.held(2, 7, writeRoot)
+					if !r.queue.owesRetry() || r.marks(3) || r.marks(7) || r.marks(revision) {
+						t.Fatal("readable history without an eligible todo spent the unsettled interval or lost its retry")
+					}
+				}
+				replay()
+				r.reconstruct()
+				replay()
+				return
+			case "B2":
+				r.board.missingResult = true
+				_ = r.deliver(revision)
+				r.held(2, 7, writeRoot)
+				if r.marks(revision) {
+					t.Fatal("unreadable closed history spent the triggering event")
+				}
+			case "B3":
+				r.board.historyErr = errors.New("the exact closed period is unavailable")
+				if err := r.deliver(revision); !errors.Is(err, r.board.historyErr) {
+					t.Fatalf("the failed first page returned %v, want the read error", err)
+				}
+				r.held(2, 2, writeRoot)
+				if r.marks(revision) {
+					t.Fatal("unreadable closed history spent the triggering event")
+				}
+				r.board.historyErr = nil
+				r.board.exactErr = transport
+				if err := r.deliver(revision); !errors.Is(err, transport) {
+					t.Fatalf("the readable park's later exact-authority failure was hidden: %v", err)
+				}
+				r.held(2, 7, writeRoot)
+				if r.marks(3) || r.marks(7) || r.marks(9) {
+					t.Fatal("the unreadable exact todo spent the safety interval")
+				}
+				r.board.exactErr = nil
+			}
+			r.board.historyErr = nil
+			r.board.missingResult = false
+			if err := r.deliver(revision); err != nil {
+				t.Fatal(err)
+			}
+			r.resumed(9, 9, finalParent)
+			assertLinks()
+			closed := readIssue(t, r.w.pool, writeChild)
+			closedAt := time.Date(2026, 10, 23, 17, 0, 2, 0, time.UTC)
+			if closed.ClosedOnChecksAt == nil || !closed.ClosedOnChecksAt.Equal(closedAt) || !r.marks(3) {
+				t.Fatalf("the exact verified close at revision 3 was not retained and processed: close=%v processed=%t",
+					closed.ClosedOnChecksAt, r.marks(3))
+			}
+			var defects []record.Defect
+			if err := store.Transact(t.Context(), r.w.pool, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				defects, err = r.w.records.Defects(ctx, tx, writeChild)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			open := slices.DeleteFunc(slices.Clone(defects), func(d record.Defect) bool { return !d.Open() })
+			if len(open) != 2 || !slices.ContainsFunc(open, func(d record.Defect) bool {
+				return d.Kind == record.DefectKindCheck && d.Result == retained && d.Check == "verify-doc" &&
+					d.Head == "8d393bec13e211a3d9c8d00b5ea2fa543897ebea" && d.CarriedBy == 2
+			}) || !slices.ContainsFunc(open, func(d record.Defect) bool { return d.Kind == record.DefectKindRequest }) ||
+				slices.ContainsFunc(defects, func(d record.Defect) bool { return d.Result == retracted && d.Open() }) {
+				t.Fatalf("closed-period failures/retractions were not retained exactly: %+v", defects)
+			}
+			if err := r.deliver(revision); err != nil {
+				t.Fatal(err)
+			}
+			if id == "B3" {
+				r.listing()
+				r.release()
+				r.reconstruct()
+				r.listing()
+				r.release()
+			}
+			r.resumed(9, 9, finalParent)
+			assertLinks()
+		})
+	}
+}
+
+func TestAnIndependentRootsSafetyHoldLeavesItsSourceFenceForSettledReplay(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		actor      dispatch.Actor
+		verifying  bool
+		controller bool
+		unlabel    bool
+	}{
+		{name: "a person's park", actor: nativePerson},
+		{name: "a session's park", actor: nativeManager},
+		{name: "a controller's verification park", actor: dispatch.Actor{Kind: "session", ID: "ses-controller"}, verifying: true, controller: true},
+		{name: "a person's label removal", actor: nativePerson, unlabel: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status, changed := "backlog", "status"
+			fields := map[string]any{"parent": writeRoot}
+			if tc.unlabel {
+				status, changed = "in_progress", "labels"
+				fields["labels"] = []string{}
+				fields["legion_label_change"] = "removed"
+			}
+			if tc.controller {
+				fields["status_role"] = "controller"
+			}
+			fields["changed"] = []string{changed}
+			park := nativeStatusMove(writeChild, 3, tc.actor, status, fields)
+			fields["changed"] = []string{"title"}
+			delete(fields, "legion_label_change")
+			later := nativeStatusMove(writeChild, 4, tc.actor, status, fields)
+			r := newParentRootOrderRig(t, []json.RawMessage{park, later})
+			at := phase.Implementing
+			if tc.verifying {
+				at = phase.Verifying
+			}
+			putOutboxIssue(t, r.w.pool, r.w.records, record.Issue{Key: writeChild, Tree: writeChild, Project: "CAPTURE", Title: writeChild,
+				Parent: new(writeRoot), Phase: at, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B",
+				LastDispatchSeq: 2, HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+			if _, err := r.w.pool.Exec(t.Context(), `update issues set stopped_by = '', stop_actor = '', stop_seq = 0 where key = $1`, writeChild); err != nil {
+				t.Fatal(err)
+			}
+			const descendant = "CAPTURE-874"
+			putOutboxIssue(t, r.w.pool, r.w.records, record.Issue{Key: descendant, Tree: writeChild, Project: "CAPTURE", Title: descendant,
+				Parent: new(writeChild), Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
+				LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+			r.board.children = map[string][]dispatch.IssueSummary{
+				writeChild: {{Key: descendant, Status: "in_progress", Parent: new(writeChild)}},
+			}
+			r.show(4)
+			transport := errors.New("the page after the readable stop failed")
+			r.board.pageRead = func(_ context.Context, _ string, after int64) (dispatch.EventPage, error) {
+				if after >= 3 {
+					return dispatch.EventPage{}, transport
+				}
+				return dispatch.EventPage{Events: []json.RawMessage{park}, Last: 3, More: true}, nil
+			}
+			custody := func(cursor, fence int64) {
+				t.Helper()
+				got := readIssue(t, r.w.pool, writeChild)
+				var actor string
+				var suspension, ends, statusWrites int
+				var bySeq int64
+				if err := r.w.pool.QueryRow(t.Context(), `select stop_actor,
+					(select count(*) from outbox where issue = $1 and kind = 'issue_suspend'),
+					(select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'end_session'),
+					coalesce((select by_seq from issue_stops_seen where issue = $1 and by_key = $1), 0),
+					(select count(*) from outbox where issue = $1 and kind = 'dispatch_status')
+					from issues where key = $1`, writeChild).Scan(&actor, &suspension, &ends, &bySeq, &statusWrites); err != nil {
+					t.Fatal(err)
+				}
+				expectedActor := record.StopActorOf(tc.actor.Kind, tc.actor.ID, tc.controller)
+				expectedSuspension := 1
+				if tc.verifying {
+					expectedSuspension = 0
+				}
+				expectedStatus, expectedDispatchStatus := "in_progress", "in_progress"
+				if cursor == 4 {
+					expectedStatus, expectedDispatchStatus = status, status
+				}
+				if got.StoppedBy != writeChild || got.StopSeq != 3 || got.Generation != 1 || got.LastDispatchSeq != cursor ||
+					intake.ParentKey(got.Parent) != writeRoot || actor != expectedActor || bySeq != fence ||
+					suspension != expectedSuspension || ends == 0 || got.Status != expectedStatus ||
+					got.DispatchStatus != expectedDispatchStatus || statusWrites != 0 {
+					t.Fatalf("safety custody = %+v actor=%q fence=%d suspensions=%d end rows=%d status writes=%d, want stop 3, cursor %d, fence %d, %d suspensions and status %s/%s",
+						got, actor, bySeq, suspension, ends, statusWrites, cursor, fence, expectedSuspension, expectedStatus, expectedDispatchStatus)
+				}
+				child := readIssue(t, r.w.pool, descendant)
+				var childEnds int
+				if err := r.w.pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1
+					and kind = 'supervise' and payload->>'op' = 'end_session'`, descendant).Scan(&childEnds); err != nil {
+					t.Fatal(err)
+				}
+				r.queue.mu.Lock()
+				_, woken := r.queue.issues[descendant]
+				r.queue.mu.Unlock()
+				if child.StoppedBy != writeChild || childEnds == 0 || !woken {
+					t.Fatalf("safety hold left descendant %+v with %d end rows and queued wake=%t", child, childEnds, woken)
+				}
+			}
+			for range 2 {
+				if err := r.deliver(4); !errors.Is(err, transport) {
+					t.Fatalf("the partial-history attempt returned %v, want its transport error", err)
+				}
+				custody(2, 0)
+				if r.marks(3) || r.marks(4) {
+					t.Fatal("the safety hold spent an original event before the history settled")
+				}
+			}
+			r.board.pageRead = nil
+			if err := r.deliver(4); err != nil {
+				t.Fatal(err)
+			}
+			if !r.marks(3) {
+				t.Fatal("the complete history did not process the original stop")
+			}
+			if tc.actor == nativeManager {
+				custody(4, 0)
+			} else {
+				custody(4, 3)
+			}
+		})
+	}
+}
+
+func TestNativeIndependentRootMaskedParentKeepsOriginalTodo(t *testing.T) {
+	r := newParentRootOrderRig(t, nil)
+	putOutboxIssue(t, r.w.pool, r.w.records, record.Issue{Key: writeChild, Tree: writeChild, Project: "CAPTURE", Title: writeChild,
+		Phase: phase.Admitted, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "B",
+		LastDispatchSeq: 14, HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+	seedCatchUp(t, r.w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		return records.StartHandout(ctx, tx, writeChild)
+	})
+	if got := readIssue(t, r.w.pool, writeChild); got.HandoutSeq != 14 || got.Phase != phase.Admitted {
+		t.Fatalf("the masked-parent premise has no prior admitted handout at 14: %+v", got)
+	}
+	if _, err := r.w.pool.Exec(t.Context(), `update issues set stopped_by = key, stop_actor = '', stop_seq = 0 where key = $1`, writeChild); err != nil {
+		t.Fatal(err)
+	}
+	r.board.logs[writeChild] = []json.RawMessage{
+		parentRootOrderMove(15, nativePerson, "backlog", "", "title"),
+		parentRootOrderMove(16, nativePerson, "backlog", "", "title"),
+		parentRootOrderMove(17, nativePerson, "todo", "", "status"),
+		parentRootOrderMove(18, nativePerson, "todo", "", "parent"),
+	}
+	r.show(18)
+	if err := r.deliver(17); err != nil {
+		t.Fatal(err)
+	}
+	r.resumed(17, 18, "")
+	if err := r.deliver(18); err != nil {
+		t.Fatal(err)
+	}
+	r.release()
+	r.listing()
+	r.drain()
+	r.resumed(17, 18, "")
 }
 
 func parentRootVerifiedClose(root, parent string, seq int64) json.RawMessage {
@@ -630,15 +1784,61 @@ func parentRootVerifiedClose(root, parent string, seq int64) json.RawMessage {
 
 type parentRootListingBoard struct {
 	*eventLogDispatch
-	missingRead bool
+	missingRead   bool
+	historyErr    error
+	missingResult bool
+	missingTodo   bool
+	during        func()
+	pageRead      func(context.Context, string, int64) (dispatch.EventPage, error)
+	exactErr      error
+	children      map[string][]dispatch.IssueSummary
 }
 
-func (b *parentRootListingBoard) EventsPage(_ context.Context, key string, after int64) (dispatch.EventPage, error) {
-	return storedEventsPage(key, after, b.logs[key])
+func (b *parentRootListingBoard) ListChildren(_ context.Context, parent string) ([]dispatch.IssueSummary, error) {
+	return b.children[parent], nil
+}
+
+func (b *parentRootListingBoard) visible(events []json.RawMessage) []json.RawMessage {
+	if !b.missingResult && !b.missingTodo {
+		return events
+	}
+	return slices.DeleteFunc(slices.Clone(events), func(raw json.RawMessage) bool {
+		var event struct {
+			ID int64 `json:"id"`
+		}
+		return json.Unmarshal(raw, &event) == nil && (b.missingResult && event.ID == 1004 || b.missingTodo && event.ID == 1003)
+	})
+}
+
+func (b *parentRootListingBoard) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
+	events, err := b.eventLogDispatch.EventsAfter(ctx, key, after)
+	if err != nil {
+		return nil, err
+	}
+	return b.visible(events), nil
+}
+
+func (b *parentRootListingBoard) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
+	if during := b.during; during != nil {
+		b.during = nil
+		during()
+	}
+	if b.pageRead != nil {
+		return b.pageRead(ctx, key, after)
+	}
+	if b.historyErr != nil {
+		return dispatch.EventPage{}, b.historyErr
+	}
+	page, err := storedEventsPage(key, after, b.logs[key])
+	page.Events = b.visible(page.Events)
+	return page, err
 }
 
 func (b *parentRootListingBoard) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
-	if b.missingRead && id == 1003 {
+	if b.exactErr != nil && id == 1009 {
+		return nil, false, b.exactErr
+	}
+	if (b.missingRead || b.missingTodo) && id == 1003 || b.missingResult && id == 1004 {
 		return nil, false, nil
 	}
 	return b.eventLogDispatch.IssueEvent(ctx, key, id)

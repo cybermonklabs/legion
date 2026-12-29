@@ -666,8 +666,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     event back.
 //
 // The other leased names are:
-//   - ci-verify: the CI verify loop (cireconcile.VerifyLease), taken only by a pass that lists a
-//     request to answer, beside a reconcile pass that holds its own for minutes.
+//   - ci-verify: every CI verify pass (cireconcile.VerifyLease), apart from a reconcile pass
+//     that can hold its own lease for minutes.
 //   - delivery-consumer-delivery-events, delivery-consumer-delivery-jobs and
 //     delivery-consumer-legion-state-events: one per durable for its intake's take-over
 //     (delivery.consumerLease), the two delivery durables and the Legion state intake's
@@ -694,7 +694,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // The search items worker (api.RunSearchItemsWorker) is not among them: each of its batches holds
 // the lease search-items-worker for its own transaction alone (duty.TryTransactionLease,
 // TryDrainSearchItemsQueue), on the shared pool's connection that runs the batch, so it takes no
-// connection here, and a process whose try finds it held ends its pass. Nor is the suggestion
+// connection here, and a process whose try finds it held ends its pass. Nor is the search index
+// compaction (api.RunSearchIndexCompaction), each of whose steps holds the lease
+// search-index-compaction in the same way (CompactSearchIndex). Nor is the suggestion
 // outcome sweep: it takes no lease, since the
 // cursor row each of its pages holds for update serialises two processes by itself
 // (api/suggestion_outcomes.go).

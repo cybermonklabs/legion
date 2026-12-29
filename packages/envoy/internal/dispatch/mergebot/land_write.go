@@ -3,6 +3,7 @@ package mergebot
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -138,6 +139,16 @@ func inDoubt(a MergeAction) bool {
 	return a.Request == "" && a.StackCall && a.Refused == "" && !a.settled()
 }
 
+func (a MergeAction) landingStop() string {
+	switch {
+	case a.RefusedKind == RefusedStackMergeFailed:
+		return a.Refused
+	case a.RefusedKind == RefusedByGitHub && slices.ContainsFunc(a.Layers, func(l MergeLayer) bool { return !l.ObservedMerged && l.Commit == "" }):
+		return fmt.Sprintf("GitHub refused the merge of #%d: %s", a.top().Number, a.Refused)
+	}
+	return ""
+}
+
 func (a MergeAction) of(unit []Member) bool {
 	return slices.EqualFunc(a.Layers, unit, func(l MergeLayer, m Member) bool { return l.Number == m.Number && l.Head == m.Head })
 }
@@ -149,10 +160,13 @@ type LandStore interface {
 	MergedHeads(ctx context.Context, repo string, heads []string) ([]string, error)
 	TopHeadMovedAfter(ctx context.Context, repo string, number int, currentHead string, cutoff time.Time) (bool, error)
 	IntendMerge(ctx context.Context, repo string, staging uuid.UUID, unit []Member, main string) (int64, error)
+	IntentStands(ctx context.Context, id int64) error
+	LeaseStands(ctx context.Context) error
 	PostedSuccess(ctx context.Context, id int64) error
 	MarkStackCall(ctx context.Context, id int64, call bool) error
 	RecordStackMerge(ctx context.Context, id int64, request string) error
 	ConfirmMerge(ctx context.Context, id int64, layers []MergeLayer, found bool) error
+	ConfirmMergeAndStop(ctx context.Context, repo string, staging uuid.UUID, id int64, layers []MergeLayer, reason string) error
 	RefuseMerge(ctx context.Context, id int64, kind, reason string) error
 	RecordLayerMerges(ctx context.Context, id int64, layers []MergeLayer) error
 	PlanFailure(ctx context.Context, id int64, layers []MergeLayer, reason string) (MergeAction, error)
