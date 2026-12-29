@@ -62,6 +62,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -242,6 +243,7 @@ type testServerOptions struct {
 	logger                   *slog.Logger
 	agentStream              agentstream.Source
 	agentPublisher           AgentPublisher
+	roleSender               rolesend.Sender
 	noAgentPublisher         bool
 	podView                  PodReader
 	embedder                 embed.Embedder
@@ -547,6 +549,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		AgentSecretsTokenFile:    agentSecretsTokenFile,
 		AgentStream:              options.agentStream,
 		AgentPublisher:           agentPublisher,
+		RoleSender:               options.roleSender,
 		Embedder:                 options.embedder,
 		Answerer:                 options.answerer,
 		AnswerModel:              options.answerModel,
