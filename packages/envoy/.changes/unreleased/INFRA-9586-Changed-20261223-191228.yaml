@@ -11,10 +11,8 @@ body: |-
   ("the stream takes no fast batch, so each lane sends one publish at a time") and one when they
   are taken again. New metrics: `envoy_dispatch_outbox_send_seconds`, a histogram of each
   acknowledged send's round trip, and `envoy_dispatch_outbox_windows_total{outcome}`, the runs
-  handed to a fast batch by outcome (`batch`, `stopped`, `one_at_a_time`). The listener keeps
-  `allow_batched` on `ENVOY_NOTIFICATIONS` from stream generation 10, and the session listener's
-  retention durable takes that generation's name, `keep-to-max-age-g10`, so a start deletes the
-  one before. An event that may have been sent before goes by a single publish, in no batch, since on
+  handed to a fast batch by outcome (`batch`, `stopped`, `one_at_a_time`).
+  An event that may have been sent before goes by a single publish, in no batch, since on
   a stream with more than one copy a fast batch counts as stored a message whose earlier copy the
   stream has not committed yet: each event whose id is no higher than the highest there is once a
   process has taken the publisher hold, so the events that wait at a take go one publish at a time,
@@ -101,11 +99,8 @@ body: |-
   holder's subject under a new message id, and the earlier holder's copy, if stored, stays.
   Each event is still stored in order.
 
-  A bus send whose protocol line, with the reply it carries and the sizes of its own message,
-  would pass the server's 4,096-byte control line is refused before it is sent, where the server
-  would close the connection; every single send whose line fits still takes a subject of up to 4,032
-  bytes. An event whose subject fits a single publish but not a fast batch's longer reply goes
-  alone, by a single publish.
+  An event whose subject fits a single publish but not a fast batch's longer reply goes alone, by a
+  single publish.
 time: 2026-12-23T19:12:28Z
 custom:
     Issue: INFRA-9586
