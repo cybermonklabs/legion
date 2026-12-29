@@ -25,6 +25,7 @@ import type {
   RecordView,
   Unavailable,
 } from "@legion/envoy-client/host/records";
+import type { RecordsOutage } from "@legion/envoy-client/host/records-outage";
 import { followChange, relayPosition, savedFollows } from "@legion/envoy-client/host/saved-follows";
 import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type { MessageReceipt, PiApi, SessionContext } from "@legion/pi-shared/pi-types";
@@ -45,6 +46,7 @@ const ROW_WAIT_MS = 1_000;
 const OUTAGE_LINE_MS = 60_000;
 const CARD_WAIT_MS = 30_000;
 const FIRST_ENTRY = { firstUpgradedAt: 0, checkpoint: { sources: [] } } as const;
+const RECORDS_PLACE = "Oh My Pi's session journal";
 
 type ConfirmedSend = NonNullable<PiApi["sendMessageConfirmed"]>;
 export type CardMessage = Parameters<ConfirmedSend>[0];
@@ -86,6 +88,7 @@ export interface RecordRuntime {
   readonly binding: Binding;
   readonly confirmed: boolean;
   open(): Promise<HostRead<RecordView>>;
+  waits(answered: Promise<void>): void;
   begin(): Promise<void>;
   view(): Promise<RecordView>;
   save<Kind extends HostRecordKind>(kind: Kind, payload: HostRecordPayloads[Kind]): Promise<void>;
@@ -114,6 +117,7 @@ export interface RecordRuntimeOptions {
   readonly host: RecordHost;
   readonly manager: SessionContext["sessionManager"];
   readonly log: (message: string, detail: Readonly<Record<string, unknown>>) => void;
+  readonly outage: RecordsOutage;
 }
 
 export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntime {
@@ -156,7 +160,17 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     }
     await pause(STORE_RETRY_MS, cardLifetime.signal);
   };
-  const hold = createStoreHold({ awaitRetry: waitOut });
+  const hold = createStoreHold({
+    awaitRetry: waitOut,
+    refused: (answer) => {
+      if (cardsOut.size === 0) options.outage.refused(answer, RECORDS_PLACE);
+    },
+    answered: options.outage.answered,
+  });
+  const opening = createStoreHold({
+    awaitRetry: (reason) => Promise.reject(new Error(reason)),
+    refused: (answer) => options.outage.openRefused(answer, RECORDS_PLACE),
+  });
   const settled = <Answer extends { readonly kind: string }>(
     ask: () => Promise<Answer | Unavailable>,
     closed?: AbortSignal
@@ -295,7 +309,19 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
   return {
     binding,
     confirmed: store.capability === "confirmed",
-    open: () => takeOverRecords(records, Date.now()),
+    async open() {
+      try {
+        const opened = await opening.ask(
+          () => takeOverRecords(records, Date.now()),
+          (work) => untilClosed(work)
+        );
+        options.outage.answered();
+        return opened;
+      } catch (error) {
+        return { kind: "unavailable", reason: messageFor(error) };
+      }
+    },
+    waits: options.outage.waits,
     begin,
     view,
     save,

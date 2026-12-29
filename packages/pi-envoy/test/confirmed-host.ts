@@ -8,6 +8,7 @@ import {
   parseAgentStreamInterruptAnswer,
 } from "@legion/contracts";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
+import { recordsOutage } from "@legion/envoy-client/host/records-outage";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
 import type { PiApi } from "@legion/pi-shared/pi-types";
@@ -235,6 +236,8 @@ export function earlierRow(
     type,
   };
 }
+
+export const untoldOutage = () => recordsOutage({ show: () => undefined, stopping: () => true });
 
 export function sessionMail(
   label: string,
