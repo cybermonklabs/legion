@@ -1208,7 +1208,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   The session has answered each message of the set through the place, or a loss is recorded that stands for it, and no message after the place was stored before that time.
   The rules are functions of the record alone (`internal/session/known_expiry_rule.go`), and the listener feeds them what it has read.
   `TestNoOrderOfEventsLeavesALossUntold` walks through every order of the steps around two and three messages against a truth of its own, the server's own steps among them, with a restart of the listener, a relay that restarts or a session that stops while a judgement goes on, and a failed write.
-  `TestEachPartOfTheRuleIsNeeded` takes one part of the rule out at a time and finds an order that then leaves a loss untold.
+  `TestEachPartOfTheRuleIsNeeded` takes one part of the rule out at a time and finds an order that then goes wrong.
 
 - **What proves that a session has read its mail:** the listener searches nothing for that.
   A relay keeps each message that it takes until the session answers it, whatever its age, and counts the consumer's delivery numbers without a gap (`session.ExpiryProgress`).

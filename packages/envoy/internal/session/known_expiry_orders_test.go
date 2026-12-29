@@ -1104,9 +1104,7 @@ var orderRows = []orderRow{
 }
 
 // wideOrderRows take longer than one test may in CI. A number of states in ordersStatesEnv walks them too, on one row
-// at a time (-parallel 1): 100,000,000 let each of them end, the longest at 88,245,011, in 10 GiB of memory. The cluster
-// runs 20261228T200649Z-119cfc4ef713-0bb4, 20261228T200724Z-119cfc4ef713-30fc and 20261228T200824Z-119cfc4ef713-7240
-// walked them and the rows above to their end.
+// at a time (-parallel 1).
 var wideOrderRows = []orderRow{
 	{name: "two sets of access", mail: "ab", old: 2, limit: 3},
 	{name: "another session's mail between", mail: "aoa", old: 3, limit: 1},
