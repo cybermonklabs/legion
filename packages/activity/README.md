@@ -122,3 +122,24 @@ The warning gives the previous hours of affected sessions still waiting for a ne
 A transcript's last recorded timestamp does not establish when the session stopped.
 A session row's `startedAt` and `endedAt` bound the session's recorded time in the generation, with `endedAt` exclusive; they are not when the session began or stopped outside the generation.
 `activityThrough` gives the earliest confirmed transcript import time for the row, or `null` if a participating host has no confirmed cutoff.
+
+## Reproduce the comparison calibration
+
+From `packages/activity`, use the archived study's readers, experiment pool configuration, and input manifest.
+The adapter verifies the recorded input files and constructs pairs of different periods in each experiment.
+The calibration holds out each experiment in turn and reports false alarms and detection among the pairs it can judge.
+The unchanged case uses the recorded period as observed, including ordinary changes and incidents in that period.
+Pairs can share hours, so their counts are not independent samples.
+
+```bash
+set -o pipefail
+bun scripts/prepare-comparison-calibration.ts \
+  "$STUDY_DIR" "$POOL_CONFIG" "$POOL_CONFIG_SHA256" "$POOL_MANIFEST" \
+  | bun scripts/calibrate-comparison.ts --with-folds
+```
+
+Omit `--with-folds` to produce the aggregate records in `server/compare/calibration-records.json`.
+The answer shows the largest measured false-alarm rate across held-out experiments and the pooled measured detection rate.
+It reports a threshold verdict only if every scored experiment meets the 5% false-alarm limit and the study detects at least half of the doubled shares.
+The threshold verdict concerns time assigned to individual issues.
+The answer shows the whole selection values and the spread across the four equal periods separately.

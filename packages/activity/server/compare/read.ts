@@ -1,4 +1,5 @@
 import { canonicalCost } from "../../shared/canonical-cost";
+import type { IssueSamples } from "./issues";
 import {
   type Comparison,
   type ComparisonRequest,
@@ -115,6 +116,7 @@ export interface ItemNumbers {
     canonical?: NativeCost;
   };
   sources: ItemSources;
+  issues?: IssueSamples;
 }
 
 /** Reads the item route for one experiment value (`<KEY>/experiment:<id>` or `<id>`) and window. */
@@ -422,16 +424,23 @@ export async function readComparison(
 ): Promise<ComparisonAnswer> {
   checkRequest(request);
   const read = async (s: SelectionRequest) => {
-    const window = async (from: number, to: number) =>
-      windowOf(await readItem(s.ref, from, to), from, to);
+    const wholeWindow = async () => {
+      const item = await readItem(s.ref, s.from, s.to);
+      return { ...windowOf(item, s.from, s.to), issues: item.issues };
+    };
     const [whole, parts] = await Promise.all([
-      window(s.from, s.to),
-      Promise.all(quartersOf(s.from, s.to).map(([from, to]) => window(from, to))),
+      wholeWindow(),
+      Promise.all(
+        quartersOf(s.from, s.to).map(async ([from, to]) =>
+          windowOf(await readItem(s.ref, from, to), from, to)
+        )
+      ),
     ]);
     const selection: Selection = {
       ref: s.ref,
       whole: whole.measured,
       periods: parts.map((p) => p.measured),
+      ...(whole.issues === undefined ? {} : { issues: whole.issues }),
     };
     const { sources, ...shownWhole } = whole.shown;
     const answer: SelectionAnswer = {
