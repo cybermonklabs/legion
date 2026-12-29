@@ -129,9 +129,19 @@ function isUpdateRefusedClose(event: { code: number; reason: string }): boolean 
   );
 }
 
+const HANDSHAKE_MS = 10_000;
+const LONGEST_HANDSHAKE_MS = 80_000;
+const FIRST_MESSAGE_MS = 5_000;
+const AWARENESS_ANSWER_MS = 2_000;
+
 class DocumentWebsocket extends HocuspocusProviderWebsocket {
-  retire(): void {
+  redial(): void {
+    const unanswered = this.connectionAttempt !== null;
+    this.setConfiguration({ initialDelay: 0 });
     this.emit("close", { event: { code: 1000, reason: "" } });
+    if (unanswered) {
+      void this.connect();
+    }
   }
 }
 
@@ -148,30 +158,60 @@ export function createDocumentConnection({
   let provider: HocuspocusProvider;
   let admitted: { readOnly: boolean; socket: WebSocket } | undefined;
   let readmitOnAnswer: WebSocket | undefined;
-  let focusProbe: { socket: WebSocket; timer: ReturnType<typeof setTimeout> } | undefined;
-  const clearFocusProbe = () => {
-    if (focusProbe !== undefined) {
-      clearTimeout(focusProbe.timer);
-      focusProbe = undefined;
+  let handshakeMs = HANDSHAKE_MS;
+  let silent: { opened: boolean; until: number } | undefined;
+  let focusTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearFocusTimer = () => {
+    clearTimeout(focusTimer);
+    focusTimer = undefined;
+  };
+  const replaceAfter = (socket: WebSocket, ms: number) => {
+    clearFocusTimer();
+    const replace = () => {
+      focusTimer = undefined;
+      if (destroyed || !websocket.shouldConnect || websocket.webSocket !== socket) {
+        return;
+      }
+      if (silent?.opened === false) {
+        handshakeMs = Math.min(handshakeMs * 2, LONGEST_HANDSHAKE_MS);
+      }
+      websocket.redial();
+    };
+    if (ms > 0) {
+      focusTimer = setTimeout(replace, ms);
+    } else {
+      replace();
     }
   };
   const WebSocketPolyfill = class extends globalThis.WebSocket {
     constructor(socketUrl: string, protocols?: string | string[]) {
       super(socketUrl, protocols);
+      clearFocusTimer();
+      silent = { opened: false, until: Date.now() + handshakeMs };
+      const isCurrent = () => websocket.webSocket === (this as WebSocket);
       this.addEventListener("open", () => {
+        if (!isCurrent()) {
+          return;
+        }
+        silent = { opened: true, until: Date.now() + FIRST_MESSAGE_MS };
+        if (focusTimer !== undefined) {
+          replaceAfter(this, FIRST_MESSAGE_MS);
+        }
         websocket.setConfiguration({ initialDelay: Math.floor(reconnectDelayMs(0)) });
         sync?.socketOpened();
       });
       this.addEventListener("message", () => {
-        if (focusProbe?.socket === this) {
-          clearFocusProbe();
+        if (isCurrent()) {
+          silent = undefined;
+          clearFocusTimer();
         }
       });
       this.addEventListener("close", (event) => {
-        if (focusProbe?.socket === this) {
-          clearFocusProbe();
+        if (!isCurrent()) {
+          return;
         }
-        if (websocket.webSocket === (this as WebSocket) && isUpdateRefusedClose(event)) {
+        clearFocusTimer();
+        if (isUpdateRefusedClose(event)) {
           websocket.shouldConnect = false;
         }
       });
@@ -225,6 +265,7 @@ export function createDocumentConnection({
     document: doc,
     name: artifactId,
     onAuthenticated: () => {
+      handshakeMs = HANDSHAKE_MS;
       const readOnly = provider.authorizedScope === "readonly";
       const socket = websocket.webSocket;
       if (socket !== null && socket === readmitOnAnswer) {
@@ -314,7 +355,7 @@ export function createDocumentConnection({
         return;
       }
       destroyed = true;
-      clearFocusProbe();
+      clearFocusTimer();
       sync?.destroy();
       provider.destroy();
       websocket.destroy();
@@ -344,25 +385,17 @@ export function createDocumentConnection({
         void websocket.connect();
         return;
       }
-      if (
-        focusProbe !== undefined ||
-        admitted?.socket !== socket ||
-        !provider.isSynced ||
-        !provider.isAuthenticated
-      ) {
+      if (focusTimer !== undefined) {
         return;
       }
-      focusProbe = {
-        socket,
-        timer: setTimeout(() => {
-          focusProbe = undefined;
-          if (destroyed || !websocket.shouldConnect || websocket.webSocket !== socket) {
-            return;
-          }
-          websocket.setConfiguration({ initialDelay: 0 });
-          websocket.retire();
-        }, 2000),
-      };
+      if (silent !== undefined) {
+        replaceAfter(socket, silent.until - Date.now());
+        return;
+      }
+      if (admitted?.socket !== socket || !provider.isSynced || !provider.isAuthenticated) {
+        return;
+      }
+      replaceAfter(socket, AWARENESS_ANSWER_MS);
       const question = createEncoder();
       writeVarString(question, artifactId);
       writeVarUint(question, MessageType.QueryAwareness);

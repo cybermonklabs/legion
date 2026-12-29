@@ -84,14 +84,23 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		}
 		return RebuildReport{}, VersionResult{}, fmt.Errorf("%w (document %s, latest saved version %d)", ErrDocumentLoads, artifactID, latest)
 	}
-	source, err := s.persistence.RebuildSource(ctx, artifactID)
+	var source RebuildSource
+	err = whileLoading(ctx, func() (err error) {
+		source, err = s.persistence.RebuildSource(ctx, artifactID)
+		return err
+	})
 	if errors.Is(err, ErrDocNewerContent) {
 		return RebuildReport{}, VersionResult{}, rebuildOfNewerContent(err)
 	}
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, fmt.Errorf("%w: read the document's stored updates before rebuild: %v", ErrServiceUnavailable, err)
 	}
-	held, refused, err := storedText(source, maxUpdateItems)
+	var held storedDocument
+	var refused error
+	err = whileLoading(ctx, func() (err error) {
+		held, refused, err = storedText(source, maxUpdateItems)
+		return err
+	})
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, rebuildOfNewerContent(err)
 	}

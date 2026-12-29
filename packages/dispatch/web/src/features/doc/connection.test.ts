@@ -1107,9 +1107,9 @@ async function expectOneDial(connection: DocumentConnection, dialled: number): P
   connection.reconnect();
   expect(OpenSocket.opened, "it dials with no time passed").toHaveLength(dialled + 1);
   connection.reconnect();
-  await jump(60_000);
+  await jump(9_000);
   connection.reconnect();
-  expect(OpenSocket.opened, "it dials no more while that handshake is out").toHaveLength(
+  expect(OpenSocket.opened, "it dials no more while that handshake has time left").toHaveLength(
     dialled + 1
   );
 }
@@ -1227,9 +1227,7 @@ test("focus recovery replaces an admitted socket without a close event, receives
           await settle();
           expect(OpenSocket.opened, "the silent socket is retired at the bound").toHaveLength(2);
           connection.reconnect();
-          expect(OpenSocket.opened, "the replacement handshake stays single-flight").toHaveLength(
-            2
-          );
+          expect(OpenSocket.opened, "the new handshake has its own ten seconds").toHaveLength(2);
         });
 
         silent.receive(syncStatusFrame(true, artifact));
@@ -1248,10 +1246,7 @@ test("focus recovery replaces an admitted socket without a close event, receives
           connection.reconnect();
           connection.reconnect();
           await jump(2000);
-          expect(
-            OpenSocket.opened,
-            "an open socket awaiting admission stays single-flight"
-          ).toHaveLength(2);
+          expect(OpenSocket.opened, "an open socket has five seconds to speak").toHaveLength(2);
         });
         serveInYgoOrder(replacement, server, "read-write", artifact);
         await waitFor(async () => expect(await rowsOf(artifact)).toEqual([]));
@@ -1349,6 +1344,202 @@ test("focus recovery reads a rebuilt history, keeps the silent page's waiting ed
     copy.destroy();
   }
 });
+
+async function advance(ms: number): Promise<void> {
+  jest.advanceTimersByTime(ms);
+  await settle();
+}
+
+async function withFreshDial(
+  artifact: string,
+  body: (harness: ProviderHarness) => Promise<void>
+): Promise<void> {
+  await withProvider(
+    artifact,
+    (harness) =>
+      onFakeClock(async () => {
+        handshake(0).refuse();
+        await settle();
+        harness.connection.reconnect();
+        expect(OpenSocket.opened, "the fake clock times this handshake whole").toHaveLength(2);
+        await body(harness);
+      }),
+    0.5,
+    HandshakeSocket
+  );
+}
+
+async function dialsUnderFocus(connection: DocumentConnection, seconds: number): Promise<number[]> {
+  const dials: number[] = [];
+  for (let at = 5; at <= seconds; at += 5) {
+    const dialled = OpenSocket.opened.length;
+    connection.reconnect();
+    await advance(5_000);
+    if (OpenSocket.opened.length > dialled) dials.push(at);
+  }
+  return dials;
+}
+
+test("focus recovery replaces a handshake ten seconds after its dial, and no handshake without a focus", async () => {
+  await withFreshDial(artifactId(), async ({ connection }) => {
+    await advance(4_000);
+    connection.reconnect();
+    await advance(5_999);
+    connection.reconnect();
+    expect(OpenSocket.opened, "a handshake under ten seconds old is kept").toHaveLength(2);
+    await advance(1);
+    expect(OpenSocket.opened, "a later focus put the replacement off").toHaveLength(3);
+
+    await advance(60_000);
+    expect(OpenSocket.opened, "nobody focused the page").toHaveLength(3);
+    connection.reconnect();
+    expect(OpenSocket.opened, "a handshake past its time goes at once").toHaveLength(4);
+  });
+});
+
+test("each handshake a focus replaces gives the next one twice its time, up to eighty seconds, until an admission", async () => {
+  const artifact = artifactId();
+  await withFreshDial(artifact, async ({ admissions, connection }) => {
+    expect(await dialsUnderFocus(connection, 230)).toEqual([10, 30, 70, 150, 230]);
+
+    handshake(6).accept();
+    await settle();
+    handshake(6).receive(authenticatedFrame("read-write", artifact));
+    expect(admissions).toEqual([false]);
+    handshake(6).drop();
+    connection.reconnect();
+    expect(OpenSocket.opened).toHaveLength(8);
+    connection.reconnect();
+    await advance(9_999);
+    expect(OpenSocket.opened).toHaveLength(8);
+    await advance(1);
+    expect(OpenSocket.opened, "the admission put ten seconds back").toHaveLength(9);
+  });
+});
+
+test("focus recovery lets a document that takes a minute to load connect, and sends the edit typed meanwhile once", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  try {
+    await withProvider(
+      artifact,
+      async (harness) => {
+        const { connection, pending, socket, synced } = harness;
+        handshake(0).accept();
+        const first = await socket(0);
+        serveInYgoOrder(first, server, "read-write", artifact);
+        await waitFor(() => expect(synced()).toBe(true));
+        const { awareness, doc } = connection;
+        const client = doc.clientID;
+
+        await onFakeClock(async () => {
+          first.drop();
+          typeInto(doc, " kept");
+          await onRealTurns(() => pending.at(-1)?.count === 1, "the offline edit is kept");
+          connection.reconnect();
+          expect(await dialsUnderFocus(connection, 130)).toEqual([10, 30, 70]);
+          expect(OpenSocket.opened, "the last handshake is a minute old").toHaveLength(5);
+        });
+
+        await expectKeptEditSent(harness, 4, server, artifact);
+        expect(connection.doc).toBe(doc);
+        expect(connection.awareness).toBe(awareness);
+        expect(doc.clientID).toBe(client);
+      },
+      0.5,
+      HandshakeSocket
+    );
+  } finally {
+    server.destroy();
+  }
+});
+
+test("focus recovery replaces a socket that opened and sent nothing for five seconds, and leaves the next handshake its ten", async () => {
+  await withFreshDial(artifactId(), async ({ connection }) => {
+    await advance(8_000);
+    connection.reconnect();
+    handshake(1).accept();
+    await advance(4_999);
+    expect(OpenSocket.opened, "the handshake's time ends as it opens").toHaveLength(2);
+    await advance(1);
+    expect(OpenSocket.opened, "the focus before it opened still counts").toHaveLength(3);
+
+    handshake(2).accept();
+    await advance(3_000);
+    connection.reconnect();
+    await advance(1_999);
+    expect(OpenSocket.opened).toHaveLength(3);
+    await advance(1);
+    expect(OpenSocket.opened, "the time counts from the open, not the focus").toHaveLength(4);
+
+    handshake(3).accept();
+    await advance(60_000);
+    expect(OpenSocket.opened, "nobody focused the page").toHaveLength(4);
+    connection.reconnect();
+    expect(OpenSocket.opened, "a socket past its time goes at once").toHaveLength(5);
+
+    connection.reconnect();
+    await advance(9_999);
+    expect(OpenSocket.opened).toHaveLength(5);
+    await advance(1);
+    expect(OpenSocket.opened, "an answered handshake adds no time").toHaveLength(6);
+  });
+});
+
+test("focus recovery keeps an open socket once it sends any message, before its admission too", async () => {
+  const artifact = artifactId();
+  await withFreshDial(artifact, async ({ admissions, connection }) => {
+    handshake(1).accept();
+    connection.reconnect();
+    await advance(4_999);
+    handshake(1).receive(syncStep1Frame(Uint8Array.of(0), artifact));
+    await advance(10_000);
+    connection.reconnect();
+    await advance(10_000);
+    expect(admissions).toEqual([]);
+    expect(OpenSocket.opened).toHaveLength(2);
+  });
+});
+
+test("a replaced handshake that opens, answers and closes late moves nothing of the handshake after it", async () => {
+  const artifact = artifactId();
+  await withFreshDial(artifact, async ({ admissions, connection, refused }) => {
+    connection.reconnect();
+    await advance(10_000);
+    expect(OpenSocket.opened).toHaveLength(3);
+    connection.reconnect();
+
+    const replaced = handshake(1);
+    replaced.accept();
+    replaced.receive(authenticatedFrame("read-write", artifact));
+    replaced.closeWith(DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_UPDATE_REFUSED_CLOSE_REASON);
+    await advance(19_999);
+    expect(admissions).toEqual([]);
+    expect(refused).toEqual([]);
+    expect(OpenSocket.opened).toHaveLength(3);
+    await advance(1);
+    expect(OpenSocket.opened, "the pending focus still replaces it").toHaveLength(4);
+  });
+});
+
+test.each([
+  ["an unanswered handshake", false],
+  ["an open socket with no message", true],
+] as const)(
+  "focus recovery destroyed while it waits on %s dials nothing, and that socket's late events are ignored",
+  async (_name, opened) => {
+    await withFreshDial(artifactId(), async ({ connection }) => {
+      if (opened) handshake(1).accept();
+      connection.reconnect();
+      connection.destroy();
+      handshake(1).accept();
+      handshake(1).drop();
+      connection.reconnect();
+      await jump(60_000);
+      expect(OpenSocket.opened).toHaveLength(2);
+    });
+  }
+);
 
 test.each(["read-write", "readonly"] as const)(
   "focus recovery keeps a %s socket that answers its awareness question, and its next redial waits its draw of the spread",
