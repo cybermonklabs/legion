@@ -168,40 +168,70 @@ const (
 // Its collaborators are fields its caller sets, as redeliver.Sweeper's are, so a test passes its
 // own. One Reconciler runs one pass and one verify pass at a time.
 type Reconciler struct {
-	Pool           *store.Pool
-	GitHub         *githubapp.Client
-	Limits         *ratelimit.Store
-	Open           func() (Writer, error)
-	VerdictAppID   string
-	Logger         *slog.Logger
-	Pace           time.Duration
-	PassTimeout    time.Duration
-	PassDeadline   clock.Deadline
-	Instance       func() string
-	GitHubReads    githubreads.Recorder
-	VerifyLeases   duty.Leases
-	VerifyEvery    time.Duration
-	now            func() time.Time
-	passClock      clock.Clock
-	hooks          *passHooks
+	Pool         *store.Pool
+	GitHub       *githubapp.Client
+	Limits       *ratelimit.Store
+	Open         func() (Writer, error)
+	VerdictAppID string
+	Logger       *slog.Logger
+	Pace         time.Duration
+	PassTimeout  time.Duration
+	PassDeadline clock.Deadline
+	Instance     func() string
+	GitHubReads  githubreads.Recorder
+	VerifyLeases duty.Leases
+	VerifyEvery  time.Duration
+	// now is the Reconciler's clock (clock), and time.Now when it is nil, which is every Reconciler
+	// but a test's. Every wait, retry, interval and window the Reconciler keeps reads it, the end
+	// of a rate-limit stop (stopAt) included. A pass's deadline and pacing gaps are passClock's, and
+	// a pass's duration (Pass) and Verify's next answer read time.Now.
+	now func() time.Time
+	// passClock owns pass deadlines and pacing gaps. Nil uses clock.Real.
+	passClock clock.Clock
+	// hooks are a test's pauses inside a pass and a verify read (passHooks), nil in every
+	// Reconciler but a test's.
+	hooks *passHooks
+	// headWriteLimit replaces headWriteTimeout in a test's Reconciler. Zero keeps headWriteTimeout.
 	headWriteLimit time.Duration
-	recordAge      recordAge
+	// recordAge is the bucket's MaxAge as the running pass read it (recordAge). Only Pass touches
+	// it, and each pass starts it afresh.
+	recordAge recordAge
 
 	verifyFailed      map[string]verifyFailure
 	readFailed        map[string]verifyFailure
 	verifyCurrentness map[verifyCurrentnessKey]verifyCurrentness
-	headWaits         map[headKey]headWait
-	markedAt          time.Time
-	markCursor        cistore.MarksCursor
-	servedAt          time.Time
-	servingSince      time.Time
-	githubNames       map[string]string
-	appCheckedAt      time.Time
-	startRead         bool
-	carriedRepairs    map[headKey]time.Time
-	deferredRollups   map[headKey]time.Time
-	held              heldHeads
-	readsListedAt     time.Time
+	// headWaits is the heads the pass left to read again on purpose: a head whose read failed,
+	// one whose records do not carry it after its read (CarriesHead's effective answer), and,
+	// beside the older listener, one it stamped, which its round reads again in turn (waits.go).
+	// markedAt is the newest time a
+	// listener's webhook wrote the mark of a record the bucket holds (cistore's State.WebhookAt),
+	// as this process's reads of the bucket's marks found it (readMarks), which keeps the pass
+	// beside a listener that marks records for MarkWindow (besideMarks); markCursor is where the
+	// last of those reads that succeeded ended, past which the next one goes on; servedAt is when
+	// this process last began a pass, and servingSince when it began to serve each period with no
+	// gap (serve), which with markCursor says whether it knows which listener ran in the last
+	// MarkWindow (knowsTheLastHour). They decide only which heads a pass reads: no pass clears the
+	// stamps of the open heads, which are in the database every process shares. Only Pass touches
+	// them.
+	headWaits    map[headKey]headWait
+	markedAt     time.Time
+	markCursor   cistore.MarksCursor
+	servedAt     time.Time
+	servingSince time.Time
+	// githubNames is the name GitHub gives each row's repository, as a head's read answered it
+	// (learnGitHubName), keyed by the row's name. appCheckedAt is when a pass last compared the
+	// repositories projects default to with the App's installations (checkApp). startRead says
+	// this process's start read has run (readStart), at its first pass that read the heads it
+	// takes up. Only Pass touches them.
+	githubNames     map[string]string
+	appCheckedAt    time.Time
+	startRead       bool
+	carriedRepairs  map[headKey]time.Time
+	deferredRollups map[headKey]time.Time
+	held            heldHeads
+	// readsListedAt is when the verify loop last listed the read requests (ReadRequestInterval).
+	// Only Verify touches it.
+	readsListedAt time.Time
 
 	readRequestsRead atomic.Int64
 	readRequestCalls atomic.Int64
