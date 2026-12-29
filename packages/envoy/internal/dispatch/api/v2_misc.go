@@ -217,12 +217,12 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"A past-time search of those kinds alone takes no meaning slot, makes no embedding call and answers with no degraded marker. "+
 	"Issues, asks and messages at a past time still match by words and meaning. degraded names why a search that wanted meaning answered "+
 	"by keywords alone, or says that a search index is still being built. Ordered by score, then "+
-	"recency, then id. limit 1 to %d (default %d) and offset. "+
+	"recency, then id, unless a reranker orders them. limit 1 to %d (default %d) and offset. "+
 	"A q under 2 characters that is not a digit, or a from not before to, is 400 INVALID_QUERY. A q over "+
 	"%d characters is 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or "+
 	"INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. %s",
 	searchKeywordRankDescription, contracts.SearchTotalCap, contracts.SearchKindDepth, searchOwnWindowBudgetDescription(), searchMaxLimit,
-	searchDefaultLimit, contracts.SearchQueryMax, searchRefusalDescription())
+	searchDefaultLimit, contracts.SearchQueryMax, searchRefusalDescription()) + searchRerankDescription
 
 type searchResultsV2Query struct {
 	pageQuery
@@ -247,13 +247,14 @@ type searchFiltersV2 struct {
 
 type searchResultsV2 struct {
 	page[displaymodel.SearchResult]
-	Reachable   int                      `json:"reachable"`
-	TotalCapped bool                     `json:"total_capped,omitempty"`
-	TookMS      int64                    `json:"took_ms"`
-	Degraded    string                   `json:"degraded,omitempty"`
-	Query       model.SearchQueryReading `json:"query"`
-	Filters     searchFiltersV2          `json:"filters"`
-	SearchID    string                   `json:"search_id,omitempty"`
+	Reachable      int                      `json:"reachable"`
+	TotalCapped    bool                     `json:"total_capped,omitempty"`
+	TookMS         int64                    `json:"took_ms"`
+	Degraded       string                   `json:"degraded,omitempty"`
+	RerankFallback string                   `json:"rerank_fallback,omitempty" enum:"timed_out,failed"`
+	Query          model.SearchQueryReading `json:"query"`
+	Filters        searchFiltersV2          `json:"filters"`
+	SearchID       string                   `json:"search_id,omitempty"`
 }
 
 func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
@@ -294,7 +295,8 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, searchResultsV2{
 		page:      newPage(response.Results, response.Total, query.pageQuery),
 		Reachable: response.Reachable, TotalCapped: response.TotalCapped, TookMS: response.TookMS, Degraded: response.Degraded,
-		Query: response.Query, Filters: filters, SearchID: response.SearchID,
+		RerankFallback: response.RerankFallback,
+		Query:          response.Query, Filters: filters, SearchID: response.SearchID,
 	})
 }
 

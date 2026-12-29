@@ -658,7 +658,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 			IdleUS: new(int64(math.MaxInt64)), Headers: headers, OtherHeaders: others}
 	}
 	for _, step := range []string{searchStepIndexes, searchStepKeys, searchStepNumnode, searchStepMeaningSlot, searchStepEmbed, searchStepBM25Read, searchStepEmbedWait, searchStepStatement, searchStepKeywordFallback,
-		searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay} {
+		searchStepRerank, searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay} {
 		switch step {
 		case searchStepIndexes:
 			trace.start(step).end(contracts.SearchDegradedIndexesBuilding)
@@ -980,7 +980,7 @@ func TestASearchRecordHoldsAnOffsetAndARankPastThe32BitIntegers(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	createSixIssuesNaming(t, handler, "FAR", "Quillbeacon")
-	_, hits := searchPage(t, handler, "/api/v1/search?q=quillbeacon&limit=1", 1)
+	_, hits := requestSearchPage(t, handler, "/api/v1/search?q=quillbeacon&limit=1", 1)
 	const offset = 1 << 31
 	response := serveSearch(handler, searchAs(fmt.Sprintf("/api/v1/search?q=quillbeacon&offset=%d", offset), "alice", ""))
 	if response.Code != http.StatusOK {

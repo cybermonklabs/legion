@@ -29,6 +29,7 @@ type searchDeps struct {
 	// the bound. A search at a cut keeps its own split whatever it is (searchBoundsAtACut).
 	SearchHedgeAfter  time.Duration
 	SearchAddedIssues bool
+	SearchReranking   SearchReranking
 	// SearchItemsWorkerRuns says a worker process runs the search items worker (cmd/dispatch,
 	// RunSearchItemsWorker, woken by each commit that queued a row), this process or another of
 	// the same database, so a write reaches search_items within about a second of its commit.
@@ -45,6 +46,7 @@ func newSearchDeps(input SearchDepsInput) searchDeps {
 		EmbedKeepWarmIdentity: input.EmbedKeepWarmIdentity,
 		SearchHedgeAfter:      input.SearchHedgeAfter,
 		SearchAddedIssues:     input.SearchAddedIssues,
+		SearchReranking:       input.SearchReranking,
 		SearchItemsWorkerRuns: input.SearchItemsWorkerRuns,
 	}
 }
@@ -63,6 +65,7 @@ type SearchDepsInput struct {
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
 	SearchHedgeAfter  time.Duration
 	SearchAddedIssues bool
+	SearchReranking   SearchReranking
 	// SearchItemsWorkerRuns says a worker process of the same database runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
 	SearchItemsWorkerRuns bool
 }

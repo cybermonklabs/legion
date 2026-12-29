@@ -16,6 +16,10 @@ type searchPipelineInputs struct {
 	HedgeIdentity       string        `json:",omitempty"`
 	KeepWarmInterval    time.Duration `json:",omitempty"`
 	KeepWarmIdentity    string        `json:",omitempty"`
+	RerankerIdentity    string        `json:",omitempty"`
+	RerankerTimeout     time.Duration `json:",omitempty"`
+	RerankerDepth       int           `json:",omitempty"`
+	RerankerCharacters  int           `json:",omitempty"`
 }
 
 func searchPipelineInputsOf(deps Deps) searchPipelineInputs {
@@ -28,6 +32,12 @@ func searchPipelineInputsOf(deps Deps) searchPipelineInputs {
 	}
 	if deps.EmbedKeepWarmInterval > 0 && deps.EmbedKeepWarmIdentity != "" {
 		inputs.KeepWarmInterval, inputs.KeepWarmIdentity = deps.EmbedKeepWarmInterval, deps.EmbedKeepWarmIdentity
+	}
+	if deps.SearchReranking.Client != nil {
+		inputs.RerankerIdentity = deps.SearchReranking.Client.Identity()
+		inputs.RerankerTimeout = deps.SearchReranking.Timeout
+		inputs.RerankerDepth = searchRerankDepth
+		inputs.RerankerCharacters = searchRerankCharacters
 	}
 	return inputs
 }
