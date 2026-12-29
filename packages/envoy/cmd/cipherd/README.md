@@ -443,6 +443,11 @@ reach the head, answers `503 POLICY_STALE` and commits nothing.
 The sweep's denial takes no load: a process behind the head, or one that cannot reach it, denies
 nothing in that sweep and logs `broker sweeper: denied no pending request, since this pod is behind
 the committed policy head; they are left to the pods at the head` at INFO.
+Each request that the sweep expires or denies so owes its session a wake, which the same
+transaction records and the sweep's last step sends: to the listener at `BROKER_ENVOY_URL`, or, with
+`BROKER_ENVOY_WAKE_LANE=brokerwake`, on the hub's lane `notifications.envoy.brokerwake.<session>`
+over a connection of the broker's own (`BROKER_ENVOY_WAKE_TOKEN_FILE`).
+A wake that failed is sent again the way it was first sent, under the same ids.
 Approvals and releases also refuse with `POLICY_STALE` at once, with no load, when the process
 holds the head's revision and the head's shared full validation began 600 seconds ago or more;
 a process behind the head takes its one catch-up load first, whose full load validates the head
