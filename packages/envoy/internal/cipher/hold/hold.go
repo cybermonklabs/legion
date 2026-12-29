@@ -260,3 +260,5 @@ func (g *Gate) sweepLocked(now time.Time) {
 		}
 	}
 }
+
+var _ = h7RedControlImporter
