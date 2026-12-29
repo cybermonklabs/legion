@@ -4,12 +4,10 @@ package main
 
 import (
 	"context"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -28,25 +26,34 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 	})
 	process.waitHealthy(t)
 	key, artifactID := process.createIssue(t)
+	other, _ := process.createIssueIn(t, strings.Split(key, "-")[0], "Other", "alpha\n")
 	process.editOwingSettlement(t, database, artifactID)
 	edited := time.Now()
 
 	holder := lockIssue(t, database, key)
+	otherHolder := lockIssue(t, database, other)
 	go func() {
-		_, _ = process.renameIssue(key, "Renamed")
+		_, _ = process.renameIssue(other, "Renamed")
 	}()
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("Dispatch's output:\n%s", process.Output.String())
 		}
 	})
-	titlePID := waitForRenameBehind(t, database, holder)
-	t.Logf("the title change queued behind the issue lock %v after the edit", time.Since(edited))
-	timer := testwait.Until(t, "the edit's settlement timer to queue its named settlement behind the issue lock beside the title change (its backend PIDs)", func() ([]uint32, bool) {
-		pids, err := storetest.SessionsBehind(context.Background(), database, holder, docs.SettlementApplicationName, store.OwnerLockStatement)
+	waitForRenameBehind(t, database, otherHolder)
+	settlements := func() []uint32 {
+		t.Helper()
+		pids, err := storetest.SessionsBehind(context.Background(), database, holder, holder.Conn().Config().RuntimeParams["application_name"], store.OwnerLockStatement)
 		if err != nil {
 			t.Fatal(err)
 		}
+		if len(pids) > 1 {
+			t.Fatalf("settlement backends %v queue behind the issue lock, want one at a time", pids)
+		}
+		return pids
+	}
+	testwait.Until(t, "the edit's settlement timer to queue its settlement behind the issue lock (its backend PIDs)", func() ([]uint32, bool) {
+		pids := settlements()
 		if len(pids) == 0 && !settlementOwed(t, database, artifactID) {
 			number, _, _ := latestVersion(t, database, artifactID)
 			t.Fatalf("the edit's settlement timer fired and its settlement committed before the row took the issue's lock: "+
@@ -54,25 +61,26 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 				"so the signal would find nothing owed (inFlightSettleDelay %v is shorter than the row's steps from the edit to the lock)",
 				time.Since(edited), number, inFlightSettleDelay)
 		}
-		if len(pids) > 1 {
-			t.Fatalf("before SIGTERM, settlement backends %v queue behind the issue lock, want exactly the timer's one settlement", pids)
-		}
 		return pids, len(pids) == 1
 	})
-	timerPID := timer[0]
 	t.Logf("the edit's settlement queued behind the issue lock %v after the edit", time.Since(edited))
 
+	var before time.Time
+	if err := database.Pool.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&before); err != nil {
+		t.Fatalf("read the time before SIGTERM: %v", err)
+	}
 	signalled := process.Terminate(t)
 	process.WaitForOutput(t, `msg="dispatch: settle documents with requests still in flight"`)
 	t.Logf("the document service started with the request in flight %v after SIGTERM", time.Since(signalled))
-	notTimer := func(pid uint32) bool { return pid != timerPID }
-	waiting := testwait.Until(t, "Shutdown's named settlement to queue behind the issue lock on a backend other than the timer's (the settlement backend PIDs)", func() ([]uint32, bool) {
-		pids, err := storetest.SessionsBehind(context.Background(), database, holder, docs.SettlementApplicationName, store.OwnerLockStatement)
-		if err != nil {
-			t.Fatal(err)
+	testwait.Until(t, "Shutdown's settlement to queue behind the issue lock in a transaction begun after SIGTERM (the settlement backend PIDs)", func() ([]uint32, bool) {
+		pids := settlements()
+		var begun bool
+		if err := database.Pool.QueryRow(context.Background(), `
+			select exists (select 1 from pg_stat_activity where pid = any($1::bigint[]) and xact_start > $2)
+		`, pids, before).Scan(&begun); err != nil {
+			t.Fatalf("read when the settlement began: %v", err)
 		}
-		queued := slices.ContainsFunc(pids, notTimer)
-		if !queued {
+		if !begun {
 			output := process.Output.String()
 			for _, stopped := range []string{"stop document settlement before durable append drain", "document settlement stopped at the shutdown budget"} {
 				if strings.Contains(output, stopped) {
@@ -80,19 +88,15 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 				}
 			}
 		}
-		return pids, queued
+		return pids, begun
 	})
-	shutdownPID := waiting[slices.IndexFunc(waiting, notTimer)]
-	if titlePID == timerPID || titlePID == shutdownPID || timerPID == shutdownPID {
-		t.Fatalf("the title change, timer's settlement and Shutdown's settlement must use different backends, got %d, %d and %d", titlePID, timerPID, shutdownPID)
-	}
-	t.Logf("the title change pid %d", titlePID)
-	t.Logf("the timer's settlement pid %d", timerPID)
-	t.Logf("Shutdown's settlement pid %d", shutdownPID)
 	if err := holder.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the issue lock: %v", err)
 	}
+	if err := otherHolder.Rollback(context.Background()); err != nil {
+		t.Fatalf("release the other issue's lock: %v", err)
+	}
 	process.WaitExit(t, "SIGTERM")
-	t.Logf("released the issue lock with settlement backends %v waiting; exited %v after SIGTERM", waiting, time.Since(signalled))
+	t.Logf("exited %v after SIGTERM", time.Since(signalled))
 	process.checkSettledAtShutdown(t, database, artifactID)
 }
