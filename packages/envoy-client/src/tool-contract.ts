@@ -90,8 +90,9 @@ const TOPIC_GUIDE =
   "- Other GitHub topics end in `issue.<n>`, `issue.<n>.comment`, `issue.<n>.mention`, `mention`, " +
   "`push.branch.<name>`, `push.tag.<name>` or `workflow.<file>.<action>`. Pull-request runs normally appear in checks instead. " +
   "`ci-results.yaml` and `ci-results-push.yaml` also get workflow events for pull-request runs. " +
-  "If the listener publishes raw CI copies, use `github.<owner>.<repo>.ci.>` or `github.<owner>.<repo>.ci.<event>.<token>`. " +
-  "The last token is the action, or the state for a `status` event. A repository-wide wildcard alone does not receive raw CI copies.\n" +
+  "If the listener publishes CI copies, use `github.<owner>.<repo>.ci.>` or `github.<owner>.<repo>.ci.<event>.<token>`. " +
+  "The last token is the action, or the state for a `status` event. A copy holds only the body fields Dispatch's CI intake reads. " +
+  "A repository-wide wildcard alone does not receive CI copies.\n" +
   "- Dispatch: use `dispatch.issue.<PROJECT>.<KEY>.>` for issue events, `dispatch.document.<PROJECT>.<slug>.>` " +
   "for document events and `dispatch.project.<PROJECT>.>` for project events. " +
   "`dispatch.record.<PROJECT>.<KEY>.>` carries `plan.recorded` and `step.recorded`, not issue events. " +

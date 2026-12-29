@@ -13,7 +13,7 @@ import (
 
 // GithubCIKind is the kind token, after a repository, under which every CI subject of GitHub's lane
 // sits: notifications.github.<owner>.<repo>.ci.>. The copy GitHub's lane carries of a CI delivery
-// whole (GithubCICopy), notifications.github.<owner>.<repo>.ci.<event>.<token>, is one of them.
+// (GithubCICopy), notifications.github.<owner>.<repo>.ci.<event>.<token>, is one of them.
 // check_run and check_suite are named by it in githubEventKinds too, and the listener publishes no
 // other envelope of either: a pull request's CI folds into the CI store, and a finished Actions job
 // is also published as job.<run_id>.completed.
@@ -379,9 +379,10 @@ func GithubCICopyDedupeKey(delivery string) string {
 }
 
 // GithubCICopy is the copy GitHub's lane carries of one delivery of a CI event, and whether the
-// delivery has one (githubCICopyToken). Its payload is the signed body as GitHub sent it. Its
-// dedupe key distinguishes it from the normalized envelope of the same delivery.
-func GithubCICopy(input GithubEnvelopeInput, raw []byte) (Envelope, bool) {
+// delivery has one (githubCICopyToken). Its payload is body: the listener stores the fields of the
+// signed body that Dispatch reads (githubbody.ProjectCICopy), and Dispatch reads a whole body the
+// same way. Its dedupe key distinguishes it from the normalized envelope of the same delivery.
+func GithubCICopy(input GithubEnvelopeInput, body []byte) (Envelope, bool) {
 	token := githubCICopyToken(input.Event, input.Body)
 	if token == "" {
 		return Envelope{}, false
@@ -389,7 +390,7 @@ func GithubCICopy(input GithubEnvelopeInput, raw []byte) (Envelope, bool) {
 	owner, repo := githubRepo(input.Body)
 	item := githubCIEnvelope(input, GithubCICopySubject(owner, repo, input.Event, token), githubCISummary(input.Event, token, input.Body))
 	item.DedupeKey = GithubCICopyDedupeKey(input.Delivery)
-	item.Payload = string(raw)
+	item.Payload = string(body)
 	return item, true
 }
 
