@@ -589,6 +589,8 @@ its log names the file.
   goes through the records of the session that gets it, under that session's name
   (`src/codex/codex-moved-message.ts`). The listener hands over its own copy with the role, and the
   records know both copies by the message's event ID, so the session shows the message once.
+  A stopped process can leave a message in a session's inbox, and Envoy sends that message again.
+  The copy that arrives then takes the place of the old file, so the message shows once.
   The notice that Dispatch did not store an answer comes the same way, so it starts a turn in an idle
   Codex session. While the session's transcript is unread it is tried again each second.
   A status line (an Envoy inbound outage, or its end) is never queued: it goes into the inbox at

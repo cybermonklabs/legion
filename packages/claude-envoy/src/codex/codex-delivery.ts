@@ -8,13 +8,16 @@ import {
 import { StartupDeferral } from "../startup-deferral"
 import {
   type CodexInboxItem,
+  discardWaiting,
   fitStatusLine,
   forgetHookTakes,
   type HookTake,
   hookTakeState,
   hookTakes,
   inboxItemName,
+  itemIdentity,
   putInbox,
+  readWaiting,
   retryHookTake,
   takeInbox,
   takenBy,
@@ -190,6 +193,24 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     return sweeping
   }
 
+  const withdrawOlderCopies = (directory: string, item: CodexInboxItem): Promise<void> => {
+    const next = itemIdentity(item)
+    if (next === undefined) return Promise.resolve()
+    const isKept = async (entry: string): Promise<boolean> => {
+      if (waiting.has(entry)) return true
+      const older = await readWaiting(directory, entry)
+      const own = older === undefined ? undefined : itemIdentity(older)
+      if (own === undefined || !repeats(heldAs(own, STILL_HELD), next, Date.now())) return true
+      const keeping = options.keepManagedHandoff?.({ inbox: directory, entry })
+      return (await keeping?.catch(() => true)) === true
+    }
+    const withdrawn = handing.then(async () => {
+      await discardWaiting(directory, isKept)
+    })
+    handing = withdrawn.catch(() => undefined)
+    return withdrawn
+  }
+
   const isManagedTaken = async (handoff: CodexInboxHandoff): Promise<boolean> => {
     try {
       return (await options.managedHandoffTaken?.(handoff)) === true
@@ -325,6 +346,9 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
         : card === undefined
           ? undefined
           : await options.resumeManagedHandoff?.(directory, card)
+    if (managed === undefined && deliveryKey === undefined) {
+      await withdrawOlderCopies(directory, item)
+    }
     const isWithCodex =
       managed === undefined &&
       deliveryKey === undefined &&

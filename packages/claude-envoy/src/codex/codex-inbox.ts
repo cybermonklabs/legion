@@ -21,6 +21,11 @@ export interface CodexInboxItem {
   readonly status?: true
 }
 
+export const itemIdentity = ({
+  identity,
+  cardIdentity,
+}: CodexInboxItem): HandledIdentity | undefined => identity ?? cardIdentity
+
 export type CodexInboxTaker = "hook" | "server"
 
 const TAKEN_DIRECTORY: Record<CodexInboxTaker, string> = { hook: "taken", server: "queued" }
@@ -83,6 +88,19 @@ export async function withdrawWaiting(directory: string, name: string): Promise<
     return true
   } catch {
     return false
+  }
+}
+
+export async function readWaiting(
+  directory: string,
+  name: string,
+): Promise<CodexInboxItem | undefined> {
+  try {
+    const text = await readFile(join(directory, "waiting", name), "utf8")
+    const item = JSON.parse(text) as CodexInboxItem | null
+    return typeof item?.content === "string" ? item : undefined
+  } catch {
+    return undefined
   }
 }
 

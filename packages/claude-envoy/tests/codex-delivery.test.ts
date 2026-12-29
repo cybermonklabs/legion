@@ -1025,6 +1025,131 @@ describe("createCodexDelivery", () => {
     },
   )
 
+  const cardOf = (sessionId: string, eventId: string) => ({
+    content: eventId,
+    cardIdentity: { sessionId, source: "github", eventId },
+  })
+
+  test("a line that a stopped process left gives way to the copy that comes again, after its session came back while another message was being placed", async () => {
+    const base = join(root, String(count++))
+    const back = codexInboxDirectory(base, "back")
+    const older = await putInbox(back, cardOf("back", "left"))
+    await putInbox(back, { content: "a notice" })
+    let session = "fork"
+    const arrived = Promise.withResolvers<void>()
+    const reading = Promise.withResolvers<void>()
+    const queued: string[] = []
+    const delivery = createCodexDelivery({
+      answer: takenIsShown,
+      inboxDirectory: (id) => codexInboxDirectory(base, id),
+      pollMs: 10,
+      queue: async ({ content }) => {
+        queued.push(content)
+      },
+      sessionId: () => session,
+      synchronize: async () => {
+        const read = session
+        if (read === "fork") {
+          arrived.resolve()
+          await reading.promise
+        }
+        return () => session === read
+      },
+      warn: () => undefined,
+    })
+    const other = delivery.deliver(cardOf("fork", "other"))
+    await arrived.promise
+    session = "back"
+    const swept = delivery.rebind()
+    delivery.turnStarted()
+    reading.resolve()
+    await expect(other).rejects.toThrow("changed while its transcript was being read")
+    await swept
+    const lines = () => readdirSync(join(back, "waiting"))
+    expect(lines()).toContain(older)
+
+    const written = delivery.deliver(cardOf("back", "left"))
+    await until(
+      "the copy in place of the older line",
+      () => lines().length === 2 && !lines().includes(older),
+    )
+    const taken = await takeInbox(back, "hook")
+    expect(taken.map(({ item }) => item.content)).toEqual(["a notice", "left"])
+    await written
+    await delivery.turnEnded()
+    expect(queued).toEqual([])
+    await delivery.stop()
+  })
+
+  test("a left line that a sweep queues while its copy comes again is queued once", async () => {
+    const directory = inbox()
+    await putInbox(directory, cardOf("session/1", "left"))
+    const arrived = Promise.withResolvers<void>()
+    const resuming = Promise.withResolvers<void>()
+    const started = Promise.withResolvers<void>()
+    const running = Promise.withResolvers<void>()
+    const queued: string[] = []
+    const discard = spyOn(codexInbox, "discardWaiting")
+    const delivery = createCodexDelivery({
+      answer: takenIsShown,
+      inboxDirectory: () => directory,
+      isWithCodex: async (_, { content }) => queued.includes(content),
+      pollMs: 10,
+      queue: async ({ content }) => {
+        started.resolve()
+        await running.promise
+        queued.push(content)
+      },
+      resumeManagedHandoff: async () => {
+        arrived.resolve()
+        await resuming.promise
+        return undefined
+      },
+      sessionId: () => "session/1",
+      warn: () => undefined,
+    })
+    delivery.turnStarted()
+    const written = delivery.deliver(cardOf("session/1", "left"))
+    await arrived.promise
+    const swept = delivery.turnEnded()
+    await started.promise
+    resuming.resolve()
+    await settled()
+    expect(discard).not.toHaveBeenCalled()
+    running.resolve()
+    await Promise.all([swept, written])
+    expect(queued).toEqual(["left"])
+    await delivery.stop()
+  })
+
+  test.each(["this process put there", "a managed role has accepted"] as const)(
+    "a waiting line that %s stays when another copy of its message comes",
+    async (whose) => {
+      const directory = inbox()
+      const isManaged = whose === "a managed role has accepted"
+      const line = cardOf("session/1", "once")
+      const delivery = createCodexDelivery({
+        answer: takenIsShown,
+        inboxDirectory: () => directory,
+        keepManagedHandoff: async () => isManaged,
+        pollMs: 10,
+        queue: async () => undefined,
+        sessionId: () => "session/1",
+        warn: () => undefined,
+      })
+      delivery.turnStarted()
+      const first = isManaged ? putInbox(directory, line) : delivery.deliver(line)
+      await untilWaiting(directory)
+      const older = readdirSync(join(directory, "waiting"))
+      const second = delivery.deliver(line)
+      await until("the second copy", () => waitingLines(directory) === 2)
+      const taken = await takeInbox(directory, "hook")
+      expect(taken.map(({ name }) => name)).toEqual([...older, expect.any(String)])
+      await Promise.all([first, second])
+      await delivery.stop()
+    },
+  )
+
   test("after /new outside a pod a line waits until the session's role is known, and without a role it stays with its own session", async () => {
     const base = join(root, String(count++))
     let session = "old"

@@ -38,6 +38,7 @@ import {
   forgetHookTakes,
   type HookTake,
   hookFinishedAt,
+  itemIdentity,
   itemsWithHooks,
   QUEUE_RUN_MAX_MS,
   recordQueued,
@@ -94,9 +95,6 @@ export interface CodexTakeRecords {
 const RECORD_RETRY_MS = 250
 const LOOK_AGAIN_MS = 1_500
 const LOOK_AGAIN_MAX_MS = 10_000
-
-const itemIdentity = ({ identity, cardIdentity }: CodexInboxItem): HandledIdentity | undefined =>
-  identity ?? cardIdentity
 
 export function codexTakes(
   stateDirectory: string,
@@ -364,6 +362,7 @@ export function codexTakes(
     async isWithCodex(command, thread, item, waits) {
       const identity = itemIdentity(item)
       if (identity === undefined) return false
+      if (identity.sessionId !== records.sessionOf(thread)) throw notOwn()
       const end = await giftEnd(command, thread, identity, waits, records.signal)
       if (end === "not given" || end === "lost") return false
       if (end === "shown") return true

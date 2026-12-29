@@ -6,6 +6,7 @@ import { codexInboxDirectory, takenBy } from "../src/codex/codex-inbox"
 import { roleStateFile } from "../src/session-identity"
 import {
   codexConversations,
+  hookContextRow,
   inputRows,
   type RelayedFrame,
   type Rollout,
@@ -114,14 +115,102 @@ async function shows(run: Conversation, { append, thread }: Rollout): Promise<st
   return queued.message
 }
 
+test("a message that a killed process left in a session's inbox shows once there, after the person comes back to that session", async () => {
+  const run = openConversation(FIRST)
+  const first = run.rollout({ made: 1 })
+  first.append(turnStarted, toolCallRow())
+  await run.start(first)
+  const frame = run.mail("evt-left", "in the inbox at the kill")
+  run.send(frame)
+  await run.until("the message in the inbox", () => run.waiting() === 1)
+  await run.kill()
+  first.append(toolResultRow("done"), turnEnded)
+
+  await run.start(run.rollout({ thread: NEXT, made: 2 }))
+  expect(readdirSync(join(codexInboxDirectory(run.state, FIRST), "waiting"))).toHaveLength(1)
+  expect(await run.prompt(first, "user")).toBe(FIRST)
+  await run.until("the first session to register again", () => run.subscribed(FIRST))
+  const sent = run.send(frame)
+  expect(await shows(run, first)).toContain("in the inbox at the kill")
+  await run.until("the answer of the message", () => sent.answers().includes("done"))
+  run.send(run.mail("evt-after", "after it"))
+  expect(await shows(run, first)).toContain("after it")
+  expect(run.queuedRuns()).toBe(2)
+})
+
 test.each([
-  ["/new", ""],
-  ["/new", " and a restart between the copies"],
-  ["/resume", ""],
-  ["/resume", " and a restart between the copies"],
+  ["comes before a hook takes the file", true],
+  ["comes after a hook took the file", false],
 ] as const)(
-  "with a role, after %s%s a message that the plugin held for the left session shows once, whichever of its copies comes first",
-  async (way, restart) => {
+  "a message that a killed process left in an inbox shows once when its session comes back while another message goes to Codex, and its copy %s",
+  async (_, isCopyFirst) => {
+    const run = openConversation(FIRST, { follows: [ISSUE_MESSAGE_TOPIC] })
+    const first = run.rollout({ made: 1 })
+    first.append(turnStarted, toolCallRow())
+    await run.start(first)
+    const [mail, post, send] = ["mail at the kill", "a post at the kill", "a Send at the kill"]
+    const frames = [
+      run.mail("evt-left", mail),
+      run.topicPost("evt-topic", post),
+      run.person(SEND, send),
+    ]
+    for (const frame of frames) run.send(frame)
+    await run.until("the messages in the inbox", () => run.waiting() === 3)
+    await run.kill()
+    first.append(toolResultRow("done"), turnEnded)
+    const inbox = () => readdirSync(join(codexInboxDirectory(run.state, FIRST), "waiting"))
+    const left = inbox()
+
+    const next = run.rollout({ thread: NEXT, made: 2 })
+    next.append(turnStarted, toolCallRow())
+    await run.start(next)
+    run.send(run.mail("evt-next", "for the next session"))
+    await run.until("the message for the next session", () => run.waiting() === 1)
+    next.append(toolResultRow("done"), turnEnded)
+    const placing = await run.nextRun()
+    expect(placing.thread).toBe(NEXT)
+    first.append(turnStarted, toolCallRow())
+    await run.record(first)
+    await run.until("the first session to register again", () => run.subscribed(FIRST))
+    placing.end()
+    run.send(run.mail("evt-during", "during the turn"))
+    await run.until("the message of the running turn", () => run.waiting() === 4)
+    expect(inbox()).toEqual(expect.arrayContaining(left))
+
+    const take = async (): Promise<string> => {
+      const context = await run.postToolUse()
+      first.append(hookContextRow(context))
+      return context
+    }
+    const early = isCopyFirst ? undefined : await take()
+    const sent = frames.map((frame) => run.send(frame))
+    if (isCopyFirst) {
+      await run.until("each copy in place of its file", () => {
+        const files = inbox()
+        return files.length === 4 && !files.some((name) => left.includes(name))
+      })
+    }
+    const context = early ?? (await take())
+    for (const words of [mail, post, send]) expect(context).toContain(words)
+    await run.until("the answer of each copy", () =>
+      sent.every((one) => one.answers().includes("done")),
+    )
+    first.append(toolResultRow("done"), turnEnded)
+    run.send(run.mail("evt-after", "after them"))
+    expect(await shows(run, first)).toContain("after them")
+    expect(inbox()).toEqual([])
+    expect(run.queuedRuns()).toBe(2)
+  },
+)
+
+test.each([
+  ["/new", "whichever of its copies comes first", false],
+  ["/resume", "whichever of its copies comes first", false],
+  ["/new", "also where a restart comes before the listener's copy", true],
+  ["/resume", "also where a restart comes before the listener's copy", true],
+] as const)(
+  "with a role, after %s a message that the plugin held for the left session shows once, %s",
+  async (way, _, restarts) => {
     const run = openConversation(FIRST, { follows: [ISSUE_MESSAGE_TOPIC] })
     const first = run.rollout({ made: 1 })
     const next = run.rollout({ thread: NEXT, made: 2 })
@@ -160,7 +249,7 @@ test.each([
     })
     const copiesOfMoved = () => run.fates({ ...copies(early), person: run.person(SEND, words) })
     const handled = { direct: "done", toRole: "done" } as const
-    if (restart === "") expect(await copiesOfMoved()).toEqual({ ...handled, person: "done" })
+    if (!restarts) expect(await copiesOfMoved()).toEqual({ ...handled, person: "done" })
     const movedIds = ["evt-waiting-direct", "evt-waiting-role", "evt-topic", `event-${SEND}`]
     await run.until("the current session's record of each moved message", () =>
       movedIds.every((id) =>
@@ -177,21 +266,22 @@ test.each([
       )
     }
 
-    if (restart !== "") {
+    const takers = () => Promise.all(withHook.map((name) => takenBy(inbox, name)))
+    if (restarts) {
       await run.kill()
       await run.start(current)
     }
     left.append(toolResultRow("done"), turnEnded)
-    if (restart === "") {
-      await run.until("what the hook held to leave the left session's inbox", async () => {
-        const takers = await Promise.all(withHook.map((name) => takenBy(inbox, name)))
-        return takers.every((taker) => taker === "server")
-      })
+    if (!restarts) {
+      await run.until("what the hook held to leave the left session's inbox", async () =>
+        (await takers()).every((taker) => taker === "server"),
+      )
     }
     expect(await copiesOfMoved()).toEqual({ ...handled, person: "done" })
     expect(await run.fates(copies(late))).toEqual(handled)
     run.send(run.mail("evt-after", "after all of them"))
     expect(await shows(run, current)).toContain("after all of them")
     expect(run.queuedRuns()).toBe(7)
+    if (restarts) expect(await takers()).toEqual(["hook", "hook"])
   },
 )
