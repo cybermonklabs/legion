@@ -217,6 +217,9 @@ func TestAnAfterReadAnswersItemsWhoseEventsCommitLateOnceInListOrder(t *testing.
 		t.Fatalf("event ids %d (open) and %d (committed) are not out of commit order, so this test proves nothing", low, high)
 	}
 
+	full := decodeBody[displaymodel.SessionAnswersResponse](t, cutHorizonRead(t, fake, f.handler,
+		"/api/v1/agents/"+answersSession+"/answers", fmt.Sprintf("the full read while event %d is open", low)))
+
 	changed := func(read displaymodel.SessionAnswersChanges) []model.SessionAnswerRef {
 		t.Helper()
 		if len(read.Removed) != 0 {
@@ -242,6 +245,13 @@ func TestAnAfterReadAnswersItemsWhoseEventsCommitLateOnceInListOrder(t *testing.
 	}
 	if got := changed(f.changesAfter(t, answersSession, next.Cursor)); len(got) != 0 {
 		t.Fatalf("the after read from the next cursor answered %+v again, want nothing", got)
+	}
+	fromFull := f.changesAfter(t, answersSession, full.Cursor)
+	if got, want := changed(fromFull), []model.SessionAnswerRef{early, late}; !slices.Equal(got, want) {
+		t.Fatalf("the after read from a full-read cursor taken while event %d was open answered %+v, want %+v in newest-first list order", low, got, want)
+	}
+	if got := changed(f.changesAfter(t, answersSession, fromFull.Cursor)); len(got) != 0 {
+		t.Fatalf("the after read from the full read's next cursor answered %+v again, want nothing", got)
 	}
 }
 
