@@ -154,7 +154,7 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.Equal(t, nats.LimitsPolicy, got.Retention, "retention")
 			require.Equal(t, nats.DiscardNew, got.Discard, "discard policy")
 			require.Equal(t, 72*time.Hour, got.MaxAge, "age limit")
-			require.Equal(t, 72*time.Hour, got.Duplicates, "duplicate window")
+			require.Equal(t, 6*time.Hour, got.Duplicates, "duplicate window")
 			require.Equal(t, ciEventsBytes, got.MaxBytes, "byte limit declared at the head")
 		},
 		"KV_envoy_merge_state": func(t *testing.T, got nats.StreamConfig) {
@@ -202,7 +202,7 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.Equal(t, nats.DiscardNew, got.Discard)
 			require.Equal(t, nats.FileStorage, got.Storage)
 			require.Equal(t, 12*time.Hour, got.MaxAge)
-			require.Equal(t, 12*time.Hour, got.Duplicates)
+			require.Equal(t, 6*time.Hour, got.Duplicates)
 			require.EqualValues(t, 1_002_000_000_000, got.MaxBytes)
 			require.True(t, got.DenyDelete)
 			require.False(t, got.AllowMsgTTL)
@@ -213,7 +213,7 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.Equal(t, nats.DiscardNew, got.Discard)
 			require.Equal(t, nats.FileStorage, got.Storage)
 			require.Equal(t, 72*time.Hour, got.MaxAge)
-			require.Equal(t, 72*time.Hour, got.Duplicates)
+			require.Equal(t, 6*time.Hour, got.Duplicates)
 			require.EqualValues(t, 303_000_000_000, got.MaxBytes)
 			require.True(t, got.DenyDelete)
 			require.False(t, got.AllowMsgTTL)

@@ -60,9 +60,12 @@ where it is unset or blank; any other value is a usage error.
 listener stores each GitHub `workflow_job` delivery on `notifications.ci.<owner>.<repo>.workflow_job`
 and each `workflow_run` delivery on `notifications.ci.<owner>.<repo>.workflow_run`, of every action,
 with `ENVOY_CI_LANE=on`.
-It uses limits retention, file storage, three replicas, discard new, and a 72-hour age equal to
-its 72-hour duplicate window, so a reader reads up to 72 hours back and a delivery GitHub sends
-again within 72 hours is stored once.
+It uses limits retention, file storage, three replicas, discard new and a 72-hour age, so a reader
+reads up to 72 hours back. Its duplicate window is 6 hours: a delivery GitHub sends again within 6
+hours is stored once, and a later one is stored a second time. The redelivery sweep asks for a
+missed delivery every 2 minutes and waits at most an hour between two tries, so its resends come
+well inside the window. The window is shorter than the age because every server keeps each id of the
+window in memory (see [the hub's sizing](clustered-nats-hub.md#sizing)).
 Its one declared consumer is ClickHouse's durable `clickhouse-ci`: a pull consumer of explicit
 acknowledgement over `notifications.ci.>`, from the first message, replayed at once, with no
 redelivery limit, at most 10,000 deliveries unacknowledged, a 60-second ack wait and no replica
@@ -80,8 +83,8 @@ it logs each way a held stream or durable differs from its row and uses it as th
 `ENVOY_CI_COPIES` holds the webhook listener's copy of each GitHub CI delivery on
 `envoy.ci.copies.>`, and `ENVOY_CI_RECEIPTS` its receipt of each copy on `envoy.ci.receipts.>`.
 Each uses limits retention, file storage, three replicas, discard new, no delete of one message,
-and an age limit and duplicate window of 12 hours for copies and 72 hours for receipts; at its byte
-limit it refuses new messages.
+an age limit of 12 hours for copies and 72 hours for receipts, and a duplicate window of 6 hours,
+as `ENVOY_CI_EVENTS` has; at its byte limit it refuses new messages.
 Each has one declared consumer, Dispatch's `dispatch-ci` and `dispatch-ci-receipts`: a pull
 consumer of explicit acknowledgement over the stream's whole subject space, from the first
 message, replayed at once, with no redelivery limit, at most 1,000 deliveries unacknowledged and a
@@ -175,6 +178,7 @@ consumers; the store keeps its other settings and stored keys.
 Before it makes a consumer of more than one copy, it waits until its stream's assignment has a
 leader, no desired placement and every replica current.
 It refuses to lower a byte limit, message limit, bucket history, age, replica count or a consumer's limit of unacknowledged deliveries.
+A duplicate window is none of these: it follows the row in both directions.
 An unlimited byte, message or age limit counts as greater than a finite one.
 It also refuses a retention change, a change the server cannot make in place (turning per-message TTLs off among them) and a key that `check` has no rule for.
 The update it sends keeps the hub's value of each refused key, so the store's other keys and its consumers still apply.

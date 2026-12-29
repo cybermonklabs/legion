@@ -9,8 +9,7 @@ body: |-
   `envoy_webhook_redelivery` 115 MiB, `envoy_merge_state` 67 MiB, `ENVOY_INTAKE_DELIVERIES`
   38,570 MiB, `envoy_intake_bodies` 4,453 MiB and `envoy_ci_evidence` 198,676 MiB.
   `envoy_presence` takes the 64 MiB floor while its count is owed. `gcp:ClusteredNatsHub`'s store
-  need at today's table is now 2,291.42 GiB and its memory floor at INFRA-546's `streamMaxBytes`
-  84.74 GiB. The rows of `envoy_webhook_redelivery` (its owner is now INFRA-7056), `envoy_merge_state`
+  need at today's table is now 2,291.42 GiB. The rows of `envoy_webhook_redelivery` (its owner is now INFRA-7056), `envoy_merge_state`
   and `envoy_presence` (now a row in the bucket form, with rollup headers still refused) gain these
   limits, so `envoy-infra topology apply` over a bucket its program made without one refuses that
   first limit and applies the row's other settings.

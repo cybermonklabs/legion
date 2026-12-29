@@ -38,19 +38,23 @@ const (
 	clusteredHubExporterMemory = "128Mi"
 )
 
-// clusteredHubMessageIDBytes and clusteredHubSubjectEntryBytes are the largest heap rise, on any
-// one of three nats-server 2.15.4 servers, for each retained message id of the listener's longest
-// length, 127 bytes (dispatch://INFRA-7052/artifact/storage-v-memory-127-byte-ids-20261227-tar-gz,
-// result-b.json), and for each subject-index entry
-// (dispatch://INFRA-7052/artifact/storage-v-memory-evidence-20261224-tar-gz, result-b.json), so the
-// floor bounds every count they were read at.
+// clusteredHubMessageIDBytes, clusteredHubShortMessageIDBytes and clusteredHubSubjectEntryBytes are
+// the largest heap rise, on any one of three nats-server 2.15.4 servers, for each retained message
+// id of 127 bytes (dispatch://INFRA-7052/artifact/storage-v-memory-127-byte-ids-20261227-tar-gz,
+// result-b.json), for each one of clusteredHubShortMessageID bytes, and for each subject-index entry
+// (both dispatch://INFRA-7052/artifact/storage-v-memory-evidence-20261224-tar-gz, result-b.json), so
+// the floor bounds every count they were read at. No longer id was measured: the 137 and 139 bytes of
+// ENVOY_CI_COPIES' and ENVOY_CI_RECEIPTS' ids take a little more than the cost they count at.
 var (
-	clusteredHubMeanMessageBytes  = big.NewRat(1682300, 809)
-	clusteredHubMessageIDBytes    = big.NewRat(539932264, 2064165)
-	clusteredHubSubjectEntryBytes = big.NewRat(512179135, 1600000)
-	clusteredHubRaftHeadroom      = big.NewRat(1, 10)
-	clusteredHubServerMemory      = new(big.Rat).SetInt64(32 << 30)
+	clusteredHubMeanMessageBytes    = big.NewRat(1682300, 809)
+	clusteredHubMessageIDBytes      = big.NewRat(539932264, 2064165)
+	clusteredHubShortMessageIDBytes = big.NewRat(343525786, 2064165)
+	clusteredHubSubjectEntryBytes   = big.NewRat(512179135, 1600000)
+	clusteredHubRaftHeadroom        = big.NewRat(1, 10)
+	clusteredHubServerMemory        = new(big.Rat).SetInt64(32 << 30)
 )
+
+const clusteredHubShortMessageID = 36
 
 // clusteredHubResidentFraction is the part of natsMemory that the resident memory of a hub with
 // streamMaxBytes or maxFileStoreGb may take, and clusteredHubNonHeapMemory the most of it measured
@@ -466,17 +470,16 @@ func openListenerBesidePrivateProjects() error {
 
 func hubSizing(args *ClusteredNatsHubArgs) (clusteredHubSize, error) {
 	defaultMemoryGi := int64(defaultClusteredHubNatsMemoryGi)
-	var limit, subjectIndex, memoryFloor, memoryFloorGiB *big.Rat
-	var subjectsOwed []string
+	var tableMemory clusteredHubTableMemory
+	var memoryFloor *big.Rat
 	if args.StreamMaxBytes != nil {
-		var err error
-		if subjectIndex, subjectsOwed, err = clusteredHubSubjectIndex(); err != nil {
+		table, err := readClusteredHubTable()
+		if err != nil {
 			return clusteredHubSize{}, err
 		}
-		limit = new(big.Rat).SetInt64(int64(*args.StreamMaxBytes))
-		memoryFloor = clusteredHubMemoryFloor(limit, subjectIndex)
-		memoryFloorGiB = new(big.Rat).Quo(memoryFloor, gibibyte)
-		defaultMemoryGi = max(defaultMemoryGi, ceilRat(memoryFloorGiB).Int64())
+		tableMemory = table.memory
+		memoryFloor = clusteredHubMemoryFloor(*args.StreamMaxBytes, tableMemory)
+		defaultMemoryGi = max(defaultMemoryGi, ceilRat(new(big.Rat).Quo(memoryFloor, gibibyte)).Int64())
 	}
 	holdsTable := args.MaxFileStoreGb != nil || args.StreamMaxBytes != nil
 	var needGiB *big.Rat
@@ -528,7 +531,7 @@ func hubSizing(args *ClusteredNatsHubArgs) (clusteredHubSize, error) {
 	}
 	memory, _ := quantityValue(size.natsMemory)
 	if memoryFloor != nil && memory.Cmp(memoryFloor) < 0 {
-		return clusteredHubSize{}, memoryBelowFloor(size.natsMemory, *args.StreamMaxBytes, memoryFloor, subjectIndex, subjectsOwed, defaultMemoryGi)
+		return clusteredHubSize{}, memoryBelowFloor(size.natsMemory, *args.StreamMaxBytes, memoryFloor, tableMemory, defaultMemoryGi)
 	}
 	size.goMemLimit = clusteredHubGoMemLimit(memory, holdsTable)
 	return size, nil
@@ -548,25 +551,38 @@ func storeBelowNeed(store int, needGiB *big.Rat, owed []string, streamMaxBytes b
 	return core.InputErrorf("maxFileStoreGb", "%s", text)
 }
 
-func memoryBelowFloor(natsMemory string, streamMaxBytes int, floor, subjectIndex *big.Rat, owed []string, defaultMemoryGi int64) error {
-	messages := new(big.Rat).Quo(big.NewRat(int64(streamMaxBytes), 1), clusteredHubMeanMessageBytes)
-	subjects := new(big.Rat).Quo(subjectIndex, clusteredHubSubjectEntryBytes)
+func memoryBelowFloor(natsMemory string, streamMaxBytes int, floor *big.Rat, table clusteredHubTableMemory, defaultMemoryGi int64) error {
 	text := fmt.Sprintf("natsMemory %q is below the %s GiB that streamMaxBytes %d and the topology table need: nats-server holds the id of each of the stream's %s messages at that limit for its duplicate window, %s B each, "+
+		"the ids in the duplicate windows of %s, "+
 		"and a subject-index entry of %s B for each of the %s subjects the table's stores hold at ten times, beside its idle memory, and runs with GOMEMLIMIT at 70%% of natsMemory less 2271 MiB, the most memory measured outside its heap; leave it unset for %dGi",
-		natsMemory, ceilDecimals(new(big.Rat).Quo(floor, gibibyte), 2), streamMaxBytes, messages.FloatString(0), clusteredHubMessageIDBytes.FloatString(2),
-		clusteredHubSubjectEntryBytes.FloatString(2), subjects.FloatString(0), defaultMemoryGi)
+		natsMemory, ceilDecimals(new(big.Rat).Quo(floor, gibibyte), 2), streamMaxBytes, clusteredHubStreamMessages(streamMaxBytes).FloatString(0), clusteredHubMessageIDBytes.FloatString(2),
+		strings.Join(table.windows, ", "), clusteredHubSubjectEntryBytes.FloatString(2), table.subjects.FloatString(0), defaultMemoryGi)
 	if floor.Cmp(clusteredHubServerMemory) > 0 {
 		text += ". That is above the 32 GiB each server of the clustered hub runs with (dispatch://INFRA-7052/spec#b-storage-headroom)"
 	}
-	if len(owed) > 0 {
+	// natsMemory's default is in whole GiB, so a placeholder that takes less than one explains nothing.
+	if placeholder := table.placeholder; placeholder.store != "" {
+		part := new(big.Rat).Mul(placeholder.subjects, clusteredHubSubjectEntryBytes)
+		part.Quo(part, clusteredHubResidentFraction).Quo(part, gibibyte)
+		if part.Cmp(big.NewRat(1, 1)) >= 0 {
+			text += fmt.Sprintf(". %s GiB of the floor is for %s alone: its %s subjects are a placeholder, and its real count, still owed, takes that part's place",
+				part.FloatString(2), placeholder.store, placeholder.subjects.FloatString(0))
+		}
+	}
+	if owed := table.subjectsOwed; len(owed) > 0 {
 		text += fmt.Sprintf(". The floor is a lower bound while %d subject counts are owed: %s", len(owed), strings.Join(owed, "; "))
 	}
 	return core.InputErrorf("natsMemory", "%s", text)
 }
 
-func clusteredHubMemoryFloor(limit, subjectIndex *big.Rat) *big.Rat {
-	floor := new(big.Rat).Quo(limit, clusteredHubMeanMessageBytes)
-	floor.Mul(floor, clusteredHubMessageIDBytes).Add(floor, subjectIndex).Add(floor, clusteredHubIdleMemory).Add(floor, clusteredHubNonHeapMemory)
+func clusteredHubStreamMessages(streamMaxBytes int) *big.Rat {
+	return new(big.Rat).Quo(big.NewRat(int64(streamMaxBytes), 1), clusteredHubMeanMessageBytes)
+}
+
+func clusteredHubMemoryFloor(streamMaxBytes int, table clusteredHubTableMemory) *big.Rat {
+	floor := new(big.Rat).Mul(clusteredHubStreamMessages(streamMaxBytes), clusteredHubMessageIDBytes)
+	floor.Add(floor, table.messageIDs).Add(floor, new(big.Rat).Mul(table.subjects, clusteredHubSubjectEntryBytes))
+	floor.Add(floor, clusteredHubIdleMemory).Add(floor, clusteredHubNonHeapMemory)
 	return floor.Quo(floor, clusteredHubResidentFraction)
 }
 

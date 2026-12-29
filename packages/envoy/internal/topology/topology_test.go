@@ -1031,6 +1031,12 @@ func TestApplyNeverLowersALimitOrAReplicaCount(t *testing.T) {
 			func(c nats.StreamConfig) string { return fmt.Sprint(c.MaxMsgsPerSubject) }},
 		{"control: an age below", listener, func(c *nats.StreamConfig) { c.MaxAge = 10 * time.Minute }, "max_age", "10m0s", "20m0s", false,
 			func(c nats.StreamConfig) string { return c.MaxAge.String() }},
+		{"control: a duplicate window above, which follows the row both ways", func(t *testing.T) topology.Store {
+			row := eventsRow(t)
+			row.Consumers = nil
+			return row
+		}, func(c *nats.StreamConfig) { c.Duplicates = 72 * time.Hour }, "duplicate_window", "72h0m0s", "6h0m0s", false,
+			func(c nats.StreamConfig) string { return c.Duplicates.String() }},
 		{"control: a replica count below", measure, func(c *nats.StreamConfig) { c.Replicas = 1 }, "num_replicas", "1", "3", false,
 			func(c nats.StreamConfig) string { return fmt.Sprint(c.Replicas) }},
 	} {
@@ -1061,7 +1067,7 @@ func TestApplyNeverLowersALimitOrAReplicaCount(t *testing.T) {
 					t.Fatalf("apply returned %v, want %v", changes, want)
 				}
 				if got := row.held(after); got != row.declared {
-					t.Fatalf("after the apply %s is %s, want it raised to %s", row.field, got, row.declared)
+					t.Fatalf("after the apply %s is %s, want it at %s", row.field, got, row.declared)
 				}
 				return
 			}

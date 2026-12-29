@@ -253,7 +253,7 @@ func prodRenderDispatchInputs() map[string]property.Value {
 }
 
 // prodRenderClusteredInputs renders the clustered hub at the natsCpu and natsMemory the memory floor
-// requires today, 14 CPU and 85Gi, not production's: production's 5Gi on 1 CPU is refused, which
+// requires today, 16 CPU and 104Gi, not production's: production's 5Gi on 1 CPU is refused, which
 // TestClusteredNatsHubMemoryTakesTheMeasuredCostOfAnID pins.
 func prodRenderClusteredInputs() map[string]property.Value {
 	return map[string]property.Value{
@@ -269,7 +269,7 @@ func prodRenderClusteredInputs() map[string]property.Value {
 		"monitorNamespaces": prodRenderStrings("example-legion"),
 		"streamMaxBytes":    prodRenderInt(40 << 30),
 		"natsCpu":           prodRenderString(sizedCPU),
-		"natsMemory":        prodRenderString("85Gi"),
+		"natsMemory":        prodRenderString("104Gi"),
 		"users":             prodRenderUsers(prodRenderMoveDestination),
 		"protectedConsumers": prodRenderObject(map[string]property.Value{
 			"projects":           prodRenderStrings("INFRA"),

@@ -140,16 +140,20 @@ func ClusteredHubStoreNeed(streamMaxBytes *int) (*big.Rat, []string, error) {
 	return clusteredHubStoreNeed(streamMaxBytes)
 }
 
-var ClusteredHubMessageIDBytes, ClusteredHubSubjectEntryBytes = clusteredHubMessageIDBytes, clusteredHubSubjectEntryBytes
+var (
+	ClusteredHubMessageIDBytes      = clusteredHubMessageIDBytes
+	ClusteredHubShortMessageIDBytes = clusteredHubShortMessageIDBytes
+	ClusteredHubSubjectEntryBytes   = clusteredHubSubjectEntryBytes
+)
 
 var ClusteredHubGoMemLimit = clusteredHubGoMemLimit
 
 func ClusteredHubMemoryFloor(streamMaxBytes int) (floor *big.Rat, owed []string, err error) {
-	index, owed, err := clusteredHubSubjectIndex()
+	table, err := readClusteredHubTable()
 	if err != nil {
 		return nil, nil, err
 	}
-	return clusteredHubMemoryFloor(big.NewRat(int64(streamMaxBytes), 1), index), owed, nil
+	return clusteredHubMemoryFloor(streamMaxBytes, table.memory), table.memory.subjectsOwed, nil
 }
 
 var ClusteredHubRouteStages = clusteredHubRouteStageNames[:]
