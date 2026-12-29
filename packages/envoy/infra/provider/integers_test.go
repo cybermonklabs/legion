@@ -9,6 +9,8 @@ import (
 	presource "github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 const exampleSchema = `{
@@ -37,6 +39,7 @@ const exampleURN = presource.URN("urn:pulumi:s::p::example:index:Component::exam
 
 // If this test fails because it is brittle, delete it.
 func TestRefuseFractionalIntegersWalksTheSchema(t *testing.T) {
+	seed, _ := testnats.User(t)
 	item := func(size float64) property.Value {
 		return property.New(property.NewMap(map[string]property.Value{"size": property.New(size), "name": property.New("example")}))
 	}
@@ -60,6 +63,9 @@ func TestRefuseFractionalIntegersWalksTheSchema(t *testing.T) {
 		{"a fraction in a map value", map[string]property.Value{
 			"sizes": property.New(property.NewMap(map[string]property.Value{"a": property.New(4.5)})),
 		}, `sizes["a"] 4.5 must be a whole number`},
+		{"a fraction under a map key that holds a seed", map[string]property.Value{
+			"sizes": property.New(property.NewMap(map[string]property.Value{seed: property.New(4.5)})),
+		}, "sizes[a key not echoed, as it holds an nkey seed] 4.5 must be a whole number"},
 		{"a whole number past int64", map[string]property.Value{"count": property.New(9223372036854775808.0)}, "count 9.223372036854776e+18 is outside the 64-bit integer range"},
 		{"a secret fraction", map[string]property.Value{"count": property.New(2.5).WithSecret(true)}, "count must be a whole number within the 64-bit integer range (not echoed, as it is secret)"},
 		{"a fraction inside a secret object", map[string]property.Value{"item": item(1.5).WithSecret(true)}, "item.size must be a whole number within the 64-bit integer range (not echoed, as it is secret)"},
