@@ -51,14 +51,14 @@ export interface AskRewrite {
 
 export function useAskRewrite({
   ask,
-  inBlock,
+  block,
   isApproval,
   questionLabel,
   rewrite,
   root,
 }: {
   ask: Ask;
-  inBlock: boolean;
+  block: Element | null;
   isApproval: boolean;
   questionLabel: () => string;
   rewrite: (id: string, bounds: WriteBounds, instructions?: string) => Promise<AskRewriteAnswer>;
@@ -129,13 +129,12 @@ export function useAskRewrite({
   const draft =
     useModelDraft<{ readonly body: string } | null>(draftPath, () => readAgain(ask))?.body ||
     undefined;
-  const ownWordsInBlock = inBlock && (original !== undefined || draft !== undefined);
+  const ownWordsInBlock = block !== null && (original !== undefined || draft !== undefined);
   useLayoutEffect(() => {
-    const frameElement = root?.closest('[data-proof-block-type="ask"]');
-    if (!ownWordsInBlock || frameElement == null) return undefined;
-    frameElement.setAttribute("data-ask-original", "");
-    return () => frameElement.removeAttribute("data-ask-original");
-  }, [root, ownWordsInBlock]);
+    if (!ownWordsInBlock || block === null) return undefined;
+    block.setAttribute("data-ask-original", "");
+    return () => block.removeAttribute("data-ask-original");
+  }, [block, ownWordsInBlock]);
   const isOpen = ask.state === "open";
   const runs = isOpen && !isApproval && !rewriteRunning;
   const armKeyTarget = (keyTarget: Element | null | undefined, arm: (control: Element) => void) => {

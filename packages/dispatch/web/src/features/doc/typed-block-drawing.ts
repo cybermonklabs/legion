@@ -5,6 +5,7 @@ import {
   parseBlockPointerValue,
 } from "@legion/contracts/dispatch-block-ref";
 import type { DOMOutputSpec, ProseMirrorNode } from "@legion/proof-editor/display";
+import { createContext } from "react";
 
 import type { Ask, AskOption, AskUrgency, BlockTypeSchema, TextAsk } from "../../api/types";
 import {
@@ -353,6 +354,15 @@ export interface AskBlockHost {
   readonly header: HTMLElement;
   readonly footer: HTMLElement;
 }
+
+export type AskBlockSlots = Pick<AskBlockHost, "footer" | "header">;
+
+export interface HostedAsk {
+  readonly blockId: string;
+  readonly onSlots: (slots: AskBlockSlots | undefined) => void;
+}
+
+export const HostedAskBlock = createContext<HostedAsk | null>(null);
 
 type AskBlockStamps = UrgencyMarks & {
   readonly "data-dispatch-ask-urgency": AskUrgency;

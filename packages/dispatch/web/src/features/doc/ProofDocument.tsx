@@ -113,7 +113,12 @@ import { RequirementMarks } from "./requirement-marks";
 import { DocumentRuntime } from "./runtime";
 import { compiledBlockSchema, compiledSchemaCreatable } from "./schema";
 import { readLineText, useSpecMarks } from "./spec-marks";
-import { type AskBlockHost, type ServedAsk, servedAskOfBlock } from "./typed-block-drawing";
+import {
+  type AskBlockHost,
+  HostedAskBlock,
+  type ServedAsk,
+  servedAskOfBlock,
+} from "./typed-block-drawing";
 import { UnsavedInput } from "./UnsavedInput";
 import { VersionView } from "./VersionView";
 
@@ -223,7 +228,6 @@ export interface ProofDocumentProps {
   onFirstText?: (hasWords: boolean) => void;
   highlight: Highlight | undefined;
   highlightTerm?: string;
-  hostedBlockId?: string;
   insertMenus?: boolean;
   isClosed: boolean;
   owner: MarginOwner;
@@ -316,7 +320,6 @@ export function ProofDocument({
   onFirstText,
   highlight,
   highlightTerm = "",
-  hostedBlockId,
   insertMenus = false,
   isClosed,
   owner,
@@ -515,6 +518,22 @@ export function ProofDocument({
   );
   const blocksReadOnly = isClosed || schemaReadOnly;
   const [askBlockHosts, setAskBlockHosts] = useState<readonly AskBlockHost[]>([]);
+  const hosted = useContext(HostedAskBlock);
+  const hostedHost =
+    hosted === null
+      ? undefined
+      : askBlockHosts.find((host) => String(host.node.attrs.blockId) === hosted.blockId);
+  const hostedHeader = hostedHost?.header;
+  const hostedFooter = hostedHost?.footer;
+  useLayoutEffect(() => {
+    if (hosted === null) return undefined;
+    hosted.onSlots(
+      hostedHeader === undefined || hostedFooter === undefined
+        ? undefined
+        : { footer: hostedFooter, header: hostedHeader }
+    );
+    return () => hosted.onSlots(undefined);
+  }, [hosted, hostedFooter, hostedHeader]);
   const servedAsk = useMemo(() => {
     const asks = asksQuery.data ?? [];
     const byBlock = new Map<string, ServedAsk | undefined>();
@@ -1460,7 +1479,7 @@ export function ProofDocument({
           />
           {askBlockHosts.map((host) => {
             const blockId = String(host.node.attrs.blockId);
-            if (blockId === hostedBlockId) return null;
+            if (blockId === hosted?.blockId) return null;
             return (
               <AskBlockCard
                 ask={blockAsks.find((candidate) => candidate.block_id === blockId)}

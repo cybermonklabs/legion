@@ -25,6 +25,7 @@ import {
 } from "../doc/ProofDocument";
 import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
+import { TYPED_BLOCK_TYPE_ATTRIBUTE } from "../doc/typed-block-drawing";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { holdSection, recordSectionPlacement, type SectionHold } from "./pane-placement";
 import { PANE_FILL, PaneScrollContext, PaneScroller, type SectionBar } from "./pane-scroll";
@@ -69,6 +70,21 @@ function sectionBarOf(
 
 function sameBar(left: SectionBar | undefined, right: SectionBar | undefined): boolean {
   return left?.height === right?.height && left?.top === right?.top;
+}
+
+function askEnd(block: HTMLElement): Element | null {
+  if (!block.matches(`[${TYPED_BLOCK_TYPE_ATTRIBUTE}="ask"]`)) return null;
+  return (
+    [...block.querySelectorAll("[data-ask-option-key]")].at(-1) ??
+    block.querySelector(":scope > [data-proof-block-content]") ??
+    block
+  );
+}
+
+function fitsUnder(column: HTMLElement, heading: HTMLElement | null, end: Element): boolean {
+  const start = column.getBoundingClientRect().top - column.scrollTop;
+  const top = heading === null ? 0 : foldAnchor(heading).getBoundingClientRect().top - start;
+  return end.getBoundingClientRect().bottom - start - top <= column.clientHeight;
 }
 
 function bringMarkIntoView(content: HTMLElement, markId: string, column: HTMLElement): void {
@@ -232,7 +248,10 @@ function useDocumentAtBlock({
       setSectionBlockId(headingId);
       if (hold?.writes() === true && (headingId === undefined || heading !== null)) {
         const before = column.scrollTop;
-        if (heading === null) {
+        const end = askEnd(block);
+        if (end !== null && !fitsUnder(column, heading, end)) {
+          scrollElementToTop(block, column);
+        } else if (heading === null) {
           putTheBoxAt(column, 0);
         } else {
           scrollElementToTop(heading, column);
@@ -298,14 +317,12 @@ function PaneDocument({
   anchoredThread,
   artifact,
   document,
-  hostedBlockId,
   onAskAnswered,
   user,
 }: {
   anchoredThread: ProofDocumentProps["anchoredThread"];
   artifact: Artifact;
   document: DocumentAtBlock;
-  hostedBlockId?: string;
   onAskAnswered?: AskAnswered;
   user: AuthenticatedUser;
 }): ReactNode {
@@ -314,7 +331,6 @@ function PaneDocument({
       anchoredThread={anchoredThread}
       artifact={artifact}
       highlight={undefined}
-      hostedBlockId={hostedBlockId}
       isClosed={document.isClosed}
       key={artifact.id}
       onAskAnswered={onAskAnswered}
@@ -402,7 +418,6 @@ export function DocumentPane({
           anchoredThread={anchoredThread}
           artifact={artifact}
           document={document}
-          hostedBlockId={hostedBlockId}
           onAskAnswered={onAskAnswered}
           user={user}
         />

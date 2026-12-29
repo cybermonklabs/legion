@@ -303,7 +303,6 @@ function AnsweredAsk({
   artifactSlug,
   ask,
   documentLink,
-  documentPanel,
   edits,
   frame,
   framed,
@@ -321,7 +320,6 @@ function AnsweredAsk({
   artifactSlug: string | undefined;
   ask: AskWithTrees;
   documentLink: boolean;
-  documentPanel?: ReactNode;
   edits: AskEditWithTrees[];
   frame: AskFrame;
   framed: boolean;
@@ -397,7 +395,7 @@ function AnsweredAsk({
           {framed ? null : (
             <OrphanedAnchorNotice artifactSlug={artifactSlug} ask={ask} palette={palette} />
           )}
-          {inBlock || documentPanel !== undefined ? null : (
+          {inBlock ? null : (
             <div
               className={`font-medium ${framed ? tones.ink : tones.answeredInk}`}
               data-testid={questionTestId}
@@ -466,7 +464,6 @@ function AnsweredAsk({
             {ASK_RECORD_WORDS.change_answer}
           </button>
         )}
-        {documentPanel === undefined ? null : <div className="mt-4">{documentPanel}</div>}
       </div>
     </article>
   );
@@ -477,7 +474,6 @@ function ResolvedAsk({
   approvalState,
   ask,
   documentLink,
-  documentPanel,
   edits,
   frame,
   framed,
@@ -491,7 +487,6 @@ function ResolvedAsk({
   approvalState?: ReactNode;
   ask: AskWithTrees & { resolution: AskResolution };
   documentLink: boolean;
-  documentPanel?: ReactNode;
   edits: AskEditWithTrees[];
   frame: AskFrame;
   framed: boolean;
@@ -550,7 +545,7 @@ function ResolvedAsk({
             </>
           }
         >
-          {inBlock || documentPanel !== undefined ? null : (
+          {inBlock ? null : (
             <div className={`font-medium ${tones.ink}`} data-testid={questionTestId}>
               {renderText({
                 markdown: ask.question,
@@ -580,7 +575,6 @@ function ResolvedAsk({
             renderText={renderText}
           />
         </AskHeader>
-        {documentPanel === undefined ? null : <div className="mt-4">{documentPanel}</div>}
       </div>
     </article>
   );
@@ -595,7 +589,6 @@ interface AskCompletionCardProps {
   artifactSlug: string | undefined;
   ask: AskWithTrees;
   documentLink?: boolean;
-  documentPanel?: ReactNode;
   edits: AskEditWithTrees[];
   frame?: AskFrame;
   framed?: boolean;
@@ -615,7 +608,6 @@ export function AskCompletionCard({
   artifactSlug,
   ask,
   documentLink = true,
-  documentPanel,
   edits,
   frame = "card",
   framed = false,
@@ -638,7 +630,6 @@ export function AskCompletionCard({
           approvalState={approvalState}
           ask={{ ...ask, resolution: ask.resolution }}
           documentLink={documentLink}
-          documentPanel={documentPanel}
           edits={edits}
           frame={frame}
           framed={framed}
@@ -660,7 +651,6 @@ export function AskCompletionCard({
         artifactSlug={artifactSlug}
         ask={{ ...ask, answer: ask.answer }}
         documentLink={documentLink}
-        documentPanel={documentPanel}
         edits={edits}
         frame={frame}
         framed={framed}

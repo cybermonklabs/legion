@@ -68,14 +68,17 @@ export function PaneScroller({
 
 export function PaneCardColumn({
   children,
+  head,
   pane,
 }: {
   children: ReactNode;
+  head?: ReactNode;
   pane: PaneScroll;
 }): ReactNode {
   const [slot, setSlot] = useState<HTMLDivElement | null>(null);
   return (
     <>
+      {head}
       <PaneScroller inCard pane={pane}>
         {slot === null ? null : (
           <PaneScrollContext value={null}>

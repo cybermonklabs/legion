@@ -282,6 +282,15 @@ export const AskCard = memo(function AskCard({
       />
     );
   // jscpd:ignore-end
+  const inDocument = documentPanel !== undefined;
+  const readNotice =
+    form.unsettled === undefined ? null : (
+      <QueryError message={`${INBOX_NOT_REFRESHED} ${form.unsettled}.`} />
+    );
+  const editHistory =
+    completed === null && displayedAsk.rewrite?.state !== "rewritten" ? (
+      <AskEditHistory ask={displayedAsk} edits={edits} renderText={renderText} />
+    ) : null;
   const body = (
     <AskBody
       agentNames={agentNames}
@@ -290,6 +299,15 @@ export const AskCard = memo(function AskCard({
       ask={ask}
       approvalAwaits={approvalAwaits}
       approvalState={approvalState}
+      blockEnd={
+        inDocument ? (
+          <>
+            {readNotice}
+            {editHistory}
+            {referencedByNode}
+          </>
+        ) : undefined
+      }
       bylineIn={bylineIn}
       documentPanel={documentPanel}
       documents={documents}
@@ -314,15 +332,11 @@ export const AskCard = memo(function AskCard({
       snoozedUntil={isSnoozed({ snoozed_until: snoozedUntil }) ? snoozedUntil : null}
       showHighUrgency={showHighUrgency}
       statusLine={head?.statusLine}
-      thread={completed === null ? threadNode : undefined}
+      thread={completed === null || inDocument ? threadNode : undefined}
       time={head?.time}
       who={head?.who}
     />
   );
-  const readNotice =
-    form.unsettled === undefined ? null : (
-      <QueryError message={`${INBOX_NOT_REFRESHED} ${form.unsettled}.`} />
-    );
 
   if (head === undefined) {
     if (completed !== null) {
@@ -370,40 +384,45 @@ export const AskCard = memo(function AskCard({
 
   const content = documentLoading ? (
     documentPanel
+  ) : inDocument ? (
+    <>
+      {questionReads}
+      {body}
+    </>
   ) : (
     <>
       {questionReads}
       {body}
       {readNotice}
-      {completed === null && displayedAsk.rewrite?.state !== "rewritten" ? (
-        <AskEditHistory ask={displayedAsk} edits={edits} renderText={renderText} />
-      ) : null}
+      {editHistory}
       {completed !== null ? threadNode : null}
       {referencedByNode}
     </>
   );
 
+  const frameHead = (
+    <AskFrameHead
+      ask={{ ...ask, ...currentAsk }}
+      key={displayedAsk.id}
+      head={head}
+      owner={askOwner}
+      reference={reference}
+      snoozeState={snoozeState}
+    />
+  );
+  const framedBody = (
+    <div
+      className={`px-4 max-md:px-3 ${
+        dense ? "pt-2 pb-3" : variant === "compact" ? "pt-3 pb-3" : "pt-3 pb-4 pointer-coarse:pt-2"
+      }`}
+    >
+      {content}
+    </div>
+  );
   const framedContent = (
     <>
-      <AskFrameHead
-        ask={{ ...ask, ...currentAsk }}
-        key={displayedAsk.id}
-        head={head}
-        owner={askOwner}
-        reference={reference}
-        snoozeState={snoozeState}
-      />
-      <div
-        className={`px-4 max-md:px-3 ${
-          dense
-            ? "pt-2 pb-3"
-            : variant === "compact"
-              ? "pt-3 pb-3"
-              : "pt-3 pb-4 pointer-coarse:pt-2"
-        }`}
-      >
-        {content}
-      </div>
+      {frameHead}
+      {framedBody}
     </>
   );
   return (
@@ -441,7 +460,9 @@ export const AskCard = memo(function AskCard({
             {content}
           </>
         ) : scrolls && pane !== null ? (
-          <PaneCardColumn pane={pane}>{framedContent}</PaneCardColumn>
+          <PaneCardColumn head={inDocument ? frameHead : undefined} pane={pane}>
+            {inDocument ? framedBody : framedContent}
+          </PaneCardColumn>
         ) : (
           framedContent
         )}

@@ -189,44 +189,68 @@ function baselineWithoutTree(markdown: string): ChangeBaseline {
   return { markdown, tree: undefined };
 }
 
-function askNodeOf(markdown: string): ProseMirrorNode {
-  let found: ProseMirrorNode | undefined;
+function askNodesOf(markdown: string): ProseMirrorNode[] {
+  const found: ProseMirrorNode[] = [];
   renderedDocument(markdown).descendants((node) => {
-    if (found === undefined && node.type.name === "ask") {
-      found = node;
-    }
-    return found === undefined;
+    if (node.type.name === "ask") found.push(node);
+    return node.type.name !== "ask";
   });
-  if (found === undefined) throw new Error(`the engine parsed no question block in "${markdown}"`);
+  if (found.length === 0) throw new Error(`the engine parsed no question block in "${markdown}"`);
   return found;
 }
 
-function drawAskBlock(
+function drawAsksOf(
+  handle: EditorHandle,
+  root: HTMLElement,
+  markdown: string,
+  serverAttrs: Readonly<Record<string, unknown>>
+): void {
+  const nodeViews = handle.view.props.nodeViews as Record<
+    string,
+    (node: ProseMirrorNode) => { contentDOM: HTMLElement; dom: HTMLElement; destroy(): void }
+  >;
+  const construct = nodeViews.ask;
+  if (construct === undefined) throw new Error("the ask node view was not installed");
+  for (const node of askNodesOf(markdown)) {
+    const drawn = construct(
+      node.type.create({ ...node.attrs, ...serverAttrs }, node.content, node.marks)
+    );
+    const words = root.ownerDocument.createElement("p");
+    words.textContent = node.firstChild?.textContent ?? "";
+    drawn.contentDOM.append(words);
+    root.append(drawn.dom);
+  }
+}
+
+function drawAskBlocks(
   markdown: string,
   serverAttrs: Readonly<Record<string, unknown>> = {}
 ): (inner: CreateEditor) => CreateEditor {
-  const drawnNode = (): ProseMirrorNode => {
-    const node = askNodeOf(markdown);
-    return node.type.create({ ...node.attrs, ...serverAttrs }, node.content, node.marks);
-  };
   return (inner) => async (root, options) => {
     const handle: EditorHandle = await inner(root, options);
-    const nodeViews = handle.view.props.nodeViews as Record<
-      string,
-      (node: ProseMirrorNode) => { dom: HTMLElement; destroy(): void }
-    >;
-    const construct = nodeViews.ask;
-    if (construct === undefined) throw new Error("the ask node view was not installed");
     const writtenMarkdown = handle.setMarkdown;
     handle.setMarkdown = (text: string) => {
       writtenMarkdown(text);
-      root.append(construct(drawnNode()).dom);
+      drawAsksOf(handle, root, markdown, serverAttrs);
     };
     const writtenDocument = handle.setDocumentJSON;
     handle.setDocumentJSON = (json) => {
       writtenDocument(json);
-      root.append(construct(drawnNode()).dom);
+      drawAsksOf(handle, root, markdown, serverAttrs);
     };
+    return handle;
+  };
+}
+
+function drawLiveAskBlocks(
+  lead: string,
+  markdown: string,
+  serverAttrs: Readonly<Record<string, unknown>> = {}
+): (inner: CreateEditor) => CreateEditor {
+  return (inner) => async (root, options) => {
+    const handle: EditorHandle = await inner(root, options);
+    root.innerHTML = lead;
+    drawAsksOf(handle, root, markdown, serverAttrs);
     return handle;
   };
 }
@@ -577,6 +601,177 @@ test("a decision block before any heading sits in no section, so no bar is drawn
       expect(screen.getByTestId("inbox-pane")).toHaveTextContent("Ship behind a flag?")
     );
     expect(screen.queryByTestId("pane-section-bar")).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+const ROLLOUT_LEAD = '<h2 data-block-id="rollout">Rollout</h2>';
+const SHIP_IT_BLOCK =
+  ':::ask{#ship_it urgency="med" multiple="false" state="open"}\nShip behind a flag?\n\n- Ship\n- Hold\n:::\n';
+const SIZE_IT_BLOCK =
+  ':::ask{#size_it urgency="low" multiple="false" state="open"}\nHow big a change?\n\n- Small\n- Large\n:::\n';
+
+function shipDecision(overrides: Partial<InboxRow> = {}): InboxRow {
+  return decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }], ...overrides });
+}
+
+function timesShownIn(element: Element, text: string): number {
+  const shown = element.cloneNode(true) as Element;
+  for (const hidden of shown.querySelectorAll("[hidden]")) hidden.remove();
+  return (shown.textContent ?? "").split(text).length - 1;
+}
+
+function hostedBlock(blockId: string): HTMLElement {
+  const block = screen
+    .getByTestId("inbox-pane")
+    .querySelector<HTMLElement>(`[data-dispatch-ask-block="${blockId}"]`);
+  if (block === null) throw new Error(`the pane drew no question block ${blockId}`);
+  return block;
+}
+
+test("a decision is drawn once, in its block, with its box in the pane's foot", async () => {
+  const { runtime, view } = renderPane({
+    ask: shipDecision(),
+    createEditor: drawLiveAskBlocks(ROLLOUT_LEAD, SHIP_IT_BLOCK),
+    seed: (client) => seedDocument(client, document()),
+  });
+
+  try {
+    await drawnAt(runtime, "ship_it");
+    const pane = screen.getByTestId("inbox-pane");
+    const block = hostedBlock("ship_it");
+    const ship = await screen.findByRole("radio", { name: "Ship" });
+    expect(block.contains(ship)).toBe(true);
+    expect(
+      block.querySelector(":scope > [data-dispatch-ask-header] [data-ask-byline]")
+    ).not.toBeNull();
+    expect(timesShownIn(pane, "Ship behind a flag?")).toBe(1);
+    expect(pane.querySelector("[data-ask-question]")).toBeNull();
+    expect(pane.querySelector("[data-held-foot] [data-ask-answer-form]")).not.toBeNull();
+    expect(block.querySelector("[data-ask-answer-form]")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("another ask in the decision's document keeps its own card, state and box", async () => {
+  const other: Ask = {
+    anchor: null,
+    answer: null,
+    author: { id: "session-1", kind: "session" },
+    artifact_id: null,
+    asked_of: null,
+    asked_of_at: null,
+    asked_of_by: null,
+    block_artifact: { id: "artifact-1", primary: true, slug: "spec" },
+    block_id: "size_it",
+    created_at: "2026-09-11T00:00:00Z",
+    edited_at: null,
+    id: "ask-size",
+    issue_key: "CORE-1",
+    kind: "question",
+    multiple: false,
+    opened_event_id: 2,
+    options: [{ label: "Small" }, { label: "Large" }],
+    question: "How big a change?",
+    state: "open",
+    urgency: "low",
+  };
+  const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([
+    { ...other, last_reply: null },
+  ]);
+  const listArtifactAsks = spyOn(api, "listArtifactAsks").mockResolvedValue([other]);
+  const getAsk = mockAskReads([
+    shipDecision(),
+    issueAsk({
+      block_artifact: other.block_artifact,
+      block_id: "size_it",
+      id: "ask-size",
+      options: other.options,
+      question: other.question,
+      urgency: "low",
+    }),
+  ]);
+  const { runtime, view } = renderPane({
+    ask: shipDecision(),
+    createEditor: drawLiveAskBlocks(ROLLOUT_LEAD, `${SHIP_IT_BLOCK}\n${SIZE_IT_BLOCK}`),
+    seed: (client) => {
+      seedDocument(client, document());
+      client.setQueryData(["asks", "CORE-1"], [{ ...other, last_reply: null }]);
+      client.setQueryData(["artifact", "artifact-1", "asks"], [other]);
+      client.setQueryData(issueDocumentAsksQuery("CORE-1", "artifact-1").queryKey, [other]);
+    },
+  });
+
+  try {
+    await drawnAt(runtime, "size_it");
+    const otherBlock = hostedBlock("size_it");
+    expect(await within(otherBlock).findByText("Decision")).toBeDefined();
+    expect(await within(otherBlock).findByRole("radio", { name: "Small" })).toBeDefined();
+    expect(otherBlock.querySelector('[data-ask-answer-form="ask-size"]')).not.toBeNull();
+    const ship = await screen.findByRole("radio", { name: "Ship" });
+    expect(hostedBlock("ship_it").contains(ship)).toBe(true);
+    const pane = screen.getByTestId("inbox-pane");
+    expect(pane.querySelector('[data-held-foot] [data-ask-answer-form="ask-a"]')).not.toBeNull();
+    expect(pane.querySelector('[data-held-foot] [data-ask-answer-form="ask-size"]')).toBeNull();
+  } finally {
+    view.unmount();
+    listIssueAsks.mockRestore();
+    listArtifactAsks.mockRestore();
+    getAsk.mockRestore();
+  }
+});
+
+test("an answered decision shows its answer in its block, with no box in the foot", async () => {
+  const { runtime, view } = renderPane({
+    ask: shipDecision({
+      answer: {
+        at: "2026-11-16T09:00:00Z",
+        selected: ["Ship"],
+        text: "Ship on Friday.",
+        user: "bob",
+      },
+      state: "answered",
+    }),
+    createEditor: drawLiveAskBlocks(ROLLOUT_LEAD, SHIP_IT_BLOCK, {
+      answered_at: "2026-11-16T09:00:00Z",
+      answered_by: "bob",
+      state: "answered",
+    }),
+    seed: (client) => seedDocument(client, document()),
+  });
+
+  try {
+    await drawnAt(runtime, "ship_it");
+    const block = hostedBlock("ship_it");
+    await waitFor(() => expect(block.querySelector("[data-ask-record]")).not.toBeNull());
+    expect(block).toHaveTextContent("Ship on Friday.");
+    const pane = screen.getByTestId("inbox-pane");
+    expect(timesShownIn(pane, "Ship behind a flag?")).toBe(1);
+    expect(pane.querySelector("[data-ask-answer-form]")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a decision whose block is gone from the document falls back to the card with its question", async () => {
+  const { runtime, view } = renderPane({
+    ask: shipDecision(),
+    createEditor: drawBlocks(`${ROLLOUT_LEAD}<p data-block-id="context">How it goes out.</p>`),
+    seed: (client) => seedDocument(client, document()),
+  });
+
+  try {
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    runtime.sync();
+    const pane = screen.getByTestId("inbox-pane");
+    await waitFor(() => {
+      expect(pane.querySelector("[data-ask-documents]")).toBeNull();
+      expect(pane.querySelector("[data-ask-question]")).toHaveTextContent("Ship behind a flag?");
+    });
+    expect(timesShownIn(pane, "Ship behind a flag?")).toBe(1);
+    expect(pane.querySelector("[data-held-foot] [data-ask-answer-form]")).not.toBeNull();
   } finally {
     view.unmount();
   }
@@ -1641,7 +1836,7 @@ test("an approval draws the ask card of a question block in the version it shows
   const latest = '# Plan\n\n:::ask{urgency="high"}\nShip behind a flag?\n:::\n';
   const { view } = renderPane({
     ask: approvalAsk(),
-    createEditor: drawAskBlock(latest),
+    createEditor: drawAskBlocks(latest),
     seed: (client) =>
       seedDocument(
         client,
@@ -1711,7 +1906,7 @@ test.each([
     const listArtifactAsks = spyOn(api, "listArtifactAsks").mockResolvedValue([answered]);
     const { view } = renderPane({
       ask: approvalAsk(),
-      createEditor: drawAskBlock(latest, {
+      createEditor: drawAskBlocks(latest, {
         answered_at: "2026-11-16T09:00:00Z",
         answered_by: "bob",
         state: "answered",
@@ -1751,7 +1946,7 @@ test("an approval draws the ask card of a version answered with no reading", asy
   const latest = '# Plan\n\n:::ask{urgency="high"}\nShip behind a flag?\n:::\n';
   const { view } = renderPane({
     ask: approvalAsk(),
-    createEditor: drawAskBlock(latest),
+    createEditor: drawAskBlocks(latest),
     seed: (client) => {
       seedDocument(
         client,
@@ -2331,6 +2526,11 @@ test("a document that cannot be read falls back to the card, with Open page at t
 
   try {
     expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
+    const pane = screen.getByTestId("inbox-pane");
+    await waitFor(() =>
+      expect(pane.querySelector("[data-ask-question]")).toHaveTextContent("Ship behind a flag?")
+    );
+    expect(pane.querySelector("[data-ask-documents]")).toBeNull();
     expect(openPage()).toBeDefined();
     expect(opened).toEqual([]);
     expect(screen.queryByText(/Rebuild from the latest version/)).not.toBeInTheDocument();
