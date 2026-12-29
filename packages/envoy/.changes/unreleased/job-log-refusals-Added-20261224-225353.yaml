@@ -30,9 +30,9 @@ body: |-
   GraphQL's RATE_LIMITED show too (headers alone do not undo it); a 429 or a 403 is a refusal, a 422
   only with remaining 0, a Retry-After or a limit's words, a query's 200 only where its errors name
   a limit, and any other status, or URLs of hosts other than GitHub's, never; then a mark's class;
-  then remaining 0 is
-  primary, Retry-After secondary, a secondary limit's words secondary, the limit's sentence primary,
-  git's words git_transport; any other refusal evidence is unclassified, never clean. A mark of a
+  then remaining 0 is primary, Retry-After secondary, a secondary limit's words (a 422's "was
+  submitted too quickly" among them) secondary, the limit's sentence primary, git's words
+  git_transport; any other refusal evidence is unclassified, never clean. A mark of a
   class this reader does not know yields to the class GitHub's words give. A run step's script
   header, Bazel's test output, shell traces, diffs and go test's own lines are skipped. No rule takes
   a record away: where a job lost marks (a copy with no file mark, the mark step's cat finding no
