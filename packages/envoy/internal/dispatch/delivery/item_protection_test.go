@@ -876,7 +876,7 @@ func TestTheTitleOfAMergedPullRequestWithoutAHeadHidesItAndNeverShowsIt(t *testi
 }
 
 // A pull request keeps its number when its repository is renamed, so what Dispatch knows of it can be stored under several
-// names. A name that another repository uses since then says nothing of it.
+// names. When a name goes to another repository, what the links stand for by then stays with that name too.
 func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -926,6 +926,7 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 		{"acme/old", 9, "", false},
 		{"acme/new", 11, "HIDE-1", true},
 		{"acme/reused", 7, "PUB-1", true},
+		{"acme/reused", 8, "PUB-1", true},
 		{"acme/was", 7, "PUB-1", true},
 		{"acme/opened", 7, "PUB-1", true},
 		{"acme/opened", 9, "", false},
@@ -960,7 +961,8 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 		{"not stored, where a hidden project uses the new name", PullRequestKey{Repo: "acme/old", Number: 10}, GitHubItemUse{UnobservedKind: true}, nil},
 		{"stored and read under the old name alone, where a hidden project uses the new name", PullRequestKey{Repo: "acme/new", Number: 8}, GitHubItemUse{}, []string{"PUB"}},
 		{"of a hidden issue, asked for by the old name", PullRequestKey{Repo: "acme/old", Number: 11}, hidden, []string{"HIDE"}},
-		{"of the repository that uses the old name since", PullRequestKey{Repo: "acme/reused", Number: 7}, GitHubItemUse{}, []string{"PUB"}},
+		{"of the repository that uses the old name since, whose number a hidden issue linked before", PullRequestKey{Repo: "acme/reused", Number: 7}, hidden, []string{"HIDE", "PUB"}},
+		{"of the repository that uses the old name since", PullRequestKey{Repo: "acme/reused", Number: 8}, GitHubItemUse{}, []string{"PUB"}},
 		{"of a repository that GitHub answered for under both names", PullRequestKey{Repo: "acme/was", Number: 7}, hidden, []string{"HIDE", "PUB"}},
 		{"of an issue the outsider sees, where a hidden project uses the old name", PullRequestKey{Repo: "acme/opened", Number: 7}, GitHubItemUse{}, []string{"PUB"}},
 		{"whose words nobody read, where a hidden project uses the old name", PullRequestKey{Repo: "acme/opened", Number: 9}, GitHubItemUse{}, nil},
@@ -1013,7 +1015,7 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 			{"a commit of a hidden issue's pull request, by the old name", "acme/old", "commit", fmt.Sprintf("%040x", 11), hidden},
 			{"a branch of a hidden issue's pull request, by the old name", "acme/old", "branch", "work-11", hidden},
 			{"a commit that a hidden issue links by the new name", "acme/old", "commit", fmt.Sprintf("%040x", 7), hidden},
-			{"a commit of the repository that uses the old name since", "acme/reused", "commit", fmt.Sprintf("%040x", 7), GitHubItemUse{}},
+			{"a commit of the repository that uses the old name since", "acme/reused", "commit", fmt.Sprintf("%040x", 8), GitHubItemUse{}},
 			{"a branch of an issue the outsider sees, by the new name", "acme/new", "branch", "work-8", GitHubItemUse{}},
 			{"a branch without a pull request whose name holds a hidden issue's key", "acme/old", "branch", "legion/hide-1-next", hidden},
 			{"a branch without a pull request whose name holds the outsider's key", "acme/old", "branch", "legion/PUB-1", GitHubItemUse{}},
