@@ -17,6 +17,20 @@ const (
 	idlePassLongest  = 30 * time.Second
 )
 
+// keptAfterEdit is how long an agent's edit keeps its document open, for the agent that edits next.
+const keptAfterEdit = 30 * time.Minute
+
+func (state *roomState) keptAtLocked(now time.Time) bool {
+	return now.Before(state.keptUntil)
+}
+
+func (s *Service) keepOpen(state *roomState) {
+	until := s.roomIdleClock.Now().Add(keptAfterEdit)
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	state.keptUntil = until
+}
+
 // idleLocked answers whether nothing is inside the open document but own, the write that asks for
 // its close; every other caller passes nil. A save that the document owes does not hold it: the
 // stored row that owes it outlives the document, and a closed issue's document never pays it.
@@ -92,7 +106,8 @@ func (s *Service) stopIdlePass() {
 	}
 }
 
-// closeIdleRooms closes, as of now, each open document that nothing has used for the idle time.
+// closeIdleRooms closes, as of now, each open document that nothing has used for the idle time and
+// that no agent's edit keeps.
 func (s *Service) closeIdleRooms(now time.Time) {
 	since := now.Add(-s.srv.RoomIdleTimeout)
 	ctx := withRoomClose(poolguard.WithTransactionTracking(context.Background()))
@@ -101,17 +116,18 @@ func (s *Service) closeIdleRooms(now time.Time) {
 			return
 		}
 		if s.unusedSince(room, since) {
-			s.closeIdleRoom(ctx, room, since)
+			s.closeIdleRoom(ctx, room, now, since)
 		}
 	}
 }
 
-func (s *Service) closeIdleRoom(ctx context.Context, room string, since time.Time) {
+func (s *Service) closeIdleRoom(ctx context.Context, room string, now, since time.Time) {
 	state := s.lockExistingState(room)
 	if state == nil {
 		return
 	}
 	idle, parked := s.idleButForParkedLocked(state, nil), len(state.parked) > 0
+	keeps, kept := state.keptAtLocked(now), !state.keptUntil.IsZero()
 	s.unlockState(room, state)
 	// A document that still loads has no Doc yet, and asking to close it would wait for the load.
 	if !idle || s.srv.GetDoc(room) == nil {
@@ -122,9 +138,12 @@ func (s *Service) closeIdleRoom(ctx context.Context, room string, since time.Tim
 		s.handOffParked(room)
 		return
 	}
+	if keeps {
+		return
+	}
 	_, err := s.retireRoom(ctx, room, func(state *roomState, _ *crdt.Doc) bool {
-		return s.idleLocked(state, nil) && s.unusedSince(room, since)
-	}, retireOptions{tryGate: true})
+		return s.idleLocked(state, nil) && !state.keptAtLocked(now) && s.unusedSince(room, since)
+	}, retireOptions{tryGate: true, leaveRows: kept})
 	if err != nil && !errors.Is(err, websocket.ErrRoomNotFound) {
 		s.log().Warn("dispatch: close a document that nothing uses; the next pass tries again", "room", room, "error", err)
 	}

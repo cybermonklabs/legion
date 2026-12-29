@@ -303,7 +303,12 @@ func (s *Service) readForCompaction(room string) (failed, leaveRows bool) {
 		return false, false
 	}
 	defer s.unlockState(room, state)
-	return state.failed != nil, state.retiring != nil && state.retiring.leaveRows
+	if state.retiring != nil {
+		return state.failed != nil, state.retiring.leaveRows
+	}
+	// A stopping server ends all its open documents within one short limit. A kept one's updates are
+	// stored by then, and the server that opens it next folds them.
+	return state.failed != nil, s.shuttingDown(room) && state.keptAtLocked(s.roomIdleClock.Now())
 }
 
 func (s *Service) failRoomLoad(room string, load *roomLoad, cause error) {

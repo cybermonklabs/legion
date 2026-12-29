@@ -57,6 +57,7 @@ type roomState struct {
 	closed            bool
 	closedRead        time.Time
 	admitting         int
+	keptUntil         time.Time
 	failed            error
 	failedDone        chan struct{}
 	reloading         bool

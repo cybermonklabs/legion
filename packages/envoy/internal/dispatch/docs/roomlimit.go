@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -109,8 +110,9 @@ func (s *Service) overRoomLimit() bool {
 	return s.roomSlots.charged > s.roomSlots.limit
 }
 
-// closeUnusedRoom closes one open document that nothing uses, and answers whether it did. The
-// caller holds limitTurn, so two pages that need space do not each close a document for it.
+// closeUnusedRoom closes the open document that has been unused longest, one kept for an agent's next
+// edit too, and answers whether it closed one. The caller holds limitTurn, so two pages that need
+// space do not each close a document for it.
 func (s *Service) closeUnusedRoom() bool {
 	ctx := withRoomClose(poolguard.WithTransactionTracking(context.Background()))
 	for _, room := range s.openRooms() {
@@ -118,12 +120,12 @@ func (s *Service) closeUnusedRoom() bool {
 		if state == nil {
 			continue
 		}
-		unused := s.unusedLocked(state)
+		unused, kept := s.unusedLocked(state), !state.keptUntil.IsZero()
 		s.unlockState(room, state)
 		if !unused {
 			continue
 		}
-		closed, err := s.retireRoom(ctx, room, func(state *roomState, _ *crdt.Doc) bool { return s.unusedLocked(state) }, retireOptions{})
+		closed, err := s.retireRoom(ctx, room, func(state *roomState, _ *crdt.Doc) bool { return s.unusedLocked(state) }, retireOptions{leaveRows: kept})
 		if err != nil && !errors.Is(err, websocket.ErrRoomNotFound) {
 			s.log().Warn("dispatch: close an unused document for the limit on open documents", "room", room, "error", err)
 		}
@@ -135,15 +137,19 @@ func (s *Service) closeUnusedRoom() bool {
 	return false
 }
 
+// openRooms names the open documents, the one used longest ago first.
 func (s *Service) openRooms() []string {
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()
 	rooms := make([]string, 0, len(s.roomSlots.rooms))
+	used := make(map[string]time.Time, len(s.roomSlots.rooms))
 	for room, slot := range s.roomSlots.rooms {
 		if len(slot.loads) > 0 {
 			rooms = append(rooms, room)
+			used[room] = slot.loads[len(slot.loads)-1].used
 		}
 	}
+	slices.SortFunc(rooms, func(a, b string) int { return used[a].Compare(used[b]) })
 	return rooms
 }
 

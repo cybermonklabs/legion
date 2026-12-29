@@ -24,14 +24,14 @@ func (s *Service) retireSettlementRoom(room string) {
 	case s.srv.GetDoc(room) != warmed.doc:
 		warmed = nil
 	}
-	unused := s.unusedLocked(state)
+	closes := warmed != nil && s.unusedLocked(state) && !state.keptAtLocked(s.roomIdleClock.Now())
 	s.unlockState(room, state)
-	if warmed == nil || !unused {
+	if !closes {
 		return
 	}
 	ctx := withSettlementLoad(withOwnerVerified(WithoutRecoveryWait(context.Background())))
 	if _, err := s.retireRoom(ctx, room, func(state *roomState, held *crdt.Doc) bool {
-		return state.warmed != nil && state.warmed.doc == held && s.unusedLocked(state)
+		return state.warmed != nil && state.warmed.doc == held && s.unusedLocked(state) && !state.keptAtLocked(s.roomIdleClock.Now())
 	}, retireOptions{}); err != nil {
 		s.log().Warn("dispatch: retire the room a settlement loaded; it stays until its idle minute runs out", "room", room, "error", err)
 	}
@@ -41,7 +41,8 @@ type retireOptions struct {
 	// tryGate gives up where the document's gate is taken: a forced close can hold it until an append
 	// gets the document's lock.
 	tryGate bool
-	// leaveRows closes the document without folding its stored rows.
+	// leaveRows closes the document without folding its stored rows, since what waits for the close
+	// would wait for the fold too.
 	leaveRows bool
 }
 

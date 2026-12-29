@@ -43,6 +43,7 @@ type liveWrite struct {
 	creditedBy         map[string]persistence.Version
 	actor              *model.Actor
 	edited             bool
+	keepsOpen          bool
 	addedAskBlockIDs   map[string]struct{}
 	renamedAskBlockIDs map[string]struct{}
 	carriedAskAuthors  map[string]model.Actor
@@ -510,6 +511,9 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 		s.beforePublish(write)
 	}
 	write.releaseFork()
+	if write.keepsOpen && len(write.updates) > 0 {
+		s.keepOpen(write.state)
+	}
 	held := s.roomHeld(write.artifactID)
 	if live := s.srv.GetDoc(write.artifactID); live != nil && !s.roomAtGeneration(write.artifactID, live, write.generation) {
 		held = false

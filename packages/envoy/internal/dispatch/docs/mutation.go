@@ -1726,6 +1726,16 @@ func (s *Service) currentToken(ctx context.Context, artifactID string) (string, 
 // while no room of it may be open (batchWrite.options, rebuildUpload), and is refused otherwise, as
 // the decode cap's ErrDocumentTooLarge, which the route serves as the edit's own refusal
 func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition) (EditOutcome, error) {
+	outcome, err := s.applyOps(ctx, artifactID, ops, actor, precondition)
+	if err == nil && actor.Kind == "session" {
+		if write := joinedLiveWrite(ctx, artifactID); write != nil {
+			write.keepsOpen = true
+		}
+	}
+	return outcome, err
+}
+
+func (s *Service) applyOps(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition) (EditOutcome, error) {
 	ctx = withCallerContent(ctx, s.safeDeleteHooks, precondition)
 	tx, joined := txFromContext(ctx)
 	if !joined {

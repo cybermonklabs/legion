@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A document stays open in the server's memory for 30 minutes after an agent's edit, so the next
+  agent's edit does not load its whole stored history again. When the limit on open documents needs
+  space, the process closes the unused document that was used longest ago first. `/debug/vars` gains
+  `kept_rooms` under `dispatch_rooms`: the open documents that only such an edit keeps open.
+time: 2026-12-29T14:00:00Z
+custom:
+  Issue: INFRA-7364

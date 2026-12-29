@@ -765,6 +765,7 @@ type RoomFigures struct {
 	ChargedBytes       int64                        `json:"charged_bytes"`
 	LimitBytes         int64                        `json:"limit_bytes"`
 	LimitCloses        int64                        `json:"limit_closes"`
+	KeptRooms          int                          `json:"kept_rooms"`
 	RefusedPages       int64                        `json:"refused_pages"`
 	SettlementWakeups  uint64                       `json:"settlement_wakeups"`
 	HoldMs             map[string]map[string]uint64 `json:"hold_ms"`
@@ -817,11 +818,15 @@ func (s *Service) RoomFigures() RoomFigures {
 		figures.BatchSizes[label] = s.appendFigures.sizes[index].Load()
 		lower = upper + 1
 	}
-	s.rooms.Range(func(_, value any) bool {
+	now := s.roomIdleClock.Now()
+	s.rooms.Range(func(key, value any) bool {
 		state := value.(*roomState)
 		state.mu.Lock()
 		if !state.released {
 			figures.RoomRecords++
+			if state.keptAtLocked(now) && s.idleLocked(state, nil) && s.srv.GetDoc(key.(string)) != nil {
+				figures.KeptRooms++
+			}
 			figures.PendingUpdates += state.pendingUpdates
 			figures.LargestAppendQueue = max(figures.LargestAppendQueue, state.pendingUpdates)
 			figures.PendingUpdateBytes += state.queuedBytes
