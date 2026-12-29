@@ -84,11 +84,16 @@ import (
 // and applying it would take the issue from a merged pull request that no later event restores.
 // The issue is only kept, never given: a pull request credited to nobody stays so until its ids
 // hold an issue. A row that keeps its issue this way stores attributionRuleUnidentified for its
-// rule, so the reconcile judges it again once the project's id is recorded
+// rule. A row credited to nobody that an id recorded later could credit stores
+// attributionRuleUncredited: it names an issue key, or no project had recorded its repository's
+// id, so its commits were not read. The reconcile judges each again once the id is recorded
 // (ListStalePullRequestHeads).
 const AttributionRuleVersion = 20
 
-const attributionRuleUnidentified = 0
+const (
+	attributionRuleUnidentified = 0
+	attributionRuleUncredited   = -1
+)
 
 type attributionSource string
 
@@ -234,6 +239,10 @@ func attributionInputsFrom(facts attributionFacts) AttributionInputs {
 	return inputs
 }
 
+func (i AttributionInputs) nameAnIssue() bool {
+	return len(i.TitleKeys)+len(i.BranchKeys)+len(i.BodyTrailerKeys)+len(i.CitedIssues)+len(i.CommitKeys)+len(i.CommitTrailerKeys) > 0
+}
+
 func readInputsDigest(inputs AttributionInputs) string {
 	encoded, _ := json.Marshal(struct {
 		Version                                                 int
@@ -369,7 +378,14 @@ var headsAwaitingRepositoryID = `subjects as (
 		where ` + issueUnidentified("1") + `
 	)`
 
-const headAwaitsRepositoryID = `(attribution_rule = 0 and issue_key is not null and issue_key in (select key from awaiting))`
+// The minute covers an id whose record commits while a read is judged without it, and the
+// difference between the database's clock, which stamps recorded_at, and the server's, which
+// stamps checked_at.
+const headAwaitsRepositoryID = `(attribution_rule = 0 and issue_key is not null and issue_key in (select key from awaiting)
+	or attribution_rule = -1 and issue_key is null and pull_repository_id is not null and not exists (
+		select from project_repository_ids b
+		where b.repository_id = coalesce(held_repository_id, pull_repository_id)
+			and b.recorded_at > checked_at - interval '1 minute'))`
 
 // attributionNamed holds a repository by its name alone, for links that attribute nothing.
 func attributionNamed(repo string) string {

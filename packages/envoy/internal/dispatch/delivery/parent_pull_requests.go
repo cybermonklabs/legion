@@ -50,10 +50,10 @@ func (r *Reconcile) parentReadPeriod() time.Duration {
 // (moveParentPullRequests), then reads each due one (listDueParentPullRequests) through
 // freshPullRequestHead on the pass's clock, at most reconcilePartialConcurrency at once
 // (boundedFanOut), on a context tagged ParentPullRequestsCaller. A rate limit stops the batch and is
-// returned wrapped; any other row's failure stamps the row read at now (MarkPullRequestHeadChecked),
-// so it falls due again a period on, as every parent row does, rather than at every pass ahead of
-// every row read longest ago, and is logged at WARN, noted on the attempt (githubreads.NoteFailuref)
-// and counted. It writes one INFO line where it moved or read anything.
+// returned wrapped; any other row's failure stamps the row read at now and leaves it the rule it
+// was judged by, so it falls due again a period on, as every parent row does, rather than at every
+// pass ahead of every row read longest ago, and is logged at WARN, noted on the attempt
+// (githubreads.NoteFailuref) and counted. It writes one INFO line where it moved or read anything.
 func (r *Reconcile) ReadParentPullRequests(ctx context.Context, now time.Time) error {
 	ctx = githubrate.WithCaller(ctx, ParentPullRequestsCaller)
 	moved, moveErr := r.moveParentPullRequests(ctx)
@@ -74,7 +74,7 @@ func (r *Reconcile) ReadParentPullRequests(ctx context.Context, now time.Time) e
 				return limited
 			}
 			counts.failed.Add(1)
-			if stampErr := MarkPullRequestHeadChecked(ctx, r.pool, row.Repo, row.Number, now); stampErr != nil {
+			if stampErr := stampHeadChecked(ctx, r.pool, row.Repo, row.Number, now, nil); stampErr != nil {
 				err = errors.Join(err, stampErr)
 			}
 			r.logger().Warn("dispatch delivery: read a parent's pull request", "repo", row.Repo, "number", row.Number, "error", err)
@@ -124,9 +124,9 @@ var dueParentPullRequestsQuery = `
 	where read_via is not null
 	  and ((state = 'open' and (checked_at is null or checked_at <= $1))
 	    or (state = 'merged' and (checked_at is null
-	        or (attribution_rule < $3 and attribution_complete and issue_key is not null
+	        or (checked_at <= $1 and attribution_rule < $3 and attribution_complete and (issue_key is not null or attribution_rule = -1)
 	            and not ` + headAwaitsRepositoryID + `
-	            and (pull_repository_id is null or pull_request_id is null or attribution_rule = 0)))))
+	            and (pull_repository_id is null or pull_request_id is null or attribution_rule <= 0)))))
 	order by checked_at nulls first, repo, number
 	limit $2`
 

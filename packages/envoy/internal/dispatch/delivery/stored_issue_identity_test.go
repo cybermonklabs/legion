@@ -28,6 +28,7 @@ type creditedPullRig struct {
 	attributor *Attributor
 	fake       *fakeGitHub
 	broker     *events.Broker
+	repo       string
 }
 
 func newCreditedPullRig(t *testing.T, state string, issue *string, title string, timeline bool) *creditedPullRig {
@@ -35,7 +36,7 @@ func newCreditedPullRig(t *testing.T, state string, issue *string, title string,
 	pool, ctx := deliveryTestPool(t)
 	seedHeadIssue(t, ctx, pool, 78)
 	seedHeadIssue(t, ctx, pool, 79)
-	r := &creditedPullRig{t: t, ctx: ctx, pool: pool, attributor: NewAttributor(), fake: newFakeGitHub(t), broker: events.NewBroker()}
+	r := &creditedPullRig{t: t, ctx: ctx, pool: pool, attributor: NewAttributor(), fake: newFakeGitHub(t), broker: events.NewBroker(), repo: deliveryRepo}
 	r.recordProjectID(0)
 	at := time.Now().UTC().Add(-24 * time.Hour).Truncate(time.Second)
 	head := PullRequestHead{
@@ -100,7 +101,7 @@ func (r *creditedPullRig) storedPass() {
 
 func (r *creditedPullRig) refresh() {
 	r.t.Helper()
-	if err := r.attributor.RefreshPullRequestHead(r.ctx, r.pool, r.fake.newTestClient(), r.broker, nil, deliveryRepo, creditedPull, time.Now()); err != nil {
+	if err := r.attributor.RefreshPullRequestHead(r.ctx, r.pool, r.fake.newTestClient(), r.broker, nil, r.repo, creditedPull, time.Now()); err != nil {
 		r.t.Fatal(err)
 	}
 }
@@ -116,7 +117,7 @@ func (r *creditedPullRig) due() bool {
 
 func (r *creditedPullRig) want(when string, issue *string, rule int, due bool) {
 	r.t.Helper()
-	read := readHead(r.t, r.ctx, r.pool, deliveryRepo, creditedPull)
+	read := readHead(r.t, r.ctx, r.pool, r.repo, creditedPull)
 	if !sameText(read.IssueKey, issue) || read.attributionRule != rule {
 		r.t.Errorf("%s the pull request is credited to %q under rule %d, want %q under rule %d",
 			when, creditedTo(read.IssueKey), read.attributionRule, creditedTo(issue), rule)
@@ -193,7 +194,11 @@ func TestACreditedPullRequestIsJudgedOnceItsRepositoryIDsAreKnown(t *testing.T) 
 				r.recordProjectID(tc.projectID)
 				r.want("once the project's id is recorded", &creditedIssue, attributionRuleUnidentified, true)
 				r.refresh()
-				r.want("after the refresh that knows both ids", tc.want, AttributionRuleVersion, false)
+				rule := AttributionRuleVersion
+				if tc.want == nil {
+					rule = attributionRuleUncredited
+				}
+				r.want("after the refresh that knows both ids", tc.want, rule, false)
 			})
 		}
 	}
@@ -356,7 +361,7 @@ func TestAPullRequestGainsNoIssueBeforeItsRepositoryIDsAreKnown(t *testing.T) {
 			r.want("after a stored pass", nil, 18, true)
 			r.refresh()
 			r.storedPass()
-			r.want("after its refresh", nil, AttributionRuleVersion, false)
+			r.want("after its refresh", nil, attributionRuleUncredited, false)
 		})
 	}
 }
@@ -393,23 +398,38 @@ func TestATaskOwnsNoPullRequestThatOnlyKeepsItsIssue(t *testing.T) {
 
 func TestAMergedParentPullRequestIsReadAgainOnceItsRepositoryIDIsRecorded(t *testing.T) {
 	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	issue := seedHeadIssue(t, ctx, pool, 78)
-	seedProjectRepositoryID(t, ctx, pool, deliveryProject, deliveryRepo, 0)
-	checked := time.Now().Add(-2 * time.Hour)
-	if _, err := pool.Exec(ctx, `
-		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url,
-			read_via, checked_at, attribution_rule, attribution_complete, pull_repository_id, pull_request_id, held_repository_id)
-		values ($1, 85, $2, 'legion/work', 'main', 'merged', $3, 'branch', 'the work', $4, $5, $6, $7, true, 41, 4185, $8)
-	`, parentRepo, fmt.Sprintf("%040x", 85), issue, "https://github.com/"+parentRepo+"/pull/85", deliveryRepo, checked,
-		attributionRuleUnidentified, creditedRepository); err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []int{0, 1} {
-		due, err := listDueParentPullRequests(ctx, pool, checked, 100)
-		if err != nil || len(due) != want {
-			t.Errorf("the parent pass offers %+v, %v, want %d", due, err, want)
-		}
-		seedProjectRepositoryID(t, ctx, pool, deliveryProject, deliveryRepo, creditedRepository)
+	for _, tc := range []struct {
+		name     string
+		credited bool
+		rule     int
+	}{
+		{name: "it keeps its issue", credited: true, rule: attributionRuleUnidentified},
+		{name: "it is credited to nobody", rule: attributionRuleUncredited},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			var issue *string
+			if key := seedHeadIssue(t, ctx, pool, 78); tc.credited {
+				issue = &key
+			}
+			seedProjectRepositoryID(t, ctx, pool, deliveryProject, deliveryRepo, 0)
+			checked := time.Now().Add(-2 * time.Hour)
+			if _, err := pool.Exec(ctx, `
+				insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url,
+					read_via, checked_at, attribution_rule, attribution_complete, pull_repository_id, pull_request_id, held_repository_id)
+				values ($1, 85, $2, 'legion/work', 'main', 'merged', $3, 'branch', 'the work', $4, $5, $6, $7, true, 41, 4185, $8)
+			`, parentRepo, fmt.Sprintf("%040x", 85), issue, "https://github.com/"+parentRepo+"/pull/85", deliveryRepo, checked,
+				tc.rule, creditedRepository); err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []int{0, 1} {
+				due, err := listDueParentPullRequests(ctx, pool, checked, 100)
+				if err != nil || len(due) != want {
+					t.Errorf("the parent pass offers %+v, %v, want %d", due, err, want)
+				}
+				seedProjectRepositoryID(t, ctx, pool, deliveryProject, deliveryRepo, creditedRepository)
+			}
+		})
 	}
 }
