@@ -2,6 +2,7 @@ import { type ComponentPropsWithRef, type ReactNode, useId } from "react";
 import { CONTROL_FACE, CONTROL_SQUARE, CONTROL_TARGET } from "./control-size";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
+import { useTooltipsOn } from "./TooltipsOff";
 
 type StandardButtonVariant = "primary" | "secondary" | "ghost";
 type OwnLookVariant = "secondary-compact" | "link" | "link-danger";
@@ -46,6 +47,7 @@ export function PressButton({
   type = "button",
   onClick,
   "aria-describedby": describedBy,
+  title,
   children,
   ...props
 }: Omit<PressProps, "variant"> &
@@ -55,6 +57,7 @@ export function PressButton({
   ) & { readonly children: ReactNode }) {
   const standard = variant === "primary" || variant === "secondary" || variant === "ghost";
   const reasonId = useId();
+  const tooltips = useTooltipsOn();
   const held = pending || refused !== undefined;
   const description = [describedBy, refused === undefined ? undefined : reasonId]
     .filter((id) => id !== undefined)
@@ -75,6 +78,7 @@ export function PressButton({
           }
           onClick?.(event);
         }}
+        title={tooltips ? (refused ?? title) : title}
         type={type}
       >
         {children}

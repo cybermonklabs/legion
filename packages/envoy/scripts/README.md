@@ -143,8 +143,13 @@ Each step prints `== <step>` and `ok <step>`, or `FAIL <step>: <why>` and ends t
   and the stream stores each on the session's own subject.
 - `stand-in-auth`: the stand-in refused no App JWT and no installation token of Dispatch's.
 - `shutdown`: `envoy-dispatch` exits by itself within 10 seconds of SIGTERM, and it released the hold
-  of the merge-state reader first, so another process reads at once and not after the hold runs out.
-- `query-pace`: no two merge-state queries of the run reached the stand-in less than 3 seconds apart.
+  of the merge-state reader first. Another process tries to take the hold every 10 seconds, so it
+  gets it then and not after the hold runs out, and waits 10 more before its first query.
+- `query-pace`: no two merge-state queries of the run reached the stand-in less than 3 seconds apart,
+  so no two came together. The run does not prove the pace of 4 seconds, because its queries come
+  about 5 seconds apart: the rows of the hourly limit in `internal/mergestate/load_test.go` do.
+
+The run fails at its end, by the name of the step, when a step up to the last one did not run.
 
 No setting shortens the confirmation, so the run waits at the code's own timers: its fixed waits
 alone are two 90-second quiet windows and two confirmations of at least 60 seconds each.
@@ -1832,11 +1837,10 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   is terminating where the cluster counts those), is one too when
   `lib/legacy-subjects-gate-callout-publishers.json` marks its kind as publishing, by the name the
   service gives its user (`<kind>/<machine id>`). That list classifies every kind config declares,
-  and a session's token; natscallout's
-  `TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject` holds it to those kinds
-  and to the grants the service answers (`dispatch`, `edge-listener`, `listener`, `operator`, whose
-  held grant publishes the stream barriers, and `webhook-listener` publish today). Nothing the gate
-  reads links a user to the stack that runs it, so the operator maps each
+  and a session's token (`dispatch`, `edge-listener`, `listener`, `operator`, whose held grant
+  publishes the stream barriers, and `webhook-listener` publish today); an entry whose kind the list
+  lacks makes the reading `UNKNOWN`. Nothing the gate reads links a user to the stack that runs it,
+  so the operator maps each
   with `--publisher <identity>=<pin key>`, repeated for a user more than one process runs, to a key
   of `daemon-release-gate.sh --listeners`, run beside the gate: `envoy` (the VM hub's listener),
   `envoy-cluster`, `dispatch` (Dispatch's listener), `dispatch-server` or `envoy-infra`. The
@@ -2248,8 +2252,10 @@ where no model can be called, and production's embedder does not answer a develo
   production's as deleted. Each block's stored text is checked against the database's own rows
   once the server has run, not read back through it: the card reads those rows, no route serves
   them, and the text route renders the document service's tree, which answers an empty document
-  here. A status, assignee, claim holder, child's status, document text, block text or body that
-  differs from production's read is UNKNOWN.
+  here. That check reads the view `document_block_history`. Where the build's migrations made none,
+  it makes the view from the migration's own file and rolls that back, so a later build can still
+  migrate the database. A status, assignee, claim holder, child's status, document text, block
+  text or body that differs from production's read is UNKNOWN.
 - `ask` first checks that the frozen answers can seed every question as the server takes them: a
   line with no words or no read, a degraded read, a read with no `took_ms` of zero or more, a
   question named twice, and a question with no answer are UNKNOWN before any server starts. It
@@ -2508,8 +2514,9 @@ The script takes one of two selections:
   Fetch the tag by its exact name first: `git fetch --no-tags origin "refs/tags/<tag>:refs/tags/<tag>"`.
 
 `--resolve` prints the selected commit and builds nothing.
-The script extracts the selected module with `git archive`.
-It copies the test-only driver from `cmd/cipherd/testdata/released-scalar-client/main.go` into that archive.
+The script extracts the release's Envoy sources and any root `go.mod` and `go.sum` with `git archive`.
+It materializes the test-only driver from `cmd/cipherd/testdata/released-scalar-client/main.go` using the selected release's module-derived import prefix.
+Only parsed import literals change; comments, other string literals and executable statements retain their original bytes.
 `GOWORK=off` keeps the build from substituting this checkout's packages.
 The driver links that release's `ciphertoken.New`, `Verifier.Verify` and `Verifier.Lapsed`,
 including actual HTTP introspection, OAuth response checks and DPoP verification.
@@ -2733,9 +2740,14 @@ creates anything.
 | `REVOCATION_CHECK_RUN_SECONDS` | Optional: the bound on the probe's run. The defaults are 2400 for tokens, 1500 for airlock, 3600 for tenfold, 900 for production and 1200 for production-proof. |
 | `TMPDIR` | Where the work directory is made. |
 
-It needs `go`, `git`, `jq`, `psql` and `curl` on `PATH`, `tar` in tokens mode, and `patch` for the
-`receipt-validity`, `json-jws`, `edge-gate-verify`, `edge-trust-hint`, `bucket-moves-back`,
-`shared-bucket`, `undercounted-peak`, `short-steady` and `watch-16s` controls.
+Candidate command identity comes from this checkout's Go module metadata.
+Tokens mode derives the baseline command identity from the baseline commit's metadata and builds its holder with that commit's module files.
+Other modes accept a binary-only baseline without its commit in local history only when Go build information names either the old Envoy `cmd/cipherd` or the root module's `packages/envoy/cmd/cipherd`, together with the matching owning module.
+An unrelated command or unsupported build metadata is refused even when its commit stamp matches.
+
+It needs `go`, `git`, `jq`, `psql`, `curl` and `python3` 3.9 or later on `PATH`, `tar` in tokens
+mode, and `patch` for the `receipt-validity`, `json-jws`, `edge-gate-verify`, `edge-trust-hint`,
+`bucket-moves-back`, `shared-bucket`, `undercounted-peak`, `short-steady` and `watch-16s` controls.
 
 ### Production check and isolated proof
 
