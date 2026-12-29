@@ -33,9 +33,10 @@ export LEGION_DEADLINE_BUDGET=$((seconds > lead ? seconds - lead : 1))
 start=$SECONDS
 timeout --signal=TERM --kill-after=30s "$seconds" "$@" <&0 &
 pid=$!
+canceled=0
 for signal in TERM INT HUP; do
   # shellcheck disable=SC2064 # each trap sends its own signal, expanded now
-  trap "kill -$signal $pid 2>/dev/null" "$signal"
+  trap "canceled=1; kill -$signal $pid 2>/dev/null" "$signal"
 done
 
 status=0
@@ -44,7 +45,8 @@ while [ "$status" -gt 128 ] && kill -0 "$pid" 2>/dev/null; do
   status=0
   wait "$pid" || status=$?
 done
-if [ "$status" -ne 0 ]; then
+# A service can finish gracefully on cancellation and leave children in timeout's group.
+if [ "$status" -ne 0 ] || [ "$canceled" -ne 0 ]; then
   kill -KILL -- "-$pid" 2>/dev/null || :
 fi
 

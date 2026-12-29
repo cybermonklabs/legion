@@ -320,6 +320,45 @@ time.sleep(10)
         finally:
             os.close(process)
 
+    @unittest.skipUnless(hasattr(os, "pidfd_open"), "requires Linux process descriptors")
+    def test_a_canceled_deadline_cleans_up_its_workload_group_on_success(self):
+        workload = """
+import signal
+import subprocess
+import sys
+
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+child = subprocess.Popen(["sleep", "30"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+print(child.pid, flush=True)
+signal.pause()
+"""
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        report = Path(scratch.name) / "test.xml"
+        env = os.environ | {
+            "XML_OUTPUT_FILE": str(report),
+            "TEST_SRCDIR": str(REPO),
+            "LEGION_COMMAND_CASE": "bazel/sh/command-result.sh",
+        }
+        command = [REPO / "bazel/sh/deadline.sh", "10", sys.executable, "-c", workload]
+        with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, start_new_session=True) as supervisor:
+            self.assertTrue(select.select([supervisor.stdout], [], [], 5)[0])
+            pid = int(supervisor.stdout.readline())
+            process = os.pidfd_open(pid)
+            try:
+                supervisor.terminate()
+                self.assertEqual(supervisor.wait(timeout=5), 0)
+                case, = ElementTree.parse(report).getroot().iter("testcase")
+                self.assertGreater(float(case.get("time")), 0)
+                self.assertIsNone(case.find("failure"))
+                self.assertTrue(select.select([process], [], [], 1)[0],
+                                "the canceled command left a running child")
+            finally:
+                if not select.select([process], [], [], 0)[0]:
+                    signal.pidfd_send_signal(process, signal.SIGKILL)
+                os.close(process)
+
 
 if __name__ == "__main__":
     unittest.main()
