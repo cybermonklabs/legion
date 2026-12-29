@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -263,6 +264,318 @@ func TestJudgeInputReadsEachRolesSizingReadings(t *testing.T) {
 	md := renderReportMarkdown(rep)
 	if !strings.Contains(md, "| dispatch | api,rooms | 2 | 2 / 4Gi | 3.00 / 6.00 | 75% |") {
 		t.Errorf("REPORT.md's sizing row of the API does not carry its readings:\n%s", md)
+	}
+}
+
+type splitPod struct {
+	name, deployment       string
+	cores                  float64
+	throttledUsec          int64
+	throttledPeriods       int64
+	memoryGiB, limitGiB    int64
+	waitLE                 string
+	noPeriods, neverRead   bool
+	startMinute, endMinute int
+	silentFrom, silentTo   int
+}
+
+const splitPodPeriodsPer5s = 50
+
+func twoByTwoPods() []splitPod {
+	return []splitPod{
+		{name: "api-a", deployment: "dispatch", cores: 2, memoryGiB: 10, limitGiB: 24, waitLE: "0.005"},
+		{name: "api-b", deployment: "dispatch", cores: 2, memoryGiB: 12, limitGiB: 24, waitLE: "0.005"},
+		{name: "worker-a", deployment: "dispatch-worker", cores: 8.7, throttledUsec: 500_000, throttledPeriods: 20, memoryGiB: 40, limitGiB: 47, waitLE: "0.1"},
+		{name: "worker-b", deployment: "dispatch-worker", cores: 0.1, memoryGiB: 5, limitGiB: 47, waitLE: "0.1"},
+	}
+}
+
+func splitStep(t *testing.T, pods []splitPod) string {
+	t.Helper()
+	dir := judgeInputFixture(t)
+	const minutes = 30
+	ws, we := winStart, winStart.Add(minutes*time.Minute)
+	roles := map[string][]string{"dispatch": {"api", "rooms"}, "dispatch-worker": {"worker"}}
+	layout := stepLayout{Layout: layoutSplit, Deployments: []layoutDeployment{
+		{Name: "dispatch", Roles: roles["dispatch"], Replicas: 2, CPU: "9", Memory: "24Gi"},
+		{Name: "dispatch-worker", Roles: roles["dispatch-worker"], Replicas: 2, CPU: "9", Memory: "47Gi"},
+	}}
+	var samples, processes strings.Builder
+	for i, p := range pods {
+		layout.Pods = append(layout.Pods, layoutPod{Pod: p.name, Deployment: p.deployment, Roles: roles[p.deployment]})
+		from, to := ws.Add(-time.Minute), we.Add(time.Minute)
+		record := judgeProcessRecord{Address: fmt.Sprintf("10.0.0.%d:8766", i+1), Pod: p.name, FinalLog: finalLogPrefix + p.name + finalLogSuffix}
+		if p.startMinute > 0 {
+			from = ws.Add(time.Duration(p.startMinute) * time.Minute)
+			record.StartTime = from
+		}
+		if p.endMinute > 0 {
+			to = ws.Add(time.Duration(p.endMinute) * time.Minute)
+			record.Ended = true
+		}
+		silentFrom, silentTo := ws.Add(time.Duration(p.silentFrom)*time.Minute), ws.Add(time.Duration(p.silentTo)*time.Minute)
+		for n, at := int64(0), from; !at.After(to); n, at = n+1, at.Add(judgeScrapeInterval) {
+			if p.neverRead || (!at.Before(silentFrom) && at.Before(silentTo)) {
+				continue
+			}
+			periods := fmt.Sprintf(`"nr_periods":%d,"nr_throttled":%d,`, n*splitPodPeriodsPer5s, n*p.throttledPeriods)
+			if p.noPeriods {
+				periods = ""
+			}
+			fmt.Fprintf(&samples, `{"at":%q,"role":"dispatch","deployment":%q,"pod":%q,"container":%q,"usage_usec":%d,"throttled_usec":%d,%s"cpu_max":"900000 100000","memory_current":%d,"inactive_file":0,"memory_max":"%d","error":""}`+"\n",
+				at.Format(time.RFC3339Nano), p.deployment, p.name, cgroupDispatchContainer, n*int64(math.Round(p.cores*5e6)), n*p.throttledUsec, periods, p.memoryGiB<<30, p.limitGiB<<30)
+		}
+		scrapeFrom, scrapeTo := ws, we
+		if p.startMinute > 0 {
+			scrapeFrom = from
+		}
+		if p.endMinute > 0 {
+			scrapeTo = to
+		}
+		for at := scrapeFrom; !at.After(scrapeTo); at = at.Add(judgeScrapeInterval) {
+			series := map[string]float64{metricKey(poolInUseGauge, map[string]string{"pool": "shared"}): 4}
+			count, reached := 0.0, false
+			if at.Equal(scrapeTo) {
+				count = 100
+			}
+			for _, le := range []string{"0.001", "0.005", "0.025", "0.1", "+Inf"} {
+				reached = reached || le == p.waitLE
+				value := 0.0
+				if reached {
+					value = count
+				}
+				series[metricKey(poolAcquireMetric+"_bucket", map[string]string{"pool": "shared", "le": le})] = value
+			}
+			series[metricKey(poolAcquireMetric+"_count", map[string]string{"pool": "shared"})] = count
+			record.Scrapes = append(record.Scrapes, processScrape{At: at, CompletedAt: at, Series: series})
+		}
+		line, err := json.Marshal(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		processes.Write(append(line, '\n'))
+		log := fmt.Sprintf("time=2026-12-01T11:50:00Z level=INFO msg=\"dispatch: roles\" roles=%s shared=32 connections=87 process=%s\n"+
+			"time=2026-12-01T12:40:00Z level=INFO msg=\"dispatch: final metrics end\" lines=0 complete=true\n", strings.Join(roles[p.deployment], ","), p.name)
+		if err := os.WriteFile(filepath.Join(dir, finalLogPrefix+p.name+finalLogSuffix), []byte(log), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeJudgeStepJSON(t, dir, layoutFileName, layout)
+	for name, text := range map[string]string{"cgroup.jsonl": samples.String(), judgeProcessesFile: processes.String()} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+type splitJudgement struct {
+	measures []measure
+	markdown string
+	roles    []map[string]any
+}
+
+func judgeSplitStep(t *testing.T, pods []splitPod) splitJudgement {
+	t.Helper()
+	dir := splitStep(t, pods)
+	readAssembledInput(t, dir)
+	in, run, err := readJudgeInput(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	measures := runJudgeMeasures(in)
+	rep := judgeReport(in, run, measures)
+	b, err := json.Marshal(rep.Sizing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sizing struct {
+		Roles []map[string]any `json:"roles"`
+	}
+	if err := json.Unmarshal(b, &sizing); err != nil {
+		t.Fatal(err)
+	}
+	if len(sizing.Roles) != 2 {
+		t.Fatalf("the sizing holds %d roles, want 2: %s", len(sizing.Roles), b)
+	}
+	var md strings.Builder
+	renderSizingMarkdown(&md, rep.Sizing)
+	return splitJudgement{measures: measures, markdown: md.String(), roles: sizing.Roles}
+}
+
+func (j splitJudgement) wantLines(t *testing.T, lines ...string) {
+	t.Helper()
+	for _, line := range lines {
+		if !strings.Contains(j.markdown, line) {
+			t.Errorf("the Sizing section lacks %q:\n%s", line, j.markdown)
+		}
+	}
+}
+
+// TestASplitRunNamesEachRolesBusiestPodBesideItsSum: two worker pods of 9 cores, one at 8.7 and
+// one at 0.1, use 49% of the role's requests between them, which gives 2 replicas; the report names
+// the hot pod beside both figures, at 97% of its own limit, and gives each pod's memory against its
+// own role's limit.
+func TestASplitRunNamesEachRolesBusiestPodBesideItsSum(t *testing.T) {
+	t.Parallel()
+	j := judgeSplitStep(t, twoByTwoPods())
+	worker := j.roles[1]
+	if share, _ := worker["cpu_p95_of_requests"].(float64); share < 0.48 || share > 0.50 || worker["production_replicas"] != 2.0 {
+		t.Fatalf("the worker role's sum: %v of its requests, %v replicas; want about 0.49 and 2", worker["cpu_p95_of_requests"], worker["production_replicas"])
+	}
+	busiest, _ := worker["busiest_pod"].(map[string]any)
+	if share, _ := busiest["cpu_p95_of_limit"].(float64); busiest["pod"] != "worker-a" || share < 0.96 || share > 0.97 {
+		t.Errorf("the worker role's busiest pod is %v, want worker-a at 8.7 of its 9 cores", worker["busiest_pod"])
+	}
+	j.wantLines(t,
+		"| 8.80 / 8.80 | 49% | worker-a: 8.70 cores, 97% of its 9 |",
+		"dispatch-worker: its replicas and autoscaler follow from the sum of its pods. Its busiest pod, worker-a, held 8.70 cores at its p95 minute, 97% of its own limit of 9: above the 60% the count aims at",
+		"| dispatch | api-b | 2.00 / 2.00 | 22% of 9 | 50% of 24.00 GiB |",
+		"| dispatch-worker | worker-a | 8.70 / 8.70 | 97% of 9 | 85% of 47.00 GiB |",
+		"| dispatch-worker | worker-b | 0.10 / 0.10 | 1% of 9 | 11% of 47.00 GiB |")
+}
+
+// TestASplitRunsThrottlingIsThePodsThatWasThrottled: the hot worker pod, stopped for 0.5 s and 20
+// of the 50 CFS periods of each 5 s, has 180 s and 7,200 of 18,000 periods over the 30 minutes; its
+// role has the same time over both pods' periods, and every other pod has none.
+func TestASplitRunsThrottlingIsThePodsThatWasThrottled(t *testing.T) {
+	t.Parallel()
+	j := judgeSplitStep(t, twoByTwoPods())
+	j.wantLines(t,
+		"| 180.0 s | 7200 of 18000 (40%) |",
+		"| 180.0 s | 7200 of 36000 (20%) |")
+	if n := strings.Count(j.markdown, "| 0.0 s | 0 of 18000 (0%) |"); n != 3 {
+		t.Errorf("%d pods show no throttling, want 3:\n%s", n, j.markdown)
+	}
+	for i, want := range []float64{0, 180} {
+		if got := j.roles[i]["throttled_s"]; got != want {
+			t.Errorf("role %v was throttled for %v s, want %g", j.roles[i]["deployment"], got, want)
+		}
+	}
+}
+
+// TestAPodWhoseSamplesLackThePeriodsIsUnmeasuredNotZero: samples with the throttled time and no
+// periods give the time and leave the periods of that pod, and so of its role, unmeasured by name,
+// while the other role keeps its own.
+func TestAPodWhoseSamplesLackThePeriodsIsUnmeasuredNotZero(t *testing.T) {
+	t.Parallel()
+	pods := twoByTwoPods()
+	pods[2].noPeriods = true
+	j := judgeSplitStep(t, pods)
+	j.wantLines(t,
+		"| 180.0 s | unmeasured | 30 of 30 |",
+		"Not read: the throttled periods of worker-a: its samples hold no nr_periods and nr_throttled",
+		"| 0.0 s | 0 of 36000 (0%) |")
+	if got, held := j.roles[1]["throttled_periods"]; !held || got != nil {
+		t.Errorf("the worker role's throttled periods are %v (held %t), want null", got, held)
+	}
+}
+
+// TestAPodWithNoSampleInAMinuteIsANamedGap: a minute in which a running pod has no sample is left
+// out of its role's CPU and named with the pod, so one pod's cores never stand for the role's; a
+// pod the sampler never read leaves the role no CPU total at all. A pod that started or ended in
+// the window is no gap outside its run.
+func TestAPodWithNoSampleInAMinuteIsANamedGap(t *testing.T) {
+	t.Parallel()
+	const gapPhrase = "have no reading of every pod"
+	for _, c := range []struct {
+		name    string
+		change  func(*splitPod)
+		minutes float64
+		p95     any
+		gap     string
+	}{
+		{"three silent minutes", func(p *splitPod) { p.silentFrom, p.silentTo = 12, 15 }, 26, 8.8,
+			"4 of the window's 30 minutes " + gapPhrase + ", so the role's CPU leaves them out: worker-b has none in 12:11 to 12:14 (UTC)"},
+		{"never sampled", func(p *splitPod) { p.neverRead = true }, 0, nil,
+			"30 of the window's 30 minutes " + gapPhrase + ", so the role's CPU leaves them out: worker-b has none in 12:00 to 12:29 (UTC)"},
+		{"started in the window", func(p *splitPod) { p.startMinute = 10 }, 30, 8.8, ""},
+		{"ended in the window", func(p *splitPod) { p.endMinute = 10 }, 29, 8.8,
+			"1 of the window's 30 minutes " + gapPhrase + ", so the role's CPU leaves them out: worker-b has none in 12:10 (UTC)"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			pods := twoByTwoPods()
+			c.change(&pods[3])
+			j := judgeSplitStep(t, pods)
+			worker := j.roles[1]
+			if worker["minutes"] != c.minutes {
+				t.Errorf("the worker role has %v minutes, want %g", worker["minutes"], c.minutes)
+			}
+			if got, want := worker["cpu_cores_p95"], c.p95; (got == nil) != (want == nil) || got != nil && math.Abs(got.(float64)-want.(float64)) > 1e-9 {
+				t.Errorf("the worker role's p95 is %v cores, want %v", got, want)
+			}
+			if c.gap != "" {
+				j.wantLines(t, c.gap)
+			} else if strings.Contains(j.markdown, gapPhrase) {
+				t.Errorf("a pod that did not run yet is a gap:\n%s", j.markdown)
+			}
+		})
+	}
+}
+
+// TestThePoolLineShowsEachRoleBesideTheWhole: the acquire wait of every process together keeps its
+// line, and each role has one of its own pods' waits alone, naming them, all reported and none
+// gated; a run whose roles were not apart has the whole line only.
+func TestThePoolLineShowsEachRoleBesideTheWhole(t *testing.T) {
+	t.Parallel()
+	const whole = "db.pool.shared.acquire_p99"
+	measures := judgeSplitStep(t, twoByTwoPods()).measures
+	for _, c := range []struct {
+		id, pods    string
+		above, upTo float64
+	}{
+		{whole, "", 0.025, 0.1},
+		{whole + ".api,rooms", "api-a, api-b", 0.001, 0.005},
+		{whole + ".worker", "worker-a, worker-b", 0.025, 0.1},
+	} {
+		i := slices.IndexFunc(measures, func(m measure) bool { return m.ID == c.id })
+		if i < 0 {
+			t.Errorf("the judge has no line %s", c.id)
+			continue
+		}
+		if m := measures[i]; m.Gated || m.Value == nil || *m.Value <= c.above || *m.Value > c.upTo || !strings.Contains(m.Reason, c.pods) {
+			t.Errorf("%s: %+v (value %v), want a reported wait above %g s and up to %g s naming %q", c.id, m, shown(m.Value), c.above, c.upTo, c.pods)
+		}
+	}
+
+	dir := splitStep(t, twoByTwoPods())
+	writeJudgeStepJSON(t, dir, layoutFileName, stepLayout{Layout: layoutAll})
+	readAssembledInput(t, dir)
+	in, _, err := readJudgeInput(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for _, m := range runJudgeMeasures(in) {
+		if strings.HasPrefix(m.ID, "db.pool.") {
+			lines = append(lines, m.ID)
+		}
+	}
+	if !slices.Equal(lines, []string{whole}) {
+		t.Errorf("the pool lines of a run of layout all are %v, want %s alone", lines, whole)
+	}
+}
+
+// TestARoleWhosePoolWaitsWereNotReadHasAnUnmeasuredLine: a worker process with five minutes between
+// two scrapes leaves the worker's pool line unmeasured, with that reason.
+func TestARoleWhosePoolWaitsWereNotReadHasAnUnmeasuredLine(t *testing.T) {
+	t.Parallel()
+	worker := sizingRoleReading{Deployment: "dispatch-worker", Roles: []string{"worker"}}
+	series := map[string]float64{metricKey(poolInUseGauge, map[string]string{"pool": "shared"}): 4}
+	var scrapes []processScrape
+	for _, at := range []time.Time{winStart, winStart.Add(5 * time.Minute)} {
+		scrapes = append(scrapes, processScrape{At: at, CompletedAt: at, Series: series})
+	}
+	readRolePools(&worker, []dispatchProcess{{Address: "10.0.0.4:8766", Pod: "worker-b", Scrapes: scrapes}}, winStart, winStart.Add(30*time.Minute))
+	measures := runJudgeMeasures(judgeInput{Window: windowSeries{Unmeasured: true, Reason: "a scrape was lost"},
+		Sizing: &sizingReadings{Roles: []sizingRoleReading{worker}}})
+	i := slices.IndexFunc(measures, func(m measure) bool { return m.ID == "db.pool.shared.acquire_p99.worker" })
+	if i < 0 {
+		t.Fatal("the judge has no line of the worker's shared pool")
+	}
+	if m := measures[i]; m.State != measureUnmeasured || m.Value != nil || m.Gated || !strings.Contains(m.Reason, "10.0.0.4:8766 was lost for more than two intervals") {
+		t.Errorf("the worker's line %+v, want unmeasured with the lost scrape", m)
 	}
 }
 
