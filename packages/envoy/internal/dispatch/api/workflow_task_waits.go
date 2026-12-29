@@ -35,16 +35,15 @@ func (s *server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 	ctx := r.Context()
-	tx, err := s.begin(ctx)
+	tx, err := s.beginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := s.lockIssue(ctx, tx, issue)
+		return err
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	if _, err := s.lockIssue(ctx, tx, issue); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

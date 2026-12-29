@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -51,9 +54,10 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name  string
-		scene func(t *testing.T, handler http.Handler) turnScene
+		scene func(t *testing.T, process *turnProcess) turnScene
 	}{
-		{"an issue's comments, asks, messages and reviews", func(t *testing.T, handler http.Handler) turnScene {
+		{"an issue's comments, asks, messages and reviews", func(t *testing.T, process *turnProcess) turnScene {
+			handler := process.handler
 			busy := turnIssue(t, handler, "TEST", "Busy", "alpha\n")
 			return turnScene{
 				holds: turnComment(busy.Key, "the comment that holds the issue"),
@@ -65,7 +69,8 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 				),
 			}
 		}},
-		{"an issue's records", func(t *testing.T, handler http.Handler) turnScene {
+		{"an issue's records", func(t *testing.T, process *turnProcess) turnScene {
+			handler := process.handler
 			busy := turnIssue(t, handler, "TEST", "Busy", "alpha\n").Key
 			return turnScene{
 				holds: turnComment(busy, "the comment that holds the issue"),
@@ -85,7 +90,108 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 				),
 			}
 		}},
-		{"a project's settings", func(t *testing.T, handler http.Handler) turnScene {
+		{"an issue's positional plans", func(t *testing.T, process *turnProcess) turnScene {
+			handler := process.handler
+			busy := turnIssue(t, handler, "TEST", "Busy", "alpha\n").Key
+			return turnScene{
+				holds: turnComment(busy, "the comment that holds the issue"),
+				wait: turnRequests(turnWriters, func(i int) turnRequest {
+					request := newDispatchRequest(t, http.MethodPut, "/api/v1/issues/"+busy+"/plans/"+uuid.NewString(),
+						defaultPlanBody(daemonSessionOf("TEST"), 1), "")
+					request.Header.Set("Authorization", "Bearer agent-token")
+					return turnRequest{name: fmt.Sprintf("positional plan %d", i), request: request}
+				}),
+			}
+		}},
+		{"an issue's task plans", func(t *testing.T, process *turnProcess) turnScene {
+			rig := turnWorkflowRig(t, process)
+			id := uuid.NewString()
+			body := map[string]any{"source": "default", "generation": 1, "tasks": []map[string]any{{"id": "work", "role": "implementer"}}}
+			wantStatus(t, "select the task plan", rig.call(t, http.MethodPut, "/plans/"+id, rig.daemon, body), http.StatusOK)
+			return turnScene{
+				holds: turnComment(rig.issue.Key, "the comment that holds the task plan's issue"),
+				wait: turnRequests(turnWriters, func(i int) turnRequest {
+					return turnRequest{name: fmt.Sprintf("task plan %d", i), request: rig.requestFor(t, http.MethodPut, "/plans/"+id, rig.daemon, body)}
+				}),
+			}
+		}},
+		{"an issue's task takes", func(t *testing.T, process *turnProcess) turnScene {
+			rig := turnWorkflowRig(t, process)
+			rig.setPlan(t, map[string]any{"id": "work", "role": "implementer"})
+			body := takeTaskBody(uuid.NewString(), uuid.NewString(), rig.revision(t, "work"))
+			wantStatus(t, "take the task", rig.call(t, http.MethodPost, "/tasks/work/take", rig.daemon, body), http.StatusOK)
+			return turnScene{
+				holds: turnComment(rig.issue.Key, "the comment that holds the task's issue"),
+				wait: turnRequests(turnWriters, func(i int) turnRequest {
+					return turnRequest{name: fmt.Sprintf("task take %d", i), request: rig.requestFor(t, http.MethodPost, "/tasks/work/take", rig.daemon, body)}
+				}),
+			}
+		}},
+		{"an issue's run reports", func(t *testing.T, process *turnProcess) turnScene {
+			rig := turnWorkflowRig(t, process)
+			rig.setPlan(t, map[string]any{"id": "work", "role": "implementer"})
+			team := uuid.NewString()
+			attempt := rig.take(t, "work", team)
+			worker := rig.worker(t, "session-turn-worker")
+			binding := rig.confirm(t, attempt, team, worker)
+			submission := report.Submission{Launch: 1, BindingID: binding, Facts: report.Facts{Summary: "Finished work", Commit: taskWorkflowHead, Body: "{}"}}
+			return turnScene{
+				holds: turnComment(rig.issue.Key, "the comment that holds the report's issue"),
+				wait: turnRequests(turnWriters, func(i int) turnRequest {
+					return turnRequest{name: fmt.Sprintf("run report %d", i), request: rig.reportRequest(t, attempt, worker, submission, uuid.NewString())}
+				}),
+			}
+		}},
+		{"an issue's ask waits", func(t *testing.T, process *turnProcess) turnScene {
+			rig := turnWorkflowRig(t, process)
+			architect := rig.worker(t, "session-turn-architect")
+			wantStatus(t, "publish the architect", rig.call(t, http.MethodPut, "/role-holder-session-set", rig.daemon,
+				map[string]any{"holders": []issueRoleHolderSetEntry{{Role: "architect", Session: architect.Token}}}), http.StatusOK)
+			ask := decodeBody[model.Ask](t, wantStatus(t, "open the architect's ask", rig.call(t, http.MethodPost, "/asks", architect,
+				map[string]any{"question": "Which branch ships?"}), http.StatusCreated))
+			snapshot := readPeopleSnapshot(t, rig.routeTour, rig.issue, tourPerson("alice"))
+			var revision int
+			for _, row := range snapshot.People.Asks {
+				if row.ID == ask.ID {
+					revision = row.Revision
+				}
+			}
+			id := uuid.NewString()
+			return turnScene{
+				holds: turnComment(rig.issue.Key, "the comment that holds the ask wait's issue"),
+				wait: turnRequests(turnWriters, func(i int) turnRequest {
+					return turnRequest{name: fmt.Sprintf("ask wait %d", i), request: rig.requestFor(t, http.MethodPut, "/workflow/waits/"+id, architect,
+						map[string]any{"ask_id": ask.ID, "ask_revision": revision})}
+				}),
+			}
+		}},
+		{"an issue's task waits", func(t *testing.T, process *turnProcess) turnScene {
+			rig := turnWorkflowRig(t, process)
+			rig.setPlan(t, map[string]any{"id": "work", "role": "implementer"})
+			team := uuid.NewString()
+			attempt := rig.take(t, "work", team)
+			worker := rig.worker(t, "session-turn-worker")
+			binding := rig.confirm(t, attempt, team, worker)
+			workflow := decodeBody[report.IssueWorkflowSnapshot](t, wantStatus(t, "read the task key",
+				rig.call(t, http.MethodGet, "/workflow", tourPerson("alice"), nil), http.StatusOK))
+			var task string
+			for _, held := range workflow.Attempts {
+				if held.ID == attempt {
+					task = held.TaskKey
+				}
+			}
+			wait := report.TaskWaitDeclaration{TaskWaitProof: report.TaskWaitProof{
+				Task: task, Attempt: attempt, Launch: 1, Session: worker.Token, TeamRun: team, BindingID: binding,
+			}, WaitingOn: "The next check run", WakeAt: time.Now().Add(time.Hour)}
+			return turnScene{
+				holds: turnComment(rig.issue.Key, "the comment that holds the task wait's issue"),
+				wait: turnRequests(turnWriters, func(i int) turnRequest {
+					return turnRequest{name: fmt.Sprintf("task wait %d", i), request: rig.requestFor(t, http.MethodPut, "/workflow/waits/"+uuid.NewString(), worker,
+						map[string]any{"task_wait": wait})}
+				}),
+			}
+		}},
+		{"a project's settings", func(t *testing.T, process *turnProcess) turnScene {
 			repository := func(repo string) turnRequest {
 				return turnRequest{
 					name: "the default repository " + repo, method: http.MethodPut, target: "/api/v1/projects/TEST/default-repository",
@@ -105,7 +211,8 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 				),
 			}
 		}},
-		{"a project's document", func(t *testing.T, handler http.Handler) turnScene {
+		{"a project's document", func(t *testing.T, process *turnProcess) turnScene {
+			handler := process.handler
 			document := createProjectDocument(t, handler, "TEST", "handbook.md", "alpha\n").ID
 			return turnScene{
 				holds: turnDocumentComment(document, "the comment that holds the document"),
@@ -120,7 +227,7 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 			process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
 			turnProject(t, process.handler, "TEST")
 			turnProject(t, process.handler, "FREE")
-			scene := test.scene(t, process.handler)
+			scene := test.scene(t, process)
 			free := turnIssue(t, process.handler, "FREE", "Free", "alpha\n").Key
 			requireTurnsSucceed(t, process.send(t, turnComment(free, "alice's first comment, which stores her node of the graph")))
 			scene.free = turnComment(free, "the comment on a free issue")
@@ -139,6 +246,14 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 			requireTurnsSucceed(t, append(waiting, holder)...)
 		})
 	}
+}
+
+func turnWorkflowRig(t *testing.T, process *turnProcess) taskWorkflowRig {
+	t.Helper()
+	tour := newRouteTourOn(t, process.observer, process.store)
+	process.handler, process.store = tour.handler, tour.database
+	issue := tour.issue(t)
+	return taskWorkflowRig{routeTour: tour, issue: issue, daemon: outageByItsDaemon(t, tour, legionProjectOf(issue.Key), nil).As}
 }
 
 // The writers wait past the longest wait and the longest queue that a request may be refused for
