@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW_BYTES = 64_000
 PINNED = re.compile(r"\./\.github/(?!.*\.\.).+|docker://.+@sha256:[0-9a-f]{64}|[^@:]+@[0-9a-f]{40}")
 ENV_FILE_WRITE = re.compile(r'(?:>|\btee\b[^\n]*)[ \t]*"?\$(?:GITHUB_ENV\b|\{GITHUB_ENV[}:])')
+BEP_DIR_WRITE = re.compile(r"\bBEP_DIR=.*" + ENV_FILE_WRITE.pattern)
 RULES = f"""
 Pin each action and reusable workflow to a full commit (owner/name@<40 hex characters>) and each
 image to its digest (docker://name@sha256:<64 hex characters>). A local path starts with ./.github/
@@ -125,6 +126,10 @@ class WorkflowFilesTest(unittest.TestCase):
         self.assertEqual([(f"{path}:2", "64001 bytes")], self.findings_of(path, "#\n#" + "é" * 31_999))
 
 
+def shell_run(step):
+    return step.get("run", "").replace("\\\n", "")
+
+
 class BackgroundStepsTest(unittest.TestCase):
     def test_exact_targets_wait_for_background_disk_cleanup_before_testing(self):
         path = ROOT / ".github/workflows/test-target-run.yaml"
@@ -138,8 +143,17 @@ class BackgroundStepsTest(unittest.TestCase):
         self.assertEqual(1, len(waits), "expected one wait for free-disk")
         names = [step.get("name") for step in steps]
         self.assertLess(cleanup[0], waits[0], "wait must follow free-disk")
+        self.assertLess(cleanup[0], names.index("Check out workflow runner"), "free-disk must start before checkout")
         self.assertLess(names.index("Set up tested tools and configuration"), waits[0])
+        self.assertLess(names.index("Start isolated test Docker"), waits[0], "wait must follow Docker startup")
         self.assertLess(waits[0], names.index("Test exact labels"))
+        self.assertTrue(
+            any(
+                step.get("background") is not True and BEP_DIR_WRITE.search(shell_run(step))
+                for step in steps[:names.index("Validate exact request")]
+            ),
+            "a foreground step must write BEP_DIR to $GITHUB_ENV before request validation",
+        )
 
     def test_background_steps_have_ids_and_later_waits_and_do_not_write_github_env(self):
         for path in workflows(ROOT):
@@ -163,6 +177,6 @@ class BackgroundStepsTest(unittest.TestCase):
                             f"background step {step_id} needs a later wait",
                         )
                         self.assertNotRegex(
-                            step.get("run", ""), ENV_FILE_WRITE,
+                            shell_run(step), ENV_FILE_WRITE,
                             "background step must not write to $GITHUB_ENV",
                         )
