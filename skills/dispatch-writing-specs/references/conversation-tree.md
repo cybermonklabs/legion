@@ -26,7 +26,7 @@ Pass the node you respond to as `--under`: `dispatch://KEY` for the top of the t
    Go on with work that does not need the answer, such as reading code, while you wait.
 
 4. **Propose a requirement when an answer settles it.** Propose it at once, under that answer.
-   Write one outcome in one or two plain sentences: one command, one requirement.
+   Write one outcome in one plain sentence, with a second sentence only to make that outcome exact. Propose each other outcome, case or option as its own requirement: one command, one requirement.
 
 5. **Propose its checks once the person accepts it.** Propose one check at a time: what to run and what it shows, and in `--negative-control` the fault that must make it fail.
    Propose the next check after the person accepts, edits or rejects the one before.
