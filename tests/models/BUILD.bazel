@@ -37,11 +37,15 @@ _CATALOG_VALIDATION_READS = _CATALOG_READS + [
 _SUSPENDED_MARKS_LEGS = {
     "suspended-marks/checks": ["cpu:2"],
     "suspended-marks/answer-faults": ["cpu:4"],
+    "suspended-marks/compare-faults": ["cpu:4"],
     "suspended-marks/list-faults": ["cpu:4"],
+    "suspended-marks/own-end-faults": ["cpu:4"],
     "suspended-marks/wake-faults": ["cpu:4"],
     "suspended-marks-small/checks": ["cpu:2"],
-    "suspended-marks-small/loss-faults": ["cpu:4"],
     "suspended-marks-small/mark-faults": ["cpu:4"],
+    "suspended-marks-small/end-faults": ["cpu:4"],
+    "suspended-marks-small/loss-faults": ["cpu:4"],
+    "suspended-marks-small/order-faults": ["cpu:4"],
 }
 
 # keep

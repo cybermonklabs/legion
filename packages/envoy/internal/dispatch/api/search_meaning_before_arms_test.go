@@ -808,20 +808,25 @@ func TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow(t *testing.T) {
 	})
 }
 
-// A search by meaning and a related check by meaning draw a plan's snippet from the text that their
-// reader may read, as a keyword search does (TestCurrentBlockAndPastSearchConcealANowPrivatePlanBinding):
-// a need of an issue in a project made private is gone from the snippet and its tree for a reader
-// outside that project, and stays for a reader inside. The query shares no word with the plan.
+// A search that runs its meaning statement draws a plan's snippet from the text that its reader may
+// read, as a search by keywords alone does (TestCurrentBlockAndPastSearchConcealANowPrivatePlanBinding),
+// and so does a related check whose meaning stage answered: a need of an issue in a project made
+// private is gone from the snippet and its tree for a reader outside that project, and stays for a
+// reader inside. Control: the same answer holds an issue that shares no word with the query, so the
+// meaning statement drew the page.
 //
 //nolint:paralleltest // the document writer's staged schema setting is process-wide.
 func TestASearchByMeaningConcealsANowPrivatePlanBinding(t *testing.T) {
 	t.Cleanup(pmdoc.CreateStagedForTest())
-	const query = "wibbleflorp"
-	embedder := &fakeEmbedder{vectors: map[string][]float32{query: queryVector()}}
+	const query, meant = "orrery", "Lantern keeping"
+	embedder := &fakeEmbedder{vectors: map[string][]float32{
+		query: queryVector(), issueEmbeddingText(meant, ""): angledVector(0.9, 2),
+	}}
 	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour, embedder: embedder})
 	producer := rig.issue(t, privateTestProject, "First producer", nil)
 	public := rig.issue(t, brokerTestProject, "Second producer", nil)
 	consumer := rig.issue(t, brokerTestProject, "Assembly plan", nil)
+	byMeaning := rig.issue(t, brokerTestProject, meant, nil)
 	createIssueDocument(t, rig.handler, producer, "plan.md",
 		":::plan_task{#hidden-input role=\"implementer\"}\nPrepare the first input.\n:::\n")
 	createIssueDocument(t, rig.handler, public, "plan.md",
@@ -832,7 +837,6 @@ func TestASearchByMeaningConcealsANowPrivatePlanBinding(t *testing.T) {
 	plan := createIssueDocument(t, rig.handler, consumer, "plan.md",
 		":::plan_task{#assemble role=\"implementer\" needs=\""+privateRef+" "+publicRef+"\"}\nRecord the orrery "+prose+"\n:::\n")
 	settleServed(t, rig.served)
-	embedWindowsAs(t, rig.database, embedder, "document_block", plan.ID, angledVector(0.9, 2))
 	processAllPending(t, rig.database, embedder)
 	refreshTermStats(t, rig.database, brokerTestProject)
 
@@ -844,7 +848,6 @@ func TestASearchByMeaningConcealsANowPrivatePlanBinding(t *testing.T) {
 		requireTaken(t, "read "+path, response, http.StatusOK)
 		return response
 	}
-	const searchPath = "/api/v1/search/results?kind=document&q=" + query
 	check := func(t *testing.T, token string, seesPrivate bool) {
 		t.Helper()
 		requireSnippet := func(name, snippet, tree string) {
@@ -861,15 +864,11 @@ func TestASearchByMeaningConcealsANowPrivatePlanBinding(t *testing.T) {
 				}
 			}
 		}
-		keywords := decodeBody[displaymodel.SearchResponse](t, get(t, token, searchPath+"&keywords_only=true"))
-		if len(keywords.Results) != 0 {
-			t.Fatalf("control: the query finds %+v by keywords, want nothing", keywords.Results)
-		}
-		response := get(t, token, searchPath)
+		response := get(t, token, "/api/v1/search/results?q="+query)
 		found := decodeBody[displaymodel.SearchResponse](t, response)
 		hit := searchResultOf(found, "document", plan.ID)
-		if hit == nil || found.Degraded != "" {
-			t.Fatalf("the search by meaning did not find the plan %s: %s", plan.ID, response.Body)
+		if hit == nil || searchResultOf(found, "issue", byMeaning) == nil || found.Degraded != "" {
+			t.Fatalf("the search answered no plan %s beside the issue %s found by meaning: %s", plan.ID, byMeaning, response.Body)
 		}
 		requireSnippet("the search", hit.Snippet, string(hit.SnippetTree))
 
@@ -879,7 +878,7 @@ func TestASearchByMeaningConcealsANowPrivatePlanBinding(t *testing.T) {
 			return item.Kind == "document" && item.ID == plan.ID
 		})
 		if at < 0 || related.Search != relatedMeaningAndKeywords {
-			t.Fatalf("the related check did not find the plan %s by meaning: %s", plan.ID, response.Body)
+			t.Fatalf("the related check did not find the plan %s with its meaning stage: %s", plan.ID, response.Body)
 		}
 		requireSnippet("the related check", related.Related[at].Snippet, string(related.Related[at].SnippetTree))
 	}

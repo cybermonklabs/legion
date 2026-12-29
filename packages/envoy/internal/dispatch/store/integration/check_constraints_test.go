@@ -413,6 +413,7 @@ var checkKinds = map[string]checkClass{
 	"related_checks.related_checks_check1":                                         rowInvariant,
 	"related_checks.related_checks_check2":                                         rowInvariant,
 	"related_checks.related_checks_check3":                                         rowInvariant,
+	"related_checks.related_checks_cross_project_dropped_check":                    rowInvariant,
 	"related_checks.related_checks_source_kind_check":                              onlySQL("relatedSourceKinds filters reads; the check writers supply source kinds as literals"),
 	"repo_projects.repo_projects_check":                                            rowInvariant,
 	"request_keys.request_keys_attempt_check":                                      numericInvariant,
@@ -472,7 +473,18 @@ var checkKinds = map[string]checkClass{
 	"write_suggestions.write_suggestions_source_kind_check":                        onlySQL("persistSuggestions writes rows only for the issue and ask callers; no Go enum decides the stored kinds"),
 
 	"merge_window_file_bootstrap_budget.merge_window_file_bootstrap_budget_singleton_check": singleton,
-	"related_checks.related_checks_cross_project_dropped_check":                             rowInvariant,
+
+	"project_repository_ids.project_repository_ids_repo_check":                                canonicalText,
+	"project_repository_ids.project_repository_ids_repository_id_check":                       numericInvariant,
+	"pull_request_heads.pull_request_heads_held_repository_id_check":                          numericInvariant,
+	"qualified_need_activation.qualified_need_activation_check":                               rowInvariant,
+	"qualified_need_activation.qualified_need_activation_singleton_check":                     singleton,
+	"workflow_run_report_acceptances.workflow_run_report_acceptance_original_reply":           onlySQL("the report writer marshals the accepted receipt before storing its reply; no Go predicate checks presence of a stored reply"),
+	"workflow_run_report_acceptances.workflow_run_report_acceptances_submitter_session_check": canonicalText,
+	"workflow_run_report_refusals.workflow_run_report_refusals_code_check":                    canonicalText,
+	"workflow_run_report_refusals.workflow_run_report_refusals_reason_check":                  canonicalText,
+	"workflow_run_report_refusals.workflow_run_report_refusals_status_check":                  onlySQL("the report writer selects which refusals to keep; no Go predicate checks the stored status against the HTTP client-error range"),
+	"workflow_run_report_refusals.workflow_run_report_refusals_submitter_session_check":       canonicalText,
 }
 
 var (
