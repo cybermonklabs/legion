@@ -140,6 +140,50 @@ harness_test(
     data = ["full-suite.sh"],
 )
 
+_BROKEN_BASE_TEST_FILES = [
+    "//:.github/scripts/ci-comparison.sh",
+    "//:.github/scripts/ci-required.py",
+    "bazel_patterns.py",
+    "broken_base_test.py",
+    "ratchet_moves.py",
+    "size_ratchet.py",
+]
+
+# keep
+tool_harness_test(
+    name = "broken_base_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "broken_base_test.BaseGraphTest",
+        "broken_base_test.TouchedPackagesTest",
+    ],
+    data = _BROKEN_BASE_TEST_FILES,
+    tags = ["block-network"],
+    tools = [
+        "bazel",
+        "git",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "broken_base_server_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "broken_base_test.BaseGraphServerTest",
+    ],
+    data = _BROKEN_BASE_TEST_FILES,
+    tags = ["block-network"],
+    tools = [
+        "bazel",
+        "git",
+    ],
+)
+
 # keep
 harness_test(
     name = "configured_tags_test",
@@ -157,6 +201,8 @@ tool_harness_test(
     data = [
         "bazel_patterns.py",
         "check-inventory.sh",
+        "ratchet_moves.py",
+        "size_ratchet.py",
         "test-inventory.sh",
         "//bazel/sh:test-lib.sh",
     ],

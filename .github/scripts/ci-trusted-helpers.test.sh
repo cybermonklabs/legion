@@ -28,7 +28,7 @@ commit() {
 merge_of() {
   local base=$1 head=$2 number=$3 merge
   git -C "$origin" checkout -q --detach "$base"
-  git -C "$origin" checkout -q "$head" -- proposed.txt bazel
+  git -C "$origin" checkout -q "$head" -- proposed.txt bazel .github/scripts/ci-check-inventory.sh
   merge=$(git -C "$origin" commit-tree "$(git -C "$origin" write-tree)" -p "$base" -p "$head" -m merge)
   git -C "$origin" update-ref "refs/pull/$number/merge" "$merge"
   git -C "$origin" reset -q --hard
@@ -48,6 +48,7 @@ printf 'package()\n' > "$origin/bazel/BUILD.bazel"
 old_base=$(commit 'before the inventory helper')
 
 git -C "$origin" checkout -q -b proposal
+cp "$script_dir/ci-check-inventory.sh" "$origin/.github/scripts/ci-check-inventory.sh"
 printf 'proposed source\n' > "$origin/proposed.txt"
 helperless_head=$(commit 'the proposed source')
 printf 'echo "the proposed helper ran"\n' > "$origin/bazel/check-inventory.sh"
@@ -143,6 +144,7 @@ run_job() {
     name=${job_steps[i]}
     (
       export GITHUB_EVENT_NAME=pull_request GITHUB_REF="refs/pull/$number/merge" GITHUB_SHA="$tested"
+      export GITHUB_WORKFLOW_SHA="$tested"
       export GITHUB_BASE_REF=main GITHUB_WORKSPACE="$root" GITHUB_ENV="$work/$case/env"
       export RUNNER_TEMP="$work/$case/temp" BAZEL=/bin/false LEGION_TARGET_BAZEL=/bin/false
       export PR_HEAD="$proposed" PR_NUMBER="$number" PR_BASE_REF=main PR_BASE="$event_base" PUSH_HEAD=

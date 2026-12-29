@@ -9,6 +9,8 @@ if ((${#workflows[@]} == 0)); then
   echo "workflow-lint: the test's inputs hold no workflow file under .github/workflows" >&2
   exit 1
 fi
+env SHELLCHECK_OPTS=--severity=warning shellcheck --norc -x -e SC1091,SC2153,SC2154 \
+  .github/scripts/ci-check-inventory.sh
 lint=(env SHELLCHECK_OPTS=--severity=warning actionlint -config-file .github/actionlint.yaml
   -shellcheck "$(command -v shellcheck)" -pyflakes=)
 other_workflows=()

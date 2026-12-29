@@ -4,10 +4,16 @@
 import json
 import os
 import re
+import runpy
+import signal
 import stat
 import subprocess
 import sys
+import tempfile
+from contextlib import chdir
 from pathlib import Path, PurePosixPath
+
+sys.dont_write_bytecode = True
 
 VETS = {
     'packages/daemon': ('go_vet_darwin', 'go_vet_e2e'),
@@ -189,9 +195,9 @@ def vet_native_modules(modules, paths, status_pipe):
                 sys.exit(f'go list found no packages in {module}')
 
 
-def query_labels(packages, mode, *, cwd=None, models=(), extra_test=None):
+def query_labels(packages, mode, *, cwd=None, models=(), extra_test=None, loads=()):
     changed = packages
-    packages = packages | {label[2:].partition(':')[0] for label in models}
+    packages = packages | set(loads) | {label[2:].partition(':')[0] for label in models}
     patterns = [f'//{package}:*' for package in sorted(packages)]
     if extra_test is not None:
         patterns.append(extra_test)
@@ -235,11 +241,79 @@ def query_labels(packages, mode, *, cwd=None, models=(), extra_test=None):
     return labels
 
 
-def base_tests(base, packages, models):
+def base_loaders(base, head, workspace):
+    paths = git('diff', '--name-status', '--no-renames', '-z', base, head, '--', ':(glob)**/*.bzl')
+    if not paths:
+        return set()
+    fields = iter(paths.split('\0')[:-1])
+    changes = {path: status for status, path in zip(fields, fields, strict=True)}
+    touched = runpy.run_path(str(Path(workspace) / 'bazel/bazel_patterns.py'))['touched_packages']
+    with chdir(workspace):
+        loaders = {pkg.as_posix() if pkg.parts else '' for pkg in touched(changes)}
+    for package in loaders:
+        if not re.fullmatch(r'[a-zA-Z0-9_./+-]*', package) or '...' in package:
+            sys.exit(f'Cannot query package {package!r} safely')
+    return loaders
+
+
+def base_tests(base, head, packages, models):
     workspace = os.environ.get('GITHUB_WORKSPACE')
     if not workspace or git('-C', workspace, 'rev-parse', 'HEAD').strip() != base:
         sys.exit('GITHUB_WORKSPACE does not match the comparison base')
-    return query_labels(packages, 'required', cwd=workspace, models=models) - KNOWN_FAILURES
+    loads = base_loaders(base, head, workspace) if os.environ.get('LEGION_REQUIRED_RECOVERY_FILE') else set()
+    previous = query_labels(packages, 'required', cwd=workspace, models=models, loads=loads)
+    return previous - KNOWN_FAILURES, loads
+
+
+def required_graph_tests(graph, labels):
+    return {label for label in graph.tests() if label in labels
+            and graph.values(label, 'size') == ('small',)
+            and 'manual' not in graph.values(label, 'tags')}
+
+
+def recover_required_tests(base, head, packages, models, failure):
+    workspace = Path(os.environ['GITHUB_WORKSPACE'])
+    marker = os.environ.get('LEGION_REQUIRED_RECOVERY_FILE')
+    if not marker or failure.returncode != 7:
+        raise failure
+    if git('rev-parse', 'HEAD', f'{head}^1').splitlines() != [head, base]:
+        raise failure
+
+    sys.path.insert(0, str(workspace / 'bazel'))
+    from size_ratchet import base_graph
+    from bazel_patterns import RuleGraph
+
+    def interrupted(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    handler = signal.signal(signal.SIGTERM, interrupted)
+    head_bazel = os.environ.get('BAZEL')
+    try:
+        os.environ['BAZEL'] = os.environ.get('LEGION_TARGET_BAZEL') or head_bazel or 'bazel'
+        with tempfile.TemporaryDirectory(prefix='required-base-') as scratch:
+            previous_graph = base_graph(base, Path(scratch))
+    finally:
+        if head_bazel is None:
+            os.environ.pop('BAZEL', None)
+        else:
+            os.environ['BAZEL'] = head_bazel
+        signal.signal(signal.SIGTERM, handler)
+    if not previous_graph.unloaded:
+        raise failure
+
+    candidate_graph = RuleGraph.load()
+    previous = required_graph_tests(previous_graph, {
+        label for label in previous_graph.rules
+        if label[2:].partition(':')[0] in packages or label in models
+    })
+    affected = set()
+    for graph in (previous_graph, candidate_graph):
+        roots = {label for label in graph.dependencies.keys() | graph.dependents.keys()
+                 if label.partition(':')[0] in previous_graph.unloaded}
+        affected.update(graph.closure(roots, graph.dependents))
+    print(f"Recovered required selection at {base}: {', '.join(sorted(previous_graph.unloaded))}",
+          file=sys.stderr)
+    return previous - KNOWN_FAILURES, required_graph_tests(candidate_graph, affected), Path(marker)
 
 
 def check_demotions(missing, packages):
@@ -268,12 +342,19 @@ def select(base, head, mode='required'):
     status_pipe = vet_status_pipe()
     before, packages, modules, native, paths, old_tree, new_tree, entries = changed_inputs(base, head)
     models, previous = set(), set()
+    restored = set()
+    loads = set()
+    recovery_marker = None
     if mode == 'required':
         changed = before | packages
         models = model_targets(changed, new_tree)
-        previous = base_tests(base, before, model_targets(changed, old_tree))
+        old_models = model_targets(changed, old_tree)
+        try:
+            previous, loads = base_tests(base, head, before, old_models)
+        except subprocess.CalledProcessError as failure:
+            previous, restored, recovery_marker = recover_required_tests(base, head, before, old_models, failure)
     guard = '//bazel/go:check_go_work_sum' if workspace_changed(base, head) else None
-    labels = query_labels(packages, mode, models=models, extra_test=guard)
+    labels = query_labels(packages, mode, models=models, extra_test=guard, loads=loads & new_tree.keys()) | restored
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
@@ -289,6 +370,9 @@ def select(base, head, mode='required'):
             print('Changed changelog entries', file=sys.stderr)
             labels.add(CHANGELOG_TEST)
     print(f'{mode.capitalize()}: {len(labels)} targets', file=sys.stderr)
+    if recovery_marker is not None:
+        with recovery_marker.open('x') as output:
+            output.write(f'{base} {head}\n')
     for label in sorted(labels):
         print(label)
 

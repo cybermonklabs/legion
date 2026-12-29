@@ -32,6 +32,8 @@ printf 'name: docs-site.yaml\n' > "$work/.github/workflows/docs-site.yaml"
 for path in .github/workflows/{ci,ci-full,main-cache}.yaml .github/actions/setup-bazel/action.yml; do
   cat "$script_dir/../../$path" > "$work/$path"
 done
+mkdir -p "$work/.github/scripts"
+printf '# inventory step\n' > "$work/.github/scripts/ci-check-inventory.sh"
 helper=bazel/tools/test-docker.sh
 cat > "$work/$helper" <<'SH'
 . .github/scripts/ci-tools.sh
@@ -100,6 +102,10 @@ check "names ci-full.yaml" "$(is "$(shared_after ci-full.yaml)" .github/workflow
 
 echo "case: a change to main-cache.yaml"
 check "names main-cache.yaml" "$(is "$(shared_after main-cache.yaml)" .github/workflows/main-cache.yaml)"
+
+echo "case: a change to the shared inventory step"
+printf '# changed\n' >> "$work/.github/scripts/ci-check-inventory.sh"
+check "names the inventory step" "$(is "$(shared_since_base)" .github/scripts/ci-check-inventory.sh)"
 
 echo "case: a change to a workflow that runs no Bazel test"
 check "names nothing" "$(is "$(shared_after docs-site.yaml)" "")"
