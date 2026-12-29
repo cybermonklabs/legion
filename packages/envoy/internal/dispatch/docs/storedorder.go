@@ -295,13 +295,15 @@ func foldStoredOrder(ctx context.Context, tx pgx.Tx, artifactID string, since ti
 			report.UpdatesSkipped++
 		default:
 			report.UpdatesChecked++
+			needed := addedParkedClocks(parked, pending)
+			markedWhileParking := stored && len(needed) > 0
 			expected := !previous.renders || !current.renders || previous.markdown != current.markdown
-			if expected != stored {
+			if expected != stored && !markedWhileParking {
 				report.Mismatches = append(report.Mismatches, StoredOrderMismatch{
 					Kind: StoredOrderClass, Update: version, StoredClass: stored, ExpectedClass: expected,
 				})
 			}
-			if needed := addedParkedClocks(parked, pending); len(needed) > 0 {
+			if len(needed) > 0 {
 				waiting = append(waiting, &parkedRow{
 					mismatch: StoredOrderMismatch{
 						Kind: StoredOrderPending, Update: version, ParkedItems: now.Items + now.Guarded, ParkedDeleteRanges: now.DeleteRanges,
