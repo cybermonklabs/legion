@@ -157,7 +157,7 @@ func (s *Store) decideSearchRanking(ctx context.Context, in transaction) error {
 	if err != nil {
 		return err
 	}
-	s.ranking.Store(&ranking)
+	s.decidedRanking().Store(&ranking)
 	return nil
 }
 
@@ -174,7 +174,7 @@ func (s *Store) DecideSearchRanking(ctx context.Context) error {
 // SearchRanking is how keyword search ranks in this process, as its boot decided it. On a Store
 // where nothing decided it reads the database's state on each call, and creates nothing.
 func (s *Store) SearchRanking(ctx context.Context, q Queryer) (SearchRanking, error) {
-	if decided := s.ranking.Load(); decided != nil {
+	if decided := s.decidedRanking().Load(); decided != nil {
 		return *decided, nil
 	}
 	return readSearchRanking(ctx, q, nil)
