@@ -1,3 +1,5 @@
+-- replaces: 0037_pod_carry_launcher.up.sql sha256:9382607793b735d7910f78bf00df2af1568a2d2a2eb231a7a5f868bc0e686f56
+-- replaces: 0037_pod_carry_launcher.up.sql sha256:bdd3721402b7e470b9a633b359484aac89289a72c8380dc9edef9044dd8b3769
 -- packages/envoy/internal/broker/store/migrations/0037_pod_carry_launcher.up.sql
 -- A pod's grants follow the pair of its account and the token login that enrolled it, not its
 -- account alone (enroll.carryPrincipal, exchange.PodLaunchPrincipal; plan E's
@@ -45,6 +47,21 @@
 --
 -- The rows are locked in id order before they are written, the order adopt locks its predecessors
 -- in, so this cannot deadlock with an old replica's adoption of the same rows and fail the boot.
+--
+-- Rolling the broker back below this migration needs no statement. A broker from before this
+-- release spells a pod's carry principal as its account alone, so its adopt takes no row that
+-- carries the pair by the session rule, the rewritten ones and the ones this release wrote alike.
+-- A broker of the release that records whose a request is (0035_enrollment_owner) also adopts by
+-- the claim rule, which reads no carry principal: a pod enrolled under a claim takes what a
+-- dormant enrollment of the same claim and the same login account still holds, pair or no pair.
+-- So after a rollback a session enrolled again on the earlier broker starts with none of the
+-- grants and pending requests its pair rows hold, except those of a dormant row of its own claim
+-- on a broker with the claim rule, and asks again for the secrets it needs; the rows keep them
+-- only until the carry sweep ends each one, BROKER_SESSION_CARRY_SECONDS (12 hours by default)
+-- after it went dormant, when its grants are revoked. A roll forward inside that window takes
+-- them back: this migration's version row stands, so the rewrite does not run again, and the next
+-- enrollment of a session by its own daemon takes both the rows that carry the pair and the
+-- account-alone rows the earlier broker wrote for that daemon's login (adopt's legacy arm).
 with rewritten as (
   select e.id, e.carry_principal || ' launched-by ' || 'account:' || c.subject as carry
   from enrollments e
