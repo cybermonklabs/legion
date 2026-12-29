@@ -40,10 +40,17 @@ func (c *Client) watchConnectionWithin(ctx context.Context) (connWatch, error) {
 		}
 		return watch, nil
 	}
-	changed, conn := c.ConnectionChanged(), c.Connection()
-	watch, read := readHeldWithin(ctx, true, conn, func() connWatch { return c.watchConnectionOn(changed, conn) })
+	type connection struct {
+		changed <-chan struct{}
+		conn    *nats.Conn
+	}
+	at, read := readWithin(ctx, func() connection { return connection{changed: c.ConnectionChanged(), conn: c.Connection()} })
 	if !read {
-		return connWatch{}, c.unreadBeforeSend(ctx, conn)
+		return connWatch{}, reconnectWaitEnded(ctx)
+	}
+	watch, read := readHeldWithin(ctx, true, at.conn, func() connWatch { return c.watchConnectionOn(at.changed, at.conn) })
+	if !read {
+		return connWatch{}, c.unreadBeforeSend(ctx, at.conn)
 	}
 	return watch, nil
 }

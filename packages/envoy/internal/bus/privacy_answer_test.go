@@ -3,6 +3,7 @@
 package bus_test
 
 import (
+	"context"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -26,6 +27,31 @@ func TestPrivacyAnswerNeverCreatesAMissingBucket(t *testing.T) {
 	}
 	_, err = client.JS().StreamInfo("KV_" + bus.PrivacyAnswerBucket)
 	require.ErrorIs(t, err, nats.ErrStreamNotFound)
+}
+
+// TestAMissingPrivacyAnswerBucketIsUnknownWhereOnlyAnOperatorMakesOne: there, a missing bucket says that a step was left
+// out, and not that nothing is private. Control: let readPrivacyAnswer answer LeaderAbsent for it in each setting.
+func TestAMissingPrivacyAnswerBucketIsUnknownWhereOnlyAnOperatorMakesOne(t *testing.T) {
+	t.Parallel()
+	owner := keptClient(t)
+	client, err := bus.Connect([]string{testnats.URL(t)}, bus.WithEnvironment(operatorMade))
+	require.NoError(t, err)
+	t.Cleanup(client.Close)
+	ctx := testnats.Context(t)
+	for name, read := range map[string]func(context.Context, *bus.Client) (bus.LeaderEntry, error){
+		"under the answer's own prefix": bus.ReadPrivacyAnswer,
+		"on the own inbox":              bus.ReadPrivacyAnswerOnOwnInbox,
+	} {
+		_, err := read(ctx, client)
+		require.ErrorIs(t, err, bus.ErrStreamNotMade, name)
+		require.True(t, bus.BucketMissing(err), "%s: %v", name, err)
+		require.ErrorContains(t, err, bus.RepairTopologyJob.String(), name)
+	}
+	_, err = owner.JS().CreateKeyValue(&nats.KeyValueConfig{Bucket: bus.PrivacyAnswerBucket, Storage: nats.MemoryStorage})
+	require.NoError(t, err)
+	entry, err := bus.ReadPrivacyAnswer(ctx, client)
+	require.NoError(t, err)
+	require.Equal(t, bus.LeaderAbsent, entry.Kind)
 }
 
 func TestPrivacyAnswerPreservesValuesAndFencesEveryWriteAtItsRevision(t *testing.T) {

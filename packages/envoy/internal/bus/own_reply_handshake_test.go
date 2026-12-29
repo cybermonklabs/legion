@@ -135,8 +135,9 @@ func (c *lookedContext) Err() error {
 }
 
 // TestARequestOnItsOwnReplyEndsWithItsContextWhileALockIsHeld: nats.go holds its connection lock through a reconnect's
-// handshake, and a client holds its own while it waits for that one. Controls: call askOnce in the caller's own goroutine;
-// take the connection's inbox before askOnOwnReply.
+// handshake, and a client holds its own while it waits for that one. A caller can hold a lock too. Controls: call askOnce in
+// the caller's own goroutine; take the connection's inbox before askOnOwnReply; let watchConnectionWithin read the client's
+// connection in the caller's own goroutine.
 func TestARequestOnItsOwnReplyEndsWithItsContextWhileALockIsHeld(t *testing.T) {
 	t.Parallel()
 	for held, hold := range map[string]func(*testing.T, *Client, *testnats.HandshakeHold) (release func()){
@@ -155,22 +156,26 @@ func TestARequestOnItsOwnReplyEndsWithItsContextWhileALockIsHeld(t *testing.T) {
 		},
 	} {
 		for name, ask := range ownReplyAsks {
-			t.Run(name+" and "+held, func(t *testing.T) {
-				t.Parallel()
-				client, handshake := heldHandshakeClient(t)
-				asked := watchOwnReplySends(t, testnats.URL(t))
-				release := sync.OnceFunc(hold(t, client, handshake))
-				t.Cleanup(release)
-				ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-				defer cancel()
-				var err error
-				testwait.Returns(t, name+" under a context of 200 ms beside "+held, func() { err = ask(ctx, client) })
-				if err == nil {
-					t.Fatal("the request was answered past a held lock")
-				}
-				release()
-				requireNoOwnReplySend(t, asked, client)
-			})
+			run := func(name string, marked func(context.Context) context.Context) {
+				t.Run(name+" and "+held, func(t *testing.T) {
+					t.Parallel()
+					client, handshake := heldHandshakeClient(t)
+					asked := watchOwnReplySends(t, testnats.URL(t))
+					release := sync.OnceFunc(hold(t, client, handshake))
+					t.Cleanup(release)
+					ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+					defer cancel()
+					var err error
+					testwait.Returns(t, name+" under a context of 200 ms beside "+held, func() { err = ask(marked(ctx), client) })
+					if err == nil {
+						t.Fatal("the request was answered past a held lock")
+					}
+					release()
+					requireNoOwnReplySend(t, asked, client)
+				})
+			}
+			run(name, func(ctx context.Context) context.Context { return ctx })
+			run(name+" of a caller that holds a lock", WithLockHeld)
 		}
 	}
 }

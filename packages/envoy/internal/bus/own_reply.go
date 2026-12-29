@@ -19,8 +19,6 @@ func askOnOwnReply(ctx context.Context, client *Client, prefix replyPrefix, requ
 	if client == nil {
 		return nil, ErrReconnecting
 	}
-	ctx, cancel := client.withinBucketRead(ctx)
-	defer cancel()
 	return RequestOnConnectionWithoutWait(ctx, client, func(ctx context.Context) (*nats.Msg, error) {
 		return refusedByContext(client, ctx, func() []string { return []string{request.Subject} }, func(ctx context.Context) (*nats.Msg, error) {
 			conn := client.Connection()
