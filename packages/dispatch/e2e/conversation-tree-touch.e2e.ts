@@ -625,6 +625,31 @@ test("tree-touch-line: on a touch screen the words of a one-line row take one li
   }
 });
 
+// SLOW(>=2s): one page load of the requirements view with one proposal.
+test("tree-touch-view-bullet: on a touch screen a view's bullet is no taller than its line, and a finger above or below it still opens its place", async ({
+  page,
+}) => {
+  const key = await newIssue("A view row one line tall");
+  const post = await comment(key, `dispatch://${key}`, "A short post.");
+  await propose(key, `dispatch://${key}/comment/${post}`, "One order.");
+  await page.goto(`/issues/${key}/spec?conversation=tree`);
+  const bullet = page.locator(
+    '#issue-spec-panel a[data-view-open]:not(.dispatch-inline-link)[aria-label*="One order."]'
+  );
+  await expect(bullet).toHaveCount(1);
+  await expect(bullet).toBeVisible();
+  const read = await bullet.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    const x = box.x + box.width / 2;
+    const middle = box.y + box.height / 2;
+    const reaches = (y: number) => element.contains(document.elementFromPoint(x, y));
+    return { above: reaches(middle - 18), below: reaches(middle + 18), height: box.height };
+  });
+  expect(read.height, "the bullet keeps its drawn height").toBeLessThanOrEqual(22);
+  expect(read.above, "a finger 18 px above the bullet's middle opens its place").toBe(true);
+  expect(read.below, "a finger 18 px below the bullet's middle opens its place").toBe(true);
+});
+
 /** The height of each row of the tree in every painted frame from now on. */
 async function recordHeights(page: Page): Promise<void> {
   await page.evaluate(() => {

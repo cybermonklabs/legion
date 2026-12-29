@@ -1,5 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 
+import type { Artifact } from "../../api/types";
+import {
+  holdsRequirement,
+  holdsSpecDocument,
+  type TreeViewsDrawn,
+  treeViewsDrawn,
+} from "../conversation-tree/tree-here";
 import { conversationTreeQuery } from "../conversation-tree/useConversationTree";
 import { conversationIsTree } from "../refs/page-routes";
 
@@ -18,4 +25,22 @@ export function useConversationTreeShown(
   if (!switched) return false;
   if (!child || read.data === undefined) return true;
   return read.data.pages.some((page) => page.nodes.length > 0);
+}
+
+export function useTreeViewsDrawn(
+  issueKey: string,
+  spec: Artifact | undefined,
+  search: string
+): TreeViewsDrawn {
+  const switched = conversationIsTree(search);
+  const specHeld = holdsSpecDocument(spec);
+  const read = useQuery({
+    ...conversationTreeQuery(issueKey),
+    enabled: switched && specHeld,
+    refetchOnMount: false,
+    refetchOnWindowFocus: false,
+    select: holdsRequirement,
+  });
+  const failed = read.isError && read.data === undefined;
+  return treeViewsDrawn(switched, specHeld, read.data, failed);
 }

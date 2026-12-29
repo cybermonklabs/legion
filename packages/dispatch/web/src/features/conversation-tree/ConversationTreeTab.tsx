@@ -84,10 +84,12 @@ export default function ConversationTreeTab({
   issueKey,
   isClosed,
   visible = true,
+  target = null,
 }: {
   readonly issueKey: string;
   readonly isClosed: boolean;
   readonly visible?: boolean;
+  readonly target?: string | null;
 }): ReactNode {
   const read = useConversationTree(issueKey, visible);
   const titles = useTreeTitles(issueKey, read.nodes);
@@ -245,13 +247,41 @@ export default function ConversationTreeTab({
       return;
     }
     if (lines.live === null) {
-      const id = hereOf(tree, reader, maySettle);
+      const id =
+        target !== null && tree.rows.has(target) ? target : hereOf(tree, reader, maySettle);
       if (id !== undefined) {
         setSelected(id);
         requestAnimationFrame(() => focusRow(id, true));
       }
     }
-  }, [focusRow, lines, maySettle, mayWrite, read.error, read.first, read.loading, reader, tree]);
+  }, [
+    focusRow,
+    lines,
+    maySettle,
+    mayWrite,
+    read.error,
+    read.first,
+    read.loading,
+    reader,
+    target,
+    tree,
+  ]);
+
+  const shownTarget = useRef<string | null>(null);
+  useEffect(() => {
+    if (!visible || target === null || target === shownTarget.current) return;
+    if (!tree.rows.has(target)) return;
+    shownTarget.current = target;
+    setFolded((before) => {
+      const after = new Set(before);
+      for (let row = tree.rows.get(target)?.parent; row != null; row = tree.rows.get(row)?.parent) {
+        after.delete(row);
+      }
+      return after.size === before.size ? before : after;
+    });
+    setSelected(target);
+    requestAnimationFrame(() => focusRow(target, true));
+  }, [focusRow, target, tree.rows, visible]);
 
   useLayoutEffect(() => {
     if (answering === null) return;
