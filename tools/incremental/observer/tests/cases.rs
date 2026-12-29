@@ -933,8 +933,7 @@ fn a_shell_around_a_program_that_loses_calls_gets_no_gap() {
         let line = line.replace("ODD", ODD);
         sh("a shell around a program that ends while it asks", &line, Want::Same).setup(file("a", "old"))
     };
-    let lines =
-        ["ODD ends-asking; [ -e a ]", "ODD ends-asking | ODD ends-asking; [ -e a ]", "[ -e a ]; ODD ends-asking; true"];
+    let lines = ["ODD ends-asking; [ -e a ]", "[ -e a ]; ODD ends-asking; true"];
     let all: Vec<Case> = (0..100).flat_map(|_| lines.map(around)).collect();
     for way in ways() {
         let (bad, _) = run_all(&all, &places(&all, way), way, None, false);

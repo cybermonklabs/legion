@@ -140,7 +140,8 @@ How no such call is missed (`src/notify.rs`, `src/span.rs`):
   forked it.
 - Which signals can have come is known by what sends one (`src/signal.rs`): a process of the work that sends it, a timer of the
   process itself, a terminal, a descriptor that is ready, the end of the process above. For the end of a child the kernel is
-  asked which children there are: where each that was there at the last call of a process is there now, none has ended. So a
+  asked which children there are: where each that was there at the last call of a process is there now, none has ended. And
+  where a process was seen to wait for them, the signal of the first one that ends comes in that wait and ends no look. So a
   Python (`SIGINT`) or a `dash` (`SIGCHLD`) that is at work beside a Go program gets no gap for the calls of that one.
 - A handler for a signal of a fault (`SIGSEGV`, `SIGBUS` and their like) does not count, since a thread that waits makes no
   fault, and each program in Rust has such a handler. Where one process sends another such a signal, that is the gap.
