@@ -1663,7 +1663,9 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	}
 	if _, undecoded := event.Payload.(model.UndecodedEventPayload); undecoded {
 		if event.Type == model.RoleUndeliveredEventType {
-			var source struct { EventType string `json:"event_type"` }
+			var source struct {
+				EventType string `json:"event_type"`
+			}
 			if json.Unmarshal(event.Payload.(model.UndecodedEventPayload), &source) == nil && source.EventType == model.ControllerFeedEventType {
 				return d, nil
 			}
