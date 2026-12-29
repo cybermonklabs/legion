@@ -161,6 +161,21 @@ export function issueAskRow(issue: IssueOfThreads, ask: AskThreadRow): InboxRow 
   };
 }
 
+export function inboxAskThread(issue: IssueOfThreads, ask: InboxRow, at: string): MyReplyThreadRow {
+  return askRow(issue, {
+    approval: ask.approval ?? undefined,
+    author: ask.author,
+    block_artifact: ask.block_artifact,
+    block_id: ask.block_id,
+    created_at: ask.created_at,
+    edited_at: ask.edited_at,
+    id: ask.id,
+    last_activity_at: at,
+    question: ask.question,
+    thread: { replies: ask.thread?.replies ?? null },
+  });
+}
+
 export function issueThreadRow(issue: IssueOfThreads, source: IssueThreadSource): MyReplyThreadRow {
   switch (source.kind) {
     case "ask":

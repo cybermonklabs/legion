@@ -206,10 +206,15 @@ export default function ThreadsTab({
   const columns = width !== undefined && width >= SPLIT_WIDTH;
   const phone = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
   const threadOf = new Map(list.rows.map((entry) => [rowId(entry.row), entry.thread]));
+  const closedOf = (row: InboxListRow) =>
+    row.kind === "ask"
+      ? row.ask.state !== "open"
+      : list.closed.has(threadOf.get(rowId(row))?.thread_id ?? "");
   const shown = shownThreads(
     list.rows.map((entry) => entry.row),
     view,
-    viewer ?? ""
+    viewer ?? "",
+    closedOf
   );
   const shownThreadIds = shown.flatMap((row) => {
     const thread = threadOf.get(rowId(row));
@@ -338,8 +343,10 @@ export default function ThreadsTab({
   );
   const controls = (
     <ThreadsControls
+      closedOf={closedOf}
       onView={changeView}
       rows={list.rows.map((entry) => entry.row)}
+      tight={phone}
       view={view}
       viewer={viewer ?? ""}
       waiting={list.waiting}

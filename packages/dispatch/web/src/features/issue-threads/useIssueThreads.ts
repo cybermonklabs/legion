@@ -7,18 +7,21 @@ import {
 import { useMemo } from "react";
 
 import { ApiError, api } from "../../api/client";
-import { myRepliesOwnerQuery } from "../../api/queries";
+import { inboxQuery, myRepliesOwnerQuery } from "../../api/queries";
 import { pageRetry } from "../../api/query-client";
-import type { MyReplyRow } from "../../api/types";
+import type { InboxRow, MyReplyRow } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 import { compareTimestamps } from "../../lib/timestamps";
-import { isDaemon } from "../dashboard/useWaitingItems";
-import type { InboxListRow } from "../inbox/list-row";
+import { isClosedComment } from "../conversation/conversation-model";
+import { dashboardRepliesQuery, isDaemon } from "../dashboard/useWaitingItems";
+import { waitingOnYou } from "../inbox/BlockedOnYou";
+import { type InboxListRow, rowLastActivityAt } from "../inbox/list-row";
 import { askQuery, commentQuery, EVENT_FRESH, messageQuery } from "../refs/reference-target";
 import {
   type IssueOfThreads,
   type IssueThreadSource,
   type IssueThreadStream,
+  inboxAskThread,
   issueAskRow,
   issueThreadRow,
   mergeIssueThreads,
@@ -27,29 +30,30 @@ import type { ThreadsSection } from "./threads-view";
 
 export const ISSUE_THREADS_PAGE = 50;
 
-const EVERY_THREAD = "every";
+const TAB_READ = "issue-threads";
 
 interface MessageNarrowing {
   readonly author?: string;
-  readonly person?: "none";
+  readonly person: "in" | "none";
 }
 
 export const issueCommentThreadsQuery = (key: string, author?: string) =>
   infiniteQueryOptions({
     ...EVENT_FRESH,
     initialPageParam: null as string | null,
-    queryKey: ["comments", key, "threads", author === undefined ? EVERY_THREAD : { author }],
+    queryKey: ["comments", key, "threads", TAB_READ, { author: author ?? null, person: "in" }],
     queryFn: ({ pageParam }) =>
       api.listCommentThreads(key, {
         author,
         before: pageParam ?? undefined,
         limit: ISSUE_THREADS_PAGE,
+        person: "in",
       }),
     getNextPageParam: (page) => page.before ?? undefined,
     retry: pageRetry,
   });
 
-export const issueMessageThreadsQuery = (key: string, narrowing: MessageNarrowing = {}) =>
+export const issueMessageThreadsQuery = (key: string, narrowing: MessageNarrowing) =>
   infiniteQueryOptions({
     ...EVENT_FRESH,
     initialPageParam: null as string | null,
@@ -57,7 +61,8 @@ export const issueMessageThreadsQuery = (key: string, narrowing: MessageNarrowin
       "issue-messages",
       key,
       "threads",
-      narrowing.author === undefined && narrowing.person === undefined ? EVERY_THREAD : narrowing,
+      TAB_READ,
+      { author: narrowing.author ?? null, person: narrowing.person },
     ],
     queryFn: ({ pageParam }) =>
       api.listMessageThreads(key, {
@@ -73,7 +78,7 @@ export const issueAskThreadsQuery = (key: string, author?: string) =>
   infiniteQueryOptions({
     ...EVENT_FRESH,
     initialPageParam: null as string | null,
-    queryKey: ["asks", key, "threads", author === undefined ? EVERY_THREAD : { author }],
+    queryKey: ["asks", key, "threads", TAB_READ, { author: author ?? null }],
     queryFn: ({ pageParam }) =>
       api.listAskThreads(key, {
         author,
@@ -91,6 +96,7 @@ export interface IssueThreadEntry {
 }
 
 export interface IssueThreadList {
+  readonly closed: ReadonlySet<string>;
   readonly error: boolean;
   readonly loadingMore: boolean;
   readonly moreFailed: boolean;
@@ -106,27 +112,77 @@ export function waitingRows(rows: readonly MyReplyRow[] | null, key: string): My
   return (rows ?? []).filter((row) => row.unread && !isDaemon(row.root_author, project));
 }
 
+export function waitingEntries(
+  issue: IssueOfThreads,
+  replies: readonly MyReplyRow[] | null,
+  asks: readonly InboxRow[],
+  viewer: string | undefined
+): IssueThreadEntry[] {
+  const ours = waitingOnYou(
+    asks.filter((ask) => ask.issue_key === issue.key),
+    viewer
+  );
+  const askIds = new Set(ours.map((ask) => ask.id));
+  const entries: IssueThreadEntry[] = [
+    ...ours.map((ask): IssueThreadEntry => {
+      const row: InboxListRow = { ask, kind: "ask" };
+      return { row, thread: inboxAskThread(issue, ask, rowLastActivityAt(row)) };
+    }),
+    ...waitingRows(replies, issue.key)
+      .filter((thread) => !askIds.has(thread.thread_id))
+      .map((thread): IssueThreadEntry => ({ row: { kind: "thread", thread }, thread })),
+  ];
+  return entries.sort((a, b) =>
+    compareTimestamps(rowLastActivityAt(b.row), rowLastActivityAt(a.row))
+  );
+}
+
+function closedComments(sources: readonly IssueThreadSource[]): ReadonlySet<string> {
+  return new Set(
+    sources.flatMap((source) =>
+      source.kind === "comment" && isClosedComment(source.row.comment)
+        ? [source.row.comment.id]
+        : []
+    )
+  );
+}
+
 export function useIssueThreads(
   issue: IssueOfThreads,
   section: ThreadsSection,
   viewer: string | undefined
 ): IssueThreadList {
   const { key } = issue;
+  const project = issueProject(key);
   const mine = section === "mine" ? viewer : undefined;
   const posts = section === "all" || mine !== undefined;
-  const comments = useInfiniteQuery({ ...issueCommentThreadsQuery(key, mine), enabled: posts });
+  const comments = useInfiniteQuery({
+    ...issueCommentThreadsQuery(key, mine),
+    enabled: posts || section === "waiting",
+  });
   const messages = useInfiniteQuery({
     ...issueMessageThreadsQuery(
       key,
-      section === "agents" ? { person: "none" } : mine === undefined ? {} : { author: mine }
+      section === "agents" ? { person: "none" } : { author: mine, person: "in" }
     ),
     enabled: posts || section === "agents",
   });
   const asks = useInfiniteQuery({ ...issueAskThreadsQuery(key, mine), enabled: posts });
   const marks = useQuery({ ...myRepliesOwnerQuery({ issue: key }), ...EVENT_FRESH });
+  const replies = useQuery({ ...dashboardRepliesQuery(key), ...EVENT_FRESH });
+  const inbox = useQuery(inboxQuery());
   type PostRead = typeof comments | typeof messages | typeof asks;
   const reads: readonly PostRead[] =
     section === "waiting" ? [] : section === "agents" ? [messages] : [comments, messages, asks];
+  const commentSources = useMemo(
+    (): IssueThreadSource[] | undefined =>
+      comments.data?.pages.flatMap((page) =>
+        (page.threads ?? [])
+          .filter((row) => !isDaemon(row.comment.author, project))
+          .map((row): IssueThreadSource => ({ kind: "comment", row }))
+      ),
+    [comments.data, project]
+  );
   const streams = useMemo((): IssueThreadStream[] | undefined => {
     if (section === "waiting" || (section === "mine" && mine === undefined)) return undefined;
     const messageStream: IssueThreadStream | undefined =
@@ -139,16 +195,11 @@ export function useIssueThreads(
             ),
           };
     if (section === "agents") return messageStream === undefined ? undefined : [messageStream];
-    if (comments.data === undefined || messageStream === undefined || asks.data === undefined) {
+    if (commentSources === undefined || messageStream === undefined || asks.data === undefined) {
       return undefined;
     }
     return [
-      {
-        more: comments.hasNextPage,
-        sources: comments.data.pages.flatMap((page) =>
-          (page.threads ?? []).map((row): IssueThreadSource => ({ kind: "comment", row }))
-        ),
-      },
+      { more: comments.hasNextPage, sources: commentSources },
       messageStream,
       {
         more: asks.hasNextPage,
@@ -160,7 +211,7 @@ export function useIssueThreads(
   }, [
     asks.data,
     asks.hasNextPage,
-    comments.data,
+    commentSources,
     comments.hasNextPage,
     messages.data,
     messages.hasNextPage,
@@ -179,20 +230,20 @@ export function useIssueThreads(
       ),
     [asks.data, issue, section]
   );
+  const replyRows = replies.data?.rows;
+  const inboxRows = inbox.data;
+  const waiting = useMemo(
+    () =>
+      replyRows === undefined || inboxRows === undefined
+        ? undefined
+        : waitingEntries(issue, replyRows, inboxRows, viewer),
+    [inboxRows, issue, replyRows, viewer]
+  );
   const merged = useMemo(():
     | { readonly next: readonly number[]; readonly rows: readonly IssueThreadEntry[] }
     | undefined => {
-    if (section === "waiting") {
-      return markRows === undefined
-        ? undefined
-        : {
-            next: [],
-            rows: waitingRows(markRows, key).map((thread) => ({
-              row: { kind: "thread", thread },
-              thread,
-            })),
-          };
-    }
+    if (section === "waiting")
+      return waiting === undefined ? undefined : { next: [], rows: waiting };
     if (streams === undefined) return undefined;
     const unread = new Map((markRows ?? []).map((row) => [row.thread_id, row]));
     const threads = mergeIssueThreads(issue, streams, unread);
@@ -206,15 +257,18 @@ export function useIssueThreads(
         };
       }),
     };
-  }, [askRows, issue, key, markRows, section, streams]);
+  }, [askRows, issue, markRows, section, streams, waiting]);
+  const closed = useMemo(() => closedComments(commentSources ?? []), [commentSources]);
   const next = merged?.next ?? [];
   const loadingMore = reads.some((read) => read.isFetchingNextPage);
   const moreFailed = !loadingMore && reads.some((read) => read.isFetchNextPageError);
   const failed =
     section === "waiting"
-      ? marks.isError && marks.data === undefined
+      ? (replies.isError && replies.data === undefined) ||
+        (inbox.isError && inbox.data === undefined)
       : reads.some((read) => read.isError && read.data === undefined);
   return {
+    closed,
     error: failed,
     loadingMore,
     moreFailed,
@@ -226,11 +280,14 @@ export function useIssueThreads(
           },
     pending: merged === undefined && !failed,
     retry: () => {
-      if (section === "waiting") void marks.refetch();
+      if (section === "waiting") {
+        if (replies.isError) void replies.refetch();
+        if (inbox.isError) void inbox.refetch();
+      }
       for (const read of reads) if (read.isError) void read.refetch();
     },
     rows: merged?.rows ?? [],
-    waiting: markRows === undefined ? undefined : waitingRows(markRows, key).length,
+    waiting: waiting?.length,
   };
 }
 

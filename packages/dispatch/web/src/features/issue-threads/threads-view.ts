@@ -1,6 +1,6 @@
 import { capSearchQuery } from "../../lib/page-address";
 import { searchWords } from "../agents/agent-search";
-import { inFieldFilter, sortRows } from "../inbox/grouping";
+import { DIMENSION_LABELS, dimensionValueLabel, inFieldFilter, sortRows } from "../inbox/grouping";
 import { matchesInboxSearch } from "../inbox/inbox-search";
 import type { InboxListRow } from "../inbox/list-row";
 import { INBOX_FILTER_VOCABULARY, type InboxSort } from "../refs/routes";
@@ -18,8 +18,29 @@ export const THREADS_SECTION_LABELS: Record<ThreadsSection, string> = {
 export const THREADS_SORTS = ["newest", "urgency", "type"] as const satisfies readonly InboxSort[];
 export type ThreadsSort = (typeof THREADS_SORTS)[number];
 
-export const THREADS_FILTER_FIELDS = ["urgency", "type"] as const;
+export const THREADS_STATES = ["open", "closed"] as const;
+export type ThreadsState = (typeof THREADS_STATES)[number];
+
+export const THREADS_FILTER_FIELDS = ["state", "urgency", "type"] as const;
 export type ThreadsFilterField = (typeof THREADS_FILTER_FIELDS)[number];
+
+const STATE_LABELS: Record<string, string> = { closed: "Closed", open: "Open" };
+
+export const THREADS_FILTER_LABELS: Record<ThreadsFilterField, string> = {
+  state: "State",
+  type: DIMENSION_LABELS.type,
+  urgency: DIMENSION_LABELS.urgency,
+};
+
+export function threadsFilterValues(field: ThreadsFilterField): readonly string[] {
+  return field === "state" ? THREADS_STATES : (INBOX_FILTER_VOCABULARY[field] ?? []);
+}
+
+export function threadsValueLabel(field: ThreadsFilterField, value: string): string {
+  return field === "state" ? (STATE_LABELS[value] ?? value) : dimensionValueLabel(field, value);
+}
+
+export type ClosedOf = (row: InboxListRow) => boolean;
 
 export type ThreadsFilters = Partial<Record<ThreadsFilterField, readonly string[]>>;
 
@@ -31,7 +52,7 @@ export interface ThreadsView {
 }
 
 function chosenValues(params: URLSearchParams, field: ThreadsFilterField): string[] {
-  const vocabulary = INBOX_FILTER_VOCABULARY[field] ?? [];
+  const vocabulary = threadsFilterValues(field);
   const chosen: string[] = [];
   for (const part of (params.get(field) ?? "").split(",")) {
     const value = part.trim();
@@ -69,25 +90,38 @@ export function threadsSearch(search: string, view: ThreadsView): string {
   return written === "" ? "" : `?${written}`;
 }
 
+function inField(
+  row: InboxListRow,
+  field: ThreadsFilterField,
+  chosen: readonly string[] | undefined,
+  viewer: string,
+  closedOf: ClosedOf
+): boolean {
+  if (field !== "state") return inFieldFilter(row, field, chosen, viewer);
+  return chosen === undefined || chosen.includes(closedOf(row) ? "closed" : "open");
+}
+
 export function inThreadsFilters(
   row: InboxListRow,
   filters: ThreadsFilters,
   viewer: string,
+  closedOf: ClosedOf,
   except?: ThreadsFilterField
 ): boolean {
   return THREADS_FILTER_FIELDS.every(
-    (field) => field === except || inFieldFilter(row, field, filters[field], viewer)
+    (field) => field === except || inField(row, field, filters[field], viewer, closedOf)
   );
 }
 
 export function shownThreads(
   rows: readonly InboxListRow[],
   view: ThreadsView,
-  viewer: string
+  viewer: string,
+  closedOf: ClosedOf
 ): readonly InboxListRow[] {
   const words = searchWords(view.q);
   const narrowed = rows.filter(
-    (row) => matchesInboxSearch(row, words) && inThreadsFilters(row, view.filters, viewer)
+    (row) => matchesInboxSearch(row, words) && inThreadsFilters(row, view.filters, viewer, closedOf)
   );
   return view.sort === "newest" ? narrowed : sortRows(narrowed, view.sort, viewer);
 }

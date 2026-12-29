@@ -48,13 +48,15 @@ const ROWS = [
   ask(2, "high", "Which clock does the mirror read?"),
 ];
 
+const CLOSED = new Set([rowId(ROWS[1]), rowId(ROWS[3])]);
+
 function ids(view: ThreadsView): string[] {
-  return shownThreads(ROWS, view, "alice").map(rowId);
+  return shownThreads(ROWS, view, "alice", (row) => CLOSED.has(rowId(row))).map(rowId);
 }
 
 test("the address holds the search, the section, the order and each filter, and the defaults leave it", () => {
   const view: ThreadsView = {
-    filters: { type: ["question", "reply"], urgency: ["blocking"] },
+    filters: { state: ["closed"], type: ["question", "reply"], urgency: ["blocking"] },
     q: "retry budget",
     section: "waiting",
     sort: "urgency",
@@ -68,8 +70,10 @@ test("the address holds the search, the section, the order and each filter, and 
 });
 
 test("the address keeps no section, order or filter value the view does not know", () => {
-  expect(threadsViewOf("?section=done&sort=project&type=reply,story&urgency=high")).toEqual({
-    filters: { type: ["reply"], urgency: ["high"] },
+  expect(
+    threadsViewOf("?section=done&sort=project&state=open,done&type=reply,story&urgency=high")
+  ).toEqual({
+    filters: { state: ["open"], type: ["reply"], urgency: ["high"] },
     q: "",
     section: "all",
     sort: "newest",
@@ -93,4 +97,17 @@ test("Urgency puts the most urgent asks first and the rows with no urgency last"
   const order = ids({ ...VIEW, sort: "urgency" });
   expect(order.slice(0, 3)).toEqual([rowId(ROWS[2]), rowId(ROWS[4]), rowId(ROWS[1])]);
   expect(new Set(order.slice(3))).toEqual(new Set([rowId(ROWS[0]), rowId(ROWS[3])]));
+});
+
+test("the State filter keeps the open rows or the closed ones, as the rows say they are", () => {
+  expect(ids({ ...VIEW, filters: { state: ["closed"] } })).toEqual([
+    rowId(ROWS[1]),
+    rowId(ROWS[3]),
+  ]);
+  expect(ids({ ...VIEW, filters: { state: ["open"] } })).toEqual([
+    rowId(ROWS[0]),
+    rowId(ROWS[2]),
+    rowId(ROWS[4]),
+  ]);
+  expect(ids({ ...VIEW, filters: { state: ["open", "closed"] } })).toEqual(ROWS.map(rowId));
 });
