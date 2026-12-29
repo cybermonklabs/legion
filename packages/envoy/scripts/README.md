@@ -141,6 +141,11 @@ CIPHER_BINARY="$CIPHER_BINARY" CIPHER_COMMIT="$(git rev-parse HEAD)" \
   bash scripts/revocation-check.sh production-proof
 ```
 
+The isolated proof must exit 0. With `REVOCATION_CHECK_CONTROL=baseline` and the baseline binary
+inputs, it must exit 1: the removal-header check and deployed metric observations cannot pass.
+The airlock `header-shim` run must also fail its header-versus-gauge and unknown-placeholder
+checks before using the production command.
+
 ### Negative controls
 
 `REVOCATION_CHECK_CONTROL` selects one. A control run must exit 1 with the rows named here failing.
