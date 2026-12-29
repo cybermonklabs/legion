@@ -1,0 +1,9 @@
+#!/bin/sh
+# A C compiler that adds the flags in the file `flags` beside it to each compile of a `.c` file, and to nothing else: the
+# questions that find out what the C compiler is do not show them.
+for arg in "$@"; do
+	case "$arg" in
+	*.c) exec cc $(cat "$(dirname "$0")/flags") "$@" ;;
+	esac
+done
+exec cc "$@"
