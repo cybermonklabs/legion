@@ -47,11 +47,13 @@ func (b *planBackend) newDocumentWords(ctx context.Context, args goingPostArgume
 		return goingplan.Words{}, goingplan.Refusal{Reason: "a new document has a name and some text"}
 	}
 	if itemblocks.CheckDecisionBlocks("content", content) != nil {
-		return goingplan.Words{}, goingplan.Refusal{Reason: "the command bar writes no ask block into a new document, because an ask block there opens an ask to people"}
+		return goingplan.Words{}, goingplan.Refusal{Reason: "the command bar writes no ask block into a new document, because an ask block there opens an ask to people",
+			Plain: "I write no ask block into a document, because an ask block there opens an ask to people."}
 	}
 	kept, err := docs.SeedRendering(content)
 	if err != nil {
-		return goingplan.Words{}, goingplan.Refusal{Reason: "Dispatch does not keep the new document's text: " + err.Error()}
+		return goingplan.Words{}, goingplan.Refusal{Reason: "Dispatch does not keep the new document's text: " + err.Error(),
+			Plain: "Dispatch cannot keep the text I wrote for " + name + ": " + err.Error() + "."}
 	}
 	content = kept
 	var words goingplan.Words
@@ -98,7 +100,7 @@ func (b *planBackend) newDocumentPermitted(ctx context.Context, words goingplan.
 			return err
 		}
 		if issue.ClosedAt != nil {
-			return goingplan.Refusal{Reason: "a closed issue takes no new document"}
+			return goingplan.Refusal{Reason: "a closed issue takes no new document", Plain: issue.Key + " is closed, so I put no new document on it."}
 		}
 		target = artifactTarget{IssueKey: &words.Issue}
 	}
@@ -106,7 +108,8 @@ func (b *planBackend) newDocumentPermitted(ctx context.Context, words goingplan.
 	switch _, err := lookupArtifactByNameOrSlug(ctx, b.q, target, name); {
 	case err == nil:
 		return goingplan.Refusal{Reason: fmt.Sprintf(
-			"%s already has a document named %s; the command bar writes no new version of a document", words.Item, name)}
+			"%s already has a document named %s; the command bar writes no new version of a document", words.Item, name),
+			Plain: fmt.Sprintf("%s already has a document named %s. Give the new document another name.", words.Item, name)}
 	case !errors.Is(err, pgx.ErrNoRows):
 		return err
 	}

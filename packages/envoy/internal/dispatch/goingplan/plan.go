@@ -79,8 +79,9 @@ type Backend interface {
 	StatusSteps(ctx context.Context, options StatusOptions) ([]StatusStep, error)
 }
 
-// Refusal identifies invalid proposal input rather than a failure of the backend.
-type Refusal struct{ Reason string }
+// Refusal identifies invalid proposal input rather than a failure of the backend. Plain, when
+// set, says why to the person who asked, in words about what that person can see.
+type Refusal struct{ Reason, Plain string }
 
 func (r Refusal) Error() string { return r.Reason }
 

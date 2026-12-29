@@ -75,7 +75,9 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		case errors.As(err, &refused):
 			return agentwire.CallAnswer{}, refused
 		case errors.As(err, &invalid):
-			return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeCallRefused, "%v", err)
+			refusal := goingAgentRefusal(agentwire.CodeCallRefused, "%v", err)
+			refusal.Reason = invalid.Plain
+			return agentwire.CallAnswer{}, refusal
 		default:
 			return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
 		}

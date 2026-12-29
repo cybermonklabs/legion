@@ -498,3 +498,18 @@ func TestCommandBarSuggestsAChangeToAProjectDocumentThatUndoRejects(t *testing.T
 		t.Fatalf("Undo did not reject the suggestion: %+v", rejected)
 	}
 }
+
+func TestCommandBarSaysWhyDispatchRefusedItsNewDocument(t *testing.T) {
+	t.Parallel()
+	w := newCommandWitness(t)
+	issue := createTestIssue(t, w.alice, commandWitnessProject, "Quote CSV fields")
+	startChangePlanner(t, w.server, &scriptedDecisions{yes: []string{"op:new_document"}, picks: map[string]string{"owner": issue}},
+		`{"name":"CSV fix plan","summary":"A plan for the CSV fix.","body":"<div>Quote every field.</div>"}`)
+	path := w.ask(t, goingRunInput{Words: "write a one-page plan for the CSV fix on " + issue, Line: "do"})
+	if run := w.reaches(t, path, "done"); run.Plan != nil {
+		t.Fatalf("a document Dispatch cannot keep made a plan: %+v", run.Plan)
+	}
+	if got := w.replies(t, path); !strings.HasPrefix(got, "Dispatch cannot keep the text I wrote for csv-fix-plan.md: ") || strings.Contains(got, changeRefusedReply) {
+		t.Fatalf("reply = %q, want the reason Dispatch refused the new document", got)
+	}
+}

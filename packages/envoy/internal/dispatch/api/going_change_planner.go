@@ -286,6 +286,9 @@ func (w *changeWork) propose(ctx context.Context, login string) (string, error) 
 		return agentwire.StateWaiting, nil
 	case refusal.Code == agentwire.CodeCallRefused:
 		w.a.s.log().Warn("dispatch: a planned change was refused", "run", w.run.ID, "error", refusal)
+		if refusal.Reason != "" {
+			return agentwire.StateDone, w.reply(ctx, refusal.Reason)
+		}
 		return agentwire.StateDone, w.reply(ctx, changeRefusedReply)
 	default:
 		return "", refusal

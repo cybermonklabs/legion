@@ -117,7 +117,7 @@ func (b *planBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 			return err
 		}
 		if issue.ClosedAt != nil {
-			return goingplan.Refusal{Reason: "a closed issue's document cannot be changed"}
+			return goingplan.Refusal{Reason: "a closed issue's document cannot be changed", Plain: issue.Key + " is closed, so I change none of its documents."}
 		}
 	case "dispatch_issue_update", "dispatch_issue_blocker_add", "dispatch_issue_blocker_remove", "dispatch_claim":
 		issue, err := b.issue(ctx, args.Issue)
@@ -173,7 +173,8 @@ func (b *planBackend) priorityParent(ctx context.Context, parent string, earlier
 		}
 		if before.Priority != nil {
 			if isPriorityZero(before.Priority) {
-				return "", goingplan.Refusal{Reason: "moving under a new priority-zero issue needs the p0 scope"}
+				return "", goingplan.Refusal{Reason: "moving under a new priority-zero issue needs the p0 scope",
+					Plain: "Moving work under a new P0 issue needs the p0 scope, and this sign-in does not have it."}
 			}
 			return "", nil
 		}
@@ -202,7 +203,7 @@ func reopensFirst(key string, needs []int, earlier []goingplan.Row) bool {
 
 func (b *planBackend) claimPermitted(ctx context.Context, issue model.Issue, release, reopened bool) error {
 	if !release && issue.ClosedAt != nil && !reopened {
-		return goingplan.Refusal{Reason: "a closed issue cannot be claimed"}
+		return goingplan.Refusal{Reason: "a closed issue cannot be claimed", Plain: issue.Key + " is closed, so nobody can claim it."}
 	}
 	rule := personRule{forcible: !release, override: release && b.writer.credential.Holds(model.ScopePerson)}
 	judge := judgement{holder: issue.Claim}
@@ -215,7 +216,7 @@ func (b *planBackend) claimPermitted(ctx context.Context, issue model.Issue, rel
 	}
 	var conflict *claimConflict
 	if errors.As(err, &conflict) {
-		return goingplan.Refusal{Reason: "the issue's claim is held by someone else"}
+		return goingplan.Refusal{Reason: "the issue's claim is held by someone else", Plain: "Someone else holds the claim on " + issue.Key + "."}
 	}
 	return err
 }
@@ -313,7 +314,7 @@ func (b *planBackend) observeDocument(ctx context.Context, change agentwire.Plan
 	}
 	base := goingDocumentBase{Version: heads[artifact.ID].newest()}
 	if base.Version == 0 {
-		return shown, goingplan.Refusal{Reason: "the document has no version to review"}
+		return shown, goingplan.Refusal{Reason: "the document has no version to review", Plain: artifact.Name + " has no text yet, so I have nothing to change in it."}
 	}
 	if edits := blockEditsArguments(change.Arguments); change.Tool == "dispatch_suggest" && len(edits) != 0 {
 		return b.observeBlockEdits(ctx, issue, artifact, base, edits, args.Body)
