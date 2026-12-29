@@ -189,6 +189,9 @@ var readsWithoutAViewer = map[string]string{
 	"StaleLensesOn": serverWork + " - a document's removal reads the stale lenses on the removed document to take each " +
 		"gone with all that stands beneath it, those its caller may not see included",
 	"StillOwed": serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",
+	"TransactionHold.BlockIndex": serverWork + " - a version write's read phase reads the document's block index it plans against, " +
+		"as ReadBlockIndex does, unless an earlier pass of the same transaction left it held",
+	"TransactionHold.Now": serverWork + " - a version write's read phase reads its transaction's time, which names no node",
 	"Unstamped": serverWork + " - a late index pass reads, inside the transaction that then stamps, whether its stamp has rows of the " +
 		"source to fill; it answers a yes or no and no node",
 	"VersionTexts.BlockText": nodeDetail + " - the text, at the owed version, of a block of a document whose block index is owed, " +

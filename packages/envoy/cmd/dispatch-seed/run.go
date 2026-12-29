@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"time"
 
@@ -110,10 +111,7 @@ func (r *seedRun) do(ctx context.Context) error {
 			big.FirstIssue, big.FirstIssue+big.Issues, r.sizes.BigProjectIssues)
 	}
 
-	steps := []struct {
-		name string
-		run  func(context.Context) error
-	}{
+	steps := []seedStep{
 		{"search upkeep state", r.resetUpkeepState},
 		{"projects", r.writeProjects},
 		{"meaning vector partitions", r.ensureMeaningVectorPartitions},
@@ -132,12 +130,22 @@ func (r *seedRun) do(ctx context.Context) error {
 		{"event counters", r.settleEventCounters},
 		{"keyword fill", r.settleKeywordFill},
 		{"owed work", r.settleOwedWork},
+		{"search table", r.settleSearchTable},
 		{"inbox reader", r.writeInboxReader},
 		{"embeddings", r.writeEmbeddings},
 		{"term statistics", r.buildTermStatistics},
 		{"vacuum", r.vacuum},
 	}
+	for _, name := range r.sizes.leftOut {
+		if !slices.ContainsFunc(steps, func(step seedStep) bool { return step.name == name }) {
+			return fmt.Errorf("the seed has no step or part %q to leave out", name)
+		}
+	}
 	for _, step := range steps {
+		if slices.Contains(r.sizes.leftOut, step.name) {
+			fmt.Fprintf(r.out, "%s: left out\n", step.name)
+			continue
+		}
 		started := time.Now()
 		if err := step.run(ctx); err != nil {
 			return fmt.Errorf("%s: %w", step.name, err)
@@ -157,6 +165,11 @@ func (r *seedRun) resetUpkeepState(ctx context.Context) error {
 		   set marking = true, holder = null, activated_at = null, ages_filled_at = null, ages_cursor = null
 		 where id`)
 	return err
+}
+
+type seedStep struct {
+	name string
+	run  func(context.Context) error
 }
 
 func (r *seedRun) ensureMeaningVectorPartitions(ctx context.Context) error {
