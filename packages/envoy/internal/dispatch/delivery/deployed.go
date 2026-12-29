@@ -78,6 +78,9 @@ func recordDeployedEvent(ctx context.Context, pool *store.Pool, broker *events.B
 		return false, err
 	}
 	defer tx.Rollback(ctx)
+	if err := lockHeadLinkReadOf(ctx, tx, pr.Repo, pr.Number); err != nil {
+		return false, err
+	}
 	if err := store.LockOwner(ctx, tx, store.IssueOwner(pr.IssueKey)); err != nil {
 		return false, err
 	}

@@ -33,6 +33,9 @@ var testExemptions = map[string]map[string][]exemption{
 		"notWith":       {{"select body from messages for update", lockInsideALargerStatement}},
 		"noTimeout":     {{"select pg_advisory_xact_lock(hashtext($1))", lockUnderABoundOfItsOwn}},
 		"notMigration":  {{"lock table issues", migrationLockWait}},
+		"installedLock": {{"function public.planted_wait()", lockOfAnInstalledFunction}},
+		"installedPart": {{"perform pg_advisory_xact_lock_shared(key)", lockOfAnInstalledFunction}},
+		"notInstalled":  {{"select pg_advisory_xact_lock(hashtext($1))", lockOfAnInstalledFunction}},
 		"staleEntry":    {{"for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/gone.go": {
 		"goneFunction": {{"for update", rowLockReadsItsAnswer}}},

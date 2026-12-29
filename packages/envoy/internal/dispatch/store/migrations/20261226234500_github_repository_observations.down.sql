@@ -1,0 +1,2 @@
+drop table public.github_repository_identity_cursor;
+drop table public.github_repository_observations;

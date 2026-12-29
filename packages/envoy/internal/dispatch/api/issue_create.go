@@ -603,7 +603,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		`, key, input.Project, number, input.Title, parentRef, actorJSON, labels, priority, issueRank, assignee, repo, dueDate)
 		return nil
 	}); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.writeHandlerError(w, r, valueLockRefusal(err))
 		return
 	}
 	if err := writeBlockedBy(r.Context(), tx, key, input.Project, callerProject, waits); err != nil {
@@ -628,7 +628,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')
 		`, key, externalURL(externalRepo, externalNumber)); err != nil {
 			if !isExternalImportCollision(err) {
-				s.writeHandlerError(w, r, err)
+				s.writeHandlerError(w, r, valueLockRefusal(err))
 				return
 			}
 			if err := tx.Rollback(r.Context()); err != nil {
