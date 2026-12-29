@@ -22,6 +22,31 @@ import { storeAnswer } from "./store.fixture";
 const valueSchema = z.strictObject({ value: z.number() });
 const decode = (row: unknown) => valueSchema.parse(row);
 
+test("uses the Activity store URL when both URLs are configured", async () => {
+  const store = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const path = new URL(request.url).pathname;
+      if (path === "/activity") return storeAnswer('{"value":1}\n');
+      if (path === "/deployment") return storeAnswer('{"value":2}\n');
+      return new Response(null, { status: 404 });
+    },
+  });
+  try {
+    const read = createReader({
+      ACTIVITY_TRANSCRIPT_STORE_URL: new URL("/activity", store.url).href,
+      TRANSCRIPT_STORE_URL: new URL("/deployment", store.url).href,
+    });
+    const rows = await Array.fromAsync(
+      read("SELECT 1 AS value", {}, decode, new AbortController().signal)
+    );
+    expect(rows).toEqual([{ value: 1 }]);
+  } finally {
+    await store.stop(true);
+  }
+});
+
 test("a second query uses the original deadline after a slow identity response", async () => {
   let identityCalls = 0;
   let elapsedMs = 0;
