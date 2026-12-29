@@ -101,10 +101,9 @@ func newStateGoldenRig(t *testing.T) *stateGoldenRig {
 	r.pool, r.runner.pool = r.claims.Pool(), r.claims.Pool()
 	r.workflow = &workflowRuntime{pool: r.pool, records: r.scoped, recordStore: r.records,
 		projectID: "legion", dispatchProject: cfg.Project, now: func() time.Time { return r.now }, log: quietLogger()}
+	publication := installSelectedClaimPublication(r.claims, r.workflow.dispatchProject, r.workflow.projectID, r.workflow.clockNow)
+	publication.worker, r.workflow.selectedClaims = r.workflow, publication
 	publishRecordStates(r.workflow, stateTestRun)
-	if err := publishClaimStates(t.Context(), r.claims, r.workflow, stateTestRun); err != nil {
-		t.Fatalf("start the publication of the claims' states: %v", err)
-	}
 	return r
 }
 

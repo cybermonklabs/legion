@@ -9,7 +9,7 @@ import (
 )
 
 // SelectedClaimStates answers the role states selected by the whole issue projection.
-func SelectedClaimStates(issue string, rows []record.PhaseRow, runs []record.ProjectedRun, claims []supervise.Claim, project string) map[claim.Role]supervise.ClaimState {
+func SelectedClaimStates(issue string, rows []record.PhaseRow, runs []record.ProjectedRun, claims []*supervise.Claim, project string) map[claim.Role]supervise.ClaimState {
 	selected := selectIssueClaims(issue, rows, runs, claims, project)
 	states := make(map[claim.Role]supervise.ClaimState, len(selected.workers)+1)
 	if selected.architect != nil {
@@ -21,10 +21,10 @@ func SelectedClaimStates(issue string, rows []record.PhaseRow, runs []record.Pro
 	return states
 }
 
-func selectIssueClaims(issue string, rows []record.PhaseRow, runs []record.ProjectedRun, claims []supervise.Claim, project string) listedIssue {
+func selectIssueClaims(issue string, rows []record.PhaseRow, runs []record.ProjectedRun, claims []*supervise.Claim, project string) listedIssue {
 	byToken := make(map[claim.Token]*supervise.Claim, len(claims))
-	for i := range claims {
-		byToken[claims[i].Token] = &claims[i]
+	for _, c := range claims {
+		byToken[c.Token] = c
 	}
 	var selected listedIssue
 	for _, role := range record.IssueRoles(rows) {
@@ -69,8 +69,7 @@ func selectIssueClaims(issue string, rows []record.PhaseRow, runs []record.Proje
 		}
 		selected.showWorker(role, shownWorker{claim: shown, row: row, task: chose.Ref.Task(), ran: ran})
 	}
-	for i := range claims {
-		current := &claims[i]
+	for _, current := range claims {
 		if claim.IsController(current.Role, current.Issue, current.Tree) {
 			continue
 		}

@@ -564,7 +564,10 @@ func byIssue[R any](runs []R, issue func(R) string) map[string][]R {
 }
 
 func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entryRuns map[string][]record.ProjectedRun, slots []record.Slot, claims []supervise.Claim, projectToken string, fullClaimViews map[claim.Token]api.ClaimView, showIssue func(string) bool) (map[string]listedIssue, []string) {
-	claimsByIssue := byIssue(claims, func(c supervise.Claim) string { return c.Issue })
+	claimsByIssue := make(map[string][]*supervise.Claim)
+	for i := range claims {
+		claimsByIssue[claims[i].Issue] = append(claimsByIssue[claims[i].Issue], &claims[i])
+	}
 	listed := make(map[string]listedIssue, len(issues))
 	for _, issue := range issues {
 		entry := selectIssueClaims(issue.Key, phases[issue.Key], entryRuns[issue.Key], claimsByIssue[issue.Key], projectToken)

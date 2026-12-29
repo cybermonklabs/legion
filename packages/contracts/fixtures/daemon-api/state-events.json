@@ -3948,8 +3948,8 @@
           "topic": "notifications.legion.legion.state",
           "dedupe_key": "legion-outbox:14:1795018140000000",
           "issued_at": 1795018140001,
-          "payload_summary": "LEGION state 14-15",
-          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":14,\"seq\":15,\"at\":\"2026-11-18T16:09:00.001000Z\",\"events\":[{\"seq\":14,\"kind\":\"change\",\"issue\":\"LEGION-7\",\"changes\":[{\"field\":\"phase\",\"old\":null,\"new\":\"unrecorded\"}]},{\"seq\":15,\"kind\":\"change\",\"issue\":\"LEGION-7\",\"changes\":[{\"field\":\"claim\",\"role\":\"architect\",\"old\":null,\"new\":\"starting\"},{\"field\":\"inTurn\",\"role\":\"architect\",\"old\":null,\"new\":false}]}]}",
+          "payload_summary": "LEGION state 14-14",
+          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":14,\"seq\":14,\"at\":\"2026-11-18T16:09:00.001000Z\",\"events\":[{\"seq\":14,\"kind\":\"change\",\"issue\":\"LEGION-7\",\"changes\":[{\"field\":\"phase\",\"old\":null,\"new\":\"unrecorded\"},{\"field\":\"claim\",\"role\":\"architect\",\"old\":null,\"new\":\"starting\"},{\"field\":\"inTurn\",\"role\":\"architect\",\"old\":null,\"new\":false}]}]}",
           "trace_id": "9c300c0ee0b8706dfabc40b0abee14f9"
         }
       ],
@@ -3960,7 +3960,7 @@
           "boots": 1,
           "firstBootAt": "2026-11-18T16:00:00Z",
           "startedAt": "2026-11-18T16:00:00Z",
-          "stateSeq": 15,
+          "stateSeq": 14,
           "stateId": "3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47",
           "stateRun": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80"
         },
@@ -4419,15 +4419,15 @@
       "name": "a blocker link moves what the waiting root is blocked by",
       "messages": [
         {
-          "event_id": "c72db0f00019385e523de402a642bc62",
+          "event_id": "0540542e81b7cbce86198845dc9a03e6",
           "source": "agent",
-          "source_event_id": "2294b4720e76fda05c47926e19158e9c",
+          "source_event_id": "42ba93160e360ffe6b09a299422a2c81",
           "topic": "notifications.legion.legion.state",
-          "dedupe_key": "legion-outbox:16:1795018200000000",
+          "dedupe_key": "legion-outbox:15:1795018200000000",
           "issued_at": 1795018200001,
-          "payload_summary": "LEGION state 16-16",
-          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":16,\"seq\":16,\"at\":\"2026-11-18T16:10:00.001000Z\",\"events\":[{\"seq\":16,\"kind\":\"admission\",\"admission\":{\"cap\":1,\"held\":[],\"rank\":{\"order\":[],\"readAt\":null,\"unread\":{\"since\":\"2026-11-18T15:59:00Z\",\"reason\":\"Dispatch has not answered the delivery rank read.\"}},\"trees\":[\"LEGION-1\",\"LEGION-2\"],\"active\":[\"LEGION-1\"],\"blocked\":[{\"issue\":\"LEGION-2\",\"blockedBy\":[\"LEGION-8\",\"LEGION-9\"]}],\"waiting\":[\"LEGION-1\",\"LEGION-2\"],\"p0Holders\":0}}]}",
-          "trace_id": "8d84201bf487a746d1bd704d5cc064a1"
+          "payload_summary": "LEGION state 15-15",
+          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":15,\"seq\":15,\"at\":\"2026-11-18T16:10:00.001000Z\",\"events\":[{\"seq\":15,\"kind\":\"admission\",\"admission\":{\"cap\":1,\"held\":[],\"rank\":{\"order\":[],\"readAt\":null,\"unread\":{\"since\":\"2026-11-18T15:59:00Z\",\"reason\":\"Dispatch has not answered the delivery rank read.\"}},\"trees\":[\"LEGION-1\",\"LEGION-2\"],\"active\":[\"LEGION-1\"],\"blocked\":[{\"issue\":\"LEGION-2\",\"blockedBy\":[\"LEGION-8\",\"LEGION-9\"]}],\"waiting\":[\"LEGION-1\",\"LEGION-2\"],\"p0Holders\":0}}]}",
+          "trace_id": "b95303371a2ddcbd19504ff63961f34f"
         }
       ],
       "state": {
@@ -4437,7 +4437,7 @@
           "boots": 1,
           "firstBootAt": "2026-11-18T16:00:00Z",
           "startedAt": "2026-11-18T16:00:00Z",
-          "stateSeq": 16,
+          "stateSeq": 15,
           "stateId": "3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47",
           "stateRun": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80"
         },
@@ -4897,15 +4897,15 @@
       "name": "the root's architect registers its spec",
       "messages": [
         {
-          "event_id": "f64a01c15ba0366e0f0936e5dfb7b14b",
+          "event_id": "c72db0f00019385e523de402a642bc62",
           "source": "agent",
-          "source_event_id": "4789a35d7ba193c1b5b6f93f44bebdc8",
+          "source_event_id": "2294b4720e76fda05c47926e19158e9c",
           "topic": "notifications.legion.legion.state",
-          "dedupe_key": "legion-outbox:17:1795018260000000",
+          "dedupe_key": "legion-outbox:16:1795018260000000",
           "issued_at": 1795018260001,
-          "payload_summary": "LEGION state 17-17",
-          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":17,\"seq\":17,\"at\":\"2026-11-18T16:11:00.001000Z\",\"events\":[{\"seq\":17,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"designGate\",\"step\":\"spec\",\"old\":null,\"new\":\"closed\"}]}]}",
-          "trace_id": "0eab948c25bfba12785dcc4ef7510a70"
+          "payload_summary": "LEGION state 16-16",
+          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":16,\"seq\":16,\"at\":\"2026-11-18T16:11:00.001000Z\",\"events\":[{\"seq\":16,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"designGate\",\"step\":\"spec\",\"old\":null,\"new\":\"closed\"}]}]}",
+          "trace_id": "8d84201bf487a746d1bd704d5cc064a1"
         }
       ],
       "state": {
@@ -4915,7 +4915,7 @@
           "boots": 1,
           "firstBootAt": "2026-11-18T16:00:00Z",
           "startedAt": "2026-11-18T16:00:00Z",
-          "stateSeq": 17,
+          "stateSeq": 16,
           "stateId": "3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47",
           "stateRun": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80"
         },
@@ -5382,15 +5382,15 @@
       "name": "a person approves the root's spec",
       "messages": [
         {
-          "event_id": "db31ebff7dd9f767bb20951876cd3ede",
+          "event_id": "f64a01c15ba0366e0f0936e5dfb7b14b",
           "source": "agent",
-          "source_event_id": "17ddf2d165aede2943ac2805f20e0daf",
+          "source_event_id": "4789a35d7ba193c1b5b6f93f44bebdc8",
           "topic": "notifications.legion.legion.state",
-          "dedupe_key": "legion-outbox:18:1795018320000000",
+          "dedupe_key": "legion-outbox:17:1795018320000000",
           "issued_at": 1795018320001,
-          "payload_summary": "LEGION state 18-18",
-          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":18,\"seq\":18,\"at\":\"2026-11-18T16:12:00.001000Z\",\"events\":[{\"seq\":18,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"designGate\",\"step\":\"spec\",\"old\":\"closed\",\"new\":\"open\"}]}]}",
-          "trace_id": "835f4c77591a31f4a66b9d6227264f0f"
+          "payload_summary": "LEGION state 17-17",
+          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":17,\"seq\":17,\"at\":\"2026-11-18T16:12:00.001000Z\",\"events\":[{\"seq\":17,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"designGate\",\"step\":\"spec\",\"old\":\"closed\",\"new\":\"open\"}]}]}",
+          "trace_id": "0eab948c25bfba12785dcc4ef7510a70"
         }
       ],
       "state": {
@@ -5400,7 +5400,7 @@
           "boots": 1,
           "firstBootAt": "2026-11-18T16:00:00Z",
           "startedAt": "2026-11-18T16:00:00Z",
-          "stateSeq": 18,
+          "stateSeq": 17,
           "stateId": "3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47",
           "stateRun": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80"
         },

@@ -21,7 +21,7 @@ func TestSelectedClaimMarksFollowSavepointsAndPooledTransactions(t *testing.T) {
 	records := record.NewStore()
 	failed := errors.New("roll back the selector mutation")
 	read := func(ctx context.Context, tx pgx.Tx, want ...string) error {
-		got, err := records.SelectedClaimIssues(ctx, tx, stateProject)
+		got, err := records.SelectedClaimIssues(ctx, tx, stateProject, "legion")
 		if err != nil {
 			return err
 		}
@@ -87,10 +87,11 @@ func TestSelectedClaimBaselineAndEventRollBackTogether(t *testing.T) {
 	records := record.NewStore()
 	failed := errors.New("roll back the baseline")
 	err := Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := records.SelectedClaimBaseline(ctx, tx, stateProject, "LEGION-507"); err != nil {
+		if _, err := records.SelectedClaimBaselines(ctx, tx, stateProject, []string{"LEGION-507"}); err != nil {
 			return err
 		}
-		if err := records.PutSelectedClaimBaseline(ctx, tx, stateProject, "LEGION-507", map[claim.Role]supervise.ClaimState{claim.RoleImplementer: supervise.StateWorking}, nil); err != nil {
+		if err := records.PutSelectedClaimBaselines(ctx, tx, stateProject, []record.SelectedClaimBaseline{{Issue: "LEGION-507",
+			States: map[claim.Role]supervise.ClaimState{claim.RoleImplementer: supervise.StateWorking}}}); err != nil {
 			return err
 		}
 		if err := records.EnqueueStateChange(ctx, tx, stateevent.Change{Project: stateProject, Run: stateRun, Issue: "LEGION-507",

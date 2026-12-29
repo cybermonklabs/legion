@@ -103,7 +103,7 @@ func TestAClaimATaskLaunchHoldsQueuesWhatEveryOtherClaimQueues(t *testing.T) {
 			ctx := t.Context()
 			s, told := releasingStore(t)
 			s.PublishRoleHolders(nil)
-			wakes, workers := publishStates(t, s), publishWorkers(s)
+			workers := publishWorkers(s)
 			openTree(t, s, taskClaimIssue)
 			const role = claim.RoleImplementer
 			last := stateClaim(t, taskClaimIssue, role, "")
@@ -117,11 +117,9 @@ func TestAClaimATaskLaunchHoldsQueuesWhatEveryOtherClaimQueues(t *testing.T) {
 				if left != "" {
 					wantLeft = []leftRelease{{issue: taskClaimIssue, session: left}}
 				}
-				var wantState []string
-				if last.State == "" {
-					wantState = []string{phaseUnrecorded}
+				if err := write(next); err != nil {
+					t.Fatalf("%s: %v", name, err)
 				}
-				queues(t, s, wakes, name, func() error { return write(next) }, taskClaimIssue, wantState...)
 				if got := queuedRoleHolders(t, s); !slices.Equal(got, wantHolders) {
 					t.Errorf("%s queued the role holders of %v, want %v", name, got, wantHolders)
 				}
@@ -135,7 +133,9 @@ func TestAClaimATaskLaunchHoldsQueuesWhatEveryOtherClaimQueues(t *testing.T) {
 				sentLeftReleases(t, s)
 
 				*told = nil
-				queues(t, s, wakes, name+", written again", func() error { return claimWritten(s.PutClaim(ctx, next)) }, taskClaimIssue)
+				if _, err := s.PutClaim(ctx, next); err != nil {
+					t.Fatalf("%s, written again: %v", name, err)
+				}
 				holdersAgain, workersAgain, leftAgain := queuedRoleHolders(t, s), workers.sent(), queuedLeftReleases(t, s)
 				if len(holdersAgain)+len(workersAgain)+len(leftAgain)+len(*told) != 0 {
 					t.Errorf("%s, written again, queued the role holders of %v, the worker events %q and the releases %+v, want nothing",
@@ -171,7 +171,6 @@ func TestTwoTaskClaimsOfOneIssueThatChangeTogetherEachQueueTheirEvents(t *testin
 	s := migratedStore(t)
 	s.PublishRoleHolders(nil)
 	workers := publishWorkers(s)
-	wakes := publishStates(t, s)
 	recordIssue(t, s, taskClaimIssue, stateProject)
 	openTree(t, s, taskClaimIssue)
 	both := []claim.Role{claim.RoleImplementer, claim.RoleTester}
@@ -202,18 +201,18 @@ func TestTwoTaskClaimsOfOneIssueThatChangeTogetherEachQueueTheirEvents(t *testin
 				wantWorkers = append(wantWorkers, fmt.Sprintf(step.worker, role))
 			}
 		}
-		queues(t, s, wakes, step.name, func() error {
-			written := make(chan error, len(step.roles))
-			for _, role := range step.roles {
-				next := claims[role]
-				go func() { written <- claimWritten(s.PutClaim(ctx, next)) }()
-			}
-			var failed error
-			for range step.roles {
-				failed = errors.Join(failed, <-written)
-			}
-			return failed
-		}, taskClaimIssue)
+		written := make(chan error, len(step.roles))
+		for _, role := range step.roles {
+			next := claims[role]
+			go func() { written <- claimWritten(s.PutClaim(ctx, next)) }()
+		}
+		var failed error
+		for range step.roles {
+			failed = errors.Join(failed, <-written)
+		}
+		if failed != nil {
+			t.Fatalf("%s: %v", step.name, failed)
+		}
 		if got := queuedRoleHolders(t, s); !slices.Equal(got, step.holders) {
 			t.Errorf("%s queued the role holders of %v, want %v", step.name, got, step.holders)
 		}

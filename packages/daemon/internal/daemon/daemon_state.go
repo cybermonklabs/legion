@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 func (w *workflowRuntime) queueStateBoot(ctx context.Context, tx pgx.Tx, run string, settings api.Settings, schemaVersion int64,
@@ -43,39 +42,12 @@ func (w *workflowRuntime) queueStateBoot(ctx context.Context, tx pgx.Tx, run str
 			return fmt.Errorf("queue the %s row of %s's boot: %w", payload.OutboxKind(), w.dispatchProject, err)
 		}
 	}
-	return nil
+	return record.NewStore().BindSelectedClaimsAtBoot(ctx, tx, run)
 }
 
 func publishRecordStates(workflow *workflowRuntime, run string) {
 	lane := projectRecords{project: workflow.dispatchProject, wake: workflow.wakeOutbox, log: workflow.log}
 	workflow.recordStore.PublishState(run, func(ctx context.Context) { lane.wakeOnCommit(ctx, lane.stateLane()) })
-}
-
-func publishClaimStates(ctx context.Context, st *store.Store, workflow *workflowRuntime, run string) error {
-	project, err := claim.ProjectToken(workflow.dispatchProject)
-	if err != nil {
-		return err
-	}
-	publication := &selectedClaimPublication{store: st, project: project, run: run, worker: workflow}
-	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := publication.order(ctx, tx); err != nil {
-			return err
-		}
-		ctx = treelock.AllowProjectRead(ctx, "seed selected claim publication without deciding tree state")
-		keys, err := publication.allIssues(ctx, tx, publication.now())
-		if err != nil {
-			return err
-		}
-		return publication.refresh(ctx, tx, keys, publication.now(), true)
-	}); err != nil {
-		return fmt.Errorf("seed selected claim publication: %w", err)
-	}
-	workflow.selectedClaims = publication
-	st.PG().SetBeforeCommit(publication.finalize)
-	st.PublishState(workflow.dispatchProject, run, workflow.recordStore.EnqueueStateChange, func() {
-		workflow.wakeOutbox(workflow.dispatchProject, record.OutboxKindStateChange)
-	})
-	return nil
 }
 
 func pacedCatchUps(ctx context.Context, tx pgx.Tx, records record.Store, project, dispatchProject string, now time.Time, pacing *catchUpPacing) ([]api.WakeWaiting, error) {
@@ -151,10 +123,11 @@ type source struct {
 	flowReasons     func(context.Context, pgx.Tx, time.Time) (map[string][]string, error)
 	flowVersion     func() [2]uint64
 	stateRun        string
+	standalone      bool
 }
 
 func stateSource(cfg config.Config, st *store.Store, records record.Store, startedAt time.Time, s *supervision, p plan,
-	catchUps *catchUpPacing, stateRun string,
+	catchUps *catchUpPacing, stateRun string, standalone bool,
 ) *source {
 	return &source{
 		store:           st,
@@ -179,9 +152,20 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 		settings:        api.SettingsOf(cfg),
 		noPluginInstall: noPluginInstallWithAdmission(cfg, s.plan.codexIssues),
 		stateRun:        stateRun,
+		standalone:      standalone,
 		dispatchSession: dispatch.DaemonSession(cfg.Project),
 		dispatchTokens:  dispatchTokensOf(cfg, s.runtime),
 	}
+}
+
+func (s *source) claimsVisibleAt(published record.StatePublication, now time.Time) (time.Time, error) {
+	if s.standalone {
+		return now, nil
+	}
+	if published.ClaimsVisibleAt.IsZero() {
+		return time.Time{}, fmt.Errorf("read the claims that the state of %s shows: its publication has no cutoff", s.project)
+	}
+	return published.ClaimsVisibleAt, nil
 }
 
 func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
@@ -201,8 +185,12 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	if s.now != nil {
 		now = s.now().UTC()
 	}
+	visibleAt, err := s.claimsVisibleAt(published, now)
+	if err != nil {
+		return api.State{}, nil, err
+	}
 	records := projectRecords{Store: s.records, project: s.project}
-	claims, err := s.store.ShownClaimsTx(ctx, tx, s.projectToken, s.project, now)
+	claims, err := s.store.ShownClaimsTx(ctx, tx, s.projectToken, s.project, visibleAt)
 	if err != nil {
 		return api.State{}, nil, err
 	}
@@ -309,6 +297,14 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string) (api.State, 
 	if s.now != nil {
 		now = s.now().UTC()
 	}
+	published, err := s.records.StatePublication(ctx, tx, s.project)
+	if err != nil {
+		return api.State{}, err
+	}
+	visibleAt, err := s.claimsVisibleAt(published, now)
+	if err != nil {
+		return api.State{}, err
+	}
 	records := projectRecords{Store: s.records, project: s.project}
 	paced, err := pacedCatchUps(ctx, tx, records, s.projectToken, s.project, now, s.catchUps)
 	if err != nil {
@@ -333,7 +329,7 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string) (api.State, 
 		Wakes: api.WakesWaitingOf(held, paced), Now: now, HolderClaims: holderClaims,
 		Paused: found && !pause.Ended(),
 		ClaimsOf: func(issues []record.Issue, live map[string]struct{}) ([]supervise.Claim, error) {
-			claims, err := s.store.RecordClaimsTx(ctx, tx, s.projectToken, s.project, now, s.recordIssues(key, issues, live))
+			claims, err := s.store.RecordClaimsTx(ctx, tx, s.projectToken, s.project, visibleAt, s.recordIssues(key, issues, live))
 			entryClaims = claims
 			return claims, err
 		},
@@ -399,7 +395,11 @@ func (s *source) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, error
 	if s.now != nil {
 		now = s.now().UTC()
 	}
-	claims, err := s.store.ShownClaimsTx(ctx, tx, s.projectToken, s.project, now)
+	visibleAt, err := s.claimsVisibleAt(published, now)
+	if err != nil {
+		return api.State{}, err
+	}
+	claims, err := s.store.ShownClaimsTx(ctx, tx, s.projectToken, s.project, visibleAt)
 	if err != nil {
 		return api.State{}, err
 	}

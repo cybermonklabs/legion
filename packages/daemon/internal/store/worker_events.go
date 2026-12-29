@@ -53,3 +53,12 @@ func endsStoredProcess(c supervise.Claim, stored storedClaim) bool {
 	return supervise.RunsNothingState(c.State) && !c.ProcessEndedAt().IsZero() &&
 		c.Generation == stored.generation && c.Locator.Incarnation == stored.incarnation
 }
+
+func staleProcessEnd(c supervise.Claim, stored storedClaim) bool {
+	if c.Locator == nil {
+		return c.Generation < stored.generation
+	}
+	return !c.ProcessEndedAt().IsZero() &&
+		(c.Generation < stored.generation || c.Generation == stored.generation && stored.hasProcess &&
+			c.Locator.Incarnation != stored.incarnation)
+}

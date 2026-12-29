@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -71,16 +72,15 @@ type shownWorkerRig struct {
 	clock    *heldClock
 	read     int
 	reader   map[workerField]string
+	issue    string
 }
 
 func newShownWorkerRig(t *testing.T, agents ...taskAgent) *shownWorkerRig {
 	t.Helper()
 	clock := &heldClock{}
-	r := &shownWorkerRig{stateRig: newStateRig(t), clock: clock, reader: map[workerField]string{}}
+	r := &shownWorkerRig{stateRig: newStateRig(t), clock: clock, reader: map[workerField]string{}, issue: shownWorkerIssue}
 	r.runner.now = clock.Now
-	r.claims = r.serveState(t, source{runtime: "tmux", admissionCap: 1, startedAt: observedAt, now: clock.Now, stateRun: stateTestRun})
-	r.workflow = &workflowRuntime{pool: r.claims.Pool(), records: projectRecords{Store: r.records, project: "LEGION"},
-		recordStore: r.records, projectID: "legion", dispatchProject: "LEGION", now: clock.Now, log: quietLogger()}
+	r.runWorkflow(r.serveState(t, source{runtime: "tmux", admissionCap: 1, startedAt: observedAt, now: clock.Now, stateRun: stateTestRun}))
 	version := record.PlanVersion{Issue: shownWorkerIssue, Generation: 1, Version: 1, ArtifactID: "plan-shown-workers",
 		Source: record.PlanSourceOwner, GivenBy: "owner", GivenAt: observedAt}
 	var tasks []record.PlanTask
@@ -105,12 +105,47 @@ func newShownWorkerRig(t *testing.T, agents ...taskAgent) *shownWorkerRig {
 	return r
 }
 
+func (r *shownWorkerRig) runWorkflow(claims *store.Store) {
+	r.claims = claims
+	r.pool, r.runner.pool = claims.Pool(), claims.Pool()
+	r.workflow = &workflowRuntime{pool: claims.Pool(), records: projectRecords{Store: r.records, project: "LEGION"},
+		recordStore: r.records, projectID: "legion", dispatchProject: "LEGION", now: r.clock.Now, log: quietLogger()}
+	publication := installSelectedClaimPublication(claims, r.workflow.dispatchProject, r.workflow.projectID, r.workflow.clockNow)
+	publication.worker, r.workflow.selectedClaims = r.workflow, publication
+}
+
+func (r *shownWorkerRig) restart(t *testing.T) {
+	t.Helper()
+	claims, err := testpg.OpenStore(context.Background(), r.pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the restarted daemon's store: %v", err)
+	}
+	t.Cleanup(claims.Close)
+	r.runWorkflow(claims)
+	r.publish(t)
+}
+
+func (r *shownWorkerRig) forgetThePublishedClaims(t *testing.T) {
+	t.Helper()
+	for _, forget := range []string{`delete from selected_claim_states`, `update state_publication set claims_visible_at = null`} {
+		if _, err := r.pool.Exec(t.Context(), forget); err != nil {
+			t.Fatalf("forget the published claims (%s): %v", forget, err)
+		}
+	}
+}
+
 func (r *shownWorkerRig) publish(t *testing.T) {
 	t.Helper()
-	publishRecordStates(r.workflow, stateTestRun)
-	if err := publishClaimStates(t.Context(), r.claims, r.workflow, stateTestRun); err != nil {
-		t.Fatalf("start the publication of the claims' states: %v", err)
+	if err := store.Transact(t.Context(), r.claims.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		schema, err := r.claims.SchemaVersionTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		return r.workflow.queueStateBoot(ctx, tx, stateTestRun, api.Settings{}, int64(schema), nil)
+	}); err != nil {
+		t.Fatalf("boot the state publication: %v", err)
 	}
+	publishRecordStates(r.workflow, stateTestRun)
 }
 
 func (r *shownWorkerRig) launchTasks(t *testing.T, agents ...taskAgent) {
@@ -134,7 +169,7 @@ func (r *shownWorkerRig) launchTasks(t *testing.T, agents ...taskAgent) {
 
 func (r *shownWorkerRig) put(agent taskAgent, state supervise.ClaimState) workerUpdate {
 	return func(ctx context.Context) error {
-		_, err := r.claims.PutClaim(ctx, supervise.Claim{Token: agent.token, Project: "legion", Tree: shownWorkerIssue, Issue: shownWorkerIssue,
+		_, err := r.claims.PutClaim(ctx, supervise.Claim{Token: agent.token, Project: "legion", Tree: r.issue, Issue: r.issue,
 			Role: agent.role, Generation: 1, Session: agent.session(), State: state})
 		return err
 	}
@@ -206,10 +241,16 @@ func (r *shownWorkerRig) move(at phase.Phase, status string, lingerUntil *time.T
 	})
 }
 
+func (r *shownWorkerRig) refresh() workerUpdate {
+	return func(ctx context.Context) error {
+		return r.workflow.refreshSelectedClaimStates(ctx, r.issue, r.clock.Now().UTC())
+	}
+}
+
 func (r *shownWorkerRig) letTheLingerPass() workerUpdate {
 	return func(ctx context.Context) error {
 		r.clock.advance(2 * time.Hour)
-		return r.workflow.refreshSelectedClaimStates(ctx, shownWorkerIssue, r.clock.Now().UTC())
+		return r.refresh()(ctx)
 	}
 }
 
@@ -250,7 +291,7 @@ func (r *shownWorkerRig) hear(t *testing.T) []workerFieldMove {
 	var moves []workerFieldMove
 	for _, state := range published {
 		for _, event := range state.events {
-			if event.Issue != shownWorkerIssue {
+			if event.Issue != r.issue {
 				continue
 			}
 			for _, change := range event.Changes {
@@ -299,7 +340,7 @@ func (r *shownWorkerRig) observed(t *testing.T) map[workerField]string {
 		t.Fatalf("decode the observed state %s: %v", body, err)
 	}
 	fields := map[workerField]string{}
-	for role, worker := range state.Issues[shownWorkerIssue].Workers {
+	for role, worker := range state.Issues[r.issue].Workers {
 		if worker.Claim.InTurn == nil {
 			t.Fatalf("the observed state shows the %s %+v, want it to say whether it is in a turn", role, worker.Claim)
 		}
@@ -322,7 +363,7 @@ func (r *shownWorkerRig) shows(t *testing.T, after string, agents ...taskAgent) 
 		t.Fatalf("decode the state: %v", err)
 	}
 	sessions, want := map[claim.Role]string{}, map[claim.Role]string{}
-	for role, worker := range state.Issues[shownWorkerIssue].Workers {
+	for role, worker := range state.Issues[r.issue].Workers {
 		sessions[role] = worker.Claim.Session
 	}
 	for _, agent := range agents {
@@ -439,17 +480,13 @@ func (r *shownWorkerRig) secondWhileFirstIsUncommitted(t *testing.T, first, seco
 
 func (r *shownWorkerRig) secondWhileFirstIsInItsCommit(t *testing.T, first, second workerUpdate) {
 	t.Helper()
-	sequencedEarly := func(ctx context.Context) error {
+	holdCounter := func(ctx context.Context) error {
 		return store.Transact(ctx, r.workflow.pool, func(ctx context.Context, tx pgx.Tx) error {
-			other := stateIssue()
-			if err := recordtest.WriteIssue(ctx, tx, r.workflow.records, other); err != nil {
-				return err
-			}
-			_, err := tx.Exec(ctx, "set constraints all immediate")
-			return err
+			var sequence int64
+			return tx.QueryRow(ctx, `select last_seq from state_publication where project = 'LEGION' for update`).Scan(&sequence)
 		})
 	}
-	otherEnds, commit := r.hold(t, sequencedEarly)
+	otherEnds, commit := r.hold(t, holdCounter)
 	firstEnds := startWorkerUpdate(t.Context(), first)
 	r.awaitEndsOrLockWaits(t, 1, firstEnds)
 	secondEnds := startWorkerUpdate(t.Context(), second)
@@ -724,5 +761,280 @@ func TestTheStateLaneKeepsTheShownWorkerWhenUpdatesOverlap(t *testing.T) {
 				r.agree(t, pair.name, pair.shown)
 			})
 		}
+	}
+}
+
+func newLingeringWorkerRig(t *testing.T) *shownWorkerRig {
+	t.Helper()
+	r := newShownWorkerRig(t, taskImplementer)
+	r.publish(t)
+	r.launchTasks(t, taskImplementer)
+	r.write(t, "implementer's queue", r.put(taskImplementer, supervise.StateQueued))
+	r.write(t, "the issue's end with a linger", r.move(phase.Done, "done", lingerEnd(time.Hour)))
+	return r
+}
+
+func (r *shownWorkerRig) tellsNothing(t *testing.T, name string, update workerUpdate) {
+	t.Helper()
+	r.write(t, name, update)
+	if moves := r.receive(t); len(moves) != 0 {
+		t.Errorf("%s told %+v, want nothing", name, moves)
+	}
+}
+
+func (r *shownWorkerRig) tells(t *testing.T, name string, update workerUpdate, shown ...taskAgent) {
+	t.Helper()
+	r.write(t, name, update)
+	r.follow(t, name)
+	r.agree(t, name, shown...)
+}
+
+func TestAStateReadBetweenALingersEndAndItsTimerFollowsTheStateLane(t *testing.T) {
+	t.Parallel()
+	readLate := func(t *testing.T) *shownWorkerRig {
+		t.Helper()
+		r := newLingeringWorkerRig(t)
+		r.clock.advance(2 * time.Hour)
+		r.startFromTheObservedState(t)
+		return r
+	}
+
+	t.Run("the issue returns before the timer", func(t *testing.T) {
+		r := readLate(t)
+		r.tells(t, "the issue's return", r.move(phase.Implementing, "in_progress", nil), taskImplementer)
+		r.tellsNothing(t, "the overdue timer", r.refresh())
+		r.agree(t, "the overdue timer", taskImplementer)
+	})
+
+	t.Run("the timer alone removes the worker", func(t *testing.T) {
+		r := readLate(t)
+		r.tells(t, "the timer", r.refresh())
+		r.tellsNothing(t, "the timer, run again", r.refresh())
+		r.tells(t, "the issue's return", r.move(phase.Implementing, "in_progress", nil), taskImplementer)
+	})
+
+	t.Run("a clock that goes back shows no worker again", func(t *testing.T) {
+		r := readLate(t)
+		r.tells(t, "the timer", r.refresh())
+		r.clock.advance(-90 * time.Minute)
+		r.tellsNothing(t, "the timer on the earlier clock", r.refresh())
+		r.agree(t, "the timer on the earlier clock")
+		r.tells(t, "the issue's return on the earlier clock", r.move(phase.Implementing, "in_progress", nil), taskImplementer)
+	})
+}
+
+func TestAWriteOfOneIssueTellsTheWorkersOfEveryLingerThatEnded(t *testing.T) {
+	t.Parallel()
+	const neighbor = "LEGION-405"
+	neighborTester := taskAgent{"a", "tester", claim.RoleTester, "legion-legion-legion-405-tester"}
+	r := newLingeringWorkerRig(t)
+	r.issue = neighbor
+	r.write(t, "the neighbor's end with a later linger", r.writeRecords(func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		issue := observedIssue(neighbor, neighbor, "", "done", phase.Done)
+		issue.LingerUntil = lingerEnd(90 * time.Minute)
+		_, err := recordtest.SeedAt(ctx, tx, records, issue, phase.Done)
+		return err
+	}))
+	r.write(t, "the neighbor tester's queue", r.put(neighborTester, supervise.StateQueued))
+	r.startFromTheObservedState(t)
+	r.agree(t, "both lingers' start", neighborTester)
+	r.clock.advance(2 * time.Hour)
+	r.tells(t, "the first issue's return", r.move(phase.Implementing, "in_progress", nil))
+	r.tellsNothing(t, "the neighbor's overdue timer", r.refresh())
+}
+
+func TestARestartTellsTheWorkerWhoseLingerEndedWhileTheDaemonWasDown(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		stop func(*shownWorkerRig, *testing.T)
+	}{
+		{"the last publication is recorded", func(*shownWorkerRig, *testing.T) {}},
+		{"no publication is recorded", (*shownWorkerRig).forgetThePublishedClaims},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newLingeringWorkerRig(t)
+			r.startFromTheObservedState(t)
+			r.agree(t, "the last read before the stop", taskImplementer)
+			tc.stop(r, t)
+			r.clock.advance(2 * time.Hour)
+			r.restart(t)
+			r.follow(t, "the restart")
+			r.agree(t, "the restart")
+			r.tellsNothing(t, "the overdue timer", r.refresh())
+			r.tells(t, "the issue's return", r.move(phase.Implementing, "in_progress", nil), taskImplementer)
+		})
+	}
+}
+
+func TestARestartWithNoPublicationClearsAReusedAgentsRetainedRole(t *testing.T) {
+	t.Parallel()
+	reusedAsReviewer := taskAgent{taskImplementer.task, taskImplementer.name, claim.RoleReviewer, taskImplementer.token}
+	r := newShownWorkerRig(t, taskImplementer)
+	r.publish(t)
+	r.launchTasks(t, taskImplementer)
+	r.write(t, "implementer's phase entry", r.enter(taskImplementer, 1))
+	r.write(t, "the reused agent's queue as reviewer", r.put(reusedAsReviewer, supervise.StateQueued))
+	r.write(t, "the issue's end with a linger", r.move(phase.Done, "done", lingerEnd(time.Hour)))
+	r.startFromTheObservedState(t)
+	r.agree(t, "the last read before the stop", taskImplementer, reusedAsReviewer)
+	r.forgetThePublishedClaims(t)
+	r.clock.advance(2 * time.Hour)
+	r.restart(t)
+	r.follow(t, "the restart")
+	r.agree(t, "the restart")
+	r.tellsNothing(t, "the overdue timer", r.refresh())
+	r.tells(t, "the issue's return", r.move(phase.Implementing, "in_progress", nil), taskImplementer, reusedAsReviewer)
+}
+
+func TestARestartWithNoPublicationClearsOnlyAbsentHiddenRolesWhenAnotherClaimStaysShown(t *testing.T) {
+	t.Parallel()
+	reusedAsImplementer := taskAgent{taskTester.task, taskTester.name, claim.RoleImplementer, taskTester.token}
+	r := newShownWorkerRig(t, taskImplementer, taskTester)
+	r.publish(t)
+	r.launchTasks(t, taskImplementer, taskTester)
+	r.write(t, "tester's phase entry", r.enter(taskTester, 1))
+	r.write(t, "implementer's phase entry", r.enter(taskImplementer, 2))
+	r.write(t, "implementer's ready", r.put(taskImplementer, supervise.StateReady))
+	r.write(t, "the reused tester's queue as implementer", r.put(reusedAsImplementer, supervise.StateQueued))
+	r.write(t, "the issue's end with a linger", r.move(phase.Done, "done", lingerEnd(time.Hour)))
+	r.startFromTheObservedState(t)
+	r.agree(t, "the last read before the stop", taskImplementer, taskTester)
+	r.forgetThePublishedClaims(t)
+	r.clock.advance(2 * time.Hour)
+	r.restart(t)
+	moves := r.receive(t)
+	got := map[workerField][2]string{}
+	for _, move := range moves {
+		got[move.field] = [2]string{move.old, move.next}
+	}
+	want := map[workerField][2]string{
+		{stateevent.FieldClaim, claim.RoleImplementer}:  {"null", `"running"`},
+		{stateevent.FieldInTurn, claim.RoleImplementer}: {"null", "false"},
+		{stateevent.FieldClaim, claim.RoleTester}:       {`"queued"`, "null"},
+		{stateevent.FieldInTurn, claim.RoleTester}:      {"false", "null"},
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("the restart told %v, want %v", got, want)
+	}
+	r.agree(t, "the restart", taskImplementer)
+	freshReader := map[workerField]string{}
+	for _, move := range moves {
+		if move.next == "null" {
+			delete(freshReader, move.field)
+		} else {
+			freshReader[move.field] = move.next
+		}
+	}
+	if observed := r.observed(t); !maps.Equal(freshReader, observed) {
+		t.Errorf("a reader starting empty holds %v after the restart, want %v", freshReader, observed)
+	}
+}
+
+func TestARestartWithNoPublicationLeavesAForeignIssuesRetainedRolesUnread(t *testing.T) {
+	t.Parallel()
+	foreignReusedAsReviewer := taskAgent{peerIssueImplementer.task, peerIssueImplementer.name, claim.RoleReviewer, peerIssueImplementer.token}
+	r := newShownWorkerRig(t, taskImplementer)
+	r.publish(t)
+	peer := startClaimPeer(t, r)
+	r.issue = peerClaimIssue
+	r.write(t, "the peer's issue", putPeerIssue(peer, phase.Implementing, "in_progress"))
+	r.write(t, "the peer's retained implementer run", enterPeerIssue(peer, peerIssueImplementer))
+	r.write(t, "the foreign claim reused as reviewer", r.put(foreignReusedAsReviewer, supervise.StateQueued))
+	r.startFromTheObservedState(t)
+	r.agree(t, "the last read before the stop", foreignReusedAsReviewer)
+	if _, err := r.pool.Exec(t.Context(), `update issues set phase = 'done', status = 'done' where key = $1`, r.issue); err != nil {
+		t.Fatalf("end the foreign issue without publishing: %v", err)
+	}
+	for _, forget := range []string{
+		`delete from selected_claim_states where project = 'LEGION'`,
+		`update state_publication set claims_visible_at = null where project = 'LEGION'`,
+	} {
+		if _, err := r.pool.Exec(t.Context(), forget); err != nil {
+			t.Fatalf("forget LEGION's published claims (%s): %v", forget, err)
+		}
+	}
+	r.restart(t)
+	r.follow(t, "the restart")
+	r.agree(t, "the restart")
+}
+
+func TestAFirstPublicationCorrectsTheWorkerThatAReaderHolds(t *testing.T) {
+	t.Parallel()
+	r := newShownWorkerRig(t, taskImplementer)
+	r.publish(t)
+	r.launchTasks(t, taskImplementer)
+	r.write(t, "implementer's ready", r.put(taskImplementer, supervise.StateReady))
+	r.startFromTheObservedState(t)
+	r.forgetThePublishedClaims(t)
+	if _, err := r.pool.Exec(t.Context(), `update claims set state = 'working' where token = $1`, string(taskImplementer.token)); err != nil {
+		t.Fatalf("move the claim with no publication: %v", err)
+	}
+	r.restart(t)
+	r.receive(t)
+	r.agree(t, "the first publication", taskImplementer)
+	r.restart(t)
+	if moves := r.receive(t); len(moves) != 0 {
+		t.Errorf("a second restart told %+v, want nothing", moves)
+	}
+}
+
+func TestTheStateLaneTellsTheWorkersOfAnotherProjectsIssue(t *testing.T) {
+	t.Parallel()
+	foreignImplementer := taskAgent{"a", "implementer", claim.RoleImplementer, "legion-legion-other-12-implementer"}
+	openOperatorTree := func(r *shownWorkerRig, tree string) workerUpdate {
+		return func(ctx context.Context) error {
+			_, err := r.claims.OpenOperatorTreeLifecycle(ctx, "legion", tree, func(context.Context, pgx.Tx) error { return nil })
+			return err
+		}
+	}
+
+	t.Run("a worker that the state shows", func(t *testing.T) {
+		r := newShownWorkerRig(t, taskImplementer)
+		r.issue = "OTHER-12"
+		r.publish(t)
+		r.write(t, "the operator's tree", openOperatorTree(r, r.issue))
+		r.step(t, "the foreign implementer's queue", r.put(foreignImplementer, supervise.StateQueued), foreignImplementer)
+		r.step(t, "the foreign implementer's turn", r.put(foreignImplementer, supervise.StateWorking), foreignImplementer)
+		r.step(t, "the foreign implementer's failure", r.put(foreignImplementer, supervise.StateFailed), foreignImplementer)
+	})
+
+	t.Run("a stored worker that only its tree's return shows", func(t *testing.T) {
+		const tree = "OTHER-11"
+		r := newShownWorkerRig(t, taskImplementer)
+		r.issue = "OTHER-12"
+		if _, err := r.pool.Exec(t.Context(), `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+			values ($1, $1, 'OTHER', 'foreign', 'done', 1, 'done', '1', 0)`, r.issue); err != nil {
+			t.Fatalf("store the other project's issue: %v", err)
+		}
+		r.write(t, "the foreign implementer's stored state", func(ctx context.Context) error {
+			_, err := r.claims.PutClaim(ctx, supervise.Claim{Token: foreignImplementer.token, Project: "legion", Tree: tree, Issue: r.issue,
+				Role: foreignImplementer.role, Generation: 1, Session: foreignImplementer.session(), State: supervise.StateQueued})
+			return err
+		})
+		r.publish(t)
+		r.startFromTheObservedState(t)
+		r.agree(t, "the first publication")
+		r.tells(t, "the operator's tree", openOperatorTree(r, tree), foreignImplementer)
+	})
+}
+
+func TestTheStateLaneKeepsTheWorkerOfAnIssueThatReturnsWhileItsTimerRuns(t *testing.T) {
+	t.Parallel()
+	for _, overlap := range []struct {
+		name string
+		run  func(*shownWorkerRig, *testing.T, workerUpdate, workerUpdate)
+	}{
+		{"the return is uncommitted", (*shownWorkerRig).secondWhileFirstIsUncommitted},
+		{"the return is in its commit", (*shownWorkerRig).secondWhileFirstIsInItsCommit},
+	} {
+		t.Run(overlap.name, func(t *testing.T) {
+			r := newLingeringWorkerRig(t)
+			r.clock.advance(2 * time.Hour)
+			r.startFromTheObservedState(t)
+			overlap.run(r, t, r.move(phase.Implementing, "in_progress", nil), r.refresh())
+			r.follow(t, "the return and the timer")
+			r.agree(t, "the return and the timer", taskImplementer)
+		})
 	}
 }
