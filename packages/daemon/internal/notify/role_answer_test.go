@@ -11,7 +11,7 @@ func TestEachAnswerOfTheRoleServiceHasTheOutcomeOfItsListenerTwin(t *testing.T) 
 	const topic = RoleTopicPrefix + "legion-demo-tester"
 	refused := func(reason string) RoleAnswer { return RoleAnswer{Outcome: "refused", Reason: reason} }
 	lapsed := func(state string) RoleAnswer {
-		return RoleAnswer{Outcome: "refused", Reason: "holder_lapsed", Holder: "ses_a", HolderState: state}
+		return RoleAnswer{Outcome: "refused", Reason: "holder_lapsed", Holder: "ses_a", HolderState: state, Epoch: 8}
 	}
 	for _, tc := range []struct {
 		name    string
@@ -26,9 +26,10 @@ func TestEachAnswerOfTheRoleServiceHasTheOutcomeOfItsListenerTwin(t *testing.T) 
 		{name: "delivered to a holder it does not show", answer: RoleAnswer{Outcome: "delivered"}, want: Published{}},
 		{name: "stored", answer: RoleAnswer{Outcome: "stored"}, want: Published{Kept: true}},
 		{name: "unclaimed", answer: refused("unclaimed"), is: ErrNoHolder, refused: true},
-		{name: "a gone holder", answer: lapsed("gone"), is: ErrNoHolder, refused: true},
-		{name: "a lapsed holder with no state", answer: lapsed(""), is: ErrNoHolder, refused: true},
-		{name: "an unresponsive holder", answer: lapsed("unresponsive"), is: ErrHolderUnresponsive, refused: true},
+		{name: "a gone holder", answer: lapsed("gone"), want: Published{Epoch: 8}, is: ErrNoHolder, refused: true},
+		{name: "a lapsed holder with no state", answer: lapsed(""), want: Published{Epoch: 8}, is: ErrNoHolder, refused: true},
+		{name: "an unresponsive holder", answer: lapsed("unresponsive"), want: Published{Epoch: 8}, is: ErrHolderUnresponsive, refused: true},
+		{name: "a holder whose session is stopped", answer: RoleAnswer{Outcome: "refused", Reason: "session_stopped", Holder: "ses_a", Epoch: 8}, want: Published{Epoch: 8}, refused: true},
 		{name: "forbidden_mode", answer: RoleAnswer{Outcome: "refused", Reason: "forbidden_mode", Holder: "ses_a"}, is: ErrRefusedByHolder{Holder: "ses_a"}, refused: true},
 		{name: "too_large", answer: refused("too_large"), is: ErrMessageRefused{Status: 413, Message: "too_large"}, refused: true},
 		{name: "forbidden_caller", answer: refused("forbidden_caller"), as: setupFault(FaultCaller, "ENVOY_ROLE_TRUSTED_SCOPES"), refused: true},
