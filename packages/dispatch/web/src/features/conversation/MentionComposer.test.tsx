@@ -61,6 +61,7 @@ import type {
   Message,
 } from "../../api/types";
 import { heldPress } from "../../components/held-press";
+import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
 import { threadSendKey } from "../inbox/ThreadBody";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -91,7 +92,7 @@ import type {
 import { composerNameOf } from "./composer-names";
 import { COMPOSER_WORDS, EDIT_READ_FAILED } from "./composer-words";
 import type { OutlineLook } from "./MentionComposer";
-import { MentionComposer } from "./MentionComposer";
+import { DiscardDraftPrompt, MentionComposer } from "./MentionComposer";
 import { withInsertText } from "./textarea-history-fixture";
 import { unsentDraftsOf } from "./unsent-drafts";
 
@@ -3297,6 +3298,62 @@ test("an owner mention the reader edited is their prose and stays", async () => 
     await waitFor(() => expect(field.value).toBe("@Plannr hello"));
   } finally {
     view.unmount();
+  }
+});
+
+test("the draft prompt skips Discard during idle focus recovery and neither action submits its form", async () => {
+  let discarded = 0;
+  let kept = 0;
+  let submitted = 0;
+  const error = new Error("The read got no answer.");
+  function PromptPage(): ReactNode {
+    const [failed, setFailed] = useState(true);
+    return (
+      <main>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            submitted += 1;
+          }}
+        >
+          {failed ? (
+            <QueryError
+              message="Could not read the draft."
+              onRetry={() => setFailed(false)}
+              reads={[{ error, fetchStatus: "idle" }]}
+            />
+          ) : null}
+          <DiscardDraftPrompt
+            onDiscard={() => {
+              discarded += 1;
+            }}
+            onKeep={() => {
+              kept += 1;
+            }}
+          />
+        </form>
+      </main>
+    );
+  }
+  const restoreFocus = emulateChromiumFocusFixup();
+  const view = render(<PromptPage />);
+  try {
+    const user = userEvent.setup();
+    const discard = screen.getByRole("button", { name: "Discard" });
+    const keep = screen.getByRole("button", { name: "Keep" });
+    act(() => screen.getByRole("button", { name: "Retry" }).focus());
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(keep).toHaveFocus();
+    expect({ discarded, kept, submitted }).toEqual({ discarded: 0, kept: 0, submitted: 0 });
+    await user.keyboard("{Enter}");
+    expect({ discarded, kept, submitted }).toEqual({ discarded: 0, kept: 1, submitted: 0 });
+    await user.click(discard);
+    expect({ discarded, kept, submitted }).toEqual({ discarded: 1, kept: 1, submitted: 0 });
+  } finally {
+    disarm();
+    view.unmount();
+    restoreFocus();
   }
 });
 

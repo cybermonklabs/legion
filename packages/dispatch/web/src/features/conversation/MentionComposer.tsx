@@ -3,6 +3,7 @@ import {
   type DispatchWritingBox,
   dispatchWritingBox,
 } from "@legion/contracts/dispatch-writing-boxes";
+import { Button } from "@legion/design/ui";
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -232,17 +233,12 @@ export function DiscardDraftPrompt({
       role="alert"
     >
       <span>Discard draft?</span>
-      <button
-        data-acts-at-once=""
-        className="font-semibold underline"
-        onClick={onDiscard}
-        type="button"
-      >
+      <Button data-acts-at-once="" onClick={onDiscard} type="button" variant="link-danger">
         Discard
-      </button>
-      <button className="underline" onClick={onKeep} type="button">
+      </Button>
+      <Button onClick={onKeep} type="button" variant="link">
         Keep
-      </button>
+      </Button>
     </div>
   );
 }
