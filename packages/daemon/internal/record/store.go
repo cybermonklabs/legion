@@ -721,6 +721,9 @@ func (s *Postgres) ReleaseKeptClaims(ctx context.Context, tx pgx.Tx, row int64) 
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
+	if err := lockDecisions(ctx, tx, row, nil); err != nil {
+		return nil, err
+	}
 	trees, err := releasedTrees(ctx, tx, `with decisions as (
 		update parked_decisions set claimed_by = null where claimed_by = $1 returning issue
 	), approvals as (
@@ -741,9 +744,8 @@ func (s *Postgres) ReleaseNoticeClaims(ctx context.Context, tx pgx.Tx, issue str
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return err
 	}
-	refs, _ := keptMarks(named)
-	if _, err := tx.Exec(ctx, `select 1 from parked_decisions where ref = any($1::text[]) order by issue, ref for update`, refs); err != nil {
-		return fmt.Errorf("lock the decisions that the notice of outbox row %d names: %w", source, err)
+	if err := lockDecisions(ctx, tx, source, named.Decisions, issue); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(ctx, `select 1 from readmitted_approvals where issue = $1 for update`, issue); err != nil {
 		return fmt.Errorf("lock the approval that the notice of outbox row %d names: %w", source, err)
@@ -765,6 +767,9 @@ func (s *Postgres) ReleaseHeldDecisions(ctx context.Context, tx pgx.Tx, token cl
 	}
 	if len(marks) == 0 {
 		return nil, nil
+	}
+	if err := lockDecisions(ctx, tx, 0, marks); err != nil {
+		return nil, err
 	}
 	refs := make([]string, 0, len(marks))
 	for _, mark := range marks {
@@ -835,9 +840,30 @@ func releasedTrees(ctx context.Context, tx pgx.Tx, release string, args ...any) 
 
 // ForgetKeptDecisions deletes what outbox row named to tree and answers what it deleted. A decision
 // whose issue has left tree, or that another row claims, is not deleted.
+// lockDecisions locks each decision of the trees of issues, of what marks name and of what outbox row claims, in the
+// order of issue and ref. A transaction calls it before it locks an approval, and before it queues catch-ups for more
+// than one tree. A start's task locks its decisions first and then the approval too, outside every tree lock, so two
+// transactions that took them in different orders would wait for each other.
+func lockDecisions(ctx context.Context, tx pgx.Tx, row int64, marks []DecisionMark, issues ...string) error {
+	refs := make([]string, 0, len(marks))
+	for _, mark := range marks {
+		refs, issues = append(refs, mark.Ref), append(issues, mark.Issue)
+	}
+	if _, err := tx.Exec(ctx, `select 1 from parked_decisions kept join issues owner on owner.key = kept.issue
+		where kept.ref = any($1::text[]) or owner.tree in (select tree from issues where key = any($2::text[])
+			or key in (select issue from parked_decisions where claimed_by = $3 union all select issue from readmitted_approvals where claimed_by = $3))
+		order by kept.issue, kept.ref for update of kept`, refs, issues, row); err != nil {
+		return fmt.Errorf("lock the kept decisions of the trees concerned: %w", err)
+	}
+	return nil
+}
+
 func (s *Postgres) ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) (KeptDecisions, error) {
 	var forgotten KeptDecisions
 	if len(kept.Decisions) > 0 {
+		if err := lockDecisions(ctx, tx, row, kept.Decisions); err != nil {
+			return KeptDecisions{}, err
+		}
 		refs, at := keptMarks(kept)
 		rows, err := tx.Query(ctx, `delete from parked_decisions kept
 			using unnest($2::text[], $3::timestamptz[]) as named (ref, at), issues owner
