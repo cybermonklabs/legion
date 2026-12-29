@@ -365,7 +365,10 @@ test("a refusal keeps its case, and only what a person stopped counts as stopped
     { kind: "failed", shown: false, reason: "no answer" },
   ] as const;
   const { completions } = found(
-    projectRecords(BINDING, outcomes.map((outcome) => completion(PERSON, outcome, outcome.kind)))
+    projectRecords(
+      BINDING,
+      outcomes.map((outcome) => completion(PERSON, outcome, outcome.kind))
+    )
   );
   expect(completions[0]?.outcome).toEqual(outcomes[0]);
   expect(completions.map(({ outcome }) => stoppedByPerson(outcome))).toEqual([
