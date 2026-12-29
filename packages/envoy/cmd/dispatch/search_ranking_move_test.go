@@ -164,7 +164,7 @@ func TestADatabaseMigratedWithoutPgTextsearchTakesBM25OnceItsServerLoadsIt(t *te
 			holdKey(t, session, store.SearchIndexLockKey)
 			second := startDispatchProcessWith(t, databaseURL, moving)
 			second.waitHealthy(t)
-			second.awaitLog(t, `msg="`+searchRanksBM25Line+`" pg_textsearch=`)
+			second.awaitLoggedLine(t, searchRanksBM25Want)
 			second.requireNoBuiltinRanking(t)
 			var installed bool
 			if err := session.QueryRow(testwait.Context(t), `select exists (select from pg_extension where extname = 'pg_textsearch')`).Scan(&installed); err != nil || !installed {
@@ -186,7 +186,7 @@ func TestADatabaseMigratedWithoutPgTextsearchTakesBM25OnceItsServerLoadsIt(t *te
 				if err := session.QueryRow(testwait.Context(t), `select coalesce((select indisvalid from pg_index where indexrelid = to_regclass($1)), false)`, index.Name).Scan(&valid); err != nil || !valid {
 					t.Errorf("after the move, %s is a valid index: %t, %v; want true", index.Name, valid, err)
 				}
-				if strings.Contains(index.Statement, "using bm25") && !second.logged(`msg="dispatch: building a search index" index=`+index.Name+" ") {
+				if strings.Contains(index.Statement, "using bm25") && !second.loggedLine(logLine("dispatch: building a search index", "index", index.Name)) {
 					t.Errorf("the boot logged no build of %s:\n%s", index.Name, second.Output)
 				}
 			}

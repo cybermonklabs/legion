@@ -16,12 +16,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+var searchRanksBM25Want = logLine(searchRanksBM25Line).where("pg_textsearch", func(line dispatchlog.Line) bool {
+	_, ok := line.Field("pg_textsearch")
+	return ok
+})
+
 func (p *dispatchProcess) requireBM25BeforeListening(t *testing.T) {
 	t.Helper()
-	ranks, listens := p.logIndex(logLine(searchRanksBM25Line).where("pg_textsearch", func(line dispatchlog.Line) bool {
-		_, ok := line.Field("pg_textsearch")
-		return ok
-	})), p.logIndex(p.listeningWant())
+	ranks, listens := p.logIndex(searchRanksBM25Want), p.logIndex(p.listeningWant())
 	if ranks < 0 || listens < 0 || ranks > listens {
 		t.Errorf("the line %q stands at %d of the boot's output and its listening line at %d; want BM25 before it listens:\n%s", searchRanksBM25Line, ranks, listens, p.Output)
 	}
