@@ -150,12 +150,13 @@ func (c issueListCounts) lines(corpus issuelistseed.Corpus) []string {
 var issueListProfiles = map[string]issuelistseed.Profile{
 	issuelistseed.Production.String(): issuelistseed.Production,
 	issuelistseed.Tenfold.String():    issuelistseed.Tenfold,
+	issuelistseed.Tenth.String():      issuelistseed.Tenth,
 }
 
 func issueListProfile(name string, issues int) (issuelistseed.Profile, error) {
 	profile, ok := issueListProfiles[name]
 	if !ok {
-		return issuelistseed.Profile{}, fmt.Errorf("-profile %q is neither %s nor %s", name, issuelistseed.Production, issuelistseed.Tenfold)
+		return issuelistseed.Profile{}, fmt.Errorf("-profile %q is none of %s, %s and %s", name, issuelistseed.Production, issuelistseed.Tenfold, issuelistseed.Tenth)
 	}
 	switch {
 	case issues < 0:
@@ -328,7 +329,7 @@ func runSeedIssueLists(args []string) error {
 	var ef endpointFlags
 	ef.register(fs)
 	corpusOut := fs.String("corpus-out", "", "where the corpus is written, which the {il_...} placeholders of a route read (default $LOADTEST_ROOT/"+issueListCorpusFileName+")")
-	profileName := fs.String("profile", issuelistseed.Production.String(), "the corpus's profile: "+issuelistseed.Production.String()+" (production's shape at its sizes) or "+issuelistseed.Tenfold.String()+" (at ten times the data, 163,710 issues)")
+	profileName := fs.String("profile", issuelistseed.Production.String(), "the corpus's profile: "+issuelistseed.Production.String()+" (production's shape at its sizes), "+issuelistseed.Tenfold.String()+" (at ten times the data, 163,710 issues) or "+issuelistseed.Tenth.String()+" (at a tenth of its size, 1,750 issues, to try the harness)")
 	issues := fs.Int("issues", 0, "the corpus's issues: issuelistseed.ProductionAt of this many, production's 25 projects scaled to it (default 0: issuelistseed.Production, 17,502 issues)")
 	if err := parseArgs(fs, args); err != nil {
 		return err

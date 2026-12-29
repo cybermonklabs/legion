@@ -38,6 +38,7 @@ go_library(
         "memory_other.go",
         "nats.go",
         "nkeys.go",
+        "options_server.go",
         "ordered_loss.go",
         "pipe.go",
         "process.go",
@@ -197,6 +198,7 @@ go_test(
         "memory_directory_linux_test.go",
         "pipe_test.go",
         "shutdown_ownership_live_test.go",
+        "snapshot_test.go",
     ],
     data = [],  # keep
     embed = [":testnats"],
@@ -205,6 +207,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_stretchr_testify//require",
     ] + select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/internal/goroutinetest",

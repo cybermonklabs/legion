@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -71,6 +72,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerservertest"
 	sharedwait "github.com/sjawhar/envoy/testwait"
 )
 
@@ -87,7 +89,7 @@ func (c refusalPanics) CheckContext(ctx context.Context, method string) error {
 
 func panicOnARefusalAtACut(inner store.Conn) store.Conn { return refusalPanics{Conn: inner} }
 
-// TestMain sets the package's default -parallel (apiTestParallelism), sends the default log to
+// runTests sets the package's default -parallel (apiTestParallelism), sends the default log to
 // a file (sendDefaultLoggerToFile), and runs the tests through the Dispatch harness's Main, which
 // waits for their databases to drop and drops the templates the binary made for itself (Open's,
 // the server's, stays on the server). Each merge-window harness's origin is a copy of
@@ -95,7 +97,8 @@ func panicOnARefusalAtACut(inner store.Conn) store.Conn { return refusalPanics{C
 // test's own (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the
 // run. DISPATCH_API_ISSUE_LIST_CORPORA names the issue-list corpora made before the tests
 // (eagerIssueListCorpora), whose seeds then spend the target's time and not a case's.
-func TestMain(m *testing.M) {
+// listenerservertest.Run removes the listener binaries that listener_dispatch_sends_test.go builds.
+func runTests(m *testing.M) int {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
@@ -104,14 +107,16 @@ func TestMain(m *testing.M) {
 	storetest.SetDefaultDecorators(asof.Decorate, panicOnARefusalAtACut)
 	if err := sendDefaultLoggerToFile(); err != nil {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 	filled, from, err := eagerIssueListCorpora()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
-	code := storetest.RunEagerFrom(func() int { return mergewindowtest.Main(m) }, from, filled...)
+	code := listenerservertest.Run(func() int {
+		return storetest.RunEagerFrom(func() int { return mergewindowtest.Main(m) }, from, filled...)
+	})
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
 			strings.Join(undeclared, "\n\t"))
@@ -146,7 +151,12 @@ func TestMain(m *testing.M) {
 			fmt.Fprintf(os.Stderr, "\t%s\n", route)
 		}
 	}
-	os.Exit(code)
+	return code
+}
+
+// TestMain runs the tests under cmdtest.Run, which removes the servers that they built.
+func TestMain(m *testing.M) {
+	os.Exit(cmdtest.Run(func() int { return runTests(m) }))
 }
 
 func sendDefaultLoggerToFile() error {
@@ -304,6 +314,7 @@ type testServerOptions struct {
 	dispatchChecks               cievents.DispatchChecks
 	githubRate                   *githubrate.Counter
 	stagedCI                     bool
+	routeRequests                *routeRequests
 }
 
 const testTakeoverWindow = 750 * time.Millisecond
@@ -347,12 +358,6 @@ func newTestHandlerWithStore(t *testing.T) (http.Handler, *store.Store) {
 	return handler, database
 }
 
-func newTestHandlerWithTestHooks(t *testing.T) (http.Handler, *store.Store) {
-	t.Helper()
-	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
-	return handler, database
-}
-
 func countRows(t *testing.T, database *store.Store, statement string, args ...any) int64 {
 	t.Helper()
 	var count int64
@@ -377,7 +382,7 @@ func testEnvoyAccountTokenFile(t testing.TB, envoyURL string) string {
 		return ""
 	}
 	path := filepath.Join(t.TempDir(), "envoy-account-token")
-	if err := os.WriteFile(path, []byte("dispatch-test-account-token\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(testEnvoyAccountToken+"\n"), 0o600); err != nil {
 		t.Fatalf("write Dispatch's test account token: %v", err)
 	}
 	return path
@@ -610,7 +615,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if notices != nil {
 		registered.Notices = notices.hub
 	}
-	served := register(routeCounting{mux}, lifetime, registered)
+	served := register(routeCounting{mux, options.routeRequests}, lifetime, registered)
 	maps.Copy(served.liveKinds, options.liveKinds)
 	served.duplicateBound = options.duplicateBound
 	served.referencesBound = cmp.Or(options.referencesBound, testReferencesClosureBound)
@@ -1294,6 +1299,10 @@ type failingLoadStore struct {
 
 func (failingLoadStore) Load(context.Context, string) (persistence.LoadResult, error) {
 	return persistence.LoadResult{}, errors.New("persistence unavailable")
+}
+
+func (failingLoadStore) LoadRoom(context.Context, string) (docs.StoredLoad, error) {
+	return docs.StoredLoad{}, errors.New("persistence unavailable")
 }
 
 func (failingLoadStore) DocumentStamp(context.Context, string) (docs.DocumentStamp, error) {
@@ -2990,15 +2999,6 @@ func relayBesideServing(t *testing.T, handler http.Handler) {
 	if database, ok := storeServing(handler); ok {
 		relayBesideOnce(t, database)
 	}
-}
-
-func databaseServing(t *testing.T, handler http.Handler) *store.Store {
-	t.Helper()
-	database, ok := storeServing(handler)
-	if !ok {
-		t.Fatalf("no registered test server answers through handler %T: a test that wraps its server's mux sets testServerOptions.relay on it", handler)
-	}
-	return database
 }
 
 func storeServing(handler http.Handler) (*store.Store, bool) {
