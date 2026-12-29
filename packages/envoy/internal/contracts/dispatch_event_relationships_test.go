@@ -20,6 +20,12 @@ func TestTheEventRoutesHideTheIssuesOfOtherProjectsAlone(t *testing.T) {
 		"a comment of Dispatch": {"comment.created",
 			`{"author":{"kind":"system","id":"` + DispatchStatusCommentActor + `"},"references_changed":[{"kind":"issue","id":"PRIV-1"}],"id":"1"}`,
 			`{"author":{"kind":"system","id":"` + DispatchStatusCommentActor + `"},"id":"1"}`},
+		"a plan": {"plan.recorded",
+			`{"tasks":[{"id":"a","child_issue":"PRIV-1"},{"id":"b"}],"issue":"PUB-1"}`, `{"tasks":[{"id":"a"},{"id":"b"}],"issue":"PUB-1"}`},
+		"a document": {"artifact.created",
+			`{"artifact":{"id":"d","created_by":{"kind":"session","id":"worker","project":"PRIV"},"versions":[]}}`,
+			`{"artifact":{"id":"d","created_by":{"kind":"system","id":"dispatch"},"versions":[]}}`},
+		"a task of the workflow": {"workflow.task.changed", `{"task":"a","session":"worker"}`, ""},
 		"a question": {"ask.opened",
 			`{"references_changed":[{"kind":"issue","id":"PRIV-1"}],"author":{"kind":"session","id":"worker","project":"PRIV"}}`, ""},
 	} {
@@ -35,7 +41,7 @@ func TestTheEventRoutesHideTheIssuesOfOtherProjectsAlone(t *testing.T) {
 			if reader == "who sees both" {
 				want = ""
 			}
-			shown, err := ProjectableDispatchRelationships(event.kind).Apply(json.RawMessage(event.stored), payload, sees, nil)
+			shown, err := ProjectableDispatchRelationships(event.kind).Apply(json.RawMessage(event.stored), payload, "PUB", sees, nil)
 			if err != nil || string(shown) != want {
 				t.Errorf("%s is shown to a reader %s as %s, %v, want %q", name, reader, shown, err, want)
 			}

@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "issue": {
+      "type": "string"
+    },
+    "reference": {
+      "type": "string"
+    },
+    "task": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "issue",
+    "task",
+    "reference"
+  ],
+  "type": "object"
+}

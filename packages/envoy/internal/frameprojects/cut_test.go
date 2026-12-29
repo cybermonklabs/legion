@@ -2,9 +2,12 @@ package frameprojects
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
@@ -74,7 +77,10 @@ func TestAReaderWhoLeavesAnUnknownQuoteStillGetsNoCountOfAHiddenProject(t *testi
 	reader := only("ACME")
 	reader.LeavesUnknownQuote = true
 	shown, err := Read(data).Cut(reader)
-	if err != nil || bytes.Contains(shown, []byte("PRIV")) || bytes.Contains(shown, []byte("references_changed_truncated")) {
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shown, err = WithoutListenerFields(shown); err != nil || bytes.Contains(shown, []byte("PRIV")) || bytes.Contains(shown, []byte("references_changed_truncated")) {
 		t.Errorf("a message with cut kinds is shown as %s, %v, want none of them", shown, err)
 	}
 	if !bytes.Contains(shown, []byte("an earlier build's quote")) {
@@ -82,5 +88,100 @@ func TestAReaderWhoLeavesAnUnknownQuoteStillGetsNoCountOfAHiddenProject(t *testi
 	}
 	if shown, err := Read(data).Cut(only("ACME")); err != nil || bytes.Contains(shown, []byte("an earlier build's quote")) {
 		t.Errorf("a reader whose quote nobody judges gets %s, %v, want none", shown, err)
+	}
+}
+
+func TestNoShapeOfAFieldStopsTheCutOrTakesAServersFieldThrough(t *testing.T) {
+	t.Parallel()
+	const agent = `{"kind":"session","id":"ses_secret","project":"PRIV"}`
+	shapes := []string{
+		`null`, `7`, `true`, `"PRIV-1"`, `""`, `[]`, `{}`, `[null]`, `[null,{}]`, `[7]`, `["PRIV-1"]`, `[[]]`, `[[null,` + agent + `]]`, `[` + agent + `,[null,null,` + agent + `]]`,
+		`{"project":"PRIV"}`, `[{"project":"PRIV"}]`, `[null,{"kind":"issue","id":"PRIV-1","project":"PRIV"}]`, `[{"kind":null,"id":7,"project":{}}]`, agent,
+		`{"authors":[[null,` + agent + `]],"versions":[null,7,{"authors":` + agent + `}]}`, `{"node":7,"text":null}`, `{"PRIV":` + agent + `}`,
+	}
+	members := []string{
+		"references_changed", "references_changed_truncated", "references_changed_truncated_kinds", "references_changed_truncated_projects", "result_sources", "event_projects",
+		"results", "roles", "ask_sessions", "session_id", "session", "previous_session", "holders", "previous_holders", "approval_followers", "deliveries", "mentions",
+		"suppressed_route", "suppressed_route_session_id", "error", "authors", "author", "artifact", "version", "reply_block", "reply_block_projects", "body", "tasks",
+		"parent_issue_key", "parent", "ancestors", "blocked_by", "needs", "cause", "forced",
+	}
+	kinds := []string{
+		"issue.updated", "issue.role_holders_changed", "comment.created", "comment.delivery", "message.created", "message.accepted", "ask.opened", "ask.follower_added",
+		"artifact.created", "artifact.approved", "artifact.version", "plan.recorded", "step.recorded", "project.controller_changed", "check.state_changed", "role.undelivered",
+		"subscription.removed", "references.published",
+	}
+	for _, kind := range kinds {
+		for _, member := range members {
+			for _, shape := range shapes {
+				data := stored(t, lane, "dispatch", issueEvent(kind, `"id":7,"issue_key":"ACME-1",`, `{"`+member+`":`+shape+`,"result_sources":[{"project":"PRIV"}]}`))
+				if member == "result_sources" {
+					data = stored(t, lane, "dispatch", issueEvent(kind, `"id":7,"issue_key":"ACME-1",`, `{"`+member+`":`+shape+`}`))
+				}
+				whole, wholeErr := WithoutListenerFields(data)
+				cut, cutErr := Read(data).Cut(Reader{Session: "ses_v", Sees: func(project string) bool { return project == "ACME" }})
+				if cutErr == nil {
+					cut, cutErr = WithoutListenerFields(cut)
+				}
+				for step, got := range map[string]struct {
+					shown []byte
+					err   error
+				}{"the last step alone": {whole, wholeErr}, "both steps": {cut, cutErr}} {
+					if _, failed := errors.AsType[*Failure](got.err); failed {
+						t.Errorf("%s of a %s whose %s is %s: %v", step, kind, member, shape, got.err)
+					}
+					if got.err != nil {
+						continue
+					}
+					var payload map[string]json.RawMessage
+					if err := json.Unmarshal(Read(got.shown).Event["payload"], &payload); err != nil {
+						t.Fatal(err)
+					}
+					for name := range payload {
+						if slices.Contains(append(contracts.ListenerFields(), contracts.StoredOnlyFields()...), name) {
+							t.Errorf("%s of a %s whose %s is %s: the session gets %s", step, kind, member, shape, name)
+						}
+					}
+					if bytes.Contains(payload["references_changed"], []byte(`"project"`)) {
+						t.Errorf("%s of a %s whose %s is %s: the session gets the project of an item: %s", step, kind, member, shape, payload["references_changed"])
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestAPanicOfTheCutNamesItsEventAndShowsNothing(t *testing.T) {
+	t.Parallel()
+	data := stored(t, lane, "dispatch", issueEvent("issue.updated", `"id":7,"issue_key":"ACME-1",`, `{"blocked_by":["PRIV-2"]}`))
+	shown, err := Read(data).Cut(Reader{Sees: func(string) bool { panic("no answer") }})
+	failure, failed := errors.AsType[*Failure](err)
+	if !failed || shown != nil || failure.EventID != "7" || failure.Kind != "issue.updated" || len(failure.Stack) == 0 {
+		t.Errorf("the cut gives %s and %#v, want no text and the failure of the event 7, an issue.updated", shown, err)
+	}
+}
+
+func TestAPlanCutKeepsMemberOrderOfVisibleNeeds(t *testing.T) {
+	t.Parallel()
+	const visibleNeed = `{"issue":"ACME-2","reference":"dispatch://ACME-2"}`
+	const hiddenNeed = `{"reference":"dispatch://PRIV-3","issue":"PRIV-3"}`
+	const visibleInput = `{"revision":"visible","issue":"ACME-2"}`
+	const hiddenInput = `{"issue":"PRIV-3","revision":"hidden"}`
+	const visibleRef = `"dispatch:\/\/ACME-2"`
+	const lists = `"needs":[` + visibleRef + `],"qualified_needs":[` + visibleNeed + `],"dependency_inputs":[` + visibleInput + `]`
+	const untouched = `{"id":"untouched","child_issue":"ACME-2",` + lists + `}`
+	const mixed = `{"id":"mixed","needs":["dispatch://PRIV-3",` + visibleRef + `],"qualified_needs":[` + hiddenNeed + `,` + visibleNeed +
+		`],"dependency_inputs":[` + hiddenInput + `,` + visibleInput + `]}`
+	event := issueEvent("plan.recorded", `"project":"ACME","issue_key":"ACME-1",`, `{"tasks":[`+mixed+`,`+untouched+`]}`)
+	data := stored(t, lane, "dispatch", event)
+	shown, err := Read(data).Cut(only("ACME"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"tasks":[{"id":"mixed",` + lists + `},` + untouched + `]}`
+	if got := Read(shown).Event["payload"]; string(got) != want {
+		t.Fatalf("the frame payload is %s, want %s", got, want)
+	}
+	if all, err := Read(data).Cut(Reader{Sees: func(string) bool { return true }}); err != nil || !bytes.Equal(all, data) {
+		t.Fatalf("a reader of every project gets %s, %v, want the original frame", all, err)
 	}
 }

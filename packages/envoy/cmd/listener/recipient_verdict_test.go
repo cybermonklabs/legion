@@ -466,7 +466,7 @@ func TestSessionAccessAnswersReadBetweenBuildsWithAndWithoutAPayload(t *testing.
 		Error   string `json:"error,omitempty"`
 	}
 	var earlier earlierAnswer
-	projected := payloadJSON(t, bus.DispatchSessionAccessAnswer{Allowed: true, Payload: `{"type":"issue.updated"}`, PayloadSummary: "INFRA-1 issue updated", OmitInReplyTo: true})
+	projected := payloadJSON(t, bus.DispatchSessionAccessAnswer{Allowed: true, Payload: `{"type":"issue.updated"}`, PayloadSummary: "INFRA-1 issue updated", OmitInReplyTo: true, SeesAll: true})
 	if err := json.Unmarshal([]byte(projected), &earlier); err != nil || earlier != (earlierAnswer{Allowed: true}) {
 		t.Errorf("an earlier listener reads %s as %+v, %v; want it allowed", projected, earlier, err)
 	}
@@ -531,9 +531,9 @@ func TestAListenerReportsNoUseBeforeAnAnswerIsStored(t *testing.T) {
 	}
 }
 
-// Until Dispatch has stored an answer, the listener's own rules hold as they stand: the list of private projects, and the
-// cut of a quoted reply whose source an edge listener cannot place.
-func TestTheListenersOwnRulesHoldUntilDispatchJudges(t *testing.T) {
+// The first stage goes by the list of private projects alone, whatever Dispatch has stored. An edge listener cuts a quoted
+// reply whose source it cannot place until Dispatch judges the event next.
+func TestThePrivateListHoldsUnderEveryStoredAnswer(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
 	rig.makePrivate(t, "PRIV")
@@ -546,27 +546,50 @@ func TestTheListenersOwnRulesHoldUntilDispatchJudges(t *testing.T) {
 	quoting := bus.SessionMessage{Subject: infraEvent, Data: routed(t, issueEvent("INFRA", "comment.created", json.RawMessage(
 		`{"body":"words","reply_block":{"node":"comment/00000000-0000-4000-8000-000000000742#b2","block_id":"b2","text":"quoted-words","removed":false}}`)), infraEvent, "")}
 	for _, row := range []struct {
-		name             string
-		entry            bus.LeaderEntry
-		withheld, quoted bool
+		name   string
+		entry  bus.LeaderEntry
+		quoted bool
 	}{
-		{"no answer was ever stored", bus.LeaderEntry{Kind: bus.LeaderAbsent}, true, false},
-		{"a stored open answer", bus.LeaderEntry{Kind: bus.LeaderPut, Value: []byte(bus.PrivacyAnswerOpen)}, false, false},
-		{"a stored restricted answer", bus.LeaderEntry{Kind: bus.LeaderPut, Value: []byte(bus.PrivacyAnswerRestricted)}, true, true},
+		{"no answer was ever stored", bus.LeaderEntry{Kind: bus.LeaderAbsent}, false},
+		{"a stored open answer", bus.LeaderEntry{Kind: bus.LeaderPut, Value: []byte(bus.PrivacyAnswerOpen)}, false},
+		{"a stored restricted answer", bus.LeaderEntry{Kind: bus.LeaderPut, Value: []byte(bus.PrivacyAnswerRestricted)}, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			answer := newPrivacyAnswer(rig.harness.client, logging.New("test"))
 			answer.read = func(context.Context, *bus.Client) (bus.LeaderEntry, error) { return row.entry, nil }
 			answer.refresh(t.Context())
 			attachPrivacyAnswer(rig, answer)
-			if verdict := rig.relays.privateWithholds(privIntruder, private); (verdict.action == frameDrop) != row.withheld {
-				t.Errorf("the frame of PRIV gets the action %d (%q), want it withheld: %t", verdict.action, verdict.reason, row.withheld)
+			if verdict := rig.relays.privateWithholds(privIntruder, private); verdict.action != frameDrop {
+				t.Errorf("the frame of PRIV gets the action %d (%q), want it withheld", verdict.action, verdict.reason)
 			}
 			verdict, _ := dispatchFrameWithheld(rig.relays.scopeOf(privIntruder, quoting), []string{"INFRA"})
 			if verdict.action != framePass || bytes.Contains(verdict.data(quoting.Data), []byte("quoted-words")) != row.quoted {
 				t.Errorf("an edge listener's frame has the action %d and reads %s, want it passed with the quote kept: %t", verdict.action, verdict.data(quoting.Data), row.quoted)
 			}
 		})
+	}
+}
+
+// TestAnEdgeKeepsNoEnvelopeForAReceiverWhoSeesAll has an answer say what bus.ServeDispatchSessionAccess never tells an edge.
+// Control: read SeesAll at an edge as well.
+func TestAnEdgeKeepsNoEnvelopeForAReceiverWhoSeesAll(t *testing.T) {
+	t.Parallel()
+	rig := newEdgeAccessRig(t)
+	service := setupPublishTestClientOn(t, rig.url).Connection()
+	if _, err := service.Subscribe(bus.EdgeSessionAccessSubject("test-machine"), func(message *natsgo.Msg) {
+		_ = message.Respond([]byte(`{"allowed":true,"settled":true,"sees_all":true}`))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	requireStatus(t, rig.subscribe(t, rig.personToken(privIntruder, "INFRA"), privIntruder), http.StatusOK, "the edge session's registration")
+	awaitReceivingReports(t, rig)
+	item := namingAnother(t)
+	verdict := rig.relays.recipientWithholds(testwait.Context(t), privIntruder, bus.SessionMessage{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
+	if shown := verdict.data(marshalListenerEnvelope(t, item)); verdict.action != framePass || bytes.Contains(shown, []byte(otherFollower)) {
+		t.Errorf("the edge's frame has the action %d and reads %s, want it passed without %s", verdict.action, shown, otherFollower)
 	}
 }
 

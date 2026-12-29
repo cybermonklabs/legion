@@ -592,6 +592,7 @@ type relayRun struct {
 	consumerName      string
 	consumerCreated   time.Time
 	filter            []string
+	unfollowed        bool
 	answered          atomic.Bool
 	listed            *jetstream.ConsumerInfo
 	listedAt          uint64
@@ -1578,9 +1579,12 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		return m.storedFilterFailed(run, read, err)
 	}
 	var start bus.SessionConsumerStart
-	if run.lost != nil {
+	switch {
+	case run.unfollowed:
+		start, err = m.delivery.consumers.RestartAtFloorDroppingUnfollowed(locked, sessionID, filter)
+	case run.lost != nil:
 		start, err = m.delivery.consumers.RestartAtFloorDroppingRequests(locked, sessionID, filter)
-	} else {
+	default:
 		start, err = m.delivery.consumers.RestartAtFloor(locked, sessionID, filter)
 	}
 	if start.Created || err != nil && !consumerCallAnswered(err) {
@@ -1602,7 +1606,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		return bus.SessionConsumerStart{}, nil, relayRetry
 	}
 	if err == nil {
-		run.consumerName, run.consumerCreated, run.filter = start.Name, start.CreatedAt, filter
+		run.consumerName, run.consumerCreated, run.filter, run.unfollowed = start.Name, start.CreatedAt, filter, false
 		m.consumerCounts().started(sessionID, start)
 		m.relayStarted(run, start)
 		if observeRelayAfterRestart(ctx, sessionID, observedBoundaryOf(start, false)) && ctx.Err() != nil {
@@ -2121,13 +2125,15 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 		return relayPaused, relayCancelUnknown
 	}
 	if !matches(info.Config.FilterSubject) && !slices.ContainsFunc(info.Config.FilterSubjects, matches) {
+		run.unfollowed = true
 		return rewind(filterChanged)
 	}
 	filter, err := m.probedFilter(locked, run.sessionID)
 	if err != nil {
 		return relayPaused, relayCancelUnknown
 	}
-	if !slices.Equal(filter, run.filter) || !slices.ContainsFunc(bus.SessionConsumerFilters(bus.SessionOwnSubjects(run.sessionID), filter), matches) {
+	run.unfollowed = !slices.ContainsFunc(bus.SessionConsumerFilters(bus.SessionOwnSubjects(run.sessionID), filter), matches)
+	if run.unfollowed || !slices.Equal(filter, run.filter) {
 		return rewind(filterChanged)
 	}
 	msg := bus.SessionMessage{Subject: stored.Subject, Header: stored.Header, Data: stored.Data,
@@ -2146,7 +2152,7 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 		m.framesMu.Unlock()
 		return rewind(relayRewindRoleTakenOver)
 	}
-	if verdict.action != framePass {
+	if last := lastFrameStep(verdict, msg.Data, m.repositories == nil, run.sessionID, m.logger); last.action != framePass {
 		return rewind(relayRewindEdgeWithheld)
 	}
 	msg, found, err := m.resolveCICopy(callCtx, run.sessionID, msg)
@@ -2312,6 +2318,9 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			}
 			continue
 		}
+		if last := lastFrameStep(verdict, msg.Data, m.repositories == nil, sessionID, m.logger); last.action != framePass {
+			verdict = last
+		}
 		switch verdict.action {
 		case frameHold:
 			continue
@@ -2457,6 +2466,9 @@ func (m *sessionRelays) forgetRepositoryGap(sessionID string) {
 }
 
 func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID string, msg bus.SessionMessage, lane frameVerdict, reserve func() bool) (frameVerdict, roleFrameResult) {
+	if strings.HasPrefix(msg.Subject, bus.ListTopicPrefix) {
+		return frameDrops(withheldSessionList), roleFrameResult{}
+	}
 	formOf, underForm := formSession(msg.Subject)
 	if underForm && formOf != sessionID {
 		return frameDrops(withheldAnotherSessionForm), roleFrameResult{}
@@ -2484,7 +2496,7 @@ func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID string, msg bu
 			return recipient, roleFrameResult{}
 		}
 	}
-	return verdict.withoutListenerFields(msg.Data), roleFrameResult{}
+	return verdict, roleFrameResult{}
 }
 
 func (m *sessionRelays) edgeWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
@@ -2620,11 +2632,11 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 	if err := m.delivery.consumers.AwaitConnection(ctx); err != nil {
 		return err
 	}
-	recipient := m.recipientWithholds(ctx, run.sessionID, msg)
-	if recipient.action != framePass {
+	verdict := lastFrameStep(m.recipientWithholds(ctx, run.sessionID, msg), msg.Data, m.repositories == nil, run.sessionID, m.logger)
+	if verdict.action != framePass {
 		return errors.New("the receiving registration no longer authorizes the frame")
 	}
-	msg.Data = recipient.data(msg.Data)
+	msg.Data = verdict.data(msg.Data)
 	stored := msg
 	shown, scope := bus.RelayFrameSubjects(msg.Subject, bus.KeepOf(msg.Subject, msg.Header).Origin)
 	msg.Subject = shown

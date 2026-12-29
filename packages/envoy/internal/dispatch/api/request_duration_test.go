@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore/prioritytest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -50,6 +51,7 @@ func (w *slowWriter) Flush() {
 type durationRig struct {
 	handler  http.Handler
 	server   *server
+	store    *store.Store
 	observer *accesslog.Observer
 	registry *metrics.Registry
 	clock    *clocktest.Fake
@@ -60,7 +62,7 @@ func newDurationRig(t *testing.T) durationRig {
 	t.Helper()
 	clock := clocktest.Held()
 	registry := metrics.New()
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{clock: clock, files: filestest.NewMemory(), documentSocket: true})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{clock: clock, files: filestest.NewMemory(), documentSocket: true})
 	methods := []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}
 	observer := accesslog.NewObserver(registry, methods)
 	server := httptest.NewUnstartedServer(handler)
@@ -69,7 +71,7 @@ func newDurationRig(t *testing.T) durationRig {
 	}
 	server.Start()
 	testcleanup.Add(t, server.Close)
-	return durationRig{handler: handler, server: served, observer: observer, registry: registry, clock: clock, url: server.URL}
+	return durationRig{handler: handler, server: served, store: database, observer: observer, registry: registry, clock: clock, url: server.URL}
 }
 
 func (rig durationRig) series(t *testing.T, route, code string) (int64, float64) {
@@ -119,30 +121,36 @@ func (rig durationRig) requireTimedAtItsFirstByte(t *testing.T, route, code, tar
 	}
 }
 
+// Each of the four forms of the priorities read adds one observation to its own series of
+// accesslog.PrioritiesRequestDurationMetric, under the class of its status, and none to any other:
+// under 2xx where it answers, and under 5xx where the table it reads is gone.
 func TestThePrioritiesRoutesRecordEachForm(t *testing.T) {
 	t.Parallel()
 	rig := newDurationRig(t)
 	const metric = accesslog.PrioritiesRequestDurationMetric
-	for i, request := range prioritytest.RouteForms {
-		t.Run(request.Name, func(t *testing.T) {
-			before := string(rig.registry.Text(metric))
-			route := "/api/" + request.API + "/priorities"
-			took := rig.timed(t, route, "2xx", request.Target, "alice")
-			after := string(rig.registry.Text(metric))
-			for j, form := range prioritytest.RouteForms {
-				labels := `{api="` + form.API + `",form="` + form.Form + `",code="2xx"}`
+	requireRecorded := func(t *testing.T, request prioritytest.RouteForm, code string) {
+		t.Helper()
+		before := string(rig.registry.Text(metric))
+		took := rig.timed(t, "/api/"+request.API+"/priorities", code, request.Target, "alice")
+		after := string(rig.registry.Text(metric))
+		for _, form := range prioritytest.RouteForms {
+			for _, class := range []string{"2xx", "5xx"} {
+				labels := `{api="` + form.API + `",form="` + form.Form + `",code="` + class + `"}`
 				was, _ := accesslogtest.HistogramSeries(t, before, metric, labels)
 				is, _ := accesslogtest.HistogramSeries(t, after, metric, labels)
 				var wantCount int64
 				var wantSum float64
-				if i == j {
+				if form == request && class == code {
 					wantCount, wantSum = 1, took
 				}
 				if count, sum := is.Count-was.Count, is.Sum-was.Sum; count != wantCount || math.Abs(sum-wantSum) > 1e-9 {
 					t.Errorf("%s: added %d observations with sum %g s, want %d with sum %g s", labels, count, sum, wantCount, wantSum)
 				}
 			}
-		})
+		}
+	}
+	for _, request := range prioritytest.RouteForms {
+		t.Run(request.Name, func(t *testing.T) { requireRecorded(t, request, "2xx") })
 	}
 	t.Run("another route", func(t *testing.T) {
 		before := string(rig.registry.Text(metric))
@@ -151,6 +159,12 @@ func TestThePrioritiesRoutesRecordEachForm(t *testing.T) {
 			t.Fatalf("another route changed the priorities series:\nbefore:\n%s\nafter:\n%s", before, after)
 		}
 	})
+	if _, err := rig.store.Pool.Exec(t.Context(), `alter table priority_members rename to priority_members_gone`); err != nil {
+		t.Fatalf("take away the table that the priorities read reads: %v", err)
+	}
+	for _, request := range prioritytest.RouteForms {
+		t.Run(request.Name+" that fails", func(t *testing.T) { requireRecorded(t, request, "5xx") })
+	}
 }
 
 // One pattern answers both kinds, and the response decides: a document version's JSON is a reply,

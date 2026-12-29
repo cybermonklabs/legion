@@ -2,155 +2,170 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
-	"reflect"
-	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/frameprojects"
 )
 
-func TestRestrictedPrivacyWithoutPrivateProjectsFiltersReferences(t *testing.T) {
-	const payload = `{
-		"title":"Visible title change",
-		"references_changed":[
-			{"kind":"issue","id":"ALPHA-2","ref":"dispatch://ALPHA-2"},
-			{"kind":"ask","id":"00000000-0000-4000-8000-000000000731","artifact_id":"00000000-0000-4000-8000-000000000732"},
-			{"kind":"issue","id":"BETA-2","ref":"dispatch://BETA-2"}
-		]
-	}`
-	const restricted = `{
-		"title":"Visible title change",
-		"references_changed":[
-			{"kind":"issue","id":"ALPHA-2","ref":"dispatch://ALPHA-2"},
-			{"kind":"issue","id":"BETA-2","ref":"dispatch://BETA-2"}
-		]
-	}`
-	checkPrivatePublicRelay(t, "issue.updated", payload, restricted,
-		"00000000-0000-4000-8000-000000000731", "00000000-0000-4000-8000-000000000732")
-}
-
-func TestRestrictedPrivacyWithoutPrivateProjectsFiltersUnknownReply(t *testing.T) {
-	const payload = `{
-		"id":"00000000-0000-4000-8000-000000000741",
-		"issue_key":"ALPHA-1",
-		"author":{"kind":"user","id":"alice"},
-		"body":"Visible reply body",
-		"reply_block":{
-			"node":"comment/00000000-0000-4000-8000-000000000742#b2",
-			"block_id":"b2",
-			"text":"hidden-source-excerpt-0742",
-			"quote":"hidden-source-quote-0742",
-			"occurrence":3,
-			"removed":false
-		}
-	}`
-	const restricted = `{
-		"id":"00000000-0000-4000-8000-000000000741",
-		"issue_key":"ALPHA-1",
-		"author":{"kind":"user","id":"alice"},
-		"body":"Visible reply body",
-		"reply_block":{
-			"node":"comment/00000000-0000-4000-8000-000000000742#b2",
-			"block_id":"b2",
-			"text":"",
-			"removed":false
-		}
-	}`
-	checkPrivatePublicRelay(t, "comment.created", payload, restricted,
-		"hidden-source-excerpt-0742", "hidden-source-quote-0742")
-}
-
-func checkPrivatePublicRelay(t *testing.T, kind, payload, restricted string, hidden ...string) {
+func publicReader(t *testing.T, answer string, judge func(contracts.Envelope) bus.DispatchSessionAccessAnswer) func(contracts.Envelope) []byte {
 	t.Helper()
-	for _, row := range []struct {
-		name   string
-		answer string
-		want   string
+	rig := newPrivateRigWith(t, privateRigOptions{nakDelay: time.Millisecond})
+	listenerAccessService(t, rig, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+		if request.Item == nil {
+			return bus.DispatchSessionAccessAnswer{Allowed: true, Settled: true}, nil
+		}
+		return judge(*request.Item), nil
+	})
+	if answer != bus.PrivacyAnswerRestricted {
+		rigPrivacyAnswer(t, rig, answer)
+	}
+	if projects, readable := rig.private.current(); !readable || len(projects) != 0 {
+		t.Fatalf("private projects = %v, readable = %t; want a readable empty list", projects, readable)
+	}
+	reader := startSessionStandIn(t, rig.url, privIntruder, answerDone)
+	requireStatus(t, rig.subscribe(t, rig.personToken(privIntruder, "INFRA"), privIntruder, "notifications.dispatch.issue.INFRA.>"),
+		http.StatusOK, "the reader's registration")
+	awaitReceivingReports(t, rig)
+	return func(item contracts.Envelope) []byte {
+		t.Helper()
+		publishItem(t, rig, item.Topic, item)
+		marker, _ := rig.storeEvent(t, item.Topic)
+		frame := receiveFrames(t, reader, 1)[0]
+		if frame.item.EventID == marker.EventID {
+			return nil
+		}
+		reader.noneBefore(t, marker)
+		return frame.msg.Data
+	}
+}
+
+func dispatchItem(t *testing.T, data []byte) contracts.Envelope {
+	t.Helper()
+	var item contracts.Envelope
+	if err := json.Unmarshal(data, &item); err != nil {
+		t.Fatal(err)
+	}
+	return item
+}
+
+func infraItem(t *testing.T, kind, payload string) contracts.Envelope {
+	t.Helper()
+	return dispatchItem(t, routed(t, issueEvent("INFRA", kind, json.RawMessage(payload)), contracts.DispatchIssueSubject("INFRA", "INFRA-1", kind), ""))
+}
+
+func namingAnother(t *testing.T) contracts.Envelope {
+	t.Helper()
+	item := infraItem(t, "comment.created", `{"id":"c1","body":"Readable"}`)
+	item.DedupeKey = contracts.AgentSendDedupeKey(otherFollower, "k1")
+	item.MentionDedupeKeys = map[string]string{otherFollower: "the-key-of-a-mention"}
+	return item
+}
+
+// TestAFrameKeepsItsBytesWhileNothingIsHidden reads the answer that Dispatch stores while the row rules are on, and has
+// nothing hidden. The session gets what the listener sends under an `open` answer: all but what the event holds for the
+// servers alone. Control: let the first stage go by the stored answer.
+func TestAFrameKeepsItsBytesWhileNothingIsHidden(t *testing.T) {
+	t.Parallel()
+	acting := issueEvent("INFRA", "comment.created", json.RawMessage(
+		`{"id":"c1","body":"Readable","author":{"kind":"user","id":"alice","act":{"session":"`+otherFollower+`","session_proven":true}}}`))
+	acting.Actor = model.Actor{Kind: "user", ID: "alice", Act: &model.ActorAct{Session: otherFollower, SessionProven: true}}
+	undelivered := func(projects ...string) contracts.Envelope {
+		_, data := undeliveredFrame(t, projects...)
+		return dispatchItem(t, data)
+	}
+	state := func(sources []contracts.DispatchCheckResultSource) contracts.Envelope {
+		_, data := checkStateFrame(t, sources)
+		return dispatchItem(t, data)
+	}
+	rows := []struct {
+		name string
+		item contracts.Envelope
 	}{
-		{"restricted", bus.PrivacyAnswerRestricted, restricted},
-		{"open", bus.PrivacyAnswerOpen, payload},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			fake := clocktest.New(time.Now())
-			rig := newPrivateRigWith(t, privateRigOptions{now: fake.Now})
-			storePrivacyAnswer(t, rig.harness.client, row.answer)
-			answer := newPrivacyAnswer(rig.harness.client, logging.New("test"))
-			answer.clock = fake
-			answer.refresh(testwait.Context(t))
-			if got := answer.current(); got != row.answer {
-				t.Fatalf("stored privacy answer = %q, want %q", got, row.answer)
-			}
-			attachPrivacyAnswer(rig, answer)
-			if projects, readable := rig.private.current(); !readable || len(projects) != 0 {
-				t.Fatalf("private projects = %v, readable = %t; want a readable empty list", projects, readable)
-			}
-
-			subject := contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", kind)
-			receiver := startSessionStandIn(t, rig.url, privIntruder, answerDone)
-			token := rig.personToken(privIntruder, "ALPHA", "BETA")
-			requireStatus(t, rig.subscribe(t, token, privIntruder, subject), http.StatusOK, "the person session's registration naming every fixture project")
-			testwait.Eventually(t, "the relay to read the receiving registration naming ALPHA and BETA", func() bool {
-				entry, err := rig.deps.sessions.Get(privIntruder)
-				return err == nil && entry.BrokerToken && slices.Equal(entry.Projects, []string{"ALPHA", "BETA"})
+		{"the followers of an ask", infraItem(t, "comment.created", `{"id":"c1","ask_id":"a1","body":"Readable","ask_sessions":["`+otherFollower+`","`+privIntruder+`"]}`)},
+		{"the holders of a role", infraItem(t, "issue.role_holders_changed", `{"key":"INFRA-1","holders":[{"role":"tester","session":"`+otherFollower+`"}],"previous_holders":[]}`)},
+		{"the agent that acted for a person", dispatchItem(t, routed(t, acting, contracts.DispatchIssueSubject("INFRA", "INFRA-1", "comment.created"), ""))},
+		{"a notice of an event of a project that the token does not name", undelivered("PUB")},
+		{"a notice that names no projects", undelivered()},
+		{"a check's state that a result of a project decides which the token does not name", state([]contracts.DispatchCheckResultSource{{Project: "INFRA", Role: "tester"}, {Project: "PUB", Role: "reviewer"}})},
+		{"a check's state that does not say where its results were recorded", state(nil)},
+		{"another session in the envelope alone", namingAnother(t)},
+	}
+	for _, answer := range []string{bus.PrivacyAnswerOpen, bus.PrivacyAnswerRestricted} {
+		t.Run(answer, func(t *testing.T) {
+			t.Parallel()
+			var judged atomic.Int32
+			frameOf := publicReader(t, answer, func(contracts.Envelope) bus.DispatchSessionAccessAnswer {
+				judged.Add(1)
+				return bus.DispatchSessionAccessAnswer{Allowed: true, SeesAll: true}
 			})
-
-			original := routed(t, issueEvent("ALPHA", kind, json.RawMessage(payload)), subject, "")
-			published, err := rig.harness.client.JS().Publish(subject, original)
-			if err != nil {
-				t.Fatalf("store the Dispatch frame: %v", err)
-			}
-			marker, markerSeq := rig.storeEvent(t, subject)
-			frame := receiveFrames(t, receiver, 1)[0]
-			if frame.seq != published.Sequence || frame.item.EventID != "dispatch-41" {
-				t.Fatalf("received sequence %d event %q, want the Dispatch frame at sequence %d", frame.seq, frame.item.EventID, published.Sequence)
-			}
-			receiver.noneBefore(t, marker)
-			testwait.Until(t, "the durable consumer to settle both the Dispatch frame and its following marker", func() (*natsgo.ConsumerInfo, bool) {
-				info := consumerInfo(t, rig, privIntruder)
-				return info, info.AckFloor.Stream >= markerSeq && info.NumAckPending == 0
-			})
-
-			var event struct {
-				Project string          `json:"project"`
-				Type    string          `json:"type"`
-				Payload json.RawMessage `json:"payload"`
-			}
-			if err := json.Unmarshal([]byte(frame.item.Payload), &event); err != nil {
-				t.Fatalf("decode the delivered Dispatch event: %v", err)
-			}
-			if frame.item.Source != "dispatch" || frame.item.Topic != subject || event.Project != "ALPHA" || event.Type != kind {
-				t.Fatalf("delivered source %q topic %q project %q type %q, want dispatch, %q, ALPHA, %q", frame.item.Source, frame.item.Topic, event.Project, event.Type, subject, kind)
-			}
-			var got, want any
-			if err := json.Unmarshal(event.Payload, &got); err != nil {
-				t.Fatalf("decode the delivered payload: %v", err)
-			}
-			if err := json.Unmarshal([]byte(row.want), &want); err != nil {
-				t.Fatalf("decode the expected payload: %v", err)
-			}
-			if !reflect.DeepEqual(got, want) {
-				t.Errorf("delivered payload = %s, want %s", event.Payload, row.want)
-			}
-			if row.answer == bus.PrivacyAnswerOpen {
-				if !bytes.Equal(frame.msg.Data, original) {
-					t.Errorf("open privacy changed the frame bytes:\ngot  %s\nwant %s", frame.msg.Data, original)
+			for _, row := range rows {
+				want, err := frameprojects.WithoutListenerFields(marshalListenerEnvelope(t, row.item))
+				if err != nil {
+					t.Fatal(err)
 				}
-			} else {
-				for _, value := range hidden {
-					if bytes.Contains(frame.msg.Data, []byte(value)) {
-						t.Errorf("restricted privacy delivered hidden bytes %q in %s", value, frame.msg.Data)
-					}
+				if got := frameOf(row.item); !bytes.Equal(got, want) {
+					t.Errorf("%s: the session gets %s, want %s", row.name, got, want)
 				}
+			}
+			if asked := judged.Load() > 0; asked != (answer == bus.PrivacyAnswerRestricted) {
+				t.Errorf("the listener asked Dispatch: %t", asked)
 			}
 		})
+	}
+}
+
+// TestALimitedPersonsFrameIsWhatDispatchAnswers has no private project and a limited person behind the session. The listener
+// asks about the event as it is stored, since Dispatch alone knows what that person may read. Controls: let the first stage
+// go by the stored answer; keep the envelope without Dispatch's word that its receiver sees all.
+func TestALimitedPersonsFrameIsWhatDispatchAnswers(t *testing.T) {
+	t.Parallel()
+	const quote = `"node":"comment/00000000-0000-4000-8000-000000000742#b2","block_id":"b2"`
+	unchanged := namingAnother(t)
+	shownUnchanged := unchanged
+	shownUnchanged.DedupeKey, shownUnchanged.MentionDedupeKeys = contracts.ReceiverDedupeKey(unchanged.DedupeKey, privIntruder), nil
+	if bytes.Contains(marshalListenerEnvelope(t, shownUnchanged), []byte(otherFollower)) {
+		t.Fatalf("the frame wanted of the unchanged event names %s", otherFollower)
+	}
+	rows := []struct {
+		name         string
+		stored, want contracts.Envelope
+	}{
+		{"an issue that the person may not read",
+			infraItem(t, "issue.updated", `{"key":"INFRA-1","title":"Open","blocked_by":["PUB-2","INFRA-3"]}`),
+			infraItem(t, "issue.updated", `{"key":"INFRA-1","title":"Open","blocked_by":["INFRA-3"]}`)},
+		{"an entry that names no project",
+			infraItem(t, "comment.created", `{"id":"c1","body":"Readable","references_changed":[{"kind":"issue","id":"INFRA-2"},{"kind":"ask","id":"00000000-0000-4000-8000-000000000731"}]}`),
+			infraItem(t, "comment.created", `{"id":"c1","body":"Readable","references_changed":[{"kind":"issue","id":"INFRA-2"}]}`)},
+		{"a reply whose source is unknown",
+			infraItem(t, "comment.created", `{"id":"c1","body":"Readable","reply_block":{`+quote+`,"text":"quoted words","removed":false}}`),
+			infraItem(t, "comment.created", `{"id":"c1","body":"Readable","reply_block":{`+quote+`,"text":"","removed":false}}`)},
+		{"another session in the envelope of an event that Dispatch leaves as it is", unchanged, shownUnchanged},
+	}
+	answers := map[string]string{}
+	for _, row := range rows {
+		answers[row.stored.Payload] = ""
+		if row.want.Payload != row.stored.Payload {
+			answers[row.stored.Payload] = row.want.Payload
+		}
+	}
+	frameOf := publicReader(t, bus.PrivacyAnswerRestricted, func(item contracts.Envelope) bus.DispatchSessionAccessAnswer {
+		payload, stored := answers[item.Payload]
+		if !stored {
+			t.Errorf("the listener asks about %s, want the event as it is stored", item.Payload)
+		}
+		return bus.DispatchSessionAccessAnswer{Allowed: true, Payload: payload}
+	})
+	for _, row := range rows {
+		if got, want := frameOf(row.stored), marshalListenerEnvelope(t, row.want); !bytes.Equal(got, want) {
+			t.Errorf("%s: the session gets %s, want %s", row.name, got, want)
+		}
 	}
 }

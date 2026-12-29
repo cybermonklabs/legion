@@ -133,10 +133,17 @@ func TestEveryListenerModeReadsThePrivacyAnswerButOnlyDispatchWritesIt(t *testin
 	old, err := bus.ConnectPrivateProjects([]string{server.URL()}, bus.WithEnvironment(testnats.SeedOnly(dispatchSeed)))
 	require.NoError(t, err)
 	t.Cleanup(old.Close)
-	_, err = old.Sync(ctx, func(context.Context) ([]string, error) { return []string{"PRIV"}, nil })
+	newestSwitch := func(revision int64, state string) bus.ReadPrivacy {
+		return func(context.Context, map[string]int64) (map[string]bus.ProjectPrivacy, error) {
+			return map[string]bus.ProjectPrivacy{"PRIV": {Explained: true, Newest: revision, NewestState: state}}, nil
+		}
+	}
+	synced, err := old.Sync(ctx, newestSwitch(1, "committed"))
 	require.NoError(t, err)
-	_, err = old.Sync(ctx, func(context.Context) ([]string, error) { return nil, nil })
+	require.Equal(t, []string{"PRIV"}, synced.Put)
+	synced, err = old.Sync(ctx, newestSwitch(2, "cancelled"))
 	require.NoError(t, err)
+	require.Equal(t, []string{"PRIV"}, synced.Deleted)
 	entry, err := bus.ReadPrivacyAnswer(ctx, writer)
 	require.NoError(t, err)
 	require.Equal(t, bus.LeaderPut, entry.Kind)

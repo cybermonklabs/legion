@@ -54,31 +54,45 @@ func KeepDispatchCheckResults(payload map[string]json.RawMessage, keep func(inde
 	return true, nil
 }
 
-// HideDispatchCheckResults keeps the results of a check.state_changed payload that a project which sees accepts recorded. A payload
-// that does not say where they were recorded is of a time when nothing could be hidden, or of an earlier release: it keeps all of them
-// if keepsUnsourced, and otherwise those that sees accepts for the project "".
+// HideDispatchCheckResults keeps the results of a check.state_changed payload that a project which sees accepts recorded, and where
+// they were recorded, for the next listener that judges the event. A payload that does not say where they were recorded is of a time
+// when nothing could be hidden, or of an earlier release: it keeps all of them if keepsUnsourced, and otherwise those that sees
+// accepts for the project "".
 func HideDispatchCheckResults(payload map[string]json.RawMessage, sees func(project string) bool, keepsUnsourced bool) (bool, error) {
+	raw, named := payload[CheckResultSourcesField]
+	if !named && keepsUnsourced {
+		return false, nil
+	}
 	var sources []DispatchCheckResultSource
-	if raw, named := payload[CheckResultSourcesField]; named {
+	if named {
 		if err := json.Unmarshal(raw, &sources); err != nil {
 			return false, err
 		}
-	} else {
-		results, err := textsOf(payload["results"])
-		if err != nil {
-			return false, err
-		}
-		if len(results) == 0 || keepsUnsourced {
-			return false, nil
-		}
 	}
-	return KeepDispatchCheckResults(payload, func(index int, _ string) (string, bool) {
+	kept, hidden := []DispatchCheckResultSource{}, false
+	if _, err := KeepDispatchCheckResults(payload, func(index int, _ string) (string, bool) {
 		var source DispatchCheckResultSource
 		if index < len(sources) {
 			source = sources[index]
 		}
-		return source.Role, sees(source.Project)
-	})
+		shown := sees(source.Project)
+		if shown {
+			kept = append(kept, source)
+		} else {
+			hidden = true
+		}
+		return source.Role, shown
+	}); err != nil || !named {
+		return hidden, err
+	}
+	payload[CheckResultSourcesField] = raw
+	if hidden {
+		var err error
+		if payload[CheckResultSourcesField], err = json.Marshal(kept); err != nil {
+			return false, err
+		}
+	}
+	return hidden, nil
 }
 
 func textsOf(raw json.RawMessage) ([]string, error) {

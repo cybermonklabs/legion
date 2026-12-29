@@ -70,7 +70,7 @@ func relayHeaderVariant(header nats.Header, names ...string) (string, string, bo
 }
 
 func (socket *relaySocket) judge(subject, origin string, data []byte) frameVerdict {
-	return edgeFrameVerdict(socket.repositories, socket.admitted.Projects, socket.scopeOf(subject, origin, data)).withoutListenerFields(data)
+	return edgeFrameVerdict(socket.repositories, socket.admitted.Projects, socket.scopeOf(subject, origin, data))
 }
 
 func (socket *relaySocket) noticeVerdict(msg *nats.Msg, stored string) (frameVerdict, error) {

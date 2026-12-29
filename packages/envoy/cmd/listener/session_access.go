@@ -204,7 +204,7 @@ type recipientVerdict struct {
 	outcome                 recipientOutcome
 	judged                  bool
 	payload, payloadSummary string
-	omitInReplyTo           bool
+	omitInReplyTo, seesAll  bool
 }
 
 func (cfg listenerDeliveryHandlerConfig) judgeRecipient(ctx context.Context, sessionID string, item contracts.Envelope) (recipientVerdict, error) {
@@ -243,6 +243,7 @@ func (cfg listenerDeliveryHandlerConfig) judgeRecipient(ctx context.Context, ses
 	}
 	allowed.judged = true
 	allowed.payload, allowed.payloadSummary, allowed.omitInReplyTo = verdict.Payload, verdict.PayloadSummary, verdict.OmitInReplyTo
+	allowed.seesAll = verdict.SeesAll && cfg.edge == nil
 	if verdict.OmitInReplyTo && verdict.Payload == "" {
 		if allowed.payload, err = contracts.WithoutReplyParent(item.Payload); err != nil {
 			return recipientVerdict{}, err
@@ -340,7 +341,7 @@ func (m *sessionRelays) recipientWithholds(ctx context.Context, sessionID string
 		return framePasses()
 	}
 	projected := json.RawMessage(data)
-	return frameVerdict{action: framePass, projected: &projected}.withoutListenerFields(msg.Data)
+	return frameVerdict{action: framePass, projected: &projected}
 }
 
 func ownPerSessionForm(subject, sessionID string) bool {
@@ -410,7 +411,9 @@ func (recipient recipientVerdict) envelopeFor(item contracts.Envelope, receiver 
 	}
 	item.Payload = cmp.Or(recipient.payload, item.Payload)
 	item.PayloadSummary = cmp.Or(recipient.payloadSummary, item.PayloadSummary)
-	item.DedupeKey, item.MentionDedupeKeys = contracts.ReceiverDedupeKey(item.DedupeKey, receiver), nil
+	if !recipient.seesAll {
+		item.DedupeKey, item.MentionDedupeKeys = contracts.ReceiverDedupeKey(item.DedupeKey, receiver), nil
+	}
 	return item
 }
 

@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 )
 
@@ -61,6 +60,9 @@ func deliveryFrames() []deliveryFrame {
 		{kind: "comment.created", summary: "Readable",
 			published: `{"id":"c1","body":"Readable","suppressed_route":"role:reviewer","suppressed_route_session_id":"HOLDER"}`,
 			hidden:    `{"id":"c1","body":"Readable","suppressed_route":"role:reviewer"}`},
+		{kind: "comment.edited", summary: "Readable",
+			published: `{"id":"c1","body":"Readable","suppressed_route":"session:HOLDER","suppressed_route_session_id":"HOLDER"}`,
+			hidden:    `{"id":"c1","body":"Readable"}`},
 		{kind: "subscription.remove_requested",
 			published: `{"session_id":"HOLDER","by":` + person + `,"topics":[],"pending":true}`, hidden: `{"by":` + person + `,"topics":[],"pending":true}`},
 		{kind: "subscription.removed", summary: "HOLDER",
@@ -108,13 +110,8 @@ func TestAFrameNamesARecipientOnlyToThatSession(t *testing.T) {
 	if err := rig.deps.sessions.Put(payloadSession, session.SessionEntry{MachineID: "test-machine", Projects: []string{"ALPHA"}, BrokerToken: true}); err != nil {
 		t.Fatal(err)
 	}
-	inside := func(privacy string, private ...string) func(string, []byte) frameVerdict {
-		listing := newPrivateProjects(nil, nil)
-		listing.view.Store(&privateProjectsView{projects: private, readAt: listing.now(), known: true})
-		listing.privacy = newPrivacyAnswer(nil, logging.New("test"))
-		started, wall := listing.privacy.times()
-		listing.privacy.view.Store(&privacySnapshot{value: privacy, started: started, wall: wall})
-		relays := &sessionRelays{sessions: rig.deps.sessions, private: listing}
+	inside := func(private ...string) func(string, []byte) frameVerdict {
+		relays := &sessionRelays{sessions: rig.deps.sessions, private: listedCopy(private...)}
 		return func(subject string, data []byte) frameVerdict {
 			return relays.privateWithholds(payloadSession, bus.SessionMessage{Subject: subject, Data: data})
 		}
@@ -124,9 +121,8 @@ func TestAFrameNamesARecipientOnlyToThatSession(t *testing.T) {
 		hides   bool
 		verdict func(string, []byte) frameVerdict
 	}{
-		{"nothing private", false, inside(bus.PrivacyAnswerOpen)},
-		{"a private project", true, inside(bus.PrivacyAnswerRestricted, "PRIV")},
-		{"a limited member alone", true, inside(bus.PrivacyAnswerRestricted)},
+		{"nothing private", false, inside()},
+		{"a private project", true, inside("PRIV")},
 		{"an edge", true, func(subject string, data []byte) frameVerdict {
 			return edgeFrameVerdict(nil, []string{"ALPHA"}, storedScope(payloadSession, subject, data))
 		}},

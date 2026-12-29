@@ -153,6 +153,9 @@ func TestAnEdgeIsKnownByTheSubjectItAsksOnAndGetsAVerdictAlone(t *testing.T) {
 	atEdge := make(chan bool, 1)
 	stop, err := bus.ServeDispatchSessionAccess(t.Context(), client, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
 		atEdge <- request.AtEdge
+		if request.Session == "sees everything" {
+			return bus.DispatchSessionAccessAnswer{Allowed: true, SeesAll: true}, nil
+		}
 		return bus.DispatchSessionAccessAnswer{
 			Allowed: true, Payload: `{"title":"private session title","ask_sessions":["private-follower"]}`,
 			PayloadSummary: "private summary", OmitInReplyTo: true,
@@ -164,16 +167,24 @@ func TestAnEdgeIsKnownByTheSubjectItAsksOnAndGetsAVerdictAlone(t *testing.T) {
 	t.Cleanup(stop)
 	conn := client.Connection()
 	for _, row := range []struct {
-		name, subject, reply, claim, want string
-		edge                              bool
+		name, session, subject, reply, claim, want string
+		edge                                       bool
 	}{
 		{
-			name: "the cluster", subject: "dispatch.session-access.v1", reply: "_INBOX_envoy._session_access.answer", claim: "true",
+			name: "the cluster", session: "asking", subject: "dispatch.session-access.v1", reply: "_INBOX_envoy._session_access.answer", claim: "true",
 			want: `{"allowed":true,"settled":false,"payload":"{\"title\":\"private session title\",\"ask_sessions\":[\"private-follower\"]}","payload_summary":"private summary","omit_in_reply_to":true}`,
 		},
 		{
-			name: "an edge", subject: "dispatch.session-access.edge.edge-a.v1", reply: "_INBOX_envoy._session_access_edge.edge-a.answer", claim: "false",
+			name: "an edge", session: "asking", subject: "dispatch.session-access.edge.edge-a.v1", reply: "_INBOX_envoy._session_access_edge.edge-a.answer", claim: "false",
 			want: `{"allowed":false,"settled":false,"part_hidden":true}`, edge: true,
+		},
+		{
+			name: "the cluster, for who sees everything", session: "sees everything", subject: "dispatch.session-access.v1", reply: "_INBOX_envoy._session_access.answer", claim: "true",
+			want: `{"allowed":true,"settled":false,"sees_all":true}`,
+		},
+		{
+			name: "an edge, for who sees everything", session: "sees everything", subject: "dispatch.session-access.edge.edge-a.v1", reply: "_INBOX_envoy._session_access_edge.edge-a.answer", claim: "false",
+			want: `{"allowed":true,"settled":false}`, edge: true,
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -182,7 +193,7 @@ func TestAnEdgeIsKnownByTheSubjectItAsksOnAndGetsAVerdictAlone(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = sub.Unsubscribe() }()
-			claim := `{"session":"asking","AtEdge":` + row.claim + `,"at_edge":` + row.claim + `,"atEdge":` + row.claim + `,"item":{"source":"dispatch"}}`
+			claim := `{"session":"` + row.session + `","AtEdge":` + row.claim + `,"at_edge":` + row.claim + `,"atEdge":` + row.claim + `,"item":{"source":"dispatch"}}`
 			if err := conn.PublishRequest(row.subject, row.reply, []byte(claim)); err != nil {
 				t.Fatal(err)
 			}

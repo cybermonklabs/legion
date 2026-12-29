@@ -6,6 +6,8 @@
 //
 // The hub grant is built from this table; keep the stream declarations independent of bus and
 // natsgrant.
+//
+// It also holds the form of the entries that keep the hub's servers from restarting (StopsRestarts).
 package topology
 
 import (

@@ -421,6 +421,66 @@ func TestHandOffToLegionKeysOnTheLastStatedAnsweringFlag(t *testing.T) {
 	}
 }
 
+// TestAHandOffHoldsWhatDispatchAnswersForItsAgent: the daemon answers from the agent's conversation, so what it gets is held
+// to what that agent may read. Controls: hand over the envelope as it is without Dispatch's word that the agent sees all,
+// or take its other sessions out in spite of that word.
+func TestAHandOffHoldsWhatDispatchAnswersForItsAgent(t *testing.T) {
+	t.Parallel()
+	const another = "ses-another"
+	const stored = `{"type":"comment.created","payload":{"body":"as it is stored"}}`
+	const projected = `{"type":"comment.created","payload":{"body":"as the agent may read it"}}`
+	rig := newHandoffRig(t, 0)
+	rig.register(t, handoffAgent, "INFRA-204", "implementer", "2026-10-26T03:00:00Z")
+	rig.beat(t, true, time.Now())
+	answers := map[string]bus.DispatchSessionAccessAnswer{
+		"sees-all":  {Allowed: true, SeesAll: true},
+		"unchanged": {Allowed: true},
+		"projected": {Allowed: true, Payload: projected},
+		"refused":   {},
+	}
+	credential := listenerwire.SessionCredential{Projects: []string{"INFRA"}, Broker: true, HeldTo: "INFRA"}
+	stop, err := bus.ServeDispatchSessionAccess(t.Context(), rig.client, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+		if request.Session != handoffAgent || request.Credential == nil || !request.Credential.Equal(credential) {
+			t.Errorf("the listener asks for %s with %+v, want %s with %+v", request.Session, request.Credential, handoffAgent, credential)
+		}
+		return answers[request.Item.EventID], nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stop)
+	if err := rig.client.Connection().Flush(); err != nil {
+		t.Fatal(err)
+	}
+	rig.handoff.sessionAccess = bus.NewDispatchSessionAccess(rig.client)
+	rig.handoff.privacy = listenerPrivacyAnswer(t, rig.client, bus.PrivacyAnswerRestricted)
+	pollPrivacyAnswer(t, rig.handoff.privacy)
+	for key, answer := range answers {
+		item := envelopeFor(contracts.LegacyAgentSubject(handoffAgent), key, "dispatch")
+		item.Payload, item.DedupeKey = stored, contracts.AgentSendDedupeKey(another, key)
+		item.MentionDedupeKeys = map[string]string{another: "the-key-of-a-mention"}
+		refused := false
+		handed, err := rig.handoff.handOffToLegion(testwait.Context(t), legionHandoffTarget{envelope: item, session: handoffAgent, refused: &refused})
+		if err != nil || (handed != nil) != answer.Allowed || refused == answer.Allowed {
+			t.Errorf("%s: handed over %+v, refused %t, %v; want it handed over: %t", key, handed, refused, err, answer.Allowed)
+			continue
+		}
+		if handed == nil {
+			continue
+		}
+		want := item
+		if answer.Payload != "" {
+			want.Payload = answer.Payload
+		}
+		if !answer.SeesAll {
+			want.DedupeKey, want.MentionDedupeKeys = contracts.ReceiverDedupeKey(item.DedupeKey, handoffAgent), nil
+		}
+		if got, want := payloadJSON(t, handed.Envelope), payloadJSON(t, want); got != want {
+			t.Errorf("%s: the daemon gets %s, want %s", key, got, want)
+		}
+	}
+}
+
 func TestHandOffToLegionLeavesTheseAsTheyWere(t *testing.T) {
 	t.Parallel()
 	rig := newHandoffRig(t, time.Nanosecond)

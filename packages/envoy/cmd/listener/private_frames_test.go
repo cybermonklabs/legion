@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/frameprojects"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -83,14 +84,12 @@ func TestAStoredWildcardHandsNoFrameOfAProjectMadePrivate(t *testing.T) {
 	}
 }
 
-// undeliveredFrame is a notice on INFRA-1 that says its event has projects, or does not say it.
 func undeliveredFrame(t *testing.T, projects ...string) (string, []byte) {
 	t.Helper()
 	subject := contracts.DispatchIssueSubject("INFRA", "INFRA-1", model.RoleUndeliveredEventType)
 	return subject, routed(t, issueEvent("INFRA", model.RoleUndeliveredEventType, model.RoleUndeliveredEventPayload{EventID: 7, EventProjects: projects}), subject, "")
 }
 
-// checkStateFrame is a yes on INFRA-1 that two results decide, r-seen as the tester and r-other as the reviewer.
 func checkStateFrame(t *testing.T, sources []contracts.DispatchCheckResultSource) (string, []byte) {
 	t.Helper()
 	subject, state := contracts.DispatchIssueSubject("INFRA", "INFRA-1", model.CheckStateChangedEventType), model.PassStandsYes
@@ -99,7 +98,6 @@ func checkStateFrame(t *testing.T, sources []contracts.DispatchCheckResultSource
 	}), subject, "")
 }
 
-// shownCheckState is the roles and the results that verdict leaves in a checkStateFrame, whose state always stays.
 func shownCheckState(t *testing.T, verdict frameVerdict, data []byte) string {
 	t.Helper()
 	if verdict.action != framePass {
@@ -125,12 +123,11 @@ const (
 	noResult    = "[] []"
 )
 
-// TestAnEventWithoutItsProjectsIsHiddenWhereTheListenerCannotAsk has every project public. While Dispatch's stored answer says that
-// nothing is hidden, both events reach a session as they are stored, byte for byte. Once it says that something is, as for a limited
-// person, an event of the time before still does not say its projects. A listener that cannot ask Dispatch does not know who is
-// limited, so every session that a token holds to projects gets no such notice, a full member's too, and such a state without its
-// results. A session that no token narrows gets both whole.
-func TestAnEventWithoutItsProjectsIsHiddenWhereTheListenerCannotAsk(t *testing.T) {
+func atItsSession(verdict frameVerdict, data []byte) frameVerdict {
+	return lastFrameStep(verdict, data, true, payloadSession, logging.New("test"))
+}
+
+func TestAnEventWithoutItsProjectsIsHiddenWhileAProjectIsPrivate(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
 	relays := &sessionRelays{sessions: rig.deps.sessions, private: rig.private}
@@ -142,11 +139,15 @@ func TestAnEventWithoutItsProjectsIsHiddenWhereTheListenerCannotAsk(t *testing.T
 			t.Fatal(err)
 		}
 	}
-	rig.read(t)
-	for _, step := range []struct{ answer, hidesFrom string }{
-		{bus.PrivacyAnswerOpen, ""}, {bus.PrivacyAnswerRestricted, "ses_infra"}, {bus.PrivacyAnswerOpen, ""},
+	for _, step := range []struct {
+		name, hidesFrom string
+		change          func()
+	}{
+		{"nothing is private", "", func() { rig.read(t) }},
+		{"PRIV is private", "ses_infra", func() { rig.makePrivate(t, "PRIV") }},
+		{"PRIV is public again", "", func() { rig.makePublic(t, "PRIV") }},
 	} {
-		rig.private.privacy = listenerPrivacyAnswer(t, rig.harness.client, step.answer)
+		step.change()
 		for _, id := range []string{"ses_infra", "ses_service"} {
 			subject, notice := undeliveredFrame(t)
 			stateSubject, state := checkStateFrame(t, nil)
@@ -154,7 +155,7 @@ func TestAnEventWithoutItsProjectsIsHiddenWhereTheListenerCannotAsk(t *testing.T
 			stands, _ := relays.judgeFrame(t.Context(), id, bus.SessionMessage{Subject: stateSubject, Data: state}, framePasses(), nil)
 			if id == step.hidesFrom {
 				if shown := shownCheckState(t, stands, state); told.action != frameDrop || shown != noResult {
-					t.Errorf("the answer %q: %s gets the notice with action %d and the state with %s, want no notice and no result", step.answer, id, told.action, shown)
+					t.Errorf("%s: %s gets the notice with action %d and the state with %s, want no notice and no result", step.name, id, told.action, shown)
 				}
 				continue
 			}
@@ -163,8 +164,8 @@ func TestAnEventWithoutItsProjectsIsHiddenWhereTheListenerCannotAsk(t *testing.T
 				stored  []byte
 			}{"notice": {told, notice}, "state": {stands, state}} {
 				if got.verdict.action != framePass || !bytes.Equal(got.verdict.data(got.stored), got.stored) {
-					t.Errorf("the answer %q: %s gets the %s with action %d as %s, want it as stored: %s",
-						step.answer, id, what, got.verdict.action, got.verdict.data(got.stored), got.stored)
+					t.Errorf("%s: %s gets the %s with action %d as %s, want it as stored: %s",
+						step.name, id, what, got.verdict.action, got.verdict.data(got.stored), got.stored)
 				}
 			}
 		}
@@ -178,8 +179,7 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 	blind := newPrivateProjects(nil, nil)
 	public := newPrivateProjects(nil, nil)
 	public.view.Store(&privateProjectsView{readAt: public.now(), known: true})
-	limited := newPrivateProjects(nil, nil)
-	limited.view.Store(&privateProjectsView{readAt: limited.now(), known: true})
+	restricted := listedCopy()
 	rig := newPrivateRig(t)
 	for id, entry := range map[string]session.SessionEntry{
 		"ses_infra":   {MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true},
@@ -191,7 +191,7 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	limited.privacy = listenerPrivacyAnswer(t, rig.harness.client, bus.PrivacyAnswerRestricted)
+	restricted.privacy = listenerPrivacyAnswer(t, rig.harness.client, bus.PrivacyAnswerRestricted)
 	relays := func(copied *privateProjects) *sessionRelays {
 		return &sessionRelays{sessions: rig.deps.sessions, private: copied}
 	}
@@ -223,16 +223,15 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 		{"a broker session, a notice of an event of PRIV", known, "ses_infra", undeliveredSubject, undelivered("INFRA", "PRIV"), frameDrop},
 		{"a broker session, a notice of an event of its own project", known, "ses_infra", undeliveredSubject, undelivered("INFRA"), framePass},
 		{"a broker session, a notice of an event of a public project that its token does not name", known, "ses_infra", undeliveredSubject, undelivered("INFRA", "PUB"), frameDrop},
-		{"a person is limited, the same", limited, "ses_infra", undeliveredSubject, undelivered("INFRA", "PUB"), frameDrop},
-		{"a person is limited and the listener has not read so yet, the same", public, "ses_infra", undeliveredSubject, undelivered("INFRA", "PUB"), frameDrop},
-		{"a person is limited, a notice of an event of the session's own project", limited, "ses_infra", undeliveredSubject, undelivered("INFRA"), framePass},
+		{"nothing private, the same", public, "ses_infra", undeliveredSubject, undelivered("INFRA", "PUB"), framePass},
+		{"nothing private under a restricted answer, the same", restricted, "ses_infra", undeliveredSubject, undelivered("INFRA", "PUB"), framePass},
 		{"a broker session of another project, a notice of an event of the notice's own", known, "ses_pub", undeliveredSubject, undelivered("INFRA"), framePass},
 		{"a broker session, a notice of an event under another condition", known, "ses_infra", undeliveredSubject, undelivered("", "INFRA"), frameDrop},
 		{"a broker session, a notice that names no projects", known, "ses_infra", undeliveredSubject, undelivered(), frameDrop},
 		{"a broker session, a notice that names no projects, no list", blind, "ses_infra", undeliveredSubject, undelivered(), frameGiveBack},
-		{"a person is limited, no entry, a notice that names no projects", limited, "ses_unadmitted", undeliveredSubject, undelivered(), frameGiveBack},
-		{"nothing hidden, no entry, a notice that names no projects", public, "ses_unadmitted", undeliveredSubject, undelivered(), framePass},
-		{"a person is limited, a notice that names no projects", limited, "ses_infra", undeliveredSubject, undelivered(), frameDrop},
+		{"a project is private, no entry, a notice that names no projects", known, "ses_unadmitted", undeliveredSubject, undelivered(), frameGiveBack},
+		{"nothing private, no entry, a notice that names no projects", public, "ses_unadmitted", undeliveredSubject, undelivered(), framePass},
+		{"nothing private under a restricted answer, a notice that names no projects", restricted, "ses_infra", undeliveredSubject, undelivered(), framePass},
 		{"a service session, a notice of an event of PRIV", known, "ses_service", undeliveredSubject, undelivered("INFRA", "PRIV"), framePass},
 		{"a service session, PRIV private", known, "ses_service", privEvent, nil, framePass},
 		{"no entry, PRIV private", known, "ses_unadmitted", privEvent, nil, frameGiveBack},
@@ -243,6 +242,7 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 		{"no copy at all", nil, "ses_infra", privEvent, nil, framePass},
 	} {
 		got, _ := relays(row.copied).judgeFrame(t.Context(), row.session, bus.SessionMessage{Subject: row.subject, Data: row.data}, framePasses(), nil)
+		got = atItsSession(got, row.data)
 		if got.action != row.want {
 			t.Errorf("%s: action %d (%q), want %d", row.name, got.action, got.reason, row.want)
 		}
@@ -254,7 +254,7 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 	private := func(copied *privateProjects, session string) func(string, []byte) frameVerdict {
 		return func(subject string, data []byte) frameVerdict {
 			verdict, _ := relays(copied).judgeFrame(t.Context(), session, bus.SessionMessage{Subject: subject, Data: data}, framePasses(), nil)
-			return verdict
+			return atItsSession(verdict, data)
 		}
 	}
 	edge := func(subject string, data []byte) frameVerdict {
@@ -262,7 +262,7 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return verdict
+		return atItsSession(verdict, data)
 	}
 	if notice := undelivered("INFRA"); edge(undeliveredSubject, notice).action != framePass ||
 		bytes.Contains(edge(undeliveredSubject, notice).data(notice), []byte(contracts.UndeliveredProjectsField)) {
@@ -280,10 +280,11 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 	}{
 		{"a broker session, a state that a result of PRIV decides", private(known, "ses_infra"), of("PRIV"), seenResult},
 		{"a broker session, a state that a result of a public project decides which its token does not name", private(known, "ses_infra"), of("PUB"), seenResult},
-		{"a person is limited, the same", private(limited, "ses_infra"), of("PUB"), seenResult},
-		{"a person is limited and the listener has not read so yet, the same", private(public, "ses_infra"), of("PUB"), seenResult},
-		{"a person is limited, a state that the session's own project decides", private(limited, "ses_infra"), of("INFRA"), bothResults},
-		{"a person is limited, a state that the session's project decides with the check's own", private(limited, "ses_pub"), of("PUB"), bothResults},
+		{"nothing private, the same", private(public, "ses_infra"), of("PUB"), bothResults},
+		{"nothing private under a restricted answer, the same", private(restricted, "ses_infra"), of("PUB"), bothResults},
+		{"nothing private under a restricted answer, a state that does not say where its results were recorded", private(restricted, "ses_infra"), nil, bothResults},
+		{"a broker session, a state that its own project decides", private(known, "ses_infra"), of("INFRA"), bothResults},
+		{"a broker session, a state that its project decides with the check's own", private(known, "ses_pub"), of("PUB"), bothResults},
 		{"a broker session, no list, a state that does not say where its results were recorded", private(blind, "ses_infra"), nil, fmt.Sprintf("action %d (%q)", frameGiveBack, "")},
 		{"a broker session, a state that does not say where its results were recorded", private(known, "ses_infra"), nil, noResult},
 		{"a service session", private(known, "ses_service"), nil, bothResults},
@@ -436,6 +437,55 @@ func TestASuccessorReceivesAPrivateNoticeOnlyWhenItsTokenNamesTheOriginProject(t
 			received := rig.watch(t, taker, gateClaimant, gateRole, want...)
 			if got := received[item.EventID]; (got > 0) != (project == "PRIV") {
 				t.Errorf("the %s successor received the private notice %d times, want delivery only for PRIV", project, got)
+			}
+		})
+	}
+}
+
+func TestThePrivateRulePassesADirectPostToItsOwnSession(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	if err := rig.deps.sessions.Put(payloadSession, session.SessionEntry{MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true}); err != nil {
+		t.Fatal(err)
+	}
+	m := &sessionRelays{sessions: rig.deps.sessions, private: listedCopy("PRIV")}
+	const other = "ses_w"
+	own, ownScoped := contracts.LegacyAgentSubject(payloadSession), contracts.AgentSubject("INFRA", payloadSession)
+	target := "session:" + payloadSession
+	unread := frameDrops(withheldDispatchProjectUnread)
+	mention := func(issue string) []byte {
+		return sent(t, apiEvent(issue, "comment.created", comment(issue, "@ses_v please look")),
+			map[string]any{"attempt": 1, "mode": "steer", "comment_id": commentID, "target": target},
+			model.CommentMentionIdempotencyKey(commentID, target, "steer"), "")
+	}
+	type verdictCase struct {
+		name    string
+		subject string
+		data    []byte
+		want    frameVerdict
+	}
+	cases := []verdictCase{
+		{"a comment of an issue of the private project", own, mention("PRIV-1"), frameDrops(withheldPrivateProject)},
+		{"control: today's direct message", own, sent(t, apiEvent("", "message.created", message("", "Look at the build.", target)),
+			map[string]any{"attempt": 1, "mode": "steer"}, "m-1:steer", ""), framePasses()},
+		{"control: a comment of an issue of the token's project", own, mention("INFRA-1"), framePasses()},
+	}
+	for _, frame := range directPostFrames() {
+		cases = append(cases,
+			verdictCase{frame.name, own, directPost(t, frame.frame), framePasses()},
+			verdictCase{frame.name + ", on the session's new-form subject", ownScoped, directPost(t, frame.frame), framePasses()},
+			verdictCase{frame.name + ", on another session's subject", contracts.LegacyAgentSubject(other), directPost(t, frame.frame), unread},
+			verdictCase{frame.name + ", on another session's new-form subject", contracts.AgentSubject("INFRA", other), directPost(t, frame.frame), unread},
+			verdictCase{frame.name + ", to another session", own, directPost(t, frame.frame, payloadSet("direct_session_id", other)), unread},
+			verdictCase{frame.name + ", whose delivery line is aimed at another session", own, directPost(t, frame.frame, deliverySet("target", "session:"+other)), unread},
+			verdictCase{frame.name + ", with a payload key no such frame carries", own, directPost(t, frame.frame, payloadSet("thread_logins", []string{"alice"})), unread})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			verdict := m.privateWithholds(payloadSession, bus.SessionMessage{Subject: tc.subject, Data: tc.data})
+			if verdict != tc.want {
+				t.Fatalf("privateWithholds(subject=%q, %s) = {action %d, reason %q}, want {action %d, reason %q}",
+					tc.subject, tc.data, verdict.action, verdict.reason, tc.want.action, tc.want.reason)
 			}
 		})
 	}
@@ -829,6 +879,73 @@ func TestAKeptRoleCopyReachesOnlyAHolderThatSeesItsProject(t *testing.T) {
 	}
 }
 
+func TestRelayProjectsPlanReferencesAgainstCurrentPrivacy(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	const subject = "notifications.dispatch.issue.INFRA.INFRA-1.plan.recorded"
+	const hiddenIssue = "PRIV-42"
+	const hiddenRef = "dispatch://PRIV-42/artifact/plan-md#b-produce@v3"
+	const publicRef = "dispatch://OPEN-7"
+	const localNeed = "local-work"
+	public := startSessionStandIn(t, rig.url, privIntruder, answerDone)
+	approved := startSessionStandIn(t, rig.url, privOwner, answerDone)
+	requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "INFRA"), privIntruder, subject), http.StatusOK, "subscribe without the producer project")
+	requireStatus(t, rig.subscribe(t, rig.personToken(privOwner, "INFRA", "PRIV"), privOwner, subject), http.StatusOK, "subscribe with the producer project")
+	event := issueEvent("INFRA", "plan.recorded", map[string]any{
+		"issue": "INFRA-1", "source": "owner", "tasks": []map[string]any{
+			{"id": "dependent", "needs": []string{localNeed, hiddenRef, publicRef},
+				"qualified_needs": []map[string]string{
+					{"reference": hiddenRef, "issue": hiddenIssue, "task_key": "plan-md#produce@v3"},
+					{"reference": publicRef, "issue": "OPEN-7"},
+				},
+				"dependency_inputs": []map[string]string{
+					{"issue": hiddenIssue, "task_key": "plan-md#produce@v3", "evidence": "private-proof"},
+					{"issue": "OPEN-7", "evidence": "public-proof"},
+				},
+			},
+			{"id": "delegated", "child_issue": hiddenIssue},
+		},
+	})
+	publish := func(key string) {
+		t.Helper()
+		if _, err := rig.harness.client.JS().Publish(subject, routed(t, event, subject, key)); err != nil {
+			t.Fatalf("publish a stored plan: %v", err)
+		}
+	}
+	check := func(standIn *sessionStandIn, delivery string, visible bool) {
+		t.Helper()
+		frame := receiveFrames(t, standIn, 1)[0]
+		if frame.item.DedupeKey != delivery {
+			t.Fatalf("read delivery %q, want %q", frame.item.DedupeKey, delivery)
+		}
+		for _, text := range []string{"dependent", "delegated", localNeed, publicRef, "public-proof"} {
+			if !strings.Contains(frame.item.Payload, text) {
+				t.Errorf("delivery %s lost visible plan data %q", delivery, text)
+			}
+		}
+		for _, text := range []string{hiddenRef, hiddenIssue, "private-proof"} {
+			if present := strings.Contains(frame.item.Payload, text); present != visible {
+				if present {
+					t.Errorf("relay disclosed a newly private plan reference %q in %s", text, delivery)
+				} else {
+					t.Errorf("delivery %s hid authorized plan data %q", delivery, text)
+				}
+			}
+		}
+	}
+	prior, known := rig.private.current()
+	if !known || slices.Contains(prior, "PRIV") {
+		t.Fatalf("the original visibility reading is not public: %v, known=%t", prior, known)
+	}
+	publish("plan-before-private")
+	check(public, "plan-before-private", true)
+	check(approved, "plan-before-private", true)
+	rig.makePrivate(t, "PRIV")
+	publish("plan-after-private")
+	check(public, "plan-after-private", false)
+	check(approved, "plan-after-private", true)
+}
+
 func TestAPrivateProjectsRoleMessageThatNamesNoProjectItselfReachesOnlyAHolderWithThatProject(t *testing.T) {
 	t.Parallel()
 	const role, sender = "lead-reviewer", "ses_priv_role_sender"
@@ -915,10 +1032,14 @@ func TestARoleMessageOnAWildcardOrMalformedSubjectLeavesNoKeptCopyForARoleNobody
 		coreNATSDeliveryHandler(rig.harness.config)(&natsgo.Msg{Subject: contracts.RoleTopicPrefix + subject, Data: marshalListenerEnvelope(t, item)})
 		return item.EventID
 	}
-	for _, refused := range []string{"PRIV.*", "PRIV.>", "PRIV.." + role, "PRIV. " + role} {
+	refusals := []string{"PRIV.*", "PRIV.>", "PRIV.." + role, "." + role, role + ".", "PRIV. " + role, "PRIV.\t" + role}
+	for i, refused := range refusals {
 		eventID, subject := deliver(refused), contracts.RoleTopicPrefix+refused
 		if lines := linesIn(rig.harness.logs.String(), roleSubjectRefusedLine, map[string]any{"level": "WARN", "event_id": eventID, "subject": subject}); len(lines) != 1 {
 			t.Errorf("the lane logged %v for the message on %q, want one line", lines, subject)
+		}
+		if skipped := counterValue(t, metricsBody(t, rig.harness), deliveredSeries("skipped")); skipped != int64(i+1) {
+			t.Errorf("the lane counts %d messages skipped after the one on %q, want %d", skipped, subject, i+1)
 		}
 	}
 	want := []string{deliver("PRIV." + role), deliver(role)}

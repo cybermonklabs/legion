@@ -33,6 +33,12 @@ const DispatchSessionAccessReplyPrefix = "_INBOX_envoy._session_access."
 // (EdgeSessionAccessReplyPrefix). An answer there holds no content of an item.
 const DispatchSessionAccessEdgeReplyPrefix = "_INBOX_envoy._session_access_edge."
 
+// UnseenSessionSubject is the kept lane's subject for a copy of a message to a session that the
+// message's writer may not see. On the session's own subject the copy would reach the session or wake it. No
+// reader of the kept lane takes this subject, since it names no role's lane, cursor or expiry
+// notice, and the stream still answers a second copy under one message id as a duplicate.
+const UnseenSessionSubject = KeptTopicPrefix + "unseen"
+
 const (
 	edgeSessionAccessPrefix = "dispatch.session-access.edge."
 	edgeSessionAccessSuffix = ".v1"
@@ -68,9 +74,11 @@ type DispatchSessionAccessRequest struct {
 // can still place the session. Payload and PayloadSummary replace those of an allowed item for its
 // receiver, and each is empty where the item keeps its own. OmitInReplyTo is true where the item's
 // InReplyTo names what its receiver may not read; without a Payload the listener takes that reference
-// out of the item's own. An edge listener gets neither content:
-// PartHidden is true where its item is refused because one of the two would have changed it. A new field stays in the
-// cluster until verdict names it.
+// out of the item's own. SeesAll is true where the receiver may read every row, so that nothing in the
+// item's envelope is hidden from it either: Dispatch judges the event alone, and an item without a
+// Payload can still name a hidden session beside it. An edge listener gets no content and no SeesAll:
+// PartHidden is true where its item is refused because a Payload or a PayloadSummary would have changed
+// it. A new field stays in the cluster until verdict names it.
 type DispatchSessionAccessAnswer struct {
 	Allowed        bool   `json:"allowed"`
 	Settled        bool   `json:"settled"`
@@ -78,6 +86,7 @@ type DispatchSessionAccessAnswer struct {
 	PayloadSummary string `json:"payload_summary,omitempty"`
 	OmitInReplyTo  bool   `json:"omit_in_reply_to,omitempty"`
 	PartHidden     bool   `json:"part_hidden,omitempty"`
+	SeesAll        bool   `json:"sees_all,omitempty"`
 	Error          string `json:"error,omitempty"`
 }
 
@@ -222,4 +231,22 @@ func ServeDispatchSessionAccess(ctx context.Context, client *Client, handle func
 		_ = client.UnsubscribeCore(sub)
 		running.Wait()
 	}, nil
+}
+
+// UnsubscribeCore ends the core subscription that SubscribeCore returned as sub, and no reconnect restores it.
+func (c *Client) UnsubscribeCore(sub *nats.Subscription) error {
+	c.subscriptionsMu.Lock()
+	subscription := &c.subscriptions[coreSubscription]
+	c.awaitBindLocked(subscription)
+	if sub == nil || subscription.subscribed != sub {
+		c.subscriptionsMu.Unlock()
+		return nil
+	}
+	active := subscription.active
+	*subscription = recoverableSubscription{transport: coreSubscription}
+	c.subscriptionsMu.Unlock()
+	if !active.IsValid() {
+		return nil
+	}
+	return active.Unsubscribe()
 }
