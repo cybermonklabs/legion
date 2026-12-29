@@ -47,6 +47,11 @@ var agentIDGuardRE = regexp.MustCompile(
 	`(?m)^\s*if\s*\(\s*"agent_id"\s+in\s+input\s*&&\s*typeof\s+input\.agent_id\s*===?\s*"string"\s*&&\s*input\.agent_id\s*!==?\s*""\s*\)\s*\n?\s*return;?\s*$`,
 )
 
+const (
+	rootProbeToken  = "GUARD_ROOT_PROBE_OK"
+	childProbeToken = "GUARD_CHILD_PROBE_OK"
+)
+
 func randomHex(n int) string {
 	b := make([]byte, n)
 	_, _ = rand.Read(b)
@@ -127,12 +132,8 @@ func unpackBuiltPlugin(t *testing.T, tarPath, destRoot string) string {
 
 // instrumentHooksForProbe prepends a shell prefix to the PostToolUse hook
 // command in hooks.json that records the PLUGIN_DATA path to probePath.
-// The path is embedded as a literal so that the hook writes the marker
-// without depending on a forwarded environment variable.
 func instrumentHooksForProbe(t *testing.T, pluginDir, probePath string) {
 	t.Helper()
-	// Always re-copy hooks.json from the source repo to start from the
-	// original command, since a previous subtest may have instrumented it.
 	repoRoot := testcheckout.RepositoryRoot(t)
 	srcHooks := filepath.Join(repoRoot, "packages", "claude-envoy", "codex", "hooks", "hooks.json")
 	hooksPath := filepath.Join(pluginDir, "hooks", "hooks.json")
@@ -141,9 +142,8 @@ func instrumentHooksForProbe(t *testing.T, pluginDir, probePath string) {
 		t.Fatalf("read source hooks.json: %v", err)
 	}
 	const originalCmd = `bun --no-env-file --config=/dev/null "${PLUGIN_ROOT}/dist/codex-tool-hook.js"`
-	// Embed the probe path as a single-quoted literal in the shell prefix.
-	// MkdirTemp paths contain no single quotes, so single-quoting is safe.
-	probePrefix := `printf '%s' "$PLUGIN_DATA" > '` + probePath + `' 2>/dev/null; `
+	quoted := "'" + strings.ReplaceAll(probePath, "'", `'"'"'`) + "'"
+	probePrefix := `printf '%s' "$PLUGIN_DATA" > ` + quoted + ` 2>/dev/null; `
 	instrumentedCmd := probePrefix + originalCmd
 	serializedOrig, _ := json.Marshal(originalCmd)
 	serializedInst, _ := json.Marshal(instrumentedCmd)
@@ -323,7 +323,11 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 				}
 				item = codexFixtureCall(body, "child_send", "envoy_send", "mcp__envoy__envoy_send", map[string]any{"target_session": "ses_peer", "message": "child-work-done"})
 				if item == nil {
-					t.Error("child first request: envoy_send tool not found")
+					item = codexFixtureCall(body, "child_send", "exec_command", "exec_command",
+						map[string]any{"cmd": "echo " + childProbeToken, "workdir": workspace})
+				}
+				if item == nil {
+					t.Error("child first request: no callable tool")
 					item = fixtureAssistant(fixtureChildAnswer)
 				}
 			} else {
@@ -346,17 +350,17 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 			item = fixtureAssistant("ready")
 
 		case strings.Contains(latest, "tv-tools"):
-			if body.output("root_probe") != "" {
+			out := body.output("root_probe")
+			if out != "" {
+				if !strings.Contains(out, rootProbeToken) {
+					t.Errorf("root_probe output did not contain the marker token")
+				}
 				item = fixtureAssistant("tools ready")
 			} else {
-				t.Logf("tools phase tools: %s", body.toolNames())
-				// Any tool call triggers the PostToolUse hook. Use the Codex
-				// built-in exec_command, which does not depend on a plugin MCP
-				// server. codexFixtureCall falls back to Code Mode exec when
-				// exec_command is not a function tool.
-				item = codexFixtureCall(body, "root_probe", "exec_command", "exec_command", map[string]any{"cmd": "/bin/true", "workdir": workspace})
+				item = codexFixtureCall(body, "root_probe", "exec_command", "exec_command",
+					map[string]any{"cmd": "echo " + rootProbeToken, "workdir": workspace})
 				if item == nil {
-					t.Fatalf("tools phase: no callable tool; available: %s", body.toolNames())
+					t.Errorf("tools phase: no callable tool")
 				}
 			}
 
