@@ -318,7 +318,7 @@ func TestFindByIDReadsByNameWhereTheIDTableLeadsToNoFile(t *testing.T) {
 	})
 
 	t.Run("a key that is no absolute path of a .jsonl file is passed over", func(t *testing.T) {
-		for _, path := range []string{"sessions/2026-11-19T22-12-27-829Z_misplaced.jsonl", podFolder + "/misplaced", podSessionID} {
+		for _, path := range []string{"sessions/2026-11-19T22-12-27-829Z_misplaced.jsonl", podFolder + "/misplaced", podFolder + "/.jsonl", podSessionID} {
 			putSession(t, fixture, path, "misplaced", podSessionWritten)
 			list(t, path, "misplaced")
 		}
