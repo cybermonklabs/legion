@@ -5,17 +5,22 @@ import (
 	"math"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/clock"
 )
 
-// TestTesterFillVectors fills search_vectors as the server's worker does, without its pauses. It
-// stands in the head with that table alone.
+// TestTesterFillVectors fills search_vectors as the server's maintenance pass does, in one pass
+// without its bounds. It stands in the head with that table alone.
 func TestTesterFillVectors(t *testing.T) {
 	database, began := zOpen(t), time.Now()
-	written, err := FillSearchVectors(t.Context(), clock.Real(), database, MeaningVectorsPacing{Duty: 1, WALBytesPerSecond: math.MaxInt64})
-	if err != nil {
+	if err := fillSearchVectorsPass(t.Context(), database.Pool, 6*time.Hour, math.MaxInt64); err != nil {
 		t.Fatalf("fill the search vectors: %v", err)
 	}
-	fmt.Printf("ZZFILLED %d rows in %s\n", written, time.Since(began).Round(time.Second))
+	var ready bool
+	var rows int64
+	if err := database.Pool.QueryRow(t.Context(), `select public.search_vectors_ready(), (select count(*) from public.search_vectors)`).Scan(&ready, &rows); err != nil {
+		t.Fatal(err)
+	}
+	if !ready {
+		t.Fatalf("the pass ended and the copy of %d rows is not ready", rows)
+	}
+	fmt.Printf("ZZFILLED %d rows in %s\n", rows, time.Since(began).Round(time.Second))
 }
