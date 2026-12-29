@@ -453,8 +453,9 @@ alter table issues alter constraint issues_parent_key_fkey deferrable initially 
 -- each issue with a parent and its subtree (13,585 calls), issue_resolved's of each issue (17,623),
 -- and priority_members' recompute of each `advances` relation's issue and its subtree (1,279), 20
 -- to 26 s of the build at 7b04cd31 (pg_stat_statements, two hosted runs). The end of this file
--- turns them on again and recomputes both tables once over every issue. Every other trigger runs
--- as before, the parent's key and the twins that mark the lock exclusive among them.
+-- turns them on again and makes the same recomputes in the same order, 20 issues a call instead
+-- of one. Every other trigger runs as before, the parent's key and the twins that mark the lock
+-- exclusive among them.
 alter table issues disable trigger issues_priority_members_insert;
 alter table issues disable trigger issues_issue_resolved_insert;
 alter table priority_tuples disable trigger priority_tuples_priority_members;
@@ -789,17 +790,63 @@ where i.key = c.key;
 -- issue this file wrote, and the check of every issue's parent, deferred above. Once none is left
 -- to run, the parent's key is made immediate again, as its migration made it, and the three
 -- triggers turned off above are turned on again: Postgres refuses either ALTER TABLE while an event
--- of a deferred trigger is pending. Then one recompute of each table over every issue, the call
--- seedSpeedCorpus makes (recomputePriorityProjections), writes the rows of priority_members and
--- issue_resolved that the three would have written, from the rows as they stand now. It runs in
--- this file's transaction, so a failure leaves no template with a trigger off.
+-- of a deferred trigger is pending. Then the block below makes the recomputes the three would have
+-- made, in the order their events were queued: issue_resolved's of each issue this file wrote, in
+-- the order it wrote them; priority_members' of each of those with a parent and its subtree; and
+-- priority_members' of each `advances` relation's issue and its subtree under the relation's
+-- priority, in seq order. Each call takes 20 issues, or the relations on one priority among 20
+-- relations in seq order, where a trigger takes one. So each row of priority_members is written as
+-- many times as the triggers write it, and each version goes to places as scattered through the
+-- table's indexes. That keeps the corpus's pages as the triggers leave them: one recompute of each
+-- table over every issue writes each row once, in key order, and leaves priority_members about
+-- three times as tightly packed (after the vacuum, 40 leaf pages of priority_members_open
+-- against the triggers' 115, and 250 heap pages against 791), so the read would read up to a
+-- quarter fewer buffers than over the corpus the triggers build. Every recompute reads the rows as
+-- they stand now, so it writes the rows of priority_members and issue_resolved that the three would
+-- have written. The block runs in this file's transaction, so a failure leaves no template with a
+-- trigger off.
 set constraints all immediate;
 alter table issues alter constraint issues_parent_key_fkey not deferrable;
 alter table issues enable trigger issues_priority_members_insert;
 alter table issues enable trigger issues_issue_resolved_insert;
 alter table priority_tuples enable trigger priority_tuples_priority_members;
-select priority_members_recompute(array(select key from issues), null, false),
-       issue_resolved_recompute(array(select key from issues), false);
+do $$
+declare
+  keys text[];
+  priority text;
+begin
+  for keys in
+    select array_agg(key order by place)
+    from (select key, row_number() over (order by copy desc, project, number) as place
+          from (select key, project, number, true as copy from corpus_first_issue_copies
+                union all
+                select key, project, number, false from corpus_issues) written) issue
+    group by (place - 1) / 20
+    order by (place - 1) / 20
+  loop
+    perform issue_resolved_recompute(keys, false);
+  end loop;
+  for keys in
+    select array_agg(key order by place)
+    from (select key, row_number() over (order by project, number) as place
+          from corpus_issues
+          where parent_key is not null) issue
+    group by (place - 1) / 20
+    order by (place - 1) / 20
+  loop
+    perform priority_members_recompute(keys, null, true);
+  end loop;
+  for priority, keys in
+    select to_id, array_agg(from_id order by seq)
+    from (select from_id, to_id, seq, (row_number() over (order by seq) - 1) / 20 as batch
+          from priority_tuples
+          where from_kind = 'issue' and kind = 'advances' and to_kind = 'priority') relation
+    group by batch, to_id
+    order by batch, min(seq)
+  loop
+    perform priority_members_recompute(keys, priority, true);
+  end loop;
+end $$;
 
 drop view corpus_issue_rows;
 
