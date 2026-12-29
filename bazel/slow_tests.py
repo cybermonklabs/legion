@@ -42,8 +42,9 @@ part; a raise of a row's seconds; and a kept row of a case that now covers a tes
 since `cases` finds a case's row by its test's label, or without --bep by the label it rebuilds
 from the report path. The one row a change may add is a move: it names, in its note, the row or
 target it replaces, which the same change removes, and each removed row has one destination, with
-no more seconds than the row it replaces. A test that ci's test step runs is lifted only by a move
-from a test that ci ran at the change base.
+no more seconds than the row it replaces. The row of a new target covers its _shard_<n> parts too,
+one for each further target above 60 s that the same change removes or cuts. A test that ci's test
+step runs is lifted only by a move from a test that ci ran at the change base.
 The static check also accepts the exact native Envoy refill declaration under its shared
 budget exception. That exception requires no row in this file.
 """
@@ -1143,8 +1144,15 @@ def check(graph, base_graph, head=None, base=None):
     for label in sorted(now.keys() & before.keys()):  # a test ci starts to run is new to ci
         if above(now[label]) and not lifted(label) and (why := entering(label, base_graph, label)):
             problems.append(runs_now(label, why))
+    added = {label for label, case in rows.keys() - base_rows.keys() if case == TARGET}
+    freed = sum(above(budget) and not (label in now and above(now[label]))
+                for label, budget in before.items() if label != NATIVE_REFILL) - len(added)
     for label in sorted(now.keys() - before.keys()):  # a new test is lifted only by a row this change moves
         if not above(now[label]) or lifted(label):
+            continue
+        whole = unshard(label)  # a moved target's row covers its shards, one for each further test freed
+        if whole != label and lifted(whole) and now.get(whole) == now[label] and freed > 0:
+            freed -= 1
             continue
         same = test_before.get(path_of(label))  # the change base's test at its report path, in another package
         if (path_of(label), TARGET) in rows_by_path and same and same not in now and above(before[same]):

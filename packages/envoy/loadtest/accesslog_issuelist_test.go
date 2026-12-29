@@ -219,7 +219,7 @@ func holdsLinesOfItsForms(t *testing.T, lines []accessLine, mix *routeMix) {
 	}
 	perForm, onePriority, classes := map[string]int{}, 0, 0
 	for _, l := range lines {
-		form, ok := strings.CutPrefix(l.UserAgent, issueListUserAgent)
+		form, ok := issueListFormOf(l.UserAgent)
 		template, inMix := templates[form]
 		if !ok || !inMix {
 			t.Fatalf("a line's User-Agent %q names no form of %s", l.UserAgent, mix.Source)

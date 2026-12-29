@@ -370,7 +370,9 @@ func TestSentStatementsReadsTheCapturedWire(t *testing.T) {
 							t.Fatalf("split at %d: Statements() is missing exchange %d's statement %+v", split, i, want)
 						}
 						got := flat[recorded]
-						if got.SQL != want.SQL || got.Code != want.Code || got.Failed != want.Failed {
+						if got.SQL != want.SQL || got.Code != want.Code || got.Failed != want.Failed ||
+							got.Rows != want.Rows || got.MaxColumnBytes != want.MaxColumnBytes || got.ResultBytes != want.ResultBytes ||
+							got.ConnectionFirst != want.ConnectionFirst {
 							t.Fatalf("split at %d: Statements()[%d] = %+v, want %+v", split, recorded, got, want)
 						}
 						recorded++
@@ -392,8 +394,9 @@ func TestSentStatementsReadsTheCapturedWire(t *testing.T) {
 					if tc.name == "batch-execute-fails" {
 						wantBytes = 4
 					}
-					if statement.Rows != 1 || statement.MaxColumnBytes != wantBytes {
-						t.Fatalf("split at %d: got %d rows, longest column %d bytes; want 1 row and %d bytes", split, statement.Rows, statement.MaxColumnBytes, wantBytes)
+					if statement.Rows != 1 || statement.MaxColumnBytes != wantBytes || statement.ResultBytes != wantBytes+11 {
+						t.Fatalf("split at %d: got %d rows, longest column %d bytes and %d wire bytes; want 1 row, %d bytes and %d wire bytes",
+							split, statement.Rows, statement.MaxColumnBytes, statement.ResultBytes, wantBytes, wantBytes+11)
 					}
 				}
 			}

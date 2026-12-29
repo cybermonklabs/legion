@@ -87,7 +87,6 @@ def _workspace_packages_repository_impl(ctx):
         fail("could not enumerate the main repository's Bazel packages")
     ctx.file("BUILD.bazel", "")
     ctx.file("packages.bzl", "PACKAGES = " + repr(sorted(packages.items())) + "\n")
-    ctx.file("packages.json", json.encode(sorted(packages)) + "\n")
     ctx.file("gazelle_paths.bzl", "GAZELLE_PATHS = " + repr(sorted(gazelle_paths)) + "\n")
 
 workspace_packages_repository = repository_rule(implementation = _workspace_packages_repository_impl)
