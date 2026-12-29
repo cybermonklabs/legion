@@ -45,7 +45,7 @@ func TestRowSecurityCommandTurnsTheSwitchAndSaysWhatStandsInItsWay(t *testing.T)
 	exec(`update row_security_switch set turned_on_at = '2026-12-28T06:00:00Z'`)
 	run("half turned on", 0, []string{"row security is on since 2026-12-28T06:00:00Z", "run `envoy-dispatch row-security on` again"}, "status")
 	run("half turned on", 0, []string{"row security is on since 2026-12-28T06:00:00Z"}, "on")
-	run("once it is finished", 0, []string{"row security has been on for less than 24 hours", "a person has to:", "no name in the database holds the project's key"}, "status")
+	run("once it is finished", 0, []string{"row security has been on for less than 24 hours", "a person has to:", "no name in the database holds the project's key", "every message server runs a release"}, "status")
 
 	exec(`insert into projects (key, name, default_assignee, visibility) values ('WID', 'Widgets', 'olga@example.com', 'private')`)
 	run("beside a private project", 1, []string{"row security stays as it is", "the project WID is private"}, "off")
