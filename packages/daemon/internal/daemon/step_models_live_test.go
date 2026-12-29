@@ -650,9 +650,7 @@ const stepModelsChainBound = 75 * time.Second
 
 const stepModelsStall = 30 * time.Second
 
-const stepModelsWait = 3 * time.Minute
-
-const stepModelsAdmissionWait = 30 * time.Second
+const stepModelsWait = 30 * time.Second
 
 var stepModelsTitles = map[string]string{
 	"A": "Alpha widget counts its clicks",
@@ -701,6 +699,7 @@ type stepModelsLive struct {
 	compared                                        *stepModelsCompared
 	captures                                        map[string]*stepModelsCapture
 	failedAt                                        string
+	stops                                           []stepModelsStop
 }
 
 func TestStepModelsLive(t *testing.T) {
@@ -1252,7 +1251,7 @@ func (r *stepModelsLive) awaitAdmission(issue *stepModelsIssue) stepModelsAdmiss
 	t := r.top
 	t.Helper()
 	var read stepModelsAdmission
-	admitted := testwait.Holds(stepModelsAdmissionWait, 200*time.Millisecond, func() bool {
+	admitted := testwait.Holds(stepModelsWait, 200*time.Millisecond, func() bool {
 		read = r.admissionOf(issue)
 		return read.phase == string(phase.Admitted) && read.slots == 1 && read.active &&
 			read.status == "in_progress" && read.snapshotStatus == "in_progress" &&
@@ -1261,7 +1260,7 @@ func (r *stepModelsLive) awaitAdmission(issue *stepModelsIssue) stepModelsAdmiss
 	switch {
 	case admitted:
 	case read.phase == "":
-		r.top.Fatalf("the daemon did not admit %s within %s: it holds no record of it", issue.key, stepModelsAdmissionWait)
+		r.top.Fatalf("the daemon did not admit %s within %s: it holds no record of it", issue.key, stepModelsWait)
 	case read.phase != string(phase.Admitted):
 		r.top.Fatalf("%s stands in %s after its admission, want admitted while its plan task runs: last read %+v", issue.key, read.phase, read)
 	case read.slots != 1 || !read.active:
@@ -1277,7 +1276,7 @@ func (r *stepModelsLive) awaitAdmission(issue *stepModelsIssue) stepModelsAdmiss
 	case read.generation != 1:
 		r.top.Fatalf("%s stands at generation %d after its admission, want 1", issue.key, read.generation)
 	default:
-		r.top.Fatalf("the admission of %s did not hold within %s: last read %+v", issue.key, stepModelsAdmissionWait, read)
+		r.top.Fatalf("the admission of %s did not hold within %s: last read %+v", issue.key, stepModelsWait, read)
 	}
 	r.note("%s was admitted by the daemon: phase %s, status %s, one slot held, the daemon's active admission holds it, and its workflow stands at revision %d, at or past the daemon's read %d of its spec",
 		issue.key, read.phase, read.status, read.snapshotRevision, read.seq)
@@ -1376,6 +1375,7 @@ func (r *stepModelsLive) driveChain() {
 		r.openGate(issue)
 	}
 	r.driveTurns()
+	r.awaitRetired()
 	for _, issue := range r.issues {
 		r.readSteps(issue)
 	}
@@ -1436,7 +1436,7 @@ func (r *stepModelsLive) openGate(issue *stepModelsIssue) {
 	if status != http.StatusOK {
 		r.fails("the gate's registration", "register_gate of %s = %d %s, want 200", issue.key, status, body)
 	}
-	launched := testwait.Holds(stepModelsAdmissionWait, 100*time.Millisecond, func() bool {
+	launched := testwait.Holds(stepModelsWait, 100*time.Millisecond, func() bool {
 		return len(r.rt.LaunchesOf(issue.implementer)) > 0 || len(r.rt.LaunchesOf(issue.tester)) > 0
 	})
 	if !launched {
@@ -1447,7 +1447,7 @@ func (r *stepModelsLive) openGate(issue *stepModelsIssue) {
 			}
 		}
 		r.fails("the first step", "%s's gate opened, and within %s neither %s nor %s launched; the daemon launched %v",
-			issue.key, stepModelsAdmissionWait, issue.implementer, issue.tester, claims)
+			issue.key, stepModelsWait, issue.implementer, issue.tester, claims)
 	}
 	if launched := r.rt.LaunchesOf(issue.tester); len(launched) > 0 {
 		r.fails("the first step", "%s's gate opened and its tester launched first, want task %s's implementer, the plan's first task", issue.key, stepModelsTask)
@@ -1665,13 +1665,35 @@ func (r *stepModelsLive) stopTask(issue *stepModelsIssue, event stepModelsEvent)
 	}
 	r.note("%s's step %d ended its turn, and the claim sat idle with its stand-in settled: the architect stopped %s's task %s",
 		event.token, event.step+1, issue.key, task)
-	r.await("Dispatch to retire the stopped launch of "+issue.key+"'s task "+task, stepModelsWait, func() bool {
-		seen, state := r.observationOf(issue, event.token, "after the stop", stopping)
-		if state == "retired" {
-			r.observations = append(r.observations, seen)
+	r.stops = append(r.stops, stepModelsStop{issue: issue, token: event.token, task: task, attempt: stopping})
+}
+
+type stepModelsStop struct {
+	issue         *stepModelsIssue
+	token         claim.Token
+	task, attempt string
+}
+
+func (r *stepModelsLive) awaitRetired() {
+	r.t.Helper()
+	for _, stop := range r.stops {
+		var state string
+		retired := testwait.Holds(stepModelsWait, 200*time.Millisecond, func() bool {
+			var seen stepModelsObservation
+			seen, state = r.observationOf(stop.issue, stop.token, "after the stop", stop.attempt)
+			if state == "retired" {
+				r.observations = append(r.observations, seen)
+			}
+			return state == "retired"
+		})
+		if !retired {
+			var snapshot json.RawMessage
+			r.workflowOf(stop.issue, &snapshot)
+			r.writeEvidence("workflow-after-stop-"+stop.issue.name+".json", snapshot)
+			r.fails("the stopped launch's retirement", "within %s of the stop of %s's task %s, attempt %s's launch stands %s, want retired; the workflow is in workflow-after-stop-%s.json",
+				stepModelsWait, stop.issue.key, stop.task, stop.attempt, state, stop.issue.name)
 		}
-		return state == "retired"
-	})
+	}
 }
 
 func (r *stepModelsLive) readSteps(issue *stepModelsIssue) {
