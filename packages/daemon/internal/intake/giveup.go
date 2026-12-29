@@ -64,7 +64,7 @@ func retryDelay(delivered uint64, spec ConsumerSpec, err error) (delay time.Dura
 }
 
 func giveUpDue(delivered uint64, firstFailed, now time.Time, spec ConsumerSpec) bool {
-	return delivered >= uint64(spec.GiveUpDeliveries) && now.Sub(firstFailed) >= spec.GiveUpAfter
+	return delivered >= uint64(spec.GiveUpDeliveries) || now.Sub(firstFailed) >= spec.GiveUpAfter
 }
 
 func retentionEnds(stored, next time.Time, maxAge, margin time.Duration) bool {
