@@ -1088,6 +1088,7 @@ bun_test(
     srcs = ["e2e/hookless-reset.test.ts"],
     bun_args = ["e2e/hookless-reset.test.ts"],
     data = _LANE_DATA + [
+        ":cross-build-chromium-netlink.so",
         ":layout_postgres_template",
         ":web_dist",
         "//packages/envoy:dispatch_e2e_binaries",
