@@ -6,11 +6,11 @@
 # must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/containment-declaration
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -311,7 +311,6 @@
- 		for _, source := range in.ContextSourceStreams {
- 			b.stream(holder(contextStream), JetStreamAccount, source.Subject)
- 		}
--		disjoint = flowControlPair(in.ContextSourceServices)
- 	}
- 	if b.err != nil {
- 		return Layout{}, b.err
+@@ -385,7 +385,6 @@
+ 		Accounts:              b.accounts,
+ 		Placements:            placements(storeAccounts),
+ 		Moves:                 moves,
+-		Disjoint:              flowControlPair(in.ContextSourceServices),
+ 		ContextSourceServices: slices.Clone(in.ContextSourceServices),
+ 		ContextSourceStreams:  slices.Clone(in.ContextSourceStreams),
+ 		FanoutReaders:         slices.Clone(in.FanoutReaders),
