@@ -1070,6 +1070,7 @@ type server struct {
 	serverNoticeState
 	serverResultsState
 	serverQuestionsState
+	serverFenceState
 	serverAuthState
 	serverIssueMapsState
 	serverIssueListState
@@ -1216,7 +1217,8 @@ type Background struct {
 	// each process whose roles include worker runs on its own reservation of the lease pool and its
 	// listener hub's wake on CheckStatesOwedChannel, until ctx ends: it publishes one
 	// check.state_changed event for each change of the state of a `before_merge` check at an open
-	// head, or at a head an open pull request has left.
+	// head, or at a head an open pull request has left, and of the results or the failed CI runs
+	// that the state names.
 	RunCheckStates func(ctx context.Context, leases duty.Leases, wake <-chan struct{})
 	// PostSystemMessage posts message on its issue under its own id (model.SystemMessage), written
 	// by actor, a system actor of Dispatch's own, through the one writer every issue message goes
@@ -1521,6 +1523,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 		deps.Notices.Handle(events.SessionAccessChannel, invalidate)
 		deps.Notices.OnConnected(s.socketAccess.Invalidate)
 	}
+	s.legionFenceChecks, s.legionFenceRaises = registerLegionFenceMetrics(deps.Metrics)
 	// A test process's hold or rollback of every delivery write (Deps.BeforeDeliveryCommit) is
 	// the server's own seam, with the write's transaction dropped: the setting that sets it names
 	// the post alone, and the seam's other callers are this package's tests, which read the
@@ -1754,6 +1757,9 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// it holds (approve_policy.go). Every check outside this one has run before it.
 		handler = s.gateApproveOnlyAskAnswer(route, handler)
 	}
+	if route.Caller.raisesFence() {
+		handler = s.refuseFenceInput(handler)
+	}
 	if route.RefusesClosedOwner {
 		handler = s.refuseUploadToAClosedIssue(handler)
 	}
@@ -1792,6 +1798,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// a credential that lacks the row's scopes before it claims an idempotency key
 		// (gateControllerRule).
 		handler = s.gateControllerRule(route, handler)
+		handler = s.fenceDaemonWrites(route, handler)
 		handler = s.withinProjectScope(route, handler)
 		handler = s.holdToSight(route, handler)
 	} else {
