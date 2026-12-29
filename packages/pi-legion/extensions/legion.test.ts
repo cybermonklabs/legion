@@ -110,7 +110,6 @@ import type envoyEntryDefault from "../../pi-envoy/extensions/envoy";
 import type { resetNatsConnectForTests as ResetNatsConnectForTests } from "../../pi-envoy/extensions/envoy";
 import pkg from "../package.json";
 import { trialLineageFor } from "../src/arm-prompt-exposure";
-import { type TrialStatus, createVendorBaseTrial } from "../src/vendor-base-trial";
 import {
   type CapabilityHost,
   ENVOY_TOOL_NAMES,
@@ -132,6 +131,11 @@ import {
   type StallWatchRecord,
 } from "../src/stall-evidence";
 import { stallExitsFile } from "../src/stall-exits";
+import {
+  createVendorBaseTrial,
+  type TrialExposure,
+  type TrialStatus,
+} from "../src/vendor-base-trial";
 import { settledInRealTime } from "../test/settled-in-real-time";
 import type legionEntryDefault from "./legion";
 import type {
@@ -9770,7 +9774,7 @@ describe("the vendor base trial", () => {
       });
       const before = statSync(trialConfigPath);
       chmodSync(trialConfigPath, 0);
-      let unavailable;
+      let unavailable: { blocks?: string[]; exposure: TrialExposure };
       try {
         unavailable = await instance.blocks({ blocks: ["base"], subagent: false, issueKey });
       } finally {
