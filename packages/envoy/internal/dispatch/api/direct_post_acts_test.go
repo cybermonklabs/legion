@@ -432,6 +432,17 @@ func TestTheSessionOfADirectPostAnswersItsFailedFirstAttempt(t *testing.T) {
 		strandIntentsForARetry(t, rig.database, post)
 		return post
 	}
+	pastItsFirstDay := func(t *testing.T, post string) {
+		day := (model.IntentMaxRetryAge + time.Minute).Seconds()
+		seedExec(t, rig.database, "let the attempt's first day pass", `
+			update comment_deliveries set created_at = created_at - make_interval(secs => $2) where comment_id = $1`, post, day)
+		seedExec(t, rig.database, "let the first day of its intent pass, first tried at its start", `
+			update delivery_intents set next_attempt_at = null, first_tried_at = created_at - make_interval(secs => $2),
+			    created_at = created_at - make_interval(secs => $2)
+			where post_id = $1`, post, day)
+		wakeTheRelay(t, rig.database)
+		awaitIntentsSettled(t, rig.database, post)
+	}
 	deliverSecond := func(t *testing.T, post, session string) {
 		seedExec(t, rig.database, "deliver the post by a Retry", `
 			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
@@ -451,13 +462,7 @@ func TestTheSessionOfADirectPostAnswersItsFailedFirstAttempt(t *testing.T) {
 		}},
 		{"its first day passed", directSession, func(t *testing.T) string {
 			post := untried(t)
-			for _, table := range []string{"delivery_intents where post_id = $1", "comment_deliveries where comment_id = $1"} {
-				name, where, _ := strings.Cut(table, " ")
-				seedExec(t, rig.database, "let the first day pass in "+name, `
-					update `+name+` set created_at = created_at - make_interval(secs => $2) `+where,
-					post, (model.IntentMaxRetryAge + time.Minute).Seconds())
-			}
-			relaySeededIntents(t, rig.served, rig.database, post)
+			pastItsFirstDay(t, post)
 			deliverSecond(t, post, directSession)
 			return post
 		}},
@@ -476,7 +481,7 @@ func TestTheSessionOfADirectPostAnswersItsFailedFirstAttempt(t *testing.T) {
 				t.Fatalf("read the author of %s: %v", post, err)
 			}
 			seedExec(t, rig.database, "write an author no build reads", `update comments set author = '{"kind": 7}' where id = $1`, post)
-			relaySeededIntents(t, rig.served, rig.database, post)
+			pastItsFirstDay(t, post)
 			seedExec(t, rig.database, "write the author again", `update comments set author = $2::jsonb where id = $1`, post, author)
 			deliverSecond(t, post, directSession)
 			return post

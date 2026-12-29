@@ -171,8 +171,9 @@ func withMember(body map[string]any, name string, value any) map[string]any {
 //
 // In both, a Define side question is answered by its writer alone, and in (a) a post of an issue sent
 // to a role is answered by the role's holder and refused to T. In (b) a side question about an ask or
-// a document of the private project, deleted or not, reads as an id nobody holds to a caller that
-// does not see the project, its writer included.
+// a document of the private project, deleted or not, is answered by a token of its writer that lists
+// the project. By the writer's other token, and by the shared agent token naming the writer, it reads
+// as an id nobody holds, also under the key that holds its answer.
 //
 // No refusal of the gate holds the post's or the answer's text, changes the post or claims a key.
 //
@@ -426,6 +427,10 @@ func TestEveryAnswerAndTakeOfADirectPostMeetsOneGate(t *testing.T) {
 	}))
 	deleted := createProjectDocument(t, rig.handler, "PRSG", "Deleted notes", "# Deleted notes\n").ID
 	markDeleted(t, rig.database, deleted, 1)
+	const seesSource = "a-token-of-s-that-lists-the-private-project"
+	seesSourceAnswer := liveNamedToken(rig.caller.jkt)
+	seesSourceAnswer.Session, seesSourceAnswer.Projects = directSession, []string{"PRSG"}
+	rig.broker.Says(seesSource, seesSourceAnswer)
 	for _, source := range []struct{ name, column, id string }{
 		{"an ask", "ask_id", ask},
 		{"a document", "artifact_id", createProjectDocument(t, rig.handler, "PRSG", "Private notes", "# Private notes\n").ID},
@@ -436,46 +441,47 @@ func TestEveryAnswerAndTakeOfADirectPostMeetsOneGate(t *testing.T) {
 				continue
 			}
 			t.Run("(b) a side question about "+source.name+" of the private project/"+route.name(), func(t *testing.T) {
-				answer, body := directText("It means a rule"), func(session, text string) map[string]any {
-					return withMember(route.body("body", text, 1), "actor", sessionActorOf(session))
+				answer, body := directText("It means a rule"), func(text string) map[string]any {
+					return withMember(route.body("body", text, 1), "actor", sessionActorOf(directSession))
 				}
-				unseen := func(what string, want directAnswer, question string, send func(id string) *httptest.ResponseRecorder) {
-					t.Helper()
-					nobodys, keys := uuid.NewString(), rig.keyRows(t)
-					held := send(question)
-					requireDirectRefusal(t, what, held, want.status, want.code, answer)
-					if after := rig.keyRows(t); after != keys {
-						t.Errorf("%s left %d request keys, want the %d before it", what, after, keys)
-					}
-					if unheld := send(nobodys); held.Code != unheld.Code || strings.ReplaceAll(held.Body.String(), question, nobodys) != unheld.Body.String() {
-						t.Errorf("%s reads status=%d body=%s, and of an id nobody holds status=%d body=%s", what, held.Code, held.Body.String(), unheld.Code, unheld.Body.String())
-					}
-				}
-				byToken := func(question string) {
-					t.Helper()
-					unseen("the shared agent token naming the writer", directAnswer{http.StatusNotFound, route.notFound}, question, func(id string) *httptest.ResponseRecorder {
-						return bearerRequest(t, rig.handler, route.Method, route.path(id, 1), body(directSession, directText("Not the writer's")))
-					})
-				}
-
 				question, key := rig.definitionAbout(t, source.column, source.id, directSession, true), uuid.NewString()
-				byToken(question)
+				unseen := func(when string) {
+					t.Helper()
+					for _, caller := range []struct {
+						name string
+						want directAnswer
+						send func(id string) *httptest.ResponseRecorder
+					}{
+						{"the shared agent token naming the writer", directAnswer{http.StatusNotFound, route.notFound}, func(id string) *httptest.ResponseRecorder {
+							return bearerRequest(t, rig.handler, route.Method, route.path(id, 1), body(directText("Not the writer's")))
+						}},
+						{"the writer's token that lists another project", route.unknown(), func(id string) *httptest.ResponseRecorder {
+							return rig.sendGated(t, route, s, id, 1, key, body(answer))
+						}},
+					} {
+						what, nobodys, keys := caller.name+", "+when, uuid.NewString(), rig.keyRows(t)
+						held := caller.send(question)
+						requireDirectRefusal(t, what, held, caller.want.status, caller.want.code, answer)
+						if after := rig.keyRows(t); after != keys {
+							t.Errorf("%s left %d request keys, want the %d before it", what, after, keys)
+						}
+						if unheld := caller.send(nobodys); held.Code != unheld.Code || strings.ReplaceAll(held.Body.String(), question, nobodys) != unheld.Body.String() {
+							t.Errorf("%s reads status=%d body=%s, and of an id nobody holds status=%d body=%s", what, held.Code, held.Body.String(), unheld.Code, unheld.Body.String())
+						}
+					}
+				}
+				unseen("before the answer")
 				want := http.StatusAccepted
 				if route.Pattern == "/api/v2/messages/{id}/replies" {
 					want = http.StatusNotFound
 				}
 				for _, request := range []string{"answer", "repeat"} {
-					taken := rig.sendGated(t, route, s, question, 1, key, body(directSession, answer))
+					taken := rig.sendGated(t, route, seesSource, question, 1, key, body(answer))
 					if taken.Code != want || want == http.StatusAccepted && !strings.Contains(taken.Body.String(), answer) {
 						t.Fatalf("the %s of the writer, who sees the source: status=%d body=%s, want %d with its answer", request, taken.Code, taken.Body.String(), want)
 					}
 				}
-				byToken(question)
-
-				outside := rig.definitionAbout(t, source.column, source.id, strangerSession, true)
-				unseen("a writer whose token lists another project and who does not see the source", route.unknown(), outside, func(id string) *httptest.ResponseRecorder {
-					return rig.sendGated(t, route, stranger, id, 1, uuid.NewString(), body(strangerSession, directText("The writer's")))
-				})
+				unseen("after the answer, under its key")
 			})
 		}
 	}
