@@ -39,6 +39,7 @@ Each concern goes through one module (paths under `web/src/`):
 - The words of an unsubscribe: `features/issue/unsubscribe-words.ts`, since a person's unsubscribe is a request until the agent's own program reports it, and no page says "unsubscribed" before that report.
 
 - Refreshes: `api/event-refresh.ts` alone maps an event to the reads it can change, `eventRefreshTargets` for an event this build reads and `unknownEventTargets` for one it cannot; query keys are literal arrays reused for the same data, so a key prefix reaches every read of it.
+  A document version's validated text and a stored file's bytes have separate cache entries under the same artifact/version prefix, because a file can become a document while its earlier bytes are still cached.
 
 - The address in Agents, Architecture, Artifacts, Inbox, Priorities, Project and Search: `lib/page-address.ts`, so every parameter follows one rule.
 

@@ -2,6 +2,7 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { listOf, pickNamed, textBoxes } from "../../__tests__/list-picks";
@@ -9,6 +10,7 @@ import { api } from "../../api/client";
 import type { Artifact, ArtifactVersionContent } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ArtifactDetails } from "./ArtifactDetails";
+import { FileText } from "./FileText";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -420,6 +422,72 @@ test("ArtifactDetails's document compare stops loading at a version kept from a 
   } finally {
     getReferences.mockRestore();
     getArtifactVersion.mockRestore();
+  }
+});
+
+test("a cached stored file remains a comparison failure after the artifact becomes a document", async () => {
+  const one = {
+    authors: [{ id: "alice", kind: "user" as const }],
+    created_at: "2026-09-09T00:00:00Z",
+    mime: "text/plain",
+    named: false,
+    number: 1,
+    sha256: "file-sha",
+    size: 15,
+    summary: null,
+  };
+  const file: Artifact = {
+    ...artifact,
+    id: "legacy-plan",
+    kind: "file",
+    name: "plan-md",
+    ref_key: "CORE-1/plan-md",
+    slug: "plan-md",
+    versions: [one],
+  };
+  const doc: Artifact = {
+    ...file,
+    kind: "doc",
+    versions: [one, { ...one, mime: "text/markdown", number: 2, sha256: "doc-sha", size: 9 }],
+  };
+  const bytes: ArtifactVersionContent = {
+    blob: new Blob(["Legacy version\n"], { type: "text/plain" }),
+    mime: "text/plain",
+    version: 1,
+  };
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
+    async (_id, version) =>
+      version === 1
+        ? bytes
+        : {
+            authors: [],
+            created_at: one.created_at,
+            markdown: "New text\n",
+            named: false,
+            number: 2,
+            summary: null,
+          }
+  );
+  const getReferences = noReferences(doc);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const frame = (children: ReactNode) => (
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(frame(<FileText artifact={file} version={one} />));
+
+  try {
+    await screen.findByText("Legacy version", { exact: false });
+    view.rerender(frame(<ArtifactDetails artifact={doc} />));
+    await userEvent.setup().click(screen.getByRole("button", { name: "Show comparison" }));
+    expect(await screen.findByText("Could not load versions to compare.")).toBeInTheDocument();
+    expect(screen.queryByTestId("change-view")).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    getArtifactVersion.mockRestore();
+    getReferences.mockRestore();
   }
 });
 

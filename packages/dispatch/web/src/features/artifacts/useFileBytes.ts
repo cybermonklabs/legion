@@ -14,7 +14,7 @@ export function useFileBytes(
   return useQuery({
     enabled,
     queryFn: () => api.getArtifactVersion(artifact.id, version.number),
-    queryKey: ["artifact", artifact.id, "version", version.number],
+    queryKey: ["artifact", artifact.id, "version", version.number, "bytes"],
     select: (content: ArtifactVersionContent): FileBytes => {
       if (!("blob" in content)) throw new Error("the version answered a document's text");
       return content;
