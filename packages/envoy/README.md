@@ -93,8 +93,6 @@ The edge listener is the listener that `ENVOY_EDGE_PROJECTS` sets, which an outs
 `cmd/listener/project_scope.go` holds its rules.
 `cmd/listener/edge_frames.go` holds the frame rules, and `cmd/listener/edge_forwarded.go` reads the caller's address, as it does on every listener for a peer in `ENVOY_TRUSTED_PROXY_RANGES` (`deploy/README.md`).
 `readyzHandler` (`cmd/listener/starting_gate.go`) serves `/readyz`.
-`proofReleasingWriter` (`cmd/listener/brokerauth.go`) handles the DPoP proof a `503` gives back.
-`cmd/listener/relay_socket.go` holds the relay socket's protocol and limits.
 That code does not show these limits, which the deployment sets:
 
 - `/metrics` and `/healthz` answer on the edge's port with no credential, so the edge's public route forwards `/v1/` alone.

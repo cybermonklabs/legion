@@ -126,7 +126,6 @@ One for each clock minute, from the first that the reader reads whole, also for 
 
 A minute counts as read when `events_read` is above 0 and `events_dropped` is 0.
 
-An event is counted in the oldest minute not yet decided when the reader takes it from the channel, not by its `event_time`, also during catch-up or on a replacement connection.
 The first settled event with a readable answer uses the connection's liveness at consumption, before clock sampling or decoding, to establish its reading epoch.
 An event whose answer cannot be read never starts reading, but the event ID still counts for delivery comparison and duplicate protection.
 An overlapping replacement must have read such a readable answer before a handover, and starts its epoch no earlier than its promotion to the current connection.
@@ -137,6 +136,7 @@ Otherwise the reader subtracts taken and queued messages from that connection's 
 An empty status drain preserves the episode state; a drain of at least ten events is incomplete until a later nonempty, shorter drain ends active.
 Every undecided minute since the last successful sample receives a positive drop count when that bound rises.
 
+A successful sample taken after a minute's end does not advance it either while that minute is undecided: events of the minute can still be on their way to the buffer, so an overflow that follows counts in that minute too.
 Before closing a minute, the reader accounts for each connection that was current during it, also one that delivered no event.
 For the connection that is still current, it sends a new PING after the minute's end and waits at most 2 seconds for the matching PONG, then reads the finite snapshot of queued events and the cumulative drop count.
 A PONG that came later, but that is there when the reader looks, may still count: the subscription stands, so the client has delivered or counted each message before it.
@@ -173,6 +173,7 @@ One or more for each disconnect, and one for each minute and cause in which even
 | `start`, `end` | the span |
 | `events_dropped` | how many events were lost; absent on a disconnect, whose count nobody knows |
 
+A missing or unreadable type counts as an undecoded event; an unfamiliar readable type alone does not.
 A disconnect's gap starts when the connection closed.
 Where the connection had gone silent, or the last event read was sent more than 5 seconds before the close, the gap starts at that event's time.
 It ends at the first event with a readable answer read 2 seconds or more after the hub confirmed the new subscription, which gives the hub's other servers time to learn of it.
