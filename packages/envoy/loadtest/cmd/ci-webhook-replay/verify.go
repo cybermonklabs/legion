@@ -94,8 +94,8 @@ func judge(sent []sentLine, copies []copyLine, facts map[string]dbFacts, runs ma
 				problems = append(problems, fmt.Sprintf("%s the copy at sequence %d: %s", prefix, seq, c.Invalid))
 			case c.Kind != s.Event:
 				problems = append(problems, fmt.Sprintf("%s the copy at sequence %d is under kind %s", prefix, seq, c.Kind))
-			case c.SHA256 != s.SHA256:
-				problems = append(problems, fmt.Sprintf("%s the copy at sequence %d holds a payload other than the body sent", prefix, seq))
+			case c.SHA256 != s.CopySHA256:
+				problems = append(problems, fmt.Sprintf("%s the copy at sequence %d holds a payload other than the fields of the body sent", prefix, seq))
 			}
 		}
 		effect := ciKinds[s.Event]

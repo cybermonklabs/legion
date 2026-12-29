@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "apply.go",
         "awaited_receipts.go",
+        "copy_shape.go",
         "copy_token.go",
         "dispatch_checks.go",
         "doc.go",
@@ -33,6 +34,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/githubbody",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/cichecks",
@@ -57,6 +59,7 @@ go_test(
         "apply_test.go",
         "awaited_receipts_test.go",
         "changed_test.go",
+        "copy_shape_test.go",
         "copy_token_test.go",
         "delivery_repo_test.go",
         "helpers_test.go",
@@ -95,6 +98,7 @@ go_test(
         "//packages/envoy/cievidence",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/githubbody",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cistore",
