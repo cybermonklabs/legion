@@ -463,6 +463,7 @@ type Deps struct {
 	Worker                  func(context.Context) context.Context
 	BoundWrite              func(ctx context.Context, acquire, write time.Duration) (context.Context, context.CancelFunc)
 	BeforeStartCut          func(ctx context.Context, request RequestEnd)
+	BeforeProcessStart      func(ctx context.Context, c Claim)
 	// StopRow reads the outbox's last row id when a person or the controller stops a claim. The stop writes it
 	// as Claim.StoppedStartRow, so a start row queued before the stop does not start the stopped claim (R36).
 	// Nil reads no row: the mark then holds back only rows up to the claim's own last start row.
@@ -1157,6 +1158,9 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 	}
 	starting, started := m.startable(ctx)
 	defer started()
+	if m.deps.BeforeProcessStart != nil {
+		m.deps.BeforeProcessStart(starting, m.claim)
+	}
 	if err := m.checkProcessStart(starting); err != nil {
 		return err
 	}

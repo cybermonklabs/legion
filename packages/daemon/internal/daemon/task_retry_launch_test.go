@@ -41,6 +41,8 @@ const taskRetryAtStartRecord = "start record"
 
 const taskRetryAtStartCut = "start cut"
 
+const taskRetryAtProcessStart = "process start"
+
 const taskRetryAnotherAgent = "is another agent's"
 
 const taskRetryStartCut = "supervise: cancelling the start in flight"
@@ -112,6 +114,10 @@ func (h *taskRetryHeldRows) beforeCut(ctx context.Context, request supervise.Req
 	if strings.Contains(request.Reason, taskRetryAnotherAgent) {
 		h.wait(ctx, taskRetryAtStartCut, record.OutboxRow{})
 	}
+}
+
+func (h *taskRetryHeldRows) beforeProcess(ctx context.Context, _ supervise.Claim) {
+	h.wait(ctx, taskRetryAtProcessStart, record.OutboxRow{})
 }
 
 type taskRetryFront struct {
@@ -231,7 +237,7 @@ func newTaskRetryRigOf(t *testing.T, tune func(*supervise.Claim)) *taskRetryRig 
 	r.front = newTaskRetryFront(t, p.cfg.DispatchURL)
 	p.cfg.DispatchURL = r.front.url
 	p.o.holdOutbox, p.o.passedStartStop, p.o.beforeStartRecord = r.rows.holds, r.rows.passedStop, r.rows.beforeRecord
-	p.o.beforeStartCut = r.rows.beforeCut
+	p.o.beforeStartCut, p.o.beforeProcessStart = r.rows.beforeCut, r.rows.beforeProcess
 	p.boot()
 	p.eventually("the boot to bind the implementer of "+r.issue+" to the launch of its task", func() bool {
 		c := p.claim(r.token)
@@ -907,19 +913,24 @@ func TestAnOperatorRetryOfAStoppedTaskWorkerStartsItsNextLaunch(t *testing.T) {
 				"want it to pass the end fence while no stop stands, and to wait before it cuts any start short", early, other, taskRetryStart, r.say("after its release"))
 		}
 		stopped := r.stop("the operator's stop ends its session and keeps its task")
-		heldBind, releaseBind := r.front.hold(taskRetryLaunchBind(r.took.Launch + 1))
+		starting, openStart := r.rows.gate(t, taskRetryAtProcessStart, 0)
 		r.retryPastRow(early)
-		testwait.Receive(t, fmt.Sprintf("the reconcile of %s to bind launch %d after the retry", r.issue, r.took.Launch+1), heldBind)
+		select {
+		case <-starting:
+		case <-time.After(taskRetryStart):
+			t.Fatalf("the premise does not stand: the retry's reconcile did not begin the start of launch %d in %s. %s",
+				r.took.Launch+1, taskRetryStart, r.say("after the retry"))
+		}
 		mark := r.mark()
 		openCut()
 		if cut := testwait.Holds(taskRetryHold, testwait.Poll, func() bool { return len(r.linesAfter(mark, taskRetryStartCut)) != 0 }); cut {
 			t.Fatalf("the phase start row %d of agent %s, which passed its claim's end fence before the stop mark %d and the retry, cut short the start "+
-				"of launch %d while that start bound: the daemon logged %q. %s; want the start of launch %d left to finish",
+				"of launch %d in flight: the daemon logged %q. %s; want the start of launch %d left to finish",
 				early, other, stopped.StoppedStartRow, r.took.Launch+1, taskRetryStartCut, r.say("after the row's end went on"), r.took.Launch+1)
 		}
-		releaseBind()
+		openStart()
 		if !testwait.Holds(taskRetryStart, testwait.Poll, func() bool { return r.rowRan(early) }) {
-			t.Fatalf("the phase start row %d of agent %s did not run on once let through. %s", early, other, r.say("after the bind"))
+			t.Fatalf("the phase start row %d of agent %s did not run on once let through. %s", early, other, r.say("after the start went on"))
 		}
 		next, successor := r.awaitNext("the retry")
 		if successor.SessionAgent != held {
