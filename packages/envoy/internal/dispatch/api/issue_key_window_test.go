@@ -82,18 +82,6 @@ type keyWindow struct {
 	named    []string
 }
 
-func openKeyWindow(t *testing.T, key string, writes []string, served *server, calls ...*server) *keyWindow {
-	t.Helper()
-	window := &keyWindow{database: served.deps.Store, servers: append([]*server{served}, calls...), key: newKeyNaming(key), writes: writes}
-	window.hold = holdKeyOwner(t, window.database, key)
-	if queued := window.drain(t); queued != "" {
-		t.Fatalf("before the window opened, %s", queued)
-	}
-	window.before = readWindowState(t, window.database)
-	window.named = window.key.values(t, window.database, writes)
-	return window
-}
-
 func (w *keyWindow) since(state windowState) *keyWindow {
 	return &keyWindow{database: w.database, servers: w.servers, hold: w.hold, key: w.key, before: state}
 }
@@ -230,10 +218,6 @@ func namedValue(table, column, text string) string {
 type keyNaming struct {
 	key     string
 	pattern *regexp.Regexp
-}
-
-func newKeyNaming(key string) keyNaming {
-	return keyNaming{key: key, pattern: regexp.MustCompile(`(^|[^a-z0-9]|\\u[0-9a-f]{4}|\\[bfnrt])` + regexp.QuoteMeta(strings.ToLower(key)) + `($|[^0-9])`)}
 }
 
 func (n keyNaming) in(text string) bool { return n.pattern.MatchString(strings.ToLower(text)) }
