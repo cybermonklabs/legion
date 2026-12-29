@@ -503,7 +503,6 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 	}
 	start, err := s.restartFixedAtFloor(ctx, sessionID, subjects, drops)
 	if errors.Is(err, errResumeRecordMoved) {
-		// Another writer's record landed under the restart's read: read the consumer and the record again.
 		return s.restartFixedAtFloor(ctx, sessionID, subjects, drops)
 	}
 	return start, err
@@ -517,7 +516,6 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 	stream := s.joinStreamRead()
 	info, err := s.info(ctx, name)
 	var judged *judgedEnd
-	// An earlier attempt's judgement stands: the record it wrote moved the stream's end.
 	pastEnd := s.isPendingPastEnd(name)
 	if err == nil {
 		cause := s.recreateBeforeKeep(info, filters, drops)
@@ -545,8 +543,6 @@ func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID st
 		if err != nil {
 			return SessionConsumerStart{}, err
 		}
-		// Recorded before the delete: a process that stops or dies between the delete and the create
-		// takes the pending start with it, and the next create reads this record instead.
 		if pastEnd, err = s.recordRestartFloor(ctx, sessionID, name, startSeq-1, judged, pastEnd); err != nil {
 			return SessionConsumerStart{}, err
 		}
@@ -818,7 +814,6 @@ func (s *SessionConsumers) setPendingStart(name string, start uint64) {
 	s.pending[name] = start
 }
 
-// setPendingPastEnd marks name's pending start as one found past the stream's end.
 func (s *SessionConsumers) setPendingPastEnd(name string) {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
@@ -1344,8 +1339,7 @@ type consumerStart struct {
 	caller    bool
 	afterStop bool
 	judged    *judgedEnd
-	// pastEnd says a restart found seq past the stream's end before writing its own record.
-	pastEnd bool
+	pastEnd   bool
 }
 
 // create creates consumer name, of session sessionID, filtering on filters and starting at stream

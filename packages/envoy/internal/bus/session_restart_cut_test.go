@@ -276,7 +276,6 @@ func anotherListener(t *testing.T) *SessionConsumers {
 	return consumers
 }
 
-// restartWhoseCreateFails leaves the session with no consumer, a pending start and the restart's record.
 func restartWhoseCreateFails(t *testing.T, consumers *SessionConsumers, session string, filters []string) {
 	t.Helper()
 	consumers.SetCreateFault(func(string) error { return errors.New("the create faulted") })
@@ -286,7 +285,6 @@ func restartWhoseCreateFails(t *testing.T, consumers *SessionConsumers, session 
 	}
 }
 
-// heldRestartSession is a session whose consumer has one message awaiting an ack, at a sequence above 1.
 func heldRestartSession(t *testing.T, session string) (*Client, *SessionConsumers, []string, uint64) {
 	t.Helper()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -318,8 +316,6 @@ func TestARestartKeepsADeregistrationRecordedUnderItsRead(t *testing.T) {
 	other := anotherListener(t)
 	var once sync.Once
 	var written error
-	// The other listener's deregistration records its floor after the restart read the record, and
-	// its delete arrives once the restart is done.
 	consumers.recordFault = func(string) error {
 		once.Do(func() { _, written = other.recordResumeFloorAt(ctx, session, held-1) })
 		return nil
@@ -386,7 +382,6 @@ func TestARestartDoesNotPutBackARecordAnEarlierRestartLeft(t *testing.T) {
 	_, consumers, filters, held := heldRestartSession(t, session)
 	ctx := testwait.Context(t)
 	restartWhoseCreateFails(t, consumers, session, filters)
-	// A listener that did not write that record creates the consumer, and later makes it again.
 	next := anotherListener(t)
 	if _, err := next.Ensure(ctx, session, filters, 0); err != nil {
 		t.Fatalf("the registration at the next listener: %v", err)
@@ -412,8 +407,6 @@ func TestARestartTakesBackOnlyItsOwnRecordAtASequenceTakenAgain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the deregistration's record: %v", err)
 	}
-	// After a loss of the stream sequences are taken again, so another's record can sit at the one the
-	// restart's record took.
 	name := fixedName(t, session)
 	consumers.pendingMu.Lock()
 	record, ok := consumers.restartRecords[name]
@@ -461,7 +454,6 @@ func TestAStartOnePastTheStreamsEndStaysPastItAfterTheRestartsOwnRecord(t *testi
 			session := fmt.Sprintf("ses_one_past_the_end_%d", i)
 			filters := []string{contracts.LegacyAgentSubject(session)}
 			held := publishStored(t, owner, filters[0], "held")
-			// two past the stream's last sequence is one past the highest start a consumer of it can have
 			createAsAnEarlierBuild(t, consumers, session, filters, 2)
 			restart := consumers.RestartAtFloor
 			if row.createFails {

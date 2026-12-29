@@ -21,21 +21,16 @@ func SessionResumeSubject(sessionID string) string {
 }
 
 type SessionResumeRecord struct {
-	Floor    uint64 `json:"floor"`
-	StreamID string `json:"stream_id"`
-	// Since is when the record that this one puts back was first written, from which its life
-	// counts; a record written new has none, and the stream ages it by its own stored time.
-	Since time.Time `json:"since,omitzero"`
-	// Restart is a mark on a relay restart's record, by which the restart knows its own again.
-	Restart string `json:"restart,omitempty"`
+	Floor    uint64    `json:"floor"`
+	StreamID string    `json:"stream_id"`
+	Since    time.Time `json:"since,omitzero"`
+	Restart  string    `json:"restart,omitempty"`
 }
 
 func (s *SessionConsumers) recordResumeFloorAt(ctx context.Context, sessionID string, floor uint64) (uint64, error) {
 	return s.recordDeregisteredFloor(ctx, sessionID, floor, false)
 }
 
-// recordDeregisteredFloor is recordResumeFloorAt where pastEnd says that a restart already found
-// floor+1 past the stream's end, which the messages stored since would hide.
 func (s *SessionConsumers) recordDeregisteredFloor(ctx context.Context, sessionID string, floor uint64, pastEnd bool) (uint64, error) {
 	state, err := s.streamState(ctx)
 	if err != nil {
@@ -62,9 +57,6 @@ func (s *SessionConsumers) recordDeregisteredFloor(ctx context.Context, sessionI
 	return recorded, nil
 }
 
-// writeResumeFloor writes the record and returns the floor written and the stream sequence it was
-// stored at. A restart's write, which mark names, holds only while the session's last record is the
-// one at sequence over (0 for none); a deregistration's, with no mark, always holds.
 func (s *SessionConsumers) writeResumeFloor(ctx context.Context, sessionID string, floor uint64, state sessionStreamState, pastTheEnd bool, mark string, over uint64) (uint64, uint64, error) {
 	recorded := floor
 	if pastTheEnd {
@@ -94,23 +86,14 @@ func (s *SessionConsumers) writeResumeFloor(ctx context.Context, sessionID strin
 	return recorded, ack.Sequence, nil
 }
 
-// errResumeRecordMoved is a restart's write that another writer's record came before.
 var errResumeRecordMoved = errors.New("bus: the session's resume record was written by another since the restart read it")
 
-// restartRecord is what a relay restart keeps of the record it wrote before its delete: at is the
-// stream sequence it was stored at, mark its Restart, and prior the record to put back, nil where
-// there is none.
 type restartRecord struct {
 	at    uint64
 	mark  string
 	prior *SessionResumeRecord
 }
 
-// recordRestartFloor writes the floor of a restart that is about to delete the consumer name, and
-// keeps what takeBackRestartRecord needs. judged, where set, is the read that already found the
-// restart's position past the stream's end, and pastEnd says an earlier attempt found it so. It
-// returns whether the position is past the end: its own record moves the end, so the create that
-// follows cannot judge that again.
 func (s *SessionConsumers) recordRestartFloor(ctx context.Context, sessionID, name string, floor uint64, judged *judgedEnd, pastEnd bool) (bool, error) {
 	last, err := s.client.LastStoredMessage(ctx, SessionResumeSubject(sessionID))
 	if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
@@ -128,7 +111,6 @@ func (s *SessionConsumers) recordRestartFloor(ctx context.Context, sessionID, na
 	s.pendingMu.Unlock()
 	switch {
 	case ok && covered.Restart == held.mark:
-		// An earlier restart's record that no create has taken back covers the one to put back.
 		record.prior = held.prior
 	case last.Sequence > 0 && covered.Restart == "":
 		if covered.Since.IsZero() {
@@ -136,7 +118,6 @@ func (s *SessionConsumers) recordRestartFloor(ctx context.Context, sessionID, na
 		}
 		record.prior = &covered
 	}
-	// Another restart's record that was left behind is put back by no one.
 	var state sessionStreamState
 	pastTheEnd := judged != nil || pastEnd
 	if judged != nil {
@@ -166,11 +147,6 @@ func (s *SessionConsumers) recordRestartFloor(ctx context.Context, sessionID, na
 	return pastTheEnd, nil
 }
 
-// takeBackRestartRecord puts the session's resume record back as the restart found it, now that
-// the consumer exists again: left behind, the restart's floor would hand a later create every
-// message since it. A failure leaves the floor, which costs repeats alone. It returns read, a
-// reading of the stream's last sequence, moved up to the write where the reading already held the
-// restart's record; a reading made before that record stays as it was.
 func (s *SessionConsumers) takeBackRestartRecord(ctx context.Context, sessionID, name string, read uint64) uint64 {
 	s.pendingMu.Lock()
 	record, ok := s.restartRecords[name]
@@ -190,9 +166,6 @@ func (s *SessionConsumers) takeBackRestartRecord(ctx context.Context, sessionID,
 	return read
 }
 
-// putBackResumeRecord writes what record covered over the restart's own record, where that is still
-// the session's last: a record another wrote since stays, also one that took the same sequence
-// after a loss of the stream. It returns the sequence it wrote, 0 where it wrote nothing.
 func (s *SessionConsumers) putBackResumeRecord(ctx context.Context, sessionID string, record restartRecord) (uint64, error) {
 	subject := SessionResumeSubject(sessionID)
 	last, err := s.client.LastStoredMessage(ctx, subject)
@@ -209,7 +182,6 @@ func (s *SessionConsumers) putBackResumeRecord(ctx context.Context, sessionID st
 	if current.Restart != record.mark {
 		return 0, nil
 	}
-	// A record naming no stream counts for none (resumeFloor), as no record does.
 	var back SessionResumeRecord
 	if record.prior != nil {
 		back = *record.prior
@@ -261,7 +233,6 @@ func (s *SessionConsumers) resumeFloorBy(ctx context.Context, sessionID, streamI
 	if err := json.Unmarshal(stored.Data, &record); err != nil {
 		return 0, false, fmt.Errorf("bus: read the resume record of session %q: %w", sessionID, err)
 	}
-	// A record put back is older than the stream's time for it says, so its life is counted here.
 	if record.StreamID != streamID || !record.Since.IsZero() && s.client.ownClock().Now().Sub(record.Since) >= streamDuplicateWindow {
 		return 0, false, nil
 	}
