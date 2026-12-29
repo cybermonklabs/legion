@@ -52,7 +52,12 @@ type turnRequest struct {
 	name, method, target string
 	body                 any
 	login, key           string
+<<<<<<< 1dfe24ee9c17e11b1d1dcbff201331ba9324e336
 	file                 string
+=======
+	request              *http.Request
+	run                  func(context.Context) error
+>>>>>>> 63a17a55858bf671f39c8c5a89a915bd65a6d0a1
 }
 
 type commitHold struct {
@@ -255,6 +260,7 @@ func (p *turnProcess) sendHeld(t *testing.T, request turnRequest) *turnCall {
 
 func (p *turnProcess) start(t *testing.T, call *turnCall) *turnCall {
 	t.Helper()
+<<<<<<< 1dfe24ee9c17e11b1d1dcbff201331ba9324e336
 	request := newDispatchRequest(t, call.method, call.target, call.body, cmp.Or(call.login, "alice"))
 	if call.file != "" {
 		body, bodyType, err := apitest.MultipartUpload(map[string]string{"name": call.file}, call.file, "text/plain", []byte("the text of "+call.file))
@@ -263,10 +269,19 @@ func (p *turnProcess) start(t *testing.T, call *turnCall) *turnCall {
 		}
 		request.Body, request.ContentLength = io.NopCloser(body), int64(body.Len())
 		request.Header.Set("Content-Type", bodyType)
+=======
+	call.response, call.done = httptest.NewRecorder(), make(chan struct{})
+	call.conns = map[uint32]*turnTransaction{}
+	request := call.request
+	if request == nil {
+		method, target := cmp.Or(call.method, http.MethodGet), cmp.Or(call.target, "/")
+		request = newDispatchRequest(t, method, target, call.body, cmp.Or(call.login, "alice"))
+>>>>>>> 63a17a55858bf671f39c8c5a89a915bd65a6d0a1
 	}
 	if call.key != "" {
 		request.Header.Set("Idempotency-Key", call.key)
 	}
+<<<<<<< 1dfe24ee9c17e11b1d1dcbff201331ba9324e336
 	request = request.WithContext(accesslog.WithObserver(context.WithValue(request.Context(), turnCallKey{}, call), p.requests))
 	return p.follow(t, call, func() { p.handler.ServeHTTP(call.response, request) })
 }
@@ -288,8 +303,24 @@ func (p *turnProcess) follow(t *testing.T, call *turnCall, serve func()) *turnCa
 	go func() {
 		defer close(call.done)
 		serve()
+=======
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	request = request.WithContext(accesslog.WithObserver(context.WithValue(ctx, turnCallKey{}, call), p.requests))
+	go func() {
+		defer close(call.done)
+		if call.run != nil {
+			if err := call.run(request.Context()); err != nil {
+				http.Error(call.response, err.Error(), http.StatusInternalServerError)
+			} else {
+				call.response.WriteHeader(http.StatusOK)
+			}
+		} else {
+			p.handler.ServeHTTP(call.response, request)
+		}
+>>>>>>> 63a17a55858bf671f39c8c5a89a915bd65a6d0a1
 	}()
 	testcleanup.Add(t, func() {
+		cancel()
 		for _, hold := range p.holds {
 			hold.release()
 		}
@@ -351,7 +382,7 @@ func (p *turnProcess) count(t *testing.T, calls []*turnCall) turnCount {
 			count.Answered++
 		case atLock:
 			count.AtLock++
-		case call.gaveBack:
+		case call.gaveBack && len(call.conns) == 0 && call.acquiring == 0:
 			count.InMemory++
 		case call.acquiring > 0 && exhausted:
 			count.ForConnection++

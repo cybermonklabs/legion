@@ -1,16 +1,24 @@
 cmd/dispatch-seed.(*seedRun).inTransaction
 cmd/dispatch.giveProject
 going/eval.WriteSeed
+<<<<<<< 1dfe24ee9c17e11b1d1dcbff201331ba9324e336
 internal/dispatch/api.(*GateReader).confirmJoinedApproval
 internal/dispatch/api.(*GateReader).recordLandedTaskCarry
 internal/dispatch/api.(*GateReader).recordTaskCarry
 internal/dispatch/api.(*GateReader).returnTaskHead
 internal/dispatch/api.(*GateReader).settleMergedJoinedInputs
+=======
+internal/dispatch/api.(*MergeBotTeller).Tell
+>>>>>>> 63a17a55858bf671f39c8c5a89a915bd65a6d0a1
 internal/dispatch/api.(*checkStatesSettler).publish
 internal/dispatch/api.(*server).appendTestEvent
 internal/dispatch/api.(*server).beginDeliverySettlement
+<<<<<<< 1dfe24ee9c17e11b1d1dcbff201331ba9324e336
 internal/dispatch/api.(*server).commitRunReport
 <<<<<<< cfab6296b01fba58d61cac63cd98657740bcbe82
+=======
+internal/dispatch/api.(*server).claimWrite
+>>>>>>> 63a17a55858bf671f39c8c5a89a915bd65a6d0a1
 internal/dispatch/api.(*server).createIssueFrom
 =======
 internal/dispatch/api.(*server).convertPremortemRoute
@@ -22,16 +30,20 @@ internal/dispatch/api.(*server).deleteSpecSource
 internal/dispatch/api.(*server).dismissInboxThreads
 internal/dispatch/api.(*server).joinExistingOutage
 internal/dispatch/api.(*server).markInboxReadThreads
+<<<<<<< 1dfe24ee9c17e11b1d1dcbff201331ba9324e336
 internal/dispatch/api.(*server).mutateTaskGraph
 <<<<<<< 55de73d86351ea9995fd8f976b9e805a03b48f72
 internal/dispatch/api.(*server).patchProjectV2
 =======
+=======
+>>>>>>> 63a17a55858bf671f39c8c5a89a915bd65a6d0a1
 internal/dispatch/api.(*server).nameVersion
 internal/dispatch/api.(*server).openArtifactWrite
 <<<<<<< cfab6296b01fba58d61cac63cd98657740bcbe82
 >>>>>>> aa486c85f140accb42816e747a8745b57b748051
 internal/dispatch/api.(*server).planStatusChangeUnderLocks
 internal/dispatch/api.(*server).publishPendingRankOrder
+<<<<<<< 1dfe24ee9c17e11b1d1dcbff201331ba9324e336
 =======
 internal/dispatch/api.(*server).patchProjectV2
 internal/dispatch/api.(*server).putArchitectureSourceFrom
@@ -39,14 +51,19 @@ internal/dispatch/api.(*server).putAskSnooze
 internal/dispatch/api.(*server).putIssueDesignGates
 >>>>>>> e611e09cb95fd44c6b74ba2283dce2419a21ba52
 internal/dispatch/api.(*server).putIssuePlanFrom
+=======
+>>>>>>> 63a17a55858bf671f39c8c5a89a915bd65a6d0a1
 internal/dispatch/api.(*server).putThreadRead
 <<<<<<< 55de73d86351ea9995fd8f976b9e805a03b48f72
 internal/dispatch/api.(*server).recordHandoff
 internal/dispatch/api.(*server).recordIssueAttestation
 =======
 internal/dispatch/api.(*server).rebuildDocument
+<<<<<<< 1dfe24ee9c17e11b1d1dcbff201331ba9324e336
 >>>>>>> aa486c85f140accb42816e747a8745b57b748051
 internal/dispatch/api.(*server).recordResultSupersession
+=======
+>>>>>>> 63a17a55858bf671f39c8c5a89a915bd65a6d0a1
 internal/dispatch/api.(*server).recordUnsubscribeRequest
 internal/dispatch/api.(*server).repairIssueAsksOf
 internal/dispatch/api.(*server).reportUnsubscribeRequest
@@ -74,9 +91,13 @@ internal/dispatch/api.(*server).writeIssueStep
 >>>>>>> e611e09cb95fd44c6b74ba2283dce2419a21ba52
 internal/dispatch/api.(*server).writeMarksIn
 internal/dispatch/api.(*server).writeProjectAccess
+<<<<<<< 1dfe24ee9c17e11b1d1dcbff201331ba9324e336
 internal/dispatch/api.(*server).writeTaskWorkflowWait
 internal/dispatch/api.(*server).writeWorkflowWait
 <<<<<<< cfab6296b01fba58d61cac63cd98657740bcbe82
+=======
+internal/dispatch/api.(*server).writeUserIssueState
+>>>>>>> 63a17a55858bf671f39c8c5a89a915bd65a6d0a1
 internal/dispatch/api.(*statusChangeRun).finish
 =======
 internal/dispatch/api.putIssueRoleHoldersFrom[...]

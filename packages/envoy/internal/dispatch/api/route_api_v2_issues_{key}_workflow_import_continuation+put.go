@@ -20,7 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{Status: http.StatusOK, Response: workflowstore.TaskContinuationReceipt{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		NoCommand: "program-only:workflow-import-continuation",
-		Refusals:  documentRefusals(undeclaredKeyRefusal, issueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal, runReportConflictRefusal),
+		Refusals:  documentRefusals(ownerBusyRefusal, undeclaredKeyRefusal, issueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal, runReportConflictRefusal),
 	}
 })
 
