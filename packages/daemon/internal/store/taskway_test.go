@@ -29,14 +29,12 @@ func TestAClaimKeepsItsNewestRunWithAnAgentProgram(t *testing.T) {
 		t.Fatalf("a claim that never had such a run reads %+v, %t, %v; want none", run, ok, err)
 	}
 	ordered := TaskwayRun{Claim: taskwayToken, Generation: 3}
-	open := TaskwayRun{Claim: taskwayToken, Generation: 3, Session: "ses-1", Conversation: "conversation-1"}
-	next := TaskwayRun{Claim: taskwayToken, Generation: 4, Session: "ses-1", Conversation: "conversation-1"}
+	next := TaskwayRun{Claim: taskwayToken, Generation: 4}
 	for _, step := range []struct {
 		name        string
 		write, want TaskwayRun
 	}{
 		{"the order", ordered, ordered},
-		{"the open conversation", open, open},
 		{"the next order", next, next},
 		{"a late word of the earlier run", ordered, next},
 	} {

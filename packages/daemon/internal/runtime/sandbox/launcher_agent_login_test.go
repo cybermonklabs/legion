@@ -241,8 +241,6 @@ func (a *tellingAgentRuns) AgentStateTold(_ claim.Token, _ string, _ uint64, chi
 	a.states = append(a.states, child)
 }
 
-func (a *tellingAgentRuns) AgentConversationUnknown(claim.Token, string, uint64) {}
-
 func (a *tellingAgentRuns) told() []shimwire.LauncherChild {
 	a.mu.Lock()
 	defer a.mu.Unlock()

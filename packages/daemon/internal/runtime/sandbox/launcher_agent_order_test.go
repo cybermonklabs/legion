@@ -1,9 +1,12 @@
 package sandbox
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
@@ -18,7 +21,6 @@ func agentOrderSpec(t *testing.T) runtime.SpawnSpec {
 	spec.AgentProgram = shimwire.AgentProgramClaudeCode
 	spec.Model = "the-model"
 	spec.RoleType = "implementer"
-	spec.AgentConversation = "conv-7"
 	return spec
 }
 
@@ -49,7 +51,7 @@ func TestTheStartOfARunOfTheNewWayOrdersTheAdapterAndNamesItsProgram(t *testing.
 		{name: "model", got: order.Model, want: spec.Model},
 		{name: "role text file", got: order.RoleTextFile, want: systemPromptPath(spec.Generation)},
 		{name: "skill installer", got: order.SkillInstaller, want: skillInstaller},
-		{name: "conversation", got: order.Conversation, want: spec.AgentConversation},
+		{name: "conversation", got: order.Conversation, want: ""},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("the order's %s is %q, want %q", tc.name, tc.got, tc.want)
@@ -156,5 +158,50 @@ func TestAnOrderOfTheNewWayIsRefusedForEachRoleButTheImplementer(t *testing.T) {
 	}
 	if _, err := r.prepare(agentOrderSpec(t)); err != nil {
 		t.Errorf("an order of the new way for the implementer = %v, want none", err)
+	}
+}
+
+func TestAnAgentConversationResumesExactlyTheRecordedClaudeSession(t *testing.T) {
+	t.Parallel()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, resume := range []bool{false, true} {
+		t.Run(map[bool]string{false: "new session", true: "recorded session"}[resume], func(t *testing.T) {
+			spec := agentOrderSpec(t)
+			want := ""
+			if resume {
+				spec.ResumeSessionFile = claudeTranscript(claim.RoleImplementer)
+				want = claudeTranscriptID
+			}
+			start := launcherCommand(launchOf(t, r, spec), r)
+			if start.Agent == nil || start.Agent.Conversation != want {
+				t.Fatalf("agent order = %+v, want conversation %q", start.Agent, want)
+			}
+		})
+	}
+}
+
+func TestAnUnknownAgentConversationUsesTheMissingSessionRestart(t *testing.T) {
+	t.Parallel()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := agentOrderSpec(t)
+	spec.Generation = 2
+	spec.ResumeSessionFile = claudeTranscript(claim.RoleImplementer)
+	session := r.launchers.accept(spec.Claim, spec.Issue, time.Time{},
+		shimwire.LauncherHello{PodUID: "pod-1", LauncherID: "launcher-1", AgentPrograms: []string{shimwire.AgentProgramClaudeCode}})
+	session.state.LastExit = &shimwire.LauncherExit{Generation: 1, Code: shimwire.LauncherExitConversationUnknown}
+	close(session.ready)
+	prev := runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: spec.Claim, Incarnation: runtime.SandboxIncarnation("pod-1", 1),
+		Sandbox: &runtime.SandboxLocator{Namespace: "test", PodUID: "pod-1", Generation: 1, Name: "old-pod", Container: "roles"}}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = r.Resume(ctx, &prev, spec)
+	if !errors.Is(err, runtime.ErrSessionFileMissing) {
+		t.Fatalf("resume after an unknown conversation = %v, want ErrSessionFileMissing so supervision starts a new session", err)
 	}
 }

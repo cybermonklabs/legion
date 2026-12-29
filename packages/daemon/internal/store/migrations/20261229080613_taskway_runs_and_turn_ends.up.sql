@@ -1,10 +1,5 @@
 -- 20261229080613_taskway_runs_and_turn_ends.up.sql — the daemon's record of an agent whose program the launcher runs.
 --
--- taskway_runs holds each claim's newest run that was ordered with an agent program: its generation,
--- the session of its open conversation, and the launcher's own name for that conversation. The daemon
--- gives the name back in the next order while the session is still the claim's. An empty name orders a
--- new conversation.
---
 -- taskway_turn_ends holds the ends of turns as the launcher sent them. Session and turn are the key,
 -- because the launcher sends an end again until it has the daemon's answer.
 --
@@ -20,8 +15,6 @@
 create table taskway_runs (
   claim_token text primary key references claims (token) on delete cascade,
   generation bigint not null,
-  session text not null,
-  conversation text not null,
   recorded_at timestamptz not null
 );
 

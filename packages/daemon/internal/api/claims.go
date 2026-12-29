@@ -43,9 +43,16 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 	var req claim.RegisterRequest
 	if !s.readRegisterBody(w, r, &req) || !s.requireFields(w, r,
 		field{"bootToken", req.BootToken}, field{"sessionId", req.SessionID},
-		field{"ompSessionFile", req.OmpSessionFile}, field{"agentId", req.AgentID},
+		field{"agentId", req.AgentID},
 	) {
 		return
+	}
+	if req.OmpSessionFile == "" {
+		launch, known, err := s.bootTokens.Resolve(r.Context(), req.BootToken)
+		if err != nil || !known || s.agentRun == nil || !s.agentRun(launch.Claim, launch.Generation) {
+			s.requireFields(w, r, field{"ompSessionFile", req.OmpSessionFile})
+			return
+		}
 	}
 	launch, known, err := s.bootTokens.Resolve(r.Context(), req.BootToken)
 	if err != nil {

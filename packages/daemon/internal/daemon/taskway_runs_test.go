@@ -100,9 +100,9 @@ func TestTheBootHoldsEachRecordedRunOfARoleOfTheNewWay(t *testing.T) {
 	unrecorded := mustClaimToken(t, "LEGION-209", claim.RoleImplementer)
 	podless := mustClaimToken(t, "LEGION-210", claim.RoleImplementer)
 	recorded := readTaskwayRuns{
-		implementer: {Claim: implementer, Generation: 7, Session: "ses-1", Conversation: "conv-1"},
-		reviewer:    {Claim: reviewer, Generation: 4, Session: "ses-2"},
-		podless:     {Claim: podless, Generation: 2, Session: "ses-3"},
+		implementer: {Claim: implementer, Generation: 7},
+		reviewer:    {Claim: reviewer, Generation: 4},
+		podless:     {Claim: podless, Generation: 2},
 	}
 	claims := []supervise.Claim{
 		{Token: implementer, Role: claim.RoleImplementer, Generation: 7, Locator: agentPodLocator(implementer, 7)},
@@ -289,32 +289,6 @@ func (r keptTaskwayRuns) TaskwayRun(_ context.Context, token claim.Token) (store
 func (r keptTaskwayRuns) RecordTaskwayRun(_ context.Context, run store.TaskwayRun, _ time.Time) error {
 	r[run.Claim] = run
 	return nil
-}
-
-func TestTheRecordOfANewRunKeepsTheConversationItsOrderGoesOnWith(t *testing.T) {
-	t.Parallel()
-	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-	for _, tc := range []struct {
-		name, orders string
-		want         store.TaskwayRun
-	}{
-		{name: "an order that goes on with it", orders: "conv-1",
-			want: store.TaskwayRun{Claim: token, Generation: 7, Session: "ses-1", Conversation: "conv-1"}},
-		{name: "an order that opens a new one", want: store.TaskwayRun{Claim: token, Generation: 7}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			kept := keptTaskwayRuns{token: {Claim: token, Generation: 6, Session: "ses-1", Conversation: "conv-1"}}
-			runs := newTaskwayRuns()
-			runs.serve(taskway.NewAgents(), taskway.NewRegistry(), newToldEvents(true).post, kept, time.Now, quietLogger())
-			if err := runs.Ordered(t.Context(), token, "pod-1", 7, tc.orders); err != nil {
-				t.Fatal(err)
-			}
-			if kept[token] != tc.want {
-				t.Fatalf("the record of the new run is %+v, want %+v", kept[token], tc.want)
-			}
-		})
-	}
 }
 
 func TestAStateKeptFromTheStartIsNotToldAfterANewerOne(t *testing.T) {

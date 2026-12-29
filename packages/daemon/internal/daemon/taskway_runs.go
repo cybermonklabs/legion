@@ -30,10 +30,6 @@ var (
 	errReportsUnwired  = errors.New("this daemon sends no saved report yet")
 )
 
-// taskwayRuns answers the launcher of an agent run for the daemon. The sandbox runtime takes it when
-// it is built, before any launcher connects, and the supervision gives it what it answers with as
-// soon as it has it. Until then it answers as a daemon that decides nothing: the launcher waits and
-// keeps what it saved.
 type taskwayRuns struct {
 	telling sync.Mutex
 
@@ -53,20 +49,12 @@ type taskwayRuns struct {
 	waiting   map[claim.Token]agentStateOfPod
 }
 
-// agentStateOfPod is a state the daemon could not give a machine yet, with the pod it came from.
 type agentStateOfPod struct {
 	podUID string
 	state  taskway.AgentState
 }
 
 func newTaskwayRuns() *taskwayRuns { return &taskwayRuns{} }
-
-// taskwayRunRecorder keeps the run the daemon orders, so that the boot of a later daemon finds it.
-// An order that goes on with a conversation keeps the session that opened it: the record then still
-// says which session the launcher is to give back.
-type taskwayConversationForgetter interface {
-	ForgetTaskwayConversation(ctx context.Context, token claim.Token, generation uint64) error
-}
 
 type taskwayRunRecorder interface {
 	TaskwayRun(ctx context.Context, token claim.Token) (store.TaskwayRun, bool, error)
@@ -98,7 +86,6 @@ func (t *taskwayRuns) serve(agents *taskway.Agents, runs *taskway.Registry, post
 	t.agents, t.runs, t.post, t.recorder, t.now, t.log = agents, runs, post, recorder, now, log
 }
 
-// sends gives the runs what sends a saved report, which the daemon has only once its workflow is open.
 func (t *taskwayRuns) sends(reports savedReports) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -111,9 +98,6 @@ func (t *taskwayRuns) held() (*taskway.Agents, *taskway.Registry, func(claim.Tok
 	return t.agents, t.runs, t.post
 }
 
-// pumping tells again each state that came before the claims' machines were there. The daemon calls
-// it once, where it begins to take events, so that a launcher that connected during the start does
-// not wait for its agent's next change to be known.
 func (t *taskwayRuns) pumping() {
 	t.telling.Lock()
 	defer t.telling.Unlock()
@@ -126,7 +110,6 @@ func (t *taskwayRuns) pumping() {
 	}
 }
 
-// forget drops a state the daemon kept for the start, because a newer one has been read since.
 func (t *taskwayRuns) forget(token claim.Token) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -157,12 +140,6 @@ func (t *taskwayRuns) AgentStateTold(token claim.Token, podUID string, connectio
 	t.told(token, podUID, state)
 }
 
-// told gives the claim's machine what follows from one state, and only for the run the daemon
-// ordered this way. A launcher that runs an agent program tells the daemon of each child it holds,
-// and a run of the old way in such a pod has a shim that tells the daemon itself: a hello from here
-// would take that claim out of its launch before its shim connects.
-//
-// A state that no machine takes yet is kept, and told again where the daemon begins to take events.
 func (t *taskwayRuns) told(token claim.Token, podUID string, state taskway.AgentState) {
 	agents, runs, post := t.held()
 	if agents == nil || post == nil || runs == nil {
@@ -179,8 +156,6 @@ func (t *taskwayRuns) told(token claim.Token, podUID string, state taskway.Agent
 		if post(token, ev) {
 			continue
 		}
-		// The machine is not there yet, so nothing of this state was taken. The agent forgets it,
-		// and the whole state is told again as a state the daemon never saw.
 		agents.Forget(token)
 		t.keep(token, podUID, state)
 		return
@@ -189,27 +164,20 @@ func (t *taskwayRuns) told(token claim.Token, podUID string, state taskway.Agent
 
 func (t *taskwayRuns) StartTask(ctx context.Context, token claim.Token, ask shimwire.LauncherStartTask) shimwire.LauncherStartTaskAnswer {
 	t.mu.RLock()
-	runs, recorder, launches := t.runs, t.recorder, t.launches
+	runs, launches := t.runs, t.launches
 	claimOf, hold, authority := t.claimOf, t.hold, t.authority
 	t.mu.RUnlock()
 	wait := func(reason string) shimwire.LauncherStartTaskAnswer {
 		return shimwire.LauncherStartTaskAnswer{ID: ask.ID, State: shimwire.StartTaskWait, Reason: reason}
 	}
 	none := shimwire.LauncherStartTaskAnswer{ID: ask.ID, State: shimwire.StartTaskNone}
-	if runs == nil || recorder == nil || launches == nil || claimOf == nil || hold == nil || authority == nil {
+	if runs == nil || launches == nil || claimOf == nil || hold == nil || authority == nil {
 		return wait(startTaskUnwired)
 	}
 	ctx, done := context.WithTimeout(ctx, startTaskBudget)
 	defer done()
 	run, ordered := runs.AgentRun(token)
 	if !ordered || run.Generation != ask.Generation {
-		return none
-	}
-	recorded, kept, err := recorder.TaskwayRun(ctx, token)
-	if err != nil {
-		return wait("The daemon could not read this run. Ask again.")
-	}
-	if kept && recorded.Session != "" && recorded.Session != ask.Session {
 		return none
 	}
 	rows, err := launches.TaskProcessLaunches(ctx, token, ask.Generation)
@@ -263,8 +231,6 @@ func (t *taskwayRuns) StartTask(ctx context.Context, token claim.Token, ask shim
 		Launch: &shimwire.LauncherTaskLaunch{TaskLaunch: current.TaskLaunch, BindingID: current.BindingID}}
 }
 
-// tellAgain gives the runs the way to bring an agent's next notice forward. A turn that just ended
-// is the moment the agent can take a task that waits.
 func (t *taskwayRuns) tellAgain(shorten func(claim.Token)) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -353,48 +319,11 @@ func (t *taskwayRuns) Ordered(ctx context.Context, token claim.Token, podUID str
 		return fmt.Errorf("record the agent run of %s: this daemon holds no agent runs yet", token)
 	}
 	record := store.TaskwayRun{Claim: token, Generation: generation}
-	if conversation != "" {
-		held, kept, err := recorder.TaskwayRun(ctx, token)
-		if err != nil {
-			return err
-		}
-		if kept && held.Conversation == conversation {
-			record.Session, record.Conversation = held.Session, held.Conversation
-		} else {
-			record.Conversation = conversation
-		}
-	}
 	if err := recorder.RecordTaskwayRun(ctx, record, now()); err != nil {
 		return err
 	}
 	runs.Ordered(token, taskway.Run{Generation: generation, PodUID: podUID})
 	return nil
-}
-
-// AgentConversationUnknown drops the conversation of a run whose program did not know it. The
-// launcher ends such a program and opens no other conversation in its place, so the next start of
-// the claim orders a conversation of its own, and the agent it opens is a new session: the daemon
-// then tells that session of the task that still waits. It comes often, because an agent killed
-// before its first message leaves no conversation of its own behind, and a launcher that told it
-// while the daemon was down tells it again at its next connection.
-//
-// It runs in the reader of the launcher's connection, so the record is written beside it.
-func (t *taskwayRuns) AgentConversationUnknown(token claim.Token, podUID string, generation uint64) {
-	t.mu.RLock()
-	recorder, log := t.recorder, t.log
-	t.mu.RUnlock()
-	forgetter, ok := recorder.(taskwayConversationForgetter)
-	if !ok {
-		return
-	}
-	go func() {
-		ctx, done := context.WithTimeout(context.Background(), startTaskBudget)
-		defer done()
-		if err := forgetter.ForgetTaskwayConversation(ctx, token, generation); err != nil && log != nil {
-			log.Error("taskway: could not drop the conversation of a run whose program did not know it",
-				"claim", token, "pod", podUID, "generation", generation, "error", err)
-		}
-	}()
 }
 
 // Forgot drops a claim that no longer runs this way, so that its connection is its own again.
@@ -412,9 +341,6 @@ type taskwayRunReader interface {
 	TaskwayRun(ctx context.Context, token claim.Token) (store.TaskwayRun, bool, error)
 }
 
-// restoreAgentRuns fills the registry at the daemon's start from what the store recorded, so that a
-// claim whose launcher runs its agent keeps that connection across a restart of the daemon. A record
-// of a run whose pod is gone is left out: the claim's next order records the run that follows it.
 func restoreAgentRuns(ctx context.Context, reader taskwayRunReader, claims []supervise.Claim, cfg config.Config,
 	runs *taskway.Registry,
 ) error {
@@ -434,9 +360,6 @@ func restoreAgentRuns(ctx context.Context, reader taskwayRunReader, claims []sup
 	return nil
 }
 
-// agentRunOrdered says whether this run of the claim was ordered with an agent program. Such a run
-// takes no delivery: its agent asks for the task where it is ready, and the daemon answers out of
-// what Dispatch saved. A delivery would reach the shim of a run that has none.
 func (w *workflowRuntime) agentRunOrdered(token claim.Token, generation uint64) bool {
 	if w.agentRuns == nil {
 		return false
@@ -449,9 +372,6 @@ func (w *workflowRuntime) agentRunOrdered(token claim.Token, generation uint64) 
 	return ordered && run.Generation == generation
 }
 
-// decideAgentRuns gives the daemon's answers for the launchers of agent runs what they need: the
-// claim's launches and state, what holds an issue's work back, and Dispatch's word on a launch.
-// Until it is called, StartTask answers wait, so a daemon that never reaches it starts no task.
 func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRuntime, st *store.Store) error {
 	if p.agentRuns == nil {
 		return nil

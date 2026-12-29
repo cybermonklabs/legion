@@ -551,8 +551,6 @@ type TaskScopeEndReader interface {
 }
 
 type TaskScopeStopper interface {
-	// StopTaskScope returns nil only with proof that the exact generation's process scope has ended.
-	// Sending a stop signal or losing contact with the process is not proof.
 	StopTaskScope(context.Context, Locator, uint64) error
 }
 
@@ -616,18 +614,13 @@ type SpawnSpec struct {
 	ReviewBaseRef      string
 	ReviewComparison   string
 	ReviewCheckoutOnly bool
-	// ReviewTask is the classification of a native task. A nil value uses the phase role.
-	ReviewTask   *bool
-	Model        string
-	MergedHeads  []string
-	PlanRole     bool
-	PhaseCommits PhaseCommits
+	ReviewTask         *bool
+	Model              string
+	MergedHeads        []string
+	PlanRole           bool
+	PhaseCommits       PhaseCommits
 
-	// AgentProgram is the program the pod's launcher runs itself for this run, and is empty for a
-	// run with a shim of its own. AgentConversation is the conversation such a run goes on with,
-	// as the daemon recorded it; empty opens a new one.
-	AgentProgram      string
-	AgentConversation string
+	AgentProgram string
 
 	CodexFreshGeneration uint64
 	CodexHomeGeneration  uint64

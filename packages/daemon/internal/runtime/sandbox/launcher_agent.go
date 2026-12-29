@@ -30,30 +30,18 @@ var (
 // and returns an error while there is no final answer to it. AgentStateTold runs in the reader of the
 // launcher's connection, so it must not wait for anything.
 type AgentRuns interface {
-	// Ordered records a run the daemon is about to order, and returns only when that record stands.
-	// The order goes out after it, so the claim's connection is the launcher's from the first word
-	// of the run.
 	Ordered(ctx context.Context, token claim.Token, podUID string, generation uint64, conversation string) error
 	StartTask(ctx context.Context, token claim.Token, ask shimwire.LauncherStartTask) shimwire.LauncherStartTaskAnswer
 	TurnEnded(ctx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded) error
 	SendReport(ctx context.Context, token claim.Token, file json.RawMessage) (status int, body string, err error)
 	AgentStateTold(token claim.Token, podUID string, connection uint64, child shimwire.LauncherChild)
-	// AgentConversationUnknown tells that the program of a run did not know the conversation the
-	// daemon ordered. It runs in the reader of the connection, so it must not wait either.
-	AgentConversationUnknown(token claim.Token, podUID string, generation uint64)
 }
 
-// agentStateTold passes the child of a launcher that runs an agent program to the daemon, which
-// reads the agent's login and its turns from it. A launcher that runs none tells nothing: its agent
-// has a shim of its own, which tells the daemon on its own connection.
 func (s *launcherSession) agentStateTold(state shimwire.LauncherState) {
 	if len(s.agentPrograms) == 0 || s.owner.agentRuns == nil {
 		return
 	}
 	if state.Child == nil {
-		if state.LastExit != nil && state.LastExit.Code == shimwire.LauncherExitConversationUnknown {
-			s.owner.agentRuns.AgentConversationUnknown(s.token, s.podUID, state.LastExit.Generation)
-		}
 		return
 	}
 	s.owner.agentRuns.AgentStateTold(s.token, s.podUID, s.sequence, *state.Child)

@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 func (r *Runtime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
@@ -57,6 +58,13 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 	if err := (runtime.Known{Claim: spec.Claim, Locator: prev}).Validate(); err != nil {
 		return runtime.Locator{}, fmt.Errorf("sandbox runtime: resume: %w", err)
 	}
+	if spec.AgentProgram != "" && prev != nil && prev.Sandbox != nil {
+		state, connected := r.launchers.state(spec.Claim, prev.Sandbox.PodUID)
+		if connected && state.LastExit != nil && state.LastExit.Generation == prev.Sandbox.Generation &&
+			state.LastExit.Code == shimwire.LauncherExitConversationUnknown {
+			return runtime.Locator{}, runtime.ErrSessionFileMissing
+		}
+	}
 	return r.relaunch(ctx, prev, spec)
 }
 
@@ -75,9 +83,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		return runtime.Locator{}, fmt.Errorf("launch %s: take its pod's launch turn: %w", spec.Claim, err)
 	}
 	defer func() { release() }()
-	// A launch that waited for its issue's own Sandbox's turn while another launch of the issue
-	// adopted a warm pod launches into that warm pod, under the warm pod's turn, which the adopting
-	// launch held until its end.
 	if adopted := r.sandboxOf(spec.Claim); adopted != l.name {
 		release()
 		l.name = adopted
@@ -86,8 +91,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return runtime.Locator{}, fmt.Errorf("launch %s: take its warm pod's launch turn: %w", spec.Claim, err)
 		}
 	}
-	// Read the plan for the pod's extra slots once the launch holds the turn, so a launch that
-	// waited out another's try reads it fresh, and tryBound counts the slots it adds.
 	r.issueSlots(ctx, &l)
 	tryBound := r.tryBound(l)
 	bounded, cancel := context.WithTimeout(ctx, tryBound)
@@ -124,8 +127,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	fail := func(step string, err error) (runtime.Locator, error) {
 		return runtime.Locator{}, fmt.Errorf("launch %s: %s: %w", spec.Claim, step, boundRanOut(ctx, bounded, tryBound, tellDue(err)))
 	}
-	// A new issue of a repository the virtual block keeps warm pods of takes a ready one, which
-	// this launch then holds the turn of, rather than making its own (adoptGuest).
 	var s *sandbox
 	if taskPod {
 		s, err = r.storedSandbox(l.name)
@@ -201,11 +202,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			}
 		}
 	}
-	// The live pod of a warm pod its issue adopted is kept and given the issue's secrets over its
-	// pool launcher's connection on every launch into it (completeAdoption). One whose adoption
-	// cannot be completed — its pool launcher gone, its provision refused — is replaced, as a pod
-	// whose init failed is, by an issue pod of the launch's own shape in the same Sandbox, which the
-	// issue keeps; a launch whose own bound or caller ended is failed instead.
 	guest := live && poolGuestSpec(pod.Spec)
 	if guest {
 		if err := r.checkCodexPodIdentity(l, pod); err != nil {
@@ -222,18 +218,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			live, guest = false, false
 		}
 	}
-	// A pod still before its launchers (beforeLaunchers) whose workspace-init fills a clone of
-	// another repository than this launch's is not live for it either: the issue's repository moved
-	// while the pod set up. Kept, it would go
-	// on filling the clone of a repository the issue no longer names, from that repository's cache,
-	// which may never become ready. It is replaced as a pod that never started is, naming nothing
-	// displaced and with a reason of its own (notLive), and the pod in its place is built from this
-	// launch, so it fills the issue's repository from that repository's cache. The two names of a
-	// configured rename are one repository (r.renames), as the daemon's own repository drift reads
-	// them. A pod past its launchers whose repository moved is its update round's to replace
-	// (podupdate's repositoryReason), since its roles' work is on its disk. IssuePodContract and
-	// livePod do not read this rule: they know no launch's repository, so for such a pod they answer
-	// as for a live one until a launch replaces it.
 	notLive := "the pod was not live"
 	if live && beforeLaunchers(pod) && !holdsRolesWork(pod) && !l.spec.Repository.IsZero() {
 		if from, named := fetchRepository(pod); named && !r.renames.Same(from.String(), l.spec.Repository.String()) {
@@ -560,7 +544,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		r.join(loc)
 		return loc, nil
 	}
-	if spec.ResumeSession != "" && !spec.ResumeByAgent && !r.launchers.resumesBySession(spec.Claim, loc.Sandbox.PodUID) {
+	if spec.AgentProgram == "" && spec.ResumeSession != "" && !spec.ResumeByAgent && !r.launchers.resumesBySession(spec.Claim, loc.Sandbox.PodUID) {
 		return fail("resume session "+spec.ResumeSession+" by its id", fmt.Errorf(
 			"sandbox %s's pod %s: its launcher has not said in its hello that it can look a session up by its id, so it was sent nothing: %w",
 			loc.Sandbox.Name, loc.Sandbox.PodUID, runtime.ErrSessionLookupUnavailable))
@@ -605,8 +589,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, boundRanOut(ctx, bounded, tryBound, err))
 		}
 		l.gitHubCredential = credential
-		// An adopted warm pod projects no role Secret: its launcher writes the slot's gh files
-		// the credential names once it is sent the adoption again, as the Secret now holds it.
 		if guest && !replace {
 			if err := r.pushAdoption(starting, s, pod); err != nil {
 				return fail("send its warm pod the slot's github credential", err)
@@ -1045,7 +1027,6 @@ func (r *Runtime) tryBound(l launch) time.Duration {
 	if l.blockWork() != nil {
 		return bound + 2*workDiskSeedDeadline
 	}
-	// An existing Sandbox keeps its template when the selection is turned off.
 	if s, err := r.storedSandbox(l.name); err == nil && s != nil {
 		bound += 2 * workDiskSeedAllowance(&s.Spec.PodTemplate.Spec)
 	}
@@ -1191,8 +1172,6 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 	for {
 		u, err := r.sandboxClient().Get(ctx, l.name, metav1.GetOptions{})
 		if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
-			// An adopted warm pod that is gone is not made again under its name: the launch's
-			// next try names the issue's own Sandbox (sandboxOf), which it makes.
 			if strings.HasPrefix(l.name, poolNamePrefix) {
 				return nil, fmt.Errorf("the warm pod %s the issue adopted is gone; the next try makes the issue's own Sandbox", l.name)
 			}
@@ -1236,8 +1215,6 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 			if s.Labels[labelTree] == tree {
 				return s, nil
 			}
-			// A warm pod its issue adopted carries no tree until its first launch writes it, in a
-			// patch of the tree label alone that ends no pod: no tree's role ran there before.
 			if s.Labels[labelPool] == poolGuest && s.Labels[labelTree] == "" && s.Labels[labelIssue] == labelValue(l.spec.Issue) {
 				return r.patch(ctx, s, jsonPatchOp{Op: "test", Path: "/metadata/resourceVersion", Value: s.ResourceVersion},
 					jsonPatchOp{Op: "add", Path: labelPatchPath(labelTree), Value: tree})

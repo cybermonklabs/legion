@@ -575,7 +575,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		l.codexArms = codexExperimentArms(spec.Variants)
 	}
 	if l.runsClaude() {
-		if spec.ResumeSession != "" {
+		if spec.ResumeSession != "" && spec.AgentProgram == "" {
 			return launch{}, refuse("a Claude Code claim resumes its session from its recorded transcript, never by the session id %s alone", spec.ResumeSession)
 		}
 		mcp, err := claudelaunch.MCPConfig(claudeBun, claudePluginDir, claudeConfigDir(slot))
@@ -590,6 +590,8 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 				return launch{}, refuse("%v", err)
 			}
 			l.claude.session, l.claude.resume = session, true
+		} else if spec.ResumeSession != "" {
+			l.claude.session, l.claude.resume = spec.ResumeSession, true
 		}
 	}
 	if l.runsOMP() && l.trades(r) {

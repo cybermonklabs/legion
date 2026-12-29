@@ -99,7 +99,7 @@ func newStartTaskRigWith(t *testing.T, claimOf supervise.Claim, found bool, laun
 	registry := taskway.NewRegistry()
 	registry.Ordered(token, taskway.Run{Generation: startTaskGeneration, PodUID: "pod-8"})
 	recorder := &endRecorder{runs: map[claim.Token]store.TaskwayRun{
-		token: {Claim: token, Generation: startTaskGeneration, Session: startTaskSession, Conversation: "conv-8"}}}
+		token: {Claim: token, Generation: startTaskGeneration}}}
 	runs := newTaskwayRuns()
 	runs.serve(taskway.NewAgents(), registry, func(claim.Token, supervise.Event) bool { return true },
 		recorder, time.Now, quietLogger())
@@ -263,7 +263,7 @@ func TestThePauseIsLookedAtAgainAfterDispatchAnswers(t *testing.T) {
 	registry := taskway.NewRegistry()
 	registry.Ordered(token, taskway.Run{Generation: startTaskGeneration, PodUID: "pod-8"})
 	recorder := &endRecorder{runs: map[claim.Token]store.TaskwayRun{
-		token: {Claim: token, Generation: startTaskGeneration, Session: startTaskSession}}}
+		token: {Claim: token, Generation: startTaskGeneration}}}
 	runs := newTaskwayRuns()
 	runs.serve(taskway.NewAgents(), registry, func(claim.Token, supervise.Event) bool { return true }, recorder, time.Now, quietLogger())
 	runs.decide(startTaskLaunches{rows: []store.SavedTaskLaunch{startTaskLaunchRow(token, startTaskSession, startTaskGeneration)}},
