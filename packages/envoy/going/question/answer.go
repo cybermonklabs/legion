@@ -26,7 +26,10 @@ const (
 	listPage        = 200
 	listPages       = 4
 	commentsRead    = 100
+	messagesRead    = 50
+	asksRead        = 50
 	eventsRead      = 100
+	fileBytes       = 512 * 1024
 	itemChars       = 3000
 	documentChars   = 12000
 	workIssuesKept  = 12
@@ -449,13 +452,39 @@ func (a *answer) readIssue(ctx context.Context, key string, deep bool) error {
 	return nil
 }
 
-func (a *answer) readComments(ctx context.Context, issue issueRead, path string) error {
-	var comments list[commentRead]
-	_, found, err := a.get(ctx, "Read the comments of "+issue.Key, path+"/comments?limit="+strconv.Itoa(commentsRead), &comments)
+// newestOf reads a thread that a route answers oldest first. It reads the first page, and, when
+// more rows follow it, the last page as well, so that the newest rows are the ones the answer
+// holds. It says how many rows it left out.
+func newestOf[T any](ctx context.Context, a *answer, label, path, noun, owner string, limit int) ([]T, error) {
+	values := url.Values{}
+	values.Set("limit", strconv.Itoa(limit))
+	var first list[T]
+	_, found, err := a.get(ctx, label, path+"?"+values.Encode(), &first)
 	if err != nil || !found {
+		return nil, err
+	}
+	if first.Total <= len(first.Items) || len(first.Items) == 0 {
+		return first.Items, nil
+	}
+	values.Set("offset", strconv.Itoa(first.Total-limit))
+	var last list[T]
+	if _, found, err := a.get(ctx, label+", the newest of them", path+"?"+values.Encode(), &last); err != nil {
+		return nil, err
+	} else if !found || len(last.Items) == 0 {
+		a.facts = append(a.facts, fmt.Sprintf("%s has %d %s, and Dispatch read the oldest %d of them. The newer ones are not below.", owner, first.Total, noun, len(first.Items)))
+		return first.Items, nil
+	}
+	a.facts = append(a.facts, fmt.Sprintf("%s has %d %s. Dispatch read the newest %d of them; the %d older ones are not below. Say so where the answer may miss something.",
+		owner, first.Total, noun, len(last.Items), first.Total-len(last.Items)))
+	return last.Items, nil
+}
+
+func (a *answer) readComments(ctx context.Context, issue issueRead, path string) error {
+	comments, err := newestOf[commentRead](ctx, a, "Read the comments of "+issue.Key, path+"/comments", "comments", issue.Key, commentsRead)
+	if err != nil {
 		return err
 	}
-	for _, comment := range comments.Items {
+	for _, comment := range comments {
 		if comment.DeletedAt != nil {
 			continue
 		}
@@ -466,12 +495,11 @@ func (a *answer) readComments(ctx context.Context, issue issueRead, path string)
 }
 
 func (a *answer) readAsks(ctx context.Context, issue issueRead, path string) error {
-	var asks list[askRead]
-	_, found, err := a.get(ctx, "Read the asks of "+issue.Key, path+"/asks", &asks)
-	if err != nil || !found {
+	asks, err := newestOf[askRead](ctx, a, "Read the asks of "+issue.Key, path+"/asks", "asks", issue.Key, asksRead)
+	if err != nil {
 		return err
 	}
-	for _, ask := range asks.Items {
+	for _, ask := range asks {
 		a.cite(Item{Kind: "ask", ID: ask.ID, Title: "an ask on " + issue.Key,
 			Href: "dispatch://" + issue.Key + "/ask/" + ask.ID}, cut(ask.whole(issue.Key, a.request.Now), itemChars))
 	}
@@ -479,12 +507,11 @@ func (a *answer) readAsks(ctx context.Context, issue issueRead, path string) err
 }
 
 func (a *answer) readMessages(ctx context.Context, issue issueRead, path string) error {
-	var messages list[messageRead]
-	_, found, err := a.get(ctx, "Read the messages of "+issue.Key, path+"/messages?limit=50", &messages)
-	if err != nil || !found {
+	messages, err := newestOf[messageRead](ctx, a, "Read the messages of "+issue.Key, path+"/messages", "messages", issue.Key, messagesRead)
+	if err != nil {
 		return err
 	}
-	for _, message := range messages.Items {
+	for _, message := range messages {
 		a.cite(Item{Kind: "message", ID: message.ID, Title: "a message on " + issue.Key,
 			Href: "dispatch://" + issue.Key + "/message/" + message.ID}, cut(message.whole(issue.Key, a.request.Now), itemChars))
 	}
@@ -538,6 +565,14 @@ func (a *answer) readArtifact(ctx context.Context, artifact artifactRead) error 
 	if _, held := a.cited[item.Href]; held && artifact.Markdown == "" {
 		return nil
 	}
+	about := fmt.Sprintf("%s %q of %s", map[bool]string{true: "spec", false: "file"}[artifact.Primary], artifact.Name, artifact.owner())
+	if artifact.Kind == "doc" && !artifact.Primary {
+		about = fmt.Sprintf("document %q of %s", artifact.Name, artifact.owner())
+	}
+	if why, skipped := skipFile(artifact); skipped {
+		a.cite(item, about+" "+why)
+		return nil
+	}
 	label := "Read " + artifact.title()
 	var content string
 	if artifact.Kind == "doc" {
@@ -557,26 +592,50 @@ func (a *answer) readArtifact(ctx context.Context, artifact artifactRead) error 
 		}
 		content = string(read.Body)
 	}
-	about := fmt.Sprintf("%s %q of %s", map[bool]string{true: "spec", false: "file"}[artifact.Primary], artifact.Name, artifact.owner())
-	if artifact.Kind == "doc" && !artifact.Primary {
-		about = fmt.Sprintf("document %q of %s", artifact.Name, artifact.owner())
+	if strings.ContainsRune(content, 0) {
+		a.cite(item, about+" is not text, so Dispatch did not read it.")
+		return nil
 	}
 	if strings.TrimSpace(content) == "" {
 		a.cite(item, about+" is empty.")
 		return nil
 	}
-	a.cite(item, about+":\n"+cut(content, documentChars))
+	if len(content) > documentChars {
+		a.cite(item, fmt.Sprintf("%s holds %d characters, and Dispatch read its first %d:\n%s", about, len(content), documentChars, cut(content, documentChars)))
+		return nil
+	}
+	a.cite(item, about+":\n"+content)
 	return nil
 }
 
+var fileText = []string{".md", ".txt", ".csv", ".tsv", ".json", ".yaml", ".yml", ".toml", ".log", ".sql", ".go", ".ts", ".tsx", ".js", ".py", ".sh", ".html", ".css", ".xml", ".ini", ".conf", ".rs", ".proto"}
+
+// skipFile says why a file is not read as text: a picture, a name that is no text file,
+// or a body too large for the answer.
+func skipFile(artifact artifactRead) (string, bool) {
+	if artifact.Kind == "doc" {
+		return "", false
+	}
+	if artifact.Kind == "image" {
+		return "is a picture, so Dispatch did not read it as text.", true
+	}
+	name := strings.ToLower(artifact.Name)
+	if !slices.ContainsFunc(fileText, func(end string) bool { return strings.HasSuffix(name, end) }) {
+		return "is no text file by its name, so Dispatch did not read it.", true
+	}
+	if artifact.Size > fileBytes {
+		return fmt.Sprintf("holds %d bytes, which is more than the %d Dispatch reads, so it did not read it.", artifact.Size, fileBytes), true
+	}
+	return "", false
+}
+
 func (a *answer) readEvents(ctx context.Context, issue issueRead, path string) error {
-	var events list[eventRead]
-	_, found, err := a.get(ctx, "Read the history of "+issue.Key, path+"/events?limit="+strconv.Itoa(eventsRead), &events)
-	if err != nil || !found {
+	events, err := newestOf[eventRead](ctx, a, "Read the history of "+issue.Key, path+"/events", "events in its history", issue.Key, eventsRead)
+	if err != nil {
 		return err
 	}
-	lines := make([]string, 0, len(events.Items))
-	for _, event := range events.Items {
+	lines := make([]string, 0, len(events))
+	for _, event := range events {
 		lines = append(lines, event.whole(a.request.Now))
 	}
 	if len(lines) > 0 {
