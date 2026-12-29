@@ -91,8 +91,14 @@ func EmbeddedMigrations() ([]Migration, error) {
 
 type Store struct { databaseURL string }
 
+func psql(ctx context.Context, databaseURL string, args ...string) *exec.Cmd {
+	command := exec.CommandContext(ctx, "psql", args...)
+	command.Args = append(command.Args, "--dbname=" + databaseURL)
+	return command
+}
+
 func Open(ctx context.Context, databaseURL string) (*Store, error) {
-	command := exec.CommandContext(ctx, "psql", "--no-psqlrc", "--quiet", "--dbname=" + databaseURL, "-c", "select 1")
+	command := psql(ctx, databaseURL, "--no-psqlrc", "--quiet", "-c", "select 1")
 	if output, err := command.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("reach the fixture database: %w: %s", err, output)
 	}
@@ -107,7 +113,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 		sql.WriteString("create table if not exists schema_migrations (version bigint primary key, applied_at timestamptz not null default now(), name text, checksum text, applied_checksum text);\n")
 		sql.WriteString(m.SQL)
 		fmt.Fprintf(&sql, "\ninsert into schema_migrations (version, name, checksum, applied_checksum) values (%d, '%s', '%s', '%s');\n", m.Version, m.RecordedName, m.RecordedChecksum, m.Applied)
-		command := exec.CommandContext(ctx, "psql", "--no-psqlrc", "--quiet", "--single-transaction", "-v", "ON_ERROR_STOP=1", "--dbname=" + s.databaseURL)
+		command := psql(ctx, s.databaseURL, "--no-psqlrc", "--quiet", "--single-transaction", "-v", "ON_ERROR_STOP=1")
 		command.Stdin = strings.NewReader(sql.String())
 		if output, err := command.CombinedOutput(); err != nil {
 			return fmt.Errorf("migrate fixture file %s: %w: %s", m.Name, err, output)

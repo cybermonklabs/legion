@@ -458,6 +458,26 @@ SELECT 'volume-load', p, 'volume-run', toString(issue_no * 10 + number), 0,
     toDateTime64('2026-10-25 00:00:00', 3, 'UTC') + toIntervalSecond(number * 4),
     '{"delivery":"d","send":"s","outcome":"sent","model":"m","start":"fresh"}', p, now64(3)
 FROM ` + volumeChangedKeys + ` AS issues CROSS JOIN numbers(10) AS offsets`,
+	`INSERT INTO events.legion_state_events (deployment, project, state_id, run, seq, first_seq, last_seq, at, more, kind, issue_key, event, project_key, written_at)
+WITH ['architect', 'planner', 'implementer', 'tester'] AS roles,
+    ['admitted', 'planning', 'implementing', 'testing', 'reviewing', 'implementing', 'testing', 'reviewing', 'merging', 'retro'] AS phases,
+    ['idle', 'working'] AS states
+SELECT 'volume-claims', p, 'volume-claims', 'volume-claims-run', n, n, n,
+    toDateTime64('2026-12-01 00:00:00', 3, 'UTC') + toIntervalSecond(i * 20), 0, 'change', k,
+    concat('{"seq":', toString(n), ',"kind":"change","changes":[', multiIf(i = 0, '{"field":"slot","old":null,"new":0}',
+        i % 1001 = 1 AND i < 10011, concat('{"field":"phase","old":', if(i = 1, 'null', concat('"', phases[intDiv(i, 1001)], '"')),
+            ',"new":"', phases[intDiv(i, 1001) + 1], '"}'),
+        concat('{"field":"claim","role":"', roles[c % 4 + 1], '","old":',
+            multiIf(c < 4, if(c = 2, '"working"', 'null'), (c - 3) % 97 = 0, 'null',
+                concat('"', states[intDiv(c - 4, 4) % 2 + 1], '"')),
+            ',"new":', if((c + 1) % 97 = 0, 'null', concat('"', states[intDiv(c, 4) % 2 + 1], '"')), '}')), ']}'),
+    p, now64(3)
+FROM (
+    SELECT p, k, i * 20 + issue_no AS n, i,
+        greatest(toInt64(i) - 2 - intDiv(greatest(toInt64(i) - 2, 0), 1001), 0) AS c
+    FROM (SELECT * FROM ` + volumeLoadKeys + ` WHERE issue_no < 20) AS issues
+    CROSS JOIN (SELECT number AS i FROM numbers(10012)) AS offsets
+)`,
 }
 
 var timelineVolume = []string{

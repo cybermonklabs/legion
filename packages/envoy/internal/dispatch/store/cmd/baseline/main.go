@@ -30,18 +30,10 @@
 package main
 
 import (
-	"context"
 	"flag"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
-	"time"
-
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
-	"github.com/sjawhar/envoy/pgdsn"
 )
 
 const (
@@ -87,85 +79,4 @@ func parseFlags(flags *flag.FlagSet, args []string, stderr io.Writer) bool {
 		return false
 	}
 	return true
-}
-
-// serverOf is the server serverURL names, which each database's own URL is built from
-// (testdb.DatabaseURL). It refuses, before anything connects, a URL pgdsn refuses (one a driver
-// would print part of the credential of) and one that is no postgres:// URL. No refusal quotes the
-// URL: url.Parse's error does, so it is not printed.
-func serverOf(serverURL string) (url.URL, error) {
-	if err := pgdsn.Refusal(urlFlag, serverURL); err != nil {
-		return url.URL{}, err
-	}
-	server, err := url.Parse(serverURL)
-	if err != nil || (server.Scheme != "postgres" && server.Scheme != "postgresql") {
-		return url.URL{}, fmt.Errorf("%s is no postgres:// or postgresql:// URL", urlFlag)
-	}
-	return *server, nil
-}
-
-func databaseURLOf(serverURL, name string) string {
-	server, _ := serverOf(serverURL)
-	return testdb.DatabaseURL(server, name)
-}
-
-type scratchDatabase struct {
-	name, url string
-}
-
-func createDatabase(ctx context.Context, serverURL, prefix string) (scratchDatabase, error) {
-	if _, err := serverOf(serverURL); err != nil {
-		return scratchDatabase{}, err
-	}
-	name, err := testdb.NewDatabaseName(prefix)
-	if err != nil {
-		return scratchDatabase{}, err
-	}
-	if err := admin(ctx, serverURL, "create database "+name+" strategy file_copy"); err != nil {
-		return scratchDatabase{}, fmt.Errorf("create the database %s: %w", name, err)
-	}
-	database := scratchDatabase{name: name, url: databaseURLOf(serverURL, name)}
-	if err := admin(ctx, serverURL, testdb.WithoutJIT(name)); err != nil {
-		if dropErr := database.drop(ctx, serverURL); dropErr != nil {
-			return scratchDatabase{}, fmt.Errorf("turn JIT off on the database %s: %w; and %w", name, err, dropErr)
-		}
-		return scratchDatabase{}, fmt.Errorf("turn JIT off on the database %s: %w", name, err)
-	}
-	return database, nil
-}
-
-const dropTimeout = 2 * time.Minute
-
-func (d scratchDatabase) drop(ctx context.Context, serverURL string) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dropTimeout)
-	defer cancel()
-	conn, err := connect(ctx, serverURL)
-	if err != nil {
-		return fmt.Errorf("drop the database %s: %w; drop it by hand", d.name, err)
-	}
-	defer func() { _ = conn.Close(ctx) }()
-	if err := testdb.Drop(ctx, conn, d.name); err != nil {
-		return fmt.Errorf("drop the database %s: %w; drop it by hand", d.name, err)
-	}
-	return nil
-}
-
-func admin(ctx context.Context, serverURL, statement string) error {
-	conn, err := connect(ctx, serverURL)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = conn.Close(ctx) }()
-	_, err = conn.Exec(ctx, statement)
-	return err
-}
-
-func connect(ctx context.Context, databaseURL string) (*pgx.Conn, error) {
-	connectCtx, cancel := context.WithTimeout(ctx, testdb.NoDeadlineConnectTimeout)
-	defer cancel()
-	conn, err := pgx.Connect(connectCtx, databaseURL)
-	if err != nil {
-		return nil, pgdsn.ConnectError(urlFlag, databaseURL, err)
-	}
-	return conn, nil
 }

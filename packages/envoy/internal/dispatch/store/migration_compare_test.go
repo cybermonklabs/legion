@@ -34,12 +34,6 @@ func schemaDump(t *testing.T, databaseURL string) string {
 	return dump
 }
 
-const schemaDiffLines = dbcompare.SchemaDiffLines
-
-func schemaDiff(before, after string) string {
-	return dbcompare.SchemaDiff(before, after)
-}
-
 type rowDigest struct {
 	rows int64
 	md5  string
@@ -51,8 +45,6 @@ type rowDigest struct {
 // its predicate history rule. Tables use the regclass name, unqualified where the search path
 // finds them (`t`, `issues`), as rowDigests names them.
 type runVaryingColumns map[string]map[string]bool
-
-const comparedRelations = dbcompare.ComparedRelations
 
 func comparedTableNames(ctx context.Context, q pgmigrate.Querier) ([]string, error) {
 	return dbcompare.TableNames(ctx, q)
@@ -214,6 +206,9 @@ func applyStatements(ctx context.Context, conn *pgx.Conn, statements []string) e
 	return nil
 }
 
+// pgdumpFixture is one dump of testdata/pgdump: PostgreSQL 18's pg_dump of a database holding one
+// shape (column, default, index or function) before or after one change, taken with
+// dbcompare.RestrictKey.
 func pgdumpFixture(t *testing.T, name string) string {
 	t.Helper()
 	text, err := os.ReadFile(filepath.Join("testdata", "pgdump", name))
@@ -244,7 +239,7 @@ func TestTheSchemaDiffNamesWhatOnlyOneSideHolds(t *testing.T) {
 		t.Run(row.shape, func(t *testing.T) {
 			t.Parallel()
 			before, after := pgdumpFixture(t, row.shape+".before.sql"), pgdumpFixture(t, row.shape+".after.sql")
-			diff := schemaDiff(before, after)
+			diff := dbcompare.SchemaDiff(before, after)
 			t.Logf("the diff of the %s dumps:\n%s", row.shape, diff)
 			printed := strings.Split(diff, "\n")
 			for _, line := range row.lines {
@@ -253,7 +248,7 @@ func TestTheSchemaDiffNamesWhatOnlyOneSideHolds(t *testing.T) {
 				}
 			}
 			for _, dump := range []string{before, after} {
-				if same := schemaDiff(dump, dump); same != "" {
+				if same := dbcompare.SchemaDiff(dump, dump); same != "" {
 					t.Errorf("a %s dump against itself prints\n%s\nwant nothing", row.shape, same)
 				}
 			}
@@ -261,8 +256,8 @@ func TestTheSchemaDiffNamesWhatOnlyOneSideHolds(t *testing.T) {
 	}
 }
 
-// A schema diff longer than schemaDiffLines prints its first lines and counts the rest, so a
-// failure whose schemas differ everywhere is still a message one can read.
+// A schema diff longer than dbcompare.SchemaDiffLines prints its first lines and counts the rest,
+// so a failure whose schemas differ everywhere is still a message one can read.
 func TestTheSchemaDiffStopsAfterFortyLinesSayingHowManyMore(t *testing.T) {
 	t.Parallel()
 	var before, after strings.Builder
@@ -270,10 +265,10 @@ func TestTheSchemaDiffStopsAfterFortyLinesSayingHowManyMore(t *testing.T) {
 		fmt.Fprintf(&before, "line %d\n", line)
 		fmt.Fprintf(&after, "line %d changed\n", line)
 	}
-	diff := schemaDiff(before.String(), after.String())
+	diff := dbcompare.SchemaDiff(before.String(), after.String())
 	printed := strings.Split(strings.TrimSuffix(diff, "\n"), "\n")
-	if len(printed) != schemaDiffLines+1 || printed[0] != "--- before" || printed[schemaDiffLines] != "… and 163 more lines" {
+	if len(printed) != dbcompare.SchemaDiffLines+1 || printed[0] != "--- before" || printed[dbcompare.SchemaDiffLines] != "… and 163 more lines" {
 		t.Errorf("the diff of two dumps that differ on all 100 lines prints %d lines:\n%s\nwant its first %d and then `… and 163 more lines`",
-			len(printed), diff, schemaDiffLines)
+			len(printed), diff, dbcompare.SchemaDiffLines)
 	}
 }
