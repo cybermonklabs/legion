@@ -14,6 +14,8 @@ import * as timeline from "./surfaces/timeline";
 
 const temp = temporaryDirectories("activity-store-retry");
 const entries = temporaryDirectories("activity-store-retry-entry", { root: bunModuleRoot() });
+// The children get this file's store. A shell's TRANSCRIPT_STORE_URL would win over it (store.ts).
+const { TRANSCRIPT_STORE_URL: _shellStore, ...inherited } = process.env;
 
 // A store whose door refuses the refresh's first query, as during a replica restart, then answers
 // every query with no rows.
@@ -92,7 +94,7 @@ processRow(
     const writer = Bun.spawn({
       cmd: [process.execPath, join(import.meta.dir, "index.ts"), "--refresh"],
       env: {
-        ...process.env,
+        ...inherited,
         ACTIVITY_DB_PATH: join(temp(), "model.sqlite"),
         ACTIVITY_TRANSCRIPT_STORE_URL: store.server.url.href,
         ACTIVITY_REFRESH_SECONDS: "3600",
@@ -151,7 +153,7 @@ await runService({ path: import.meta.path, surfaces: [storeProbe] });
 `
     );
     const env = {
-      ...process.env,
+      ...inherited,
       ACTIVITY_DB_PATH: database,
       ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href,
     };

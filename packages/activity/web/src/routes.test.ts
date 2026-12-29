@@ -34,7 +34,8 @@ test("the browser build discovers another surface without a list edit", async ()
     },
   });
   // Import the actual built registration module, not a Bun substitute for Vite's glob.
-  const { resolveSurface, surfaces } = await import(resolve(outDir, "routes.mjs"));
+  const { browserSurfaceRegistry } = await import(resolve(outDir, "routes.mjs"));
+  const { resolveSurface, surfaces } = browserSurfaceRegistry();
   expect(surfaces.map((surface: { path: string }) => surface.path)).toEqual([
     "/timeline",
     "/new-view",
