@@ -20,7 +20,7 @@ This package has no `AGENTS.md`.
 
 - `@legion/design/compositions` builds `CardHeader`, `Row` and the empty state from the controls and forms.
   Callers map their records to the display values and supply links and action callbacks, so routing, data loading and writes stay in the application.
-  The consumer page is the only app that currently renders the forms and compositions.
+  The consumer page renders them all. The Dispatch app renders the few it needs: `Status` from the forms, and `CardHeaderIssueTitle` from the compositions.
 
 - `@legion/design/checks` exports functions that read source and built CSS so consumers can test their own code against the design rules.
   The checks flag text whose contrast against its background is too low, and classes or theme tokens missing from the build.
@@ -63,7 +63,7 @@ This package has no `AGENTS.md`.
 - A module of this package only defines its exports when it loads: `sideEffects` in `package.json` lists the stylesheets alone, and a bundler drops every other module that a page does not use.
   A module that must act when it loads joins that list.
 
-- The Envoy image builds Dispatch's web app from a copy of the theme and the controls alone (`packages/envoy/docker/Dockerfile`), so the web app's shipped code imports nothing else from this package.
+- The Envoy image builds Dispatch's web app from a copy of this package's `src` alone (`packages/envoy/docker/Dockerfile`), so the web app's shipped code imports nothing of this package outside `src`, the checks included.
 
 ## Build and run
 

@@ -1,5 +1,6 @@
 import { DeferredTooltip } from "@legion/design/ui/deferred-tooltip";
-import { type HTMLAttributes, type ReactNode, useId, useState } from "react";
+import { type HTMLAttributes, type ReactNode, useContext, useId, useState } from "react";
+import { createPortal } from "react-dom";
 
 import type { IssuePriority } from "../../api/types";
 import {
@@ -24,9 +25,15 @@ import {
   pageQuietText,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
-import { ChevronDownIcon, dsGhostTrigger, dsGhostTriggerFace } from "../design-controls";
+import {
+  ChevronDownIcon,
+  dsGhostTrigger,
+  dsGhostTriggerFace,
+  dsPageGhostTrigger,
+} from "../design-controls";
 import { type ListMarks, MultiSelect } from "../MultiSelect";
 import { QueryError } from "../QueryError";
+import { RefusalHost } from "../refusal-host";
 import { type PageWords, usePageWords } from "../tooltips";
 
 const UNSET = "";
@@ -88,6 +95,7 @@ export function PriorityEditor({
   write: IssuePriorityWrite;
 }): ReactNode {
   const page = usePageWords();
+  const errorTarget = useContext(RefusalHost);
   const [open, setOpen] = useState(false);
   const { from, level: priority, own } = write.shown;
   const waitsForAnswer = write.pending && own === null;
@@ -113,6 +121,13 @@ export function PriorityEditor({
     from === null || priority === null
       ? null
       : inheritedPriorityWords(priority, from, page?.CONTROL_LABELS.priority_from);
+  const refusal = write.failed ? (
+    <QueryError
+      message={write.stopped ?? `Could not update the priority of ${issueKey}.`}
+      onRetry={write.retry}
+      retrying={write.pending}
+    />
+  ) : null;
   return (
     <>
       <span
@@ -141,7 +156,9 @@ export function PriorityEditor({
           searchLabel="Search priorities"
           triggerClassName={
             variant === "design"
-              ? dsGhostTrigger
+              ? page === null
+                ? dsGhostTrigger
+                : dsPageGhostTrigger
               : variant === "header"
                 ? badgeSelectHeaderTrigger
                 : page === null
@@ -191,13 +208,7 @@ export function PriorityEditor({
           </span>
         )}
       </span>
-      {write.failed ? (
-        <QueryError
-          message={write.stopped ?? `Could not update the priority of ${issueKey}.`}
-          onRetry={write.retry}
-          retrying={write.pending}
-        />
-      ) : null}
+      {errorTarget === null || refusal === null ? refusal : createPortal(refusal, errorTarget)}
     </>
   );
 }
@@ -227,13 +238,20 @@ function DesignPriorityFace({
         <PriorityBars priority={priority} />
       )}
       {priority === null ? (
-        <span className={compact ? "max-md:hidden" : undefined} {...page?.pageChrome}>
+        <span
+          className={compact ? "max-md:hidden @max-[26rem]/askhead:hidden" : undefined}
+          {...page?.pageChrome}
+        >
           No priority
         </span>
       ) : (
         <span {...page?.authorText}>{label}</span>
       )}
-      {chevron ? <ChevronDownIcon className={compact ? "max-md:hidden" : undefined} /> : null}
+      {chevron ? (
+        <ChevronDownIcon
+          className={compact ? "max-md:hidden @max-[26rem]/askhead:hidden" : undefined}
+        />
+      ) : null}
     </span>
   );
 }

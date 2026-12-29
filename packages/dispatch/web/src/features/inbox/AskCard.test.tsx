@@ -10,6 +10,7 @@ import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { holdNotifications } from "../../__tests__/commits";
 import { precedes } from "../../__tests__/document-order";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { textBoxes } from "../../__tests__/list-picks";
@@ -26,12 +27,14 @@ import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import type {
   AnswerAskInput,
+  Artifact,
   ArtifactVersionContent,
   Ask,
   AskAnswer,
   AskRead,
   Comment,
   CreateCommentInput,
+  InboxRow,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -39,18 +42,21 @@ import { userPreferenceStorageKey } from "../shell/userPreference";
 import { OrderPicker } from "../threads/order-picker-fixture";
 import { quotableSelection } from "../threads/quote-reply";
 import { replyRow, seedUnread } from "../threads/replies-fixture";
+import { ApprovalRequestReview } from "./ApprovalRequestReview";
 import { AskCard } from "./AskCard";
+import { AskMoreMenu } from "./AskFrameHead";
 import { answerDraft } from "./answer-drafts";
 import {
   answeredAsk,
   type DrawnCard,
   firstAnswer,
   installAskCardApiMocks,
+  openAsk,
   renderCard,
   thread,
 } from "./ask-card-fixture";
 import { selectWordsOf } from "./inbox-fixture";
-import { ApprovalExchange } from "./ReadingPane";
+import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
 import { ThreadBody } from "./ThreadBody";
 
 beforeAll(async () => {
@@ -1058,22 +1064,24 @@ for (const surface of ["inline", "collapsed"] as const) {
   });
 }
 
-function paneExchange(ask: Ask): ReactNode {
-  const { ask: _seeded, ...seed } = thread(ask);
+function paneCard(ask: Ask, changesRefusal: string | null = null): ReactNode {
   return (
-    <ApprovalExchange
-      ask={{
-        ...ask,
-        last_reply: null,
-        priority: null,
-        priority_from: null,
-        resolved_priority: null,
-        snoozed_until: null,
-        thread: seed,
+    <AskCard
+      approvalFoot={() => null}
+      ask={ask}
+      changesRefusal={changesRefusal}
+      documents={null}
+      getAskThread={async () => thread(ask)}
+      head={{
+        issue: { status: "in_progress", title: "Ledger cluster move" },
+        priority: { priority: null, priority_from: null, resolved_priority: null },
       }}
+      initialThread={thread(ask)}
     />
   );
 }
+
+const NOTE = { name: "Note (optional)" } as const;
 
 function plainCard(ask: Ask, surface: "inline" | "collapsed" = "inline"): ReactNode {
   return (
@@ -1103,13 +1111,13 @@ function expectNoUnsentReply(container: HTMLElement): void {
   expect(scope.queryByText(/opened again before you sent your reply/)).not.toBeInTheDocument();
 }
 
-test("a reply typed in the approval pane's box on the open ask is no unsent reply in the ask's card, inline or collapsed", async () => {
+test("a note typed in the approval pane's one box on the open ask is no unsent reply in the ask's card, inline or collapsed", async () => {
   const user = userEvent.setup();
   const open = approvalAsk();
-  const typed = "A reply I have not sent yet.";
-  const pane = renderCard(paneExchange(open));
+  const typed = "A note I have not sent yet.";
+  const pane = renderCard(paneCard(open));
   try {
-    await user.click(within(pane.view.container).getByRole("textbox", { name: "Reply" }));
+    await user.click(await within(pane.view.container).findByRole("textbox", NOTE));
     await user.paste(typed);
   } finally {
     pane.view.unmount();
@@ -1127,15 +1135,15 @@ test("a reply typed in the approval pane's box on the open ask is no unsent repl
     }
   }
 
-  const again = renderCard(paneExchange(open));
+  const again = renderCard(paneCard(open));
   try {
-    expect(within(again.view.container).getByRole("textbox", { name: "Reply" })).toHaveValue(typed);
+    expect(await within(again.view.container).findByRole("textbox", NOTE)).toHaveValue(typed);
   } finally {
     again.view.unmount();
   }
 });
 
-test("a reply typed under a settled ask is in the approval pane's box with no note, and once written there no card reads it as unsent", async () => {
+test("a reply typed under a settled ask is in the approval pane's reply box, and once the ask opens again the pane's card shows it unsent as every card does", async () => {
   const user = userEvent.setup();
   const open = approvalAsk();
   const withdrawn: Ask = {
@@ -1151,24 +1159,16 @@ test("a reply typed under a settled ask is in the approval pane's box with no no
     await user.click(await cardScope.findByRole("textbox", { name: "Reply" }));
     await user.paste(typed);
 
-    pane = renderCard(paneExchange(withdrawn));
+    pane = renderCard(paneCard(withdrawn));
     const paneScope = within(pane.view.container);
-    expect(paneScope.getByRole("textbox", { name: "Reply" })).toHaveValue(typed);
+    expect(await paneScope.findByRole("textbox", { name: "Reply" })).toHaveValue(typed);
     expectNoUnsentReply(pane.view.container);
 
     moveAsk(card, plainCard, open);
-    moveAsk(pane, paneExchange, open);
+    moveAsk(pane, paneCard, open);
     expect(await cardScope.findByTestId("ask-unsent-reply")).toHaveTextContent(typed);
-    const paneBox = paneScope.getByRole("textbox", { name: "Reply" });
-    expect(paneBox).toHaveValue(typed);
-    expectNoUnsentReply(pane.view.container);
-
-    const rewritten = "Name the lease reading in the rollout note.";
-    await user.clear(paneBox);
-    await user.paste(rewritten);
-    expect(paneBox).toHaveValue(rewritten);
-    await waitFor(() => expectNoUnsentReply(card.view.container));
-    expect(cardScope.getByRole("radio", { name: "Approve" })).toBeInTheDocument();
+    expect(await paneScope.findByTestId("ask-unsent-reply")).toHaveTextContent(typed);
+    expect(paneScope.getByRole("textbox", NOTE)).toHaveValue("");
   } finally {
     card.view.unmount();
     pane?.view.unmount();
@@ -1215,30 +1215,90 @@ test("a reply typed under a settled ask that opens again is not sent, inline and
   }
 });
 
-test("a reply typed in the approval pane's box is no unsent reply in the card while the ask is open, and is in its box once the ask settles", async () => {
+test("a note typed in the approval pane's one box is no unsent reply in the card while the ask is open", async () => {
   const user = userEvent.setup();
   const open = approvalAsk();
-  const approved: Ask = {
-    ...open,
-    answer: { at: "2026-10-08T03:00:00Z", selected: ["Approve"], text: null, user: "bob" },
-    state: "answered",
-  };
-  const typed = "A reply I have not sent yet.";
-  const pane = renderCard(paneExchange(open));
+  const typed = "A note I have not sent yet.";
+  const pane = renderCard(paneCard(open));
   const card = renderCard(plainCard(open));
   const cardScope = within(card.view.container);
   try {
-    await user.click(within(pane.view.container).getByRole("textbox", { name: "Reply" }));
+    await user.click(await within(pane.view.container).findByRole("textbox", NOTE));
     await user.paste(typed);
     expect(await cardScope.findByRole("radio", { name: "Approve" })).toBeInTheDocument();
-    expectNoUnsentReply(card.view.container);
-
-    moveAsk(card, plainCard, approved);
-    expect(await cardScope.findByRole("textbox", { name: "Reply" })).toHaveValue(typed);
     expectNoUnsentReply(card.view.container);
   } finally {
     pane.view.unmount();
     card.view.unmount();
+  }
+});
+
+const CHANGES_HELD = "spec.md has a newer version than the one this request names.";
+
+test("one Request changes hold covers its button, its Send, the box's Ctrl+Enter and its option row", async () => {
+  const user = userEvent.setup();
+  const open = approvalAsk();
+  const answer = spyOn(api, "answerAsk");
+  const drawn = renderCard(paneCard(open));
+  const scope = within(drawn.view.container);
+  const elsewhere = { ...open, id: "ask-held-elsewhere" };
+  const held = renderCard(paneCard(elsewhere, CHANGES_HELD));
+  const failed = { ...open, id: "ask-held-failed" };
+  const rows = renderCard(
+    <AskCard
+      ask={failed}
+      changesRefusal={CHANGES_HELD}
+      getAskThread={async () => thread(failed)}
+      head={{
+        issue: { status: "in_progress", title: "Ledger cluster move" },
+        priority: { priority: null, priority_from: null, resolved_priority: null },
+      }}
+      initialThread={thread(failed)}
+    />
+  );
+  try {
+    const heldButton = await within(held.view.container).findByRole("button", {
+      name: "Request changes",
+    });
+    expect(heldButton).toHaveAttribute("aria-disabled", "true");
+    await user.click(heldButton);
+    expect(
+      within(held.view.container).queryByRole("textbox", { name: "Reason (required)" })
+    ).not.toBeInTheDocument();
+
+    await user.click(await scope.findByRole("button", { name: "Request changes" }));
+    await user.click(await scope.findByRole("textbox", { name: "Reason (required)" }));
+    await user.paste("Step 4 needs the staging number.");
+    drawn.view.rerender(
+      <MemoryRouter>
+        <QueryClientProvider client={drawn.queryClient}>
+          {paneCard(open, CHANGES_HELD)}
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const send = await scope.findByRole("button", { name: "Send request for changes" });
+    expect(send).toHaveAttribute("aria-disabled", "true");
+    await user.click(send);
+    await user.click(scope.getByRole("textbox", { name: "Reason (required)" }));
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    expect(await scope.findByText(CHANGES_HELD)).toBeInTheDocument();
+    expect(answer).not.toHaveBeenCalled();
+
+    const rowScope = within(rows.view.container);
+    const changes = await rowScope.findByRole("radio", { name: "Request changes" });
+    expect(changes).toHaveAttribute("aria-disabled", "true");
+    await user.click(changes);
+    expect(changes).not.toBeChecked();
+    const approve = rowScope.getByRole("radio", { name: "Approve" });
+    expect(approve).not.toHaveAttribute("aria-disabled");
+    await user.click(approve);
+    expect(approve).toBeChecked();
+    expect(answer).not.toHaveBeenCalled();
+  } finally {
+    drawn.view.unmount();
+    held.view.unmount();
+    rows.view.unmount();
+    answer.mockRestore();
   }
 });
 
@@ -1315,7 +1375,9 @@ test("a hand-on reads the ask's thread again, so a card reading that thread foll
     rows: [],
     total: 0,
   });
-  const { view } = renderCard(<ThreadBody thread={replyRow(open.id, { kind: "ask" })} />);
+  const { view } = renderCard(
+    <ThreadBody thread={replyRow(open.id, { issue_status: "in_progress", kind: "ask" })} />
+  );
   const card = within(view.container);
   try {
     await user.click(await card.findByRole("button", { name: "More actions" }));
@@ -2140,6 +2202,215 @@ test("an answer outside an Inbox that lands with no answer to give lands the foc
       document.activeElement,
       "a close of the form drawn again took the focus by the spent answer"
     ).toBe(document.body);
+  } finally {
+    view.unmount();
+  }
+});
+
+const APPROVAL_NOTE = "Approved with a note for the release.";
+
+const NOTE_DOCUMENTS = [
+  {
+    document: { artifact_id: "artifact-1", name: "spec.md", requested_version: 12, version: 12 },
+    state: "awaiting" as const,
+  },
+];
+
+function noteDocument(askId: string): Artifact {
+  return {
+    approval: { ask_id: askId, carries_version: null, latest_version: 12, state: "awaiting" },
+    created_at: "2026-10-01T00:00:00Z",
+    created_by: { id: "alice", kind: "user" },
+    id: "artifact-1",
+    issue_key: "CORE-1",
+    kind: "doc",
+    name: "spec.md",
+    primary: true,
+    project: "CORE",
+    ref_key: "CORE-1/spec-md",
+    session_id: null,
+    slug: "spec-md",
+    versions: [],
+  };
+}
+
+function NoteWrites({ children }: { children: ReactNode }): ReactNode {
+  const writes = useOutstandingAnswerWrites();
+  return <AskAnswerWritesContext value={writes}>{children}</AskAnswerWritesContext>;
+}
+
+function approvalNoteCard(ask: Ask, onAnswered: () => void): ReactNode {
+  return (
+    <NoteWrites>
+      <AskCard
+        approvalFoot={(note) => (
+          <ApprovalRequestReview
+            artifact={noteDocument(ask.id)}
+            ask={ask as unknown as InboxRow}
+            documents={NOTE_DOCUMENTS}
+            look="foot"
+            note={note}
+            onAnswered={onAnswered}
+          />
+        )}
+        ask={ask}
+        documents={null}
+        getAskThread={async () => thread(ask)}
+        head={{
+          issue: { status: "in_progress", title: "Ledger cluster move" },
+          priority: { priority: null, priority_from: null, resolved_priority: null },
+        }}
+        initialThread={thread(ask)}
+      />
+    </NoteWrites>
+  );
+}
+
+test("an approval sent with a note leaves no unsent copy of the note once the card draws it answered", async () => {
+  const user = userEvent.setup();
+  const open = { ...approvalAsk(), id: "ask-approved-note" };
+  const answered: Ask = {
+    ...open,
+    answer: {
+      at: "2026-10-09T01:00:00Z",
+      selected: ["Approve"],
+      text: APPROVAL_NOTE,
+      user: "alice",
+    },
+    state: "answered",
+  };
+  const answer = answerAskAnswers().mockResolvedValue(answered);
+  const read = spyOn(api, "getAsk").mockResolvedValue(thread(answered));
+  let landed = false;
+  const drawn = renderCard(
+    approvalNoteCard(open, () => {
+      landed = true;
+    })
+  );
+  const scope = within(drawn.view.container);
+  try {
+    await user.type(await scope.findByRole("textbox", NOTE), APPROVAL_NOTE);
+    await user.click(scope.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(landed).toBe(true));
+    expect(answer.mock.calls.at(-1)?.[1]).toMatchObject({
+      selected: ["Approve"],
+      text: APPROVAL_NOTE,
+    });
+    drawn.rerender(approvalNoteCard(answered, () => {}));
+    expect(await scope.findByText("Answered by", { exact: false })).toBeInTheDocument();
+    expect(answerDraft(open.id)).toBe("");
+    expect(scope.queryByTestId("ask-unsent-answer")).not.toBeInTheDocument();
+  } finally {
+    drawn.view.unmount();
+    read.mockRestore();
+  }
+});
+
+test("an approval Dispatch refused keeps its note in the box", async () => {
+  const user = userEvent.setup();
+  const open = { ...approvalAsk(), id: "ask-refused-note" };
+  const answer = answerAskAnswers().mockRejectedValue(
+    new ApiError(400, { error: "Dispatch refused this approval." })
+  );
+  const drawn = renderCard(approvalNoteCard(open, () => {}));
+  const scope = within(drawn.view.container);
+  try {
+    const box = await scope.findByRole("textbox", NOTE);
+    await user.type(box, APPROVAL_NOTE);
+    await user.click(scope.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(answer).toHaveBeenCalledTimes(1));
+    expect(await scope.findByText("Dispatch refused this approval.")).toBeInTheDocument();
+    expect(answerDraft(open.id)).toBe(APPROVAL_NOTE);
+    expect(scope.getByRole("textbox", NOTE)).toHaveValue(APPROVAL_NOTE);
+  } finally {
+    drawn.view.unmount();
+  }
+});
+
+test("Cancel of Request changes hands the focus back to Request changes and keeps the reason", async () => {
+  const user = userEvent.setup();
+  const open = { ...approvalAsk(), id: "ask-cancel-changes" };
+  const drawn = renderCard(paneCard(open));
+  const scope = within(drawn.view.container);
+  const reason = "Step 4 needs the staging number.";
+  try {
+    await user.click(await scope.findByRole("button", { name: "Request changes" }));
+    const box = await scope.findByRole("textbox", { name: "Reason (required)" });
+    await waitFor(() => expect(box).toHaveFocus());
+    await user.type(box, reason);
+    await user.tab();
+    expect(scope.getByRole("button", { name: "Cancel" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(scope.queryByRole("button", { name: "Cancel" })).toBeNull());
+    await afterFrameAndTasks();
+    expect(scope.getByRole("button", { name: "Request changes" })).toHaveFocus();
+    expect(answerDraft(open.id)).toBe(reason);
+  } finally {
+    drawn.view.unmount();
+  }
+});
+
+test("Next change in the head's More closes the menu and hands the focus back to More", async () => {
+  const user = userEvent.setup();
+  let jumped = 0;
+  const { view } = renderCard(
+    <AskMoreMenu
+      label="Approve spec.md"
+      namesQuestion={false}
+      onNextChange={() => {
+        jumped += 1;
+      }}
+      openPage={undefined}
+      reference={undefined}
+      sessionAuthor={undefined}
+    />
+  );
+  try {
+    const more = view.getByRole("button", { name: "More" });
+    await user.click(more);
+    await user.tab();
+    expect(view.getByRole("menuitem", { name: "Next change" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(jumped).toBe(1);
+    expect(view.queryByRole("menuitem", { name: "Next change" })).toBeNull();
+    expect(more).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Skip to the answer in the head's More closes the menu and hands the focus on to the answer's first option", async () => {
+  const user = userEvent.setup();
+  const open = openAsk({ id: "ask-skip-answer" });
+  let skipped = 0;
+  const { view } = renderCard(
+    <AskCard
+      ask={open}
+      getAskThread={async () => thread(open)}
+      head={{
+        actions: {
+          onSkipToAnswer: () => {
+            skipped += 1;
+          },
+        },
+        issue: { status: "in_progress", title: "Ledger cluster move" },
+        priority: { priority: null, priority_from: null, resolved_priority: null },
+      }}
+      initialThread={thread(open)}
+    />
+  );
+  const scope = within(view.getByTestId("ask-ask-skip-answer"));
+  try {
+    const more = scope.getByRole("button", { name: /^More for / });
+    await user.click(more);
+    await user.tab();
+    expect(scope.getByRole("menuitem", { name: "Skip to the answer" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(skipped).toBe(1);
+    expect(scope.queryByRole("menuitem", { name: "Skip to the answer" })).toBeNull();
+    expect(scope.getByRole("radio", { name: /^Ship\b/ })).toHaveFocus();
   } finally {
     view.unmount();
   }

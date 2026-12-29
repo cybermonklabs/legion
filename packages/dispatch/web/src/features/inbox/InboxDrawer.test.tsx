@@ -1,4 +1,4 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -14,12 +14,23 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, DIALOG_SCOPE } from "../shell/keymap";
 import { InboxDrawer } from "./InboxDrawer";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
+import { mockIssueReads } from "./inbox-page-fixture";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
 installInboxApiMocks();
+
+let getIssue: Mock<typeof api.getIssue>;
+
+beforeEach(() => {
+  getIssue = mockIssueReads();
+});
+
+afterEach(() => {
+  getIssue.mockRestore();
+});
 
 function Harness() {
   const [open, setOpen] = useState(false);

@@ -1,9 +1,19 @@
 import { createContext, type ReactNode, useContext, useState } from "react";
+import { createPortal } from "react-dom";
+import {
+  ChevronDownIcon,
+  ClockIcon,
+  dsGhostControl,
+  dsGhostTrigger,
+  dsGhostTriggerFace,
+} from "../../components/design-controls";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
-import { badgeLow, textMutedOnCanvas } from "../../theme/classes";
+import { RefusalHost } from "../../components/refusal-host";
+import { useTooltips } from "../../components/tooltips";
+import { badgeLow, pageHairBorder, pagePaperBg, textMutedOnCanvas } from "../../theme/classes";
 import { secondaryButtonCompact } from "../../theme/shell-classes";
 import { badgeSelectBadge, badgeSelectTrigger, badgeSelectWrapper } from "../issue/badge-select";
 import { KeptNoteNotice } from "../writes/KeptWriteNotice";
@@ -25,6 +35,7 @@ export function SnoozePick({
   badge,
   held,
   label,
+  look = "badge",
   marks,
   onPick,
   onTriggerFocus,
@@ -32,13 +43,22 @@ export function SnoozePick({
   badge: string;
   held: boolean;
   label: string;
+  look?: "badge" | "design";
   marks: ListMarks;
   onPick: (until: string) => void;
   onTriggerFocus?: (from: Element | null) => void;
 }): ReactNode {
   const [open, setOpen] = useState(false);
+  const tooltips = useTooltips();
   return (
-    <span className={badgeSelectWrapper}>
+    <span
+      className={
+        look === "design"
+          ? "inline-flex min-w-0"
+          : `${badgeSelectWrapper} xl:any-pointer-coarse:min-h-11`
+      }
+      title={look === "design" && tooltips ? label : undefined}
+    >
       <MultiSelect
         ariaDisabled={held}
         chevron={false}
@@ -57,11 +77,25 @@ export function SnoozePick({
         optionLabel={(id) => SNOOZE_PRESETS.find((preset) => preset.id === id)?.label}
         options={PRESET_IDS}
         searchLabel="Search snooze times"
-        triggerClassName={badgeSelectTrigger}
+        triggerClassName={look === "design" ? dsGhostTrigger : badgeSelectTrigger}
+        triggerTextClassName={look === "design" ? dsGhostTriggerFace : undefined}
       >
-        <span aria-hidden="true" className={`${badgeSelectBadge} ${badgeLow.bg} ${badgeLow.text}`}>
-          {badge}
-        </span>
+        {look === "design" ? (
+          <span className="inline-flex items-center gap-1">
+            <ClockIcon />
+            <span aria-hidden="true" className="max-md:sr-only @max-[26rem]/askhead:sr-only">
+              {badge}
+            </span>
+            <ChevronDownIcon className="max-md:hidden @max-[26rem]/askhead:hidden" />
+          </span>
+        ) : (
+          <span
+            aria-hidden="true"
+            className={`${badgeSelectBadge} ${badgeLow.bg} ${badgeLow.text}`}
+          >
+            {badge}
+          </span>
+        )}
       </MultiSelect>
     </span>
   );
@@ -70,10 +104,12 @@ export function SnoozePick({
 export function SnoozeControl({
   askId,
   label,
+  look = "badge",
   snoozedUntil,
 }: {
   askId: string;
   label: string;
+  look?: "badge" | "design";
   snoozedUntil: string | null;
 }): ReactNode {
   const write = useAskSnooze(askId);
@@ -81,11 +117,18 @@ export function SnoozeControl({
   const left = useContext(RowsLeftContext).has(askId);
   const snoozing = typeof write.pendingUntil === "string" || bulkSnoozing;
   const held = useHeldThroughAnswer(write.pending || bulkSnoozing);
+  const refusalHost = useContext(RefusalHost);
   const pickHeld = useHeldThroughAnswer(snoozing);
   const unsnoozeHeld = useHeldThroughAnswer(write.pendingUntil === null);
   if (left) return null;
-  const failure = write.failed ? (
-    <div className="basis-full">
+  const inHostRow = look === "design" && refusalHost !== null;
+  const failureClass = inHostRow
+    ? undefined
+    : look === "design"
+      ? `absolute top-full right-0 z-30 min-w-64 rounded-md border p-2 ${pageHairBorder} ${pagePaperBg}`
+      : "basis-full";
+  const notice = write.failed ? (
+    <div className={failureClass}>
       <QueryError
         message={write.error ?? `Could not snooze ${label}.`}
         onRetry={write.retry}
@@ -93,8 +136,12 @@ export function SnoozeControl({
       />
     </div>
   ) : write.kept === undefined ? null : (
-    <KeptNoteNotice className="basis-full" kept={write.kept} />
+    <KeptNoteNotice className={failureClass} kept={write.kept} />
   );
+  const failure =
+    notice === null || !inHostRow || refusalHost === null
+      ? notice
+      : createPortal(notice, refusalHost);
   const going = write.pendingUntil === null ? "Un-snoozing" : snoozing ? "Snoozing" : undefined;
   const pendingLabel = going === undefined ? undefined : `${going}…`;
   const status = (
@@ -105,7 +152,10 @@ export function SnoozeControl({
 
   const returnTime =
     snoozedUntil === null ? null : (
-      <span className={`text-xs ${textMutedOnCanvas}`} data-inbox-snoozed-until={snoozedUntil}>
+      <span
+        className={`${look === "design" ? "max-md:hidden" : ""} text-xs ${textMutedOnCanvas}`}
+        data-inbox-snoozed-until={snoozedUntil}
+      >
         {isIndefinite(snoozedUntil) ? (
           "Snoozed until you clear it"
         ) : (
@@ -123,11 +173,24 @@ export function SnoozeControl({
         {returnTime}
         <button
           aria-label={`${pendingLabel ?? "Un-snooze"} ${label}`}
-          className={secondaryButtonCompact}
+          className={
+            look === "design"
+              ? dsGhostControl
+              : `${secondaryButtonCompact} xl:any-pointer-coarse:min-h-11`
+          }
           {...heldPress(held, () => write.submit(null))}
           type="button"
         >
-          {pendingLabel ?? "Un-snooze"}
+          {look === "design" ? (
+            <ClockIcon paused={snoozedUntil !== null && isIndefinite(snoozedUntil)} />
+          ) : null}
+          <span
+            className={
+              look === "design" ? "max-md:sr-only @max-[26rem]/askhead:sr-only" : undefined
+            }
+          >
+            {pendingLabel ?? "Un-snooze"}
+          </span>
         </button>
         {failure}
       </>
@@ -142,6 +205,7 @@ export function SnoozeControl({
         badge={pendingLabel ?? "Snooze"}
         held={held}
         label={`Snooze ${label}`}
+        look={look}
         marks={ROW_SNOOZE_MARKS}
         onPick={(until) => write.submit(until)}
       />

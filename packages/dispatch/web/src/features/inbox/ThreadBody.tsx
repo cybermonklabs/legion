@@ -1,7 +1,16 @@
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 import { type QueryClient, useQuery } from "@tanstack/react-query";
-import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+  createContext,
+  memo,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { api } from "../../api/client";
 import { agentMessagesQuery, issueQuery } from "../../api/queries";
@@ -27,12 +36,15 @@ import {
   quoteBodyText,
   textMutedOnCanvas,
   textPrimaryOnSurfaceMuted,
+  unreadDotBg,
 } from "../../theme/classes";
 import {
   borderDefault,
   dangerText,
   linkHoverText,
   linkText,
+  pageInkText,
+  pageQuietText,
   surfaceMutedBg,
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
@@ -40,6 +52,8 @@ import { AgentMessageComposer } from "../agents/AgentMessageComposer";
 import { withdrawnFromSession } from "../agents/attempts";
 import { agentReplyTo, newestAttempt } from "../agents/exchange-delivery";
 import { useMarkShownRepliesRead } from "../agents/unread";
+import { AskAvatar, BYLINE_NAME } from "../ask-body/ask-agent";
+import { HeldFoot, usePaneHoldsFoot } from "../ask-body/held-foot";
 import type { ComposerOwner } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
 import { deliveryMode, noDeliveryLine } from "../conversation/delivery";
@@ -64,15 +78,18 @@ import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type DwellRef, useDwell } from "../shell/useDwell";
 import { EarlierReplies } from "../threads/EarlierReplies";
 import { quoteInto } from "../threads/quote-reply";
+import { RepliesHead } from "../threads/RepliesHead";
 import { QuotableText } from "../threads/SelectedWordsBar";
-import { threadLayout, unreadWrites } from "../threads/thread-layout";
+import { unreadWrites, useSteadyThreadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
-import { AskCard } from "./AskCard";
+import { AskCard, type AskCardHead } from "./AskCard";
 import { answerDraft } from "./answer-drafts";
 import { useInboxAskRead, useInboxOpenRead, useInboxOpenResult } from "./inbox-open-timing";
 import { INBOX_THREAD_SEND } from "./inbox-row";
-import { threadDocument, threadOwner } from "./list-row";
+import { rowApprovalGate, threadDocument, threadOwner } from "./list-row";
+import { PANE_FILL, PaneCardColumn, usePaneScroll } from "./pane-scroll";
+import { ApprovalLines } from "./ReadingPaneHead";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { replyDraft } from "./reply-drafts";
 import { ThreadOn } from "./ThreadOn";
@@ -108,6 +125,10 @@ function ThreadQuote({ thread }: { thread: MyReplyRow }): ReactNode {
   );
 }
 
+export const FramedThread = createContext(false);
+
+export const ThreadFrameHead = createContext<ReactNode>(null);
+
 const ThreadTurnView = memo(function ThreadTurnView({
   first,
   threadOn,
@@ -122,6 +143,56 @@ const ThreadTurnView = memo(function ThreadTurnView({
   unread: boolean;
 }): ReactNode {
   const actions = turnActions?.(turn);
+  const framed = useContext(FramedThread);
+  const words = (
+    <PostBody
+      taskComments={WHOLE_TEXT}
+      deleted={turn.deleted}
+      markdown={turn.body}
+      preservePaintedNodes
+      source={textSourceOf(turn.kind, turn.id, turn.issue, turn.questionDocument)}
+      surface="inbox-thread-turn"
+      tree={turn.tree}
+      wholeText
+    />
+  );
+  if (framed) {
+    return (
+      <div
+        className="grid grid-cols-[1.25rem_minmax(0,1fr)] gap-x-2 text-sm"
+        data-inbox-thread-first-unread={first === true ? "" : undefined}
+        data-inbox-thread-turn={turn.id}
+        data-inbox-thread-unread={unread ? "" : undefined}
+      >
+        <p
+          className={`col-span-2 flex min-h-7 min-w-0 items-center gap-2 text-xs ${pageQuietText}`}
+        >
+          <AskAvatar actor={turn.author} />
+          {unread ? (
+            <span
+              aria-label="Unread"
+              className={`size-2 shrink-0 rounded-full ${unreadDotBg}`}
+              role="img"
+            />
+          ) : null}
+          <span className="flex min-w-0 items-center whitespace-nowrap" data-reply-byline="">
+            <AgentName actor={turn.author} className={BYLINE_NAME} inline />
+            <span className="shrink-0 whitespace-pre">
+              <ThreadOn owner={threadOn} /> · <Timestamp at={turn.created_at} />
+              <EditedMark at={turn.edited} deleted={turn.deleted} />
+            </span>
+          </span>
+          {actions == null ? null : (
+            <span className="ml-auto flex shrink-0 items-center gap-1" data-inbox-turn-actions="">
+              {actions}
+            </span>
+          )}
+        </p>
+        <div className={`col-start-2 mt-1 ${pageInkText}`}>{words}</div>
+        <div className="col-start-2">{turn.note}</div>
+      </div>
+    );
+  }
   return (
     <div
       className={`rounded-lg p-2 text-sm ${surfaceMutedBg}`}
@@ -148,18 +219,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
           </span>
         )}
       </p>
-      <div className={textPrimaryOnSurfaceMuted}>
-        <PostBody
-          taskComments={WHOLE_TEXT}
-          deleted={turn.deleted}
-          markdown={turn.body}
-          preservePaintedNodes
-          source={textSourceOf(turn.kind, turn.id, turn.issue, turn.questionDocument)}
-          surface="inbox-thread-turn"
-          tree={turn.tree}
-          wholeText
-        />
-      </div>
+      <div className={textPrimaryOnSurfaceMuted}>{words}</div>
       {turn.note}
     </div>
   );
@@ -174,6 +234,7 @@ function ThreadEarlierReplies({
   folded: readonly ThreadTurn[];
   turnView: (turn: ThreadTurn) => ReactNode;
 }): ReactNode {
+  const framed = useContext(FramedThread);
   const [drawn, setDrawn] = useState<number | null>(null);
   const [list, setList] = useState<HTMLDivElement | null>(null);
   const cards = useNearCards(list, {
@@ -192,11 +253,17 @@ function ThreadEarlierReplies({
   return (
     <EarlierReplies
       count={total}
+      framed={framed}
       onToggle={() => setDrawn((current) => (current === null ? 0 : null))}
       open={drawn !== null}
       replies={(id) => (
         <ReadTogether interactive waiting={false}>
-          <div aria-busy={(drawn ?? 0) < total} className="space-y-2" id={id} ref={setList}>
+          <div
+            aria-busy={(drawn ?? 0) < total}
+            className={framed ? "space-y-4" : "space-y-2"}
+            id={id}
+            ref={setList}
+          >
             {folded.slice(0, drawn ?? 0).map((turn) => (
               <HeldUntilNear cards={cards} id={turn.id} key={turn.id}>
                 {turnView(turn)}
@@ -230,9 +297,11 @@ function ThreadTurns({
   turnActions: TurnActions | undefined;
   unread: ReadonlySet<string>;
 }): ReactNode {
-  const [order] = useThreadOrder();
+  const framed = useContext(FramedThread);
+  const held = usePaneHoldsFoot() && framed;
+  const [order, setOrder] = useThreadOrder();
   const firstUnread = useRef<HTMLDivElement>(null);
-  const { composerFirst, folded, shown } = threadLayout({
+  const { composerFirst, folded, shown } = useSteadyThreadLayout(held, threadId, {
     collapse: true,
     order,
     replies,
@@ -271,11 +340,17 @@ function ThreadTurns({
     <ThreadEarlierReplies folded={folded} key={`earlier-replies:${threadId}`} turnView={turnView} />
   );
   return (
-    <div className="mt-2 space-y-2" data-inbox-thread={threadId}>
+    <div className={framed ? "space-y-4" : "mt-2 space-y-2"} data-inbox-thread={threadId}>
+      {framed ? (
+        <RepliesHead count={replies.length} onOrderChange={setOrder} order={order} />
+      ) : null}
       {root === undefined ? null : turnView(root)}
-      {composerFirst ? composer : fold}
-      {shown.length === 0 ? null : <div className="space-y-2">{shown.map(turnView)}</div>}
-      {composerFirst ? fold : composer}
+      {composerFirst ? (held ? null : composer) : fold}
+      {shown.length === 0 ? null : (
+        <div className={framed ? "space-y-4" : "space-y-2"}>{shown.map(turnView)}</div>
+      )}
+      {composerFirst ? fold : held ? null : composer}
+      {held && composer !== null ? <HeldFoot held>{composer}</HeldFoot> : null}
     </div>
   );
 }
@@ -584,11 +659,27 @@ function MessageThreadBody({
   );
 }
 
+export function replyAskIssueHead(
+  thread: MyReplyThreadRow
+): Pick<AskCardHead, "issue" | "priority"> {
+  if (thread.issue === undefined) return {};
+  return {
+    issue: { ...thread.issue, status: thread.issue_status, elementTiming: "inbox-content" },
+    priority: {
+      priority: thread.priority ?? null,
+      priority_from: thread.priority_from ?? null,
+      resolved_priority: thread.resolved_priority ?? null,
+    },
+  };
+}
+
 function AskThreadBody({
   artifactId,
+  head,
   thread,
 }: {
   artifactId: string | undefined;
+  head: AskCardHead | undefined;
   thread: MyReplyThreadRow;
 }): ReactNode {
   const issueKey = thread.issue?.key;
@@ -601,6 +692,7 @@ function AskThreadBody({
         : { artifact: artifactId }
   );
   const { open, thread: read } = useInboxAskRead(thread.thread_id);
+  const pane = usePaneScroll();
   useInboxOpenResult(
     open,
     read.isSuccess && read.data.ask.id === thread.thread_id ? read.data : undefined,
@@ -611,10 +703,20 @@ function AskThreadBody({
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
   return (
-    <div className="mt-2" data-inbox-thread={thread.thread_id} ref={markNewest}>
+    <div
+      className={pane === null ? "mt-2" : `mt-2 ${PANE_FILL}`}
+      data-inbox-thread={thread.thread_id}
+      ref={markNewest}
+    >
       {}
       <AskCard
+        approvalState={
+          head === undefined ? undefined : (
+            <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />
+          )
+        }
         ask={read.data.ask}
+        head={head ?? replyAskIssueHead(thread)}
         initialThread={read.data}
         key={read.data.ask.id}
         owner={threadDocument(thread)}
@@ -769,6 +871,8 @@ function AgentThreadBody({
 function noReturn(): void {}
 
 export interface ThreadBodyProps {
+  askHead?: AskCardHead;
+  lead?: ReactNode;
   openAtFirstUnread?: boolean;
   quote?: boolean;
   thread: MyReplyRow;
@@ -776,6 +880,8 @@ export interface ThreadBodyProps {
 }
 
 export function ThreadBody({
+  askHead,
+  lead,
   openAtFirstUnread = false,
   quote = false,
   thread,
@@ -790,6 +896,9 @@ export function ThreadBody({
       : { kind: "document", project: document.project, slug: document.slug }
   );
   const artifactId = anchor?.artifact_id ?? artifact.data?.id;
+  const framed = useContext(FramedThread);
+  const frameHead = useContext(ThreadFrameHead);
+  const pane = usePaneScroll();
   const body = (): ReactNode => {
     if (row.kind === "agent") {
       return (
@@ -801,7 +910,7 @@ export function ThreadBody({
       );
     }
     if (row.kind === "ask") {
-      return <AskThreadBody artifactId={artifactId} thread={row} />;
+      return <AskThreadBody artifactId={artifactId} head={askHead} thread={row} />;
     }
     const issueKey = row.issue?.key;
     if (row.kind === "message") {
@@ -836,12 +945,40 @@ export function ThreadBody({
       />
     );
   };
+  const attributes = {
+    "data-inbox-thread-body": thread.kind,
+    "data-testid": `inbox-thread-${thread.kind}`,
+  };
+  if (pane !== null && framed) {
+    return (
+      <div className={PANE_FILL} {...attributes}>
+        <PaneCardColumn pane={pane}>
+          {frameHead}
+          <div className="px-4 pt-3 pb-4 max-md:px-3">
+            {lead}
+            <div className="pt-1">
+              {quote ? <ThreadQuote thread={thread} /> : null}
+              {body()}
+            </div>
+          </div>
+        </PaneCardColumn>
+      </div>
+    );
+  }
   return (
     <div
-      className={`border-t pt-2 ${borderDefault}`}
-      data-inbox-thread-body={thread.kind}
-      data-testid={`inbox-thread-${thread.kind}`}
+      className={
+        pane !== null
+          ? PANE_FILL
+          : row.kind === "ask" && askHead !== undefined
+            ? ""
+            : framed
+              ? "pt-1"
+              : `border-t pt-2 ${borderDefault}`
+      }
+      {...attributes}
     >
+      {lead}
       {quote ? <ThreadQuote thread={thread} /> : null}
       {body()}
     </div>

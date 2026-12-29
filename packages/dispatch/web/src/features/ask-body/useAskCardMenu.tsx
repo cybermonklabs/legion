@@ -27,7 +27,13 @@ export interface AskCardMenu {
   // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
   readonly overlays: ReactNode;
   // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
-  readonly splitButton: (state: { onRefusedPress?: () => void; reasonId?: string }) => ReactNode;
+  readonly splitButton: (state: {
+    look?: "card";
+    menuOnly?: boolean;
+    onRefusedPress?: () => void;
+    reasonId?: string;
+  }) => ReactNode;
+  readonly openDecline: (() => void) | undefined;
 }
 
 export function useAskCardMenu({
@@ -95,7 +101,10 @@ export function useAskCardMenu({
       askBackRefused?.();
       return;
     }
-    if (keyTarget !== null && root?.contains(keyTarget) === true) {
+    if (
+      keyTarget !== null &&
+      (root?.closest("[data-ask-card]") ?? root)?.contains(keyTarget) === true
+    ) {
       armAcceptedPress(keyTarget);
       setKeyPress(pressOfWrite());
     } else {
@@ -251,21 +260,26 @@ export function useAskCardMenu({
     ? undefined
     : { "data-dd-action-name": TIMING_ACTION.askAnswer, "data-timing-submit": "" };
   const splitButton = ({
+    look,
+    menuOnly = false,
     onRefusedPress,
     reasonId,
   }: {
+    look?: "card";
+    menuOnly?: boolean;
     onRefusedPress?: () => void;
     reasonId?: string;
   }) => (
     <div className="inline-flex" ref={actionsRef}>
       <SplitButton
-        action={actionLabel}
+        action={menuOnly ? undefined : actionLabel}
         actionBusy={actionBusy}
         actionHeld={refusing}
         actionMark={actionMark}
         actionRefusal={actionRefusal}
         actionRefusalShownBy={reasonId}
         groups={menuGroups}
+        look={look}
         menuOpen={menuOpen}
         onActionRefusedPress={onRefusedPress}
         onMenuOpenChange={changeMenuOpen}
@@ -317,6 +331,7 @@ export function useAskCardMenu({
     asksBack,
     define: () => (canDefine() ? define : undefined),
     handOn,
+    openDecline: declinable ? () => setDeclineOpen(true) : undefined,
     overlays,
     splitButton,
   };

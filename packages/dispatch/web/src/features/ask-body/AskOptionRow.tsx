@@ -9,22 +9,36 @@ import {
   pageMarkBg,
   pageRowHoverBg,
   selectedCardBg,
+  surfaceMutedHoverBg,
   textOptionDescription,
   textPrimaryOnSurface,
 } from "../../theme/classes";
-import {
-  borderDefault,
-  kbdHint,
-  linkText,
-  pageInkText,
-  pageMutedText,
-} from "../../theme/shell-classes";
+import { borderDefault, linkText, pageInkText, pageMutedText } from "../../theme/shell-classes";
 import type { AskOptionDigit } from "../inbox/option-digits";
 import type { TextSource } from "../refs/text-references";
 import { ASK_RECORD_WORDS } from "./ask-body-words";
 import type { AskPalette, AskTextRenderer } from "./ask-text";
 
 const ROW_SHAPE = "flex min-h-11 items-start gap-3 rounded-lg border px-3 py-3 text-sm leading-5";
+
+const BARE_ROW_SHAPE = "flex min-h-11 items-start gap-3 rounded-lg py-3 text-sm leading-5";
+
+const BARE_RECORD_SHAPE = "flex min-h-7 items-start gap-2 text-sm";
+
+const BARE_TONES = {
+  main: {
+    choice: `cursor-pointer ${surfaceMutedHoverBg}`,
+    chosen: `cursor-pointer ${selectedCardBg}`,
+    ring: "border-ink-muted",
+    tick: textPrimaryOnSurface,
+  },
+  page: {
+    choice: `cursor-pointer ${pageRowHoverBg}`,
+    chosen: `cursor-pointer ${pageMarkBg}`,
+    ring: "border-page-quiet",
+    tick: pageInkText,
+  },
+} as const;
 
 const TONES = {
   main: {
@@ -86,6 +100,7 @@ function OptionText({
 }
 
 export function AskChoiceRow({
+  bare = false,
   checked,
   className = "",
   form,
@@ -99,10 +114,9 @@ export function AskChoiceRow({
   other = false,
   palette = "main",
   renderText,
-  showHotkey = false,
-  showHotkeyOnFocus = false,
   source,
 }: {
+  bare?: boolean;
   checked: boolean;
   className?: string;
   form?: string;
@@ -116,16 +130,17 @@ export function AskChoiceRow({
   other?: boolean;
   palette?: AskPalette;
   renderText: AskTextRenderer;
-  showHotkey?: boolean;
-  showHotkeyOnFocus?: boolean;
   source?: TextSource;
 }): ReactNode {
-  const tones = TONES[palette];
+  const tones = bare ? BARE_TONES[palette] : TONES[palette];
   return (
-    <label className={`${ROW_SHAPE} ${checked ? tones.chosen : tones.choice} ${className}`}>
+    <label
+      className={`${bare ? BARE_ROW_SHAPE : ROW_SHAPE} ${checked ? tones.chosen : tones.choice} ${className}`}
+    >
       <input
         {...heldChoice(held, onChange)}
-        className="mt-0.5 size-4 shrink-0"
+        aria-keyshortcuts={hotkey}
+        className={`mt-0.5 size-4 shrink-0 ${bare && !multiple ? `appearance-none rounded-full border-[1.5px] ${BARE_TONES[palette].ring} checked:appearance-auto checked:border-0` : ""}`}
         checked={checked}
         data-ask-option={other ? undefined : ""}
         data-ask-option-key={hotkey}
@@ -135,19 +150,12 @@ export function AskChoiceRow({
         type={multiple ? "checkbox" : "radio"}
       />
       <OptionText option={option} palette={palette} renderText={renderText} source={source} />
-      {showHotkey && hotkey !== undefined ? (
-        <kbd
-          aria-hidden="true"
-          className={`ml-auto shrink-0 rounded-md px-1 text-xs ${kbdHint} ${showHotkeyOnFocus ? "invisible group-focus:visible [.group:has([data-ask-option-key]:focus)_&]:visible" : ""}`}
-        >
-          {hotkey}
-        </kbd>
-      ) : null}
     </label>
   );
 }
 
 export function AskRecordRow({
+  bare = false,
   className = "",
   option,
   palette = "main",
@@ -155,6 +163,7 @@ export function AskRecordRow({
   selected,
   source,
 }: {
+  bare?: boolean;
   className?: string;
   option: AskOptionWithTrees;
   palette?: AskPalette;
@@ -163,6 +172,24 @@ export function AskRecordRow({
   source?: TextSource;
 }): ReactNode {
   const tones = TONES[palette];
+  if (bare) {
+    return (
+      <li className={BARE_RECORD_SHAPE} data-selected={selected}>
+        {selected ? (
+          <span
+            aria-label={ASK_RECORD_WORDS.option_selected}
+            className={`w-5 shrink-0 text-center font-semibold ${BARE_TONES[palette].tick}`}
+            role="img"
+          >
+            ✓
+          </span>
+        ) : (
+          <span aria-hidden className="w-5 shrink-0" />
+        )}
+        <OptionText option={option} palette={palette} renderText={renderText} source={source} />
+      </li>
+    );
+  }
   return (
     <li
       className={`${ROW_SHAPE} ${selected ? tones.recorded : `${tones.record} ${className}`}`}

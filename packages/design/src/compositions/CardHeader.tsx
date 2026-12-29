@@ -137,7 +137,7 @@ export interface CardHeaderProps {
   readonly snooze?: CardHeaderSnooze;
 }
 
-function IssueTitle({ title }: { readonly title: string }) {
+export function CardHeaderIssueTitle({ title }: { readonly title: string }) {
   const ref = useRef<HTMLSpanElement>(null);
   const [shown, setShown] = useState(title);
   useLayoutEffect(() => {
@@ -211,7 +211,7 @@ export function CardHeaderIssueName({
       ) : issue.itemKind === undefined ? null : (
         <Kind value={issue.itemKind} />
       )}
-      <IssueTitle title={issue.title} />
+      <CardHeaderIssueTitle title={issue.title} />
     </>
   );
   const face = `flex ${CONTROL_FACE} w-full min-w-0 items-center overflow-hidden rounded-sm text-sm`;

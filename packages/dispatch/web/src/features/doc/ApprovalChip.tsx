@@ -144,7 +144,7 @@ function approvalScope(approval: ArtifactApproval): string {
   return ` of ${named.slice(0, -1).join(", ")} and ${named[named.length - 1]}`;
 }
 
-function ReviewsDialog({
+export function ReviewsDialog({
   artifactId,
   issueKey,
   onClose,

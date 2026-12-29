@@ -798,13 +798,14 @@ test("in the drawer, a thread card the reader is typing in stays after its threa
     expect(shortRow(THREAD)).toBe(card);
     expect(box).toHaveFocus();
     expect(box).toHaveValue("Raise it");
-    expect(within(card).getByRole("link", { name: "Open" })).toBeTruthy();
     expect(within(card).queryByRole("button", { name: "Mark read" })).toBeNull();
     expect(within(card).queryByRole("button", { name: /^Dismiss/ })).toBeNull();
     expect(screen.getByText(LEFT_LINE).getAttribute("role")).toBe("status");
 
     await user.keyboard(" now");
     expect(box).toHaveValue("Raise it now");
+    await user.click(within(card).getByRole("button", { name: "More" }));
+    expect(within(card).getByRole("menuitem", { name: "Open page" })).toBeTruthy();
   } finally {
     unmount();
     reads.restore();

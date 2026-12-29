@@ -1,26 +1,22 @@
-import { type MutationKey, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import {
   memo,
   type ReactNode,
   type RefObject,
   useCallback,
-  useContext,
   useEffect,
-  useId,
-  useMemo,
   useRef,
   useState,
 } from "react";
 import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import type { AskApproval, InboxRow } from "../../api/types";
+import type { Artifact, AskApproval, InboxRow } from "../../api/types";
+import { dsGhostControl } from "../../components/design-controls";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { useSending } from "../../hooks/useSending";
-import { borderDefault } from "../../theme/shell-classes";
+import { textMutedOnSurface } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
-import { type AskAnswered, getAskThread } from "../ask-body/ask-writes";
-import { ApprovalChip } from "../doc/ApprovalChip";
+import type { AskAnswered } from "../ask-body/ask-writes";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
 import { documentPlace } from "../doc/document-define";
 import { liveTextQueryOptions, ownerAsksQueryOptions } from "../doc/ProofDocument";
@@ -28,22 +24,19 @@ import { putTheBoxAt } from "../doc/readers-place";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { type ServedAsk, servedAskOfBlock } from "../doc/typed-block-drawing";
 import { VersionView } from "../doc/VersionView";
-import { MarkdownBody } from "../refs/MarkdownBody";
-import { WHOLE_TEXT } from "../refs/task-comments";
-import { textSourceOf } from "../refs/text-references";
-import { quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
-import { useThreadOrder } from "../threads/thread-order";
+import { useAgentText } from "../refs/AgentName";
+import { ApprovalDocumentFloor } from "./ApprovalDocumentFloor";
 import {
-  RequestAwaits,
-  requestDocumentsApproved,
+  ApprovalRequestReview,
+  HeldApprove,
+  RequestDocumentList,
   useRequestDocuments,
 } from "./ApprovalRequestReview";
 import { AskCard } from "./AskCard";
-import { AskThread, askUploadOwner } from "./AskThread";
 import { isDecisionAsk } from "./ask-decision";
 import { AnsweredPane } from "./DonePane";
 import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./inbox-open-timing";
-import { type InboxListRow, rowId } from "./list-row";
+import { type InboxListRow, rowApprovalGate, rowId } from "./list-row";
 import {
   artifactQueryOptions,
   DocumentPane,
@@ -51,10 +44,9 @@ import {
   useSettledOnDocument,
 } from "./PaneDocument";
 import { holdSection, type SectionHold } from "./pane-placement";
-import { ReadingPaneHead } from "./ReadingPaneHead";
-import { ReadingViewSlotsContext } from "./reading-view-slots";
+import { ApprovalLines, askPagePath } from "./ReadingPaneHead";
+import { isUnassigned } from "./sections";
 import { ThreadPane } from "./ThreadPane";
-import { useAskThreadRead } from "./useAskThreadRead";
 
 type PaneSubject =
   | { kind: "approval"; approval: AskApproval; artifactId: string }
@@ -84,10 +76,64 @@ interface PaneFlowProps {
   viewer: string | undefined;
 }
 
-function QuestionCard({ ask, onAnswered }: Pick<PaneFlowProps, "ask" | "onAnswered">): ReactNode {
+function columnHead({ ask, viewer }: PaneFlowProps) {
+  return {
+    issue: { elementTiming: "inbox-content" },
+    actions: {
+      assigns: true,
+      openPage: askPagePath(ask),
+      snoozes: true,
+      unassigned: isUnassigned({ ask, kind: "ask" }),
+      viewer,
+    },
+  };
+}
+
+function ApprovalFoot({
+  artifact,
+  ask,
+  note,
+  onAnswered,
+}: {
+  artifact: Artifact;
+  ask: InboxRow;
+  note: () => string;
+  onAnswered: AskAnswered;
+}): ReactNode {
+  const documents = useRequestDocuments(ask.approval, true);
+  return (
+    <ApprovalRequestReview
+      artifact={artifact}
+      ask={ask}
+      documents={documents}
+      look="foot"
+      note={note}
+      onAnswered={onAnswered}
+    />
+  );
+}
+
+function approvalFoot({
+  artifact,
+  ask,
+  onAnswered,
+}: {
+  artifact: Artifact | undefined;
+  ask: InboxRow;
+  onAnswered: AskAnswered;
+}): ((note: () => string) => ReactNode) | undefined {
+  if (artifact === undefined || ask.approval === undefined) return undefined;
+  return (note) => (
+    <ApprovalFoot artifact={artifact} ask={ask} note={note} onAnswered={onAnswered} />
+  );
+}
+
+function QuestionCard({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
   return (
     <AskCard
+      approvalState={<ApprovalLines gate={rowApprovalGate({ ask, kind: "ask" })} />}
       ask={ask}
+      head={columnHead({ ask, onAnswered, viewer })}
       initialThread={{ ask, ...ask.thread }}
       key={ask.id}
       onAnswered={onAnswered}
@@ -96,35 +142,22 @@ function QuestionCard({ ask, onAnswered }: Pick<PaneFlowProps, "ask" | "onAnswer
   );
 }
 
-function CardBody({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
+function CardBody(flow: PaneFlowProps): ReactNode {
   return (
-    <PaneFrame
-      head={
-        <ReadingPaneHead
-          artifact={undefined}
-          ask={ask}
-          key={ask.id}
-          onAnswered={onAnswered}
-          onNextChange={undefined}
-          onSkipToAnswer={undefined}
-          sectionBlockId={undefined}
-          viewer={viewer}
-        />
-      }
-    >
-      <QuestionCard ask={ask} onAnswered={onAnswered} />
+    <PaneFrame card head={null}>
+      <QuestionCard {...flow} />
     </PaneFrame>
   );
 }
 
-function useMarkedBlocks(content: RefObject<HTMLDivElement | null>): boolean {
-  const [marked, setMarked] = useState(false);
+function useMarkedBlocks(content: RefObject<HTMLDivElement | null>): number {
+  const [marked, setMarked] = useState(0);
   useEffect(() => {
     const drawn = content.current;
     if (drawn === null) {
       return;
     }
-    const read = () => setMarked(drawn.querySelector(`.${CHANGED_BLOCK_CLASS}`) !== null);
+    const read = () => setMarked(drawn.querySelectorAll(`.${CHANGED_BLOCK_CLASS}`).length);
     read();
     const watching = new MutationObserver(read);
     watching.observe(drawn, {
@@ -138,83 +171,39 @@ function useMarkedBlocks(content: RefObject<HTMLDivElement | null>): boolean {
   return marked;
 }
 
-export function ApprovalExchange({ ask }: { ask: InboxRow }): ReactNode {
-  const thread = useAskThreadRead({
-    ask,
-    getAskThread,
-    initialThread: { ask, ...ask.thread },
-  });
-  const [order] = useThreadOrder();
-  const threadAsk = thread.data?.ask;
-  const current = threadAsk !== undefined && threadAsk.state !== "open" ? threadAsk : ask;
-  const exchangeId = useId();
-  const quoteKey = useMemo<MutationKey>(
-    () => ["ask-reply-quote", current.id, exchangeId],
-    [current.id, exchangeId]
-  );
-  const { sending } = useSending(["ask-reply", current.id]);
-  const quoteRef = useQuoteTargetRef(
-    sending ? null : { quote: (blocks) => quoteInto(quoteKey, blocks) }
-  );
+function MarkingLine({
+  approved,
+  marked,
+  name,
+  onNextChange,
+  version,
+}: {
+  approved: AskApproval["approved"];
+  marked: number;
+  name: string;
+  onNextChange: (() => void) | undefined;
+  version: number;
+}): ReactNode {
+  const agentText = useAgentText(approved?.by);
+  const changes = `${marked} ${marked === 1 ? "change" : "changes"} since v${approved?.version}`;
   return (
-    <div className={`mb-3 flow-root border-b pb-3 ${borderDefault}`}>
-      <AskThread
-        ask={current}
-        embedded
-        order={order}
-        owner={ask.document}
-        quote={{ key: quoteKey, ref: quoteRef }}
-        repliesWhileOpen
-        thread={thread}
-        uploadOwner={askUploadOwner(current, ask.document)}
-      />
-    </div>
-  );
-}
-
-function FloorHeld({ children, per }: { children: ReactNode; per: string }): ReactNode {
-  const hold = useCallback(
-    (box: HTMLDivElement | null) => {
-      const drawn = box?.firstElementChild;
-      if (box === null || drawn === null || drawn === undefined) {
-        return;
-      }
-      let held = 0;
-      let written = 0;
-      let width = 0;
-      let lowering = 0;
-      const write = (floor: number) => {
-        written = floor;
-        box.style.minHeight = `${floor}px`;
-      };
-      const watching = new ResizeObserver(() => {
-        const size = drawn.getBoundingClientRect();
-        if (size.width !== width) {
-          width = size.width;
-          held = 0;
-        }
-        held = Math.max(held, size.height);
-        cancelAnimationFrame(lowering);
-        if (held >= written) {
-          write(held);
-        } else {
-          const floor = held;
-          lowering = requestAnimationFrame(() => write(floor));
-        }
-      });
-      watching.observe(drawn);
-      return () => {
-        cancelAnimationFrame(lowering);
-        watching.disconnect();
-        box.style.minHeight = "";
-      };
-    },
-    [per]
-  );
-  return (
-    <div className="min-w-0" data-approval-held="" ref={hold}>
-      <div>{children}</div>
-    </div>
+    <p
+      className={`mb-2 flex flex-wrap items-center gap-x-2 text-xs ${textMutedOnSurface}`}
+      data-approval-marking=""
+    >
+      {approved === undefined || approved === null
+        ? `No change is marked: no earlier version of ${name} was approved`
+        : `${name} v${version}: ${
+            approved.by === undefined || approved.by === null
+              ? changes
+              : `${changes}, which ${agentText.label(approved.by)} approved`
+          }`}
+      {onNextChange === undefined ? null : (
+        <button className={dsGhostControl} onClick={onNextChange} type="button">
+          Next change
+        </button>
+      )}
+    </p>
   );
 }
 
@@ -233,7 +222,6 @@ function ApprovalBody({
   const approvedVersion = approval.approved?.version;
 
   const user = useQuery(whoAmIQuery()).data;
-  const onPhone = useContext(ReadingViewSlotsContext) !== null;
   const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: settled });
   const baselineQuery = useQuery({
     enabled: settled && approvedVersion !== undefined,
@@ -323,95 +311,88 @@ function ApprovalBody({
     scrollElementToTop(block, column);
   }, [askId]);
 
-  const body = (): ReactNode => {
-    if (failed) {
-      return <QuestionCard ask={ask} onAnswered={onAnswered} />;
-    }
-    const question = (
-      <div
-        className={`mb-3 border-b pb-3 ${borderDefault}`}
-        data-inbox-approval-question={ask.id}
-        data-testid="pane-approval-question"
-      >
-        <MarkdownBody
-          taskComments={WHOLE_TEXT}
-          markdown={ask.question}
-          source={textSourceOf("ask", ask.id, ask.issue_key, ask.question_document)}
-          surface="approval-ask-question"
-          tree={ask.question_tree}
-          wholeText
-        />
-      </div>
-    );
-    const opening =
-      !settled ||
-      artifact === undefined ||
-      user === undefined ||
-      latestVersion === undefined ||
-      (approvedVersion !== undefined && baselineQuery.isPending);
-    return (
-      <>
-        {question}
-        <ApprovalExchange ask={ask} key={ask.id} />
-        <FloorHeld per={ask.id}>
-          {opening ? (
-            <LoadingSkeleton label={`Opening ${approval.name}`} />
-          ) : (
-            <>
-              {onPhone ? (
-                <div className="mb-3 flex flex-wrap empty:hidden">
-                  {documents.length === 1 || requestDocumentsApproved(documents) ? (
-                    <ApprovalChip artifact={artifact} size="compact" />
-                  ) : (
-                    <RequestAwaits documents={documents} />
-                  )}
-                </div>
-              ) : null}
-              <VersionView
-                artifactId={artifact.id}
-                asks={[]}
-                changeBaseline={changeBaseline}
-                createdAt={
-                  (artifact.versions ?? []).find((version) => version.number === latestVersion)
-                    ?.created_at
-                }
-                definePlace={documentPlace(artifact)}
-                highlight={undefined}
-                issueKey={artifact.issue_key}
-                keyScope="inbox"
-                owner={
-                  artifact.issue_key === null
-                    ? { project: artifact.project, slug: artifact.slug }
-                    : undefined
-                }
-                servedAsk={servedAsk}
-                version={latestVersion}
-              />
-            </>
-          )}
-        </FloorHeld>
-      </>
-    );
-  };
+  const gate = rowApprovalGate({ ask, kind: "ask" });
+  const opening =
+    !settled ||
+    artifact === undefined ||
+    user === undefined ||
+    latestVersion === undefined ||
+    (approvedVersion !== undefined && baselineQuery.isPending);
+  const drawn = !opening && isText(versionQuery.data);
+  const head = columnHead({ ask, onAnswered, viewer });
 
   return (
-    <PaneFrame
-      content={content}
-      head={
-        <ReadingPaneHead
-          artifact={artifact}
-          ask={ask}
-          key={ask.id}
-          onAnswered={onAnswered}
-          onNextChange={marked ? nextChange : undefined}
-          onSkipToAnswer={undefined}
-          sectionBlockId={undefined}
-          viewer={viewer}
-        />
-      }
-      scroller={scroller}
-    >
-      {body()}
+    <PaneFrame card content={content} head={null} scroller={scroller}>
+      <AskCard
+        approvalFoot={
+          artifact === undefined && !failed
+            ? () => <HeldApprove />
+            : approvalFoot({ artifact, ask, onAnswered })
+        }
+        approvalState={
+          <ApprovalLines
+            after={
+              failed || documents.length === 0 ? null : (
+                <RequestDocumentList documents={documents} />
+              )
+            }
+            gate={gate}
+          />
+        }
+        ask={ask}
+        documents={
+          failed ? undefined : (
+            <div data-inbox-approval-content="">
+              <ApprovalDocumentFloor per={ask.id} settled={drawn}>
+                {opening ? (
+                  <div className="min-h-[calc(24rem+3.5rem)]">
+                    <LoadingSkeleton label={`Opening ${approval.name}`} />
+                  </div>
+                ) : (
+                  <>
+                    <MarkingLine
+                      approved={approval.approved}
+                      marked={marked}
+                      name={approval.name}
+                      onNextChange={marked > 0 ? nextChange : undefined}
+                      version={latestVersion}
+                    />
+                    <VersionView
+                      artifactId={artifact.id}
+                      asks={[]}
+                      changeBaseline={changeBaseline}
+                      createdAt={
+                        (artifact.versions ?? []).find(
+                          (version) => version.number === latestVersion
+                        )?.created_at
+                      }
+                      definePlace={documentPlace(artifact)}
+                      highlight={undefined}
+                      issueKey={artifact.issue_key}
+                      keyScope="inbox"
+                      owner={
+                        artifact.issue_key === null
+                          ? { project: artifact.project, slug: artifact.slug }
+                          : undefined
+                      }
+                      servedAsk={servedAsk}
+                      version={latestVersion}
+                    />
+                  </>
+                )}
+              </ApprovalDocumentFloor>
+            </div>
+          )
+        }
+        head={{
+          ...head,
+          actions: { ...head.actions, onNextChange: marked > 0 ? nextChange : undefined },
+        }}
+        initialThread={{ ask, ...ask.thread }}
+        key={ask.id}
+        onAnswered={onAnswered}
+        variant="full"
+      />
     </PaneFrame>
   );
 }
@@ -426,25 +407,37 @@ function DecisionBody({
   return (
     <DocumentPane
       anchoredThread={undefined}
+      around={(document, at) => {
+        const head = columnHead({ ask, onAnswered, viewer });
+        return (
+          <AskCard
+            approvalState={<ApprovalLines gate={rowApprovalGate({ ask, kind: "ask" })} />}
+            ask={ask}
+            documentLoading={!at.ready}
+            documentPanel={document}
+            head={{
+              ...head,
+              actions: {
+                ...head.actions,
+                onSkipToAnswer: at.showsDocument ? at.skipToBlock : undefined,
+              },
+            }}
+            initialThread={{ ask, ...ask.thread }}
+            key={ask.id}
+            onAnswered={onAnswered}
+            variant="full"
+          />
+        );
+      }}
       artifactId={artifactId}
       blockId={blockId}
-      fallback={<QuestionCard ask={ask} onAnswered={onAnswered} />}
-      head={(document) => (
-        <ReadingPaneHead
-          artifact={document.artifact}
-          ask={ask}
-          key={ask.id}
-          onAnswered={onAnswered}
-          onNextChange={undefined}
-          onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}
-          sectionBlockId={document.sectionBlockId}
-          viewer={viewer}
-        />
-      )}
+      fallback={<QuestionCard ask={ask} onAnswered={onAnswered} viewer={viewer} />}
+      hostedBlockId={blockId}
       issueKey={ask.issue_key}
       item={ask.id}
       loadingName={ask.approval?.name ?? ask.document?.name ?? "the document"}
       onAskAnswered={onAnswered}
+      openAt="section"
     />
   );
 }
@@ -469,11 +462,11 @@ export const ReadingPane = memo(function ReadingPane({
   const ask = row.ask;
   const subject = subjectOf(ask);
   const flow = { ask, onAnswered, viewer };
-  if (subject.kind === "approval") {
-    return <ApprovalBody {...flow} approval={subject.approval} artifactId={subject.artifactId} />;
-  }
-  if (subject.kind === "decision") {
-    return <DecisionBody {...flow} artifactId={subject.artifactId} blockId={subject.blockId} />;
-  }
-  return <CardBody {...flow} />;
+  return subject.kind === "approval" ? (
+    <ApprovalBody {...flow} approval={subject.approval} artifactId={subject.artifactId} />
+  ) : subject.kind === "decision" ? (
+    <DecisionBody {...flow} artifactId={subject.artifactId} blockId={subject.blockId} />
+  ) : (
+    <CardBody {...flow} />
+  );
 });

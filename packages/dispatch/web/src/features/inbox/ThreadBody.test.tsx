@@ -1043,7 +1043,9 @@ function askWithReply() {
 
 async function replyHead(container: HTMLElement): Promise<HTMLElement> {
   return await waitFor(() => {
-    const head = container.querySelector<HTMLElement>("[data-reply] > p:last-child");
+    const head =
+      container.querySelector<HTMLElement>("[data-reply] [data-reply-byline]") ??
+      container.querySelector<HTMLElement>("[data-reply] > p:last-child");
     if (head === null) throw new Error("the thread drew no reply");
     return head;
   });
@@ -1052,6 +1054,7 @@ async function replyHead(container: HTMLElement): Promise<HTMLElement> {
 test("an ask's reply in an Inbox thread heads its line with the author, on, the issue's key and the time", async () => {
   const { ask, read } = askWithReply();
   spy("getAsk", read);
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   spy("getIssueSubscribers", []);
   renderCard(commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id }));
 

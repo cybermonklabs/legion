@@ -24,6 +24,7 @@ export function MarkCheckbox({
       aria-label={`Select ${name}`}
       checked={marked}
       className={`size-4 shrink-0 ${checkboxAccent}`}
+      data-inbox-mark=""
       id={inputId}
       onChange={(event) =>
         onMark(id, event.nativeEvent instanceof MouseEvent && event.nativeEvent.shiftKey)

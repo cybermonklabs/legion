@@ -170,11 +170,6 @@ const subjectReaders: readonly {
     line: (container) => container,
     name: "thread title",
   },
-  {
-    draw: (thread) => <ThreadPane thread={thread} />,
-    line: (container) => container.querySelector<HTMLElement>("[data-inbox-thread-subject]"),
-    name: "reading pane subject",
-  },
 ];
 
 for (const reader of subjectReaders) {
@@ -205,4 +200,21 @@ for (const reader of subjectReaders) {
       }
     });
   }
+}
+
+for (const piece of [true, false]) {
+  test(`the reading pane draws no subject line over the thread and reads none of a ${piece ? "piece" : "whole"} subject's references`, async () => {
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(core1);
+    const { view } = renderThread(<ThreadPane thread={subjectThread(piece)} />);
+    try {
+      const pane = await screen.findByTestId("inbox-pane");
+      await waitFor(() => expect(pane.querySelector("[data-inbox-thread-card]")).not.toBeNull());
+      expect(pane.querySelector("[data-inbox-thread-subject]")).toBeNull();
+      expect(pane).not.toHaveTextContent("ships Friday.");
+      expect(getIssueSummary.mock.calls.map(([key]) => key)).not.toContain("CORE-1");
+    } finally {
+      view.unmount();
+      getIssueSummary.mockRestore();
+    }
+  });
 }

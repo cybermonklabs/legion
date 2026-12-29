@@ -97,6 +97,8 @@ import { useAskThreadRead } from "./useAskThreadRead";
 
 interface UseAskAnswerFormOptions {
   ask: AskWithTrees;
+  changesRefusal?: string | null;
+  findingsSend?: string;
   getAskThread: (id: string) => Promise<AskRead>;
   initialThread?: AskRead;
   initialThreadUpdatedAt?: number;
@@ -109,6 +111,9 @@ interface UseAskAnswerFormOptions {
 
 interface AnswerPress extends AskPress {
   readonly inboxSend: boolean;
+  /** An approval's Request changes sent from a form in the Inbox: a review, which the Inbox
+   *  hands on at the write's answer rather than at the read that follows it. */
+  readonly review: boolean;
   readonly input: AnswerAskInput;
   readonly at: FormRefusalPress;
   readonly questionWords: string;
@@ -147,6 +152,8 @@ export interface AskAnswerForm {
   readonly answerOut: boolean;
   readonly canChangeAnswer: boolean;
   readonly cancelChanging: () => void;
+  readonly clearChoice: () => void;
+  readonly changesRefusal: string | null;
   readonly changing: boolean;
   readonly choiceShown: boolean;
   readonly clarification: OutstandingAnswerWrite<ClarificationPress>;
@@ -228,6 +235,8 @@ function changeAnswerWords(): AnswerWords {
 
 export function useAskAnswerForm({
   ask,
+  changesRefusal = null,
+  findingsSend,
   getAskThread,
   initialThread,
   initialThreadUpdatedAt,
@@ -511,15 +520,21 @@ export function useAskAnswerForm({
         keys.push(["ask-thread", press.ask.id], ["me", "answers"]);
       }
       for (const queryKey of keys) void queryClient.invalidateQueries({ queryKey });
+      // A review keeps the reader's press through the read that drops its row, as an Inbox Send
+      // does, but under a key of its own: the card's form is not held for it, so the form and
+      // the column's subject go at the write's answer, where the Inbox hands on (`onAnswered`).
       const readBack = holdReadThrough(
         queryClient,
-        askSendReadKey("answer", press.ask.id),
+        askSendReadKey(press.review ? "review" : "answer", press.ask.id),
         readInboxAfterSend(queryClient),
         focus
       );
       if (!changed) {
         if (inboxHost === null) onAnswered?.(press.ask.id);
-        else inboxHost.onAskSendLanded(press, readBack);
+        else if (press.review) {
+          inboxHost.onAskSendHandedOn(press);
+          onAnswered?.(press.ask.id);
+        } else inboxHost.onAskSendLanded(press, readBack);
       }
     },
   });
@@ -727,11 +742,14 @@ export function useAskAnswerForm({
       draftQuestionBack !== "" &&
       text.trim() === draftQuestionBack.trim()
   );
-  const answerRefusal = holdsFailedQuestionBack
-    ? ASK_FORM_WORDS.refused.question_back
-    : holdsDraftQuestionBack
-      ? ASK_FORM_WORDS.refused.question_back_no_retry
-      : (submitHint ?? (canAnswer ? null : ASK_FORM_WORDS.refused.answer));
+  const answerRefusal =
+    reasonRequired && changesRefusal !== null
+      ? changesRefusal
+      : holdsFailedQuestionBack
+        ? ASK_FORM_WORDS.refused.question_back
+        : holdsDraftQuestionBack
+          ? ASK_FORM_WORDS.refused.question_back_no_retry
+          : (submitHint ?? (canAnswer ? null : ASK_FORM_WORDS.refused.answer));
   const answerPlaceholder = reasonRequired
     ? ASK_FORM_WORDS.placeholder.why
     : isApproval && selected.includes("Approve")
@@ -751,6 +769,7 @@ export function useAskAnswerForm({
         inboxSend: inInbox,
         input: answerAskInput(displayedAsk, answerSelection, text, replacing.current),
         questionWords: question.line(),
+        review: inInbox && reasonRequired,
         timing: beginNamedPress(TIMING_MARK.askAnswer, event, displayedAsk.issue_key),
       });
     });
@@ -767,6 +786,12 @@ export function useAskAnswerForm({
       return;
     }
     setSelected([label]);
+    setOtherSelected(false);
+  };
+
+  const clearChoice = () => {
+    setQuestionChoice(false);
+    setSelected([]);
     setOtherSelected(false);
   };
 
@@ -866,12 +891,12 @@ export function useAskAnswerForm({
   const askedBack = useRef(false);
   askedBack.current = !shown.choice && backLanded;
   const pressFailure =
-    mutation.error === null || isSpecFormRefusal(mutation.error)
+    mutation.error === null || mutation.variables === undefined || isSpecFormRefusal(mutation.error)
       ? null
-      : answerFailure({ error: mutation.error, method: mutation.method });
+      : answerFailure({ error: mutation.error, method: mutation.method }, findingsSend);
   const keptFailure =
     keptRefusal !== null && keptRefusal.askId === ask.id
-      ? answerFailure({ error: keptRefusal.error, method: undefined })
+      ? answerFailure({ error: keptRefusal.error, method: undefined }, findingsSend)
       : null;
   const keptAnswer = mutation.kept;
   const answerMutation =
@@ -897,7 +922,7 @@ export function useAskAnswerForm({
       pressFailure ??
       (formRefusal === undefined
         ? null
-        : answerFailure({ error: formRefusal, method: undefined })) ??
+        : answerFailure({ error: formRefusal, method: undefined }, findingsSend)) ??
       (keptFailure === null ? null : { ...keptFailure, retryable: false }),
     answerFieldRef,
     answerOut,
@@ -932,6 +957,8 @@ export function useAskAnswerForm({
     requiresReason,
     refusing,
     selectRealOption,
+    changesRefusal,
+    clearChoice,
     selected,
     sendAnswer,
     sendClarification,

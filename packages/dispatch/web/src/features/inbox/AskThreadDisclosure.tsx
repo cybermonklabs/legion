@@ -25,6 +25,9 @@ type AskThreadDisclosureProps = Pick<
   | "owner"
   | "order"
   | "quote"
+  | "replyBody"
+  | "replyIds"
+  | "turnActions"
   | "unread"
 >;
 
@@ -38,6 +41,9 @@ export function AskThreadDisclosure({
   owner,
   order,
   quote,
+  replyBody,
+  replyIds,
+  turnActions,
   unread,
 }: AskThreadDisclosureProps): ReactNode {
   const [composerOpen, setComposerOpen] = useState(false);
@@ -95,6 +101,9 @@ export function AskThreadDisclosure({
         order={order}
         owner={owner}
         quote={quote}
+        replyBody={replyBody}
+        replyIds={replyIds}
+        turnActions={turnActions}
         showComposer={false}
         thread={thread}
         unread={unread}

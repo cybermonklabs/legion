@@ -37,7 +37,11 @@ export const ASK_APPROVAL_WORDS = Object.freeze({
   diff_failed: "Could not load versions to compare.",
   diff_loading: "Loading versions to compare…",
   hide_diff: "Hide diff",
+  reply: "Reply",
+  replying: "Replying…",
+  request_changes: "Request changes",
   requested: "Approval requested",
+  send_changes: "Send request for changes",
   show_diff: "Show diff",
   version: "version",
 } as const);

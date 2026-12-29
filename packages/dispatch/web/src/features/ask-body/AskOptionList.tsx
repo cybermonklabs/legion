@@ -7,6 +7,7 @@ import { ASK_RECORD_WORDS } from "./ask-body-words";
 import { type AskPalette, type AskTextRenderer, markdownText } from "./ask-text";
 
 export function AskOptionList({
+  bare = false,
   options,
   palette = "main",
   renderText = markdownText,
@@ -14,6 +15,7 @@ export function AskOptionList({
   selected,
   source,
 }: {
+  bare?: boolean;
   options: AskOptionWithTrees[];
   palette?: AskPalette;
   renderText?: AskTextRenderer;
@@ -28,6 +30,7 @@ export function AskOptionList({
     <ul aria-label={ASK_RECORD_WORDS.options} className="mt-2 space-y-1">
       {options.map((option) => (
         <AskRecordRow
+          bare={bare}
           className={rowClassName}
           key={option.label}
           option={option}

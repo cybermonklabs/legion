@@ -4,6 +4,8 @@ import { type ReactNode, useContext, useState } from "react";
 import { api, askFollowerRequest, type WriteBounds } from "../../api/client";
 import { useReadBound } from "../../api/read-bound";
 import type { Ask, AskFollower, IssueDetails, Subscriber } from "../../api/types";
+import { ChevronIcon } from "../../components/DisclosureToggle";
+import { dsGhostControl } from "../../components/design-controls";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
@@ -75,6 +77,7 @@ function ownerSubscription(owner: AskOwner): OwnerSubscription | undefined {
 export interface AskRecipientsProps {
   askId: string;
   claimant: string | null;
+  disclosure?: boolean;
   followers: readonly AskFollower[];
   owner: AskOwner;
   removeFollower?: (askId: string, sessionId: string, bounds: WriteBounds) => Promise<void>;
@@ -169,6 +172,7 @@ type Confirming = { askId: string; sessionId: string } & (
 export function AskRecipients({
   askId,
   claimant,
+  disclosure = false,
   followers,
   owner,
   removeFollower = removeAskFollower,
@@ -209,6 +213,8 @@ export function AskRecipients({
     (confirming.askId !== askId ||
       (confirming.kind === "subscriber" && confirming.subscription.id !== subscription?.id));
   if (asksAnother) setConfirming(undefined);
+  const [opened, setOpened] = useState(false);
+  const listed = !disclosure || opened;
   const text = useAgentText(confirming?.sessionId);
   const [unfollowUnsettled, holdUnfollowThrough] = useReadBound(["ask-thread", askId]);
   const [unsubscribeUnsettled, holdUnsubscribeThrough] = useReadBound([
@@ -271,11 +277,24 @@ export function AskRecipients({
   };
 
   return (
-    <section aria-label="Recipients">
-      <h3 className={`text-xs font-semibold ${textMutedOnSurface}`}>
-        {counted ? reachLabel({ count, unknownRoute }) : "Recipients"}
-      </h3>
-      {followers.length === 0 ? null : (
+    <section aria-label="Recipients" className={disclosure ? "min-w-0" : undefined}>
+      {disclosure ? (
+        <button
+          aria-expanded={opened}
+          className={`${dsGhostControl} -ml-2 ${textMutedOnSurface}`}
+          data-ask-reaches=""
+          onClick={() => setOpened((shown) => !shown)}
+          type="button"
+        >
+          {counted ? reachLabel({ count, unknownRoute }) : "Recipients"}
+          <ChevronIcon expanded={opened} />
+        </button>
+      ) : (
+        <h3 className={`text-xs font-semibold ${textMutedOnSurface}`}>
+          {counted ? reachLabel({ count, unknownRoute }) : "Recipients"}
+        </h3>
+      )}
+      {!listed || followers.length === 0 ? null : (
         <ul aria-label="Followers" className="mt-2 flex flex-wrap gap-2">
           {followers.map((follower) => (
             <li
@@ -301,7 +320,7 @@ export function AskRecipients({
           ))}
         </ul>
       )}
-      {issueRows.length === 0 ? null : (
+      {!listed || issueRows.length === 0 ? null : (
         <ul aria-label="Via claim or route" className="mt-2 flex flex-wrap gap-2">
           {issueRows.map((row) => (
             <li className={sessionChipClassName} key={`${row.via}:${row.id}`}>
@@ -329,7 +348,7 @@ export function AskRecipients({
           ))}
         </ul>
       )}
-      {subscription === undefined || subscribers.length === 0 ? null : (
+      {!listed || subscription === undefined || subscribers.length === 0 ? null : (
         <>
           <p className={`mt-1.5 text-xs italic ${textMutedOnSurface}`}>{viaLabel}</p>
           <ul

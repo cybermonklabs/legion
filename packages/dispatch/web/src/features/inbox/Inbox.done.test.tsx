@@ -1175,20 +1175,19 @@ test("an answered ask whose thread is dismissed opens as its thread, and Change 
     expect(pane().getAttribute("aria-label")).toBe("Selected answered ask");
     expect(pane().querySelector('[data-inbox-pane-body="ask"]')).not.toBeNull();
     expect(pane().querySelector('[data-inbox-thread-body="ask"]')).not.toBeNull();
-    expect(pane().querySelector("[data-inbox-thread-subject]")?.textContent).toContain(
-      "Which release path?"
-    );
+    expect(pane().querySelector("[data-inbox-thread-subject]")).toBeNull();
     expect(pane().querySelector("[data-answer-card]")).toBeNull();
     expect(pane().querySelector('[data-done-record="ask-1"]')).not.toBeNull();
-    const head = () => pane().querySelector("header") as HTMLElement;
-    expect(head().querySelector("[data-done-act-line]")).not.toBeNull();
+    expect(pane().querySelector("[data-done-act-line]")).not.toBeNull();
+    const head = () => pane().querySelector("[data-ask-card-head]") as HTMLElement;
+    await waitFor(() => expect(head()).not.toBeNull());
     expect(
       head().querySelector('[data-inbox-dismiss="reply:ask-1"]')?.getAttribute("aria-label")
     ).toBe("Move to Inbox: Which release path?");
     const thread = () => pane().querySelector('[data-inbox-thread="ask-1"]') as HTMLElement;
     const change = await within(thread()).findByRole("button", { name: "Change answer" });
     expect(within(pane()).getAllByRole("button", { name: "Change answer" })).toHaveLength(1);
-    expect(head().querySelector("[data-done-change]")).toBeNull();
+    expect(pane().querySelector("[data-done-change]")).toBeNull();
 
     await user.click(change);
     expect(await within(thread()).findByRole("button", { name: "Save answer" })).toBeTruthy();
