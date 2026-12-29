@@ -63,7 +63,7 @@ func TestEarlyFamilyCallout(t *testing.T) {
 					ServiceToken: serviceTokens(map[string]platformToken{
 						"listed": {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
 					}),
-				}, []config.NATSService{entry}, Request{User: entry.User(), Password: "listed"})
+				}, []config.NATSService{entry}, Request{User: entry.User(), Password: "listed", Received: now})
 				switch kind {
 				case config.NATSListener, config.NATSWebhookListener, config.NATSDispatch:
 					require.Subset(t, denied, families)
@@ -87,7 +87,7 @@ func TestEarlyFamilyCallout(t *testing.T) {
 		require.Empty(t, issue(t, Deps{Introspect: introspector(s)}, nil, s.request(t, "example-nonce")))
 		issuer, public := newIssuer(t)
 		token, _ := clickHouseJWT(t, issuer, now, now.Add(time.Hour))
-		require.Empty(t, issue(t, Deps{ClickHouseIssuer: public}, nil, Request{User: natscred.ClickHouseUser, Password: token}))
+		require.Empty(t, issue(t, Deps{ClickHouseIssuer: public}, nil, Request{User: natscred.ClickHouseUser, Password: token, Received: now}))
 	})
 }
 

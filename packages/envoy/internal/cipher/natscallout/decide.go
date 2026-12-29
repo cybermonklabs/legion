@@ -62,10 +62,13 @@ func (d Deps) clock() clock.Clock {
 }
 
 // Request is what the hub asks about one connection. IssuedAt is the hub's own time of the request,
-// zero where it names none.
+// zero where it names none. Received is when this service read the request, on the clock Deps.Now
+// names: a life the decision grants counts from there, so a login keeps the time its decision takes
+// and still ends within that life of the hub's request. Decide requires a receipt.
 type Request struct {
 	UserNkey, ServerID string
 	IssuedAt           time.Time
+	Received           time.Time
 	Nonce              string
 	Token, Sig         string
 	User, Password     string
@@ -259,7 +262,7 @@ func operatorNotHeldReason(user string) string {
 	return "operator_user_not_held: the user " + user + " is admitted only while the NATS writer hold is held, where its server's layout step places it"
 }
 
-func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, user string, layout natslayout.Layout, expiry time.Time) (Decision, error) {
+func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, user string, layout natslayout.Layout, expiry, received time.Time) (Decision, error) {
 	phase, err := deps.Hold.phase(ctx)
 	held := err == nil && phase == natsgrant.OperatorPhaseHeld
 	var grant natsgrant.Permissions
@@ -297,7 +300,7 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 	if err != nil {
 		return Decision{}, err
 	}
-	if longest := deps.now().Add(operatorLife); expiry.After(longest) {
+	if longest := received.Add(operatorLife); expiry.After(longest) {
 		expiry = longest
 	}
 	return Decision{Name: entry.Name(), Grant: grant, Owner: natsgrant.OperatorOwner(phase), Expires: expiry, Account: account}, nil
@@ -321,6 +324,9 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // loginEnd in admit (callout.go), whatever decided it. Each answer it admits is placed in the
 // account the layout step of req's server gives its occupant (requestLayout).
 func Decide(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
+	if req.Received.IsZero() {
+		return Decision{}, errors.New("the request names no time of receipt: Request.Received is set where the service takes the hub's request")
+	}
 	layout, refused := requestLayout(req)
 	if refused != nil {
 		return Decision{}, refused
@@ -477,7 +483,7 @@ func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error
 			expires = deadline
 		}
 	}
-	if longest := now.Add(sessionLife); expires.After(longest) {
+	if longest := req.Received.Add(sessionLife); expires.After(longest) {
 		expires = longest
 	}
 	decision, err := outsideTheHold(ctx, deps, Decision{Name: sessionNamePrefix + caller.Session, Grant: grant, Expires: expires})
@@ -550,7 +556,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	}
 	records := []record{{"service", caller.Account.Address}, {"pod", caller.Pod}}
 	if entry.Kind == config.NATSOperator {
-		decision, err := decideOperator(ctx, deps, *entry, req.User, layout, caller.Expiry)
+		decision, err := decideOperator(ctx, deps, *entry, req.User, layout, caller.Expiry, req.Received)
 		if err != nil {
 			return Decision{}, err
 		}
