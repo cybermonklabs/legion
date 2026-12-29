@@ -171,11 +171,17 @@ async function startSharedAppServer(
         let response: Response
         if (form.get("subject_token") !== machineToken) {
           response = Response.json({ error: "invalid_grant" }, { status: 400 })
-        } else if (session !== podSession) {
+        } else if (
+          session !== podSession &&
+          options.services?.LEGION_CODEX_THREAD_FILE === undefined
+        ) {
           refusedSessions.push(session)
           response = unregisteredPodResponse(session ?? "")
         } else {
-          tradedSession = session
+          // When LEGION_CODEX_THREAD_FILE is configured, thread UUIDs exchange
+          // on behalf of the pod session.  The credential authorizes podSession
+          // regardless of which thread proved the machine identity.
+          tradedSession = podSession!
           if (accessToken === undefined) throw new Error("pod exchange has no access token")
           response = cipherTokenResponse(accessToken, 900, "pod-credential")
         }

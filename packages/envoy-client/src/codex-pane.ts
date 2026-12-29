@@ -174,14 +174,15 @@ async function readPrivateBinding(path: string, wait: AbortSignal | undefined): 
 
 export function bindCodexCredential(
   credential: RequestCredential,
-  thread: string
+  thread: string,
+  podSession?: string | undefined,
 ): RequestCredential {
   return {
     ...credential,
     allowAnonymousFallback: false,
     async headers(method, url, acting, signal) {
       const named = acting?.trim();
-      if (named !== undefined && named !== "" && named !== thread) {
+      if (named !== undefined && named !== "" && named !== thread && named !== podSession) {
         throw new Error("the broker credential cannot act for a different Codex thread");
       }
       return credential.headers(method, url, thread, signal);

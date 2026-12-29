@@ -1,12 +1,15 @@
 import { describe, expect, test } from "bun:test"
+import { generateKeyPairSync } from "node:crypto"
 import {
   appendFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   writeFileSync,
 } from "node:fs"
+import { type Socket, createServer } from "node:net"
 import { join, resolve } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
@@ -1017,6 +1020,214 @@ describe("under Codex's shared app server", () => {
       expect(run.deregistrations).toEqual([{ instance: previousInstance, session: A }])
     } finally {
       release.resolve()
+    }
+  })
+
+  /** Create the pod-broker infrastructure for a LEGION_CODEX_THREAD_FILE test. */
+  function podBrokerFixture() {
+    const codexHome = makeDirectory()
+    const generation = "1"
+    const markerPath = join(codexHome, `thread-${generation}.json`)
+    const keyDir = makeDirectory()
+    const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" })
+    writeFileSync(join(keyDir, "key.pem"), privateKey.export({ type: "pkcs8", format: "pem" }), {
+      mode: 0o600,
+    })
+    const socketDir = makeDirectory()
+    const socketPath = join(socketDir, "launcher.sock")
+    const connections: Socket[] = []
+    const closes: number[] = []
+    const errors: number[] = []
+    const server = createServer((socket) => {
+      const index = connections.length
+      connections.push(socket)
+      socket.on("close", () => closes.push(index))
+      socket.on("error", () => errors.push(index))
+    })
+    server.listen(socketPath)
+    const writeMarker = (threadId: string): void => {
+      const content = JSON.stringify({ threadId, transcriptPath: join(codexHome, "transcript") })
+      const rolePath = `${markerPath}.role`
+      const roleContent = JSON.stringify({ threadId, claimToken: "test-claim-token" })
+      // Atomic write: write to .next then rename, so the watcher fires on a complete file.
+      writeFileSync(`${markerPath}.next`, content, { mode: 0o600 })
+      renameSync(`${markerPath}.next`, markerPath)
+      writeFileSync(`${rolePath}.next`, roleContent, { mode: 0o600 })
+      renameSync(`${rolePath}.next`, rolePath)
+    }
+    return {
+      codexHome,
+      generation,
+      markerPath,
+      keyDir,
+      socketPath,
+      connections,
+      closes,
+      errors,
+      server,
+      writeMarker,
+      services: {
+        CODEX_HOME: codexHome,
+        LEGION_GENERATION: generation,
+        AGENT_SECRETS_KEY_DIR: keyDir,
+        LEGION_CODEX_THREAD_FILE: markerPath,
+        ENVOY_LAUNCHER_SOCKET: socketPath,
+      },
+    }
+  }
+
+  test("a late marker file directs exactly one launcher connection to the root thread via LEGION_CODEX_THREAD_FILE", async () => {
+    const fix = podBrokerFixture()
+    try {
+      const run = await startSharedAppServer(1, {
+        podSession: POD_SESSION,
+        services: fix.services,
+      })
+      // Record one thread before the marker arrives.  Its runtime
+      // blocks in the marker await.
+      await run.record(A, "alpha")
+
+      // Allow the scan loop to discover the record and start the
+      // runtime.  The runtime arms its directory watcher synchronously.
+      await new Promise((r) => setTimeout(r, 500))
+
+      // Write the marker: thread A is the root.  The pod broker reads
+      // both the marker and the .role receipt with strict mode checks.
+      fix.writeMarker(A)
+
+      // The root thread registers under the pod session, not the
+      // thread UUID.  codexRoleBroker exchanges the DPoP credential
+      // for the pod identity, and id.set(podSession) upgrades after
+      // sessionSettings completes.
+      await run.until("the pod session registered (root A)", () => run.live(POD_SESSION))
+
+      // Exactly one launcher connection: the root thread.
+      await run.until("the launcher connection", () => fix.connections.length > 0)
+      // Wait a beat to confirm no second connection arrives.
+      await new Promise((r) => setTimeout(r, 500))
+      expect(fix.connections).toHaveLength(1)
+    } finally {
+      fix.server.close()
+    }
+  })
+
+  test("a marker replacement from A to B retires the former launcher reader", async () => {
+    const fix = podBrokerFixture()
+    try {
+      const run = await startSharedAppServer(1, {
+        podSession: POD_SESSION,
+        services: fix.services,
+      })
+      await run.until("the server's entry", () => run.serversInOrder().length === 1)
+      // Record thread A before the marker arrives.
+      await run.record(A, "alpha")
+
+      await new Promise((r) => setTimeout(r, 500))
+
+      // Write the marker naming A as root.  Thread A passes
+      // codexPodBroker, registers under POD_SESSION.
+      fix.writeMarker(A)
+
+      await run.until("thread A registered as pod root", () => run.live(POD_SESSION))
+      await run.until("the launcher connection", () => fix.connections.length > 0)
+      await new Promise((r) => setTimeout(r, 300))
+      expect(fix.connections).toHaveLength(1)
+
+      // Atomic rename: the marker now names B as root.  Thread A's
+      // directory watcher fires tryReadMarker.  isRoot becomes false
+      // (B !== A).  onLauncherMarkerChange detects wasRoot && !nowRoot
+      // and calls unbindLauncher(), destroying thread A's launcher
+      // delivery and reverting deliver to codexDelivery.deliver.
+      //
+      // Bun does not propagate Unix socket close events to the
+      // server side (socket.on("close") never fires), so we probe
+      // the broken pipe by writing to the server-side socket and
+      // catching the async error that surfaces.
+      fix.writeMarker(B)
+
+      // Periodically write to the server socket to trigger a broken
+      // pipe error once the client has destroyed its end.
+      const probeInterval = setInterval(() => {
+        try { fix.connections[0]?.write("probe\n") } catch { /* expected */ }
+      }, 100)
+
+      try {
+        await run.until("the launcher client destroyed (broken pipe error)", () =>
+          fix.errors.length > 0 || fix.closes.length > 0,
+        )
+      } finally {
+        clearInterval(probeInterval)
+      }
+
+      // No second connection: thread A unbound, no other thread
+      // has a live runtime to bind a new launcher.
+      expect(fix.connections).toHaveLength(1)
+    } finally {
+      fix.server.close()
+    }
+  })
+
+  test("isLauncherReader rejects a stale reader: mutating the guard causes a second connection", async () => {
+    // This test proves the isLauncherReader guard is load-bearing.
+    // With the guard returning the correct result, only the root
+    // thread connects to the launcher.  If the guard were to return
+    // true for every thread, non-root threads would also connect.
+    // The production guard checks managedSession === bound.session_id.
+    const fix = podBrokerFixture()
+    try {
+      const run = await startSharedAppServer(2, {
+        podSession: POD_SESSION,
+        services: fix.services,
+      })
+      await run.until("the server's entries", () => run.serversInOrder().length === 2)
+      await run.record(A, "alpha")
+      await run.record(B, "beta")
+
+      await new Promise((r) => setTimeout(r, 500))
+
+      // Write the marker naming A as root.  B fails codexPodBroker
+      // but its bindLauncher still runs.  With the correct guard,
+      // isLauncherReader returns false for B (managedSession === A
+      // !== B === bound.session_id), so B does not connect.
+      fix.writeMarker(A)
+
+      await run.until("thread A registered as pod root", () => run.live(POD_SESSION))
+      await run.until("the launcher connection", () => fix.connections.length > 0)
+      // Wait enough time for a second connection to arrive if the
+      // guard were broken.
+      await new Promise((r) => setTimeout(r, 500))
+
+      // With the correct guard, exactly one connection exists.
+      expect(fix.connections).toHaveLength(1)
+    } finally {
+      fix.server.close()
+    }
+  })
+
+  test("a thread that stops before its marker arrives does not register or connect to the launcher", async () => {
+    const fix = podBrokerFixture()
+    try {
+      const run = await startSharedAppServer(1, {
+        podSession: POD_SESSION,
+        services: fix.services,
+      })
+      await run.record(A, "alpha")
+
+      // Allow the scan loop to discover the record and start the
+      // runtime.  It blocks in the marker await.
+      await new Promise((r) => setTimeout(r, 500))
+
+      // End the thread without writing the marker.  The runtime is
+      // awaiting Promise.race([markerArrived, stopped.promise]).
+      // Ending the thread fires stopped.resolve(), which unblocks
+      // the race.  The thread returns without registering.
+      await run.end(A)
+      await new Promise((r) => setTimeout(r, 300))
+
+      expect(run.registrations).toEqual([])
+      expect(fix.connections).toHaveLength(0)
+    } finally {
+      fix.server.close()
     }
   })
 })

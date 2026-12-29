@@ -271,6 +271,7 @@ export async function envoySettings(
     readonly nats?: boolean | undefined;
     readonly session?: BrokerSessionName | undefined;
     readonly codexThread?: string | undefined;
+    readonly podSession?: string | undefined;
   } = {}
 ): Promise<EnvoySettings> {
   const { codexThread } = options;
@@ -351,7 +352,7 @@ export async function envoySettings(
         noBrokerRoute = route.gap;
       } else {
         const broker = brokerCredential(env, session);
-        credential = codexThread === undefined ? broker : bindCodexCredential(broker, codexThread);
+        credential = codexThread === undefined ? broker : bindCodexCredential(broker, codexThread, options.podSession);
       }
     } else {
       credential = bearerCredential(
