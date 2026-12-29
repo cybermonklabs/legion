@@ -76,6 +76,25 @@ spec:
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
+      # Production's spread (packages/envoy/infra/gcp/dispatch_kube.go's dispatchSpread): no two
+      # servers of a Deployment on one node, and its servers over two zones or more.
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  dispatch-loadtest/run: __RUN_ID__
+                  dispatch-loadtest/deployment: __DISPATCH_NAME__
+      topologySpreadConstraints:
+        - topologyKey: topology.kubernetes.io/zone
+          maxSkew: 1
+          minDomains: 2
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              dispatch-loadtest/run: __RUN_ID__
+              dispatch-loadtest/deployment: __DISPATCH_NAME__
       # @sqlproxy
       # The Auth Proxy takes the account's Google identity from the metadata server, so no token is mounted.
       serviceAccountName: __SQL_PROXY_SERVICE_ACCOUNT__

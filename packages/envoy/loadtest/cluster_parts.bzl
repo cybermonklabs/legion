@@ -30,6 +30,8 @@ CLUSTER_TEST_PARTS = [
     "layout-split",
     "layout-samples",
     "fleet-up",
+    "fleet-roles",
+    "fleet-samples",
     "stand-ins",
     "stand-ins-days",
     "stand-ins-refusals",

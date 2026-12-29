@@ -276,6 +276,7 @@ body: |-
   The campaign ends a data cache's warm-up once the cache settled, by a rule that fits the 15 GiB steps of its metric, and the result says how each warm-up ended.
   `up` and `shape` take `--dispatch-replicas` and `--dispatch-cpu` with `--layout all`, for several servers that each serve every role.
   With `--registered-session-multiple` below `--session-multiple`, `loadgen roster-front` stands before the listener and adds the unregistered sessions to the lists that Dispatch reads.
+  Each Dispatch server of a copy runs on a node of its own, over two zones or more; `up --layout split` refuses a build that knows no `DISPATCH_ROLES`.
 time: 2026-12-22T13:30:00Z
 custom:
   Issue: INFRA-9502

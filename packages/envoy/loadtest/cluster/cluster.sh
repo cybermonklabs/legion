@@ -91,7 +91,8 @@
 #       Dispatch's image running `envoy-dispatch settings` and then `envoy-dispatch migrate --help`
 #       with no env (manifests/migrate-probe.yaml): migrate's usage means the image carries
 #       envoy-dispatch migrate, and a refusal of migrate as an unknown subcommand means it does not;
-#       any other end stops up.
+#       any other end stops up. A split whose image lists no DISPATCH_ROLES among its settings stops
+#       too, since such a server runs every role and says nothing of the setting.
 #       state.json keeps the answer (migrate_step). For an image that carries it, every start of the
 #       copy's Dispatch on a database (up, a step's reset, copy's step 4 and the ranking Dispatch of
 #       its step 2, start --reuse-copy, redeploy, replay-prepare) first runs the Job migrate-<deployment>
@@ -4201,6 +4202,12 @@ dispatch_replicas() { deployments_jq 'deployments[] | "\(.name) \(.replicas)"'; 
 
 dispatch_roll_order() { deployments_jq 'deployments | to_entries | sort_by(.value | serves_api) | .[].key'; }
 
+several_servers_refuse() {
+  local n
+  n=$(deployments_jq 'if (.layout // "all") == "all" then deployments[0].replicas else 1 end') || die "$1: reading the run's Dispatch servers from state.json failed"
+  [ "$n" = 1 ] || die "$1: run $RUN has $n Dispatch servers, and $2; bring the copy up with --dispatch-replicas 1"
+}
+
 apply_dispatch_one() {
   local i=$1 values=() text replicas name
   # shellcheck disable=SC2016 # $i is jq's variable
@@ -4404,6 +4411,8 @@ migrate_probe_result() {
   fi
   kube delete job "${P}migrate-probe" --ignore-not-found --cascade=foreground --wait=false >/dev/null ||
     note "deleting the Job ${P}migrate-probe failed; down deletes it with the run"
+  ! state_is '.layout == "split"' || grep -qx DISPATCH_ROLES <<<"$BUILD_SETTINGS" ||
+    die "the image $image lists no DISPATCH_ROLES in its envoy-dispatch settings, so each server of --layout split would run every role and say nothing of it; none is started. Bring the copy up with --layout all --dispatch-replicas N, or on a build that has the roles"
 }
 
 migrate_job_run() {
@@ -6580,6 +6589,7 @@ save_pod_logs() {
 run_step() {
   local name=$1 factor=$2 duration=$3 reads=$4 phase=$5 schedule=${6:-}
   local scheduled=()
+  several_servers_refuse "step $name" "a step's cgroup.json takes the samples of the role dispatch as one server's, so it would give a wrong CPU"
   if [ -n "$schedule" ]; then
     [[ $schedule =~ ^[0-9]+(\.[0-9]+)?x:[1-9][0-9]*(s|m|h)(,[0-9]+(\.[0-9]+)?x:[1-9][0-9]*(s|m|h))*$ ]] ||
       die "--schedule '$schedule' is not <factor>x:<duration>,... with whole s, m or h durations"
@@ -9170,7 +9180,7 @@ cmd_collect() {
 cmd_replay_prepare() {
   parse "namespace run manifest from-dir" "" "$@"
   positional 0 "no positional arguments"
-  local manifest=${OPT[manifest]:-} from_dir=${OPT[from-dir]:-} why servers
+  local manifest=${OPT[manifest]:-} from_dir=${OPT[from-dir]:-} why
   if [ -z "$manifest" ]; then
     use_run
     manifest=$RUN_DIR/tmp/replay-default.json
@@ -9185,9 +9195,7 @@ cmd_replay_prepare() {
   [ -z "${OPT[manifest]:-}" ] || use_run
   [ "$(state '.layout // "all"')" = all ] ||
     die "replay-prepare: run $RUN has layout $(state .layout); replay-prepare starts the one Deployment of every role and waits on its background fills, so it runs on a copy brought up with --layout all"
-  servers=$(dispatch_replicas | cut -d' ' -f2) || die "replay-prepare: reading the run's Dispatch servers from state.json failed"
-  [ "$servers" = 1 ] ||
-    die "replay-prepare: run $RUN has $servers Dispatch servers, and replay-prepare starts one and waits for it to idle, so the replays after it would measure one; bring the copy up with --dispatch-replicas 1"
+  several_servers_refuse replay-prepare "replay-prepare starts one and waits for it to idle, so the replays after it would measure one"
   replay_prepare_run "$manifest" "$from_dir"
 }
 

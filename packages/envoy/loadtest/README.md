@@ -232,7 +232,7 @@ packages/envoy/loadtest/cluster/cluster.sh all \
 `all` brings up and seeds the copy, runs the series, the soak and, given usable inputs, the replay phases, collects the results and tears the copy down.
 Choose the full profile for the longer windows and refinement steps.
 The cluster copy uses a runner pod for load and a separate Postgres pod, listener, and three-pod NATS hub.
-Postgres defaults to production's tier (`up --pg-cpu`, `--pg-memory`, `--pg-compute-class`), and Dispatch to production's CPU and `--dispatch-memory`.
+Postgres defaults to production's tier (`up --pg-cpu`, `--pg-memory`, `--pg-compute-class`), and Dispatch to one server of 16 CPUs and 32Gi (`--dispatch-replicas`, `--dispatch-cpu`, `--dispatch-memory`).
 The runner takes 8 CPU and 16 Gi, or `up --runner-cpu`, `--runner-memory` and `--runner-compute-class`: a neighbour load at ten times receives some 80 GB a minute, more than a shared node gives one pod with room to spare.
 `--pg-volume`, or `--source-size-gib` × `--claim-multiple`, sizes the Postgres claim with 30% free.
 With `up --database cloudsql`, the run's database is one outside the pod, named by `--db-host`, `--db-port`, `--db-instance` and the login Secret `--db-login-secret`; the target guard refuses production's address and any instance outside `--instance-prefix`.
@@ -247,8 +247,11 @@ Builds without `migrate` migrate at boot and wait for `/healthz`; `up --no-migra
 **The layout.**
 `up --layout split` runs `dispatch` (`api,rooms`) and `dispatch-worker` (`worker`) with separate replicas, sizes and pools (`--api-replicas`, `--api-cpu`, `--api-memory`, `--api-pools DISPATCH_POOL_SIZE_SHARED=48,...`, and `--worker-*`), saved in *state.json*.
 Load Services target only `api` pods; cgroup samples name each Deployment.
-Default `--layout all` runs one Deployment;
-`replay-prepare` and `all` require it, while `replay-mix` refuses `--fleet` and `--rollback-after-ddl` under `split`.
+The servers of a Deployment run on a node each and, where there are several, in two zones or more, as production's do.
+A build whose `envoy-dispatch settings` list no `DISPATCH_ROLES` ignores the roles, so `up` refuses to split it.
+Default `--layout all` runs one Deployment whose servers each take every role: `--dispatch-replicas` of them (1), each of `--dispatch-cpu` CPUs (16) and `--dispatch-memory` (32Gi).
+`replay-prepare` requires `--layout all`, while `replay-mix` refuses `--fleet` and `--rollback-after-ddl` under `split`.
+`replay-prepare`, `step`, `series` and `soak` refuse several servers of `--layout all`; the command `all` always brings up one.
 `--grace-seconds` (35) and `--prestop-seconds` (5) set pod shutdown; both 0 disable production shutdown.
 
 For a manual step, replace `all` above with `up`; then seed, run, collect and tear down:
