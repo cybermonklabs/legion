@@ -287,11 +287,10 @@ async function takeoverBatch(
     batch.push(hostRecord(binding, "relay-position", relayPosition(position), now));
   }
   for (const record of computed.value) {
-    const id = crypto.randomUUID();
     batch.push(
       record.kind === "follow-change" && record.payload.operation === "replace"
-        ? { ...record, id, payload: { ...record.payload, ...unfollowedIn(state) } }
-        : { ...record, id }
+        ? { ...record, payload: { ...record.payload, ...unfollowedIn(state) } }
+        : record
     );
   }
   return { kind: "found", value: batch };
