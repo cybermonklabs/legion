@@ -1395,6 +1395,7 @@ describe("a read model at experiment.010", () => {
     expect(counts(delivered)).toEqual({ merges: 1, proofs: null, unknown: 1 });
     const paths = delivered.pulls[0]?.changedPaths;
     expect(paths?.map(({ path }) => path)).toEqual(["old/Proof.lean"]);
-    expect(paths?.[0]?.reason?.trim()).toBeTruthy();
+    // The Experiment API specifies the fallback when an older unread file has no saved reason.
+    expect(paths?.[0]?.reason).toBe("the merge facts give no reason for this file");
   });
 });

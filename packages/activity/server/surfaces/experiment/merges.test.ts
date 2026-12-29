@@ -374,15 +374,13 @@ describe("the kind of each merge, by the published rule", () => {
       [8, null],
     ]);
     const reasons = pulls[0]?.changedPaths?.map(({ reason }) => reason);
-    expect(reasons?.slice(0, 2)).toEqual(["rule could not parse the header", null]);
-    for (const reason of reasons?.slice(2) ?? []) {
-      expect(reason?.trim()).toBeTruthy();
-      expect([
-        "rule could not parse the header",
-        "stale text",
-        "file removed before read",
-      ]).not.toContain(reason);
-    }
+    // The Experiment API specifies the exact fallback for missing file reasons.
+    expect(reasons).toEqual([
+      "rule could not parse the header",
+      null,
+      "the merge facts give no reason for this file",
+      "the merge facts give no reason for this file",
+    ]);
     expect(commits.map(({ sha, changedPaths }) => [sha, changedPaths])).toEqual([
       ["removed-path", [{ path: "e/Proof.lean", reason: "file removed before read" }]],
     ]);
