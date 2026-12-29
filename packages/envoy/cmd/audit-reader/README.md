@@ -146,6 +146,13 @@ One or more for each disconnect, and one for each minute and cause in which even
 
 A deployment runs two readers or more, so that one covers losses within these limits: apart from the losses inside the hub, a running reader loses only seconds at a gap's start, after a new subscription or at a handover, and a killed or stopped reader loses at most the 10 seconds at the end of its last counted minute.
 
+The reader uses the pinned, unmodified NATS client.
+It registers the subscription's slow-consumer and active status changes before its initial drop sample.
+If the client refuses a count after close, a successful sample with no open overflow episode and no later slow-consumer status proves that the saved count still applies.
+Otherwise the reader subtracts taken and queued messages from that connection's received total, reporting only a previously unreported increase as a conservative bound.
+An empty status drain preserves the episode state; a drain of at least ten events is incomplete until a later nonempty, shorter drain ends active.
+Every undecided minute since the last successful sample receives a positive drop count when that bound rises.
+
 1. A connection is silent for less than 5 seconds and then closes, whatever closed it.
    Those seconds come before the gap's start.
 
@@ -158,6 +165,25 @@ A deployment runs two readers or more, so that one covers losses within these li
 4. The same happens at a renewal, and that server answers nothing in the compared 2 seconds in which both connections stand, so the reader does not see that the new one lacks its events.
 
 The minute in which a reader dies has no heartbeat, and neither has a minute in which no process runs.
+
+Three losses inside the hub have no such limit, and a second reader does not cover all of them:
+
+- A route that breaks between two servers of the hub hides each one's events from the readers on the other.
+
+- An event that a route between two servers, or a server's own publication queue, still holds when a reader's subscription ends is in no line of that reader, unless another of its subscriptions receives it.
+  The minute of the event may count all the same.
+  A reader that still waits for the event writes it when it arrives.
+
+- Where that route breaks or that server crashes first, the event is in no line of any reader that still waits for it, also where that reader stays connected.
+
+A frame discarded after subscription closure is not a channel overflow when the saved-count rule above excludes new overflow.
+Each such loss is inside a written gap, within the accepted seconds at a gap's start, in a minute without counting coverage, independently read by the current connection, or independently missed by that connection under an accepted loss.
+The fifth case requires the current connection to miss the same event with or without the replacement: a loss inside the hub, or a case within the limits above.
+It covers neither a miss caused by the replacement nor a longer span that no line shows.
+The permitted non-counting minutes are those before the first whole reading minute, withheld for an existing failed proof, with zero reads or at least one drop, or ending after the fixed stop.
+The drop may be an overflow, an undecoded event or a conservative count.
+Such a discard is no reason by itself to withhold a heartbeat, extend a gap or widen either loss limit.
+An independent close of the current connection still writes its genuine gap and heartbeat.
 
 ## Test it against a hub
 

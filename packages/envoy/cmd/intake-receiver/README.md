@@ -83,6 +83,9 @@ There are no admin routes.
 | `envoy_intake_store_differences_total` | `store`, `setting` |
 
 All logs are JSON through `slog`, including dependency logs bridged from the standard logger.
+Each refusal that the receiver counts writes `intake refused` with `sender_id`, `route`, `hook`, `reason` and `time`.
+Before its signature checks, a GitHub refusal's `sender_id` holds at most the first 128 bytes of `X-GitHub-Delivery`.
+Each stored or duplicate GitHub delivery writes `intake stored` with `sender_id`, `outcome`, `time`, `X-GitHub-Hook-ID`, `X-GitHub-Hook-Installation-Target-Type` and `X-GitHub-Hook-Installation-Target-ID` exactly as received.
 For a Cloud Run deployment, read `run.googleapis.com/requests` and `run.googleapis.com/request_count` on the deployed revision and by response code.
 Before traffic, match each answered refusal to the request log of the component that answers. A frontend refusal does not increment the container count. Check the independent 401 in the platform records and the application counter.
 Each run writes `intake receiver started`, `intake receiver heartbeat` every five seconds, and `intake receiver stopped` after a successful drain.
