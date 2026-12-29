@@ -838,7 +838,7 @@ func (s *server) relatedMeaningSearch(
 	ctx context.Context, project string, picked relatedTerms, matches relatedMatches,
 	vector []float32, excluded []string, trees bool,
 ) (displaymodel.SearchResponse, model.Viewer, error) {
-	fill := s.meaningVectorArmsFill(ctx, s.deps.Store.Pool)
+	fill := s.meaningVectorArmsFill(ctx, s.deps.Store.Pool, false)
 	tx, err := s.beginMeaningScan(ctx)
 	if err != nil {
 		return displaymodel.SearchResponse{}, model.Viewer{}, err

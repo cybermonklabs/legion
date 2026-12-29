@@ -168,11 +168,12 @@ func (s *server) meaningVectorsFillOn(ctx context.Context, q store.Queryer) fill
 	}, meaningVectorsFillReadFailedLine)
 }
 
-// meaningVectorArmsFill is the fill's state where this server's vector arms are on, and fillNotDone
-// where they are off. Only fillNotDone chooses the statements over embeddings: its graphs hold every
+const meaningVectorArmsHeader = "Dispatch-Meaning-Vector-Arms"
+
+// Only fillNotDone chooses the statements over embeddings: its graphs hold every
 // project's vectors, so rows the reader may not read could change what they find.
-func (s *server) meaningVectorArmsFill(ctx context.Context, q store.Queryer) fillState {
-	if s.deps.MeaningVectors == nil {
+func (s *server) meaningVectorArmsFill(ctx context.Context, q store.Queryer, asked bool) fillState {
+	if s.deps.MeaningVectors == nil || !s.deps.MeaningVectorArms && !asked {
 		return fillNotDone
 	}
 	return s.meaningVectorsFillOn(ctx, q)

@@ -1224,6 +1224,11 @@ The related-item check of one project and its cross-project leg take the same te
 A deployment turns the switch on once its fill is done and its graphs are built and recorded warm, and can turn it off again.
 It turns the read side alone: the copies, a hiding write's delete of its owner's copies, the owner repair, the repeat pass, the stale-copy sweep, the graph builds and the prewarm run either way, so the partitions are current and their graphs warm when the arms are turned on.
 
+While the switch is `off`, a search of the present whose request sends the header `Dispatch-Meaning-Vector-Arms: on` runs the arms for itself alone once the fill is done, so a deployment can compare its answers with the same search's without the header before it turns the switch on (`meaningVectorArmsHeader`, `api.TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone`).
+A search at a past time, the answerer's searches and the related-item checks do not read the header.
+A search that sends it starts no hedge (`DISPATCH_SEARCH_HEDGE_AFTER`), for the reason the boot refuses the hedge beside the switch (below), and `envoy_dispatch_search_degraded_total` counts none of its marks.
+The header is no part of the HTTP API's contract, and is removed with the switch.
+
 ### The meaning queue
 
 A search's meaning arms run as a queue of small statements, one for each slice an arm reads, a project's copies of the arm's kind (`meaningQueue`, `internal/dispatch/api/search_meaning_vectors_parallel.go`).
