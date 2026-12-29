@@ -124,6 +124,9 @@ part_tenfold_take_over() {
 local HELD_FLAGS HELD_PID first before moved commit_other
 commit_other=$(printf 'b%.0s' {1..40})
 reset_fake
+go build -o "$tmp/incluster-loadgen" ./loadtest
+chmod +x "$tmp/incluster-loadgen"
+go build -o "$tmp/incluster-fixturebuckets" ./internal/testnats/cmd/fixturebuckets
 export LOADTEST_CLUSTER_ROOT=$tmp/root-take-over-a FAKE_FAST_SLEEP=$replay_fast_sleep
 export "${pod_dsn_env[@]}"
 held_args
@@ -137,6 +140,7 @@ held_ended
 ! grep -qF 'tearing run' "$tmp/held-out" || fail "a tenfold ended while it held its copy tore it down: $(tail -n 5 "$tmp/held-out")"
 
 export LOADTEST_CLUSTER_ROOT=$tmp/root-take-over-b POD_UID=99999999-1111-2222-3333-444444444444
+export "LOADTEST_CLUSTER_LOADGEN=$tmp/incluster-loadgen" "LOADTEST_CLUSTER_FIXTUREBUCKETS=$tmp/incluster-fixturebuckets"
 before=$(cat "$fake/lock.json")
 FAKE_HOLDER_PHASE=Running run_cluster tenfold "${HELD_FLAGS[@]}" --take-over "$first"
 { ((RC != 0)) && grep -qF 'its holder, pod test-worker-0, still runs' "$tmp/out" && [ "$(cat "$fake/lock.json")" = "$before" ]; } ||

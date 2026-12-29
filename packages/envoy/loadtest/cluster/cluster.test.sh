@@ -1024,7 +1024,7 @@ case $verb in
       # The copy's record in the runner, which replay-mix reads the copy's multiple and source from:
       # FAKE_COPY_MULTIPLE, 10 unless set, and FAKE_COPY_SOURCE, a dump's copy unless set.
       "cat /work/copy/copy.json") jq -cn --argjson m "${FAKE_COPY_MULTIPLE:-10}" --arg k "${FAKE_COPY_SOURCE:-dump}" --arg r "${FAKE_COPY_READY_AT:-}" \
-        '{schema: 1, multiple: $m, source: {kind: $k}} + (if $r == "" then {} else {ready_at: $r} end)' ;;
+        '{schema: 1, copy_id: "cp-fake-1", multiple: $m, source: {kind: $k}} + (if $r == "" then {} else {ready_at: $r} end)' ;;
       # loadgen legion-settings in the runner (stub_legion_start), which names the Legion stand-in in
       # each project's setting as a signed-in person: each run recorded in legion-settings-runs; it
       # fails, as a refused setting does, where FAKE_LEGION_SETTINGS_FAIL is set.
