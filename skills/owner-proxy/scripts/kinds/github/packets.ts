@@ -24,6 +24,8 @@ export async function writeGitHubPackets(
     project: work.project,
     revision: work.revision,
     arrived: work.arrived,
+    observed_at: work.observed_at,
+    observation_source: work.observation_source,
     issue: decisionIssue,
     repository: new URL(work.item).pathname.split("/").slice(1, 3).join("/"),
   };

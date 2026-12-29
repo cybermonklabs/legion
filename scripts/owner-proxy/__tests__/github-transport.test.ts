@@ -112,18 +112,22 @@ test("live scope selects the mapped repo and excludes disabled and unmapped repo
     [repo, "WORK"],
     ["example/other", "COLD"],
   ]);
-  const allowed = { config, projects: ["WORK"] };
-  expect(projectInScope(allowed, projects, repo)).toBe("WORK");
+  const mode = () => "shadow" as const;
+  const allowed = { config, projects: ["WORK"], mode };
+  expect(projectInScope(allowed, projects, repo)).toEqual({ project: "WORK", mode: "shadow" });
   expect(projectInScope(allowed, projects, "example/other")).toBeUndefined();
   expect(projectInScope(allowed, projects, "example/unmapped")).toBeUndefined();
-  expect(projectInScope({ config, excludeProjects: ["WORK"] }, projects, repo)).toBeUndefined();
-  expect(projectInScope({ config, excludeProjects: ["WORK"] }, projects, "example/other")).toBe(
-    "COLD"
-  );
+  const excluded = { config, excludeProjects: ["WORK"], mode };
+  expect(projectInScope(excluded, projects, repo)).toBeUndefined();
+  expect(projectInScope(excluded, projects, "example/other")).toEqual({
+    project: "COLD",
+    mode: "shadow",
+  });
 });
 
 test("a shared repository with an off project never enters the GitHub scope", () => {
   const projects = new Map([[repo, ["LIVE", "DISABLED"]]]);
-  expect(projectInScope({ config, excludeProjects: ["DISABLED"] }, projects, repo)).toBeUndefined();
-  expect(projectInScope({ config, projects: ["LIVE"] }, projects, repo)).toBeUndefined();
+  const mode = (project?: string) => (project === "DISABLED" ? "off" : "shadow");
+  expect(projectInScope({ config, mode }, projects, repo)).toBeUndefined();
+  expect(projectInScope({ config, mode, projects: ["LIVE"] }, projects, repo)).toBeUndefined();
 });

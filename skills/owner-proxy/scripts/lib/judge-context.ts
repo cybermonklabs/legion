@@ -16,7 +16,7 @@ interface ReaderOptions {
   timeoutMs: number;
 }
 
-const readerInstructions = `Start with decision_read_skill for skill://dispatch-decision-support and skill://using-dispatch. Use that tool for their references too. Follow the installed Decision Support fresh-reader procedure. Use decision_identity to identify the owner and caller and obtain the fixed evidence cutoff. Use decision_dispatch_read for Dispatch reads and search, and decision_architecture for dated repository principles. Follow artifact:// continuations with read. Where the question has a repository and project but no Dispatch issue, use those for scope. Validate the list as the skill directs for a reader without command execution. Return only the JSON list.`;
+const readerInstructions = `Read skill://dispatch-decision-support and skill://using-dispatch and their references with decision_read_skill. Follow the Decision Support procedure for fresh readers without command execution. Use decision_identity for the owner, caller and evidence cutoff, decision_dispatch_read for Dispatch reads and search, and decision_architecture for dated repository principles. Follow artifact:// continuations with read. Use repository and project scope where there is no Dispatch issue. Return only the validated JSON list.`;
 
 async function exactDecisions(
   work: JudgedItem,
