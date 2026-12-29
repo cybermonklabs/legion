@@ -65,6 +65,8 @@ test("an unmeasured fold or fewer than half the doubled shares blocks a verdict"
     ...sample("c", [null], null),
   ]);
   expect(missing?.folds.find((fold) => fold.experiment === "c")?.false_alarm).toBeNull();
+  expect(missing?.detection).toEqual({ events: 40, total: 40 });
+  expect(missing?.detection_all_pairs).toEqual({ events: 40, total: 41 });
   expect(missing?.multiplier).toBeNull();
 });
 

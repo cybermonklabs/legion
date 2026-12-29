@@ -138,6 +138,7 @@ bun scripts/prepare-comparison-calibration.ts \
   | bun scripts/calibrate-comparison.ts --with-folds
 ```
 
+The detailed report includes detection across all recorded pairs, counting pairs without a verdict in the denominator.
 Omit `--with-folds` to produce the aggregate records in `server/compare/calibration-records.json`.
 The answer shows the largest measured false-alarm rate across held-out experiments and the pooled measured detection rate.
 It reports a threshold verdict only if every scored experiment meets the 5% false-alarm limit and the study detects at least half of the doubled shares.

@@ -161,6 +161,7 @@ export function fitCalibration(rows: readonly ObservedPair[]) {
       multiplier: reason === null ? fit(pairs) : null,
       false_alarm: falseAlarm,
       detection,
+      detection_all_pairs: { events: detectionCounts.events, total: pairs.length },
       reason,
       folds,
     };

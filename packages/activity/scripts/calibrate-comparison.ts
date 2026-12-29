@@ -13,7 +13,7 @@ if (process.argv.includes("--with-folds")) {
 } else {
   console.log(
     JSON.stringify(
-      results.map(({ folds, ...aggregate }) => aggregate),
+      results.map(({ folds, detection_all_pairs, ...aggregate }) => aggregate),
       null,
       2
     )
