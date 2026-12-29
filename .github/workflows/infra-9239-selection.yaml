@@ -1,0 +1,82 @@
+name: 'INFRA-9239 #10630: ci''s selection (measurement, never merges)'
+'on':
+  push:
+    branches:
+    - legion/INFRA-9239-measure-selection
+permissions:
+  contents: read
+jobs:
+  select:
+    name: select
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 60
+    steps:
+    - name: Free disk space
+      run: "df -h /\n# No step or test of this job reads these, and LEGION_PLATFORM hashes nothing in them.\n# /usr/lib/jvm stays: JAVA_HOME names a JDK in it, and Bazel can read that while this step runs.\nsudo rm -rf -- \\\n  /usr/share/dotnet \\\n  /usr/local/lib/android \\\n  /opt/ghc \\\n  /usr/local/.ghcup \\\n  /opt/hostedtoolcache/CodeQL \\\n  /usr/local/share/boost \\\n  /usr/share/swift \\\n  /usr/local/share/powershell \\\n  /opt/hostedtoolcache/{PyPy,Python,Ruby,node} \\\n  /opt/{az,google,microsoft,pipx} \\\n  /usr/lib/google-cloud-sdk \\\n  /usr/local/julia* \\\n  /usr/local/share/chromium \\\n  /usr/share/az_* \\\n  /usr/share/miniconda \\\n  /home/packer \\\n  {/etc/skel,/home/runner}/.rustup\n# The tests' own Docker keeps its images elsewhere.\nsudo docker image prune --all --force || true\nif ! fallocate -l 256M -- \"$RUNNER_TEMP/ci-report-disk-reserve\"; then\n  rm -f -- \"$RUNNER_TEMP/ci-report-disk-reserve\"\n  echo '::warning::Could not reserve disk space for CI reports.'\nfi\ndf -h /\n"
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: d3c8713b66ccf25e73550fdda3d3d168cdeac26e
+        fetch-depth: 0
+        filter: blob:none
+        persist-credentials: false
+    - name: Name the two commits
+      run: 'set -euo pipefail
+
+        [[ $(git rev-parse HEAD) == d3c8713b66ccf25e73550fdda3d3d168cdeac26e ]]
+
+        git merge-base --is-ancestor e6342fd6075a1d38ad32e51def331987daf5de7d HEAD
+
+        mkdir -p "$RUNNER_TEMP/selection"
+
+        printf "LEGION_BASE_SHA=%s\nTESTED_SHA=%s\nLEGION_BASE_KIND=pull-request\nREGISTRY_MODE=head\nREGISTRY_BASE_SHA=%s\nREGISTRY_HEAD_SHA=%s\n" e6342fd6075a1d38ad32e51def331987daf5de7d d3c8713b66ccf25e73550fdda3d3d168cdeac26e e6342fd6075a1d38ad32e51def331987daf5de7d d3c8713b66ccf25e73550fdda3d3d168cdeac26e >> "$GITHUB_ENV"
+
+        '
+    - uses: ./.github/actions/setup-bazel
+      with:
+        bazel-diff: 'true'
+        host-go: 'true'
+        export-go-env: 'true'
+        restore-repository-cache: 'false'
+        require-remote-cache: 'true'
+        cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+        cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+        cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+        cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+    - name: Stage the base files used by sandboxed tests
+      run: 'set -euo pipefail
+
+        snapshots="$RUNNER_TEMP/change-base"
+
+        python3 -I - "$GITHUB_WORKSPACE/bazel/stage-change-base.py" "$LEGION_BASE_SHA" "$snapshots" <<''PY''
+
+        from pathlib import Path
+
+        import runpy
+
+        import sys
+
+
+        stage = runpy.run_path(sys.argv[1])["stage"]
+
+        stage(Path.cwd(), sys.argv[2], Path(sys.argv[3]), True, None)
+
+        PY
+
+        printf ''LEGION_BASE_SNAPSHOTS=%s\n'' "$snapshots" >> "$GITHUB_ENV"
+
+        '
+    - name: Select affected targets with bazel-diff
+      run: "set -euo pipefail\nscratch=$(mktemp -d \"$RUNNER_TEMP/bazel-diff.XXXXXXXX\")\nbase_tree=$scratch/base\n# The runner discards this worktree and its output base after the job.\n# A batch query needs no server cleanup before the head build can start.\nselected=\"$RUNNER_TEMP/affected-targets.txt\"\n# Bazel's graph does not see these, and a change to one changes how every target builds or\n# every test runs (.github/scripts/ci-selection-inputs.py names them). A failed read fails\n# the step rather than selecting less.\nshared=$(python3 \"$GITHUB_WORKSPACE/.github/scripts/ci-selection-inputs.py\" shared \"$LEGION_BASE_SHA\" \"$TESTED_SHA\")\nif [[ -n \"${LEGION_SELECT_ALL:-}\" ]]; then\n  printf 'No comparison base whose run passed (%s); select all targets.\\n' \"$LEGION_SELECT_ALL\"\n  printf '//...\\n' > \"$selected\"\nelif ! git cat-file -e \"$LEGION_BASE_SHA:MODULE.bazel\" ||\n   [[ $(git show \"$LEGION_BASE_SHA:.bazelversion\") != \"$(<.bazelversion)\" ]]; then\n  echo 'Bazel-diff cannot compare these workspaces with the same Bazel; select all targets.'\n  printf '//...\\n' > \"$selected\"\nelif [[ \"$shared\" == '//...' ]]; then\n  echo 'Cannot follow the shared Bazel configuration; select all targets.'\n  printf '//...\\n' > \"$selected\"\nelif [[ -n \"$shared\" ]]; then\n  printf 'A shared input of every target changed (%s); select all targets.\\n' \"$(paste -sd ' ' <<< \"$shared\")\"\n  printf '//...\\n' > \"$selected\"\nelse\n  git worktree add --quiet --detach \"$base_tree\" \"$LEGION_BASE_SHA\"\n  bazel_bin=${BAZEL:-$(command -v bazel)}\n  bazel-diff generate-hashes --workspacePath \"$base_tree\" --bazelPath \"$bazel_bin\" \\\n    --bazelStartupOptions=--batch --bazelStartupOptions=\"--output_base=$scratch/base-output\" \\\n    --fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph \\\n    --bazelCommandOptions=--config=ci --partialGraph \"$scratch/base.json\"\n  bazel-diff generate-hashes --workspacePath \"$PWD\" --bazelPath \"$bazel_bin\" \\\n    --fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph \\\n    --bazelCommandOptions=--config=ci --partialGraph --baseHashes \"$scratch/base.json\" \\\n    --partialGraphRebuildPattern go.mod,go.sum,go.work.sum \"$scratch/head.json\"\n  bazel-diff get-impacted-targets --startingHashes \"$scratch/base.json\" \\\n    --finalHashes \"$scratch/head.json\" --targetType Rule --output \"$selected\"\n  # Every test runs under .bazelrc's --run_under program, and no test's graph edge reaches\n  # it: when the selection holds that program's rule, every test is affected.\n  run_under=$(python3 \"$GITHUB_WORKSPACE/.github/scripts/ci-selection-inputs.py\" run-under \"$TESTED_SHA\")\n  runner_match=1\n  if [[ -n \"$run_under\" && \"$run_under\" != '//...' ]]; then\n    sed -E 's/^@@?//' \"$selected\" > \"$scratch/normalized-targets.txt\"\n    runner_match=0\n    grep -qxF -f /dev/stdin \"$scratch/normalized-targets.txt\" <<< \"$run_under\" || runner_match=$?\n    if (( runner_match > 1 )); then exit \"$runner_match\"; fi\n  fi\n  if [[ \"$run_under\" == '//...' ]]; then\n    echo 'Cannot resolve the --run_under program; select all targets.'\n    printf '//...\\n' > \"$selected\"\n  elif (( runner_match == 0 )); then\n    printf 'The --run_under program changed (%s); select all targets.\\n' \"$(paste -sd ' ' <<< \"$run_under\")\"\n    printf '//...\\n' > \"$selected\"\n  fi\nfi\nselected_count=$(wc -l < \"$selected\")\nprintf 'Selected %s affected target patterns.\\n' \"$selected_count\"\n# The build step accepts \"no eligible tests\" only for a selection this step completed.\nprintf 'LEGION_SELECTION_COMPLETE=%s\\n' \"$TESTED_SHA\" >> \"$GITHUB_ENV\"\n"
+    - name: Count what was selected
+      run: "set -uo pipefail\nd=\"$RUNNER_TEMP/selection\"; cp \"$RUNNER_TEMP/affected-targets.txt\" \"$d/affected-targets.txt\"\nmanual='[\\[ ]manual[],]'; bad=0\nq() { local out=$1 expr=$2; shift 2; printf '%s\\n' \"$expr\" > \"$d/$out.query\"; local c=0; bazel query --config=ci \"$@\" --query_file=\"$d/$out.query\" > \"$d/$out.txt\" 2> \"$d/$out.err\" || c=$?; echo \"$out: $(wc -l < \"$d/$out.txt\") lines (query exit $c)\"; [ $c = 0 ] || { bad=1; grep -a ERROR \"$d/$out.err\" | head -5; }; }\nsed -E 's/^@@?\\/\\//\\/\\//' \"$d/affected-targets.txt\" | LC_ALL=C sort -u > \"$d/labels.txt\"\ngrep '^//' \"$d/labels.txt\" > \"$d/labels-main.txt\"; grep -v '^//' \"$d/labels.txt\" > \"$d/labels-external.txt\" || true\necho \"selected $(wc -l < \"$d/affected-targets.txt\"), in the repository $(wc -l < \"$d/labels-main.txt\"), external:\"; cat \"$d/labels-external.txt\"\nset_of=\"set($(tr '\\n' ' ' < \"$d/labels-main.txt\"))\"\nq suites \"kind('test_suite rule', $set_of)\"\nif [ -s \"$d/suites.txt\" ]; then q suite-members \"tests(set($(tr '\\n' ' ' < \"$d/suites.txt\")))\"; else : > \"$d/suite-members.txt\"; fi\nq tests \"tests($set_of)\"\nq small \"attr(size, '^small\\$', tests($set_of)) except attr(tags, '$manual', tests($set_of))\"\nq small-listed \"attr(size, '^small\\$', kind('.*_test rule', $set_of)) except attr(tags, '$manual', kind('.*_test rule', $set_of))\"\nq manual \"attr(tags, '$manual', $set_of)\"\nq rest \"$set_of except (attr(tags, '$manual', $set_of) union (attr(size, '^small\\$', tests($set_of))))\"\nq tests-json \"tests($set_of)\" --output=streamed_jsonproto --proto:output_rule_attrs=size,timeout,tags,shard_count,flaky,target_compatible_with\npython3 - \"$d\" <<'PY'\nimport json,sys\nd=sys.argv[1]; rows=[]\nfor line in open(d+'/tests-json.txt'):\n    r=json.loads(line).get('rule')\n    if not r: continue\n    a={x['name']:x for x in r.get('attribute',[])}\n    s=lambda k:a.get(k,{}).get('stringValue','')\n    l=lambda k:','.join(a.get(k,{}).get('stringListValue',[]))\n    rows.append((r['name'].lstrip('@'),r['ruleClass'],s('size'),s('timeout'),str(a.get('shard_count',{}).get('intValue','')),l('tags'),l('target_compatible_with')))\nrows.sort(); open(d+'/tests.tsv','w').write('label\\trule\\tsize\\ttimeout\\tshards\\ttags\\tcompatible\\n'+''.join('\\t'.join(r)+'\\n' for r in rows)); print('tests.tsv',len(rows))\nPY\necho \"native_clock:\"; { grep -h native_clock \"$d/labels.txt\" \"$d/tests.txt\" || true; } | sort -u\necho \"small only by a suite: $(comm -13 <(sort \"$d/small-listed.txt\") <(sort \"$d/small.txt\") | wc -l)\"\necho \"small tests by package:\"; sed -E 's#^//([^/:]*/?[^/:]*).*#\\1#' \"$d/small.txt\" | sort | uniq -c | sort -rn | head -30\n(cd \"$d\" && sha256sum *.txt *.tsv > sums.sha256; sha256sum affected-targets.txt); [ $bad = 0 ]\n"
+    - name: Small tests that a file changed by both sides since b328596e reaches
+      run: "set -euo pipefail\nsteps=$RUNNER_TEMP/reach; mkdir -p \"$steps\"\nbase64 -d <<< \"H4sIAAAAAAAC/52QQQ6CQAxF9x6GSbwBCokkuiGwJqXzgwjMTGYaCJ5edCUJLmTVxfuvTb+2HJSG6+08wEg06IMj7qhBUGyNeGIJ6lRm1ySq6Yl+C+dpnNzSlasJgzWqNQJvqFeT9V1YKLZ3/Y57jC2migwjiJ8rWUbU2D9UWz/Au5wdx5yHI4+11C4R4bvCEZtdfXNihpP3u1tRmNHOKs7Pl6xIz0WZf/AL/L5tG8UBAAA=\" | gzip -dc > \"$steps/files\"\nwhile IFS= read -r f; do\n  whole=0; [[ ${f##*/} != BUILD.bazel && $f != *.bzl && -e $f ]] || whole=1\n  d=$(dirname \"$f\"); while [[ $d != . && ! -f $d/BUILD.bazel ]]; do d=$(dirname \"$d\"); done\n  if [[ $d == . ]]; then p=; n=$f; else p=$d; n=${f#\"$d\"/}; fi\n  if [[ $whole == 1 ]]; then echo \"//$p:all-targets\"; else echo \"//$p:$n\"; fi\ndone < \"$steps/files\" | LC_ALL=C sort -u > \"$steps/labels\"\n{ echo 'set('; grep -v ':all-targets$' \"$steps/labels\" | sed 's/.*/\"&\"/' || true; echo ')'; } > \"$steps/exist.query\"\nbazel query --config=ci --noshow_progress --keep_going --query_file=\"$steps/exist.query\" 2> \"$steps/exist.err\" | LC_ALL=C sort -u > \"$steps/exist\" || true\n{ grep ':all-targets$' \"$steps/labels\" || true; while IFS= read -r l; do if grep -qxF -- \"$l\" \"$steps/exist\"; then echo \"$l\"; else echo \"OWN no target $l: takes ${l%%:*}:all-targets\" >&2; echo \"${l%%:*}:all-targets\"; fi; done < <(grep -v ':all-targets$' \"$steps/labels\"); } | LC_ALL=C sort -u > \"$steps/good\"\n[[ -s $steps/good ]]\n{ echo 'let s = kind(\".*_test rule\", rdeps(//..., set('; sed 's/.*/\"&\"/' \"$steps/good\"; echo '))) in attr(size, \"^small$\", $s) except attr(tags, \"\\bmanual\\b\", $s)'; } > \"$steps/reach.query\"\nbazel query --config=ci --noshow_progress --query_file=\"$steps/reach.query\" 2> \"$steps/reach.err\" | LC_ALL=C sort -u > \"$steps/reach.labels\" || { tail -20 \"$steps/reach.err\"; exit 1; }\nsed 's/^/OWNLIST reach /' \"$steps/reach.labels\"; echo \"OWN reach: $(wc -l < \"$steps/reach.labels\")\"\ncp \"$steps/reach.labels\" \"$RUNNER_TEMP/selection/reach.txt\"\ncp \"$steps/labels\" \"$RUNNER_TEMP/selection/reach-files.txt\"\n"
+    - name: Small tests that a file changed by both sides since 5be4dec3 reaches
+      run: "set -euo pipefail\nsteps=$RUNNER_TEMP/reach2; mkdir -p \"$steps\"\nbase64 -d <<< \"H4sIAAAAAAAC/51T0W7CMAx851/SSPsDBpWGtL0geEZu6oWsaRzZAQZfv7RsbLBWaHtKlLuLz85lupw9LVblbLVelkVbTyo4odcJJSkDggrfDcbkKEiRZD+pyYiuMXo6thhSp+iPxCXUwkYbCikDuj+tmBpkTREZEt4h104iJLPVLbJFVVF/ewTTgEXpuQwmiX5cL57nRW90CF6W0/lLOaIVwy7m1WJQlnJL36QasKWgpzcDucVdtswBfLeBBj+XTTexwtI4PUAS2KXtsP1b9oG4yeMw+Fc6497hYQPBZEN8vO/rl5SqNzT/0vyjWGSMwHgt+gpCjs9BkJVl2kUpqpMfIOEDDj35FQ6mC3E3kyEqhj0dx9/9DI/qLr1dKnq0+b+89nnLyZNdDvRVg9GpM+cSR2mc90oMBmBHPzP8AVN1y/2gAwAA\" | gzip -dc > \"$steps/files\"\nwhile IFS= read -r f; do\n  whole=0; [[ ${f##*/} != BUILD.bazel && $f != *.bzl && -e $f ]] || whole=1\n  d=$(dirname \"$f\"); while [[ $d != . && ! -f $d/BUILD.bazel ]]; do d=$(dirname \"$d\"); done\n  if [[ $d == . ]]; then p=; n=$f; else p=$d; n=${f#\"$d\"/}; fi\n  if [[ $whole == 1 ]]; then echo \"//$p:all-targets\"; else echo \"//$p:$n\"; fi\ndone < \"$steps/files\" | LC_ALL=C sort -u > \"$steps/labels\"\n{ echo 'set('; grep -v ':all-targets$' \"$steps/labels\" | sed 's/.*/\"&\"/' || true; echo ')'; } > \"$steps/exist.query\"\nbazel query --config=ci --noshow_progress --keep_going --query_file=\"$steps/exist.query\" 2> \"$steps/exist.err\" | LC_ALL=C sort -u > \"$steps/exist\" || true\n{ grep ':all-targets$' \"$steps/labels\" || true; while IFS= read -r l; do if grep -qxF -- \"$l\" \"$steps/exist\"; then echo \"$l\"; else echo \"OWN no target $l: takes ${l%%:*}:all-targets\" >&2; echo \"${l%%:*}:all-targets\"; fi; done < <(grep -v ':all-targets$' \"$steps/labels\"); } | LC_ALL=C sort -u > \"$steps/good\"\n[[ -s $steps/good ]]\n{ echo 'let s = kind(\".*_test rule\", rdeps(//..., set('; sed 's/.*/\"&\"/' \"$steps/good\"; echo '))) in attr(size, \"^small$\", $s) except attr(tags, \"\\bmanual\\b\", $s)'; } > \"$steps/reach.query\"\nbazel query --config=ci --noshow_progress --query_file=\"$steps/reach.query\" 2> \"$steps/reach.err\" | LC_ALL=C sort -u > \"$steps/reach.labels\" || { tail -20 \"$steps/reach.err\"; exit 1; }\nsed 's/^/OWNLIST reach /' \"$steps/reach.labels\"; echo \"OWN reach: $(wc -l < \"$steps/reach.labels\")\"\ncp \"$steps/reach.labels\" \"$RUNNER_TEMP/selection/reach2.txt\"\ncp \"$steps/labels\" \"$RUNNER_TEMP/selection/reach-files2.txt\"\n"
+    - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      if: always()
+      with:
+        name: selection
+        path: ${{ runner.temp }}/selection/
+        retention-days: 14
