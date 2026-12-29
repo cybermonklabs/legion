@@ -25,6 +25,7 @@ def load():
         import project
     finally:
         watch.load_is_over()
+    os.path.exists("only the host asks for this.txt")
     return watch.questions()[0], watch.kept_by_a_library()
 
 said = [load()]
@@ -41,7 +42,7 @@ print(json.dumps([said, watch.load_missed()]))
 
 def load(
     root: pathlib.Path, *, then: dict[str, str] | None = None, library: str = ""
-) -> tuple[list[tuple[dict[str, list[str]], list[str] | None]], str | None]:
+) -> tuple[list[tuple[dict[str, list[str]], list[str] | None]], list[str]]:
     """Loads the project, and once more after each change. For each load: what was read, by kind,
     and the library that kept the old value."""
     host = root.parent / "host/host.py"
@@ -120,13 +121,12 @@ def test_a_library_that_reads_again_keeps_nothing(root: pathlib.Path) -> None:
     assert second[0]["file"] == ["data.txt"]
 
 
-def test_the_projects_own_module_keeps_nothing(root: pathlib.Path) -> None:
-    (root / "own.py").write_text("TEXT = open('data.txt').read()\n")
-    (root / "project.py").write_text("import own\n")
-    (_, second), _ = load(root, then={"data.txt": "new one"})
+def test_what_the_project_no_longer_reads_is_kept_by_nobody(root: pathlib.Path) -> None:
+    (root / "project.py").write_text("open('data.txt').read()\n")
+    (_, second), _ = load(root, then={"project.py": "import os\nos.truncate('data.txt', 1)\n"})
     assert second[1] is None
 
 
 def test_without_the_library_the_c_code_of_the_load_is_said(root: pathlib.Path) -> None:
     (root / "project.py").write_text("")
-    assert load(root)[1] == "nobody watched the C code of the load"
+    assert load(root)[1] == ["nobody watched the C code of the load"]

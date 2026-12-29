@@ -47,6 +47,7 @@ class Listener(Protocol):
     def ask(self, path: str) -> None: ...
     def make(self, path: str) -> None: ...
     def variable(self, name: str, *, by_project: bool) -> None: ...
+    def search(self, program: str) -> None: ...
     def all_variables(self) -> None: ...
     def start(self, program: str) -> None: ...
     def network(self, address: object) -> None: ...
@@ -145,14 +146,34 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
     elif event == "os.symlink":
         if given[2] == -1:
             told.write(whole(given[1]), anew=True)
+    elif event == "import" or event == "ctypes.dlopen":
+        library = given[event == "import"]  # a shared one: of a module in Python, there is no path
+        if isinstance(library, str | bytes) and os.sep in os.fsdecode(library):
+            told.read(whole(library))
     elif event == "socket.connect":
         told.network(given[1])
     elif event in _STARTS:
-        told.start(_program(given[0]) if given else "a process that it forked")
+        program = _program(given[0]) if given else "a process that it forked"
+        if event == "subprocess.Popen" and "/" not in program:
+            told.search(program)
+        told.start(program)
 
 
 def _program(given: object) -> str:
     return os.fsdecode(given) if isinstance(given, str | bytes | os.PathLike) else str(given)
+
+
+def _looked_for() -> str | None:
+    """The program for which Python goes through `PATH` now, or nothing where it is about to start
+    one, which is told then. None where somebody asks for `PATH` itself."""
+    frame = sys._getframe(2)
+    while frame is not None and frame.f_code.co_filename.startswith(STANDARD_LIBRARY):
+        if frame.f_code.co_name == "get_exec_path":
+            return ""
+        if frame.f_code.co_name == "which":
+            return os.path.basename(os.fsdecode(frame.f_locals["cmd"]))
+        frame = frame.f_back
+    return None
 
 
 def _put_before(name: str) -> None:
@@ -162,17 +183,17 @@ def _put_before(name: str) -> None:
     def look(path: Any, *args: Any, **named: Any) -> Any:
         told = listener
         is_path = isinstance(path, str | bytes | os.PathLike)
+        if is_path:
+            path = os.fspath(path)
         if told is None or not is_path or args[1:] or named.get("dir_fd") is not None:
             return real(path, *args, **named)
         if told.hears_all or not _asker().startswith(_own):
             place = whole(path)
-            is_for_python = ".so" in place.rpartition("/")[2] or (
-                place.endswith(".py") and _is_for_a_message()
-            )
-            if told.hears_all or not is_for_python:
+            if told.hears_all or not (place.endswith(".py") and _is_for_a_message()):
                 (told.read if _asks_all(name) else told.ask)(place)
         return real(path, *args, **named)
 
+    look.__module__ = "os"  # where pickle finds it
     setattr(os, name, look)
     for group in ("supports_dir_fd", "supports_fd", "supports_follow_symlinks"):
         if real in getattr(os, group):
@@ -187,9 +208,12 @@ def _put_before_variables() -> None:
 
     def __getitem__(self: Any, key: Any) -> Any:
         told = listener
-        if told is not None and id(key) not in _passed:
+        if told is not None and isinstance(key, str | bytes) and id(key) not in _passed:
             by = _asker()
-            if not by.startswith(_own):
+            if key in {"PATH", b"PATH"} and (program := _looked_for()) is not None:
+                if program:
+                    told.search(program)
+            elif not by.startswith(_own):
                 told.variable(os.fsdecode(key), by_project=not by.startswith(_libraries))
         return get(self, key)
 

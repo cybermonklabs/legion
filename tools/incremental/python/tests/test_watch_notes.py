@@ -41,6 +41,7 @@ def record(root: pathlib.Path, *lines: str | None, lost: int = 0) -> watch.Recor
     path.write_bytes(notes((line and line.replace("~", str(root)) for line in lines), lost=lost))
     seen = _stage.Seen()
     _stage._merge(seen, str(path))
+    _stage._find_searches(seen)
     assert not path.exists()
     return _stage._record(seen, ())
 
@@ -65,6 +66,7 @@ def test_lost_notes_are_said(root: pathlib.Path) -> None:
 
 def test_each_kind_of_path(root: pathlib.Path) -> None:
     (root / "there").mkdir()
+    (root / "there/own").write_text("x")
     (root / "b").write_text("x")
     found = record(
         root,
@@ -95,17 +97,17 @@ def test_a_file_that_a_program_made_and_then_read_is_left(root: pathlib.Path) ->
 
 
 def test_what_is_installed_and_what_the_host_keeps_does_not_count(root: pathlib.Path) -> None:
-    found = record(root, "r/usr/lib/x", "r/etc/passwd", "d/usr/share", "s/lib/y", "r~/.host/state")
+    found = record(
+        root, "r/usr/lib/x", "r/etc/passwd", "d/usr/share", "r/bin/sh", "s/lib/y", "r~/.host/state"
+    )
     assert found["files"] == found["links"] == found["dirs"] == []
 
 
-def test_a_look_for_a_shared_library_does_not_count(root: pathlib.Path) -> None:
-    assert record(root, "s~/libx.so.1")["links"] == []
-
-
 def test_variables_that_programs_ask_for(root: pathlib.Path) -> None:
-    found = record(root, "vGIT_AUTHOR_NAME", "vLC_ALL", "vLD_LIBRARY_PATH", "vTMPDIR", "fLEVEL")
-    assert found["variables"] == ["GIT_AUTHOR_NAME", "LEVEL", "TZ"]
+    found = record(
+        root, "vGIT_AUTHOR_NAME", "vLC_ALL", "vPATH", "vLD_LIBRARY_PATH", "vTMPDIR", "fLEVEL"
+    )
+    assert found["variables"] == ["GIT_AUTHOR_NAME", "LC_ALL", "LEVEL", "TZ"]
     assert found["of_project"] == ["LEVEL"]
 
 
@@ -123,7 +125,26 @@ def test_a_program_that_never_said_it_is_named(root: pathlib.Path, line: str) ->
 
 
 def test_a_program_that_did_not_start_is_not_named(root: pathlib.Path) -> None:
-    assert record(root, "X12 /opt/cat", "x12 /opt/cat")["missed"] == []
+    found = record(root, "X12 /opt/cat", "x12 /opt/cat", "pno-such-tool")
+    assert (found["missed"], found["programs"]) == ([], [])
+    assert found["searched"] == ["no-such-tool"]
+
+
+def test_a_program_counts_by_where_the_path_leads(
+    root: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for place in ("early", "late"):
+        (root / place).mkdir()
+        (root / place / "tool").write_text("")
+    (root / "late/tool").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{root}/early:{root}/late")
+    found = record(root, "s~/early/tool", "s~/early/other", "X12 ~/late/tool", "P12 11")
+    assert found["searched"] == ["tool"]
+    assert found["links"] == ["early/other"]
+    (root / "early/tool").chmod(0o755)
+    found = record(root, "s~/early/tool", "X12 ~/late/tool", "P12 11")
+    assert found["searched"] == []
+    assert found["links"] == ["early/tool"]
 
 
 def test_a_process_that_becomes_one_program_after_the_other(root: pathlib.Path) -> None:

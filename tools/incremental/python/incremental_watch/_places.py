@@ -2,12 +2,24 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import posix
 import sys
 from collections.abc import Iterable
 
-_SYSTEM = ("/usr", "/lib", "/lib64", "/etc", "/proc", "/sys", "/dev", "/var/cache")
+_SYSTEM = (
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib64",
+    "/etc",
+    "/proc",
+    "/sys",
+    "/dev",
+    "/var/cache",
+)
 STANDARD_LIBRARY = ("<frozen ", os.path.dirname(os.__file__) + "/")
 
 
@@ -51,14 +63,47 @@ class Places:
 def whole(path: str | bytes | os.PathLike[str] | os.PathLike[bytes]) -> str:
     """The path from the top of the file system."""
     name = path if type(path) is str else os.fsdecode(path)
-    return normal(name if name[:1] == "/" else f"{posix.getcwd()}/{name}")
+    if name[:1] != "/":
+        try:
+            name = f"{posix.getcwd()}/{name}"
+        except OSError:  # the directory was deleted, and nothing can be there
+            return name
+    return normal(name)
 
 
 def normal(path: str) -> str:
     """The same path without `.`, `..` and double slashes."""
+    if "/.." in path and not _is_plain(path):
+        return path
     if "/." in path or "//" in path or path[-1:] == "/":
         return os.path.normpath(path)
     return path
+
+
+def _is_plain(path: str) -> bool:
+    """Whether each `..` in it leads back to where the text says. The parent of a link is where the
+    link points, and there is none of what is not there."""
+    before = "/"
+    for part in path.split("/"):
+        if part == "..":
+            try:
+                posix.readlink(before)
+            except OSError as error:
+                if error.errno != errno.EINVAL:
+                    return False
+            else:
+                return False
+        before = os.path.normpath(f"{before}/{part}")
+    return True
+
+
+def on_path(program: str) -> str | None:
+    """The file that `PATH` gives for this name."""
+    for place in posix.environ.get(b"PATH", b"").split(b":"):
+        path = os.fsdecode(os.path.join(place, os.fsencode(program)))
+        if posix.access(path, os.X_OK) and not os.path.isdir(path):
+            return path
+    return None
 
 
 def there(path: str, *, follow: bool = True) -> os.stat_result | None:

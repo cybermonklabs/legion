@@ -7,6 +7,7 @@ library, and it gives itself to each program. What it hears goes to a file that 
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import hashlib
 import itertools
@@ -17,6 +18,8 @@ import tempfile
 from collections.abc import Iterator, Mapping
 
 NOTES = "INCREMENTAL_WATCH"
+LOST = "{} uses of C code or programs found no place in the notes"
+OWN_CALLS = "{} can use files that nobody hears: it calls the kernel itself"
 _FIRST = "LD_PRELOAD"
 _MAGIC = b"WATCH\0\0\1"
 _USED, _LOST = 8, 24
@@ -39,10 +42,19 @@ class Library:
         self._keep = held.watch_keep
         self._keep.argtypes, self._keep.restype = [ctypes.c_char_p], ctypes.c_int
 
-    def begin(self, notes: str) -> str | None:
-        """Notes from now on, or says why it can't."""
-        error = self._begin(os.fsencode(notes))
-        return os.strerror(error) if error else None
+    def begin(self, directory: str) -> str:
+        """Notes from now on, in a new file in this directory. Not each file system can hold one
+        that many processes write to at once, so there are two more places."""
+        error = 0
+        for place in (directory, "/dev/shm", tempfile.gettempdir()):
+            notes = f"{place}/{os.getpid()}-{next(_numbers)}.notes"
+            with contextlib.suppress(OSError):
+                os.makedirs(place, exist_ok=True)
+            again = self._begin(os.fsencode(notes))
+            if not again:
+                return notes
+            error = error or again
+        raise OSError(error, os.strerror(error), directory)
 
     def end(self) -> None:
         self._end()
@@ -50,11 +62,12 @@ class Library:
     def note(self, kind: bytes, path: str) -> None:
         self._note(kind, os.fsencode(path))
 
-    def tables(self) -> str | None:
+    def tables(self) -> None:
         """For a process that was not started with the library: puts its functions into the tables
-        of each library that was loaded since the last call. Says why where it can't."""
+        of each library that was loaded since the last call."""
         changed = self._tables()
-        return os.strerror(-changed) if changed < 0 else None
+        if changed < 0:
+            raise OSError(-changed, os.strerror(-changed))
 
     def keep(self, directory: str) -> None:
         """Where the answers about a program or a library are kept from one run to the next."""
@@ -95,12 +108,6 @@ def here() -> Library | None:
 def loaded(path: str) -> Library:
     """The library in a process that was not started with it (`Library.tables`)."""
     return Library(ctypes.CDLL(path))
-
-
-def new_notes(directory: str) -> str:
-    """A path for the notes of one stage, which nobody else has."""
-    os.makedirs(directory, exist_ok=True)
-    return f"{directory}/{os.getpid()}-{next(_numbers)}.notes"
 
 
 def read(notes: str) -> tuple[list[tuple[str, str]], int]:

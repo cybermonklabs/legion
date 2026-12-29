@@ -41,6 +41,7 @@ class _Load:
         self.by_libraries: dict[_Read, _Stamp] = {}
         self.before: dict[_Read, _Stamp] = {}
         self.since = time.monotonic_ns(), time.time_ns()
+        self.scratch: str | None = None
         self.notes: str | None = None
         self._until = until
         self._own = own
@@ -83,6 +84,7 @@ class _Load:
 
     def make(self, path: str) -> None: ...
     def variable(self, name: str, *, by_project: bool) -> None: ...
+    def search(self, program: str) -> None: ...
     def all_variables(self) -> None: ...
     def start(self, program: str) -> None: ...
     def network(self, address: object) -> None: ...
@@ -90,7 +92,7 @@ class _Load:
 
 _load: _Load | None = None
 _held: _library.Library | None = None
-_missed: str | None = None
+_missed: dict[str, None] = {}
 _create = importlib.machinery.ExtensionFileLoader.create_module
 _KINDS = {"r": "file", "w": "file", "b": "file", "d": "dir", "s": "link", "l": "link"}
 
@@ -107,24 +109,24 @@ def load_begins(
     source file of the host whose code imports the project, and `own` has the directories of the
     host's code. With `library`, the library that `write_library` wrote, C code is heard too, and
     `scratch` is a directory for its notes."""
-    global _load, _held, _missed
+    global _load, _held
     own = tuple(os.path.join(path, "") for path in own)
     _hooks.install(own)
     load = _Load(root, until, own)
     if _load is not None:
-        _end_notes(_load)
+        load_is_over()
         load.before = {**_load.before, **_load.by_libraries}
-    _load, _missed = load, None
+    _load = load
+    _missed.clear()
     if library is None or scratch is None:
-        _missed = "nobody watched the C code of the load"
+        _missed["nobody watched the C code of the load"] = None
     else:
         try:
             _held = _held or _library.loaded(library)
         except OSError as error:
-            _missed = f"nobody watched the C code of the load: {error}"
+            _missed[f"nobody watched the C code of the load: {error}"] = None
         else:
-            load.notes = _library.new_notes(scratch)
-            _missed = _held.begin(load.notes) or _held.tables()
+            load.scratch = scratch
     load_goes_on()
 
 
@@ -133,13 +135,21 @@ def load_goes_on() -> None:
     if _load is None:
         raise RuntimeError("no load has begun")
     _hooks.listener = _load
-    if _held is not None and _load.notes is not None:
+    if _held is not None and _load.scratch is not None and _load.notes is None:
+        try:
+            _load.notes = _held.begin(_load.scratch)
+            _held.tables()
+        except OSError as error:
+            _missed[f"nobody watched the C code of the load: {error}"] = None
         importlib.machinery.ExtensionFileLoader.create_module = _create_module  # type: ignore[method-assign]
 
 
 def load_is_over() -> None:
+    if _load is None:
+        return
     if _hooks.listener is _load:
         _hooks.listener = None
+    _end_notes(_load)
     importlib.machinery.ExtensionFileLoader.create_module = _create  # type: ignore[method-assign]
 
 
@@ -157,10 +167,14 @@ def _end_notes(load: _Load) -> None:
     if _held is None or load.notes is None:
         return
     _held.end()
-    notes, _ = _library.read(load.notes)
+    notes, lost = _library.read(load.notes)
     os.unlink(load.notes)
     load.notes = None
+    if lost:
+        _missed[_library.LOST.format(lost)] = None
     for kind, text in notes:
+        if kind == "L":
+            _missed[_library.OWN_CALLS.format(text)] = None
         if kind in _KINDS:
             load.note(_KINDS[kind], normal(text), is_python=False)
 
@@ -170,7 +184,6 @@ def questions() -> tuple[list[dict[str, str]], tuple[int, int]]:
     nanoseconds, and when that was by the system's clock."""
     if _load is None:
         raise RuntimeError("no load has begun")
-    _end_notes(_load)
     asked = [
         {kind: path[len(_load.under) :] or "."}
         for kind, paths in _load.found.items()
@@ -180,9 +193,9 @@ def questions() -> tuple[list[dict[str, str]], tuple[int, int]]:
     return asked, (time.monotonic_ns() - then, at)
 
 
-def load_missed() -> str | None:
-    """What nobody watched in the load, in words for the user."""
-    return _missed
+def load_missed() -> list[str]:
+    """What nobody watched in the load, each in words for the user."""
+    return list(_missed)
 
 
 def kept_by_a_library() -> tuple[str, str] | None:

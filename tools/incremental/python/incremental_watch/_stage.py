@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import collections
 import os
+import tempfile
 import time
 from collections.abc import Iterable
 from typing import TypedDict
 
 import incremental_watch._hooks as _hooks
 import incremental_watch._library as _library
-from incremental_watch._places import Places, normal, there
+from incremental_watch._places import Places, normal, on_path, there
 
 
 class Record(TypedDict):
@@ -30,6 +31,8 @@ class Record(TypedDict):
     made_in: dict[str, list[str]]
     """For each of `dirs`, the names that the stage itself made there."""
     variables: list[str]
+    searched: list[str]
+    """The names of programs that were looked for along `PATH`. What counts is where it leads."""
     left: list[str]
     """Files that the stage read and also changed. What counts is what it left there."""
     programs: list[str]
@@ -47,7 +50,6 @@ _OF_A_SESSION = {"TMPDIR", "TEMP", "TMP", "PWD", "OLDPWD", "SHLVL", "_"}
 # What the C library, the loader and Python ask for at each start.
 _OF_THE_SYSTEM = (
     "LD_",
-    "LC_",
     "LANGUAGE",
     "NLS",
     "GCONV_",
@@ -55,8 +57,10 @@ _OF_THE_SYSTEM = (
     "GLIBC",
     "MALLOC",
     "PYTHON",
+    "PATH",
     _library.NOTES,
 )
+_ALL_VARIABLES = "it took all variables at once; which of them it used is not compared"
 _CONTAINERS = {"docker", "podman", "nerdctl"}
 # How much older than its end a write can look: file systems take the time of the last tick.
 _TICK_NS = 10_000_000
@@ -77,7 +81,8 @@ class Seen:
         self.made: set[str] = set()  # files that were not there before
         self.folders: set[str] = set()  # and directories
         self.again: set[str] = set()  # what it wrote and then read
-        self.programs: dict[str, None] = {}
+        self.programs: collections.Counter[str] = collections.Counter()
+        self.searched: set[str] = set()
         self.missed: dict[str, None] = {}
         self.is_deaf = False  # a program ran that nobody heard
         self.began = time.time_ns()
@@ -113,8 +118,11 @@ class Seen:
         if by_project:
             self.of_project.add(name)
 
+    def search(self, program: str) -> None:
+        self.searched.add(program)
+
     def all_variables(self) -> None:
-        self.missed["it took all variables at once; which of them it used is not compared"] = None
+        self.missed[_ALL_VARIABLES] = None
 
     def start(self, program: str) -> None:
         if _held is None:
@@ -160,6 +168,9 @@ class _Forked:
 
     def variable(self, name: str, *, by_project: bool) -> None:
         self._tell(b"f" if by_project else b"v", name)
+
+    def search(self, program: str) -> None:
+        self._tell(b"p", program)
 
     def all_variables(self) -> None:
         self._tell(b"E", "")
@@ -220,7 +231,7 @@ def begin(
     global _files, _dirs
     before = _settle()
     if before is not None:  # what came before the first stage, or a stage that failed
-        _leave(before)
+        _leave(before, ())
     _files, _dirs = frozenset(files), frozenset(dirs)
     _start(root, scratch, aside)
 
@@ -230,9 +241,9 @@ def _start(root: str, scratch: str, aside: Iterable[str]) -> None:
     _places = Places(root, [*aside, scratch])
     _running = seen = Seen()
     if _held is not None:
-        _notes = _library.new_notes(scratch)
-        if error := _held.begin(_notes):
-            _notes = None
+        try:
+            _notes = _held.begin(scratch)
+        except OSError as error:
             seen.missed[f"nobody watched the C code and the programs: {error}"] = None
     _hooks.forget()
     _hooks.listener = seen
@@ -250,8 +261,9 @@ def finish_stage(outs: Iterable[str] = ()) -> Record:
     seen = _settle()
     if seen is None:
         raise RuntimeError("no stage has begun")
-    record = _record(seen, tuple(outs))
-    _leave(seen)
+    given = tuple(os.path.join(out, "") for out in outs)
+    record = _record(seen, given)
+    _leave(seen, given)
     return record
 
 
@@ -260,10 +272,23 @@ def _settle() -> Seen | None:
     global _running, _notes
     pause()
     seen, _running = _running, None
-    if seen is not None and _notes is not None:
-        _merge(seen, _notes)
+    if seen is not None:
+        if _notes is not None:
+            _merge(seen, _notes)
+        _find_searches(seen)
     _notes = None
     return seen
+
+
+def _find_searches(seen: Seen) -> None:
+    """Whoever looked for a program, a shell too: how it was found is where `PATH` leads now."""
+    names = {os.path.basename(path) for path in +seen.programs}
+    seen.searched |= {name for name in names if seen.programs.get(on_path(name) or "", 0) > 0}
+    places = os.environ.get("PATH", "").split(":")
+    for path in list(seen.links):
+        folder, _, name = path.rpartition("/")
+        if name in seen.searched and folder in places:
+            del seen.links[path]
 
 
 # -- the notes of the library ---------------------------------------------------------------------
@@ -274,18 +299,18 @@ def _merge(seen: Seen, path: str) -> None:
     os.unlink(path)
     if lost:
         seen.is_deaf = True
-        seen.missed[f"{lost} uses of C code or programs found no place in the notes"] = None
+        seen.missed[_library.LOST.format(lost)] = None
     programs = _Programs(seen)
     for kind, text in notes:
         if kind in "PXxSCUA":
             programs.hear(kind, text)
         elif kind == "L":
-            seen.missed[f"{text} can use files that nobody hears: it calls the kernel itself"] = (
-                None
-            )
+            seen.missed[_library.OWN_CALLS.format(text)] = None
         elif kind in "vf":
-            if not text.startswith(_OF_THE_SYSTEM):
+            if kind == "f" or not text.startswith(_OF_THE_SYSTEM):
                 seen.variable(text, by_project=kind == "f")
+        elif kind == "p":
+            seen.search(text)
         elif kind == "E":
             seen.all_variables()
         elif kind == "N":
@@ -312,7 +337,7 @@ def _hear_path(seen: Seen, kind: str, path: str) -> None:
         seen.list(path)
     elif kind == "m":
         seen.folders.add(path)
-    elif ".so" not in path.rpartition("/")[2]:  # for a library, not for the project
+    else:
         seen.ask(path)
 
 
@@ -338,6 +363,7 @@ class _Programs:
             self._start(what)
         elif kind == "x":
             self._due.pop(int(number), None)
+            self._seen.programs[self._whole(what)] -= 1
         elif kind == "S":
             self._start(what)
             if int(number) not in self._heard:
@@ -350,12 +376,14 @@ class _Programs:
         else:
             path, _, why = text.partition(": ")
             self._named.add(path)
-            self._start(path)
             if os.path.basename(path) not in _CONTAINERS:
                 self._seen.unwatched(path, why)
 
     def _start(self, path: str) -> None:
-        self._seen.programs[normal(os.path.join(_places.root, path))] = None
+        self._seen.programs[self._whole(path)] += 1
+
+    def _whole(self, path: str) -> str:
+        return normal(os.path.join(_places.root, path))
 
     def end(self) -> None:
         for path in self._due.values():
@@ -414,15 +442,18 @@ def _first(words: list[str], alone: set[str]) -> tuple[str, list[str]]:
 
 def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
     before = _earlier
-    outs = tuple(os.path.join(out, "") for out in outs)
     counts = _Counts(seen, outs)
+    temporary = os.path.join(os.path.realpath(tempfile.gettempdir()), "")
     files, left = list[str](), list[str]()
     for path in {**seen.reads, **before.reads}:
         if counts(path):
             is_changed = path in seen.wrote or (seen.is_deaf and _is_newer(path, seen.began))
             (left if is_changed else files).append(path)
     for path in seen.again:
-        if path not in left and counts.outside_of_folders(path) and os.path.isfile(path):
+        # A cache that it made is read in its next run too, and a temporary file is not.
+        is_ours = path.startswith(_places.root) and not temporary.startswith(_places.root)
+        is_kept = counts.outside_of_folders(path) and (is_ours or not path.startswith(temporary))
+        if path not in left and is_kept and os.path.isfile(path):
             left.append(path)
     whole_files = {*files, *left}
     links = [
@@ -436,7 +467,8 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
     if dirs:
         for path in sorted({*seen.made, *seen.folders}):
             folder, _, name = path.rpartition("/")
-            made_in[folder or "/"].append(name)
+            if there(path, follow=False) is not None:
+                made_in[folder or "/"].append(name)
     names = {**seen.variables, **before.variables, "TZ": None}  # the C library reads `TZ` itself
     own = {*seen.reads, *seen.links, *seen.lists, *seen.again}
     short = _places.short
@@ -447,8 +479,9 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
         "made_in": {short(path): made_in[path] for path in sorted(dirs) if path in made_in},
         "variables": sorted(name for name in names if name not in _OF_A_SESSION),
         "left": sorted(map(short, left)),
-        "programs": list(seen.programs),
-        "missed": list(seen.missed),
+        "searched": sorted(seen.searched | before.searched),
+        "programs": list(+seen.programs),
+        "missed": list({**seen.missed, **before.missed}),
         "earlier": sorted(short(path) for path in {*files, *links, *dirs} - own),
         "of_project": sorted((seen.of_project | before.of_project) - _OF_A_SESSION),
     }
@@ -484,14 +517,17 @@ def _is_newer(path: str, moment: int) -> bool:
     return found is not None and found.st_ctime_ns >= moment - _TICK_NS
 
 
-def _leave(seen: Seen) -> None:
+def _leave(seen: Seen, outs: tuple[str, ...]) -> None:
     """A module may keep what this stage read, for those that come in the same process."""
-    counts = _Counts(seen, ())
+    counts = _Counts(seen, outs)
     for into, found in (
         (_earlier.reads, seen.reads),
         (_earlier.links, seen.links),
         (_earlier.lists, seen.lists),
     ):
         into.update((path, None) for path in found if counts(path))
+    if _ALL_VARIABLES in seen.missed:
+        _earlier.missed[_ALL_VARIABLES] = None
+    _earlier.searched |= seen.searched
     _earlier.variables.update(seen.variables)
     _earlier.of_project |= seen.of_project
