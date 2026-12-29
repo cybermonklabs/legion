@@ -58,6 +58,7 @@ var commentColumns = []string{
 // records each topic under the event it carries, so a test can hold what the outbox sent against
 // what it recorded. It is always connected, so its connection never changes.
 type recorder struct {
+	envoybustest.NoBatches
 	mu     sync.Mutex
 	topics map[string][]string
 }
@@ -499,7 +500,7 @@ func (r *rig) expectAddressedAsRecorded(t *testing.T, row map[string]string) {
 	if session, ok := strings.CutPrefix(row["target"], "session:"); ok {
 		subject = contracts.LegacyAgentSubject(session)
 	} else if role, ok := strings.CutPrefix(row["target"], "role:"); ok {
-		subject = contracts.RoleTopicPrefix + role
+		subject = contracts.RoleSubject(contracts.RoleProject(role), role)
 	}
 	want := fmt.Sprint(subject != "" && slices.Contains(recorded, subject))
 	if row["addressed"] != want {

@@ -175,7 +175,7 @@ func requireKeys(t *testing.T, requests []rolesend.Request, post listenerwire.Di
 			t.Errorf("try %d went under the key %q and the id %q, want %q for both", index+1, envelope.DedupeKey, request.PublicationID, key)
 		}
 		if envelope.Source != "dispatch" || envelope.Role != "" || envelope.MentionDedupeKeys != nil ||
-			envelope.SourceEventID != "dispatch-post:"+post.Kind+":"+post.ID || envelope.Topic != "notifications.role."+servedRole ||
+			envelope.SourceEventID != "dispatch-post:"+post.Kind+":"+post.ID || envelope.Topic != "notifications.role.TEST."+servedRole ||
 			request.Role != servedRole || request.ConnectedOnly || !slices.Equal(request.Projects, []string{"TEST"}) {
 			t.Errorf("try %d was %+v, want the post %+v to the role %s alone", index+1, request, post, servedRole)
 		}
@@ -185,6 +185,34 @@ func requireKeys(t *testing.T, requests []rolesend.Request, post listenerwire.Di
 	}
 	if first := requests[0].Envelope.EventID; first == "" || first == requests[1].Envelope.EventID {
 		t.Errorf("both tries carried the event id %q, want one of its own for each", first)
+	}
+}
+
+func TestEveryRoleTopicDispatchWritesSaysTheRolesProject(t *testing.T) {
+	t.Parallel()
+	rig := newRoleSendRig(t)
+	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
+		for _, named := range []struct{ role, topic string }{
+			{"legion-infra-infra-9-planner", "notifications.role.INFRA.legion-infra-infra-9-planner"},
+			{"lead-reviewer", "notifications.role._.lead-reviewer"},
+		} {
+			t.Run(kind+", "+named.role, func(t *testing.T) {
+				post := seedKeptAttempt(t, rig.server, rig.database, rig.issue, kind, "role:"+named.role).post
+				rig.sender.tell(rolesend.Answer{Outcome: rolesend.Stored})
+				requireRelayed(t, rig.server, post.ID)
+				requests := rig.sender.requests()
+				if len(requests) != 1 {
+					t.Fatalf("the relay made %d sends, want 1: %+v", len(requests), requests)
+				}
+				request := requests[0]
+				if request.Envelope.Topic != named.topic {
+					t.Errorf("the relay sent the %s on %q, want %q", kind, request.Envelope.Topic, named.topic)
+				}
+				if request.Role != named.role || !slices.Equal(request.Projects, []string{"TEST"}) {
+					t.Errorf("the relay asked for role %q with projects %v, want role %q with the post's project TEST", request.Role, request.Projects, named.role)
+				}
+			})
+		}
 	}
 }
 
@@ -364,7 +392,7 @@ func TestAnAttemptOfALaterReleaseIsNotSentToTheRoleService(t *testing.T) {
 				taken = true
 				laterReleaseTakesTheAttempt(t, rig.database, post.ID)
 			})
-			if outcome, err := rig.server.relayIntent(t.Context(), intent, nil, model.Fence{}); err != nil || outcome != (model.IntentOutcome{LeftToLaterRelease: true}) {
+			if outcome, err := rig.server.relayIntent(t.Context(), intent, nil, model.Fence{}); err != nil || outcome != (model.IntentOutcome{LeftToLaterRelease: true, Unsent: true}) {
 				t.Errorf("the relay answered %+v (%v), want the attempt left to the later release", outcome, err)
 			}
 			if !taken {
@@ -483,9 +511,13 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 					rig.sender.tell(row.answers...)
 					var delivered []string
 					fence := model.Fence{OnDelivered: func(destination string) { delivered = append(delivered, destination) }}
-					for range row.answers {
-						if _, err := rig.server.relayIntent(t.Context(), intentOfPost(t, rig.database, post.ID), nil, fence); err != nil {
+					for _, answer := range row.answers {
+						outcome, err := rig.server.relayIntent(t.Context(), intentOfPost(t, rig.database, post.ID), nil, fence)
+						if err != nil {
 							t.Fatalf("relay the %s: %v", kind, err)
+						}
+						if outcome.Unsent {
+							t.Errorf("the relay that got %+v says that it made no send, want its send counted", answer)
 						}
 					}
 					if told := map[string][]string{"sent": {"role_forward"}, "queued": {"role_kept"}}[row.want.state]; !slices.Equal(delivered, told) {
@@ -517,8 +549,9 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 			post := rig.seed(t, kind)
 			rig.reads.set(held)
 			rig.sender.tell(rolesend.Answer{Outcome: rolesend.NotSent})
-			if _, err := rig.server.relayIntent(t.Context(), intentOfPost(t, rig.database, post.ID), nil, model.Fence{}); !errors.Is(err, model.ErrFencePassed) {
-				t.Errorf("the relay of the %s answered %v, want %v", kind, err, model.ErrFencePassed)
+			_, err := rig.server.relayIntent(t.Context(), intentOfPost(t, rig.database, post.ID), nil, model.Fence{})
+			if !errors.Is(err, model.ErrFencePassed) || !errors.Is(err, model.ErrRelayUnsent) {
+				t.Errorf("the relay of the %s answered %v, want both %v and %v", kind, err, model.ErrFencePassed, model.ErrRelayUnsent)
 			}
 			if got := attemptOfPost(t, rig.database, post, 1); got != (recordedAttempt{state: "pending"}) {
 				t.Errorf("the %s's attempt is %+v, want it as before the relay", kind, got)
