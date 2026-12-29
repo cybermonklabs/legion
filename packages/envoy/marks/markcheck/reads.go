@@ -521,11 +521,13 @@ func (a *agent) startsAgain(question string) {
 	a.asks(question)
 }
 
-// isAsked makes the next heartbeat of the agent, which runs, the answer to question.
+// isAsked makes the next heartbeat of the agent, which runs, the answer to question, unless that is what it was asked last.
 func (a *agent) isAsked(question string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.asks(question)
+	if a.question != question {
+		a.asks(question)
+	}
 }
 
 func (a *agent) asks(question string) { a.asked, a.question = a.asked+1, question }

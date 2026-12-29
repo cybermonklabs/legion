@@ -659,30 +659,19 @@ func (l *Loop) looksAtAnswers(ctx context.Context, session string) error {
 	return errors.Join(err, l.judges(ctx, look, nil))
 }
 
-// clears looks at both answers of an agent that runs and is owed no end, after a look that found no mark that stands. A
-// service keeps its answer, and tells of mail that waits, until it finds the end of the mark that the answer names: that
-// end can have gone, or a later mark have taken its place, before anybody read it. So the owner owes the end of that
-// mark once more, and also where that end would go soon. The key holds one end at a time, so the next one waits until the
-// answer to this one has gone. A look that failed says nothing of that, so then only the end that the record owes is written
-// again.
+// clears looks at both answers of an agent that runs and is owed no end, after a look that found no mark that stands, and
+// changes the record by what they say (marks.Agent.Clears).
 func (l *Loop) clears(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
 	left, before, unread := l.findsLeft(ctx, agent, look.Look)
-	drain := left.Judge(before, agent.EndID())
 	ended, _ := native.DecodeMark(look.Data)
-	id := left.MarkID(agent.EndID(), ended.ID)
-	isThere := id != "" && id == ended.ID && ended.State == native.MarkStateEnded
+	next, isChanged := agent.Clears(look.Found, left, before, unread == nil, goesSoon(ended))
 	switch {
-	case unread != nil && (id == "" || agent.IsOver() && id != agent.EndID()):
-		return unread
-	case unread == nil && drain == marks.DrainDone && agent.IsOver():
-		return row.Save(ctx, agent.Rest(), "")
-	case unread == nil && drain != marks.DrainLeft, id == "" && (row == nil || agent.IsOver()), store == "",
-		isThere && !goesSoon(ended) && (row == nil || agent.IsOver()):
+	case !isChanged:
 		return unread
 	case row == nil:
-		return errors.Join(unread, l.ends(ctx, nil, agent.Owes(id, isThere), look, store))
+		return errors.Join(unread, l.ends(ctx, nil, next, look, store))
 	}
-	if err := row.Save(ctx, agent.Owes(id, isThere), ""); err != nil {
+	if err := row.Save(ctx, next, ""); err != nil || next.IsAtRest() {
 		return errors.Join(unread, err)
 	}
 	return errors.Join(unread, l.judgesMark(ctx, look, nil))
@@ -763,7 +752,7 @@ func (l *Loop) judgesMark(ctx context.Context, look seen, before *note) error {
 	case marks.ActEnd:
 		return l.ends(ctx, row, agent, look, store)
 	case marks.ActAdopt:
-		return l.adopts(ctx, row, agent, look, store)
+		return l.adopts(ctx, row, agent, look)
 	case marks.ActStart:
 		if agent.State == marks.AgentSuspending {
 			return l.starts(ctx, row, agent, look, "mark: lost, or never written")
@@ -862,9 +851,8 @@ func (l *Loop) forgetsRefusal(session string) {
 	delete(l.refused, session)
 }
 
-func (l *Loop) adopts(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
-	mark, _ := native.DecodeMark(look.Data)
-	return row.Save(ctx, agent.Adopts(mark), "mark: stands, and the record does not name it")
+func (l *Loop) adopts(ctx context.Context, row Row, agent marks.Agent, look seen) error {
+	return row.Save(ctx, agent.Adopts(look.Found), "mark: stands, and the record does not name it")
 }
 
 // ends writes the owner's own end over what a look found, where marks.Agent.OwnEnd lets one go out, and under the id that it

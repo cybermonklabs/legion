@@ -51,9 +51,6 @@ func (e *entry) becomes(next marks.Agent, pass int64) {
 			e.hasStarted, e.resumes, e.started = false, false, pass
 		}
 	}
-	if next.State == marks.AgentRunning && next.ReportID != "" && next.ReportID != e.ReportID {
-		e.agent.isAsked(next.ReportID)
-	}
 	if next.IsMarkOver && !e.IsMarkOver {
 		e.over = pass
 	}
@@ -276,6 +273,9 @@ func (o *owner) decides(session string) bool {
 	change := func(next marks.Agent) bool {
 		return (next.State != e.State || next.ReportID != e.ReportID) && o.book.changes(session, e, func(now *entry) { now.becomes(next, o.passes.Load()) })
 	}
+	if e.State == marks.AgentRunning && e.ReportID != "" {
+		e.agent.isAsked(e.ReportID)
+	}
 	if change(e.ReportBack(e.agent.lastReport())) {
 		return true
 	}
@@ -464,18 +464,14 @@ func (k ownerKeys) hasRead(ctx context.Context, look markstore.Look) error {
 }
 
 func (k ownerKeys) Set(ctx context.Context, store string, at markstore.Look, mark native.Mark) (uint64, error) {
-	if err := k.reaches(ctx, "sets the mark of "+at.Key.Session); err != nil {
+	point := "sets the mark of "
+	if mark.State == native.MarkStateEnded {
+		point = "ends "
+	}
+	if err := k.reaches(ctx, point+at.Key.Session); err != nil {
 		return 0, err
 	}
 	revision, err := k.side.Set(ctx, store, at, mark)
-	return revision, k.notes(err)
-}
-
-func (k ownerKeys) End(ctx context.Context, at markstore.Look, reason string, when time.Time) (uint64, error) {
-	if err := k.reaches(ctx, "ends "+at.Key.Session); err != nil {
-		return 0, err
-	}
-	revision, err := k.side.End(ctx, at, reason, when)
 	return revision, k.notes(err)
 }
 

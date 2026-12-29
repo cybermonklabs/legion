@@ -91,8 +91,8 @@ func (w *work) settles(ctx context.Context, tells func(error)) (isUnread bool, e
 	w.next.isHeldBack = w.reading.IsOwnerGone()
 	standing, mark := w.reading.Judge(w.owners)
 	isMissing := w.reading.Mark.Data == nil && !w.reading.Mark.IsUnreadable
-	if standing == marks.Stands && mark.ID == w.next.answer.ID {
-		w.next.answer.hasEnded = false
+	if standing == marks.Stands && mark.ID == w.next.answer.endedID {
+		w.next.answer.endedID = ""
 	}
 	w.leavesEnded()
 	switch w.next.stands = standing == marks.Stands; {
@@ -120,19 +120,15 @@ func (w *work) settles(ctx context.Context, tells func(error)) (isUnread bool, e
 // leavesEnded leaves an answer aside whose mark has ended, and which could not be removed yet. The servers can have lost
 // that end since, and then the mark stands again under its answer.
 func (w *work) leavesEnded() {
-	if w.isOver = w.next.answer.hasEnded; w.isOver {
+	if w.isOver = w.next.answer.hasEnded(); w.isOver {
 		w.answer = native.Answer{}
 	}
 }
 
-// notesEnd keeps that the mark with id has ended, where the bucket holds an answer to it, or can hold one that nobody could
-// read.
+// notesEnd keeps that the mark with id has ended, unless the answer is known to be about another one.
 func (w *work) notesEnd(id string) {
-	if w.noAnswer != nil && w.next.answer.ID == "" {
-		w.next.answer.ID = id
-	}
-	if w.next.answer.ID == id {
-		w.next.answer.hasEnded = true
+	if w.next.answer.ID == "" || w.next.answer.ID == id {
+		w.next.answer.endedID = id
 	}
 }
 
@@ -202,6 +198,9 @@ func (w *work) keepsAnswer() {
 		w.next.answer = kept{Answer: w.answer, revision: revision, stores: w.stores}
 		if w.answer.ID == w.known.id {
 			w.next.answer.stores = w.known.foundIn
+		}
+		if w.answer.ID == was.endedID {
+			w.next.answer.endedID = was.endedID
 		}
 	}
 }
@@ -274,7 +273,7 @@ func (w *work) ends(ctx context.Context) (hasEnded bool, err error) {
 func (w *work) judge(ctx context.Context) (isReady bool, err error) {
 	isAnswered := w.isAnswered()
 	switch {
-	case w.id == "", isAnswered && w.answer.State == native.AnswerStateRefused && !w.hasSpoken:
+	case w.id == "", isAnswered && w.answer.State == native.AnswerStateRefused && !w.hasSpoken, w.isSpoiled && !isAnswered && !w.hasSpoken:
 	case w.hasSpoken && w.list.IsStated && w.list.Owner != w.of.Owner && w.list.Log == w.stores.Log:
 		if !isAnswered || w.isLost || w.answer.State != native.AnswerStateRefused && !w.isForeign() {
 			w.verdict = &native.Answer{ID: w.id, State: native.AnswerStateRefused, Reason: native.AnswerRefusalNotOwner}
@@ -297,10 +296,8 @@ func (w *work) judge(ctx context.Context) (isReady bool, err error) {
 // waitsAnyway reports whether mail has to count as waiting whatever the numbers of the copies say.
 func (w *work) waitsAnyway() bool {
 	switch {
-	case w.isUnreadable, !w.isListed():
+	case w.isUnreadable, w.isSpoiled, !w.isListed():
 		return true
-	case w.isSpoiled:
-		return w.hasSpoken || w.isAnswered()
 	case w.isForeign():
 		return w.isLost || w.next.answer.stores != w.stores
 	default:

@@ -917,10 +917,13 @@ func (w *world) losesAnswer(session string) {
 	}
 }
 
-// knows reports whether the owner of the slice has read or written the answer that the bucket holds, whatever was lost since.
+// knows reports whether the owner of the slice has read the answer that the bucket holds, or has heard that its write of it
+// has landed, whatever was lost since.
 func (w *world) knows(session string) bool {
-	answer, err := native.DecodeAnswer(w.bucket[mailOf(session)].Data)
-	return err == nil && w.sleepers[session].known[w.turn].ID == answer.ID
+	stored := w.bucket[mailOf(session)]
+	answer, err := native.DecodeAnswer(stored.Data)
+	known := w.sleepers[session].known[w.turn]
+	return err == nil && known.ID == answer.ID && known.revision >= stored.Revision
 }
 
 // isUnheard reports whether the slice may never have heard of the mark that another owner of it has answered: the store
@@ -1034,7 +1037,7 @@ func (w *world) check(within time.Duration, session string, s *sleeper) {
 		fails("its mark is another owner's")
 	case answer != nil && hasEnded && !stands && !isLeft && within == untilReadAnew && w.fails != "end":
 		fails("an answer is left after the end of its list")
-	case answer != nil && w.isProven(*answer, s.held) && !isLeft:
+	case answer != nil && w.isProven(*answer, s.held) && !isLeft && (within == untilReadAnew || !s.held.isReused):
 		fails("an answer is left, and its mark has ended")
 	}
 }

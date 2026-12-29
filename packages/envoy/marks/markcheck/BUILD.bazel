@@ -559,6 +559,12 @@ _FAULTS = [
         "the agent sleeps, and nothing has started it",
     ),
     (
+        "restored-question-is-not-asked-again",
+        ":markcheck",
+        "TestLoss19TheQuestionOfARestoredRecordIsAskedAgain",
+        "the mark of a1 has ended",
+    ),
+    (
         "sleeping-agent-whose-record-is-at-rest-is-left",
         "//packages/envoy/marks",
         "TestLoss18ARecordFromBeforeTheSuspendBesideAnEmptyStore",

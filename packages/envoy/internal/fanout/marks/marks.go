@@ -72,12 +72,16 @@ type kept struct {
 	native.Answer
 	// revision is a number that it had in the bucket at least. A lower one there says that the servers have lost it.
 	revision uint64
-	// hasEnded says that its mark has ended by an end that names it, and that it could not be removed yet. That stays true
-	// however long the removal fails, and the end can go by its age meanwhile. It is over once the mark stands again.
-	hasEnded bool
+	// endedID is the mark whose end the slice has read, while the answer to it could not be removed, or while nobody could say
+	// which mark the answer is about. That stays true however long this fails, and the end can go by its age meanwhile. It is
+	// over once that mark stands again.
+	endedID string
 	// stores are those under which the slice wrote it, or that it saw first with the mark of one that it has read.
 	stores Stores
 }
+
+// hasEnded reports whether the end of the answer's own mark is known.
+func (k kept) hasEnded() bool { return k.ID != "" && k.ID == k.endedID }
 
 type mark struct {
 	id        string

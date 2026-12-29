@@ -205,16 +205,13 @@ func TestAnOwnerWorksOnItsOwnKeysAlone(t *testing.T) {
 		require.Equal(t, brought, look(t, side, kind, "ses_a"))
 	}
 
-	_, err = side.End(ctx, empty, native.MarkEndResumed, time.Now())
-	require.ErrorIs(t, err, markstore.ErrNoMark)
-	_, err = side.End(ctx, stands, native.MarkEndResumed, time.Now())
-	require.NoError(t, err)
-	_, err = side.End(ctx, stands, native.MarkEndResumed, time.Now())
+	_, err = side.Set(ctx, "", stands, standsAs(second))
+	require.ErrorIs(t, err, markstore.ErrNoStore)
+	_, err = side.Set(ctx, "", stands, endsAs(first))
+	require.NoError(t, err, "an end needs no name of the store")
+	_, err = side.Set(ctx, "", stands, endsAs(first))
 	require.ErrorIs(t, err, markstore.ErrChanged)
-	ended := look(t, side, native.MarkKindMark, "ses_a")
-	require.Equal(t, first, idIn(t, ended))
-	_, err = side.End(ctx, ended, native.MarkEndResumed, time.Now())
-	require.ErrorIs(t, err, markstore.ErrNoMark)
+	require.Equal(t, first, idIn(t, look(t, side, native.MarkKindMark, "ses_a")))
 }
 
 func TestAnOwnerSeesANewStoreOnItsReader(t *testing.T) {
@@ -401,26 +398,21 @@ func TestOnlyTheOwnersOwnEndGoesByAge(t *testing.T) {
 	}
 }
 
-func TestTheEndOfAMarkThatNobodyCanDecodeSaysWhoWroteIt(t *testing.T) {
+func TestAnOperatorsEndOfAMarkThatNobodyCanDecodeNamesNone(t *testing.T) {
 	t.Parallel()
 	r := startOwners(t, 0)
 	ctx := testwait.Context(t)
 	side := r.open(t)
 	outside := over(t, testnats.Connect(t, r.server.AdminURL, nats.ReconnectBufSize(-1)))
-	for _, session := range []string{"ses_a", "ses_b"} {
-		key, err := native.MarkKey(owner, session)
-		require.NoError(t, err)
-		_, err = r.js.Publish("$KV."+native.MarksBucket+"."+key, []byte(`{"state":"later"}`))
-		require.NoError(t, err)
-	}
+	key, err := native.MarkKey(owner, "ses_a")
+	require.NoError(t, err)
+	_, err = r.js.Publish("$KV."+native.MarksBucket+"."+key, []byte(`{"state":"later"}`))
+	require.NoError(t, err)
 	reading, err := outside.Read(ctx, owner, "ses_a")
 	require.NoError(t, err)
 	_, err = outside.End(ctx, reading, native.MarkEndOperator, time.Now())
 	require.NoError(t, err)
 	require.Equal(t, native.UndecodableMarkID, idIn(t, look(t, side, native.MarkKindMark, "ses_a")))
-	_, err = side.End(ctx, look(t, side, native.MarkKindMark, "ses_b"), native.MarkEndDeleted, time.Now())
-	require.NoError(t, err)
-	require.NotEqual(t, native.UndecodableMarkID, idIn(t, look(t, side, native.MarkKindMark, "ses_b")), "the next suspend would take it for its own end")
 }
 
 func TestAWaitThatBringsNothingTellsOfWhatCameMeanwhile(t *testing.T) {
@@ -529,7 +521,7 @@ func TestAnOwnersProcessesOnThreeServers(t *testing.T) {
 		_, err := writer.Set(ctx, "identity-a", shows(writer), standsAs(second))
 		require.NoError(t, err)
 		require.Equal(t, marks.ActEnd, marks.Agent{MarkID: first}.JudgeMark("identity-a", older.Found, nil))
-		_, err = follower.End(ctx, older, native.MarkEndResumed, time.Now())
+		_, err = follower.Set(ctx, "", older, endsAs(first))
 		require.ErrorIs(t, err, markstore.ErrChanged)
 		reading, err := over(t, testnats.Connect(t, cluster.URL(), nats.ReconnectBufSize(-1))).Read(ctx, owner, "ses_behind")
 		require.NoError(t, err)

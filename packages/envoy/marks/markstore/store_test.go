@@ -88,6 +88,10 @@ func (r rig) standing(t *testing.T, session string) (marks.Standing, native.Mark
 	return r.read(t, session).Judge(owners)
 }
 
+func endsAs(id string) native.Mark {
+	return native.Mark{State: native.MarkStateEnded, ID: id, At: time.Now(), Reason: native.MarkEndResumed}
+}
+
 func standsAs(id string) native.Mark {
 	return native.Mark{State: native.MarkStateStands, ID: id, At: time.Date(2026, 12, 28, 1, 0, 0, 0, time.UTC), Host: "host", Title: "title"}
 }

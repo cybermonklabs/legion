@@ -1114,6 +1114,69 @@ func TestAnEndIsKnownBeforeItsAnswerCanBeRead(t *testing.T) {
 	})
 }
 
+// A value that names no mark lies under the key of the answer. Nobody could read it while its session's mark stood, nor when that
+// mark ended. Then the store of marks is lost, or gives no answer. What was read of a mark says nothing about that value.
+func TestDamageThatNamesNoMarkIsNoAnswerToARememberedOne(t *testing.T) {
+	t.Parallel()
+	garbage := []byte(`{"state":"later"}`)
+	for name, follows := range map[string]func(*rig){
+		"the mark has ended, and the store is lost": func(r *rig) {
+			r.ends()
+			r.passes(3 * time.Second)
+			r.store.loses()
+			r.marks.MarkChanged(owner, session)
+		},
+		"the store gives no answer, and the list has gone": func(r *rig) {
+			r.silent()
+			r.slice.mu.Lock()
+			r.slice.list = marks.List{}
+			r.slice.mu.Unlock()
+			r.marks.ListChanged(session)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			bubble(t, func(r *rig) {
+				r.stores(mailOf(session), garbage)
+				r.slice.fail("read mail", errNoLeader)
+				r.set(first)
+				r.passes(3 * time.Second)
+				follows(r)
+				r.passes(3 * time.Second)
+				r.slice.heals()
+				r.passes(3 * marks.CompareEvery)
+				_ = r.takesFailures()
+				require.Equal(r, garbage, r.slice.values[mailOf(session)].Data)
+			})
+		})
+	}
+}
+
+// The end of a mark is known and its answer cannot be removed. The servers lose both: the mark stands again, and under its answer's
+// key lies the one from before the mail came.
+func TestAWaitKeepsItsTimeThroughTheLossOfAnEndAndItsAnswer(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(r *rig) {
+		r.frozen()
+		r.arrives()
+		r.works()
+		waits := r.answer()
+		require.Equal(r, native.AnswerStateWaits, waits.State)
+		r.goesOn(50 * time.Minute)
+		r.slice.fail("write mail", errNoLeader)
+		stood := r.standing()
+		r.ends()
+		r.passes(3 * time.Second)
+		r.store.put(session, stood)
+		r.loses(mailOf(session), r.encoded(r.none(first, 7)))
+		r.slice.heals()
+		r.marks.MarkChanged(owner, session)
+		r.passes(3 * time.Second)
+		_ = r.takesFailures()
+		require.Equal(r, waits, r.answer())
+	})
+}
+
 // An answer of a later release was judged under the first log, and cannot be removed when its mark ends. The log changes, the
 // mark comes back and another one takes its place. Whether anybody could read the answer meanwhile, it was not judged under the
 // new log, so it becomes a wait.
@@ -1148,6 +1211,26 @@ func TestAnAnswerKeepsItsStoresWhileNobodyCanReadIt(t *testing.T) {
 			})
 		})
 	}
+}
+
+// The slice goes to another process right after it has read a value that nobody can decode.
+func TestADamagedAnswerIsToldAlsoWhereTheSliceLeavesAtOnce(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(r *rig) {
+		r.stores(mailOf(session), []byte(`{"state":"later"}`))
+		r.store.put(session, r.mark(first))
+		stops := r.stops
+		r.stops = func() {}
+		r.slice.then(func(call string) {
+			if call == "read mail" {
+				go stops()
+				time.Sleep(time.Millisecond)
+			}
+		})
+		r.hearsWhatIsAnswered()
+		r.passes(time.Second)
+		require.ErrorIs(r, errors.Join(r.takesFailures()...), marks.ErrUndecodable)
+	})
 }
 
 // The slice goes to another process right after it has written over a value that nobody can decode.

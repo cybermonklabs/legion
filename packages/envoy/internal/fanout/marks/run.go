@@ -2,7 +2,6 @@ package marks
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"sync"
@@ -53,13 +52,15 @@ func (m *Marks) works(ctx context.Context, order []class, failed func(error)) {
 			continue
 		}
 		tells := func(err error) {
-			if err != nil && ctx.Err() == nil {
+			if err != nil {
 				failed(fmt.Errorf("the mark of %s under %s: %w", of.Session, of.Owner, err))
 			}
 		}
 		found := m.settle(ctx, of, as, tells)
 		m.finish(of, as, found)
-		tells(errors.Join(found.unreadable, found.err))
+		if tells(found.unreadable); ctx.Err() == nil {
+			tells(found.err)
+		}
 	}
 }
 

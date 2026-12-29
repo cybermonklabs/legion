@@ -776,8 +776,6 @@ func TestLoss18AStartThatHadNoEffectIsSentAgain(t *testing.T) {
 	c.hasStarted("a1", "now")
 }
 
-// Each agent is suspended against its record: a1 by a call from before a restore, a2 for maintenance, and a3 while its
-// owner deletes it.
 // The record has come back as "suspending" and the agent sleeps. While a look compares the two, another process of the owner
 // gives that suspend up. The save is refused then, and says nothing about the new record.
 func TestLoss19ARefusedComparisonIsMadeAgain(t *testing.T) {
@@ -802,6 +800,56 @@ func TestLoss19ARefusedComparisonIsMadeAgain(t *testing.T) {
 	c.hasStarted("a1", "")
 }
 
+// The record waits for a report since it has found a mark, and comes back from a backup so. The agent has answered a later
+// question by then, or that one before it was suspended for maintenance. Neither is a report to the record that is there now.
+func TestLoss19TheQuestionOfARestoredRecordIsAskedAgain(t *testing.T) {
+	t.Parallel()
+	for name, isHeld := range map[string]bool{"beside a later question": false, "after a suspend since": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := begin(t)
+			c.sleepers("a1")
+			c.owner.resumes("a1")
+			c.runs("a1")
+			c.rests("a1")
+			a := c.agents["a1"]
+			a.set(func(a *agent) { a.isAway = true })
+			c.writes(ownerA, "a1", native.Mark{State: native.MarkStateStands, Title: "of a1"})
+			testwait.Eventually(t, "the record waits for a report", func() bool { return c.owner.book.see("a1").ReportID != "" })
+			c.passes(1)
+			waits := c.owner.book.see("a1").Agent
+			if !isHeld {
+				c.owner.book.becomes("a1", func(now *entry) { now.becomes(now.Adopts(marks.Found{Data: []byte("damage"), Revision: 1}), 0) })
+				c.passes(1)
+			}
+			c.owner.ends()
+			asked := c.owner.book.see("a1").ReportID
+			a.set(func(a *agent) { a.isAway = false })
+			testwait.Eventually(t, "the agent has answered", func() bool { return a.lastReport() == asked })
+			a.set(func(a *agent) { a.isAway = true })
+			if isHeld {
+				a.freezes()
+			}
+			c.owner.book.comesBack("a1", &waits)
+			c.owner.book.becomes("a1", func(now *entry) { now.isHeld = isHeld })
+			c.owner = c.startOwner("owner-2", ownerA, c.owner.book)
+			c.passes(3)
+			if isHeld {
+				c.owner.book.becomes("a1", func(now *entry) { now.isHeld = false })
+				testwait.Eventually(t, "the agent runs once the maintenance is over", func() bool { return a.begun() == 2 && !a.frozen() })
+				c.passes(3)
+			}
+			standing, _ := c.standing(ownerA, "a1")
+			require.Equal(t, marks.Stands, standing, "the agent has not answered this record")
+			a.set(func(a *agent) { a.isAway = false })
+			c.ended("a1")
+			c.rests("a1")
+		})
+	}
+}
+
+// Each agent is suspended against its record: a1 by a call from before a restore, a2 for maintenance, and a3 while its
+// owner deletes it.
 func TestLoss19WhatExplainsASuspendedAgent(t *testing.T) {
 	t.Parallel()
 	c := begin(t)

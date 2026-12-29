@@ -3,7 +3,6 @@ package markcheck
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"iter"
 	"sync"
@@ -177,9 +176,12 @@ func (c *crowd) endsMark(ctx context.Context, session string) error {
 	if err != nil {
 		return err
 	}
-	if _, err = c.side.End(ctx, look, native.MarkEndResumed, time.Now()); errors.Is(err, markstore.ErrNoMark) {
-		return nil
+	mark, err := native.DecodeMark(look.Data)
+	if err != nil || mark.State == native.MarkStateEnded {
+		return err
 	}
+	mark.State, mark.Reason, mark.At = native.MarkStateEnded, native.MarkEndResumed, time.Now()
+	_, err = c.side.Set(ctx, "", look, mark)
 	return err
 }
 
