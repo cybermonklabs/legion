@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,13 +21,13 @@ const (
 	// BuildJobUnknown is a create whose outcome is unknown. A Job of that name and token is not
 	// Dispatch's, so its run has no result, and Dispatch never deletes it.
 	BuildJobUnknown = "job_create_unknown"
-	// BuildJobAdmitted records the manager Workload's admission time.
+	// BuildJobAdmitted records the manager Workload's admission time and worker.
 	BuildJobAdmitted = "job_admitted"
-	// BuildJobWorker is a historical worker Job observation.
+	// BuildJobWorker binds the name and UID of the worker's copy of the Job.
 	BuildJobWorker = "job_worker"
-	// BuildPodSeen is a historical worker Pod observation.
+	// BuildPodSeen is Dispatch's witness of a worker Job's pod, including its name, UID and owner.
 	BuildPodSeen = "pod_seen"
-	// BuildPodEnd is a historical worker Pod termination observation.
+	// BuildPodEnd records a worker pod's phase and container ends before cleanup.
 	BuildPodEnd = "pod_end"
 	// BuildJobLost says why a Job has no result.
 	BuildJobLost = "job_lost"
@@ -132,8 +133,16 @@ type buildJobState struct {
 	createdAt                        time.Time
 	admitted                         bool
 	admittedAt                       time.Time
+	worker                           string
+	workerJobs                       map[string]map[string]string
+	workerPods                       map[string][]buildObservedPod
 	lost                             string
 	deleted                          bool
+}
+
+type buildObservedPod struct {
+	BuildPod
+	ended bool
 }
 
 type buildRunState struct {
@@ -185,7 +194,30 @@ func foldBuildEvents(events []BuildEvent) buildRunState {
 		case BuildJobUnknown:
 			j.unknown = true
 		case BuildJobAdmitted:
-			j.admitted, j.admittedAt = true, e.At
+			j.admitted, j.admittedAt, j.worker = true, e.At, e.Worker
+		case BuildJobWorker:
+			if j.workerJobs == nil {
+				j.workerJobs = make(map[string]map[string]string)
+			}
+			if j.workerJobs[e.Worker] == nil {
+				j.workerJobs[e.Worker] = make(map[string]string)
+			}
+			j.workerJobs[e.Worker][e.UID] = e.Name
+		case BuildPodSeen, BuildPodEnd:
+			if e.Pod == nil {
+				continue
+			}
+			if j.workerPods == nil {
+				j.workerPods = make(map[string][]buildObservedPod)
+			}
+			pod := buildObservedPod{BuildPod: *e.Pod, ended: e.Kind == BuildPodEnd}
+			pods := j.workerPods[e.Worker]
+			index := slices.IndexFunc(pods, func(p buildObservedPod) bool { return p.UID == pod.UID })
+			if index < 0 {
+				j.workerPods[e.Worker] = append(pods, pod)
+			} else if !pods[index].ended || pod.ended {
+				pods[index] = pod
+			}
 		case BuildJobLost:
 			if j.lost == "" {
 				j.lost = e.Reason

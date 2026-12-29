@@ -158,7 +158,7 @@ func TestBuildServiceGivesVerdictWithoutBaseHook(t *testing.T) {
 	r.baseFiles = nil
 	r.tester.Settings.Parts = 1
 	run := func(job string) jobRun {
-		return jobRun{upload: func() []byte {
+		return jobRun{upload: func(pod BuildPod, workerUID string) []byte {
 			ref, script := BuildPlanCheckoutForTest(t, r.tester, r.jobName(job))
 			if ref != r.s.SHA || script == "" {
 				t.Fatalf("submitted Job %s has ref %q and a command present %t", job, ref, script != "")
@@ -167,8 +167,8 @@ func TestBuildServiceGivesVerdictWithoutBaseHook(t *testing.T) {
 			temp := t.TempDir()
 			cmd := exec.CommandContext(t.Context(), "bash", "-c", strings.ReplaceAll(script, "$$", "$"))
 			cmd.Dir = checkout
-			cmd.Env = append(partFixtureGitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+temp, "FAKE_UPLOADS="+uploads,
-				"PROOF_POD_NAME="+job+"-pod-1", "PROOF_POD_UID=uid-"+job+"-pod-1", "PROOF_JOB_UID=uid-worker-"+job)
+			cmd.Env = append(partFixtureGitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+temp, "FAKE_UPLOADS="+uploads)
+			cmd.Env = append(cmd.Env, rigPodProofEnv(pod, workerUID)...)
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("Job %s in a repository without the base hook: %v\n%s", job, err, out)
 			}

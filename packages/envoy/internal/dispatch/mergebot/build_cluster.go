@@ -13,7 +13,7 @@ var ErrBuildNoAnswer = errors.New("build service: the create got no answer")
 
 var errBuildTesterMissing = errors.New("dispatch: merge bot: the build-service tester is chosen and the bot has no build-service tester; no staging starts on GitHub in its place")
 
-// BuildJob is the manager's Job and its terminal conditions.
+// BuildJob is a Job on the manager or on a worker and its terminal conditions.
 type BuildJob struct {
 	Name, UID        string
 	Labels           map[string]string
@@ -37,13 +37,27 @@ type BuildContainerEnd struct {
 	Message  string `json:"message"`
 }
 
-// BuildPod is the shape of a historical worker Pod observation.
+// BuildPod is a worker Job's pod as Dispatch observed it.
 type BuildPod struct {
 	Name     string              `json:"name"`
 	UID      string              `json:"uid"`
 	OwnerUID string              `json:"owner_uid"`
 	Phase    string              `json:"phase"`
 	Ended    []BuildContainerEnd `json:"ended"`
+}
+
+func (p BuildPod) end(container string) (BuildContainerEnd, bool) {
+	for _, end := range p.Ended {
+		if end.Name == container {
+			return end, true
+		}
+	}
+	return BuildContainerEnd{}, false
+}
+
+func (p BuildPod) terminal() bool {
+	_, testEnded := p.end(buildTestContainer)
+	return testEnded || p.Phase == "Succeeded" || p.Phase == "Failed"
 }
 
 // BuildWatchJobs and BuildWatchPods name the resources observed on a worker.

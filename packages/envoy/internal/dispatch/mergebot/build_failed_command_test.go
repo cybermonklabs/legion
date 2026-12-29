@@ -352,13 +352,14 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 					}
 					return data
 				}
-				r.run(job, jobRun{upload: func() []byte {
+				r.run(job, jobRun{upload: func(pod BuildPod, workerUID string) []byte {
 					req := buildJobRequest{Name: job, Role: BuildRolePart, Arch: BuildArchNative, Part: 1, Parts: 1, Commit: r.s.SHA, Base: r.s.BaseSHA}
 					cmd := exec.CommandContext(t.Context(), "bash", "-c", settings.command(req))
 					cmd.Dir = checkout
 					cmd.Env = append(partFixtureGitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+tmp,
 						"FAKE_UPLOADS="+uploads, "SPECIMEN_LOGS="+logs, "SPECIMEN_ARCHIVE="+archive,
 						"SPECIMEN_EMPTY_INPUTS=false", "SPECIMEN_ATTEMPTS=[]", "SPECIMEN_FAILURE="+tc.detail)
+					cmd.Env = append(cmd.Env, rigPodProofEnv(pod, workerUID)...)
 					if out, err := cmd.CombinedOutput(); err != nil {
 						t.Fatalf("the part command: %v\n%s", err, out)
 					}

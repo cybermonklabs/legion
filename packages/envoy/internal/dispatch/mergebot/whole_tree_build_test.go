@@ -107,7 +107,7 @@ func testWholeTreeBuildBase(t *testing.T) {
 				change = tc.change
 			}
 			r.setWholeTreeChange(1, change)
-			tester := &mergebot.BuildTester{Journal: r.s}
+			tester, _ := mergebot.NewBuildLandingRigForTest(t, r.s, nil)
 			r.b.BuildTester = tester
 			staging := startWholeTreeBuildStaging(t, r)
 			group, base := wholeTreeLegFile(t), wholeTreeLegFile(t)

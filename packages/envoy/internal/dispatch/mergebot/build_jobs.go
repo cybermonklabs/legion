@@ -267,13 +267,7 @@ func (s BuildSettings) command(req buildJobRequest) string {
 }
 
 func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
-	template, runner := s.NativeJob, "native"
-	switch req.Arch {
-	case BuildArchArm:
-		template, runner = s.ArmJob, "Arm"
-	case BuildArchKata:
-		template, runner = s.KataJob, "Kata"
-	}
+	template, runner := s.jobTemplate(req.Arch)
 	if len(template) == 0 {
 		return nil, fmt.Errorf("build-service tester: the deployment gives no %s Job template", runner)
 	}
@@ -308,12 +302,7 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 	delete(meta, "resourceVersion")
 	meta["generateName"] = req.Name + "-"
 	meta["namespace"] = s.Namespace
-	labels, _ := meta["labels"].(map[string]any)
-	if labels == nil {
-		labels = map[string]any{}
-	}
-	labels[s.TokenLabel] = req.Token
-	meta["labels"] = labels
+	setBuildLabel(job, s.TokenLabel, req.Token)
 	spec, _ := job["spec"].(map[string]any)
 	if spec == nil {
 		return nil, errors.New("build-service tester: the Job template has no spec")
@@ -325,6 +314,7 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 	if podSpec == nil {
 		return nil, errors.New("build-service tester: the Job template has no pod spec")
 	}
+	setBuildLabel(podTemplate, s.TokenLabel, req.Token)
 	if current, ok := podSpec["activeDeadlineSeconds"].(float64); !ok || int64(current) > deadline {
 		podSpec["activeDeadlineSeconds"] = deadline
 	}
@@ -372,6 +362,31 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 	}
 	test["env"] = kept
 	return json.Marshal(job)
+}
+
+func (s BuildSettings) jobTemplate(arch string) (json.RawMessage, string) {
+	switch arch {
+	case BuildArchArm:
+		return s.ArmJob, "Arm"
+	case BuildArchKata:
+		return s.KataJob, "Kata"
+	default:
+		return s.NativeJob, "native"
+	}
+}
+
+func setBuildLabel(object map[string]any, key, value string) {
+	meta, _ := object["metadata"].(map[string]any)
+	if meta == nil {
+		meta = map[string]any{}
+		object["metadata"] = meta
+	}
+	labels, _ := meta["labels"].(map[string]any)
+	if labels == nil {
+		labels = map[string]any{}
+		meta["labels"] = labels
+	}
+	labels[key] = value
 }
 
 func testContainer(job map[string]any) (map[string]any, error) {
