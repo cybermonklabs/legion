@@ -237,7 +237,7 @@ func countUnmarked(ctx context.Context, database *store.Store, kind objectKind) 
 	return remaining, err
 }
 
-const objectReadStatementTimeout = 340 * time.Second
+const objectReadStatementTimeout = 2 * time.Hour
 
 func objectRead(sql string, args []any, read func(pgx.Rows) error) *pgx.Batch {
 	batch := &pgx.Batch{}
