@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -106,9 +105,7 @@ func TestV2BulkMarksOfTwoPeopleAtOnceBothLand(t *testing.T) {
 			answers := make([]<-chan *httptest.ResponseRecorder, 0, len(logins))
 			for index, items := range []func(t *testing.T) []map[string]any{row.alice, row.bob} {
 				answered := serveMarksWrite(t, handler, logins[index], items(t))
-				if early := awaitMarksWrite(t, hold.tx, logins[index], answered); early != nil {
-					t.Fatalf("%s's write answered %d %s before it queued behind the held owners", logins[index], early.Code, early.Body.String())
-				}
+				awaitMarkTurnPlaces(t, database, hold.tx, 1, index, answered)
 				answers = append(answers, answered)
 			}
 			hold.release()
@@ -128,30 +125,26 @@ func TestV2BulkMarksOfTwoPeopleAtOnceBothLand(t *testing.T) {
 
 func TestAV2ReadMarkOfAThreadWhoseRowLandsAfterItsWriteTookItsThreadsWritesNothing(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun, inboxStatementBound: pastTheRun})
+	trace := &statementTrace{}
+	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun, inboxStatementBound: pastTheRun, tracer: trace})
 	left := createInteractionIssue(t, handler, "LEFT", "Marks on the left", "A spec").Key
 	right := createInteractionIssue(t, handler, "RIGHT", "A thread on the right", "A spec").Key
 	thread := createThreadComment(t, handler, right, map[string]any{"body": "Who reviews this?"}, "bob").ID
 	ctx := context.Background()
 
-	project := beginGateHold(t, database, "the issue mark's project")
-	if err := store.LockOwner(ctx, project.tx, store.ProjectOwner("LEFT")); err != nil {
-		t.Fatalf("hold LEFT's owner lock: %v", err)
-	}
+	project := trace.holdStart(t, markProjects)
 	answered := serveMarksWrite(t, handler, "alice", []map[string]any{
 		{"kind": "issue", "id": left, "pinned": true},
 		{"kind": "thread", "id": thread, "read_through": time.Now().UTC().Format(time.RFC3339Nano)},
 	})
-	if early := awaitMarksWrite(t, project.tx, "alice", answered); early != nil {
-		t.Fatalf("alice's write answered %d %s before it queued behind LEFT's owner lock", early.Code, early.Body.String())
-	}
+	testwait.Receive(t, "the mark to finish taking its threads before reading projects", project.reached())
 	createThreadComment(t, handler, right, map[string]any{"body": "I will.", "reply_to": thread}, "alice")
 	owner := beginGateHold(t, database, "the thread's owner")
 	if err := store.LockOwner(ctx, owner.tx, store.IssueOwner(right)); err != nil {
 		t.Fatalf("hold %s's owner lock: %v", right, err)
 	}
 	project.release()
-	response := awaitMarksWrite(t, owner.tx, "alice", answered)
+	response := awaitMarksWrite(t, database, owner.tx, "alice", answered)
 	if response == nil {
 		err := store.LockOwner(ctx, owner.tx, store.ProjectOwner("LEFT"))
 		owner.release()
@@ -173,7 +166,8 @@ func TestAV2MessageDismissalOfAThreadBackInTheInboxAfterItsWriteTookItsRootsWrit
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
 	testcleanup.Add(t, listener.Close)
-	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun, inboxStatementBound: pastTheRun, envoyURL: listener.URL})
+	trace := &statementTrace{}
+	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun, inboxStatementBound: pastTheRun, envoyURL: listener.URL, tracer: trace})
 	left := createInteractionIssue(t, handler, "LEFT", "Marks on the left", "A spec").Key
 	thread := createThreadComment(t, handler, left, map[string]any{"body": "Ready to ship?"}, "alice").ID
 	root, reply := agentThread(t, handler, "btw", "Deploy is tonight.", "Noted.")
@@ -188,17 +182,12 @@ func TestAV2MessageDismissalOfAThreadBackInTheInboxAfterItsWriteTookItsRootsWrit
 		t.Fatalf("read alice's version of thread %s: %v", thread, err)
 	}
 
-	owner := beginGateHold(t, database, "the thread's owner")
-	if err := store.LockOwner(ctx, owner.tx, store.IssueOwner(left)); err != nil {
-		t.Fatalf("hold %s's owner lock: %v", left, err)
-	}
+	selected := trace.holdStart(t, inboxReadLockThreads+" nowait")
 	answered := serveMarksWrite(t, handler, "alice", []map[string]any{
 		{"kind": "thread", "id": thread, "dismissed": true, "version": version},
 		{"kind": "message", "id": root.ID, "dismissed": true, "newest_reply": reply.ID, "unread_replies": []string{}},
 	})
-	if early := awaitMarksWrite(t, owner.tx, "alice", answered); early != nil {
-		t.Fatalf("alice's write answered %d %s before it queued behind %s's owner lock", early.Code, early.Body.String(), left)
-	}
+	testwait.Receive(t, "the mark to finish taking its roots before dismissing threads", selected.reached())
 	if replied := replyTo(t, handler, root.ID, "One more thing."); replied.Code != http.StatusCreated {
 		t.Fatalf("s1's reply under %s answered %d %s, want 201", root.ID, replied.Code, replied.Body.String())
 	}
@@ -206,8 +195,8 @@ func TestAV2MessageDismissalOfAThreadBackInTheInboxAfterItsWriteTookItsRootsWrit
 	if _, err := held.tx.Exec(ctx, `select 1 from messages where id = $1 for key share`, root.ID); err != nil {
 		t.Fatalf("hold the root %s: %v", root.ID, err)
 	}
-	owner.release()
-	response := awaitMarksWrite(t, held.tx, "alice", answered)
+	selected.release()
+	response := awaitMarksWrite(t, database, held.tx, "alice", answered)
 	if response == nil {
 		_, err := held.tx.Exec(ctx, `
 			select 1 from user_threads where login = 'alice' and thread_id = $1 for no key update
@@ -238,29 +227,11 @@ func TestAV1SnoozeAndAV2AskMarkOfOnePersonAtOnceBothLand(t *testing.T) {
 		t.Fatalf("hold LEFT's owner lock: %v", err)
 	}
 	marked := serveMarksWrite(t, handler, "alice", []map[string]any{{"kind": "ask", "id": ask, "snoozed_until": until()}})
-	if early := awaitMarksWrite(t, hold.tx, "alice", marked); early != nil {
+	if early := awaitMarksWrite(t, database, hold.tx, "alice", marked); early != nil {
 		t.Fatalf("alice's mark answered %d %s before it queued behind LEFT's owner lock", early.Code, early.Body.String())
 	}
 	snoozed := serveRequest(t, handler, http.MethodPut, "/api/v1/me/asks/"+ask+"/snooze", map[string]any{"snoozed_until": until()}, "alice")
-	type seen struct {
-		early   *httptest.ResponseRecorder
-		waiting int
-	}
-	queued := testwait.Until(t, "alice's snooze to queue behind LEFT's owner lock after her mark, or to answer (the backends queued there last read)", func() (seen, bool) {
-		select {
-		case early := <-snoozed:
-			return seen{early: early}, true
-		default:
-		}
-		waiting, err := storetest.LockWaiters(ctx, hold.tx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return seen{waiting: waiting}, waiting >= 2
-	})
-	if queued.early != nil {
-		t.Fatalf("alice's snooze answered %d %s before it queued behind LEFT's owner lock", queued.early.Code, queued.early.Body.String())
-	}
+	awaitMarkTurnPlaces(t, database, hold.tx, 1, 1, marked, snoozed)
 	hold.release()
 	for _, write := range []struct {
 		name     string
@@ -289,33 +260,54 @@ func serveRequest(t *testing.T, handler http.Handler, method, target string, bod
 	return answered
 }
 
-func awaitMarksWrite(t *testing.T, holder pgx.Tx, login string, answered <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+func awaitMarkTurnPlaces(
+	t *testing.T, database *store.Store, holder pgx.Tx, atLock, inMemory int, answers ...<-chan *httptest.ResponseRecorder,
+) {
 	t.Helper()
-	ctx := context.Background()
-	return testwait.UntilPolling(t, 5*time.Millisecond, login+"'s write of marks to queue behind the held lock, or to answer", func() (*httptest.ResponseRecorder, bool) {
-		select {
-		case early := <-answered:
-			return early, true
-		default:
+	type places struct{ AtLock, InMemory int }
+	testwait.Until(t, "the writers to wait in their exact turn places", func() (places, bool) {
+		for _, answered := range answers {
+			select {
+			case early := <-answered:
+				t.Fatalf("the writer answered %d %s before its holder released", early.Code, early.Body.String())
+			default:
+			}
 		}
-		var pid uint32
-		err := holder.QueryRow(ctx, `
-			select pid from pg_locks
-			where granted and locktype = 'advisory' and objsubid = 2
-			  and database = (select oid from pg_database where datname = current_database())
-			  and classid = ($1::bigint & 4294967295)::oid
-			  and objid = (hashtext($2)::bigint & 4294967295)::oid
-		`, int64(personMarksLockNamespace), login).Scan(&pid)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, false
+		var waiting int
+		var err error
+		if holder != nil {
+			waiting, err = storetest.LockWaiters(testwait.ReadingContext(t), holder)
+		} else {
+			err = database.Pool.QueryRow(testwait.ReadingContext(t), `
+				select count(*) from pg_stat_activity
+				where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'
+			`).Scan(&waiting)
 		}
 		if err != nil {
-			t.Fatalf("read the backend holding %s's marks lock: %v", login, err)
+			t.Fatalf("read the writers waiting in Postgres: %v", err)
 		}
-		queued, err := storetest.QueuedBehind(ctx, holder, pid)
+		got := places{waiting, database.Pool.WritersInMemoryForTest()}
+		return got, got == (places{atLock, inMemory})
+	})
+}
+
+func awaitMarksWrite(t *testing.T, database *store.Store, holder pgx.Tx, login string, answered <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+	t.Helper()
+	type seen struct {
+		Answer           *httptest.ResponseRecorder
+		AtLock, InMemory int
+	}
+	return testwait.Until(t, login+"'s write of marks to wait for its turn or answer", func() (seen, bool) {
+		select {
+		case early := <-answered:
+			return seen{Answer: early}, true
+		default:
+		}
+		waiting, err := storetest.LockWaiters(testwait.ReadingContext(t), holder)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return nil, queued
-	})
+		got := seen{AtLock: waiting, InMemory: database.Pool.WritersInMemoryForTest()}
+		return got, got.AtLock == 1 || got.InMemory == 1
+	}).Answer
 }
