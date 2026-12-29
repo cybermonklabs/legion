@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -420,6 +421,61 @@ func TestAPromotedCompleteReadReadsTheFiles(t *testing.T) {
 	defer g.mu.Unlock()
 	if g.fileReads[9] != 1 {
 		t.Errorf("the pass whose read the base move made complete read #9's files %d times, want once", g.fileReads[9])
+	}
+}
+
+// A repair pass whose queue read finds the base moved, before the push event that moved it, drops
+// the file lists of the base's pull requests only where GitHub answers that the new base does not
+// contain the old one. An ordinary merge leaves every list good, and dropping them all left the
+// code owners of a busy repository unread for an hour. A comparison GitHub fails decides nothing:
+// the pass fails, the stored base stays, and the next pass asks again.
+//
+// Fails where every move the window has no event of counts as a force push: the merge drops both
+// lists.
+func TestARepairDropsFileListsOnlyWhereTheBaseWasRewritten(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, comparison string
+		lost             bool
+		reads            []int
+		records          int
+		base             string
+		fails            bool
+	}{
+		{name: "an ordinary merge", comparison: "behind", reads: []int{1, 1}, base: "base-2"},
+		{name: "a force push", comparison: "diverged", reads: []int{2, 2}, records: 1, base: "base-2"},
+		{name: "a base reset to an older commit", comparison: "ahead", reads: []int{2, 2}, records: 1, base: "base-2"},
+		{name: "a base with an unrelated history", comparison: "unrelated", reads: []int{2, 2}, records: 1, base: "base-2"},
+		{name: "an old base GitHub no longer holds", comparison: "gone", lost: true, reads: []int{2, 2}, records: 1, base: "base-2"},
+		{name: "a new base GitHub does not compare yet", comparison: "gone", reads: []int{1, 1}, base: "base", fails: true},
+		{name: "a comparison GitHub fails", comparison: "refused", reads: []int{1, 1}, base: "base", fails: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, g := codeOwnersRepairRig(t)
+			ctx := t.Context()
+			g.mu.Lock()
+			g.base, g.comparison, g.lostCommits = "base-2", row.comparison, row.lost
+			g.mu.Unlock()
+			if err := callPastPageRetries(t, r, func() error { return r.Repair(ctx) }); (err != nil) != row.fails {
+				t.Fatalf("the pass that finds the base moved: %v, want a failure %t", err, row.fails)
+			}
+			var base string
+			var records int
+			if err := r.pool.QueryRow(ctx, `select base_sha, (select count(*) from merge_window_base_force_pushes where repo = 'acme/widgets')
+				from merge_window_repositories where repo = 'acme/widgets'`).Scan(&base, &records); err != nil {
+				t.Fatal(err)
+			}
+			if got := fileReadsOf(g, 7, 8); !slices.Equal(got, row.reads) || records != row.records || base != row.base {
+				t.Errorf("the files of #7 and #8 were read %v times, %d force pushes are recorded and the stored base is %q; want %v, %d and %q",
+					got, records, base, row.reads, row.records, row.base)
+			}
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			if len(g.comparisons) == 0 || g.comparisons[0] != "base-2...base" {
+				t.Errorf("GitHub was asked to compare %q, want base-2...base", g.comparisons)
+			}
+		})
 	}
 }
 
