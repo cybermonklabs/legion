@@ -47,13 +47,6 @@ var issueStatusOutsidePlace = len(model.IssueStatuses) + 1
 
 var issueStatusCase = issueStatusOrderSQL("i.status", false)
 
-// viewerHidesIssues is viewerHidesRows for the rows of issues alone. Each belongs to a project, so a reader of every
-// project reads them all, private ones among them.
-func viewerHidesIssues(ctx context.Context) bool {
-	viewer := viewerFrom(ctx)
-	return !access.SeesEveryRow(viewer) && !viewer.EveryProject
-}
-
 type listingText struct {
 	keys, page, count, needsRoster string
 }
