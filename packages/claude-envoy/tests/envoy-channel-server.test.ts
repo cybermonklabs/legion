@@ -340,7 +340,7 @@ async function paneSendHarness(
     readonly host?: "Claude Code" | "Codex"
     readonly acceptGate?: { readonly messageId: string; readonly waiting: Promise<void> }
     readonly acceptedBody?: string
-    readonly replyGate?: Promise<void>
+    readonly replyGate?: Promise<void> | ((messageId: string) => Promise<void> | undefined)
     readonly runGate?: Promise<void>
     readonly deregisterGate?: (sessionId: string) => Promise<void> | undefined
     readonly pictureGate?: Promise<void>
@@ -402,7 +402,8 @@ async function paneSendHarness(
         const repliedTo = /^\/api\/v1\/messages\/([^/]+)\/reply$/.exec(path)?.[1]
         if (request.method === "POST" && repliedTo !== undefined) {
           replies.push({ messageId: repliedTo, query: search, request: read })
-          await options.replyGate
+          const { replyGate } = options
+          await (typeof replyGate === "function" ? replyGate(repliedTo) : replyGate)
           return Response.json({})
         }
         const commentReplied = /^\/api\/v1\/comments\/[^/]+\/(?:direct-replies|reply)$/.test(path)
@@ -883,9 +884,7 @@ async function stopAgainstHeldTake(
     order.push("stopped")
   })
   await Promise.race([asked, stopped])
-  const turn = Promise.withResolvers<void>()
-  setImmediate(turn.resolve)
-  await turn.promise
+  await turn()
   release()
   await stopped
   await harness.takeLanded
@@ -967,7 +966,6 @@ async function askedForAnswers(
   if (stop.failed !== undefined) throw stop.failed.error
 }
 
-/** Stops the session, answers once the stop waits for the answers, and reads what the stop left. */
 async function stoppedOnceAnswered<T>(
   harness: { readonly answerWaits: readonly number[]; readonly channel: ChannelSession },
   reply: PromiseWithResolvers<void>,
@@ -978,10 +976,16 @@ async function stoppedOnceAnswered<T>(
   } = {},
 ): Promise<T> {
   return await withHeldClock(async () => {
-    const atStop = harness.channel.shutdown().then(read)
+    let ended = false
+    const stopped = harness.channel.shutdown().then(() => {
+      ended = true
+    })
+    const atStop = stopped.then(read)
     await steps.toTheWait?.()
     await askedForAnswers(harness, atStop)
     await steps.beforeTheAnswer?.()
+    for (let reads = 0; reads < 5; reads += 1) await read()
+    expect(ended, "the stop ended before the answer was posted").toBe(false)
     reply.resolve()
     return await settledInRealTime("the stop to end once the answer is noted", atStop)
   })
@@ -1179,61 +1183,73 @@ test("a stop waits for the post that says that the mod link's close ended a runn
   }
 })
 
-test("a stop ends 3 s after it began though Dispatch answers no session's post, and each late answer still leaves its note", async () => {
-  const deregister = Promise.withResolvers<void>()
-  const reply = Promise.withResolvers<void>()
-  const harness = await paneSendHarness({
-    host: "Codex",
-    acceptedBody: "/compact",
-    deregisterGate: (sessionId) => (sessionId === "ses_new" ? deregister.promise : undefined),
-    replyGate: reply.promise,
-  })
-  const { answerWaits, channel, move, nats, registrations, replies, stateDirectory } = harness
-  const sends = { ses_claude: FIRST_SEND, ses_new: SECOND_SEND }
-  try {
-    relayed(nats, 1, listenerSend("first", { messageId: FIRST_SEND, recipient: "ses_claude" }))
-    await waitFor(async () => replies.length === 1, "the first session's answer to reach Dispatch")
-    await move("ses_new")
-    relayed(
-      nats,
-      2,
-      listenerSend("second", { messageId: SECOND_SEND, recipient: "ses_new" }),
-      "ses_new",
-    )
-    await waitFor(async () => replies.length === 2, "the second session's answer to reach Dispatch")
-    let ended = false
-    await withHeldClock(async () => {
-      const stopped = channel.shutdown().then(() => {
-        ended = true
-      })
-      await turnsUntil("the stop to deregister the session", () =>
-        registrations.includes("unregister ses_new"),
-      )
-      jest.advanceTimersByTime(1_000)
-      deregister.resolve()
-      await turnsUntil(
-        "the stop to wait for both sessions' answers",
-        () => answerWaits.length === 2,
-      )
-      jest.advanceTimersByTime(1_999)
-      await turn()
-      expect(ended, "the stop ended before its limit").toBe(false)
-      jest.advanceTimersByTime(1)
-      await settledInRealTime("the stop to end at its limit", stopped)
-    })
-    reply.resolve()
-    for (const [recipient, send] of Object.entries(sends)) {
-      await waitFor(
-        async () => (await recordedTakes(stateDirectory, recipient)).has(send),
-        `the note of ${recipient}'s late answer`,
-      )
+for (const late of ["ses_claude", "ses_new"] as const) {
+  test(`a stop ends 3 s after it began though Dispatch does not answer the post of ${late}, one of its two sessions, and that late answer still leaves its note`, async () => {
+    const deregister = Promise.withResolvers<void>()
+    const posts = {
+      ses_claude: { send: FIRST_SEND, answered: Promise.withResolvers<void>() },
+      ses_new: { send: SECOND_SEND, answered: Promise.withResolvers<void>() },
     }
-  } finally {
-    deregister.resolve()
-    reply.resolve()
-    await harness.stop()
-  }
-})
+    const inTime = late === "ses_claude" ? "ses_new" : "ses_claude"
+    const harness = await paneSendHarness({
+      host: "Codex",
+      acceptedBody: "/compact",
+      deregisterGate: (sessionId) => (sessionId === "ses_new" ? deregister.promise : undefined),
+      replyGate: (messageId) =>
+        Object.values(posts).find(({ send }) => send === messageId)?.answered.promise,
+    })
+    const { answerWaits, channel, move, nats, registrations, replies, stateDirectory } = harness
+    const noted = async (sessionId: keyof typeof posts) =>
+      (await recordedTakes(stateDirectory, sessionId)).has(posts[sessionId].send)
+    try {
+      relayed(nats, 1, listenerSend("first", { messageId: FIRST_SEND, recipient: "ses_claude" }))
+      await waitFor(
+        async () => replies.length === 1,
+        "the first session's answer to reach Dispatch",
+      )
+      await move("ses_new")
+      relayed(
+        nats,
+        2,
+        listenerSend("second", { messageId: SECOND_SEND, recipient: "ses_new" }),
+        "ses_new",
+      )
+      await waitFor(
+        async () => replies.length === 2,
+        "the second session's answer to reach Dispatch",
+      )
+      let ended = false
+      await withHeldClock(async () => {
+        const stopped = channel.shutdown().then(() => {
+          ended = true
+        })
+        await turnsUntil("the stop to deregister the session", () =>
+          registrations.includes("unregister ses_new"),
+        )
+        jest.advanceTimersByTime(1_000)
+        deregister.resolve()
+        await turnsUntil(
+          "the stop to wait for both sessions' answers",
+          () => answerWaits.length === 2,
+        )
+        posts[inTime].answered.resolve()
+        while (!(await noted(inTime))) await turn()
+        expect(ended, "the stop ended at the first of two answers").toBe(false)
+        jest.advanceTimersByTime(1_999)
+        await turn()
+        expect(ended, "the stop ended before its limit").toBe(false)
+        jest.advanceTimersByTime(1)
+        await settledInRealTime("the stop to end at its limit", stopped)
+      })
+      posts[late].answered.resolve()
+      await waitFor(() => noted(late), `the note of ${late}'s late answer`)
+    } finally {
+      deregister.resolve()
+      for (const { answered } of Object.values(posts)) answered.resolve()
+      await harness.stop()
+    }
+  })
+}
 
 function movedSendReply(
   messageId: string,

@@ -93,6 +93,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   It waits at most 3 s from its start, because a post can take 60 s: the worker shim kills its program 5 s after SIGTERM, and in a Claude Code pane the bridge kills Claude Code 3 s after SIGTERM.
   The wait comes after the deregistration, so a process that is killed in it loses only that answer or its record.
   It does not wait for a command or a side question that still runs.
+  A side question that is still queued at the stop is refused, and the stop waits at most 250 ms for the post of that refusal.
   In Claude Code the stop first closes the mod link, which ends a run that the mod has not answered yet with an error, so there it waits, within the same 3 s, for the post that says so.
   An answer that comes after the stop is still posted and recorded while the process lives, as when one thread of a shared Codex server ends: without its record, the thread that opens again would not know the message.
 

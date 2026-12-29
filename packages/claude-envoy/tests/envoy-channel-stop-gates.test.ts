@@ -682,14 +682,12 @@ test("control: a live view read that fails with no stop begun says so on stderr"
   expect(run.stderr()).toContain(`envoy-channel: ${LIVE_VIEW_READ_FAILED}model — `)
 }, 600_000)
 
-/** How long Dispatch keeps the answer back: a stop that does not wait for it ends well within this. */
-const LATE_ANSWER_MS = 500
-
 test("a stop closes the mod link before it ends the session, so the error of a command that still runs is posted and its message recorded", async () => {
   useRowGuard(ROW_TIMEOUT_MS)
   const sessionId = "ses_command_at_stop"
   const messageId = "44444444-4444-4444-8444-444444444444"
   const replies: string[] = []
+  const errorPosted = Promise.withResolvers<void>()
   const dispatch = Bun.serve({
     port: 0,
     hostname: loopbackHost(),
@@ -705,7 +703,7 @@ test("a stop closes the mod link before it ends the session, so the error of a c
           return new Response(`unexpected request: ${request.method} ${path}`, { status: 404 })
         }
         replies.push(JSON.stringify(read.body))
-        await Bun.sleep(LATE_ANSWER_MS)
+        errorPosted.resolve()
         return Response.json({})
       },
       { judged: (response) => response.ok },
@@ -722,6 +720,9 @@ test("a stop closes the mod link before it ends the session, so the error of a c
       DISPATCH_URL: dispatch.url.origin,
       DISPATCH_TOKEN: fixtureSecret("dsp"),
     }),
+    onRequest: async (method) => {
+      if (method === "DELETE") await errorPosted.promise
+    },
     releases,
   })
   const socketPath = sessionModSocket(sessionId, { XDG_RUNTIME_DIR: run.stateDirectory })
@@ -758,6 +759,7 @@ test("a stop closes the mod link before it ends the session, so the error of a c
   await run.server.exited
   await run.stderrEnded
 
+  expect(run.stderr()).not.toContain("session deregistration failed")
   expect(replies).toEqual([expect.stringContaining("mod link closed")])
   expect(await recordedTakes(run.stateDirectory, sessionId)).toEqual(new Set([messageId]))
 }, 600_000)
