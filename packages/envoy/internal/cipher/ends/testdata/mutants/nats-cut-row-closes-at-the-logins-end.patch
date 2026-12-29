@@ -3,7 +3,7 @@
 # must fail: TestARowStaysOpenUntilALookFinishesItHoweverLongThatTakes
 # package: ./cmd/cipherd/
 # must fail: TestLoginExpiryCannotFinishACutWithASilentServer
-# must fail: TestAServerThatStandsStillPastTheEndOfALoginKeepsTheEndOpen
+# must fail: TestFrozenMoveDoesNotWaitForItsCut
 --- a/packages/envoy/internal/cipher/ends/ends.go
 +++ b/packages/envoy/internal/cipher/ends/ends.go
 @@ -73,6 +73,10 @@
