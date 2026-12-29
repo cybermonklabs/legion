@@ -19,9 +19,11 @@ import (
 // of every process, starts with it, except a connection that sends its own at startup (the display
 // tree fill's pool and dispatch-seed's): a statement that runs or waits past it is ended with
 // SQLSTATE 57014 and fails its caller, unless its transaction sets a bound of its own
-// (StatementTimeoutSetting) or its migration declares one (-- pgmigrate:statement-timeout). The
-// migration writes the value in its own text, which cannot read this constant, and
-// TestTheServersRoleStartsEverySessionAtAThirtySecondStatementTimeout holds the two equal.
+// (StatementTimeoutSetting), its migration declares one (-- pgmigrate:statement-timeout), its
+// session clears it, as a concurrent index build's does, or it is a lock-only wait that a lock-wait
+// helper sends (ExecLockWait). The migration writes the value in its own text, which cannot read
+// this constant, and TestTheServersRoleStartsEverySessionAtAThirtySecondStatementTimeout holds the
+// two equal.
 // storetest gives each database it makes the same default, since a copy of a database keeps none
 // of its role settings, so each test that takes its store there runs under production's bound.
 const RoleStatementTimeout = 30 * time.Second
@@ -80,11 +82,11 @@ func recordDefaultStatementTimeout(ctx context.Context, conn *pgconn.PgConn) err
 
 // LiftDefaultStatementTimeout is the set_config, transaction-local, that a lock wait sends before
 // its lock (queueLiftDefaultStatementTimeout): where the statement_timeout in force is the
-// session's default - on every session of the server's role, the role's (RoleStatementTimeout) -
-// it lifts it, for a lock whose holder can rightly hold it longer than that default, where a cut
-// wait fails what waited; where the transaction set a bound of its own, it sets that bound again,
-// so the wait runs under it. It reads which in the same statement: the bound in force is the
-// session's default where it equals the default the connection recorded as it opened
+// session's default - the role's (RoleStatementTimeout), or the one that the connection sent at
+// startup - it lifts it, for a lock whose holder can rightly hold it longer than that default,
+// where a cut wait fails what waited; where the transaction set a bound of its own, it sets that
+// bound again, so the wait runs under it. It reads which in the same statement: the bound in force
+// is the session's default where it equals the default the connection recorded as it opened
 // (defaultStatementTimeout), both as current_setting shows them, so a transaction that set its
 // bound to the session's default reads as one that set none. Where the connection holds no
 // recorded default - a `discard all` or `reset all` cleared it, and it reads empty, or nothing
