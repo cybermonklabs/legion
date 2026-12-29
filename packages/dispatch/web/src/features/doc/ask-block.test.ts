@@ -198,6 +198,17 @@ const checkSchema = new Schema({
       content: "paragraph+",
       group: "block",
     },
+    plan_task: {
+      attrs: {
+        blockId: { default: null },
+        role: { default: null },
+        steps: { default: null },
+        needs: { default: null },
+        attests: { default: null },
+      },
+      content: "paragraph+",
+      group: "block",
+    },
   },
 });
 
@@ -257,6 +268,47 @@ test("a block[] attribute pointing at no block is not drawn at all", () => {
   expect(drawn.querySelector('dd[data-proof-block-attribute="run"]')?.textContent).toBe(
     "bun test web/src"
   );
+});
+
+test("a role task draws whole issues and documentless default tasks with its other need", () => {
+  const type: BlockTypeSchema = {
+    name: "plan_task",
+    render: "host",
+    content: "paragraph+",
+    attributes: {
+      role: { kind: "string" },
+      steps: { kind: "string" },
+      needs: { kind: "block[]", targets: ["plan_task"], issue_tree_creatable_since: 26 },
+      attests: { kind: "block[]", targets: ["plan_task"] },
+    },
+  };
+  const whole = "dispatch://OTHER-2";
+  const defaultTask = "dispatch://OTHER-3/tasks/default/change";
+  const block = "dispatch://CORE-1/spec#b-build";
+  const draw = (identity: { role: string } | { steps: string }) => {
+    const node = checkSchema.node(
+      "plan_task",
+      { ...identity, blockId: "run", needs: [block, whole, defaultTask], attests: [whole] },
+      [checkSchema.node("paragraph", undefined, [checkSchema.text("Do it.")])]
+    );
+    return DOMSerializer.renderSpec(document, renderTypedBlock(node, type)).dom as HTMLElement;
+  };
+  const drawn = draw({ role: "implementer" });
+  const needs = drawn.querySelector('dd[data-proof-block-attribute="needs"]');
+  expect(
+    Array.from(needs?.querySelectorAll("a") ?? [], (link) => [
+      link.getAttribute("href"),
+      link.getAttribute("data-dispatch-href"),
+    ])
+  ).toEqual([
+    ["/issues/CORE-1/spec#b-build", block],
+    ["/issues/OTHER-2", whole],
+  ]);
+  expect(needs?.querySelector("span")?.textContent).toBe(defaultTask);
+  expect(drawn.querySelector('[data-proof-block-attribute="attests"]')).toBeNull();
+  expect(
+    draw({ steps: "implementer" }).querySelector('[data-proof-block-attribute="needs"]')
+  ).toBeNull();
 });
 
 const decisionSchema = new Schema({

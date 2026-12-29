@@ -5,16 +5,6 @@ import (
 	"testing"
 )
 
-func inputReadsOf(effects []Effect) []ReadInputs {
-	var reads []ReadInputs
-	for _, e := range effects {
-		if e.Kind == EffectReadInputs {
-			reads = append(reads, e.Inputs)
-		}
-	}
-	return reads
-}
-
 func atTheGateWhereAReviewerStood(standing LineStep, own ...Run) State {
 	m := Task{ID: "m", At: 2, State: TaskRunning, Wait: WaitAttestation, PassedHead: "m1", JoinedHead: "m1", JoinAttempt: 2,
 		PullState: PullRequestOpen, PullHead: "m1", Line: []LineStep{
@@ -32,7 +22,7 @@ func atTheGateWhereAReviewerStood(standing LineStep, own ...Run) State {
 		}, own...)}
 }
 
-func TestTheAncestryReadNamesTheRunOfTheStepNowAtThePlace(t *testing.T) {
+func TestTheGateEndsTheRunOfTheStepNowAtThePlace(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		name     string
@@ -41,32 +31,50 @@ func TestTheAncestryReadNamesTheRunOfTheStepNowAtThePlace(t *testing.T) {
 	}{
 		{"the owner's acceptance, whose run has entry 0", LineStep{Phase: Accepting, Role: Architect, Claim: owner, Owner: true},
 			Run{Task: "m", Place: 2, Role: Architect, Claim: owner, Ended: true}},
-		{"a tester's first entry", LineStep{Phase: Testing, Role: Tester, Claim: cTester},
+		{"a tester's first entry", LineStep{Phase: Testing, Role: Tester, Claim: cTester, Attests: true},
 			Run{Task: "m", Place: 2, Role: Tester, Claim: cTester, Entry: 1, Given: true, Ended: true}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			got, effects := Step(atTheGateWhereAReviewerStood(c.standing, c.run), NewSettle(300))
-			want := []ReadInputs{{Task: "m", Attempt: 2, Position: 2, Entry: c.run.Entry}}
-			if reads := inputReadsOf(effects); !reflect.DeepEqual(reads, want) {
-				t.Errorf("the settle reads %+v; want %+v, the run of the step at the place and not the reviewer's of entry 3 that stood there before", reads, want)
+			start := atTheGateWhereAReviewerStood(c.standing, c.run)
+			if c.standing.Attests {
+				start.Evidence = []Attestation{{Task: "m", Attester: "m", Position: 2, Entry: 1, Attempt: 2,
+					SourceHead: "m0", ReadHead: "m0", Verdict: VerdictPass}}
+				held, effects := Step(start, NewSettle(300))
+				if m := held.Tasks[0]; m.At != 2 || m.Wait != WaitAttestation || len(effects) != 0 {
+					t.Fatalf("the earlier head's attestation leaves task %+v with effects %+v, want it held at the gate", m, effects)
+				}
+				start = held
+				start.Evidence = []Attestation{{Task: "m", Attester: "m", Position: 2, Entry: 1, Attempt: 2,
+					SourceHead: "m1", ReadHead: "m1", Verdict: VerdictPass}}
 			}
-			if m := got.Tasks[0]; m.At != 2 || m.Wait != WaitAttestation {
-				t.Errorf("task m = %+v; want it at place 2, waiting for the read", m)
+			got, effects := Step(start, NewSettle(400))
+			if m := got.Tasks[0]; m.At != 3 || m.State != TaskRunning || m.Wait != "" {
+				t.Errorf("task m = %+v, want it running at its retro after the gate", m)
+			}
+			var ended []StepRecord
+			for _, e := range effects {
+				if e.Kind == EffectEndStep && e.Step.Task == "m" && e.Step.Place == 2 {
+					ended = append(ended, e.Step)
+				}
+			}
+			if len(ended) != 1 || ended[0].Role != c.run.Role || ended[0].Claim != c.run.Claim ||
+				ended[0].Entry != c.run.Entry || ended[0].Result != ResultPassed {
+				t.Errorf("ends at place 2 = %+v, want one passed end for %s entry %d", ended, c.run.Role, c.run.Entry)
 			}
 		})
 	}
 }
 
-func TestATaskWhoseStandingStepHasNoRunReturnsWhateverRanAtItsPlaceBefore(t *testing.T) {
+func TestATaskWithOnlyAnotherRolesRunStaysAtItsAttestationGate(t *testing.T) {
 	t.Parallel()
-	start := atTheGateWhereAReviewerStood(LineStep{Phase: Testing, Role: Tester, Claim: cTester})
-	got, effects := Step(start, NewSettle(300))
-	if reads := inputReadsOf(effects); len(reads) != 0 {
-		t.Errorf("the settle reads %+v; want no read, since the tester that stands at place 2 has no run to name", reads)
+	start := atTheGateWhereAReviewerStood(LineStep{Phase: Testing, Role: Tester, Claim: cTester, Attests: true})
+	if run, ok := standingRun(start.Runs, start.Tasks[0], 2); ok {
+		t.Fatalf("the tester has a standing run %+v, want none with only the departed reviewer's run at place 2", run)
 	}
-	if m := got.Tasks[0]; m.At != 1 || m.State != TaskRunning || m.Wait != "" || m.Pass != 1 {
-		t.Errorf("task m = %+v; want it back at its implementation, as a task with no run at its place", m)
+	got, effects := Step(start, NewSettle(300))
+	if m := got.Tasks[0]; m.At != 2 || m.State != TaskRunning || m.Wait != WaitAttestation || len(effects) != 0 {
+		t.Errorf("task m = %+v with effects %+v, want it held at place 2 with no tester's attestation", m, effects)
 	}
 }
 
@@ -75,7 +83,7 @@ func TestAnAttesterThatNeverRanStartsWhateverRanAtItsPlaceBefore(t *testing.T) {
 	start := State{Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Attests: true,
 		Tasks: []Task{
 			{ID: "a", Line: implementing(cImplA), At: 1, State: TaskDone, PassedHead: "a1", JoinedHead: "a1",
-				JoinedInputs: []Input{{Key: "head:a", Head: "a1"}}, ReadComparedKnown: true},
+				JoinedInputs: []Input{{Key: "head:a", Head: "a1"}}},
 			{ID: "c", Line: []LineStep{{Phase: Testing, Role: Tester, Claim: cTester, Attests: true}}, At: 1, State: TaskRunning,
 				Wait: WaitAttestation, Needs: []string{"a"}},
 		},
