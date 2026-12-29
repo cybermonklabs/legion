@@ -782,6 +782,12 @@ func (s *server) storeArtifact(
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		if target.IssueKey == nil && target.ownsEvents() {
+			if err := store.LockOwner(r.Context(), tx, store.ArtifactOwner(artifact.ID)); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		}
 	case converted:
 		if err := queueExec(ledger, `update artifacts set kind = 'doc', role = $2 where id = $1 and kind <> 'doc'`, artifact.ID, *destination.role); err != nil {
 			s.writeHandlerError(w, r, err)

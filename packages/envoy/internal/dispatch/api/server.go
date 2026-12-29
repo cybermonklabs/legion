@@ -798,6 +798,7 @@ func (s *server) background() Background {
 		RunCheckStates:            s.runCheckStates,
 		PostSystemMessage:         s.postSystemMessage,
 		QueueUndelivered:          s.queueUndelivered,
+		LockUndeliveredOwner:      s.lockUndeliveredOwner,
 		RelayIntent:               s.relayIntent,
 		TimeAuth:                  s.timeAuth,
 		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
@@ -862,7 +863,8 @@ type Background struct {
 	// Error line, where the event's row or its document is gone or the event is of neither an issue
 	// nor a document. The relay calls it for the posts it ends, and Dispatch's outbox for the ends it
 	// writes (outbox.Deps.QueueUndelivered).
-	QueueUndelivered func(ctx context.Context, tx pgx.Tx, end rolesend.End) (model.CommitComment, error)
+	QueueUndelivered     func(ctx context.Context, tx pgx.Tx, end rolesend.End) (model.CommitComment, error)
+	LockUndeliveredOwner func(ctx context.Context, tx pgx.Tx, eventID int64) error
 	// RelayIntent relays one delivery intent (model.DeliveryIntent) that a write of this API
 	// committed: it sends the intent's post to its addressee through the Envoy listener, and
 	// settles the intent and its attempt on the answer in a transaction whose last statement before

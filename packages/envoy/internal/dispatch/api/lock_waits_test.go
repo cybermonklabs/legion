@@ -86,7 +86,11 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	agentThreads := func(ctx context.Context, tx pgx.Tx) error {
 		return lockInboxAgentThreads(ctx, tx, login, []string{message})
 	}
-	threads := func(ctx context.Context, tx pgx.Tx) error { return lockInboxThreads(ctx, tx, login, []string{message}) }
+	threads := func(ctx context.Context, tx pgx.Tx) error {
+		read := newInboxReadThreads()
+		read.threads, read.projects[message] = []string{message}, "WAIT"
+		return lockInboxThreads(ctx, tx, login, read)
+	}
 	agentRoot := func(ctx context.Context, tx pgx.Tx) error {
 		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 			queueOwnAgentReplyRootLock(b, message)

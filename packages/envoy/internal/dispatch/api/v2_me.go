@@ -637,7 +637,7 @@ func markItemWrite(item markItemV2) (markWrite, error) {
 
 type markStep func(ctx context.Context, tx pgx.Tx, held markHeld) (int, []model.Event, error)
 
-type markHeld map[string]struct{}
+type markHeld map[string]string
 
 func markEvents(event *model.Event) (int, []model.Event) {
 	if event == nil {
@@ -652,7 +652,10 @@ type markDismissals struct {
 	issues, asks     []string
 }
 
-var namedRowsScope = inboxReadScope{reply: true, agent: true, priorityNone: true, projectNone: true, urgencyNone: true}
+type markPass struct {
+	plan inboxDismissPlan
+	read inboxReadThreads
+}
 
 type markStale struct {
 	mark markV2
@@ -746,38 +749,21 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	if len(dismissals.read) > 0 {
 		owners = store.LockOwners
 	}
-	held, roots, err := lockMarkThreads(ctx, tx, actor, login, threads, dismissals.dismiss.roots, owners)
+	held, passes, err := lockMarkThreads(ctx, tx, actor, login, threads, dismissals, owners)
 	if err != nil {
 		return 0, nil, err
 	}
-	for _, rows := range []*inboxDismissRows{&dismissals.dismiss, &dismissals.restore} {
-		rows.threads = slices.DeleteFunc(rows.threads, func(thread string) bool {
-			_, taken := held[thread]
-			return !taken
-		})
-	}
-	dismissals.dismiss.roots = roots
 	updated := 0
 	dismissed := 0
 	var events []model.Event
-	for _, pass := range []struct {
-		rows    inboxDismissRows
-		restore bool
-	}{{dismissals.dismiss, false}, {dismissals.restore, true}} {
-		if !pass.rows.named() {
-			continue
-		}
-		changed, newlyDismissed, announced, err := s.dismissInboxThreadsIn(ctx, tx, actor,
-			inboxDismissPlanOf(inboxDismissRequest{Restore: pass.restore}), pass.rows, namedRowsScope)
+	for _, pass := range passes {
+		changed, newlyDismissed, announced, err := s.dismissInboxThreadsIn(ctx, tx, actor, pass.plan, pass.read)
 		if err != nil {
 			return 0, nil, err
 		}
 		dismissed += newlyDismissed
 		updated += changed
 		events = append(events, announced...)
-	}
-	if err := lockMarkProjects(ctx, tx, login, dismissals.issues, dismissals.asks, threads); err != nil {
-		return 0, nil, err
 	}
 	for _, step := range steps {
 		changed, announced, err := step(ctx, tx, held)
@@ -788,17 +774,12 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 		events = append(events, announced...)
 	}
 	appended := make([]model.Event, 0, len(events))
-	if len(events) > 0 {
-		if err := s.deps.Events.LockOwners(ctx, tx, events...); err != nil {
-			return 0, nil, fmt.Errorf("lock the changed marks' projects: %w", err)
+	for _, event := range events {
+		written, err := s.appendEvent(ctx, tx, event)
+		if err != nil {
+			return 0, nil, err
 		}
-		for _, event := range events {
-			written, err := s.appendEvent(ctx, tx, event)
-			if err != nil {
-				return 0, nil, err
-			}
-			appended = append(appended, written)
-		}
+		appended = append(appended, written)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, nil, err
@@ -810,39 +791,42 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 }
 
 func lockMarkThreads(
-	ctx context.Context, tx pgx.Tx, actor model.Actor, login string, threads, roots []string,
+	ctx context.Context, tx pgx.Tx, actor model.Actor, login string, threads []string, dismissals markDismissals,
 	owners func(context.Context, store.OwnerLocker, ...store.Owner) error,
-) (markHeld, []string, error) {
+) (markHeld, []markPass, error) {
 	read := newInboxReadThreads()
-	if len(threads) > 0 {
-		if err := readInboxReplyRows(ctx, tx, &read, inboxDismissNamedThreads, login, threads); err != nil {
-			return nil, nil, err
-		}
+	if err := readInboxNamedThreads(ctx, tx, &read, login, threads); err != nil {
+		return nil, nil, err
 	}
-	if len(roots) > 0 {
-		if err := readInboxAgentRows(ctx, tx, &read, inboxDismissAgentByID, append(unreadDirectRepliesArgs(actor.ID, nil), roots)); err != nil {
-			return nil, nil, err
-		}
+	dismiss := markPass{plan: inboxDismissPlanOf(inboxDismissRequest{}), read: read.only(dismissals.dismiss.threads)}
+	if err := readInboxNamedRoots(ctx, tx, actor, dismiss.plan, dismissals.dismiss, &dismiss.read); err != nil {
+		return nil, nil, err
+	}
+	restore := markPass{plan: inboxDismissPlanOf(inboxDismissRequest{Restore: true}), read: read.only(dismissals.restore.threads)}
+	if err := readInboxNamedRoots(ctx, tx, actor, restore.plan, dismissals.restore, &restore.read); err != nil {
+		return nil, nil, err
+	}
+	projects, err := readMarkProjects(ctx, tx, dismissals.issues, dismissals.asks)
+	if err != nil {
+		return nil, nil, err
 	}
 	if err := lockInboxReadOwners(ctx, tx, read, owners); err != nil {
 		return nil, nil, err
 	}
-	if len(read.agentRoots) > 0 {
-		if err := lockInboxAgentRoots(ctx, tx, read.agentRoots); err != nil {
+	if err := lockInboxProjects(ctx, tx, append(projects, read.threadProjects()...)); err != nil {
+		return nil, nil, err
+	}
+	if len(dismiss.read.agentRoots) > 0 {
+		if err := lockInboxAgentRoots(ctx, tx, dismiss.read.agentRoots); err != nil {
 			return nil, nil, err
 		}
 	}
-	var held markHeld
 	if len(read.threads) > 0 {
-		if err := lockInboxThreads(ctx, tx, login, read.threads); err != nil {
+		if err := lockInboxThreads(ctx, tx, login, read); err != nil {
 			return nil, nil, err
 		}
-		held = make(markHeld, len(read.threads))
-		for _, thread := range read.threads {
-			held[thread] = struct{}{}
-		}
 	}
-	return held, read.agentRoots, nil
+	return read.projects, []markPass{dismiss, restore}, nil
 }
 
 const markProjects = `
@@ -854,31 +838,22 @@ const markProjects = `
 		left join issues i on i.key = a.issue_key
 		left join artifacts ar on ar.id = a.artifact_id
 		where a.id = any($2::uuid[])
-		union
-		select project_key from user_threads where login = $3 and thread_id = any($4::uuid[])
 	) named
 	where project_key is not null`
 
-func lockMarkProjects(ctx context.Context, tx pgx.Tx, login string, issues, asks, threads []string) error {
-	if len(issues) == 0 && len(asks) == 0 && len(threads) == 0 {
-		return nil
+func readMarkProjects(ctx context.Context, tx pgx.Tx, issues, asks []string) ([]string, error) {
+	if len(issues) == 0 && len(asks) == 0 {
+		return nil, nil
 	}
-	rows, err := tx.Query(ctx, markProjects, issues, asks, login, threads)
+	rows, err := tx.Query(ctx, markProjects, issues, asks)
 	if err != nil {
-		return fmt.Errorf("read the marks' projects: %w", err)
+		return nil, fmt.Errorf("read the marks' projects: %w", err)
 	}
-	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	projects, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return fmt.Errorf("read the marks' projects: %w", err)
+		return nil, fmt.Errorf("read the marks' projects: %w", err)
 	}
-	projects := make([]store.Owner, 0, len(keys))
-	for _, key := range keys {
-		projects = append(projects, store.ProjectOwner(key))
-	}
-	if err := store.LockOwners(ctx, tx, projects...); err != nil {
-		return fmt.Errorf("lock the marks' projects: %w", err)
-	}
-	return nil
+	return projects, nil
 }
 
 func (s *server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor model.Actor, write markWrite, dismissals *markDismissals) (markStep, bool) {
@@ -970,10 +945,11 @@ func (s *server) planThreadMark(w http.ResponseWriter, r *http.Request, actor mo
 	}
 	dismissals.read = append(dismissals.read, id)
 	return func(ctx context.Context, tx pgx.Tx, held markHeld) (int, []model.Event, error) {
-		if _, taken := held[id]; !taken {
+		project, taken := held[id]
+		if !taken {
 			return 0, nil, nil
 		}
-		event, err := s.moveThreadReadIn(ctx, tx, actor, id, *input.ReadThrough)
+		event, err := writeThreadReadIn(ctx, tx, actor, id, project, *input.ReadThrough)
 		changed, events := markEvents(event)
 		return changed, events, err
 	}, true

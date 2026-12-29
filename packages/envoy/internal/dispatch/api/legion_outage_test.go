@@ -12,6 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Only the project's own proven daemon writes its outage, with the project's outage grant on: the
@@ -209,6 +212,101 @@ func TestLegionOutageOpensCommentsAndClosesOnce(t *testing.T) {
 	}
 	if got := countRows(t, r.database, "select count(*) from issues where project_key=$1", brokerTestProject); got != 1 {
 		t.Fatalf("issues = %d, want one outage issue", got)
+	}
+}
+
+func TestAStaleDismissalAndAJoinOfItsOpenOutageBothLand(t *testing.T) {
+	t.Parallel()
+	r := newOutageRig(t)
+	r.served.inboxStatementBound = pastTheRun
+	first := r.send(t, "o-1", outageJoin(1, 11, "A/x", "launch refused: no pod"))
+	if first.Code != http.StatusOK {
+		t.Fatalf("first join: %d %s", first.Code, first.Body.String())
+	}
+	outage := decodeBody[legionOutageRecord](t, first).Issue
+	earlier := seedProject(t, r.brokerTokenRig, "AAA", "Locked before the outage's project")
+	paths := []string{"/api/v1/issues/" + earlier.issue + "/comments", "/api/v1/issues/" + outage + "/comments"}
+	threads := make([]string, len(paths))
+	for i, path := range paths {
+		threads[i] = seedUnreadThread(t, r.handler, path, "Does the pod start?")
+	}
+	stale := dismissBody(t, r.database, brokerTestPerson, dismissRowIDs(threads))
+	for i, path := range paths {
+		sessionComment(t, r.handler, path, map[string]any{"body": "It does now.", "reply_to": threads[i]})
+	}
+	awaitSettledDocuments(t, r.database)
+
+	held := beginGateHold(t, r.database, "the owner lock of AAA")
+	if err := store.LockOwner(t.Context(), held.tx, store.ProjectOwner(earlier.key)); err != nil {
+		t.Fatalf("hold the owner lock of AAA: %v", err)
+	}
+	dismissal := startRequest(func() *httptest.ResponseRecorder {
+		return postInboxDismiss(t, r.handler, brokerTestPerson, stale)
+	})
+	storetest.WaitForLockWaiters(t, held.tx, 1)
+	join := startRequest(func() *httptest.ResponseRecorder {
+		return r.send(t, "o-2", outageJoin(1, 12, "B/y", "no start error is recorded"))
+	})
+	storetest.WaitForLockWaiters(t, held.tx, 2)
+	held.release()
+	testwait.Receive(t, "the stale dismissal to answer once AAA was released", dismissal.done)
+	testwait.Receive(t, "the join to answer once AAA was released", join.done)
+
+	if dismissal.response.Code != http.StatusOK || join.response.Code != http.StatusOK {
+		t.Fatalf("the stale dismissal answered %d %q and the join %d %q, want 200 from both",
+			dismissal.response.Code, dismissal.response.Body.String(), join.response.Code, join.response.Body.String())
+	}
+	if dismissed := dismissedBy(t, dismissal.response); dismissed != 0 {
+		t.Errorf("the stale dismissal dismissed %d threads, want none", dismissed)
+	}
+	if got := countRows(t, r.database, "select count(*) from comments where issue_key=$1 and body like '%no start error is recorded%'", outage); got != 1 {
+		t.Errorf("the outage holds %d comments of the join, want 1", got)
+	}
+	if got := countRows(t, r.database, "select count(*) from core_outage_effects where project=$1 and item=1 and effect=12", brokerTestProject); got != 1 {
+		t.Errorf("the join recorded %d effects, want 1", got)
+	}
+}
+
+func TestAnEndAndAJoinOfOneOpenOutageBothLand(t *testing.T) {
+	t.Parallel()
+	r := newOutageRig(t)
+	first := r.send(t, "o-1", outageJoin(1, 11, "A/x", "launch refused: no pod"))
+	if first.Code != http.StatusOK {
+		t.Fatalf("first join: %d %s", first.Code, first.Body.String())
+	}
+	outage := decodeBody[legionOutageRecord](t, first).Issue
+	awaitSettledDocuments(t, r.database)
+
+	held := beginGateHold(t, r.database, "the owner lock of the outage's project")
+	if err := store.LockOwner(t.Context(), held.tx, store.ProjectOwner(brokerTestProject)); err != nil {
+		t.Fatalf("hold the owner lock of %s: %v", brokerTestProject, err)
+	}
+	end := startRequest(func() *httptest.ResponseRecorder {
+		return r.send(t, "o-end", map[string]any{"action": "end", "item": 1, "effect": 13})
+	})
+	storetest.WaitForLockWaiters(t, held.tx, 1)
+	join := startRequest(func() *httptest.ResponseRecorder {
+		return r.send(t, "o-2", outageJoin(1, 12, "B/y", "no start error is recorded"))
+	})
+	storetest.WaitForLockWaiters(t, held.tx, 2)
+	held.release()
+	testwait.Receive(t, "the end to answer once the project was released", end.done)
+	testwait.Receive(t, "the join to answer once the project was released", join.done)
+
+	if end.response.Code != http.StatusOK || join.response.Code != http.StatusOK {
+		t.Fatalf("the end answered %d %q and the join %d %q, want 200 from both",
+			end.response.Code, end.response.Body.String(), join.response.Code, join.response.Body.String())
+	}
+	if got := countRows(t, r.database, "select count(*) from core_outage_items where project=$1 and item=1 and ended", brokerTestProject); got != 1 {
+		t.Errorf("%d items are ended, want the outage's one", got)
+	}
+	if got := countRows(t, r.database, "select count(*) from events where issue_key=$1 and type='issue.closed'", outage); got != 1 {
+		t.Errorf("the outage's issue closed %d times, want once", got)
+	}
+	for effect, operation := range map[int]string{12: "join", 13: "end"} {
+		if got := countRows(t, r.database, "select count(*) from core_outage_effects where project=$1 and item=1 and effect=$2 and operation=$3", brokerTestProject, effect, operation); got != 1 {
+			t.Errorf("effect %d is recorded %d times as the %s, want once", effect, got, operation)
+		}
 	}
 }
 

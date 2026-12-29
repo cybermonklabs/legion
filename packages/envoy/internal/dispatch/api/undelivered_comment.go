@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
@@ -25,6 +26,20 @@ type undeliveredSend struct {
 	what    string
 	began   rolesend.SendBegan
 	stopped time.Time
+}
+
+func (s *server) lockUndeliveredOwner(ctx context.Context, tx pgx.Tx, eventID int64) error {
+	event, err := readUndeliveredEvent(ctx, tx, eventID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read the owner of the comment about event %d: %w", eventID, err)
+	}
+	if owner := store.OwnerOf(event.owner()); owner != nil {
+		return store.LockOwner(ctx, tx, *owner)
+	}
+	return nil
 }
 
 func (s *server) queueUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.End) (model.CommitComment, error) {

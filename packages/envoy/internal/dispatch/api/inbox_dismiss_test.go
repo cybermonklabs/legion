@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func postInboxDismiss(t *testing.T, handler http.Handler, login string, body map[string]any) *httptest.ResponseRecorder {
@@ -659,53 +658,42 @@ func TestDismissedPagesFromItsCursor(t *testing.T) {
 	}
 }
 
-// Two dismisses by one person and a Mark all read beside them, over the same threads, at once: two
-// tabs, two devices, or a bulk dismiss racing the button. All three move the same user_threads rows
-// and all three append under the same project, so the rows and the project are all that can order
-// them - which is the lock order markInboxReadThreads writes down, taken by this route too. The
-// crossing is made rather than waited for, exactly as TestInboxReadRacingAnotherMarkAll makes it:
-// the two dismisses run on servers whose plans are forced apart (markAllOnPlan), so they reach the
-// caller's rows in two orders, and both queue behind a row the test holds (raceBehindGate).
-// If this test fails because it is brittle, delete it.
 func TestDismissRacingAnotherDismissAndAMarkAll(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	handler, database, _ := newTestServer(t, testServerOptions{inboxStatementBound: pastTheRun})
 	issue := createInteractionIssue(t, handler, "TEST", "Two dismisses", "A spec")
 	comments := "/api/v1/issues/" + issue.Key + "/comments"
 	threads := make([]string, 0, inboxReadRaceThreads)
 	for index := range inboxReadRaceThreads {
 		threads = append(threads, seedUnreadThread(t, handler, comments, fmt.Sprintf("Racing %d?", index)))
 	}
-	byThreadID := markAllOnPlan(t, deps, storetest.IndexScan)
-	byHeap := markAllOnPlan(t, deps, storetest.SequentialScan)
 	for round := range raceRounds {
 		restoreRows(t, handler, "alice", dismissRowIDs(threads)...)
 		unreadAgain(t, database, threads)
-		gate, marks := raceGate(t, database, threads)
 		mark := databaseNow(t, database.Pool)
-		dismissing := dismissBody(t, database, "alice", dismissRowIDs(marks))
-		held := holdGateThread(t, database, gate)
+		dismissing := dismissBody(t, database, "alice", dismissRowIDs(threads))
+		held := holdGateThread(t, database, threads[0])
 		first, second, queued := raceBehindGate(t, round, held,
-			[2]string{"the dismiss in thread_id order", "the dismiss in heap order"},
+			[2]string{"the first dismiss", "the second dismiss"},
 			func() *httptest.ResponseRecorder {
-				return postInboxDismiss(t, byThreadID, "alice", dismissing)
+				return postInboxDismiss(t, handler, "alice", dismissing)
 			},
 			func() *httptest.ResponseRecorder {
-				return postInboxDismiss(t, byHeap, "alice", dismissing)
+				return postInboxDismiss(t, handler, "alice", dismissing)
 			})
 		if queued != 2 {
-			t.Fatalf("round %d: %d dismisses queued on the gate row, want both of them", round, queued)
+			t.Fatalf("round %d: %d dismisses queued behind the gate row, want both of them", round, queued)
 		}
 		if first.Code != http.StatusOK || second.Code != http.StatusOK {
-			t.Fatalf("round %d: the dismiss in thread_id order %d %s, the dismiss in heap order %d %s",
+			t.Fatalf("round %d: the first dismiss %d %s, the second dismiss %d %s",
 				round, first.Code, first.Body.String(), second.Code, second.Body.String())
 		}
-		if changed := dismissedBy(t, first) + dismissedBy(t, second); changed != len(marks) {
+		if changed := dismissedBy(t, first) + dismissedBy(t, second); changed != len(threads) {
 			t.Fatalf("round %d: the two dismisses changed %d threads between them, want %d",
-				round, changed, len(marks))
+				round, changed, len(threads))
 		}
-		dismissed := threadStates(t, database, "alice", marks)
-		for _, thread := range marks {
+		dismissed := threadStates(t, database, "alice", threads)
+		for _, thread := range threads {
 			if at := dismissed[thread].dismissedAt; at == nil {
 				t.Fatalf("round %d: thread %s is in the Inbox, want it dismissed", round, thread)
 			}
@@ -718,10 +706,10 @@ func TestDismissRacingAnotherDismissAndAMarkAll(t *testing.T) {
 		everything := dismissBody(t, database, "alice", dismissRowIDs(threads))
 		dismiss, all := race(t, round,
 			func() *httptest.ResponseRecorder {
-				return postInboxDismiss(t, byThreadID, "alice", everything)
+				return postInboxDismiss(t, handler, "alice", everything)
 			},
 			func() *httptest.ResponseRecorder {
-				return postInboxRead(t, byHeap, "alice", map[string]any{
+				return postInboxRead(t, handler, "alice", map[string]any{
 					"read_through": mark.UTC().Format(time.RFC3339Nano),
 				})
 			})

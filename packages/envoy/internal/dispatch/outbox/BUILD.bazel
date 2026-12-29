@@ -158,6 +158,7 @@ go_test(
         "role_expiry_copy_test.go",
         "role_expiry_delivery_test.go",
         "role_expiry_hold_test.go",
+        "role_expiry_owner_lock_test.go",
         "role_expiry_terminal_test.go",
         "role_expiry_test.go",
         "role_forward_late_test.go",

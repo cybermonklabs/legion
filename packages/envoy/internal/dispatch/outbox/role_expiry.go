@@ -483,6 +483,8 @@ func recordCannotKeep(ctx context.Context, deps Deps, instance uuid.UUID, row ca
 		outcome := expiryUndelivered
 		if carried {
 			outcome = expiryCarried
+		} else if err := deps.LockUndeliveredOwner(ctx, tx, held.eventID); err != nil {
+			return holderWrite{}, err
 		}
 		tag, err := tx.Exec(ctx, `
 			update outbox_role_copy_expiries set settled_at = now(), outcome = $5

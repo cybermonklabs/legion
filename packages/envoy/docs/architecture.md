@@ -2712,8 +2712,10 @@ outbox stops and writes one comment that names the event, the role, when the eve
 when the outbox stopped, why, and what to do (`rolesend.UndeliveredSend`). Where the last notice carries
 `forward_unconfirmed`, the comment does not say that the event was not delivered: it says that Dispatch
 does not know (`rolesend.MayHaveArrived`). The comment is on the event's issue, on the issue of the
-document the event is about, or on the project document. Its author is a system actor, so it wakes
-no route and reaches no role. The outbox stops the same way, with fewer keeps, when NATS refused
+document the event is about, or on the project document. The outbox takes that owner's lock before it
+writes the end, so it holds no transaction id while it waits for another writer of the owner. The
+comment's author is a system actor, so it wakes no route and reaches no role. The outbox stops the
+same way, with fewer keeps, when NATS refused
 the stand-in of a keep or a forward for good too, and the comment then gives the refusal. Where the
 bound is reached or no other copy carries its delivery on, every expiry of the event still owed a keep
 is settled, and its one comment is written, so nothing keeps it again. A copy

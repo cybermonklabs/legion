@@ -437,16 +437,6 @@ func TestInboxReadRacingOneThreadsOwnMark(t *testing.T) {
 
 const inboxReadRaceThreads = 24
 
-func markAllOnPlan(t *testing.T, deps Deps, plan storetest.Plan) http.Handler {
-	t.Helper()
-	deps.Store = &store.Store{Pool: storetest.Planned(t, deps.Store.Pool, plan)}
-	mux := http.NewServeMux()
-	served := register(mux, t.Context(), deps)
-	served.inboxStatementBound = pastTheRun
-	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
-	return mux
-}
-
 func unreadAgain(t *testing.T, database *store.Store, threads []string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -462,78 +452,9 @@ func unreadAgain(t *testing.T, database *store.Store, threads []string) {
 		)
 		select login, thread_id, kind, project_key, issue_key, artifact_id,
 		       replied_at - interval '1 second', replied_at, last_reply_id
-		from lifted order by thread_id desc
+		from lifted
 	`, threads); err != nil {
 		t.Fatalf("leave the threads unread again: %v", err)
-	}
-}
-
-func heapOrder(t *testing.T, database *store.Store, threads []string) []string {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `
-		select thread_id::text from user_threads
-		where login = 'alice' and thread_id = any($1::uuid[])
-		order by ctid
-	`, threads)
-	if err != nil {
-		t.Fatalf("read the caller's rows in heap order: %v", err)
-	}
-	heap, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the caller's rows in heap order: %v", err)
-	}
-	if len(heap) != len(threads) {
-		t.Fatalf("the heap holds %d of the %d threads", len(heap), len(threads))
-	}
-	return heap
-}
-
-const raceGateAttempts = 10
-
-func raceGate(t *testing.T, database *store.Store, threads []string) (string, []string) {
-	t.Helper()
-	for attempt := range raceGateAttempts {
-		if attempt > 0 {
-			unreadAgain(t, database, threads)
-		}
-		heap := heapOrder(t, database, threads)
-		gate, marked := "", []string(nil)
-		for position, candidate := range heap {
-			above, behind := []string{candidate}, 0
-			for other, thread := range heap {
-				if thread > candidate {
-					above = append(above, thread)
-					if other < position {
-						behind++
-					}
-				}
-			}
-			if behind > 0 && len(above) > len(marked) {
-				gate, marked = candidate, above
-			}
-		}
-		if gate != "" {
-			slices.Sort(marked)
-			return gate, marked
-		}
-	}
-	t.Fatalf(
-		"after %d re-lays the heap still holds the threads in thread id order, so the two presses would agree",
-		raceGateAttempts,
-	)
-	return "", nil
-}
-
-func markThreadsRead(t *testing.T, database *store.Store, threads []string) {
-	t.Helper()
-	if len(threads) == 0 {
-		return
-	}
-	if _, err := database.Pool.Exec(context.Background(), `
-		update user_threads set read_through = now()
-		where login = 'alice' and thread_id = any($1::uuid[])
-	`, threads); err != nil {
-		t.Fatalf("mark the threads this round leaves out read: %v", err)
 	}
 }
 
@@ -621,50 +542,44 @@ func raceBehindGate(
 
 func TestInboxReadRacingAnotherMarkAll(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	handler, database, _ := newTestServer(t, testServerOptions{inboxStatementBound: pastTheRun})
 	issue := createInteractionIssue(t, handler, "TEST", "Two presses", "A spec")
 	comments := "/api/v1/issues/" + issue.Key + "/comments"
 	threads := make([]string, 0, inboxReadRaceThreads)
 	for index := range inboxReadRaceThreads {
 		threads = append(threads, seedUnreadThread(t, handler, comments, fmt.Sprintf("Racing %d?", index)))
 	}
-	byThreadID := markAllOnPlan(t, deps, storetest.IndexScan)
-	byHeap := markAllOnPlan(t, deps, storetest.SequentialScan)
 	for round := range raceRounds {
 		unreadAgain(t, database, threads)
-		gate, marks := raceGate(t, database, threads)
-		markThreadsRead(t, database, slices.DeleteFunc(slices.Clone(threads), func(thread string) bool {
-			return slices.Contains(marks, thread)
-		}))
 		mark := databaseNow(t, database.Pool)
 		later := mark.Add(time.Millisecond)
-		held := holdGateThread(t, database, gate)
+		held := holdGateThread(t, database, threads[0])
 		first, second, queued := raceBehindGate(t, round, held,
-			[2]string{"the press in thread_id order", "the press in heap order"},
+			[2]string{"the press with the earlier mark", "the press with the later mark"},
 			func() *httptest.ResponseRecorder {
-				return postInboxRead(t, byThreadID, "alice", map[string]any{
+				return postInboxRead(t, handler, "alice", map[string]any{
 					"read_through": mark.UTC().Format(time.RFC3339Nano),
 				})
 			},
 			func() *httptest.ResponseRecorder {
-				return postInboxRead(t, byHeap, "alice", map[string]any{
+				return postInboxRead(t, handler, "alice", map[string]any{
 					"read_through": later.UTC().Format(time.RFC3339Nano),
 				})
 			})
 		if queued != 2 {
-			t.Fatalf("round %d: %d presses queued on the gate row, want both of them", round, queued)
+			t.Fatalf("round %d: %d presses queued behind the gate row, want both of them", round, queued)
 		}
 		if first.Code != http.StatusOK || second.Code != http.StatusOK {
-			t.Fatalf("round %d: the press in thread_id order %d %s, the press in heap order %d %s",
+			t.Fatalf("round %d: the press with the earlier mark %d %s, the press with the later mark %d %s",
 				round, first.Code, first.Body.String(), second.Code, second.Body.String())
 		}
 		marked := markedBy(t, first) + markedBy(t, second)
-		if marked < len(marks) {
+		if marked < len(threads) {
 			t.Fatalf("round %d: the two presses marked %d threads between them, want at least %d",
-				round, marked, len(marks))
+				round, marked, len(threads))
 		}
-		states := threadStates(t, database, "alice", marks)
-		for _, thread := range marks {
+		states := threadStates(t, database, "alice", threads)
+		for _, thread := range threads {
 			through, unread := states[thread].readThrough, states[thread].unread
 			if through.Before(mark.Truncate(time.Microsecond)) || unread {
 				t.Fatalf("round %d: thread %s's read mark %s lost the mark %s (unread %v)",

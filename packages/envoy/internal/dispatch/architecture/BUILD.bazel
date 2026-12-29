@@ -43,6 +43,7 @@ go_test(
         "ci_checks_map_test.go",
         "importer_content_failure_test.go",
         "importer_line_endings_test.go",
+        "importer_owner_lock_test.go",
         "importer_record_test.go",
         "importer_refusers_test.go",
         "importer_supersede_test.go",

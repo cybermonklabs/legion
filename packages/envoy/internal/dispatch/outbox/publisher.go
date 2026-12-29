@@ -114,7 +114,8 @@ type Deps struct {
 	// outbox ends undelivered in tx, and answers what commits both, or nil where no comment tells of
 	// that end. cmd/dispatch passes the API server's own (api.Background.QueueUndelivered). It is set
 	// wherever KeptLanes is.
-	QueueUndelivered func(ctx context.Context, tx pgx.Tx, end rolesend.End) (model.CommitComment, error)
+	QueueUndelivered     func(ctx context.Context, tx pgx.Tx, end rolesend.End) (model.CommitComment, error)
+	LockUndeliveredOwner func(ctx context.Context, tx pgx.Tx, eventID int64) error
 	// PostIssueMessage posts message, written by actor, a system actor, on the issue
 	// message.IssueKey names, under the id message.ID, and answers the id of the message it
 	// stored: the message about the events that the build before QueueUndelivered noted as

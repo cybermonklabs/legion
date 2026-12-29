@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -62,6 +63,17 @@ func (s *server) cutDeliveryRankOver(ctx context.Context, tx pgx.Tx, commit stri
 			committed, err = nil, fmt.Errorf("restore lock_timeout after the delivery rank cutover: %w", restore)
 		}
 	}()
+	projects, err := readProjectKeys(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	owners := make([]model.Event, len(projects))
+	for i, key := range projects {
+		owners[i] = projectOwner(key).event("project.updated", model.DeliveryRankCutoverActor, nil)
+	}
+	if err := s.deps.Events.LockOwners(ctx, tx, owners...); err != nil {
+		return nil, fmt.Errorf("lock every project: %w", err)
+	}
 	if _, err := tx.Exec(ctx, `alter table project_rank_orders alter column rank_order set default 'one_board_order'`); err != nil {
 		return nil, fmt.Errorf("make one_board_order the default of project_rank_orders.rank_order: %w", err)
 	}
@@ -74,20 +86,12 @@ func (s *server) cutDeliveryRankOver(ctx context.Context, tx pgx.Tx, commit stri
 			return nil, err
 		}
 	}
-	rows, err := tx.Query(ctx, `select key from projects order by key`)
+	locked, err := readProjectKeys(ctx, tx)
 	if err != nil {
-		return nil, fmt.Errorf("read every project under the lock of project_rank_orders: %w", err)
+		return nil, err
 	}
-	projects, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read every project under the lock of project_rank_orders: %w", err)
-	}
-	owners := make([]model.Event, len(projects))
-	for i, key := range projects {
-		owners[i] = projectOwner(key).event("project.updated", model.DeliveryRankCutoverActor, nil)
-	}
-	if err := s.deps.Events.LockOwners(ctx, tx, owners...); err != nil {
-		return nil, fmt.Errorf("lock every project: %w", err)
+	if !slices.Equal(locked, projects) {
+		return nil, errors.New("the projects changed while the delivery rank cutover took its locks")
 	}
 	stored, err := tx.Exec(ctx, `update project_rank_orders set rank_order = 'one_board_order' where rank_order is distinct from 'one_board_order'`)
 	if err != nil {
@@ -96,7 +100,7 @@ func (s *server) cutDeliveryRankOver(ctx context.Context, tx pgx.Tx, commit stri
 	inserted, err := tx.Exec(ctx, `
 		insert into project_rank_orders (project_key, rank_order)
 		select p.key, 'one_board_order' from projects p
-		where not exists (select from project_rank_orders r where r.project_key = p.key)`)
+		where p.key = any($1) and not exists (select from project_rank_orders r where r.project_key = p.key)`, projects)
 	if err != nil {
 		return nil, fmt.Errorf("insert one_board_order for each project with no row of project_rank_orders: %w", err)
 	}
@@ -123,6 +127,18 @@ func (s *server) cutDeliveryRankOver(ctx context.Context, tx pgx.Tx, commit stri
 			"stored", stored.RowsAffected(), "inserted", inserted.RowsAffected(), "events", len(appended))
 		s.publish(ctx, appended...)
 	}, nil
+}
+
+func readProjectKeys(ctx context.Context, tx pgx.Tx) ([]string, error) {
+	rows, err := tx.Query(ctx, `select key from projects order by key`)
+	if err != nil {
+		return nil, fmt.Errorf("read every project for the delivery rank cutover: %w", err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read every project for the delivery rank cutover: %w", err)
+	}
+	return keys, nil
 }
 
 func widenAfterRollback(ctx context.Context, tx pgx.Tx, commit string) error {

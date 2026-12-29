@@ -61,6 +61,18 @@ var routeOwnerLockTable = []routeOwnerLockCase{
 	{name: "the project default repository route", route: "PUT /api/v1/projects/{key}/default-repository (putProjectDefaultRepository)", ready: readyProjectDefaultRepository},
 	{name: "the project file upload route", route: "POST /api/v1/projects/{key}/artifacts on a file it has (storeArtifact)", ready: readyProjectFileUpload},
 	{name: "the ask follow route", route: "PUT /api/v1/asks/{id}/followers/{session_id} (changeAskFollower)", ready: readyAskFollow},
+	{name: "the architecture source route on a new repository", route: "PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo} (putArchitectureSource)", ready: architectureSourceWindow.adds},
+	{name: "the architecture source route on a repository it has", route: "PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo} (putArchitectureSource)", ready: architectureSourceWindow.moves},
+	{name: "the architecture source removal route", route: "DELETE /api/v1/projects/{key}/architecture-sources/{owner}/{repo} (deleteArchitectureSource)", ready: architectureSourceWindow.removes},
+	{name: "the spec source route on a new repository", route: "PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo} (putSpecSource)", ready: specSourceWindow.adds},
+	{name: "the spec source route on a repository it has", route: "PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo} (putSpecSource)", ready: specSourceWindow.moves},
+	{name: "the spec source removal route", route: "DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo} (deleteSpecSource)", ready: specSourceWindow.removes},
+	{name: "the decision keep route on a node", route: "POST /api/v1/artifacts/{id}/blocks/{block_id}/keep (keepDecisionNode)", ready: readyDecisionNodeKeep},
+	{name: "the decision keep route on a heading", route: "POST /api/v1/artifacts/{id}/blocks/{block_id}/keep (keepDecisionHeading)", ready: readyDecisionHeadingKeep},
+	{name: "the ask snooze route on an issue's ask", route: "PUT /api/v1/me/asks/{id}/snooze (putAskSnooze)", ready: readyIssueAskSnooze},
+	{name: "the ask snooze route on a project document's ask", route: "PUT /api/v1/me/asks/{id}/snooze on a project document's ask (putAskSnooze)", ready: readyDocumentAskSnooze},
+	{name: "the ask un-snooze route on an issue's ask", route: "DELETE /api/v1/me/asks/{id}/snooze (deleteAskSnooze)", ready: readyIssueAskUnsnooze},
+	{name: "the ask un-snooze route on a project document's ask", route: "DELETE /api/v1/me/asks/{id}/snooze on a project document's ask (deleteAskSnooze)", ready: readyDocumentAskUnsnooze},
 }
 
 // TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID holds the owner lock
@@ -515,6 +527,8 @@ func readyAskFollow(t *testing.T, base routeFixture) lockedItemWrite {
 func readyProjectGatedSteps(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	fixture := base.issue(t, "Gated steps")
+	awaitSettledDocuments(t, fixture.database)
+	after := lastEventID(t, fixture.database)
 	write := fixture.routeWrite(t, "the project's gated steps",
 		func(handler http.Handler) *httptest.ResponseRecorder {
 			return agentRequest(t, handler, http.MethodPut, "/api/v1/projects/LOCK/gated-steps",
@@ -528,6 +542,8 @@ func readyProjectGatedSteps(t *testing.T, base routeFixture) lockedItemWrite {
 			if set := fixture.rowCount(t, `select count(*) from projects where key = $1 and gated_steps = array['spec']`, "LOCK"); set != 1 {
 				t.Fatal("the project gates nothing after the route answered 200")
 			}
+			requireOnlyEvent(t, fixture.database, after, "project.updated", store.ProjectOwner("LOCK"),
+				map[string]any{"key": "LOCK", "gated_steps": []string{"spec"}})
 		})
 	write.owner = store.ProjectOwner("LOCK")
 	return write
