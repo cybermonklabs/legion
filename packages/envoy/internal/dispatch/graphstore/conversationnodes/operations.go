@@ -528,7 +528,7 @@ func (b *batch) refuseUnseen(ctx context.Context, key nodeKey, changes []graphst
 	if approved == "" {
 		return nil
 	}
-	current, err := graphstore.NodeRevision(ctx, b.tx, key.kind, key.id)
+	current, err := b.revisionBeforeTheWrite(ctx, key)
 	if err != nil {
 		return err
 	}

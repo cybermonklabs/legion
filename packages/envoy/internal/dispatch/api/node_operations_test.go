@@ -1201,3 +1201,22 @@ func TestOneWriteChangesTheWordsAndTheSourcesOfANodeAtTheRevisionItRead(t *testi
 		t.Fatalf("the requirement was informed by %v, want [%s]", got, informedItem(second))
 	}
 }
+
+// If this test fails because it is brittle, delete it.
+func TestARefusedWriteNamesTheRevisionItsNodeKeeps(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	source, other := rig.source(), rig.source()
+	proposed := rig.requirement(nodeOperationsAgent, source)
+	read := rig.write("alice rewords the proposal", "alice", nodeOp("text", proposed, "text", "Writes keep the order a person named."))[0]
+
+	refused := rig.send(nodeOperationsAgent,
+		map[string]any{"op": "move", "node": read.Address, "under": other},
+		map[string]any{"op": "text", "node": read.Address, "text": "Writes keep their order."})
+	wantStatus(t, "an agent moves a node and rewords a person's words unseen", refused, http.StatusConflict)
+	if !strings.Contains(refused.Body.String(), read.Revision) {
+		t.Fatalf("the refusal is %s, want the revision %s the node keeps once the write rolls back", refused.Body.String(), read.Revision)
+	}
+	rig.write("the agent sends the words again at that revision", nodeOperationsAgent,
+		nodeOp("text", read, "text", "Writes keep their order."))
+}
