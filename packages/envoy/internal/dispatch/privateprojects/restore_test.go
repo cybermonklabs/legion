@@ -327,7 +327,7 @@ func (r *rig) secondWriter(t *testing.T) (*Writer, *logtest.Buffer) {
 	t.Helper()
 	logs := &logtest.Buffer{}
 	writer := r.process(t, logs)
-	writer.Bucket = r.connect(t, "second")
+	writer.Bucket, writer.DB = r.connect(t, "second"), storetest.SecondProcess(t, r.database).Pool
 	return writer, logs
 }
 
