@@ -11,7 +11,7 @@ use incremental::message::{
 };
 use incremental::plugin::{Event, Plugin, Program};
 use incremental::store::{Maker, Store, Withdrawal};
-use incremental::world::{Moment, World};
+use incremental::world::{Moment, NO_DIRECTORY, World};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::ffi::OsString;
@@ -240,7 +240,7 @@ fn a_record_that_was_stated_anew_goes_with_the_record_of_its_run() {
 }
 
 #[test]
-fn a_reason_has_the_text_of_both_answers() {
+fn a_reason_has_the_text_of_what_this_process_was_told() {
     let scratch = Scratch::new();
     let now = Cell::new("1");
     let said = |text: &str| (Some(Answer::Found(format!("digest of {text}"))), Some(format!("{text} lines")));
@@ -260,7 +260,7 @@ fn a_reason_has_the_text_of_both_answers() {
     now.set("2");
     let ends = scratch.drive(&mut plugin);
     let End::Ran(Why::Changed { then_text, now_text, .. }, _) = &ends["u"] else { panic!("{ends:?}") };
-    assert_eq!((then_text.as_deref(), now_text.as_deref()), (Some("1 lines"), Some("2 lines")));
+    assert_eq!((then_text.as_deref(), now_text.as_deref()), (None, Some("2 lines")));
 }
 
 #[test]
@@ -910,8 +910,12 @@ fn what_the_engine_answers_about_paths() {
     assert_eq!(text(file("/dev/null")), "character device");
     assert_eq!(text(file("d/file")), text(file("d/link")));
     assert_eq!((text(link("d/link")).as_str(), text(link("d/file")).as_str()), ("link file", "file"));
-    for question in [file("none"), link("none"), dir("none"), file("d/file/below")] {
+    for question in [file("none"), link("none"), dir("none"), file("none/below")] {
         assert_eq!(world.answer(&question), Some(Answer::Absent), "{question:?}");
+    }
+    // A program gets another error there than for what is missing (contract, test 43).
+    for question in [file("d/file/below"), link("d/file/below"), dir("d/file/below"), dir("d/file")] {
+        assert_eq!(text(question.clone()), NO_DIRECTORY, "{question:?}");
     }
     assert_eq!(world.answer(&own("k", "v")), None);
     let (both, one) = (text(dir("d")), text(without(&["made"])));

@@ -130,9 +130,16 @@ pub fn note(
     then: Instant,
     at: SystemTime,
 ) -> Result<bool> {
-    for (_, given) in &asked.answers {
+    if !asked.command.is_empty() {
+        return Err(Error::new(
+            "a host that starts its units by a command can note nothing: its arguments would stand in the note",
+        ));
+    }
+    for (_, given) in &mut asked.answers {
         if let Given::Full(full) = given {
             read.extend(full.rests_on.iter().cloned());
+            // Nobody reads it where nothing changed, and it can show a value.
+            full.text = None;
         }
     }
     read.sort();

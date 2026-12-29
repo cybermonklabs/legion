@@ -18,6 +18,8 @@ the stage is kept. `missed` in its record, or `explain`, names each of the first
   after it was read: `random.seed(open("seed.txt").read())`, then `random.random()` in a later one;
 - the number of a line in the source: `work.__code__.co_firstlineno`, when a line is put above it;
 - all variables at once: `dict(os.environ)`;
+- the names in a directory above the project, where a program lists them, but for the four that bun
+  looks for there: `subprocess.run(["ls", ".."])`;
 - a variable that is another one in each session: `os.environ["PWD"]`;
 - what came over the network, and what a container read: `docker run image`;
 - what a program read that cannot have the library, such as one of Go, one that was linked without
@@ -30,6 +32,8 @@ Nothing names these:
 - a file of the system or of what is installed: `open("/etc/hosts")`;
 - what is no file, directory, variable or program: `time.time()`, `os.cpu_count()`;
 - the time of a file, of which only the content counts: `os.path.getmtime("words.txt")`;
+- the size of a file that a started program asks for and does not read:
+  `subprocess.run(["test", "-s", "words.txt"])`;
 - a look past `os`: `posix.stat("maybe.txt")`;
 - a variable that C code takes without the C library's `getenv`: `environ[0]`;
 - a call of the kernel whose number C code computes, or that is another one than `openat`:
@@ -51,6 +55,7 @@ from incremental_watch._load import (
     load_missed,
     questions,
 )
+from incremental_watch._places import modules_like_pythons
 from incremental_watch._stage import (
     Record,
     before_stages,
@@ -75,6 +80,7 @@ __all__ = [
     "load_is_over",
     "load_missed",
     "missed_in",
+    "modules_like_pythons",
     "pause",
     "questions",
     "write_library",

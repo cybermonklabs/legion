@@ -400,6 +400,36 @@ def test_a_new_name_is_noted_where_it_worked(
         assert stage.kinds("w") == [str(tmp_path / "final"), str(tmp_path / "other")]
     else:
         assert stage.kinds("w") == [str(tmp_path / "final")]
+    assert stage.kinds("g") == ([str(tmp_path / "aside")] if function.startswith("rename") else [])
+
+
+@uses("renameat2")
+def test_two_names_that_were_swapped_are_both_written(stage: Stage, programs, tmp_path):
+    (tmp_path / "one").write_text("1")
+    (tmp_path / "two").write_text("2")
+    stage.run(programs["calls"], "renameat2-exchange", "one", "two", cwd=tmp_path)
+    assert sorted(stage.kinds("w")) == [str(tmp_path / "one"), str(tmp_path / "two")]
+    assert stage.kinds("g") == []
+
+
+@pytest.mark.parametrize("function", ["unlink", "unlinkat", "rmdir", "remove"])
+def test_a_removal_is_noted_where_it_worked(
+    function: str, stage: Stage, programs, tmp_path: pathlib.Path
+):
+    if function == "rmdir":
+        (tmp_path / "gone").mkdir()
+    else:
+        (tmp_path / "gone").write_text("")
+    assert stage.run(programs["calls"], function, "gone", cwd=tmp_path).stdout == "0 0\n"
+    assert stage.run(programs["calls"], function, "absent", cwd=tmp_path).stdout == "-1 2\n"
+    assert stage.kinds("g") == [str(tmp_path / "gone")]
+
+
+@uses("open", "unlink", "mkdir", "rmdir")
+def test_a_path_made_again_after_its_removal_is_noted_again(stage: Stage, programs, tmp_path):
+    assert stage.run(programs["calls"], "made-again", "again", cwd=tmp_path).stdout == "0 0\n"
+    notes = [kind for kind, text in stage.read()[0] if text == str(tmp_path / "again")]
+    assert notes == ["w", "g", "w", "g", "m", "g", "m"]
 
 
 # The names in a directory, from before a program changes them.
@@ -445,6 +475,20 @@ def test_the_names_from_before_a_new_one_are_noted(
     found = stage.run(programs["calls"], function, *given, cwd=makes.parent)
     assert found.stdout == "0 0\n" and os.path.lexists(makes / "new")
     assert names(stage) == [(str(makes), OLD)]
+
+
+@pytest.mark.parametrize(
+    "function",
+    "unlink unlinkat remove rmdir rename renameat renameat2 syscall-unlink syscall-unlinkat "
+    "syscall-rmdir syscall-rename syscall-renameat2".split(),
+)
+def test_the_names_from_before_one_is_taken_away_are_noted(
+    function: str, stage: Stage, programs, makes: pathlib.Path
+):
+    old = "sub" if "rmdir" in function else "old.txt"
+    found = stage.run(programs["calls"], function, f"makes/{old}", "aside", cwd=makes.parent)
+    assert found.stdout == "0 0\n" and not os.path.lexists(makes / old)
+    assert (str(makes), OLD) in names(stage)
 
 
 @uses("open", "mkdir")
@@ -511,9 +555,9 @@ def test_a_relative_name_in_another_directory_is_another_file(
     for place in (tmp_path, tmp_path / "in"):
         place.mkdir(exist_ok=True)
         (place / "file.txt").write_text("")
-    stage.run(programs["calls"], function, "in", "file.txt", cwd=tmp_path)
+    assert stage.run(programs["calls"], function, "in", "file.txt", cwd=tmp_path).stdout == "0 0\n"
     opened = stage.kinds("r")
-    assert str(tmp_path / "in/file.txt") in opened and str(tmp_path / "file.txt") not in opened
+    assert str(tmp_path / "file.txt") in opened and str(tmp_path / "in/file.txt") in opened
 
 
 @uses("open")
@@ -551,6 +595,9 @@ def test_a_function_of_an_older_version_is_that_version(stage: Stage, programs, 
     assert (
         stage.run(programs["calls"], "old_realpath", "file.txt", cwd=tmp_path).stdout == "-1 22\n"
     )
+    found = stage.run(programs["calls"], "old_realpath-buffer", "file.txt", cwd=tmp_path)
+    assert found.stdout == "0 0\n"
+    assert stage.kinds("l") == [str(tmp_path / "file.txt")]
     for way in ("posix_spawn", "posix_spawnp"):
         found = stage.run(programs["calls"], f"old_{way}", "./script", cwd=tmp_path)
         assert found.stdout == "0 0\n"
@@ -568,7 +615,11 @@ SYSCALLS = {
     "syscall-readlink": ("l", "link", ""),
     "syscall-mkdir": ("m", "folder", ""),
     "syscall-rename": ("w", "file.txt", "renamed"),
+    "syscall-renameat": ("w", "file.txt", "renamed"),
     "syscall-renameat2": ("w", "file.txt", "renamed"),
+    "syscall-unlink": ("g", "file.txt", ""),
+    "syscall-unlinkat": ("g", "file.txt", ""),
+    "syscall-rmdir": ("g", "listed", ""),
     "syscall-link": ("w", "file.txt", "linked"),
     "syscall-symlinkat": ("w", "file.txt", "linked"),
     "syscall-getdents64": ("d", "listed", ""),
@@ -589,6 +640,8 @@ def test_syscall_with_a_number_of_these_calls_is_noted(
         or kind == "s"
     )
     assert str(tmp_path / (second or path)) in stage.kinds(kind)
+    removed = str(tmp_path / path) in stage.kinds("g")
+    assert removed == (kind == "g" or how.startswith("syscall-rename"))
 
 
 @uses("syscall")
@@ -699,12 +752,18 @@ def test_a_program_gets_the_library_back_with_any_variables(
     assert ("r", str(tmp_path / "file.txt")) in stage.read()[0]
 
 
+def names_in(lines: list[str]) -> set[str]:
+    """Of what `env` prints. The values must not be in an assert, since pytest prints it."""
+    return {line.partition("=")[0] for line in lines}
+
+
 @uses("execve", "getenv")
 def test_a_started_program_does_not_see_the_library(stage: Stage, programs, tmp_path: pathlib.Path):
     found = stage.run(programs["start"], "-p", "/theirs.so", "execve", "/usr/bin/env", cwd=tmp_path)
     lines = found.stdout.splitlines()
-    assert "LD_PRELOAD=/theirs.so" in lines
-    assert not [line for line in lines if line.startswith("INCREMENTAL_WATCH=")]
+    is_theirs = "LD_PRELOAD=/theirs.so" in lines
+    assert is_theirs, "LD_PRELOAD has another value"
+    assert "INCREMENTAL_WATCH" not in names_in(lines)
 
 
 @uses("posix_spawn")
@@ -915,7 +974,9 @@ def test_after_watch_end_a_program_gets_no_library(library: str, programs, tmp_p
         """,
     )
     assert notes == []
-    assert "LD_PRELOAD=" not in out and "INCREMENTAL_WATCH=" not in out
+    names = names_in(out.splitlines())
+    assert "PATH" in names
+    assert names.isdisjoint({"LD_PRELOAD", "INCREMENTAL_WATCH"})
 
 
 @uses("watch_note")
@@ -937,6 +998,24 @@ def test_watch_note_takes_any_kind(library: str, tmp_path: pathlib.Path):
         ("q", "what the hook of a child heard"),
         ("f", "/a/path"),
     ]
+
+
+@uses("watch_note")
+def test_watch_note_notes_a_path_again_after_its_removal(library: str, tmp_path: pathlib.Path):
+    path = str(tmp_path / "again")
+    (notes, _), _ = host(
+        library,
+        tmp_path,
+        f"""
+        child = os.fork()
+        if child == 0:
+            for kind in b"wgwgmgm":
+                lib.watch_note(bytes([kind]), {path!r}.encode())
+            os._exit(0)
+        os.waitpid(child, 0)
+        """,
+    )
+    assert [kind for kind, text in notes if text == path] == list("wgwgmgm")
 
 
 @uses("watch_keep", "posix_spawn")
@@ -987,6 +1066,30 @@ def test_what_python_announces_is_left_out_and_c_code_is_not(library: str, tmp_p
     assert [n for n in notes if n[0] in "rwbd"] == [("r", str(tmp_path / "words.txt"))]
 
 
+@uses("unlink", "unlinkat", "rmdir", "rename")
+def test_a_removal_that_python_announces_is_left_out_and_others_are_not(
+    library: str, tmp_path: pathlib.Path
+):
+    for name in ("a.txt", "b.txt", "c.txt", "d.txt"):
+        (tmp_path / name).write_text("")
+    (tmp_path / "folder").mkdir()
+    (notes, _), _ = host(
+        library,
+        tmp_path,
+        """
+        os.remove("a.txt")
+        os.rmdir("folder")
+        os.rename("b.txt", "moved.txt")
+        os.unlink("c.txt", dir_fd=os.open(".", os.O_RDONLY))
+        ctypes.CDLL(None).unlink(b"d.txt")
+        """,
+    )
+    assert [n for n in notes if n[0] in "gw"] == [
+        ("g", str(tmp_path / "c.txt")),
+        ("g", str(tmp_path / "d.txt")),
+    ]
+
+
 @uses("stat", "opendir")
 def test_a_look_at_a_file_that_os_scandir_listed_is_a_read(library: str, tmp_path: pathlib.Path):
     (tmp_path / "d/sub").mkdir(parents=True)
@@ -1016,18 +1119,24 @@ POOL = (
     "        pool.map({module}.same, [1])\n"
 )
 
-# case: (the program's file, its code, whether the project is listed, the module that it reads)
+# case: (the program's file, its code, the directory of the project that it lists, the module that it reads)
 STARTED_PYTHON = {
-    "tool": ("tool.py", "import helper\n", False, "helper.py"),
-    "pool": ("pool.py", POOL.format(module="helper"), False, "helper.py"),
-    "package": ("tool.py", "import lib.helpers\n", False, "lib/helpers.py"),
-    "package-pool": ("pool.py", POOL.format(module="lib.helpers"), False, "lib/helpers.py"),
-    "listdir": ("tool.py", "import helper, os\nos.listdir('.')\n", True, "helper.py"),
-    "listdir-first-in-a-module": ("tool.py", "import lister\n", True, "lister.py"),
+    "tool": ("tool.py", "import helper\n", None, "helper.py"),
+    "pool": ("pool.py", POOL.format(module="helper"), None, "helper.py"),
+    "package": ("tool.py", "import lib.helpers\n", None, "lib/helpers.py"),
+    "package-pool": ("pool.py", POOL.format(module="lib.helpers"), None, "lib/helpers.py"),
+    "import-module": (
+        "tool.py",
+        "import importlib\nimportlib.import_module('lib.helpers')\n",
+        None,
+        "lib/helpers.py",
+    ),
+    "listdir": ("tool.py", "import helper, os\nos.listdir('.')\n", ".", "helper.py"),
+    "listdir-first-in-a-module": ("tool.py", "import lister\n", ".", "lister.py"),
     "listdir-after-failed-import": (
         "tool.py",
         "import os\ntry:\n    import absent_module\nexcept ImportError:\n    pass\nos.listdir({root!r})\n",
-        True,
+        ".",
         None,
     ),
 }
@@ -1047,8 +1156,10 @@ def test_a_started_python_lists_the_project_only_where_its_code_does(
     (root / "lister.py").write_text(f"__import__('os').listdir({str(root)!r})\n")
     (root / name).write_text(code.format(root=str(root)))
     stage.run(sys.executable, name, cwd=root)
-    project = [path for path in stage.kinds("d") if path == str(root) or path.startswith(f"{root}/")]
-    assert project == [str(root)] * listed
+    project = [
+        path for path in stage.kinds("d") if path == str(root) or path.startswith(f"{root}/")
+    ]
+    assert project == ([] if listed is None else [os.path.normpath(root / listed)])
     assert read is None or str(root / read) in stage.kinds("r")
 
 
@@ -1079,7 +1190,7 @@ LISTED_BESIDE_AN_IMPORT = {
 
 
 @pytest.mark.parametrize("case", sorted(LISTED_BESIDE_AN_IMPORT))
-@uses("opendir")
+@uses("opendir", "open64", "watch_note", "watch_keep", "watch_tables")
 def test_a_listing_of_the_project_counts_beside_an_import_from_it(
     case: str, library: str, tmp_path: pathlib.Path
 ):
@@ -1090,7 +1201,15 @@ def test_a_listing_of_the_project_counts_beside_an_import_from_it(
     order, code = LISTED_BESIDE_AN_IMPORT[case]
     given = {k: v for k, v in os.environ.items() if k not in {"LD_PRELOAD", "PYTHONPATH"}}
     found = subprocess.run(
-        [sys.executable, "-c", STAGE_WITH_A_PYTHON, root, scratch, order, code.format(root=str(root))],
+        [
+            sys.executable,
+            "-c",
+            STAGE_WITH_A_PYTHON,
+            root,
+            scratch,
+            order,
+            code.format(root=str(root)),
+        ],
         env=given | {"LD_PRELOAD": library, "INCREMENTAL_WATCH": "", "PYTHONPATH": str(CRATE)},
         cwd=tmp_path,
         capture_output=True,
@@ -1286,6 +1405,7 @@ def test_a_named_pipe_that_is_started_fails_as_without_the_library(
     stage: Stage, programs, tmp_path
 ):
     assert stage.run(programs["stress"], "fifo", tmp_path, timeout=20).stdout == "13\n"
+    assert stage.kinds("U") == []
     assert stage.kinds("X")[0].endswith(" " + str(tmp_path / "fifo"))
 
 
@@ -1337,20 +1457,24 @@ def test_threads_that_find_the_functions_at_once_do_not_race(stage: Stage, progr
     ).stdout.strip()
     if not os.path.isabs(runtime):
         pytest.skip("no ThreadSanitizer here")
+    (tmp_path / "nothing.c").write_text("int main(void) { return 0; }\n")
+    nothing = compile_c(tmp_path / "nothing", "-fsanitize=thread", tmp_path / "nothing.c")
+    # Its runtime does not start where the kernel spreads addresses wider than it knows; fixed addresses may help.
+    ways = [[], *([["setarch", "-R"]] if shutil.which("setarch") else [])]
+    for way in ways:
+        tried = subprocess.run([*way, nothing], capture_output=True, text=True)
+        if tried.returncode == 0 and not tried.stderr:
+            break
+    else:
+        pytest.skip(f"ThreadSanitizer does not start here: {tried.stderr.strip()[-200:]}")
     flags = shlex.split((CRATE / "watch/cflags").read_text())
     built = tmp_path / "watch-tsan.so"
     subprocess.run(
         ["cc", *flags, "-fsanitize=thread", "-o", built, "watch/watch.c"], cwd=CRATE, check=True
     )
     compile_c(tmp_path / "stress", "-fsanitize=thread", "-pthread", PROGRAMS / "stress.c")
-    found = stage.run(
-        tmp_path / "stress",
-        "threads",
-        tmp_path,
-        "20",
-        check=False,
-        env={"LD_PRELOAD": f"{runtime}:{built}"},
-    )
+    command = ["env", f"LD_PRELOAD={runtime}:{built}", tmp_path / "stress", "threads", tmp_path]
+    found = stage.run(*way, *command, "20", check=False)
     assert found.returncode == 0 and "ThreadSanitizer" not in found.stderr, found.stderr[-3000:]
     assert len([1 for text in stage.kinds("r") if "/thread-" in text]) == 20 * 20
 

@@ -170,20 +170,30 @@ int main(int count, char **a) {
     else if (IS("realpath")) r = realpath(p, b) ? 0 : -1;
     else if (IS("__realpath_chk")) r = __realpath_chk(p, b, sizeof b) ? 0 : -1;
     else if (IS("old_realpath")) r = old_realpath(p, NULL) ? 0 : -1;
+    else if (IS("old_realpath-buffer")) r = old_realpath(p, b) ? 0 : -1;
     else if (IS("canonicalize_file_name")) r = canonicalize_file_name(p) ? 0 : -1;
     else if (IS("mkdir")) r = mkdir(p, 0755);
     else if (IS("mkdirat")) r = mkdirat(here, p, 0755);
     else if (IS("rename")) r = rename(p, q);
     else if (IS("renameat")) r = renameat(here, p, here, q);
     else if (IS("renameat2")) r = renameat2(here, p, here, q, 0);
+    else if (IS("renameat2-exchange")) r = renameat2(here, p, here, q, RENAME_EXCHANGE);
+    else if (IS("unlink")) r = unlink(p);
+    else if (IS("unlinkat")) r = unlinkat(here, p, 0);
+    else if (IS("rmdir")) r = rmdir(p);
+    else if (IS("remove")) r = remove(p);
+    else if (IS("made-again")) {
+        r = close(open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644)) || unlink(p) || close(open(p, O_WRONLY | O_CREAT, 0644))
+            || unlink(p) || mkdir(p, 0755) || rmdir(p) || mkdir(p, 0755) ? -1 : 0;
+    }
     else if (IS("link")) r = link(p, q);
     else if (IS("linkat")) r = linkat(here, p, here, q, 0);
     else if (IS("symlink")) r = symlink(p, q);
     else if (IS("symlinkat")) r = symlinkat(p, here, q);
     else if (IS("getenv")) r = getenv(p) ? 0 : -1;
     else if (IS("secure_getenv")) r = secure_getenv(p) ? 0 : -1;
-    else if (IS("chdir")) r = chdir(p) || open(q, O_RDONLY) < 0 ? -1 : 0;
-    else if (IS("fchdir")) r = fchdir(open(p, O_RDONLY | O_DIRECTORY)) || open(q, O_RDONLY) < 0 ? -1 : 0;
+    else if (IS("chdir")) r = open(q, O_RDONLY) < 0 || chdir(p) || open(q, O_RDONLY) < 0 ? -1 : 0;
+    else if (IS("fchdir")) r = open(q, O_RDONLY) < 0 || fchdir(open(p, O_RDONLY | O_DIRECTORY)) || open(q, O_RDONLY) < 0 ? -1 : 0;
     else if (IS("cwd-renamed")) r = chdir(p) || close(open("file.txt", O_RDONLY)) || rename(p, q) ? -1 : open("file.txt", O_RDONLY);
     else if (IS("cwd-removed")) r = chdir(p) || rmdir(p) ? -2 : open("file.txt", O_RDONLY);
     else if (IS("posix_spawn") || IS("old_posix_spawn")) r = spawned(IS("old_posix_spawn"), 0, p, NULL);
@@ -203,7 +213,11 @@ int main(int count, char **a) {
     else if (IS("syscall-readlink")) r = syscall(SYS_readlink, p, b, sizeof b);
     else if (IS("syscall-mkdir")) r = syscall(SYS_mkdir, p, 0755);
     else if (IS("syscall-rename")) r = syscall(SYS_rename, p, q);
+    else if (IS("syscall-renameat")) r = syscall(SYS_renameat, here, p, here, q);
     else if (IS("syscall-renameat2")) r = syscall(SYS_renameat2, here, p, here, q, 0);
+    else if (IS("syscall-unlink")) r = syscall(SYS_unlink, p);
+    else if (IS("syscall-unlinkat")) r = syscall(SYS_unlinkat, here, p, 0);
+    else if (IS("syscall-rmdir")) r = syscall(SYS_rmdir, p);
     else if (IS("syscall-link")) r = syscall(SYS_link, p, q);
     else if (IS("syscall-symlinkat")) r = syscall(SYS_symlinkat, p, here, q);
     else if (IS("syscall-getdents64")) r = entries(p, 1);

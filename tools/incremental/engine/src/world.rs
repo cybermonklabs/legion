@@ -4,7 +4,7 @@
 //! `tree …`, with the digest of a list that has the name and the content of each entry.
 
 use crate::apart::apart;
-use crate::hidden::{Hidden, Key};
+use crate::hidden::{self, Hidden, Key};
 use crate::message::{Answer, Question};
 use crate::place::{Below, Places};
 use crate::profile::{self, Class, Span};
@@ -27,6 +27,10 @@ use std::time::{Duration, Instant, SystemTime};
 
 /// The answer for something that is there and may not be read.
 pub const REFUSED: &str = "not readable";
+
+/// The answer for a path that leads through something that is no directory, or for a directory where something else is. A
+/// program gets another error there than for what is missing, and can do another thing.
+pub const NO_DIRECTORY: &str = "no directory";
 
 /// What stands before the target of a symbolic link in a list.
 pub const LINK: &[u8] = b"link ";
@@ -509,9 +513,9 @@ impl World {
         Ok(())
     }
 
-    /// This answer as it may go into a store: without the value where the question is about a variable.
+    /// This answer as it may go into a store: without the value where the question is about a variable or the arguments.
     pub fn hide(&self, question: &Question, answer: Answer) -> Result<Answer> {
-        let (Question::Variable(name), Answer::Found(value)) = (question, &answer) else { return Ok(answer) };
+        let (Some(name), Answer::Found(value)) = (hidden::name_of(question), &answer) else { return Ok(answer) };
         // Without an engine there is no store to have a key of, and nothing that it could be the same as.
         self.hide_with(Key::random)?;
         let hidden = self.hidden.get().map(|hidden| hidden.value(name, value));
@@ -609,7 +613,9 @@ impl World {
                 return Some(self.hide(question, self.variable(name)).unwrap_or(Answer::Unknown));
             }
             Question::Variables(()) => return Some(variables(&environment(self.given.as_deref(), self.root()))),
-            Question::Arguments(()) => return Some(arguments(&self.command)),
+            Question::Arguments(()) => {
+                return Some(self.hide(question, arguments(&self.command)).unwrap_or(Answer::Unknown));
+            }
             Question::Host(name) => {
                 let now = host(name);
                 self.hosts.borrow_mut().entry(name.clone()).or_insert_with(|| now.clone());
@@ -634,7 +640,8 @@ impl World {
         };
         Some(match found {
             Ok(text) => Answer::Found(text),
-            Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Answer::Absent,
+            Err(error) if error.kind() == ErrorKind::NotFound => Answer::Absent,
+            Err(error) if error.kind() == ErrorKind::NotADirectory => Answer::Found(NO_DIRECTORY.to_owned()),
             // It is there, and whoever asks is refused. A tree or a program is refused where any part of it is, and then
             // nothing would show that another part changed.
             Err(error)
@@ -901,7 +908,9 @@ fn reading<T: Send>(path: &Path, read: impl FnOnce() -> io::Result<T> + Send) ->
     let found = apart(path, read);
     // The thread that reads has no error output.
     if let Some(what) = CANNOT_TELL.get() {
-        SAID.call_once(|| eprintln!("nobody can tell whether a file is written to while it is read: {what}"));
+        SAID.call_once(|| {
+            crate::aside::tell(&format!("nobody can tell whether a file is written to while it is read: {what}"))
+        });
     }
     found
 }

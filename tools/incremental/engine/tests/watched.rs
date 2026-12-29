@@ -226,7 +226,9 @@ fn a_variable_is_answered_as_the_plug_in_has_it() {
         list(r#"["CARGO_MANIFEST_DIR", "PATH"]"#)
     );
     assert_eq!(ask(Some(&[]), Question::Variables(())), list(r#"["PATH"]"#));
-    assert_eq!(ask(None, Question::Arguments(())), list(&digest(br#"["an argument"]"#)));
+    let arguments = hidden.value("=arguments", &digest(br#"["an argument"]"#));
+    assert!(arguments.starts_with("hmac:"), "one can be a password");
+    assert_eq!(ask(None, Question::Arguments(())), Answer::Found(arguments));
 }
 
 #[test]

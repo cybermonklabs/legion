@@ -325,7 +325,8 @@ def test_the_variables_of_the_host_or_a_library_are_not_left_by_the_stage(
     library = load(
         "import os\nos.environ['OF_A_LIBRARY'] = '1'", "setter", f"{sys.prefix}/setter.py"
     )
-    assert os.environ.pop("OF_A_LIBRARY") == "1"
+    value = os.environ.pop("OF_A_LIBRARY")
+    assert value == "1"
     monkeypatch.setenv("OF_THE_HOST", "1")
     watch.begin(str(root), str(root / ".scratch"))
     read_own()
@@ -451,6 +452,62 @@ def test_a_library_on_the_way_to_a_look_can_keep_it(
     assert stage(library.use)["files"] == ["table.txt"]
     stage(read_own)
     assert stage(library.use)["files"] == ["table.txt"]
+
+
+def test_a_library_can_keep_that_a_module_is_missing(
+    stage: Finish, load: Callable[..., types.ModuleType], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.syspath_prepend(os.getcwd())
+    tries = """
+found = {}
+def use():
+    try:
+        import plugin
+    except ImportError:
+        found["plugin"] = False
+"""
+    library = load(tries, "keeper", f"{sys.prefix}/lib/keeper.py")
+    assert "plugin.py" in stage(library.use)["links"]
+    assert "plugin.py" in stage(lambda: None)["links"]
+
+
+@pytest.fixture
+def installed(
+    root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[pathlib.Path]:
+    made = root.parent / "lib"
+    made.mkdir()
+    monkeypatch.syspath_prepend(made)
+    monkeypatch.setattr(_hooks, "_libraries", (*_hooks._libraries, f"{made}/"))
+    (made / "reader_lib.py").write_text("""
+text = open("table.txt").read()
+texts = {}
+def use(name):
+    if name not in texts:
+        texts[name] = open(name).read()
+    return texts[name]
+""")
+    yield made
+    sys.modules.pop("reader_lib", None)
+
+
+@pytest.mark.usefixtures("installed")
+def test_a_library_that_a_stage_imports_can_keep_what_it_looks_at(stage: Finish) -> None:
+    stage(lambda: __import__("reader_lib"))
+    assert stage(lambda: None)["files"] == ["table.txt"]
+    stage(lambda: __import__("reader_lib").use("own.txt"))
+    assert stage(lambda: None)["files"] == ["own.txt", "table.txt"]
+
+
+@pytest.mark.usefixtures("installed")
+def test_a_library_that_was_imported_before_a_stage_is_no_change(
+    root: pathlib.Path, stage: Finish
+) -> None:
+    watch.before_stages(str(root), str(root / ".scratch"))
+    __import__("reader_lib")
+    watch.pause()
+    assert stage(read_own)["files"] == ["own.txt", "table.txt"]
+    assert stage(lambda: None)["files"] == ["table.txt"]
 
 
 def test_what_was_imported_before_a_stage_is_no_change(

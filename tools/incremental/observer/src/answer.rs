@@ -18,6 +18,10 @@ use std::path::Path;
 /// read for any other reason is [`Got::Unknown`], which never equals anything.
 pub const REFUSED: &str = "not readable";
 
+/// What a path comes to that leads through something that is no directory, and a directory where something else is. A program
+/// gets another error there than for what is missing.
+pub const NO_DIRECTORY: &str = "no directory";
+
 /// The names of the facts of the machine that are a question. Each has the same answer while the machine is the same, which
 /// is what makes it one; free space and the clock do not and are gaps.
 pub const HOST: &[&str] =
@@ -103,7 +107,8 @@ pub fn runs(mode: u32) -> bool {
 /// What an error at a look or a read comes to.
 pub fn from(error: i32) -> Got {
     match error {
-        ENOENT | ENOTDIR => Got::Absent,
+        ENOENT => Got::Absent,
+        ENOTDIR => Got::Found(NO_DIRECTORY.to_owned()),
         EACCES | EPERM => Got::Found(REFUSED.to_owned()),
         _ => Got::Unknown,
     }
@@ -449,7 +454,7 @@ pub fn now(ask: &Ask) -> Got {
             match stat(path.as_bytes(), true) {
                 Err(ENOENT) => Got::Found(list(&[])),
                 Err(error) => from(error),
-                Ok(there) if there.st_mode & S_IFMT != S_IFDIR => Got::Absent,
+                Ok(there) if there.st_mode & S_IFMT != S_IFDIR => from(ENOTDIR),
                 Ok(_) => dir(path.as_bytes(), &own),
             }
         }

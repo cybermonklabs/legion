@@ -5,9 +5,10 @@ the tests that are to see it: each of them has to fail. One line per fault and f
 
 from __future__ import annotations
 
+import pathlib
 import sys
 import time
-import pathlib
+import xml.etree.ElementTree as ElementTree
 
 from leave_out import SOURCE, TESTS, build, failed, pytest
 
@@ -31,8 +32,16 @@ FAULTS = {
         "int found = 1;",
         "started_python",
     ),
-    "no library is of the project": ("int project = !installed(info->dlpi_name);", "int project = 0;", "of_the_project"),
-    "no look is in a scanned directory": ("if (!count || dir != AT_FDCWD", "if (1 || !count || dir != AT_FDCWD", "os_scandir"),
+    "no library is of the project": (
+        "int project = !installed(info->dlpi_name);",
+        "int project = 0;",
+        "of_the_project",
+    ),
+    "no look is in a scanned directory": (
+        "if (!count || dir != AT_FDCWD",
+        "if (1 || !count || dir != AT_FDCWD",
+        "os_scandir",
+    ),
     "a look at a directory in a scanned one is a read": (
         "if (answer || !S_ISREG(mode) || !in_scanned",
         "if (answer || !in_scanned",
@@ -63,8 +72,16 @@ FAULTS = {
         "return &limit != NULL;",
         "may_not_grow",
     ),
-    "a note changes errno": ("    give_room(room);\n    errno = before;\n}", "    give_room(room);\n    errno = 99;\n}", "errno"),
-    "no library has the mark": ("verdict = memory_has_mark(info) ? OWN_CALLS : HEARD;", "verdict = HEARD;", "own_calls or loaded_later"),
+    "a note changes errno": (
+        "    give_room(room);\n    errno = before;\n}",
+        "    give_room(room);\n    errno = 99;\n}",
+        "errno",
+    ),
+    "no library has the mark": (
+        "verdict = memory_has_mark(info) ? OWN_CALLS : HEARD;",
+        "verdict = HEARD;",
+        "own_calls or loaded_later",
+    ),
     "a started program sees the variables": (
         "char **gone[2] = {watch, ours && !value[self_size] ? preload : NULL};",
         "char **gone[2] = {NULL, NULL};",
@@ -75,7 +92,11 @@ FAULTS = {
         "static int deaf(int given, const char *path, int depth) {\n    if (path) return 0;\n",
         "can_not_be_heard or more_rights or script",
     ),
-    "a #! line is not followed": ("room[1] == '!' && depth < 4", "room[1] == '!' && depth < 0", "script"),
+    "a #! line is not followed": (
+        "room[1] == '!' && depth < 4",
+        "room[1] == '!' && depth < 0",
+        "script",
+    ),
     "a killed writer is not stepped over": (
         "uint64_t past = at + ((4 + (theirs & ~TAKEN) + 7) & ~7ull);",
         "uint64_t past = at;",
@@ -93,14 +114,26 @@ FAULTS = {
         "signal_handler or fork_while",
     ),
     "a note is written past the map": ("if (at + total > p->length || (", "if ((", "no_place"),
-    "the map is 1 GiB or nothing": ("for (; length >= 1ull << 22; length >>= 4) {", "for (; length >= 1ull << 30; length >>= 4) {", "little_address_space"),
+    "the map is 1 GiB or nothing": (
+        "for (; length >= 1ull << 22; length >>= 4) {",
+        "for (; length >= 1ull << 30; length >>= 4) {",
+        "little_address_space",
+    ),
     "the notes grow by a descriptor kept open": (
         "int fd = (int)K3(SYS_openat, AT_FDCWD, PATH_OF(p), O_RDWR | O_CLOEXEC);",
         "int fd = 3;",
         "closes_all",
     ),
-    "the notes grow where the disk has no room": ("    if (got < 0) return 0;\n    while (ready < want", "    while (ready < want", "full_disk"),
-    "watch_begin does not say why": ("    if (fd < 0) return -fd;\n", "    if (fd < 0) return 0;\n", "says_why"),
+    "the notes grow where the disk has no room": (
+        "    if (got < 0) return 0;\n    while (ready < want",
+        "    while (ready < want",
+        "full_disk",
+    ),
+    "watch_begin does not say why": (
+        "    if (fd < 0) return -fd;\n",
+        "    if (fd < 0) return 0;\n",
+        "says_why",
+    ),
     "notes that can not be opened are used": (
         "    int fd = (int)K3(SYS_openat, AT_FDCWD, path, O_RDWR | O_CLOEXEC);\n    if (fd < 0) return NULL;\n",
         "    int fd = (int)K3(SYS_openat, AT_FDCWD, path, O_RDWR | O_CLOEXEC);\n    if (fd < 0) return into->notes = NULL, into;\n",
@@ -116,7 +149,11 @@ FAULTS = {
         "if (!at[n]) return 0;",
         "gives_nowhere",
     ),
-    "a container is not noted": ('!strcmp(name, "docker")', '!strcmp(name, "docker-not")', "container"),
+    "a container is not noted": (
+        '!strcmp(name, "docker")',
+        '!strcmp(name, "docker-not")',
+        "container",
+    ),
     "a new stage does not note the libraries again": (
         "    atomic_store(&here, p);\n    look_at_libraries(1);",
         "    atomic_store(&here, p);\n    look_at_libraries(0);",
@@ -203,7 +240,39 @@ FAULTS = {
         "    if (left_out(what, dir, from)) return (void)seen_before(hash_of(1469598103934665603u ^ (unsigned char)kind, path, strlen(path)));",
         "counts_beside_an_import or started_python",
     ),
+    "a rename leaves its old name there": (
+        "note_at(flags & RENAME_EXCHANGE ? 'w' : 'g', 0, od, old, from);",
+        "(void)old, (void)flags;",
+        "new_name_is_noted or syscall_with",
+    ),
+    "two names that were swapped take each other away": (
+        "note_at(flags & RENAME_EXCHANGE ? 'w' : 'g', 0, od, old, from);",
+        "(void)flags, note_at('g', 0, od, old, from);",
+        "swapped",
+    ),
+    "a removal that Python announced is noted again": (
+        'else if (!strcmp(rest, "remove") || !strcmp(rest, "rmdir")) now = REMOVES;',
+        "",
+        "removal_that_python_announces",
+    ),
+    "a path that was there before is not noted again": (
+        "    if (size >= 0) forget_the_other_side(1469598103934665603u, kind, whole, (size_t)size);\n",
+        "",
+        "made_again",
+    ),
+    "watch_note notes a path that was there before not again": (
+        "    forget_the_other_side(seed, kind, text, size);\n",
+        "",
+        "notes_a_path_again",
+    ),
 }
+
+
+def ran(report: pathlib.Path) -> int:
+    """How many of the tests in the report ran, that is were not skipped."""
+    return sum(
+        not list(case.iter("skipped")) for case in ElementTree.parse(report).iter("testcase")
+    )
 
 
 def main() -> int:
@@ -211,7 +280,7 @@ def main() -> int:
     scratch.mkdir(parents=True, exist_ok=True)
     source = SOURCE.read_text()
     chosen = sys.argv[2:] or list(FAULTS)
-    unseen = 0
+    unseen = not_run = 0
     for number, name in enumerate(chosen):
         old, new, tests = FAULTS[name]
         if source.count(old) != 1:
@@ -221,12 +290,20 @@ def main() -> int:
         build(source.replace(old, new), library)
         pytest(library, scratch / f"fault-{number}.xml", str(TESTS), "-k", tests)
         bad = failed(scratch / f"fault-{number}.xml")
-        unseen += not bad
-        print(f"{name} ({time.monotonic() - started:.0f} s): {'SEEN' if bad else 'NOT SEEN'} by -k {tests!r}", flush=True)
+        verdict = (
+            "SEEN"
+            if bad
+            else "NOT SEEN"
+            if ran(scratch / f"fault-{number}.xml")
+            else "NOT RUN (each test skipped)"
+        )
+        unseen += verdict == "NOT SEEN"
+        not_run += verdict.startswith("NOT RUN")
+        print(f"{name} ({time.monotonic() - started:.0f} s): {verdict} by -k {tests!r}", flush=True)
         for test, message in sorted(bad.items()):
             print(f"    {test}: {message[:300]}", flush=True)
-    print(f"{len(chosen) - unseen} of {len(chosen)} faults seen")
-    return 1 if unseen else 0
+    print(f"{len(chosen) - unseen - not_run} of {len(chosen)} faults seen, {not_run} not run")
+    return 1 if unseen or not_run else 0
 
 
 if __name__ == "__main__":

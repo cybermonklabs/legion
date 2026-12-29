@@ -69,8 +69,8 @@ pub fn variables(environment: &[(OsString, OsString)]) -> Answer {
     Answer::Found(format!("{names:?}"))
 }
 
-/// The answer to [`Question::Arguments`] for what stands behind the program in its command: a digest, since one can be a
-/// password.
+/// The answer to [`Question::Arguments`] for what stands behind the program in its command, before it is hidden
+/// ([`World::hide`](crate::world::World::hide)), since one can be a password.
 pub fn arguments(command: &[OsString]) -> Answer {
     Answer::Found(digest(format!("{:?}", command.get(1..).unwrap_or_default()).as_bytes()))
 }

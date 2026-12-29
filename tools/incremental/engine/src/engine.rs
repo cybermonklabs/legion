@@ -336,6 +336,15 @@ impl<'a> Engine<'a> {
         self.part = count.max(1);
     }
 
+    /// Keeps the digests that were worked out here, where any was, after a look that runs nothing. A copy of a project has
+    /// other times, and maybe nobody ever runs anything there: its content is then read once, and not at each look. A store in
+    /// which this can not be written serves as before, and the next one works them out again.
+    pub fn keep_digests(&self) {
+        if self.world.learned() {
+            let _ = self.store.keep_stamps(&self.world.seen());
+        }
+    }
+
     /// Writes what is not written yet: records, and the layers.
     pub fn close(&mut self) -> Result<()> {
         let _span = profile::Span::new(profile::Class::Give);
@@ -369,7 +378,7 @@ impl<'a> Engine<'a> {
         let (program, refused) = match starts(self.stamps()) {
             Ok(program) => (Some(program), None),
             Err(why) => {
-                eprintln!("load: nothing that rests on it is kept: it did not start: {why}");
+                crate::aside::tell(&format!("load: nothing that rests on it is kept: it did not start: {why}"));
                 (None, Some(format!("it did not start: {why}")))
             }
         };
@@ -407,6 +416,52 @@ impl<'a> Engine<'a> {
     pub fn are_as<'f>(&self, facts: impl IntoIterator<Item = &'f (Question, Answer)>) -> Result<bool> {
         self.begin_looks()?;
         Ok(facts.into_iter().all(|(question, was)| self.world.answer(question).is_some_and(|now| holds(was, &now))))
+    }
+
+    /// A unit of this pass that may have another answer than the one there now for a path that goes up by `..`, with that path.
+    /// While a directory before the `..` is not there, the path leads nowhere, and a unit that puts something into that
+    /// directory makes it lead somewhere: the answer "nothing" rests on all that is below that directory. A unit of this pass
+    /// can have done that after the answer was found, also the unit itself, or the engine where it put an output back. Each
+    /// such unit is decided once more in another pass: the directory is there then ([`crate::drive`]). Only a pass in which
+    /// something was written can have made it, so nothing is looked at where none was.
+    pub fn went_up_early<'u>(&mut self, wrote: bool, units: impl Iterator<Item = &'u str>) -> Option<(String, String)> {
+        if !wrote {
+            return None;
+        }
+        self.world.moved();
+        let facts = &self.store.facts;
+        for unit in units {
+            let Some(record) = self.used(unit).or_else(|| self.store.records(unit).first().cloned()) else { continue };
+            let held = self.held.get(unit);
+            for note in record.notes.iter().flat_map(|list| list.iter()).map(|note| facts.notes.get(*note)) {
+                let question = facts.questions.get(note.question);
+                let (Question::File(path)
+                | Question::Link(path)
+                | Question::Dir(path)
+                | Question::DirWithout(path, _)
+                | Question::OthersIn(path, _)
+                | Question::Tree(path)) = question
+                else {
+                    continue;
+                };
+                if !std::path::Path::new(path).components().any(|part| part == std::path::Component::ParentDir) {
+                    continue;
+                }
+                let now = self.world.answer(question);
+                // What it saw when it was decided, and where it ran, what it saw then can be what it was or what it is now.
+                let seen = held.and_then(|held| held.seen.get(&note.question));
+                let ran_unseen = held.is_some_and(|held| {
+                    held.ended && seen.is_none() && self.world.since(question, held.at, false) != Since::Same
+                });
+                if ran_unseen
+                    || now.as_ref() != Some(&note.answer)
+                    || seen.is_some_and(|seen| now.as_ref() != Some(seen))
+                {
+                    return Some((unit.to_owned(), path.clone()));
+                }
+            }
+        }
+        None
     }
 
     /// Why the plug-in may answer from what is no longer so, where a unit of this run made something anew after the plug-in
@@ -477,7 +532,7 @@ impl<'a> Engine<'a> {
             Some(state) if state.again < load::AGAIN => state.again += 1,
             _ => return Ok(false),
         }
-        eprintln!("load: the units are decided again: {why}");
+        crate::aside::tell(&format!("load: the units are decided again: {why}"));
         self.load_anew(why.to_owned())?;
         Ok(true)
     }
@@ -511,7 +566,9 @@ impl<'a> Engine<'a> {
         let loaded = match read {
             Ok(read) => read.into_iter().map(|(question, answer)| (question, Some(answer))).collect(),
             Err(why) => {
-                eprintln!("load: nobody can tell what it read, so not whether a unit makes that anew: {why}");
+                crate::aside::tell(&format!(
+                    "load: nobody can tell what it read, so not whether a unit makes that anew: {why}"
+                ));
                 Vec::new()
             }
         };
@@ -551,7 +608,7 @@ impl<'a> Engine<'a> {
         profile::note("load_wait_ms", u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX));
         profile::note("load_cpu_ms", profile::children_cpu_ms().saturating_sub(cpu));
         let Err(why) = settled else { return Ok(true) };
-        eprintln!("load: nothing that rests on it is kept: {why}");
+        crate::aside::tell(&format!("load: nothing that rests on it is kept: {why}"));
         self.load_anew(why)?;
         Ok(false)
     }
@@ -583,7 +640,9 @@ impl<'a> Engine<'a> {
                 return Err(format!("it gave {} answers to {} questions", given.len(), questions.len()));
             }
             for ((question, (_, kept)), given) in questions.iter().zip(&asked).zip(given) {
-                if !holds(kept, &load::given(given, question)?) {
+                let given =
+                    self.world.hide(question, load::given(given, question)?).map_err(|error| error.to_string())?;
+                if !holds(kept, &given) {
                     return Err(format!("the two loads differ: {}", text(question)));
                 }
             }
@@ -596,7 +655,13 @@ impl<'a> Engine<'a> {
         if let Some(missing) = &seen.missing {
             return Err(format!("the recorder did not see all that it used: {missing}"));
         }
-        let read = load::read(seen, self.world.root(), &load.leaves_out);
+        let mut read = load::read(seen, self.world.root(), &load.leaves_out);
+        for (question, answer) in &mut read {
+            *answer = self
+                .world
+                .hide(question, std::mem::replace(answer, Answer::Unknown))
+                .map_err(|error| error.to_string())?;
+        }
         // What it read is looked at anew, after the units: a change between the two loads, or since, shows here.
         self.world.moved();
         let is_other = |(question, answer): &&Fact| !self.world.answer(question).is_some_and(|now| holds(answer, &now));

@@ -7,6 +7,7 @@
 mod contents;
 mod unchanged;
 
+use incremental::aside;
 use incremental::clock::Clock;
 use incremental::drive::{End, Now, drive, status};
 use incremental::engine::Engine;
@@ -22,7 +23,7 @@ use incremental::{Error, Result};
 use pyo3::create_exception;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
+use pyo3::types::{PyBytes, PyDict};
 use pythonize::{depythonize, pythonize};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -334,6 +335,8 @@ impl Plugin for Inside {
 /// All that a call says, as the program gets it from its command line and from the first line of its plug-in.
 struct Asked {
     does_run: bool,
+    /// Whether a call that runs nothing keeps the digests of the files that it read ([`Engine::keep_digests`]).
+    saves: bool,
     store: PathBuf,
     root: PathBuf,
     wanted: Vec<String>,
@@ -377,7 +380,7 @@ fn whole(
         store.also_from(other)?;
     }
     for refused in &store.refused {
-        eprintln!("not used: {refused}");
+        aside::tell(&format!("not used: {refused}"));
     }
     let root = asked
         .root
@@ -403,11 +406,11 @@ fn whole(
     };
     drop(begins);
     for (path, was) in left {
-        eprintln!(
+        aside::tell(&format!(
             "{} was changed by a check that was killed, and since; it was {}",
             path.display(),
             was.display()
-        );
+        ));
     }
     let starter = if asked.command.is_empty() {
         None // the host starts the units itself
@@ -449,13 +452,14 @@ fn whole(
             .map(|(unit, end)| ended(unit, end))
             .collect()
     } else {
-        status(&mut engine, &asked.wanted)?
-            .into_iter()
-            .map(|(unit, now)| is(unit, now))
-            .collect()
+        let now = status(&mut engine, &asked.wanted)?;
+        if asked.saves {
+            engine.keep_digests();
+        }
+        now.into_iter().map(|(unit, now)| is(unit, now)).collect()
     };
     for why in engine.clocks() {
-        eprintln!("nothing here can be kept: {why}");
+        aside::tell(&format!("nothing here can be kept: {why}"));
     }
     profile::note("questions_to_the_plug_in", engine.counts().asked as u64);
     profile::note("paths_looked_at", engine.paths_looked_at() as u64);
@@ -481,9 +485,12 @@ fn whole(
 /// how many nanoseconds ago it began to, and the system's time then in nanoseconds. Where a unit makes one of these anew,
 /// this raises `ReadTooEarly` ([`Plugin::loaded`]), with its text, that unit, what it made and the units that were restored.
 ///
+/// A call that runs nothing keeps the digests of the files that it had to read, so that the next one does not read them
+/// again, but where `saves` is false: a host's dry run may promise that it writes nothing.
+///
 /// Gives for each unit how it ended or would end, its name, and why ([`Reason`]).
 #[pyfunction]
-#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new(), key = None, plain = Vec::new()))]
+#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new(), key = None, plain = Vec::new(), saves = true))]
 #[expect(
     clippy::too_many_arguments,
     reason = "they are named where it is called"
@@ -507,6 +514,7 @@ fn settle(
     keep_from: Vec<PathBuf>,
     key: Option<Vec<u8>>,
     plain: Vec<String>,
+    saves: bool,
 ) -> PyResult<Py<PyAny>> {
     let began = Instant::now();
     let (since, then) = moment(loaded_since);
@@ -521,6 +529,7 @@ fn settle(
     host.bind(py).call_method1("began", (sink,))?;
     let asked = Asked {
         does_run,
+        saves,
         store,
         root,
         wanted,
@@ -604,22 +613,31 @@ fn noted(
     found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
 }
 
-/// The name of a record's file, that file, and the names of its objects.
-type OnePacked<'py> = (String, Bound<'py, PyBytes>, Vec<String>);
-
-/// The newest record of a good run of this unit, to be carried to another machine: the name of its file, that file, and the
-/// names of the objects of its outputs ([`Store::packed`]).
+/// The newest record of a good run of this unit, to be carried to another machine ([`Store::packed`]), or `None`: `name` and
+/// `bytes` of its file, the names of the `objects` of its outputs, the name `first` under which it is withdrawn, why it was
+/// `withdrawn` here, and why no record of this store may be used (`off`). The last two are `None` where nothing forbids it.
 #[pyfunction]
-fn packed<'py>(py: Python<'py>, store: PathBuf, unit: String) -> PyResult<Option<OnePacked<'py>>> {
+fn packed<'py>(
+    py: Python<'py>,
+    store: PathBuf,
+    unit: String,
+) -> PyResult<Option<Bound<'py, PyDict>>> {
     let found = py.detach(|| match Store::open_there(&store)? {
         Some(store) => store.packed(&unit),
         None => Ok(None),
     });
-    let found = found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))?;
-    Ok(found.map(|one| {
-        let objects = one.objects.into_iter().collect();
-        (one.name, PyBytes::new(py, &one.bytes), objects)
-    }))
+    let Some(one) = found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))?
+    else {
+        return Ok(None);
+    };
+    let said = PyDict::new(py);
+    said.set_item("name", one.name)?;
+    said.set_item("bytes", PyBytes::new(py, &one.bytes))?;
+    said.set_item("objects", one.objects.into_iter().collect::<Vec<_>>())?;
+    said.set_item("first", one.first)?;
+    said.set_item("withdrawn", one.withdrawn)?;
+    said.set_item("off", one.off)?;
+    Ok(Some(said))
 }
 
 /// What the newest record of each of these units asked of the world, as a list in JSON of its questions without their answers.
@@ -831,9 +849,26 @@ const WATCH_LIBRARY: Option<&[u8]> = Some(include_bytes!(concat!(env!("OUT_DIR")
 #[cfg(not(watch_library))]
 const WATCH_LIBRARY: Option<&[u8]> = None;
 
+/// Gives a note of the engine ([`aside`]) to the logging of Python, as a warning of the logger `incremental`: the host's
+/// handlers show it as they show each line of their own, with what they do to a byte that a terminal takes as a command.
+/// Where Python does not take it, it goes to the error output with each such byte written as an escape.
+fn logged(text: &str) {
+    let taken = Python::attach(|py| {
+        let logger = py
+            .import("logging")?
+            .call_method1("getLogger", ("incremental",))?;
+        logger.call_method1("warning", ("%s", text))?;
+        PyResult::Ok(())
+    });
+    if taken.is_err() {
+        eprintln!("{}", text.escape_debug());
+    }
+}
+
 /// The module.
 #[pymodule]
 fn incremental_python(module: &Bound<PyModule>) -> PyResult<()> {
+    aside::tell_by(logged);
     module.add_class::<Sink>()?;
     module.add("ReadTooEarly", module.py().get_type::<ReadTooEarly>())?;
     module.add_function(wrap_pyfunction!(pickle_digests, module)?)?;

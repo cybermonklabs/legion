@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextvars
 import functools
 import gc
+import genericpath
 import linecache
 import logging
 import os
@@ -18,7 +19,10 @@ import time
 import types
 import zlib
 from collections.abc import Callable, Iterable, Mapping
+from importlib.machinery import ModuleSpec
 from typing import Any
+
+from incremental_watch._hooks import IMPORTS, behind
 
 type _Space = Mapping[Any, Any]
 
@@ -31,6 +35,10 @@ _address: Callable[[object], int] = object.__hash__
 _module_of: Callable[[type], object] = type.__dict__["__module__"].__get__
 _names_of: Callable[[type], Mapping[str, Any]] = type.__dict__["__dict__"].__get__
 _CACHED = type(functools.lru_cache(lambda: None))
+_KEEP_NOTHING = (
+    *(linecache.__file__, IMPORTS, os.path.join(os.path.dirname(__file__), "")),
+    *(os.__file__, os.path.__file__, genericpath.__file__),  # but for the variables
+)
 _LEAVES = {
     *(str, bytes, int, float, bool, type(None), re.Pattern, types.CodeType),
     *(types.BuiltinFunctionType, types.GetSetDescriptorType, types.MemberDescriptorType),
@@ -48,6 +56,7 @@ class Kept:
         self._before: dict[int, list[int]] | None = {}
         self._seen = set[int]()
         self._libraries: dict[int, tuple[_Space, list[int]]] = {}
+        self._is_library_new = False
         self._sent: dict[int, list[int]] = {}
         self._variables: dict[bytes, bytes] = {}
         self._changed: set[bytes] = set()
@@ -56,6 +65,8 @@ class Kept:
         """A stage begins. What was imported since the last one is not of this stage."""
         self._variables = dict(_variables())
         self._sent = _of_sent()
+        self._libraries.clear()
+        self._is_library_new = False
         spaces = self._spaces()
         if self._before is not None and not spaces.keys() <= self._before.keys():
             new = {at: space for at, space in spaces.items() if at not in self._before}
@@ -69,23 +80,28 @@ class Kept:
 
     def asked_by(self, frame: types.FrameType | None, own: tuple[str, ...]) -> None:
         """A library that looks at a file can keep it too: those on the way to the look count.
-        `linecache` does not: who takes a line from there looks first whether the file changed."""
-        while frame is not None and not (name := frame.f_code.co_filename).startswith(own):
+        `linecache` does not: who takes a line from there looks first whether the file changed. And
+        what the import system gives is in the modules."""
+        while frame is not None:
+            name = frame.f_code.co_filename
+            if name.startswith(own):
+                frame = behind(frame)
+                continue
             space = frame.f_globals
-            is_known = _address(space) in self._libraries or name == linecache.__file__
+            is_known = _address(space) in self._libraries or name.startswith(_KEEP_NOTHING)
             if not is_known and not self._is_of_project(name):
-                self._libraries[_address(space)] = space, _state(space, set())
+                if _is_being_imported(space):
+                    self._is_library_new = True
+                else:
+                    self._libraries[_address(space)] = space, _state(space, set())
             frame = frame.f_back
 
     def is_something(self, variables: Iterable[str] = ()) -> bool:
         """Whether a module holds something else than when this was asked last, or one of the
         `variables`, which the project's own code set in this stage."""
-        before, libraries = self._before, self._libraries
+        before = self._before
         if before is None:
             return True
-        self._libraries = {
-            at: (space, _state(space, set())) for at, (space, _) in libraries.items()
-        }
         spaces, self._seen = self._spaces(), set()
         # In the order of the last time, since each thing is listed where it is found first.
         now = self._states({at: spaces[at] for at in {**before, **spaces} if at in spaces})
@@ -93,10 +109,14 @@ class Kept:
         # What is gone holds nothing for anybody.
         is_changed = any(before.get(at) != state for at, state in now.items())
         self._forget_too_much()
-        is_changed |= any(self._sent.get(at) != state for at, state in _of_sent().items())
-        is_changed |= not self._changed.isdisjoint(map(os.fsencode, variables))
-        is_changed |= self._libraries != libraries
-        return is_changed or self._before is None
+        return (
+            is_changed
+            or self._before is None
+            or self._is_library_new
+            or not self._changed.isdisjoint(map(os.fsencode, variables))
+            or any(self._sent.get(at) != state for at, state in _of_sent().items())
+            or any(_state(space, set()) != state for space, state in self._libraries.values())
+        )
 
     def _states(self, spaces: Mapping[int, _Space]) -> dict[int, list[int]]:
         return {at: _state(space, self._seen) for at, space in spaces.items()}
@@ -116,6 +136,11 @@ class Kept:
                 if (file := getattr(module, "__file__", None)) and self._is_of_project(file)
             }
         return self._modules
+
+
+def _is_being_imported(space: _Space) -> bool:
+    spec = space.get("__spec__")
+    return type(spec) is ModuleSpec and getattr(spec, "_initializing", False)
 
 
 def _of_sent() -> dict[int, list[int]]:

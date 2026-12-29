@@ -279,7 +279,9 @@ fn say_status(options: &Options) -> Result<()> {
     if options.is_forced {
         engine.force_all();
     }
-    for (unit, now) in status(&mut engine, &options.units)? {
+    let now = status(&mut engine, &options.units)?;
+    engine.keep_digests();
+    for (unit, now) in now {
         match now {
             Now::Holds(by) => println!("holds     {unit}: {}", seen(by)),
             Now::Restores => println!("restores  {unit}"),
