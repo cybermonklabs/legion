@@ -167,7 +167,7 @@ func TestLegacyCommentEventQuotesRequireEveryProjectVisibility(t *testing.T) {
 	assertQuote(requestPayload, true)
 	projected := legacy
 	projected.Payload = json.RawMessage(bytes.Clone(requestPayload))
-	reader, err := served.newEventReader(ctx, viewer, 1, func(int) model.Event { return projected })
+	reader, err := served.newEventReader(ctx, model.Actor{}, viewer, 1, func(int) model.Event { return projected })
 	if err != nil {
 		t.Fatal(err)
 	}

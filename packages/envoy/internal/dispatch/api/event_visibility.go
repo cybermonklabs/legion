@@ -106,9 +106,11 @@ type eventReader struct {
 	resultRoles            map[string]string
 	agents                 agentJudge
 	askCounts              map[string]int
+	pinner                 string
+	pins                   map[string]bool
 }
 
-func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count int, eventAt func(int) model.Event) (eventReader, error) {
+func (s *server) newEventReader(ctx context.Context, who model.Actor, viewer model.Viewer, count int, eventAt func(int) model.Event) (eventReader, error) {
 	if access.SeesEveryRow(viewer) {
 		return eventReader{everyRow: true, viewer: viewer}, nil
 	}
@@ -118,12 +120,13 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 	}
 	reader := eventReader{
 		viewer: viewer, seesUnknownReplySource: s.eventSeesUnknownReplySource(ctx, viewer), readsReference: readsReference,
+		pinner: pinnerOf(who, viewer),
 	}
 	ctx = store.WithViewer(asof.WithoutCut(ctx), store.Viewer{
 		Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, HeldTo: viewer.HeldTo, Open: viewer.Open,
 	})
 	people := namedPeopleFilter{ctx: ctx, q: s.deps.Store.Pool, viewer: viewer}
-	var sessions, holders, results, askIDs []string
+	var sessions, holders, results, askIDs, pins []string
 	var posts []namedPost
 	var agents []contracts.DispatchWorkflowActor
 	var stepPullRequests []stepPullRequestKey
@@ -160,6 +163,11 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 			return eventReader{}, fmt.Errorf("decode event %d: %w", event.ID, err)
 		}
 		results = append(results, deciding...)
+		mark, err := pinsOfMark(event)
+		if err != nil {
+			return eventReader{}, fmt.Errorf("decode event %d: %w", event.ID, err)
+		}
+		pins = append(pins, mark.State.Dismissed...)
 		if pr, ok, err := stepRecordedPullRequest(event); err != nil {
 			return eventReader{}, fmt.Errorf("decode event %d: %w", event.ID, err)
 		} else if ok && !seenStepPRs[pr] {
@@ -203,6 +211,11 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 	}
 	if len(results) > 0 {
 		if reader.resultRoles, err = s.readableResultRoles(ctx, results); err != nil {
+			return eventReader{}, err
+		}
+	}
+	if len(pins) > 0 {
+		if reader.pins, err = s.findablePins(ctx, pins); err != nil {
 			return eventReader{}, err
 		}
 	}
@@ -452,7 +465,7 @@ func projectEventFields(event *model.Event, payload json.RawMessage, reader even
 	projection := contracts.ProjectableDispatchEvent(event.Type)
 	controller := event.Type == projectControllerChanged
 	stateChanged := event.Type == model.CheckStateChangedEventType
-	if !projection.NeedsPayload() && !controller && !stateChanged && !followerEvents[event.Type] && !slices.Contains(model.RecordEventTypes, event.Type) && !bytes.Contains(payload, askSessionsMember) && !bytes.Contains(payload, referencesChangedPrefix) ||
+	if !projection.NeedsPayload() && !controller && !stateChanged && event.Type != issueMarkEvent && !followerEvents[event.Type] && !slices.Contains(model.RecordEventTypes, event.Type) && !bytes.Contains(payload, askSessionsMember) && !bytes.Contains(payload, referencesChangedPrefix) ||
 		!bytes.HasPrefix(bytes.TrimSpace(payload), []byte("{")) {
 		return nil, nil
 	}
@@ -508,6 +521,13 @@ func projectEventFields(event *model.Event, payload json.RawMessage, reader even
 				}
 			}
 		}
+	}
+	if event.Type == issueMarkEvent {
+		left, err := reader.projectPins(*event, fields)
+		if err != nil {
+			return nil, err
+		}
+		changed = changed || left
 	}
 	if stateChanged {
 		left, err := contracts.KeepDispatchCheckResults(fields, func(_ int, id string) (string, bool) {

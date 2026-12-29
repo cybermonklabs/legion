@@ -522,7 +522,7 @@ func (s *server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 		return nil, err
 	}
 	if viewer := viewerFrom(ctx); !access.SeesEveryRow(viewer) {
-		reader, err := s.newEventReader(ctx, viewer, len(events), func(index int) model.Event { return events[index] })
+		reader, err := s.newEventReader(ctx, who, viewer, len(events), func(index int) model.Event { return events[index] })
 		if err != nil {
 			return nil, err
 		}
