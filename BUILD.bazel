@@ -67,6 +67,20 @@ tool_harness_test(
     size = "small",
     src = ".github/scripts/check-private-names-terms.test.sh",
     data = [
+        ".github/scripts/check-private-names.sh",
+        ".github/scripts/check-private-names-test-lib.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = ["git"],
+)
+
+# keep
+tool_harness_test(
+    name = "check_private_names_terms_pr_text_test",
+    size = "small",
+    src = ".github/scripts/check-private-names-terms-pr-text.test.sh",
+    data = [
         ".github/scripts/check-pr-text.sh",
         ".github/scripts/check-pr-title.sh",
         ".github/scripts/check-private-names.sh",
