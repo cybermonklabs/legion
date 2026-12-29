@@ -62,12 +62,16 @@ import {
   type UncountedRows,
 } from "./agent-stream-history";
 import {
+  countedImages,
+  describeImages,
   type ImagePlace,
   imageCursor,
   imageData,
   imagePiece,
   isImageCursor,
+  type ListedImages,
   listImages,
+  listRowImages,
   type MintImageCursor,
   readImageCursor,
   rowImages,
@@ -352,7 +356,6 @@ function detachedEvent(host: HostMessage): HostMessage {
   let kept: unknown = typeof content === "string" ? retainedText(content, room) : undefined;
   if (Array.isArray(content)) {
     const parts: HostPart[] = [];
-    let pictures = 0;
     for (const raw of content) {
       if (typeof raw !== "object" || raw === null) continue;
       const part = raw as HostPart;
@@ -361,9 +364,7 @@ function detachedEvent(host: HostMessage): HostMessage {
       room -= TEXT_PART_BYTES + 1;
       if (room <= 0) break;
       if (text === undefined) {
-        const picture = part.type === "image" && pictures < AGENT_STREAM_LIMITS.images;
-        if (picture) pictures += 1;
-        parts.push(picture ? part : { type: part.type === "image" ? "image" : "unknown" });
+        parts.push({ type: part.type === "image" ? "image" : "unknown" });
       } else {
         parts.push({ type: "text", text: retainedText(text, room) });
         room -= text.length;
@@ -372,7 +373,7 @@ function detachedEvent(host: HostMessage): HostMessage {
     }
     kept = parts;
   }
-  return {
+  const detachedHost = {
     role: host.role,
     id: host.id,
     origin: host.origin,
@@ -380,6 +381,8 @@ function detachedEvent(host: HostMessage): HostMessage {
     readBackgroundJobs: host.readBackgroundJobs,
     content: kept,
   };
+  describeImages(detachedHost, content);
+  return detachedHost;
 }
 
 function detached(raw: unknown): unknown {
@@ -538,6 +541,12 @@ function* eventTexts(heading: string, readContent: () => unknown): Iterable<stri
 const TEXT_PART_BYTES = jsonBytes({ text: "", type: "text" });
 const TRUNCATION_BYTES = jsonBytes(AGENT_STREAM_TRUNCATION_SUFFIX) - 2;
 
+function listingBytes(listed: ListedImages): number {
+  return listed.images === undefined && listed.imagesOmitted === undefined
+    ? 0
+    : jsonBytes(listed) - 1;
+}
+
 type EventTextPart = Extract<AgentStreamPart, { type: "text" }>;
 
 function jsonCharacterBytes(code: number): number {
@@ -661,7 +670,7 @@ function frameFor(
         output: capAgentStreamText(contentText(content), AGENT_STREAM_LIMITS.toolChars),
         toolCallId: message.toolCallId,
         toolName: message.toolName ?? "tool",
-        ...listImages(rowImages(message.host, content), historyTie(entry), images),
+        ...listRowImages(message.host, content, historyTie(entry), images),
       },
       seq: entry.seq,
       ...(conversationSeq !== undefined && { conversationSeq }),
@@ -725,9 +734,12 @@ function frameFor(
       readJobs !== undefined &&
       (publishedAt !== undefined || (page === "replay" && budget < historyLimit));
     if (room < 0 && !preserveWhole) return undefined;
-    const listed = listImages(eventContent(), historyTie(entry), images);
+    const whole = listRowImages(message.host, eventContent(), historyTie(entry), images);
+    const wholeBytes = listingBytes(whole);
+    const listed = room - wholeBytes < 0 ? countedImages(whole) : whole;
+    const listedBytes = listed === whole ? wholeBytes : listingBytes(listed);
     const shown = listed.images !== undefined || listed.imagesOmitted !== undefined;
-    if (shown) room -= jsonBytes(listed) - 1;
+    room -= listedBytes;
     const shownFrame = shown ? { ...frame, message: { ...frame.message, ...listed } } : frame;
     let texts: Iterable<string>;
     if (message.role === "event") {
@@ -742,7 +754,7 @@ function frameFor(
           !fillEventParts(
             parts,
             eventTexts(heading, readContent),
-            remainingBytes - frameBytes,
+            remainingBytes - frameBytes - listedBytes,
             false
           )
         ) {
@@ -763,7 +775,7 @@ function frameFor(
         const stampBytes = publishedAt === undefined ? 0 : jsonBytes({ publishedAt }) - 1;
         const jobs = preserveWhole ? readJobs() : undefined;
         if (jobs !== undefined) {
-          const standaloneRoom = historyLimit - frameBytes;
+          const standaloneRoom = historyLimit - frameBytes - listedBytes;
           const completeFacts = fitBackgroundJobs(jobs, standaloneRoom - sourceBytes - noticeBytes);
           if (
             !completeFacts.backgroundJobsTruncated &&
@@ -2016,10 +2028,12 @@ export class AgentStreamPublisher {
     const place = readImageCursor(history.secret, before);
     if (place === undefined) return undefined;
     const held = this.#heldByTie(place.tie);
-    const read: ImageRead | undefined =
+    const inRing =
       held === undefined
-        ? await history.readImage(place)
-        : { data: imageData(rowImages(held.message.host, held.message.host.content), place) };
+        ? undefined
+        : imageData(rowImages(held.message.host, held.message.host.content), place);
+    const read: ImageRead | undefined =
+      inRing === undefined ? await history.readImage(place) : { data: inRing };
     if (read?.data === undefined || this.#attachedHistory() !== history || !this.watched) {
       return undefined;
     }
