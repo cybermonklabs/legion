@@ -23,6 +23,7 @@ import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { UserState } from "../../api/types";
 import { firstFocusableIn } from "../../components/focus-place";
+import { armHeldClick } from "../../components/held-press";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
@@ -577,7 +578,10 @@ export const ConversationTab = memo(function ConversationTab({
               className="fixed right-[var(--column-end,1.5rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] z-20 [--foot-floor:5rem] sm:[--foot-floor:9rem] xl:[--foot-floor:6rem]"
               data-testid="jump-to-latest"
               newCount={unreadCount}
-              onClick={follow.jumpToLatest}
+              onClick={(event) => {
+                armHeldClick(event);
+                follow.jumpToLatest();
+              }}
               ref={jumpRef}
             />
           ) : null}
