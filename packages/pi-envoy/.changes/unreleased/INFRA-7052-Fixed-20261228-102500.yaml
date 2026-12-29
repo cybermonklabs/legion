@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A direct message for a `task` subagent that cannot be brought back is no longer refused for ever.
+  When a subagent that cannot be woken has taken none of its messages for 30 seconds, or ends for
+  good while one waits, its parent gets one card with the subagent's name, each sender's whole
+  address and what they wrote, and only then are the messages answered as delivered. Later mail for
+  the address reaches the parent in a short card, and once none has come for 60 seconds of one
+  unbroken connection the address leaves the registration, so the listener refuses a send to it. A
+  subagent that is slow to write a message, or that comes back before that, keeps its address. Mail
+  that waited when the parent restarted reaches the subagent if it comes back, and otherwise the
+  parent the same way, by address, where before it was answered as delivered and shown to nobody.
+time: 2026-12-28T10:25:00Z
+custom:
+  Issue: INFRA-7052

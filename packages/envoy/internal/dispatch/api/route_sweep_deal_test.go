@@ -30,7 +30,7 @@ import (
 // this writes both seconds files again, run from this directory (only the ratios between rows
 // deal them, so a local run serves; the files hold the median of several hosted runs). It drops
 // GOFLAGS and the drive's row filter, so every part drives every row dealt to it; it builds with
-// the testhooks tag, which the sight walk's parts need (sight_walk_hooks_test.go); it writes the
+// the testhooks tag, which the sight walk's parts need (sight_walk_test.go); it writes the
 // new files to a directory of its own and moves them over the old ones only after all 16 parts
 // passed, so no part reads a file while it is written and no partial run replaces one:
 //
