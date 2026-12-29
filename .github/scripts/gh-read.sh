@@ -245,7 +245,7 @@ _gh_read_rate_mark() {
   local rate=$1/rate_limit status class failed=0
   [ -f "$rate/status" ] || return 0
   status=$(< "$rate/status")
-  class=$(_gh_read_class "$status" "$rate")
+  class=''
   if [ -n "$class" ]; then
     _gh_read_mark "$class" "$rate" || failed=1
   elif _gh_read_unread "$status" "$rate"; then
