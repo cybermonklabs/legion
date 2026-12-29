@@ -371,6 +371,7 @@ func TestOtherSubjectsOfTheSharedStreamNeverReadAsAGap(t *testing.T) {
 	_, stop := r.start()
 	r.awaitBound()
 	stop()
+	r.awaitNoPull(testnatsstream.NotificationsStream, ciRigDurable)
 	const otherCI = "notifications.github.*.*.ci.merge_group.>"
 	if _, err := r.js.AddConsumer(testnatsstream.NotificationsStream, &natsgo.ConsumerConfig{
 		Durable: "other-ci", AckPolicy: natsgo.AckExplicitPolicy, FilterSubject: otherCI,
@@ -571,6 +572,7 @@ func TestAChangeOfHolderBindsTheReceiptsDurableAndNeverDeletesIt(t *testing.T) {
 	before := r.publish(laneReceipt("receipt-before-handover", 3421, 42))
 	r.awaitLane(first, before, provisioned.Created)
 	stop()
+	r.awaitNoPull(cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
 	after := r.publish(laneReceipt("receipt-after-handover", 3422, 43))
 	second, _ := r.startLane(cievidence.ReceiptsDurable)
 	r.awaitLane(second, after, provisioned.Created)
@@ -620,6 +622,7 @@ func TestAChangeOfHolderBindsTheNotificationsDurableAndNeverDeletesIt(t *testing
 	}
 	r.awaitLane(first, before, created.Created)
 	stop()
+	r.awaitNoPull(testnatsstream.NotificationsStream, cievidence.NotificationsDurable)
 	after := r.publishDelivery(contracts.GithubCIRepair, "repair-after-handover", repair)
 	second, _ := r.startLane(cievidence.NotificationsDurable)
 	r.awaitLane(second, after, created.Created)

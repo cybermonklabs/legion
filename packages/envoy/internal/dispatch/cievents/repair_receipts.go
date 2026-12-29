@@ -291,7 +291,19 @@ func receiptAnswerMatches(kind string, id int64, attempt int, name, sha string, 
 	return matched, nil, nil
 }
 
-func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, interior bool) error {
+type receiptDatabaseError struct {
+	cause error
+}
+
+func (e *receiptDatabaseError) Error() string {
+	return e.cause.Error()
+}
+
+func (e *receiptDatabaseError) Unwrap() error {
+	return e.cause
+}
+
+func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, interior bool) (bool, error) {
 	o := d.object
 	var claimedTo int64
 	// A status receipt that names its status's version reads the REST status list first, which
@@ -316,34 +328,38 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 	// A read the pass's request budget refused before it was sent counts as no read: the first
 	// request, or the GraphQL read a status list without the context leads to.
 	if claimedTo != 0 && (!sent || errors.Is(err, githubreads.ErrBudgetSpent)) {
-		err = errors.Join(err, s.releaseReceiptClaim(ctx, d, claimedTo, false))
+		if releaseErr := s.releaseReceiptClaim(ctx, d, claimedTo, false); releaseErr != nil {
+			err = errors.Join(err, &receiptDatabaseError{cause: releaseErr})
+		}
 	}
 	if err != nil {
-		return fmt.Errorf("%s: %w", unreadReceiptResult(0, err), err)
+		return sent, fmt.Errorf("%s: %w", unreadReceiptResult(0, err), err)
 	}
 	if !sent {
-		return nil
+		return false, nil
 	}
 	if answer.BoundaryEpoch != d.epoch || answer.Boundary < uint64(d.rawSeq) || len(answer.Answers) != 1 {
-		return fmt.Errorf("CI receipt repair cannot prove the read's boundary or object")
+		return sent, fmt.Errorf("CI receipt repair cannot prove the read's boundary or object")
 	}
 	a := &answer.Answers[0]
 	insufficient := false
 	if a.Status == http.StatusOK && !a.TooLarge {
 		matches, newest, newestID := receiptAnswerMatches(o.Kind, o.ID, o.Attempt, o.Name, o.HeadSHA, a.Body)
 		if !matches {
-			return fmt.Errorf("unreadable: GitHub answer does not contain the receipted object")
+			return sent, fmt.Errorf("unreadable: GitHub answer does not contain the receipted object")
 		}
 		insufficient = o.Kind == contracts.GithubStatusKind && !answerSettlesStatus(d.statusCreated, d.statusID, newest, newestID)
 	}
 	_, err = s.Publisher.PublishRead(ctx, answer, lanerepair.Fields{Reason: contracts.RepairOverdue, Need: receiptNeed})
 	if insufficient {
-		err = errors.Join(err, s.releaseReceiptClaim(ctx, d, claimedTo, true))
+		if releaseErr := s.releaseReceiptClaim(ctx, d, claimedTo, true); releaseErr != nil {
+			err = errors.Join(err, &receiptDatabaseError{cause: releaseErr})
+		}
 	}
 	if a.Status != http.StatusOK || a.TooLarge {
-		return errors.Join(err, fmt.Errorf("%s: GitHub object HTTP %d", unreadReceiptResult(a.Status, nil), a.Status))
+		return sent, errors.Join(err, fmt.Errorf("%s: GitHub object HTTP %d", unreadReceiptResult(a.Status, nil), a.Status))
 	}
-	return err
+	return sent, err
 }
 
 func (s *RepairStep) releaseReceiptClaim(ctx context.Context, d receiptDebt, claimedTo int64, read bool) error {
@@ -387,14 +403,14 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 	o := d.object
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return false, err
+		return false, &receiptDatabaseError{cause: err}
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
 	if err := lockReceiptObject(ctx, tx, fmt.Sprintf("ci-loss:%s:%d:%v", s.Publisher.CopyStream(), d.epoch, receiptObjectKey(o))); err != nil {
-		return false, err
+		return false, &receiptDatabaseError{cause: err}
 	}
 	if err := SettleReceiptsByStatusVersion(ctx, tx); err != nil {
-		return false, err
+		return false, &receiptDatabaseError{cause: err}
 	}
 	tag, err := tx.Exec(ctx, `update ci_receipt_debts d set claimed_through = $9, claim_versioned = true
 		where d.repo = $1 and d.head_sha = $2 and d.kind = $3 and d.object_id = $4
@@ -420,11 +436,14 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 		o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, d.epoch, d.rawSeq, through, d.delivery, interior,
 		d.receiptSeq, copyPositionKey(s.Publisher.CopyStream()), s.Publisher.CopyStream(), cievidence.CopiesStream,
 		d.statusCreated, d.statusID)
-	if err != nil || tag.RowsAffected() == 0 {
-		return false, err
+	if err != nil {
+		return false, &receiptDatabaseError{cause: err}
+	}
+	if tag.RowsAffected() == 0 {
+		return false, nil
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return false, err
+		return false, &receiptDatabaseError{cause: err}
 	}
 	return true, nil
 }
