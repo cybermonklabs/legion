@@ -118,7 +118,7 @@ func implementerStartHolds(task, resume, branch string) bool {
 		return false
 	}
 	inserted = strings.TrimSuffix(inserted, rest)
-	return strings.HasPrefix(inserted, "Run `legion working-copy --branch "+branch+" ") && !strings.Contains(rest, "`legion working-copy --branch ")
+	return strings.HasPrefix(inserted, "Run `\"$(which legion)\" working-copy --branch "+branch+" ") && !strings.Contains(rest, "working-copy --branch ")
 }
 
 func TestABootRuleResumeThatSpendsTheLaunchBudgetFinishes(t *testing.T) {

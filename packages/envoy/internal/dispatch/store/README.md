@@ -315,8 +315,6 @@ A fresh database and a deployed one end with the same access, except where a mig
 A deployed database also keeps a column that only an earlier text of an edited migration made, and a fresh database never shows it: grant it where it stands, and test the grant on a database that holds the column.
 The cutover grants a table only where it stands, so a release that first drops a table does not stop it.
 
-A deployed database also keeps each column that only an earlier text of an edited migration made, and a fresh database never shows it: grant it where it stands, and add it to `readerColumnsOfReplacedTexts` and to the deployed-late case that adds those columns.
-
 Use a UTF8 database whose `lower()` and `upper()` fold ASCII letters as collation `"C"` does, so pull-request attribution agrees across its comparisons.
 
 Before dropping or retyping a table or column that `session_clause_visible` or `session_content_visible` reads, remove that dependency from the function and restore the function after a type change in the same migration.
