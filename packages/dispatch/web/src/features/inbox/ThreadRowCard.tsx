@@ -11,11 +11,9 @@ import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { linkHoverText, linkText } from "../../theme/shell-classes";
 import { storeAgentState } from "../agents/unread";
-import { WorkspaceLink } from "../refs/WorkspaceLink";
 import type { ThreadHeadProps } from "../threads/ThreadHead";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { ASK_CARD_FRAME } from "./AskCard";
-import { DismissControl } from "./DismissControl";
 import { rowApprovalGate } from "./list-row";
 import { ApprovalLines } from "./ReadingPaneHead";
 import { RowsLeftContext } from "./rows-left";
@@ -24,25 +22,7 @@ import { ThreadPaneHead } from "./ThreadPaneHead";
 import { ThreadTitle } from "./ThreadTitle";
 import { dismissThreadRow } from "./useInboxDismiss";
 
-export function CardOpenLink({ to }: { to: string }): ReactNode {
-  return (
-    <WorkspaceLink
-      className={`font-medium ${linkText} ${linkHoverText}`}
-      data-inbox-owner=""
-      to={to}
-    >
-      Open
-    </WorkspaceLink>
-  );
-}
-
-export function ThreadCardControls({
-  headed = false,
-  thread,
-}: {
-  headed?: boolean;
-  thread: MyReplyRow;
-}): ReactNode {
+function ThreadCardControls({ thread }: { thread: MyReplyRow }): ReactNode {
   const queryClient = useQueryClient();
   const left = useContext(RowsLeftContext).has(dismissThreadRow(thread).id);
   const markRead = useKeyedWrite<UserAgentState | undefined, MyReplyRow>({
@@ -67,7 +47,6 @@ export function ThreadCardControls({
   return (
     <>
       <div className="mt-2 flex flex-wrap items-center gap-4 text-sm">
-        {headed ? null : <CardOpenLink to={thread.ref} />}
         {left ? null : (
           <button
             className={`min-h-11 font-medium refused:cursor-not-allowed refused:opacity-50 ${linkText} ${linkHoverText}`}
@@ -77,7 +56,6 @@ export function ThreadCardControls({
             {markRead.isPending ? "Marking read…" : "Mark read"}
           </button>
         )}
-        {headed ? null : <DismissControl shown thread={thread} />}
       </div>
       {markRead.isError ? (
         <div className="mt-2">
@@ -95,9 +73,11 @@ export function ThreadCardControls({
 }
 
 export function ThreadRowCard({
+  children,
   mark,
   thread,
 }: {
+  children?: ReactNode;
   mark?: ThreadHeadProps["mark"];
   thread: MyReplyRow;
 }): ReactNode {
@@ -115,7 +95,8 @@ export function ThreadRowCard({
         <FramedThread value={true}>
           <ThreadBody askFrame="inset" quote thread={thread} />
         </FramedThread>
-        <ThreadCardControls headed thread={thread} />
+        {children}
+        <ThreadCardControls thread={thread} />
       </div>
     </article>
   );

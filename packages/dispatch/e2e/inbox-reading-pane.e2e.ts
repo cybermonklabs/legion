@@ -46,6 +46,7 @@ import {
   expectTwoColumns,
   INBOX,
   inboxAt,
+  OPEN_ANSWERED,
   OPEN_PROJECT,
   OPEN_RUNBOOK_HEADING,
   OPEN_SPEC_HEADING,
@@ -671,7 +672,7 @@ test("a priority pick from the column head that Dispatch refuses before the read
 });
 
 // SLOW(>=2s): three documents and eight questions seeded, then four pages opened from the column
-test("Open page opens the document of the question, at its section, for each kind of question and for the Reply thread of a decision block", async ({
+test("Open page opens the question's own page for each kind of question and for the Reply thread of a decision block, and a decision's or an approval's page opens its document", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
@@ -735,7 +736,6 @@ test("Open page opens the document of the question, at its section, for each kin
     const issue = `/issues/${seed.issueKey}`;
     const askPage = (id: string) => `${issue}/asks/${id}`;
     const talk = `${issue}/artifacts/${seed.talkSlug}`;
-    const talkSection = `#b-${seed.headings.talk}`;
     const specBlock = (await getAsk(seed.specDecision)).ask.block_id;
     const talkDecision = {
       href: askPage(seed.talkDecision),
@@ -753,8 +753,8 @@ test("Open page opens the document of the question, at its section, for each kin
       row: seed.approval,
     };
     const thread = {
-      href: `${talk}${talkSection}`,
-      lands: `${talk}${talkSection}`,
+      href: askPage(seed.answeredAskId),
+      lands: `${talk}#b-${OPEN_ANSWERED}`,
       row: seed.answeredThread,
     };
     const items = [
