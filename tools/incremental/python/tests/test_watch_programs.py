@@ -16,6 +16,7 @@ from collections.abc import Callable
 import pytest
 
 import incremental_watch as watch
+from incremental_watch import _explain
 
 CRATE = pathlib.Path(__file__).parent.parent
 WORKER = """
@@ -215,9 +216,21 @@ def test_each_stage_has_its_own_record(stages: Stages) -> None:
         "import os; os.system('cat words.txt')", "1", "import os; os.system('cat notes/one.txt')"
     )
     assert one["files"] == ["words.txt"]
-    assert two["files"] == two["links"] == []
-    assert two["searched"] == ["cat"]
+    assert two["files"] == two["links"] == two["searched"] == []
     assert three["files"] == ["notes/one.txt"]
+
+
+def test_programs_that_take_a_variable_by_themselves_are_named(stages: Stages) -> None:
+    script, child = stages(
+        "import subprocess; subprocess.run(['sh', '-c', '. ./level.sh'], check=False)",
+        "import subprocess, sys; subprocess.run([sys.executable, '-m', 'level'], check=False)",
+        LEVEL="1",
+    )
+    assert "LEVEL" not in script["variables"] + child["variables"]
+    assert _explain.OF_PROGRAMS.format("sh") in watch.explain(script)
+    names = {os.path.basename(path) for path in child["programs"]}
+    assert all(name.startswith("python") for name in names)
+    assert _explain.OF_PROGRAMS.format(", ".join(sorted(names))) in watch.explain(child)
 
 
 def test_what_a_module_keeps_of_a_program_counts_for_a_later_stage(
@@ -265,8 +278,10 @@ def test_a_program_that_was_not_found_is_not_named(stages: Stages) -> None:
             subprocess.run(['./no-such-program'])
         except FileNotFoundError:
             pass
+        subprocess.run(['sh', 'no-such-script.sh'])
     """)
     assert one["missed"] == []
+    assert one["files"] == ["no-such-program", "no-such-script.sh"]
 
 
 def test_programs_do_not_see_the_library(root: pathlib.Path, stages: Stages) -> None:
@@ -312,3 +327,44 @@ def test_c_code_of_the_load(root: pathlib.Path, library: str) -> None:
     asked, missed = json.loads(done.stdout)
     assert {"file": "words.txt"} in asked
     assert missed == []
+
+
+def test_a_database_that_a_stage_holds_stays_locked(stages: Stages, root: pathlib.Path) -> None:
+    """A process loses its locks on a file as soon as it closes the file anywhere. So nobody opens
+    in this process what a stage found, neither while it runs nor when it is over."""
+    tries = """
+        import sqlite3
+        import subprocess
+        import sys
+        import types
+
+        held = sys.modules.setdefault("held", types.ModuleType("held"))
+        other = "import sqlite3; sqlite3.connect('found.db', timeout=0).execute('begin immediate')"
+
+        def is_refused():
+            done = subprocess.run([sys.executable, "-c", other], capture_output=True, text=True)
+            assert done.returncode == 0 or "locked" in done.stderr, done.stderr
+            return done.returncode != 0
+    """
+    first = (
+        tries
+        + """
+        held.connection = sqlite3.connect("found.db", isolation_level=None)
+        held.connection.execute("create table if not exists words (word)")
+        held.connection.execute("begin immediate")
+        open("words.txt").read()
+        subprocess.run(["cat", "words.txt"], check=True, capture_output=True)
+        assert is_refused()
+    """
+    )
+    second = (
+        tries
+        + """
+        assert is_refused(), "the end of the stage before this one let go of it"
+        open("found.db").close()
+        assert not is_refused(), "the kernel keeps it now, and this test shows nothing"
+    """
+    )
+    one, two = stages(first, second)
+    for record in (one, two):
+        assert "found.db" in {*record["files"], *record["left"]}

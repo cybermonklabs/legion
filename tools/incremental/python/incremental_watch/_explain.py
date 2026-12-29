@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+import os
+
 from incremental_watch._stage import Record
 
 NOT_WATCHED_YET = (
     "this stage was not watched yet: what it uses and does not declare is known after its next run"
 )
-OF_PROGRAMS = "variables of started programs are not compared"
+OF_PROGRAMS = (
+    "it started {}; a variable that one of these takes, and that its command or script does not "
+    "name, is not compared"
+)
+
+
+_EARLIER = "a stage before it in the same process used this, and a module can have kept it"
 
 
 def explain(record: Record | None) -> list[str]:
@@ -26,16 +34,22 @@ def explain(record: Record | None) -> list[str]:
     for path in record["links"]:
         lines.append(_find(path, "it looked whether this is there", None, earlier))
     for name in record["of_project"]:
-        lines.append(f"the variable {name}: it asked for its value; make it a parameter")
+        is_earlier = name in record["earlier_variables"]
+        how = _EARLIER if is_earlier else "it asked for its value"
+        lines.append(f"the variable {name}: {how}; make it a parameter")
+    if names := [name for name in record["named"] if name not in record["of_project"]]:
+        lines.append(f"the variables {', '.join(names)}: a command or script that ran names them")
+    for name in record["earlier_searched"]:
+        lines.append(f"where the program {name} is: {_EARLIER}")
     lines += record["missed"]
-    if record["programs"]:
-        lines.append(OF_PROGRAMS)
+    if names := sorted({os.path.basename(path) for path in record["programs"]}):
+        lines.append(OF_PROGRAMS.format(", ".join(names)))
     return lines
 
 
 def _find(path: str, how: str, declares: str | None, earlier: set[str]) -> str:
     if path in earlier:
-        how = "a stage before it in the same process used this, and a module can have kept it"
+        how = _EARLIER
     is_outside = path.startswith("/")
     if declares is None or is_outside:
         return f"{path}: {how}"
