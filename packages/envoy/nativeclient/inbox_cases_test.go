@@ -343,7 +343,7 @@ func TestInbox_LV11_AGapEntryComesFromThePage(t *testing.T) {
 	w.live(41, 42)
 	g := native.SessionMailGap{Kind: "lost", Session: me, MailboxID: storeOne, LastLost: 41, Since: 1}
 	p := pageOf(42, 42)
-	p.Gaps = []native.SessionMailGap{g}
+	p.Gaps = pageGaps(g)
 	w.page(p)
 	w.saysKey(gapKey(g), boxHandled)
 	w.says(42, boxHandled)
@@ -614,7 +614,7 @@ func TestInbox_RD9_AGapDoesNotEndExpiredHostCalls(t *testing.T) {
 			}
 			g := native.SessionMailGap{Kind: "lost", Session: me, MailboxID: storeOne, LastLost: 7, Since: 1}
 			p := pageOf(43)
-			p.Gaps = []native.SessionMailGap{g}
+			p.Gaps = pageGaps(g)
 			w.page(p)
 			for _, n := range []uint64{5, 6, 7} {
 				w.says(n, boxHandled)
@@ -634,6 +634,13 @@ func TestInbox_RD9_AGapDoesNotEndExpiredHostCalls(t *testing.T) {
 	}
 }
 
+func pageGaps(names ...native.SessionMailGap) (gaps []native.SessionMailPageGap) {
+	for _, name := range names {
+		gaps = append(gaps, native.SessionMailPageGap{SessionMailGap: name})
+	}
+	return gaps
+}
+
 func caseGap(since uint64) native.SessionMailGap {
 	return native.SessionMailGap{Kind: "lost", Session: me, MailboxID: storeOne, Since: since}
 }
@@ -651,7 +658,7 @@ func TestInbox_GP1_AHeartbeatReadsOneUnnumberedGap(t *testing.T) {
 			w.pump()
 			g := caseGap(1)
 			p := pageOf(w.b.number.Seq)
-			p.Gaps = []native.SessionMailGap{g}
+			p.Gaps = pageGaps(g)
 			w.page(p)
 			old := boxBeat{store: storeOne, newest: 40, gaps: true, receipts: w.b.receipts}
 			reads := len(w.calls)
@@ -690,7 +697,7 @@ func TestInbox_GP2_AGapIsRetriedBeforeItsPageCopies(t *testing.T) {
 	w.reconnect()
 	g := caseGap(1)
 	p := pageOf(19, 17, 18, 19)
-	p.Gaps = []native.SessionMailGap{g}
+	p.Gaps = pageGaps(g)
 	w.page(p)
 	w.says(1, boxHandled)
 	for _, word := range []boxWord{boxNotNow, boxNever} {
@@ -721,7 +728,7 @@ func TestInbox_GP3_TwoUnnumberedLossesHaveSeparateNames(t *testing.T) {
 	for _, since := range []uint64{1, 3600001} {
 		g := caseGap(since)
 		p := pageOf(0)
-		p.Gaps = []native.SessionMailGap{g}
+		p.Gaps = pageGaps(g)
 		if since != 1 {
 			w.b.beats(boxBeat{store: storeOne, gaps: true, receipts: w.b.receipts}, w.now)
 			w.pump()
@@ -739,7 +746,7 @@ func TestInbox_GP4_AnUnsavedGapSurvivesAProgramCrash(t *testing.T) {
 			w := newInboxCase(t, 16)
 			g := caseGap(1)
 			p := pageOf(42)
-			p.Gaps = []native.SessionMailGap{g}
+			p.Gaps = pageGaps(g)
 			if copyFirst {
 				p.Copies = []native.SessionMailCopy{copyOf(42)}
 			}
@@ -766,26 +773,52 @@ func TestInbox_GP4_AnUnsavedGapSurvivesAProgramCrash(t *testing.T) {
 	}
 }
 
+func TestInbox_GP5_AGapIsTheSameWhetherItsStartIsKnownOrNot(t *testing.T) {
+	for _, saved := range []bool{false, true} {
+		t.Run(fmt.Sprint(saved), func(t *testing.T) {
+			w := newInboxCase(t, 16)
+			g := caseGap(1)
+			p := pageOf(0)
+			p.Gaps = pageGaps(g)
+			p.Gaps[0].OpenStart = true
+			w.page(p)
+			if at := slices.IndexFunc(w.b.items, func(i *boxItem) bool { return i.key == gapKey(g) }); at < 0 || !w.b.items[at].gap.OpenStart {
+				t.Fatalf("the host's calls are %+v, want the gap with its open start", w.b.items)
+			}
+			if saved {
+				w.saysKey(gapKey(g), boxHandled)
+			}
+			w.reconnect()
+			p.Gaps = pageGaps(g)
+			w.page(p)
+			w.hears(gapKey(g))
+			if saved && (w.receipt == nil || !slices.Equal(w.receipt.Gaps, []native.SessionMailGap{g})) {
+				t.Fatalf("the receipt is %+v, want one naming the gap %+v", w.receipt, g)
+			}
+		})
+	}
+}
+
 func TestInbox_GP5_AJoinedGapIsNotTheOneTheHostSaved(t *testing.T) {
 	for _, breaks := range []bool{false, true} {
 		t.Run(fmt.Sprint(breaks), func(t *testing.T) {
 			w := newInboxCase(t, 16)
 			g := caseGap(2)
 			p := pageOf(0)
-			p.Gaps = []native.SessionMailGap{g}
+			p.Gaps = pageGaps(g)
 			w.page(p)
 			joined := caseGap(1)
 			joined.LastLost = 9
 			w.saysKey(gapKey(g), boxHandled)
 			if breaks {
 				w.reconnect()
-				p.Gaps = []native.SessionMailGap{joined}
+				p.Gaps = pageGaps(joined)
 				w.page(p)
 			} else {
 				w.confirms()
 				w.b.beats(boxBeat{store: storeOne, gaps: true, receipts: w.b.receipts}, w.now)
 				w.pump()
-				p.Gaps = []native.SessionMailGap{joined}
+				p.Gaps = pageGaps(joined)
 				w.page(p)
 			}
 			w.hears(gapKey(g) + "; " + gapKey(joined))
@@ -805,7 +838,7 @@ func TestInbox_GP6_AnUnknownGapKeepsItsIdentity(t *testing.T) {
 	g := caseGap(1)
 	g.Kind = "a_new_kind"
 	p := pageOf(2, 1, 2)
-	p.Gaps = []native.SessionMailGap{g}
+	p.Gaps = pageGaps(g)
 	w.page(p)
 	w.saysKey(gapKey(g), boxHandled)
 	w.hears(gapKey(g) + "; copy 1; copy 2")
@@ -1247,7 +1280,7 @@ func TestInbox_GP1_AGapHeardDuringTheReadThatBringsItIsReadOnce(t *testing.T) {
 	w := newInboxCase(t, 16)
 	w.b.beats(boxBeat{store: storeOne, gaps: true}, w.now)
 	p := pageOf(0)
-	p.Gaps = []native.SessionMailGap{caseGap(1)}
+	p.Gaps = pageGaps(caseGap(1))
 	w.page(p)
 	w.sees("mail after=map[] reach=0", gapKey(caseGap(1)))
 }
@@ -1395,7 +1428,7 @@ func TestInbox_RD5_AReadBeforeTheResetKeepsOnlyItsWait(t *testing.T) {
 				answer.Refusal = &native.SessionCallRefusal{Code: native.SessionCallRefusalUnavailable, RetryAfterMs: run.wait}
 			default:
 				p := pageOf(9, 9)
-				p.Gaps = []native.SessionMailGap{caseGap(1)}
+				p.Gaps = pageGaps(caseGap(1))
 				p.RetryAfterMs = run.wait
 				answer.Result = &p
 			}
@@ -1712,18 +1745,18 @@ func TestInbox_GP4_AnOlderPageCannotBringAConfirmedGap(t *testing.T) {
 	w := newInboxCase(t, 16)
 	g := caseGap(1)
 	p := pageOf(0)
-	p.Gaps = []native.SessionMailGap{g}
+	p.Gaps = pageGaps(g)
 	w.page(p)
 	w.saysKey(gapKey(g), boxHandled)
 	w.b.hears(1)
 	w.pump()
 	w.confirms()
 	p = pageOf(1, 1)
-	p.Gaps = []native.SessionMailGap{g}
+	p.Gaps = pageGaps(g)
 	w.page(p)
 	w.hears(gapKey(g) + "; copy 1")
 	w.reconnect()
-	p.Gaps = []native.SessionMailGap{caseGap(2)}
+	p.Gaps = pageGaps(caseGap(2))
 	w.page(p)
 	if w.heard[len(w.heard)-1] != gapKey(caseGap(2)) {
 		t.Fatalf("the host heard %q, want the new gap %q as its latest call after reconnecting", w.heard, gapKey(caseGap(2)))
@@ -1739,7 +1772,7 @@ func TestInbox_GP6_KnownGapsKeepTheirSessionAndMailboxNumbers(t *testing.T) {
 		t.Run(g.Kind, func(t *testing.T) {
 			w := newInboxCase(t, 16)
 			p := pageOf(0)
-			p.Gaps = []native.SessionMailGap{g}
+			p.Gaps = pageGaps(g)
 			w.page(p)
 			w.saysKey(gapKey(g), boxHandled)
 			w.hears(gapKey(g))
@@ -1806,7 +1839,7 @@ func TestInbox_HB6_AnOldStoreHandoverMovesNoPresentNumber(t *testing.T) {
 func TestInbox_HB6_AGapIsNoCopyAtTheHost(t *testing.T) {
 	w := newInboxCase(t, 16)
 	p := pageOf(0)
-	p.Gaps = []native.SessionMailGap{caseGap(1)}
+	p.Gaps = pageGaps(caseGap(1))
 	w.page(p)
 	if w.b.atHost() != 0 {
 		t.Fatalf("at_host is %d, want 0 because a gap has no copy number", w.b.atHost())
@@ -2109,13 +2142,13 @@ func TestInbox_GP4_ASavedGapIsNotGivenAgainBeforeItsReceiptAnswers(t *testing.T)
 	w := newInboxCase(t, 16)
 	g := caseGap(1)
 	p := pageOf(0)
-	p.Gaps = []native.SessionMailGap{g}
+	p.Gaps = pageGaps(g)
 	w.page(p)
 	w.saysKey(gapKey(g), boxHandled)
 	w.b.hears(1)
 	w.pump()
 	p = pageOf(1, 1)
-	p.Gaps = []native.SessionMailGap{g}
+	p.Gaps = pageGaps(g)
 	w.page(p)
 	w.hears(gapKey(g) + "; copy 1")
 }
@@ -2261,7 +2294,7 @@ func TestInbox_GP4_TheNextReadReleasesTheConfirmedGapNames(t *testing.T) {
 			w := newInboxCase(t, 16)
 			g := caseGap(1)
 			p := pageOf(0)
-			p.Gaps = []native.SessionMailGap{g}
+			p.Gaps = pageGaps(g)
 			w.page(p)
 			w.saysKey(gapKey(g), boxHandled)
 			w.confirms()

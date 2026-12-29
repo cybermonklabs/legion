@@ -120,6 +120,14 @@ type SessionMailGap struct {
 	To        string
 }
 
+// SessionMailPageGap is a gap as a page names it. OpenStart says that nobody knows when the loss began, so that what is
+// missing can be older than Since. It is no part of the gap's name, so a receipt has none, and a gap that lost nothing
+// has none.
+type SessionMailPageGap struct {
+	SessionMailGap
+	OpenStart bool
+}
+
 // SessionHandled is a copy that a session's host handled, by its message and its number in a log.
 type SessionHandled struct {
 	LogID     string
@@ -141,7 +149,7 @@ type SessionMailPage struct {
 	MoreMailboxes uint64
 	More          bool
 	RetryAfterMs  uint64
-	Gaps          []SessionMailGap
+	Gaps          []SessionMailPageGap
 	GivenAgain    []SessionGivenCopy
 	HostHandled   *SessionHandled
 	Copies        []SessionMailCopy
@@ -274,31 +282,40 @@ func placesObject(places map[string]SessionPlace, logID string) *markObject {
 	})
 }
 
-func (r *recordReader) sessionGaps(values []json.RawMessage) []SessionMailGap {
-	gaps := []SessionMailGap{}
+func sessionGaps[T any](r *recordReader, values []json.RawMessage, read func(gap *recordReader) T) []T {
+	gaps := []T{}
 	for i, value := range values {
 		if r.failed() != nil {
 			break
 		}
-		gap := r.object("gap "+strconv.Itoa(i), value)
-		g := SessionMailGap{Kind: gap.sessionWord("kind"), Session: gap.session("session"), MailboxID: gap.storeID("mailbox_id")}
-		if !g.losesNothing() && gap.has("last_lost") {
-			g.LastLost = gap.integerWithin("last_lost", 1, JSONSequenceMax)
-		}
-		g.Since = gap.integerWithin("since", 1, JSONSequenceMax)
-		if g.Kind == SessionMailGapKindWentTo {
-			g.To = gap.session("to")
-		}
-		gaps = append(gaps, g)
+		gaps = append(gaps, read(r.object("gap "+strconv.Itoa(i), value)))
 	}
 	return gaps
+}
+
+func (r *recordReader) sessionGap() SessionMailGap {
+	g := SessionMailGap{Kind: r.sessionWord("kind"), Session: r.session("session"), MailboxID: r.storeID("mailbox_id")}
+	if !g.losesNothing() && r.has("last_lost") {
+		g.LastLost = r.integerWithin("last_lost", 1, JSONSequenceMax)
+	}
+	g.Since = r.integerWithin("since", 1, JSONSequenceMax)
+	if g.Kind == SessionMailGapKindWentTo {
+		g.To = r.session("to")
+	}
+	return g
+}
+
+func (r *recordReader) sessionPageGap() SessionMailPageGap {
+	g := SessionMailPageGap{SessionMailGap: r.sessionGap()}
+	g.OpenStart = !g.losesNothing() && r.has("open_start") && r.boolean("open_start")
+	return g
 }
 
 func (g SessionMailGap) losesNothing() bool {
 	return g.Kind == SessionMailGapKindWentBack || g.Kind == SessionMailGapKindWentTo
 }
 
-func (g SessionMailGap) json() []byte {
+func (g SessionMailGap) object() *markObject {
 	o := newMarkObject().text("kind", g.Kind).text("session", g.Session).text("mailbox_id", g.MailboxID)
 	if g.LastLost != 0 {
 		o.number("last_lost", g.LastLost)
@@ -307,17 +324,15 @@ func (g SessionMailGap) json() []byte {
 	if g.To != "" {
 		o.text("to", g.To)
 	}
-	return o.bytes()
+	return o
 }
 
-func checkSessionGaps(gaps []SessionMailGap) error {
-	for _, g := range gaps {
-		switch {
-		case g.To != "" && g.Kind != SessionMailGapKindWentTo:
-			return fmt.Errorf("native: to beside a gap of the kind %s", g.Kind)
-		case g.LastLost != 0 && g.losesNothing():
-			return fmt.Errorf("native: last_lost beside a gap of the kind %s", g.Kind)
-		}
+func (g SessionMailGap) check() error {
+	switch {
+	case g.To != "" && g.Kind != SessionMailGapKindWentTo:
+		return fmt.Errorf("native: to beside a gap of the kind %s", g.Kind)
+	case g.LastLost != 0 && g.losesNothing():
+		return fmt.Errorf("native: last_lost beside a gap of the kind %s", g.Kind)
 	}
 	return nil
 }
@@ -534,7 +549,7 @@ func (r *recordReader) sessionPage() SessionMailPage {
 	p.MailboxID = r.storeID("mailbox_id")
 	gaps := r.array("gaps")
 	r.atMost(SessionMailPageMaxGaps, "gaps", len(gaps))
-	p.Gaps = r.sessionGaps(gaps)
+	p.Gaps = sessionGaps(r, gaps, (*recordReader).sessionPageGap)
 	again := r.array("given_again")
 	r.atMost(SessionMailPageMaxGivenAgain, "copies given again", len(again))
 	for i, value := range again {
@@ -586,8 +601,13 @@ func DecodeSessionMailAnswer(raw []byte) (SessionCallAnswer[SessionMailPage], er
 // that its kind does not have.
 func EncodeSessionMailAnswer(a SessionCallAnswer[SessionMailPage]) ([]byte, error) {
 	if a.Result != nil {
-		if err := checkSessionGaps(a.Result.Gaps); err != nil {
-			return nil, err
+		for _, g := range a.Result.Gaps {
+			if err := g.check(); err != nil {
+				return nil, err
+			}
+			if g.OpenStart && g.losesNothing() {
+				return nil, fmt.Errorf("native: open_start beside a gap of the kind %s", g.Kind)
+			}
 		}
 	}
 	return encodeSessionAnswer(a, SessionMailPage.object, func(raw []byte) (SessionCallAnswer[SessionMailPage], error) {
@@ -619,7 +639,13 @@ func (p SessionMailPage) object() *markObject {
 	if p.RetryAfterMs != 0 {
 		o.number("retry_after_ms", p.RetryAfterMs)
 	}
-	o.raw("gaps", markList(p.Gaps, SessionMailGap.json))
+	o.raw("gaps", markList(p.Gaps, func(g SessionMailPageGap) []byte {
+		gap := g.object()
+		if g.OpenStart {
+			gap.boolean("open_start", true)
+		}
+		return gap.bytes()
+	}))
 	o.raw("given_again", markList(p.GivenAgain, func(c SessionGivenCopy) []byte {
 		return c.json(newMarkObject().number("given_at", c.GivenAt), p.LogID)
 	}))
@@ -728,7 +754,7 @@ func DecodeSessionReceiptRequest(raw []byte) (SessionReceiptRequest, error) {
 	if r.failed() == nil && !isJSONNull(r.fields["handled"]) {
 		c.Handled = r.sessionHandled("handled", c.LogID)
 	}
-	c.Gaps = r.sessionGaps(r.array("gaps"))
+	c.Gaps = sessionGaps(r, r.array("gaps"), (*recordReader).sessionGap)
 	for i, value := range r.array("given_again") {
 		if r.failed() != nil {
 			break
@@ -746,8 +772,10 @@ func DecodeSessionReceiptRequest(raw []byte) (SessionReceiptRequest, error) {
 
 // EncodeSessionReceiptRequest is the text of c. It refuses a field of a gap that its kind does not have.
 func EncodeSessionReceiptRequest(c SessionReceiptRequest) ([]byte, error) {
-	if err := checkSessionGaps(c.Gaps); err != nil {
-		return nil, err
+	for _, g := range c.Gaps {
+		if err := g.check(); err != nil {
+			return nil, err
+		}
 	}
 	o := newMarkObject().text("request_id", c.RequestID).text("mailbox_id", c.MailboxID).text("log_id", c.LogID).
 		object("places", placesObject(c.Places, c.LogID))
@@ -756,7 +784,7 @@ func EncodeSessionReceiptRequest(c SessionReceiptRequest) ([]byte, error) {
 	} else {
 		o.object("handled", c.Handled.object(c.LogID))
 	}
-	o.raw("gaps", markList(c.Gaps, SessionMailGap.json))
+	o.raw("gaps", markList(c.Gaps, func(g SessionMailGap) []byte { return g.object().bytes() }))
 	o.raw("given_again", markList(c.GivenAgain, func(id SessionGivenID) []byte {
 		return newMarkObject().number("given_at", id.GivenAt).text("session", id.Session).number("seq", id.Seq).bytes()
 	}))

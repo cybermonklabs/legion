@@ -29,7 +29,9 @@ type HeartbeatMailRequest struct {
 }
 
 // HeartbeatMail is known mail with every field except RetryAfterMs, or unknown mail with RetryAfterMs alone.
-// ListSeq is nil where no list is in force; Newest counts from 0 for each session's mailbox.
+// ListSeq is nil where no list is in force; Newest counts from 0 for each session's mailbox. ListRead is true
+// where fan-out copies by the list in ListSeq: only then is the list sure to have stood when the library sent
+// this heartbeat.
 // A mailbox absent from Newest is no longer read; the library forgets its number and drops its copies
 // that the host does not have yet.
 type HeartbeatMail struct {
@@ -37,6 +39,7 @@ type HeartbeatMail struct {
 	MailboxID      string
 	LogID          string
 	ListSeq        *uint64
+	ListRead       bool
 	Newest         map[string]uint64
 	TakenOff       map[string][]string
 	Gaps           bool
@@ -127,6 +130,7 @@ func (r *recordReader) heartbeatMail() *HeartbeatMail {
 			seq := r.integerWithin("list_seq", 1, JSONSequenceMax)
 			mail.ListSeq = &seq
 		}
+		mail.ListRead = r.boolean("list_read")
 		mail.Newest = mailboxesOf(r, "newest", func(newest *recordReader, session string) uint64 {
 			return newest.integerWithin(session, 0, JSONSequenceMax)
 		})
@@ -155,7 +159,7 @@ func (m HeartbeatMail) object() (*markObject, error) {
 	o := newMarkObject().text("state", m.State)
 	switch m.State {
 	case HeartbeatMailStateUnknown:
-		if m.MailboxID != "" || m.LogID != "" || m.ListSeq != nil || m.Newest != nil || m.TakenOff != nil || m.Gaps || m.GivenAgain || m.ReplacesWanted {
+		if m.MailboxID != "" || m.LogID != "" || m.ListSeq != nil || m.ListRead || m.Newest != nil || m.TakenOff != nil || m.Gaps || m.GivenAgain || m.ReplacesWanted {
 			return nil, fmt.Errorf("native: heartbeat answer: known fields beside mail state unknown")
 		}
 		o.number("retry_after_ms", m.RetryAfterMs)
@@ -169,7 +173,8 @@ func (m HeartbeatMail) object() (*markObject, error) {
 		} else {
 			o.number("list_seq", *m.ListSeq)
 		}
-		o.object("newest", mapObject(m.Newest, func(o *markObject, session string, seq uint64) { o.number(session, seq) })).
+		o.boolean("list_read", m.ListRead).
+			object("newest", mapObject(m.Newest, func(o *markObject, session string, seq uint64) { o.number(session, seq) })).
 			object("taken_off", mapObject(m.TakenOff, func(o *markObject, reason string, topics []string) { o.texts(reason, topics) })).
 			boolean("gaps", m.Gaps).boolean("given_again", m.GivenAgain).boolean("replaces_wanted", m.ReplacesWanted)
 	}

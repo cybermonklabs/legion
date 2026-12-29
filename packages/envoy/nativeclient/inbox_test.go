@@ -291,7 +291,7 @@ func (w *mailWorld) page() native.SessionMailPage {
 	if w.mail.after != nil {
 		from = *w.mail.after
 	}
-	p := native.SessionMailPage{MailboxID: w.store, LogID: w.log, Gaps: slices.Clone(w.gaps)}
+	p := native.SessionMailPage{MailboxID: w.store, LogID: w.log, Gaps: pageGaps(w.gaps...)}
 	through := from
 	for _, c := range w.stored {
 		if c.seq <= from {
@@ -870,7 +870,7 @@ func TestInbox_GP_AGapThatIsWithTheHostIsNotReadAgain(t *testing.T) {
 		b.next(boxStart)
 		page := native.SessionMailPage{MailboxID: storeOne, LogID: logOne, Through: map[string]native.SessionPlace{me: {LogID: logOne}}}
 		if known {
-			page.Gaps = []native.SessionMailGap{gap}
+			page.Gaps = pageGaps(gap)
 		}
 		if err := b.paged(b.read.number, &native.SessionCallAnswer[native.SessionMailPage]{Result: &page}, boxStart); err != nil {
 			t.Fatal(err)
