@@ -161,8 +161,8 @@ func TestARateLimitIsServedFromTheKeptAnswer(t *testing.T) {
 	*now = now.Add(40 * time.Second)
 	got := read()
 	wantKeptPull(t, got, "40")
-	if retry := got.Header().Get("Retry-After"); retry != "" {
-		t.Errorf("Retry-After on a kept answer = %q, want none", retry)
+	if retry := got.Header().Get("Retry-After"); retry != "47" {
+		t.Errorf("Retry-After on a kept answer = %q, want 47", retry)
 	}
 	*now = now.Add(time.Minute)
 	wantKeptPull(t, read(), "") // The rate limit did not remove the validator.
@@ -192,21 +192,6 @@ func TestAHoldRecordedInGitHubRateLimitsIsServedFromTheKeptAnswer(t *testing.T) 
 	if _, err := ratelimit.New(storetest.SecondProcess(t, database).Pool).Record(ctx, scope, heldFor, githubrate.CausePrimaryLimit); err != nil {
 		t.Fatalf("record a hold under %s: %v", scope, err)
 	}
-	now = now.Add(40 * time.Second)
-	logged := captureProxyLog(t)
-	kept := cacheRequest(client, cache, upstreamPull)
-	wantKeptPull(t, kept, "40")
-	if retry := kept.Header().Get("Retry-After"); retry != "" {
-		t.Errorf("Retry-After on a kept answer = %q, want none", retry)
-	}
-	if n := reads.Load(); n != 1 {
-		t.Errorf("GitHub reads %d, want 1: a held read sends nothing", n)
-	}
-	warnings := logged.Lines("level=WARN")
-	if strings.Count(warnings, "\n") != 1 || !strings.Contains(warnings, "dispatch: GitHub proxy served a kept answer") || !strings.Contains(warnings, "limit=") || !strings.Contains(warnings, "age_seconds=40") {
-		t.Errorf("WARN lines %q, want one kept-answer line naming the limit and an age of 40 s", warnings)
-	}
-
 	left := func() float64 {
 		t.Helper()
 		var seconds float64
@@ -215,14 +200,32 @@ func TestAHoldRecordedInGitHubRateLimitsIsServedFromTheKeptAnswer(t *testing.T) 
 		}
 		return seconds
 	}
-	before := left()
-	none := cacheRequest(client, cache, "repos/acme/web/pulls/8")
-	after := left()
-	wantProxyError(t, none, http.StatusServiceUnavailable, "GITHUB_RATE_LIMITED")
-	retry, err := strconv.Atoi(none.Header().Get("Retry-After"))
-	if low, high := int(math.Ceil(after)), int(math.Ceil(before)); err != nil || retry < low || retry > high {
-		t.Errorf("Retry-After %q on a held read with no kept answer, want whole seconds from %d to %d, what the hold had left around the read", none.Header().Get("Retry-After"), low, high)
+	wantRetryAfter := func(response *httptest.ResponseRecorder, before, after float64) {
+		t.Helper()
+		header := response.Header().Get("Retry-After")
+		retry, err := strconv.Atoi(header)
+		if low, high := int(math.Ceil(after)), int(math.Ceil(before)); err != nil || retry < low || retry > high {
+			t.Errorf("Retry-After %q, want whole seconds from %d to %d, what the hold had left around the read", header, low, high)
+		}
 	}
+	now = now.Add(40 * time.Second)
+	logged := captureProxyLog(t)
+	before := left()
+	kept := cacheRequest(client, cache, upstreamPull)
+	wantKeptPull(t, kept, "40")
+	wantRetryAfter(kept, before, left())
+	if n := reads.Load(); n != 1 {
+		t.Errorf("GitHub reads %d, want 1: a held read sends nothing", n)
+	}
+	warnings := logged.Lines("level=WARN")
+	if strings.Count(warnings, "\n") != 1 || !strings.Contains(warnings, "dispatch: GitHub proxy served a kept answer") || !strings.Contains(warnings, "limit=") || !strings.Contains(warnings, "age_seconds=40") {
+		t.Errorf("WARN lines %q, want one kept-answer line naming the limit and an age of 40 s", warnings)
+	}
+
+	before = left()
+	none := cacheRequest(client, cache, "repos/acme/web/pulls/8")
+	wantProxyError(t, none, http.StatusServiceUnavailable, "GITHUB_RATE_LIMITED")
+	wantRetryAfter(none, before, left())
 	if n := reads.Load(); n != 1 {
 		t.Errorf("GitHub reads %d after the read with no kept answer, want 1: a held read sends nothing", n)
 	}

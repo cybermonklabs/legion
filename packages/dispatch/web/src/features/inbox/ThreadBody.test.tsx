@@ -642,7 +642,9 @@ for (const kind of ["snippet", "pull request"] as const) {
       expect(pull.mock.calls).toHaveLength(0);
     } else {
       expect(await screen.findByText("Proposed update")).toBeTruthy();
-      expect(pull.mock.calls).toEqual([["/repos/acme/widgets/issues/42"]]);
+      expect(pull.mock.calls).toEqual([["/repos/acme/widgets/issues/42", {
+        headers: { "Cache-Control": "no-cache" },
+      }]]);
       expect(snippet.mock.calls).toHaveLength(0);
     }
   });

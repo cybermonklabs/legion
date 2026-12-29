@@ -123,7 +123,7 @@ function GitHubUnfurl({ href, path }: { href: string; path: string }): ReactNode
   const issue = useQuery({
     ...GITHUB,
     queryKey,
-    refetchOnMount: (query) => pullAnswerNeedsRevalidation(client, query.queryKey) ? "always" : true,
+    refetchOnMount: () => pullAnswerNeedsRevalidation(client, queryKey) ? "always" : true,
     queryFn: async (context) => {
       const response = await readGitHubQuery(context, path, false, parseGitHubAddress(href)?.kind === "pull");
       const body = (await response.json()) as GitHubIssue;

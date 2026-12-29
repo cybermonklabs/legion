@@ -186,7 +186,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
     ...GITHUB,
     enabled: address !== undefined,
     queryKey: referenceKey,
-    refetchOnMount: (query) => pullAnswerNeedsRevalidation(client, query.queryKey) ? "always" : true,
+    refetchOnMount: () => pullAnswerNeedsRevalidation(client, referenceKey) ? "always" : true,
     queryFn: async (context) => {
       const response = await readGitHubQuery(
         context,
@@ -218,7 +218,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
     ...GITHUB,
     enabled: headSHA !== undefined,
     queryKey: checksKey,
-    refetchOnMount: (query) => pullAnswerNeedsRevalidation(client, query.queryKey) ? "always" : true,
+    refetchOnMount: () => pullAnswerNeedsRevalidation(client, checksKey) ? "always" : true,
     queryFn: async ({ client, queryKey }) => {
       const previous = client.getQueryState<{ kept: boolean }>(queryKey);
       const revalidate =
