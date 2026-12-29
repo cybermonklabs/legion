@@ -129,7 +129,7 @@ func (w *turnWriter) runStep(ctx context.Context, tx *turnTx) error {
 	if step.Hold == 0 {
 		step.Hold = w.limits.Hold
 	}
-	if locked && step.Hold > 0 {
+	if false && locked && step.Hold > 0 {
 		tx.limit.start(workTime(step.Hold) - time.Since(w.firstHeld))
 	}
 	defer tx.limit.stop()
