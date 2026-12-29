@@ -1364,10 +1364,20 @@ func (r *fullRun) returned(part, phase string, sessions []int, within time.Durat
 	r.askAt = time.Time{}
 	defer letOut(back)
 	r.event("%s: they are connected after %s, and ask %s after the first one connected", phase, time.Since(let).Round(time.Millisecond), r.quiet)
-	longest, own, late := r.awaited(phase, sessions, back, fullCaught, let, within+5*time.Minute, r.stopAfter)
+	far := 0
+	if part == "3" && r.c.FarAway {
+		far = fullFar
+	}
+	longest, own, late := r.awaited(phase, sessions[far:], back, fullCaught, let, within+5*time.Minute, r.stopAfter)
+	_, _, farLate := r.awaited(phase, sessions[:far], back, fullCaught, let, within+25*time.Minute, 0)
+	late += farLate
 	r.event("%s: every session is through after %.1f s, but %d", phase, longest, late)
 	looks()
-	had, ownHad, _ := r.awaited(phase, sessions, back, fullHad, let, 0, 0)
+	if far != 0 {
+		_, farHad, _ := r.awaited(phase, sessions[:far], back, fullHad, let, 0, 0)
+		r.report(question, fmt.Sprintf("%s: longest time from its own return on until one of %d sessions that were away for longer had all of its copies; with %d older ones each it shows the rule and not the time that days of mail take", phase, far, fullFarCopies), farHad, "s")
+	}
+	had, ownHad, _ := r.awaited(phase, sessions[far:], back, fullHad, let, 0, 0)
 	r.report(question, phase+": longest time until a session had all of its copies, confirmed or not", had, "s")
 	r.report(question, phase+": the same from its own return on", ownHad, "s")
 	if rest := time.Minute - time.Since(began); rest > 0 {
@@ -1386,7 +1396,7 @@ func (r *fullRun) returned(part, phase string, sessions []int, within time.Durat
 	} else {
 		r.startReaders()
 	}
-	r.atMost(question, fmt.Sprintf("%s: time until each of %d sessions has all of its copies, from its own return on", phase, len(sessions)), own, within.Seconds(), "s")
+	r.atMost(question, fmt.Sprintf("%s: time until each of %d sessions has all of its copies, from its own return on", phase, len(sessions)-far), own, within.Seconds(), "s")
 	r.report(question, phase+": the same from the first one's return on", longest, "s")
 
 	// What came to these sessions while they were connected counts as well, so the ledger ends here.
@@ -1584,6 +1594,15 @@ func (r *fullRun) partBack() {
 	r.present = nil
 	r.setPhase(r.label + " an hour of mail")
 	began := time.Now()
+	if r.c.FarAway {
+		var older []int
+		for range fullFarCopies {
+			for session := range fullFar {
+				older = append(older, session)
+			}
+		}
+		r.storeMail(older)
+	}
 	owed := rand.Perm(r.c.Present * r.c.Outage)
 	for i := range owed {
 		owed[i] %= r.c.Present

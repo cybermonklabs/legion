@@ -54,8 +54,9 @@ type fullPlay struct {
 	// for the stuck ones to have all.
 	lossy         float64
 	silent, stuck map[int]bool
-	// longer is how long a session that was away for days may wait.
+	// longer is how long a session that was away for days may wait, and pages when it got one.
 	longer map[int]time.Duration
+	pages  map[int][]time.Duration
 	// fits says that every row is right, so that nobody has a reason to distrust one.
 	fits bool
 
@@ -103,7 +104,7 @@ func newFullPlay(t *testing.T, most, sessions int) *fullPlay {
 	p := &fullPlay{
 		t: t, c: fullConfigOf(1, 1, 1), random: rand.New(rand.NewPCG(1, 2)), own: []int32{-1}, before: []uint64{0}, numbers: make([][]uint64, sessions), first: 1,
 		holes: map[uint64]bool{}, unread: map[uint64]bool{}, once: map[uint64]int{}, mute: map[uint64]bool{}, late: map[uint64]int{},
-		rows: map[int][]uint64{}, rowed: map[int]time.Time{}, silent: map[int]bool{}, stuck: map[int]bool{0: true}, longer: map[int]time.Duration{}, fits: true,
+		rows: map[int][]uint64{}, rowed: map[int]time.Time{}, silent: map[int]bool{}, stuck: map[int]bool{0: true}, longer: map[int]time.Duration{}, pages: map[int][]time.Duration{}, fits: true,
 		place: make([]uint64, sessions), got: make([]int, sessions), asksAt: make([]time.Duration, sessions), came: make([]time.Duration, sessions), done: make([]time.Duration, sessions), open: make([]bool, sessions),
 		lost: map[int][]uint64{}, beside: map[int][]uint64{}, waits: map[int]int{}, loads: map[uint64]int{},
 	}
@@ -262,6 +263,9 @@ func (p *fullPlay) hear() {
 			continue
 		}
 		p.asksAt[session] = p.now + 2*fullPlayStep
+		if p.longer[session] != 0 {
+			p.pages[session] = append(p.pages[session], p.now)
+		}
 		p.beside[session] = append(p.beside[session], answer.Beside...)
 		all := p.numbers[session]
 		for ; p.got[session] < len(all) && all[p.got[session]] <= answer.Gone; p.got[session]++ {
@@ -443,20 +447,25 @@ func TestFullPlay(t *testing.T) {
 			p.deal(4*fullPlayHour, 0)
 			p.evenly(200 * time.Second)
 		}, 4 * fullPlayGiB, 4 * time.Minute, nil},
-		{"four hours, and 2,000 ask once and never again", func(p *fullPlay) {
+		// The program refuses so little memory, and all are slow with it. If the silent ones kept their copies, the way up would
+		// never end.
+		{"silent sessions keep no copies, 2,000 of them with 1 GiB and four hours", func(p *fullPlay) {
 			p.deal(4*fullPlayHour, 0)
 			p.atOnce()
 			for i := range 2000 {
 				p.silent[1+i*10] = true
 			}
-			// So little memory is slow for everybody. If the silent ones kept their copies, the way up would never end.
 		}, fullPlayGiB, 10 * time.Minute, nil},
 		{"four hours, and one answer in twenty is lost", func(p *fullPlay) {
 			p.lossy = 0.05
 			p.deal(4*fullPlayHour, 0)
 			p.atOnce()
-		}, 4 * fullPlayGiB, 4 * time.Minute, nil},
-		// Who comes before the rush or after it has blocks read again too. Here only a lost answer can.
+		}, 4 * fullPlayGiB, 4 * time.Minute, func(t *testing.T, p *fullPlay) {
+			// One time each is for those that come before the rush, in it and after it.
+			if most := p.most(); most > 3 {
+				t.Errorf("one block was read %d times, want at most 3", most)
+			}
+		}},
 		{"four hours, all in one moment, and one answer in twenty is lost", func(p *fullPlay) {
 			p.lossy = 0.05
 			p.deal(4*fullPlayHour, 0)
@@ -871,17 +880,20 @@ func TestFullPlayFar(t *testing.T) {
 				p.asksAt[far+1+i] = time.Duration(i+1) * 10 * time.Second
 			}
 			p.longer[far] = time.Hour
-			early := 0
-			p.meanwhile = func(fullOldWork) {
-				if p.now < row.come {
-					early = p.got[far]
-				}
-			}
 			longest := p.play(4 * time.Minute)
-			t.Logf("each near session has its copies at most %.0f s after its return, and the far one %.0f s after its own, %d of them while others still came; %d ways up", longest.Seconds(), (p.done[far] - p.came[far]).Seconds(), early, p.mail.ways)
+			t.Logf("each near session has its copies at most %.0f s after its return, and the far one %.0f s after its own; %d ways up", longest.Seconds(), (p.done[far] - p.came[far]).Seconds(), p.mail.ways)
 			t.Log(p.spent())
-			if row.come != 0 && early == 0 {
-				t.Errorf("the far session gets nothing in the %s in which near ones come", row.come)
+			for last := p.came[far] + fullFarWaits; last < row.come; {
+				next := row.come
+				for _, at := range p.pages[far] {
+					if at > last {
+						next = min(next, at)
+					}
+				}
+				if next-last > 2*time.Minute {
+					t.Errorf("the far session gets no page from %s to %s, while near ones come", last, next)
+				}
+				last = next
 			}
 			if p.gets != 0 || len(p.lost) != 0 || len(p.alerts) != 0 {
 				t.Errorf("the leader is asked for %d copies, %d sessions are told of a loss, and the alerts are %v", p.gets, len(p.lost), p.alerts)
