@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -35,7 +36,7 @@ func TestRoomGaugesCountRoomsSocketsAndEditors(t *testing.T) {
 	issue := createArtifactIssue(t, rig.handler)
 	for _, name := range []string{"first.md", "second.md"} {
 		artifactID := uploadVersionsTo(t, rig.handler, issue.Key, name, "# "+name+"\n")
-		peer := docstest.Dial(t, "ws://"+rig.host+"/ws/doc/"+artifactID+"?schema_version="+version, asUser("alice"), artifactID, crdt.New())
+		peer := docstest.Dial(t, "ws://"+rig.host+"/ws/doc/"+artifactID+"?"+schemapage.Query(), asUser("alice"), artifactID, crdt.New())
 		if scope, err := peer.AwaitAuthentication(t, version); err != nil || scope != "read-write" {
 			t.Fatalf("authenticate alice's page of %s: scope %q, %v; want read-write", name, scope, err)
 		}

@@ -27,7 +27,7 @@ func TestEveryCoreNodeAndMarkAttributeTheEditorDeclaresIsTyped(t *testing.T) {
 	omittedNodes := map[string]map[string]any{
 		"heading":             {"id": "", "level": 1.0},
 		"code_block":          {"language": ""},
-		"image":               {"src": "", "alt": "", "title": ""},
+		"image":               {"src": "", "alt": "", "title": "", "link": nil, "linkTitle": nil},
 		"hardbreak":           {"isInline": false},
 		"html":                {"value": ""},
 		"bullet_list":         {"spread": false},

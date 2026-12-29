@@ -291,8 +291,13 @@ func checkedPageStored(t *testing.T, db *store.Store, id string) *crdt.Doc {
 
 func checkedPageRoom(t *testing.T, p *dispatchProcess, id string) *docstest.Peer {
 	t.Helper()
-	page := docstest.Dial(t, p.documentURL(id), asUser(dispatchTestLogin), id, crdt.New())
-	if _, err := page.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion())); err != nil {
+	return checkedPageRoomAt(t, p.documentURL(id), strconv.Itoa(pmdoc.SchemaVersion()), id)
+}
+
+func checkedPageRoomAt(t *testing.T, address, token, id string) *docstest.Peer {
+	t.Helper()
+	page := docstest.Dial(t, address, asUser(dispatchTestLogin), id, crdt.New())
+	if _, err := page.AwaitAuthentication(t, token); err != nil {
 		t.Fatalf("authenticate the page: %v", err)
 	}
 	testwait.Receive(t, "the room to send the page the document", page.Answers)

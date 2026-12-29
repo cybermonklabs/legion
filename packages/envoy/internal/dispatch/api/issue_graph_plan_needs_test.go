@@ -112,8 +112,8 @@ func graphViewMap(t *testing.T, handler http.Handler, root, login string) ([]gra
 }
 
 // TestIssueGraphViewsCarryStoredPlanNeeds stores a qualified plan need with the writer that
-// creates it (schema 26), then reads the tree and the map with the writer that cannot (schema
-// 25): each view still answers the stored need as a wait of its own kind.
+// creates it (schema 27), then reads the tree and the map with the writer that cannot (schema
+// 26): each view still answers the stored need as a wait of its own kind.
 //
 //nolint:paralleltest // Each phase installs a process-wide document writer schema.
 func TestIssueGraphViewsCarryStoredPlanNeeds(t *testing.T) {
@@ -132,11 +132,11 @@ func TestIssueGraphViewsCarryStoredPlanNeeds(t *testing.T) {
 		wantStatus(t, "place the issue under the root", tour.serve(child.requestFor(t, http.MethodPatch, "",
 			tourPerson("alice"), map[string]any{"parent": root.Key})), http.StatusOK)
 	}
-	restore := graphViewWriter(t, 26)
+	restore := graphViewWriter(t, 27)
 	wantStatus(t, "select a task that needs a task of the sibling and of an issue outside the tree",
 		tour.serve(waiter.selection(t, uuid.NewString(), 2, graphTask("work", target.need("work"), hidden.need("work")))), http.StatusOK)
 	restore()
-	t.Cleanup(graphViewWriter(t, 25))
+	t.Cleanup(graphViewWriter(t, 26))
 	makeDependencyNoticeProjectPrivate(t, tour, legionProjectOf(hidden.issue.Key))
 	wantStatus(t, "the reader cannot open the private target", hidden.call(t, http.MethodGet, "", tourPerson("bob"), nil), http.StatusNotFound)
 
@@ -247,7 +247,7 @@ func TestIssueGraphViewsCarryStoredPlanNeeds(t *testing.T) {
 
 	// The waiter's next selected plan also needs mid and buried, both under target; buried's
 	// project then turns private. The task restates the hidden need, so the plan keeps it.
-	restoreLinks := graphViewWriter(t, 26)
+	restoreLinks := graphViewWriter(t, 27)
 	wantStatus(t, "place buried under mid", tour.serve(buried.requestFor(t, http.MethodPatch, "",
 		tourPerson("alice"), map[string]any{"parent": mid.issue.Key})), http.StatusOK)
 	wantStatus(t, "place mid under target", tour.serve(mid.requestFor(t, http.MethodPatch, "",

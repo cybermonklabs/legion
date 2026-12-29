@@ -1,0 +1,65 @@
+package docs
+
+import (
+	"errors"
+
+	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
+
+type renderingRefusal struct{ error }
+
+func (r *renderingRefusal) Unwrap() error { return r.error }
+
+func fitWithoutImageLinks(refused error, before, after renderedTree) (previous, fitted renderedTree, err error) {
+	var tooLarge *renderingRefusal
+	if !errors.As(refused, &tooLarge) {
+		return before, after, refused
+	}
+	fitted.tree, fitted.droppedLinks = pmdoc.WithoutImageLinks(after.tree)
+	if fitted.droppedLinks == 0 {
+		return before, after, refused
+	}
+	if fitted.markdown, fitted.offsets, fitted.layout, err = renderTreeWithLayout(fitted.tree); err != nil {
+		return before, after, err
+	}
+	previous = before
+	if before.tree != nil {
+		previous.tree, _ = pmdoc.WithoutImageLinks(before.tree)
+		if previous.markdown, err = renderTree(previous.tree); err != nil {
+			return before, after, err
+		}
+	}
+	return previous, fitted, weighRendering(previous.markdown, fitted.markdown)
+}
+
+func (op *liveOperation) dropImageLinks(refused error, before, after renderedTree, answered *renderedTree) (previous, fitted renderedTree, err error) {
+	if previous, fitted, err = fitWithoutImageLinks(refused, before, after); err != nil {
+		return before, after, err
+	}
+	valid, err := pmdoc.ValidateDocument(fitted.tree, "Update")
+	if err != nil {
+		return before, after, err
+	}
+	fragment := op.fork.GetXmlFragment(fragmentName)
+	if _, err := op.change(func() error {
+		return op.fork.TransactE(func(txn *crdt.Transaction) error {
+			return pmdoc.UpdateDocument(txn, fragment, valid, after.tree)
+		})
+	}); err != nil {
+		return before, after, err
+	}
+	if answered != nil && answered.tree != nil {
+		tree, links := pmdoc.WithoutImageLinks(answered.tree)
+		*answered = renderedTree{tree: tree, markdown: fitted.markdown, offsets: fitted.offsets, layout: fitted.layout, droppedLinks: links}
+	}
+	return previous, fitted, nil
+}
+
+func (s *Service) logDroppedImageLinks(room string, links int) {
+	if links > 0 {
+		s.log().Warn("dispatch: a write stored its images without their links, since the document is too large with them and fits without",
+			"room", room, "links", links)
+	}
+}

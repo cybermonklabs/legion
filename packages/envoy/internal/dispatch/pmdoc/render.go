@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 )
 
-const RendererVersion = 12
+const RendererVersion = 14
 
 type renderer struct {
 	b                                  bytes.Buffer

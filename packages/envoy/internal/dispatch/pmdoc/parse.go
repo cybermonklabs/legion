@@ -1152,6 +1152,35 @@ func parseImage(image *ast.Image, source []byte, footnotes map[int]string) (*Nod
 	}}}, nil
 }
 
+func wholeImage(link *ast.Link) (*ast.Image, bool) {
+	image, first := link.FirstChild().(*ast.Image)
+	return image, first && link.ChildCount() == 1 && writableAddress(decodeMarkdownText(link.Destination))
+}
+
+func writableAddress(href string) bool {
+	return href != "" && !strings.ContainsFunc(href, func(char rune) bool {
+		return asciiControl(char) && numericReferenceCharacter(int(char)) != char
+	})
+}
+
+func linkedImage(link *ast.Link, href string, source []byte, footnotes map[int]string) (*Node, error) {
+	image, whole := wholeImage(link)
+	if !whole {
+		return nil, nil
+	}
+	node, err := parseImage(image, source, footnotes)
+	if err != nil {
+		return nil, err
+	}
+	core := attrsOf[ImageAttrs](node.Attrs.Core)
+	core.Link = Some(href)
+	if title, titled := titleOrNil(link.Title).Get(); titled {
+		core.LinkTitle = Some(title)
+	}
+	node.Attrs.Core = core
+	return node, nil
+}
+
 func parseInline(parent ast.Node, source []byte, initial []Mark, footnotes map[int]string) ([]*Node, error) {
 	children, _, err := parseInlineMarks(parent, source, initial, footnotes)
 	return children, err
@@ -1239,6 +1268,14 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 			children = append(children, content...)
 		case *ast.Link:
 			href := decodeMarkdownText(current.Destination)
+			image, err := linkedImage(current, href, source, footnotes)
+			if err != nil {
+				return nil, nil, err
+			}
+			if image != nil {
+				children = append(children, image)
+				continue
+			}
 			content, err := within(current, Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(href), Title: titleOrNil(current.Title)}}})
 			if err != nil {
 				return nil, nil, err
