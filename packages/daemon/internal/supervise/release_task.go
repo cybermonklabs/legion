@@ -38,7 +38,7 @@ var ErrStartCutShort = errors.New("a project release cut the start short to stop
 func (m *Machine) CutStartShort(generation uint64, why string) bool {
 	m.startMu.Lock()
 	defer m.startMu.Unlock()
-	if generation == 0 || m.cancelStart == nil || m.startGeneration != generation {
+	if generation == 0 || m.cancelStart == nil {
 		return false
 	}
 	m.log.Info("supervise: cancelling the start in flight", "why", why, "generation", generation)
