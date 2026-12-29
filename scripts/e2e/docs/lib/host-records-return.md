@@ -1,7 +1,7 @@
 # lib/host-records-return.ts
 
 `returnAndBack` takes one session from the base release to the head, back to the base release and forward to the head again, for any host that supplies how it changes the build, follows and leaves a topic, and handles a message.
-The `return-and-back` schedule of the [relay proof](../host-records-relay.md) runs it on Claude Code's terminal and on Codex.
+The `return-and-back` schedule of the [relay proof](../host-records-relay.md) runs it on Claude Code's terminal, on Codex and on Oh My Pi.
 A pod's own way back is `rollback/new-old-new` of the [pod proof](../host-records-pod-kind.md).
 
 On each build the session handles a session's message and a person's message.
