@@ -1,4 +1,2 @@
-Follow the architect prompt's acceptance procedure for insufficient " +
-        "parent evidence: it defines the tester, reviewer and integration-only implementation routes, and who independently " +
-        "decides the checks. It also covers a parent that already merged and each check's current placement rules. " +
-        "
+Follow the architect's acceptance procedure if evidence is missing. It specifies who independently decides each check and what proof they need. " +
+        "Missing evidence alone needs no backward move.

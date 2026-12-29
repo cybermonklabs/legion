@@ -39,6 +39,29 @@ func byIDSpec(t *testing.T) runtime.SpawnSpec {
 	return spec
 }
 
+func TestAResumeByARecordedFileNamesTheClaimsSessionBesideIt(t *testing.T) {
+	t.Parallel()
+	const file = ompSessionsDir + "/--legion--/current.jsonl"
+	g := newRig(t, nil)
+	for _, id := range []string{resumeSessionID, ""} {
+		start := launcherCommand(launchOf(t, g.r, resumeAt(workerSpec(t), file, id)), g.r)
+		if start.ResumeFile != file || start.ResumeSessionID != id || start.ResumeSession != "" {
+			t.Errorf("the start of a claim that records %s and the session %q names the file %q, its session %q and the session to look up %q; want the file and its session alone",
+				file, id, start.ResumeFile, start.ResumeSessionID, start.ResumeSession)
+		}
+		if resumes := resumesIn(start.Argv); !slices.Equal(resumes, []string{"--resume=" + file}) || slices.ContainsFunc(start.Argv, func(arg string) bool { return strings.HasPrefix(arg, "--resumed-session") }) {
+			t.Errorf("the command is %q; want --resume=%s and no --resumed-session, which a pod's older shim refuses", start.Argv, file)
+		}
+	}
+
+	transcript := claudeTranscript(claim.RoleTester)
+	start := launcherCommand(launchOf(t, g.r, resumeAt(claudeWorkerSpec(t), transcript, resumeSessionID)), g.r)
+	if start.ResumeFile != transcript || start.ResumeSessionID != "" {
+		t.Errorf("the start of a Claude Code claim names the file %q and the session %q beside it; want %s and no session, since its command holds the id of the transcript",
+			start.ResumeFile, start.ResumeSessionID, transcript)
+	}
+}
+
 func TestAResumeByIDNamesTheSessionToALauncherThatCanLookItUp(t *testing.T) {
 	t.Parallel()
 	t.Run("a session the launcher finds", func(t *testing.T) {

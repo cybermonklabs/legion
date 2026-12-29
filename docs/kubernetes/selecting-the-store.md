@@ -284,9 +284,8 @@ every other generation gets `false`, whatever the container's environment says, 
 A record that is empty or not one RFC 3339 instant, which an init container killed mid-write can leave, decides only that notice:
 the launcher logs it, takes the workspace as not recreated, and resumes.
 At session start a Legion session's plugin reads the variable and saves one message to the session, ahead of the next turn whatever starts it (a task, an Envoy event):
-`Your workspace was recreated since your last turn: it holds what was pushed
-to legion/<KEY> (the repository's default branch if nothing was), and anything you had not pushed
-is gone. …` (`packages/pi-legion/src/workspace-recreated.ts`, a steer that starts no turn), with an id of its own process in the message's `details`.
+`Your workspace was recreated since your last turn. …`
+(`packages/pi-shared/src/workspace-recreated.ts`, a steer that starts no turn), with an id of its own process in the message's `details`.
 A prompt, the daemon's next task or a person's direct message that pi-envoy delivers as a user turn, first recovers a failed last turn, and Oh My Pi recovers an empty `length` stop by moving the branch back to that turn's parent, which takes the saved message off the branch with it.
 The plugin's `before_agent_start`, which runs after that recovery on either path, sends the message again when the branch no longer holds this process's copy, a notice an earlier recreation saved not counting, and the turn saves it after the prompt.
 The recovery leaves the first copy in the process's live context, so that process's requests keep its first copy alone, and an earlier recreation's notice stays where the history put it.
@@ -303,29 +302,80 @@ Under `postgres` the pointer is what keeps the shim from exporting the mounted U
 A relaunch continues the transcript with `--resume <session id>`, the id read from the recorded path.
 
 **Where a Claude Code session lives across pods.**
-The transcript and the phase reminder's record are files on the pod's disk, which dies with the pod ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)), or, on a kept volume, with the issue's Sandbox ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
-So the pod's launcher keeps both in Oh My Pi's session table while the generation runs (`internal/launcher`, `claude.go`), in its manager of that role in the `roles` container:
-the agent's state home is on the issue's disk, which the container and the role's own namespaces see at the same path, so the launcher reads and restores the files where Claude Code writes them.
+The transcript, the phase reminder's record and the plugin's record of the messages it handled are files on the pod's disk, which dies with the pod ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)), or, on a kept volume, with the issue's Sandbox ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
+So the pod's launcher keeps all three in Oh My Pi's session table while the generation runs (`internal/launcher`, `claude.go` and `claude_save.go`), in its manager of that role in the `roles` container:
+the agent's state home is on the issue's disk, which the container and the role's own namespaces see at the same path, so the launcher reads and restores the files where Claude Code and the plugin write them.
+This part of the launcher is the keeper.
+No plugin writes the record of handled messages yet, and none asks for a save, so the row of that record holds an empty line.
 Each Claude launch's start command carries `LEGION_CLAUDE_SESSION_ID`, the session its agent command starts or resumes, and nothing else carries it: no Oh My Pi role and no tmux pane.
 Each file is a row of `omp_session_files`, keyed by its absolute path and written as Oh My Pi writes its own:
-the transcript, `<CLAUDE_CONFIG_DIR>/projects/<dir>/<id>.jsonl`, and the record, `<CLAUDE_CONFIG_DIR>/legion-phase-stall-<id>.json`.
+
+- the transcript, `<CLAUDE_CONFIG_DIR>/projects/<dir>/<id>.jsonl`;
+
+- the phase reminder's record, `<CLAUDE_CONFIG_DIR>/legion-phase-stall-<id>.json`;
+
+- the handled-message record, `<CLAUDE_CONFIG_DIR>/envoy-host-records-<id>.ndjson`.
+
 Every row has a `byte_len` and a `mtime_ms`, the file's mtime when it was saved, so the rows never stop an Oh My Pi process from loading its index.
-The launcher holds one connection to the session database for the generation, through the generation's proxy socket under `cloudsql-iam`.
-The keeper checks for changes on a two-second ticker.
-Each periodic save pass runs synchronously with a ten-second timeout.
-It saves the transcript only up to its last newline.
-Each save is one transaction that appends the new bytes as a part, and only over what that launcher saved last; it opens, and is run again on a new connection, as the lookups' transactions are.
-When another writer has moved the row, the launcher stops saving that file and logs it.
+
+**One keeper owns a session.**
+Before the keeper reads any of the three rows, it writes the claim that the start command names, the launch generation and an id of its own into a row of the same table, `.legion-keeper/<claim>/<id>` (`AcquireKeeper`, `internal/ompsessions/keeper.go`).
+In the same transaction it adds an empty line to each row, or makes a missing one with an empty line, or `{}` for the phase reminder's record.
+It also adds the whole lines of the transcript and of the handled-message record that the local file holds and the row lacks, up to the first one that the table cannot take: one that is not valid UTF-8 or holds a zero byte.
+That line, each line behind it and a last line without its newline stay only in the file.
+A save of the running generation that meets such a line is refused, logged and tried again, so nothing behind the line is saved.
+A keeper's transaction that hears nothing from its launcher for 10 seconds ends, so the rows that a vanished node had locked are free for the next start.
+The launcher reads its local files before the transaction of a start, and a transaction sends its bytes in parts of at most 1 MiB, so neither a slow disk nor a slow network uses up those 10 seconds.
+The transcript of a fresh session has no path yet, so the keeper makes its row when it first finds the file.
+Every read and save checks that ownership in its own transaction.
+So the launcher of an earlier pod can neither save nor confirm anything once a later generation has started, and a launcher that compares only a row's length finds that the row moved.
+Those empty lines hold nothing, and each reader of the files skips them.
+A start whose generation is not newer than the owner's is refused, and so is a start that names other files than the session's own.
+A start command that names no claim gives a keeper without ownership and without the plugin's socket below.
+
+**When it saves.**
+The keeper reaches the session database through the generation's proxy socket under `cloudsql-iam`.
+It looks for changes every two seconds, and at once when the plugin asks.
+Each pass runs synchronously with a ten-second timeout, and saves the transcript before the two records.
+It saves the transcript and the handled-message record only up to their last newline.
+Each save is one transaction, and only over what that keeper saved last; it opens, and is run again on a new connection, as the lookups' transactions are.
+New bytes at the end of a file are appended as a part.
+A transcript or a phase reminder's record that was rewritten replaces its row whole, with empty lines behind it where it is not longer than the row was, so every save of an owner leaves a longer row.
+When another writer has moved the row, the keeper stops saving that file and logs it.
 It never overwrites the row.
 A save the database refuses is logged and tried again at the next save, and the agent runs on.
 
-A resume looks the transcript's row up first, so the recreated-workspace notice below is decided from its last save.
-Then the launcher writes each row to its path, but only where the file is missing or holds part of the row:
-a longer file, which a relaunch into the same pod leaves, is not shortened.
-The launcher reads a file there only as a regular file, and no further than one byte past its row, which is all that decision needs;
-it opens a file it saves, and writes the marker below, the same way.
+The plugin asks over a socket that only the generation's own user can open, `claude.sock` in the generation's private directory, which `LEGION_CLAUDE_SAVE_SOCKET` names.
+It names rows of the transcript, or the handled-message record from its start to a given byte, by position and SHA-256.
+The keeper saves, reads the named bytes back from the table and compares them, and only then answers that they are saved.
+On one connection it reads back only the records behind those that it confirmed last; after each new connection it starts again from the first byte, since a new connection can reach a restored database.
+
+**The handled-message record only grows.**
+A saved record is never replaced by a local file that does not begin with it, so one that is shorter or holds other bytes there:
+
+- At a start, the launcher writes the saved record back over such a file.
+  The records that such a file holds behind the saved ones go into the table in the same transaction as the ownership, up to the first line that the table cannot take.
+
+- While the generation runs, the keeper compares the file's length and the last 4096 bytes of the saved record.
+  Where the file is shorter or those bytes differ, it saves nothing of the file, logs it and refuses the plugin's requests about the record.
+  The plugin then handles no messages until the file begins with the saved record again, which the next start of the session sees to.
+
+Where the table holds no record either, the launcher leaves a file with an empty line, and the plugin makes the record again from the transcript and its older state files.
+
+A resume takes the ownership first, then looks up when the transcript's row was last written, which decides the recreated-workspace notice below.
+Then the launcher writes each row to its path, and behind it what the local file holds more: a last line without its newline, or lines that the table cannot store.
+So after a start the file begins with the exact bytes of its row, its empty lines included, except where the two really differ and the local file is taken.
+A row whose file holds exactly its bytes keeps its `mtime_ms`, although an earlier start that put the file back made the file newer: the notice below goes by when the conversation was last written.
+The launcher compares the two without their empty lines, wherever those stand, since a start adds one and a save over a longer row can add more.
+A file that holds only the beginning of its row, also one that ends inside a line, gets the rest back from the row.
+Where a transcript and its row really differ, each with a line that the other lacks in that place, the launcher takes the one that was written later, by the file's own time and the `mtime_ms` of the row.
+So a disk that comes back as it was before Claude Code rewrote the file does not undo a rewrite that was saved.
+The local file stays where the two times are equal or the row has none; the first save then replaces the row.
+The launcher logs the length and the time of both, and which one it took.
+It does the same for the phase reminder's record, and a session whose plugin has written none gets no file.
+The launcher reads a file there only as a regular file; it opens a file it saves, and writes the marker below, the same way.
 So a link, a fifo or anything else that is no regular file at one of those paths is refused at once in words naming it:
-a resume over it fails, and a save is tried again at the next save.
+a start over it fails, and a save is tried again at the next save.
 Then Claude Code starts.
 On a fresh session the launcher writes `<transcript>.legion-saved` beside the transcript once its first save has committed, and the claim boot of claude-envoy waits for that file as well as the transcript before it registers the session.
 A transcript the daemon has recorded is then always in the table: otherwise the next pod's resume finds no session, and the claim starts a fresh agent that has lost the conversation.

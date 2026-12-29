@@ -26,6 +26,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+const (
+	passedOverHead   = "3f9a0c4e1b7d52a8c6e0f1d2b3a4c5d6e7f80912"
+	passedOverCommit = "8c2e4a6b0d1f3e5a7c9b1d3f5a7c9e1b3d5f7a9c"
+	launchReadCommit = "5a7c9e1b3d5f7a9c8c2e4a6b0d1f3e5a7c9b1d3f"
+)
+
+var roundUnpushed = runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{passedOverCommit}, Count: 1}
+
 func TestProjectReleaseRefusesARuntimeThatRunsNoPod(t *testing.T) {
 	t.Parallel()
 	mark := &projectRelease{}
