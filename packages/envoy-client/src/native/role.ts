@@ -52,6 +52,7 @@ import {
   hasHeardHeld,
   heartbeat,
   isGivenBack,
+  isLeaving,
   isStaying,
   isWanted,
   type Lease,
@@ -229,7 +230,7 @@ export function isMailClear({ mail, lease }: Role): boolean {
 export function hasEnded(role: Role, now: number): boolean {
   const { inputs, lease, mail } = role;
   const end = inputs.end();
-  if (end === undefined) return false;
+  if (end === undefined || lease.endedAfter === undefined) return false;
   const isOver = isWanted(lease) || isGivenBack(lease);
   if (isOver && (isMailClear(role) || (now >= end.host && mail.endings.length === 0))) return true;
   return now >= receiptsBy(role, end) && !hasMoreToSay(role, now);
@@ -244,9 +245,9 @@ function hasMoreToSay({ lease, mail, endWaits }: Role, now: number): boolean {
   if (epoch === undefined) return false;
   const isUnsent = mail.endings.some(({ copy }) => {
     const wait = endWaits.get(copy);
-    return wait === undefined || isDue(wait, now);
+    return wait === undefined || (wait.call === undefined && isDue(wait, now));
   });
-  return isUnsent || (!isWanted(lease) && lease.tried === undefined);
+  return isUnsent || (!isWanted(lease) && lease.tried?.epoch !== epoch);
 }
 
 export function openCalls({ lease, readWait, lastRead, endWaits }: Role): ReadonlySet<number> {
@@ -280,8 +281,11 @@ class Step {
 
   take(event: RoleEvent): void {
     const now = this.#now;
-    const { lease, mail, inputs } = this.#role;
-    const isEnding = inputs.end() !== undefined;
+    const isEnding = this.#role.inputs.end() !== undefined;
+    if (isEnding && (event.kind === "end" || this.#role.lease.endedAfter === undefined)) {
+      this.#closes();
+    }
+    const { lease, mail } = this.#role;
     switch (event.kind) {
       case "want":
         if (!isEnding) this.#set({ lease: want(lease, now, event.previous) });
@@ -341,15 +345,18 @@ class Step {
         this.#recallAll();
         break;
       case "end":
-        this.#set({ lease: closing(lease, now) });
-        this.#stopReading();
-        this.#hurryEndings();
         break;
       case "time":
         this.#isTime = true;
         this.#isStarting = event.isStarting ?? false;
         return;
     }
+  }
+
+  #closes(): void {
+    this.#set({ lease: closing(this.#role.lease, this.#now) });
+    this.#stopReading();
+    this.#hurryEndings();
   }
 
   #stopReading(): void {
@@ -538,7 +545,8 @@ class Step {
   }
 
   finish(): RoleStep {
-    this.#changeLease(concluded(this.#role.lease, this.#now, this.#role.inputs.random));
+    const { lease, inputs } = this.#role;
+    if (this.#isTime) this.#changeLease(concluded(lease, this.#now, inputs.random));
     if (isGivenBack(this.#role.lease)) this.#set({ hasLetGo: this.#role.letsGo });
     this.#reply(({ by }) => by <= this.#now, "not-known");
     if (this.#isTime && !this.#speaks()) this.#moves();
@@ -555,16 +563,18 @@ class Step {
   }
 
   #speaks(): boolean {
-    return this.#acts.some(({ kind }) => kind === "tell");
+    return this.#acts.some(({ kind }) => kind === "tell" || kind === "line");
   }
 
   #moves(): void {
-    if (!isStaying(this.#role.lease)) this.#callEndings();
+    const isGoing = isLeaving(this.#role.lease);
+    if (isGoing) this.#callEndings();
     this.#callLease();
     this.#callRead();
-    this.#callEndings();
+    if (!isGoing) this.#callEndings();
     this.#watch();
-    this.#give();
+    if (this.#speaks()) this.#due.push(this.#now);
+    else this.#give();
   }
 
   #canGo(wait: Wait | undefined): boolean {
@@ -694,8 +704,9 @@ class Step {
   }
 
   #give(): void {
-    if (!this.#goesOn() || this.#isStarting) return;
+    if (!this.#goesOn()) return;
     const { state, give, at } = giveNext(this.#role.mail, this.#now);
+    if (give !== undefined && this.#isStarting) return;
     this.#set({ mail: state });
     if (at !== undefined) this.#due.push(at);
     if (give === undefined) return;
@@ -704,8 +715,9 @@ class Step {
   }
 
   #watch(): void {
-    const { barred, silent, stuckHost } = this.#role;
-    const nowSilent = barred ? silent : this.#silence(silent);
+    const { barred, lease, silent, stuckHost } = this.#role;
+    const isOver = barred || lease.endedAfter !== undefined;
+    const nowSilent = isOver ? silent : this.#silence(silent);
     if (nowSilent !== silent) {
       if (nowSilent === undefined) this.#tell({ kind: "answers" });
       else if (silent === undefined) this.#tell({ kind: "silent", since: nowSilent.since });

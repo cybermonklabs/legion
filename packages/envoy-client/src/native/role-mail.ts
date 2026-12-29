@@ -208,6 +208,7 @@ export class RoleMail {
     });
     this.#actors.set(key, actor);
     if (this.#ended) actor.end();
+    else if (this.#end !== undefined) actor.on({ kind: "end" });
     else if (this.#up) actor.on({ kind: "up" });
     else if (!this.#hasRights) actor.on({ kind: "no-rights" });
     return actor;
@@ -234,6 +235,7 @@ export class RoleMail {
   }
 
   #until(is: () => boolean, by: () => number): Promise<boolean> {
+    if (is()) return Promise.resolve(true);
     const { promise, resolve } = Promise.withResolvers<boolean>();
     let cancel = () => {};
     const look = () => {

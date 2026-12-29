@@ -145,7 +145,7 @@ A conclusion such as "lost" or "a `read` is due" is right only until the next ev
 | Why a `read` is due: a loss, a refusal, a heartbeat, a question of the host | For each reason, a definite answer to a `read` that went out later. The answer to a claim that counts ends the loss and the heartbeat too |
 | How long each kind of call pauses, and since when it has had no answer | Its own kind of call alone |
 | What the host heard last, and after which of its words | A word to the host |
-| The program's end, with its bounds | `close`. A second one can only shorten it. `RoleMail` keeps it, and every role reads it there |
+| The program's end, with its bounds | `close`. A second one can only shorten it. `RoleMail` keeps it, and every role reads it there: a role goes into its ending with the first event after it, whichever that is, and has not ended before |
 
 Four functions work out the rest: `nextCall` which call goes and when to look again, `canStillWin` whether a claim can still make the session a holder, `isGivenBack` whether the role is surely gone, and `concluded` what the host hears.
 The hand-over follows the epoch of the lease: a new one means that the mailbox is read from the start.
@@ -202,6 +202,8 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
   It too waits for that read, since another session can have the role by then and saves it itself.
 
 - Only the step for the time gives the host an item, one at most, and the actor asks for that step once it has taken in every event that has come.
+  An item, a word that follows from the lease and a line of the log each come last in their step.
+  So nothing waits behind them, and a release or a close from inside a callback finds nothing left that it would have to stop.
   Else an item could start behind one that the host has just put off, also where it answers several from inside one call.
   A promise that `give` returns can have failed already and says so only later, so the next item waits for a timer of 0 ms.
 
