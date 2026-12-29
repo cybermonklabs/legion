@@ -209,8 +209,9 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch's CI intake writes a Postgres CI record from the listener's copies of GitHub's CI deliveries on `ENVOY_CI_COPIES`, its receipt of each copy on `ENVOY_CI_RECEIPTS` and the repair's answers on the GitHub lane, through the durables `dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications`.
   The intake binds the `dispatch-ci` and `dispatch-ci-receipts` the topology declares and creates `dispatch-ci-notifications` itself;
-  it deletes and changes none of them, because deleting a consumer of an interest-retention stream can remove its unread messages.
-  Do not delete the first two as a repair either: each of those lanes stops until an operator creates its consumer again.
+  it deletes none of them, because deleting a consumer of an interest-retention stream can remove its unread messages.
+  When the hub loses `dispatch-ci` or `dispatch-ci-receipts` while its stream exists, the lane that holds its hold makes it again from its topology row and resets it to the sequence after the last one it fetched; it never makes a stream.
+  Do not delete either as a repair: a durable made again skips what the lost one delivered and the lane did not apply, and the copy lane records that as a gap.
   Only the intake writes the CI record: the repair (`internal/dispatch/cievents/repair.go`, run by the delivery reconcile's pass) reads from GitHub the one object a later event proves owed and publishes GitHub's answer on the lane for the intake to apply, so a repair and a delivery of one object are ordered by the record's one rule, never by which arrives first.
   A completed job failure can reach the daemon before the suite settles, including a whole-suite job a check's map names.
   `check.state_changed` carries that failure as evidence without making it the check's verdict.

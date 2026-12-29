@@ -155,7 +155,7 @@ func ciIntakeWindowFailures(met *metrics.Registry) *metrics.Counter {
 }
 
 // Run binds the durable and delivers from it while this process holds its hold, until ctx ends: it
-// tries every bindEvery, waiting for a durable the hub does not hold yet, and stands by while
+// tries every bindEvery, waiting for a stream the hub does not hold yet, and stands by while
 // another process holds the hold. Once ctx ends it waits, up to the stop's budget, for the held
 // work it started, under the hold, before it releases it (awaitHeldWork). It returns once the
 // marking its bind started has ended (openHeadMarks), so no marking outlives the caller's pool.
@@ -263,20 +263,7 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 		return err
 	}
 	if c.stream != bus.Stream {
-		bounded, cancel := context.WithTimeout(ctx, intakeHoldRenew)
-		_, err = c.nats.CIStreamInfo(bounded, c.stream)
-		cancel()
-		if err != nil {
-			return err
-		}
-		if !state.Exists {
-			return errCIDurableGone
-		}
-		want := cievidence.CopiesSubjects
-		if c.stream == cievidence.ReceiptsStream {
-			want = cievidence.ReceiptsSubjects
-		}
-		return requireCIFilter(state.Config, want)
+		return c.ensureDedicatedCIDurable(ctx, state)
 	}
 	want := bus.DispatchCIDurableConfig()
 	if c.durable == bus.DispatchCINotificationsDurable {

@@ -548,7 +548,7 @@ func TestAChangeOfHolderBindsTheCIDurableAndNeverDeletesIt(t *testing.T) {
 	}
 }
 
-// The receipts lane binds the durable the hub provisions and never creates or changes it. A change
+// The receipts lane binds the durable the hub provisions and changes nothing of one it binds. A change
 // of holder binds that durable: the next holder applies what it kept while no process held the
 // lane, and it keeps its creation and its configuration.
 func TestAChangeOfHolderBindsTheReceiptsDurableAndNeverDeletesIt(t *testing.T) {

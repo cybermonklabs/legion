@@ -53,7 +53,9 @@ Each has one declared consumer, Dispatch's `dispatch-ci` and `dispatch-ci-receip
 consumer of explicit acknowledgement over the stream's whole subject space, from the first
 message, replayed at once, with no redelivery limit, at most 1,000 deliveries unacknowledged and a
 2-minute ack wait.
-Dispatch binds them and creates neither.
+Dispatch binds them. When the hub loses one while its stream exists, Dispatch's lane makes it again
+as its row declares it and resets it to the sequence after the last one it fetched, so `topology
+check` reads no difference; Dispatch makes neither stream.
 
 ```sh
 envoy-infra topology apply --servers nats://hub.internal.example:4222 \
