@@ -579,6 +579,7 @@ You give these inputs:
 | The Auth Proxy's image, ServiceAccount and Admin API address, and the runner's compute class | `--sql-proxy-*`, `--runner-compute-class` |
 | The build under test and the layout of its servers: production's is three web servers and two workers | `--dispatch-commit`, `--layout split --api-replicas 3 --worker-replicas 2` |
 | The saved mix, its hour, and the multiples that bring it to the rate to prove | `--mix`, `--mix-hour`, `--rate-multiple`, `--session-multiple` |
+| Production's database flags as `loadgen production-flags` read them, to which the instance is held before the load, and each difference to admit with its reason (both optional) | `--production-flags`, `--flag-differs` |
 | The rest of `up`'s and `replay-mix`'s flags, as in [step 2 of the ten-times run](#ten-times-run) | `up_flags`, `replay_flags` |
 | This harness's commit | `--harness-commit` |
 | The requirement that no GitHub event of the delivery intake is lost in a failover, as the result is to name it, and the merge that gives it to the build, or `none` | `--intake-requirement`, `--intake-merge` |

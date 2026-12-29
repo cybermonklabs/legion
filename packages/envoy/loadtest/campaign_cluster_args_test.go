@@ -103,7 +103,7 @@ func TestClusterShTakesTheArgumentsOfEachCampaignJob(t *testing.T) {
 			t.Fatalf("cluster.sh went past a create that kubectl refused:\n%s", out)
 		}
 		log, err := os.ReadFile(kubectl + ".log")
-		if err != nil {
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			t.Fatal(err)
 		}
 		return string(out), bytes.Contains(log, []byte(" create "))
@@ -117,6 +117,16 @@ func TestClusterShTakesTheArgumentsOfEachCampaignJob(t *testing.T) {
 		}
 		if i := slices.Index(args, "--reuse-copy"); i >= 0 {
 			args[i+1] = reuse
+		}
+		if i := slices.Index(args, "--production-flags"); i >= 0 {
+			var read productionFlags
+			if b, err := os.ReadFile(args[i+1]); err != nil {
+				t.Fatal(err)
+			} else if err := json.Unmarshal(b, &read); err != nil {
+				t.Fatal(err)
+			}
+			read.ReadAt = now
+			args[i+1] = file(strings.ReplaceAll(key, " ", "-")+"/"+productionFlagsFile, 0o600, read)
 		}
 		t.Run(key, func(t *testing.T) {
 			t.Parallel()
@@ -135,6 +145,11 @@ func TestClusterShTakesTheArgumentsOfEachCampaignJob(t *testing.T) {
 			}
 			if out, created := run(t, dropFlags(args, "--dispatch-commit")); created || !strings.Contains(out, "--dispatch-commit is required") || !strings.Contains(out, "no scratch instance was made") {
 				t.Errorf("without --dispatch-commit cluster.sh created %t, want it to refuse before its first create:\n%s", created, out)
+			}
+			if args[0] != campaignRoleDerive {
+				if out, created := run(t, dropFlags(args, "--production-flags")); created || !strings.Contains(out, "--production-flags FILE is required") {
+					t.Errorf("without --production-flags cluster.sh created %t, want it to refuse before its first create:\n%s", created, out)
+				}
 			}
 		})
 	}

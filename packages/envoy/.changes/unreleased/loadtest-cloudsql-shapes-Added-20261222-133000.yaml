@@ -288,6 +288,7 @@ body: |-
   A campaign makes a run's Job only once the Job that cleans up after it runs and has announced its time, and that Job finds every part of a run by its exact name.
   The failover check does not judge, and so does not pass, a new document that the server may have stored twice with another text.
   `loadgen copy-fills` fills and counts a multiplied copy's search rows before the newer server first starts on it, records its rate, and refuses a copy whose counts differ or that served without the fill.
+  `loadgen production-flags` reads production's database flags, to which every scratch Cloud SQL instance is held before any load, and each admitted difference is recorded with its reason.
 time: 2026-12-22T13:30:00Z
 custom:
   Issue: INFRA-9502

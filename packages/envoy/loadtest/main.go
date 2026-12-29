@@ -75,6 +75,7 @@ var loadgenCommands = []struct {
 	{"cloudsql-cpu", "Read a step's Cloud SQL CPU and memory from Cloud Monitoring", runCloudSQLCPU},
 	{"shape-price", "Price a Cloud SQL shape a month from catalog-fetch's file of Cloud Billing Catalog SKUs: regional, zonal, committed use and a second region", runShapePrice},
 	{"catalog-fetch", "Read every Cloud SQL SKU of the Cloud Billing Catalog API into one file for shape-price", runCatalogFetch},
+	{"production-flags", "Read a Cloud SQL instance's database flags from the Admin API into one file, to which cluster.sh holds a scratch instance before any load", runProductionFlags},
 	{"pod-cpu", "Write db-cpu.json from the Postgres pod's cgroup samples", runPodCPU},
 	{"scrape-processes", "Scrape metrics from each Dispatch pod", runScrapeProcesses},
 	{"fleet-peers", "Record Dispatch processes from the copy's database", runFleetPeers},

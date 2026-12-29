@@ -104,6 +104,17 @@ Item 2's `after-<pod>.log` stays whole.
 `shape` and `prepare` read the instance's `track_io_timing` flag from the tool's answer before up, set it on through the tool where it is off, and refuse a flag still off (`track_io_flag`).
 Each other flag of the instance, given as `--flag NAME=VALUE` to `prepare`, `shape` and `calibrate`, is held to the database's own setting before anything is filled or driven: one that the database does not run with stops the run, and the records list both (`settings.flags`; `flags` in `calibrate.json`).
 A clone keeps its source's flags, so production's `max_wal_size` and `wal_compression` go to `prepare`, and to the calibration's own instance.
+
+Every instance that measures something is held to production's database flags as they are now, since a comparison is fair only between instances that run with the same ones.
+`loadgen production-flags -project "$project" -instance "$production_instance" -out FILE` reads them from the Cloud SQL Admin API as the caller's Google identity, with the instance's tier, edition and version.
+`prepare`, `shape` and `calibrate` need that file as `--production-flags FILE`, and `derive` and `failover` take it; a reading over 24 hours old is refused when the command starts.
+Before any load, a flag of production that the instance's own database runs without or with another value, and a flag of the instance that production does not have, stops the run, which names each with both values (16384 and 16GB are one value, and so are on and true).
+`--flag-differs NAME=REASON` admits the difference of one flag, and is refused for a flag that does not differ.
+A dry run that compares none says why with `--production-flags-no-record WHY`.
+shape.json, prepare.json and derive.json (`settings.production_flags`) and calibrate.json (`production_flags`) hold the reading and the admitted differences, and SHAPES.md posts them for each run.
+`loadgen campaign` reads the flags again for each Job that makes an instance, keeps every reading in `state.json`, and names in its result each change between two of them.
+The Admin API lists only the flags that were set, so no record holds production's values of the settings that Cloud SQL sets by tier (`shared_buffers`, `effective_cache_size`, `work_mem` and the like), and none is compared.
+
 In a `run-job` Job, `prepare`, `derive`, `shape` and `calibrate` give their runner, SQL pods and restore that Job's own deadline; other runs keep 12 and 24 hours.
 There each of the four also checks every flag `up` takes before it makes its instance, so a flag `up` refuses makes none.
 Before the clone's delete, `shape` stores the time, the outcome and the cross-project readings of the related checks created in the measured hour as related-checks.json, without their words, issues and actors, since the file goes to the Job's log.
