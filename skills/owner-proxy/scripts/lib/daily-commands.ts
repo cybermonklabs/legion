@@ -14,8 +14,9 @@ import { stopIsCurrent } from "./judge-work.ts";
 import { openLedger } from "./ledger.ts";
 
 export async function reconcileDailyFeedback(input: Omit<FeedbackInput, "delivery">) {
-  if (stopIsCurrent(await input.ledger.readDays())) return;
-  const delivery = dailyReviewDispatch(input.config);
+  const initial = await input.ledger.readDays();
+  if (stopIsCurrent(initial)) return;
+  const delivery = dailyReviewDispatch(input.config, input.session, initial);
   const reportFailure = async (key: string, type: string, message: string) => {
     const history = await input.ledger.readDays();
     if (history.some((entry) => entry.type === "report" && entry.failure_key === key)) return;
@@ -119,7 +120,7 @@ export async function dailyReviewCommand(args: string[], configPath?: string) {
   if (!session) throw new Error("The owner proxy has no parent session ID");
   const { day, from, to } = window;
   const selection = selectDailyReview(records, from, to, config.owner.email);
-  const delivery = dailyReviewDispatch(config);
+  const delivery = dailyReviewDispatch(config, session, records);
   const common = { type: "daily_review", kind: "proxy", day, session, actor: `agent:${session}` };
   if (!selection.sections.length) {
     await ledger.append(newEntry({ ...common, state: "empty" }));
@@ -171,7 +172,10 @@ export async function dailyReportCommand(args: string[], configPath?: string) {
     reviewWritten: review.state === "sent",
   });
   if (stopIsCurrent(await ledger.readDays())) return { stopped: true };
-  const { link, askId } = await dailyReviewDispatch(config).postReport(`daily-report-${day}`, body);
+  const { link, askId } = await dailyReviewDispatch(config, session, records).postReport(
+    `daily-report-${day}`,
+    body
+  );
   await ledger.append(
     newEntry({
       type: "daily_report",

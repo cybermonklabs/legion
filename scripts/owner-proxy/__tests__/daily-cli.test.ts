@@ -44,7 +44,7 @@ if (command === 'artifact') {
   else {
     const input = JSON.parse(await Bun.stdin.text());
     if (path.endsWith('/asks') && input.asked_of !== 'owner@example.test') process.exit(74);
-    const row = {id:'row-'+rows.length, ...input};
+    const row = {id:'row-'+rows.length, author:{kind:'session',id:process.env.OMP_SESSION_ID}, ...input};
     rows.push(row);
     save();
     print(row);
@@ -125,16 +125,37 @@ test("the daily CLI publishes a review and report once, and writes no review on 
       receipt: { link: "dispatch://TEST-7/ask/act-receipt" },
     })
   );
+  const day = new Date(dayStart).toISOString().slice(0, 10);
+  await writeFile(
+    f.statePath,
+    JSON.stringify({
+      asks: [
+        {
+          id: "non-proxy-ask",
+          asked_of: "owner@example.test",
+          author: { kind: "session", id: "unrelated-session" },
+          question: `An unrelated ask with the same marker. <!-- owner-proxy:daily-review-${day} -->`,
+        },
+      ],
+      comments: [
+        {
+          id: "non-proxy-comment",
+          author: { kind: "user", id: "different@example.test" },
+          body: `An unrelated comment with the same marker. <!-- owner-proxy:daily-report-${day} -->`,
+        },
+      ],
+    })
+  );
   expect((await f.invoke("review")).state).toBe("sent");
   expect((await f.invoke("report")).acts).toBe(1);
   await f.invoke("review");
   await f.invoke("report");
   const out = JSON.parse(await readFile(f.statePath, "utf-8"));
-  expect(out.asks).toHaveLength(1);
-  expect(out.comments).toHaveLength(1);
-  expect(out.asks[0].question).toContain("dispatch://TEST-7/artifact/owner-proxy-review-");
+  expect(out.asks).toHaveLength(2);
+  expect(out.comments).toHaveLength(2);
+  expect(out.asks[1].question).toContain("dispatch://TEST-7/artifact/owner-proxy-review-");
   expect(out.markdown).toContain("Keep the fixture local");
-  expect(out.comments[0].body).toContain("dispatch://TEST-7/ask/act-receipt");
+  expect(out.comments[1].body).toContain("dispatch://TEST-7/ask/act-receipt");
 
   const empty = await fixture();
   expect((await empty.invoke("review")).state).toBe("empty");

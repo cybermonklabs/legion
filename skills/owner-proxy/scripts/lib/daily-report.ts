@@ -18,8 +18,17 @@ export function actTime(entry: ProxyEntry): string {
     return entry.answered_at;
   const receipt = asObject(entry.receipt);
   if (typeof entry.acted_at === "string") return entry.acted_at;
-  if (typeof receipt?.at === "string") return receipt.at;
-  if (typeof entry.sent_at === "string") return entry.sent_at;
+  const answer = asObject(receipt?.answer);
+  const review = asObject(receipt?.review);
+  for (const time of [
+    answer?.at,
+    review?.submitted_at,
+    review?.created_at,
+    receipt?.at,
+    entry.sent_at,
+  ]) {
+    if (typeof time === "string" && Number.isFinite(Date.parse(time))) return time;
+  }
   return entry.at;
 }
 

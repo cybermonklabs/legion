@@ -1,5 +1,9 @@
+import { isDeepStrictEqual } from "node:util";
 import { KINDS, type Kind, type ProxyConfig } from "./config.ts";
+import { matchesConfirmedAnswer } from "./daily-answer-feedback.ts";
+import { actTime } from "./daily-report.ts";
 import { newEntry, type ProxyEntry, registerEntryType } from "./entry.ts";
+import { asObject } from "./json.ts";
 import type { Ledger } from "./ledger.ts";
 
 export interface ModeHoldAnswer {
@@ -66,11 +70,26 @@ function overturns(
     )
       continue;
     const act = acts.get(answer.corrects);
-    if (!act || act.item !== answer.item || act.project !== answer.project || seen.has(act.id))
+    if (
+      !act ||
+      act.item !== answer.item ||
+      act.project !== answer.project ||
+      seen.has(act.id) ||
+      !isDeepStrictEqual(act.revision, answer.revision)
+    )
       continue;
+    if (answer.source === "dispatch") {
+      const previous = asObject(answer.previous_answer);
+      if (!previous || !matchesConfirmedAnswer(act, previous)) continue;
+    }
     const at = Date.parse(answer.answered_at);
-    const actTime = Date.parse(typeof act.acted_at === "string" ? act.acted_at : act.at);
-    if (!Number.isFinite(at) || at < now - WEEK || at > now || at <= after || at < actTime)
+    if (
+      !Number.isFinite(at) ||
+      at < now - WEEK ||
+      at > now ||
+      at <= after ||
+      at < Date.parse(actTime(act))
+    )
       continue;
     seen.add(act.id);
     pairs.push({ act, answer, time: at });
@@ -113,6 +132,7 @@ export async function reconcileModeHolds({
       );
       if (corrections.length < 2) continue;
       hold = await append(kind, "mode_hold", {
+        scope: "owner",
         state: "shadow",
         overturn_ids: corrections.slice(0, 2).map(({ act }) => act.id),
         correction_ids: corrections.slice(0, 2).map(({ answer }) => answer.id),
@@ -156,6 +176,7 @@ export async function reconcileModeHolds({
     const answeredAt = Date.parse(answer.answeredAt);
     if (!(answeredAt >= Date.parse(savedAsk?.at ?? at) && answeredAt <= now.getTime())) continue;
     await append(kind, "mode_hold_cleared", {
+      scope: "owner",
       hold_id: hold.id,
       ask_id: ask.id,
       answer_id: answer.id,

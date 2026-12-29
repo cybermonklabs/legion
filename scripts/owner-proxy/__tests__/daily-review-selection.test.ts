@@ -83,8 +83,10 @@ test("the report includes each confirmed act by act time even if the item arrive
     action: "answer",
     arrived: "2026-11-02T01:10:00Z",
     at: "2026-11-06T03:00:05Z",
-    acted_at: "2026-11-06T02:59:59Z",
-    receipt: { link: "dispatch://TEST-7/ask/first-receipt" },
+    receipt: {
+      link: "dispatch://TEST-7/ask/first-receipt",
+      answer: { at: "2026-11-06T02:59:59Z" },
+    },
   });
   const sameItem = entry(20, {
     type: "confirmed",

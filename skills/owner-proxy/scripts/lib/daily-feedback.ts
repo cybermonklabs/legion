@@ -47,7 +47,8 @@ export async function recordDailyFeedback({
     answerAt: string,
     link: string,
     body: string,
-    decision: ReviewedCorrection
+    decision: ReviewedCorrection,
+    previousAnswer?: Record<string, unknown>
   ) => {
     await append({
       type: "owner_answer",
@@ -63,6 +64,7 @@ export async function recordDailyFeedback({
       answered_at: answerAt,
       corrects: target.id,
       answer: body,
+      previous_answer: previousAnswer,
       link,
       feedback: decision.overturn ? "disagree" : "lesson",
       cost: decision.cost,
@@ -111,7 +113,8 @@ export async function recordDailyFeedback({
       answer.at,
       entry.item,
       String(answer.text ?? selectionLabels(answer.selected)?.join(", ") ?? ""),
-      { overturn: true, cost: 0 }
+      { overturn: true, cost: 0 },
+      previous
     );
   }
 

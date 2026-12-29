@@ -74,6 +74,7 @@ credentials: {dispatch: TEST_READ}
       kind: "questions",
       project,
       mode: "decide",
+      judge_session: `judge-${index}`,
       revision: null,
       item: `dispatch://${project}-7/ask/question-${index}`,
       at: "2026-11-04T01:00:00Z",
@@ -83,7 +84,8 @@ credentials: {dispatch: TEST_READ}
     act: ProxyEntry,
     at: string,
     nativeId: string,
-    actor = `person:${owner}`
+    actor = `person:${owner}`,
+    previousSession = act.judge_session
   ) {
     return append({
       type: "owner_answer",
@@ -99,6 +101,9 @@ credentials: {dispatch: TEST_READ}
       answered_at: at,
       at,
       source: nativeId.startsWith("comment") ? "daily_review" : "dispatch",
+      ...(typeof previousSession === "string" && {
+        previous_answer: { act: { session: previousSession, session_proven: true } },
+      }),
       answer_event_id: nativeId,
       answer: "Overturn this answer",
       link: `dispatch://TEST-7/comment/${nativeId}`,
@@ -151,6 +156,13 @@ test("two distinct confirmed acts overturned by the owner cap all decide project
   await f.correction(first, "2026-11-05T03:00:00Z", "comment-one");
   await f.correction(first, "2026-11-06T03:00:00Z", "event-duplicate-act");
   await f.correction(second, "2026-11-07T03:00:00Z", "event-wrong-actor", "agent:another-session");
+  await f.correction(
+    second,
+    "2026-11-07T04:00:00Z",
+    "event-reopened",
+    `person:${owner}`,
+    "unrelated-judge"
+  );
   await reconcileNow();
   expect(await mode()).toBe("decide");
   expect(f.notices).toHaveLength(0);

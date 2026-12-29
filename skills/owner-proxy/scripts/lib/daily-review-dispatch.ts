@@ -2,6 +2,7 @@ import { captureCommand, type DispatchGet, dispatchApiAnswer } from "./commands.
 import type { ProxyConfig } from "./config.ts";
 import type { ModeHoldAnswer } from "./daily-mode-holds.ts";
 import { type ReviewComment, readReviewComments } from "./daily-review-comments.ts";
+import type { ProxyEntry } from "./entry.ts";
 import { asObject, field } from "./json.ts";
 import { readDocumentText } from "./record-doc.ts";
 
@@ -27,8 +28,28 @@ async function get(path: string) {
   return result.body;
 }
 
-export function dailyReviewDispatch(config: ProxyConfig) {
+export function dailyReviewDispatch(
+  config: ProxyConfig,
+  session: string,
+  records: readonly ProxyEntry[]
+) {
+  const parents = new Set([
+    session,
+    ...records
+      .filter((entry) => entry.kind === "proxy" && entry.type === "start")
+      .map((entry) => entry.session),
+  ]);
+  function publishedByProxy(row: unknown): boolean {
+    const author = asObject(field(row, "author"));
+    if (author?.kind === "session" && typeof author.id === "string") return parents.has(author.id);
+    const act = asObject(author?.act);
+    return (
+      act?.session_proven === true && typeof act.session === "string" && parents.has(act.session)
+    );
+  }
   const issue = /^dispatch:\/\/([A-Z][A-Z0-9]*-\d+)$/.exec(config.report_to ?? "")?.[1];
+  if (config.report_to && !issue)
+    throw new Error("Daily reports need report_to to name a Dispatch issue");
   const project =
     /^dispatch:\/\/([A-Z][A-Z0-9]*)(?:\/|$)/.exec(config.ledger)?.[1] ?? config.report_project;
   const ownerPath = issue ? `/api/v1/issues/${issue}` : project && `/api/v1/projects/${project}`;
@@ -84,6 +105,7 @@ export function dailyReviewDispatch(config: ProxyConfig) {
       if (!Array.isArray(rows)) throw new Error("Dispatch returned no review ask list");
       return rows.find(
         (row) =>
+          publishedByProxy(row) &&
           String(field(row, "question")).includes(marker) &&
           field(row, "asked_of") === config.owner.email
       );
@@ -147,8 +169,9 @@ export function dailyReviewDispatch(config: ProxyConfig) {
     },
     async postReport(key: string, body: string) {
       if (!issue) {
-        const ask = await createAsk({ key, question: body });
-        return { link: ask.link, askId: ask.id };
+        const report = await artifact(`owner-proxy-${key}.md`, `${body.trimEnd()}\n`);
+        const ask = await createAsk({ key, question: `Read the [daily report](${report.link}).` });
+        return { link: report.link, askId: ask.id };
       }
       const path = `/api/v1/issues/${issue}/comments`;
       const marker = `<!-- owner-proxy:${key} -->`;
@@ -157,7 +180,7 @@ export function dailyReviewDispatch(config: ProxyConfig) {
         if (!Array.isArray(rows))
           throw new Error(`Dispatch returned no comments list for ${issue}`);
         return field(
-          rows.find((row) => String(field(row, "body")).includes(marker)),
+          rows.find((row) => publishedByProxy(row) && String(field(row, "body")).includes(marker)),
           "id"
         );
       };
