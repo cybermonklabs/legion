@@ -110,7 +110,8 @@ func designGateEditRequest(t *testing.T, artifactID, markdown string) *http.Requ
 
 func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 	t.Parallel()
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{adviceBound: testwait.UntilGiveUp(t)})
+	limit := &adviceLimitProbe{read: "from artifact_reviews"}
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{adviceBound: testwait.UntilGiveUp(t), tracer: limit})
 	createAdviceProject(t, handler, "DGATE")
 	publishGatedSteps(t, handler, "DGATE", []string{model.GatedStepCriteria, model.GatedStepSpec})
 	spec := "# Design\n\nThe design, as approved.\n"
@@ -558,6 +559,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		if superseded := adviceFromResponse(t, limited.Code, limited.Body.String()).SupersededApproval; superseded != nil {
 			requireNoDesignGates(t, superseded, "a write whose gate read ran into its limit")
 		}
+		limit.requireLimitedRead(t)
 	})
 }
 
