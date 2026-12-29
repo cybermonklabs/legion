@@ -71,7 +71,7 @@ func withWrittenReply(replies []model.Comment, written model.Comment) []model.Co
 func commentMarkRecord(comment model.Comment, replies []model.Comment, suggestionKind string) docs.MarkRecord {
 	record := docs.MarkRecord{
 		Kind:      "comment",
-		By:        docs.MarkWriter(comment.Author),
+		By:        docs.MarkAuthorOf(comment.Author),
 		CreatedAt: apiform.Timestamp(comment.CreatedAt),
 		Text:      comment.Body,
 		Resolved:  comment.Resolved,
@@ -79,7 +79,7 @@ func commentMarkRecord(comment model.Comment, replies []model.Comment, suggestio
 	}
 	for _, reply := range replies {
 		record.Replies = append(record.Replies, docs.MarkReply{
-			By:   docs.MarkWriter(reply.Author),
+			By:   docs.MarkAuthorOf(reply.Author),
 			Text: reply.Body,
 			At:   apiform.Timestamp(reply.CreatedAt),
 		})

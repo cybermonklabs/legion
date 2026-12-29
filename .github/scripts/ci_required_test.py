@@ -12,6 +12,13 @@ SCRIPT = Path(__file__).absolute().with_name('ci-required.py')
 WORKFLOWS = SCRIPT.parents[1] / 'workflows'
 
 
+def load_tests(loader, tests, pattern):
+    separate = set(os.environ.get('CI_REQUIRED_SEPARATE', '').split())
+    if not separate:
+        return tests
+    return unittest.TestSuite(case for suite in tests for case in suite if case.id().rpartition('.')[0] not in separate)
+
+
 class RequiredFixture(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()
@@ -746,7 +753,7 @@ sh_test rule //pkg/new:moved
         result = subprocess.run(['bash', '-c', plan['run']], cwd=self.root, capture_output=True, text=True,
                                 env=env | {'GITHUB_WORKSPACE': str(self.root), 'HELPER_REF': base, 'GIT_NO_LAZY_FETCH': '1'})
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual('parts=["layout","other"]\n', output.read_text())
+        self.assertEqual('parts=["layout","web","other"]\n', output.read_text())
 
     def test_planner_fetches_the_original_package_list_when_only_that_input_changes(self):
         _, verify, _, plan = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['prepare-packages']['steps']
