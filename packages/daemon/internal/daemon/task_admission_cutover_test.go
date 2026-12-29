@@ -308,7 +308,7 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 			snapshot := dispatch.WorkflowSnapshot{
 				Issue: child, Project: r.cfg.Project, Revision: 2, Repository: new(liveRepo),
 				Open: true, Status: r.board.statusOf(child), Labeled: true,
-				Approval: dispatch.WorkflowApprovalBasis{Required: true, Approved: false},
+				Approval:  dispatch.WorkflowApprovalBasis{Required: true, Approved: false},
 				Parent:    &dispatch.WorkflowTaskReference{Issue: root, TaskKey: parentTask},
 				Admission: dispatch.WorkflowAdmission{Eligible: true}, Plan: plan,
 			}
