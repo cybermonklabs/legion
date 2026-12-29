@@ -58,6 +58,13 @@ const shellHandlers: RequestHandler[] = [
   ),
   http.get("/api/v1/credential-requests", () => Response.json({ pending: [] })),
   http.get("/api/v1/me/asks/waiting-count", () => Response.json({ count: 0 })),
+  http.get("/api/v2/me/inbox", () =>
+    Response.json({
+      counts: { asks_waiting: 0, by_type: {}, needs_you: 0, plans_waiting: 0, threads_unread: 0 },
+      items: [],
+      total: 0,
+    })
+  ),
   http.get("/api/v1/projects/:key/asks/waiting-count", () => Response.json({ count: 0 })),
   http.get("/api/v1/me/asks/by-session", () => Response.json({ sessions: [] })),
   http.get("/api/v1/me/agents/state", () => Response.json({})),
