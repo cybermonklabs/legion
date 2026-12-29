@@ -200,7 +200,7 @@ func refused(e evidence) bool {
 	case e&status200 != 0 && e&(rateLimitedType|primaryWords|secondaryWords) != 0:
 		return true
 	}
-	return e&shownStatus == 0 && e&rateLimitedType != 0
+	return e&rateLimitedType != 0
 }
 
 // excluded answers rule (A): one of the six documented messages as the answer's own message
