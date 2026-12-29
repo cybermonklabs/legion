@@ -887,6 +887,7 @@ async function claimPane(options: {
     ...base,
     sessionManager: {
       ...base.sessionManager,
+      getEntries: () => [...fixture.entries],
       getBranch: () => [...(options.branch ?? [])],
     },
     models: routerModels(fixture.models),
