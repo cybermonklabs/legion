@@ -490,7 +490,7 @@ func (p *planner) place(picked []chosen, found answers) error {
 		case len(c.target.on) == 1 || len(meant) == 1 && sure:
 			picked[at].target.issue = meant[0]
 		default:
-			return ask("%s works on %s. Which issue should the message go on?", cmpOr(c.target.about.(Agent).Title, c.target.id), joined(meant))
+			return ask("%s works on %s. Which issue should the message go on?", cmpOr(c.target.about.(Agent).Title, c.target.id), joined(c.target.on))
 		}
 	}
 	return nil
