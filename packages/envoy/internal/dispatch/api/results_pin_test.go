@@ -461,7 +461,8 @@ func TestCapabilityDefersAnOwedResultIndexUntilTheWriteRetries(t *testing.T) {
 			owner := "/api/v1/issues/" + capabilityTitled
 			documents := make(map[*brokerTokenRig]string)
 			for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
-				document := uploadDocument(t, twin.handler, owner, "verification.md", siblingChecksReworded).Artifact.ID
+				uploads := resultIndexUploadHandler(t, twin, caller)
+				document := uploadDocument(t, uploads, owner, "verification.md", siblingChecksReworded).Artifact.ID
 				documents[twin] = document
 				requireIndexedAt(t, twin.database, document, 1)
 				if carry {
@@ -471,9 +472,9 @@ func TestCapabilityDefersAnOwedResultIndexUntilTheWriteRetries(t *testing.T) {
 					requireTaken(t, "record the carry's source pass", source, http.StatusCreated)
 					writeHeadOf(t, twin.database, "acme/result-index", 701, capabilityTitled, pushOf(formerA, newHeadCommit, 10))
 				}
-				uploadDocument(t, twin.handler, owner, "verification.md", siblingChecks)
+				uploadDocument(t, uploads, owner, "verification.md", siblingChecks)
 				requireIndexedAt(t, twin.database, document, 2)
-				uploadDocument(t, twin.handler, owner, "verification.md",
+				uploadDocument(t, uploads, owner, "verification.md",
 					siblingChecksReworded+"\n"+strings.Repeat("- A list item.\n", blockBound))
 				if indexed := blockIndexVersion(t, twin.database, document); indexed != nil {
 					t.Fatalf("block index stands at v%d, want it owed", *indexed)
@@ -530,6 +531,7 @@ func TestCapabilityKeepsAnOwedHiddenCheckUnreadable(t *testing.T) {
 	t.Parallel()
 	const blockBound = 20
 	rig := newCapabilityRig(t, testServerOptions{deferBlockIndexBlocks: blockBound})
+	browser := rig.class(t, "browser")
 	for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
 		seedMember(t, twin.database, twin.deps, unlistedPerson, string(model.MemberFull), "")
 		accessWrite(t, twin.database, "hold the recording project to its owner", func(tx pgx.Tx) error {
@@ -543,16 +545,16 @@ func TestCapabilityKeepsAnOwedHiddenCheckUnreadable(t *testing.T) {
 		seedExec(t, twin.database, "the recording issue's private parent",
 			`update issues set parent_key = $2 where key = $1`, capabilityTitled, capabilityPrivateIssue)
 		owner := "/api/v1/issues/" + capabilityPrivateIssue
-		document := uploadDocument(t, twin.handler, owner, "verification.md", siblingChecks).Artifact.ID
+		uploads := resultIndexUploadHandler(t, twin, browser)
+		document := uploadDocument(t, uploads, owner, "verification.md", siblingChecks).Artifact.ID
 		requireIndexedAt(t, twin.database, document, 1)
-		uploadDocument(t, twin.handler, owner, "verification.md",
+		uploadDocument(t, uploads, owner, "verification.md",
 			siblingChecksReworded+"\n"+strings.Repeat("- A list item.\n", blockBound))
 		if indexed := blockIndexVersion(t, twin.database, document); indexed != nil {
 			t.Fatalf("private block index stands at v%d, want it owed", *indexed)
 		}
 	}
 	hidden := unseenCredentialClass(t, brokerTestProject, rig.check, rig.call)
-	browser := rig.class(t, "browser")
 	limited := rig.class(t, "project-scoped")
 	ref := "dispatch://" + capabilityPrivateIssue + "/artifact/verification-md#b-k1@v2"
 	for _, row := range []struct {
@@ -586,6 +588,18 @@ func TestCapabilityKeepsAnOwedHiddenCheckUnreadable(t *testing.T) {
 			requireDeniedAsItsCall(t, row.name, limitedAnswer, http.MethodPost, row.route, call)
 		})
 	}
+}
+
+func resultIndexUploadHandler(t *testing.T, twin *brokerTokenRig, caller credentialClass) http.Handler {
+	t.Helper()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		signed := caller.request(t, r.Method, r.URL.RequestURI(), nil)
+		for _, cookie := range signed.Cookies() {
+			r.AddCookie(cookie)
+		}
+		r.Header.Set("Origin", testServerURL)
+		twin.handler.ServeHTTP(w, r)
+	})
 }
 
 func startResultRequest(handler http.Handler, request *http.Request) <-chan *httptest.ResponseRecorder {
