@@ -64,6 +64,7 @@ export function deliveryAttempts(
       keptForRole: state === "queued" && keptForRole(attempt.target ?? target, sessionId),
       state,
       stoppedAt: attempt.stopped_at,
+      target: attempt.target ?? target,
       targetName: sessionId === "" ? targetName : { sessionId, storedTitle: undefined },
       withdrawnAt: attempt.withdrawn_at,
     };

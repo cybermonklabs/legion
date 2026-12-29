@@ -14,14 +14,25 @@ export function oneOrMany(named: readonly unknown[]): "many" | "one" {
 type DeliveryReply = Pick<ReplyTarget, "parentKind" | "thread"> | null;
 type DeliveryOption = Pick<MentionOption, "capabilities" | "target" | "title">;
 
+/** Whom the post goes to: in a thread its party, then each agent that the text adds. */
 export function effectiveTargetsOf(
   owner: ComposerOwner,
   replyTo: DeliveryReply,
   parties: Pick<DraftParties, "targets">
 ): readonly string[] {
   if (owner.kind === "session") return [`session:${owner.sessionId}`];
-  if (replyTo?.thread !== undefined) return [replyTo.thread.target];
-  return parties.targets;
+  if (replyTo?.thread === undefined) return parties.targets;
+  return [...new Set([replyTo.thread.target, ...parties.targets])];
+}
+
+/** Whose capabilities pick the post's mode: in a thread its party's alone. */
+export function modeTargetsOf(
+  owner: ComposerOwner,
+  replyTo: DeliveryReply,
+  parties: Pick<DraftParties, "targets">
+): readonly string[] {
+  const targets = effectiveTargetsOf(owner, replyTo, parties);
+  return replyTo?.thread === undefined ? targets : targets.slice(0, 1);
 }
 
 export function resolvePlainDelivery(
@@ -30,16 +41,16 @@ export function resolvePlainDelivery(
   parties: Pick<DraftParties, "targets">,
   options: readonly DeliveryOption[]
 ) {
-  const effectiveTargets = effectiveTargetsOf(owner, replyTo, parties);
-  const targetOptions: DeliveryOption[] = [];
-  for (const target of effectiveTargets) {
-    const option = options.find((candidate) => candidate.target === target);
-    if (option !== undefined) targetOptions.push(option);
-  }
-  const plainMode = plainDelivery(targetOptions.map((option) => option.capabilities));
+  const targetOptions = effectiveTargetsOf(owner, replyTo, parties).flatMap(
+    (target) => options.find((candidate) => candidate.target === target) ?? []
+  );
+  const modeTargets = modeTargetsOf(owner, replyTo, parties);
+  const taken = targetOptions
+    .filter((option) => modeTargets.includes(option.target))
+    .map((option) => option.capabilities);
+  const plainMode = plainDelivery(taken);
   const own = replyTo?.thread?.delivery;
-  const threadMode =
-    own === undefined ? undefined : replyDelivery(own, targetOptions[0]?.capabilities ?? []);
+  const threadMode = own === undefined ? undefined : replyDelivery(own, taken[0] ?? []);
   return { plainMode, targetOptions, threadMode };
 }
 

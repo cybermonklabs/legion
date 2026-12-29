@@ -10,6 +10,7 @@ import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { quietConsoleError } from "../../__tests__/act-warnings";
 import type { MessageDelivery } from "../../api/types";
 import { deliveryAttempts } from "../agents/attempts";
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
@@ -173,6 +174,25 @@ test("a duplicate attempt says the listener already had the message", () => {
   );
   try {
     expect(screen.getByText(duplicateText)).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a post that names a session and its role draws the first attempt at each, both under a key of its own", () => {
+  const errors = quietConsoleError();
+  const attempts = deliveryAttempts(
+    [
+      { ...failedDelivery(1, {}), target: "role:planner" },
+      { ...failedDelivery(1, {}), target: "session:planner" },
+      { ...failedDelivery(2, {}), target: "role:planner" },
+    ],
+    "planner"
+  );
+  const view = render(card({ attempts }));
+  try {
+    expect(screen.getAllByText(/^Attempt 1: /)).toHaveLength(2);
+    expect(errors.mock.calls.filter((call) => String(call[0]).includes("same key"))).toEqual([]);
   } finally {
     view.unmount();
   }

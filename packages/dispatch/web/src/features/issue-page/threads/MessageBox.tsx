@@ -1,7 +1,7 @@
 import type { CreateCommentInput } from "@legion/contracts";
 import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { MutationKey } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useMemo, useRef } from "react";
 
 import { ApiError, api } from "../../../api/client";
 import type { CommentWithTrees, DeliveryCapability } from "../../../api/types";
@@ -17,7 +17,10 @@ import { useSending } from "../../../hooks/useSending";
 import { bgTransparent, pageComposer, pageFailedText, pageSend } from "../../../theme/classes";
 import { pageInkText, pageMutedText } from "../../../theme/shell-classes";
 import { ComposerDeliveryNotices } from "../../conversation/ComposerDeliveryNotices";
-import { resolveOutboundDelivery } from "../../conversation/composer-delivery";
+import {
+  resolveOutboundDelivery,
+  resolvePlainDelivery,
+} from "../../conversation/composer-delivery";
 import { composerNameOf } from "../../conversation/composer-names";
 import { COMPOSER_WORDS } from "../../conversation/composer-words";
 import { deliveryModesOf } from "../../conversation/delivery";
@@ -26,14 +29,8 @@ import { resetTextareaHistory, useTextareaHistory } from "../../conversation/tex
 import { textareaListNewline } from "../../conversation/textarea-list-keys";
 import { textareaListKey } from "../../conversation/textarea-list-tab";
 import { useUnsentDrafts } from "../../conversation/unsent-drafts";
-import {
-  type AgentRow,
-  addressNames,
-  registeredAgent,
-  useAgentStates,
-} from "../../refs/agent-registry";
-import { partyOfAddress } from "../../refs/party-mention";
-import { roleHolders } from "../../refs/role-holders";
+import type { MentionOption } from "../../refs/party-options";
+import { draftParties } from "../../refs/party-references";
 import { ownWords, useQuoteIntake, useQuotePlacement } from "../../threads/quote-reply";
 import { type ThreadMessage, threadMessageWrite } from "../../threads/thread-message-write";
 import { useKeyedWrite } from "../../writes/useKeyedWrite";
@@ -43,7 +40,6 @@ import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 export interface ThreadParty {
   readonly delivery: DeliveryCapability;
   readonly target: string;
-  readonly title: string;
 }
 
 interface CommentPress {
@@ -51,18 +47,12 @@ interface CommentPress {
   readonly input: CreateCommentInput;
 }
 
-function listedRecipient(agents: readonly AgentRow[], target: string): AgentRow | undefined {
-  const party = partyOfAddress(target);
-  if (party?.kind === "agent-session") return registeredAgent(agents, party.session);
-  if (party?.kind === "role") return roleHolders(agents).get(party.role);
-  return undefined;
-}
-
 export function MessageBox({
   autoFocus = false,
   issueKey,
   label,
   onSent,
+  options,
   party,
   sendKey,
 }: {
@@ -70,6 +60,7 @@ export function MessageBox({
   readonly issueKey: string;
   readonly label: string;
   readonly onSent?: (comment: CommentWithTrees) => void;
+  readonly options: readonly MentionOption[];
   readonly party: ThreadParty | undefined;
   readonly sendKey: MutationKey;
 }): ReactNode {
@@ -89,10 +80,9 @@ export function MessageBox({
   const held = useHeldThroughAnswer(sending);
   const sendHeld = () => held || sendingNow();
   const target = party?.target;
-  const { agents, current } = useAgentStates(addressNames([target]), false);
-  const recipient = current && target !== undefined ? listedRecipient(agents, target) : undefined;
-  const capabilities = recipient?.capabilities ?? [];
-  const takesNoMessage = recipient !== undefined && deliveryModesOf(capabilities).length === 0;
+  const recipient = options.find((option) => option.target === target);
+  const takesNoMessage =
+    recipient !== undefined && deliveryModesOf(recipient.capabilities).length === 0;
   const write = useKeyedWrite<CommentWithTrees, CommentPress, unknown, ThreadMessage>({
     detail: (press) => ({ body: press.body, issueKey }),
     inline: true,
@@ -122,17 +112,21 @@ export function MessageBox({
   const empty =
     ownWords(body).trim() === "" ||
     commandWithoutTextRefusal(plan, COMPOSER_WORDS.refusals.afterCommand) !== undefined;
+  const named = useMemo(() => draftParties(plan.body), [plan.body]);
+  const owner = { issueKey, kind: "issue" } as const;
+  const receivers =
+    party === undefined
+      ? []
+      : resolvePlainDelivery(owner, { parentKind: "comment", thread: party }, named, options)
+          .targetOptions;
   const notices = resolveOutboundDelivery(plan, {
     body: words,
     heldPicked: undefined,
-    owner: { issueKey, kind: "issue" },
-    parties: { named: true },
+    owner,
+    parties: { named: recipient !== undefined },
     plainMode,
     replyTo: null,
-    targetOptions:
-      recipient === undefined || party === undefined || takesNoMessage
-        ? []
-        : [{ capabilities, target: party.target, title: party.title }],
+    targetOptions: takesNoMessage ? receivers.filter((option) => option !== recipient) : receivers,
     threadMode: undefined,
   });
   const send = () => {
@@ -184,24 +178,23 @@ export function MessageBox({
         <p className={`text-sm ${pageFailedText}`} {...pageChrome}>
           {ANSWER_LINES.threads_no_delivery}
         </p>
-      ) : (
-        <div {...authorText}>
-          <ComposerDeliveryNotices
-            alternatives={notices.alternatives}
-            deaf={notices.deaf}
-            deafOutlineMessage={undefined}
-            failedTone={pageFailedText}
-            hasOutlineAnswers={false}
-            mutedTone={pageMutedText}
-            outboundMode={notices.outboundMode}
-            plainMode={plainMode}
-            plainNotice={notices.plainNotice}
-            unsupported={notices.unsupported}
-            unsupportedOptions={notices.unsupportedOptions}
-            words={COMPOSER_WORDS.delivery}
-          />
-        </div>
-      )}
+      ) : null}
+      <div {...authorText}>
+        <ComposerDeliveryNotices
+          alternatives={notices.alternatives}
+          deaf={notices.deaf}
+          deafOutlineMessage={undefined}
+          failedTone={pageFailedText}
+          hasOutlineAnswers={false}
+          mutedTone={pageMutedText}
+          outboundMode={notices.outboundMode}
+          plainMode={plainMode}
+          plainNotice={notices.plainNotice}
+          unsupported={notices.unsupported}
+          unsupportedOptions={notices.unsupportedOptions}
+          words={COMPOSER_WORDS.delivery}
+        />
+      </div>
       {write.isError && !sending ? (
         <p className={`flex flex-wrap items-center gap-2 text-sm ${pageFailedText}`} role="alert">
           {write.error instanceof ApiError ? (

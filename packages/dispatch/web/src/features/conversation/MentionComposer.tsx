@@ -108,6 +108,7 @@ import { ComposerReplyRow } from "./ComposerReplyRow";
 import { ComposerOutlineUploadStatus, ComposerSendState } from "./ComposerSendState";
 import {
   effectiveTargetsOf,
+  modeTargetsOf,
   oneOrMany,
   replyInMode,
   resolveOutbound,
@@ -1090,7 +1091,7 @@ export function MentionComposer({
             const addressed = draftParties(request.draft.body);
             const rows = await readAgentStates(
               queryClient,
-              addressNames(effectiveTargetsOf(request.owner, request.replyTo, addressed))
+              addressNames(modeTargetsOf(request.owner, request.replyTo, addressed))
             );
             const { plainMode, threadMode } = resolvePlainDelivery(
               request.owner,

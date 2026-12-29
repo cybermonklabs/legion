@@ -1116,6 +1116,37 @@ test("a base tab's message kept past the resume window comes back not confirmed,
   }
 });
 
+test("a base tab's message that first went out as a direct post goes on the direct-post route again on Retry", async () => {
+  const { send, sent } = requestsSent();
+  const tab = keptTab();
+  const direct = {
+    body: BASE_MESSAGE_BODY,
+    key: "send-1",
+    path: "/api/v1/agents/planner-session/comments",
+  };
+  try {
+    keptByBaseTab(tab, agentSend, agentKey, {
+      carried: null,
+      request: { body: BASE_MESSAGE_BODY, method: "POST", path: BASE_MESSAGE_PATH },
+      state: { status: "queued" },
+    });
+    heldOf(tab).writes.resume("alice");
+    await settle();
+    expect(sent).toEqual([direct]);
+
+    pressedLongAgo(tab, "send-1");
+    const { held, writes } = heldOf(tab);
+    writes.resume("alice");
+    await settle();
+    retryHeld(held, agentKey);
+    await settle();
+    expect(sent).toEqual([direct, direct]);
+  } finally {
+    send.mockRestore();
+    tab.close();
+  }
+});
+
 test("a base tab's kept message reply goes on the message route where its key carried one, and else as a comment reply that mentions the thread's target", async () => {
   const reply: SentRequest = {
     ...request,

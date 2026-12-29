@@ -62,6 +62,7 @@ export interface TargetedMessageAttempt {
   readonly neverTried?: boolean;
   readonly state: DeliveryAttemptState;
   readonly stoppedAt?: string | undefined;
+  readonly target?: string | null;
   readonly targetName?: AgentPart;
   readonly withdrawnAt?: string | null;
 }
@@ -159,7 +160,7 @@ export function DeliveryStatus({
           className={`mt-2 flex flex-col gap-1 text-xs [overflow-wrap:anywhere] ${textMutedOnSurface}`}
         >
           {deliveries.slice(0, -1).map((attempt) => (
-            <span key={attempt.attempt}>
+            <span key={`${attempt.target} ${attempt.attempt}`}>
               Attempt {attempt.attempt}: <AgentParts parts={attemptSummary(attempt, targetName)} />
             </span>
           ))}
