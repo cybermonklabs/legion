@@ -1,0 +1,20 @@
+kind: Fixed
+body: |-
+    The leak guard's pre-push hook no longer refuses a push of a ref whose name holds a Unicode
+    space, such as U+2028, U+0085 or U+00A0, or a push whose source expression holds an ASCII
+    space, such as `git push origin 'HEAD^{/two words}:refs/heads/x'`. It split each line git
+    writes at any Unicode space and wanted exactly four fields, so such a push was refused with `a
+    pre-push line holds N fields, not the four git writes`; a source that starts with U+2028
+    instead lost that rune. It now takes the local and remote object names and the remote ref from
+    the end of the line at ASCII spaces, as git writes them, and keeps the rest of the line whole
+    as the source. A line of fewer than four fields is still refused with the same text, and a line
+    with an empty field is refused as `a pre-push line holds an empty field, which git does not
+    write`. The trusted push step after the guard now takes each pushed commit from the same field,
+    the third from the line's end, where it took the second. A source expression that holds a line
+    feed still cannot be read. The guard also splits the names `git remote` prints at the line feed
+    alone, so it finds a remote whose name holds U+2028: the push step no longer lets a push to
+    such a remote go on unchecked as if the default branch had no remote-tracking ref, and the
+    shallow-commit refusal names the remote in its `git fetch --unshallow` hint.
+time: 2026-12-29T03:17:09Z
+custom:
+    Issue: INFRA-3663

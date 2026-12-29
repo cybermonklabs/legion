@@ -62,15 +62,25 @@ func ParseUpdates(r io.Reader) ([]Update, error) {
 	var updates []Update
 	scanner := bufio.NewScanner(r)
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+		line := scanner.Text()
 		if line == "" {
 			continue
 		}
-		fields := strings.Fields(line)
-		if len(fields) != 4 {
+		fields := strings.Split(line, " ")
+		if len(fields) < 4 {
 			return nil, fmt.Errorf("a pre-push line holds %d fields, not the four git writes", len(fields))
 		}
-		updates = append(updates, Update{LocalRef: fields[0], LocalSHA: fields[1], RemoteRef: fields[2], RemoteSHA: fields[3]})
+		tail := fields[len(fields)-3:]
+		update := Update{
+			LocalRef:  strings.Join(fields[:len(fields)-3], " "),
+			LocalSHA:  tail[0],
+			RemoteRef: tail[1],
+			RemoteSHA: tail[2],
+		}
+		if update.LocalRef == "" || slices.Contains(tail, "") {
+			return nil, errors.New("a pre-push line holds an empty field, which git does not write")
+		}
+		updates = append(updates, update)
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, err
@@ -537,7 +547,7 @@ func (g *Guard) shallowFloor(ctx context.Context, req PushRequest, commit string
 		return err
 	}
 	from := redact.URLCredentials(req.URL)
-	if slices.Contains(strings.Fields(remotes), req.Remote) {
+	if slices.Contains(remoteNameList(remotes), req.Remote) {
 		from = req.Remote
 	}
 	fetch := strings.TrimSpace("git fetch --unshallow " + from)
@@ -669,7 +679,7 @@ func (g *Guard) DefaultBranchRef(ctx context.Context, dir, remote string, sameRe
 	if err != nil {
 		return "", notRead(err)
 	}
-	names := strings.Fields(out)
+	names := remoteNameList(out)
 	if slices.Contains(names, remote) {
 		return "refs/remotes/" + remote + "/HEAD", nil
 	}

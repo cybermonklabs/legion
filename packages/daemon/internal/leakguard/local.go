@@ -105,7 +105,7 @@ func (g *Guard) remoteNames(ctx context.Context, dir string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	names := strings.Fields(out)
+	names := remoteNameList(out)
 	paths, err := g.git(ctx, dir, "rev-parse", "--path-format=absolute", "--git-path", "remotes", "--git-path", "branches")
 	if err != nil {
 		return nil, err
@@ -130,6 +130,10 @@ func (g *Guard) remoteNames(ctx context.Context, dir string) ([]string, error) {
 	}
 	slices.Sort(names)
 	return slices.Compact(names), nil
+}
+
+func remoteNameList(out string) []string {
+	return strings.FieldsFunc(out, func(r rune) bool { return r == '\n' })
 }
 
 func (g *Guard) remoteStaysLocal(ctx context.Context, dir, name string) bool {
