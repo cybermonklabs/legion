@@ -481,3 +481,165 @@ func TestAJoinedReviewSettlesItsChecksOnTheJoiningPullRequest(t *testing.T) {
 		})
 	}
 }
+
+func TestTheJoinGateRequiresEvidenceOnlyForInputsItDelivers(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		delivered bool
+		withB     bool
+	}{
+		{name: "a delivered input needs no new check", delivered: true},
+		{name: "an undelivered input still needs its check"},
+		{name: "a delivered input joins a reviewed undelivered input", delivered: true, withB: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newJoinedInputRig(t)
+			const repo, aPull, bPull, joinedPull = mergewindowtest.Repo, 71, 72, 70
+			if err := delivery.RecordProjectRepository(t.Context(), r.database.Pool, r.served.deps.Events, r.served.deps.GitHub, repo); err != nil {
+				t.Fatalf("record the project's GitHub repository: %v", err)
+			}
+			a := r.commit(t, r.base, "Implement input a", map[string]string{"a.txt": "the first contribution\n"})
+			joined := r.commit(t, a, "Join a and add work", map[string]string{"join.txt": "the joined contribution\n"})
+			r.open(t, aPull, "input-a", a)
+			needs := []string{"a"}
+			tasks := []map[string]any{{"id": "a", "role": "implementer", "merges": false}}
+			var b string
+			if tc.withB {
+				b = r.commit(t, r.base, "Implement input b", map[string]string{"b.txt": "the second contribution\n"})
+				r.git(t, "checkout", "--quiet", "--detach", joined)
+				r.git(t, "merge", "--quiet", "--no-ff", "-m", "Join input b", b)
+				joined = r.git(t, "rev-parse", "HEAD")
+				needs = append(needs, "b")
+				tasks = append(tasks,
+					map[string]any{"id": "b", "role": "implementer", "merges": false},
+					map[string]any{"id": "check-b", "role": "reviewer", "attests": []string{"b"}})
+			}
+			r.open(t, joinedPull, "joined", joined)
+			tasks = append(tasks,
+				map[string]any{"id": "joined", "role": "joiner", "needs": needs, "merges": true},
+				map[string]any{"id": "check-a", "role": "reviewer", "needs": []string{"joined"}, "attests": []string{"a"}},
+				map[string]any{"id": "check-joined", "role": "reviewer", "needs": []string{"joined"}, "attests": []string{"joined"}})
+			r.setPlan(t, tasks...)
+			finish := func(task, session string, number int, facts report.Facts) report.Receipt {
+				t.Helper()
+				attempt := r.take(t, task, r.team)
+				worker := r.worker(t, session)
+				binding := uuid.NewString()
+				wantStatus(t, "confirm "+task+" for durable reporting", r.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, r.daemon, report.Binding{
+					TeamRun: r.team, Session: worker.Token, AgentKey: worker.Token, BindingID: binding,
+					Repository: repo, PullRequest: number, Revision: facts.Commit, ReadinessRevision: r.launchRevision(t, attempt),
+				}), http.StatusOK)
+				return r.reportFor(t, attempt, binding, worker, facts)
+			}
+			first := finish("a", "session-author-a", aPull, report.Facts{
+				Summary: "Implemented input a", Commit: a, Body: "{}",
+				PullRequest: &report.ResultPullRequest{Repository: repo, Number: aPull},
+			})
+			base := r.base
+			if tc.delivered {
+				r.git(t, "push", "--quiet", "origin", a+":refs/heads/main")
+				r.h.PushMain(r.base, a)
+				r.writeFact(t, aPull, "input-a", a, "merged", a)
+				base = a
+			}
+			requireInput := func(view workflowstore.TaskWorkflow, receipt report.Receipt, number int, head string, delivered bool) {
+				t.Helper()
+				got := taskAttemptIn(t, view, receipt.Run)
+				if got.Delivered != delivered || !got.PassStands ||
+					got.Report == nil || got.Report.ID != receipt.ID || got.Report.Commit != head {
+					t.Fatalf("input attempt = %+v, want standing report %s at %s with delivered=%t", got, receipt.ID, head, delivered)
+				}
+				if ref := got.Report.PullRequest; ref == nil || ref.Repository != repo || ref.Number != number {
+					t.Fatalf("input report %s names pull request %+v, want %s#%d", receipt.ID, ref, repo, number)
+				}
+				state, merge := "open", ""
+				if delivered {
+					state, merge = "merged", head
+				}
+				if pull := view.Pull(repo, number); pull == nil || pull.Head != head || pull.State != state ||
+					pull.Protected != delivered || pull.Merge != merge {
+					t.Fatalf("input pull request #%d = %+v, want head %s, state %s, merge %q, and protected=%t", number, pull, head, state, merge, delivered)
+				}
+			}
+			requireInput(r.workflow(t), first, aPull, a, tc.delivered)
+			inputs := []workflowstore.AttemptInput{{Attempt: first.Run}}
+			var second report.Receipt
+			if tc.withB {
+				r.open(t, bPull, "input-b", b)
+				r.h.Exec(`update pull_request_heads
+					set base_sha = $3, base_sha_head = head_sha, base_sha_ref = base_ref, base_sha_event_at = event_at
+					where repo = $1 and number = $2`, repo, bPull, base)
+				second = finish("b", "session-author-b", bPull, report.Facts{
+					Summary: "Implemented input b", Commit: b, Body: "{}",
+					PullRequest: &report.ResultPullRequest{Repository: repo, Number: bPull},
+				})
+				inputs = append(inputs, workflowstore.AttemptInput{Attempt: second.Run})
+			}
+			slices.SortFunc(inputs, func(a, b workflowstore.AttemptInput) int { return strings.Compare(a.Attempt, b.Attempt) })
+			join := finish("joined", "session-joiner", joinedPull, report.Facts{
+				Summary: "Joined the inputs", Verdict: "pass", Commit: joined,
+				PullRequest: &report.ResultPullRequest{Repository: repo, Number: joinedPull},
+			})
+			review := finish("check-joined", "session-joined-reviewer", joinedPull, report.Facts{
+				Summary: "Reviewed the joined contribution", Verdict: "pass", Commit: joined, Body: "{}",
+			})
+			view := r.workflow(t)
+			joinKey := taskSlotIn(t, view, "joined").Key
+			if got := taskAttemptIn(t, view, join.Run); !got.PassStands || got.Report == nil || got.Report.ID != join.ID ||
+				got.Report.Commit != joined || !slices.Equal(got.Inputs, inputs) {
+				t.Fatalf("joined attempt = %+v, want standing report %s at %s using inputs %+v", got, join.ID, joined, inputs)
+			}
+			if got := taskAttemptIn(t, view, review.Run); !got.PassStands || got.Report == nil || got.Report.ID != review.ID ||
+				got.Report.Commit != joined || !slices.Equal(got.Independent, []string{joinKey}) {
+				t.Fatalf("joined check = %+v, want standing report %s at %s attesting only %s", got, review.ID, joined, joinKey)
+			}
+			gate := NewGateReader(r.deps, r.h.Evaluator.Worker)
+			requireGate := func(missingInput, inputHead string) {
+				t.Helper()
+				var want []workflowstore.MissingEvidence
+				if missingInput != "" {
+					check := taskSlotIn(t, view, "check-"+missingInput)
+					input := taskSlotIn(t, view, missingInput)
+					want = []workflowstore.MissingEvidence{
+						{Kind: workflowstore.MissingTaskCheck, Task: check.Key, Slug: check.ID, Expected: joined},
+						{Kind: workflowstore.MissingIndependentPass, Task: joinKey, Input: input.Key, Slug: input.ID, Expected: inputHead},
+					}
+				}
+				got, err := gate.ResultsAt(t.Context(), r.issue.Key, joined, repo, base, joinedPull)
+				if err != nil {
+					t.Fatalf("read the joined delivery's merge gate: %v", err)
+				}
+				items := evidenceFailingView(t, got, joined)
+				ready := botReadiness(r.issue.Key, joined, joinedPull, got)
+				if wantReady := len(want) == 0; !slices.Equal(items, want) || !got.Read || ready.Ready != wantReady {
+					t.Fatalf("the join gate answered %+v with readiness %+v, want exactly the missing evidence %+v and ready=%t", got, ready, want, wantReady)
+				}
+			}
+			if !tc.delivered {
+				requireGate("a", a)
+				return
+			}
+			if tc.withB {
+				requireGate("b", b)
+				check := finish("check-b", "session-b-reviewer", bPull, report.Facts{
+					Summary: "Reviewed input b", Verdict: "pass", Commit: b, Body: "{}",
+				})
+				after := r.workflow(t)
+				requireInput(after, second, bPull, b, false)
+				bKey := taskSlotIn(t, after, "b").Key
+				got := taskAttemptIn(t, after, check.Run)
+				if !got.PassStands || got.Report == nil || got.Report.ID != check.ID || got.Report.Commit != b ||
+					!slices.Equal(got.Independent, []string{bKey}) ||
+					!slices.Equal(got.Inputs, []workflowstore.AttemptInput{{Attempt: second.Run, Attests: true}}) {
+					t.Fatalf("input b check = %+v, want standing independent report %s at %s attesting attempt %s", got, check.ID, b, second.Run)
+				}
+				if launch := got.LatestLaunch(); launch == nil || launch.Placement == nil || launch.Placement.Repository != repo ||
+					launch.Placement.PullRequest != bPull || launch.Placement.Revision != b {
+					t.Fatalf("input b check launch = %+v, want placement at %s#%d head %s", launch, repo, bPull, b)
+				}
+			}
+			requireGate("", "")
+		})
+	}
+}
