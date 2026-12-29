@@ -85,16 +85,23 @@ for key, some in groups.items():
     t = searches[key].text
     if len(t) > 1000 or len(t.split()) != key[5]: sys.exit(f"PROVES NOTHING: row {some[0]['n']} would have {len(t.split())} words and {len(t)} characters, not {key[5]} words")
 BASE = APART.join(FILL + reserved) + APART; gin = "select indexdef from pg_indexes where schemaname = 'public' and indexdef ilike '%using gin%' and tablename in ('search_text_versions', 'document_search')"
+def held(spans, extra):
+    """How many of the added texts these spans cover, each text once: a span goes round at the end."""
+    cut, total, end = [], 0, 0
+    for first, n, _ in spans: cut += [(first, min(first + n, extra))] + ([(0, first + n - extra)] if first + n > extra else [])
+    for first, last in sorted(cut): total += max(0, last - max(first, end)); end = max(end, last)
+    return total
 def spread(g, o, extra):
     """The added texts of one row, as (first, how many, words): those of its branches, then each word's own, up to the number of texts that hold it in production."""
-    start = at = g * 7919 % extra; got, given, whole = [], collections.Counter(), o['whole']  # the texts of a branch hold its words and no other's
+    at, got, whole = g * 7919 % extra, [], o['whole']  # the texts of a branch hold its words and no other's
     for i, (b, w) in enumerate(zip(o['words'], o['refused'])):
         n = o['reached'] // len(o['words']) + (i < o['reached'] % len(o['words'])); good = min(n, whole); whole -= good
         for m, t in ((good, b), (n - good, w)):
-            if m > 0: got.append((at % extra, min(m, extra), t)); at += m; given.update({x: min(m, extra) for x in o['lists'] if x in t.split()})
-    more, pair = {x: max(0, a - b - given[x]) for x, (a, b) in o['lists'].items()}, {x for p in o['pairs'] for x in p}
-    for x in [x for x in more if x in pair] + [x for x in more if x not in pair]:
-        n = more[x] if at + more[x] <= start + extra or not more[x] else o['lists'][x][0] - o['lists'][x][1]  # past a full turn its own texts can be the ones that a branch gave it already, so they do not count
+            if m > 0: got.append((at % extra, min(m, extra), t)); at += m
+    pair = {x for p in o['pairs'] for x in p}
+    for x in sorted(o['lists'], key=lambda x: x not in pair):
+        want = min(extra, o['lists'][x][0] - o['lists'][x][1]); has = [t for t in got if x in t[2].split()]; n = max(0, want - held(has, extra))
+        while n and (lack := want - held(has + [(at % extra, min(n, extra), x)], extra)) > 0: n += lack  # its own texts can be some that a branch gave it already
         if n > 0: got.append((at % extra, min(n, extra), x)); at += n
     return got
 if phase == 'fill':
