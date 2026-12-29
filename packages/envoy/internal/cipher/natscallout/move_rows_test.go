@@ -43,11 +43,8 @@ func globalSourceAdditions(t testing.TB) []string {
 	t.Helper()
 	held := natsgrant.Operator(natsgrant.OperatorPhaseHeld).Publish
 	var rows []string
-	for _, step := range []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment} {
+	for _, step := range carriedSteps {
 		for _, m := range declaredLayout(t, step).Moves {
-			if m.From != natslayout.SourceGlobal {
-				continue
-			}
 			for _, row := range natsgrant.MoveSourceRows(m.Store) {
 				if !slices.Contains(held, row) && !slices.Contains(rows, row) {
 					rows = append(rows, row)
@@ -60,7 +57,7 @@ func globalSourceAdditions(t testing.TB) []string {
 }
 
 // While the hold row reads held, the operator's user service with no step tag, placed in the
-// configured account the first hold moves every store out of, holds Operator(held) whole and,
+// configured account the containment cut moves every store out of, holds Operator(held) whole and,
 // after it, exactly the source rows of the moves out of the global account that Operator(held)
 // lacks. Under a step tag, in CLIENTS, it is answered with the prepare phase's grant and none of
 // them.
@@ -89,21 +86,16 @@ func TestTheGlobalSourceRowsAreOnlyTheAdditions(t *testing.T) {
 
 // storeOperatorGrant is the grant the operator user of the store account declared is answered with
 // under a hold at layout's step: the held operator's rows of the streams the account holds
-// (natsgrant.OperatorHeldIn) and, after them, the source rows (natsgrant.MoveSourceRows) of each
-// store a move of the step takes out of the account and the destination rows
-// (natsgrant.MoveDestinationRows) of each store a move brings into it, each once.
+// (natsgrant.OperatorHeldIn) and, after them, the destination rows (natsgrant.MoveDestinationRows)
+// of each store a move of the step brings into the account, each once.
 func storeOperatorGrant(layout natslayout.Layout, declared natslayout.Account) natsgrant.Permissions {
 	grant := natsgrant.OperatorHeldIn(declared.JetStream.Streams)
 	grant.Publish = slices.Clone(grant.Publish)
 	for _, m := range layout.Moves {
-		var rows []string
-		switch declared.Name {
-		case m.From:
-			rows = natsgrant.MoveSourceRows(m.Store)
-		case m.To:
-			rows = natsgrant.MoveDestinationRows(m.Store)
+		if m.To != declared.Name {
+			continue
 		}
-		for _, row := range rows {
+		for _, row := range natsgrant.MoveDestinationRows(m.Store) {
 			if !slices.Contains(grant.Publish, row) {
 				grant.Publish = append(grant.Publish, row)
 			}
@@ -112,9 +104,9 @@ func storeOperatorGrant(layout natslayout.Layout, declared natslayout.Account) n
 	return grant
 }
 
-// Each store account's operator user holds its storeOperatorGrant: at the first hold JETSTREAM's
-// user restores the role-lease bucket and puts its accounts.moved key; at the containment cut it
-// snapshots that bucket and deletes it, and ROLELEASES' user restores it and puts the key.
+// Each store account's operator user holds its storeOperatorGrant: JETSTREAM's user restores the
+// notification stream, and ROLELEASES' user alone restores the role-lease bucket and puts its
+// accounts.moved key.
 func TestTheStoreOperatorUserHoldsItsMovesRows(t *testing.T) {
 	t.Parallel()
 	r := newPlacementRig(t, config.NATSOperator)
@@ -133,15 +125,16 @@ func TestTheStoreOperatorUserHoldsItsMovesRows(t *testing.T) {
 		}
 	}
 	for name, rows := range map[string][]string{
-		"first-hold/operator-notifications":  {"$JS.API.STREAM.RESTORE.KV_envoy_role_leases", "$JS.SNAPSHOT.RESTORE.KV_envoy_role_leases.*", "$KV.envoy_role_leases.accounts.moved"},
-		"containment/operator-notifications": {"$JS.API.STREAM.SNAPSHOT.KV_envoy_role_leases", "$JS.SNAPSHOT.ACK.KV_envoy_role_leases.>", "$JS.API.STREAM.DELETE.KV_envoy_role_leases"},
+		"containment/operator-notifications": {"$JS.API.STREAM.RESTORE.ENVOY_NOTIFICATIONS", "$JS.SNAPSHOT.RESTORE.ENVOY_NOTIFICATIONS.*", "$JS.API.STREAM.DELETE.ENVOY_NOTIFICATIONS"},
 		"containment/operator-roleleases":    {"$JS.API.STREAM.RESTORE.KV_envoy_role_leases", "$JS.SNAPSHOT.RESTORE.KV_envoy_role_leases.*", "$KV.envoy_role_leases.accounts.moved"},
 	} {
 		for _, row := range rows {
 			require.Contains(t, grants[name].Publish, row, name)
 		}
 	}
-	require.NotContains(t, grants["containment/operator-notifications"].Publish, "$KV.envoy_role_leases.accounts.moved")
+	for _, row := range []string{"$JS.API.STREAM.RESTORE.KV_envoy_role_leases", "$KV.envoy_role_leases.accounts.moved"} {
+		require.NotContains(t, grants["containment/operator-notifications"].Publish, row)
+	}
 }
 
 // placedGrant is one user the auth service places at a step under a held row: its CONNECT user,
@@ -153,8 +146,8 @@ type placedGrant struct {
 
 // heldPlacements are the operator entry's users the auth service places at step while the hold row
 // reads held, each as decided: its user service under the step's tag, in CLIENTS, the census user
-// in $SYS and each store account's operator user in its account; and at the first hold, whose moves
-// leave the global account, the user service with no step tag, in the configured account.
+// in $SYS and each store account's operator user in its account; and, since the step's moves leave
+// the global account, the user service with no step tag, in the configured account.
 func heldPlacements(t *testing.T, r *placementRig, step string) []placedGrant {
 	t.Helper()
 	tagged := []string{natscred.ServiceUser, natscred.HoldCensusUser}
@@ -170,9 +163,7 @@ func heldPlacements(t *testing.T, r *placementRig, step string) []placedGrant {
 	for _, user := range tagged {
 		place(user, stepTags[step])
 	}
-	if step == string(natslayout.StepFirstHold) {
-		place(natscred.ServiceUser)
-	}
+	place(natscred.ServiceUser)
 	return placed
 }
 
@@ -185,58 +176,47 @@ func moveRowSubject(row string) string {
 // the account the move takes it out of, its destination rows in the account it brings it into, and
 // no other account's user holds an entry that admits either, judged by nats-server's matcher. The
 // wildcard deletes every store account's operator user keeps for its own account,
-// $JS.API.STREAM.DELETE.* and $JS.API.CONSUMER.DELETE.*.*, are not counted as a move's row. At the
-// first hold each move leaves the global account, whose source rows the operator's user service
-// with no step tag holds in the configured account, for JETSTREAM's operator user; at the
-// containment cut a move such as the mailbox stream's leaves JETSTREAM, whose operator user holds
-// its source rows, for MAILBOXES', which holds its destination rows.
+// $JS.API.STREAM.DELETE.* and $JS.API.CONSUMER.DELETE.*.*, are not counted as a move's row. Each move
+// leaves the global account, whose source rows the operator's user service with no step tag holds in
+// the configured account, for a store account such as the mailbox stream's MAILBOXES, whose operator
+// user holds its destination rows.
 func TestEachMovedStoreRowSitsInItsTwoAccountsOnly(t *testing.T) {
 	t.Parallel()
 	shared := []string{"$JS.API.STREAM.DELETE.*", "$JS.API.CONSUMER.DELETE.*.*"}
-	for _, row := range []struct {
-		step    natslayout.Step
-		example natslayout.Move
-	}{
-		{natslayout.StepFirstHold, natslayout.Move{Store: "ENVOY_MAILBOXES", From: natslayout.SourceGlobal, To: natslayout.JetStreamAccount}},
-		{natslayout.StepContainment, natslayout.Move{Store: "ENVOY_MAILBOXES", From: natslayout.JetStreamAccount, To: natslayout.MailboxesAccount}},
-	} {
-		t.Run(string(row.step), func(t *testing.T) {
-			t.Parallel()
-			layout := declaredLayout(t, row.step)
-			require.Contains(t, layout.Moves, row.example)
-			r := newPlacementRig(t, config.NATSOperator)
-			r.setPhase(t, natsgrant.OperatorPhaseHeld)
-			placed := heldPlacements(t, r, string(row.step))
-			accountOf := func(account string) string {
-				if account == natslayout.SourceGlobal {
-					return placementAccount
+	const step = natslayout.StepContainment
+	layout := declaredLayout(t, step)
+	require.Contains(t, layout.Moves, natslayout.Move{Store: "ENVOY_MAILBOXES", From: natslayout.SourceGlobal, To: natslayout.MailboxesAccount})
+	r := newPlacementRig(t, config.NATSOperator)
+	r.setPhase(t, natsgrant.OperatorPhaseHeld)
+	placed := heldPlacements(t, r, string(step))
+	accountOf := func(account string) string {
+		if account == natslayout.SourceGlobal {
+			return placementAccount
+		}
+		return account
+	}
+	for _, m := range layout.Moves {
+		sides := map[string][]string{accountOf(m.From): natsgrant.MoveSourceRows(m.Store), accountOf(m.To): natsgrant.MoveDestinationRows(m.Store)}
+		every := slices.Concat(natsgrant.MoveSourceRows(m.Store), natsgrant.MoveDestinationRows(m.Store))
+		held := map[string]bool{}
+		for _, p := range placed {
+			rows, side := sides[p.account]
+			if side {
+				held[p.account] = true
+				for _, moveRow := range rows {
+					require.Contains(t, p.grant.Publish, moveRow, "%s in %s lacks %s's move row", p.user, p.account, m.Store)
+					require.False(t, matchesAny(p.grant.PublishDeny, moveRowSubject(moveRow), false), "%s in %s denies %s's move row %q", p.user, p.account, m.Store, moveRow)
 				}
-				return account
+				continue
 			}
-			for _, m := range layout.Moves {
-				sides := map[string][]string{accountOf(m.From): natsgrant.MoveSourceRows(m.Store), accountOf(m.To): natsgrant.MoveDestinationRows(m.Store)}
-				every := slices.Concat(natsgrant.MoveSourceRows(m.Store), natsgrant.MoveDestinationRows(m.Store))
-				held := map[string]bool{}
-				for _, p := range placed {
-					rows, side := sides[p.account]
-					if side {
-						held[p.account] = true
-						for _, moveRow := range rows {
-							require.Contains(t, p.grant.Publish, moveRow, "%s in %s lacks %s's move row", p.user, p.account, m.Store)
-							require.False(t, matchesAny(p.grant.PublishDeny, moveRowSubject(moveRow), false), "%s in %s denies %s's move row %q", p.user, p.account, m.Store, moveRow)
-						}
-						continue
-					}
-					for _, moveRow := range every {
-						subject := moveRowSubject(moveRow)
-						for _, entry := range p.grant.Publish {
-							require.False(t, !slices.Contains(shared, entry) && server.SubjectMatchesFilter(subject, entry),
-								"%s in %s, a third account to %s's move from %s to %s, holds %q, which admits its row %q", p.user, p.account, m.Store, m.From, m.To, entry, moveRow)
-						}
-					}
+			for _, moveRow := range every {
+				subject := moveRowSubject(moveRow)
+				for _, entry := range p.grant.Publish {
+					require.False(t, !slices.Contains(shared, entry) && server.SubjectMatchesFilter(subject, entry),
+						"%s in %s, a third account to %s's move from %s to %s, holds %q, which admits its row %q", p.user, p.account, m.Store, m.From, m.To, entry, moveRow)
 				}
-				require.Len(t, held, 2, "%s's move from %s to %s has a placed user in %v only", m.Store, m.From, m.To, held)
 			}
-		})
+		}
+		require.Len(t, held, 2, "%s's move from %s to %s has a placed user in %v only", m.Store, m.From, m.To, held)
 	}
 }

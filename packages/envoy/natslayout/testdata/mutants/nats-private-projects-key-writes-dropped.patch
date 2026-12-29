@@ -1,10 +1,8 @@
-# nats-private-projects-key-writes-dropped: CLIENTS imports no key write of the private-projects bucket, at either step, so Dispatch's put of a private project's key crosses into no store account.
+# nats-private-projects-key-writes-dropped: CLIENTS imports no key write of the private-projects bucket, so Dispatch's put of a private project's key crosses into no store account.
 # package: ./internal/cipher/natscallout/
-# must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/first-hold
 # must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/containment
 # package: ./infra/core/
 # must fail: TestEveryStoreOperationOfTheStaticUsersCrossesIntoCLIENTS
-# must fail: TestEachStepRendersItsGolden/first-hold
 # must fail: TestEachStepRendersItsGolden/containment
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go

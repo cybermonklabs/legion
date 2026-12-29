@@ -1,12 +1,11 @@
 # nats-verify-catchup-session-publish-any-deny: catchup-session-publish takes a deny of one session's subjects for a deny of every session's.
 # package: ./natslayout/verify/
 # must fail: TestTheVerifierRefuses/catchup-session-static-user-denied-one-session
-# must fail: TestTheVerifierRefuses/catchup-session-static-user-denied-one-session-at-containment
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -1031,7 +1031,8 @@
- 		return
- 	}
+@@ -989,7 +989,8 @@
+ 
+ func catchupSessionPublish(j *judge) {
  	for _, o := range j.placed(natslayout.ClientsAccount) {
 -		if o.Kind == natslayout.KindStatic && publishes(o.grant, bus.CatchupSessionSubjects) {
 +		if o.Kind == natslayout.KindStatic && publishes(o.grant, bus.CatchupSessionSubjects) &&
