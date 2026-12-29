@@ -2,87 +2,153 @@ package launcher
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
-	"strings"
 	"syscall"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
+	"github.com/sjawhar/legion/daemon/internal/memoryguard"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func TestNothingOfAKilledLaunchersAgentIsAliveWhenTheNextRunnerRecovers(t *testing.T) {
-	t.Parallel()
-	t.Logf("%s", runAsPIDOne(t, "TestAKilledLauncherLeavesNoAgentPIDOneHelper"))
+// conversationHolder holds the conversation of the run open for as long as it lives, as Claude Code
+// holds it while a turn runs, and then runs the program of the run itself.
+const conversationHolder = `(while :; do for f in "$XDG_STATE_HOME"/claude/projects/*/*.jsonl; do
+if [ -e "$f" ]; then exec 3>>"$f"; exec sleep 600; fi; done; sleep 0.05; done) </dev/null >/dev/null 2>&1 &
+exec "$@"`
+
+type processKey struct {
+	pid   int
+	start uint64
 }
 
-//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
-func TestAKilledLauncherLeavesNoAgentPIDOneHelper(t *testing.T) {
-	if os.Getenv(pidOneHelperEnv) != "1" {
-		return
-	}
-	if os.Getpid() != 1 {
-		t.Fatal("the helper is not PID 1 of a namespace of its own")
-	}
-	dir := t.TempDir()
-	conversation := filepath.Join(dir, "conversation.jsonl")
-	if err := os.WriteFile(conversation, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	marker := filepath.Join(dir, "agent.pid")
-	// A launcher of its own PID namespace, with the agent program below it. The program holds the
-	// conversation open, as Claude Code does while a turn runs.
-	launcher := exec.Command("/bin/sh", "-c",
-		`(sh -c 'echo $$ > "$1"; exec 3>>"$2"; exec sleep 600' sh "$1" "$2" &) ; exec sleep 600`, "sh", marker, conversation)
-	launcher.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWPID, Setpgid: true}
-	if err := launcher.Start(); err != nil {
-		t.Fatal(err)
-	}
-	var agent int
-	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
-		body, err := os.ReadFile(marker)
-		if err != nil {
-			return false
-		}
-		agent, err = strconv.Atoi(strings.TrimSpace(string(body)))
-		return err == nil && agent > 0
-	}) {
-		t.Fatal("the agent program of the launcher never said which process it is")
-	}
-	if err := launcher.Process.Signal(syscall.SIGKILL); err != nil {
-		t.Fatal(err)
-	}
-	_ = launcher.Wait()
-	// The next launcher's runner reads the conversation here. Nothing of the old agent may write
-	// into it any longer, so no process of the old run may be alive at this moment.
-	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool { return !aProcessHolds(conversation) }) {
-		t.Fatalf("a process still holds %s open after the launcher of its run was killed: the next runner would recover a conversation that is still being written", conversation)
-	}
-	if _, err := reapNamespace(); err != nil {
-		t.Error(err)
-	}
-}
-
-// aProcessHolds says whether any process of this PID namespace holds the file open.
-func aProcessHolds(path string) bool {
-	pids, err := procPIDs("/proc")
+func processesUnder(t *testing.T, root int) map[processKey]*memoryguard.Process {
+	t.Helper()
+	table, err := memoryguard.Scan("/proc")
 	if err != nil {
-		return true
+		t.Fatal(err)
 	}
-	for _, pid := range pids {
-		if pid == os.Getpid() {
-			continue
+	found := map[processKey]*memoryguard.Process{}
+	for next := table.Children(root); len(next) > 0; {
+		p := next[0]
+		next = append(next[1:], table.Children(p.PID)...)
+		found[processKey{p.PID, p.StartTime}] = p
+	}
+	return found
+}
+
+func stillAlive(t *testing.T, before map[processKey]*memoryguard.Process) []processKey {
+	t.Helper()
+	table, err := memoryguard.Scan("/proc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var alive []processKey
+	for key := range before {
+		if p, ok := table.Get(key.pid); ok && p.StartTime == key.start {
+			alive = append(alive, key)
 		}
-		entries, err := os.ReadDir(filepath.Join("/proc", strconv.Itoa(pid), "fd"))
-		if err != nil {
-			continue
-		}
-		for _, entry := range entries {
-			if held, err := os.Readlink(filepath.Join("/proc", strconv.Itoa(pid), "fd", entry.Name())); err == nil && held == path {
-				return true
-			}
+	}
+	return alive
+}
+
+func holds(pid int, path string) bool {
+	dir := filepath.Join("/proc", strconv.Itoa(pid), "fd")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if held, err := os.Readlink(filepath.Join(dir, entry.Name())); err == nil && held == path {
+			return true
 		}
 	}
 	return false
+}
+
+// launcherUnder finds the launcher of a rig among the processes of the namespace it runs in. The
+// launcher and the program of its run are the same binary here, so the program, which carries
+// agentProgramArgument, is not it.
+func launcherUnder(t *testing.T, root int, self string) int {
+	t.Helper()
+	found := 0
+	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
+		for key, p := range processesUnder(t, root) {
+			if p.Exe == self && !slices.Contains(p.Args, agentProgramArgument) {
+				found = key.pid
+				return true
+			}
+		}
+		return false
+	}) {
+		t.Fatalf("no launcher of this rig runs under the process %d", root)
+	}
+	return found
+}
+
+func TestNothingOfAKilledLaunchersAgentIsAliveWhenTheNextRunnerRecovers(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		beside bool
+	}{
+		{"the launcher is the first process of its container", false},
+		{"control: another process is", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g, unshare := namespaceRigWith(t, 2*time.Second, shimwire.LauncherHelloAck{AgentRuns: true}, tc.beside)
+			a := &agentLive{conn: g.roleConn, log: g.stderr, private: g.private, roleView: g.private,
+				state: t.TempDir(), work: t.TempDir(), self: ownExecutable(t)}
+			order := a.order("tester", 7)
+			order.Argv = append([]string{"/bin/sh", "-c", conversationHolder, "sh"}, order.Argv...)
+			if result := a.conn.start(order); !result.OK {
+				t.Fatalf("the start of the agent run: %q; the launcher's log:\n%s", result.Error, a.log.String())
+			}
+			conversation := a.conversation(t)
+			if answer, ok := a.prompt(t, 7, conversation, agentruntest.Hold).(launcherwire.TurnStarted); !ok {
+				t.Fatalf("the agent's socket answered %#v, want a started turn", answer)
+			}
+			files, err := filepath.Glob(filepath.Join(a.configDir(), "projects", "*", conversation+".jsonl"))
+			if err != nil || len(files) != 1 {
+				t.Fatalf("the conversation %s has the files %q (%v), want one", conversation, files, err)
+			}
+			launcher := launcherUnder(t, unshare, a.self)
+			var agent map[processKey]*memoryguard.Process
+			var holder processKey
+			if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
+				agent = processesUnder(t, launcher)
+				for key := range agent {
+					if holds(key.pid, files[0]) {
+						holder = key
+						return true
+					}
+				}
+				return false
+			}) {
+				t.Fatalf("no process of the agent holds %s open, so the kill would show nothing; under the launcher %d: %v", files[0], launcher, agent)
+			}
+			if err := syscall.Kill(launcher, syscall.SIGKILL); err != nil {
+				t.Fatal(err)
+			}
+			if !tc.beside {
+				<-g.result
+				if alive := stillAlive(t, agent); len(alive) > 0 {
+					t.Errorf("%d of the agent's %d processes are alive after the launcher's container ended: %v; the next runner would read a conversation that is still being written", len(alive), len(agent), alive)
+				}
+				return
+			}
+			testwait.Holds(waitBound(t), testwait.Poll, func() bool { return syscall.Kill(launcher, 0) != nil })
+			if !holds(holder.pid, files[0]) {
+				t.Error("the launcher was not the first process of its container, and what held the conversation is gone all the same: this test cannot tell what ends it")
+			}
+			g.cancel()
+			<-g.result
+		})
+	}
 }
