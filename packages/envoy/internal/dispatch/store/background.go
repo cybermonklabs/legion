@@ -18,8 +18,10 @@ import (
 // BackgroundStepNames are the steps that run with Pool.InBackground, as the counts name them.
 // InBackground refuses each other name, since the counts could not tell which step it is.
 var BackgroundStepNames = []string{
-	"deploy-fan-out", "deployed-event", "merge-bot-tell", "pull-request-close",
-	"pull-request-heads", "role-copies", "settlement", "stored-attribution",
+	"anchor-block-backfill", "architecture-sync", "build-announcements", "deploy-fan-out", "deployed-event",
+	"graph-backfill", "merge-bot-tell", "merge-groups", "parent-pull-requests", "private-projects",
+	"production-deploys", "project-owners", "pull-request-close", "pull-request-heads", "references-rebuild", "repository-branches",
+	"role-copies", "settlement", "stack-lending", "stored-attribution",
 }
 
 // BackgroundStep is one transaction of the server's own work that locks owners (Pool.InBackground).
