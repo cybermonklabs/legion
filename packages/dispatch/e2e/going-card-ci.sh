@@ -16,4 +16,4 @@ env -u DISPATCH_E2E_MODELS "${browser[@]}" e2e/going-answer.e2e.ts \
   --grep "$no_model" --output "$output/unconfigured"
 
 DISPATCH_E2E_MODELS=fake DISPATCH_E2E_DECISIONS=fake "${browser[@]}" --project=iphone \
-  e2e/going-plan-card.e2e.ts --output "$output/plan-card"
+  e2e/going-plan-card.e2e.ts e2e/going-page-parts.e2e.ts --output "$output/plan-card"
