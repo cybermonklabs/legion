@@ -497,6 +497,7 @@ func (a *answer) readIssue(ctx context.Context, key string, deep bool) error {
 			for _, handoff := range handoffs.Items {
 				a.citeIssue(issue, "handoff on "+key+": "+cut(string(handoff), itemChars))
 			}
+			a.sayCut(key, "handoffs", handoffs.Total, len(handoffs.Items))
 		}
 	}
 	if deep || look.children || general {
@@ -582,10 +583,17 @@ func (a *answer) readMessages(ctx context.Context, issue issueRead, path string)
 		return err
 	}
 	for _, message := range messages {
-		a.cite(Item{Kind: "message", ID: message.ID, Title: "a message on " + issue.Key,
-			Href: "dispatch://" + issue.Key + "/message/" + message.ID}, cut(message.whole(issue.Key, a.request.Now), itemChars))
+		a.citeMessage(issue.Key, message)
 	}
 	return nil
+}
+
+func (a *answer) citeMessage(key string, message messageRead) {
+	a.cite(Item{Kind: "message", ID: message.ID, Title: "a message on " + key,
+		Href: "dispatch://" + key + "/message/" + message.ID}, cut(message.whole(key, a.request.Now), itemChars))
+	for _, reply := range message.Replies {
+		a.citeMessage(key, reply)
+	}
 }
 
 func (a *answer) readChildren(ctx context.Context, issue issueRead) error {
@@ -627,7 +635,16 @@ func (a *answer) readDocuments(ctx context.Context, issue issueRead, path string
 			return err
 		}
 	}
+	a.sayCut(issue.Key, "documents", artifacts.Total, len(artifacts.Items))
 	return nil
+}
+
+func (a *answer) sayCut(owner, noun string, total, read int) {
+	if total <= read {
+		return
+	}
+	a.facts = append(a.facts, fmt.Sprintf("%s has %d %s, and Dispatch read %d of them. The %d others are not below. Say so where the answer may miss something.",
+		owner, total, noun, read, total-read))
 }
 
 func (a *answer) readArtifact(ctx context.Context, artifact artifactRead) error {

@@ -261,7 +261,7 @@ func TestAReadSaysWhatAnAnswerFromItIsMadeFrom(t *testing.T) {
 		{name: "a route that the list does not name", pattern: "/api/v2/nowhere", path: "/api/v2/nowhere", body: `{}`, want: `{"unknown":["/api/v2/nowhere"]}`},
 	} {
 		sources := make(goingSources)
-		everyProject := sources.readFrom(tc.pattern, tc.path, []byte(tc.body))
+		everyProject, _ := sources.readFrom(tc.pattern, tc.path, []byte(tc.body))
 		if got, err := json.Marshal(sources); err != nil || string(got) != tc.want || everyProject != tc.everyProject {
 			t.Errorf("%s: made from %s, every project %t (%v), want %s, %t", tc.name, got, everyProject, err, tc.want, tc.everyProject)
 		}

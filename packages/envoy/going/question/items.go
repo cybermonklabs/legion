@@ -133,11 +133,12 @@ type askRead struct {
 }
 
 type messageRead struct {
-	ID        string    `json:"id"`
-	IssueKey  *string   `json:"issue_key"`
-	Author    actorRead `json:"author"`
-	Body      string    `json:"body"`
-	CreatedAt string    `json:"created_at"`
+	ID        string        `json:"id"`
+	IssueKey  *string       `json:"issue_key"`
+	Author    actorRead     `json:"author"`
+	Body      string        `json:"body"`
+	CreatedAt string        `json:"created_at"`
+	Replies   []messageRead `json:"replies"`
 }
 
 type eventRead struct {
