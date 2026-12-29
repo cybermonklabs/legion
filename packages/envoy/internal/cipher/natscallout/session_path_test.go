@@ -309,7 +309,7 @@ func TestTheQuestionToDispatchLeavesTimeForTheHoldRowAndThePath(t *testing.T) {
 					if err != nil {
 						return answer, err
 					}
-					return oauth.HoldAnswer(answer, gate.Decide(ctx, answer.Person))
+					return oauth.NATSHoldAnswer(answer, gate.DecideForNATS(ctx, answer.Person))
 				},
 				Hold: NewHoldView(func(ctx context.Context) (natshold.Reading, bool, error) {
 					ctx, cancel := fake.WithTimeout(ctx, natshold.ReadDeadline-time.Nanosecond)
