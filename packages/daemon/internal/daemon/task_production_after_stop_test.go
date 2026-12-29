@@ -66,7 +66,7 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 			t.Fatalf("record %s's bound result: receipt %+v error %v", saved.Task, receipt, err)
 		}
 		worker.shim.send(shimwire.AgentEnd{})
-		worker.shim.send(shimwire.PromptResult{ID: worker.prompt.ID, AgentInvoked: true})
+		worker.shim.send(shimwire.PromptResult{ID: worker.prompt.ID, AgentInvoked: true, Status: shimwire.PromptStatusCompleted})
 		return receipt
 	}
 	input := w.startWorker("input")
@@ -75,6 +75,15 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 	old := w.startWorker("verify")
 	beforeStop, beforeStopAt := w.snapshot().Revision, time.Now().UTC()
 	testReceipt := submit(old, report.Facts{Summary: "The pull request passes its pre-merge check.", Body: `{}`, Commit: head, Verdict: "pass"})
+	hasBoundLaunch := func(worker waitWorker) bool {
+		saved, found, err := w.mounted.store.LatestTaskLaunch(ctx, w.issue, worker.launch.Task, worker.launch.Attempt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found && saved.Claim == worker.launch.Claim && saved.Session == worker.launch.Session &&
+			saved.Launch == worker.launch.Launch && saved.ProcessGeneration == worker.launch.ProcessGeneration &&
+			saved.BindingID != "" && saved.BindingID == worker.launch.BindingID && saved.BindingID == worker.prompt.DeliveryID
+	}
 	originalTester := func(snapshot dispatch.WorkflowSnapshot) (dispatch.WorkflowAttempt, bool) {
 		got, found := taskAttemptOf(snapshot, old.launch.Attempt)
 		if !found || got.TaskKey != old.launch.Task || got.Report == nil || got.Report.ID != testReceipt.ID ||
@@ -84,7 +93,7 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 		}
 		launch := got.Launches[0]
 		return got, launch.Agent == testerAgent && launch.Number == old.launch.Launch &&
-			launch.BindingID == old.launch.BindingID && launch.Session == old.launch.Session
+			launch.Session == old.launch.Session && hasBoundLaunch(old)
 	}
 	available := func(tester dispatch.WorkflowAttempt) bool {
 		return tester.PassStands && slices.Contains(tester.Independent, input.launch.Task) && !tester.Launches[0].Retired
@@ -218,7 +227,7 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 			t.Fatalf("wrong production attempt after finalized event replay: %+v", attempt)
 		}
 		launch := attempt.Launches[0]
-		if launch.Number != current.launch.Launch || launch.Retired || launch.BindingID != current.prompt.DeliveryID ||
+		if launch.Number != current.launch.Launch || launch.Retired || !hasBoundLaunch(current) ||
 			launch.Session != current.launch.Session || launch.Placement == nil || launch.Placement.Repository != repository ||
 			launch.Placement.PullRequest != pull || launch.Placement.Revision != merge {
 			t.Fatalf("production attempt is not bound to the observed prompt for pull %d at %s: %+v", pull, merge, launch)
