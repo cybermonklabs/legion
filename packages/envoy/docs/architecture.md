@@ -31,6 +31,19 @@ At each sign-in to NATS the listener also reads whether the server asks its clie
 Where the server does not, anyone could publish a hand-over, so it takes none, answers those that reach it as unavailable, and logs `role pass stopped`, until it is back on a server that asks for one.
 At a stop it takes no new one and answers each that runs.
 
+The same guarded listener answers the role service on `envoy.roles.v1.pass.read`, in the same queue as the sends.
+It reads the claims and the holder's session from their leaders, keeps the caller's visibility, and answers a failed read as `unavailable`, never as no holder.
+The questions have their own grant, log and gauge, `envoy_listener_role_question_subscribed`: a refused question subscription leaves a granted send subscription standing and the listener ready.
+Each reconnect ends the authority of both subscriptions, since a message that waited in one can have come over a server that asked for no credential.
+The listener makes each one anew after a reconnect to a server that asks for a credential, and confirms each on its own.
+Until then it answers a role send with `503` and a question as `unavailable`.
+A confirmation that gets no answer sets the subscription's gauge to 0 and keeps one retry loop, with a five-second pause and a ten-second bound shared by the NATS flush and its refusal callbacks.
+Stopping the listener cancels that loop.
+At each sign-in, and before each hand-over, the listener checks that the server still asks for a credential.
+Where it does not, the listener answers hand-overs as unavailable and logs that they have stopped until a guarded connection returns.
+Shutdown waits for a subscription that is still being made, and retires each subscription's current handle, including one restored after a connection replacement, before waiting for admitted requests.
+Where that wait runs out of time, the listener admits no further hand-over.
+
 ## Core pieces
 
 - `packages/contracts`
@@ -826,7 +839,7 @@ A kept role message records `accepted` because the listener answers 202.
 `role_unclaimed` and `role_lapsed` name sends that the listener could not keep or deliver.
 `role_no_source_session` names a publish or role-marked send that named no source session and was not kept.
 
-A send that the role service hands over gets a record too, with `credential` `role_pass`: its `outcome` is one of publish's, or `role_pass_busy` where the listener already serves as many of them as it takes at once.
+A send that the role service hands over gets a record too, with `credential` `role_pass`: its `outcome` is one of publish's, or `role_pass_busy` where the listener already serves as many of them as it takes at once, is stopping, or received it through a subscription of an earlier NATS connection lifetime.
 As on the publish route, a refusal that would hide a forward that may be stored is `503` with that forward's outcome, `bus_unavailable` or `earlier_attempt_in_process`.
 At a hand-over the same holds for a success answer that would hide another sender's copy.
 Where the stream holds the message and no copy of it can be read, its answer always has the code `maybe_stored`.
@@ -892,6 +905,7 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_origin_headers_dropped_total` | listener | counter | `path`: `lane`, `route`, `keep`, `drain`, `late`, `relay`, `takeover`, `handover`; `source`, the source the message claims, `other` for one that no envelope has | each message the listener sends a copy of without its `Envoy-Origin-Subject` header because only that header took the copy past the max payload, counted before the send, with a WARN line ("A copy too large for its origin header", above) | sum |
 | `envoy_listener_durable_outcomes_total` | listener | counter | `delivery_status` (above) | the outcome for each recipient of the machine durable's deliveries and of role sends, not a receipt | sum |
 | `envoy_listener_role_pass_subscribed` | listener | gauge | none | 1 while the listener's subscription for the role service's sends stands, 0 otherwise, on every listener; the log says why | maximum |
+| `envoy_listener_role_question_subscribed` | listener | gauge | none | 1 while the listener's subscription for the role service's questions who holds a role stands, 0 otherwise; independent of the sends subscription, and the log says why | maximum |
 | `envoy_probe_last_send_timestamp_seconds` | probe | gauge | `path`: `direct`, `role` | the time of the path's last send the listener accepted | maximum |
 | `envoy_probe_oldest_unreceived_send_timestamp_seconds` | probe | gauge | `path` | the send time of the path's oldest message with no receipt, 0 when none | per path: the probe runs as one process |
 | `envoy_probe_overdue_messages_total` | probe | counter | `path` | each message with no receipt 60 s after its send, by the probe's own clock, once; served at 0 for each path from the start | sum |

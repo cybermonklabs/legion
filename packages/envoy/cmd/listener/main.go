@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/ghrename"
@@ -444,7 +445,7 @@ var errCacheNeedsRead = errors.New("the cache does not follow its bucket and no 
 var errRoleLaneInactive = errors.New("role lane subscription inactive")
 
 func roleLaneInactive(lane *bus.Client) bool {
-	return lane != nil && (!lane.Connected() || !lane.CoreSubOK())
+	return lane != nil && (!lane.Connected() || !lane.CoreSubOK(contracts.RoleTopicPrefix+">"))
 }
 
 func checkRoleLane(lane *bus.Client) error {
@@ -1120,7 +1121,7 @@ func main() {
 		mux.Handle(hook.path, webhookGate)
 	}
 	apiAuthConfig.requests = newListenerRequests(met)
-	rolePassStands := newRolePassGauge(met)
+	rolePassStands, roleQuestionStands := newRolePassGauge(met), newRoleQuestionGauge(met)
 	apiAuthConfig.proxyRefusals = newProxyRefusals(met)
 	apiAuthConfig.directRefusals = newDirectRefusals(met)
 	registerIssuerGauge(met, apiAuthConfig)
@@ -1585,6 +1586,7 @@ func main() {
 	}
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
 	parts.rolePass = startRolePass(ready, os.LookupEnv, rolePassStands, apiAuthConfig.requests, logger)
+	parts.roleQuestion = startRoleQuestion(ready, os.LookupEnv, roleQuestionStands, apiAuthConfig.requests, logger)
 
 	observeBeforeBind(stopping)
 	bind, err := bindStartupListenerDurable(stopping, clock.Real(), ready, jetStreamDeliveryHandler(deliveryConfig), logger, bindings.acquire())
@@ -1834,21 +1836,22 @@ type listenerLoops struct {
 }
 
 type listenerParts struct {
-	server      *http.Server
-	profile     *http.Server
-	client      *bus.Client
-	lane        roleLane
-	rolePass    *rolePass
-	delivery    *sessionDelivery
-	relays      *sessionRelays
-	sockets     *relaySockets
-	caches      []listenerCache
-	known       *session.KnownSessions
-	stopWakes   func()
-	rewrites    *sessionRewrites
-	handovers   *roleKeepGuards
-	stopPrivate func()
-	privateDone <-chan struct{}
+	server       *http.Server
+	profile      *http.Server
+	client       *bus.Client
+	lane         roleLane
+	rolePass     *rolePass
+	roleQuestion *rolePass
+	delivery     *sessionDelivery
+	relays       *sessionRelays
+	sockets      *relaySockets
+	caches       []listenerCache
+	known        *session.KnownSessions
+	stopWakes    func()
+	rewrites     *sessionRewrites
+	handovers    *roleKeepGuards
+	stopPrivate  func()
+	privateDone  <-chan struct{}
 }
 
 const (
@@ -1870,6 +1873,7 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 		loops.stop()
 	}
 	parts.rolePass.drain()
+	parts.roleQuestion.drain()
 	parts.rewrites.stopping()
 	if parts.stopWakes != nil {
 		parts.stopWakes()
@@ -1891,6 +1895,9 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	}
 	if !parts.rolePass.await(shutdownCtx) {
 		logger.Warn("role sends handed over still running at shutdown")
+	}
+	if !parts.roleQuestion.await(shutdownCtx) {
+		logger.Warn("questions who holds a role still running at shutdown")
 	}
 	parts.delivery.awaitDeletes(shutdownCtx)
 	parts.delivery.drain(shutdownCtx)

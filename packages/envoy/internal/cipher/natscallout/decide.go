@@ -174,8 +174,11 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	case config.NATSRoleService:
 		return natsgrant.RoleService()
 	case config.NATSEdgeListener:
-		grant, _ := natsgrant.Edge(entry.MachineID, entry.Projects)
-		return grant
+		grant, err := natsgrant.Edge(entry.MachineID, entry.Projects)
+		if err != nil {
+			return natsgrant.Permissions{}
+		}
+		return withRoleCalls(entry, grant)
 	case config.NATSDaemon:
 		return natsgrant.Daemon()
 	case config.NATSMeasure:
@@ -228,7 +231,19 @@ func publishListenerGrant(entry config.NATSService, static natsgrant.Permissions
 	if entry.AllProjects {
 		grant = joined(grant, natsgrant.RolePassListener())
 	}
-	return grant
+	return withRoleCalls(entry, grant)
+}
+
+func withRoleCalls(entry config.NATSService, grant natsgrant.Permissions) natsgrant.Permissions {
+	scope, err := natsgrant.RoleListenerScope(entry.MachineID, entry.AllProjects, entry.Projects)
+	if err != nil {
+		return grant
+	}
+	calls, err := natsgrant.RoleListener(entry.MachineID, scope)
+	if err != nil {
+		return grant
+	}
+	return joined(grant, calls)
 }
 
 func joined(grant, added natsgrant.Permissions) natsgrant.Permissions {

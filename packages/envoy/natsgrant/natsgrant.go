@@ -93,6 +93,12 @@ func ConsumerRepairs() []string {
 	}
 }
 
+// Presence is the listener's leader read of presences, its session-presence writes and the one key
+// that all listeners of a stack share. A host's shared user and Dispatch hold no such write.
+func Presence() []string {
+	return append(KVRead(native.PresenceBucket), kvSubjects+native.PresenceBucket+".*.*", kvSubjects+native.PresenceBucket+"."+native.ListenersKey)
+}
+
 // Listener is the grant envoy-listener needs as machine machineID: the listener grant
 // (listenerGrant), then the merge-state bucket's purge, which retires a record's earlier
 // generations without leaving a tombstone in that unexpiring bucket (internal/mergestate), and which
@@ -121,6 +127,7 @@ func Listener(machineID string) Permissions {
 	grant.Publish = append(grant.Publish, migrationNames)
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
 	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
+	grant.Publish = append(grant.Publish, Presence()...)
 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
 	return built(grant)
 }
