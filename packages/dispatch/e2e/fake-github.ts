@@ -233,12 +233,18 @@ function pullDatabaseIdOf(baseName: string, number: number, pull: FakePull | und
   return 1_000_000_000 + (digest.readUInt32BE(0) % 1_000_000_000);
 }
 
+function currentName(fullName: string): string {
+  return repos.has(fullName) ? fullName : (renamedTo.get(fullName) ?? fullName);
+}
+
 function seededPull(baseName: string, number: number): FakePull | undefined {
   const own = repos.get(baseName)?.pulls?.[String(number)];
   if (own !== undefined) return own;
+  const base = currentName(baseName);
   for (const repo of repos.values()) {
     const elsewhere = repo.pulls?.[String(number)];
-    if (elsewhere?.base_repo === baseName) return elsewhere;
+    const named = elsewhere?.base_repo;
+    if (named !== undefined && currentName(named) === base) return elsewhere;
   }
   return undefined;
 }
@@ -249,8 +255,7 @@ function pullIdFault(): string | undefined {
   for (const [fullName, repo] of repos) {
     for (const [number, pull] of Object.entries(repo.pulls ?? {})) {
       const baseName = pull.base_repo ?? fullName;
-      const current = repos.has(baseName) ? baseName : (renamedTo.get(baseName) ?? baseName);
-      const holder = `${current}#${number}`;
+      const holder = `${currentName(baseName)}#${Number(number)}`;
       const id = pullDatabaseIdOf(baseName, Number(number), pull);
       const held = holders.get(id);
       if (held !== undefined && held !== holder) {
@@ -271,12 +276,18 @@ function changeRepos(change: () => void): Response {
   const before = { renamedTo, repos };
   repos = new Map(repos);
   renamedTo = new Map(renamedTo);
-  change();
-  const fault = pullIdFault();
-  if (fault === undefined) return Response.json({ ok: true });
+  let refusal: Response | undefined;
+  try {
+    change();
+    const fault = pullIdFault();
+    if (fault !== undefined) refusal = Response.json({ error: fault }, { status: 409 });
+  } catch (error) {
+    refusal = Response.json({ error: String(error) }, { status: 400 });
+  }
+  if (refusal === undefined) return Response.json({ ok: true });
   repos = before.repos;
   renamedTo = before.renamedTo;
-  return Response.json({ error: fault }, { status: 409 });
+  return refusal;
 }
 
 function nodeIdOf(fullName: string, repo: FakeRepo): string {
