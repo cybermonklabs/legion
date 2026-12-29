@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"math"
 	"slices"
+	"unsafe"
 )
 
 type splicer struct {
@@ -32,6 +33,7 @@ type splicer struct {
 	decide         []blockMarked
 	pending        int
 	pendingOld     int
+	census         censusSplice
 }
 
 func (s *splicer) decline(cause string) bool {
@@ -200,6 +202,9 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 	r.otherListMarker = other
 	spans, start := r.spanBudget, r.b.Len()
 	r.breakLineHTML = htmlOnBreakLines(node, written)
+	if s.census.held {
+		r.beginCarryBlock()
+	}
 	r.block(written, "")
 	switch {
 	case r.err != nil || !r.carriesNothingPastABlock() || uint64(r.b.Len()) > math.MaxUint32:
@@ -208,6 +213,10 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 		return s.decline(causeBlankEmptyCode)
 	case r.spansCutShort:
 		return s.decline(causeSpansPastTheBudget)
+	}
+	if s.census.held {
+		own := r.b.Bytes()[start:]
+		s.census.render(old, index, carryUnitOf(index, written, r, unsafe.String(unsafe.SliceData(own), len(own))))
 	}
 	flags := renderedFlags(written, other)
 	marked := VerbatimTextCause(written, index == 0) != ""
@@ -245,6 +254,7 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 
 func (s *splicer) carry(old int) {
 	index := int32(len(s.next.ends) - 1)
+	s.census.keep(old, int(index))
 	s.follow(old, int(s.l.ends[old]) == s.l.start(old))
 	if !s.keptLabels {
 		labels, at := s.l.labelsFrom(s.atLabels, old)

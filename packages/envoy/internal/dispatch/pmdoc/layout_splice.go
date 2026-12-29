@@ -161,7 +161,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	}
 	next := newLayout(blocks)
 	keptCells := l.keptSpanCells(runs)
-	next.spanCells, next.footnotes = keptCells, footnotes
+	next.spanCells, next.footnotes, next.schema = keptCells, footnotes, l.schema
 	keepIndexes := blocksKeepTheirIndexes(runs)
 	keptLabels := change.labelsKept && keepIndexes
 	if keptLabels {
@@ -176,7 +176,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		l: l, markdown: markdown, offsets: offsets, read: read, next: next,
 		r:       &renderer{footnoteLabels: footnotes.set, spanBudget: maxSpanCells - keptCells},
 		touched: change.touched, moved: change.moved, agent: agent,
-		keptLabels: keptLabels, keptSources: keepIndexes, pending: -1,
+		keptLabels: keptLabels, keptSources: keepIndexes, pending: -1, census: l.spliceCensus(runs),
 	}
 	slack := min(len(markdown)/16, max(2048, len(change.touched)*2048))
 	s.r.b.Grow(len(markdown) + slack)
@@ -250,6 +250,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		answered = nil
 	}
 	next.compactStructure()
+	s.census.finish(l, next)
 	out := s.r.b.Bytes()
 	rendered := unsafe.String(unsafe.SliceData(out), len(out))
 	return &splicedRendering{
