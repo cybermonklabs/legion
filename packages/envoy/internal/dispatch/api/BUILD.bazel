@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
@@ -108,6 +109,7 @@ go_library(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelrun",
         "//packages/envoy/internal/dispatch/outbox/threadreach",
+        "//packages/envoy/internal/dispatch/platform/absent",
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/platform/writequeue",
         "//packages/envoy/internal/dispatch/pmdoc",
@@ -120,6 +122,7 @@ go_library(
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/roles",
+        "//packages/envoy/internal/dispatch/rolesend",
         "//packages/envoy/internal/dispatch/safedeletehooks",
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/sessionanswers",
@@ -181,7 +184,6 @@ _TEST_MEMBERSHIP = {
     for group in [
         "access_cases",
         "access_plan",
-        "bm25_move",
         "bm25_ranker",
         "alone",
         "builtin_hidden_rows",
@@ -201,6 +203,7 @@ _TEST_MEMBERSHIP = {
         "issue_list_statements",
         "issue_list_stream",
         "issue_list_totals",
+        "listener_sends",
         "listing_blocks",
         "norace",
         "on_request",
@@ -286,6 +289,7 @@ go_test(
             _TEST_MEMBERSHIP["issue_list_key_sets"] +
             _TEST_MEMBERSHIP["issue_list_scale"] +
             _TEST_MEMBERSHIP["issue_list_stream"] +
+            _TEST_MEMBERSHIP["listener_sends"] +
             _TEST_MEMBERSHIP["listing_blocks"] +
             _TEST_MEMBERSHIP["on_request"] +
             _TEST_MEMBERSHIP["reads_rest_on"] +
@@ -302,6 +306,7 @@ go_test(
         "//packages/contracts:files_schemas_dispatch_openapiany_all",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/envoy/cmd/cipher-refgen:testdata/refusals.json",  # keep
+        "//packages/envoy/cmd/listener:testdata/stalled-session-read-answer.json",  # keep
         "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",  # keep
         "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",  # keep
         "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
@@ -487,6 +492,7 @@ go_test(
         "//packages/envoy/internal/dispatch/refs/refstest",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/roles",
+        "//packages/envoy/internal/dispatch/rolesend",
         "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/safedeletehooks",
         "//packages/envoy/internal/dispatch/searchorigin",
@@ -519,6 +525,7 @@ go_test(
         "//packages/envoy/internal/dispatch/xidwindowtest",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/logging",
@@ -539,6 +546,7 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/webhook",
+        "//packages/envoy/listenerservertest",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/lockwaittest",
@@ -786,6 +794,35 @@ go_test_part(
 )
 
 # keep
+# The tests that start the listener have a part of their own, so a change of cmd/listener reruns it
+# and not the api_test shards.
+go_test_part(
+    name = "api_listener_sends_test",
+    size = "small",
+    timeout = "short",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(_TEST_MEMBERSHIP["listener_sends"]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    data = ["//packages/envoy/cmd/listener:listener_test_plain"],
+    deadline = 60,
+    env = dict(
+        _API_ENV,
+        ENVOY_TEST_BINARIES = json.encode({
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
+            }],
+            "command": "envoy-listener",
+        }),
+    ),
+    shared = True,
+    tags = _API_PART_TAGS,
+)
+
+# keep
 go_test_part(
     name = "api_architecture_notes_test",
     size = "small",
@@ -916,7 +953,7 @@ go_test_part(
         (
             "api_bm25_ranker_test",
             "postgres_dispatch",
-            _TEST_MEMBERSHIP["either_ranker"] + _TEST_MEMBERSHIP["bm25_ranker"] + _TEST_MEMBERSHIP["bm25_move"],
+            _TEST_MEMBERSHIP["either_ranker"] + _TEST_MEMBERSHIP["bm25_ranker"],
         ),
         (
             "api_builtin_snapshot_grants_test",
@@ -1228,7 +1265,6 @@ go_test_part(
         "-test.run",
         anchored(_TEST_MEMBERSHIP["source_guards"]),
     ],
-    data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
     deadline = 60,
     env = _API_ENV,
     services = [],
@@ -1275,4 +1311,44 @@ filegroup(
 exports_files(
     ["status_change.go"],
     visibility = ["//tools/models/internal/runner:__pkg__"],
+)
+
+# keep
+go_control_test(
+    name = "control_composed_workflows_accept_dependency_cycle",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":api",
+    patch = "//scripts:e2e/controls/composed-workflows/accept-dependency-cycle.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_composed_workflows_access_bypass",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":api",
+    patch = "//scripts:e2e/controls/composed-workflows/access-bypass.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_composed_workflows_drop_removal_notice",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":api",
+    patch = "//scripts:e2e/controls/composed-workflows/drop-removal-notice.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_composed_workflows_management_fence",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":api",
+    patch = "//scripts:e2e/controls/composed-workflows/management-fence.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_composed_workflows_parent_approval",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":api",
+    patch = "//scripts:e2e/controls/composed-workflows/parent-approval.patch",
 )

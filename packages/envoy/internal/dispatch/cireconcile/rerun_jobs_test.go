@@ -167,10 +167,11 @@ func (h *harness) rerunDelivered(a rerunAttempt) {
 		}
 	}
 	if !a.startLost {
-		fold("the start", h.listener.RecordSuiteEvent(h.ctx, contracts.SuiteEventObservation{
+		_, err := h.listener.RecordSuiteEvent(h.ctx, contracts.SuiteEventObservation{
 			Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA, SuiteID: fmt.Sprint(rerunSuite),
 			Event: "pull_request", Path: rerunWorkflow, RunID: fmt.Sprint(rerunRun), Attempt: a.number, RunStartedAt: a.started,
-		}))
+		})
+		fold("the start", err)
 	}
 	for _, job := range a.jobs {
 		if !job.copied {
@@ -180,16 +181,17 @@ func (h *harness) rerunDelivered(a rerunAttempt) {
 	if a.ended == "" {
 		return
 	}
-	fold("the end", h.listener.RecordSuite(h.ctx, contracts.CIObservation{
+	_, err := h.listener.RecordSuite(h.ctx, contracts.CIObservation{
 		Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA, SuiteID: fmt.Sprint(rerunSuite), AppID: contracts.GithubActionsAppID,
 		Status: "completed", Conclusion: a.conclusion(), ObservedAt: a.ended, SuiteLatestRuns: len(a.jobs),
-	}))
+	})
+	fold("the end", err)
 }
 
 func (h *harness) rerunJobDelivered(attempt int, job rerunJob) {
 	h.t.Helper()
 	if !job.noteLost {
-		if err := h.listener.NoteJobAttempt(h.ctx, contracts.JobAttempt{Owner: gitHubOwner, Repo: gitHubName, SHA: headSHA, JobID: uint64(job.id), Attempt: attempt}); err != nil {
+		if _, err := h.listener.NoteJobAttempt(h.ctx, contracts.JobAttempt{Owner: gitHubOwner, Repo: gitHubName, SHA: headSHA, JobID: uint64(job.id), Attempt: attempt}); err != nil {
 			h.t.Fatalf("note %s in attempt %d: %v", job.name, attempt, err)
 		}
 	}
@@ -205,7 +207,7 @@ func (h *harness) rerunJobDelivered(attempt int, job rerunJob) {
 	if job.ended != "" {
 		observation.Status, observation.Conclusion, observation.CompletedAt, observation.ObservedAt = "completed", job.conclusion, job.ended, job.ended
 	}
-	if err := h.listener.Record(h.ctx, observation); err != nil {
+	if _, err := h.listener.Record(h.ctx, observation); err != nil {
 		h.t.Fatalf("record %s of attempt %d: %v", job.name, attempt, err)
 	}
 }

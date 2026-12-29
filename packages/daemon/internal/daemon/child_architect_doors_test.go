@@ -36,6 +36,13 @@ const (
 	doorBlocker    = "LEGION-9"
 )
 
+// doorRootArchitect is the actor Dispatch names on a status move the root's architect makes on a
+// child it manages: the architect's own session ("ses-root-architect", the claim the rig seeds),
+// proven by its broker token once the daemon's status-write routes are retired, where those
+// routes made the move a daemon write. The daemon's decode carries no proof of its own: it reads
+// the session's ID as the event's ActorSession.
+var doorRootArchitect = dispatch.Actor{Kind: "session", ID: "ses-root-architect"}
+
 type childArchitectRig struct {
 	t         *testing.T
 	ctx       context.Context
@@ -135,12 +142,25 @@ func (r *childArchitectRig) complete(id string, fact intake.HandoffComplete) {
 	applyCompletion(r.t, r.pool, id, fact, r.handlers...)
 }
 
-func (r *childArchitectRig) written(id string, issue dispatch.Issue) {
+// personMoves applies the event Dispatch sends when by moves issue to issue.Status: an
+// issue.updated whose payload names the status as changed, with by as its actor, read as the
+// daemon's decode reads an event's actor (a session's ID as ActorSession, a user's as PersonActor).
+func (r *childArchitectRig) personMoves(id string, issue dispatch.Issue, by dispatch.Actor) {
 	r.t.Helper()
 	r.dispatch.issue = issue
-	event := intake.OwnStatusWrite(issue, "", "")
-	fact := intake.ObservedIssue(issue)
-	fact.Delivered = &event
+	fact := intake.DispatchIssue{
+		Key: issue.Key, Status: issue.Status, Title: issue.Title, Parent: intake.ParentKey(issue.Parent),
+		Seq: issue.LastSeq, ResolvedRepo: issue.ResolvedRepo, Rank: issue.Rank,
+		Type: "issue.updated", StatusChanged: true,
+	}
+	switch by.Kind {
+	case "session":
+		fact.ActorSession = by.ID
+	case "user":
+		fact.PersonActor = by.ID
+	default:
+		r.t.Fatalf("a status move of %s by %+v, want a session or a user as its actor", issue.Key, by)
+	}
 	r.apply(id, fact)
 }
 
@@ -257,7 +277,7 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 	t.Parallel()
 	t.Run("release_children", func(t *testing.T) {
 		rig := newChildArchitectRig(t)
-		rig.written("release", childAt("todo", 2))
+		rig.personMoves("release", childAt("todo", 2), doorRootArchitect)
 		rig.wantChildsArchitectToldItsIssues([]string{doorChild})
 	})
 
@@ -265,7 +285,7 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 		rig := newChildArchitectRig(t)
 		rig.put(rig.member(doorChild, doorRoot, phase.Done, "done", "V"), rig.member(doorGrandchild, doorChild, phase.Done, "done", "W"))
 		confirmOutboxNeverMerged(t, rig.pool, doorChild)
-		rig.written("rerun", childAt("todo", 2))
+		rig.personMoves("rerun", childAt("todo", 2), doorRootArchitect)
 		rig.wantChildsArchitectToldItsIssues([]string{doorChild, doorGrandchild})
 	})
 
@@ -326,8 +346,8 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 				t.Fatalf("the architect of %s is %s, want %s", parent, got.State, tc.state)
 			}
 
-			rig.written("release", dispatch.Issue{Key: doorChild, Status: "todo", Title: doorChild, Parent: new(parent), Rank: "V",
-				ResolvedRepo: "acme/widgets", LastSeq: 2})
+			rig.personMoves("release", dispatch.Issue{Key: doorChild, Status: "todo", Title: doorChild, Parent: new(parent), Rank: "V",
+				ResolvedRepo: "acme/widgets", LastSeq: 2}, dispatch.Actor{Kind: "session", ID: "ses-parent-architect"})
 			rig.drain()
 			if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where kind = 'notice' and issue in ($1, $2)`, doorChild, parent); err != nil {
 				t.Fatalf("bring the notices of %s and %s due: %v", doorChild, parent, err)

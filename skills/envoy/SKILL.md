@@ -1,6 +1,8 @@
 ---
 name: envoy
 description: Use when you send or reply to agent messages, look up a session ID or liveness, get a subagent's reply address, subscribe to a topic (such as pull request, CI, Dispatch or Slack), troubleshoot a silent subscription, publish to a role or team, or wait for CI or a merge.
+metadata:
+  plugins: pi-envoy
 ---
 
 # Envoy

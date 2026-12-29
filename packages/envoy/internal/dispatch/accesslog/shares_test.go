@@ -201,6 +201,17 @@ func TestCallerShares(t *testing.T) {
 		requireShareLines(t, rig.logged)
 	})
 
+	t.Run("a caller just above a tenth is logged beside callers at exactly a tenth", func(t *testing.T) {
+		rig := newLedgerRig(t)
+		spend(t, rig.logged, rig.shares, KindUser, "a@d.example", 101*time.Millisecond)
+		spend(t, rig.logged, rig.shares, KindUser, "b@d.example", 99*time.Millisecond)
+		for i := range 8 {
+			spend(t, rig.logged, rig.shares, KindUser, fmt.Sprintf("p%d@d.example", i), 100*time.Millisecond)
+		}
+		rig.reach(t, minutesAfter(1))
+		requireShareLines(t, rig.logged, accesslogtest.ShareLine(testMinute, "person", "a@d.example", 101, "0.101", 1000))
+	})
+
 	t.Run("3: a minute with no charge logs nothing", func(t *testing.T) {
 		rig := newLedgerRig(t)
 		rig.reach(t, minutesAfter(1))

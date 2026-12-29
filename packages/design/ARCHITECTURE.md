@@ -40,8 +40,19 @@ This package has no `AGENTS.md`.
   Dispatch tests the `.ts` and `.tsx` files of its web sources, excluding test files and its `theme/` directory, where it keeps its own roles.
   This package applies the same check to the consumer page's sources and leaves its library `src/` outside the check.
 
+- A popup that closes gives the focus back to its trigger through `usePopupFinalFocus` in `src/ui/layers.ts`, unless the focus has already moved to the page or to a popup that was open before this one, such as a text box that a press beside the popup focused.
+  A popup opened after this one counts as part of it, and so does a list inside it, such as an inline combobox's, also when the popup stays mounted while closed.
+  A focus that is on the control that had it when the popup opened, such as a combobox's input or a text box under a `keepSelection` menu, goes where the caller's `restoreFocusTo` names, and stays where it is when the caller names no target.
+  A `Menu` is not modal by default, so a press beside it reaches the page, while a `Select` or a `Dialog` is modal and takes that press.
+
 - A popup takes its stacking layer from `src/ui/layers.ts`.
   A popup opened inside a modal goes above the modal, and any other popup goes below it.
+
+- `PaletteScope` names the palette of the controls it wraps, for a page with colours of its own, and a user's stylesheet gives that name its colours.
+  It goes around the page's own controls, not around the page, since a part that the page shares with other pages keeps the theme's colours.
+  A control puts the name on its own element, not on a wrapper, since a popup can open outside the page's element.
+  A shared part drawn inside a scope goes in `<PaletteScope name={null}>`, which ends the scope: the controls in it and its text have the theme's colours.
+  Buttons, fields, menus and popovers carry the name; another control draws in the theme's colours until it carries it too.
 
 - A check of built CSS fails when it cannot read what it checks.
   The design rules refuse a stylesheet that gives the classes no utility.

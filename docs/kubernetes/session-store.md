@@ -99,3 +99,4 @@ Read a role's log from its pod's container while its pod is there; the pod that 
 The Legion plugin (`@sjawhar/pi-legion`) recognises a `task` subagent inside a Legion worker without looking for the parent's transcript on disk:
 its claim session records which session it bootstrapped on the interface the two plugins share, and a later session start in the same process with a different transcript path is a subagent (the check in `packages/pi-shared/src/subagent-session.ts`, which both plugins run).
 Nothing in either plugin reads the two variables, and neither needs any other change for SQL storage.
+The Envoy plugin reads a subagent's transcript for Dispatch's live view through the session's own storage (`sessionManager.getStorage()`), never by opening the path itself, so a transcript in a SQL store reads the same as one in a file.

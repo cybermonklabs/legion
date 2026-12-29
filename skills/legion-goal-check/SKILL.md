@@ -1,6 +1,8 @@
 ---
 name: legion-goal-check
 description: "Use when a goal-check notice arrives for the root issue you own."
+metadata:
+  plugins: pi-legion
 ---
 
 # Goal check

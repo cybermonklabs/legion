@@ -147,7 +147,7 @@ func TestDottedFieldResolutionKeepsThePrepareBoundary(t *testing.T) {
 	defer conn.Release()
 	pid := conn.Conn().PgConn().PID()
 	wire.reset()
-	err = ExecSessionLockWait(ctx, conn, sessionSQL)
+	err = ExecSessionLockWait(ctx, conn.Conn(), sessionSQL)
 	if sent := wire.snapshot(); err == nil || errors.As(err, &pgErr) || len(sent) != 0 || conn.Conn().IsClosed() {
 		t.Fatalf("the unknown field must refuse before send and preserve its session: error=%v, closed=%t, wire=%x", err, conn.Conn().IsClosed(), sent)
 	}

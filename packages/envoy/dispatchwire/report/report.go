@@ -7,33 +7,73 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 const (
-	Accepted = "accepted"
-	Applied  = "applied"
-	Returned = "returned"
-	Event    = "workflow.report.accepted"
+	Accepted         = "accepted"
+	Applied          = "applied"
+	Returned         = "returned"
+	Historical       = "historical"
+	Event            = "workflow.report.accepted"
+	TaskChangedEvent = "workflow.task.changed"
 )
 
+const TaskDependencyChangedEvent = "workflow.task.dependency_changed"
+
+const TaskGitHubReadinessChangedEvent = "workflow.task.github_readiness.changed"
+
+const (
+	GitHubReadinessYes     = "YES"
+	GitHubReadinessNo      = "NO"
+	GitHubReadinessStale   = "STALE"
+	GitHubReadinessUnknown = "UNKNOWN"
+)
+
+type GitHubReadiness struct {
+	Head  string `json:"head"`
+	State string `json:"state" enum:"YES,NO,STALE,UNKNOWN"`
+}
+
+type TaskGitHubReadinessWake struct {
+	Repository string `json:"repository"`
+	Number     int    `json:"number"`
+	Head       string `json:"head"`
+}
+
+const CheckoutMismatch = "checkout_mismatch"
+
 type Facts struct {
-	Summary      string   `json:"summary" required:"true"`
-	Verdict      string   `json:"verdict,omitempty"`
-	Commit       string   `json:"commit,omitempty"`
-	Body         string   `json:"body"`
-	Rating       *int     `json:"rating,omitempty" nullable:"true" minimum:"1" maximum:"5"`
-	RatingReason *string  `json:"rating_reason,omitempty" nullable:"true" minLength:"1" maxLength:"2000"`
-	ReturnTo     *int     `json:"return_to,omitempty"`
-	FailedTasks  []string `json:"failed_tasks,omitempty"`
+	Summary      string             `json:"summary" required:"true"`
+	Verdict      string             `json:"verdict,omitempty"`
+	Commit       string             `json:"commit,omitempty"`
+	Body         string             `json:"body"`
+	ReturnTo     *int               `json:"return_to,omitempty"`
+	FailedTasks  []string           `json:"failed_tasks,omitempty"`
+	PullRequest  *ResultPullRequest `json:"pull_request,omitempty"`
+	Rating       *int               `json:"rating,omitempty" nullable:"true" minimum:"1" maximum:"5"`
+	RatingReason *string            `json:"rating_reason,omitempty" nullable:"true" minLength:"1" maxLength:"2000"`
+}
+
+type ResultPullRequest struct {
+	Repository   string `json:"repository" required:"true"`
+	Number       int    `json:"number" required:"true" minimum:"1"`
+	RepositoryID int64  `json:"repository_id,omitempty" minimum:"1"`
+	PullID       int64  `json:"pull_id,omitempty" minimum:"1"`
+	MergeCommit  string `json:"merge_commit,omitempty"`
+}
+
+func (p ResultPullRequest) MatchesIdentity(repositoryID, pullID int64) bool {
+	return (p.RepositoryID == 0 || p.RepositoryID == repositoryID) && (p.PullID == 0 || p.PullID == pullID)
 }
 
 func (f Facts) SameAs(other Facts) bool {
 	return f.Summary == other.Summary && f.Verdict == other.Verdict && f.Commit == other.Commit &&
 		f.Body == other.Body && slices.Equal(f.FailedTasks, other.FailedTasks) &&
 		sameOptional(f.ReturnTo, other.ReturnTo) && sameOptional(f.Rating, other.Rating) &&
-		sameOptional(f.RatingReason, other.RatingReason)
+		sameOptional(f.RatingReason, other.RatingReason) && sameOptional(f.PullRequest, other.PullRequest)
 }
 
 func sameOptional[T comparable](left, right *T) bool {
@@ -41,16 +81,110 @@ func sameOptional[T comparable](left, right *T) bool {
 }
 
 type Binding struct {
-	Session   string `json:"session" required:"true"`
-	Start     int64  `json:"start" required:"true" minimum:"1"`
-	BindingID string `json:"binding_id" required:"true"`
+	Session           string `json:"session,omitempty"`
+	Start             int64  `json:"start,omitempty" minimum:"1"`
+	BindingID         string `json:"binding_id" required:"true"`
+	TeamRun           string `json:"team_run,omitempty"`
+	AgentKey          string `json:"agent_key,omitempty"`
+	Repository        string `json:"repository,omitempty"`
+	Revision          string `json:"revision,omitempty"`
+	PullRequest       int    `json:"pull_request,omitempty"`
+	ReadinessRevision int64  `json:"readiness_revision,omitempty" minimum:"1"`
+	RoleType          string `json:"role_type,omitempty"`
+}
+
+type Placement struct {
+	Workspace    string `json:"workspace" enum:"issue,worktree,pod"`
+	PlaceKey     string `json:"place_key"`
+	Repository   string `json:"repository,omitempty"`
+	Revision     string `json:"revision,omitempty"`
+	PullRequest  int    `json:"pull_request,omitempty"`
+	RepositoryID int64  `json:"repository_id,omitempty" minimum:"1"`
+	PullID       int64  `json:"pull_id,omitempty" minimum:"1"`
+}
+
+const DurableWriteRoute = "reports"
+
+type Confirmation struct {
+	Placement        *Placement        `json:"placement,omitempty"`
+	ReviewBase       string            `json:"review_base,omitempty"`
+	ReviewComparison *ReviewComparison `json:"review_comparison,omitempty"`
+	PrecedingReview  *Receipt          `json:"preceding_review,omitempty"`
+	ReportWriteRoute string            `json:"report_write_route,omitempty" enum:"reports"`
+}
+
+const (
+	ReviewComparisonProved      = "proved"
+	ReviewComparisonAmbiguous   = "ambiguous"
+	ReviewComparisonUnavailable = "unavailable"
+)
+
+// ReviewComparison binds an authoritative Git comparison to the confirmed pull and previous report.
+// Absence of the whole record means the launch predates comparison evidence.
+type ReviewComparison struct {
+	Repository       string `json:"repository"`
+	RepositoryID     int64  `json:"repository_id,omitempty"`
+	PullRequest      int    `json:"pull_request"`
+	Base             string `json:"base,omitempty"`
+	Head             string `json:"head"`
+	PreviousReceipt  string `json:"previous_receipt,omitempty"`
+	Previous         string `json:"previous,omitempty"`
+	State            string `json:"state" enum:"proved,ambiguous,unavailable"`
+	MergeBase        string `json:"merge_base,omitempty"`
+	PreviousAncestor *bool  `json:"previous_is_ancestor,omitempty"`
+}
+
+// Matches names the exact checkout subject this evidence was issued for.
+func (c ReviewComparison) Matches(p Placement, base string) bool {
+	return p.PullRequest > 0 && c.PullRequest == p.PullRequest && c.Head == p.Revision && c.Base == base &&
+		p.Repository != "" && strings.EqualFold(c.Repository, p.Repository)
+}
+
+// ProvesFull reports whether the record proves one exact comparison from a unique merge base.
+func (c ReviewComparison) ProvesFull() bool {
+	return c.State == ReviewComparisonProved && c.RepositoryID > 0 &&
+		commitid.Valid(c.Base) && !commitid.Zero(c.Base) && commitid.Valid(c.Head) && !commitid.Zero(c.Head) &&
+		commitid.Valid(c.MergeBase) && !commitid.Zero(c.MergeBase) &&
+		len(c.Base) == len(c.Head) && len(c.MergeBase) == len(c.Head)
+}
+
+// SameReviewComparison compares confirmation evidence across independent wire decodes.
+func SameReviewComparison(left, right *ReviewComparison) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+	a, b := *left, *right
+	a.PreviousAncestor, b.PreviousAncestor = nil, nil
+	return a == b && sameOptional(left.PreviousAncestor, right.PreviousAncestor)
 }
 
 type LaunchExecution struct {
-	BindingID      string     `json:"binding_id" required:"true"`
-	TeamRun        string     `json:"team_run" required:"true"`
-	ExecutionModel *string    `json:"execution_model,omitempty"`
-	EndedAt        *time.Time `json:"ended_at,omitempty"`
+	BindingID      string        `json:"binding_id" required:"true"`
+	TeamRun        string        `json:"team_run" required:"true"`
+	ExecutionModel *string       `json:"execution_model,omitempty"`
+	EndedAt        *time.Time    `json:"ended_at,omitempty"`
+	ScopeEnd       *TaskScopeEnd `json:"scope_end,omitempty"`
+}
+
+const (
+	TaskScopeStopped    = "stopped"
+	TaskScopeNotStarted = "not_started"
+)
+
+type TaskScopeEnd struct {
+	Kind       string    `json:"kind" enum:"stopped,not_started"`
+	Session    string    `json:"session,omitempty"`
+	Generation uint64    `json:"generation,omitempty" minimum:"1"`
+	At         time.Time `json:"at"`
+}
+
+func (e TaskScopeEnd) Valid() bool {
+	return !e.At.IsZero() && (e.Kind == TaskScopeStopped && e.Generation > 0 ||
+		e.Kind == TaskScopeNotStarted && e.Generation == 0 && e.Session == "")
+}
+
+type LaunchExecutionReceipt struct {
+	ScopeEnd *TaskScopeEnd `json:"scope_end,omitempty"`
 }
 
 type Submission struct {
@@ -69,7 +203,7 @@ type Receipt struct {
 	Session        string `json:"session"`
 	HandoffID      string `json:"handoff_id,omitempty"`
 	HandoffVersion int    `json:"handoff_version,omitempty"`
-	Status         string `json:"status" enum:"accepted,returned,applied"`
+	Status         string `json:"status" enum:"accepted,returned,applied,historical"`
 	Reason         string `json:"reason,omitempty"`
 	Facts
 }
@@ -80,6 +214,7 @@ func (r Receipt) ForLaunch(issue, run string, launch uint64, session string) boo
 
 type Retirement struct {
 	Receipt *Receipt `json:"receipt,omitempty"`
+	Result  string   `json:"result,omitempty" enum:"checkout_mismatch"`
 	Retired bool     `json:"retired,omitempty"`
 }
 
@@ -88,12 +223,31 @@ type Wake struct {
 	Receipt string `json:"receipt"`
 }
 
+type TaskChanged struct {
+	Task string `json:"task"`
+}
+
+// TaskDependencyWake identifies a source receipt and the issue that must read its current facts.
+type TaskDependencyWake struct {
+	ID       int64  `json:"id"`
+	IssueKey string `json:"issue_key"`
+	Project  string `json:"project"`
+	Type     string `json:"type"`
+}
+
 type Refusal struct {
 	Code    string
 	Message string
 }
 
 func HandoffPhase(role string) string {
+	if role == "joiner" {
+		role = "implementer"
+	}
+	return legacyHandoffPhase(role)
+}
+
+func legacyHandoffPhase(role string) string {
 	switch role {
 	case "planner":
 		return "plan"
@@ -115,7 +269,7 @@ func Validate(role string, planRole bool, facts Facts) *Refusal {
 	if refusal := ValidateReturnTo(facts.ReturnTo, facts.Verdict == "fail", "this report"); refusal != nil {
 		return refusal
 	}
-	word := HandoffPhase(role)
+	word := legacyHandoffPhase(role)
 	if facts.Body == "" && word != "" {
 		return &Refusal{"HANDOFF_REPORT_REQUIRED", fmt.Sprintf("the %s's completion requires its %s report as one JSON object", role, word)}
 	}
@@ -187,4 +341,13 @@ func ValidateBody(body string) *Refusal {
 		return &Refusal{"HANDOFF_REPORT_INVALID", "the report is not one JSON object: send the handoff as one JSON object written as text and complete again; nothing was recorded"}
 	}
 	return nil
+}
+
+func IsReviewTaskRole(role, roleType string) bool {
+	switch {
+	case role == "acceptance", role == "tester", roleType == "testing":
+		return false
+	default:
+		return role == "reviewer" || roleType == "review" || roleType == "reviewing"
+	}
 }

@@ -249,8 +249,7 @@ func TestSettlementIndexesRetractsAndRestoresTypedAskBlocks(t *testing.T) {
 // An ask's question and options are caller text, which the ask's edit writes into the block as
 // plain text and reads back through the document's own markdown pipeline. Text holding a web
 // address - after a space, after a letter and `;`, with a lowercase scheme - is written, settles,
-// and its row reads back as written, whether or not a reader takes the address for a link
-// (INFRA-531).
+// and its row reads back as written, whether or not a reader takes the address for a link.
 func TestAnAskWhoseTextHoldsWebAddressesSettlesAsWritten(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -292,12 +291,9 @@ func TestAnAskWhoseTextHoldsWebAddressesSettlesAsWritten(t *testing.T) {
 }
 
 // A spec's decisions are ask blocks, and the write that adds one already carries its words into
-// a version: indexing it afterwards is bookkeeping over the same document. Settlement recording
-// that bookkeeping as a version of its own wrote a byte-identical version credited to nobody,
-// which staled the approval pinned to the version the agent wrote and closed Legion's design gate
-// with nothing in the event log to explain it (LEGION-273). The approval carry now carries that
-// approval to such a version instead, which is a version and an artifact.approved event nothing in
-// the log explains, so settlement still writes none.
+// a version: indexing it afterwards is bookkeeping over the same document. A version of that
+// bookkeeping would be byte-identical, credited to nobody, and explained by nothing in the event
+// log, so settlement writes none.
 func TestSettlementIndexingAnAskBlockTheEditVersionedWritesNoVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -363,10 +359,9 @@ func agentEditVersion(t *testing.T, service *Service, artifactID string, actor m
 	return written.Version
 }
 
-// The same defect from the other producer: settlement stamps a legacy document's missing block
-// ids and records that as a content change, because the stored Proof state really did move. The
-// rendered markdown did not - a paragraph's block id is not in it - so a version for the repair
-// repeats the version before it on a document nobody edited (LEGION-229 requirement 2).
+// Settlement stamps a legacy document's missing block ids into the stored Proof state. The rendered
+// markdown does not move - a paragraph's block id is not in it - so a version for the repair would
+// repeat the version before it on a document nobody edited.
 func TestSettlementStampingBlockIDsWritesNoVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1479,8 +1474,6 @@ func TestSetAskBlockTextRefusalOfEveryBrokenBodyLeadsToAValidDecisionPart4(t *te
 	checkBrokenAskBodies(t, 3)
 }
 
-// Bazel assigns each part to a shard. Deal bodies by their original index to keep one check
-// per shape and preserve the nested choice that the index selects.
 const askBodyParts = 4
 
 func checkBrokenAskBodies(t *testing.T, part int) {
@@ -1863,12 +1856,11 @@ func checkBrokenAskBodiesHoldingADecision(t *testing.T, part int) {
 	}
 }
 
-// The four shapes the review of sjawhar/legion#2433 found, word for word: a decision and the one
-// an option holds both breaking the rule, where one edit must repair both; a decision holding one
-// that reads as no decision for another reason (an empty question) before the one that breaks the
-// rule, which the refusal must not name in its place; and the two where the decision holding the
-// edited one would have to change - it has no question of its own, or it is decided and broken
-// too - where the refusal names no delete and no decision to edit.
+// Four shapes: a decision and the one an option holds both breaking the rule, where one edit must
+// repair both; a decision holding one that reads as no decision for another reason (an empty
+// question) before the one that breaks the rule, which the refusal must not name in its place; and
+// the two where the decision holding the edited one would have to change - it has no question of its
+// own, or it is decided and broken too - where the refusal names no delete and no decision to edit.
 func TestSetAskBlockTextRefusalOfNestedDecisionsNamesOnlyWhatBreaksTheRule(t *testing.T) {
 	t.Parallel()
 	t.Run("the decision and the one it holds both broken", func(t *testing.T) {
@@ -4898,7 +4890,7 @@ func TestSettleAttributesServiceWrittenAskBlockToTheAPIActorWhilePeerConnected(t
 
 // A service edit's ask block belongs to that service actor even when a browser edits elsewhere
 // before settlement. The service knows which write introduced the block; the browser's later
-// content is not its author (LEGION-503).
+// content is not its author.
 func TestSettleAttributesAServiceWrittenAskBlockToItsWriterAfterBrowserEdits(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -4940,7 +4932,7 @@ func TestSettleAttributesAServiceWrittenAskBlockToItsWriterAfterBrowserEdits(t *
 }
 
 // An upload's ask block belongs to its uploader even when a browser edits elsewhere before
-// settlement. The upload is a service write that introduced the block (LEGION-503).
+// settlement. The upload is a service write that introduced the block.
 func TestSettleAttributesAnUploadedAskBlockToItsUploaderAfterBrowserEdits(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -5001,7 +4993,7 @@ func TestSettlementsAskOpenedOfANewQuestionBlockNamesItsDocument(t *testing.T) {
 // A settlement attributes the block ask it indexes to the room's latest editor, whose change its
 // version credits, not to an author still pending from an earlier change: an author whose edits
 // came to nothing - typed and undone - stays pending past the settlement that found nothing to
-// version (LEGION-503), and sorts ahead of the ask's writer here.
+// version, and sorts ahead of the ask's writer here.
 func TestSettleAttributesAnAskBlockToItsLatestEditorOverAnEarlierPendingAuthor(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -5088,8 +5080,8 @@ func awaitRoomAppends(t *testing.T, service *Service, room, what string, wait fu
 			switch {
 			case now.Sub(movedAt) >= appendStall:
 				why = fmt.Sprintf("no append landed in the service for %s", appendStall)
-			case bounded && deadline.Sub(now) < 30*time.Second:
-				why = "the run's deadline is 30 s away"
+			case bounded && deadline.Sub(now) < testwait.Margin():
+				why = fmt.Sprintf("the run's deadline is testwait's margin, %s, away", testwait.Margin())
 			default:
 				continue
 			}
@@ -5587,11 +5579,19 @@ type failingOnceVersionedStore struct {
 	loads atomic.Int32
 }
 
-func (s *failingOnceVersionedStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+func (s *failingOnceVersionedStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
 	if s.loads.Add(1) == 1 {
-		return persistence.LoadResult{}, errors.New("transient load failure")
+		return StoredLoad{}, errors.New("transient load failure")
 	}
-	return s.VersionedStore.Load(ctx, room)
+	return s.VersionedStore.LoadRoom(ctx, room)
+}
+
+func (s *failingOnceVersionedStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	loaded, err := s.LoadRoom(ctx, room)
+	if err != nil {
+		return persistence.LoadResult{}, err
+	}
+	return loaded.loadResult(), nil
 }
 
 func (s *failingOnceVersionedStore) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
@@ -5609,17 +5609,27 @@ type failingVersionedStore struct {
 	respectContext bool
 }
 
-func (s failingVersionedStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+// LoadRoom is where the injection sits: a room's load reads through it (LoadDoc, loadTree), and
+// so does Load, which the reads that build no room make.
+func (s failingVersionedStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
 	if s.respectContext && ctx.Err() != nil {
-		return persistence.LoadResult{}, ctx.Err()
+		return StoredLoad{}, ctx.Err()
 	}
 	if s.loadErr != nil {
-		return persistence.LoadResult{}, s.loadErr
+		return StoredLoad{}, s.loadErr
 	}
 	if s.loadUpdate != nil {
-		return persistence.LoadResult{Update: s.loadUpdate, Version: 1}, nil
+		return StoredLoad{Update: s.loadUpdate, Version: 1}, nil
 	}
-	return s.VersionedStore.Load(ctx, room)
+	return s.VersionedStore.LoadRoom(ctx, room)
+}
+
+func (s failingVersionedStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	loaded, err := s.LoadRoom(ctx, room)
+	if err != nil {
+		return persistence.LoadResult{}, err
+	}
+	return loaded.loadResult(), nil
 }
 
 func (s failingVersionedStore) DocumentStamp(ctx context.Context, room string) (DocumentStamp, error) {
@@ -6232,11 +6242,10 @@ func TestTreeOfRefusesAnUnloadedDocument(t *testing.T) {
 }
 
 // The settlement an eviction cut short is owed, and the next write's load of the room arms it
-// (onLoadDocument), the settle delay out: it can run before that write commits, which load made
-// happen at random (INFRA-3149). Here the write's commit is held until the owed settlement has
-// versioned the document. No edit is lost, and the versions come in that order: the owed
-// settlement's version holds the evicted room's edit, "after", and the next version, the write's
-// own settlement's, holds the write, "later".
+// (onLoadDocument), the settle delay out: it can run before that write commits. Here the write's
+// commit is held until the owed settlement has versioned the document. No edit is lost, and the
+// versions come in that order: the owed settlement's version holds the evicted room's edit, "after",
+// and the next version, the write's own settlement's, holds the write, "later".
 func TestAnEvictionsOwedSettlementBeforeTheNextWritesCommitLosesNoEdit(t *testing.T) {
 	t.Parallel()
 	service, artifactID := evictMidSettle(t)

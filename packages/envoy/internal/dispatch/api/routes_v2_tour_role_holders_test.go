@@ -211,14 +211,3 @@ func reversedTour[T any](holders []T) []T {
 	slices.Reverse(turned)
 	return turned
 }
-
-func roleHolderPublication[T any](issue tourIssue, holders []T) tourRequest {
-	return tourRequest{
-		Path: map[string]string{"key": issue.Key},
-		Body: map[string]any{
-			"holders": holders,
-			"actor":   map[string]any{"kind": "session", "id": legionDaemonSessionOf(issue.Key)},
-		},
-		As: tourBearer("agent-token"),
-	}
-}

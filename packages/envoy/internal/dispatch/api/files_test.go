@@ -391,19 +391,24 @@ func (p uploadLockProbe) uploadHoldsTheLock() string {
 	return fmt.Sprintf("the upload holds the issue's owner lock while its bytes are in the store: %s", p.holder)
 }
 
+func issueOwnerIsFree(ctx context.Context, database *store.Store, issue string) (free bool, err error) {
+	err = pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		taken, err := store.TryLockOwners(ctx, tx, store.IssueOwner(issue))
+		free = len(taken) == 1
+		return err
+	})
+	return free, err
+}
+
 func probeIssueOwnerLock(t *testing.T, database *store.Store, issue string) uploadLockProbe {
 	t.Helper()
 	var probe uploadLockProbe
 	return testwait.Until(t, "issue "+issue+"'s owner lock to be taken while its upload's bytes are in flight, or its holder named as an upload's own transaction", func() (uploadLockProbe, bool) {
-		var taken []store.Owner
-		if err := pgx.BeginFunc(context.Background(), database.Pool, func(tx pgx.Tx) error {
-			var err error
-			taken, err = store.TryLockOwners(context.Background(), tx, store.IssueOwner(issue))
-			return err
-		}); err != nil {
+		free, err := issueOwnerIsFree(context.Background(), database, issue)
+		if err != nil {
 			t.Fatalf("try the issue's owner lock while its upload's bytes are in flight: %v", err)
 		}
-		if len(taken) == 1 {
+		if free {
 			probe.took = true
 			return probe, true
 		}

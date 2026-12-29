@@ -54,8 +54,8 @@ const lastRequestIsStale = `(last_request_at is null or last_request_at < now() 
 // at most. So one statement creates the row where there is none and answers whether a row that
 // stood owes a request, and only that opens a transaction and waits for the row's lock
 // (writeStaleRequest), whose write asks again, since two requests can both read an old row. The
-// create can wait only for another transaction that creates the same person. It does work of its
-// own, so it keeps the role's default bound.
+// create can wait only for another transaction that creates the same person or for a lock on the
+// table, as a migration takes. It does work of its own, so it keeps the role's default bound.
 func (s *PgPeopleStore) Record(ctx context.Context, email string) error {
 	var stale bool
 	err := s.pool.QueryRow(ctx, `

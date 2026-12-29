@@ -25,6 +25,7 @@ export const AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS = 60_000;
 export const AGENT_STREAM_LIMITS = {
   partChars: 16_000,
   toolChars: 8_000,
+  toolTitleChars: 200,
   modelChars: 200,
   historyMessages: 200,
   historyBytes: 512 * 1024,
@@ -78,6 +79,7 @@ export type AgentStreamPart =
       readonly toolCallId: string;
       readonly toolName: string;
       readonly argsText: string;
+      readonly title?: string;
     };
 
 export const AGENT_STREAM_EVENT_ID_PREFIX = "e:";
@@ -309,6 +311,7 @@ export interface AgentStreamSubagent {
   readonly startedAt?: number;
   readonly endedAt?: number;
   readonly toolCount?: number;
+  readonly transcriptCursor?: string;
 }
 
 export interface AgentStreamSubagentsFrame {
@@ -390,17 +393,19 @@ export interface AgentStreamHistoryRequest {
 
 const historyCursorEncoder = new TextEncoder();
 
+export function isAgentStreamHistoryCursor(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= AGENT_STREAM_HISTORY_CURSOR_BYTES &&
+    historyCursorEncoder.encode(value).length <= AGENT_STREAM_HISTORY_CURSOR_BYTES
+  );
+}
+
 export function parseAgentStreamHistoryRequest(value: unknown): AgentStreamHistoryRequest | null {
   if (!isWireObject(value)) return null;
   const { v, type, before } = value;
-  if (
-    v !== AGENT_STREAM_PROTOCOL ||
-    type !== "history" ||
-    typeof before !== "string" ||
-    before.length === 0 ||
-    before.length > AGENT_STREAM_HISTORY_CURSOR_BYTES ||
-    historyCursorEncoder.encode(before).length > AGENT_STREAM_HISTORY_CURSOR_BYTES
-  ) {
+  if (v !== AGENT_STREAM_PROTOCOL || type !== "history" || !isAgentStreamHistoryCursor(before)) {
     return null;
   }
   return { v, type, before };
@@ -577,7 +582,8 @@ export function isAgentStreamPlanFrame(value: unknown): value is AgentStreamPlan
 
 function isSubagent(value: unknown): value is AgentStreamSubagent {
   if (!isWireObject(value)) return false;
-  const { id, title, state, agent, activity, startedAt, endedAt, toolCount } = value;
+  const { id, title, state, agent, activity, startedAt, endedAt, toolCount, transcriptCursor } =
+    value;
   return (
     isWorkText(id) &&
     isWorkText(title) &&
@@ -586,7 +592,8 @@ function isSubagent(value: unknown): value is AgentStreamSubagent {
     (activity === undefined || isWorkText(activity)) &&
     (startedAt === undefined || Number.isFinite(startedAt)) &&
     (endedAt === undefined || Number.isFinite(endedAt)) &&
-    (toolCount === undefined || isWorkCount(toolCount))
+    (toolCount === undefined || isWorkCount(toolCount)) &&
+    (transcriptCursor === undefined || isAgentStreamHistoryCursor(transcriptCursor))
   );
 }
 

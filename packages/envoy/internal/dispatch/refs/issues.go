@@ -281,17 +281,17 @@ func IssueComponentChainOn(chain string) string {
 }
 
 const IssueRepoJoin = `left join repo on repo.key = i.key
-	` + IssueRepoDefaultJoin
+	` + issueRepoDefaultJoin
 
-const IssueRepoDefaultJoin = `left join projects repo_default on repo_default.key = i.project_key`
+const issueRepoDefaultJoin = `left join projects repo_default on repo_default.key = i.project_key`
 
 var IssueRepoResolved = issueRepoResolvedOver(`repo.owned`)
 
 var IssueRepoTooDeep = issueRepoTooDeepOver(`repo.too_deep`)
 
-var IssueRepoColumns = IssueRepoColumnsOver(`repo.owned`, `repo.too_deep`)
+var IssueRepoColumns = issueRepoColumnsOver(`repo.owned`, `repo.too_deep`)
 
-func IssueRepoColumnsOver(owned, tooDeep string) string {
+func issueRepoColumnsOver(owned, tooDeep string) string {
 	return `i.repo, ` + issueRepoResolvedOver(owned) + `, ` + issueRepoTooDeepOver(tooDeep)
 }
 

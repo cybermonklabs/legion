@@ -463,6 +463,9 @@ func (s *server) queueApprovalReviews(
 			}
 			review = new(model.ArtifactReview)
 		}
+		if err := taskApprovalReviewChanged(ctx, tx, reviewed.ID, document.Version, state, askID != nil && document.RequestedVersion == document.Version); err != nil {
+			return nil, nil, err
+		}
 		reviewEvent := new(model.Event)
 		if err := ledger.Queue(func(b *store.WriteBatch) error {
 			return ledger.QueueReview(b, s.deps.Events, reviewed, document.Version, state, docs.ReviewKindPerson,
@@ -562,9 +565,14 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	trees := wantsDisplayTrees(r)
 	var now time.Time
 	var issueSpec *string
+	// taskSlots says whether the document's issue holds a task slot. A request moves only the
+	// readiness of task slots (taskApprovalRequestChanged, through workflowstore.TaskReadinessChanged),
+	// so for an issue that never selected a task-form workflow the request reads nothing more.
+	var taskSlots bool
 	batch := &pgx.Batch{}
 	applyApproval := queueApprovals(r.Context(), batch, []*model.Artifact{&artifact}, newestListedVersion)
-	batch.Queue(`select now(), `+refs.IssueSpec(`$1::text`), owner.IssueKey).QueryRow(func(row pgx.Row) error { return row.Scan(&now, &issueSpec) })
+	batch.Queue(`select now(), `+refs.IssueSpec(`$1::text`)+`, exists (select 1 from workflow_task_slots where issue_key = $1::text)`,
+		owner.IssueKey).QueryRow(func(row pgx.Row) error { return row.Scan(&now, &issueSpec, &taskSlots) })
 	if err := tx.SendBatch(r.Context(), batch).Close(); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -609,10 +617,12 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		return
 	}
 	ask := open
+	var previous []model.AskApprovalDocument
 	var appended []*model.Event
 	var opened *model.Event
 	approvalScope := refs.AskScopeOf(model.Ask{IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID}, deref(issueSpec))
 	if open != nil {
+		previous = slices.Clone(open.Approval.Documents)
 		if appended, err = s.renewApprovalAsk(documentCtx, tx, ledger, open, actor, documents, summary, now, approvalScope); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -623,6 +633,12 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 			return
 		}
 		appended = []*model.Event{opened}
+	}
+	if taskSlots {
+		if err := taskApprovalRequestChanged(r.Context(), tx, previous, ask.Approval.Documents); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	ask.WaitingOnPerson = waitingOnPerson
 	approval := approvalAfterRequest(*artifact.Approval, *ask)

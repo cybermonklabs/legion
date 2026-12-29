@@ -157,6 +157,7 @@ var checkKinds = map[string]checkClass{
 	"word_questions.word_questions_state_check": reserving(
 		words("store.WordQuestionStates", goWords(&store.WordQuestionStates), false),
 		"Migration 20261119050003 reserves pending and failed for event classification; RecordDefineUse is the only writer and writes done.", "pending", "failed"),
+	"workflow_run_reports.workflow_run_reports_state_check": words("report.Receipt.Status", enumWords[report.Receipt]("Status"), false),
 	"writing_check_events.writing_check_events_outcome_check": reserving(
 		words("store.WritingCheckOutcomes", goWords(&store.WritingCheckOutcomes), false),
 		"Migrations 20261119050001 and 20261119050002 reserve writing-check and automated-reviewer outcomes; only Rewrite requests have a writer.",
@@ -253,6 +254,7 @@ var checkKinds = map[string]checkClass{
 	"backlink_count_epochs.backlink_count_epochs_id_check":                         singleton,
 	"block_grammar_owed.block_grammar_owed_kind_check":                             onlySQL("migrations seed this queue; Go drains it but does not choose its stored kinds"),
 	"check_result_retractions.check_result_retractions_reason_check":               canonicalText,
+	"check_result_supersessions.check_result_supersessions_check":                  rowInvariant,
 	"check_run_verdicts.check_run_verdicts_conclusion_check":                       onlySQL("CheckPublisher.Publish requires success or failure inline; no standalone Go predicate checks the stored conclusion"),
 	"check_state_serials.check_state_serials_serial_check":                         numericInvariant,
 	"check_state_sets.check_state_sets_head_sha_check":                             onlySQL("the check states settler stores the head of a pull_request_heads or pull_request_former_heads row it read (subjectsOf, upsertCheckStateSet); no Go predicate checks the stored commit"),
@@ -286,6 +288,7 @@ var checkKinds = map[string]checkClass{
 	"delivery_settings.delivery_settings_singleton_check":                          singleton,
 	"deploys.deploys_source_check":                                                 onlySQL("the route and delivery run paths insert different SQL literals"),
 	"doc_conditional_edit_queue.doc_conditional_edit_queue_queued_check":           numericInvariant,
+	"doc_room_state.doc_room_state_check":                                          rowInvariant,
 	"document_edit_notices.document_edit_notices_named_when_due":                   rowInvariant,
 	"embeddings.embeddings_kind_check":                                             onlySQL("no Go list holds all nine kinds; embedqueue's windowCoverageKinds covers four"),
 	"embeddings_rate_limit.embeddings_rate_limit_id_check":                         singleton,
@@ -446,14 +449,18 @@ var checkKinds = map[string]checkClass{
 	"word_questions.word_questions_verdict":                                        rowInvariant,
 	"word_questions.word_questions_verdict_check":                                  onlySQL("RecordDefineUse writes asks_word_meaning as a SQL literal; the other verdicts are reserved for event classification, and no Go constants or predicate govern the verdict set"),
 	"word_records_cursor.word_records_cursor_singleton_check":                      singleton,
+	"workflow_people_waits.workflow_people_waits_acknowledged_event_check":         numericInvariant,
+	"workflow_people_waits.workflow_people_waits_ask_revision_check":               numericInvariant,
+	"workflow_people_waits.workflow_people_waits_declaration_event_check":          numericInvariant,
 	"workflow_run_launches.workflow_run_launches_launch_check":                     numericInvariant,
 	"workflow_run_launches.workflow_run_launches_place_check":                      numericInvariant,
-	"workflow_run_launches.workflow_run_launches_session_check":                    canonicalText,
 	"workflow_run_launches.workflow_run_launches_start_no_check":                   numericInvariant,
 	"workflow_run_launch_seals.workflow_run_launch_seals_launch_check":             numericInvariant,
 	"workflow_run_reports.workflow_run_reports_check":                              rowInvariant,
+	"workflow_run_reports.workflow_run_reports_pull_identity_pair":                 onlySQL("the report insert takes both pull identity columns from the same lateral row"),
 	"workflow_run_reports.workflow_run_reports_rating_pair":                        rowInvariant,
-	"workflow_run_reports.workflow_run_reports_state_check":                        words("report.Receipt.Status's enum", enumWords[report.Receipt]("Status"), false),
+	"workflow_task_waits.workflow_task_waits_session_check":                        canonicalText,
+	"workflow_task_waits.workflow_task_waits_waiting_on_check":                     canonicalText,
 	"write_suggestions.write_suggestions_check":                                    rowInvariant,
 	"write_suggestions.write_suggestions_check1":                                   rowInvariant,
 	"write_suggestions.write_suggestions_check2":                                   rowInvariant,
@@ -462,6 +469,18 @@ var checkKinds = map[string]checkClass{
 	"write_suggestions.write_suggestions_source_kind_check":                        onlySQL("persistSuggestions writes rows only for the issue and ask callers; no Go enum decides the stored kinds"),
 
 	"merge_window_file_bootstrap_budget.merge_window_file_bootstrap_budget_singleton_check": singleton,
+
+	"project_repository_ids.project_repository_ids_repo_check":                                canonicalText,
+	"project_repository_ids.project_repository_ids_repository_id_check":                       numericInvariant,
+	"pull_request_heads.pull_request_heads_held_repository_id_check":                          numericInvariant,
+	"qualified_need_activation.qualified_need_activation_check":                               rowInvariant,
+	"qualified_need_activation.qualified_need_activation_singleton_check":                     singleton,
+	"workflow_run_report_acceptances.workflow_run_report_acceptance_original_reply":           onlySQL("the report writer marshals the accepted receipt before storing its reply; no Go predicate checks presence of a stored reply"),
+	"workflow_run_report_acceptances.workflow_run_report_acceptances_submitter_session_check": canonicalText,
+	"workflow_run_report_refusals.workflow_run_report_refusals_code_check":                    canonicalText,
+	"workflow_run_report_refusals.workflow_run_report_refusals_reason_check":                  canonicalText,
+	"workflow_run_report_refusals.workflow_run_report_refusals_status_check":                  onlySQL("the report writer selects which refusals to keep; no Go predicate checks the stored status against the HTTP client-error range"),
+	"workflow_run_report_refusals.workflow_run_report_refusals_submitter_session_check":       canonicalText,
 }
 
 var (

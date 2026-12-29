@@ -31,7 +31,9 @@
 #    can gate the tripwire away or let its failure pass, and a shell is what runs it. (A build
 #    that fails before it reaches the tripwire publishes nothing anyway: its publish job needs it.)
 #    Only plan_releases of release-plan-reserve.yaml may put an `if:` on its tripwire: the admission
-#    condition that also gates its checkout and every step that runs dependency code.
+#    condition that also gates its full checkout and every step that runs dependency code. Its
+#    admission is the shape rule 4 gives release.yaml's job 'admission': an unconditional sparse
+#    checkout of release-admission.sh alone, then an unconditional step that runs only that script.
 # 3. Every `actions/checkout` (its owner and repository compared lower-cased, as GitHub resolves
 #    them) sets `persist-credentials: false` (the boolean), so no token is left in the checkout for
 #    a later step.
@@ -48,6 +50,11 @@
 #    signer's queue.
 #    Manual test builds run outside every queue. Their publisher reads archives without checking
 #    out their source.
+#    release.yaml's job 'admission' runs release-admission.sh, from a sparse checkout of that one
+#    file at the run's commit in a directory of its own, before the run queues for
+#    release-production: it holds no queue and only actions: read and contents: read, and
+#    plan_and_reserve needs it and runs only on its success and admitted=true. So a run that a
+#    newer main push supersedes before its admission never takes the queue.
 # 5. A job's `if:` that calls `always()` tests `needs.<X>.result` for every X whose
 #    `needs.<X>.outputs` it reads; one that calls no `always()` belongs to a job with no skippable
 #    ancestor — no job upstream of it through `needs`, at any distance, carrying an `if:` of its
@@ -102,6 +109,8 @@
 # dispatch-ci-input-scan.sh unpacks archives as data and runs the same private-name check.
 # release-registry-image.sh reads registry metadata and verifies an attestation. It
 # sources nothing and uses the runner's own tools, without running any image it reads.
+# release-admission.sh reads the run list and commit comparisons with gh and jq; it sources
+# nothing and runs bash builtins and those two.
 # The classification is of a command a step runs, never of a word a comment or another command's
 # argument holds: a script named only that way is no exemption. A step whose `uses:` is a local
 # action and no DEPENDENCY_USES entry is read through that action's action.yml: a composite action's
@@ -194,9 +203,17 @@ DEPLOY_KEY_REF = re.compile(
 DEPLOY_KEY_VALUE = re.compile(r"\$\{\{\s*secrets\.DEPLOY_KEY\s*\}\}", re.IGNORECASE)
 RELEASE_PUSH = ".github/scripts/release-push.sh"
 PRIVATE_NAMES_CHECK = ".github/scripts/check-private-names.sh"
+ADMISSION_SCRIPT = ".github/scripts/release-admission.sh"
+# The directory the admission checks the script out into, apart from the workspace's top, where
+# plan_releases' full checkout goes: actions/checkout would keep a sparse setting made without cone
+# mode for a later checkout of the same directory.
+ADMISSION_DIRECTORY = "release-admission"
+ADMISSION_RUN = f"{ADMISSION_DIRECTORY}/{ADMISSION_SCRIPT}"
 NOT_DEPENDENCY_SCRIPTS = (
     RELEASE_PUSH,
     PRIVATE_NAMES_CHECK,
+    ADMISSION_SCRIPT,
+    ADMISSION_RUN,
     ".github/scripts/dispatch-ci-input-inventory.py",
     ".github/scripts/dispatch-ci-input-scan.sh",
     ".github/scripts/release-create.sh",
@@ -208,6 +225,15 @@ NOT_DEPENDENCY_SCRIPTS = (
     ".github/scripts/repo-paths.sh",
     "scripts/daemon-contract-order.sh",
 )
+# The admission both release.yaml's job 'admission' and plan_releases start with: a sparse checkout
+# of the admission script alone at the run's commit into ADMISSION_DIRECTORY, then a step that runs
+# only that script from it with the job's token. ADMITTED gates every later step of plan_releases.
+ADMISSION_CHECKOUT = {
+    "ref": "${{ github.sha }}", "path": ADMISSION_DIRECTORY, "persist-credentials": False,
+    "sparse-checkout": ADMISSION_SCRIPT, "sparse-checkout-cone-mode": False,
+}
+ADMISSION_ENV = {"GH_TOKEN": "${{ github.token }}"}
+ADMITTED = "steps.admission.outputs.admitted == 'true'"
 WORKSPACE_ANCHORS = ("$GITHUB_WORKSPACE/", "${GITHUB_WORKSPACE}/")
 TRIPWIRE = f"{RELEASE_PUSH} no-credential"
 KEY_STEP = "only the checkout's release-push.sh push-pin"
@@ -286,9 +312,10 @@ def is_release_push(command: str) -> bool:
 
 
 def from_checkout(command: str) -> bool:
-    """Whether the command word runs one of NOT_DEPENDENCY_SCRIPTS from the checkout: its path
-    behind a WORKSPACE_ANCHORS prefix. A bare or `./` path, a `../` or any other prefix anchors
-    nothing, since a working-directory or a `cd` may have moved the shell."""
+    """Whether the command word runs one of NOT_DEPENDENCY_SCRIPTS from the checkout (the admission
+    script, ADMISSION_RUN, from its own sparse checkout): its path behind a WORKSPACE_ANCHORS
+    prefix. A bare or `./` path, a `../` or any other prefix anchors nothing, since a
+    working-directory or a `cd` may have moved the shell."""
     for anchor in WORKSPACE_ANCHORS:
         if command.startswith(anchor):
             return command[len(anchor):] in NOT_DEPENDENCY_SCRIPTS
@@ -333,8 +360,8 @@ def dependency_command(words: list[str]) -> str | None:
     return None
 
 
-def shell_of(step: Mapping, job: Mapping, workflow: Mapping) -> tuple[str, int | None]:
-    """The first word of the shell the step's `run:` runs under, and the line of the `shell:` that
+def shell_of(step: Mapping, job: Mapping, workflow: Mapping, *, command_only: bool = True) -> tuple[str, int | None]:
+    """The shell (or its first word) that runs the step, and the line of the `shell:` that
     sets it: the step's own, else the job's `defaults.run.shell`, else the workflow's, else bash,
     GitHub's default on Linux, set nowhere."""
     scopes = [step]
@@ -346,7 +373,9 @@ def shell_of(step: Mapping, job: Mapping, workflow: Mapping) -> tuple[str, int |
     for scope in scopes:
         shell = scope.get("shell")
         if isinstance(shell, str):
-            return (shell.split() or [""])[0], scope.lines.get("shell")
+            if command_only:
+                shell = (shell.split() or [""])[0]
+            return shell, scope.lines.get("shell")
     return "bash", None
 
 
@@ -546,6 +575,30 @@ def is_checkout(step: Mapping) -> bool:
     return isinstance(uses, str) and uses.lower().startswith("actions/checkout@")
 
 
+def admits(steps: list, job: Mapping, workflow: Mapping) -> bool:
+    """Whether steps start with the one admission (ADMISSION_CHECKOUT, then the step 'admission'
+    that runs only ADMISSION_SCRIPT from the checkout with ADMISSION_ENV under bash or sh), with no
+    `if:`, `continue-on-error:`, working directory or other key on either step to change it."""
+    if len(steps) < 2 or not all(isinstance(step, Mapping) for step in steps[:2]):
+        return False
+    checkout, admission = steps[:2]
+    with_ = checkout.get("with")
+    if not (is_checkout(checkout) and set(checkout) <= {"name", "uses", "with"} and isinstance(with_, Mapping)):
+        return False
+    if (with_.get("sparse-checkout-cone-mode") is not False
+            or {**with_, "sparse-checkout": str(with_.get("sparse-checkout", "")).strip()} != ADMISSION_CHECKOUT):
+        return False
+    run = admission.get("run")
+    return (
+        set(admission) <= {"name", "id", "shell", "env", "run"}
+        and admission.get("id") == "admission"
+        and admission.get("env") == ADMISSION_ENV
+        and isinstance(run, str)
+        and shell_of(admission, job, workflow, command_only=False)[0] in SHELLS
+        and run.strip() in [f'"{anchor}{ADMISSION_RUN}"' for anchor in WORKSPACE_ANCHORS]
+    )
+
+
 problems: list[str] = []
 credentialed_jobs = 0
 build_jobs = 0
@@ -576,25 +629,18 @@ def check_job(
         if (found := dependency_code(step, job, workflow, set()))
     ]
     admitted_planning = False
-    if path == PLAN_RESERVE and name == "plan_releases" and steps and "if" in steps[-1]:
-        admission = steps[0]
-        admitted_planning = (
-            admission.get("id") == "admission"
-            and isinstance(admission.get("run"), str)
-            and "uses" not in admission
-            and "if" not in admission
-            and "continue-on-error" not in admission
-            and shell_of(admission, job, workflow)[0] in SHELLS
-            and not any(index == 0 for index, _, _ in dependency)
-        )
+    if path == PLAN_RESERVE and name == "plan_releases" and steps and (
+        "if" in steps[-1] or any(step.get("id") == "admission" for step in steps)
+    ):
+        admitted_planning = admits(steps, job, workflow)
         if not admitted_planning:
-            problem(path, line_of(admission, job_line), f"job '{name}' must start with unconditional dependency-free admission before its guarded checkout and tripwire")
+            problem(path, line_of(steps[0], job_line), f"job '{name}' must start with the unconditional sparse checkout of {ADMISSION_SCRIPT} and the step 'admission' that runs only it, before its guarded checkout and tripwire")
         dependency_steps = {index for index, _, _ in dependency}
         for index, step in enumerate(steps):
-            if index == 0:
+            if index < 2:
                 continue
             if "run" in step or is_checkout(step) or index in dependency_steps:
-                if step.get("if") != "steps.admission.outputs.planned == 'true'":
+                if step.get("if") != ADMITTED:
                     admitted_planning = False
                     problem(path, step.lines.get("if", line_of(step, job_line)), f"job '{name}' {describe(step, index)} must use the same admission condition as its final credential tripwire")
     if release_build and not dependency:
@@ -944,7 +990,7 @@ def check_job_guard(path: Path, name: str, job: Mapping, line: int, required: tu
 
 CREDENTIAL_FREE_BUILDS = {
     "legion_build", "pi_envoy_build", "pi_legion_build", "pi_dispatch_build", "claude_envoy_build",
-    "worker_image", "worker_image_test", "envoy_image_build", "envoy_image_test",
+    "worker_image", "worker_image_test", "dist_build", "envoy_image_build", "envoy_image_test",
     "merge_window_docker", "intake_receiver_docker", "envoy_archive_build",
     "infra_build", "nats_hub_build", "postgres_fixture_build", "postgres_fixture_test", "loadtest_image_build",
 }
@@ -1024,6 +1070,34 @@ def check_atomic_planning() -> None:
             steps = job.get("steps") or []
             if not steps or steps[-1].get("run", "").strip() != TRIPWIRE:
                 problem(PLAN_RESERVE, line, f"job '{name}' must end in the no-credential tripwire")
+
+
+# The keys release.yaml's job 'admission' may carry: no queue, environment, secret, dependency,
+# matrix or error tolerance.
+ADMISSION_JOB_KEYS = {"name", "if", "runs-on", "timeout-minutes", "cache-mode", "permissions", "outputs", "steps"}
+
+
+def check_admission() -> None:
+    """Rule 4: release.yaml's job 'admission' runs the admission before the run queues for
+    release-production, read-only and outside every queue, and hands plan_and_reserve its answer."""
+    target = required_job(RELEASE, "admission", "admits a source before it queues for release-production")
+    if target is None:
+        return
+    job, line = target
+    doc = loaded[RELEASE][0]
+    if (job.get("permissions") != {"actions": "read", "contents": "read"}
+            or any(OTHER_SECRET.search(text) for _, _, text in texts_of(job))):
+        problem(RELEASE, job.lines.get("permissions", line), "job 'admission' must hold actions: read and contents: read only, with no secret")
+    if extra := sorted(set(job) - ADMISSION_JOB_KEYS, key=str):
+        problem(RELEASE, job.lines.get(extra[0], line), f"job 'admission' must hold no queue and need no job; it may not set {', '.join(map(str, extra))}")
+    if job.get("cache-mode") != "none":
+        problem(RELEASE, job.lines.get("cache-mode", line), "job 'admission' must restore no cache (cache-mode: none)")
+    check_job_guard(RELEASE, "admission", job, line, (PRODUCTION, "github.ref == 'refs/heads/main'"))
+    if job.get("outputs") != {"admitted": "${{ steps.admission.outputs.admitted }}"}:
+        problem(RELEASE, job.lines.get("outputs", line), "job 'admission' must output only admitted, the admission step's answer")
+    steps = job.get("steps")
+    if not isinstance(steps, list) or len(steps) != 2 or not admits(steps, job, doc):
+        problem(RELEASE, job.lines.get("steps", line), f"job 'admission' must run only the sparse checkout of {ADMISSION_SCRIPT} and the step 'admission' that runs it, with no condition")
 
 
 def public_write(step: Mapping) -> bool:
@@ -1379,16 +1453,22 @@ def check_production() -> None:
 
     check_atomic_planning()
     if RELEASE in loaded:
+        check_admission()
         target = required_job(RELEASE, "plan_and_reserve", "is the single local planning caller")
         if target:
             job, line = target
             if job.get("uses") != f"./{PLAN_RESERVE}":
                 problem(RELEASE, job.lines.get("uses", line), "job 'plan_and_reserve' must call the local planning workflow directly")
             if (job.get("permissions") != {"contents": "write", "actions": "read"} or job.get("cache-mode", loaded[RELEASE][0].get("cache-mode")) not in {"read", "write"}
-                    or any(key in job for key in ("secrets", "needs", "with", "concurrency"))
+                    or any(key in job for key in ("secrets", "with", "concurrency"))
                     or any(OTHER_SECRET.search(text) for _, _, text in texts_of(job))):
-                problem(RELEASE, line, "job 'plan_and_reserve' must call planning with contents: write and actions: read only, a planning-compatible cache ceiling, no secrets, dependencies, inputs or extra lock")
-            check_job_guard(RELEASE, "plan_and_reserve", job, line, (PRODUCTION, "github.ref == 'refs/heads/main'"))
+                problem(RELEASE, line, "job 'plan_and_reserve' must call planning with contents: write and actions: read only, a planning-compatible cache ceiling, no secrets, inputs or extra lock")
+            if needs_of(job) != ["admission"]:
+                problem(RELEASE, job.lines.get("needs", line), "job 'plan_and_reserve' must need job 'admission' only, so a superseded run never queues for release-production")
+            check_job_guard(RELEASE, "plan_and_reserve", job, line, (
+                PRODUCTION, "github.ref == 'refs/heads/main'", "!cancelled()",
+                "needs.admission.result == 'success'", "needs.admission.outputs.admitted == 'true'",
+            ))
 
     for path in Path(".github/workflows").glob("*.y*ml"):
         if path in WORKFLOWS and path not in loaded:

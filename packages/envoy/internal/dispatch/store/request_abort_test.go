@@ -421,7 +421,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		}
 	})
 
-	t.Run("(e) an aborted connection whose cancel is held past the bound serves nothing more and keeps its place", func(t *testing.T) {
+	t.Run("(e) an aborted connection whose cancel is held past the bound closes within it", func(t *testing.T) {
 		proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.CloseCancelAtOnce, nil, AbortedStatementBound)
 		pool := abortPool(t, database, proxy.Carries(1))
 		warmConnections(t, pool.pool, 1)
@@ -518,7 +518,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 			})
 		}
 
-		t.Run("TLS ("+mode.name+"): an aborted connection whose cancel is held past the bound serves nothing more and keeps its place", func(t *testing.T) {
+		t.Run("TLS ("+mode.name+"): an aborted connection whose cancel is held past the bound closes within it", func(t *testing.T) {
 			proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.CloseCancelAtOnce, serverTLS, AbortedStatementBound)
 			pool := abortPool(t, database, overTLS(proxy))
 			warmConnections(t, pool.pool, 1)
