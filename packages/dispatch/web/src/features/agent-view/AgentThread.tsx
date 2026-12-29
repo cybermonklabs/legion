@@ -368,7 +368,9 @@ function GenericEventPart({ data: { body, code, source } }: { data: AgentEventDa
   );
 }
 
-const EVENT_PARTS = { data: { by_name: { [AGENT_EVENT_PART]: EventPart } } };
+const EVENT_PARTS = {
+  data: { by_name: { [AGENT_EVENT_PART]: EventPart, [AGENT_IMAGES_PART]: AgentImagesPart } },
+};
 
 function EventMessage({ turn }: { turn: string }): ReactNode {
   return (

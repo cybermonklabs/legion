@@ -3,6 +3,7 @@ import type { AgentStreamFrame } from "@legion/contracts";
 import type { AgentStreamImage } from "@legion/contracts/agent-stream";
 
 import {
+  AGENT_EVENT_PART,
   AGENT_IMAGES_PART,
   applyFrames,
   EMPTY_CONVERSATION,
@@ -194,5 +195,90 @@ describe("a known row read again", () => {
       mergeHistory(known, [userTurn(["Here is the screen.", "[image]"], [picture("old")])])
     ).toBe(known);
     expect(mergeReplay(known, [userTurn(["Here is the screen.", "[image]"])])).toBe(known);
+  });
+});
+
+
+describe("a row outside a message", () => {
+  function eventTurn(
+    texts: readonly string[],
+    images?: readonly AgentStreamImage[],
+    imagesOmitted?: number
+  ): Extract<AgentStreamFrame, { kind: "message" }> {
+    return {
+      kind: "message",
+      message: {
+        at: 30,
+        id: "e:omp:1",
+        ...(images === undefined ? {} : { images }),
+        ...(imagesOmitted === undefined ? {} : { imagesOmitted }),
+        parts: texts.map((text) => ({ text, type: "text" as const })),
+        role: "user",
+        streaming: false,
+      },
+      seq: 5,
+      v: 1,
+    };
+  }
+
+  test("a shell command's output draws its picture in place of the [image] text", () => {
+    expect(
+      contentOf([eventTurn(["!shot", "Opened shot.png", "[image]"], [picture("e1")])], "e:omp:1")
+    ).toEqual([
+      {
+        data: { body: "Opened shot.png", code: false, source: "!shot" },
+        name: AGENT_EVENT_PART,
+        type: "data",
+      },
+      picturePart([picture("e1")]),
+    ]);
+  });
+
+  test("a row that lists no picture keeps every line of its body", () => {
+    expect(contentOf([eventTurn(["!shot", "Opened shot.png", "[image]"])], "e:omp:1")).toEqual([
+      {
+        data: { body: "Opened shot.png\n[image]", code: false, source: "!shot" },
+        name: AGENT_EVENT_PART,
+        type: "data",
+      },
+    ]);
+  });
+
+  test("a row whose picture the session cannot send says how many it does not show", () => {
+    expect(contentOf([eventTurn(["!shot", "Opened shot.png"], [], 1)], "e:omp:1")).toEqual([
+      {
+        data: { body: "Opened shot.png", code: false, source: "!shot" },
+        name: AGENT_EVENT_PART,
+        type: "data",
+      },
+      picturePart([], 1),
+    ]);
+  });
+});
+
+describe("a replay older than the row the page holds", () => {
+  test("it leaves the row's picture cursors as they are", () => {
+    const known = applyFrames(EMPTY_CONVERSATION, [
+      userTurn(["Here is the screen.", "[image]"], [picture("new")]),
+      toolCall,
+      toolResult("Read image file [image/png]\n[image]", [picture("new-t")]),
+    ]);
+    const older: AgentStreamFrame[] = [
+      { ...userTurn(["Here is the screen.", "[image]"], [picture("old")]), seq: 1 },
+      { ...toolResult("Read image file [image/png]\n[image]", [picture("old-t")]), seq: 3 },
+    ];
+    const merged = mergeReplay(known, older);
+    expect(merged.messages.find(({ id }) => id === "u10")?.images).toEqual([picture("new")]);
+    expect(merged.results["call-1"]?.images).toEqual([picture("new-t")]);
+  });
+});
+
+describe("an escaped picture address", () => {
+  test("it is not a picture Dispatch delivered, so the pasted picture is drawn", () => {
+    const escaped = `Write \\![a.png](${A}) to name it.`;
+    expect(contentOf([userTurn([escaped, "[image]"], [picture("p1")])], "u10")).toEqual([
+      text(escaped),
+      picturePart([picture("p1")]),
+    ]);
   });
 });

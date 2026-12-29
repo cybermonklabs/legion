@@ -140,6 +140,42 @@ test("a person's picture shows in their message from its pieces, in place of its
   }
 });
 
+function eventImages(images: unknown) {
+  return {
+    kind: "message",
+    message: {
+      at: 30,
+      id: "e:omp:1",
+      images,
+      parts: [
+        { text: "!shot", type: "text" },
+        { text: "Opened shot.png", type: "text" },
+        { text: "[image]", type: "text" },
+      ],
+      role: "user",
+      streaming: false,
+    },
+    seq: 5,
+    v: 1,
+  };
+}
+
+test("a picture of a row outside a message shows in that row, in place of its [image] text", async () => {
+  const read = servePieces();
+  try {
+    render(<Harness messages={thread([eventImages([shownPng])])} />);
+    const row = screen.getByTestId("agent-message-event");
+    const picture = await within(row).findByRole("img", {
+      name: `PNG from the conversation, ${PNG_BYTES.length} B`,
+    });
+    expect(picture.getAttribute("src")).toStartWith("blob:");
+    expect(row).toHaveTextContent("Opened shot.png");
+    expect(row).not.toHaveTextContent("[image]");
+  } finally {
+    read.mockRestore();
+  }
+});
+
 function pictureAddress(node: HTMLElement): string {
   const src = node.getAttribute("src");
   if (src === null) throw new Error("The picture has no address");
