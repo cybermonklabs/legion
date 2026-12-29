@@ -1084,10 +1084,12 @@ export function TurnView({
 export function RunHead({
   issue,
   onClose,
+  onSide,
   title,
 }: {
   readonly issue: string | undefined;
   readonly onClose: () => void;
+  readonly onSide?: () => void;
   readonly title: string;
 }): ReactNode {
   return (
@@ -1105,6 +1107,11 @@ export function RunHead({
           </span>
         )}
       </h2>
+      {onSide === undefined ? null : (
+        <Button onClick={onSide} variant="secondary-compact">
+          Keep at the side
+        </Button>
+      )}
       <Button onClick={onClose} variant="secondary-compact">
         Close
       </Button>

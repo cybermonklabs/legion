@@ -114,6 +114,9 @@ export function openShell({
       model_configured: false,
     }),
     spyOn(api, "getNewIssueSettings").mockResolvedValue({ label: "", session: "" }),
+    spyOn(api, "getIssue").mockRejectedValue(
+      new ApiError(404, { code: "ISSUE_NOT_FOUND", error: "no such issue" })
+    ),
     spyOn(api, "getIssueSummary").mockImplementation((key: string) =>
       Promise.resolve({
         key,

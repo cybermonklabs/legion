@@ -89,6 +89,7 @@ export interface PlanBar {
       }
     | undefined;
   readonly foot: StepRow | undefined;
+  readonly handOff: (() => StoredRun | undefined) | undefined;
   readonly kept: KeptRun | undefined;
   readonly lead: StepRow | undefined;
   readonly marked: boolean;
@@ -637,6 +638,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     return {
       box: undefined,
       foot: undefined,
+      handOff: undefined,
       head: undefined,
       kept:
         mine.length === 0
@@ -799,6 +801,23 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       value: draft,
     },
     foot: undefined,
+    handOff:
+      shown.id === undefined || input.login === undefined
+        ? undefined
+        : () => {
+            const id = shown.id as string;
+            const login = input.login as string;
+            const given: StoredRun = keptRun(id) ?? {
+              context: shown.context,
+              id,
+              login,
+              turns,
+              typed: ticket.typed,
+            };
+            setShown(undefined);
+            setDraft("");
+            return { ...given, draft, turns };
+          },
     kept: undefined,
     lead: undefined,
     marked: false,
