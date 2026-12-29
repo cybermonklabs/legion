@@ -130,6 +130,35 @@ func TestAnOwnerMoveLosesNoAcknowledgedEdit(t *testing.T) {
 			if firstAfter != firstBefore || rowsAfter < rowsBefore {
 				t.Fatalf("stored rows changed before C's compaction resumed: count=%d->%d first=%d->%d", rowsBefore, rowsAfter, firstBefore, firstAfter)
 			}
+			if move == "bus-cut" {
+				caughtUp := time.Now()
+				expired := time.NewTimer(15 * time.Second)
+				defer expired.Stop()
+				for waiting := true; waiting; {
+					a.mu.Lock()
+					text, readErr, changed := renderDocument(a.doc), a.readErr, a.changed
+					a.mu.Unlock()
+					missing := ""
+					for _, marker := range traffic.markers {
+						if !strings.Contains(text, marker) {
+							missing = marker
+							break
+						}
+					}
+					if readErr != nil {
+						t.Fatalf("A's browser closed before C's forced compaction while waiting for %s: %v; A output: %s", missing, readErr, pair.a.Output)
+					}
+					if missing == "" {
+						break
+					}
+					select {
+					case <-changed:
+					case <-expired.C:
+						t.Fatalf("A's browser did not catch up within 15s before C's forced compaction, missing %s; A output: %s", missing, pair.a.Output)
+					}
+				}
+				t.Logf("A's original browser caught up before C's forced compaction in %s", time.Since(caughtUp))
+			}
 			roomProofRequireCompactionPending(t, c, taken)
 			c.call(t, http.MethodDelete, pause, "", http.StatusOK)
 			roomProofCompactionOutcome(t, taken, "compacted")
