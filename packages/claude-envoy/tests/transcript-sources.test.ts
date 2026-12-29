@@ -898,6 +898,55 @@ test.each(["complete", "incomplete"] as const)(
   },
 )
 
+test("an equal start syncs an entry that another hook has not made durable yet", async () => {
+  const transcript = join(temporary(), "one.jsonl")
+  const entry = keptOf(transcript)
+  const syncing = Promise.withResolvers<void>()
+  const secondSyncing = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let syncs = 0
+  const realOpen = fs.open
+  const opens = spyOn(fs, "open").mockImplementation(async (...args) => {
+    const handle = await realOpen(...args)
+    if (args[0] !== entry) return handle
+    const datasync = handle.datasync.bind(handle)
+    handle.datasync = async () => {
+      syncs += 1
+      if (syncs === 1) syncing.resolve()
+      else secondSyncing.resolve()
+      await release.promise
+      await datasync()
+    }
+    return handle
+  })
+  const start = () =>
+    keepTranscriptSources({
+      session: "one",
+      sources: async () => ({ complete: true, sessions: [] }),
+      transcript,
+    })
+  const first = start()
+  let second: Promise<void> | undefined
+  try {
+    await settled("the first hook to append its entry and reach datasync", syncing.promise)
+    second = start().then(() => writeRows(transcript, [OWN_ROW]))
+    await settled(
+      "the equal hook to reach datasync or return",
+      Promise.race([secondSyncing.promise, second]),
+    )
+    expect(existsSync(transcript)).toBe(false)
+    release.resolve()
+    await settled("both hooks to finish with the first words", Promise.all([first, second]))
+    expect(syncs).toBe(2)
+    expect(readKeptSourcesSync(transcript)).toEqual({ complete: true, sessions: ["one"] })
+    expect(await readFile(transcript, "utf8")).toContain('"uuid":"own"')
+  } finally {
+    release.resolve()
+    await Promise.allSettled([first, second])
+    opens.mockRestore()
+  }
+})
+
 test("a source-file datasync failure reaches the hook's existing warning path", async () => {
   const transcript = join(temporary(), "one.jsonl")
   const entry = keptOf(transcript)
