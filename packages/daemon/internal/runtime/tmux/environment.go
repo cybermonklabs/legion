@@ -67,6 +67,8 @@ func CheckOperatorNames(environ []string, account paneuser.Account, paneEnv map[
 		switch why := runtime.PaneVariableRefusal(name, ""); {
 		case why != "":
 			return fmt.Errorf("tmux runtime: provider key %s: %s", name, why)
+		case githubSessionOwned[name]:
+			return fmt.Errorf("tmux runtime: provider key %s belongs to the Cipher GitHub session", name)
 		case carried(name):
 			return fmt.Errorf("tmux runtime: provider key %s is a variable every pane already carries", name)
 		case launcherOwned[name]:
@@ -85,6 +87,8 @@ func CheckOperatorNames(environ []string, account paneuser.Account, paneEnv map[
 			return fmt.Errorf("tmux runtime: pane variable %s: %s", name, why)
 		case theRuntimeSets(name, account, broker):
 			return fmt.Errorf("tmux runtime: pane variable %s is one the runtime sets on every pane itself", name)
+		case githubSessionOwned[name]:
+			return fmt.Errorf("tmux runtime: pane variable %s belongs to the Cipher GitHub session", name)
 		case launcherOwned[name]:
 			return fmt.Errorf("tmux runtime: pane variable %s is one only a pod's launcher sets, which no pane is told", name)
 		case isIdentity:

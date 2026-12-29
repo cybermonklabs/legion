@@ -56,7 +56,7 @@ func IsClaimDir(name string) bool {
 
 const RolePromptFile = "role-prompt.md"
 
-const GitHubLaunchFile = "gh-enrollment"
+const GitHubLaunchFile = "gh-enrollment.json"
 
 func ClaimFile(token claim.Token, name string) string {
 	return string(token) + "-" + name

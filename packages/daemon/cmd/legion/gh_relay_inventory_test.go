@@ -293,6 +293,7 @@ func TestGhStartupOutageDoesNotOutliveCipherReachability(t *testing.T) {
 	t.Parallel()
 	const uri = "/repos/example-org/widgets/commits/main"
 	env, upstream := ghRelayRig(t)
+	upstream.relayReplies("api.github.com", http.MethodGet, uri, ghRelayOK())
 	ghRelaySetRequests(t, env, ghRelayRequest{Method: "GET", Host: "api.github.com", URI: uri})
 	dir, err := os.MkdirTemp("/tmp", "legion-cipher-start-")
 	if err != nil {

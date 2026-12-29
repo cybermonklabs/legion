@@ -64,7 +64,6 @@ var runtimeOwned = map[string]bool{
 	"DISPATCH_URL": true, "DISPATCH_TOKEN_FILE": true,
 	"GH_CONFIG_DIR": true, "GH_TOKEN": true, "GITHUB_TOKEN": true, "GH_HOST": true,
 	"LEGION_GH_OWNERS_DIR": true, "LEGION_GH_PATH": true,
-	shimwire.GitHubCipherDir: true, shimwire.GitHubCipherLaunchFile: true, shimwire.GitHubCipherEnabled: true,
 	"PI_SHELL_PREFIX": true, "PI_CONFIG_FILES": true,
 	ompsessions.StorageVariable: true, ompsessions.DSNFileVariable: true,
 	runtime.PersonTradeVariable: true,
@@ -79,9 +78,13 @@ var composed = map[string]bool{runtime.SpendAttributesVariable: true}
 
 var launcherOwned = map[string]bool{leakguard.BytecodeCheckerVar: true}
 
+var githubSessionOwned = map[string]bool{
+	shimwire.GitHubCipherDir: true, shimwire.GitHubCipherLaunchFile: true, shimwire.GitHubCipherEnabled: true,
+}
+
 var ownedNames = func() map[string]bool {
 	owned := map[string]bool{"PATH": true, runtime.SystemPromptArmsVariable: true}
-	for _, set := range []map[string]bool{runtimeOwned, controllerOwned, composed, launcherOwned} {
+	for _, set := range []map[string]bool{runtimeOwned, controllerOwned, composed, launcherOwned, githubSessionOwned} {
 		for name := range set {
 			owned[name] = true
 		}
