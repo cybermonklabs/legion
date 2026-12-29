@@ -123,7 +123,8 @@ test("B5: ArrowDown moves only the active item and Enter adds one row below the 
     view.endOfTextblock = (dir) => dir === "down";
     expect(key(view, "/", true)).toBe(true);
     const { selection } = view.state;
-    const pick = () => menu(view)?.querySelector('[role="menuitem"][data-active]')?.textContent;
+    const pick = () =>
+      menu(view)?.querySelector('[role="menuitem"][data-highlighted]')?.textContent;
     expect(pick()).toBe("Add row above");
     expect(key(view, "ArrowDown")).toBe(true);
     expect(pick()).toBe("Add row below");

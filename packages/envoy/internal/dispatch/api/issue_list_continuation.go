@@ -73,8 +73,11 @@ func (s *server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 	var items []issueListItemV2
 	if read.routeStatus == "" {
 		err := s.inContinuationSnapshot(ctx, func(tx pgx.Tx) error {
-			var pageKeys []string
 			var err error
+			if ctx, err = read.continuedSnapshotViewer(r, tx, &row); err != nil {
+				return err
+			}
+			var pageKeys []string
 			if page, pageKeys, err = keepContinuedList(ctx, tx, read, row); err != nil {
 				return err
 			}
@@ -90,6 +93,10 @@ func (s *server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 		var ok bool
 		items, ok = s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.inContinuationSnapshot,
 			func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
+				var err error
+				if ctx, err = read.continuedSnapshotViewer(r, tx, &row); err != nil {
+					return nil, err
+				}
 				return readContinuedRouteCandidates(ctx, tx, read)
 			},
 			func(tx pgx.Tx, candidates []v2IssueRouteCandidate, roster routeRoster) ([]issueListItemV2, error) {
@@ -108,7 +115,15 @@ func (s *server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 	if page.expires != nil {
 		link = continuedPageLink(r, continuation.Token{ID: row.id, Place: uint32(len(items)), Expires: *page.expires})
 	}
-	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, page.total, read.page), read.steps, read.billingOwner, link)
+	s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(items, page.total, read.page), read.billingOwner && !read.steps, link)
+}
+
+func (read *v2IssueListRead) continuedSnapshotViewer(r *http.Request, tx pgx.Tx, row *issueContinuationRow) (context.Context, error) {
+	ctx, viewer, err := read.snapshotViewer(r, tx)
+	if err == nil && read.steps {
+		row.projects = viewer.Sees
+	}
+	return ctx, err
 }
 
 func (s *server) inContinuationSnapshot(ctx context.Context, read func(tx pgx.Tx) error) error {
@@ -230,7 +245,7 @@ func readFirstPageItems(ctx context.Context, tx pgx.Tx, read v2IssueListRead, pa
 	if !ok {
 		return nil, errFirstPageKeysUnread
 	}
-	return items, nil
+	return items, addListedIssueFields(ctx, tx, items, read.steps, read.billingOwner)
 }
 
 func keepContinuedList(ctx context.Context, tx pgx.Tx, read v2IssueListRead, row issueContinuationRow) (continuedFirstPage, []string, error) {
@@ -443,26 +458,32 @@ func readIssueContinuationHeader(ctx context.Context, q queryer, id uuid.UUID) (
 	return header, err
 }
 
-func (header issueContinuationHeader) refusal(r *http.Request, token continuation.Token, owner string, viewer model.Viewer) (code apicode.Code, message string, refused bool) {
+func (header issueContinuationHeader) refusal(r *http.Request, token continuation.Token, owner string, viewer model.Viewer) error {
 	switch {
 	case !token.Expires.After(header.now):
-		return apicode.PageTokenExpired, pageTokenExpiredMessage, true
+		return errorf(apicode.PageTokenExpired, pageTokenExpiredMessage)
 	case header.owner == nil:
-		return apicode.PageTokenInvalid, pageTokenInvalidMessage, true
+		return errorf(apicode.PageTokenInvalid, pageTokenInvalidMessage)
 	case !header.expiresAt.After(header.now):
-		return apicode.PageTokenExpired, pageTokenExpiredMessage, true
+		return errorf(apicode.PageTokenExpired, pageTokenExpiredMessage)
 	case *header.owner != owner:
-		return apicode.PageTokenCaller, pageTokenCallerMessage, true
+		return errorf(apicode.PageTokenCaller, pageTokenCallerMessage)
 	case !viewer.All && slices.ContainsFunc(header.projects, func(project string) bool { return !slices.Contains(viewer.Sees, project) }):
-		return apicode.PageTokenExpired, pageTokenLostMessage, true
+		return errorf(apicode.PageTokenExpired, pageTokenLostMessage)
 	case !header.expiresAt.Equal(token.Expires) || *header.route != r.Pattern || *header.path != r.PathValue("key"):
-		return apicode.PageTokenInvalid, pageTokenInvalidMessage, true
+		return errorf(apicode.PageTokenInvalid, pageTokenInvalidMessage)
 	case *header.filters != continuation.FilterDigest(v2QueryValues(r)):
-		return apicode.PageTokenFilters, pageTokenFiltersMessage, true
+		return errorf(apicode.PageTokenFilters, pageTokenFiltersMessage)
 	case token.Place == 0 || int64(token.Place) >= int64(*header.total):
-		return apicode.PageTokenInvalid, pageTokenInvalidMessage, true
+		return errorf(apicode.PageTokenInvalid, pageTokenInvalidMessage)
 	}
-	return
+	return nil
+}
+
+type laterIssuePage struct {
+	items   []issueListItemV2
+	total   int
+	expires time.Time
 }
 
 func (s *server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, viewer model.Viewer, filters issueFiltersV2, owner string) {
@@ -472,43 +493,61 @@ func (s *server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	ctx := r.Context()
-	pool := s.deps.Store.Pool
-	header, err := readIssueContinuationHeader(ctx, pool, token.ID)
+	steps, billingOwner := slices.Contains(filters.Include, "steps"), slices.Contains(filters.Include, "billing_owner_email")
+	var page laterIssuePage
+	if steps {
+		err = s.inReadSnapshot(ctx, func(tx pgx.Tx) error {
+			var err error
+			if ctx, viewer, err = issueListSnapshotViewer(r, tx); err != nil {
+				return err
+			}
+			if page, err = readLaterIssuePage(ctx, tx, r, token, owner, viewer, filters); err != nil {
+				return err
+			}
+			return addListedIssueFields(ctx, tx, page.items, steps, billingOwner)
+		})
+	} else {
+		page, err = readLaterIssuePage(ctx, s.deps.Store.Pool, r, token, owner, viewer, filters)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if code, message, refused := header.refusal(r, token, owner, viewer); refused {
-		writeError(w, r, code, message)
-		return
+	s.enrichIssueListV2(ctx, page.items, nil)
+	place := int(token.Place)
+	var link string
+	if end := place + len(page.items); end < page.total {
+		link = continuedPageLink(r, continuation.Token{ID: token.ID, Place: uint32(end), Expires: page.expires})
+	}
+	s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(page.items, page.total, pageQuery{Limit: filters.Limit, Offset: place}),
+		billingOwner && !steps, link)
+}
+
+func readLaterIssuePage(ctx context.Context, q queryer, r *http.Request, token continuation.Token, owner string, viewer model.Viewer, filters issueFiltersV2) (laterIssuePage, error) {
+	header, err := readIssueContinuationHeader(ctx, q, token.ID)
+	if err != nil {
+		return laterIssuePage{}, err
+	}
+	if err := header.refusal(r, token, owner, viewer); err != nil {
+		return laterIssuePage{}, err
 	}
 	place, total := int(token.Place), *header.total
-	keys, err := readKeptKeys(ctx, pool, token.ID, place, filters.Limit, min(place+filters.Limit, total))
+	keys, err := readKeptKeys(ctx, q, token.ID, place, filters.Limit, min(place+filters.Limit, total))
 	if errors.Is(err, errKeptKeysGone) {
-		writeError(w, r, apicode.PageTokenExpired, pageTokenExpiredMessage)
-		return
+		return laterIssuePage{}, errorf(apicode.PageTokenExpired, pageTokenExpiredMessage)
 	}
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return laterIssuePage{}, err
 	}
-	summaries, err := readPageSummaries(ctx, pool, access.VisibilityArgument(viewer), filters.Moved, keys, v2OrderStatus)
+	summaries, err := readPageSummaries(ctx, q, access.VisibilityArgument(viewer), filters.Moved, keys, v2OrderStatus)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return laterIssuePage{}, err
 	}
 	items, ok := inKeptOrder(summaries, keys)
 	if !ok {
-		writeError(w, r, apicode.PageTokenExpired, pageTokenLostMessage)
-		return
+		return laterIssuePage{}, errorf(apicode.PageTokenExpired, pageTokenLostMessage)
 	}
-	s.enrichIssueListV2(ctx, items, nil)
-	var link string
-	if end := place + len(items); end < total {
-		link = continuedPageLink(r, continuation.Token{ID: token.ID, Place: uint32(end), Expires: *header.expiresAt})
-	}
-	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, pageQuery{Limit: filters.Limit, Offset: place}),
-		slices.Contains(filters.Include, "steps"), slices.Contains(filters.Include, "billing_owner_email"), link)
+	return laterIssuePage{items: items, total: total, expires: *header.expiresAt}, nil
 }
 
 var errKeptKeysGone = errors.New("the continuation's key rows are gone")

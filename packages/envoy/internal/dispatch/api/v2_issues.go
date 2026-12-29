@@ -564,22 +564,12 @@ func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 	for _, project := range query.Project {
 		projects = append(projects, strings.TrimSpace(project))
 	}
-	var refKeys []string
-	if query.Ref != nil && query.PageToken == nil {
-		named, err := s.issueRefKeys(r.Context(), *query.Ref)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		refKeys = named
-	}
 	viewer, err := s.viewerAt(r.Context(), caller)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	refKeys = slices.DeleteFunc(refKeys, func(key string) bool { return !viewerReads(viewer, legionProjectOf(key)) })
-	s.answerIssueListV2(w, r, viewer, projects, refKeys, query.issueFiltersV2, requestKeyLogin(caller, human))
+	s.answerIssueListV2(w, r, viewer, projects, query.Ref, query.issueFiltersV2, requestKeyLogin(caller, human))
 }
 
 func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
@@ -612,7 +602,7 @@ func (s *server) issueListLoginV2(w http.ResponseWriter, r *http.Request, filter
 	return actor.ID, ok
 }
 
-func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewer model.Viewer, projects, refKeys []string, filters issueFiltersV2, owner string) {
+func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewer model.Viewer, projects []string, ref *string, filters issueFiltersV2, owner string) {
 	if filters.PageToken != nil {
 		if _, ok := s.issueListLoginV2(w, r, filters); !ok {
 			return
@@ -622,6 +612,21 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		}
 		s.answerLaterIssueListV2(w, r, viewer, filters, owner)
 		return
+	}
+	steps := slices.Contains(filters.Include, "steps")
+	var refKeys []string
+	if ref != nil && !steps {
+		named, err := s.issueRefKeys(r.Context(), *ref)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		refKeys, ref = slices.DeleteFunc(named, func(key string) bool { return !viewerReads(viewer, legionProjectOf(key)) }), nil
+	} else if ref != nil {
+		if err := validateIssueRef(*ref); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	billingOwner := slices.Contains(filters.Include, "billing_owner_email")
 	q, fits := filters.Text()
@@ -646,7 +651,6 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		writeError(w, r, apicode.InvalidQuery, "changed_after reads its page in the order of last_event_id, which takes no other sort")
 		return
 	}
-	steps := slices.Contains(filters.Include, "steps")
 	if filters.ChangedAfter != nil && steps {
 		writeError(w, r, apicode.InvalidQuery, "changed_after tracks issue events; step writes do not move it, so include=steps cannot be polled with changed_after; read GET /api/v2/issues/{key}/steps")
 		return
@@ -716,13 +720,15 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		keySet = intersectKeySlices(dedupeTrimmedKeys(filters.Key), refKeys)
 	case filters.Key != nil:
 		filterSet.Key = true
-		keySet = dedupeTrimmedKeys(filters.Key)
+		keySet = append([]string{}, dedupeTrimmedKeys(filters.Key)...)
 	case refKeys != nil:
 		filterSet.Key = true
 		keySet = refKeys
+	case ref != nil:
+		filterSet.Key = true
 	}
 	filterSet.ChangedAfter = filters.ChangedAfter != nil
-	if filterSet.Key && len(keySet) == 0 && !filterSet.ChangedAfter {
+	if !steps && filterSet.Key && len(keySet) == 0 && !filterSet.ChangedAfter {
 		WriteJSON(w, http.StatusOK, newIssueListPageV2(nil, 0, filters.pageQuery))
 		return
 	}
@@ -758,7 +764,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	plainPage := !filters.Pinned && routeStatus == ""
 	read := v2IssueListRead{
 		filters: filterSet, order: order, common: common,
-		anchor: anchor, keys: keySet, projects: projects, statuses: statuses, viewer: viewerArg,
+		anchor: anchor, keys: keySet, ref: ref, projects: projects, statuses: statuses, viewer: viewerArg,
 		moved: filters.Moved, pinned: filters.Pinned, login: login,
 		routeStatus: routeStatus, page: filters.pageQuery, noProjectSeen: noProjectSeen,
 		known: claimRoster, steps: steps, billingOwner: billingOwner,
@@ -785,7 +791,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	}
 	stored := plainPage && (namesAdvances || namesPriority)
 	drops := stored && namesPriority && s.prioritySideDrops(r.Context(), priorities, unsetPriority)
-	if len(projects) == 0 && !viewer.All && len(viewer.Sees) == 1 {
+	if !steps && len(projects) == 0 && !viewer.All && len(viewer.Sees) == 1 {
 		projects = slices.Clone(viewer.Sees)
 		common[0] = projects
 	}
