@@ -506,7 +506,11 @@ The three share one module, which pins their dependency versions, and one image;
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
 - Dispatch's API is composed from one module list, `internal/dispatch/app/modules.go`, and each route is declared by exactly one module.
-  The composition refuses at start a route that two modules declare, a route with no handler and a route whose own declaration leaves its read class or its write scope undecided.
+  Each server builds every module of the list once, and mounts only what the composition holds, so two servers of one process share no handler.
+  The composition refuses at start a route that two modules declare, a route with no handler, a row of package `api`'s table that it leaves out, and a route whose own declaration leaves its read class or its write scope undecided.
+  A frozen `/api/v1` row whose handler another module gives names it by a handler key, and the composition refuses at start a key that no module binds, that two modules bind or that no frozen row names.
+  A module's operation is served on Huma, once for each version of the API, behind the layers that a row of package `api` has; Huma reads no request and refuses none, since the server's decoder and its error writer do both.
+  The server runs each start refusal of the route table over the composed operations too, and refuses a module default that only an operation's own declaration may state.
   No layer of an API route's chain that admits, hides or refuses a request chooses by the route's name: a choice made by a route's identity is a fact on its declaration, and a fact that follows from the shape of its path is derived from the path in one place.
   Two layers still choose by the path: the access log, for the query keys that its line records and the answers that name their line to a browser, and the slow-write test hook, for the write that a test armed.
 
