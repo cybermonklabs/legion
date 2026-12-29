@@ -548,6 +548,56 @@ func TestACloseRequestReadsStoredCIEvidenceAgainOnEachAttempt(t *testing.T) {
 	}
 }
 
+// A close request reads the listener's records again on each attempt and lists the check runs of
+// each head once, whatever jobs its checks ask there: GitHub lists go-test's pass and go / race's
+// failure at the merged head, and #12's record there holds no facts of go-test's suite when the
+// close first reads it, so go-test passes k1. Before the read the close takes again after a stale
+// confirmation, #12's record learns that the suite ran on workflow_dispatch, which no pull request
+// counts, and the CI checks map names go / race in go-test's place: that read counts no go-test
+// run, takes go / race's failure from the close's one listing of the head, and refuses.
+func TestACloseRequestReadsListenerRecordsAgainAndListsEachHeadOnceAsItsJobsChange(t *testing.T) {
+	t.Parallel()
+	for _, path := range closeRequestPaths {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			runs := newCheckRunsFake()
+			runs.record = newListenerCIRig(t)
+			handler, database, served := closeCheckRunsServed(t, runs.serve, runs.record)
+			issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "A head whose jobs and suite facts change between attempts").Key
+			closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckKept))
+			merged := closeCheckStoredMerge(t, database, issue)
+			listed := []map[string]any{completedRun(20, ciCheckRun, "success"), completedRun(21, ciMapRace, "failure")}
+			runs.set(merged, listed...)
+			recordListenerCIRuns(t, runs.record, closeCheckRepo, 12, merged, listed)
+			if stands := checkOf(t, readResults(t, handler, issue), "k1").PassStands; stands.Answer != model.PassStandsYes {
+				t.Fatalf("before the close k1 stands %+v, want yes from go-test's pass", stands)
+			}
+			before := runs.reads(merged)
+			confirmations := closeRequestStaleOnce(t, served, database, issue, 12)
+			stale := served.closeConfirming
+			var changed atomic.Bool
+			served.closeConfirming = func(ctx context.Context, key string) func() {
+				if changed.CompareAndSwap(false, true) {
+					foldListenerCIWorkflowRun(t, runs.record, closeCheckRepo, 12, merged, ciWorkflowRun{
+						suite: 20, path: ciWorkflowPath, event: "workflow_dispatch", runID: 20, attempt: 1, startedAt: ciSuiteStartedAt,
+					})
+					storeCIChecksMap(t, database, closeCheckRepo, ciMapCommit, nil, nil, map[string][]string{ciCheckRun: {ciMapRace}})
+				}
+				return stale(ctx, key)
+			}
+			reads := closeRequestLiveReads(served)
+
+			closeCheckRefusal(t, closeRequestClose(t, handler, issue, path.statusChange), http.StatusConflict, closeCheckNotPassing, "k1 (no, fail)")
+			if got := reads.Load(); got < 2 || confirmations.Load() < 2 {
+				t.Errorf("the close read %d times and confirmed %d times, want a read again after the stale confirmation", got, confirmations.Load())
+			}
+			if got := runs.reads(merged) - before; got != 1 {
+				t.Errorf("the close listed the check runs of %s at %s %d times in one request, want once", closeCheckRepo, merged, got)
+			}
+		})
+	}
+}
+
 type closeRequestDocs struct {
 	docs.API
 	read func(artifact string)

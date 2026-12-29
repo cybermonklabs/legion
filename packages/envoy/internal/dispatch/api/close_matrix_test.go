@@ -106,9 +106,10 @@ type closeRow struct {
 	cases []closeCase
 }
 
-// The close matrix: each row is an input the close's recomputation must answer, run on the PATCH,
-// the status change and its dry run. Every row asserts the answer of each path, the issue's
-// status after it, that no confirmation asks GitHub anything, and that the dry run confirms nothing.
+// The close matrix: each row is an input the close's recomputation must answer, run on each of the
+// PATCH, the status change and its dry run that one of its cases names an answer for. Each case
+// asserts the answer of each path it names, the issue's status after it, that no confirmation asks
+// GitHub anything, and that a dry run confirms nothing.
 // If this test fails because it is brittle, delete it.
 func TestTheCloseMatrix(t *testing.T) {
 	t.Parallel()

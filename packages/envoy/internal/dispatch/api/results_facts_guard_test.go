@@ -67,7 +67,9 @@ func inlineFactReads(body *ast.BlockStmt) []inlineFactRead {
 
 // The close decides twice with the same code: once over the live source and once over the stored
 // snapshot. A reader method or verdict function that reads storage or GitHub itself reads a fact the
-// stored run never confirms, so each such read goes through checkFacts.
+// stored run never confirms, so each such read goes through checkFacts. The one read left in place
+// is words.annotate's, of a check's text at the versions its results name, which no later write
+// changes.
 // If this test fails because it is brittle, delete it.
 func TestTheDecidingCodeReadsEachFactThroughItsSource(t *testing.T) {
 	t.Parallel()

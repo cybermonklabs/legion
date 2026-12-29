@@ -136,14 +136,19 @@ func (tally diffTally) gives(answer string) bool {
 // in at least a quarter of the graphs and a no in some, and prints the share of graphs that end
 // with a miss.
 //
-// A third of the graphs are read on the listener's path (staged CI, with no event evidence
-// served): each CI check names one of two jobs, GitHub lists a set of jobs at each head that
-// differs from head to head, and the listener holds records beside them. The others are read on
-// event evidence. Some graphs change between the live read and the stored view: an open pull
-// request of the issue is merged, or credited to another issue, before or after the pre-run, and
-// the stored decisions are compared with a live read made after that change. Where two of the
-// issue's merges are followed into one integration branch, some graphs store a landing of that
-// branch when the live read asks the landings of that branch a second time.
+// Each graph is read on the listener's path (staged CI, with no event evidence served) with chance
+// one in three, and on event evidence otherwise. On the listener's path each CI check names one of
+// two jobs, GitHub lists jobs at each head that can differ from head to head, and the listener
+// holds records beside them, some with the facts of a listed run's suite. Some graphs change
+// between the live read and the stored view, all at once, before or after the pre-run, and the
+// stored decisions are compared with a live read made after those changes: an open pull request of
+// the issue is merged or credited to another issue; a pull request at one of the issue's merged
+// heads, whose listener record alone holds the suite of that head's run as a workflow_dispatch run,
+// is merged, credited to another issue, or credited to the issue from another; and a commit at which
+// an own result and a linked repository's result lie turns on or off the branch of one of the two
+// repositories. Where two of the issue's merges are followed into one integration branch, some
+// graphs store a landing of that branch when the live read asks the landings of that branch a
+// second time.
 //
 // It runs closeDifferentialGraphs graphs, few enough for a small test on CI's runner;
 // CLOSE_DIFFERENTIAL_SEED and CLOSE_DIFFERENTIAL_GRAPHS replace the seed and the count of graphs,
@@ -197,7 +202,7 @@ func compareEachGraph(t *testing.T, cold bool) {
 	})
 	liveKinds, storedKinds := map[string]int{}, map[string]int{}
 	var compared, yes, no, missed, staged, flipped, lateStored int
-	var disagreeing []int
+	var disagreeing, sharedHeads, turns []int
 	var landingsMissed []string
 	for index, tally := range tallies {
 		if !tally.compared {
@@ -231,12 +236,20 @@ func compareEachGraph(t *testing.T, cold bool) {
 		if tally.lateStored {
 			lateStored++
 		}
+		if g := graphs[index]; g.flip != nil && slices.ContainsFunc(g.records, func(record diffRecord) bool {
+			return record.number == g.flip.number && record.event != ""
+		}) {
+			sharedHeads = append(sharedHeads, index)
+		}
+		if graphs[index].turn != nil {
+			turns = append(turns, index)
+		}
 		if tally.disagrees {
 			disagreeing = append(disagreeing, index)
 		}
 	}
-	t.Logf("seed %d, %d graphs, %d compared (%d on the listener's path, %d changed between the views, %d with a landing stored between two queries): live answers %v, stored answers %v; %d graphs give a yes, %d a no; %d graphs (%.1f%%) end with a miss, %d with a landing set missing %v; disagreeing graphs %v",
-		seed, count, compared, staged, flipped, lateStored, liveKinds, storedKinds, yes, no, missed, 100*float64(missed)/float64(max(compared, 1)), len(landingsMissed), landingsMissed, disagreeing)
+	t.Logf("seed %d, %d graphs, %d compared (%d on the listener's path, %d changed between the views, %d with a landing stored between two queries, a pull request whose record alone holds its merged head's suite changing in %v, a commit of two repositories turning in %v): live answers %v, stored answers %v; %d graphs give a yes, %d a no; %d graphs (%.1f%%) end with a miss, %d with a landing set missing %v; disagreeing graphs %v",
+		seed, count, compared, staged, flipped, lateStored, sharedHeads, turns, liveKinds, storedKinds, yes, no, missed, 100*float64(missed)/float64(max(compared, 1)), len(landingsMissed), landingsMissed, disagreeing)
 	if yes*4 < count || no == 0 {
 		t.Errorf("seed %d, %d graphs: %d give a yes and %d a no; the comparison needs a yes in at least a quarter of the graphs and a no in some",
 			seed, count, yes, no)
@@ -256,12 +269,17 @@ func (rig diffRig) compare(t *testing.T, g diffGraph, count int, cold bool) diff
 		if !afterPreRun {
 			rig.disarmLate(g)
 		}
-		if g.flip == nil || g.flip.afterPreRun != afterPreRun {
-			return false
+		moved := false
+		if g.flip != nil && g.flip.afterPreRun == afterPreRun {
+			rig.flipOpen(t, g, built)
+			moved = true
 		}
-		rig.flipOpen(t, g, built)
-		changed = true
-		return true
+		if g.turn != nil && g.turn.afterPreRun == afterPreRun {
+			rig.turnBranch(t, g)
+			moved = true
+		}
+		changed = changed || moved
+		return moved
 	}
 	live, decisions, err := closeDifferentialDecisions(t.Context(), rig.served, built.issue, cold, between)
 	if err != nil {
@@ -325,6 +343,8 @@ func newDiffSchedule(seed uint64, index int, g diffGraph) diffSchedule {
 		schedule.change = "open"
 	case len(g.events)+len(g.records) > 0 && r.IntN(2) == 0:
 		schedule.change = "ci"
+	case g.turn != nil && r.IntN(2) == 0:
+		schedule.change = "turn"
 	}
 	return schedule
 }
@@ -337,17 +357,20 @@ type diffClosed struct {
 
 // TestThePatchAndTheStatusChangeCloseEachGraphAlike closes the first closeDifferentialPaths
 // generated graphs of TestTheStoredDecisionAgreesWithTheLiveDecision by the PATCH and by the status
-// change, each on a copy of its own, with a schedule of changes: a pass retracted, a landing
-// stored, a pull request credited to another issue, or nothing, and in half of the graphs that
-// hold one, the merge of the issue's open pull request or the CI evidence of each head that passed
-// replaced by a failure, stored before a chosen confirmation of the issue, and, for a quarter of
-// the graphs, a child closed with the issue, which the PATCH closes first. Each path's first
-// windows, one fewer than main needs on that path (3 for the PATCH, 4 for the status change), also
-// change the inputs and change them back, so each path reads again after the change. Each path
-// gives the status and code of a PATCH that closes a third copy whose storage changed before it,
-// and leaves the issue in its status (a refused group leaves the child closed on the PATCH and open
-// on the status change, which reads every member before it writes one). On the listener's path,
-// no close request fetches the check runs of a head from GitHub twice.
+// change, each on a copy of its own, with a change drawn for each graph and stored before its first
+// or second confirmation of the issue. The change is a pass retracted, a landing stored, a pull
+// request credited to another issue, or nothing; with chance one in two it is instead, in a graph
+// that changes a pull request between the views, that pull request merged or credited back to the
+// issue, and failing that, in a graph that holds CI evidence, the CI evidence of each head that
+// passed replaced by a failure, and failing that, in a graph whose commit turns on or off a branch
+// between the views, that turn. With chance one in four a child is closed with the issue, which the
+// PATCH closes first. Each path's first windows, one fewer than main needs on that path (3 for the
+// PATCH, 4 for the status change), also change the inputs and change them back, so each path reads
+// again after the change. Each path gives the status and code of a PATCH that closes a third copy
+// whose storage changed before it, and leaves the issue in its status (a refused group leaves the
+// child closed on the PATCH and open on the status change, which reads every member before it
+// writes one). On the listener's path, no close request fetches the check runs of a head from
+// GitHub twice.
 //
 // If this test fails because it is brittle, delete it.
 func TestThePatchAndTheStatusChangeCloseEachGraphAlike(t *testing.T) {
@@ -497,5 +520,7 @@ func (rig diffRig) change(t *testing.T, g diffGraph, built diffBuilt, change str
 		}
 	case "ci":
 		rig.failCI(g)
+	case "turn":
+		rig.turnBranch(t, g)
 	}
 }
