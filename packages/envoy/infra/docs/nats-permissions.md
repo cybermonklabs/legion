@@ -17,6 +17,7 @@ A hub user with `permissions` is the exception: the hub adds none of these denie
 The inventory uses the stack's project keys and listener machine ids and denies create, delete, pause, reset, pull and acknowledgement forms reached by an allow unless the owner list keeps the call.
 It protects both names of each alternating pair and retention generations `keep-to-max-age-g1` through `keep-to-max-age-g32`.
 The held operator keeps the delete of `dispatch-ci` on `ENVOY_NOTIFICATIONS` and of each retention generation below the current one, and of no other protected consumer.
+On a closed hub, the operator's user in the account of a mirrored stream also keeps the create, the reset and the delete of every protected consumer of that stream ([Operator grant](#operator-grant)).
 No grant owns catch-up's durables, `catchup-retirements` on `ENVOY_NOTIFICATIONS` and `envoy-catchup` on `ENVOY_CATCHUP_REQUESTS`, so every grant that reaches one is denied it.
 The builders' lists alone are not an issued grant.
 The auth service requires `BROKER_NATS_LEGION_PROJECTS` and `BROKER_NATS_LISTENER_MACHINE_IDS`; the hubs take the same lists in `protectedConsumers`.
@@ -926,9 +927,10 @@ step. With no step tag on the request's server, the operator's user `service` si
 (the hub's `accountLayout`), `service` sits in `CLIENTS`, which holds no stream, and a row that reads
 `held` gives it `prepare`'s grant; the held rows go to `operator-<account word>`
 (`natscred.OperatorUserPrefix`, `notifications` for `JETSTREAM`), one user for each account the
-server's step gives JetStream, which the auth service admits only while the row reads `held`, into
-that account, refusing it `operator_user_not_held` otherwise. Each holds `natsgrant.OperatorHeldIn`
-of the streams its account stores: every `held` entry that names one of those streams, a publish
+server's step gives JetStream, which the auth service admits only while the row reads `held` or the
+hub is closed (below), into that account, refusing it `operator_user_not_held` otherwise. Under a
+hold each holds `natsgrant.OperatorHeldIn` of the streams its account stores: every `held` entry that
+names one of those streams, a publish
 going with the stream that captures it (the notification stream's barrier and the agent-input cut
 with `ENVOY_NOTIFICATIONS`, the mailbox barrier with `ENVOY_MAILBOXES`), and the entries that name
 no stream, `$JS.API.INFO`, `STREAM.LIST`, `STREAM.NAMES`, `CONSUMER.LIST.*`, `STREAM.DELETE.*` and
@@ -942,14 +944,33 @@ Every move leaves the global account, so its source rows (`natsgrant.MoveSourceR
 snapshot `$JS.API.STREAM.SNAPSHOT.<store>` and the acknowledgements of its chunks
 `$JS.SNAPSHOT.ACK.<store>.>`, sit with `service` on a server with no step tag: a row that reads `held`
 gives it there those that `held` does not already name (`natsgrant.GlobalSourceMoveRows`).
+Before a hold, `service` on such a server also holds the reads of the consumers of the two streams that
+a mirror copies in the move, `ENVOY_NOTIFICATIONS` and `ENVOY_CI_EVENTS` (`natsgrant.MoveReaderRows`):
+each stream's info, its consumers' names and list, and each consumer's info, beside those that
+`released` already names. None of them reads a message.
+
+A new hub is closed until its stores have moved in: each of its servers carries the tag `closed`
+(`natslayout.ClosedHubTag`) beside its step's tag. The command that moves the stores writes the tag and
+takes it out again, and no render writes it. An auth service of an earlier release ignores the tag and
+lets everybody in, so a new hub's own auth service runs this release or a later one before its servers
+start. From a closed server the auth service lets in the operator's entry alone and refuses every other
+client `hub_closed`. It answers `service`, `hold-census` and each store account's user as while the row
+reads `held`, whatever the row says and without a read of it. A store account's user then holds
+`natsgrant.OperatorClosedIn` in place of `OperatorHeldIn`: the same rows, and the create
+`$JS.API.STREAM.CREATE.<store>` and the update `$JS.API.STREAM.UPDATE.<store>` of each store of its
+account. In the account of a mirrored stream it also holds the reads above of that stream, and
+`$JS.API.CONSUMER.CREATE.<stream>.>`, `$JS.API.CONSUMER.RESET.<stream>.*` and
+`$JS.API.CONSUMER.DELETE.<stream>.*`. A mirror carries no consumer, and a session's gets its name while
+the old hub runs, so these rows name the stream alone. The user pulls, acknowledges and pauses none, and
+changes no protected consumer of another stream. A hold on a hub in use gives none of these rows.
 
 No phase names a `$SYS` subject or the retired hold bucket `KV_envoy_maintenance`. The one grant
 that names a `$SYS` subject is the hold census's, `natsgrant.HoldCensus()`: publish
 `$SYS.REQ.SERVER.PING.CONNZ`, `$SYS.REQ.SERVER.PING.ACCOUNTZ`, `$SYS.REQ.SERVER.PING.JSZ` and
 `$SYS.REQ.SERVER.*.KICK`, and subscribe `_INBOX_envoy._hold_census.>` alone. The operator entry's
 account asks for it with the CONNECT user `hold-census` (`natscred.HoldCensusUser`), which the auth
-service admits only while the row reads `held`, into the system account `$SYS`, whatever the
-server's step, and the auth service answers no other grant in `$SYS`. `packages/envoy/natscensus`
+service admits only while the row reads `held` or the hub is closed, into the system account `$SYS`,
+whatever the server's step, and the auth service answers no other grant in `$SYS`. `packages/envoy/natscensus`
 reads every declared server's connections and accounts through it, with two of the three `PING`
 requests, `CONNZ` and `ACCOUNTZ`.
 
