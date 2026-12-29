@@ -209,7 +209,7 @@ func refused(e evidence) bool {
 // a 422 or a 200, and headers alone never undo it.
 func excluded(e evidence) bool {
 	return e&permissionWords != 0 && e&status429 == 0 && (e&status403 != 0 || e&shownStatus == 0) &&
-		e&(primaryWords|secondaryWords|rateLimitedType) == 0
+		e&(primaryWords|secondaryWords) == 0
 }
 
 // decide is the one rule of what is a refusal and of which class (testdata/refusal-cases.tsv),
