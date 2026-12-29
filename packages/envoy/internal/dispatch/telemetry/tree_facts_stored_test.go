@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -28,6 +29,50 @@ func holdTreeFactsRefresh(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "ALTER TABLE events."+treeFactsRefresh+" MODIFY REFRESH EVERY 50 YEAR APPEND"); err != nil {
 		t.Fatalf("hold events.%s's schedule: %v", treeFactsRefresh, err)
+	}
+}
+
+func stopRefreshes(t *testing.T, store *telemetrytest.Store, views ...string) {
+	t.Helper()
+	admin := store.Client(telemetrytest.Admin)
+	for _, command := range []string{"STOP", "WAIT"} {
+		for _, view := range views {
+			if err := admin.Exec(t.Context(), "SYSTEM "+command+" VIEW events."+view); err != nil {
+				t.Fatalf("%s events.%s: %v", command, view, err)
+			}
+		}
+	}
+	writes, fills := map[string]string{}, map[string][]string{}
+	for line := range strings.SplitSeq(store.Query(t, telemetrytest.Admin, `SELECT name, extract(create_table_query, ' TO events\\.(\\w+)'), `+
+		`arrayStringConcat(dependencies_table, ' ') FROM system.tables WHERE database = 'events'`), "\n") {
+		name, rest, _ := strings.Cut(line, "\t")
+		table, dependents, _ := strings.Cut(rest, "\t")
+		writes[name], fills[name] = table, strings.Fields(dependents)
+	}
+	queue := slices.Clone(views)
+	var stale []string
+	for i := 0; i < len(queue); i++ {
+		table := writes[queue[i]]
+		if table == "" {
+			t.Fatalf("events.%s writes no table of events", queue[i])
+		}
+		if !slices.Contains(stale, table) {
+			stale = append(stale, table)
+			queue = append(queue, fills[table]...)
+		}
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := admin.Exec(ctx, "DROP ROW POLICY IF EXISTS stopped_refresh ON events."+strings.Join(stale, ", events.")); err != nil {
+			t.Errorf("drop the row policies on %v: %v", stale, err)
+		}
+	})
+	for _, table := range stale {
+		if err := admin.Exec(t.Context(), "CREATE ROW POLICY OR REPLACE stopped_refresh ON events."+table+
+			" USING (SELECT throwIf(1, 'a refresh this test stopped writes events."+table+", so its rows are stale')) = 0 TO ALL"); err != nil {
+			t.Fatalf("make each read of events.%s fail: %v", table, err)
+		}
 	}
 }
 
@@ -92,7 +137,9 @@ func TestTheTreeFactsMigrationStoresItsFirstSnapshotWithTheRefreshQuery(t *testi
 // table: a planted whole snapshot changes its answer, and a planted partial snapshot does not. A
 // fact written after the newest snapshot reaches the stored views at the next refresh. With no whole
 // snapshot left, every read fails and says so, one that filters by project and issue too, through
-// either login and either public view.
+// either login and either public view. The refreshes the case reads nothing of are stopped, and each
+// read of a table one of them writes, or that a materialized view fills from such a table, fails, so
+// no check can read rows that no refresh keeps.
 func TestTheStoredTreeFactsEqualTheLiveViews(t *testing.T) {
 	store := migratedStore(t)
 	holdTreeFactsRefresh(t, store)
@@ -103,11 +150,7 @@ func TestTheStoredTreeFactsEqualTheLiveViews(t *testing.T) {
 			t.Fatalf("%s: %v", sql, err)
 		}
 	}
-	for _, command := range []string{"STOP", "WAIT"} {
-		for _, view := range []string{timelineRefresh, timelineReconcile, ciRefresh, ciDue, segmentsRefresh, blockerWaitsRefresh, blockedByEdgesRefresh} {
-			exec(t, "SYSTEM "+command+" VIEW events."+view)
-		}
-	}
+	stopRefreshes(t, store, timelineRefresh, timelineReconcile, ciRefresh, ciDue, segmentsRefresh, blockerWaitsRefresh, blockedByEdgesRefresh)
 
 	text, err := telemetry.SchemaFiles.ReadFile(treeFactsSchema)
 	if err != nil {
