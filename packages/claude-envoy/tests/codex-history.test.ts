@@ -11,6 +11,7 @@ import {
   type AgentStreamReplay,
   agentStreamControlSubject,
   agentStreamFramesSubject,
+  UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
 import {
   temporaryDirectories,
@@ -153,6 +154,7 @@ function viewer() {
     warnings.push(text)
   }
   const stream = startCodexAgentStream({
+    transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
     connection: nats,
     now: () => NOW,
     sessionId: SESSION,
