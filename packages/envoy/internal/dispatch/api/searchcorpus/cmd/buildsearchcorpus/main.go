@@ -3,8 +3,8 @@
 // (postgres_snapshot's stepped_clock), it makes Open's migrated template and the search-at-a-cut
 // corpora's templates (searchcorpus), each written through a Dispatch API server of its own, so
 // the action's archive holds them and a test of a server restored from it clones them. Its compare
-// command is the action's check (bazel/postgres/pg_snapshot_check.sh): the restored archive against a
-// second build.
+// command compares two built servers (storetest.CompareSnapshotServers); the target's check is off,
+// since PostgreSQL's random ids make two builds differ.
 package main
 
 import (
