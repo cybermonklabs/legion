@@ -1594,3 +1594,145 @@ func TestAnUncursoredPositionSkipsHistoryBeforeTheOldestVisiblePublication(t *te
 		})
 	}
 }
+
+func TestAnUnpublishedPositionReadsOnlyItsQueueAsHistoryGrows(t *testing.T) {
+	t.Parallel()
+	const keyed = `from event_delivery_outstanding q
+		cross join lateral (
+			select e.* from event_delivery e where e.id = q.id offset 0
+		) e`
+	const flattened = `from event_delivery_outstanding q join event_delivery e on e.id = q.id`
+	control := strings.Replace(positionQuery, keyed, flattened, 1)
+	if strings.Count(positionQuery, keyed)+strings.Count(positionQuery, flattened) != 1 {
+		t.Fatal("the position names neither one keyed nor one flattened unpublished event lookup")
+	}
+	check := func(t testing.TB, plan json.RawMessage, subject string, queued int) float64 {
+		t.Helper()
+		expected := map[string]struct {
+			key  string
+			rows int
+		}{
+			"events":               {"events_pkey", queued + 1},
+			"event_delivery_state": {"event_delivery_state_pkey", queued},
+		}
+		counted := map[string]float64{}
+		for _, read := range explaintest.ScanReads(t, plan) {
+			if read.Node.Loops == 0 {
+				continue
+			}
+			if read.Relation == "event_delivery_queue" && read.Node.Loops != 1 {
+				t.Errorf("%s runs %s %.0f times, want the queue read once:\n%s", subject, read, read.Node.Loops, plan)
+			}
+			want, relevant := expected[read.Relation]
+			if !relevant {
+				continue
+			}
+			counted[read.Relation] += read.RowsRead
+			if read.Node.Index != want.key || !explaintest.CondNamesFirstKey(read.Node.IndexCond, "id") {
+				t.Errorf("%s reads %s under `%s`, want its own ids through %s:\n%s",
+					subject, read, read.Node.IndexCond, want.key, plan)
+			}
+		}
+		for relation, want := range expected {
+			if counted[relation] != float64(want.rows) {
+				t.Errorf("%s reads %.0f rows of %s, want exactly %d from the queue and horizon:\n%s",
+					subject, counted[relation], relation, want.rows, plan)
+			}
+		}
+		return counted["events"]
+	}
+	for _, history := range []int{1000, 10000} {
+		for _, queued := range []int{0, 40} {
+			t.Run(fmt.Sprintf("%d published and %d queued", history, queued), func(t *testing.T) {
+				f := privateProjectFixture(t)
+				ctx := t.Context()
+				f.exec(`
+					insert into events (seq, type, actor, payload, notify, created_at, published_at)
+					select 0, case when n % 10 = 0 then 'comment.created' else 'test.unnamed' end,
+					       '{"kind":"user","id":"alice"}'::jsonb, jsonb_build_object('id', gen_random_uuid()::text),
+					       false, at, at
+					from generate_series(1, $2::int) n
+					cross join lateral (
+						select $1::timestamptz - interval '8 days' - make_interval(secs => n) as at
+					) old
+				`, f.now, history)
+				f.exec(`insert into event_recipients_catch_up (published_at, event_id) values ($1, 0)`, f.now.Add(time.Hour))
+				if queued > 0 {
+					f.exec(`
+						insert into events (seq, type, actor, payload, notify, created_at)
+						select 0, 'comment.created', '{"kind":"user","id":"alice"}'::jsonb,
+						       jsonb_build_object('id', gen_random_uuid()::text), false,
+						       $1::timestamptz - make_interval(mins => n)
+						from generate_series(1, 37) n
+					`, f.now)
+					f.writeEvent(recipientsEvent{owner: issueOwner("AN-1"), eventType: "comment.created", actor: alice,
+						payload: map[string]any{"id": "hidden-unpublished"}, at: f.now.Add(-60 * time.Minute)})
+					f.exec(`
+						insert into events (seq, type, actor, payload, notify, created_at)
+						values (0, 'comment.created', '{"kind":"system","id":"test"}', '{}', false, $1),
+						       (0, 'test.unnamed', '{"kind":"user","id":"alice"}', '{}', false, $2)
+					`, f.now.Add(-70*time.Minute), f.now.Add(-75*time.Minute))
+				}
+				f.exec(`
+					insert into events (seq, type, actor, payload, notify, created_at, published_at)
+					values (0, 'comment.created', '{"kind":"user","id":"alice"}', '{"pending":true}', false, $1, null),
+					       (0, 'test.unnamed', '{"kind":"system","id":"test"}', '{}', false, $2, $2)
+				`, f.now.Add(-80*time.Minute), f.now)
+				f.send()
+				horizon := f.newest(t)
+				if queued > 0 {
+					f.exec(`
+						insert into events (seq, type, actor, payload, notify, created_at)
+						values (0, 'comment.created', '{"kind":"user","id":"alice"}', '{"id":"above-horizon"}', false, $1)
+					`, f.now.Add(-90*time.Minute))
+					f.send()
+				}
+				if _, err := f.database.Pool.Exec(ctx, `analyze events, event_delivery_state, event_delivery_queue, event_delivery_publications, event_recipients_catch_up`); err != nil {
+					t.Fatalf("analyze the queue and publication history: %v", err)
+				}
+				var queueRows int
+				if err := f.database.Pool.QueryRow(ctx, `select count(*) from event_delivery_outstanding where id <= $1`, horizon).Scan(&queueRows); err != nil {
+					t.Fatalf("read the queue's size below the horizon: %v", err)
+				}
+				if queueRows != queued {
+					t.Fatalf("the fixture has %d queued rows below the horizon, want %d", queueRows, queued)
+				}
+				since := f.now.Add(-7 * 24 * time.Hour)
+				position, err := PositionAt(ctx, f.database.Pool, privateProjectNonmember, horizon, since)
+				if err != nil {
+					t.Fatalf("read the unpublished position: %v", err)
+				}
+				if position.ID != horizon || !position.CreatedAt.Equal(f.now) {
+					t.Errorf("the position names event %d at %s, want horizon %d at %s",
+						position.ID, position.CreatedAt, horizon, f.now)
+				}
+				if queued == 0 {
+					if !position.Unsettled.IsZero() {
+						t.Errorf("the empty queue holds the position at %s, want no unsettled time", position.Unsettled)
+					}
+				} else if want := f.now.Add(-37 * time.Minute); !position.Unsettled.Equal(want) {
+					t.Errorf("the position is unsettled at %s, want oldest readable person's queued event at %s", position.Unsettled, want)
+				}
+				args := []any{horizon, since, `{"person":"bob","open":true,"private":true,"sees":[],"lists":[]}`}
+				for _, mode := range explaintest.PlanCacheModes {
+					subject := fmt.Sprintf("the position with %d published and %d queued under %s", history, queued, mode)
+					plan := explaintest.ExplainBuffered(t, ctx, f.database.Pool,
+						explaintest.Statement{SQL: positionQuery, Args: args}, mode, "json")
+					check(t, plan, subject, queued)
+					if queued == 0 {
+						continue
+					}
+					controlPlan := explaintest.ExplainBuffered(t, ctx, f.database.Pool,
+						explaintest.Statement{SQL: control, Args: args}, mode, "json")
+					var eventsRead float64
+					explaintest.RequireControlFails(t, subject, "the flattened unpublished lookup", "a historical event scan from queue-keyed event lookups",
+						controlPlan, func(t testing.TB) { eventsRead = check(t, controlPlan, subject, queued) })
+					if eventsRead < float64(history/10) {
+						t.Errorf("%s control reads only %.0f events, want at least the %d published person events to expose its history scan:\n%s",
+							subject, eventsRead, history/10, controlPlan)
+					}
+				}
+			})
+		}
+	}
+}
