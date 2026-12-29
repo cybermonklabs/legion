@@ -39,7 +39,7 @@ func TestAnAnsweredAskBlockIndexesAsALiveNodeAndTheCensusAgrees(t *testing.T) {
 	}
 	var indexed string
 	if err := database.Pool.QueryRow(ctx, `
-		select text from document_block_texts
+		select text from document_block_history
 		where artifact_id = $1 and block_id = 'decision' and text is not null
 		order by version desc limit 1
 	`, document).Scan(&indexed); err != nil {

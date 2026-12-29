@@ -120,6 +120,7 @@ go_test(
         "block_text_compaction_race_test.go",
         "block_text_compaction_test.go",
         "block_text_reads_test.go",
+        "block_text_reindex_test.go",
         "block_text_store_test.go",
         "blocks_test.go",
         "caused_lock_steps_test.go",

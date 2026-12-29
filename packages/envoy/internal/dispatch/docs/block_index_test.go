@@ -220,7 +220,7 @@ func TestBlockIndexIndexesAnOwedDocument(t *testing.T) {
 		var text string
 		if err := database.Pool.QueryRow(ctx, `
 			select d.changed_version, t.text from document_blocks d
-			join document_block_texts t on t.artifact_id = d.artifact_id and t.block_id = d.block_id and t.version = 1
+			join document_block_history t on t.artifact_id = d.artifact_id and t.block_id = d.block_id and t.version = 1
 			where d.artifact_id = $1 and d.block_id = $2
 		`, spec, block.ID).Scan(&changed, &text); err != nil {
 			t.Fatalf("block %s is not indexed: %v", block.ID, err)
@@ -474,7 +474,7 @@ func TestAClosedIssuesDocumentIsLeftOwedLikeAnOpenOneUntilItSettles(t *testing.T
 		var blockText string
 		if err := database.Pool.QueryRow(ctx, `
 			select d.changed_version, coalesce(t.text, '') from document_blocks d
-			join document_block_texts t on t.artifact_id = d.artifact_id and t.block_id = d.block_id and t.version = 2
+			join document_block_history t on t.artifact_id = d.artifact_id and t.block_id = d.block_id and t.version = 2
 			where d.artifact_id = $1 and d.block_id = $2
 		`, document.id, typed).Scan(&changed, &blockText); err != nil {
 			t.Fatalf("read block %s, which the edit made in %s's document: %v", typed, document.issue, err)

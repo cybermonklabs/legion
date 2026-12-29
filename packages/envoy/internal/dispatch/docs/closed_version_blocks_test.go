@@ -294,7 +294,7 @@ func TestHeldVersionBlocksMatchesAVersionAcrossCrossedEdits(t *testing.T) {
 			for _, id := range held {
 				var firstText string
 				if err := database.Pool.QueryRow(ctx, `
-					select text from document_block_texts where artifact_id = $1 and block_id = $2 and version = 1
+					select text from document_block_history where artifact_id = $1 and block_id = $2 and version = 1
 				`, spec, id).Scan(&firstText); err != nil || firstText == "" {
 					t.Fatalf("read block %s's text at version 1: %q (%v)", id, firstText, err)
 				}

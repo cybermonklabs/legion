@@ -250,7 +250,7 @@ func indexVersionAsThePreviousRelease(t *testing.T, tx pgx.Tx, artifactID string
 			t.Fatalf("write block %s as the previous release does: %v", block.ID, err)
 		}
 		if _, err := tx.Exec(ctx, `
-			insert into document_block_texts (artifact_id, block_id, version, text) values ($1, $2, $3, $4)
+			insert into document_block_text_store (artifact_id, block_id, version, kept_text) values ($1, $2, $3, $4)
 		`, artifactID, block.ID, version, body); err != nil {
 			t.Fatalf("record the text of block %s: %v", block.ID, err)
 		}
@@ -260,7 +260,7 @@ func indexVersionAsThePreviousRelease(t *testing.T, tx pgx.Tx, artifactID string
 			t.Fatalf("delete block %s as the previous release does: %v", id, err)
 		}
 		if _, err := tx.Exec(ctx, `
-			insert into document_block_texts (artifact_id, block_id, version, text) values ($1, $2, $3, null)
+			insert into document_block_text_store (artifact_id, block_id, version, kept_text) values ($1, $2, $3, null)
 		`, artifactID, id, version); err != nil {
 			t.Fatalf("record block %s dropped: %v", id, err)
 		}
