@@ -158,7 +158,7 @@ func (w *callerWorld) mixedTarget(t *testing.T, mount callerMount, target string
 	t.Helper()
 	path, query, asks := strings.Cut(target, "?")
 	named := mount.pathValues(path)
-	for _, hole := range patternWildcards(mount.pattern) {
+	for _, hole := range PatternWildcards(mount.pattern) {
 		if rank, ranked := ranks[hole]; ranked {
 			items, _ := w.itemsOf(t, mount.pattern, hole, named)
 			named[hole] = items[rank%len(items)]

@@ -474,7 +474,7 @@ func sideBySideRefusals(mount callerMount) []sidebyside.Refusal {
 		add(refusal.Code)
 	}
 	if route.decoded() {
-		listed := openAPIOperationCodes(route)
+		listed := RefusalCodes(mountedPolicy(route), routeFactsOf(route, mount.hook))
 		for _, code := range apicode.All() {
 			if _, declares := listed[code.Name()]; declares && code.InV2() {
 				add(code)

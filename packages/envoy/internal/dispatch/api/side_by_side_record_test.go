@@ -858,16 +858,15 @@ func TestTheRecorderSearchesItsItemsInTheOrderTheyWereWritten(t *testing.T) {
 	}
 }
 
-// sideBySideUnset names the fields of deps that hold nothing. A bound, a clock or a function left
-// unset is none of them: the server then uses its own.
+// sideBySideUnset names the fields of deps that hold nothing, those of the groups it embeds too. A
+// bound, a clock or a function left unset is none of them: the server then uses its own.
 func sideBySideUnset(deps Deps) []string {
 	var unset []string
 	held := reflect.ValueOf(deps)
-	for k := range held.NumField() {
-		field := held.Type().Field(k)
+	for _, field := range reflect.VisibleFields(held.Type()) {
 		switch {
-		case !field.IsExported(), field.Type.Kind() == reflect.Func, field.Type == reflect.TypeFor[time.Duration](), field.Type == reflect.TypeFor[clock.Clock]():
-		case held.Field(k).IsZero(), field.Name == "SpecForm" && len(deps.SpecForm.roots) == 0:
+		case !field.IsExported(), field.Anonymous, field.Type.Kind() == reflect.Func, field.Type == reflect.TypeFor[time.Duration](), field.Type == reflect.TypeFor[clock.Clock]():
+		case held.FieldByIndex(field.Index).IsZero(), field.Name == "SpecForm" && len(deps.SpecForm.roots) == 0:
 			unset = append(unset, field.Name)
 		}
 	}

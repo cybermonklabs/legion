@@ -134,7 +134,7 @@ func TestAServedWorldHoldsWhatADriveSetOutsideTheDatabase(t *testing.T) {
 		}
 	}
 	tell(interests)
-	drop(http.StatusNoContent, "once the served world is told of it")
+	drop(http.StatusAccepted, "once the served world is told of it")
 	recorder.tour.listener.mu.Lock()
 	if kept := recorder.tour.listener.interests[session]; !slices.Equal(kept, interests.Interests.Topics) {
 		t.Errorf("the recorder's session listens to %q once the served world dropped its own, want %q", kept, interests.Interests.Topics)
