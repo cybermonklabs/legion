@@ -110,6 +110,7 @@ type connectOpts struct {
 	requestWait                 time.Duration
 	connectedVersion            func(context.Context, *nats.Conn) (string, error)
 	unreadable                  unreadableSeries
+	watchPrefix                 func(stream string) (string, error)
 }
 
 func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
@@ -265,6 +266,10 @@ func WithWriteDeadline(d time.Duration) DialOption {
 
 func WithInboxPrefix(prefix string) DialOption {
 	return func(o *connectOpts) { o.inboxPrefix = prefix }
+}
+
+func WithWatchPrefix(of func(stream string) (string, error)) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.watchPrefix = of })
 }
 
 func WithRemoteNATSAuthorization(authorized bool) DialOption {
@@ -463,6 +468,7 @@ type Client struct {
 	connectedVersion        func(context.Context, *nats.Conn) (string, error)
 	unreadable              unreadableSeries
 	finishedTakeovers       finishedTakeovers
+	watchPrefix             func(stream string) (string, error)
 
 	recovering int32
 	stopCh     chan struct{}
@@ -656,6 +662,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		requestWait:                 opts.requestWait,
 		connectedVersion:            opts.connectedVersion,
 		unreadable:                  opts.unreadable,
+		watchPrefix:                 opts.watchPrefix,
 		requestExpiry:               opts.requestExpiry,
 		closedHook:                  opts.closedHook,
 		closeSettleBound:            opts.closeSettleBound,
