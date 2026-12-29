@@ -32,6 +32,7 @@ const searchVectorsTie = "past_it.distance = kept_last.distance"
 // the one that embeddings gives at the same time. Where more windows are equally near than a list
 // keeps, the copy's own choice among them is another one, since its rows lie in another order, so
 // the search has to leave the choice to embeddings: the control without that rule answers otherwise.
+// With 20 equals too many of 1,020, the page can be the same by chance, so that case has no control.
 func TestASearchAtACutAnswersFromTheSearchVectorsAsFromEmbeddings(t *testing.T) {
 	t.Parallel()
 	built := newCutReadsCorpus(t, cutReadsCounts, false)
@@ -83,7 +84,7 @@ func TestASearchAtACutAnswersFromTheSearchVectorsAsFromEmbeddings(t *testing.T) 
 		return lists
 	}
 	const fromEmbeddings = `update search_vectors_fill set ready = false`
-	check := func(t *testing.T, project string, lists int) {
+	check := func(t *testing.T, project string, lists int, control bool) {
 		t.Helper()
 		of := statement(project, asWritten)
 		want := answer(of, fromEmbeddings)
@@ -95,6 +96,9 @@ func TestASearchAtACutAnswersFromTheSearchVectorsAsFromEmbeddings(t *testing.T) 
 		}
 		if got := compared(of); got != lists {
 			t.Errorf("the search compared embeddings for %d lists, want %d", got, lists)
+		}
+		if !control {
+			return
 		}
 		alone := statement(project, func(sql string) string {
 			if count := strings.Count(sql, searchVectorsTie); count != 3 {
@@ -109,7 +113,7 @@ func TestASearchAtACutAnswersFromTheSearchVectorsAsFromEmbeddings(t *testing.T) 
 	projects := []string{"", built.project}
 
 	for _, project := range projects {
-		t.Run(fmt.Sprintf("no equals, project %q", project), func(t *testing.T) { check(t, project, 0) })
+		t.Run(fmt.Sprintf("no equals, project %q", project), func(t *testing.T) { check(t, project, 0, true) })
 	}
 
 	tie := embed.Literal(angledVector(0.99, 2))
@@ -121,7 +125,7 @@ func TestASearchAtACutAnswersFromTheSearchVectorsAsFromEmbeddings(t *testing.T) 
 		exec(`delete from search_vectors where kind = $1`, kind)
 		exec(`insert into search_vectors select * from moved order by md5(id)`)
 		for _, project := range projects {
-			t.Run(fmt.Sprintf("more equals than places, %s, project %q", kind, project), func(t *testing.T) { check(t, project, 1) })
+			t.Run(fmt.Sprintf("more equals than places, %s, project %q", kind, project), func(t *testing.T) { check(t, project, 1, true) })
 		}
 		exec(`update embeddings e set embedding = k.embedding from kept_vectors k where e.kind = k.kind and e.id = k.id`)
 		exec(`drop table kept_vectors, moved`)
@@ -131,7 +135,7 @@ func TestASearchAtACutAnswersFromTheSearchVectorsAsFromEmbeddings(t *testing.T) 
 		from embeddings where kind = 'message_block'`)
 	exec(`create table tied as select id, message, sum(1) over (order by message, id) as place from nearest where windows = 2`)
 	exec(`update embeddings set embedding = $1::vector where kind = 'message_block' and id in (select id from tied where place <= $2)`, tie, searchWindowCandidates+20)
-	t.Run("a full list with an equal past it", func(t *testing.T) { check(t, "", 1) })
+	t.Run("a full list with an equal past it", func(t *testing.T) { check(t, "", 1, false) })
 	exec(`update messages set deleted_at = now(), deleted_by = author where 'message/' || id::text in (select split_part(id, '#', 1) from tied where place > $1 and place <= $1 + 20)`, searchWindowCandidates)
-	t.Run("a full list whose equals past it are deleted", func(t *testing.T) { check(t, "", 0) })
+	t.Run("a full list whose equals past it are deleted", func(t *testing.T) { check(t, "", 0, true) })
 }
