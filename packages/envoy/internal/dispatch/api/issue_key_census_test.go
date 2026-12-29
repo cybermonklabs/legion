@@ -40,7 +40,7 @@ var issueKeyPathAnswers = map[string]struct {
 }{
 	"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}":             {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
 	"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}":          {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
-	"PUT /api/v2/issues/{key}/runs/{run}/report":                        {http.StatusNotFound, "ISSUE_NOT_FOUND"},
+	"PUT /api/v2/issues/{key}/runs/{run}/reports":                       {http.StatusNotFound, "ISSUE_NOT_FOUND"},
 	"PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}":      {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
 	"PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}": {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
 }
@@ -870,6 +870,8 @@ func issueKeyPathRows() []issueKeyRow {
 			tour.listener.mu.Unlock()
 			return tourRequest{Path: keyAnd("session_id", "watcher")(unborn), As: person}
 		}),
+		row("DELETE /api/v1/issues/{key}/subscribers/{session_id}", http.StatusNotFound, "SUBSCRIBER_NOT_FOUND",
+			on(person, keyAnd("session_id", "unlisted"), fixed(nil))),
 		row("POST /api/v1/issues/{key}/_test/ask-repair", http.StatusNotFound, "NOT_FOUND", on(person, key, fixed(nil))),
 		row("POST /api/v2/_test/issues/{key}/ask-repair", http.StatusNotFound, "NOT_FOUND", on(person, key, fixed(nil))),
 		row("POST /api/v1/issues/{key}/_test/events", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, key, fixed(map[string]any{"type": testEventArtifactRemoved}))),
