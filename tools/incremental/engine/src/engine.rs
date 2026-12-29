@@ -90,8 +90,8 @@ pub struct Engine<'a> {
     clocks: BTreeMap<u64, String>,
     /// The record that each unit's run made in this engine, once it is written.
     made_now: HashMap<String, Rc<Record>>,
-    /// The newest answer to the units of the project, and to those that each unit makes.
-    listed: BTreeMap<Option<String>, Answer>,
+    /// The newest answer to the units of the project, and to those that each unit makes, each with the units of that answer.
+    listed: BTreeMap<Option<String>, (Answer, Rc<[Unit]>)>,
     /// The load of the plug-in, where it names one ([`crate::load`]).
     load: Option<load::State>,
     /// What units see and use in part.
@@ -359,7 +359,7 @@ impl<'a> Engine<'a> {
     /// For each unit that makes others, the text that the plug-in gave beside the answer to which units those are.
     pub fn lines(&self) -> Vec<(String, String)> {
         let facts = &self.store.facts;
-        let line = |(of, answer): (&Option<String>, &Answer)| {
+        let line = |(of, (answer, _)): (&Option<String>, &(Answer, Rc<[Unit]>))| {
             let of = of.as_ref()?;
             let question = facts.questions.find(&Question::Units(Some(of.clone())))?;
             Some((of.clone(), facts.text(question, answer)?.clone()))
@@ -422,9 +422,10 @@ impl<'a> Engine<'a> {
         eprintln!("load: nothing that rests on it is kept: {why}");
         if let Some(plugin) = self.plugin.as_deref_mut() {
             plugin.restart()?;
-            // What the old process numbered is not what the new one numbers.
+            // What the old process numbered is not what the new one numbers, and the new one can have other units.
             self.facts.clear();
             self.shared.clear();
+            self.listed.clear();
         }
         let answer = self.answer_to_the_load();
         if let Some(state) = self.load.as_mut() {
@@ -707,17 +708,25 @@ impl<'a> Engine<'a> {
         Ok(units.or_else(|| self.plugin.as_deref_mut()?.units(of)))
     }
 
-    /// The units of the project, or those that a unit makes.
-    pub fn units(&mut self, of: Option<&str>) -> Result<Vec<Unit>> {
+    /// The units of the project, or those that a unit makes. Where the answer is the one that this engine got before, they
+    /// are the units of that answer: the answer is what says whether they are others, and all that is compared.
+    pub fn units(&mut self, of: Option<&str>) -> Result<Rc<[Unit]>> {
         let _span = profile::Span::new(profile::Class::Units);
         let question = self.number(Question::Units(of.map(str::to_owned)));
         self.today.begin(self.began()?, self.ended(), self.world.looks_number());
         self.find(None, &[question])?;
-        self.listed.insert(of.map(str::to_owned), self.answer(None, question).clone());
+        let answer = self.answer(None, question).clone();
+        let of_unit = of.map(str::to_owned);
+        let before = self.listed.get(&of_unit);
+        if let Some(units) = before.filter(|(before, _)| *before == answer && answer != Answer::Unknown) {
+            return Ok(units.1.clone());
+        }
         let units = self
             .listed_units(question, of)?
             .ok_or_else(|| Error::new(format!("{} has no value", text(self.store.facts.questions.get(question)))))?;
+        let units: Rc<[Unit]> = units.into();
         self.take_lists(&units)?;
+        self.listed.insert(of_unit, (answer, units.clone()));
         Ok(units)
     }
 

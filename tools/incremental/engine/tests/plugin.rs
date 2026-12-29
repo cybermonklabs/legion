@@ -958,6 +958,33 @@ fn a_result_is_written_while_another_unit_still_runs() {
     assert!(ends.iter().all(|(_, end)| end.is_good()), "{ends:?}");
 }
 
+/// The engine asks for the units again once a unit ran, as that one can have made others or taken them away. The answer is
+/// what says whether they are others, and all that is compared.
+#[test]
+fn units_that_are_others_once_a_unit_ran_and_say_so_in_their_answer() {
+    let scratch = Scratch::new();
+    scratch.write("made", "one");
+    let units = |text: &str| json!([unit("writes"), unit(text)]);
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Units(None) => Given::Full(Full {
+            answer: Some(Answer::Found(scratch.read("made"))),
+            value: Some(units(&scratch.read("made"))),
+            ..full()
+        }),
+        _ => yes(asked),
+    };
+    let run = |name: &str| {
+        if name == "writes" {
+            scratch.write("made", "two");
+        }
+        done(name, Vec::new())
+    };
+    let mut plugin = Closures::new(Vec::new(), answer, run);
+    let ends = scratch.drive(&mut plugin);
+    assert!(ends.contains_key("two"), "the units of the second answer are not settled: {ends:?}");
+    assert!(ends.values().all(End::is_good), "{ends:?}");
+}
+
 #[test]
 fn a_run_that_changes_which_units_there_are_and_what_they_need() {
     let scratch = Scratch::new();

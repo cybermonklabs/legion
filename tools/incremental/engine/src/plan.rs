@@ -41,7 +41,7 @@ impl Plan {
     pub fn add(
         &mut self,
         maker: Option<&str>,
-        units: Vec<Unit>,
+        units: &[Unit],
         reads: &BTreeMap<String, BTreeSet<String>>,
         wanted: impl Fn(&str) -> bool,
     ) -> Result<()> {
@@ -52,7 +52,7 @@ impl Plan {
                 return Err(Error::new(format!("the unit {} is listed twice", unit.unit)));
             }
             self.all.push(Planned {
-                unit,
+                unit: unit.clone(),
                 reads: Vec::new(),
                 is_needed: false,
                 is_decided: false,
