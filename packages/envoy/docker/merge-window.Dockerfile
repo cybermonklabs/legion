@@ -15,9 +15,18 @@ RUN --mount=type=bind,from=go-licenses-modules,target=/go-licenses-modules \
     GOPROXY="file:///go-licenses-modules,$GOPROXY" go-third-party-notices.sh --install
 
 COPY packages/envoy/go.mod packages/envoy/go.sum ./
-COPY packages/envoy/cmd/merge-window ./cmd/merge-window
-COPY packages/envoy/internal/dispatch/mergewindow/conflicts ./internal/dispatch/mergewindow/conflicts
-COPY packages/envoy/internal/logging ./internal/logging
+COPY packages/envoy/cmd/merge-window/*.go ./cmd/merge-window/
+COPY packages/envoy/internal/dispatch/mergewindow/conflicts/*.go ./internal/dispatch/mergewindow/conflicts/
+COPY packages/envoy/internal/logging/*.go ./internal/logging/
+COPY packages/envoy/commitid/*.go ./commitid/
+COPY packages/envoy/internal/contracts/*.go ./internal/contracts/
+COPY packages/envoy/checknames/*.go ./checknames/
+COPY packages/envoy/cievidence/*.go ./cievidence/
+COPY packages/envoy/internal/id/*.go ./internal/id/
+COPY packages/envoy/internal/prtext/*.go ./internal/prtext/
+COPY packages/envoy/listenerwire/*.go ./listenerwire/
+COPY packages/envoy/listenerwire/native/*.go ./listenerwire/native/
+COPY packages/envoy/httpoutage/*.go ./httpoutage/
 
 RUN mkdir -p /out \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) go build -trimpath -o /out/envoy-merge-window ./cmd/merge-window \

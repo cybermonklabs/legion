@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The merge window worker image builds again. Its Dockerfile now copies every Envoy package that `cmd/merge-window` compiles, `commitid` and the packages it imports included, so the release can publish the image.
+time: 2026-12-29T07:43:25Z
+custom:
+    Issue: INFRA-7964
