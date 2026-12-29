@@ -91,10 +91,13 @@ func newHoldRig(t *testing.T) *holdRig {
 			operator = entry
 		}
 	}
-	rig := &holdRig{t: t, pool: pool, key: private, issuer: issuer, signer: signer, deps: api.Deps{NATSHold: api.NATSHold{
-		Store: natshold.Store{Pool: pool, Schema: parsed.Query().Get("search_path")}, Keys: []ed25519.PublicKey{public},
-		OperatorToken: tokens.Verify, OperatorAccount: operator.Account,
-	}}}
+	rig := &holdRig{t: t, pool: pool, key: private, issuer: issuer, signer: signer, deps: api.Deps{
+		NATSHold: api.NATSHold{
+			Store: natshold.Store{Pool: pool, Schema: parsed.Query().Get("search_path")}, Keys: []ed25519.PublicKey{public},
+			OperatorToken: tokens.Verify, OperatorAccount: operator.Account,
+		},
+		SessionPaths: api.SessionPaths{Token: tokens.Verify, Store: servingPaths()},
+	}}
 	rig.restart()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { rig.mux.Load().ServeHTTP(w, req) }))
 	t.Cleanup(server.Close)
