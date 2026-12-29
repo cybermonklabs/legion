@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { disarm } from "../../__tests__/armed-press";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import type { IssueAskRow, IssueDetails } from "../../api/types";
 import { AUTHOR_TEXT_ATTRIBUTE } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS, NODE_TYPE_NAMES } from "../issue-page/page-words";
@@ -79,28 +81,34 @@ test("an open question whose words have not projected reads the word for an ask,
   );
 });
 
-test("a tile with more than 20 entries says how many are left, as a value in the page's own button, and a press shows them", async () => {
+function drawChildren(count: number) {
   const [child] = ISSUE.children ?? [];
   if (child === undefined) throw new Error("the fixture has no child");
-  const children = Array.from({ length: 23 }, (_, index) => ({
+  const children = Array.from({ length: count }, (_, index) => ({
     ...child,
     key: `ACME-${index + 100}`,
     status: "done" as const,
   }));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = render(
+  return render(
     <MemoryRouter>
       <AppProviders client={client}>
-        <Tiles
-          asks={[]}
-          coverage={undefined}
-          issue={{ ...ISSUE, children }}
-          results={undefined}
-          viewer={READER}
-        />
+        <main>
+          <Tiles
+            asks={[]}
+            coverage={undefined}
+            issue={{ ...ISSUE, children }}
+            results={undefined}
+            viewer={READER}
+          />
+        </main>
       </AppProviders>
     </MemoryRouter>
   );
+}
+
+test("a tile with more than 20 entries says how many are left, as a value in the page's own button, and a press shows them", async () => {
+  const view = drawChildren(23);
   try {
     const user = userEvent.setup();
     const name = DASHBOARD_WORDS.tiles.children;
@@ -117,6 +125,28 @@ test("a tile with more than 20 entries says how many are left, as a value in the
     expect(entries()).toHaveLength(23);
     expect(more.isConnected).toBe(false);
   } finally {
+    view.unmount();
+  }
+});
+
+test("a tile's button pressed by key for the last entries gives its focus to the last entry above it", async () => {
+  const view = drawChildren(23);
+  try {
+    const user = userEvent.setup();
+    const name = DASHBOARD_WORDS.tiles.children;
+    await user.click(screen.getByRole("button", { name: new RegExp(`^${name}`, "u") }));
+    const more = screen.getByRole("button", {
+      name: `${DASHBOARD_WORDS.next_twenty} · 3 ${DASHBOARD_WORDS.left}`,
+    });
+    act(() => more.focus());
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(more.isConnected).toBe(false);
+    const entries = within(screen.getByRole("list", { name })).getAllByRole("listitem");
+    expect(entries).toHaveLength(23);
+    expect(entries.findIndex((entry) => entry.contains(document.activeElement))).toBe(19);
+  } finally {
+    disarm();
     view.unmount();
   }
 });

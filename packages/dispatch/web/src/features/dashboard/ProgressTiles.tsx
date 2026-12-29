@@ -2,6 +2,7 @@ import { type ReactNode, useId, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { IssueAskRow, IssueCheckResults, IssueCoverage, IssueDetails } from "../../api/types";
+import { heldPress } from "../../components/held-press";
 import { drawnInProgress } from "../../components/list/status-glyph";
 import { pageHairBorder, pageSegmentBg, pageSegmentProgressBg } from "../../theme/classes";
 import {
@@ -166,7 +167,7 @@ function TileList({ id, name, tile }: { id: string; name: string; tile: TileView
       {left > 0 ? (
         <PageButton
           count={{ marks: authorText, unit: DASHBOARD_WORDS.left, value: left }}
-          onClick={() => setPages((count) => count + 1)}
+          onClick={heldPress(false, () => setPages((count) => count + 1)).onClick}
         >
           {DASHBOARD_WORDS.next_twenty}
         </PageButton>

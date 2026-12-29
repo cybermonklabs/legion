@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 
+import { heldPress } from "../../../components/held-press";
 import { PageButton } from "../PageButton";
 import { authorText } from "../page-structure";
 import { DASHBOARD_WORDS } from "../page-words";
@@ -17,7 +18,7 @@ export function ShowNext({
   return (
     <PageButton
       count={{ marks: authorText, unit: DASHBOARD_WORDS.left, value: left }}
-      onClick={onShow}
+      onClick={heldPress(busy, onShow).onClick}
       pending={busy}
       variant="secondary"
     >

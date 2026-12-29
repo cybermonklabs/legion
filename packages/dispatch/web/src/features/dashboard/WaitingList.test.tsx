@@ -1,10 +1,13 @@
 import { expect, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { disarm } from "../../__tests__/armed-press";
 import { displayTree } from "../../__tests__/display-trees";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import type { IssueAskRow, IssueDetails } from "../../api/types";
 import { decision } from "../decision-card/decision-fixture";
 import { entryOf } from "../issue-page/decisions-filter/decisions-fixtures";
@@ -70,7 +73,9 @@ function drawList(items: readonly WaitingItem[], page: DashboardPage) {
       <AppProviders client={client}>
         <FocusedNodeProvider>
           <NoTooltips>
-            <PagedList items={shown} names={names} page={page} />
+            <main>
+              <PagedList items={shown} names={names} page={page} />
+            </main>
           </NoTooltips>
           <FocusedProbe />
           <button type="button">a control elsewhere</button>
@@ -329,6 +334,37 @@ test("a decision drawn again from the same entry keeps its heading's and body's 
     expect(await within(first).findByText("Decision 1 now says more.")).toBeDefined();
     expect(within(first).queryByText("Decision 1 says why.")).toBeNull();
   } finally {
+    view.unmount();
+  }
+});
+
+test("Show the next five keeps the focus while items are left, and gives it to the last item above when none is", async () => {
+  const items = Array.from({ length: WAITING_STEP * 2 + 1 }, (_, index): WaitingItem => {
+    const ask = {
+      ...(asksOpenBody[0] as unknown as IssueAskRow),
+      id: `ask-${index}`,
+      issue_key: ISSUE.key,
+    } satisfies IssueAskRow;
+    return { ask, at: ask.created_at, id: ask.id, kind: "question" };
+  });
+  const view = drawList(items, "new");
+  try {
+    const user = userEvent.setup();
+    const more = screen.getByRole("button", { name: new RegExp(`^${DASHBOARD_WORDS.next_five}`) });
+    const focusedItem = () =>
+      document.activeElement
+        ?.closest("[data-testid^=dashboard-item-]")
+        ?.getAttribute("data-testid");
+    act(() => more.focus());
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(more).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(more.isConnected).toBe(false);
+    expect(focusedItem()).toBe(`dashboard-item-question-ask-${WAITING_STEP * 2 - 1}`);
+  } finally {
+    disarm();
     view.unmount();
   }
 });

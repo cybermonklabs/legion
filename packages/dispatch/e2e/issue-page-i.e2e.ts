@@ -65,6 +65,7 @@ import {
   settledScrollTop,
 } from "./frames";
 import { heldFrameCount, holdFrames, releaseFrames } from "./held-frames";
+import { afterPress } from "./held-press";
 import {
   seedNoChildren,
   seedReplyNesting,
@@ -1148,6 +1149,35 @@ test("each node sits under the parent the model stores", async ({ browser }) => 
       level: String(Number(opened[parent]?.level) + 1),
       more: null,
     });
+  });
+});
+
+// SLOW(>=2s): a thread of four levels seeded, then a load for each way to press its line.
+test("the line that counts a deeper branch gives its focus to the row above it, which stays in place", async ({
+  browser,
+}) => {
+  await phase(browser, seedReplyNesting, async (page, seeded) => {
+    for (const by of ["pointer", "key"] as const) {
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      await expectOpeningLanded(page);
+      const folds = nodeRows(page).getByRole("button", {
+        exact: true,
+        name: CONTROL_LABELS.unfold,
+      });
+      while ((await folds.count()) > 0) await folds.first().click();
+      const line = branchMoreRows(page).getByRole("button");
+      await expect(line).toHaveCount(1);
+      const above = nodeRow(page, seeded.second);
+      const top = () => above.evaluate((row) => row.getBoundingClientRect().top);
+      await line.scrollIntoViewIfNeeded();
+      const before = await top();
+      if (by === "pointer") await line.click();
+      else await line.press("Enter");
+      await expect(line, `${by}: the line goes as its branch opens`).toHaveCount(0);
+      await afterPress(page);
+      await expect(above, `${by}: the row above the line has the focus itself`).toBeFocused();
+      expect(await top(), `${by}: the row above the line stays in place`).toBe(before);
+    }
   });
 });
 

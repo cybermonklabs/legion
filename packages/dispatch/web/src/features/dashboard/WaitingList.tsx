@@ -2,6 +2,7 @@ import { type FocusEvent, type ReactNode, useMemo } from "react";
 
 import { primarySpec } from "../../api/issue-cache";
 import type { DecisionEntry, DisplayTree, IssueAskRow, IssueDetails } from "../../api/types";
+import { heldPress } from "../../components/held-press";
 import { pageHairBorder } from "../../theme/classes";
 import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { cardPaths, fromEntry, withStatementTexts } from "../decision-card/adapters";
@@ -279,7 +280,7 @@ export function WaitingList({
       {left > 0 ? (
         <PageButton
           count={{ marks: authorText, unit: DASHBOARD_WORDS.left, value: left }}
-          onClick={onMore}
+          onClick={heldPress(false, onMore).onClick}
           variant="secondary"
         >
           {DASHBOARD_WORDS.next_five}

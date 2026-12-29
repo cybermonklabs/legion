@@ -39,6 +39,7 @@ import {
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { PAGE_COLORS } from "../web/src/theme/classes";
 import {
+  createAsk,
   createComment,
   createIssue,
   createIssueArtifact,
@@ -85,6 +86,8 @@ import {
   trackBeforePress,
   waitingOf,
 } from "./dashboard-support";
+import { afterPress } from "./held-press";
+import { asSession } from "./inbox-threads";
 import {
   contentsPane,
   detailsClose,
@@ -110,7 +113,14 @@ import { expectHandoffLanded, historyPanel } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { expectHeaderDrawn, waitingCount } from "./issue-page-p";
 import { decisionsBody } from "./issue-page-q";
-import { expectThreadsDrawn, openedRecord, threadsPath } from "./issue-page-threads";
+import {
+  expectThreadsDrawn,
+  openedRecord,
+  SHOW_NEXT_NAME,
+  showNextControl,
+  threadRows,
+  threadsPath,
+} from "./issue-page-threads";
 import { expect, type Locator, type Page, test } from "./test";
 import { expectNothingLater, watchLoad } from "./traffic";
 import { asUser } from "./users";
@@ -1072,6 +1082,85 @@ test("the buttons that show more rows, New thread, Close in Details and the swit
         await expectPageColours(planView(page, button), `${button} of Plan with ${pressed} on`);
       }
     }
+  });
+});
+
+async function seedQuestions(count: number): Promise<string> {
+  await createProject({ key: "CORE", name: "Core" });
+  const { key } = await createIssue({ project: "CORE", title: "More questions than one page" });
+  for (let index = 1; index <= count; index += 1) {
+    await createAsk(key, { question: `Question ${index}?` }, asSession());
+  }
+  return key;
+}
+
+async function expectLastRowsHandTheFocusOn(page: Page, more: Locator, rows: Locator) {
+  const lastAbove = rows.nth((await rows.count()) - 1);
+  const top = () => lastAbove.evaluate((row) => row.getBoundingClientRect().top);
+  await more.scrollIntoViewIfNeeded();
+  await more.focus();
+  await afterPress(page);
+  const before = await top();
+  await page.keyboard.press("Enter");
+  await expect(more, "the last rows take their button away").toHaveCount(0);
+  await afterPress(page);
+  await expect(
+    lastAbove.locator(":focus"),
+    "the focus the button had goes to the last row that stood above it"
+  ).toHaveCount(1);
+  expect(await top(), "the page stays still").toBe(before);
+}
+
+// SLOW(>=2s): 11 questions seeded, then one load of Dashboard.
+test("Show the next five pressed by key keeps the focus while items are left, and gives it to the last item above once none is", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    () => seedQuestions(11),
+    async (page, key) => {
+      await gotoIssue(page, presetPath(key, "dashboard"));
+      const waiting = waitingOf(issuePage(page));
+      const more = nextFive(waiting);
+      await more.focus();
+      await page.keyboard.press("Enter");
+      await expect(itemsOf(waiting)).toHaveCount(10);
+      await afterPress(page);
+      await expect(more, "one item is left, so the button keeps the focus").toBeFocused();
+      await expectLastRowsHandTheFocusOn(page, more, itemsOf(waiting));
+      await expect(itemsOf(waiting)).toHaveCount(11);
+    }
+  );
+});
+
+// SLOW(>=2s): 21 children and 21 threads seeded, then one load of Dashboard.
+test("Show the next 20 of a tile pressed by key gives the focus to the last entry above", async ({
+  browser,
+}) => {
+  await phase(browser, seedLongLists, async (page, key) => {
+    await gotoIssue(page, presetPath(key, "dashboard"));
+    const view = issuePage(page);
+    await view.getByRole("button", { name: new RegExp(`^${TILES.children}`) }).click();
+    const entries = view.getByRole("list", { name: TILES.children }).getByRole("listitem");
+    await expect(entries).toHaveCount(20);
+    await expectLastRowsHandTheFocusOn(
+      page,
+      view.getByRole("button", { name: SHOW_NEXT_NAME }),
+      entries
+    );
+    await expect(entries).toHaveCount(21);
+  });
+});
+
+// SLOW(>=2s): 21 children and 21 threads seeded, then one load of Threads.
+test("Show the next 20 in Threads pressed by key gives the focus to the last thread above", async ({
+  browser,
+}) => {
+  await phase(browser, seedLongLists, async (page, key) => {
+    await gotoIssue(page, threadsPath(key));
+    await expect(threadRows(page)).toHaveCount(20);
+    await expectLastRowsHandTheFocusOn(page, showNextControl(page), threadRows(page));
+    await expect(threadRows(page)).toHaveCount(21);
   });
 });
 
