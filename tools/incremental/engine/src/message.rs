@@ -243,6 +243,12 @@ pub struct Unit {
     /// it rests on what the run of its record asked.
     #[serde(rename = "older", default, skip_serializing_if = "is_zero")]
     pub carry_runs: usize,
+    /// The paths, as an output's are given, at which a run of it writes, where the plug-in knows them before it has a
+    /// result, as for a unit that is new. Once it has one, the outputs of its results say where it writes. A status says
+    /// that a unit that holds and that read at such a path waits for it, as nothing orders the two in the run. Without them
+    /// nobody waits for a unit without a result.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub writes: Vec<Below>,
 }
 
 /// What is known to matter before a unit runs.
