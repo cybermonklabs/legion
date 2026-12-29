@@ -14,7 +14,23 @@ import (
 
 const Poll = pace
 
-const Margin = 30 * time.Second
+const marginCeiling = 30 * time.Second
+
+var marginFlag = flag.Duration("testwait.margin", 0, "how long before the test binary's deadline a wait gives up, at most a quarter of -test.timeout, in place of testwait.Margin's 30 s")
+
+// Margin is what a wait leaves its test before the test binary's deadline to fail in and run its
+// cleanups: 30 s (or -testwait.margin, where above 0), or a quarter of the binary's -test.timeout
+// where that is less, so a short binary keeps most of its time for its waits.
+func Margin() time.Duration {
+	ceiling := marginCeiling
+	if *marginFlag > 0 {
+		ceiling = *marginFlag
+	}
+	if span, bounded := timeoutFlag(); bounded && span/4 < ceiling {
+		return span / 4
+	}
+	return ceiling
+}
 
 const DefaultSpan = 5 * time.Minute
 
@@ -45,9 +61,10 @@ func Until[T any](t testing.TB, what string, read func() (T, bool), spans ...Spa
 func Context(t testing.TB, spans ...Span) context.Context {
 	t.Helper()
 	began := time.Now()
-	limit, limited := giveUpAt(t)
+	margin := Margin()
+	limit, limited := giveUpAt(t, margin)
 	end := endOf(t, "Context", spans, began, limit, limited)
-	shared.Watch(t, shared.Bound{Function: "Context", Began: began, End: end.at, EndDescription: end.description(Margin), Caller: packagePrefix})
+	shared.Watch(t, shared.Bound{Function: "Context", Began: began, End: end.at, EndDescription: end.description(margin), Caller: packagePrefix})
 	ctx, cancel := context.WithDeadline(context.Background(), end.at)
 	t.Cleanup(cancel)
 	return ctx
@@ -91,15 +108,6 @@ func waitUntil(deadline time.Time, poll time.Duration, condition func() bool) bo
 	return condition()
 }
 
-const (
-	marginCap   = Margin
-	marginShare = 4
-)
-
-func marginOf(timeout time.Duration) time.Duration {
-	return min(marginCap, timeout/marginShare)
-}
-
 func Receive[T any](t *testing.T, what string, ch <-chan T, spans ...Span) T {
 	t.Helper()
 	return receiveOrGiveUp(t, "Receive", what, ch, spans)
@@ -118,13 +126,9 @@ func Returns(t *testing.T, what string, call func(), spans ...Span) {
 func receiveOrGiveUp[T any](t *testing.T, function, what string, ch <-chan T, spans []Span) T {
 	t.Helper()
 	began := time.Now()
-	deadline, limited := t.Deadline()
-	var timeout, receiveMargin time.Duration
-	if limited {
-		timeout = timeoutFlag()
-		receiveMargin = marginOf(timeout)
-	}
-	end := endOf(t, function, spans, began, deadline.Add(-receiveMargin), limited)
+	margin := Margin()
+	limit, limited := giveUpAt(t, margin)
+	end := endOf(t, function, spans, began, limit, limited)
 	value, ended, ok := receive(end.at, ch)
 	if ok {
 		return value
@@ -134,12 +138,13 @@ func receiveOrGiveUp[T any](t *testing.T, function, what string, ch <-chan T, sp
 	if end.bySpan {
 		gaveUp += "the end of its span of " + end.span.String()
 	} else {
+		timeout, _ := timeoutFlag()
 		gaveUp += fmt.Sprintf("%s before the test binary's deadline %s (-test.timeout %s)",
-			receiveMargin, deadline.UTC().Format(time.RFC3339Nano), timeout)
+			margin, limit.Add(margin).UTC().Format(time.RFC3339Nano), timeout)
 	}
 	text := oneLine.Replace(gaveUp)
 	_, _ = os.Stderr.WriteString(text + "\n")
-	shared.Fail(t, text, shared.Wait{What: what, Began: began, End: end.at, GaveUp: ended, EndDescription: end.description(receiveMargin)})
+	shared.Fail(t, text, shared.Wait{What: what, Began: began, End: end.at, GaveUp: ended, EndDescription: end.description(margin)})
 	return value
 }
 
@@ -173,17 +178,30 @@ func ReceiveWithin[T any](t *testing.T, bound time.Duration, what, why string, c
 	return zero
 }
 
-func timeoutFlag() time.Duration {
-	return flag.Lookup("test.timeout").Value.(flag.Getter).Get().(time.Duration)
+func timeoutFlag() (time.Duration, bool) {
+	timeout := flag.Lookup("test.timeout")
+	if timeout == nil {
+		return 0, false
+	}
+	getter, ok := timeout.Value.(flag.Getter)
+	if !ok {
+		return 0, false
+	}
+	span, ok := getter.Get().(time.Duration)
+	if !ok || span <= 0 {
+		return 0, false
+	}
+	return span, true
 }
 
 func poll(t testing.TB, function, what string, holds func() bool, reading func() string, spans []Span) {
 	t.Helper()
 	began := time.Now()
-	limit, limited := giveUpAt(t)
+	margin := Margin()
+	limit, limited := giveUpAt(t, margin)
 	end := endOf(t, function, spans, began, limit, limited)
 	if !asked(end.at, holds) {
-		gaveUp(t, what, began, end, reading)
+		gaveUp(t, what, began, end, margin, reading)
 	}
 }
 
@@ -231,34 +249,26 @@ func (e waitEnd) description(margin time.Duration) string {
 	return shared.DeadlineLess(margin)
 }
 
-func giveUpAt(t testing.TB) (time.Time, bool) {
+func giveUpAt(t testing.TB, margin time.Duration) (time.Time, bool) {
+	var deadline time.Time
+	var bounded bool
 	if named, ok := t.(interface{ Deadline() (time.Time, bool) }); ok {
-		return lessMargin(named.Deadline())
+		deadline, bounded = named.Deadline()
+	} else {
+		deadline, bounded = flagDeadline()
 	}
-	return lessMargin(flagDeadline())
-}
-
-func lessMargin(deadline time.Time, bounded bool) (time.Time, bool) {
 	if !bounded {
 		return time.Time{}, false
 	}
-	return deadline.Add(-Margin), true
+	return deadline.Add(-margin), true
 }
 
 func flagDeadline() (time.Time, bool) {
 	if at, set := shared.AlarmDeadline(); set {
 		return at, true
 	}
-	timeout := flag.Lookup("test.timeout")
-	if timeout == nil {
-		return time.Time{}, false
-	}
-	getter, ok := timeout.Value.(flag.Getter)
-	if !ok {
-		return time.Time{}, false
-	}
-	span, ok := getter.Get().(time.Duration)
-	if !ok || span <= 0 {
+	span, bounded := timeoutFlag()
+	if !bounded {
 		return time.Time{}, false
 	}
 	return started.Add(span), true
@@ -266,8 +276,8 @@ func flagDeadline() (time.Time, bool) {
 
 var oneLine = strings.NewReplacer("\n", `\n`, "\r", `\r`)
 
-func announce(name, what string, end waitEnd, reading func() string) string {
-	ended := fmt.Sprintf("%s before the test binary's deadline", Margin)
+func announce(name, what string, end waitEnd, margin time.Duration, reading func() string) string {
+	ended := fmt.Sprintf("%s before the test binary's deadline", margin)
 	if end.bySpan {
 		ended = "after its span of " + end.span.String()
 	}
@@ -280,8 +290,8 @@ func announce(name, what string, end waitEnd, reading func() string) string {
 	return text
 }
 
-func gaveUp(t testing.TB, what string, began time.Time, end waitEnd, reading func() string) {
+func gaveUp(t testing.TB, what string, began time.Time, end waitEnd, margin time.Duration, reading func() string) {
 	t.Helper()
-	text := announce(t.Name(), what, end, reading)
-	shared.Fail(t, text, shared.Wait{What: what, Began: began, End: end.at, GaveUp: time.Now(), EndDescription: end.description(Margin)})
+	text := announce(t.Name(), what, end, margin, reading)
+	shared.Fail(t, text, shared.Wait{What: what, Began: began, End: end.at, GaveUp: time.Now(), EndDescription: end.description(margin)})
 }

@@ -18,9 +18,21 @@ interface OpenApiDocument {
   >;
 }
 
-const document = JSON.parse(
+const checkoutDocument = JSON.parse(
   readFileSync(new URL("../../contracts/schemas/dispatch-openapi.json", import.meta.url), "utf8")
 ) as OpenApiDocument;
+
+const answeredAsACommentReply = checkoutDocument.paths["/api/v1/comments/{id}/reply"];
+if (answeredAsACommentReply === undefined) {
+  throw new Error("the document holds no path /api/v1/comments/{id}/reply");
+}
+const document: OpenApiDocument = {
+  ...checkoutDocument,
+  paths: {
+    "/api/v1/comments/{id}/direct-replies": answeredAsACommentReply,
+    ...checkoutDocument.paths,
+  },
+};
 
 interface Version {
   readonly id: string;

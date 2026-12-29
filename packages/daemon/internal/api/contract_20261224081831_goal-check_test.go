@@ -56,7 +56,7 @@ func TestGoalCheckContractNarrowsStateAndRecord(t *testing.T) {
 		wantInterval string
 	}{
 		{"stated older contract", operator, entry - 1, entry, "", ""},
-		{"inferred legacy contract", statePodAddr + ":41000", 0, shapedAnswersContract - 1, "", ""},
+		{"unstated caller from a pod with a pre-floor claim", statePodAddr + ":41000", 0, shapedAnswersContract - 1, goal, "60"},
 		{"entry contract", operator, entry, entry - 1, goal, "60"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -1,5 +1,0 @@
-kind: Fixed
-body: Oh My Pi sends the session's saved proof when it registers, so a new key can take over after a key or sign-in change. The proof survives shutdown and session switches. Unchanged heartbeats leave it alone, a newer ordered response can clear it, and delayed replies from an older revision or bucket cannot replace it.
-time: 2026-12-22T03:39:14Z
-custom:
-  Issue: INFRA-9402

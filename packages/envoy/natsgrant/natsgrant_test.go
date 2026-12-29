@@ -179,13 +179,19 @@ func TestTheMeasurementGrantReadsASessionsRecordAndNothingElseOfTheBucket(t *tes
 func subscribes(t *testing.T, grant natsgrant.Permissions, subject string) bool {
 	t.Helper()
 	for _, entry := range slices.Concat(grant.Subscribe, grant.SubscribeDeny) {
-		require.Len(t, strings.Fields(entry), 1,
-			"subscribe entry %q carries a queue group, which subscribes does not model", entry)
+		require.Len(t, strings.Fields(entry), 1, "subscribe entry %q carries a queue group", entry)
 	}
-	if slices.ContainsFunc(grant.SubscribeDeny, func(deny string) bool { return natsserver.SubjectsCollide(subject, deny) }) {
-		return false
+	return admitsPlain(grant, subject)
+}
+
+func admitsPlain(grant natsgrant.Permissions, subject string) bool {
+	plain := func(entries []string, matches func(subject, entry string) bool) bool {
+		return slices.ContainsFunc(entries, func(entry string) bool {
+			fields := strings.Fields(entry)
+			return len(fields) == 1 && matches(subject, fields[0])
+		})
 	}
-	return slices.ContainsFunc(grant.Subscribe, func(allow string) bool { return natsserver.SubjectMatchesFilter(subject, allow) })
+	return !plain(grant.SubscribeDeny, natsserver.SubjectsCollide) && plain(grant.Subscribe, natsserver.SubjectMatchesFilter)
 }
 
 func admits(entries []string, subject string) bool {
@@ -255,9 +261,11 @@ func TestProofFrontierGrantNamesOnlyTheConfiguredDispatchDurablesAndItsInbox(t *
 			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE",
 			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE",
 			"$JS.ACK.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE.>",
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE.notifications.dispatch.issue.EXAMPLE.>",
 			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-SECOND",
 			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-SECOND",
 			"$JS.ACK.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-SECOND.>",
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-SECOND.notifications.dispatch.issue.SECOND.>",
 		},
 		Subscribe: []string{"_INBOX_proof_frontier.>"},
 	}, grant)
@@ -553,7 +561,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 	}{
 		{"listener", natsgrant.Listener("m"), "", []string{"_INBOX.>"}},
 		{"listener host", natsgrant.ListenerHost("m"), "", []string{"_INBOX.>"}},
-		{"dispatch", natsgrant.Dispatch("m"), "", []string{"_INBOX.>"}},
+		{"dispatch", natsgrant.Dispatch("m"), natsgrant.DispatchOutboxInbox("m"), []string{"_INBOX.>"}},
 		{"host", natsgrant.Host("m"), "", []string{"_INBOX.>"}},
 		{"daemon", natsgrant.Daemon(), "", []string{"_INBOX.>"}},
 		{"session pattern", natsgrant.SessionPattern(), "", nil},
@@ -570,6 +578,10 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"consumer-age", natsgrant.ConsumerAge(), natsgrant.ConsumerAgeInbox, nil},
 		{"consumer-drill", natsgrant.ConsumerDrill(), natsgrant.ConsumerDrillInbox, nil},
 		{"capture-read", natsgrant.CaptureRead(), natsgrant.CaptureReadInbox, nil},
+		{"role-storage", natsgrant.RoleStorage(), natsgrant.RoleStorageInbox, nil},
+		{"audit-drill", natsgrant.AuditDrill(), natsgrant.AuditDrillInbox, nil},
+		{"audit-drill-control", natsgrant.AuditDrillControl(), natsgrant.AuditDrillControlInbox, nil},
+		{"catchup-store", natsgrant.CatchupStore(), natsgrant.CatchupStoreInbox, nil},
 		{"hold-census", natsgrant.HoldCensus(), natsgrant.HoldCensusInbox, nil},
 		{"clickhouse", natsgrant.ClickHouse(), "", []string{"_INBOX.>"}},
 		{"edge", edge(t, "m", "PRIV"), "", []string{"_INBOX_envoy_edge_m.>"}},
@@ -593,7 +605,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 				"%s's prefix %q is not under the reply root %q", row.name, row.prefix, natsgrant.ReplyRoot)
 			require.True(t, natsserver.SubjectMatchesFilter(reply, export),
 				"the reply root's export %s does not reach %s's reply %q", export, row.name, reply)
-			require.True(t, subscribes(t, row.grant, subscription),
+			require.True(t, admitsPlain(row.grant, subscription),
 				"%s's grant does not admit its own inbox's subscription %q", row.name, subscription)
 		})
 	}
@@ -872,6 +884,19 @@ func TestServiceMachineIDIsAnIDAnEntryCanName(t *testing.T) {
 	}
 }
 
+func TestDispatchMachineIDIsAnIDWhoseOutboxInboxTheServerNamesAsItIs(t *testing.T) {
+	for _, id := range []string{"dispatch-local", "host.example", `host\1`, "host/1", "hôte"} {
+		require.True(t, natsgrant.DispatchMachineID(id), "DispatchMachineID(%q)", id)
+	}
+	for _, id := range []string{`host"1`, "host\u200b1", "host\xff1"} {
+		require.True(t, natsgrant.MachineIDToken(id), "MachineIDToken(%q)", id)
+		require.False(t, natsgrant.DispatchMachineID(id), "DispatchMachineID(%q)", id)
+	}
+	for _, id := range []string{"", "a b", "a*", "a>", "a\tb", "a\x00b", "host%2e1", strings.Repeat("a", 250)} {
+		require.False(t, natsgrant.DispatchMachineID(id), "DispatchMachineID(%q)", id)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestNamesSystemSubject(t *testing.T) {
 	for _, entry := range []string{
@@ -898,26 +923,38 @@ func TestNamesSystemSubject(t *testing.T) {
 	grants["KVWrite"] = natsgrant.Permissions{Publish: natsgrant.KVWrite(bus.InterestBucket)}
 	for name, grant := range grants {
 		require.NotEmpty(t, slices.Concat(grant.Publish, grant.Subscribe), name)
-		entry, found := natsgrant.NamesSystemSubject(grant)
-		if name != "HoldCensus()" {
-			require.False(t, found, "%s names %q", name, entry)
-			continue
-		}
-		require.True(t, found, "%s names no system subject", name)
+		want := map[string][]string{
+			"HoldCensus()":  {"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.PING.ACCOUNTZ", "$SYS.REQ.SERVER.PING.JSZ", "$SYS.REQ.SERVER.*.KICK"},
+			"RoleService()": {"$SYS.REQ.USER.INFO"},
+			"RoleStorage()": {"$SYS.REQ.USER.INFO"},
+		}[name]
 		var system []string
 		for _, entry := range slices.Concat(grant.Publish, grant.Subscribe) {
 			if _, names := natsgrant.NamesSystemSubject(natsgrant.Permissions{Publish: []string{entry}}); names {
 				system = append(system, entry)
 			}
 		}
-		require.Equal(t, []string{natsgrant.HoldCensusConnz, natsgrant.HoldCensusAccountz, natsgrant.HoldCensusKick}, system, name)
-		require.Equal(t, []string{natsgrant.HoldCensusInbox + ".>"}, grant.Subscribe, name)
+		require.Equal(t, want, system, name)
+		_, found := natsgrant.NamesSystemSubject(grant)
+		require.Equal(t, name == "HoldCensus()", found, name)
 	}
+	require.Equal(t, []string{natsgrant.HoldCensusInbox + ".>"}, grants["HoldCensus()"].Subscribe)
+	widened := natsgrant.RoleStorage()
+	widened.Publish = append(widened.Publish, "$SYS.REQ.SERVER.PING.CONNZ")
+	_, found := natsgrant.NamesSystemSubject(widened)
+	require.True(t, found, "the role storage grant with another system request passes")
 }
+
+var tableProjects = []string{"PRIV"}
+
+const (
+	tableDaemonAccount = "system:serviceaccount:example:daemon-priv"
+	tableGeneration    = "0123456789abcdefghijkl"
+)
 
 func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 	t.Helper()
-	grants, err := natsgrant.Grants("ses_a", []string{"example-host-a", "example-dispatch", "example-hub"}, []string{"PRIV"})
+	grants, err := natsgrant.Grants("ses_a", []string{"example-host-a", "example-dispatch", "example-hub"}, tableProjects, tableDaemonAccount, tableGeneration)
 	require.NoError(t, err)
 	return grants
 }
@@ -1097,6 +1134,7 @@ func operatorHeld() []string {
 	return append(publish,
 		"notifications.envoy.hold.barrier",
 		"notifications.envoy.mailbox.hold.barrier",
+		"notifications.envoy.mailbox.role.hold.barrier",
 		"notifications.envoy.agentinput.cut",
 		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
 		"$KV.envoy_role_leases.accounts.moved",

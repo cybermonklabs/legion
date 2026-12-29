@@ -7,7 +7,7 @@ import {
   type RefusalContext,
   shownOAuthCode,
 } from "./refusal-text";
-import { SIGNIN_COMMAND } from "./signins";
+import { SIGNIN_COMMAND, signInNamed } from "./signins";
 import { POD_SESSION_NOT_REGISTERED } from "./wire";
 
 const INVALID_DPOP_PROOF = "invalid_dpop_proof";
@@ -113,13 +113,14 @@ export class TokenClientClosedError extends Error {
   }
 }
 
+/** An issuer no longer honours a sign-in. Do not keep the record's raw person field. */
 export class SignInEndedError extends Error {
   constructor(
     readonly issuer: string,
-    readonly person: string
+    person: string
   ) {
     super(
-      `${issuer} no longer honours ${person}'s sign-in on this machine; run: ${SIGNIN_COMMAND}`
+      `${issuer} no longer honours ${signInNamed(person)} on this machine; run: ${SIGNIN_COMMAND}`
     );
     this.name = "SignInEndedError";
   }

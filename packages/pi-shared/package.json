@@ -65,6 +65,14 @@
       "types": "./src/agent-stream.ts",
       "bun": "./src/agent-stream.ts"
     },
+    "./agent-stream-children": {
+      "types": "./src/agent-stream-children.ts",
+      "bun": "./src/agent-stream-children.ts"
+    },
+    "./loop-slice": {
+      "types": "./src/loop-slice.ts",
+      "bun": "./src/loop-slice.ts"
+    },
     "./delivery-pictures": {
       "types": "./src/delivery-pictures.ts",
       "bun": "./src/delivery-pictures.ts"
@@ -76,6 +84,10 @@
     "./accept-user-turn": {
       "types": "./src/accept-user-turn.ts",
       "bun": "./src/accept-user-turn.ts"
+    },
+    "./stop-told": {
+      "types": "./src/stop-told.ts",
+      "bun": "./src/stop-told.ts"
     },
     "./shell-command": {
       "types": "./src/shell-command.ts",
@@ -137,10 +149,6 @@
       "types": "./src/stall-limits.ts",
       "bun": "./src/stall-limits.ts"
     },
-    "./stall-watchdog": {
-      "types": "./src/stall-watchdog.ts",
-      "bun": "./src/stall-watchdog.ts"
-    },
     "./workspace-recreated": {
       "types": "./src/workspace-recreated.ts",
       "bun": "./src/workspace-recreated.ts"
@@ -196,6 +204,10 @@
     "./test/omp-natives": {
       "types": "./test/omp-natives.ts",
       "bun": "./test/omp-natives.ts"
+    },
+    "./test/recorded-dispatch": {
+      "types": "./test/recorded-dispatch.ts",
+      "bun": "./test/recorded-dispatch.ts"
     },
     "./test/report-process": {
       "types": "./test/report-process.ts",

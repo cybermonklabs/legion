@@ -200,7 +200,7 @@ func (q *treeWaitQuery) issue(key string) *treeIssue {
 	}
 	i := new(treeIssue)
 	if !q.read("issue:"+key, treeWaitLink(key), i, func() bool { return i.Key == key },
-		"dispatch", "api", "--path", "/api/v1/issues/"+key) {
+		"dispatch", "api", "--path", "/api/v1/issues/"+key+"?referenced_by_count=none") {
 		i = nil
 	}
 	q.issues[key] = i

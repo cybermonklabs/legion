@@ -1,22 +1,20 @@
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 
 import { ColumnEdgesContext, useColumnEdges, useOwnColumnEdges } from "../../hooks/useColumnEdges";
 import { backdrop50, borderDefault, card } from "../../theme/shell-classes";
 import { DIALOG_SCOPE } from "../shell/keymap";
 import { useDialog } from "../shell/useDialog";
-import { warmCompose } from "./ComposeDialog";
 import { Inbox } from "./Inbox";
 import type { InboxRoute } from "./inbox-route";
+import { useRememberedView } from "./remembered-view";
 
 export function InboxDrawer({ onClose, open }: { onClose: () => void; open: boolean }): ReactNode {
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const [filter, setFilter] = useState<InboxRoute>({});
+  const [remembered] = useRememberedView();
   const dialog = useDialog<HTMLElement>({ initialFocusRef: closeButtonRef, onClose, open });
   const column = useOwnColumnEdges();
   useColumnEdges(dialog.containerRef, open, column);
-  useEffect(() => {
-    if (open) warmCompose();
-  }, [open]);
 
   if (!open) {
     return null;
@@ -37,7 +35,14 @@ export function InboxDrawer({ onClose, open }: { onClose: () => void; open: bool
       >
         <ColumnEdgesContext.Provider value={column}>
           <Inbox
-            filter={filter}
+            filter={{
+              ...filter,
+              ...(filter.section === "needs-you"
+                ? {}
+                : { assignees: remembered.assignees, filters: remembered.filters }),
+              group: remembered.group,
+              sort: remembered.sort,
+            }}
             header={{ closeRef: closeButtonRef, kind: "drawer", onClose }}
             keymapScope={DIALOG_SCOPE}
             onFilterChange={setFilter}

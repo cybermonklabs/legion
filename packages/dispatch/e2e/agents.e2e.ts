@@ -261,7 +261,7 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
       key: expect.any(String),
     });
     const message = (await request.json()) as { id: string };
-    expect(await getSentMessages()).toMatchObject([{ target_session: planner.session_id }]);
+    await expect.poll(getSentMessages).toMatchObject([{ target_session: planner.session_id }]);
 
     await replyToMessageDelivery(
       message.id,
@@ -358,9 +358,11 @@ test("a message to an agent no store knows any more is queued for it, and its ca
     await expect(conversation.getByText(QUEUED("Planner"), { exact: true })).toBeVisible();
     await expect(conversation).not.toContainText("Failed");
     await expect
-      .poll(async () =>
-        (await listAgentMessages(planner.session_id)).find((stored) => stored.message.id === message.id)
-          ?.message.deliveries
+      .poll(
+        async () =>
+          (await listAgentMessages(planner.session_id)).find(
+            (stored) => stored.message.id === message.id
+          )?.message.deliveries
       )
       .toEqual([expect.objectContaining({ delivery: "steer", state: "queued" })]);
     expect(

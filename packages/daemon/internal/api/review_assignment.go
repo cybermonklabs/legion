@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 type ReviewAssignRequest struct {
@@ -65,7 +65,21 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 	}
 	assigned := record.ReviewAssignment{Issue: issue.Key, Generation: issue.Generation, TreeGeneration: treeRun, Repo: repository.String(),
 		Number: req.PullRequest, Head: req.Head, AssignedBy: string(grant.Claim), AssignedAt: time.Now().UTC()}
-	err = store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err = store.TransactScoped(r.Context(), s.pool, "assign a review", treelock.ForIssues(issue.Key), func(ctx context.Context, tx pgx.Tx) error {
+		current, err := s.records.Issue(ctx, tx, issue.Key)
+		if err != nil {
+			return err
+		}
+		if current == nil || current.Tree != issue.Tree {
+			return record.ErrReviewAssignmentStale
+		}
+		owned, err := record.ArchitectOfTree(ctx, s.records, tx, grant.Claim, *current)
+		if err != nil {
+			return err
+		}
+		if !owned {
+			return record.ErrReviewAssignmentStale
+		}
 		own, err := s.records.MergePullRequestRow(ctx, tx, issue.Key)
 		if err != nil {
 			return err
@@ -88,12 +102,6 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 	}
 	s.log.Info("api: an architect assigned a review", "issue", issue.Key, "repo", assigned.Repo,
 		"pullRequest", assigned.Number, "head", assigned.Head, "architect", assigned.AssignedBy)
-	if stopping := s.retryFailedReviewer(r, issue.Key, grant.Claim); stopping != "" {
-		s.writeFailure(w, r, http.StatusServiceUnavailable, "DAEMON_STOPPING", fmt.Sprintf(
-			"%s's assignment of %s#%d at %s is recorded, and its reviewer, which failed on a moved head, was not started again (%s): assign it again once the daemon is back",
-			issue.Key, assigned.Repo, assigned.Number, assigned.Head, stopping))
-		return
-	}
 	s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, EmptyResponse{})
 }
 
@@ -127,39 +135,6 @@ func (s *server) assigningArchitect(w http.ResponseWriter, r *http.Request, gran
 		return credential.Grant{}, record.Issue{}, 0, false
 	}
 	return grant, *recorded, root.TreeRun(), true
-}
-
-func (s *server) retryFailedReviewer(r *http.Request, issue string, architect claim.Token) (stopping string) {
-	token, err := s.workerToken(r.Context(), issue, claim.RoleReviewer, "")
-	if err != nil {
-		s.logRequestFailure(r, err, "api: read the reviewer an assignment retries", "issue", issue)
-		return ""
-	}
-	m, ok := s.supervisor.Machine(token)
-	if !ok {
-		return ""
-	}
-	if c := m.View().Claim; c.State != supervise.StateFailed || c.FailureCause != supervise.CauseAssignedHeadMoved {
-		return ""
-	}
-	ctx, decided := s.decision(r, token)
-	_, err = m.PrepareAskedRetry(ctx, supervise.Asker(architect), false)
-	decided()
-	if err != nil {
-		s.logRequestFailure(r, err, "api: empty the failed launches of the reviewer an assignment retries", "claim", token)
-		return ""
-	}
-	underWay, stopping, err := s.startUnderWay(r, m, token, "retry", supervise.RequestRetry{Claim: token})
-	switch {
-	case stopping != "":
-		s.log.Info("api: the daemon's stop refused the retry of the reviewer an assignment names", "issue", issue, "claim", token, "refusal", stopping)
-		return stopping
-	case err != nil:
-		s.logRequestFailure(r, err, "api: retry the reviewer an assignment names", "claim", token)
-		return ""
-	}
-	s.log.Info("api: an assignment retried the issue's failed reviewer", "issue", issue, "claim", token, "architect", architect, "underWay", underWay)
-	return ""
 }
 
 func (s *server) pullRequestAt(w http.ResponseWriter, r *http.Request, repository ghrepo.Repository, number int, head string) bool {

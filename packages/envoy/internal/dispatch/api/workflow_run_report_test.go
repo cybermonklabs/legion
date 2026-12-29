@@ -1,30 +1,50 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
+	reportWriteRow       = "PUT /api/v2" + runReportSubmissionPattern
 	latestReportReadRow  = "GET /api/v2/issues/{key}/runs/{run}/report"
 	receiptReportReadRow = "GET /api/v2/issues/{key}/runs/{run}/reports/{receipt}"
 )
 
+const durableReportBind = "?report_write_route=reports"
+
 type stepReportRead struct {
 	report.Receipt
 	worker tourCaller
+}
+
+func signedRunReport(t *testing.T, caller *brokerCaller, token, path string, body any, key string) *http.Request {
+	t.Helper()
+	request := caller.presenting(t, http.MethodPut, path, token, body)
+	if key != "" {
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+	}
+	request.Header.Set("Prefer", RecipientPreference)
+	return request
 }
 
 func newReportReadWorker(t *testing.T, rig *brokerTokenRig, project, person string) tourCaller {
@@ -55,13 +75,13 @@ func seedStepReportForWorker(t *testing.T, rig *brokerTokenRig, issue, body, ses
 	wantStatus(t, "project the report probe's step start",
 		rig.serve(daemon.presenting(t, http.MethodPut, issuePath+"/steps/"+run, daemonToken, implementerStart(daemonSessionOf(project)))), http.StatusOK)
 	wantStatus(t, "bind the report probe's worker",
-		rig.serve(daemon.presenting(t, http.MethodPut, runPath+"/launches/1", daemonToken,
+		rig.serve(daemon.presenting(t, http.MethodPut, runPath+"/launches/1"+durableReportBind, daemonToken,
 			report.Binding{Session: session, Start: 1, BindingID: binding})), http.StatusOK)
 	const commit = "0123456789abcdef0123456789abcdef01234567"
 	facts := report.Facts{Summary: "Work for the report read probes", Commit: commit, Body: body}
 	submission := report.Submission{Launch: 1, BindingID: binding, Facts: facts}
 	receipt := decodeBody[report.Receipt](t, wantStatus(t, "accept the report probe's submission",
-		rig.serve(worker.Broker.presenting(t, http.MethodPut, runPath+"/report", worker.Token, submission)), http.StatusOK))
+		rig.serve(signedRunReport(t, worker.Broker, worker.Token, runPath+"/reports", submission, uuid.NewString())), http.StatusOK))
 	if !receipt.ForLaunch(issue, run, 1, session) || receipt.Status != report.Accepted ||
 		receipt.HandoffID == "" || !receipt.Facts.SameAs(facts) {
 		t.Fatalf("seeded report receipt = %+v, want the accepted report and handoff of %s/%s/1 from %s", receipt, issue, run, session)
@@ -85,9 +105,47 @@ func (seed stepReportRead) requireReceipt(t *testing.T, path string, response *h
 	}
 }
 
+func loseReportAnswer(t *testing.T, handler http.Handler, signed *http.Request, whileHeld func()) *httptest.ResponseRecorder {
+	t.Helper()
+	answers := make(chan *httptest.ResponseRecorder, 1)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		request.Host, request.RemoteAddr = signed.Host, signed.RemoteAddr
+		answer := httptest.NewRecorder()
+		handler.ServeHTTP(answer, request)
+		whileHeld()
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Errorf("disconnect without forwarding the report response: %v", err)
+			return
+		}
+		answers <- answer
+		_ = conn.Close()
+	}))
+	defer proxy.Close()
+	request, err := http.NewRequestWithContext(t.Context(), signed.Method, proxy.URL+signed.URL.RequestURI(), signed.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header = signed.Header.Clone()
+	response, err := proxy.Client().Do(request)
+	if response != nil {
+		_ = response.Body.Close()
+	}
+	if !errors.Is(err, io.EOF) {
+		t.Fatalf("the worker must lose the first response on its connection: %v", err)
+	}
+	select {
+	case answer := <-answers:
+		return answer
+	default:
+		t.Fatal("the connection ended before Dispatch recorded the report decision")
+		return nil
+	}
+}
+
 func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 	t.Parallel()
-	rig := newLegionStatusRig(t)
+	rig := newLegionStatusRigOn(t, testServerOptions{testHooks: true})
 	issue := rig.issue(t, nil, "", "")
 	daemon := rig.credential(t, legionDaemonToken)
 	const session = "ses-reporting-worker"
@@ -106,17 +164,9 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 	otherToken := liveNamedToken(other.jkt)
 	otherToken.Session = "ses-other-worker"
 	rig.broker.Says("other-worker", otherToken)
-	reportRequest := func(caller *brokerCaller, token, path string, body map[string]any, key string) *http.Request {
-		t.Helper()
-		request := caller.presenting(t, http.MethodPut, path, token, body)
-		if key != "" {
-			request.Header.Set(contracts.IdempotencyKeyHeader, key)
-		}
-		return request
-	}
 	writeReport := func(path string, body map[string]any, key string) *httptest.ResponseRecorder {
 		t.Helper()
-		return rig.serve(reportRequest(worker, "reporting-worker", path, body, key))
+		return rig.serve(signedRunReport(t, worker, "reporting-worker", path, body, key))
 	}
 	readReport := func(path string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -162,14 +212,15 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 	olderBinding, firstBinding, latestBinding := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	bind := func(run string, launch, start int, binding string) {
 		t.Helper()
-		path := launchPath(run, launch)
+		path := launchPath(run, launch) + durableReportBind
 		bound := daemon.send(t, http.MethodPut, path, map[string]any{"session": session, "start": start, "binding_id": binding})
 		if bound.Code != http.StatusOK {
 			t.Errorf("bind %s with start %d: status=%d body=%s, want 200", path, start, bound.Code, bound.Body.String())
 		}
 	}
 	bind(older, 1, 1, olderBinding)
-	oldPath, path := runPath(older)+"/report", runPath(current)+"/report"
+	oldPath, path := runPath(older)+"/reports", runPath(current)+"/reports"
+	latestPath := runPath(current) + "/report"
 	report := map[string]any{"launch": 2, "binding_id": latestBinding, "summary": "Ready for review", "commit": commit, "body": reportBody}
 	oldReport := withFields(report, map[string]any{"launch": 1, "binding_id": olderBinding})
 	retired := wantStatus(t, "cancel a launch before it reports",
@@ -178,12 +229,52 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 		t.Fatalf("a launch that had not reported returned a receipt: %s", retired.Body.String())
 	}
 	wantStatus(t, "refuse a report after retirement but before its step projection ends",
-		writeReport(oldPath, oldReport, ""), http.StatusConflict)
+		writeReport(oldPath, oldReport, uuid.NewString()), http.StatusConflict)
 	wantStatus(t, "project retirement of the old run",
 		daemon.send(t, http.MethodPut, stepPath(older), implementerEnd(daemonSessionOf(brokerTestProject), "stopped", stepEnd)), http.StatusOK)
 	start(current, withFields(started, map[string]any{"started_at": stepEnd}))
-	bind(current, 1, 2, firstBinding)
+	provisional := withFields(report, map[string]any{"launch": 1, "binding_id": firstBinding})
+	requireRefused(t, writeReport(path, provisional, uuid.NewString()), http.StatusNotFound, "RUN_REPORT_NOT_FOUND")
+	binding := map[string]any{"session": session, "start": 2, "binding_id": firstBinding}
+	unmarked := launchPath(current, 1)
+	wantStatus(t, "record the earlier binding without durable report authority",
+		daemon.send(t, http.MethodPut, unmarked, binding), http.StatusOK)
+	t.Run("the current daemon cannot promote an earlier binding", func(t *testing.T) {
+		wantStatus(t, "exactly replay the earlier binding",
+			daemon.send(t, http.MethodPut, unmarked, binding), http.StatusOK)
+		marked := unmarked + durableReportBind
+		forwarder := newBrokerCaller(t)
+		rig.broker.Says("report-bind-daemon", liveDaemonTokenOf(forwarder.jkt, brokerTestProject))
+		for range 2 {
+			promote := forwarder.presenting(t, http.MethodPut, marked, "report-bind-daemon", binding)
+			promote.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+			requireRefused(t, rig.serve(promote), http.StatusConflict, "RUN_REPORT_CONFLICT")
+		}
+		requireRefused(t, writeReport(path, provisional, uuid.NewString()), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	})
 	bind(current, 2, 2, latestBinding)
+	t.Run("legacy write and missing or invalid key leave no acceptance", func(t *testing.T) {
+		wantStatus(t, "the singular report write is no longer mounted",
+			writeReport(latestPath, report, uuid.NewString()), http.StatusMethodNotAllowed)
+		for _, key := range []string{"", "invalid key"} {
+			requireRefused(t, writeReport(path, report, key), http.StatusBadRequest, contracts.IdempotencyKeyInvalid)
+		}
+		if reports := countRows(t, rig.database, `select count(*) from workflow_run_reports where issue_key = $1`, issue); reports != 0 {
+			t.Fatalf("refused submissions stored %d receipts, want 0", reports)
+		}
+		if handoffs := countRows(t, rig.database, `select count(*) from handoffs where issue_key = $1`, issue); handoffs != 1 {
+			t.Fatalf("refused submissions left %d handoffs, want the pre-existing ordinary handoff alone", handoffs)
+		}
+		if handoffEvents := countRows(t, rig.database, `select count(*) from events where issue_key = $1 and type = 'handoff.recorded'`, issue); handoffEvents != 1 {
+			t.Fatalf("refused submissions left %d handoff events, want the pre-existing ordinary handoff event alone", handoffEvents)
+		}
+		if events := reportEvents(); events != 0 {
+			t.Fatalf("refused submissions appended %d acceptance events, want 0", events)
+		}
+		if keys := countRows(t, rig.database, `select count(*) from request_keys where path in ($1, $2)`, path, latestPath); keys != 0 {
+			t.Fatalf("refused submissions claimed %d keys on the report routes, want 0", keys)
+		}
+	})
 	withoutBody := withFields(report, nil)
 	delete(withoutBody, "body")
 
@@ -199,32 +290,37 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 		{"missing implementer handoff body", path, withoutBody, http.StatusBadRequest},
 		{"body that is not a JSON object", path, withFields(report, map[string]any{"body": "[]"}), http.StatusBadRequest},
 	} {
-		got := writeReport(refused.path, refused.body, "")
+		got := writeReport(refused.path, refused.body, uuid.NewString())
 		if got.Code != refused.status {
 			t.Errorf("%s: status=%d body=%s, want %d", refused.name, got.Code, got.Body.String(), refused.status)
 		}
 	}
-	for _, blockedBody := range []string{
-		`{"summary":":::ask{urgency=\"med\"}\nWhich input should we use?\n:::"}`,
-		`{"proof":[{"title":"Build log"},":::ask{urgency=\"med\"}\nWhich input should we use?\n:::"]}`,
-	} {
-		reply := wantStatus(t, "refuse an ask block in rendered handoff text",
-			writeReport(path, withFields(report, map[string]any{"body": blockedBody}), ""), http.StatusBadRequest)
-		if got := decodeBody[refusalAnswer](t, reply).Code; got != "DECISION_BLOCK_IN_BODY" {
-			t.Fatalf("report refusal = %q, want DECISION_BLOCK_IN_BODY: %s", got, reply.Body.String())
-		}
+	blockedReport := withFields(report, map[string]any{
+		"body": `{"summary":":::ask{urgency=\"med\"}\nWhich input should we use?\n:::"}`,
+	})
+	blockedKey := uuid.NewString()
+	blockedAnswer := wantStatus(t, "refuse an ask block in the report's handoff summary",
+		writeReport(path, blockedReport, blockedKey), http.StatusBadRequest)
+	if got := decodeBody[refusalAnswer](t, blockedAnswer).Code; got != "DECISION_BLOCK_IN_BODY" {
+		t.Fatalf("report refusal = %q, want DECISION_BLOCK_IN_BODY: %s", got, blockedAnswer.Body.String())
 	}
+	proofBlock := withFields(report, map[string]any{
+		"body": `{"proof":[{"title":"Build log"},":::ask{urgency=\"med\"}\nWhich input should we use?\n:::"]}`,
+	})
+	requireRefused(t, writeReport(path, proofBlock, uuid.NewString()), http.StatusBadRequest, "DECISION_BLOCK_IN_BODY")
 	if got := reportEvents(); got != 0 {
 		t.Fatalf("refused reports appended %d acceptance events, want 0", got)
 	}
-	if got := rig.serve(reportRequest(other, "other-worker", path, report, "")); got.Code != http.StatusForbidden {
+	if got := rig.serve(signedRunReport(t, other, "other-worker", path, report, uuid.NewString())); got.Code != http.StatusForbidden {
 		t.Errorf("another proven worker's report: status=%d body=%s, want 403", got.Code, got.Body.String())
 	}
 	forged := withFields(report, map[string]any{"actor": map[string]any{"kind": "session", "id": session}})
-	if got := rig.serve(brokerRequest(t, http.MethodPut, path, forged, "Bearer agent-token", "")); got.Code < 400 || got.Code >= 500 {
+	unproven := brokerRequest(t, http.MethodPut, path, forged, "Bearer agent-token", "")
+	unproven.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+	if got := rig.serve(unproven); got.Code < 400 || got.Code >= 500 {
 		t.Errorf("an unproven caller naming the bound session in actor: status=%d body=%s, want a refusal", got.Code, got.Body.String())
 	}
-	wantStatus(t, "no receipt before the current worker reports", readReport(path), http.StatusNotFound)
+	wantStatus(t, "no receipt before the current worker reports", readReport(latestPath), http.StatusNotFound)
 
 	type receipt struct {
 		ID             string `json:"id"`
@@ -249,8 +345,20 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 		accepted.Status != "accepted" || accepted.Reason != "" {
 		t.Fatalf("accepted receipt = %+v, want the current launch, exact report, and handoff version 2", accepted)
 	}
+	heldKeys := countRows(t, rig.database, `select count(*) from request_keys where path = $1`, path)
 	wantStatus(t, "refuse the same owner's other session replaying the first HTTP key",
-		rig.serve(reportRequest(other, "other-worker", path, report, key)), http.StatusForbidden)
+		rig.serve(signedRunReport(t, other, "other-worker", path, report, key)), http.StatusForbidden)
+	for _, repeat := range []string{key, uuid.NewString()} {
+		owner := newDispatchRequest(t, http.MethodPut, path, report, brokerTestPerson)
+		owner.Header.Set(contracts.IdempotencyKeyHeader, repeat)
+		refused := wantStatus(t, "refuse the worker's owner at a browser under the key "+repeat, rig.serve(owner), http.StatusForbidden)
+		if code := decodeBody[refusalAnswer](t, refused).Code; code != "RUN_REPORT_FORBIDDEN" || replayed(refused) || refused.Header().Get(contracts.IdempotencyKeyHeader) != "" {
+			t.Fatalf("the owner's repeat of a worker's report = %q, replayed = %t, want RUN_REPORT_FORBIDDEN naming no key", code, replayed(refused))
+		}
+	}
+	if got := countRows(t, rig.database, `select count(*) from request_keys where path = $1`, path); got != heldKeys {
+		t.Fatalf("the refused repeats changed the number of request keys from %d to %d", heldKeys, got)
+	}
 	lost, err := rig.database.Pool.Exec(t.Context(), `
 		update request_keys set status = null, headers = null, response = null, leased_at = now() - interval '1 hour'
 		where idempotency_key = $1 and committed_at is not null
@@ -272,24 +380,28 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 	}
 	expireReportKey(key)
 	repeated := wantStatus(t, "retry the lost answer after the HTTP key expires", writeReport(path, report, key), http.StatusOK)
-	if got := decodeBody[receipt](t, repeated); replayed(repeated) || got != accepted {
+	if got := decodeBody[receipt](t, repeated); !replayed(repeated) || got != accepted {
 		t.Fatalf("retried receipt = %+v, replayed = %t, want the first receipt from durable storage: %+v", got, replayed(repeated), accepted)
 	}
 	for name, response := range map[string]*httptest.ResponseRecorder{
-		"worker": readReport(path),
-		"daemon": daemon.send(t, http.MethodGet, path, nil),
+		"worker": readReport(latestPath),
+		"daemon": daemon.send(t, http.MethodGet, latestPath, nil),
 	} {
 		if got := decodeBody[receipt](t, wantStatus(t, "read the receipt as the "+name, response, http.StatusOK)); got != accepted {
 			t.Fatalf("receipt for the %s = %+v, want %+v", name, got, accepted)
 		}
 	}
-	if fields := decodeBody[map[string]json.RawMessage](t, first); fields["binding_id"] != nil {
+	fields := decodeBody[map[string]json.RawMessage](t, first)
+	if fields["binding_id"] != nil {
 		t.Fatalf("the receipt echoed the worker's private binding: %s", first.Body.String())
 	}
+	if fields["write_recipients"] != nil || first.Header().Get("Preference-Applied") != "" {
+		t.Fatalf("the durable receipt was decorated under Prefer: %s", first.Body.String())
+	}
 	wantStatus(t, "refuse another worker's read",
-		rig.serve(other.presenting(t, http.MethodGet, path, "other-worker", nil)), http.StatusForbidden)
+		rig.serve(other.presenting(t, http.MethodGet, latestPath, "other-worker", nil)), http.StatusForbidden)
 	wantStatus(t, "refuse a changed report while the first receipt stands",
-		writeReport(path, withFields(report, map[string]any{"summary": "Different report"}), ""), http.StatusConflict)
+		writeReport(path, withFields(report, map[string]any{"summary": "Different report"}), uuid.NewString()), http.StatusConflict)
 	if got := countRows(t, rig.database, `select count(*) from workflow_run_reports where issue_key = $1`, issue); got != 1 {
 		t.Fatalf("stored reports = %d, want one", got)
 	}
@@ -327,37 +439,232 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 		t.Fatalf("accepting a report ended the daemon's run: %+v", projected)
 	}
 
+	correction := withFields(report, map[string]any{"after_receipt": accepted.ID})
+	refusedKey := uuid.NewString()
+
 	returnPath := runPath(current) + "/report-returns/" + accepted.ID
 	const reason = "The implementation branch has no open pull request"
 	returnBody := map[string]any{"reason": reason}
 	wantStatus(t, "refuse a worker returning its own report",
 		rig.serve(worker.presenting(t, http.MethodPut, returnPath, "reporting-worker", returnBody)), http.StatusForbidden)
-	wantStatus(t, "the issue daemon returns the report after checking its evidence",
-		daemon.send(t, http.MethodPut, returnPath, returnBody), http.StatusOK)
+	var returnAnswer *httptest.ResponseRecorder
+	firstRefusal := loseReportAnswer(t, rig.handler, signedRunReport(t, worker, "reporting-worker", path, correction, refusedKey), func() {
+		returnAnswer = daemon.send(t, http.MethodPut, returnPath, returnBody)
+	})
+	wantStatus(t, "Dispatch refused the correction before its predecessor was returned", firstRefusal, http.StatusConflict)
+	if got := decodeBody[refusalAnswer](t, firstRefusal).Code; got != "RUN_REPORT_CONFLICT" {
+		t.Fatalf("the lost refusal was %q, want RUN_REPORT_CONFLICT", got)
+	}
+	wantStatus(t, "the issue daemon returned the report while the refused correction's connection was open",
+		returnAnswer, http.StatusOK)
 	returned := accepted
 	returned.Status, returned.Reason = "returned", reason
-	replay := wantStatus(t, "retry the returned report under its original HTTP key", writeReport(path, report, key), http.StatusOK)
-	if got := decodeBody[receipt](t, replay); !replayed(replay) || got != returned {
-		t.Fatalf("receipt under the original key = %+v, replayed = %t, want %+v", got, replayed(replay), returned)
+	assertRefusal := func(stage string) {
+		t.Helper()
+		kept := wantStatus(t, "the identical correction recovers the lost refusal "+stage,
+			writeReport(path, correction, refusedKey), http.StatusConflict)
+		if !replayed(kept) || kept.Body.String() != firstRefusal.Body.String() || reportEvents() != 1 {
+			t.Fatalf("retry of the lost refusal %s got %d %s with %d acceptances, want the original 409 and one acceptance",
+				stage, kept.Code, kept.Body.String(), reportEvents())
+		}
 	}
-	if got := decodeBody[receipt](t, wantStatus(t, "read the returned receipt", readReport(path), http.StatusOK)); got != returned {
-		t.Fatalf("current receipt after the return = %+v, want %+v", got, returned)
+	assertRefusal("after the competing return")
+	for _, body := range []map[string]any{correction, withFields(correction, map[string]any{"summary": "Different report"})} {
+		refused := wantStatus(t, "the other proved session cannot query the worker's report key",
+			rig.serve(signedRunReport(t, other, "other-worker", path, body, refusedKey)), http.StatusForbidden)
+		if code := decodeBody[refusalAnswer](t, refused).Code; code != "RUN_REPORT_FORBIDDEN" || replayed(refused) || refused.Header().Get(contracts.IdempotencyKeyHeader) != "" {
+			t.Fatalf("the other session saw %q, replayed = %t, want RUN_REPORT_FORBIDDEN naming no key", code, replayed(refused))
+		}
 	}
-	unkeyed := wantStatus(t, "retry an ambiguous original submission after the daemon returns it", writeReport(path, report, ""), http.StatusOK)
-	if got := decodeBody[receipt](t, unkeyed); got != returned || reportEvents() != 1 {
-		t.Fatalf("unkeyed retry got receipt %+v with %d acceptance events, want the original return %+v and one event", got, reportEvents(), returned)
+	expireReportKey(refusedKey)
+	assertRefusal("past ordinary key expiry")
+	ordinaryKey := uuid.NewString()
+	wantStatus(t, "give the ordinary sweep a successful report key to expire", writeReport(path, report, ordinaryKey), http.StatusOK)
+	expireReportKey(ordinaryKey)
+	expireReportKey(blockedKey)
+	if err := sweepRequestKeys(t.Context(), rig.database.Pool); err != nil {
+		t.Fatalf("sweep expired request keys: %v", err)
+	}
+	for _, swept := range []string{key, ordinaryKey, refusedKey, blockedKey} {
+		if got := countRows(t, rig.database, `select count(*) from request_keys where idempotency_key = $1`, swept); got != 0 {
+			t.Fatalf("the ordinary key sweep left %d rows for expired report key %s", got, swept)
+		}
+	}
+	assertRefusal("after the ordinary key sweep")
+	keptBlock := wantStatus(t, "keep the handoff validation refusal after another report was accepted and the HTTP key was swept",
+		writeReport(path, blockedReport, blockedKey), http.StatusBadRequest)
+	if !replayed(keptBlock) || keptBlock.Body.String() != blockedAnswer.Body.String() {
+		t.Fatalf("handoff refusal after sweep = %s, replayed = %t, want %s", keptBlock.Body.String(), replayed(keptBlock), blockedAnswer.Body.String())
+	}
+	_, err = rig.database.Pool.Exec(t.Context(), `
+		insert into request_keys (login, idempotency_key, request_digest, method, path)
+		select key_owner, request_key, request_digest, 'PUT', $2
+		from workflow_run_report_refusals where request_key = $1
+	`, refusedKey, path)
+	if !isReportRefusalKey(err) {
+		t.Fatalf("the report-only trigger did not refuse a new ordinary claim for the kept key on %s: %v", path, err)
+	}
+	_, err = rig.database.Pool.Exec(t.Context(), `
+		insert into request_keys (login, idempotency_key, request_digest, method, path)
+		select key_owner, request_key, request_digest, 'PUT', $2
+		from workflow_run_report_acceptances where request_key = $1
+	`, ordinaryKey, path)
+	if !isReportAcceptanceKey(err) {
+		t.Fatalf("the report-only trigger allowed a new ordinary claim for the accepted key on %s: %v", path, err)
+	}
+	commentPath := "/api/v1/issues/" + issue + "/comments"
+	commentBody := map[string]any{"body": "An unrelated write under an expired report key"}
+	t.Run("a live comment key cannot hide the exact report refusal", func(t *testing.T) {
+		release := make(chan struct{})
+		defer close(release)
+		rig.served.slowWrites.Store(http.MethodPost+" "+commentPath,
+			&slowWriteArm{delay: contracts.IdempotencyRunLimit, released: release})
+		commentRequest := func() *http.Request {
+			r := worker.presenting(t, http.MethodPost, commentPath, "reporting-worker", commentBody)
+			r.Header.Set(contracts.IdempotencyKeyHeader, refusedKey)
+			return r
+		}
+		comment := commentRequest()
+		commentAnswer := make(chan *httptest.ResponseRecorder, 1)
+		go func() { commentAnswer <- rig.serve(comment) }()
+		t.Cleanup(func() {
+			wantStatus(t, "the unrelated comment used the ordinary expired key",
+				testwait.Receive(t, "the unrelated comment's response", commentAnswer), http.StatusCreated)
+		})
+		testwait.Eventually(t, "the comment to claim the expired key", func() bool {
+			return countRows(t, rig.database, `
+				select count(*) from request_keys
+				where idempotency_key = $1 and method = 'POST' and path = $2 and status is null
+			`, refusedKey, commentPath) == 1
+		})
+		repeat := commentRequest()
+		repeat.Header.Set("Expect", "100-continue")
+		inFlight := rig.serve(repeat)
+		if code := decodeBody[refusalAnswer](t, inFlight).Code; code != "KEY_IN_FLIGHT" {
+			t.Fatalf("the held comment's repeat gave %q, want KEY_IN_FLIGHT", code)
+		}
+		request := signedRunReport(t, worker, "reporting-worker", path, correction, refusedKey)
+		request.Header.Set("Expect", "100-continue")
+		got := rig.serve(request)
+		if got.Code != firstRefusal.Code || !replayed(got) || got.Body.String() != firstRefusal.Body.String() {
+			t.Fatalf("report retry collided with a comment: status %d, replayed %t, body %s; want the original 409",
+				got.Code, replayed(got), got.Body.String())
+		}
+		if got := reportEvents(); got != 1 {
+			t.Fatalf("the report retry left %d acceptance events, want one", got)
+		}
+	})
+
+	t.Run("a new comment can reuse an expired key without hiding the exact report acceptance", func(t *testing.T) {
+		commentRequest := func() *http.Request {
+			request := worker.presenting(t, http.MethodPost, commentPath, "reporting-worker", commentBody)
+			request.Header.Set(contracts.IdempotencyKeyHeader, ordinaryKey)
+			return request
+		}
+		assertAcceptance := func(t *testing.T, request *http.Request) {
+			t.Helper()
+			repeated := wantStatus(t, "recover the original report answer", rig.serve(request), http.StatusOK)
+			if !replayed(repeated) || repeated.Body.String() != first.Body.String() || reportEvents() != 1 {
+				t.Fatalf("report retry returned %s, replayed %t, with %d acceptance events, want the original answer %s and one event",
+					repeated.Body.String(), replayed(repeated), reportEvents(), first.Body.String())
+			}
+		}
+		commentAnswer := make(chan *httptest.ResponseRecorder, 1)
+		release := make(chan struct{})
+		releaseComment := sync.OnceFunc(func() { close(release) })
+		defer releaseComment()
+		rig.served.slowWrites.Store(http.MethodPost+" "+commentPath,
+			&slowWriteArm{delay: contracts.IdempotencyRunLimit, released: release})
+		comment := commentRequest()
+		go func() { commentAnswer <- rig.serve(comment) }()
+		t.Run("while the comment holds the key", func(t *testing.T) {
+			testwait.Eventually(t, "the comment to claim the swept report key", func() bool {
+				return countRows(t, rig.database, `
+					select count(*) from request_keys
+					where login = $1 and idempotency_key = $2 and method = 'POST' and path = $3 and status is null
+				`, brokerTestPerson, ordinaryKey, commentPath) == 1
+			})
+			repeat := commentRequest()
+			repeat.Header.Set("Expect", "100-continue")
+			requireRefused(t, rig.serve(repeat), http.StatusConflict, "KEY_IN_FLIGHT")
+			request := signedRunReport(t, worker, "reporting-worker", path, report, ordinaryKey)
+			request.Header.Set("Expect", "100-continue")
+			assertAcceptance(t, request)
+		})
+		releaseComment()
+		written := wantStatus(t, "the comment used the swept report key",
+			testwait.Receive(t, "the unrelated comment's response", commentAnswer), http.StatusCreated)
+		assertAcceptance(t, signedRunReport(t, worker, "reporting-worker", path, report, ordinaryKey))
+
+		changed := signedRunReport(t, worker, "reporting-worker", path, report, ordinaryKey)
+		raw, err := io.ReadAll(changed.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = changed.Body.Close()
+		raw = append(raw, '\n')
+		changed.Body = io.NopCloser(bytes.NewReader(raw))
+		changed.ContentLength = int64(len(raw))
+		refused := rig.serve(changed)
+		requireRefused(t, refused, http.StatusUnprocessableEntity, "KEY_REUSED")
+		if replayed(refused) || strings.Contains(refused.Body.String(), accepted.ID) || reportEvents() != 1 {
+			t.Fatalf("changed report disclosed or repeated the original acceptance: %s", refused.Body.String())
+		}
+
+		commentReplay := wantStatus(t, "replay the ordinary comment's own answer", rig.serve(commentRequest()), http.StatusCreated)
+		type commentReceipt struct {
+			ID     string `json:"id"`
+			Body   string `json:"body"`
+			Author struct {
+				Kind string `json:"kind"`
+				ID   string `json:"id"`
+			} `json:"author"`
+		}
+		savedComment := decodeBody[commentReceipt](t, written)
+		gotComment := decodeBody[commentReceipt](t, commentReplay)
+		if !replayed(commentReplay) || savedComment.ID == "" || gotComment != savedComment {
+			t.Fatalf("ordinary comment replay = %+v, replayed %t, want the saved comment %+v", gotComment, replayed(commentReplay), savedComment)
+		}
+		expireReportKey(ordinaryKey)
+		if err := sweepRequestKeys(t.Context(), rig.database.Pool); err != nil {
+			t.Fatalf("sweep the comment's expired key: %v", err)
+		}
+		if got := countRows(t, rig.database, `select count(*) from request_keys where idempotency_key = $1`, ordinaryKey); got != 0 {
+			t.Fatalf("ordinary sweep left %d comment request keys, want 0", got)
+		}
+		assertAcceptance(t, signedRunReport(t, worker, "reporting-worker", path, report, ordinaryKey))
+	})
+	changed := wantStatus(t, "the proved worker must use a fresh key for changed facts",
+		writeReport(path, withFields(correction, map[string]any{"summary": "Changed correction"}), refusedKey), http.StatusUnprocessableEntity)
+	if code := decodeBody[refusalAnswer](t, changed).Code; code != "KEY_REUSED" || replayed(changed) || reportEvents() != 1 {
+		t.Fatalf("the worker's changed request under the kept key gave %q, replayed = %t, acceptances = %d", code, replayed(changed), reportEvents())
+	}
+
+	replay := wantStatus(t, "recover the original acceptance after the daemon returned its receipt", writeReport(path, report, key), http.StatusOK)
+	if !replayed(replay) || replay.Body.String() != first.Body.String() {
+		t.Fatalf("original PUT after return = %s, replayed = %t, want the first acceptance %s", replay.Body.String(), replayed(replay), first.Body.String())
+	}
+	exact := runPath(current) + "/reports/" + accepted.ID
+	if got := decodeBody[receipt](t, wantStatus(t, "read the returned receipt by its exact ID", readReport(exact), http.StatusOK)); got != returned {
+		t.Fatalf("exact GET after return = %+v, want %+v", got, returned)
+	}
+	afterSweep := wantStatus(t, "reconstruct the original acceptance after its key was swept", writeReport(path, report, key), http.StatusOK)
+	if !replayed(afterSweep) || afterSweep.Body.String() != first.Body.String() || reportEvents() != 1 {
+		t.Fatalf("PUT after sweep = %s, replayed = %t, acceptances = %d, want the first acceptance %s and one event",
+			afterSweep.Body.String(), replayed(afterSweep), reportEvents(), first.Body.String())
 	}
 	change := withFields(report, map[string]any{"summary": "changed retry without a returned receipt ID"})
 	wantStatus(t, "refuse different facts for a recorded submission", writeReport(path, change, uuid.NewString()), http.StatusConflict)
 	badPredecessor := withFields(report, map[string]any{"after_receipt": uuid.NewString()})
-	wantStatus(t, "refuse a correction without a matching returned receipt", writeReport(path, badPredecessor, ""), http.StatusConflict)
-	correction := withFields(report, map[string]any{"after_receipt": returned.ID})
+	wantStatus(t, "refuse a correction without a matching returned receipt", writeReport(path, badPredecessor, uuid.NewString()), http.StatusConflict)
 	retryKey := uuid.NewString()
-	direct := reportRequest(worker, "reporting-worker", path, correction, retryKey)
+	direct := signedRunReport(t, worker, "reporting-worker", path, correction, retryKey)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- rig.serve(direct) }()
-	forwarded := wantStatus(t, "the legacy forward retries the initial submission while the worker corrects it",
-		daemon.send(t, http.MethodPut, path, withFields(report, map[string]any{"session": session})), http.StatusOK)
+	forwarder := newBrokerCaller(t)
+	rig.broker.Says("report-forwarder", liveDaemonTokenOf(forwarder.jkt, brokerTestProject))
+	forwarded := wantStatus(t, "the proven daemon forwards the initial submission while the worker corrects it",
+		rig.serve(signedRunReport(t, forwarder, "report-forwarder", path, withFields(report, map[string]any{"session": session}), uuid.NewString())), http.StatusOK)
 	retried := wantStatus(t, "the worker intentionally corrects the returned receipt with the same facts", <-answered, http.StatusOK)
 	next := decodeBody[receipt](t, retried)
 	if replayed(retried) || next.ID == "" || next.ID == accepted.ID || next.Issue != issue || next.Run != current ||
@@ -366,22 +673,22 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 		next.HandoffVersion != 3 || next.Status != "accepted" || next.Reason != "" {
 		t.Fatalf("resubmission receipt = %+v, replayed = %t, want a new accepted receipt with the same facts and handoff version 3", next, replayed(retried))
 	}
-	if got := decodeBody[receipt](t, forwarded); got != returned {
-		t.Fatalf("the legacy forward got %+v, want the original return %+v while the worker corrects it", got, returned)
+	if got := decodeBody[receipt](t, forwarded); got != accepted {
+		t.Fatalf("the forwarded retry got %+v, want the original acceptance %+v while the worker corrects it", got, accepted)
 	}
 	replay = wantStatus(t, "replay the original HTTP key while its replacement stands", writeReport(path, report, key), http.StatusOK)
-	if got := decodeBody[receipt](t, replay); !replayed(replay) || got != returned {
-		t.Fatalf("original receipt after resubmission = %+v, replayed = %t, want %+v", got, replayed(replay), returned)
+	if !replayed(replay) || replay.Body.String() != first.Body.String() {
+		t.Fatalf("original PUT while its replacement stands = %s, replayed = %t, want %s", replay.Body.String(), replayed(replay), first.Body.String())
 	}
-	if got := decodeBody[receipt](t, wantStatus(t, "retry the original without an HTTP key after a correction stands",
-		writeReport(path, report, ""), http.StatusOK)); got != returned {
-		t.Fatalf("unkeyed original after resubmission = %+v, want %+v", got, returned)
+	if got := decodeBody[receipt](t, wantStatus(t, "repeat the original with a fresh HTTP key after a correction stands",
+		writeReport(path, report, uuid.NewString()), http.StatusOK)); got != accepted {
+		t.Fatalf("original repeated after resubmission = %+v, want %+v", got, accepted)
 	}
-	if got := decodeBody[receipt](t, wantStatus(t, "retry the correction without an HTTP key",
-		writeReport(path, correction, ""), http.StatusOK)); got != next {
-		t.Fatalf("unkeyed correction retry = %+v, want %+v", got, next)
+	if got := decodeBody[receipt](t, wantStatus(t, "repeat the correction with a fresh HTTP key",
+		writeReport(path, correction, uuid.NewString()), http.StatusOK)); got != next {
+		t.Fatalf("correction repeated with a fresh key = %+v, want %+v", got, next)
 	}
-	if got := decodeBody[receipt](t, wantStatus(t, "read the new accepted receipt", daemon.send(t, http.MethodGet, path, nil), http.StatusOK)); got != next {
+	if got := decodeBody[receipt](t, wantStatus(t, "read the new accepted receipt", daemon.send(t, http.MethodGet, latestPath, nil), http.StatusOK)); got != next {
 		t.Fatalf("current receipt after resubmission = %+v, want %+v", got, next)
 	}
 	var reports, currentAcceptances int
@@ -435,7 +742,7 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 		}
 	}
 	wantStatus(t, "replay the identical bound launch after confirmed retirement",
-		daemon.send(t, http.MethodPut, launchPath(current, 2), map[string]any{
+		daemon.send(t, http.MethodPut, launchPath(current, 2)+durableReportBind, map[string]any{
 			"session": session, "start": 2, "binding_id": latestBinding,
 		}), http.StatusOK)
 	wantStatus(t, "project completion of the run",
@@ -451,15 +758,16 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 	expireReportKey(retryKey)
 	repeated = wantStatus(t, "retry the applied receipt after its launch ended and its HTTP key expired",
 		writeReport(path, correction, retryKey), http.StatusOK)
-	if got := decodeBody[receipt](t, repeated); replayed(repeated) || got != applied {
-		t.Fatalf("applied receipt after replacement and key expiration = %+v, replayed = %t, want %+v", got, replayed(repeated), applied)
+	if !replayed(repeated) || repeated.Body.String() != retried.Body.String() {
+		t.Fatalf("PUT for the applied receipt after key expiry = %s, replayed = %t, want the correction's acceptance %s",
+			repeated.Body.String(), replayed(repeated), retried.Body.String())
 	}
 	wantStatus(t, "refuse new facts from the replaced launch",
 		writeReport(path, withFields(report, map[string]any{"summary": "Different report"}), uuid.NewString()), http.StatusConflict)
-	replacementPath := runPath(replacement) + "/report"
+	replacementPath := runPath(replacement) + "/reports"
 	replacementReport := withFields(report, map[string]any{"launch": 1, "binding_id": replacementBinding})
 	cancelledReceipt := decodeBody[receipt](t, wantStatus(t, "accept the replacement run's report",
-		writeReport(replacementPath, replacementReport, ""), http.StatusOK))
+		writeReport(replacementPath, replacementReport, uuid.NewString()), http.StatusOK))
 	cancelled := wantStatus(t, "cancel even after a receipt was accepted",
 		daemon.send(t, http.MethodDelete, launchPath(replacement, 1)+"?cancel=true", nil), http.StatusOK)
 	if fields := decodeBody[map[string]json.RawMessage](t, cancelled); fields["receipt"] != nil {
@@ -468,12 +776,101 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 	wantStatus(t, "refuse applying the cancelled launch's receipt",
 		daemon.send(t, http.MethodPut, runPath(replacement)+"/report-applications/"+cancelledReceipt.ID, nil), http.StatusConflict)
 	if got := decodeBody[receipt](t, wantStatus(t, "read the accepted receipt after cancellation",
-		readReport(replacementPath), http.StatusOK)); got != cancelledReceipt {
+		readReport(runPath(replacement)+"/report"), http.StatusOK)); got != cancelledReceipt {
 		t.Fatalf("cancellation changed the receipt from %+v to %+v", cancelledReceipt, got)
 	}
 	if got := decodeBody[receipt](t, wantStatus(t, "retry the accepted report after cancellation",
-		writeReport(replacementPath, replacementReport, ""), http.StatusOK)); got != cancelledReceipt {
+		writeReport(replacementPath, replacementReport, uuid.NewString()), http.StatusOK)); got != cancelledReceipt {
 		t.Fatalf("retry after cancellation = %+v, want %+v", got, cancelledReceipt)
+	}
+}
+
+func TestDurableReportKeysKeepEachOwnerAnswerAndRequireLiveAuthority(t *testing.T) {
+	t.Parallel()
+	clock := clocktest.New(time.Now())
+	tokens := newBrokerTokenRig(t, func(options *ciphertoken.Options) { options.Now = clock.Now })
+	rig := &legionStatusRig{brokerTokenRig: tokens}
+	wantStatus(t, "create the project for the two report owners",
+		rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": brokerTestProject, "name": "Broker"}), http.StatusCreated)
+	daemon := newBrokerCaller(t)
+	const daemonToken = "durable-report-owners-daemon"
+	rig.broker.Says(daemonToken, liveDaemonTokenOf(daemon.jkt, brokerTestProject))
+	key := uuid.NewString()
+	type submission struct {
+		worker tourCaller
+		path   string
+		body   report.Submission
+		answer *httptest.ResponseRecorder
+		saved  report.Receipt
+	}
+	submit := func(person string, lose bool) submission {
+		t.Helper()
+		issue, run, binding := rig.issue(t, nil, "", ""), uuid.NewString(), uuid.NewString()
+		worker := newReportReadWorker(t, rig.brokerTokenRig, brokerTestProject, person)
+		issuePath := "/api/v2/issues/" + issue
+		runPath := issuePath + "/runs/" + run
+		wantStatus(t, "project the owner's step",
+			rig.serve(daemon.presenting(t, http.MethodPut, issuePath+"/steps/"+run, daemonToken,
+				implementerStart(daemonSessionOf(brokerTestProject)))), http.StatusOK)
+		wantStatus(t, "bind the owner's report launch",
+			rig.serve(daemon.presenting(t, http.MethodPut, runPath+"/launches/1"+durableReportBind, daemonToken,
+				report.Binding{Session: worker.Token, Start: 1, BindingID: binding})), http.StatusOK)
+		body := report.Submission{Launch: 1, BindingID: binding, Facts: report.Facts{
+			Summary: "Report from " + person,
+			Commit:  "0123456789abcdef0123456789abcdef01234567",
+			Body:    `{"summary":"Proof of the work"}`,
+		}}
+		path := runPath + "/reports"
+		request := signedRunReport(t, worker.Broker, worker.Token, path, body, key)
+		var answer *httptest.ResponseRecorder
+		if lose {
+			answer = loseReportAnswer(t, rig.handler, request, func() {})
+		} else {
+			answer = rig.serve(request)
+		}
+		saved := decodeBody[report.Receipt](t, wantStatus(t, "accept the owner's first report", answer, http.StatusOK))
+		if saved.ID == "" || !saved.ForLaunch(issue, run, 1, worker.Token) || saved.Status != report.Accepted || !saved.Facts.SameAs(body.Facts) {
+			t.Fatalf("acceptance for %s gave %+v", person, saved)
+		}
+		return submission{worker: worker, path: path, body: body, answer: answer, saved: saved}
+	}
+	first := submit(brokerTestPerson, true)
+	second := submit("bob", false)
+	if first.saved.ID == second.saved.ID {
+		t.Fatalf("two owners received the same receipt %s", first.saved.ID)
+	}
+	tag, err := rig.database.Pool.Exec(t.Context(),
+		`update request_keys set created_at = now() - interval '25 hours' where idempotency_key = $1`, key)
+	if err != nil || tag.RowsAffected() != 2 {
+		t.Fatalf("expire both owners' ordinary keys: %v (%d rows)", err, tag.RowsAffected())
+	}
+	if err := sweepRequestKeys(t.Context(), rig.database.Pool); err != nil {
+		t.Fatalf("sweep both owners' ordinary keys: %v", err)
+	}
+	if got := countRows(t, rig.database, `select count(*) from request_keys where idempotency_key = $1`, key); got != 0 {
+		t.Fatalf("ordinary sweep left %d request keys for the two owners, want 0", got)
+	}
+	retry := func(sent submission) *httptest.ResponseRecorder {
+		return rig.serve(signedRunReport(t, sent.worker.Broker, sent.worker.Token, sent.path, sent.body, key))
+	}
+	for _, sent := range []submission{first, second} {
+		replayedAnswer := wantStatus(t, "replay this owner's report after the sweep", retry(sent), http.StatusOK)
+		if !replayed(replayedAnswer) || replayedAnswer.Body.String() != sent.answer.Body.String() {
+			t.Fatalf("replay for %s returned %s, replayed %t, want %s",
+				sent.saved.Session, replayedAnswer.Body.String(), replayed(replayedAnswer), sent.answer.Body.String())
+		}
+		if got := countRows(t, rig.database, `select count(*) from events where issue_key = $1 and type = 'workflow.report.accepted'`, sent.saved.Issue); got != 1 {
+			t.Fatalf("replay for %s left %d acceptance events, want 1", sent.saved.Session, got)
+		}
+	}
+
+	rig.broker.Says(first.worker.Token, ciphertoken.Introspection{Active: false})
+	clock.Set(clock.Now().Add(10 * time.Minute))
+	refused := retry(first)
+	requireRefused(t, refused, http.StatusUnauthorized, "BROKER_TOKEN_NOT_ACTIVE")
+	if replayed(refused) || refused.Header().Get(contracts.IdempotencyKeyHeader) != "" ||
+		strings.Contains(refused.Body.String(), first.saved.ID) || strings.Contains(refused.Body.String(), first.saved.Summary) {
+		t.Fatalf("a revoked worker saw the original acceptance: %s", refused.Body.String())
 	}
 }
 
@@ -515,7 +912,7 @@ func TestAProjectedReplacementRefusesTheOlderLaunchBeforeBinding(t *testing.T) {
 
 			wantStatus(t, "project the first run",
 				daemon.send(t, http.MethodPut, prefix+"/steps/"+oldRun, first), http.StatusOK)
-			wantStatus(t, "bind only the first launch", daemon.send(t, http.MethodPut, prefix+"/runs/"+oldRun+"/launches/1",
+			wantStatus(t, "bind only the first launch", daemon.send(t, http.MethodPut, prefix+"/runs/"+oldRun+"/launches/1"+durableReportBind,
 				map[string]any{"session": token.Session, "start": 1, "binding_id": binding}), http.StatusOK)
 			wantStatus(t, "project the replacement's start before the old run's end",
 				daemon.send(t, http.MethodPut, prefix+"/steps/"+newRun, replacement), http.StatusOK)
@@ -539,10 +936,10 @@ func TestAProjectedReplacementRefusesTheOlderLaunchBeforeBinding(t *testing.T) {
 				return
 			}
 			wantStatus(t, "refuse the old launch's first report",
-				rig.serve(worker.presenting(t, http.MethodPut, prefix+"/runs/"+oldRun+"/report", "reporting-worker", map[string]any{
+				rig.serve(signedRunReport(t, worker, "reporting-worker", prefix+"/runs/"+oldRun+"/reports", map[string]any{
 					"launch": 1, "binding_id": binding, "summary": "Finished work",
 					"commit": "0123456789abcdef0123456789abcdef01234567", "body": `{"summary":"Finished work"}`,
-				})), http.StatusConflict)
+				}, uuid.NewString())), http.StatusConflict)
 			if got := countRows(t, rig.database, `select count(*) from workflow_run_reports where issue_key = $1`, issue); got != 0 {
 				t.Fatalf("stored %d reports after refusing the superseded launch", got)
 			}
@@ -582,7 +979,7 @@ func TestMixedVersionReportAdmissionRequiresProvenStartOrdinals(t *testing.T) {
 					wantStatus(t, "record a projected start", daemon.send(t, http.MethodPut, prefix+"/steps/"+id, withFields(legacy, fields)), http.StatusOK)
 				}
 				bind := func(id, bindingID string, ordinal int) *httptest.ResponseRecorder {
-					return daemon.send(t, http.MethodPut, prefix+"/runs/"+id+"/launches/1", map[string]any{
+					return daemon.send(t, http.MethodPut, prefix+"/runs/"+id+"/launches/1"+durableReportBind, map[string]any{
 						"session": token.Session, "start": ordinal, "binding_id": bindingID,
 					})
 				}
@@ -600,8 +997,8 @@ func TestMixedVersionReportAdmissionRequiresProvenStartOrdinals(t *testing.T) {
 					project(ids.new, nil)
 					firstReport := map[string]any{"launch": 1, "binding_id": oldBinding, "summary": "Stopped work",
 						"commit": "0123456789abcdef0123456789abcdef01234567", "body": `{"summary":"Stopped work"}`}
-					wantStatus(t, "refuse the old report once an unresolved run is projected", rig.serve(worker.presenting(t,
-						http.MethodPut, prefix+"/runs/"+ids.old+"/report", "mixed-report-worker", firstReport)), http.StatusConflict)
+					wantStatus(t, "refuse the old report once an unresolved run is projected",
+						rig.serve(signedRunReport(t, worker, "mixed-report-worker", prefix+"/runs/"+ids.old+"/reports", firstReport, uuid.NewString())), http.StatusConflict)
 					wantStatus(t, "replay the identical earlier binding despite unresolved currentness", bind(ids.old, oldBinding, 1), http.StatusOK)
 					project(ids.new, map[string]any{"start_ordinal": 2})
 				}
@@ -671,7 +1068,7 @@ func TestReportDowngradeSealsOnlyTheExactAbsentLaunch(t *testing.T) {
 	}
 	submission := map[string]any{"launch": 2, "binding_id": delayed["binding_id"], "summary": "Delayed report",
 		"commit": "0123456789abcdef0123456789abcdef01234567", "body": `{"summary":"Delayed report"}`}
-	requireRefused(t, rig.serve(worker.presenting(t, http.MethodPut, runPath+"/report", "downgrade-worker", submission)),
+	requireRefused(t, rig.serve(signedRunReport(t, worker, "downgrade-worker", runPath+"/reports", submission, uuid.NewString())),
 		http.StatusNotFound, "RUN_REPORT_NOT_FOUND")
 	wantStatus(t, "replay the identical earlier neighboring binding",
 		daemon.send(t, http.MethodPut, launch(1), first), http.StatusOK)
@@ -736,11 +1133,13 @@ func TestReportDowngradeReturnsStrandedAcceptedReceipts(t *testing.T) {
 			submission := map[string]any{"launch": 1, "binding_id": bindingID, "summary": "Work held by the original session",
 				"commit": "0123456789abcdef0123456789abcdef01234567", "body": `{"summary":"Work held by the original session"}`}
 			wantStatus(t, "start the original run", daemon.send(t, http.MethodPut, stepPath, implementerStart(actor)), http.StatusOK)
-			wantStatus(t, "bind the original launch", daemon.send(t, http.MethodPut, launchPath, binding), http.StatusOK)
-			writeReport := func() *httptest.ResponseRecorder {
-				return rig.serve(worker.presenting(t, http.MethodPut, runPath+"/report", "obsolete-report-worker", submission))
+			wantStatus(t, "bind the original launch", daemon.send(t, http.MethodPut, launchPath+durableReportBind, binding), http.StatusOK)
+			writeReport := func(key string) *httptest.ResponseRecorder {
+				return rig.serve(signedRunReport(t, worker, "obsolete-report-worker", runPath+"/reports", submission, key))
 			}
-			accepted := decodeBody[report.Receipt](t, wantStatus(t, "accept the original report", writeReport(), http.StatusOK))
+			originalKey := uuid.NewString()
+			original := wantStatus(t, "accept the original report", writeReport(originalKey), http.StatusOK)
+			accepted := decodeBody[report.Receipt](t, original)
 			if !accepted.ForLaunch(issue, run, 1, token.Session) || accepted.Status != report.Accepted {
 				t.Fatalf("the fixture did not accept the exact report: %+v", accepted)
 			}
@@ -783,11 +1182,21 @@ func TestReportDowngradeReturnsStrandedAcceptedReceipts(t *testing.T) {
 				terminal.HandoffID != accepted.HandoffID || terminal.Body != accepted.Body || terminal.Session != accepted.Session {
 				t.Errorf("expected the original report, returned with its reason, got %+v", terminal)
 			}
-			if replay := decodeBody[report.Receipt](t, wantStatus(t, "replay the original submission", writeReport(), http.StatusOK)); replay.ID != terminal.ID ||
-				replay.Status != terminal.Status || replay.Reason != terminal.Reason || replay.Body != terminal.Body {
-				t.Errorf("replaying the original submission changed the receipt: %+v", replay)
+			freshKey := wantStatus(t, "submit the same facts under a fresh key", writeReport(uuid.NewString()), http.StatusOK)
+			if freshKey.Body.String() != original.Body.String() {
+				t.Errorf("a fresh key changed the accepted answer: %s", freshKey.Body)
 			}
-			wantStatus(t, "replay the original exact binding", daemon.send(t, http.MethodPut, launchPath, binding), http.StatusOK)
+			sameKey := wantStatus(t, "retry with the original acceptance key", writeReport(originalKey), http.StatusOK)
+			if !replayed(sameKey) || sameKey.Body.String() != original.Body.String() {
+				t.Errorf("the original key failed to replay its accepted answer: %s", sameKey.Body)
+			}
+			if current := readExact(); current.ID != terminal.ID || current.Status != terminal.Status ||
+				current.Reason != terminal.Reason || !current.Facts.SameAs(terminal.Facts) {
+				t.Errorf("the retries changed the current returned receipt: %+v", current)
+			}
+			requireRefused(t, daemon.send(t, http.MethodPut, launchPath, binding), http.StatusConflict, "RUN_REPORT_CONFLICT")
+			wantStatus(t, "replay the original exact durable binding",
+				daemon.send(t, http.MethodPut, launchPath+durableReportBind, binding), http.StatusOK)
 		})
 	}
 }
@@ -813,7 +1222,7 @@ func TestSignedRetroReportRating(t *testing.T) {
 		})
 		wantStatus(t, "project the "+kind+" run", daemon.send(t, http.MethodPut, prefix+"/steps/"+run, projection), http.StatusOK)
 		binding = uuid.NewString()
-		wantStatus(t, "bind the report launch", daemon.send(t, http.MethodPut, path+"/launches/1", map[string]any{
+		wantStatus(t, "bind the report launch", daemon.send(t, http.MethodPut, path+"/launches/1"+durableReportBind, map[string]any{
 			"session": session, "start": 1, "binding_id": binding,
 		}), http.StatusOK)
 		return issue, path, binding
@@ -837,7 +1246,7 @@ func TestSignedRetroReportRating(t *testing.T) {
 			Rating json.RawMessage `json:"rating"`
 			Reason string          `json:"rating_reason"`
 		}
-		first := wantStatus(t, "accept a signed retro rating", send(t, http.MethodPut, path+"/report", body, key), http.StatusOK)
+		first := wantStatus(t, "accept a signed retro rating", send(t, http.MethodPut, path+"/reports", body, key), http.StatusOK)
 		id := decodeBody[ratedReceipt](t, first).ID
 		if id == "" {
 			t.Fatal("report returned no receipt ID")
@@ -857,7 +1266,7 @@ func TestSignedRetroReportRating(t *testing.T) {
 			{"rating_reason": "I revised the rating reason."},
 			{"rating": nil, "rating_reason": nil},
 		} {
-			got := send(t, http.MethodPut, path+"/report", withFields(body, changed), "")
+			got := send(t, http.MethodPut, path+"/reports", withFields(body, changed), uuid.NewString())
 			if got.Code != http.StatusConflict {
 				t.Errorf("replay with %v returned %d %s, want 409", changed, got.Code, got.Body.String())
 			}
@@ -869,12 +1278,12 @@ func TestSignedRetroReportRating(t *testing.T) {
 		if err != nil || lost.RowsAffected() != 1 {
 			t.Fatalf("discard the committed HTTP answer: %v (%d rows)", err, lost.RowsAffected())
 		}
-		recovered := send(t, http.MethodPut, path+"/report", body, key)
+		recovered := send(t, http.MethodPut, path+"/reports", body, key)
 		check("recovery from a lost response", recovered)
 		if !replayed(recovered) {
 			t.Error("the recovered response is not marked as replayed")
 		}
-		check("durable replay without the HTTP key", send(t, http.MethodPut, path+"/report", body, ""))
+		check("durable replay under a fresh HTTP key", send(t, http.MethodPut, path+"/reports", body, uuid.NewString()))
 		check("exact reread after changed replays", send(t, http.MethodGet, path+"/reports/"+id, nil, ""))
 		var storedRating int
 		var storedReason string
@@ -890,7 +1299,7 @@ func TestSignedRetroReportRating(t *testing.T) {
 		reason := strings.Repeat("é", 2000)
 		body := map[string]any{"launch": 1, "binding_id": binding, "summary": "Retro complete",
 			"commit": "0123456789abcdef0123456789abcdef01234567", "rating": 1, "rating_reason": reason}
-		response := wantStatus(t, "accept the implementation worker's retro", send(t, http.MethodPut, path+"/report", body, ""), http.StatusOK)
+		response := wantStatus(t, "accept the implementation worker's retro", send(t, http.MethodPut, path+"/reports", body, uuid.NewString()), http.StatusOK)
 		got := decodeBody[map[string]json.RawMessage](t, response)
 		if string(got["rating"]) != "1" || string(got["rating_reason"]) != fmt.Sprintf("%q", reason) || got["handoff_id"] != nil {
 			t.Error("the retro receipt must contain the authored rating and reason and no handoff ID")
@@ -918,7 +1327,7 @@ func TestSignedRetroReportRating(t *testing.T) {
 			}
 			issue, path, binding := setup(t, tc.kind, role)
 			body := withFields(map[string]any{"launch": 1, "binding_id": binding, "summary": "Complete", "commit": "0123456789abcdef0123456789abcdef01234567"}, tc.facts)
-			response := send(t, http.MethodPut, path+"/report", body, "")
+			response := send(t, http.MethodPut, path+"/reports", body, uuid.NewString())
 			if response.Code != http.StatusBadRequest {
 				t.Errorf("report returned %d, want 400", response.Code)
 			}
@@ -931,7 +1340,7 @@ func TestSignedRetroReportRating(t *testing.T) {
 	t.Run("keeps the original unrated receipt shape", func(t *testing.T) {
 		_, path, binding := setup(t, "retro", "architect")
 		body := map[string]any{"launch": 1, "binding_id": binding, "summary": "Unrated retro"}
-		first := wantStatus(t, "accept an old submission", send(t, http.MethodPut, path+"/report", body, ""), http.StatusOK)
+		first := wantStatus(t, "accept an unrated submission", send(t, http.MethodPut, path+"/reports", body, uuid.NewString()), http.StatusOK)
 		fields := decodeBody[map[string]json.RawMessage](t, first)
 		id := decodeBody[report.Receipt](t, first).ID
 		if id == "" || fields["rating"] != nil || fields["rating_reason"] != nil {
@@ -940,7 +1349,7 @@ func TestSignedRetroReportRating(t *testing.T) {
 		delete(fields, "write_recipients")
 		for _, got := range []*httptest.ResponseRecorder{
 			send(t, http.MethodGet, path+"/reports/"+id, nil, ""),
-			send(t, http.MethodPut, path+"/report", withFields(body, map[string]any{"rating": nil, "rating_reason": nil}), ""),
+			send(t, http.MethodPut, path+"/reports", withFields(body, map[string]any{"rating": nil, "rating_reason": nil}), uuid.NewString()),
 		} {
 			wantStatus(t, "read or replay the original receipt", got, http.StatusOK)
 			read := decodeBody[map[string]json.RawMessage](t, got)
@@ -950,4 +1359,60 @@ func TestSignedRetroReportRating(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestRunReportRejectsNewDecisionBlocksAndReplaysStoredSummary(t *testing.T) {
+	t.Parallel()
+	rig := newLegionStatusRig(t)
+	issue := rig.issue(t, nil, "", "")
+	daemon := rig.credential(t, legionDaemonToken)
+	run, binding := uuid.NewString(), uuid.NewString()
+	const session = "ses-report-summary-worker"
+	worker := newBrokerCaller(t)
+	token := liveNamedToken(worker.jkt)
+	token.Session = session
+	rig.broker.Says("report-summary-worker", token)
+
+	prefix := "/api/v2/issues/" + issue
+	runPath := prefix + "/runs/" + run
+	wantStatus(t, "record the implementation run", daemon.send(t, http.MethodPut, prefix+"/steps/"+run,
+		implementerStart(daemonSessionOf(brokerTestProject))), http.StatusOK)
+	wantStatus(t, "bind the worker's launch", daemon.send(t, http.MethodPut, runPath+"/launches/1"+durableReportBind,
+		map[string]any{"session": session, "start": 1, "binding_id": binding}), http.StatusOK)
+	submit := func(summary string) *httptest.ResponseRecorder {
+		return rig.serve(signedRunReport(t, worker, "report-summary-worker", runPath+"/reports", map[string]any{
+			"launch": 1, "binding_id": binding, "summary": summary,
+			"commit": "0123456789abcdef0123456789abcdef01234567", "body": `{"summary":"The handoff is ready."}`,
+		}, uuid.NewString()))
+	}
+	requireWrites := func(want int64) {
+		t.Helper()
+		for _, query := range []string{
+			`select count(*) from workflow_run_reports where issue_key = $1`,
+			`select count(*) from handoffs where issue_key = $1`,
+			`select count(*) from events where issue_key = $1 and type = 'workflow.report.accepted'`,
+		} {
+			if got := countRows(t, rig.database, query, issue); got != want {
+				t.Errorf("%s returned %d, want %d", query, got, want)
+			}
+		}
+	}
+	requireRefused(t, submit(theDecisionBlock), http.StatusBadRequest, "DECISION_BLOCK_IN_BODY")
+	requireWrites(0)
+
+	accepted := decodeBody[report.Receipt](t, wantStatus(t, "accept an ordinary summary", submit("Ready for review"), http.StatusOK))
+	// Model a receipt committed by a build that accepted an ask block in its summary. That build kept
+	// no acceptance, so a retry is answered from the receipt itself.
+	seedExec(t, rig.database, "forget the acceptance", `delete from workflow_run_report_acceptances where receipt_id = $1`, accepted.ID)
+	tag, err := rig.database.Pool.Exec(t.Context(), `update workflow_run_reports set summary = $2 where id = $1`,
+		accepted.ID, theDecisionBlock)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("seed the prior build's summary: changed %d rows: %v", tag.RowsAffected(), err)
+	}
+	response := wantStatus(t, "retry the stored summary under a new request key", submit(theDecisionBlock), http.StatusOK)
+	replayed := decodeBody[report.Receipt](t, response)
+	if replayed.ID != accepted.ID || replayed.Summary != theDecisionBlock || replayed.Status != report.Accepted {
+		t.Fatalf("replayed receipt = %+v, want accepted receipt %s with its stored summary", replayed, accepted.ID)
+	}
+	requireWrites(1)
 }

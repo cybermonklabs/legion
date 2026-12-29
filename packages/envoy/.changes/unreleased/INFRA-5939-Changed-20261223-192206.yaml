@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  Dispatch reads just the graph node when it resolves a short reference or names a linked block. Reference lists still read their edges.
-time: 2026-12-23T19:22:06Z
-custom:
-    Issue: INFRA-5939

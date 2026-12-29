@@ -23,7 +23,6 @@ const (
 	qmRevisionUpFile  = "20261203165018_question_map_revisions.up.sql"
 )
 
-// Both database histories keep the question-map answers and their conditional reads.
 func TestQuestionMapsKeepTheirAnswersAcrossBothMigrationHistories(t *testing.T) {
 	t.Parallel()
 	for _, history := range []struct {
@@ -112,44 +111,28 @@ func qmRequireHistoryAnswers(t *testing.T, database *store.Store) {
 	seedExec(t, database, "kind message on A", `insert into messages (id, issue_key, author, body) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Which issue?')`, message, issueA.Key)
 	document := qmNewDocument(t, srv.handler, database, issueA.Key, "history-questions")
 	qmInsertVersion(t, database, document, "# Questions\n\n"+questionBlockText("before", "Before the upgrade?"))
+	beforeAsk := uuid.NewString()
 	seedExec(t, database, "question of the first document version", `
 		insert into asks (id, issue_key, author, question, block_artifact_id, block_id)
 		values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Before the upgrade?', $3::uuid, 'before')
-	`, uuid.NewString(), issueA.Key, document)
+	`, beforeAsk, issueA.Key, document)
 	messageTag, messageAnswer := requireFreshTag(t, srv, "alice", "message", message, "kind message before move")
-	if messageAnswer.Document != issueA.PrimaryArtifactID {
-		t.Fatalf("kind message on A document=%q, want %q", messageAnswer.Document, issueA.PrimaryArtifactID)
-	}
+	requireQuestionMap(t, messageAnswer, qmIssueMap(issueA.PrimaryArtifactID, issueA.Key), "kind message on A")
 	require304(t, srv, "alice", "message", message, messageTag, "kind message unchanged")
 	documentTag, documentAnswer := requireFreshTag(t, srv, "alice", "artifact", document, "document before new version")
-	if documentAnswer.Document != document || len(documentAnswer.Questions) != 1 || documentAnswer.Questions[0].BlockID != "before" {
-		t.Fatalf("document before new version map=%+v, want its before question", documentAnswer)
-	}
+	requireQuestionMap(t, documentAnswer, qmIssueMap(document, issueA.Key, "before", beforeAsk), "document before new version")
 	require304(t, srv, "alice", "artifact", document, documentTag, "document unchanged")
 
 	seedExec(t, database, "move kind message A->B", `update messages set issue_key = $1 where id = $2::uuid`, issueB.Key, message)
-	messageTag = requireInvalidatedMatchesNoTag(t, srv, "alice", "message", message, messageTag, "kind message moved A->B")
-	_, moved := requireFreshTag(t, srv, "alice", "message", message, "kind message on B")
-	if moved.Document != issueB.PrimaryArtifactID {
-		t.Fatalf("kind message on B document=%q, want %q", moved.Document, issueB.PrimaryArtifactID)
-	}
+	messageTag = requireInvalidatedMatchesNoTag(t, srv, "alice", "message", message, messageTag, "kind message moved A->B", http.StatusOK, qmIssueMap(issueB.PrimaryArtifactID, issueB.Key), &messageAnswer, true)
 	seedExec(t, database, "delete kind message", `delete from messages where id = $1::uuid`, message)
-	if tag := requireInvalidatedMatchesNoTag(t, srv, "alice", "message", message, messageTag, "kind message deleted"); tag != "" {
-		t.Errorf("kind message deleted ETag=%q, want none", tag)
-	}
-	deleted, _ := srv.poll(t, "alice", "message", message)
-	if deleted.Code != http.StatusNotFound || deleted.Header().Get("ETag") != "" {
-		t.Fatalf("kind message deleted status=%d ETag=%q body=%s, want 404 with no ETag", deleted.Code, deleted.Header().Get("ETag"), deleted.Body.String())
-	}
+	requireInvalidatedMatchesNoTag(t, srv, "alice", "message", message, messageTag, "kind message deleted", http.StatusNotFound, questionMapAnswer{}, nil, false)
 
 	qmInsertVersion(t, database, document, "# Questions\n\n"+questionBlockText("after", "After the upgrade?"))
+	afterAsk := uuid.NewString()
 	seedExec(t, database, "question of the new document version", `
 		insert into asks (id, issue_key, author, question, block_artifact_id, block_id)
 		values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'After the upgrade?', $3::uuid, 'after')
-	`, uuid.NewString(), issueA.Key, document)
-	requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", document, documentTag, "document new version")
-	_, changed := requireFreshTag(t, srv, "alice", "artifact", document, "document after new version")
-	if changed.Document != document || len(changed.Questions) != 1 || changed.Questions[0].BlockID != "after" {
-		t.Fatalf("document after new version map=%+v, want its after question", changed)
-	}
+	`, afterAsk, issueA.Key, document)
+	requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", document, documentTag, "document new version", http.StatusOK, qmIssueMap(document, issueA.Key, "after", afterAsk), &documentAnswer, true)
 }
