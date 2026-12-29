@@ -56,6 +56,28 @@ test.each([
   }
 );
 
+test.each(["success", "danger"] as const)(
+  "a %s button has a line and words in its colour, no fill, and the size of the other buttons",
+  (variant) => {
+    render(
+      <>
+        <Button variant={variant}>Decide</Button>
+        <Button variant="ghost">Later</Button>
+      </>
+    );
+    const words = [...screen.getByRole("button", { name: "Decide" }).classList];
+    const other = [...screen.getByRole("button", { name: "Later" }).classList];
+    expect(words.filter((word) => !other.includes(word))).toEqual([
+      `border-${variant}-line`,
+      `text-${variant}`,
+    ]);
+    expect(other.filter((word) => !words.includes(word))).toEqual([
+      "border-transparent",
+      "text-text",
+    ]);
+  }
+);
+
 test("a refused button keeps its label and Tab stop, says why, and a press does nothing", () => {
   const press = mock(() => {});
   render(

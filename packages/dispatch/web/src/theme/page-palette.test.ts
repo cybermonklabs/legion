@@ -14,7 +14,7 @@ const THEME_CSS = readFileSync(join(DESIGN_SRC, "theme.css"), "utf8");
 const STYLES_CSS = readFileSync(join(import.meta.dir, "../styles.css"), "utf8");
 
 const MARKED = '[data-palette="page"]';
-const STAYS_THE_APPS = ["focus"];
+const STAYS_THE_APPS = ["danger-line", "focus", "success", "success-line"];
 
 function packageSources(): Map<string, string> {
   const files = readdirSync(join(DESIGN_SRC, "ui")).filter((file) =>

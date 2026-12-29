@@ -15,7 +15,9 @@ const ROLES = [
   ["attention-text", "bg-attention-text"],
   ["attention-tint", "bg-attention-tint"],
   ["danger", "bg-danger"],
+  ["danger-line", "bg-danger-line"],
   ["success", "bg-success"],
+  ["success-line", "bg-success-line"],
   ["progress", "bg-progress"],
   ["merged", "bg-merged"],
 ] as const;
