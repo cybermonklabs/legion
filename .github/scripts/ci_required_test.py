@@ -483,14 +483,17 @@ sh_test rule //pkg/new:moved
         self.select(self.commit(), fails=True)
         self.assertFalse((self.root / 'query').exists())
 
-    def test_full_pr_runs_separately_and_staging_has_only_ci(self):
+    def test_only_larger_tests_run_separately_on_prs_and_staging_has_only_ci(self):
         required = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())
         full = yaml.safe_load((WORKFLOWS / 'ci-full.yaml').read_text())
         self.assertEqual(['ci'], list(required['jobs']))
         self.assertEqual({'pull_request': required[True]['pull_request']}, full[True])
-        for job_id, mode in [('full', 'affected'), ('larger', 'larger')]:
-            self.assertEqual('./.github/workflows/ci.yaml', full['jobs'][job_id]['uses'])
-            self.assertEqual({'selection': mode}, full['jobs'][job_id]['with'])
+        self.assertEqual(['larger'], list(full['jobs']))
+        larger = full['jobs']['larger']
+        self.assertEqual('Larger package tests', larger['name'])
+        self.assertEqual('github.event.pull_request.draft == false', larger['if'])
+        self.assertEqual('./.github/workflows/ci.yaml', larger['uses'])
+        self.assertEqual({'selection': 'larger'}, larger['with'])
         self.assertIn("format('{0}-', inputs.selection)", required['concurrency']['group'])
         job = required['jobs']['ci']
         self.assertEqual("${{ inputs.selection == 'larger' && '-larger' || '' }}", job['env']['LEGION_REPORT_SUFFIX'])
