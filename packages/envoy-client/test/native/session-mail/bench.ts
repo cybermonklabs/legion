@@ -16,6 +16,8 @@ import {
   type HeartbeatMailRequest,
   ROLE_AUTHORITY_HEADER,
   type SessionListChange,
+  type SessionMailGap,
+  type SessionMailPageGap,
   type SessionMailPage,
   type SessionPlace,
   type SessionReceiptRequest,
@@ -35,9 +37,11 @@ export {
   bench,
   C,
   digest,
+  gapName,
   HOUR,
   lost,
   numbers,
+  openLost,
   Program,
   rightsTo,
   rules,
@@ -67,6 +71,14 @@ const lost = (since: number, last?: number, mailbox_id = "mailbox-1") => ({
   since: START + since,
   ...(last === undefined ? {} : { last_lost: BigInt(last) }),
 });
+const openLost = (atMs: number, last?: number, mailbox_id = "mailbox-1"): SessionMailPageGap => ({
+  ...lost(atMs - 72 * HOUR, last, mailbox_id),
+  open_start: true,
+});
+function gapName(gap: SessionMailPageGap): SessionMailGap {
+  const { open_start: _, ...name } = gap;
+  return name;
+}
 
 function rightsTo(...projects: readonly string[]): CanonicalScope {
   return {
@@ -206,21 +218,31 @@ class Program {
     return answer;
   }
 
-  receiptBody(change: Partial<SessionReceiptRequest> & { readonly place?: SessionPlace }): string {
-    const { place, ...rest } = change;
+  receiptBody(
+    change: Omit<Partial<SessionReceiptRequest>, "gaps"> & {
+      readonly place?: SessionPlace;
+      readonly gaps?: readonly SessionMailPageGap[];
+    }
+  ): string {
+    const { place, gaps = [], ...rest } = change;
     return encodeSessionReceiptRequest({
       request_id: this.id(),
       mailbox_id: "mailbox-1",
       log_id: "log-1",
       places: new Map(place === undefined ? [] : [[SESSION, place]]),
       handled: null,
-      gaps: [],
+      gaps: gaps.map(gapName),
       given_again: [],
       ...rest,
     });
   }
 
-  async receipt(change: Partial<SessionReceiptRequest> & { readonly place?: SessionPlace }) {
+  async receipt(
+    change: Omit<Partial<SessionReceiptRequest>, "gaps"> & {
+      readonly place?: SessionPlace;
+      readonly gaps?: readonly SessionMailPageGap[];
+    }
+  ) {
     const answer = decodeSessionReceiptAnswer(await this.ask("receipt", this.receiptBody(change)));
     return "result" in answer ? answer.result.places.get(SESSION) : answer.refusal;
   }

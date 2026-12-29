@@ -5,8 +5,11 @@ import {
   B,
   bench,
   C,
+  HOUR,
   lost,
+  openLost,
   Program,
+  rightsTo,
   SESSION,
   TRY_AGAIN,
 } from "../../test/native/session-mail/bench";
@@ -19,7 +22,7 @@ describe("the list", () => {
     const resumed = bench();
     await resumed.program.list();
     await resumed.program.stored({ whole: true, add: [A] });
-    expect((await resumed.program.page()).gaps).toEqual([lost(0)]);
+    expect((await resumed.program.page()).gaps).toEqual([openLost(0)]);
   });
 
   test("`new_session` hides no store that was lost between the two calls", async () => {
@@ -27,7 +30,7 @@ describe("the list", () => {
     await program.list({ new_session: true });
     service.restore({ log: service.moment().log }, { log: "log-2" });
     await program.stored({ whole: true, new_session: true, add: [A] });
-    expect((await program.page()).gaps).toEqual([lost(0)]);
+    expect((await program.page()).gaps).toEqual([lost(-72 * HOUR)]);
   });
 
   test("a change stands only on the list in force, and a second whole list is not merged", async () => {
@@ -104,7 +107,7 @@ describe("the list", () => {
     service.topic(B, { later: 30_000 });
     await program.list();
     await program.stored({ whole: true, add: [A, B] });
-    const gaps = [lost(0)];
+    const gaps = [openLost(0)];
     for (const gap of gaps) service.hostSaved(SESSION, gap);
     await program.page();
     await program.receipt({ gaps });
@@ -186,6 +189,23 @@ describe("the list", () => {
     });
     expect((await program.list({ replaces: [] })) as object).not.toHaveProperty("replaced");
   });
+
+  test("changed names the stored list's rights rather than the asking program's rights", async () => {
+    const { service, clock, program } = bench();
+    const first = await program.signIn();
+    const wider = new Program(service, clock, "program-2", rightsTo("ACME", "OTHER"));
+    expect(await wider.list()).toMatchObject({
+      status: "changed",
+      context_id: program.context,
+      list: { list_seq: 1n, topics: [A] },
+    });
+    await wider.stored({ base: first });
+    expect(await program.list({ start: false, base: first })).toMatchObject({
+      status: "changed",
+      context_id: wider.context,
+      list: { list_seq: 2n, topics: [A] },
+    });
+  });
 });
 describe("the list's implausible base", () => {
   test("exactly a million above the known list still counts, but one more counts as null", async () => {
@@ -217,6 +237,6 @@ describe("the list's implausible base", () => {
     expect(await program.list({ base: { log_id: "log-1", list_seq: 3n } })).toEqual({
       status: "no_list",
     });
-    expect(service.gaps(SESSION)).toEqual([lost(0), lost(1)]);
+    expect(service.gaps(SESSION)).toEqual([openLost(0), openLost(1)]);
   });
 });

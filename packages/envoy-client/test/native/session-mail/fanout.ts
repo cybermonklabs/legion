@@ -32,6 +32,7 @@ export class Fanout {
         input.origin_subject ?? `notifications.dispatch.${input.project ?? "ACME"}-1.changed`,
       publisher: input.publisher ?? "dispatch",
     };
+    state.log.lastAt = message.first_at;
     state.log.messages.set(message.id, message);
     return this.copy(session, message);
   }
@@ -76,6 +77,7 @@ export class Fanout {
       copy,
       message,
       context: current.context,
+      storedAt: this.ledger.clock.now(),
       lost: false,
     };
     own.push(stored);

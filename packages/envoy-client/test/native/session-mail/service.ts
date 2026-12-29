@@ -2,6 +2,7 @@ import {
   type CanonicalScope,
   isNativeSessionId,
   type SessionMailGap,
+  type SessionMailPageGap,
   sessionServiceReplyPrefix,
   sessionServiceSubject,
   tokenAnswerContextId,
@@ -10,7 +11,7 @@ import { Callers } from "./callers";
 import { Calls } from "./calls";
 import { Fanout } from "./fanout";
 import { Heard } from "./heard";
-import { Ledger } from "./ledger";
+import { Ledger, RETAIN_MS } from "./ledger";
 import type { StoredMessage } from "./mailbox";
 import type {
   Call,
@@ -20,6 +21,7 @@ import type {
   Frame,
   HostState,
   LiveFault,
+  MailboxStore,
   Moment,
   Pending,
   ServiceState,
@@ -198,8 +200,17 @@ export class SessionService {
     )
       throw new Error("a mailbox restore needs a new id");
     if (stores.log !== undefined) {
+      const before = this.#state.log.id;
+      const nextId = ids.log ?? stores.log.id;
       this.#state.log = structuredClone(stores.log);
-      this.#state.log.id = ids.log ?? stores.log.id;
+      this.#state.log.id = nextId;
+      if (nextId !== before) {
+        const at =
+          this.#state.log.last === 0n
+            ? this.clock.now() - RETAIN_MS
+            : (this.#state.log.lastAt ?? this.clock.now() - RETAIN_MS);
+        this.#state.log.recovery = { before, at };
+      }
       if (this.#state.log.id !== stores.log.id) {
         for (const entry of this.#state.log.lists.values())
           entry.list = { ...entry.list, log_id: this.#state.log.id };
@@ -215,12 +226,18 @@ export class SessionService {
       const before = this.#state.mailboxes.id;
       this.#state.mailboxes = structuredClone(stores.mailboxes);
       this.#state.mailboxes.id = ids.mailboxes ?? stores.mailboxes.id;
-      this.#state.mailboxes.recovery = { before, through: through ?? 0n };
+      const cap = through ?? 0n;
+      this.#state.mailboxes.recovery = {
+        before,
+        through: cap,
+        at: this.#mailboxTime(this.#state.mailboxes, cap),
+      };
     }
   }
 
   growLog(through: bigint): void {
     if (through < this.#state.log.last) throw new Error("the log only grows without a restore");
+    if (through > this.#state.log.last) this.#state.log.lastAt = this.clock.now();
     this.#state.log.last = through;
   }
 
@@ -272,9 +289,28 @@ export class SessionService {
 
   noteGap(
     session: string,
-    options: { readonly last_lost?: bigint; readonly since?: number; readonly kind?: string } = {}
-  ): SessionMailGap {
+    options: {
+      readonly last_lost?: bigint;
+      readonly since?: number;
+      readonly kind?: string;
+      readonly open_start?: true;
+    } = {}
+  ): SessionMailPageGap {
     return this.#ledger.note(session, options);
+  }
+
+  #mailboxTime(mailboxes: MailboxStore, through: bigint): number {
+    let best = 0n;
+    let at: number | undefined;
+    for (const entries of mailboxes.entries.values()) {
+      for (const entry of entries) {
+        if (entry.seq <= through && entry.seq > best) {
+          best = entry.seq;
+          at = entry.type === "copy" ? entry.storedAt : entry.first_at;
+        }
+      }
+    }
+    return at ?? this.clock.now() - RETAIN_MS;
   }
 
   hostHas(session: string, id: string): void {

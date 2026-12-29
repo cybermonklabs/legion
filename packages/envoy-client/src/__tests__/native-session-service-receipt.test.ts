@@ -92,7 +92,7 @@ describe("the receipt", () => {
     expect(gaps).toHaveLength(32);
     expect(gaps.slice(-2)).toEqual([lost(0, 31), lost(-1, 33)]);
     service.noteGap(SESSION);
-    expect(service.gaps(SESSION).at(-1)).toEqual(lost(-2));
+    expect(service.gaps(SESSION).at(-1)).toEqual(lost(-2, 33));
   });
 });
 describe("the refusal", () => {
