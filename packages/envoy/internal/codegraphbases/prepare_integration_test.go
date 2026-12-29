@@ -88,9 +88,14 @@ func TestPrepareRefusesLocalFallbackWithdrawnInTheOtherBucket(t *testing.T) {
 	if err := os.MkdirAll(base, 0700); err != nil {
 		t.Fatal(err)
 	}
+	var regionalReads atomic.Int32
 	fake.handleRequest = func(w http.ResponseWriter, r *http.Request) bool {
 		if strings.HasSuffix(r.URL.Path, "/b/"+regionalBucket+"/o/"+objectTestIndexName()) {
-			writeMarksIndex(w, fixture.engine.Hash, fixture.entry.Generation)
+			if regionalReads.Add(1) == 1 {
+				writeMarksIndex(w, fixture.engine.Hash, fixture.entry.Generation)
+			} else {
+				storageTestHTTPError(w, http.StatusForbidden, "regional index became unavailable")
+			}
 			return true
 		}
 		return false
@@ -103,6 +108,9 @@ func TestPrepareRefusesLocalFallbackWithdrawnInTheOtherBucket(t *testing.T) {
 	result, err := c.prepareRepo(t.Context(), checkout, objectTestRepo, fixture.engine.Hash, []string{regionalBucket, objectTestBucket})
 	if !errors.Is(err, ErrBaseMissing) {
 		t.Errorf("prepare returned generation %q with %v after reading its withdrawal", result.Generation, err)
+	}
+	if got := regionalReads.Load(); got != 2 {
+		t.Errorf("prepare made %d regional reads, want one withdrawal and one refusal", got)
 	}
 	lifecycleExists(t, filepath.Join(repoDir, "withdrawn", fixture.entry.Generation), true)
 }

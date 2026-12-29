@@ -18,6 +18,7 @@ type marksPass int
 const (
 	supplyingMarks marksPass = iota
 	optionalMarks
+	selectionMarks
 )
 
 type marksLogWriter struct {
@@ -131,12 +132,8 @@ func (c Consumer) markEngine(ctx context.Context, engine string, pass marksPass)
 }
 
 func (c Consumer) applyMarks(ctx context.Context, engineHash, repo string) error {
-	_, _, supplyingErr := c.readRepoMarks(ctx, engineHash, repo, supplyingMarks)
-	if len(c.Buckets) == 0 || ctx.Err() != nil {
-		return supplyingErr
-	}
-	_, _, optionalErr := c.readRepoMarks(ctx, engineHash, repo, optionalMarks)
-	return errors.Join(supplyingErr, optionalErr)
+	_, _, err := c.readRepoMarks(ctx, engineHash, repo, selectionMarks)
+	return err
 }
 
 func (c Consumer) readRepoMarks(ctx context.Context, engine, repo string, pass marksPass) (map[string]int64, bool, error) {
@@ -153,7 +150,7 @@ func (c Consumer) readRepoMarks(ctx context.Context, engine, repo string, pass m
 		return nil, false, err
 	}
 	reads := make(map[string]int64)
-	if pass == optionalMarks {
+	if pass != supplyingMarks {
 		for _, bucket := range c.Buckets {
 			reads[bucket] = 0
 		}
@@ -169,10 +166,10 @@ func (c Consumer) readRepoMarks(ctx context.Context, engine, repo string, pass m
 			allSourcesKnown = false
 			continue
 		}
-		if pass == supplyingMarks {
-			reads[bucket] = 0
-		} else {
+		if pass == optionalMarks {
 			delete(reads, bucket)
+		} else {
+			reads[bucket] = 0
 		}
 	}
 	var failures []error
@@ -188,7 +185,11 @@ func (c Consumer) readRepoMarks(ctx context.Context, engine, repo string, pass m
 			c.log("read index for %s engine %s from %s: %v", repo, engine, bucket, err)
 			continue
 		}
-		if err := c.markFromIndex(repo, engine, bucket, index); err != nil {
+		onlyFromBucket := bucket
+		if pass == selectionMarks {
+			onlyFromBucket = allWithdrawalSuppliers
+		}
+		if err := c.markFromIndex(repo, engine, onlyFromBucket, index); err != nil {
 			failures = append(failures, fmt.Errorf("apply marks for %s from %s: %w", repo, bucket, err))
 			continue
 		}
