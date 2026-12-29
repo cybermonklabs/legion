@@ -338,10 +338,6 @@ function HeadAssign({
   );
 }
 
-// Skip to the answer hands the focus on to the answer it moved to: the first option, else the first
-// control of the ask's answer form. The held foot stands outside the card's article, so the form is
-// looked for in the boxes around the head, nearest first; the options stand outside the form and
-// name it in their form attribute.
 function answerControlNear(
   from: HTMLElement | null,
   askId: string | undefined
@@ -394,8 +390,6 @@ export function AskMoreMenu({
   const [statusHost, setStatusHost] = useState<HTMLSpanElement | null>(null);
   const [failureHost, setFailureHost] = useState<HTMLSpanElement | null>(null);
   const tooltips = useTooltips();
-  // An item that shuts the menu hands the focus on: to where its action went, else back to More,
-  // never to the shut menu's hidden item.
   const shutAndHandOn = (to: HTMLElement | undefined) => {
     setOpen(false);
     (to ?? trigger.current)?.focus({ preventScroll: true });

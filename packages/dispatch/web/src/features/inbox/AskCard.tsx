@@ -300,9 +300,6 @@ export const AskCard = memo(function AskCard({
       documents={documents}
       approvalFoot={approvalFoot}
       holdsFoot={
-        // While an answer is out, the foot stays held even if the thread read marks the ask
-        // answered first. A Change answer starts on an answered ask whose foot is not held, so
-        // its Save must not move the form into the foot (a remount that drops the focus).
         paneHoldsFoot &&
         head !== undefined &&
         completed === null &&

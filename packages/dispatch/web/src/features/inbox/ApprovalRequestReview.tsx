@@ -125,8 +125,6 @@ function invalidateRequestDocuments(
   }
 }
 
-// The note went out as the approval's answer text, so the answer box keeps no copy of it, as an
-// answer's own send keeps none. A box the reader changed after the press keeps its words.
 function dropSentNote(askId: string, sent: string | undefined): void {
   if (sent !== undefined && dropAnswerDraft(askId, sent)) {
     resetTextareaHistory(sharedDraftKey({ askId, store: "answer" }), "");

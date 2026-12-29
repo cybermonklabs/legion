@@ -111,8 +111,6 @@ interface UseAskAnswerFormOptions {
 
 interface AnswerPress extends AskPress {
   readonly inboxSend: boolean;
-  /** An approval's Request changes sent from a form in the Inbox: a review, which the Inbox
-   *  hands on at the write's answer rather than at the read that follows it. */
   readonly review: boolean;
   readonly input: AnswerAskInput;
   readonly at: FormRefusalPress;
@@ -520,9 +518,6 @@ export function useAskAnswerForm({
         keys.push(["ask-thread", press.ask.id], ["me", "answers"]);
       }
       for (const queryKey of keys) void queryClient.invalidateQueries({ queryKey });
-      // A review keeps the reader's press through the read that drops its row, as an Inbox Send
-      // does, but under a key of its own: the card's form is not held for it, so the form and
-      // the column's subject go at the write's answer, where the Inbox hands on (`onAnswered`).
       const readBack = holdReadThrough(
         queryClient,
         askSendReadKey(press.review ? "review" : "answer", press.ask.id),

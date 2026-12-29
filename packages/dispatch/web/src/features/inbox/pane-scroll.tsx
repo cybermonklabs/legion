@@ -24,13 +24,8 @@ export function usePaneScroll(): PaneScroll | null {
 
 export const PANE_FILL = "flex min-h-0 flex-1 flex-col";
 
-// The card frame does not clip, so a framed record's urgency notch can stand over its top edge,
-// as it does in the drawer. The column's scroller and held foot round themselves to the frame's
-// inner corners in its place: the frame is rounded-lg with a 1 px border.
 export const PANE_CARD_COLUMN = PANE_FILL;
 
-// Whole literals, so Tailwind finds each class: the scroller's top corners, its bottom corners
-// while the held foot slot is empty, and the held foot's own bottom corners.
 const CARD_SCROLLER_CORNERS =
   "rounded-t-[calc(var(--radius-lg)-1px)] [&:has(+[data-held-foot-slot]:empty)]:rounded-b-[calc(var(--radius-lg)-1px)]";
 const CARD_FOOT_CORNERS = "[&>*]:rounded-b-[calc(var(--radius-lg)-1px)]";
@@ -55,9 +50,6 @@ export function PaneScroller({
       // biome-ignore lint/a11y/noNoninteractiveTabindex: A region is not interactive, and this one is deliberately in the tab order: it is the column's one focus stop, and the keyboard reaches the document through it.
       tabIndex={0}
     >
-      {/* A card's content stays unpositioned, so a framed record's urgency notch (absolute, 8 px
-       above the record) takes the card frame as its containing block: it stands over the frame's
-       top edge, outside this scroller's clip. A document's section bar needs this box positioned. */}
       <div className={inCard && sectionBar === undefined ? undefined : "relative"}>
         {sectionBar === undefined ? null : (
           <div

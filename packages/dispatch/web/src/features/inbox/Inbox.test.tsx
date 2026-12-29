@@ -10110,9 +10110,6 @@ test("opening another question arms a placement of its own", async () => {
 
     await user.keyboard("j");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
-    // ask-b's card is its own, as a question's and an approval's card are: it draws its own
-    // scroller, so ask-a's offset leaves with ask-a's card. An offset in ask-b's column before its
-    // document draws is placed away once it draws, so ask-b's placement is armed there.
     expect(scroller.isConnected).toBe(false);
     const next = screen.getByTestId("inbox-pane-scroller");
     next.scrollTop = 240;
@@ -12814,7 +12811,6 @@ describe("the approval mark", () => {
     };
   }
 
-  // A short row draws the gate as one mark; a card draws it as its approval lines, one state each.
   function marksOf(id: string): string[] {
     return [
       ...shortRow(id).querySelectorAll("[data-inbox-approval], [data-inbox-approval-state]"),

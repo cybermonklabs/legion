@@ -35,9 +35,6 @@ export function ReplySent({ className }: { className: string }): ReactNode {
 export function HeldFoot({ children, held }: { children: ReactNode; held: boolean }): ReactNode {
   const slot = useContext(HeldFootSlot);
   const holds = held && slot !== null;
-  // The held foot stands at the pane's bottom, so it is a page foot: the floats at the screen's
-  // foot (Pending changes, the update banner, the chord hint) stand above it, never over its box
-  // and buttons. A new slot draws a new foot, so the ref follows the element.
   const [foot, setFoot] = useState<HTMLDivElement | null>(null);
   const footRef = useMemo(() => ({ current: foot }), [foot]);
   useFootInset(footRef, holds, "page");

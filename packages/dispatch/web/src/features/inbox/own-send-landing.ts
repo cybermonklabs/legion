@@ -47,11 +47,6 @@ interface InboxOwnSend {
   readonly onAskSendStart: (press: AskPress, takesRow: boolean) => void;
   readonly onAskSendRefused: (press: AskPress) => void;
   readonly onAskSendLanded: (press: AskPress, readBack: Promise<void>) => void;
-  /** An Inbox Send the Inbox hands on at the write's answer rather than at the read that follows
-   *  it: an approval's Request changes, which is a review and no answer the reader may still be
-   *  writing. The send ends with no mark of its own, so the card lets its form go, the column
-   *  lets its subject go, and the hand-off lands at once; the row stays listed, as the write
-   *  leaves it in the Inbox's reading, until that read drops it (`reviewLanded`). */
   readonly onAskSendHandedOn: (press: AskPress) => void;
   readonly composerHold: (thread: string) => WritePress | undefined;
   readonly viewStop: () => HTMLElement | null;
@@ -155,9 +150,6 @@ export function useInboxOwnSend({
   const sentHere = useRef(new Map<string, SendMark>());
   const refusedHere = useRef(new Set<string>());
   const heldPastRead = useRef(new Set<string>());
-  /** The rows an approval's Request changes has reviewed: the Inbox handed on at the write's
-   *  answer, and the row keeps its name here until the page no longer draws it
-   *  (`forgetReviewsOutside`), since the read that drops it comes after the review lands. */
   const reviewedHere = useRef(new Set<string>());
   const composerSends = useHeldSendsUnder([INBOX_THREAD_SEND]);
   const thisRender = renders.current;
@@ -300,8 +292,6 @@ export function useInboxOwnSend({
     endAskSend(press, (row) => refusedHere.current.add(row));
   const onAskSendLanded = (press: AskPress, readBack: Promise<void>) =>
     endAskSend(press, (row, pending) => markSent(row, readBack, pending.takesRow, pending.ask));
-  /** The Inbox hands on at a review's answer, so its send ends with no mark of its own: the row
-   *  is named here instead, and the read that follows takes it off the list. */
   const onAskSendHandedOn = (press: AskPress) => {
     reviewedHere.current.add(press.ask.id);
     endAskSend(press, (row) => reviewedHere.current.add(row));
@@ -381,9 +371,6 @@ export function useInboxOwnSend({
     holdPastRead: (id: string) => {
       if (ownSendOut(id) === true) heldPastRead.current.add(id);
     },
-    /** Whether an approval's Request changes reviewed this row and the Inbox has handed on
-     *  (`onAskSendHandedOn`): the read that drops the row has not drawn yet, so the row is
-     *  listed and the reader's act, not the server's, is taking it. */
     reviewLanded: (id: string): boolean => reviewedHere.current.has(id),
     forgetReviewsOutside: (drawn: ReadonlySet<string>) => {
       for (const id of reviewedHere.current) {

@@ -67,8 +67,6 @@ export function askCardLeadKeys(card: () => Element | null): KeyBinding[] {
         return (
           held !== null &&
           (focus === held ||
-            // The Inbox card holds its own scroller, the column's one focus stop: a click on the
-            // question leaves the focus there, inside the card, and the card is in hand.
             (focus?.matches(PANE_SCROLLER_SELECTOR) === true &&
               focus.closest("[data-ask-card]") === held) ||
             (focus?.matches("[data-ask-option], [data-ask-option-key]") === true &&

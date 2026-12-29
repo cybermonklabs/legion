@@ -224,8 +224,6 @@ function AskByline({
     author.kind === "session"
       ? `${agentText.label(author)} · ${author.id}`
       : agentText.label(author);
-  // On touch the asker's link fills the byline's 44 px row: the touch floor every other link
-  // gets (styles.css), which BYLINE_NAME's `py-0!` takes from the inline link.
   const named =
     agentNames === "live" ? (
       <AgentName
@@ -449,8 +447,6 @@ export function AskBody({
   const askBackRefusedRef = useRef<(() => void) | undefined>(undefined);
   const answerPress = usePressCapture();
   const focusReasonOnShow = useRef(false);
-  // Cancel of Request changes takes its own button away; the focus goes back to the Request changes
-  // button that opened the reason, as the request's dialog handed it back before the card.
   const changesCancelledIn = useRef<HTMLElement | null>(null);
   const focusOtherOnPick = useRef(false);
   useLayoutEffect(() => {
@@ -531,8 +527,6 @@ export function AskBody({
         onClose={rewriting.instructions.close}
         onSend={rewriting.instructions.send}
         onTextChange={rewriting.instructions.setText}
-        // The split button stands in the answer form, which a held foot draws outside this
-        // body's root (`HeldFoot` portals it into the card's foot slot under its scroller).
         returnFocus={() =>
           (
             formRef.current?.querySelector<HTMLElement>("[data-ask-menu-button]") ??
