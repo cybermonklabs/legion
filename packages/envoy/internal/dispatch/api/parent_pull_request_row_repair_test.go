@@ -24,27 +24,49 @@ func (r rowRepairRecords) Head(_ context.Context, owner, repo, number, sha strin
 	return state, held && number == "70" && sha == eachHeadH1, nil
 }
 
+// rowRepairNoSuiteFacts is repo's whole record of #70 at eachHeadH1 without the facts of the
+// suite its run holds: a record the settler's repair asks the suite's facts for.
+func rowRepairNoSuiteFacts(repo string) cistore.State {
+	state := partialParentState(repo, true)
+	state.SuiteFacts = nil
+	state.SettledHash = state.Hash()
+	return state
+}
+
 // TestTheResultsReadAsksAWholeReadOfAnInstalledParentsIncompleteRecord: a writer's read at the
-// head of an installed parent's pull request, the fork's commit, where the parent's record is
-// incomplete and the fork's is whole, asks a whole read of the parent's row, the row the CI
-// reconcile reads the parent's record under. GitHub lists no check run at the head, so the read's
-// own comparison of the fork's record asks nothing: the request comes of the row's record alone.
+// head of an installed parent's pull request, the fork's commit, where the parent's record needs
+// a repair and the fork's does not, asks a whole read of the parent's row, the row the CI
+// reconcile reads the parent's record under. The read reaches the parent's key through the branch
+// that reads the listener alone: comparedHeads holds the fork at the head, the repository the
+// delivery row's head is in, while ordinaryHeads holds the parent at the head, the record the
+// check reads (results_ci.go:225-232). GitHub lists no check run at the head, so no comparison of
+// the fork's record asks anything: the request comes of the row's own record.
 //
-// Control: the parent's record whole, where the read asks nothing.
+// A record needs a repair where it holds no whole run list, and where its run list is whole while
+// the facts of a suite it holds are missing: the settler asks for both, and only a read of the
+// parent's own repository brings them.
 //
-// Mutant: the read asks a whole read of the row's own record never
-// (M-ResultsReadSchedulesNoParentRepair).
+// Control: the parent's record whole and holding every suite's facts, where the read asks nothing.
+//
+// Mutants: the branch that reads the listener alone schedules no repair
+// (M-ListenerBranchSkipsTheRepair), the compared branch schedules none
+// (M-ResultsReadSchedulesNoParentRepair), and a whole list with missing facts is held complete
+// (M-ResultsReadIgnoresMissingSuiteFacts).
 func TestTheResultsReadAsksAWholeReadOfAnInstalledParentsIncompleteRecord(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name        string
-		parentWhole bool
-		want        string
-	}{{"the parent's record incomplete", false, matrixParent}, {"control, the parent's record whole", true, ""}} {
+		name   string
+		parent cistore.State
+		want   string
+	}{
+		{"the parent's run list incomplete", partialParentState(matrixParent, false), matrixParent},
+		{"the parent's run list whole and a suite's facts missing", rowRepairNoSuiteFacts(matrixParent), matrixParent},
+		{"control, the parent's record whole", partialParentState(matrixParent, true), ""},
+	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			records := rowRepairRecords{
-				strings.ToLower(matrixParent): partialParentState(matrixParent, row.parentWhole),
+				strings.ToLower(matrixParent): row.parent,
 				strings.ToLower(matrixFork):   partialParentState(matrixFork, true),
 			}
 			fake := newCheckRunsFake()
