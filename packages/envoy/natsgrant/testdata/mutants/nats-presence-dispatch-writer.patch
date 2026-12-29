@@ -1,4 +1,4 @@
-# nats-presence-dispatch-writer: the listener beside Dispatch may write the presence of sessions.
+# nats-presence-dispatch-writer: the listener beside Dispatch is exempt from the deny of the presence of sessions.
 # package: ./natsgrant/
 # must fail: TestEarlyFamilyGrants
 --- a/packages/envoy/natsgrant/families.go

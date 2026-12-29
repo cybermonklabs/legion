@@ -1,4 +1,4 @@
-# nats-resume-dispatch-writer: the listener beside Dispatch, which serves no session, may write where a session resumes.
+# nats-resume-dispatch-writer: the listener beside Dispatch, which serves no session, is exempt from the deny of where a session resumes.
 # package: ./natsgrant/
 # must fail: TestEarlyFamilyExports
 --- a/packages/envoy/natsgrant/families.go

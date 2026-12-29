@@ -84,9 +84,11 @@ The store-key families have denies too, with the held operator exempt beside eac
 A hold marks a store with its barrier key, `$KV.<store>.hold.barrier` or `$KV.<store>.hold.barrier.*`.
 Each store of the table above and each other store that a hold marks (`holdMarkedBuckets` in `natsgrant/families.go`) has a deny of both, from which only the held operator is exempt: a store's own writer is refused its barrier key.
 The denies name each store, because a wildcard over all stores would tie every new store to the level.
+These keys, and the barriers of the role mail streams, have no row in the layout's table: its crossings carry whole stores and streams, and a row belongs with the change that narrows them.
+
 The held operator is also denied each role message whose subject carries the number of its stream, `notifications.envoy.mailbox.role.<n>.<project>.<role>.<copy>`.
 A role message without that number has as many tokens as the numbered barrier, so no deny can keep the held operator from it and leave it the barrier.
-These keys, and the barriers of the role mail streams, have no row in the layout's table: its crossings carry whole stores and streams, and a row belongs with the change that narrows them.
+
 The transfers row permits no crossing from a service account until the declaration places `session-move` and that row names its account.
 The project-wake rows name role storage as a writer but give it no writer account until the declaration has that crossing.
 The layout's closed list includes Dispatch's private-project keys and checks each family's own store account.
@@ -518,7 +520,7 @@ and [integration test instructions](development.md).
 Its publish deny also covers public and private project wake lanes,
 `notifications.legion.*.wake` and `private.*.notifications.legion.*.wake`.
 Where the auth service issues this grant or a hub renders it, the family denies above take every other lane that only listeners write, the shared lane `notifications.legion.wake` and the relay subjects among them.
-A listener that connects as this user then keeps no role message, takes over no role and reports no wake.
+A listener that connects as this user then keeps no role message, takes over no role, reports no wake and counts a stopped session as connected ([its settings](host-listener.md)).
 Give a host's listener a user of its own (`listenerMachineId`, `ListenerHostPermissions`) and leave `hostUser` unset.
 
 ### Dedicated listener user
