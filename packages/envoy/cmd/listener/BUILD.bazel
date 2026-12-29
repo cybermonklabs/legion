@@ -256,7 +256,7 @@ go_binary(
         "//packages/daemon/internal/testbuild:__pkg__",
         "//packages/daemon/internal/testenvoy:__pkg__",
         "//packages/envoy/cmd/envoy-probe:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//scripts:__pkg__",
     ],
 )
@@ -1508,7 +1508,7 @@ exports_files(
 exports_files(
     ["testdata/stalled-session-read-answer.json"],
     visibility = [
-        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
 )
 
