@@ -327,13 +327,13 @@ func TestThePreviousBuildsReadOnlyPagesKeepSeeingCursorsWhileItsBusIsDown(t *tes
 	move(0)
 	proxy.Cut()
 	t.Cleanup(proxy.Restore)
-	cut := time.Now()
 	previous.waitForHealth(t, 15*time.Second, "only the previous build's NATS connection to be down", func(health healthBody) bool {
 		return health.OK && health.NATS != nil && !*health.NATS
 	})
-	for at := 1; at <= 13; at++ {
+	cut := time.Now()
+	for at := 1; at <= 10; at++ {
 		if remaining := time.Until(cut.Add(time.Duration(at-1) * 5 * time.Second)); remaining > 0 {
-			testwait.Span(t, remaining, "fresh cursors must reach silent read-only pages throughout the required 60-second outage")
+			testwait.Span(t, remaining, "45 seconds outlasts the 25-second answer window and one 15-second outage-mark renewal")
 		}
 		if status, health := current.health(t); status != http.StatusOK || health.NATS == nil || !*health.NATS {
 			t.Fatalf("the current build lost NATS while only the previous build's proxy was cut: status=%d health=%+v", status, health)
@@ -350,7 +350,7 @@ func TestThePreviousBuildsReadOnlyPagesKeepSeeingCursorsWhileItsBusIsDown(t *tes
 			t.Fatalf("read-only page %d sent awareness during its process's isolated outage", index)
 		}
 	}
-	t.Logf("both read-only pages on previous=%s received all 13 cursor and presence changes from current=%s during %s with only the previous build's NATS connection cut",
+	t.Logf("both read-only pages on previous=%s received all 10 cursor and presence changes from current=%s during %s with only the previous build's NATS connection cut",
 		builds.build.commit, builds.executable.stamp, time.Since(cut).Round(time.Millisecond))
 }
 

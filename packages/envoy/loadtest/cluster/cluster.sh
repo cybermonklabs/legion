@@ -3181,14 +3181,21 @@ SNAPSHOT_JQ=$CONTAINER_ROLE_JQ'
   | [$role, $m.name, .name, (.restartCount | tostring), (.lastState.terminated.reason // "-")] | @tsv'
 # shellcheck disable=SC2016 # jq's program
 ROLL_EVENTS_JQ=$CONTAINER_ROLE_JQ'
-  .type as $event | .object | .metadata as $m | .status.containerStatuses[]?
-  | container_role($m) as $role | .state.terminated as $end
-  | ($end != null and ($end.exitCode != 0 and $end.exitCode != 143 or $m.deletionTimestamp == null
-      or ($end.finishedAt | fromdate) < ($m.deletionTimestamp | fromdate) - ($m.deletionGracePeriodSeconds // 0))) as $crashed
-  | [$event, $role, $m.name, .name, (.restartCount + (if $crashed then 1 else 0 end) | tostring),
-      (if $crashed | not then .lastState.terminated.reason // "-"
-       elif $end.reason == "OOMKilled" then $end.reason
-       else "exit \($end.exitCode)" end)] | @tsv'
+  foreach inputs as $pod ({};
+    $pod.object.metadata as $m
+    | if $m.deletionTimestamp != null then
+        (($m.deletionTimestamp | fromdate) - ($m.deletionGracePeriodSeconds // 0)) as $start
+        | .[$m.uid] = ([.[$m.uid], $start] | map(select(. != null)) | min)
+      else . end;
+    .[$pod.object.metadata.uid] as $start
+    | $pod.type as $event | $pod.object | .metadata as $m | .status.containerStatuses[]?
+    | container_role($m) as $role | .state.terminated as $end
+    | ($end != null and ($end.exitCode != 0 and $end.exitCode != 143 or $start == null
+        or ($end.finishedAt | fromdate) < $start)) as $crashed
+    | [$event, $role, $m.name, .name, (.restartCount + (if $crashed then 1 else 0 end) | tostring),
+        (if $crashed | not then .lastState.terminated.reason // "-"
+         elif $end.reason == "OOMKilled" then $end.reason
+         else "exit \($end.exitCode)" end)] | @tsv)'
 
 container_snapshot() {
   COPY_PODS=$(kube get pods -l "$RUN_LABEL=$RUN" -o json) || die "kubectl could not list the copy's pods"
@@ -4390,7 +4397,7 @@ cmd_roll() {
   exec {watched}< <(exec timeout $((ROLL_SECONDS + 600)) kubectl -n "$NS" get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" \
     --watch --output-watch-events -o json 2>"$errs")
   ROLL_WATCH=$!
-  tee "$events.json" <&"$watched" | jq --unbuffered -r --arg role_label "$ROLE_LABEL" "$ROLL_EVENTS_JQ" >>"$events" &
+  tee "$events.json" <&"$watched" | jq --unbuffered -nr --arg role_label "$ROLE_LABEL" "$ROLL_EVENTS_JQ" >>"$events" &
   ROLL_READER=$!
   exec {watched}<&-
   deadline=$((EPOCHSECONDS + 60))

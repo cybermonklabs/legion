@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -20,7 +21,8 @@ func TestAKeeperFullPassRetainsAnActiveRebuildsOwnership(t *testing.T) {
 			ctx := testwait.Context(t)
 			database := storetest.Open(t)
 			room := createDocument(t, database, "First.\n")
-			service, _ := newTestServiceInstance(t, database)
+			_, url := testnats.Start(t)
+			service := newBusServiceOnClock(t, database, newBusRooms(t, url, "rebuild-keeper"), nil)
 			claim, err := service.roomOwners.Judge(ctx, database.Pool, room)
 			if err != nil {
 				t.Fatalf("judge the document's ownership: %v", err)

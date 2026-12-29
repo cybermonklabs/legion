@@ -696,9 +696,9 @@ func TestOpenDocsMarkerJudgeReportsRollDipsAndKeepsOtherFailures(t *testing.T) {
 			dir := t.TempDir()
 			series := openDocsSeries{
 				Schema: 1, Kind: "run", Target: 100,
-				CadenceS:  openDocsSeriesCadence{Memory: 15, Documents: 15},
-				Measured:  openDocsSeriesWindow{From: at(15), To: at(45)},
-				Drive:     &openDocsSeriesDrive{Started: at(0), WarmupS: 15},
+				CadenceS: openDocsSeriesCadence{Memory: 15, Documents: 15},
+				Measured: openDocsSeriesWindow{From: at(15), To: at(45)},
+				Drive:    &openDocsSeriesDrive{Started: at(0), WarmupS: 15},
 				Documents: []openDocsDocumentReading{
 					{At: at(0), All: 100}, {At: at(15), All: 100}, {At: at(30), All: 70}, {At: at(45), All: 100},
 				},

@@ -1625,7 +1625,7 @@ write_pods() {
   local filter='if $role == "" then . else .items |= map(select(.metadata.labels["dispatch-loadtest/role"] == $role)) end'
   jq -n --argjson replicas "${1:-1}" '
     def c($name): {name: $name, restartCount: 0, lastState: {}};
-    def pod($name; $role; $containers): {metadata: {name: $name, labels: {"dispatch-loadtest/role": $role}},
+    def pod($name; $role; $containers): {metadata: {name: $name, uid: $name, labels: {"dispatch-loadtest/role": $role}},
       spec: {nodeName: "node-1", containers: [$containers[] | {name, image: "example.io/x@sha256:00", resources: {}}]},
       status: {phase: "Running", containerStatuses: $containers}};
     {items: [
@@ -3527,11 +3527,11 @@ pass "the crash check reads each Dispatch pod, passes the pods that a roll of th
   source "$cluster"
   while IFS='|' read -r what code reason second want; do
     got=$(jq -nc --argjson code "$code" --arg reason "$reason" --arg at "2026-10-28T10:00:${second}Z" '{type: "DELETED", object: {
-        metadata: {name: "dispatch-7k2q", labels: {"dispatch-loadtest/role": "dispatch"},
+        metadata: {name: "dispatch-7k2q", uid: "pod-a", labels: {"dispatch-loadtest/role": "dispatch"},
           deletionTimestamp: "2026-10-28T10:01:05Z", deletionGracePeriodSeconds: 35},
         status: {containerStatuses: [{name: "envoy-dispatch", restartCount: 0, lastState: {},
           state: {terminated: {exitCode: $code, reason: $reason, finishedAt: $at}}}]}}}' |
-      jq -r --arg role_label "$ROLE_LABEL" "$ROLL_EVENTS_JQ" | tr '\t' ' ')
+      jq -nr --arg role_label "$ROLE_LABEL" "$ROLL_EVENTS_JQ" | tr '\t' ' ')
     [ "$got" = "DELETED dispatch dispatch-7k2q envoy-dispatch $want" ] || fail "a container that $what gives the row '$got', not one of '$want'"
   done <<'EOF'
 ended its SIGTERM well|0|Completed|36|0 -
@@ -3543,6 +3543,80 @@ ended on its own just before its removal|0|Completed|28|1 exit 0
 EOF
 )
 pass "the last event of a removed pod counts a crash that restartCount does not"
+
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  local events=$tmp/roll-grace.json rows=$tmp/roll-grace.tsv changed=$tmp/roll-grace-changed.json code reason want
+  roll_sequence() {
+    jq -nc --arg name "$1" --arg uid "$2" --arg deadline "$3" --arg shortened "$4" \
+      --arg dispatch_end "$5" --arg pprof_end "$6" --argjson ended_events "${7:-1}" '
+      def event($type; $deadline; $grace; $ended):
+        {type: $type, object: {
+          metadata: ({name: $name, uid: $uid, labels: {"dispatch-loadtest/role": "dispatch"}}
+            + if $deadline == null then {} else {deletionTimestamp: $deadline, deletionGracePeriodSeconds: $grace} end),
+          status: {containerStatuses: [
+            {name: "envoy-dispatch", restartCount: 0, lastState: {},
+              state: (if $ended then {terminated: {exitCode: 0, reason: "Completed", finishedAt: $dispatch_end}}
+                else {running: {}} end)},
+            {name: "pprof", restartCount: 0, lastState: {},
+              state: (if $ended then {terminated: {exitCode: 143, reason: "Error", finishedAt: $pprof_end}}
+                else {running: {}} end)}]}}};
+      event("ADDED"; null; null; false),
+      event("MODIFIED"; $deadline; 35; false),
+      event("MODIFIED"; $deadline; 35; false),
+      (range($ended_events) | event("MODIFIED"; $deadline; 35; true)),
+      event("MODIFIED"; $shortened; 0; true),
+      event("DELETED"; $shortened; 0; true)'
+  }
+  roll_sequence dispatch-first pod-first 2026-12-29T18:15:11Z 2026-12-29T18:14:51Z \
+    2026-12-29T18:14:50Z 2026-12-29T18:14:36Z >"$events"
+  roll_sequence dispatch-second pod-second 2026-12-29T18:16:45Z 2026-12-29T18:16:20Z \
+    2026-12-29T18:16:18Z 2026-12-29T18:16:10Z 2 >>"$events"
+  jq -nr --arg role_label "$ROLE_LABEL" "$ROLL_EVENTS_JQ" "$events" >"$rows" || fail "the grace-shortening stream could not be read"
+  awk -F'\t' 'NF != 6 || $5 != 0 || $6 != "-" { exit 1 } END { if (NR != 26) exit 1 }' "$rows" ||
+    fail "kubelet grace shortening counted a clean exit as a crash: $(cat "$rows")"
+  [ "$(awk -F'\t' '$1 == "DELETED" { n++ } END { print n }' "$rows")" = 4 ] ||
+    fail "the grace-shortening stream lost a removed container"
+
+  jq -c 'select(.object.metadata.deletionGracePeriodSeconds != 35)' "$events" >"$changed"
+  jq -nr --arg role_label "$ROLE_LABEL" "$ROLL_EVENTS_JQ" "$changed" >"$rows" || fail "the missing-start control could not be read"
+  awk -F'\t' '$1 == "DELETED" { if ($5 != 1 || $6 !~ /^exit (0|143)$/) exit 1; n++ } END { if (n != 4) exit 1 }' "$rows" ||
+    fail "an unobserved deletion start excused a container that ended before the only observed start: $(cat "$rows")"
+
+  jq -c 'if .object.metadata.uid == "pod-second" then
+      (.object.status.containerStatuses[] | select(.name == "envoy-dispatch" and .state.terminated != null)
+        | .state.terminated.finishedAt) = "2026-12-29T18:15:00Z" else . end' "$events" >"$changed"
+  jq -nr --arg role_label "$ROLE_LABEL" "$ROLL_EVENTS_JQ" "$changed" >"$rows" || fail "the early-exit control could not be read"
+  grep -qx $'DELETED\tdispatch\tdispatch-second\tenvoy-dispatch\t1\texit 0' "$rows" ||
+    fail "the second pod inherited the first pod's deletion start: $(cat "$rows")"
+
+  while IFS='|' read -r code reason want; do
+    jq -c --argjson code "$code" --arg reason "$reason" '
+      (.object.status.containerStatuses[] | select(.name == "envoy-dispatch" and .state.terminated != null)
+        | .state.terminated) |= (.exitCode = $code | .reason = $reason)' "$events" >"$changed"
+    jq -nr --arg role_label "$ROLE_LABEL" "$ROLL_EVENTS_JQ" "$changed" >"$rows" || fail "the abnormal-exit control could not be read"
+    grep -qx $'DELETED\tdispatch\tdispatch-first\tenvoy-dispatch\t1\t'"$want" "$rows" ||
+      fail "grace shortening excused an abnormal exit: $(cat "$rows")"
+  done <<'EOF'
+2|Error|exit 2
+137|OOMKilled|OOMKilled
+EOF
+
+  jq -c 'select(.object.metadata.uid == "pod-first")' "$events" >"$changed"
+  jq -c 'select(.type == "DELETED" and .object.metadata.uid == "pod-first") | .object.metadata.uid = "pod-replacement"' \
+    "$events" >>"$changed"
+  jq -nr --arg role_label "$ROLE_LABEL" "$ROLL_EVENTS_JQ" "$changed" >"$rows" || fail "the UID-reuse control could not be read"
+  [ "$(awk -F'\t' '$1 == "DELETED" && $2 == "dispatch" { print $5, $6 }' "$rows")" = $'0 -\n1 exit 0' ] ||
+    fail "a new pod UID inherited an earlier pod's deletion start: $(cat "$rows")"
+
+  jq -c 'if .object.metadata.deletionGracePeriodSeconds == 35 then .object.status.containerStatuses = [] else . end' \
+    "$events" >"$changed"
+  jq -nr --arg role_label "$ROLE_LABEL" "$ROLL_EVENTS_JQ" "$changed" >"$rows" || fail "metadata-only deletion events could not be read"
+  awk -F'\t' '$5 != 0 || $6 != "-" { exit 1 } END { if (NR != 12) exit 1 }' "$rows" ||
+    fail "a deletion start without container statuses was discarded: $(cat "$rows")"
+)
+pass "roll events retain each pod UID's earliest deletion start across kubelet grace shortening and still detect early exits, abnormal exits and OOMs"
 
 (
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh

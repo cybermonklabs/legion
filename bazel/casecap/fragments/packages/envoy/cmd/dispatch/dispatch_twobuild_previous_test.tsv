@@ -47,4 +47,3 @@
 ["TestTwoBuildsWriteTheSameBlockRowsForABodyThatStartsWithAByteOrderMark"]	120
 ["TestTwoConcurrentRowDeletionsMatchTheEarlierBuild"]	120
 ["TestTwoEqualMovesOfThisBuildWhoseRunsCrossTwoProjectsBothFinish"]	120
-["TestThePreviousBuildsReadOnlyPagesKeepSeeingCursorsWhileItsBusIsDown"]	180

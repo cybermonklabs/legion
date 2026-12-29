@@ -855,6 +855,8 @@ func (h *closingRelayHost) relaySender() string { return "closing-relay" }
 
 func (h *closingRelayHost) hasLocalConnection(string) bool { return false }
 
+func (h *closingRelayHost) tryLocalConnection(string) (connected, free bool) { return false, true }
+
 func (h *closingRelayHost) coalesceAwareness(flush func()) { h.flushes <- flush }
 
 func (h *closingRelayHost) awarenessWindows() awarenessWindows { return awarenessWindows{} }

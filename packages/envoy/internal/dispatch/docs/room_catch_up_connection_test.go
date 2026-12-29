@@ -70,6 +70,7 @@ func newLaggingRoom(t *testing.T) laggingRoom {
 		room:     createDocument(t, database, "First.\n"),
 	}
 	lagging.service, _ = newTestServiceInstanceOnClock(t, storetest.TracedStore(t, database, lagging.requests), nil, lagging.clock)
+	lagging.service.catchUps.now = lagging.clock.Now
 	holdRoomsResident(t, lagging.service)
 	lagging.other, _ = newTestServiceInstance(t, database)
 	seedServiceText(t, lagging.service, lagging.room, "First.\n")

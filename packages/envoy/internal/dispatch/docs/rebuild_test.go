@@ -558,6 +558,7 @@ func corruptStoredHistory(t *testing.T, database *store.Store, artifactID string
 func TestARebuildIsRefusedWhenItsQuestionToTheOtherProcessesDoesNotGetOut(t *testing.T) {
 	t.Parallel()
 	pair := newBusProcessPair(t)
+	pair.taskA.roomAnswerWait = func() time.Duration { return roomQueryWait }
 	if err := pair.taskB.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
 		t.Fatalf("load task B's room: %v", err)
 	}

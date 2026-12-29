@@ -27282,5 +27282,3 @@ public_target	runner	case_id	cap_seconds	from
 //tools/quality/internal/tools:tools_docker_test	go	["TestIntegrationDockerMountReadsARootHoldingAColon"]	180	-
 //tools/tagged-tests:tagged-tests_test	go	["TestTaggedFilterRefusesCompoundConstraintsAndUnsupportedPatterns"]	60	["//tools/bazelci/cmd/tagged-tests:tagged-tests_test","go",["TestTaggedFilterRefusesCompoundConstraintsAndUnsupportedPatterns"]]
 //tools/tagged-tests:tagged-tests_test	go	["TestTaggedFilterSelectsBareTagTestsAcrossDirectories"]	60	["//tools/bazelci/cmd/tagged-tests:tagged-tests_test","go",["TestTaggedFilterSelectsBareTagTestsAcrossDirectories"]]
-//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestThePreviousBuildsReadOnlyPagesKeepSeeingCursorsWhileItsBusIsDown"]	180	-
-//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestThePreviousBuildsReadOnlyPagesKeepSeeingCursorsWhileItsBusIsDown"]	180	-

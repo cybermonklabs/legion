@@ -90,7 +90,7 @@ func TestTheRoomOperationsOnDispatchsUser(t *testing.T) {
 	t.Run("R9", rig.explicitRefusal)
 	t.Run("S1", rig.jetStreamAnswersOnARoomSubject)
 	t.Run("S1-Request", rig.jetStreamAnswerOnAReplySubject)
-	t.Run("S2", rig.pushConsumerOnARoomSubject)
+	t.Run("S2-subject-rule-rejects-push-consumer-delivery", rig.pushConsumerOnARoomSubject)
 	t.Run("S2-Request", rig.unverifiedReply)
 	t.Run("S3", rig.wrongKey)
 	t.Run("S4", rig.staleDelivery)

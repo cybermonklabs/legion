@@ -105,6 +105,10 @@ func (p *relayProcess) hasLocalConnection(room string) bool {
 	return room == scheduleRoom && !p.noReader
 }
 
+func (p *relayProcess) tryLocalConnection(room string) (connected, free bool) {
+	return p.hasLocalConnection(room), true
+}
+
 func (p *relayProcess) coalesceAwareness(flush func()) { p.flushes = append(p.flushes, flush) }
 
 func (p *relayProcess) awarenessWindows() awarenessWindows { return p.windows }

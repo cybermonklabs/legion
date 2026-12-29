@@ -582,12 +582,6 @@ func TestAnOutagesAwarenessTakesOnePoolConnectionAtATime(t *testing.T) {
 	})
 }
 
-func (h *closingRelayHost) tryLocalConnection(string) (connected, free bool) { return false, true }
-
-func (p *relayProcess) tryLocalConnection(room string) (connected, free bool) {
-	return p.hasLocalConnection(room), true
-}
-
 type heldStatesRelayHost struct {
 	*Service
 	sent chan string
