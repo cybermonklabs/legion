@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -413,8 +414,9 @@ func TestASearchOfThePresentReadsOneReadOnlySnapshot(t *testing.T) {
 				return
 			}
 			_, err = tx.Exec(ctx, `update issues set title = title where false`)
-			if !store.ReadSQLState(err).Is(pgerrcode.ReadOnlySQLTransaction) {
-				t.Errorf("a write in the transaction answered %v, want SQLSTATE %s, read_only_sql_transaction", err, pgerrcode.ReadOnlySQLTransaction)
+			var refused *asof.RefusedError
+			if !errors.As(err, &refused) && !store.ReadSQLState(err).Is(pgerrcode.ReadOnlySQLTransaction) {
+				t.Errorf("a write in the transaction answered %v, want asof's refusal at a cut and else SQLSTATE %s, read_only_sql_transaction", err, pgerrcode.ReadOnlySQLTransaction)
 			}
 		})
 	}
