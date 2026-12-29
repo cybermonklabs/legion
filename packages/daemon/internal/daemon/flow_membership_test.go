@@ -227,6 +227,9 @@ func (r *flowLive) move(n int, status string, seq int64, blockers ...string) {
 	key := fmt.Sprintf("%s-%d", r.cfg.Project, n)
 	moved := r.board.statusOf(key) != status
 	r.board.place(key, status, "", true)
+	if !r.board.feeds(key) {
+		r.board.feed(key, 0)
+	}
 	r.board.sequence(key, "U", seq)
 	if blockers == nil {
 		blockers = []string{}
