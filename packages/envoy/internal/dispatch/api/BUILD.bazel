@@ -339,7 +339,7 @@ go_test(
     env = _API_ENV,  # keep
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 43,  # keep
+    shards = 44,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "git",
@@ -725,8 +725,8 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_as_of_routes_test",
-    size = "medium",
-    timeout = "moderate",
+    size = "small",
+    timeout = "short",
     of = "api_test",
     args = [
         "-test.run",

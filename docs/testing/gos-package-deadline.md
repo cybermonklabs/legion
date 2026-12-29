@@ -12,12 +12,12 @@ Without `-tags testhooks`, `go test` leaves out the tests in the files that this
 
 A Legion issue pod does not run that whole package: the shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) says what the pod runs and where the rest goes.
 
-Bazel runs the package under `-race` as one binary in 43 shards.
-`api_test` runs the first shard and `api_test_shard_2` through `api_test_shard_43` run the rest.
+Bazel runs the package under `-race` as one binary in 44 shards.
+`api_test` runs the first shard and `api_test_shard_2` through `api_test_shard_44` run the rest.
 Each shard has a 300-second deadline in `packages/envoy/internal/dispatch/api/BUILD.bazel`;
 its source-guard tests, two of the tests that grow a database to show that a read at a cut stays bounded (`api_cut_bounds_test`), and the test that reads every answers route at a cut (`api_as_of_routes_test`) run by name as targets of their own.
 `docs` runs under `-race` as `docs_test` and its numbered shards, each with the deadline set in `packages/envoy/internal/dispatch/docs/BUILD.bazel`.
-CI's `bazel test` runs small targets only (`--test_size_filters=small` in `.github/workflows/ci.yaml`), so it does not run the medium shards and parts above; the `Test exact targets` workflow (`.github/workflows/test-target.yaml`) runs a target by its label.
+CI's `bazel test` runs small targets only (`--test_size_filters=small` in `.github/workflows/ci.yaml`), so it runs `api_as_of_routes_test` and the other small parts but not the medium shards or `api_cut_bounds_test`; the `Test exact targets` workflow (`.github/workflows/test-target.yaml`) runs a target by its label.
 A command that runs one of its tests by name (`-run`) needs no deadline of its own.
 Run it alone rather than beside the module's other Postgres-backed packages:
 together they share one database service and the machine's CPU, and on a small machine `api` and `docs` then each overran the default (`docs/solutions/testing/the-dispatch-servers-go-suites-in-an-issue-pod-run-api-and-docs-alone-with-a-timeout-and-read-the-c-collation-docker-and-bun-failures-as-the-environment-LEGION-752.md`).

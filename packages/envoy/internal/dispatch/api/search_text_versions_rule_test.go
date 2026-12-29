@@ -122,26 +122,33 @@ var r3Issues = []r3Issue{
 var r3ShapeQueries = []string{
 	`wombat`,
 	`wombat census`,
-	`wombat OR census`,
+	`wombat or census`,
 	`-wombat`,
 	`"wombat census"`,
 	`"over the lazy dog"`,
 	`-"quick brown"`,
 	`fox -"quick brown"`,
-	`fox OR -"quick brown"`,
+	`fox or -"quick brown"`,
 	`--"quick brown"`,
 	`o'brien`,
 	`fox-cat`,
+	`INFRA-7359`,
 	`dispatch.example.com`,
 	`the of and`,
+	`-wombat -census`,
+	`"quick brown" "lazy dog"`,
 	`example.com/it's`,
+	`x.org/o'neil''s`,
 	`http://example.com/a'b''c`,
+	`example.com/a\b'c`,
+	`don't stop`,
 	`café naïve`,
 	`3.14 v2.0`,
 	`a:b c:*`,
+	`(wombat census)`,
 	`"a-b c"`,
 	`user@example.com`,
-	`"quick brown" OR "lazy dog" -"red fox"`,
+	`"quick brown" or "lazy dog" -"red fox"`,
 }
 
 var r3ExtraQueries = []string{
@@ -676,7 +683,7 @@ func r3ReadQueries(t *testing.T, w *r3World) []r3Query {
 	return queries
 }
 
-const r3Readers = 8
+const r3Readers = 4
 
 type r3Reads struct {
 	cuts       []r3Cut
@@ -723,7 +730,7 @@ func (r *r3Reads) start(ctx context.Context, index int, world *searchAtCutWorld)
 				return
 			}
 			defer func() { <-r.slots }()
-			for n := first; n < first+len(r3RouteQueries); n++ {
+			for n := first; n < first+len(r3RouteQueries) && ctx.Err() == nil; n++ {
 				response := httptest.NewRecorder()
 				world.handler.ServeHTTP(response, r.requests[index][n].request.WithContext(ctx))
 				r.responses[index][n] = response
@@ -745,10 +752,14 @@ func (r *r3Reads) start(ctx context.Context, index int, world *searchAtCutWorld)
 func (r *r3Reads) take(ctx context.Context) bool {
 	select {
 	case r.slots <- struct{}{}:
-		return true
 	case <-ctx.Done():
 		return false
 	}
+	if ctx.Err() != nil {
+		<-r.slots
+		return false
+	}
+	return true
 }
 
 func (r *r3Reads) wait(t *testing.T, databases []r3Database) [][]r3AtCut {
