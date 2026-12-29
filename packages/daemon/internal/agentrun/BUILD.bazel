@@ -4,6 +4,7 @@ go_library(
     name = "agentrun",
     srcs = [
         "edges.go",
+        "order.go",
         "prompts.go",
         "runner.go",
         "saved.go",
@@ -28,10 +29,12 @@ go_test(
     name = "agentrun_test",
     size = "small",
     srcs = [
+        "cancel_test.go",
         "conversation_test.go",
         "export_test.go",
         "failure_test.go",
         "kill_test.go",
+        "order_test.go",
         "restart_test.go",
         "rig_test.go",
         "saved_test.go",

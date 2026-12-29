@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
-	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 )
 
 func TestModelErrorGetsANewTry(t *testing.T) {
@@ -126,29 +125,64 @@ func TestTurnThatSavedAReportGetsNoNewTry(t *testing.T) {
 	})
 }
 
-func TestNewTryOfACompactionIsACompaction(t *testing.T) {
+func TestNewTryComesAfterATurnOfTheProgram(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ shown, fails, restarts bool }{
+		"for a message that the conversation shows": {shown: true},
+		"for a message that it never showed":        {},
+		"when that turn fails too":                  {fails: true},
+		"after a restart":                           {shown: true, restarts: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				runs := 0
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					if runs++; runs > 1 {
+						return turn.Reply("OK")
+					}
+					if tc.shown {
+						turn.Show()
+					}
+					return agentruntest.Overloaded()
+				}
+				r.launch()
+				r.turn("m1", "Do it.")
+				synctest.Wait()
+				r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome {
+					if tc.fails {
+						return agentruntest.Overloaded()
+					}
+					return agentruntest.Outcome{}
+				})
+				synctest.Wait()
+				if ends := r.daemon.ends(); len(ends) != 2 || ends[0].Reason != launcherwire.EndReasonFailed || !ends[0].NextTry.After(time.Now()) {
+					t.Fatalf("the daemon got the ends %+v, want a failed turn whose new try is still to come, and then the turn of the program", ends)
+				}
+				wantPrompts(t, r, "Do it.")
+				if tc.restarts {
+					if err := r.end(); err != nil {
+						t.Fatal(err)
+					}
+					r.launch()
+				}
+				pass(time.Hour)
+				want := "Do it."
+				if tc.shown {
+					want = "API Error: 529 Overloaded"
+				}
+				wantPrompts(t, r, "Do it.", want)
+			})
+		})
+	}
+}
+
+func TestTurnOfTheProgramThatFailsGetsANewTry(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		r := start(t)
-		r.turn("m1", "Do it.").next()
-		pass(time.Second)
-		if err := r.end(); err != nil {
-			t.Fatal(err)
-		}
-		kept, err := journal.Open(r.settings.Journal, time.Now)
-		if err != nil {
-			t.Fatal(err)
-		}
-		turn, err := kept.BeginTurn(journal.KindCompact, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := kept.EndTurn(turn.ID, journal.Ending{Reason: launcherwire.EndReasonFailed, NextTry: time.Now().Add(time.Minute)}); err != nil {
-			t.Fatal(err)
-		}
-		r.launch()
-		wantPrompts(t, r, "Do it.")
-		pass(time.Minute)
-		wantPrompts(t, r, "Do it.", "/compact")
+		r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Overloaded() })
+		pass(time.Hour)
+		wantPrompts(t, r, "failed with an error of the model")
 	})
 }

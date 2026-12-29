@@ -260,6 +260,16 @@ filegroup(
 )
 
 # keep
+filegroup(
+    name = "reads_scripts_search_measure",
+    srcs = [
+        "migrations/20261222010748_artifact_versions_text_form.up.sql",
+        "migrations/20261222010749_artifact_version_text_functions.up.sql",
+    ],
+    visibility = ["//scripts/search-measure:__pkg__"],
+)
+
+# keep
 go_control_test(
     name = "control_issue_create_clients_old_constraint",
     driver = "//scripts:e2e/issue-create-clients.sh",

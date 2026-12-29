@@ -204,6 +204,9 @@ type LauncherHelloAck struct {
 	// AgentRuns says that this daemon takes launcher_start_task and launcher_turn_ended. A launcher sends
 	// neither without it, because an unknown frame ends the connection.
 	AgentRuns bool `json:"agentRuns,omitempty"`
+	// DeclaredWaits says that this daemon takes the waits that an agent saved. Without it the launcher
+	// keeps each one and the runner goes on with the ends of its turns.
+	DeclaredWaits bool `json:"declaredWaits,omitempty"`
 }
 
 type LauncherMemoryGuard struct {
@@ -358,6 +361,7 @@ type LauncherStart struct {
 	Env              []string                  `json:"env"`
 	Files            map[string]string         `json:"files,omitempty"`
 	ResumeFile       string                    `json:"resumeFile,omitempty"`
+	ResumeSessionID  string                    `json:"resumeSessionId,omitempty"`
 	ResumeSession    string                    `json:"resumeSession,omitempty"`
 	AgentExecutable  string                    `json:"agentExecutable,omitempty"`
 	GitHubCredential *LauncherGitHubCredential `json:"gitHubCredential,omitempty"`

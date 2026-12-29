@@ -216,7 +216,7 @@ func (r *runner) startTask(ctx context.Context, id string) launcherwire.StartTas
 		return wait("This agent is being ended. There is nothing to start now.")
 	}
 	if r.sendReports(ctx) {
-		return wait("Dispatch has not confirmed a report that you saved. It is sent again until it has an answer. There is nothing to start until then.")
+		return wait("A report that you saved has no answer of Dispatch yet, or cannot be read. The launcher tries again until it has one. There is nothing to start until then.")
 	}
 	answer, err := r.daemon.StartTask(ctx)
 	switch {
@@ -224,7 +224,7 @@ func (r *runner) startTask(ctx context.Context, id string) launcherwire.StartTas
 		r.log.Warn("the daemon did not say whether the agent may start", "error", err)
 		return wait("Legion's daemon did not answer. You get a message again when a task waits for you.")
 	case answer.Launch != journal.Launch{}:
-		if err := r.journal.SetLaunch(answer.Launch); err != nil {
+		if err := r.failure(r.journal.SetLaunch(answer.Launch)); err != nil {
 			r.log.Error("the launch is not saved, so the agent does not start", "error", err)
 			return wait("The start of the task could not be saved. You get a message again when a task waits for you.")
 		}

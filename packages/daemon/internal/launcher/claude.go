@@ -13,8 +13,10 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -129,6 +131,7 @@ type claudeKeeper struct {
 	conn                  *ompsessions.Conn
 	tablesOff             bool
 	resumes               bool
+	ordered               bool
 	transcript, record    *keptFile
 	hostRecords           *keptFile
 	appendRow, replaceRow rowWrite
@@ -147,6 +150,26 @@ type claudeKeeper struct {
 	done                  chan struct{}
 	saved                 func()
 	clock                 clock.Clock
+	placeholder           bool
+	earlier               []*keptConversation
+	mu                    sync.Mutex
+	heard                 string
+	opened                []string
+}
+
+// keptConversation holds what belongs to one conversation of a run. A claim in the table names the
+// files of one session, so a keeper that takes the conversation the adapter opened next takes a
+// fence of its own with it, and keeps the one it left to save what the program still writes there.
+type keptConversation struct {
+	session                         string
+	transcript, record, hostRecords *keptFile
+	fence                           *ompsessions.KeeperFence
+	unfenced                        *ompsessions.UnfencedWrite
+	claimed                         map[string]ompsessions.KeeperRow
+	locals                          map[string]localFile
+	appendRow, replaceRow           rowWrite
+	rewrites                        uint64
+	ordered, placeholder            bool
 }
 
 type localFile struct {
@@ -195,6 +218,148 @@ type keptSpan struct {
 	start, end, stored int64
 }
 
+func agentKeeper(command shimwire.LauncherStart, env []string, clientURL string, log io.Writer) (*claudeKeeper, error) {
+	order := command.Agent
+	if order == nil {
+		return newClaudeKeeper(env, command.ResumeFile, clientURL, log)
+	}
+	k, err := newClaudeKeeper(mergeEnv(env, []string{
+		claudelaunch.SessionVariable + "=" + cmp.Or(order.Conversation, claudelaunch.NewSessionID()),
+		"CLAUDE_CONFIG_DIR=" + filepath.Join(shimwire.EnvValue(env, "XDG_STATE_HOME"), agentConfigDir),
+	}), "", clientURL, log)
+	if k == nil {
+		return k, err
+	}
+	if order.Conversation == "" {
+		k.placeholder = true
+		return k, err
+	}
+	directory := order.Directory
+	if resolved, err := filepath.EvalSymlinks(directory); err == nil {
+		directory = resolved
+	}
+	k.transcript.path, k.ordered = filepath.Join(k.configDir, "projects", projectOf(directory), k.session+".jsonl"), true
+	return k, nil
+}
+
+func projectOf(directory string) string {
+	return regexp.MustCompile("[^a-zA-Z0-9]").ReplaceAllString(directory, "-")
+}
+
+// keep makes the files of one conversation the ones this keeper saves. The files of the conversation
+// it kept before stay in earlier, so that what the program wrote there still reaches its row.
+func (k *claudeKeeper) keep(session string) {
+	k.session = session
+	k.transcript = &keptFile{lines: true, marker: true, keptState: keptState{saved: ompsessions.Absent}}
+	k.record = &keptFile{path: filepath.Join(k.configDir, "legion-phase-stall-"+session+".json"), keptState: keptState{saved: ompsessions.Absent}}
+	k.hostRecords = &keptFile{path: filepath.Join(k.configDir, "envoy-host-records-"+session+".ndjson"), lines: true, grows: true,
+		keptState: keptState{saved: ompsessions.Absent}}
+}
+
+// current holds what the keeper saves for the conversation it is on, and take puts one back. The
+// writes of a fenced conversation belong to its own fence; an unfenced one writes by the keeper's
+// own, which a caller may replace between two saves.
+func (k *claudeKeeper) current() keptConversation {
+	return keptConversation{session: k.session, transcript: k.transcript, record: k.record, hostRecords: k.hostRecords,
+		fence: k.fence, unfenced: k.unfenced, claimed: k.claimed, locals: k.locals, appendRow: k.appendRow,
+		replaceRow: k.replaceRow, rewrites: k.rewrites, ordered: k.ordered, placeholder: k.placeholder}
+}
+
+func (k *claudeKeeper) take(c keptConversation) {
+	k.session, k.transcript, k.record, k.hostRecords = c.session, c.transcript, c.record, c.hostRecords
+	k.fence, k.unfenced, k.claimed, k.locals = c.fence, c.unfenced, c.claimed, c.locals
+	k.rewrites, k.ordered, k.placeholder = c.rewrites, c.ordered, c.placeholder
+	if c.fence != nil {
+		k.appendRow, k.replaceRow = c.appendRow, c.replaceRow
+	}
+}
+
+// rotate takes the keeper to each conversation that the adapter has opened since the last save, and
+// keeps the one it leaves, so that what the program still writes there reaches its row. A claim
+// names the files of one session, so a fenced keeper takes a fence of the new session with it. A
+// conversation it could not take stays open, and the next save tries it again.
+func (k *claudeKeeper) rotate(ctx context.Context) {
+	k.mu.Lock()
+	opened := k.opened
+	k.opened = nil
+	k.mu.Unlock()
+	for i, session := range opened {
+		switch {
+		case !claudelaunch.IsSessionID(session):
+			k.logf("does not keep the conversation %q, which is no session id", session)
+			continue
+		case session == k.session:
+			continue
+		}
+		left := k.current()
+		if err := k.turnTo(ctx, session); err != nil {
+			k.take(left)
+			k.mu.Lock()
+			k.opened = append(slices.Clone(opened[i:]), k.opened...)
+			k.mu.Unlock()
+			k.logf("could not keep the conversation %s: %v; it is tried again at the next save", session, err)
+			return
+		}
+		if !left.placeholder {
+			k.earlier = append(k.earlier, &left)
+		}
+	}
+}
+
+// turnTo makes one conversation the one the keeper saves. A conversation the keeper kept before is
+// taken back as it was left; a new one gets its own files, and under a claim its own fence, whose
+// rows the opening leaves blank for the program to fill.
+func (k *claudeKeeper) turnTo(ctx context.Context, session string) error {
+	for i, held := range k.earlier {
+		if held.session == session {
+			k.earlier = slices.Delete(k.earlier, i, i+1)
+			k.take(*held)
+			return nil
+		}
+	}
+	fence := k.fence
+	k.keep(session)
+	k.unfenced, k.claimed, k.locals, k.rewrites = nil, nil, nil, 0
+	k.ordered, k.placeholder = false, false
+	if fence == nil {
+		return nil
+	}
+	k.own(fence.Claim, fence.Generation, fence.Owner)
+	if err := k.connect(ctx); err != nil {
+		return err
+	}
+	opening, err := ompsessions.AcquireKeeper(ctx, k.conn, *k.fence,
+		ompsessions.KeeperFiles{Phase: k.record.path, Records: k.hostRecords.path}, k.unsaved)
+	if err != nil {
+		return err
+	}
+	k.transcript.path, k.unfenced = opening.Files.Transcript, opening.Unfenced
+	for _, f := range k.files() {
+		row, there := opening.Rows[f.path]
+		if f.path == "" || !there {
+			continue
+		}
+		f.saved = int64(len(row.Content))
+		if !blank(row.Content) && string(bytes.TrimRight(row.Content, "\n")) != ompsessions.KeeperEmptyPhase {
+			f.stopped = true
+			k.logf("does not save %s: the row of the conversation the adapter opened holds %d bytes already; nothing of it is overwritten",
+				f.path, len(row.Content))
+		}
+	}
+	return nil
+}
+
+func (k *claudeKeeper) follow(conversation string) {
+	if k == nil || conversation == "" {
+		return
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if conversation != k.heard {
+		k.heard, k.opened = conversation, append(k.opened, conversation)
+	}
+}
+
 func newClaudeKeeper(env []string, resume, clientURL string, log io.Writer) (*claudeKeeper, error) {
 	session := shimwire.EnvValue(env, claudelaunch.SessionVariable)
 	if session == "" || shimwire.EnvValue(env, ompsessions.StorageVariable) != ompsessions.SQLStorage {
@@ -215,13 +380,12 @@ func newClaudeKeeper(env []string, resume, clientURL string, log io.Writer) (*cl
 	if err != nil {
 		return nil, refuse("%v", err)
 	}
-	k := &claudeKeeper{log: log, sessions: sessions, configDir: configDir, session: session, resumes: resume != "",
+	k := &claudeKeeper{log: log, sessions: sessions, configDir: configDir, heard: session, resumes: resume != "",
 		tablesOff: !ompsessions.CreatesTables(shimwire.EnvValue(env, ompsessions.CreateTableVariable)),
 		appendRow: ompsessions.Append, replaceRow: ompsessions.Replace, quit: make(chan struct{}), done: make(chan struct{}),
-		requests:    make(chan keeperCall, keeperRequestQueue),
-		transcript:  &keptFile{lines: true, marker: resume == "", keptState: keptState{saved: ompsessions.Absent}},
-		record:      &keptFile{path: filepath.Join(configDir, "legion-phase-stall-"+session+".json"), keptState: keptState{saved: ompsessions.Absent}},
-		hostRecords: &keptFile{path: filepath.Join(configDir, "envoy-host-records-"+session+".ndjson"), lines: true, grows: true, keptState: keptState{saved: ompsessions.Absent}}}
+		requests: make(chan keeperCall, keeperRequestQueue)}
+	k.keep(session)
+	k.transcript.marker = resume == ""
 	if resume != "" {
 		id, err := claudelaunch.ResumeSession(configDir, resume)
 		if err != nil {
@@ -230,7 +394,7 @@ func newClaudeKeeper(env []string, resume, clientURL string, log io.Writer) (*cl
 		if id != session {
 			return nil, refuse("the resumed transcript %s is session %s's", resume, id)
 		}
-		k.transcript.path = filepath.Clean(resume)
+		k.transcript.path, k.transcript.marker = filepath.Clean(resume), false
 	}
 	k.ctx, k.interrupt = context.WithCancel(context.Background())
 	return k, nil
@@ -252,6 +416,7 @@ func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) erro
 		closeSessions(conn)
 		return nil
 	}
+	ordered := k.ordered && k.transcript.path != ""
 	k.readLocals()
 	ctx, cancel := context.WithTimeout(parent, k.sessions.lookup.bound())
 	defer cancel()
@@ -277,12 +442,19 @@ func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) erro
 			if k.resumes {
 				return fmt.Errorf("resume session %s: %w: %v", k.transcript.path, shimwire.SessionStoreUnreachable, err)
 			}
+			if ordered {
+				return fmt.Errorf("keep Claude Code session %s: %w: %v", k.session, shimwire.SessionStoreUnreachable, err)
+			}
 			return fmt.Errorf("keep Claude Code session %s: %v", k.session, err)
 		}
 	}
 	k.conn, k.locals = conn, nil
 	if refused != nil {
 		return fmt.Errorf("keep Claude Code session %s: %w", k.session, refused)
+	}
+	if k.placeholder {
+		k.claimed = nil
+		return nil
 	}
 	if k.fence == nil && k.transcript.path == "" {
 		return nil
@@ -297,6 +469,10 @@ func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) erro
 	}
 	k.claimed = nil
 	if k.transcript.path == "" {
+		return nil
+	}
+	if _, err := os.Lstat(k.transcript.path); ordered && errors.Is(err, os.ErrNotExist) {
+		k.logf("the database holds no copy of %s", k.transcript.path)
 		return nil
 	}
 	return writeMarker(k.transcript.path)
@@ -340,6 +516,9 @@ func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {
 		return nil
 	}
 	f.saved = int64(len(row.Content))
+	if _, err := os.Lstat(f.path); f == k.transcript && k.ordered && blank(row.Content) && errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	local, written, err := readHead(f.path, f.saved+1)
 	if err == nil && !bytes.HasPrefix(local, row.Content) {
 		local, written, err = readHead(f.path, math.MaxInt64)
@@ -507,7 +686,51 @@ func (k *claudeKeeper) close() {
 	closeSessions(k.conn)
 }
 
+// save writes what the program added to the files of the conversation the keeper is on, and then to
+// the files of each conversation it left. Under a claim the keeper reads the claim of this
+// generation before it writes anything of an earlier conversation: a launcher of an earlier
+// generation writes nothing, not for the conversation it is on and not for one it left.
 func (k *claudeKeeper) save(ctx context.Context) {
+	k.rotate(ctx)
+	k.saveKept(ctx)
+	if len(k.earlier) == 0 || k.stale {
+		return
+	}
+	if k.fence != nil {
+		if err := k.holdsClaim(ctx); err != nil {
+			if errors.Is(err, ompsessions.ErrStaleKeeper) {
+				k.stale = true
+				k.logf("stops saving for the rest of the generation: %v; nothing of it is overwritten", err)
+				return
+			}
+			k.logf("could not read the claim of this generation: %v; the conversations it left are saved at the next save", err)
+			return
+		}
+	}
+	current := k.current()
+	for _, left := range k.earlier {
+		k.take(*left)
+		k.saveKept(ctx)
+		*left = k.current()
+		if k.stale {
+			break
+		}
+	}
+	k.take(current)
+}
+
+func (k *claudeKeeper) holdsClaim(ctx context.Context) error {
+	if err := k.connect(ctx); err != nil {
+		return err
+	}
+	_, err := ompsessions.ReadKeeperRanges(ctx, k.conn, *k.fence, nil)
+	return err
+}
+
+func (k *claudeKeeper) saveKept(ctx context.Context) {
+	if k.placeholder {
+		return
+	}
 	for _, f := range k.files() {
 		if k.stale {
 			return

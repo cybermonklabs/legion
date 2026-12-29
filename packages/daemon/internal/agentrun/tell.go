@@ -2,6 +2,7 @@ package agentrun
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/launcherwire"
@@ -42,11 +43,15 @@ func (r *runner) tellOnce(ctx context.Context) (all bool) {
 	defer r.telling.Unlock()
 	all = !r.sendSaved(ctx)
 	for _, end := range r.journal.Unconfirmed() {
+		if i := slices.IndexFunc(end.Saved, r.holdsBack); i >= 0 {
+			r.log.Warn("the end of a turn waits for the answer to a saved request", "turn", end.Turn, "key", end.Saved[i])
+			return false
+		}
 		call, done := context.WithTimeout(ctx, launcherwire.DaemonTimeout)
 		err := r.daemon.TurnEnded(call, end)
 		done()
 		if err == nil {
-			err = r.journal.Confirm(end.Turn)
+			err = r.failure(r.journal.Confirm(end.Turn))
 		}
 		if err != nil {
 			r.log.Warn("the daemon has not confirmed the end of a turn", "turn", end.Turn, "error", err)
@@ -55,7 +60,7 @@ func (r *runner) tellOnce(ctx context.Context) (all bool) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.turn == nil && len(r.journal.Unconfirmed()) == 0 {
+	if r.free() && len(r.journal.Unconfirmed()) == 0 {
 		r.dropWaits()
 	}
 	return all

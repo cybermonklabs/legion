@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
@@ -55,8 +56,14 @@ type Settings struct {
 type Claude struct {
 	settings Settings
 	roleText string
-	turn     turn
-	kept     conversation
+
+	mu    sync.Mutex
+	turn  turn
+	over  []turn
+	spent float64
+
+	reading sync.Mutex
+	kept    conversation
 }
 
 // Prepare reads the role's text and gives the program for one run.
@@ -121,11 +128,13 @@ func (c *Claude) Open(ctx context.Context, conn *acpclient.Conn, id string, hist
 		return nil, fmt.Errorf("let Claude Code use its tools without a question: %w", err)
 	}
 	if id != "" {
-		spent, err := c.spent(id)
+		spent, err := c.cost(id)
 		if err != nil {
 			return nil, fmt.Errorf("read what the conversation has cost: %w", err)
 		}
-		c.turn.spent = spent
+		c.mu.Lock()
+		c.spent = max(c.spent, spent)
+		c.mu.Unlock()
 	}
 	return session, nil
 }
@@ -155,11 +164,6 @@ func (c *Claude) meta() map[string]any {
 			},
 		},
 	}
-}
-
-// Compact is Claude Code's own command.
-func (c *Claude) Compact() []acp.ContentBlock {
-	return []acp.ContentBlock{acp.TextBlock("/compact")}
 }
 
 // Takes follows the adapter, which drops a sound, and each picture and file of a kind that the
