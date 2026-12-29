@@ -1,6 +1,7 @@
 # TYPE envoy_role_service_clock_difference_seconds gauge
 # TYPE envoy_role_service_copies_passed_over_total counter
 # TYPE envoy_role_service_foreign_messages_total counter
+# TYPE envoy_role_service_group_records_whole gauge
 # TYPE envoy_role_service_group_side gauge
 # TYPE envoy_role_service_live_oldest_unread_seconds gauge
 # TYPE envoy_role_service_marks_read gauge

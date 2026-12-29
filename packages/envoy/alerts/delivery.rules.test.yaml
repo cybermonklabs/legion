@@ -718,6 +718,54 @@ tests:
               summary: A role message was stored whose projects cannot be read, so nobody gets it.
       - {eval_time: 13m, alertname: envoy_role_message_unplaced, exp_alerts: []}
 
+  # One of the two stores of the groups' records is lost before the passes at 2m, and is made again before
+  # those at 8m. The alert fires once the loss has lasted 5 minutes, and ends with the pass that fills the
+  # new store.
+  - name: 'envoy_role_group_records_apart: one store is lost for six minutes'
+    interval: 1m
+    input_series:
+      - series: 'envoy_role_service_group_records_whole{pod="envoy-role-service-a",instance="10.0.0.31:8080"}'
+        values: '1 1 0x5 1x4'
+      - series: 'envoy_role_service_group_records_whole{pod="envoy-role-service-b",instance="10.0.0.32:8080"}'
+        values: '1 1 0x5 1x4'
+    promql_expr_test:
+      - expr: min(envoy_role_service_group_records_whole)
+        eval_time: 1m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: min(envoy_role_service_group_records_whole)
+        eval_time: 7m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: min(envoy_role_service_group_records_whole)
+        eval_time: 8m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_role_group_records_apart, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_role_group_records_apart, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_role_group_records_apart, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_role_group_records_apart, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_role_group_records_apart, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_role_group_records_apart, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_role_group_records_apart, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_role_group_records_apart, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_role_group_records_apart, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_role_group_records_apart, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_role_group_records_apart, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_role_group_records_apart, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_role_group_records_apart, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_role_group_records_apart, exp_alerts: []}
+      - eval_time: 7m
+        alertname: envoy_role_group_records_apart
+        exp_alerts:
+          - exp_annotations:
+              summary: The two stores of the role groups' records have not held the same for 5 minutes, so one more loss can stop every role.
+      - {eval_time: 8m, alertname: envoy_role_group_records_apart, exp_alerts: []}
+
   # Two replicas of the read service write their one record in turn, the last time at 2m, and then
   # both are gone, so their series end while the Deployment still asks for two. At 3m30s the record is
   # exactly 90 s old and the alert stays empty. It fires at 4m, and it still fires two days later, when

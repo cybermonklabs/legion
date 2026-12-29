@@ -70,7 +70,7 @@ rules:
         reason: Such a message is a fault of the program that wrote it or of the rule that reads it. Without the alert its sender hears of it only when it ends, after 72 hours.
 
   - name: envoy_role_group_records_apart
-    summary: The two stores of the role groups' records do not hold the same, or no replica could say so for 5 minutes, so the loss of the other store can stop every role.
+    summary: The two stores of the role groups' records have not held the same for 5 minutes, so one more loss can stop every role.
     expr: min(envoy_role_service_group_records_whole) < ${whole}
     for: 5m
     params:

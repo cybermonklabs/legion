@@ -12,6 +12,7 @@ go_library(
         "fixed_infra-9512.go",
         "intake.go",
         "lacking_servers.go",
+        "role_groups.go",
         "role_mail.go",
         "topology.go",
     ],
