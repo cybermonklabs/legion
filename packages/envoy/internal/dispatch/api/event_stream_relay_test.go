@@ -124,6 +124,20 @@ func relaySubscribers(relay *events.EventStreamRelay) int { return relay.StateFo
 
 func relayStartsRead(relay *events.EventStreamRelay) int { return relay.StateForTest().StartsRead }
 
+func TestTheServersHorizonTakesNoSharedConnectionWhileAnEventWriteIsOpen(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	holdEventWrite(t, database)
+	served := directServer(Deps{Store: database})
+	before := acquires(database)
+	if _, err := served.horizon().Safe(t.Context()); err != nil {
+		t.Fatalf("observe the horizon while an event write is open: %v", err)
+	}
+	if got := acquires(database); got != before {
+		t.Fatalf("the server's horizon took %d shared-pool connections while an event write was open, want none", got-before)
+	}
+}
+
 // A relay whose wait has begun refuses every later subscribe with SHUTTING_DOWN, though the
 // server's lifetime has not ended, and starts no generation for it: shutdown waits for the
 // relay's goroutines before the pool closes (server.waitBackground), and a generation started once
