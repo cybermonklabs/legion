@@ -3,14 +3,22 @@ package main
 import (
 	"cmp"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const meaningSlotsSetting = "DISPATCH_MEANING_SLOTS"
+const (
+	meaningSlotsSetting   = "DISPATCH_MEANING_SLOTS"
+	keywordHelpersSetting = "DISPATCH_KEYWORD_HELPER_CONNECTIONS"
+	sharedPoolSetting     = "DISPATCH_POOL_SIZE_SHARED"
+)
+
+var sharedPoolFloor = store.PoolTable()[slices.IndexFunc(store.PoolTable(), func(row store.PoolRow) bool { return row.Setting == sharedPoolSetting })].Floor
 
 var _ = declareSettingGroup(settingGroup{
 	Order: 91,
@@ -37,6 +45,17 @@ var _ = declareSettingGroup(settingGroup{
 				"Related-item checks use at most all but one of the slots, so with a single slot none of them could search by meaning. "+
 				"The holder of a slot can have %d connections of the shared pool at once, so a process whose roles include `api` refuses to start where this setting times %[2]d is above `DISPATCH_POOL_SIZE_SHARED`. "+
 				"With this setting unset, such a process starts and logs a warning. Any other value refuses startup. Read once at boot.", api.MinMeaningSlots, api.MeaningSlotConnections)},
+		{Name: keywordHelpersSetting, Default: "`0`", Required: "no",
+			Description: fmt.Sprintf("The most helper connections of the shared pool that the keyword reads of a process hold together, `0` or an even whole number. "+
+				"Above `0`, a search of the present that ranks over the `bm25` index of every kind runs its scans as three statements at one time (issues and documents, comments and messages, asks), one on its own connection and two on helpers that read at its snapshot. "+
+				"A search takes both helpers or none, so half of this number is how many searches can do so at one time; every other search runs the one statement that it runs at `0`. "+
+				"The items, their order within a kind, `total` and `total_capped` stay the same, but a write between the starts of two of the statements can change the order of items of different kinds that score alike. "+
+				"Under load such a search takes 20 to 25 percent more of the database's CPU time, so set it where the database has free cores. "+
+				"A process whose roles include `api` refuses to start where this setting, %d connections for each of `DISPATCH_MEANING_SLOTS` and the connections that stay free for its other work are together above `DISPATCH_POOL_SIZE_SHARED`. "+
+				"Those that stay free are %d without the role `worker`; with it they are %d, %d more for each `DISPATCH_MEANING_GRAPH_BUILD_CPUS` above 1, and %d more unless `DISPATCH_MIGRATE_STEP` is `on`. "+
+				"Any other value refuses startup. Read once at boot.",
+				api.MeaningSlotConnections, sharedPoolFloor, store.GraphBuildSharedPool(1),
+				store.GraphBuildSharedPool(2)-store.GraphBuildSharedPool(1), store.DeferredMigrationSharedPool(1)-store.GraphBuildSharedPool(1))},
 		{Name: "DISPATCH_SEARCH_ADDED_ISSUES", Default: "`off`", Required: "no",
 			Description: "`on` makes a search of the present add, directly above its highest-ranked matching document, an issue that is not itself a hit, as a row of kind `issue` that shows that document's passage, where the search includes issues, the issue meets the status, author and date filters, the query writes no phrase, exclusion or `OR`, and the search did not broaden the query; `off` adds no such row. Either way an issue that is itself a hit ranks directly above its highest-ranked matching document unless it already ranks higher. Read once at boot; any value but `on` or `off` stops the boot."},
 	},
@@ -55,13 +74,12 @@ func meaningSlots(env settingValues) (int, error) {
 }
 
 func checkMeaningSlotConnections(boot bootConfig, problems *settingProblems) {
-	const poolSetting = "DISPATCH_POOL_SIZE_SHARED"
-	if !boot.Roles.Has(roles.API) || problems.has(meaningSlotsSetting, poolSetting) {
+	if !boot.Roles.Has(roles.API) || problems.has(meaningSlotsSetting, sharedPoolSetting) {
 		return
 	}
 	pool, names := defaultSharedPoolSize, []string{meaningSlotsSetting}
 	if size := boot.PoolSizes.Shared; size != nil {
-		pool, names = *size, append(names, poolSetting)
+		pool, names = *size, append(names, sharedPoolSetting)
 	}
 	slots := cmp.Or(boot.MeaningSlots, api.DefaultMeaningSlots)
 	switch {
@@ -71,6 +89,54 @@ func checkMeaningSlotConnections(boot bootConfig, problems *settingProblems) {
 			"slots", slots, "connections_per_slot", api.MeaningSlotConnections, "shared_pool", pool)
 	default:
 		problems.group("invalid", fmt.Errorf("%s=%d: the holder of a slot can have %d connections at once, so %[2]d slots can hold more than the %[4]d of %[5]s: lower the slots, or give the pool at least %[3]d connections for each",
-			meaningSlotsSetting, slots, api.MeaningSlotConnections, pool, poolSetting), names...)
+			meaningSlotsSetting, slots, api.MeaningSlotConnections, pool, sharedPoolSetting), names...)
 	}
+}
+
+func keywordHelperConnections(env settingValues) (int, error) {
+	raw := strings.TrimSpace(env.get(keywordHelpersSetting))
+	if raw == "" {
+		return 0, nil
+	}
+	helpers, err := strconv.Atoi(raw)
+	if err != nil || strings.TrimLeft(raw, "0123456789") != "" || helpers%(api.KeywordSearchConnections-1) != 0 {
+		return 0, fmt.Errorf("%s=%q (expected 0 or an even whole number: a search takes both of its helper connections or none)", keywordHelpersSetting, raw)
+	}
+	return helpers, nil
+}
+
+func checkKeywordHelperConnections(boot bootConfig, problems *settingProblems) {
+	const cpusSetting, stepSetting = "DISPATCH_MEANING_GRAPH_BUILD_CPUS", "DISPATCH_MIGRATE_STEP"
+	helpers := boot.KeywordHelperConnections
+	if helpers == 0 || !boot.Roles.Has(roles.API) || problems.has(meaningSlotsSetting, sharedPoolSetting, cpusSetting, stepSetting) {
+		return
+	}
+	names := []string{keywordHelpersSetting}
+	if boot.MeaningSlots != 0 {
+		names = append(names, meaningSlotsSetting)
+	}
+	pool := defaultSharedPoolSize
+	if size := boot.PoolSizes.Shared; size != nil {
+		pool, names = *size, append(names, sharedPoolSetting)
+	}
+	free := sharedPoolFloor
+	if boot.Roles.Has(roles.Worker) {
+		cpus := boot.MeaningGraphBuild.CPUs
+		free = store.DeferredMigrationSharedPool(cpus)
+		if boot.MigrateStep {
+			free = store.GraphBuildSharedPool(cpus)
+		}
+		if cpus > 1 {
+			names = append(names, cpusSetting)
+		}
+	}
+	slots := cmp.Or(boot.MeaningSlots, api.DefaultMeaningSlots)
+	held := slots * api.MeaningSlotConnections
+	left := pool - held - free
+	if helpers <= left {
+		return
+	}
+	most := max(left-left%(api.KeywordSearchConnections-1), 0)
+	problems.group("invalid", fmt.Errorf("%s=%d is too many for the %d connections of %s: %d meaning slots can hold %d and %d stay free for the process's other work, so set at most %d, or give the pool %d more",
+		keywordHelpersSetting, helpers, pool, sharedPoolSetting, slots, held, free, most, helpers-left), names...)
 }
