@@ -179,9 +179,11 @@ type Config struct {
 	// reaches every one of those routes but the grant log, the ten Dispatch's server relays a
 	// person's decisions and reads through as well as introspection and every App operation;
 	// listener reaches introspection alone, since the Envoy listener reads a token back and relays
-	// no decision; access-review reaches GET /v1/grant-log alone, which answers every audit row of a
-	// closed period, so whoever runs the quarterly review reads the whole trail and can decide
-	// nothing, release no secret value and write no row; and legion-daemond, the Legion daemons'
+	// no decision, and may say there which session it is about to serve; token-reader reaches
+	// introspection alone too, for every other service that reads a token back; access-review reaches
+	// GET /v1/grant-log alone, which answers every audit row of a closed period, so whoever runs the
+	// quarterly review reads the whole trail and can decide nothing, release no secret value and write
+	// no row; and legion-daemond, the Legion daemons'
 	// service, reaches the App operations that read the App and its installations alone
 	// (BROKER_GITHUB_APP_OPERATIONS binds it to its App). Dispatch's server is deliberately not
 	// given the grant log: it already holds approval authority over every person's secrets, and the
@@ -2035,7 +2037,7 @@ func parseIntrospectors(setting, value string, identities boot.Settings, callers
 					return nil, fmt.Errorf("%s binds the tokens of %s to %s, which BROKER_API_ACCOUNTS does not list, got %q: only a listed caller reads a token back, so list it there or name a listed one", setting, head, name, text)
 				}
 				if !caller.ReadsTokensBack() {
-					return nil, fmt.Errorf("%s binds the tokens of %s to %s, which BROKER_API_ACCOUNTS lists as the caller %q, and that caller reads no token back, got %q: name a dispatch or listener caller", setting, head, name, caller.Name, text)
+					return nil, fmt.Errorf("%s binds the tokens of %s to %s, which BROKER_API_ACCOUNTS lists as the caller %q, and that caller reads no token back, got %q: name a dispatch, listener or token-reader caller", setting, head, name, caller.Name, text)
 				}
 			}
 			if slices.Contains(readers, reader) {

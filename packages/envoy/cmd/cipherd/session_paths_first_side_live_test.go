@@ -34,3 +34,26 @@ func TestASessionThatAListenerServesStaysOnTheOldPathWhenNewOnesStartOnNative(t 
 	}
 	fresh.admittedOn(t, s.brokers[0], "native").Close()
 }
+
+// A session whose entry leaves the hub out is served by the listener that the entry names, on legacy,
+// also once new sessions start on native, and the hub refuses its token. When the entry names the hub
+// too, the session's next token says legacy and the hub lets it in there.
+func TestASessionThatOnlyAListenerMayServeIsOnTheOldPathWhenItsEntryNamesTheHub(t *testing.T) {
+	t.Parallel()
+	const binding = "BROKER_EXCHANGE_INTROSPECTORS=" + podAccount + "=" + listenerAccount
+	s := newPathStand(t)
+	s.start(t, []string{offersNative, startsOnNative, binding})
+	away := s.session(t, "ses_away")
+	token, path, problem := away.token(t, s.brokers[0])
+	if path != "legacy" || problem != "" {
+		t.Fatalf("a session that the hub does not take is told the path %q and the problem %q, want legacy", path, problem)
+	}
+	if got := s.storedPathOf(t, s.brokers[0], token, oauthwire.FormServesLegacy); got != (storedPathAnswer{path: "legacy"}) {
+		t.Fatalf("the listener that serves it is told %+v, want legacy", got)
+	}
+	away.refused(t, token, "while its entry leaves the hub out")
+
+	s.start(t, []string{offersNative, startsOnNative, binding + ",nats"})
+	away.admittedOn(t, s.brokers[0], "legacy").Close()
+	s.session(t, "ses_new").admittedOn(t, s.brokers[0], "native").Close()
+}

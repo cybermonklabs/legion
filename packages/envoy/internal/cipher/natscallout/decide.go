@@ -454,19 +454,16 @@ func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error
 		}
 		return Decision{}, refuse(labelKeyMismatch, "key mismatch")
 	}
-	if answer.ExpiresAt <= 0 {
-		return Decision{}, refuse(labelNoExpiry, "token names no expiry")
+	if err := ciphertoken.HubRefusal(answer); err != nil {
+		return Decision{}, sessionRefusal(err)
 	}
 	grant, err := natsgrant.Session(caller.Session)
 	if err != nil {
-		return Decision{}, refuse(labelBadSessionID, "session id is not one subject token")
-	}
-	if caller.Held {
-		return Decision{}, refuse(labelMembershipHeld, "membership held: Dispatch holds the token's person")
+		return Decision{}, sessionRefusal(ciphertoken.ErrSessionName)
 	}
 	validFor, err := ciphertoken.ValidFor(answer)
 	if err != nil {
-		return Decision{}, refuse(labelBrokerUnreachable, "broker unreachable: the token's introspection named no validity this service reads").because(err)
+		return Decision{}, sessionRefusal(err)
 	}
 	valid := answerDeadline{answer: answer, at: sent.Add(validFor)}
 	if refused := valid.refusal(deps.clock().Now()); refused != nil {
@@ -491,6 +488,23 @@ func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error
 	return onStoredPath(ctx, deps, valid, decision)
 }
 
+// sessionRefusal is the refusal of a session's token for err, one of ciphertoken.HubRefusal's.
+func sessionRefusal(err error) *Refusal {
+	switch {
+	case errors.Is(err, ciphertoken.ErrNoExpiry):
+		return refuse(labelNoExpiry, "token names no expiry")
+	case errors.Is(err, ciphertoken.ErrSessionName):
+		return refuse(labelBadSessionID, "session id is not one subject token")
+	case errors.Is(err, ciphertoken.ErrPersonHeld):
+		return refuse(labelMembershipHeld, "membership held: Dispatch holds the token's person")
+	case errors.Is(err, ciphertoken.ErrStandingLapsed):
+		return refuse(labelDeadlinePassed, "hold unchecked: Dispatch's answer that the token's person is not held has passed its deadline")
+	case errors.Is(err, ciphertoken.ErrNotActive):
+		return refuse(labelTokenNotLive, "token not live")
+	}
+	return refuse(labelBrokerUnreachable, "broker unreachable: the token's introspection named no validity this service reads").because(err)
+}
+
 // answerDeadline is a session's live answer and the moment, on the decision's own clock
 // (Deps.Clock), from which it admits nobody: the clock's reading as the introspection was asked,
 // plus the answer's validity. Neither the answer's arrival nor anything later moves it.
@@ -509,11 +523,8 @@ func (d answerDeadline) refusal(now time.Time) *Refusal {
 		return nil
 	}
 	err := ciphertoken.Exhausted(d.answer)
-	switch {
-	case errors.Is(err, ciphertoken.ErrStandingLapsed):
-		return refuse(labelDeadlinePassed, "hold unchecked: Dispatch's answer that the token's person is not held has passed its deadline")
-	case errors.Is(err, ciphertoken.ErrNotActive):
-		return refuse(labelTokenNotLive, "token not live")
+	if errors.Is(err, ciphertoken.ErrStandingLapsed) || errors.Is(err, ciphertoken.ErrNotActive) {
+		return sessionRefusal(err)
 	}
 	return refuse(labelBrokerUnreachable, "broker unreachable: the token's introspection answer ran out before the decision ended").because(err)
 }

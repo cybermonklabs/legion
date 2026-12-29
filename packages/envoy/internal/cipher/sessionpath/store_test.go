@@ -198,6 +198,7 @@ func TestANewSessionKeepsThePathThatItsFirstTokenTold(t *testing.T) {
 	type program struct {
 		runs  []Path
 		actor bool
+		away  bool
 	}
 	programs := map[string]program{
 		"released":        {},
@@ -205,6 +206,8 @@ func TestANewSessionKeepsThePathThatItsFirstTokenTold(t *testing.T) {
 		"both":            {runs: both},
 		"an-unknown-word": {runs: []Path{"example-later", Native}},
 		"actor":           {actor: true},
+		"away":            {runs: both, away: true},
+		"actor-away":      {actor: true, away: true},
 	}
 	settings := map[string]Rules{
 		"unset":                {},
@@ -221,6 +224,9 @@ func TestANewSessionKeepsThePathThatItsFirstTokenTold(t *testing.T) {
 		"offered-new-unset/actor":            true,
 		"offered-new-legacy/actor":           true,
 		"offered-new-native/actor":           true,
+		"offered-new-unset/actor-away":       true,
+		"offered-new-legacy/actor-away":      true,
+		"offered-new-native/actor-away":      true,
 	}
 	for setting, rules := range settings {
 		t.Run(setting, func(t *testing.T) {
@@ -234,7 +240,7 @@ func TestANewSessionKeepsThePathThatItsFirstTokenTold(t *testing.T) {
 					if name == "released" {
 						wantTold = Told{}
 					}
-					request := TokenRequest{Session: row, Holder: owner, Programs: p.runs, Actor: p.actor}
+					request := TokenRequest{Session: row, Holder: owner, Programs: p.runs, Actor: p.actor, AwayFromHub: p.away}
 					told := tell(t, s, rules, request)
 					if told != wantTold {
 						t.Fatalf("Tell = %+v, want %+v", told, wantTold)

@@ -238,7 +238,7 @@ its people sign in sets `BROKER_SIGNIN=off` instead, and that broker approves no
 ([A broker that signs nobody in](#a-broker-that-signs-nobody-in)).
 
 A caller's **name** decides which of those routes its account reaches, so listing an account is
-not one authority but a choice between them. The broker knows six names: `dispatch`, which
+not one authority but a choice between them. The broker knows five names: `dispatch`, which
 reaches every route Dispatch's server calls — the approval, denial, revocation and listing
 routes, `POST /v1/oauth/revoke`, `POST /v1/oauth/introspect`, `POST /v1/oauth/introspect/batch`,
 and every operation of `POST /v1/github/app-operations`; `listener`, the Envoy listener, which
@@ -317,7 +317,7 @@ account written as `BROKER_API_ACCOUNTS` writes one: first the account of a
 for example:
 
 ```sh
-BROKER_API_ACCOUNTS=dispatch=system:serviceaccount:example-ns:example-dispatch listener=system:serviceaccount:example-ns:example-listener listener=system:serviceaccount:test-ns:test-dispatch listener=system:serviceaccount:test-ns:test-listener
+BROKER_API_ACCOUNTS=dispatch=system:serviceaccount:example-ns:example-dispatch listener=system:serviceaccount:example-ns:example-listener token-reader=system:serviceaccount:test-ns:test-dispatch listener=system:serviceaccount:test-ns:test-listener
 BROKER_EXCHANGE_INTROSPECTORS=system:serviceaccount:test-ns:test-worker=system:serviceaccount:test-ns:test-dispatch,system:serviceaccount:test-ns:test-listener
 ```
 
@@ -339,7 +339,9 @@ a session's token as the reader `nats:auth`. A session whose token's entry leave
 whose token's binding claim does not read, is refused at the hub, and the broker logs the same WARN
 line with `nats:auth` as the account; one whose entry names `nats` is admitted as before. So a
 deployment whose sessions connect to this broker's hub lists `nats` in its entries, and one whose
-sessions must not, a test deployment beside production's hub, leaves it out:
+sessions must not, a test deployment beside production's hub, leaves it out. The sessions of such an
+entry keep the old mail path, over the listener that the entry names, until the entry names `nats` and
+someone moves them:
 
 ```sh
 BROKER_EXCHANGE_INTROSPECTORS=system:serviceaccount:example-ns:example-worker=system:serviceaccount:example-ns:example-dispatch,system:serviceaccount:example-ns:example-listener,nats system:serviceaccount:test-ns:test-worker=system:serviceaccount:test-ns:test-dispatch,system:serviceaccount:test-ns:test-listener
