@@ -1048,7 +1048,7 @@ interface NativeAppProcess {
   readonly exited: Promise<number>
   readonly exitCode: number | null
   readonly signalCode: string | null
-  kill(signal?: string): void
+  kill(signal?: number | NodeJS.Signals): void
 }
 
 function nativeRpcHarness(app: NativeAppProcess) {
