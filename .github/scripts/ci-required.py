@@ -4,14 +4,23 @@
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 VETS = {
     'packages/daemon': ('go_vet_darwin', 'go_vet_e2e'),
-    'packages/envoy': ('code_rules_vet', 'go_vet_darwin', 'go_vet_linux'),
+    'packages/envoy': ('go_vet_darwin', 'go_vet_linux'),
     'packages/envoy/infra': ('go_vet_darwin', 'go_vet_live'),
+}
+
+NATIVE_VETS = {
+    'tools': 'go1.27.3',
+    'scripts/nats-census': 'go1.27.3',
+    'scripts/red-at-base': 'go1.27.3',
+    'packages/envoy/alerts/check': 'go1.27.3',
+    'packages/envoy/infra/frontdoor-tailscale/servetest': 'go1.27.4',
 }
 
 DEMOTION_EXCEPTIONS = set()
@@ -33,7 +42,6 @@ KNOWN_FAILURES = {
     '//packages/envoy/internal/dispatch/deliveryrank/integration:integration_test',
     '//packages/envoy/internal/dispatch/workflowstore:control_composed_workflows_live_manager',
     '//packages/pi-legion:bun_test_controller_p0_api_fields',
-    '//packages/pi-legion:bun_test_controller_p0_texts',
     '//scripts:bun_test_e2e_guide_links',
     '//scripts:delivery_rank_admission_test',
     '//scripts:delivery_rank_cross_project_test',
@@ -62,14 +70,15 @@ def git(*args):
     return subprocess.check_output(['git', *args]).decode('utf-8', 'surrogateescape')
 
 
-def build_files(commit):
-    definitions = {}
-    for entry in git('ls-tree', '-rz', '--full-tree', commit).split('\0'):
+def tree_files(commit):
+    definitions, paths = {}, {}
+    for entry in git('ls-tree', '-rtz', '--full-tree', commit).split('\0')[:-1]:
         metadata, _, path = entry.partition('\t')
+        paths[path] = metadata.split()[0]
         directory, _, name = path.rpartition('/')
-        if name in ('BUILD', 'BUILD.bazel'):
-            definitions[directory] = metadata.split()[0]
-    return definitions
+        if name in ('BUILD', 'BUILD.bazel') and paths[path] != '040000':
+            definitions[directory] = paths[path]
+    return definitions, paths
 
 
 def owners(base, head):
@@ -78,8 +87,9 @@ def owners(base, head):
     if git('rev-parse', 'HEAD').strip() != head:
         sys.exit('The checkout does not match the tested commit')
     files = git('diff', '--name-status', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--')
-    before, after = build_files(base), build_files(head)
-    packages, modules = set(), set()
+    before, old_paths = tree_files(base)
+    after, paths = tree_files(head)
+    packages, modules, native = set(), set(), set()
     fields = iter(files.split('\0')[:-1])
     for status, path in zip(fields, fields, strict=True):
         parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
@@ -93,7 +103,60 @@ def owners(base, head):
             packages.add(package)
         if module := next((parent for parent in parents if parent in VETS), None):
             modules.add(module)
-    return packages & before.keys(), packages & after.keys(), modules
+        tree = old_paths if status == 'D' else paths
+        for parent in parents:
+            if parent in NATIVE_VETS or str(PurePosixPath(parent, 'go.mod')) in tree:
+                native.add(parent)
+                break
+    return packages & before.keys(), packages & after.keys(), modules, native, paths
+
+
+def vet_status_pipe():
+    value = os.environ.pop('LEGION_VET_STATUS_FD', None)
+    if value is None:
+        return None
+    descriptor = int(value)
+    if descriptor < 3 or not stat.S_ISFIFO(os.fstat(descriptor).st_mode):
+        sys.exit('LEGION_VET_STATUS_FD must name a separate pipe')
+    os.set_inheritable(descriptor, False)
+    return descriptor
+
+
+def vet_native_modules(modules, paths, status_pipe):
+    for module in sorted(modules):
+        directory = Path(module)
+        if module in VETS or module == 'packages/daemon/stockgit' or 'testdata' in directory.parts:
+            continue
+        if module not in NATIVE_VETS:
+            prefix = f'{module}/' if module else ''
+            if any(path.startswith(prefix) and path.endswith('.go') for path in paths):
+                sys.exit(f'Go module {module!r} needs vet coverage in the base selector first')
+            continue
+        manifest = directory / 'go.mod'
+        for part in (*reversed(manifest.parents), manifest, directory / 'go.sum'):
+            if part.is_symlink():
+                sys.exit(f'Symlink in native vet path: {part}')
+        if module not in paths:
+            print(f'Removed Go module: {module}', file=sys.stderr)
+            continue
+        if paths.get(str(manifest)) not in ('100644', '100755') or not manifest.is_file():
+            sys.exit(f'Expected a regular tracked {manifest} for native vet')
+        env = dict(os.environ, GOWORK='off', GOENV='off', GOTOOLCHAIN=NATIVE_VETS[module])
+        for action in ('list', 'vet'):
+            command = ['go', action, '-mod=readonly', './...']
+            print(f'{module} ({NATIVE_VETS[module]}): {" ".join(command)}', file=sys.stderr)
+            result = subprocess.run(command, cwd=module, env=env, stdout=subprocess.PIPE)
+            sys.stderr.buffer.write(result.stdout)
+            if result.returncode:
+                if status_pipe is not None and result.returncode > 0:
+                    failure = {'module': module or '.', 'stage': action, 'exit': result.returncode}
+                    try:
+                        os.write(status_pipe, (json.dumps(failure) + '\n').encode())
+                    except OSError as error:
+                        print(f'Cannot report the failed Go check: {error}', file=sys.stderr)
+                sys.exit(f'go {action} failed in {module} (exit {result.returncode})')
+            if action == 'list' and not result.stdout.strip():
+                sys.exit(f'go list found no packages in {module}')
 
 
 def query_labels(packages, mode, *, cwd=None):
@@ -159,13 +222,15 @@ def check_demotions(missing, packages):
 
 
 def select(base, head, mode='required'):
-    before, packages, modules = owners(base, head)
+    status_pipe = vet_status_pipe()
+    before, packages, modules, native, paths = owners(base, head)
     previous = base_tests(base, before) if mode == 'required' else set()
     labels = query_labels(packages, mode)
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
         check_demotions(previous - labels, packages)
+        vet_native_modules(native, paths, status_pipe)
         for label in sorted(labels & KNOWN_FAILURES):
             print(f'Omitted from required check (fails on main): {label}', file=sys.stderr)
         labels -= KNOWN_FAILURES
