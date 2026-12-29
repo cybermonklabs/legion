@@ -63,6 +63,8 @@ type Evaluator struct {
 	Load           func(ctx context.Context, repo string, now time.Time) (Snapshot, error)
 	GitHub         *githubapp.Client
 	Worker         *conflicts.Client
+	ContentsTokens githubapp.RepositoryTokenSource
+	ReadOnly       bool
 	Repos          []string
 	ClaimRepos     []string
 	QueueCaps      QueueCaps
@@ -183,7 +185,9 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 		e.log().Error("dispatch: merge window: journal Dispatch's recorded changes", "error", err)
 	}
 	labels := e.newLabelBudget()
-	e.removeOwnLabels(ctx, lease, &labels)
+	if !e.ReadOnly {
+		e.removeOwnLabels(ctx, lease, &labels)
+	}
 	reads := publicationReadBudget{remaining: publicationReadsPerPass}
 	members := make([]*member, 0, len(e.Repos))
 	for k, repo := range e.Repos {
@@ -201,6 +205,16 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 			}
 		}
 		members = append(members, m)
+	}
+	if e.ReadOnly {
+		for _, m := range members {
+			next = sooner(next, m.wake)
+			if m.class == classDue {
+				_, due := e.judge(lease, m, nil, nil)
+				next = sooner(next, due)
+			}
+		}
+		return next
 	}
 	groups := e.installations(lease, members)
 	for _, m := range members {
@@ -496,7 +510,7 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	if recordedInput == "" {
 		recordedInput = state.completed
 	}
-	mintHeld := m.token == "" && m.now.Before(state.mintRetryAt) && m.mintGiveWaySince.IsZero()
+	mintHeld := !e.ReadOnly && m.token == "" && m.now.Before(state.mintRetryAt) && m.mintGiveWaySince.IsZero()
 	switch {
 	case !mintHeld && recordedInput != "" && m.fingerprint == recordedInput && e.needsInputJudgement(m.repo, recordedInput):
 		m.class = classDue
@@ -547,8 +561,12 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	defer cancel()
 	fetch := ""
 	if e.Worker != nil && len(s.PullRequests) > 0 && s.BaseSHA != "" {
+		token := e.GitHub.RepositoryContentsToken
+		if e.ReadOnly {
+			token = e.readOnlyContentsToken
+		}
 		var err error
-		fetch, err = e.repoToken(workerCtx, m.owner, m.name, m.repo, &e.fetchTokens, e.GitHub.RepositoryContentsToken)
+		fetch, err = e.repoToken(workerCtx, m.owner, m.name, m.repo, &e.fetchTokens, token)
 		if err != nil {
 			log.Warn("dispatch: merge window: mint the worker's contents-read token", "error", err)
 		}
@@ -586,10 +604,11 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		m.judgement = evaluation.Judgement
 	}
 	decisions := decisionsOf(s, evaluation)
-	if err := e.decide(ctx, lease, m.repo, m.fingerprint, decisions, m.undecided, decisionAt, evaluation.Judgement); err != nil {
-		log.Error("dispatch: merge window: record the pass's decisions", "error", err)
+	decisionErr := e.decide(ctx, lease, m.repo, m.fingerprint, decisions, m.undecided, decisionAt, evaluation.Judgement)
+	if decisionErr != nil {
+		log.Error("dispatch: merge window: record the pass's decisions", "error", decisionErr)
 		if !peerWake.IsZero() {
-			peerWake, peerErr = time.Time{}, err
+			peerWake, peerErr = time.Time{}, decisionErr
 			for i := range evaluation.Heads {
 				for j := range evaluation.Heads[i].PullRequests {
 					evaluation.Heads[i].PullRequests[j].PeerReadUntil = time.Time{}
@@ -598,6 +617,12 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		}
 	} else if !peerWake.IsZero() {
 		keepPeerReadPublications(s, evaluation, decisionAt)
+	}
+	if e.ReadOnly {
+		m.cost.heads, m.cost.admissions = len(evaluation.Heads), admissionLog(evaluation.Admissions)
+		m.logPass()
+		done := asked && carryRead && peerErr == nil && decisionErr == nil
+		return nil, e.finishPass(lease, m.repo, m.fingerprint, done, peerWake, m.state.failures, resultsUnread, w.stackLending())
 	}
 	e.setLabels(ctx, lease, m.repo, s, decisions, labels)
 	m.labelsSet = true
@@ -619,6 +644,20 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		return nil, settle(time.Time{})
 	}
 	return p, time.Time{}
+}
+
+func (e *Evaluator) readOnlyContentsToken(ctx context.Context, owner, repo string) (string, time.Time, error) {
+	if e.ContentsTokens == nil {
+		return "", time.Time{}, errors.New("the broker Contents token source is not configured")
+	}
+	token, installation, expires, err := e.ContentsTokens(ctx, owner, repo)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if token == "" || installation <= 0 || !expires.After(e.clock().Now()) {
+		return "", time.Time{}, errors.New("the broker Contents token source returned no live installation token")
+	}
+	return token, expires, nil
 }
 
 func (e *Evaluator) end(p *publication) time.Time {
