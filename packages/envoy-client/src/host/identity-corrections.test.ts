@@ -299,3 +299,46 @@ describe("what a hidden copy leaves on record", () => {
     expect(records()).toHaveLength(1);
   });
 });
+
+test.each([
+  [
+    "an earlier release",
+    {
+      kind: "legacy-unknown",
+      shown: "unknown",
+      evidence: { kind: "conversation", effect: EFFECT },
+    },
+    ["told"],
+  ],
+  ["this build", shown, []],
+] as const)(
+  "the sender of a Retry that stays hidden is told where %s showed the message",
+  async (_, outcome, expected) => {
+    const store = deterministicStore(false);
+    const records = store.open();
+    await records.append(BINDING, [
+      {
+        ...completion(PERSON, shown),
+        payload: { identity: PERSON, confirmation: "confirmed", outcome },
+      },
+    ]);
+    const told: string[] = [];
+    const coordinator = createDeliveryCoordinator({ records, now: () => T0 + HOUR });
+    const retry = coordinator.deliver({
+      binding: BINDING,
+      identity: {
+        ...PERSON,
+        eventId: "retry",
+        person: { ...PERSON.person, attempt: 2 },
+      },
+      effect: () => {
+        throw new Error("the Retry must stay hidden");
+      },
+      tellHidden: async () => {
+        told.push("told");
+      },
+    });
+    await retry.effect;
+    expect(told).toEqual([...expected]);
+  }
+);

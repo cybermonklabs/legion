@@ -20,6 +20,7 @@ import {
   handledAttemptKey,
   hostRecordsFromEntry,
   MOVED_COMMAND_REFUSAL,
+  SHOWN_BEFORE_UPDATE_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
 import { STOP_NOT_SAVED, STOP_NOT_SAVED_COMMAND, STOP_NOTICES } from "@legion/pi-shared/stop-told";
@@ -866,9 +867,138 @@ describe("a handled message stays handled while its conversation lasts", () => {
         await settlement(host, retry);
         expect(host.settled(retry)).toEqual(["done"]);
         expect(typedRows(journal)).toHaveLength(rows);
+        expect(host.dispatch.replies).toEqual([]);
       })
     );
   }
+
+  describe("a Retry of a message that an earlier build typed", () => {
+    const WORDS = "Where is the dashboard?";
+    const TOLD = {
+      path: `/api/v1/messages/${RECORDED_MESSAGE}/reply`,
+      body: expect.objectContaining({ attempt: 2, error: SHOWN_BEFORE_UPDATE_REFUSAL }),
+    };
+    const retryAs = (mode: "aside" | "steer") =>
+      personMail({ attempt: 2, mode, event: "dispatch-send-again" });
+    const journalOfEarlierBuild = () => {
+      const at = Date.now() - HOUR;
+      const data = { attempt: 1, message_id: RECORDED_MESSAGE };
+      const content = [{ type: "text", text: WORDS }];
+      const message = { role: "user", content, tag: RECORDED_MESSAGE, timestamp: at };
+      return new ConfirmedJournal([
+        earlierRow("custom", { customType: "envoy-dispatch-handled-attempt", data }, at),
+        earlierRow("message", { message }, at),
+      ]);
+    };
+    const expectHidden = (host: RecordedTestHost) => {
+      expect(host.shown(WORDS)).toEqual([]);
+      expect(host.typed).toEqual([]);
+    };
+
+    test.each([
+      ["aside", "confirms its line", true],
+      ["steer", "confirms its line", true],
+      ["aside", "cannot confirm its line", false],
+    ] as const)(
+      "stays hidden as %s on a host that %s, and its person is told once, also after a restart",
+      async (mode, _, confirms) =>
+        await inRow(async () => {
+          const journal = journalOfEarlierBuild();
+          const label = `told-${mode}-${confirms}`;
+          const host = await bootRecordedHost(label, journal, { confirms });
+          const retry = host.relay(1, retryAs(mode));
+          await settlement(host, retry);
+          expect(host.settled(retry)).toEqual(["done"]);
+          expect(host.dispatch.replies).toEqual([TOLD]);
+          expectHidden(host);
+
+          const kept = journal.reopened(confirms ? "confirmed" : "all");
+          const dispatch = new RecordedDispatch(host.dispatch);
+          await host.kill();
+          const back = await bootRecordedHost(`${label}-back`, kept, { dispatch, confirms });
+          const again = back.relay(1, retryAs(mode), { delivered: 2 });
+          await settlement(back, again);
+          expect(back.settled(again)).toEqual(["done"]);
+          expect(dispatch.replies).toEqual([]);
+          expectHidden(back);
+        })()
+    );
+
+    test(
+      "shows where that build noted the take and no line of the message, and nobody is told",
+      inRow(async () => {
+        const taken = { message_id: RECORDED_MESSAGE, session_id: RECORDED_SESSION };
+        const journal = new ConfirmedJournal([
+          earlierRow("custom", {
+            customType: "envoy-dispatch-handled-attempt",
+            data: { attempt: 1, message_id: RECORDED_MESSAGE },
+          }),
+          earlierRow("custom", { customType: "envoy-dispatch-message-taken", data: taken }),
+        ]);
+        const host = await bootRecordedHost("told-no-line", journal);
+        host.dispatch.oncePerMessage = true;
+        host.dispatch.storesAccepted(personMail());
+        const retry = host.relay(1, retryAs("aside"));
+        await settlement(host, retry);
+        expect(host.settled(retry)).toEqual(["done"]);
+        expect(host.shown(WORDS)).toHaveLength(1);
+        expect(host.dispatch.replies).toEqual([]);
+      })
+    );
+
+    test(
+      "is told once more after a kill between the word and its record",
+      inRow(async () => {
+        const journal = journalOfEarlierBuild();
+        const host = await bootRecordedHost("told-killed", journal);
+        journal.hold((row) => row.type === "custom" && names(row, '"kind":"completion"'));
+        host.relay(1, retryAs("aside"));
+        await until(
+          "the Retry's record to wait for the store",
+          rowProbe(() => journal.waiting().length > 0)
+        );
+        expect(host.dispatch.replies).toEqual([TOLD]);
+        const kept = journal.reopened();
+        const dispatch = new RecordedDispatch(host.dispatch);
+        await host.kill();
+
+        const back = await bootRecordedHost("told-killed-back", kept, { dispatch });
+        const again = back.relay(1, retryAs("aside"), { delivered: 2 });
+        await settlement(back, again);
+        expect(back.settled(again)).toEqual(["done"]);
+        expect(dispatch.replies).toEqual([TOLD]);
+        expectHidden(back);
+      })
+    );
+
+    test.each([
+      ["refuses the word", 403, "FORBIDDEN", ["done"]],
+      ["does not answer", 503, "UNAVAILABLE", []],
+    ] as const)(
+      "holds up no later mail where Dispatch %s",
+      async (_, status, code, answered) =>
+        await inRow(async () => {
+          const host = await bootRecordedHost(`told-${status}`, journalOfEarlierBuild());
+          host.dispatch.refusesReplies = { status, code };
+          const retry = host.relay(1, retryAs("aside"));
+          const later = host.relay(2, sessionMail("later"));
+          await settlement(host, later);
+          expect(host.shown("words later")).toHaveLength(1);
+          await until(
+            "the word to reach Dispatch",
+            rowProbe(() => host.dispatch.refusedReplies.length > 0)
+          );
+          await settle();
+          expect(host.settled(retry)).toEqual([...answered]);
+
+          host.dispatch.refusesReplies = undefined;
+          await settlement(host, retry);
+          expect(host.settled(retry)).toEqual(["done"]);
+          expect(host.dispatch.replies).toEqual(status === 503 ? [TOLD] : []);
+          expectHidden(host);
+        })()
+    );
+  });
 
   test(
     "a gap the listener names is told once, and confirmed only after its notice is recorded",

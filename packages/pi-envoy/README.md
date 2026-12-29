@@ -308,6 +308,8 @@ It is taken the same way, at `PUT /api/v2/comments/{id}/deliveries/{attempt}/sta
 While a Dispatch process without that route answers, the take is sent again after about 1, 2 and 4 s, and then the post arrives as a card.
 Every other comment stays a card.
 
+For 72 hours after the session took a message on a release without host records, a Retry of it does not show, and Pi answers that attempt with the reason.
+
 If Pi closes the relay before handing an accepted plain Send or Aside to the host, it replies
 from the original session. The message can still appear as a card when that session resumes,
 without a second accept.
