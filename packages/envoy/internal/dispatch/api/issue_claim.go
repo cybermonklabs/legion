@@ -314,7 +314,7 @@ func (s *server) releaseIssueClaim(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var err error
-		if actor, err = core.BearerSessionActor(r, actor, input.Actor); err != nil {
+		if actor, err = s.BearerSessionActor(r, actor, input.Actor); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}

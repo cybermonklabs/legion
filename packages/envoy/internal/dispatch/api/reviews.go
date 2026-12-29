@@ -92,7 +92,7 @@ func (s *server) recordArtifactReview(w http.ResponseWriter, r *http.Request, ve
 	if !ok {
 		return
 	}
-	actor, ok = core.ActSessionFromBody(w, r, actor, input.Actor)
+	actor, ok = s.ActSessionFromBody(w, r, actor, input.Actor)
 	if !ok {
 		return
 	}

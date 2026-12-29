@@ -16,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and the time, beside the message's own deleted_at and deleted_by, null on " +
 			"a message that stands. Read under GET /api/v2/messages/{id}'s rule: a credential without the person " +
 			"scope reading a direct message names its session in session= (400 SESSION_REQUIRED, 403 " +
-			"THREAD_FORBIDDEN). A message nobody edited or deleted answers no item; a delete writes an item of its " +
+			"THREAD_FORBIDDEN, 403 ACTOR_SESSION_MISMATCH). A message nobody edited or deleted answers no item; a delete writes an item of its " +
 			"own, so a message deleted with no edit lists one, and a deleted message answers the bodies empty. " + postCorrectionsText + " 404 MESSAGE_NOT_FOUND for an id no " +
 			"message has.",
 		Handler:  (&server{Server: s}).listMessageCorrectionsV2,
@@ -25,6 +25,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		List:     core.ListBoundsForAPI{Default: contracts.PostHistoryPageLimit, Max: contracts.PostHistoryPageLimit},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: postCorrectionsV2{}},
 		IDs:      v2MessageIDs(),
-		Refusals: core.ListRefusals(core.PositionRefusal, core.MessageMissingRefusal, directThreadNoSessionRefusal, directThreadOutsideRefusal),
+		Refusals: core.ListRefusals(core.PositionRefusal, core.MessageMissingRefusal, directThreadNoSessionRefusal, directThreadOutsideRefusal, core.ActingSessionMismatchRefusal),
 	}
 })

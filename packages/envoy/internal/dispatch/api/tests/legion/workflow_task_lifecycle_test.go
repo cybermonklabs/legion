@@ -39,6 +39,7 @@ func TestTaskTakenWithoutLaunchCanRetakeAfterInputsChange(t *testing.T) {
 	f.ReportFor(t, newJoin, f.ConfirmAt(t, newJoin, joiner, apitest.TaskWorkflowHead), joiner,
 		report.Facts{Summary: "Joined the corrected work", Verdict: "pass", Commit: apitest.LifecycleNextHead})
 	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.LifecycleNextHead, "open", f.Issue.Key)
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
 
 	f.RequireLaunchReady(t, held, false)
 	apitest.WantStatus(t, "refuse the launch bound to the old inputs", f.Call(t, http.MethodPut, "/runs/"+held+"/launches/1", f.Daemon, map[string]any{

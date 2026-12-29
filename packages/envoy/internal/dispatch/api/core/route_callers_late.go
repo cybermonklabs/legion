@@ -32,7 +32,7 @@ func (s *Server) gateDaemonWriter(route ApiRoute, next http.HandlerFunc) http.Ha
 		if !ok {
 			return
 		}
-		actor, err := RecordedActor(r, caller, human, supplied)
+		actor, err := s.RecordedActor(r, caller, human, supplied)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -67,7 +67,7 @@ func (s *Server) gatePathSession(route ApiRoute, next http.HandlerFunc) http.Han
 		acting := caller
 		var err error
 		if !CredentialProvesSession(caller) {
-			acting, err = BearerSessionActor(r, caller, supplied)
+			acting, err = s.BearerSessionActor(r, caller, supplied)
 		}
 		if err == nil && acting.ID != strings.TrimSpace(r.PathValue(sessionPath)) {
 			s.RefuseCaller(w, r, rule)
@@ -109,7 +109,7 @@ func (s *Server) gateSubscriptionRemover(route ApiRoute, next http.HandlerFunc) 
 			return
 		}
 		proven := CredentialProvesSession(caller)
-		session, err := BearerSessionActor(r, caller, supplied)
+		session, err := s.BearerSessionActor(r, caller, supplied)
 		if proven && err == nil && session.ID == r.PathValue(sessionPath) {
 			next(w, r)
 			return
@@ -157,7 +157,7 @@ func (s *Server) gateNamedSession(route ApiRoute, next http.HandlerFunc) http.Ha
 			if !ok {
 				return
 			}
-			acting, err = BearerSessionActor(r, caller, supplied)
+			acting, err = s.BearerSessionActor(r, caller, supplied)
 		}
 		if err == nil && acting.ID != addressed {
 			s.RefuseCaller(w, r, rule)

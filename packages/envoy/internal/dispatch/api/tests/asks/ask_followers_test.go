@@ -253,26 +253,17 @@ func TestSubscriptionCallerRuleKeepsIssueVisibilityBeforeSessionRefusal(t *testi
 	}
 }
 
-func readAskFollowers(t *testing.T, handler http.Handler, askID string) []string {
-	t.Helper()
-	response := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v1/asks/"+askID, nil)
-	if response.Code != http.StatusOK {
-		t.Fatalf("get ask: status=%d body=%s", response.Code, response.Body.String())
-	}
-	return apitest.FollowerSessions(apitest.DecodeBody[api.AskFollowersReadForTest](t, response).Followers)
-}
-
 func TestEveryoneWhoWritesToAnAskFollowsIt(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Followers", "A spec")
 	askID := testserver.OpenAskAs(t, handler, issue.Key, "s1", "Ship it?")
-	if got := readAskFollowers(t, handler, askID); strings.Join(got, ",") != "s1" {
+	if got := testserver.ReadAskFollowers(t, handler, askID); strings.Join(got, ",") != "s1" {
 		t.Fatalf("followers after open = %v, want [s1]", got)
 	}
 
 	apitest.ReplyToAskAs(t, handler, issue.Key, askID, "s2", "I would hold.")
-	if got := readAskFollowers(t, handler, askID); strings.Join(got, ",") != "s1,s2" {
+	if got := testserver.ReadAskFollowers(t, handler, askID); strings.Join(got, ",") != "s1,s2" {
 		t.Fatalf("followers after s2 reply = %v, want [s1 s2]", got)
 	}
 
@@ -283,7 +274,7 @@ func TestEveryoneWhoWritesToAnAskFollowsIt(t *testing.T) {
 		t.Fatalf("human reply: status=%d body=%s", human.Code, human.Body.String())
 	}
 	apitest.ReplyToAskAs(t, handler, issue.Key, askID, "s2", "Agreed.")
-	if got := readAskFollowers(t, handler, askID); strings.Join(got, ",") != "s1,s2" {
+	if got := testserver.ReadAskFollowers(t, handler, askID); strings.Join(got, ",") != "s1,s2" {
 		t.Fatalf("followers after human and repeat replies = %v, want [s1 s2]", got)
 	}
 
@@ -448,7 +439,7 @@ func TestApprovalHandBackFollowsItsActorWithoutChangingTheRequester(t *testing.T
 		response.Approval.RequestedBy.ID != "s-architect" {
 		t.Fatalf("later requested_by = %#v, want s-architect", response.Approval.RequestedBy)
 	}
-	if followers := readAskFollowers(t, handler, askID); strings.Join(followers, ",") != "s-architect,s-successor" {
+	if followers := testserver.ReadAskFollowers(t, handler, askID); strings.Join(followers, ",") != "s-architect,s-successor" {
 		t.Fatalf("hand-back followers = %v, want [s-architect s-successor]", followers)
 	}
 }
@@ -485,7 +476,7 @@ func TestAskBlockWrittenBySessionFollowsThatSession(t *testing.T) {
 		}
 		return "", false
 	})
-	if got := readAskFollowers(t, handler, askID); strings.Join(got, ",") != "s-writer" {
+	if got := testserver.ReadAskFollowers(t, handler, askID); strings.Join(got, ",") != "s-writer" {
 		t.Fatalf("ask block followers = %v, want [s-writer]", got)
 	}
 }
@@ -533,7 +524,7 @@ func TestASessionFollowsAndUnfollowsOnlyItself(t *testing.T) {
 	if removed.Code != http.StatusNoContent {
 		t.Fatalf("s1 unfollowing: status=%d body=%s", removed.Code, removed.Body.String())
 	}
-	if got := readAskFollowers(t, handler, askID); strings.Join(got, ",") != "s2" {
+	if got := testserver.ReadAskFollowers(t, handler, askID); strings.Join(got, ",") != "s2" {
 		t.Fatalf("followers after s1 left = %v, want [s2]", got)
 	}
 	missing := followerRequest(t, handler, http.MethodDelete, "/api/v1/asks/"+askID+"/followers/s1", map[string]any{
@@ -549,7 +540,7 @@ func TestASessionFollowsAndUnfollowsOnlyItself(t *testing.T) {
 	if added.Code != http.StatusNoContent {
 		t.Fatalf("s1 following again: status=%d body=%s", added.Code, added.Body.String())
 	}
-	if got := readAskFollowers(t, handler, askID); strings.Join(got, ",") != "s2,s1" {
+	if got := testserver.ReadAskFollowers(t, handler, askID); strings.Join(got, ",") != "s2,s1" {
 		t.Fatalf("followers after s1 rejoined = %v, want [s2 s1]", got)
 	}
 	again := followerRequest(t, handler, http.MethodPut, "/api/v1/asks/"+askID+"/followers/s1", map[string]any{
@@ -558,7 +549,7 @@ func TestASessionFollowsAndUnfollowsOnlyItself(t *testing.T) {
 	if again.Code != http.StatusNoContent {
 		t.Fatalf("following twice: status=%d body=%s", again.Code, again.Body.String())
 	}
-	if got := readAskFollowers(t, handler, askID); strings.Join(got, ",") != "s2,s1" {
+	if got := testserver.ReadAskFollowers(t, handler, askID); strings.Join(got, ",") != "s2,s1" {
 		t.Fatalf("followers after a repeat follow = %v, want [s2 s1]", got)
 	}
 
@@ -639,7 +630,7 @@ func TestAHumanAddsAndRemovesAnyFollower(t *testing.T) {
 	if removed.Code != http.StatusNoContent {
 		t.Fatalf("human removing s2 without a body: status=%d body=%s", removed.Code, removed.Body.String())
 	}
-	if got := readAskFollowers(t, handler, askID); strings.Join(got, ",") != "s1" {
+	if got := testserver.ReadAskFollowers(t, handler, askID); strings.Join(got, ",") != "s1" {
 		t.Fatalf("followers after human removed s2 = %v, want [s1]", got)
 	}
 
@@ -650,7 +641,7 @@ func TestAHumanAddsAndRemovesAnyFollower(t *testing.T) {
 	if added.Code != http.StatusNoContent {
 		t.Fatalf("human adding s3: status=%d body=%s", added.Code, added.Body.String())
 	}
-	if got := readAskFollowers(t, handler, askID); strings.Join(got, ",") != "s1,s3" {
+	if got := testserver.ReadAskFollowers(t, handler, askID); strings.Join(got, ",") != "s1,s3" {
 		t.Fatalf("followers after human added s3 = %v, want [s1 s3]", got)
 	}
 
@@ -710,7 +701,7 @@ func TestAV2FollowReadsItsAnswerBeforeItCommits(t *testing.T) {
 	if failed.Code != http.StatusInternalServerError {
 		t.Fatalf("a follow whose answer could not be read answered %d %s, want 500", failed.Code, failed.Body.String())
 	}
-	if followers := readAskFollowers(t, handler, askID); slices.Contains(followers, "session-follower") {
+	if followers := testserver.ReadAskFollowers(t, handler, askID); slices.Contains(followers, "session-follower") {
 		t.Fatalf("a follow that answered 500 left the followers %v, want it rolled back", followers)
 	}
 	retried := apitest.KeyedRequest(t, handler, http.MethodPut, target, nil, "alice", "follow-read-back-1")
@@ -749,7 +740,7 @@ func TestApprovalAskFollowsItsRequestingSession(t *testing.T) {
 			ID string `json:"id"`
 		} `json:"ask"`
 	}](t, response).Ask.ID
-	if got := readAskFollowers(t, handler, askID); strings.Join(got, ",") != "s-architect" {
+	if got := testserver.ReadAskFollowers(t, handler, askID); strings.Join(got, ",") != "s-architect" {
 		t.Fatalf("approval ask followers = %v, want [s-architect]", got)
 	}
 }

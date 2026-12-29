@@ -198,7 +198,7 @@ func (s *server) personWithAgent(w http.ResponseWriter, r *http.Request, supplie
 	if !ok {
 		return model.Actor{}, false
 	}
-	return core.ActSessionFromBody(w, r, person, supplied)
+	return s.ActSessionFromBody(w, r, person, supplied)
 }
 
 type askWording struct {

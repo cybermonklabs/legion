@@ -169,12 +169,21 @@ func (s *Server) ReadEvents(ctx context.Context, who model.Actor, owner Owner, o
 	return s.readEventPage(ctx, who, true, eventScopedSelect.at(len(arguments))+page, arguments...)
 }
 
+func EventsAfterIDSQL(prefix, condition string) string {
+	return `with picked as materialized (` + prefix + `
+		select e.id from events e
+		where e.id > $1 and e.id <= $2` + condition + `
+		order by e.id limit $3
+	) ` + EventSelect + `
+		where e.id = any(array(select id from picked))
+		order by e.id
+	`
+}
+
 func (s *Server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error) {
-	return s.ReadEventRows(ctx, who, EventSelect+`
-		where e.id > $1 and e.id <= $2
-		  and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))
-		order by e.id asc limit $3
-	`, after, through, limit, afterAt)
+	return s.ReadEventRows(ctx, who, EventsAfterIDSQL("", `
+		  and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))`),
+		after, through, limit, afterAt)
 }
 
 func (s *Server) ReadEventRows(ctx context.Context, who model.Actor, query string, arguments ...any) ([]model.Event, error) {

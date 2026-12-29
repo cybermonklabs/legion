@@ -63,7 +63,7 @@ func (s *Server) RequestWriter(r *http.Request, supplied *model.Actor) (IssueWri
 	if !ok {
 		return IssueWriter{}, ErrNoAdmittedCaller
 	}
-	actor, err := RecordedActor(r, caller, human, supplied)
+	actor, err := s.RecordedActor(r, caller, human, supplied)
 	if err != nil {
 		return IssueWriter{}, err
 	}

@@ -59,7 +59,7 @@ func (s *server) createMessage(w http.ResponseWriter, r *http.Request) {
 func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, human bool, input core.CreateMessageInput) {
 	var err error
 	if !human {
-		if actor, err = core.BearerSessionActor(r, actor, input.Actor); err != nil {
+		if actor, err = s.BearerSessionActor(r, actor, input.Actor); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -303,33 +303,54 @@ func (s *server) readableMessageThread(w http.ResponseWriter, r *http.Request) (
 	if !core.RequireUUIDPath(w, r, "message", apicode.MessageIDInput) {
 		return messageRead{}, false
 	}
-	return s.readableThreadAs(w, r, r.PathValue("id"), strings.TrimSpace(r.URL.Query().Get("session")))
+	return s.readableThreadAs(w, r, r.PathValue("id"), core.RequestSession(r))
+}
+
+func (s *server) refuseNamedConversationSession(ctx context.Context, caller model.Actor, session string) error {
+	if core.CredentialProvesSession(caller) && caller.ID == session {
+		return nil
+	}
+	return s.RefuseSessionOfAnotherPerson(ctx, caller.Owner, session)
 }
 
 func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, session string) (messageRead, bool) {
+	ctx := r.Context()
 	var rootID string
-	if err := s.Deps.Store.Pool.QueryRow(r.Context(), core.MessageThreadCTE+`
+	if err := s.Deps.Store.Pool.QueryRow(ctx, core.MessageThreadCTE+`
 		select id::text from thread where in_reply_to is null
 	`, id).Scan(&rootID); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return messageRead{}, false
 	}
-	read, err := s.readMessage(r.Context(), s.RequestReader(r), "", rootID, core.WantsDisplayTrees(r))
+	root, err := s.LoadMessage(ctx, s.Deps.Store.Pool, "", rootID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return messageRead{}, false
 	}
-	if !s.CallerHoldsScope(r, model.ScopePerson) && read.Message.IssueKey == nil {
+	caller, _, ok := s.AdmittedCaller(w, r)
+	if !ok {
+		return messageRead{}, false
+	}
+	needsParticipant := !caller.Credential.Holds(model.ScopePerson) && root.IssueKey == nil
+	if needsParticipant {
 		if session == "" {
 			core.WriteError(w, r, apicode.SessionRequired,
 				"a direct conversation is read as a session in it: name yours in ?session=")
 			return messageRead{}, false
 		}
+		if err := s.refuseNamedConversationSession(r.Context(), caller, session); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return messageRead{}, false
+		}
+	}
+	reads, err := s.hydrateMessageThreads(ctx, s.RequestReader(r), []model.Message{root}, core.WantsDisplayTrees(r))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return messageRead{}, false
+	}
+	read := reads[0]
+	if needsParticipant {
 		if !read.hasSession(session) {
-			caller, _, ok := s.AdmittedCaller(w, r)
-			if !ok {
-				return messageRead{}, false
-			}
 			replaced, err := s.threadReplacedSession(r, read, session, caller)
 			if err != nil {
 				s.WriteHandlerError(w, r, err)

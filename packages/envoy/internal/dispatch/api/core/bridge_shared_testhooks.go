@@ -31,6 +31,8 @@ import (
 
 type AdmittedCallerKeyForTest = admittedCallerKey
 
+const AdviceBoundForTest = adviceBound
+
 type AdviceDeclinedAskForTest = adviceDeclinedAsk
 
 type AmbiguousIDErrorForTest = ambiguousIDError
@@ -1000,8 +1002,6 @@ type ReasoningWriteFieldsForTest struct {
 }
 
 var ReceivingBodiesStartForTest = (*ReceivingBodies).Start
-
-var RecordedActorForTest = RecordedActor
 
 type ReferenceLinkReadForTest = ReferenceLinkRead
 

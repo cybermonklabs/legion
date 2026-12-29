@@ -6,13 +6,17 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type movedApprovalState struct {
@@ -165,18 +169,24 @@ func TestMovedApprovalRequestRidesTheUploadAdviceWhenIssueAdviceFails(t *testing
 
 func TestMovedApprovalRequestRidesTheProjectDocumentAdvice(t *testing.T) {
 	t.Parallel()
-	handler := testserver.NewTestHandler(t)
+	limit := &testserver.AdviceLimitProbe{Read: "from artifacts" + docs.ArtifactDeletionJoin}
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{IssuesTestOptions: apitest.IssuesTestOptions{AdviceBound: testwait.UntilGiveUp(t)}, Tracer: limit})
 	apitest.CreateAdviceProject(t, handler, "PROJMOVED")
 	document := apitest.UploadDocument(t, handler, "/api/v1/projects/PROJMOVED", "notes.md", "# Notes\n\nOne.\n")
 	request := apitest.RequestApproval(t, handler, document.Artifact.ID)
 
-	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.Artifact.ID+"/edits", map[string]any{
-		"actor": apitest.AdviceSessionActor("session-editor"),
-		"ops":   []map[string]any{{"op": "insert", "markdown": "A line the agent added.", "after": "end"}},
-	})
-	if edited.Code != http.StatusOK {
-		t.Fatalf("project document edit: status=%d body=%s", edited.Code, edited.Body.String())
+	edit := func(line string) *httptest.ResponseRecorder {
+		t.Helper()
+		edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.Artifact.ID+"/edits", map[string]any{
+			"actor": apitest.AdviceSessionActor("session-editor"),
+			"ops":   []map[string]any{{"op": "insert", "markdown": line, "after": "end"}},
+		})
+		if edited.Code != http.StatusOK {
+			t.Fatalf("project document edit: status=%d body=%s", edited.Code, edited.Body.String())
+		}
+		return edited
 	}
+	edited := edit("A line the agent added.")
 	var envelope struct {
 		Advice map[string]json.RawMessage `json:"advice"`
 	}
@@ -203,6 +213,10 @@ func TestMovedApprovalRequestRidesTheProjectDocumentAdvice(t *testing.T) {
 	if !reflect.DeepEqual(moved.Documents, want) {
 		t.Fatalf("moved_approval_request = %#v, want the documents %#v", moved, want)
 	}
+
+	api.ServerDepsForTest(served).AdviceBound = 0
+	edit("A line under the server's own limit.")
+	limit.RequireLimitedRead(t)
 }
 
 func TestMovedApprovalRequestIsAbsentWhenNoRequestNamesTheDocument(t *testing.T) {

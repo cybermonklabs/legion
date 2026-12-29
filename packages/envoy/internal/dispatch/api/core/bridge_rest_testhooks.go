@@ -16,8 +16,6 @@ var ApproveOnlyRequestForTest = approveOnlyRequest
 
 const AskOwnerForTransitionQueryForTest = askOwnerForTransitionQuery
 
-var BearerSessionActorForTest = BearerSessionActor
-
 var BeginSearchTermRefreshForTest = beginSearchTermRefresh
 
 const BodyUploadForTest = BodyUploadForAPI

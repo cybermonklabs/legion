@@ -71,6 +71,7 @@ go_test(
         "session_audience_frame_test.go",
         "session_moves_routes_test.go",
         "session_moves_test.go",
+        "session_person_test.go",
         "sight_fixture_test.go",
         "sight_named_rows_test.go",
         "sight_seeds_test.go",

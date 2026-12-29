@@ -594,7 +594,7 @@ func (s *server) releaseIssueClaimV2(w http.ResponseWriter, r *http.Request) {
 	}
 	if !human {
 		var err error
-		if actor, err = core.BearerSessionActor(r, actor, core.V2Body[core.ActorInput](r).Actor); err != nil {
+		if actor, err = s.BearerSessionActor(r, actor, core.V2Body[core.ActorInput](r).Actor); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}

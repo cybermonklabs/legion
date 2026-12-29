@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
@@ -22,4 +23,13 @@ func OpenAskAs(t *testing.T, handler http.Handler, issueKey, sessionID, question
 	return apitest.DecodeBody[struct {
 		ID string `json:"id"`
 	}](t, response).ID
+}
+
+func ReadAskFollowers(t *testing.T, handler http.Handler, askID string) []string {
+	t.Helper()
+	response := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v1/asks/"+askID, nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("get ask: status=%d body=%s", response.Code, response.Body.String())
+	}
+	return apitest.FollowerSessions(apitest.DecodeBody[api.AskFollowersReadForTest](t, response).Followers)
 }

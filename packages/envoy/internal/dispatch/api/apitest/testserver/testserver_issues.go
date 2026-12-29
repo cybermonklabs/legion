@@ -22,6 +22,7 @@ func issuesTestInput(options apitest.IssuesTestOptions) api.IssuesDepsInput {
 
 func issuesTestServed(options apitest.IssuesTestOptions, served *api.ServerForTest) {
 	(*api.ServerDuplicateBoundForTest(served)) = options.DuplicateBound
+	api.ServerDepsForTest(served).AdviceBound = options.AdviceBound
 }
 
 func issuesTestIssueMapLimit(options apitest.IssuesTestOptions, served *api.ServerForTest) {

@@ -68,12 +68,12 @@ var laterPostRoutes = []string{
 	http.MethodPut + " /api/v2/messages/{id}/deliveries/{attempt}/state",
 }
 
-func actsAsSession(r *http.Request, supplied *model.Actor) bool {
+func (s *server) actsAsSession(r *http.Request, supplied *model.Actor) bool {
 	caller, human, ok := core.AdmittedCallerOf(r)
 	if !ok || human {
 		return false
 	}
-	_, err := core.BearerSessionActor(r, caller, supplied)
+	_, err := s.BearerSessionActor(r, caller, supplied)
 	return err == nil
 }
 

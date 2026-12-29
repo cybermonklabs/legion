@@ -50,6 +50,8 @@ const (
 		"a request with no credential gets the rule's 401 whether or not it carries an Idempotency-Key"
 	decisionKeyUnnamed = "decided difference at dispatch://INFRA-7328/comment/0a781c73-b398-4c8a-aac7-f7e1500fd7e7: " +
 		"the router's refusal of a keyed write names no key and stores nothing under it"
+	decisionSessionOfAnotherPerson = "decided difference at dispatch://INFRA-3905/comment/6bb1fdba-62f7-4d72-aa11-0959c8916838: " +
+		"a credential without the person scope reads no answers of a session that a secrets-broker token proved last for another person"
 )
 
 func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, got callerReply, base, public, backlinks func(string) (callerAnswer, bool)) (string, callerReply, bool) {
@@ -83,6 +85,11 @@ func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, go
 	case "none-unkeyed":
 		if keyed, ok := base("none"); ok && keyed.Status == http.StatusUnauthorized && keyed.Reply() != want.Reply() {
 			return decisionUnkeyed, want.Reply().refusedAs(keyed.Reply()), true
+		}
+	case "personal-noscope":
+		refused := got.status == http.StatusForbidden && got.code == mount.CodeName(apicode.ActorSessionMismatch)
+		if refused && want.Status == http.StatusOK && slices.Contains(callerSessionAnswersMounts, mount.Name()) {
+			return decisionSessionOfAnotherPerson, want.Reply().refusedAs(got), true
 		}
 	}
 	if rule.Kind == core.CallerResultSupersession {

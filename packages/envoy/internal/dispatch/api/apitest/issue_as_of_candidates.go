@@ -45,3 +45,61 @@ func SharedBlocks(t testing.TB, database *store.Store, statement string, argumen
 	top := explaintest.Nodes(t, plan)[0]
 	return top.SharedHitBlocks + top.SharedReadBlocks, plan
 }
+
+type CutBulkStatement struct {
+	Text      string
+	Arguments []any
+}
+
+func RunCutBulk(t *testing.T, database *store.Store, what string, statements []CutBulkStatement) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin %s: %v", what, err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '0', true)`); err != nil {
+		t.Fatalf("turn the statement_timeout of %s off: %v", what, err)
+	}
+	for _, statement := range statements {
+		if _, err := tx.Exec(ctx, statement.Text, statement.Arguments...); err != nil {
+			t.Fatalf("%s: %v\n%s", what, err, statement.Text)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit %s: %v", what, err)
+	}
+}
+
+// CutBulkInsert also turns off search_coverage_embeddings_insert, which refreshes the search
+// coverage row of each issue one at a time (search_coverage_issue_refresh): the tests that write
+// through it read no search coverage table.
+func CutBulkInsert(insert CutBulkStatement, keys string) []CutBulkStatement {
+	return []CutBulkStatement{
+		{`alter table embeddings disable trigger search_coverage_embeddings_insert`, nil},
+		{`alter table issues disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert,
+			disable trigger meaning_vectors_issue_insert, disable trigger task_progress_owe_issues,
+			disable trigger issues_embeddings_enqueue, disable trigger search_coverage_issues_rows`, nil},
+		insert,
+		{`with enqueued as (
+			insert into embeddings (kind, id, text_snapshot, content_hash, project_key)
+			select 'issue', i.key, text.snapshot, encode(sha256(convert_to(text.snapshot, 'UTF8')), 'hex'), i.project_key
+			from issues i
+			cross join lateral (select issue_embedding_text(i.title, issue_embedding_spec(i.key)) as snapshot) text
+			where i.key = any(` + keys + `)
+			returning 1
+		)
+		select pg_notify('dispatch_embeddings', '') where exists (select from enqueued)`, nil},
+		{cutBulkOwnerRepairs(keys), nil},
+		{`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert,
+			enable trigger meaning_vectors_issue_insert, enable trigger task_progress_owe_issues,
+			enable trigger issues_embeddings_enqueue, enable trigger search_coverage_issues_rows`, nil},
+		{`alter table embeddings enable trigger search_coverage_embeddings_insert`, nil},
+	}
+}
+
+func cutBulkOwnerRepairs(keys string) string {
+	return `select public.meaning_vectors_queue_owner_if_source('issue', e.id) from public.embeddings e
+		where e.kind = 'issue' and e.id = any(` + keys + `) and e.embedding is not null and e.model is not null`
+}

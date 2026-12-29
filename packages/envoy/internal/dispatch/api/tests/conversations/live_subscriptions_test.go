@@ -364,7 +364,7 @@ func TestASlowStreamWaitsAndNeverClosesTheSocket(t *testing.T) {
 	held.WaitHeld(t, socket)
 
 	holds := 1 + int64(cap((*core.LiveSocketStreamForTest(socket))))
-	apitest.AwaitParked(t, "the slow subscription's goroutine", goroutine, "select", "api.(*liveSubscriptionStream).SendWait", func() string {
+	apitest.AwaitParked(t, "the slow subscription's goroutine", goroutine, "select", "core.(*LiveSubscriptionStream).SendWait", func() string {
 		select {
 		case <-running.Done:
 			return fmt.Sprintf("the slow subscription's goroutine returned, SendWait answering %v, where it was to wait for room", running.Err)

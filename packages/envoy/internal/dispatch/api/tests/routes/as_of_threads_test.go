@@ -1008,9 +1008,9 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 		return took
 	}
 	const group = 1000
-	analyze := func() {
+	analyze := func(written string) {
 		t.Helper()
-		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`); err != nil {
+		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze) `+written); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1020,8 +1020,9 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 		ask("BUSY", group, since.Add(time.Hour), "another-agent", true)
 		ask("OTHER", group, since.Add(time.Hour), "another-agent", true)
 		ask("OTHER", group, since.Add(time.Hour), "another-agent", false)
-		analyze()
+		analyze("asks, events, issues, projects, people")
 	})
+	newest := 1
 	apitest.RequireNoMoreWork(t, targets, group/2, func(target string) apitest.RowsRead {
 		t.Helper()
 		took := read(target)
@@ -1031,22 +1032,29 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 		return took
 	}, func() {
 		t.Helper()
-		if _, err := database.Pool.Exec(t.Context(), unaskedOwners, "OTHER", 2*group, since.Add(-time.Hour)); err != nil {
-			t.Fatalf("write %d issues and as many documents: %v", 2*group, err)
-		}
-		analyze()
+		first, last := newest+1, newest+2*group
+		newest = last
+		keys := fmt.Sprintf(`array(select 'OTHER-' || n from generate_series(%d, %d) n)`, first, last)
+		apitest.RunCutBulk(t, database, fmt.Sprintf("write the issues OTHER-%d to OTHER-%d and a document for each", first, last), slices.Concat(
+			[]apitest.CutBulkStatement{{Text: `alter table artifacts disable trigger artifacts_scope_marks`, Arguments: nil}},
+			apitest.CutBulkInsert(apitest.CutBulkStatement{Text: unaskedOwners, Arguments: []any{"OTHER", first, last, since.Add(-time.Hour)}}, keys),
+			[]apitest.CutBulkStatement{
+				{Text: `alter table artifacts enable trigger artifacts_scope_marks`, Arguments: nil},
+				{Text: `select issue_resolved_recompute(` + keys + `, false)`, Arguments: nil},
+			}))
+		analyze("issues, artifacts")
 	})
 }
 
 const unaskedOwners = `
 	with written as (
 		insert into issues (key, project_key, number, title, created_by, rank, created_at, updated_at)
-		select $1 || '-' || n, $1, n, 'No ask is on it', '{"kind":"user","id":"alice"}', 'U' || n, $3, $3
-		from (select (select max(number) from issues where project_key = $1) + g as n from generate_series(1, $2::int) g) numbered
+		select $1 || '-' || n, $1, n, 'No ask is on it', '{"kind":"user","id":"alice"}', 'U' || n, $4, $4
+		from generate_series($2::int, $3::int) n
 		returning number
 	)
 	insert into artifacts (project_key, slug, name, kind, created_by, created_at)
-	select $1, 'unasked-' || number, 'No ask is on it', 'doc', '{"kind":"user","id":"alice"}', $3 from written`
+	select $1, 'unasked-' || number, 'No ask is on it', 'doc', '{"kind":"user","id":"alice"}', $4 from written`
 
 const askedOnEachIssue = `
 	with ask as (
@@ -1134,11 +1142,21 @@ func TestADocumentsTextAtACutBuildsNoAskOfAnotherIssue(t *testing.T) {
 		return took
 	}
 	const added = 1000
+	newest := 1
 	apitest.RequireNoMoreWork(t, slices.Sorted(maps.Keys(want)), 0, read, func() {
 		t.Helper()
 		for _, from := range []time.Time{cut.Time().Add(-10 * time.Minute), cut.Time().Add(time.Millisecond)} {
-			exec(unaskedOwners, "OTHER", added, from)
-			exec(askedOnEachIssue, "OTHER", from)
+			first, last := newest+1, newest+added
+			newest = last
+			keys := fmt.Sprintf(`array(select 'OTHER-' || n from generate_series(%d, %d) n)`, first, last)
+			apitest.RunCutBulk(t, database, fmt.Sprintf("write the issues OTHER-%d to OTHER-%d, their documents and asks", first, last), slices.Concat(
+				[]apitest.CutBulkStatement{{Text: `alter table artifacts disable trigger artifacts_scope_marks`, Arguments: nil}},
+				apitest.CutBulkInsert(apitest.CutBulkStatement{Text: unaskedOwners, Arguments: []any{"OTHER", first, last, from}}, keys),
+				[]apitest.CutBulkStatement{
+					{Text: `alter table artifacts enable always trigger artifacts_scope_marks`, Arguments: nil},
+					{Text: `select issue_resolved_recompute(` + keys + `, false)`, Arguments: nil},
+					{Text: askedOnEachIssue, Arguments: []any{"OTHER", from}},
+				}))
 		}
 		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`); err != nil {
 			t.Fatal(err)

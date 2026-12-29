@@ -21,6 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: core.ScopeDeploymentForAPI,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, goingWordsBlankRefusal, core.ValuePastBoundRefusal, bodyProjectMalformedRefusal, goingRunMissingRefusal,
+			core.ActingSessionMismatchRefusal,
 			{Condition: apicode.RunCredentialNotPersonal, Code: apicode.RunNeedsPersonCredential},
 			{Condition: apicode.GoingRunModeUnknown, Code: apicode.RunModeUnknown},
 			{Condition: apicode.GoingRunPredecessorNotLatest, Code: apicode.GoingRunNotLatest},

@@ -66,6 +66,8 @@ const DocumentOwnerNoneForTest = documentOwnerNone
 
 type DocumentSocketForTest = documentSocket
 
+var EventLogRecordVisibilityForTest = eventLogRecordVisibility
+
 const GitHubRequestsMetricForTest = gitHubRequestsMetric
 
 const HorizonLagSecondsForTest = horizonLagSeconds
@@ -103,6 +105,8 @@ func OpenAPIEmitterReflectorForTest(v *openAPIEmitter) *openapi31.Reflector { re
 var OpenAPIEmitterSchemaForTest = (*openAPIEmitter).schema
 
 var OpenAPITimestampForTest = openAPITimestamp
+
+type PersonNodesV2QueryForTest = personNodesV2Query
 
 const PremortemConvertRouteForTest = premortemConvertRoute
 
@@ -197,5 +201,7 @@ var TakeFilePickerUploadForTest = takeFilePickerUpload
 var TakeSuccessorValuesForTest = takeSuccessorValues
 
 var UndecidedIDRoutesForTest = undecidedIDRoutes
+
+const WorkflowRecordTypesSQLForTest = workflowRecordTypesSQL
 
 type WorkflowWaitAcknowledgementForTest = workflowWaitAcknowledgement

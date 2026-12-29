@@ -11,6 +11,7 @@ type IssuesTestOptions struct {
 	NewIssueLabel            string
 	NewIssueSession          string
 	DuplicateBound           time.Duration
+	AdviceBound              time.Duration
 	IssueMapWalkLimit        int
 	ClaimWalkStatement       string
 	ClaimWalkBound           time.Duration

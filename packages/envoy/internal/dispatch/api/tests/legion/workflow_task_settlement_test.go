@@ -938,6 +938,15 @@ func TestTaskCIActiveFixReceivesEachManualFinding(t *testing.T) {
 
 func relayTaskNoticeAtSendTurn(t *testing.T, f testserver.TaskSettlementFixture, intent model.DeliveryIntent, whileHeld func()) {
 	t.Helper()
+	for _, statement := range []string{
+		`create table notice_claims (intent text not null)`,
+		`create function record_notice_claim() returns trigger language plpgsql as $$
+			begin insert into notice_claims values (new.id::text); return null; end $$`,
+		`create trigger record_notice_claim after update of claimed_at on delivery_intents
+			for each row execute function record_notice_claim()`,
+	} {
+		apitest.SeedExec(t, f.Database, "record each claim of a delivery intent", statement)
+	}
 	blocked := model.NewSendTurn(nil)
 	t.Cleanup(func() { blocked.Release(true) })
 	turn := model.NewSendTurn(blocked)
@@ -948,8 +957,10 @@ func relayTaskNoticeAtSendTurn(t *testing.T, f testserver.TaskSettlementFixture,
 	}()
 	testwait.UntilBeforeAnswer(t, "the outbox to renew its claim for the prepared delivery", "the held relay", result, func() (bool, bool) {
 		var prepared bool
-		if err := f.Database.Pool.QueryRow(t.Context(), `select coalesce(claimed_at > first_tried_at, false)
-			from delivery_intents where id = $1`, intent.ID).Scan(&prepared); err != nil {
+		// The relay claims the intent, renews the claim for the delivery it prepared, and then waits for
+		// its turn. It writes the first try only after that turn, so no column tells the two claims apart.
+		if err := f.Database.Pool.QueryRow(t.Context(), `select count(*) >= 2 from notice_claims where intent = $1`,
+			intent.ID).Scan(&prepared); err != nil {
 			t.Fatal(err)
 		}
 		return prepared, prepared

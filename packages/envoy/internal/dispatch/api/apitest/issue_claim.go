@@ -14,6 +14,21 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
+type ClaimedIssue struct {
+	Status string `json:"status"`
+	Claim  *struct {
+		Actor struct {
+			Kind   string `json:"kind"`
+			ID     string `json:"id"`
+			Origin *struct {
+				SessionTitle string `json:"session_title"`
+			} `json:"origin"`
+		} `json:"actor"`
+		At string `json:"at"`
+	} `json:"claim"`
+	LegionManagedStatus *bool `json:"legion_managed_status,omitempty"`
+}
+
 type LiveRegistry struct {
 	mu  sync.Mutex
 	ids []string

@@ -5182,8 +5182,10 @@ github.com/sjawhar/envoy/internal/dispatch/api	broker_token.go	sessionRecords	gi
 github.com/sjawhar/envoy/internal/dispatch/api	broker_token.go	sessionRecords.mu	github.com/sjawhar/envoy/internal/dispatch/api/core	sessionRecords	mu	private_field
 github.com/sjawhar/envoy/internal/dispatch/api	broker_token.go	sessionRecords.order	github.com/sjawhar/envoy/internal/dispatch/api/core	sessionRecords	order	private_field
 github.com/sjawhar/envoy/internal/dispatch/api	broker_token.go	sessionRecords.items	github.com/sjawhar/envoy/internal/dispatch/api/core	sessionRecords	items	private_field
+github.com/sjawhar/envoy/internal/dispatch/api	broker_token.go	sessionRecords.forgotten	github.com/sjawhar/envoy/internal/dispatch/api/core	sessionRecords	forgotten	private_field
 github.com/sjawhar/envoy/internal/dispatch/api	broker_token.go	server.recordSessionToken	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	recordSessionToken	private_method
 github.com/sjawhar/envoy/internal/dispatch/api	broker_token.go	sessionRecords.remember	github.com/sjawhar/envoy/internal/dispatch/api/core	sessionRecords	remember	private_method
+github.com/sjawhar/envoy/internal/dispatch/api	broker_token.go	sessionRecords.forget	github.com/sjawhar/envoy/internal/dispatch/api/core	sessionRecords	Forget	method
 github.com/sjawhar/envoy/internal/dispatch/api	broker_token.go	proofStoreFault	github.com/sjawhar/envoy/internal/dispatch/api/core		proofStoreFault	private_func
 github.com/sjawhar/envoy/internal/dispatch/api	check_apply.go	checkapplyChecks	github.com/sjawhar/envoy/internal/dispatch/api/core		CheckapplyChecks	func
 github.com/sjawhar/envoy/internal/dispatch/api	check_states.go	CheckStatesOwedChannel	github.com/sjawhar/envoy/internal/dispatch/api		CheckStatesOwedChannel	const
@@ -7802,7 +7804,6 @@ github.com/sjawhar/envoy/internal/dispatch/api	events.go	eventColumns	github.com
 github.com/sjawhar/envoy/internal/dispatch/api	events.go	eventFrom	github.com/sjawhar/envoy/internal/dispatch/api/core		eventFrom	private_const
 github.com/sjawhar/envoy/internal/dispatch/api	events.go	eventSelect	github.com/sjawhar/envoy/internal/dispatch/api/core		EventSelect	const
 github.com/sjawhar/envoy/internal/dispatch/api	events.go	workflowRecordTypesSQL	github.com/sjawhar/envoy/internal/dispatch/api		workflowRecordTypesSQL	private_const
-github.com/sjawhar/envoy/internal/dispatch/api	events.go	workflowRecordProjectSQL	github.com/sjawhar/envoy/internal/dispatch/api		workflowRecordProjectSQL	private_const
 github.com/sjawhar/envoy/internal/dispatch/api	events.go	workflowRecordVisibilitySQL	github.com/sjawhar/envoy/internal/dispatch/api		workflowRecordVisibilitySQL	private_func
 github.com/sjawhar/envoy/internal/dispatch/api	events.go	workflowRecordVisibleSQL	github.com/sjawhar/envoy/internal/dispatch/api		workflowRecordVisibleSQL	private_var
 github.com/sjawhar/envoy/internal/dispatch/api	events.go	server.listIssueEvents	github.com/sjawhar/envoy/internal/dispatch/api	server	listIssueEvents	private_method
@@ -7833,6 +7834,12 @@ github.com/sjawhar/envoy/internal/dispatch/api	events.go	childEventVisibility	gi
 github.com/sjawhar/envoy/internal/dispatch/api	events.go	eventPage	github.com/sjawhar/envoy/internal/dispatch/api/core		EventPage	func
 github.com/sjawhar/envoy/internal/dispatch/api	events.go	server.readEvents	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	ReadEvents	method
 github.com/sjawhar/envoy/internal/dispatch/api	events.go	eventLogRecordVisibility	github.com/sjawhar/envoy/internal/dispatch/api		eventLogRecordVisibility	private_func
+github.com/sjawhar/envoy/internal/dispatch/api	events.go	directConversationEventSQL	github.com/sjawhar/envoy/internal/dispatch/api		directConversationEventSQL	private_const
+github.com/sjawhar/envoy/internal/dispatch/api	events.go	directConversationEventsText	github.com/sjawhar/envoy/internal/dispatch/api		directConversationEventsText	private_const
+github.com/sjawhar/envoy/internal/dispatch/api	events.go	directConversationSessionSQL	github.com/sjawhar/envoy/internal/dispatch/api		directConversationSessionSQL	private_const
+github.com/sjawhar/envoy/internal/dispatch/api	events.go	directConversationReader	github.com/sjawhar/envoy/internal/dispatch/api		directConversationReader	private_func
+github.com/sjawhar/envoy/internal/dispatch/api	events.go	directConversationEventVisibleSQL	github.com/sjawhar/envoy/internal/dispatch/api		directConversationEventVisibleSQL	private_func
+github.com/sjawhar/envoy/internal/dispatch/api	events.go	eventsAfterIDSQL	github.com/sjawhar/envoy/internal/dispatch/api/core		EventsAfterIDSQL	func
 github.com/sjawhar/envoy/internal/dispatch/api	events.go	server.readEventsAfterID	github.com/sjawhar/envoy/internal/dispatch/api	server	readEventsAfterID	private_method
 github.com/sjawhar/envoy/internal/dispatch/api	events.go	server.readEventsAfterIDOnLog	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	readEventsAfterIDOnLog	private_method
 github.com/sjawhar/envoy/internal/dispatch/api	events.go	server.eventLogUnbrokenThrough	github.com/sjawhar/envoy/internal/dispatch/api	server	eventLogUnbrokenThrough	private_method
@@ -8827,6 +8834,7 @@ github.com/sjawhar/envoy/internal/dispatch/api	id_prefix.go	prefixNotFound.code	
 github.com/sjawhar/envoy/internal/dispatch/api	id_prefix.go	prefixNotFound.message	github.com/sjawhar/envoy/internal/dispatch/api	prefixNotFound	message	private_field
 github.com/sjawhar/envoy/internal/dispatch/api	id_prefix.go	prefixNotFound.none	github.com/sjawhar/envoy/internal/dispatch/api	prefixNotFound	none	private_field
 github.com/sjawhar/envoy/internal/dispatch/api	id_prefix.go	server.resolvePathValue	github.com/sjawhar/envoy/internal/dispatch/api	server	resolvePathValue	private_method
+github.com/sjawhar/envoy/internal/dispatch/api	id_prefix.go	namesDirectMessage	github.com/sjawhar/envoy/internal/dispatch/api		namesDirectMessage	private_func
 github.com/sjawhar/envoy/internal/dispatch/api	id_prefix.go	server.wholeID	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	WholeID	method
 github.com/sjawhar/envoy/internal/dispatch/api	id_prefix.go	server.writeIDPrefixError	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	WriteIDPrefixError	method
 github.com/sjawhar/envoy/internal/dispatch/api	id_prefix.go	itemNotFound	github.com/sjawhar/envoy/internal/dispatch/api		itemNotFound	private_func
@@ -11376,7 +11384,10 @@ github.com/sjawhar/envoy/internal/dispatch/api	live_events.go	socketEventDeliver
 github.com/sjawhar/envoy/internal/dispatch/api	live_events.go	socketEventDelivery.ended	github.com/sjawhar/envoy/internal/dispatch/api	socketEventDelivery	ended	private_field
 github.com/sjawhar/envoy/internal/dispatch/api	live_events.go	socketEventDelivery.sendPage	github.com/sjawhar/envoy/internal/dispatch/api	socketEventDelivery	sendPage	private_method
 github.com/sjawhar/envoy/internal/dispatch/api	live_events.go	liveEventNeedsProjection	github.com/sjawhar/envoy/internal/dispatch/api		liveEventNeedsProjection	private_func
+github.com/sjawhar/envoy/internal/dispatch/api	live_events.go	socketEventDelivery.eventVisible	github.com/sjawhar/envoy/internal/dispatch/api	socketEventDelivery	eventVisible	private_method
+github.com/sjawhar/envoy/internal/dispatch/api	live_events.go	socketEventDelivery.eventReader	github.com/sjawhar/envoy/internal/dispatch/api	socketEventDelivery	eventReader	private_method
 github.com/sjawhar/envoy/internal/dispatch/api	live_events.go	socketEventDelivery.workflowRecordVisible	github.com/sjawhar/envoy/internal/dispatch/api	socketEventDelivery	workflowRecordVisible	private_method
+github.com/sjawhar/envoy/internal/dispatch/api	live_events.go	socketEventDelivery.directConversationEventVisible	github.com/sjawhar/envoy/internal/dispatch/api	socketEventDelivery	directConversationEventVisible	private_method
 github.com/sjawhar/envoy/internal/dispatch/api	live_events.go	socketEventDelivery.eventProjection	github.com/sjawhar/envoy/internal/dispatch/api	socketEventDelivery	eventProjection	private_method
 github.com/sjawhar/envoy/internal/dispatch/api	live_events.go	socketEventDelivery.refresh	github.com/sjawhar/envoy/internal/dispatch/api	socketEventDelivery	refresh	private_method
 github.com/sjawhar/envoy/internal/dispatch/api	live_events.go	socketEventDelivery.rereadDiscarded	github.com/sjawhar/envoy/internal/dispatch/api	socketEventDelivery	rereadDiscarded	private_method
@@ -12239,6 +12250,7 @@ github.com/sjawhar/envoy/internal/dispatch/api	messages.go	messageTarget	github.
 github.com/sjawhar/envoy/internal/dispatch/api	messages.go	server.getMessage	github.com/sjawhar/envoy/internal/dispatch/api	server	getMessage	private_method
 github.com/sjawhar/envoy/internal/dispatch/api	messages.go	server.getMessageThread	github.com/sjawhar/envoy/internal/dispatch/api	server	getMessageThread	private_method
 github.com/sjawhar/envoy/internal/dispatch/api	messages.go	server.readableMessageThread	github.com/sjawhar/envoy/internal/dispatch/api	server	readableMessageThread	private_method
+github.com/sjawhar/envoy/internal/dispatch/api	messages.go	server.refuseNamedConversationSession	github.com/sjawhar/envoy/internal/dispatch/api	server	refuseNamedConversationSession	private_method
 github.com/sjawhar/envoy/internal/dispatch/api	messages.go	server.readableThreadAs	github.com/sjawhar/envoy/internal/dispatch/api	server	readableThreadAs	private_method
 github.com/sjawhar/envoy/internal/dispatch/api	messages.go	server.threadReplacedSession	github.com/sjawhar/envoy/internal/dispatch/api	server	threadReplacedSession	private_method
 github.com/sjawhar/envoy/internal/dispatch/api	messages.go	messageRead.hasSession	github.com/sjawhar/envoy/internal/dispatch/api	messageRead	hasSession	private_method
@@ -12721,7 +12733,7 @@ github.com/sjawhar/envoy/internal/dispatch/api	ownerless_comment_guard.go	laterP
 github.com/sjawhar/envoy/internal/dispatch/api	ownerless_comment_guard.go	server.refuseMissingMessage	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	RefuseMissingMessage	method
 github.com/sjawhar/envoy/internal/dispatch/api	ownerless_comment_guard.go	server.sendOnToTheLaterBuild	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	SendOnToTheLaterBuild	method
 github.com/sjawhar/envoy/internal/dispatch/api	ownerless_comment_guard.go	namesLaterPost	github.com/sjawhar/envoy/internal/dispatch/api/core		namesLaterPost	private_func
-github.com/sjawhar/envoy/internal/dispatch/api	ownerless_comment_guard.go	actsAsSession	github.com/sjawhar/envoy/internal/dispatch/api		actsAsSession	private_func
+github.com/sjawhar/envoy/internal/dispatch/api	ownerless_comment_guard.go	server.actsAsSession	github.com/sjawhar/envoy/internal/dispatch/api	server	actsAsSession	private_method
 github.com/sjawhar/envoy/internal/dispatch/api	ownerless_comment_guard.go	server.ownerlessRefusalAfterBody	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	OwnerlessRefusalAfterBody	method
 github.com/sjawhar/envoy/internal/dispatch/api	ownerless_comment_guard.go	commentBodyCheckKey	github.com/sjawhar/envoy/internal/dispatch/api/core		CommentBodyCheckKey	type
 github.com/sjawhar/envoy/internal/dispatch/api	ownerless_comment_guard.go	commentBodyCheck	github.com/sjawhar/envoy/internal/dispatch/api/core		CommentBodyCheck	type
@@ -13009,12 +13021,13 @@ github.com/sjawhar/envoy/internal/dispatch/api	person_nodes.go	personNodes.Limit
 github.com/sjawhar/envoy/internal/dispatch/api	person_nodes.go	personNodes.Offset	github.com/sjawhar/envoy/internal/dispatch/api/core	PersonNodes	Offset	field
 github.com/sjawhar/envoy/internal/dispatch/api	person_nodes.go	personNodeTies	github.com/sjawhar/envoy/internal/dispatch/api/core		personNodeTies	private_var
 github.com/sjawhar/envoy/internal/dispatch/api	person_nodes.go	personNodeNotGone	github.com/sjawhar/envoy/internal/dispatch/api/core		personNodeNotGone	private_const
-github.com/sjawhar/envoy/internal/dispatch/api	person_nodes.go	personNodesHeld	github.com/sjawhar/envoy/internal/dispatch/api/core		personNodesHeld	private_var
-github.com/sjawhar/envoy/internal/dispatch/api	person_nodes.go	relatedStoredJoin	github.com/sjawhar/envoy/internal/dispatch/api/core		relatedStoredJoin	private_var
-github.com/sjawhar/envoy/internal/dispatch/api	person_nodes.go	relatedStoredColumns	github.com/sjawhar/envoy/internal/dispatch/api/core		relatedStoredColumns	private_var
 github.com/sjawhar/envoy/internal/dispatch/api	person_nodes.go	tieStoredJoin	github.com/sjawhar/envoy/internal/dispatch/api/core		tieStoredJoin	private_var
 github.com/sjawhar/envoy/internal/dispatch/api	person_nodes.go	_#1	github.com/sjawhar/envoy/internal/dispatch/api/core		_	private_var
 github.com/sjawhar/envoy/internal/dispatch/api	person_nodes.go	personPageShownQuery	github.com/sjawhar/envoy/internal/dispatch/api/core		personPageShownQuery	private_var
+github.com/sjawhar/envoy/internal/dispatch/api	person_nodes.go	personNodeKinds	github.com/sjawhar/envoy/internal/dispatch/api/core		personNodeKinds	private_var
+github.com/sjawhar/envoy/internal/dispatch/api	person_nodes.go	commentsStored	github.com/sjawhar/envoy/internal/dispatch/api/core		commentsStored	private_var
+github.com/sjawhar/envoy/internal/dispatch/api	person_nodes.go	commentStoredColumns	github.com/sjawhar/envoy/internal/dispatch/api/core		commentStoredColumns	private_var
+github.com/sjawhar/envoy/internal/dispatch/api	person_nodes.go	commentSeen	github.com/sjawhar/envoy/internal/dispatch/api/core		commentSeen	private_var
 github.com/sjawhar/envoy/internal/dispatch/api	person_nodes.go	personNodesQuery	github.com/sjawhar/envoy/internal/dispatch/api/core		personNodesQuery	private_var
 github.com/sjawhar/envoy/internal/dispatch/api	person_nodes.go	server.listPersonNodes	github.com/sjawhar/envoy/internal/dispatch/api	server	listPersonNodes	private_method
 github.com/sjawhar/envoy/internal/dispatch/api	person_nodes.go	server.readPersonNodes	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	ReadPersonNodes	method
@@ -18326,6 +18339,7 @@ github.com/sjawhar/envoy/internal/dispatch/api	server.go	Deps.CredentialCheck	gi
 github.com/sjawhar/envoy/internal/dispatch/api	server.go	Deps.RouteRosterTTL	github.com/sjawhar/envoy/internal/dispatch/api/core	Deps	RouteRosterTTL	field
 github.com/sjawhar/envoy/internal/dispatch/api	server.go	Deps.ListenerTakeoverWindow	github.com/sjawhar/envoy/internal/dispatch/api/core	Deps	ListenerTakeoverWindow	field
 github.com/sjawhar/envoy/internal/dispatch/api	server.go	Deps.DefineBound	github.com/sjawhar/envoy/internal/dispatch/api/core	Deps	DefineBound	field
+github.com/sjawhar/envoy/internal/dispatch/api	server.go	Deps.AdviceBound	github.com/sjawhar/envoy/internal/dispatch/api/core	Deps	AdviceBound	field
 github.com/sjawhar/envoy/internal/dispatch/api	server.go	Deps.HorizonStallAfter	github.com/sjawhar/envoy/internal/dispatch/api/core	Deps	HorizonStallAfter	field
 github.com/sjawhar/envoy/internal/dispatch/api	server.go	Deps.HorizonWarnEvery	github.com/sjawhar/envoy/internal/dispatch/api/core	Deps	HorizonWarnEvery	field
 github.com/sjawhar/envoy/internal/dispatch/api	server.go	Deps.HorizonClock	github.com/sjawhar/envoy/internal/dispatch/api/core	Deps	HorizonClock	field
@@ -18565,11 +18579,13 @@ github.com/sjawhar/envoy/internal/dispatch/api	server.go	verifyServiceToken	gith
 github.com/sjawhar/envoy/internal/dispatch/api	server.go	server.serviceTokenActor	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	serviceTokenActor	private_method
 github.com/sjawhar/envoy/internal/dispatch/api	server.go	mountedServiceList	github.com/sjawhar/envoy/internal/dispatch/api/core		MountedServiceList	func
 github.com/sjawhar/envoy/internal/dispatch/api	server.go	serviceCaller	github.com/sjawhar/envoy/internal/dispatch/api/core		serviceCaller	private_func
-github.com/sjawhar/envoy/internal/dispatch/api	server.go	recordedActor	github.com/sjawhar/envoy/internal/dispatch/api/core		RecordedActor	func
+github.com/sjawhar/envoy/internal/dispatch/api	server.go	server.recordedActor	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	RecordedActor	method
 github.com/sjawhar/envoy/internal/dispatch/api	server.go	credentialProvesSession	github.com/sjawhar/envoy/internal/dispatch/api/core		CredentialProvesSession	func
 github.com/sjawhar/envoy/internal/dispatch/api	server.go	actorNamesWriter	github.com/sjawhar/envoy/internal/dispatch/api/core		ActorNamesWriter	func
 github.com/sjawhar/envoy/internal/dispatch/api	server.go	actScopes	github.com/sjawhar/envoy/internal/dispatch/api/core		actScopes	private_func
-github.com/sjawhar/envoy/internal/dispatch/api	server.go	bearerSessionActor	github.com/sjawhar/envoy/internal/dispatch/api/core		BearerSessionActor	func
+github.com/sjawhar/envoy/internal/dispatch/api	server.go	server.bearerSessionActor	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	BearerSessionActor	method
+github.com/sjawhar/envoy/internal/dispatch/api	server.go	server.refuseSessionOfAnotherPerson	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	RefuseSessionOfAnotherPerson	method
+github.com/sjawhar/envoy/internal/dispatch/api	server.go	server.pathSessionOfThePerson	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	pathSessionOfThePerson	private_method
 github.com/sjawhar/envoy/internal/dispatch/api	server.go	actorWithOriginLineFeeds	github.com/sjawhar/envoy/internal/dispatch/api/core		actorWithOriginLineFeeds	private_func
 github.com/sjawhar/envoy/internal/dispatch/api	server.go	server.writeAuthenticationError	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	WriteAuthenticationError	method
 github.com/sjawhar/envoy/internal/dispatch/api	server.go	server.requireActor	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	RequireActor	method
@@ -18600,11 +18616,11 @@ github.com/sjawhar/envoy/internal/dispatch/api	server.go	asOfParameter	github.co
 github.com/sjawhar/envoy/internal/dispatch/api	server.go	queryNames	github.com/sjawhar/envoy/internal/dispatch/api		queryNames	private_func
 github.com/sjawhar/envoy/internal/dispatch/api	server.go	server.actingPerson	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	ActingPerson	method
 github.com/sjawhar/envoy/internal/dispatch/api	server.go	server.actingPersonWithCredential	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	ActingPersonWithCredential	method
-github.com/sjawhar/envoy/internal/dispatch/api	server.go	actingPersonOf	github.com/sjawhar/envoy/internal/dispatch/api/core		actingPersonOf	private_func
+github.com/sjawhar/envoy/internal/dispatch/api	server.go	server.actingPersonOf	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	actingPersonOf	private_method
 github.com/sjawhar/envoy/internal/dispatch/api	server.go	personActor	github.com/sjawhar/envoy/internal/dispatch/api/core		personActor	private_func
-github.com/sjawhar/envoy/internal/dispatch/api	server.go	personLogin	github.com/sjawhar/envoy/internal/dispatch/api		personLogin	private_func
+github.com/sjawhar/envoy/internal/dispatch/api	server.go	personLogin	github.com/sjawhar/envoy/internal/dispatch/api/core		PersonLogin	func
 github.com/sjawhar/envoy/internal/dispatch/api	server.go	server.settingsWriter	github.com/sjawhar/envoy/internal/dispatch/api	server	settingsWriter	private_method
-github.com/sjawhar/envoy/internal/dispatch/api	server.go	actSessionFromBody	github.com/sjawhar/envoy/internal/dispatch/api/core		ActSessionFromBody	func
+github.com/sjawhar/envoy/internal/dispatch/api	server.go	server.actSessionFromBody	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	ActSessionFromBody	method
 github.com/sjawhar/envoy/internal/dispatch/api	server.go	warnLoneCRActSession	github.com/sjawhar/envoy/internal/dispatch/api/core		WarnLoneCRActSession	func
 github.com/sjawhar/envoy/internal/dispatch/api	server.go	server.callerHoldsScope	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	CallerHoldsScope	method
 github.com/sjawhar/envoy/internal/dispatch/api	server.go	server.requireCallerScope	github.com/sjawhar/envoy/internal/dispatch/api	server	requireCallerScope	private_method
@@ -18853,6 +18869,7 @@ github.com/sjawhar/envoy/internal/dispatch/api	session_answers.go	sessionAnswers
 github.com/sjawhar/envoy/internal/dispatch/api	session_answers.go	sessionAnswersMaxChars	github.com/sjawhar/envoy/internal/dispatch/api		sessionAnswersMaxChars	private_const
 github.com/sjawhar/envoy/internal/dispatch/api	session_answers.go	sessionAnswersReadAccess	github.com/sjawhar/envoy/internal/dispatch/api		sessionAnswersReadAccess	private_const
 github.com/sjawhar/envoy/internal/dispatch/api	session_answers.go	timedAnswersReads	github.com/sjawhar/envoy/internal/dispatch/api		timedAnswersReads	private_func
+github.com/sjawhar/envoy/internal/dispatch/api	session_answers.go	server.refuseAnswersOfAnotherPerson	github.com/sjawhar/envoy/internal/dispatch/api	server	refuseAnswersOfAnotherPerson	private_method
 github.com/sjawhar/envoy/internal/dispatch/api	session_answers.go	server.listSessionAnswers	github.com/sjawhar/envoy/internal/dispatch/api	server	listSessionAnswers	private_method
 github.com/sjawhar/envoy/internal/dispatch/api	session_answers.go	shapeSessionAnswers	github.com/sjawhar/envoy/internal/dispatch/api		shapeSessionAnswers	private_func
 github.com/sjawhar/envoy/internal/dispatch/api	session_answers.go	server.listSessionAnswerChanges	github.com/sjawhar/envoy/internal/dispatch/api	server	listSessionAnswerChanges	private_method
@@ -21813,7 +21830,8 @@ github.com/sjawhar/envoy/internal/dispatch/api	write_advice.go	adviceIssueRow.la
 github.com/sjawhar/envoy/internal/dispatch/api	write_advice.go	server.writeAdviceBefore	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	writeAdviceBefore	private_method
 github.com/sjawhar/envoy/internal/dispatch/api	write_advice.go	server.adviseWrite	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	adviseWrite	private_method
 github.com/sjawhar/envoy/internal/dispatch/api	write_advice.go	server.logAdviceError	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	logAdviceError	private_method
-github.com/sjawhar/envoy/internal/dispatch/api	write_advice.go	adviceTimeoutSetting	github.com/sjawhar/envoy/internal/dispatch/api/core		adviceTimeoutSetting	private_const
+github.com/sjawhar/envoy/internal/dispatch/api	write_advice.go	adviceBound	github.com/sjawhar/envoy/internal/dispatch/api/core		adviceBound	private_const
+github.com/sjawhar/envoy/internal/dispatch/api	write_advice.go	server.boundAdvice	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	boundAdvice	private_method
 github.com/sjawhar/envoy/internal/dispatch/api	write_advice.go	readSavepoints	github.com/sjawhar/envoy/internal/dispatch/api/core		readSavepoints	private_var
 github.com/sjawhar/envoy/internal/dispatch/api	write_advice.go	readOnSavepoint	github.com/sjawhar/envoy/internal/dispatch/api/core		ReadOnSavepoint	func
 github.com/sjawhar/envoy/internal/dispatch/api	write_advice.go	readUnderBound	github.com/sjawhar/envoy/internal/dispatch/api/core		ReadUnderBound	func

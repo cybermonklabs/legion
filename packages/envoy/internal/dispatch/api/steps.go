@@ -314,7 +314,7 @@ func (s *server) stepWriter(w http.ResponseWriter, r *http.Request, supplied *mo
 	if s.CallerHoldsScope(r, model.ScopePerson) {
 		person, ok := s.ActingPerson(w, r)
 		if ok {
-			person, ok = core.ActSessionFromBody(w, r, person, supplied)
+			person, ok = s.ActSessionFromBody(w, r, person, supplied)
 		}
 		return person, true, ok
 	}

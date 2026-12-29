@@ -90,6 +90,14 @@ func (r *ListenerCIRig) Open(conn *natsgo.Conn) *cistore.Reader {
 
 func (r *ListenerCIRig) Webhook(owner, repo string, number int, sha, name string, id uint64, status, conclusion, observedAt string) {
 	r.T.Helper()
+	r.RunWebhook(owner, repo, number, sha, name, id, status, conclusion, observedAt)
+	if status == "completed" {
+		r.SuiteEnds(owner, repo, number, sha, id, conclusion, observedAt)
+	}
+}
+
+func (r *ListenerCIRig) RunWebhook(owner, repo string, number int, sha, name string, id uint64, status, conclusion, observedAt string) {
+	r.T.Helper()
 	completedAt := ""
 	if status == "completed" {
 		completedAt = observedAt
@@ -99,10 +107,12 @@ func (r *ListenerCIRig) Webhook(owner, repo string, number int, sha, name string
 		Status: status, Conclusion: conclusion, ObservedAt: observedAt, CompletedAt: completedAt,
 		AppID: contracts.GithubActionsAppID, SuiteID: strconv.FormatUint(id, 10)})
 	r.WorkflowRun(owner, repo, number, sha, id, CiWorkflowPath, "pull_request", id, 1, CiAttemptStartedAt)
-	if status == "completed" {
-		if _, err := r.Store.RecordSuite(testnats.Context(r.T), CiSuiteCompleted(owner, repo, number, sha, id, conclusion, observedAt)); err != nil {
-			r.T.Fatalf("fold %s/%s#%d's check suite %d: %v", owner, repo, number, id, err)
-		}
+}
+
+func (r *ListenerCIRig) SuiteEnds(owner, repo string, number int, sha string, suite uint64, conclusion, observedAt string) {
+	r.T.Helper()
+	if _, err := r.Store.RecordSuite(testnats.Context(r.T), CiSuiteCompleted(owner, repo, number, sha, suite, conclusion, observedAt)); err != nil {
+		r.T.Fatalf("fold %s/%s#%d's check suite %d: %v", owner, repo, number, suite, err)
 	}
 }
 

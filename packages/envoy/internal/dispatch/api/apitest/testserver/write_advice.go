@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -128,4 +129,27 @@ func newFailingAdviceHandlerLoggingTo(t *testing.T, query string, suggestionTime
 		return err
 	}
 	return handler, database
+}
+
+type AdviceLimitProbe struct {
+	Read    string
+	last    sync.Map
+	started atomic.Int64
+}
+
+func (p *AdviceLimitProbe) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	last, _ := p.last.Swap(conn, data.SQL)
+	if last == store.StatementTimeoutSetting(core.AdviceBoundForTest) && strings.Contains(data.SQL, p.Read) {
+		p.started.Add(1)
+	}
+	return ctx
+}
+
+func (*AdviceLimitProbe) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (p *AdviceLimitProbe) RequireLimitedRead(t *testing.T) {
+	t.Helper()
+	if started := p.started.Load(); started != 1 {
+		t.Fatalf("%d reads with %q started under the server's limit of %s, want 1", started, p.Read, core.AdviceBoundForTest)
+	}
 }

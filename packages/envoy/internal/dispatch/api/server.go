@@ -600,8 +600,14 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 		deps.Notices.OnConnected(s.SettleNotices.Connected)
 		invalidate := func(string) { s.SocketAccess.Invalidate() }
 		deps.Notices.Handle(store.AccessChangedChannel, invalidate)
-		deps.Notices.Handle(events.SessionAccessChannel, invalidate)
+		// A tie any process writes may make a session another person's, so the sessions this
+		// process remembers tying are tied again on their next proof (sessionRecords).
+		deps.Notices.Handle(events.SessionAccessChannel, func(string) {
+			s.SocketAccess.Invalidate()
+			s.SessionRecords.Forget()
+		})
 		deps.Notices.OnConnected(s.SocketAccess.Invalidate)
+		deps.Notices.OnConnected(s.SessionRecords.Forget)
 	}
 	// A test process's hold or rollback of every delivery write (Deps.BeforeDeliveryCommit) is
 	// the server's own seam, with the write's transaction dropped: the setting that sets it names
@@ -1492,20 +1498,6 @@ func queryNames(raw, key string) bool {
 		}
 	}
 	return false
-}
-
-// personLogin is the person a credential acts for, as actingPerson records them: the cookie
-// caller's own login, else the owner the credential names, in canonical form
-// (model.CanonicalLogin); false for a credential that does not hold the person scope.
-func personLogin(actor model.Actor) (string, bool) {
-	if !actor.Credential.Holds(model.ScopePerson) {
-		return "", false
-	}
-	person := actor.ID
-	if actor.Owner != nil {
-		person = *actor.Owner
-	}
-	return model.CanonicalLogin(person), true
 }
 
 func (s *server) settingsWriter(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {

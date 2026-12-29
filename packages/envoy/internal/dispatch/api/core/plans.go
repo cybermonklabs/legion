@@ -111,7 +111,7 @@ func (s *Server) gateIssuePlan(route ApiRoute, next http.HandlerFunc) http.Handl
 				return
 			}
 		} else {
-			actor, err := RecordedActor(r, caller, human, input.Actor)
+			actor, err := s.RecordedActor(r, caller, human, input.Actor)
 			if err != nil {
 				s.WriteHandlerError(w, r, err)
 				return

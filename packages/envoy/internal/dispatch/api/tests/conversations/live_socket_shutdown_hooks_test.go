@@ -108,7 +108,7 @@ func TestDispatchHealthyAgentSubscriptionsFinishBeforeShutdownContinues(t *testi
 	}
 	testwait.Receive(t, "the real NATS unsubscribe to reach its completion gate", source.entered)
 	id := testwait.Receive(t, "the shutdown wait's goroutine to start", ids)
-	apitest.AwaitParked(t, "shutdown", id, apitest.WorkWaitState, "(*liveSocketSet).wait", func() string {
+	apitest.AwaitParked(t, "shutdown", id, apitest.WorkWaitState, "(*LiveSocketSet).Wait", func() string {
 		select {
 		case <-continued:
 			return "shutdown continued without joining the live socket while its agent subscription was ending"

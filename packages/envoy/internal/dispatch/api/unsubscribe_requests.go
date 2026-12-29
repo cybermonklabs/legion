@@ -45,7 +45,7 @@ func (s *server) unsubscribeRequestsSession(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return model.Actor{}, false
 	}
-	session, err := core.BearerSessionActor(r, caller, named)
+	session, err := s.BearerSessionActor(r, caller, named)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.Actor{}, false

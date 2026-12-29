@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -308,7 +310,7 @@ func (s *Server) adviseWrite(
 		return &WriteAdvice{YourOpenAsks: []adviceAsk{}, IssueStatus: status, SessionWritesSinceHuman: new(int)}
 	}
 	var advice *WriteAdvice
-	readErr, lostErr := ReadOnSavepoint(ctx, tx, ReadUnderBound(ctx, adviceTimeoutSetting, func(adviceTx pgx.Tx) error {
+	readErr, lostErr := ReadOnSavepoint(ctx, tx, ReadUnderBound(ctx, s.boundAdvice(), func(adviceTx pgx.Tx) error {
 		var err error
 		advice, err = s.computeWriteAdvice(ctx, adviceTx, route, issueKey, actor, asks, status, appending, opensAQuestion, row)
 		return err
@@ -328,7 +330,11 @@ func (s *Server) logAdviceError(route, issueKey, query string, err error) {
 	s.Log().Warn("dispatch: write advice omitted", "route", route, "issue", issueKey, "query", query, "error", docs.LoggedError(err))
 }
 
-const adviceTimeoutSetting = "set local statement_timeout = '500ms'"
+const adviceBound = 500 * time.Millisecond
+
+func (s *Server) boundAdvice() string {
+	return store.StatementTimeoutSetting(cmp.Or(s.Deps.AdviceBound, adviceBound))
+}
 
 var readSavepoints atomic.Uint64
 
@@ -414,7 +420,7 @@ func (s *Server) supersededApprovalAdvice(
 	}
 	var approval *supersededApproval
 	var gates []supersededApprovalGate
-	readErr, lostErr := ReadOnSavepoint(ctx, tx, ReadUnderBound(ctx, adviceTimeoutSetting, func(adviceTx pgx.Tx) error {
+	readErr, lostErr := ReadOnSavepoint(ctx, tx, ReadUnderBound(ctx, s.boundAdvice(), func(adviceTx pgx.Tx) error {
 		var err error
 		if approval, err = newestReviewAsApproval(ctx, adviceTx, artifactID, version); err != nil || approval == nil {
 			return err
@@ -507,7 +513,7 @@ func (s *Server) movedApprovalRequestAdvice(
 	artifactID string,
 ) *movedApprovalRequest {
 	var moved *movedApprovalRequest
-	readErr, lostErr := ReadOnSavepoint(ctx, tx, ReadUnderBound(ctx, adviceTimeoutSetting, func(adviceTx pgx.Tx) error {
+	readErr, lostErr := ReadOnSavepoint(ctx, tx, ReadUnderBound(ctx, s.boundAdvice(), func(adviceTx pgx.Tx) error {
 		var err error
 		moved, err = readMovedApprovalRequest(ctx, adviceTx, ledger, artifactID)
 		return err

@@ -29,7 +29,7 @@ func (s *server) streamAskRewrite(w http.ResponseWriter, r *http.Request) {
 	if !s.ReadsProjectOf(w, r, s.projectOfAsk, core.Errorf(apicode.NotFound, "no ask has the id %s", id)) {
 		return
 	}
-	person, _ := personLogin(actor)
+	person, _ := core.PersonLogin(actor)
 	options := draftstream.Options{Poll: core.DraftStreamPoll, Bound: core.AskRewriteBound(), Clock: s.Clock()}
 	draftstream.Serve(w, r, options, func(ctx context.Context) (json.RawMessage, bool, error) {
 		return s.askRewriteDraft(ctx, id, person)

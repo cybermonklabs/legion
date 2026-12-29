@@ -15,7 +15,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Sight:   core.SightUntilPrivateForAPI,
 	Description: "Page the whole event log by id, whatever owns each event (an issue, a document, a project or none): the events with id > after (default 0), oldest first, at most limit (1 to 1000, default 1000). An event's actor carries proven: true when the write's credential proved it (a browser's person, a broker-issued token's session), and no proven when the request only named it." +
 		" Each event has the same shape as in the issue and document event lists. An invalid after or limit " +
-		"returns 400 INVALID_QUERY.",
+		"returns 400 INVALID_QUERY. " + directConversationEventsText,
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).listEventLog(arg0, arg1)
 	},

@@ -145,7 +145,7 @@ func (s *server) decideDocumentSocketCaller(next http.HandlerFunc) http.HandlerF
 			page := core.PageCaller{Caller: caller, Human: human}
 			socket = docs.SocketCaller{Actor: page.Person(), ReadOnly: caller.Credential.ReadOnly}
 		} else {
-			recorded, err := core.BearerSessionActor(r, caller, nil)
+			recorded, err := s.BearerSessionActor(r, caller, nil)
 			if err != nil {
 				s.WriteHandlerError(w, r, err)
 				return

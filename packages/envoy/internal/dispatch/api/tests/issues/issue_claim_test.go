@@ -29,21 +29,6 @@ func awaitLookup(t *testing.T, lookups <-chan int, want int) {
 	}
 }
 
-type claimedIssue struct {
-	Status string `json:"status"`
-	Claim  *struct {
-		Actor struct {
-			Kind   string `json:"kind"`
-			ID     string `json:"id"`
-			Origin *struct {
-				SessionTitle string `json:"session_title"`
-			} `json:"origin"`
-		} `json:"actor"`
-		At string `json:"at"`
-	} `json:"claim"`
-	LegionManagedStatus *bool `json:"legion_managed_status,omitempty"`
-}
-
 type claimEventRow struct {
 	Type    string         `json:"type"`
 	Payload map[string]any `json:"payload"`
@@ -78,7 +63,7 @@ func TestClaimRefusesALiveHolderAndPassesOnWhenThatSessionEnds(t *testing.T) {
 	if first.Code != http.StatusOK {
 		t.Fatalf("first claim: status=%d body=%s", first.Code, first.Body.String())
 	}
-	claimed := apitest.DecodeBody[claimedIssue](t, first)
+	claimed := apitest.DecodeBody[apitest.ClaimedIssue](t, first)
 	if claimed.Claim == nil || claimed.Claim.Actor.ID != "session-one" {
 		t.Fatalf("first claim holder: %+v", claimed)
 	}
@@ -114,7 +99,7 @@ func TestClaimRefusesALiveHolderAndPassesOnWhenThatSessionEnds(t *testing.T) {
 	if takeover.Code != http.StatusOK {
 		t.Fatalf("takeover: status=%d body=%s", takeover.Code, takeover.Body.String())
 	}
-	took := apitest.DecodeBody[claimedIssue](t, takeover)
+	took := apitest.DecodeBody[apitest.ClaimedIssue](t, takeover)
 	if took.Claim == nil || took.Claim.Actor.ID != "session-two" {
 		t.Fatalf("takeover holder: %+v", took)
 	}
@@ -206,7 +191,7 @@ func TestClaimRecordsTheRequestsOwnActor(t *testing.T) {
 	if human.Code != http.StatusOK {
 		t.Fatalf("human claim: status=%d body=%s", human.Code, human.Body.String())
 	}
-	held := apitest.DecodeBody[claimedIssue](t, human)
+	held := apitest.DecodeBody[apitest.ClaimedIssue](t, human)
 	if held.Claim == nil || held.Claim.Actor.Kind != "user" || held.Claim.Actor.ID != "alice" {
 		t.Fatalf("a human claim must record the human: %+v", held.Claim)
 	}
@@ -223,7 +208,7 @@ func TestClaimRecordsTheRequestsOwnActor(t *testing.T) {
 	if session.Code != http.StatusOK {
 		t.Fatalf("session claim: status=%d body=%s", session.Code, session.Body.String())
 	}
-	took := apitest.DecodeBody[claimedIssue](t, session)
+	took := apitest.DecodeBody[apitest.ClaimedIssue](t, session)
 	if took.Claim == nil || took.Claim.Actor.Kind != "session" || took.Claim.Actor.ID != "session-one" {
 		t.Fatalf("a bearer claim must record the requesting session: %+v", took.Claim)
 	}
@@ -245,7 +230,7 @@ func TestClaimAndStatusMoveIndependently(t *testing.T) {
 	if claimed.Code != http.StatusOK {
 		t.Fatalf("claim: status=%d body=%s", claimed.Code, claimed.Body.String())
 	}
-	if got := apitest.DecodeBody[claimedIssue](t, claimed); got.Status != "todo" {
+	if got := apitest.DecodeBody[apitest.ClaimedIssue](t, claimed); got.Status != "todo" {
 		t.Fatalf("claiming must not move the status: got %q, want todo", got.Status)
 	}
 
@@ -262,7 +247,7 @@ func TestClaimAndStatusMoveIndependently(t *testing.T) {
 	if moved.Code != http.StatusOK {
 		t.Fatalf("move to in_progress: status=%d body=%s", moved.Code, moved.Body.String())
 	}
-	after := apitest.DecodeBody[claimedIssue](t, moved)
+	after := apitest.DecodeBody[apitest.ClaimedIssue](t, moved)
 	if after.Status != "in_progress" {
 		t.Fatalf("status after the move: %q", after.Status)
 	}
@@ -305,7 +290,7 @@ func TestClaimAnswersWhoOwnsTheIssuesStatus(t *testing.T) {
 			if claimed.Code != http.StatusOK {
 				t.Fatalf("claim: status=%d body=%s", claimed.Code, claimed.Body.String())
 			}
-			answer := apitest.DecodeBody[claimedIssue](t, claimed)
+			answer := apitest.DecodeBody[apitest.ClaimedIssue](t, claimed)
 			if answer.LegionManagedStatus == nil || *answer.LegionManagedStatus != want.managed {
 				t.Fatalf("claim legion_managed_status=%v, want %v", answer.LegionManagedStatus, want.managed)
 			}
@@ -319,7 +304,7 @@ func TestClaimAnswersWhoOwnsTheIssuesStatus(t *testing.T) {
 			if released.Code != http.StatusOK {
 				t.Fatalf("release: status=%d body=%s", released.Code, released.Body.String())
 			}
-			if got := apitest.DecodeBody[claimedIssue](t, released).LegionManagedStatus; got == nil || *got != want.managed {
+			if got := apitest.DecodeBody[apitest.ClaimedIssue](t, released).LegionManagedStatus; got == nil || *got != want.managed {
 				t.Fatalf("release legion_managed_status=%v, want %v", got, want.managed)
 			}
 			again := apitest.BearerRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+want.key+"/claim", map[string]any{
@@ -328,7 +313,7 @@ func TestClaimAnswersWhoOwnsTheIssuesStatus(t *testing.T) {
 			if again.Code != http.StatusOK {
 				t.Fatalf("release an unclaimed issue: status=%d body=%s", again.Code, again.Body.String())
 			}
-			if got := apitest.DecodeBody[claimedIssue](t, again).LegionManagedStatus; got == nil || *got != want.managed {
+			if got := apitest.DecodeBody[apitest.ClaimedIssue](t, again).LegionManagedStatus; got == nil || *got != want.managed {
 				t.Fatalf("second release legion_managed_status=%v, want %v", got, want.managed)
 			}
 		})
@@ -351,7 +336,7 @@ func TestClaimSurvivesAFailingLegionLabelWalk(t *testing.T) {
 	if claimed.Code != http.StatusOK {
 		t.Fatalf("claim with a failing label walk: status=%d body=%s", claimed.Code, claimed.Body.String())
 	}
-	if answer := apitest.DecodeBody[claimedIssue](t, claimed); answer.Claim == nil || answer.Claim.Actor.ID != "session-one" {
+	if answer := apitest.DecodeBody[apitest.ClaimedIssue](t, claimed); answer.Claim == nil || answer.Claim.Actor.ID != "session-one" {
 		t.Fatalf("the claim was discarded by the failed walk: %s", claimed.Body.String())
 	}
 	if _, answered := rawClaimFields(t, claimed)["legion_managed_status"]; answered {
@@ -361,7 +346,7 @@ func TestClaimSurvivesAFailingLegionLabelWalk(t *testing.T) {
 	if read.Code != http.StatusOK {
 		t.Fatalf("read the issue back: status=%d body=%s", read.Code, read.Body.String())
 	}
-	if issue := apitest.DecodeBody[claimedIssue](t, read); issue.Claim == nil || issue.Claim.Actor.ID != "session-one" {
+	if issue := apitest.DecodeBody[apitest.ClaimedIssue](t, read); issue.Claim == nil || issue.Claim.Actor.ID != "session-one" {
 		t.Fatalf("the issue holds no claim after a failed walk: %s", read.Body.String())
 	}
 }
@@ -382,7 +367,7 @@ func TestClaimSurvivesAHangingLegionLabelWalk(t *testing.T) {
 	if claimed.Code != http.StatusOK {
 		t.Fatalf("claim under a hanging walk: status=%d body=%s", claimed.Code, claimed.Body.String())
 	}
-	if answer := apitest.DecodeBody[claimedIssue](t, claimed); answer.Claim == nil || answer.Claim.Actor.ID != "session-one" {
+	if answer := apitest.DecodeBody[apitest.ClaimedIssue](t, claimed); answer.Claim == nil || answer.Claim.Actor.ID != "session-one" {
 		t.Fatalf("the hanging walk cost the claim: %s", claimed.Body.String())
 	}
 	if _, answered := rawClaimFields(t, claimed)["legion_managed_status"]; answered {
@@ -392,7 +377,7 @@ func TestClaimSurvivesAHangingLegionLabelWalk(t *testing.T) {
 	if read.Code != http.StatusOK {
 		t.Fatalf("read the issue back: status=%d body=%s", read.Code, read.Body.String())
 	}
-	if issue := apitest.DecodeBody[claimedIssue](t, read); issue.Claim == nil || issue.Claim.Actor.ID != "session-one" {
+	if issue := apitest.DecodeBody[apitest.ClaimedIssue](t, read); issue.Claim == nil || issue.Claim.Actor.ID != "session-one" {
 		t.Fatalf("the issue holds no claim after a hanging walk: %s", read.Body.String())
 	}
 	released := apitest.BearerRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/claim", map[string]any{
@@ -471,7 +456,7 @@ func TestClaimReleaseBelongsToItsHolderAHumanOrAnEndedSession(t *testing.T) {
 	if humanRelease.Code != http.StatusOK {
 		t.Fatalf("a human releases any claim: status=%d body=%s", humanRelease.Code, humanRelease.Body.String())
 	}
-	if got := apitest.DecodeBody[claimedIssue](t, humanRelease); got.Claim != nil {
+	if got := apitest.DecodeBody[apitest.ClaimedIssue](t, humanRelease); got.Claim != nil {
 		t.Fatalf("claim after release: %+v", got.Claim)
 	}
 	if holder := releasedHolder(t, handler, key); holder != "session-one" {
@@ -508,7 +493,7 @@ func TestClosingAnIssueReleasesItsClaimAndAClosedIssueTakesNone(t *testing.T) {
 	if closed.Code != http.StatusOK {
 		t.Fatalf("close: status=%d body=%s", closed.Code, closed.Body.String())
 	}
-	if got := apitest.DecodeBody[claimedIssue](t, closed); got.Claim != nil {
+	if got := apitest.DecodeBody[apitest.ClaimedIssue](t, closed); got.Claim != nil {
 		t.Fatalf("closing an issue releases its claim: %+v", got.Claim)
 	}
 	events := claimEvents(t, handler, key)
@@ -527,7 +512,7 @@ func TestClosingAnIssueReleasesItsClaimAndAClosedIssueTakesNone(t *testing.T) {
 	if released.Code != http.StatusOK {
 		t.Fatalf("release on a closed issue: status=%d body=%s", released.Code, released.Body.String())
 	}
-	if got := apitest.DecodeBody[claimedIssue](t, released); got.Claim != nil {
+	if got := apitest.DecodeBody[apitest.ClaimedIssue](t, released); got.Claim != nil {
 		t.Fatalf("a closed issue has no claim to release: %+v", got.Claim)
 	}
 
@@ -647,7 +632,7 @@ func TestClaimIsOnEveryIssueRead(t *testing.T) {
 	if detail.Code != http.StatusOK {
 		t.Fatalf("read issue: status=%d body=%s", detail.Code, detail.Body.String())
 	}
-	if got := apitest.DecodeBody[claimedIssue](t, detail); got.Claim == nil || got.Claim.Actor.ID != "session-one" {
+	if got := apitest.DecodeBody[apitest.ClaimedIssue](t, detail); got.Claim == nil || got.Claim.Actor.ID != "session-one" {
 		t.Fatalf("the issue detail carries the claim: %+v", got.Claim)
 	}
 
@@ -655,7 +640,7 @@ func TestClaimIsOnEveryIssueRead(t *testing.T) {
 	if list.Code != http.StatusOK {
 		t.Fatalf("list issues: status=%d body=%s", list.Code, list.Body.String())
 	}
-	rows := apitest.DecodeBody[[]claimedIssue](t, list)
+	rows := apitest.DecodeBody[[]apitest.ClaimedIssue](t, list)
 	if len(rows) != 1 || rows[0].Claim == nil || rows[0].Claim.Actor.ID != "session-one" {
 		t.Fatalf("a list row carries the claim: %+v", rows)
 	}
@@ -708,7 +693,7 @@ func TestClaimRedoesTheCycleWhenTheHolderChangesBeforeTheLock(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("the redone claim must take the ended holder's claim: status=%d body=%s", response.Code, response.Body.String())
 	}
-	took := apitest.DecodeBody[claimedIssue](t, response)
+	took := apitest.DecodeBody[apitest.ClaimedIssue](t, response)
 	if took.Claim == nil || took.Claim.Actor.ID != "session-two" {
 		t.Fatalf("the redone claim's holder: %+v", took.Claim)
 	}
@@ -779,7 +764,7 @@ func currentHolder(t *testing.T, handler http.Handler, key string) string {
 	if response.Code != http.StatusOK {
 		t.Fatalf("read issue: status=%d body=%s", response.Code, response.Body.String())
 	}
-	issue := apitest.DecodeBody[claimedIssue](t, response)
+	issue := apitest.DecodeBody[apitest.ClaimedIssue](t, response)
 	if issue.Claim == nil {
 		return ""
 	}

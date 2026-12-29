@@ -189,6 +189,8 @@ const SearchFallbackKeywordForTest = searchFallbackKeyword
 
 var SeenDescendantsForTest = seenDescendants
 
+var ServerRecordSessionTokenForTest = (*Server).recordSessionToken
+
 var ServiceTokenClaimsTokenIDForTest = serviceTokenClaims.tokenID
 
 func SessionMoveCurrentSandboxForTest(v *sessionMoveCurrent) string { return v.Sandbox }
@@ -198,6 +200,8 @@ type SessionRecordsForTest = sessionRecords
 func SessionRecordsItemsForTest(v *sessionRecords) map[string]*list.Element { return v.items }
 
 const SessionRecordsLimitForTest = sessionRecordsLimit
+
+func SessionRecordsMuForTest(v *sessionRecords) *sync.Mutex { return &v.mu }
 
 func SessionRecordsOrderForTest(v *sessionRecords) *list.List { return &v.order }
 

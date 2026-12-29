@@ -60,7 +60,7 @@ func TestTheBackgroundWaitHoldsForAnOpenLiveSocket(t *testing.T) {
 	client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
 	rig.Sockets(t, 1)
 
-	waited := backgroundWaitBlockedIn(t, rig.Served, "api.(*liveSocketSet).wait", "a live socket's handler was still running")
+	waited := backgroundWaitBlockedIn(t, rig.Served, "core.(*LiveSocketSet).Wait", "a live socket's handler was still running")
 	_ = client.Conn.Close()
 	testwait.Receive(t, "the background wait's return once the live socket closed", waited)
 }
@@ -82,7 +82,7 @@ func TestTheBackgroundWaitHoldsForTheEventStreamRelay(t *testing.T) {
 	horizontest.PollInProcess(t, "the subscription subscribes to the relay", database, func() bool {
 		return testserver.RelaySubscribers((*api.ServerEventRelayForTest(served))) == 1
 	})
-	requireBackgroundWaitHoldsUntilTheSubscriberLeaves(t, served, "the event stream relay", "api.(*eventStreamRelay).wait", func() {
+	requireBackgroundWaitHoldsUntilTheSubscriberLeaves(t, served, "the event stream relay", "core.(*EventStreamRelay).Wait", func() {
 		testwait.Returns(t, "the events subscription's goroutine to return once stopped", running.Stop)
 		apitest.WaitUntil(t, "the stopped subscription leaves the relay", func() bool {
 			return testserver.RelaySubscribers((*api.ServerEventRelayForTest(served))) == 0
@@ -101,7 +101,7 @@ func TestTheBackgroundWaitHoldsForTheDeliveryHub(t *testing.T) {
 		t.Fatal("the hub refused the view")
 	}
 	testwait.Receive(t, "the hub's answer to the view", conn.Frames)
-	requireBackgroundWaitHoldsUntilTheSubscriberLeaves(t, served, "the delivery hub", "api.(*deliveryHub).wait", func() {
+	requireBackgroundWaitHoldsUntilTheSubscriberLeaves(t, served, "the delivery hub", "core.(*DeliveryHub).Wait", func() {
 		api.ServerDeliveryHubForTest(served).Close(conn)
 	})
 }

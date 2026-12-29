@@ -148,6 +148,8 @@ var ErrViewerCallerMismatchForTest = errViewerCallerMismatch
 
 var EventDisplayTextsForTest = eventDisplayTexts
 
+const EventFromForTest = eventFrom
+
 type EventListOptionsFieldsForTest struct {
 	Descending bool
 	Limit      int
@@ -214,6 +216,8 @@ var PastAnswerServeForTest = (*PastAnswer).Serve
 
 const PersonMarksLockNamespaceForTest = personMarksLockNamespace
 
+const PersonNodeTitleRunesForTest = personNodeTitleRunes
+
 var PreparedArtifactUploadForTest = preparedArtifactUpload
 
 const PriorityLevelsForTest = priorityLevels
@@ -259,6 +263,8 @@ type RunReportRecoveryForTest = RunReportRecovery
 type SeenDocumentKeyForTest = seenDocumentKey
 
 var ServerGateDaemonWriterForTest = (*Server).gateDaemonWriter
+
+var ServerReadEventsAfterIDOnLogForTest = (*Server).readEventsAfterIDOnLog
 
 const ServiceListPrivacyStoresForTest = serviceListPrivacyStores
 

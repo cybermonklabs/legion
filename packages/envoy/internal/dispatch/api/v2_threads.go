@@ -198,7 +198,7 @@ func (s *server) requireAnsweredMessageV2(w http.ResponseWriter, r *http.Request
 	switch {
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
-	case !held && actsAsSession(r, supplied):
+	case !held && s.actsAsSession(r, supplied):
 		s.RefuseMissingMessage(w, r, s.Deps.Store.Pool, core.MissingMessageV2(id))
 	case !held:
 		s.WriteHandlerError(w, r, core.MissingMessageV2(id))
@@ -328,7 +328,7 @@ func (s *server) createCommentDeliveryV2(w http.ResponseWriter, r *http.Request)
 	input := core.V2Body[createCommentDeliveryInput](r)
 	if !human {
 		var err error
-		if actor, err = core.BearerSessionActor(r, actor, input.Actor); err != nil {
+		if actor, err = s.BearerSessionActor(r, actor, input.Actor); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -564,7 +564,7 @@ func (s *server) createMessageDeliveryV2(w http.ResponseWriter, r *http.Request)
 	input := core.V2Body[createDeliveryInput](r)
 	if !human {
 		var err error
-		if actor, err = core.BearerSessionActor(r, actor, input.Actor); err != nil {
+		if actor, err = s.BearerSessionActor(r, actor, input.Actor); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}

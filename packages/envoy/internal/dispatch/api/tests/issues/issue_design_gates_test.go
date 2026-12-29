@@ -10,10 +10,12 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func createDesignGateChild(t *testing.T, handler http.Handler, project, parent, title string) struct {
@@ -43,7 +45,8 @@ func requireNoDesignGates(t *testing.T, superseded *core.SupersededApprovalForTe
 
 func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	limit := &testserver.AdviceLimitProbe{Read: "from artifact_reviews"}
+	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{IssuesTestOptions: apitest.IssuesTestOptions{AdviceBound: testwait.UntilGiveUp(t)}, Tracer: limit})
 	apitest.CreateAdviceProject(t, handler, "DGATE")
 	apitest.PublishGatedSteps(t, handler, "DGATE", []string{model.GatedStepCriteria, model.GatedStepSpec})
 	spec := "# Design\n\nThe design, as approved.\n"
@@ -465,7 +468,13 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 			answered <- response
 		}()
 		apitest.WaitForDatabaseLocks(t, lockTx, 1)
-		response := <-answered
+		var cancelled bool
+		if err := lockTx.QueryRow(context.Background(), `select pg_cancel_backend(pid) from pg_locks
+			where relation = 'design_gates'::regclass and not granted
+			and database = (select oid from pg_database where datname = current_database())`).Scan(&cancelled); err != nil || !cancelled {
+			t.Fatalf("cancel the gate read: cancelled %t, %v", cancelled, err)
+		}
+		response := apitest.AwaitResponse(t, answered)
 
 		superseded := testserver.AdviceFromResponse(t, response.Code, response.Body.String()).SupersededApproval
 		if superseded == nil || superseded.ApprovedVersion != approved || superseded.Version != approved+1 {
@@ -478,5 +487,13 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 			t.Fatalf("the document's approval = %#v, want version %d stored and that approval stale",
 				read.Approval, approved+1)
 		}
+
+		api.ServerDepsForTest(served).AdviceBound = 0
+		limited := httptest.NewRecorder()
+		handler.ServeHTTP(limited, apitest.DesignGateEditRequest(t, issue.PrimaryArtifactID, "A sentence the limit let through."))
+		if superseded := testserver.AdviceFromResponse(t, limited.Code, limited.Body.String()).SupersededApproval; superseded != nil {
+			requireNoDesignGates(t, superseded, "a write whose gate read ran into its limit")
+		}
+		limit.RequireLimitedRead(t)
 	})
 }

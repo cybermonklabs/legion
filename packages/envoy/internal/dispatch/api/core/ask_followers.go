@@ -44,13 +44,13 @@ func FollowerPathSession(w http.ResponseWriter, r *http.Request, follow bool) (s
 func (s *Server) AskFollowerActor(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, person bool, sessionID string, named *model.Actor,
 ) (model.Actor, bool) {
-	asTheSession, sessionErr := BearerSessionActor(r, actor, named)
+	asTheSession, sessionErr := s.BearerSessionActor(r, actor, named)
 	if person && (sessionErr != nil || asTheSession.ID != sessionID) {
 		acting, ok := s.ActingPerson(w, r)
-		if !ok {
+		if !ok || !s.pathSessionOfThePerson(w, r, acting, sessionID) {
 			return model.Actor{}, false
 		}
-		return ActSessionFromBody(w, r, acting, named)
+		return s.ActSessionFromBody(w, r, acting, named)
 	}
 	switch {
 	case sessionErr != nil:

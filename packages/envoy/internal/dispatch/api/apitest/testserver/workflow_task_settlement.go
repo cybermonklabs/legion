@@ -26,7 +26,8 @@ type TaskSettlementFixture struct {
 }
 
 // newTaskSettlementFixture holds settlementRepo for the rig's issue (holdSettlementRepository)
-// before it selects tasks and stores the pull's open head.
+// before it selects tasks and stores the pull's open head, whose repository GitHub's read verified:
+// a review names a pull only at such a head (ReviewInputPull).
 func NewTaskSettlementFixture(t *testing.T, tasks ...map[string]any) TaskSettlementFixture {
 	t.Helper()
 	rig := NewTaskWorkflowRig(t)
@@ -35,6 +36,7 @@ func NewTaskSettlementFixture(t *testing.T, tasks ...map[string]any) TaskSettlem
 		rig.SetPlan(t, tasks...)
 	}
 	apitest.WriteHead(t, rig.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, "open", rig.Issue.Key)
+	apitest.VerifyFixturePullRepository(t, rig.Database, apitest.SettlementRepo, apitest.SettlementPull)
 	return TaskSettlementFixture{rig, api.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(rig.Served)), nil, CheckStatesTestSchedule, core.CheckStatesHooksForTest{}), uuid.NewString()}
 }
 

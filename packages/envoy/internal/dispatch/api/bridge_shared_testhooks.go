@@ -813,8 +813,6 @@ func ServerReferencesBoundForTest(v *server) *time.Duration { return &v.Referenc
 
 var ServerRelatedCheckForTest = (*server).RelatedCheck
 
-var ServerReadEventsAfterIDForTest = (*server).readEventsAfterID
-
 var ServerReleaseRequestKeyForTest = (*server).releaseRequestKey
 
 var ServerRepairIssueAsksForTest = (*server).repairIssueAsks
