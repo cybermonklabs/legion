@@ -8,14 +8,31 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
+
+func deploymentSchemaDatabase(t *testing.T) (*store.Store, pmdoc.Schema) {
+	t.Helper()
+	pmdoctest.UseBlockSchema(t, installedSchema(t))
+	database := storetest.Open(t)
+	if err := schemanodes.InstallFromStore(context.Background(), database.Pool); err != nil {
+		t.Fatalf("install the database's schema at the deployment: %v", err)
+	}
+	deployment := pmdoc.ServedSchema()
+	if deployment.StorageIdentity() != "" || !deployment.MatchesStoredDigest("") {
+		t.Fatal("the deployment's schema does not own the legacy versions")
+	}
+	return database, deployment
+}
 
 func latestVersionDigest(t *testing.T, service *Service, id string) string {
 	t.Helper()
@@ -109,15 +126,7 @@ const laterSchemaStatement = `update graph_nodes
 //nolint:paralleltest // it installs block schemas for the whole process.
 func TestOnlyTheDeploymentsSchemaServesALegacyVersionsStoredText(t *testing.T) {
 	ctx := context.Background()
-	pmdoctest.UseBlockSchema(t, installedSchema(t))
-	database := storetest.Open(t)
-	if err := schemanodes.InstallFromStore(ctx, database.Pool); err != nil {
-		t.Fatalf("install the database's schema at the deployment: %v", err)
-	}
-	deployment := pmdoc.ServedSchema()
-	if deployment.StorageIdentity() != "" || !deployment.MatchesStoredDigest("") {
-		t.Fatal("the deployment's schema does not own the legacy versions")
-	}
+	database, deployment := deploymentSchemaDatabase(t)
 	id := createDocument(t, database, "# First")
 	service := newTestServiceOnTo(t, database, nil)
 	service.settle = time.Hour
@@ -180,4 +189,82 @@ func TestOnlyTheDeploymentsSchemaServesALegacyVersionsStoredText(t *testing.T) {
 		t.Errorf("control: the later schema's own version read %q, served %t (%v), want its stored text %q", stored.Text, served, err, written)
 	}
 	t.Logf("legacy version %q; read under the later schema %q; later version %q", legacy, text, written)
+}
+
+// A version copied in with CopyVersions (the seed tool's and the fixtures' write) names no schema,
+// as a legacy version does, but carries no render stamp, so the deployment's schema never serves
+// it as the document's stored text: the read answers the room, as the resident read does. The
+// same document's written version, stamped by its write, is served before the copy lands.
+//
+//nolint:paralleltest // it installs block schemas for the whole process.
+func TestTheDeploymentsSchemaServesNoCopiedVersionAsTheStoredText(t *testing.T) {
+	ctx := context.Background()
+	database, deployment := deploymentSchemaDatabase(t)
+	id := createDocument(t, database, "# First")
+	service := newTestServiceOnTo(t, database, nil)
+	service.settle = time.Hour
+	holdRoomsResident(t, service)
+	seedSettledDocument(t, service, id, calloutsDocument)
+	written := latestVersionMarkdown(t, service, id)
+	if digest := latestVersionDigest(t, service, id); digest != deployment.Digest() {
+		t.Fatalf("the written version names schema %q, want the deployment's %q", digest, deployment.Digest())
+	}
+	live, err := nodeToken(liveTree(t, service, id))
+	if err != nil {
+		t.Fatalf("take the room's token: %v", err)
+	}
+	stored, token, served, err := service.storedText(ctx, id)
+	if err != nil || !served || stored.Text != written || token != live {
+		t.Fatalf("the written version read %q with token %q, served %t (%v); want its stored text %q and the room's token %q",
+			stored.Text, token, served, err, written, live)
+	}
+	resident, _, err := service.TextWithBlocks(ctx, id)
+	if err != nil || resident != written {
+		t.Fatalf("the resident read answered %q (%v), want the written version %q", resident, err, written)
+	}
+
+	copied := strings.Replace(written, "Outside paragraph.", "Outside paragraph, as a copy spelled it.", 1)
+	if copied == written {
+		t.Fatalf("the written version %q holds no paragraph to respell", written)
+	}
+	number := 0
+	if err := database.Pool.QueryRow(ctx, `select max(number) from artifact_versions where artifact_id = $1`, id).Scan(&number); err != nil {
+		t.Fatalf("read the newest version's number: %v", err)
+	}
+	row, err := versions.HeadForm.CopyRow(uuid.NewString(), id, number+1, copied, `[{"kind":"user","id":"alice"}]`,
+		false, time.Now(), stored.SchemaVersion, map[string]int{})
+	if err != nil {
+		t.Fatalf("make the copied version: %v", err)
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the copy: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := versions.HeadForm.CopyVersions(ctx, tx, [][]any{row}); err != nil {
+		t.Fatalf("copy the newest version: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the copy: %v", err)
+	}
+	if newest, digest := latestVersionMarkdown(t, service, id), latestVersionDigest(t, service, id); newest != copied || digest != "" || !deployment.MatchesStoredDigest(digest) {
+		t.Fatalf("the newest version is %q naming schema %q; want the copy %q naming none, which the deployment's schema owns", newest, digest, copied)
+	}
+
+	if stored, _, served, err := service.storedText(ctx, id); err != nil || served {
+		t.Fatalf("the deployment's schema served the copied version %q as the stored text (%v)", stored.Text, err)
+	}
+	text, token, err := service.TextWithToken(ctx, id)
+	if err != nil {
+		t.Fatalf("the text read after the copy: %v", err)
+	}
+	after, _, err := service.TextWithBlocks(ctx, id)
+	if err != nil {
+		t.Fatalf("the resident read after the copy: %v", err)
+	}
+	if text == copied || text != after || token != live {
+		t.Errorf("after the copy the text read answered %q with token %q; want the resident read %q with the room's token %q, not the copy %q",
+			text, token, after, live, copied)
+	}
+	t.Logf("written %q; copied %q; read after the copy %q", written, copied, text)
 }
