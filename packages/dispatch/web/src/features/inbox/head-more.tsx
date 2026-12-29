@@ -134,7 +134,8 @@ export function AskMoreMenu({
       {/* biome-ignore lint/plugin/native-control: the head's More menu on main's page menu (pageMenu), walked by main's walkMenuItems; the design Menu is a Base UI popup with its own focus and layer, so it cannot hold these rows unchanged */}
       <span
         aria-label={name}
-        className={`${pageMenu} right-0 gap-1 text-sm ${pageInkText}`}
+        // biome-ignore lint/plugin/literal-style: pageMenu now only dresses the shared popover (#16649), so this plain menu hangs itself from the trigger and keeps main's page-menu layer (z-30), under main's dialogs at z-40 and z-50 as its sibling notes do
+        className={`${pageMenu} absolute top-full right-0 z-30 mt-1 flex flex-col gap-1 border text-sm ${pagePaperBg} ${pageInkText}`}
         data-anchored-panel=""
         data-ask-more-menu=""
         hidden={!open}

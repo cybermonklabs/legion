@@ -473,7 +473,13 @@ function ApprovalBody({
               ) : null}
               <DocumentTabs
                 documents={documents.map(({ document }) => document)}
-                onPick={(picking) => setAsked({ artifactId: picking, askId: ask.id })}
+                onPick={(picking) =>
+                  setAsked({
+                    artifactId: picking,
+                    askId: ask.id,
+                    version: picking === shownId ? shown?.version : undefined,
+                  })
+                }
                 shown={shownId}
               />
               {shown === undefined ? null : (

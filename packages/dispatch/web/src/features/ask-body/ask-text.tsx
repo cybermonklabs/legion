@@ -16,6 +16,7 @@ export type AskTextSurface =
 
 export interface AskText {
   readonly markdown: string;
+  readonly pictures?: "framed" | undefined;
   readonly source?: TextSource;
   readonly surface: AskTextSurface;
   readonly tree?: DisplayTree;
@@ -63,6 +64,7 @@ const StableAskText = memo(
   (before, after) =>
     before.markdown === after.markdown &&
     before.tree === after.tree &&
+    before.pictures === after.pictures &&
     before.surface === after.surface &&
     before.variant === after.variant &&
     before.source?.kind === after.source?.kind &&

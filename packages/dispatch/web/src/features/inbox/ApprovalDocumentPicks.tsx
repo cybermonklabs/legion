@@ -19,7 +19,7 @@ export function DocumentTabs({
 }): ReactNode {
   if (documents.length < 2) return null;
   return (
-    <Tabs onValueChange={(picking) => onPick(String(picking))} value={shown}>
+    <Tabs value={shown}>
       <TabList
         activateOnFocus={false}
         aria-label={REQUEST_DOCUMENTS_LABEL}
@@ -29,6 +29,7 @@ export function DocumentTabs({
           <Tab
             data-approval-document-tab={document.artifact_id}
             key={document.artifact_id}
+            onClick={() => onPick(document.artifact_id)}
             value={document.artifact_id}
           >
             {`${document.name} v${document.version}`}
