@@ -2370,7 +2370,8 @@ from the session until the registration's own write records the new principal, w
 session and a publish's count still find the record if that write never comes, as for a stopped
 session whose registration is refused after its admission. A record stored in chunks is joined and
 written again with every topic it held, and one whose chunks are gone is written whole from its
-manifest's view. A leader that does not answer, and a clear the bucket refuses, answer the
+manifest's view. A leader that does not answer, one that lists the record but cannot read it, so
+that the record may name another, and a clear the bucket refuses, answer the
 registration `503` with `Retry-After: 1`
 (`session.ErrPrincipalUnrecorded`) with nothing of it admitted.
 A listener whose known-session bucket is not open can read and write no record until its store

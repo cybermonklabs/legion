@@ -25,20 +25,14 @@ func (s *KnownSessions) Read(ctx context.Context, sessionID string) (KnownSessio
 		return KnownSession{}, false, ErrKnownSessionsUnavailable
 	}
 	kv, _ := watcher.Handle()
-	entry, err := kv.ReadFromLeader(ctx, sessionID)
+	entry, err := s.readConfirmed(ctx, kv, sessionID)
 	if err != nil {
 		if knownBucketGone(ctx, kv) {
 			return KnownSession{}, false, ErrKnownSessionsUnavailable
 		}
 		return KnownSession{}, false, fmt.Errorf("session: read the known-session record of %s: %w", sessionID, err)
 	}
-	switch {
-	case entry.Kind == bus.LeaderAbsent:
-		if err := confirmAbsent(ctx, s.subjectGuard(kv), kv, sessionID, knownReader); err != nil {
-			return KnownSession{}, false, fmt.Errorf("session: read the known-session record of %s: %w", sessionID, err)
-		}
-		return KnownSession{}, false, nil
-	case entry.Kind != bus.LeaderPut:
+	if entry.Kind != bus.LeaderPut {
 		return KnownSession{}, false, nil
 	}
 	var record KnownSession
@@ -50,6 +44,14 @@ func (s *KnownSessions) Read(ctx context.Context, sessionID string) (KnownSessio
 	}
 	record.SessionID = sessionID
 	return record, true, nil
+}
+
+func (s *KnownSessions) readConfirmed(ctx context.Context, kv bus.KeyValue, sessionID string) (bus.LeaderEntry, error) {
+	entry, err := kv.ReadFromLeader(ctx, sessionID)
+	if err == nil && entry.Kind == bus.LeaderAbsent {
+		err = confirmAbsent(ctx, s.subjectGuard(kv), kv, sessionID, knownReader)
+	}
+	return entry, err
 }
 
 func (s *KnownSessions) RecordRegistrationWithin(ctx context.Context, admission Admission, record KnownSession, sent kvchunk.Sent) error {
@@ -199,7 +201,7 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 		return Admission{notOpen: true}, ErrKnownSessionsUnavailable
 	}
 	kv, streamCreated := watcher.StreamHandle()
-	stored, err := kv.ReadFromLeader(ctx, sessionID)
+	stored, err := s.readConfirmed(ctx, kv, sessionID)
 	if err != nil {
 		if knownBucketGone(ctx, kv) {
 			return Admission{notOpen: true}, ErrKnownSessionsUnavailable
