@@ -1068,6 +1068,15 @@ func writeRunPastTheRoutes(t *testing.T, database *store.Store, issue string, st
 	})
 }
 
+type holdReadOfTheTest struct{ holdConversationStatement }
+
+func (h *holdReadOfTheTest) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if ctx.Value(readOfTheTest{}) == nil {
+		return ctx
+	}
+	return h.holdConversationStatement.TraceQueryStart(ctx, conn, data)
+}
+
 func TestAContinuedPageWithStepsReadsAccessAndRunsInItsOwnSnapshot(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1095,14 +1104,19 @@ func TestAContinuedPageWithStepsReadsAccessAndRunsInItsOwnSnapshot(t *testing.T)
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			probe := &holdConversationStatement{prefix: tc.hold}
+			probe := &holdReadOfTheTest{holdConversationStatement{prefix: tc.hold}}
 			handler, database, deps := newTestServer(t, testServerOptions{tracer: probe})
 			vault, open := createRoutedIssues(t, handler, "VAULT", 4), createRoutedIssues(t, handler, "OPEN", 4)
 			seedMember(t, database, deps, "bob", "full", "")
 			for _, key := range vault {
 				startRun(t, handler, "VAULT", key, "a", "implementer", 1, 1, stepStart)
 			}
-			bob := signedInAs(handler, "bob")
+			bob := func(t *testing.T, target string) *httptest.ResponseRecorder {
+				request := newDispatchRequest(t, http.MethodGet, target, nil, "bob")
+				resp := httptest.NewRecorder()
+				handler.ServeHTTP(resp, request.WithContext(context.WithValue(request.Context(), readOfTheTest{}, true)))
+				return resp
+			}
 			target := withQuery(tc.list, "limit=2&continuation=true&include=steps")
 			if tc.later {
 				target, _ = nextTargetOf(t, bob(t, target))
