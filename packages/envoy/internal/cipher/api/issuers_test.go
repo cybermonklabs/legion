@@ -377,6 +377,7 @@ func (r *holdRig) withNamedIssuers(t *testing.T, second *oidctest.Issuer, operat
 	}
 	tokens := natscallout.PlatformTokens{Verifiers: []identity.CallerVerifier{pods.CallerVerifier([]string{holdNATSAudience})}}
 	r.deps.NATSHold.OperatorToken, r.deps.NATSHold.OperatorIssuers = tokens.Verify, operatorIssuers
+	r.deps.SessionPaths.Token = tokens.Verify
 	r.restart()
 }
 
