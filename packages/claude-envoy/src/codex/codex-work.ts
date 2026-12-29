@@ -206,9 +206,7 @@ export class CodexWork {
   #claimed(id: string, at: number | undefined): Launch | undefined {
     const wanted = this.#wanted.get(id)
     if (wanted === undefined || at === undefined) return undefined
-    const claimed = wanted.wants.findIndex(
-      (want) => want.at <= at && (want.until === undefined || at < want.until),
-    )
+    const claimed = wanted.wants.findIndex((want) => want.at <= at)
     if (claimed === -1) return undefined
     this.#keep(id, wanted.launch, wanted.wants.toSpliced(claimed, 1))
     return wanted.launch
@@ -234,7 +232,10 @@ export class CodexWork {
       this.#activity(item, started)
       return
     }
-    if (item.type === "result") return
+    if (item.type === "shutdown") {
+      this.#shutDown(this.#pathId(item.path), at)
+      return
+    }
     if (item.tool === "spawn_agent" && !item.failed) {
       for (const agent of item.receivers) {
         const title = text(agent.nickname) ?? firstLine(item.prompt) ?? agent.id
@@ -273,7 +274,11 @@ export class CodexWork {
     const notification = fields(parsed(notice))
     const path = text(notification?.["agent_path"])
     if (path === undefined || codexAgentStatus(notification?.["status"]) !== "shutdown") return
-    this.#shutDown(this.#subagents.has(path) ? path : (this.#paths.get(path) ?? path), at)
+    this.#shutDown(this.#pathId(path), at)
+  }
+
+  #pathId(path: string): string {
+    return this.#subagents.has(path) ? path : (this.#paths.get(path) ?? path)
   }
 
   #shutDown(id: string, at: number | undefined): void {

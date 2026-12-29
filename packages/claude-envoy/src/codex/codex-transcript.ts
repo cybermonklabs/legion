@@ -118,9 +118,8 @@ export type CodexSubagentItem =
       readonly activity: string | undefined
     }
   | {
-      readonly type: "result"
+      readonly type: "shutdown"
       readonly path: string
-      readonly status: CodexAgentStatus
     }
 
 export interface CodexLocalAttachment {
@@ -702,23 +701,14 @@ function subagentItem(item: Json): CodexSubagentItem | undefined {
   }
 }
 
-const AGENT_RESULTS: readonly (readonly [string, "prefix" | "whole", CodexAgentStatus])[] = [
-  ["Agent errored: ", "prefix", "errored"],
-  ["Agent interrupted by Guardian: ", "prefix", "interrupted"],
-  ["Agent shut down.", "whole", "shutdown"],
-]
+const SHUT_DOWN = "Agent shut down."
 
-function agentResult(payload: Json, words: string): CodexSubagentItem | undefined {
+function agentShutDown(payload: Json, words: string): CodexSubagentItem | undefined {
   const path = text(payload["author"])
   const recipient = text(payload["recipient"])
   if (path === undefined || recipient === undefined) return undefined
-  const head = `Message Type: FINAL_ANSWER\nTask name: ${recipient}\nSender: ${path}\nPayload:\n`
-  if (!words.startsWith(head)) return undefined
-  const said = words.slice(head.length)
-  const found = AGENT_RESULTS.find(([opening, match]) =>
-    match === "prefix" ? said.startsWith(opening) : said === opening,
-  )
-  return found === undefined ? undefined : { path, status: found[2], type: "result" }
+  const said = `Message Type: FINAL_ANSWER\nTask name: ${recipient}\nSender: ${path}\nPayload:\n${SHUT_DOWN}`
+  return words === said ? { path, type: "shutdown" } : undefined
 }
 
 function millis(value: unknown): number | undefined {
@@ -832,11 +822,11 @@ function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEv
       if (kind === "agent_message") {
         const words = contentText(payload["content"])
         const shown = event(agentOrigin(payload["author"]), words)
-        const result = agentResult(payload, words)
-        if (result === undefined) return shown
+        const shutDown = agentShutDown(payload, words)
+        if (shutDown === undefined) return shown
         return [
           ...shown,
-          { at, endedAt: undefined, item: result, kind: "subagent", startedAt: undefined },
+          { at, endedAt: undefined, item: shutDown, kind: "subagent", startedAt: undefined },
         ]
       }
       if (kind === "compaction" || kind === "compaction_summary" || kind === "context_compaction") {

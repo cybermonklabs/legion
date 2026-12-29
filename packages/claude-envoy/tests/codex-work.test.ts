@@ -274,6 +274,14 @@ test("a multi-agent subagent takes its nickname, and its own rollout ends it, no
   const parentOnly = watching(BEFORE_LINES)
   parentOnly.feed(multiAgent)
   expect(parentOnly.last().subagents).toMatchObject([{ id: RUSSELL, state: "running" }])
+  view.line(
+    edited(only(multiAgent, '"tool":"close_agent"'), "21:28:19.500", (entry) => {
+      collabItem(entry)["agents_states"] = { [RUSSELL]: "running" }
+      entry.payload["started_at_ms"] = at("21:28:19.500")
+      entry.payload["completed_at_ms"] = at("21:28:19.500")
+    }),
+  )
+  expect(view.last().subagents).toMatchObject([{ endedAt: at("21:28:18.916"), state: "completed" }])
 })
 
 test("a child whose own turn errors fails when that turn ends, before the parent hears of it, and leaves at the next turn", () => {
@@ -387,7 +395,14 @@ test("the parent still ends a running child that it shuts down, and a shutdown c
   expect(finished.last().subagents[0]).toMatchObject({ state: "completed" })
 })
 
-test("a record older than the last record that changed a row changes nothing: with the late follow-up's timings, a shutdown stamped 52.390 that arrives after the child's own end at 52.455 leaves it completed", () => {
+test("a record older than the last record that changed a row changes nothing: with the late follow-up's timings, a shutdown stamped 52.300 that arrives after the child's second turn started at 52.377 leaves it running, and one stamped 52.390 that arrives after the child's own end at 52.455 leaves it completed", () => {
+  const running = watching(BEFORE_LINES, children("work-0.174.0-late"), late)
+  running.to('"id":"follow_1"')
+  running.until(atNext("00:12:52.389"))
+  expect(running.last().subagents).toMatchObject([{ id: LATE, state: "running" }])
+  running.line(notification("2026-12-29T00:12:52.300Z", "/root/notes_checker", "shutdown"))
+  expect(running.last().subagents).toMatchObject([{ id: LATE, state: "running" }])
+
   const view = watching(BEFORE_LINES, children("work-0.174.0-late"))
   view.feed(late)
   const done: AgentStreamSubagent = {
@@ -780,7 +795,7 @@ test("a host that reads the parent's whole rollout before each child's own shows
   }
 })
 
-function said(words: string, kind: string, time = "23:28:58.200"): string {
+function saidAs(words: string, kind: string, time = "23:28:58.200"): string {
   return JSON.stringify({
     payload: {
       content: [{ text: words, type: "input_text" }],
@@ -804,8 +819,10 @@ test("a notice ends its child only where Codex itself delivers it, not where oth
     return view
   }
   const delivered = running()
-  delivered.line(said(NOTICE, "multi_agent.subagent_notification"))
-  expect(delivered.last().subagents).toMatchObject([{ state: "completed" }])
+  delivered.line(
+    saidAs(NOTICE.replace('{"completed":"ok"}', '"shutdown"'), "multi_agent.subagent_notification"),
+  )
+  expect(delivered.last().subagents).toMatchObject([{ state: "incomplete" }])
   for (const [words, kind] of [
     [`Example payload: ${NOTICE}`, "multi_agent.inter_agent_message"],
     [NOTICE, "multi_agent.inter_agent_message"],
@@ -814,7 +831,7 @@ test("a notice ends its child only where Codex itself delivers it, not where oth
   ] as const) {
     const view = running()
     const before = view.last().subagents
-    view.line(said(words, kind))
+    view.line(saidAs(words, kind))
     expect(view.last().subagents).toEqual(before)
   }
 })
@@ -823,7 +840,7 @@ test("a notice without its closing words is read once, however many times it ope
   const view = watching(BEFORE_LINES)
   view.feed(through(failedChild, '"kind":"started"'))
   const before = view.last().subagents
-  const line = said(
+  const line = saidAs(
     `<subagent_notification>{"agent_path":"/root/notes_checker"`.repeat(10_000),
     "multi_agent.subagent_notification",
   )
@@ -832,4 +849,59 @@ test("a notice without its closing words is read once, however many times it ope
   view.line(line)
   expect(performance.now() - started).toBeLessThan(500)
   expect(view.last().subagents).toEqual(before)
+})
+
+const ERRORED =
+  '"text":"Message Type: FINAL_ANSWER\\nTask name: /root\\nSender: /root/notes_checker\\nPayload:\\nAgent errored: '
+
+test("a child shut down before its own rollout records a turn ends incomplete at the parent's FINAL_ANSWER shutdown message; the error and Guardian messages leave its run and end to its own rollout", () => {
+  const said = (
+    payload: string,
+    change: (entry: Entry) => void = () => {},
+    rollouts: ReadonlyMap<string, readonly string[]> = new Map(),
+  ): readonly AgentStreamSubagent[] => {
+    const view = watching(BEFORE_LINES, rollouts)
+    view.feed(through(failedChild, '"kind":"started"'))
+    view.line(
+      edited(only(failedChild, ERRORED), "23:28:58.100", (entry) => {
+        const [part] = entry.payload["content"] as { text: string }[]
+        if (part !== undefined) {
+          part.text = part.text.replace(/Payload:\n[\s\S]*$/, `Payload:\n${payload}`)
+        }
+        change(entry)
+      }),
+    )
+    return view.last().subagents
+  }
+  expect(said("Agent shut down.")).toEqual([
+    {
+      endedAt: at("23:28:58.100"),
+      id: FAILING,
+      startedAt: 1_798_500_537_906,
+      state: "incomplete",
+      title: "notes_checker",
+    },
+  ])
+  for (const [payload, change] of [
+    ["Agent errored: x", () => {}],
+    ["Agent interrupted by Guardian: too many denials", () => {}],
+    ["Agent shut down. Later work follows.", () => {}],
+    [
+      "Agent shut down.",
+      (entry: Entry) => {
+        entry.payload["author"] = "/root/other"
+      },
+    ],
+    [
+      "Agent shut down.",
+      (entry: Entry) => {
+        entry.payload["recipient"] = "/root/other"
+      },
+    ],
+  ] as const) {
+    expect(said(payload, change)).toMatchObject([{ id: FAILING, state: "running" }])
+  }
+  expect(said("Agent shut down.", () => {}, children("work-0.174.0-failed-child"))).toMatchObject([
+    { endedAt: at("23:28:57.983"), id: FAILING, state: "failed" },
+  ])
 })

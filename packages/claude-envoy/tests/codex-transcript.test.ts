@@ -176,6 +176,42 @@ describe("transcriptReader", () => {
     expect(ended({ error: "text", turn_id: "t1", type: "task_complete" })).toEqual(["completed"])
     expect(ended({ error: { message: "" }, type: "task_complete" })).toEqual(["failed"])
     expect(ended({ reason: "replaced", type: "turn_aborted" })).toEqual(["incomplete"])
+    expect(
+      ended({
+        error: {
+          codex_error_info: "too_many_denials",
+          message: "Stopped after repeated Guardian denials.",
+        },
+        reason: "interrupted",
+        turn_id: "t1",
+        type: "turn_aborted",
+      }),
+    ).toEqual(["incomplete"])
+  })
+
+  test("a subagent's FINAL_ANSWER that says only that it shut down is a subagent shutdown; an error or a Guardian stop there is not, since the subagent's own rollout records those", () => {
+    const items = (said: string, author = "/root/notes_checker") =>
+      transcriptEvents(
+        JSON.stringify({
+          payload: {
+            author,
+            content: [
+              {
+                text: `Message Type: FINAL_ANSWER\nTask name: /root\nSender: /root/notes_checker\nPayload:\n${said}`,
+                type: "input_text",
+              },
+            ],
+            recipient: "/root",
+            type: "agent_message",
+          },
+          timestamp: "2026-12-28T23:28:58.100Z",
+          type: "response_item",
+        }),
+      ).flatMap((event) => (event.kind === "subagent" ? [event.item] : []))
+    expect(items("Agent shut down.")).toEqual([{ path: "/root/notes_checker", type: "shutdown" }])
+    expect(items("Agent shut down.", "/root/other")).toEqual([])
+    expect(items("Agent errored: x")).toEqual([])
+    expect(items("Agent interrupted by Guardian: x")).toEqual([])
   })
 
   test("a line that is not JSON, or a kind it does not use, yields nothing", () => {
