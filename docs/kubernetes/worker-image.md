@@ -469,7 +469,13 @@ Install any deployment-specific wrappers for the copied executables after this c
 Legion's bundled plugins run on Oh My Pi or Bun, both included.
 The image also carries Pi Dispatch at `/opt/legion/pi-dispatch`.
 The distribution includes the checksum-pinned Codex runtime and its notices, the Codex Envoy plugin and the Codex role server.
-Supply Node.js and npm in the base if it installs or uses Claude Code or runs CodeGraph.
+The base must supply each capability the daemon checks at boot.
+Install `node`, `npm`, `gopls`, `typescript-language-server`, and `pyright-langserver` on `PATH`.
+Install Chromium on `PATH` or set `PUPPETEER_EXECUTABLE_PATH` to its executable.
+Install the CodeGraph command and link its Oh My Pi plugin into the Legion profile.
+Provide a Python interpreter that passes `omp setup python --check --json`.
+Provide the other commands in the [toolchain row of the boot probe](../../packages/daemon/internal/capabilities/capabilities.go).
+
 Set the final image's `org.opencontainers.image.source`, `org.opencontainers.image.version` and `org.opencontainers.image.revision` labels from the distribution image's configuration.
 Set the worker user, its home as the working directory, and `ENTRYPOINT ["legion"]`.
 Set these values in the final image's environment:
@@ -494,10 +500,9 @@ The daemon reads `LEGION_OMP_PATH` from the image when it starts its worker prob
 The `legion-dist-inventory` artifact on the release run lists every packaged file and link in `dist-files.txt`.
 The distribution does not carry cloud SDKs, build toolchains, browsers, CodeGraph, or a home directory.
 Run the image build's probe as the Legion user on the completed image, with the base tools installed.
-Omit `--skip-browser` when the base provides a browser.
 
 ```sh
 legion probe-image \
   --plugin-root /opt/legion/pi-legion --envoy-plugin-root /opt/legion/pi-envoy \
-  --skip-agent-models --skip-browser
+  --skip-agent-models
 ```

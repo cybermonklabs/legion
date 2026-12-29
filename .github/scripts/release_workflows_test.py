@@ -324,6 +324,13 @@ case $program in
     root=$(cd "$(dirname "$0")/../.." && pwd)
     event judge loadtest "$(<"$root/.fixture-revision")" "$1"
     [ "${FIXTURE_JUDGE_FAILURE:-}" != loadtest ] ;;
+  archive.sh)
+    [ -d "$1" ]
+    event dist-archive "$(git rev-parse HEAD)" "$GITHUB_SHA" "$3"
+    fixture=$(mktemp -d "$2/dist-layout.XXXXXXXX")
+    printf '{"manifests":[{"digest":"%s"}]}\n' "$FIXTURE_DIGEST" > "$fixture/index.json"
+    tar -C "$fixture" -cf "$2/dist.oci.tar" ./index.json
+    printf '/opt/legion/bin/legion\n' > "$2/dist-files.txt" ;;
   repo-paths.sh)
     case $1 in
       worker_image) echo ghcr.io/example/project-worker ;;
@@ -531,11 +538,13 @@ class ReleaseFixtures:
         provider = self.seed / "repo/packages/envoy/infra/aws-provider"
         for directory in (scripts, provider, self.seed / "bin", self.seed / "temp/codex-envoy-tarball"):
             directory.mkdir(parents=True)
+        dist_archive = self.seed / "repo/bazel/images/legion-dist/archive.sh"
+        dist_archive.parent.mkdir(parents=True)
         for path in [scripts / f"release-{name}.sh" for name in (
             "plan", "create", "publish-npm", "push", "build-legion", "smoke-legion", "pi-envoy-version",
             "pi-legion-version", "claude-envoy-version", "claude-envoy-check-packed", "codex-envoy-check-packed",
             "build-agent-secrets", "build-envoy-infra", "publish-index", "registry-image", "npm-package-exists", "pi-dispatch-manifest",
-        )] + [scripts / "repo-paths.sh", scripts / "check-loadtest-image.sh", provider / "build.sh"] + [
+        )] + [scripts / "repo-paths.sh", scripts / "check-loadtest-image.sh", provider / "build.sh", dist_archive] + [
             self.seed / "bin" / name for name in ("go", "docker", "skopeo", "gh", "npm", "bazel")
         ]:
             path.write_text(FIXTURE_PROGRAM)
@@ -967,6 +976,9 @@ class WorkflowRun:
 
     def run_step(self, scoped, job_id, key, step, job, ctx, kind, repo, temp):
         options = {name: rendered(value, ctx) for name, value in (step.get("with") or {}).items()}
+        if job_id == "dist_build" and key == "archive":
+            cwd = repo / job["defaults"]["run"]["working-directory"]
+            self.world.fixtures.checkout(cwd, self.world.origin, self.revision(cwd))
         action = step.get("uses", "").split("@")[0]
         if action.startswith("./.github/actions/") and not (repo / action / "action.yml").is_file():
             self.record("failure", scoped, key, f"missing local action {action}")
@@ -1036,14 +1048,6 @@ class WorkflowRun:
                     Path(destination).mkdir()
                 else:
                     Path(destination).write_bytes(oci_bytes(IMAGE_DIGEST))
-        elif job_id == "dist_build" and key == "archive":
-            if not (temp / "dist-input").is_dir():
-                return False, {}
-            cwd = repo / job["defaults"]["run"]["working-directory"]
-            self.record("dist-archive", self.revision(cwd), ctx["env"]["RELEASE_SHA"], ctx["env"]["VERSION"])
-            (temp / "dist.oci.tar").write_bytes(packed("./index.json", {"manifests": [{"digest": IMAGE_DIGEST}]}))
-            (temp / "dist-files.txt").write_text("/opt/legion/bin/legion\n")
-            return True, {"digest": IMAGE_DIGEST, "image": DIST_IMAGE}
         elif key == "contract_order":
             return True, {"stamp": "v1:fixture"}
         elif "run" in step and (kind != "build" or re.search(
@@ -1150,13 +1154,16 @@ def check_test_image_tags(workflows, work):
     old_bazel = "6" * 40
     packages, envoy, docker, old_docker, loadtest = [digit * 40 for digit in "789ab"]
     dist_tree = "fa" * 20
+    postgres_only_bazel, postgres_only_images = "af" * 20, "be" * 20
     git_trees = {
         sha: [("bazel", "tree", bazel), ("packages", "tree", packages)],
         old: [("bazel", "tree", old_bazel), ("packages", "tree", "c" * 40)],
-        current: [("bazel", "tree", old_bazel), ("packages", "tree", packages)],
+        current: [("bazel", "tree", postgres_only_bazel), ("packages", "tree", packages)],
         bazel: [("images", "tree", images)],
         old_bazel: [("images", "tree", old_images)],
         images: [("postgres", "tree", postgres_tree), ("legion-dist", "tree", dist_tree)],
+        postgres_only_bazel: [("images", "tree", postgres_only_images)],
+        postgres_only_images: [("postgres", "tree", postgres_tree)],
         old_images: [("nats-hub", "tree", "0" * 40)],
         postgres_tree: [("BUILD.bazel", "blob", blob)],
         dist_tree: [("BUILD.bazel", "blob", blob)],
@@ -1269,7 +1276,7 @@ fi
     current_required = recipe_requirements(current)
     old_required = recipe_requirements(old)
     assert required == {"RELEASE_SHA": selected, "POSTGRES_REQUIRED": "true", "LOADTEST_REQUIRED": "true", "DIST_REQUIRED": "true"}
-    assert current_required == {"RELEASE_SHA": current, "POSTGRES_REQUIRED": "false", "LOADTEST_REQUIRED": "true", "DIST_REQUIRED": "false"}
+    assert current_required == {"RELEASE_SHA": current, "POSTGRES_REQUIRED": "true", "LOADTEST_REQUIRED": "true", "DIST_REQUIRED": "false"}
     assert old_required == {"RELEASE_SHA": old, "POSTGRES_REQUIRED": "false", "LOADTEST_REQUIRED": "false", "DIST_REQUIRED": "false"}
     assert recipe_requirements("f" * 40) is None
     assert recipe_requirements(selected, TRUNCATED_TREE=images) is None
@@ -1303,7 +1310,7 @@ fi
         assert len(writes) == len(tags) and {words[5] for words in writes} == tags, writes
 
     assert_published(archives)
-    assert_published(archives.keys() - {"dist", "postgres-fixture"}, current, current_required)
+    assert_published(archives.keys() - {"dist"}, current, current_required)
     assert_published(archives.keys() - {"dist", "loadtest", "postgres-fixture"}, old, old_required)
     amd64, arm64 = [(root / "oci" / archive).parent for archive, _ in archives["loadtest"]]
     for missing in ((amd64, arm64), (amd64,), (arm64,)):
@@ -1646,7 +1653,11 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
         rows = run.ledger()
         dist_tag = f"{DIST_IMAGE}:11.2.3"
         [(_, signer)] = run.ledger("dist-signer")
-        self.assertEqual(signer, "worker-image.yaml")
+        guide = (SCRIPTS.parents[1] / "docs/kubernetes/worker-image.md").read_text().split("## Distribution image\n", 1)[1]
+        [documented_signer] = re.findall(
+            r"--cert-identity 'https://github\.com/cybermonklabs/legion/\.github/workflows/([^']+)@refs/heads/main'", guide
+        )
+        self.assertEqual(signer, documented_signer)
         dist_read = ("dist-check", dist_tag, signer, run.sha)
         reserve_end = max(map(rows.index, run.ledger("reserve")))
         self.assertLess(reserve_end, min(map(rows.index, run.ledger("consume"))))

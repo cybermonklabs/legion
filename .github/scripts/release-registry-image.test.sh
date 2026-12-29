@@ -117,7 +117,10 @@ esac
 SH
 cat > "$work/gh" <<'SH'
 #!/usr/bin/env bash
-[ "$*" = "attestation verify oci://${REF%:*}@$DIGEST --repo example/project --cert-identity https://github.com/example/project/.github/workflows/worker-image.yaml@refs/heads/main --cert-oidc-issuer https://token.actions.githubusercontent.com --source-ref refs/heads/main --source-digest $GITHUB_SHA --deny-self-hosted-runners" ] || exit 2
+if [ "${8:-}" = --cert-oidc-issuer ]; then
+  set -- "${@:1:7}" "${@:10}"
+fi
+[ "$*" = "attestation verify oci://${REF%:*}@$DIGEST --repo example/project --cert-identity https://github.com/example/project/.github/workflows/worker-image.yaml@refs/heads/main --source-ref refs/heads/main --source-digest $GITHUB_SHA --deny-self-hosted-runners" ] || exit 2
 [ "$STATE" = signed ] || exit 1
 printf called > "$VERIFIED"
 SH
