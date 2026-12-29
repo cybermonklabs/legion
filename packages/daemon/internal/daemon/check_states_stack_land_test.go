@@ -40,6 +40,7 @@ func (r *statesProof) appStartLand() time.Time {
 		"DISPATCH_BROKER_URL="+broker.BrokerURL,
 		"DISPATCH_BROKER_PROXY_URL="+broker.ProxyURL,
 		"DISPATCH_BROKER_CA_FILE="+broker.CAFile,
+		"DISPATCH_BROKER_SERVICE_ACCOUNT="+broker.Account,
 		"DISPATCH_TEST_BROKER_IAM_URL="+broker.IAMURL,
 		"GCE_METADATA_HOST="+broker.MetadataHost,
 	)
