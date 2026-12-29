@@ -1,0 +1,122 @@
+import { afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
+import { waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+
+import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import {
+  drawView,
+  LONG_REQUIREMENT,
+  refuseReads,
+  VIEW_ROWS,
+  wordsOf as words,
+} from "./view-fixtures";
+import { VIEW_WORDS } from "./view-words";
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+let restore = (): void => {};
+beforeEach(() => {
+  restore = refuseReads();
+});
+afterEach(() => restore());
+
+test("Verification draws each standing requirement in the tree's order with its words whole", async () => {
+  const view = drawView("verification");
+  try {
+    expect(view.ids("data-view-requirement")).toEqual([
+      VIEW_ROWS.r1,
+      VIEW_ROWS.r2,
+      VIEW_ROWS.r3,
+      VIEW_ROWS.r4,
+    ]);
+    const requirement = view.part("data-view-requirement", VIEW_ROWS.r1);
+    for (const paragraph of LONG_REQUIREMENT.split("\n\n")) {
+      await waitFor(() => expect(words(requirement)).toContain(paragraph));
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
+test("each requirement has its checks under it, and a check that serves two requirements is under both", () => {
+  const view = drawView("verification");
+  try {
+    const checksOf = (id: string) =>
+      view.ids("data-view-check", view.part("data-view-requirement", id));
+    expect(checksOf(VIEW_ROWS.r1)).toEqual([VIEW_ROWS.c1]);
+    expect(checksOf(VIEW_ROWS.r2)).toEqual([VIEW_ROWS.c1]);
+    expect(checksOf(VIEW_ROWS.r4)).toEqual([VIEW_ROWS.c2]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a requirement with no check says so, and one with a check does not", () => {
+  const view = drawView("verification");
+  try {
+    const bare = view.part("data-view-requirement", VIEW_ROWS.r3);
+    expect(view.ids("data-view-check", bare)).toEqual([]);
+    expect(bare.querySelector("[data-view-no-check]")?.textContent).toBe(VIEW_WORDS.noCheck);
+    for (const id of [VIEW_ROWS.r1, VIEW_ROWS.r2, VIEW_ROWS.r4]) {
+      expect(
+        view.part("data-view-requirement", id).querySelector("[data-view-no-check]")
+      ).toBeNull();
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a rejected requirement and a rejected check are in no part of Verification", () => {
+  const view = drawView("verification");
+  try {
+    expect(view.ids("data-view-check")).toContain(VIEW_ROWS.c2);
+    expect(view.ids("data-view-check")).not.toContain(VIEW_ROWS.cGone);
+    expect(view.ids("data-view-requirement")).toContain(VIEW_ROWS.r4);
+    expect(view.ids("data-view-requirement")).not.toContain(VIEW_ROWS.rGone);
+    expect(words(view.container)).not.toContain("A reviewer reads each check by eye.");
+    expect(words(view.container)).not.toContain("a table of their own");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("each check says what it fails when, and when it runs only when that is not before the merge", async () => {
+  const view = drawView("verification");
+  try {
+    const check = view.part("data-view-check", VIEW_ROWS.c1);
+    await waitFor(() =>
+      expect(words(check)).toContain(
+        "A row test reads the outline and finds each requirement under its source answer."
+      )
+    );
+    const fails = check.querySelector("[data-view-fails]");
+    if (fails === null) throw new Error("the check does not say how it could fail");
+    expect(words(fails)).toBe(
+      `${VIEW_WORDS.failsWhen} every requirement is drawn at the root of the tree.`
+    );
+    expect(check.querySelector("[data-view-runs]")).toBeNull();
+    expect(words(check)).not.toContain("before the merge");
+    expect(
+      view.part("data-view-check", VIEW_ROWS.c2).querySelector("[data-view-runs]")?.textContent
+    ).toBe(VIEW_WORDS.runs("after the merge"));
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a check opens its place in the conversation", async () => {
+  const view = drawView("verification");
+  try {
+    const link = view
+      .part("data-view-check", VIEW_ROWS.c2)
+      .querySelector<HTMLAnchorElement>(`a[data-view-open="${VIEW_ROWS.c2}"]`);
+    if (link === null) throw new Error("the check has no link to its place");
+    await userEvent.setup().click(link);
+    expect(view.opened).toEqual([VIEW_ROWS.c2]);
+  } finally {
+    view.unmount();
+  }
+});
