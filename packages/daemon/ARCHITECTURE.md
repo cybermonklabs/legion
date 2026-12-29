@@ -55,6 +55,13 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   It takes the exclusive project barrier after the transaction's opening batch establishes its identity and reads the leader epoch under the leader gate's shared key.
   The exclusive barrier also takes the older database-wide lock to exclude older daemons during an upgrade.
 
+- The intake runs without the notification stream's own metadata, so its NATS user needs no right to read it.
+  It does not look for messages that the stream lost.
+  Instead the daemon reads the current Dispatch roster at each start and each NATS connect, without waiting for a read of the stream, and that read repairs what a lost message would have changed.
+  What a reconcile must know of the stream, it asks through a probe consumer on the Dispatch consumer's own subjects.
+  A probe with no answer is unknown: it never reads as idle or caught up, and the reconcile keeps its hold.
+  A failure record knows its message by the consumer, the stream sequence and the time the stream stored it, so a message of a stream made again is never taken for an earlier one at the same sequence.
+
 - One daemon is meant to serve a project: one Deployment replica, `internal/registry` on a state directory, `store.ProjectLock` on a database.
   `store.ProjectLock` is a session's advisory lock, so once the first daemon's session ends a second daemon can take it while the first still runs.
   A second daemon on one state directory stops at `statelock.Acquire`, which takes that directory's lock file, and the worker-stream listener refuses a socket another listener still answers on.

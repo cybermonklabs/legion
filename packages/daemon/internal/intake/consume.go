@@ -107,15 +107,13 @@ func (r *RetryLater) Error() string { return r.Err.Error() }
 func (r *RetryLater) Unwrap() error { return r.Err }
 
 type Consumers struct {
-	spec   ConsumerSpec
-	pool   store.TxPool
-	js     jetstream.JetStream
-	stream jetstream.Stream
-	lanes  []intakeLane
-	names  consumerNaming
+	spec     ConsumerSpec
+	pool     store.TxPool
+	js       jetstream.JetStream
+	messages nats.JetStreamContext
+	lanes    []intakeLane
+	names    consumerNaming
 
-	maxAge      time.Duration
-	created     time.Time
 	remade      *remadeFailures
 	sweepEvery  time.Duration
 	scopedReads scopedReads
@@ -159,18 +157,20 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 		return nil, err
 	}
 	remade := &remadeFailures{}
-	stream, names, err := openConsumerNaming(ctx, js, pool, spec, remade, dispatchConsumerName(spec.Project))
+	names, err := openConsumerNaming(ctx, js, pool, spec, remade, dispatchConsumerName(spec.Project))
 	if err != nil {
 		return nil, err
 	}
-	consumers := &Consumers{spec: spec, pool: pool, js: js, stream: stream, maxAge: stream.CachedInfo().Config.MaxAge,
-		created: stream.CachedInfo().Created, remade: remade, sweepEvery: failureSweepEvery, names: names}
+	consumers := &Consumers{spec: spec, pool: pool, js: js, remade: remade, sweepEvery: failureSweepEvery, names: names}
 	opened := false
 	defer func() {
 		if !opened {
 			consumers.Close()
 		}
 	}()
+	if consumers.messages, err = js.Conn().JetStream(); err != nil {
+		return nil, fmt.Errorf("open the reads of stored messages: %w", err)
+	}
 
 	dispatch := dispatchConsumerConfig(spec, nil)
 	consumers.dispatchTopics = dispatch.FilterSubjects
@@ -195,7 +195,7 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	for i := range consumers.lanes {
 		consumers.lanes[i].progress.opened = now
 	}
-	deletePreviousConsumers(ctx, stream, spec)
+	deletePreviousConsumers(ctx, js, spec)
 	opened = true
 	return consumers, nil
 }
@@ -278,7 +278,7 @@ func (c *Consumers) infoAtOpen(ctx context.Context, name string) (*jetstream.Con
 func (c *Consumers) moveRankFailures(ctx context.Context, row natsgrant.DaemonConsumer) error {
 	pattern := "^" + strings.ReplaceAll(regexp.QuoteMeta(row.Filter), `\*`, `[^.]+`) + "$"
 	if err := store.Transact(ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().MoveOpenIntakeFailures(ctx, tx, c.spec.Project, row.StartsAfter, row.Name, pattern, c.created)
+		return record.NewStore().MoveOpenIntakeFailures(ctx, tx, c.spec.Project, row.StartsAfter, row.Name, pattern)
 	}); err != nil {
 		return err
 	}
@@ -294,53 +294,29 @@ func (c *Consumers) replaceLane(name string, consumer jetstream.Consumer) {
 	}
 }
 
-func openConsumerNaming(ctx context.Context, js jetstream.JetStream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, logical string) (jetstream.Stream, consumerNaming, error) {
+func openConsumerNaming(ctx context.Context, js jetstream.JetStream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, logical string) (consumerNaming, error) {
 	if err := natsversion.ConnectedRefusal(ctx, js.Conn()); err != nil {
-		return nil, nil, fmt.Errorf("open the intake consumers: %w", err)
+		return nil, fmt.Errorf("open the intake consumers: %w", err)
 	}
 	if spec.Names == consumernames.ModeFixed {
 		if err := refuseConvertedStore(ctx, pool, spec.Project); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-	}
-	stream, err := readEachTry(ctx, spec.Clock, func(ctx context.Context) (jetstream.Stream, error) { return readNotificationStream(ctx, js) })
-	if err != nil {
-		return nil, nil, fmt.Errorf("open %s: %w", notificationStream, err)
-	}
-	if spec.Names == consumernames.ModeFixed {
-		return stream, newFixedNaming(js, stream, pool, spec, remade), nil
+		return newFixedNaming(js, pool, spec, remade), nil
 	}
 	records, ok := pool.(Pool)
 	if !ok {
-		return nil, nil, errors.New("intake consumers on fresh names need a pool that also reads one row outside a transaction (Pool), where their selection records are read and written: the daemon's guarded pool (store.Pool) is one")
+		return nil, errors.New("intake consumers on fresh names need a pool that also reads one row outside a transaction (Pool), where their selection records are read and written: the daemon's guarded pool (store.Pool) is one")
 	}
 	names, err := newDurableNames(js, records, spec, remade)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if err := names.requireStreamID(ctx, logical); err != nil {
 		names.close()
-		return nil, nil, err
+		return nil, err
 	}
-	return stream, names, nil
-}
-
-func readNotificationStream(ctx context.Context, js jetstream.JetStream) (jetstream.Stream, error) {
-	stream, err := js.Stream(ctx, notificationStream)
-	eventline.APIError("readNotificationStream", "STREAM.INFO", err)
-	return stream, err
-}
-
-func holdsNone(ctx context.Context, stream jetstream.Stream, filter string) error {
-	info, err := stream.Info(ctx, jetstream.WithSubjectFilter(filter))
-	eventline.APIError("holdsNone", "STREAM.INFO", err)
-	if err != nil {
-		return fmt.Errorf("count the messages on %s: %w", filter, err)
-	}
-	if held := len(info.State.Subjects); held > 0 {
-		return fmt.Errorf("NATS found no message on %s and counts messages on %d of its subjects", filter, held)
-	}
-	return nil
+	return names, nil
 }
 
 func (c *Consumers) Close() {
@@ -369,13 +345,13 @@ func (c *Consumers) consumerInfo(ctx context.Context, name string) (*jetstream.C
 
 const previousConsumerDeleteBound = 2 * time.Second
 
-func deletePreviousConsumers(ctx context.Context, stream jetstream.Stream, spec ConsumerSpec) {
+func deletePreviousConsumers(ctx context.Context, js jetstream.JetStream, spec ConsumerSpec) {
 	for _, name := range previousConsumerNames(spec.Project) {
 		if spec.Scoped && name == githubConsumerName(spec.Project) {
 			continue
 		}
 		deleting, cancel := context.WithTimeout(ctx, previousConsumerDeleteBound)
-		err := stream.DeleteConsumer(deleting, name)
+		err := js.DeleteConsumer(deleting, notificationStream, name)
 		eventline.APIError("deletePreviousConsumers", "CONSUMER.DELETE", err)
 		cancel()
 		failure := fault.NATS(fault.NATSConsumerDelete, err)
@@ -461,13 +437,15 @@ func readEachTry[T any](ctx context.Context, clk Clock, call func(context.Contex
 	}
 }
 
-func writeEachTry(ctx context.Context, clk Clock, stream jetstream.Stream, config jetstream.ConsumerConfig, write func(context.Context) (jetstream.Consumer, error)) (jetstream.Consumer, error) {
+func writeEachTry(ctx context.Context, clk Clock, js jetstream.JetStream, config jetstream.ConsumerConfig, write func(context.Context) (jetstream.Consumer, error)) (jetstream.Consumer, error) {
 	for {
 		consumer, unanswered, err := tryOnce(ctx, clk, write)
 		if !unanswered {
 			return consumer, err
 		}
-		stored, err := readEachTry(ctx, clk, func(ctx context.Context) (jetstream.Consumer, error) { return stream.Consumer(ctx, config.Durable) })
+		stored, err := readEachTry(ctx, clk, func(ctx context.Context) (jetstream.Consumer, error) {
+			return js.Consumer(ctx, notificationStream, config.Durable)
+		})
 		eventline.APIError("writeEachTry", "CONSUMER.INFO", err)
 		switch {
 		case fault.NATS(fault.NATSConsumerGet, err).Class == fault.Gone:
@@ -500,24 +478,30 @@ func sameTime(a, b *time.Time) bool {
 	return a == nil && b == nil || a != nil && b != nil && a.Equal(*b)
 }
 
-func openConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
-	existing, err := readEachTry(ctx, spec.Clock, func(ctx context.Context) (jetstream.Consumer, error) { return stream.Consumer(ctx, config.Durable) })
+func openConsumer(ctx context.Context, js jetstream.JetStream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+	existing, err := readEachTry(ctx, spec.Clock, func(ctx context.Context) (jetstream.Consumer, error) {
+		return js.Consumer(ctx, notificationStream, config.Durable)
+	})
 	eventline.APIError("openConsumer", "CONSUMER.INFO", err)
 	if fault.NATS(fault.NATSConsumerGet, err).Class == fault.Gone {
-		return createConsumer(ctx, js, stream, pool, spec, remade, config)
+		return createConsumer(ctx, js, pool, spec, remade, config)
 	}
 	if err != nil {
 		return nil, err
 	}
 	created := existing.CachedInfo().Config
 	config.DeliverPolicy, config.OptStartSeq, config.OptStartTime = created.DeliverPolicy, created.OptStartSeq, created.OptStartTime
-	consumer, err := writeEachTry(ctx, spec.Clock, stream, config, func(ctx context.Context) (jetstream.Consumer, error) { return stream.UpdateConsumer(ctx, config) })
+	consumer, err := writeEachTry(ctx, spec.Clock, js, config, func(ctx context.Context) (jetstream.Consumer, error) {
+		return js.UpdateConsumer(ctx, notificationStream, config)
+	})
 	eventline.APIError("openConsumer", "CONSUMER.CREATE", err)
 	return consumer, err
 }
 
-func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
-	logger := spec.Logger
+func createConsumer(ctx context.Context, js jetstream.JetStream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+	create := func(ctx context.Context) (jetstream.Consumer, error) {
+		return js.CreateConsumer(ctx, notificationStream, config)
+	}
 	start, stored, err := storedStreamTime(ctx, pool, config.Durable)
 	if err != nil {
 		return nil, err
@@ -526,7 +510,7 @@ func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstrea
 		if config.OptStartSeq == 0 {
 			config.DeliverPolicy = jetstream.DeliverNewPolicy
 		}
-		consumer, err := writeEachTry(ctx, spec.Clock, stream, config, func(ctx context.Context) (jetstream.Consumer, error) { return stream.CreateConsumer(ctx, config) })
+		consumer, err := writeEachTry(ctx, spec.Clock, js, config, create)
 		eventline.APIError("createConsumer", "CONSUMER.CREATE", err)
 		if err == nil && config.DeliverPolicy == jetstream.DeliverNewPolicy {
 			spec.toldOfGap(config.Durable)
@@ -536,26 +520,15 @@ func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstrea
 	if err := readRemadeFailures(ctx, pool, spec.Project, config.Durable, remade); err != nil {
 		return nil, err
 	}
-	fresh, err := readEachTry(ctx, spec.Clock, func(ctx context.Context) (jetstream.Stream, error) { return readNotificationStream(ctx, js) })
-	if err != nil {
-		return nil, fmt.Errorf("read %s info: %w", notificationStream, err)
-	}
-	info := fresh.CachedInfo()
-	first := info.State.FirstTime
-	gap := start.Before(first.Truncate(time.Microsecond))
 	config.DeliverPolicy, config.OptStartTime, config.OptStartSeq = jetstream.DeliverByStartTimePolicy, &start, 0
-	consumer, err := writeEachTry(ctx, spec.Clock, stream, config, func(ctx context.Context) (jetstream.Consumer, error) { return stream.CreateConsumer(ctx, config) })
+	consumer, err := writeEachTry(ctx, spec.Clock, js, config, create)
 	eventline.APIError("createConsumer", "CONSUMER.CREATE", err)
 	if err != nil {
 		return nil, err
 	}
-	logger.Info("intake: a missing durable consumer is created at the last message it applied",
+	spec.Logger.Info("intake: a missing durable consumer is created at the last message it applied",
 		"consumer", config.Durable, "start", start.UTC().Format(time.RFC3339Nano))
-	if gap {
-		logger.Warn("intake: a missing durable consumer's last applied message is older than the stream's first message; events published between may have been missed: the daemon applied none of them, and nothing replays them, so an issue one of them would have moved waits for its next event",
-			"consumer", config.Durable, "start", start.UTC().Format(time.RFC3339Nano), "stream_first", first.UTC().Format(time.RFC3339Nano))
-		spec.toldOfGap(config.Durable)
-	}
+	spec.toldOfGap(config.Durable)
 	return consumer, nil
 }
 
@@ -568,16 +541,11 @@ func (spec ConsumerSpec) toldOfGap(durable string) {
 // DispatchTarget is the reconcile target: the last message stored on the filters of the daemon's own
 // Dispatch consumers. A filtered consumer never acknowledges a message on another filter, so with a
 // later message of another project or family as the target, an event that keeps failing would hold the
-// reconcile although everything before it is handled. A scoped daemon reads each lane's last message
-// through the lane's probe, as its grant allows no stored-message read. Another daemon takes the
-// stream's last message, which can hold the reconcile longer and never shorter, where a read gets no
-// answer or cannot be right. NATS answers "no message" to a read that failed too, so the daemon has it
-// count the messages on a filter that reads as empty. And while the consumer still has a message to
-// deliver or to acknowledge, a target at or before its position would pass that message over.
+// reconcile although everything before it is handled. The stream's leader answers each consumer's read
+// through a probe on the consumer's own filters, and a probe with no answer is an error, so the
+// reconcile waits. A message that the consumer delivered and still waits for counts as well, since a
+// change of its filters can leave that message on none of them.
 func (c *Consumers) DispatchTarget(ctx context.Context) (int64, error) {
-	if !c.spec.Scoped {
-		return c.sharedDispatchTarget(ctx)
-	}
 	var group errgroup.Group
 	lasts := make([]uint64, len(c.lanes))
 	for i := range c.lanes {
@@ -594,6 +562,9 @@ func (c *Consumers) DispatchTarget(ctx context.Context) (int64, error) {
 			if err != nil {
 				return fmt.Errorf("read the last message on the Dispatch consumer %s's filter: %w", lane.progress.name, err)
 			}
+			if info.NumAckPending > 0 {
+				last = max(last, info.Delivered.Stream)
+			}
 			lasts[i] = last
 			return nil
 		})
@@ -608,80 +579,9 @@ func (c *Consumers) DispatchTarget(ctx context.Context) (int64, error) {
 	return int64(target), nil
 }
 
-func (c *Consumers) sharedDispatchTarget(ctx context.Context) (int64, error) {
-	name := dispatchConsumerName(c.spec.Project)
-	last, err := c.lastStoredFor(ctx, name)
-	if err == nil {
-		return int64(last), nil
-	}
-	if ctx.Err() != nil {
-		return 0, fmt.Errorf("read the last message for %s: %w", name, err)
-	}
-	detail := ""
-	if errors.Is(err, context.DeadlineExceeded) {
-		detail = c.positionReadDetail()
-	}
-	c.spec.Logger.Warn("intake: the last stored message for the Dispatch consumer could not be read, so a reconcile waits for the stream's last message, which can hold the roots longer"+detail,
-		"consumer", name, "error", err)
-	stream, err := readNotificationStream(ctx, c.js)
-	if err != nil {
-		return 0, fmt.Errorf("read notification stream info: %w", err)
-	}
-	return int64(stream.CachedInfo().State.LastSeq), nil
-}
-
-func (c *Consumers) lastStoredFor(ctx context.Context, name string) (uint64, error) {
-	info, err := c.consumerInfo(ctx, name)
-	if err != nil {
-		return 0, fmt.Errorf("read consumer info: %w", err)
-	}
-	read, cancel := c.spec.Clock.WithTimeout(ctx, dispatchTargetBound)
-	defer cancel()
-	filters := consumerFilters(info)
-	lasts := make([]uint64, len(filters))
-	group, reading := errgroup.WithContext(read)
-	group.SetLimit(consumerOldestReads)
-	for i, filter := range filters {
-		group.Go(func() error {
-			message, err := c.stream.GetLastMsgForSubject(reading, filter)
-			eventline.APIError("Consumers.lastStoredFor", "STREAM.MSG.GET", err)
-			if fault.NATS(fault.NATSMessageGet, err).Class == fault.Gone {
-				return holdsNone(reading, c.stream, filter)
-			}
-			if err != nil {
-				return fmt.Errorf("read the last message on %s: %w", filter, err)
-			}
-			lasts[i] = message.Sequence
-			return nil
-		})
-	}
-	if err := group.Wait(); err != nil {
-		return 0, err
-	}
-	var last uint64
-	for _, seq := range lasts {
-		last = max(last, seq)
-	}
-	if info.NumPending > 0 && last <= info.Delivered.Stream || info.NumAckPending > 0 && last <= info.AckFloor.Stream {
-		return 0, fmt.Errorf("the last message read is %d, although %d wait for delivery after %d and %d for their acknowledgement after %d",
-			last, info.NumPending, info.Delivered.Stream, info.NumAckPending, info.AckFloor.Stream)
-	}
-	return last, nil
-}
-
+// DispatchPosition is how far the daemon's Dispatch consumers have come. An idle count that the stream
+// does not confirm reads as not idle.
 func (c *Consumers) DispatchPosition(ctx context.Context) (DispatchConsumerPosition, error) {
-	return c.dispatchPosition(ctx, false)
-}
-
-// ReconcilePosition treats an idle count the store could not confirm as not idle.
-func (c *Consumers) ReconcilePosition(ctx context.Context) (DispatchConsumerPosition, error) {
-	return c.dispatchPosition(ctx, true)
-}
-
-func (c *Consumers) dispatchPosition(ctx context.Context, reconcile bool) (DispatchConsumerPosition, error) {
-	if !c.spec.Scoped {
-		return c.dispatchLanePosition(ctx, dispatchConsumerName(c.spec.Project), reconcile)
-	}
 	var group errgroup.Group
 	var mu sync.Mutex
 	var idleFloor, busyFloor int64
@@ -692,7 +592,7 @@ func (c *Consumers) dispatchPosition(ctx context.Context, reconcile bool) (Dispa
 			continue
 		}
 		group.Go(func() error {
-			position, err := c.dispatchLanePosition(ctx, lane.progress.name, reconcile)
+			position, err := c.dispatchLanePosition(ctx, lane.progress.name)
 			if err != nil {
 				return err
 			}
@@ -717,35 +617,35 @@ func (c *Consumers) dispatchPosition(ctx context.Context, reconcile bool) (Dispa
 	return DispatchConsumerPosition{AckFloorStream: idleFloor, Idle: hasIdle}, nil
 }
 
-func (c *Consumers) dispatchLanePosition(ctx context.Context, name string, reconcile bool) (DispatchConsumerPosition, error) {
-	position, _, info, unconfirmed, err := c.consumerPosition(ctx, name, "Dispatch")
+func (c *Consumers) dispatchLanePosition(ctx context.Context, name string) (DispatchConsumerPosition, error) {
+	info, err := c.consumerInfo(ctx, name)
 	if err != nil {
-		return DispatchConsumerPosition{}, err
+		return DispatchConsumerPosition{}, fmt.Errorf("read Dispatch consumer info: %w", err)
 	}
-	if c.spec.Scoped && !position.Idle {
-		return c.busyLanePosition(ctx, position, info)
-	}
-	if unconfirmed != nil {
-		if reconcile {
-			position.Idle = false
-			c.spec.Logger.Warn("intake: the Dispatch consumer's next stored message could not be read, so a reconcile reads the consumer as not idle and holds the keys its listing shows behind their log"+c.positionReadDetail(),
-				"consumer", name, "error", unconfirmed)
-		} else if c.spec.Scoped {
-			position.Idle = false
-			c.spec.Logger.Warn("intake: the scoped Dispatch probe did not confirm idle",
-				"consumer", name, "error", unconfirmed)
-		} else {
-			c.spec.Logger.Warn("intake: the Dispatch consumer's next stored message could not be read, so its idle is its own count alone, which can miss a message the server stored and has not counted yet"+c.positionReadDetail(),
-				"consumer", name, "error", unconfirmed)
+	position := DispatchConsumerPosition{AckFloorStream: int64(info.AckFloor.Stream)}
+	if info.NumPending > 0 || info.NumAckPending > 0 {
+		if c.spec.Scoped {
+			return c.busyLanePosition(ctx, position, info)
 		}
+		return position, nil
+	}
+	next, err := c.scopedReads.firstStoredAfter(ctx, c.js, info, info.Delivered.Stream)
+	switch {
+	case ctx.Err() != nil:
+		return DispatchConsumerPosition{}, fmt.Errorf("read the Dispatch consumer's next stored message: %w", ctx.Err())
+	case err != nil:
+		c.spec.Logger.Warn("intake: the Dispatch consumer's next stored message could not be read, so the consumer reads as not idle, which can hold the roots longer",
+			"consumer", name, "error", err)
+	case next != nil:
+		position.AckFloorStream = int64(next.Sequence) - 1
+	default:
+		position.Idle = true
 	}
 	return position, nil
 }
 
 func (c *Consumers) busyLanePosition(ctx context.Context, position DispatchConsumerPosition, info *jetstream.ConsumerInfo) (DispatchConsumerPosition, error) {
-	read, cancel := c.spec.Clock.WithTimeout(ctx, c.storedReadBound())
-	defer cancel()
-	first, err := c.firstStoredAfter(read, info, info.AckFloor.Stream)
+	first, err := c.scopedReads.firstStoredAfter(ctx, c.js, info, info.AckFloor.Stream)
 	switch {
 	case ctx.Err() != nil:
 		return DispatchConsumerPosition{}, fmt.Errorf("read the first open message of %s: %w", info.Name, ctx.Err())
@@ -758,43 +658,6 @@ func (c *Consumers) busyLanePosition(ctx context.Context, position DispatchConsu
 	return position, nil
 }
 
-func (c *Consumers) positionReadDetail() string {
-	if c.spec.Scoped {
-		return ""
-	}
-	return "; the read's bound passed, on a loaded NATS server or because the daemon's NATS user lacks $JS.API.STREAM.MSG.GET." + notificationStream
-}
-
-func (c *Consumers) consumerPosition(ctx context.Context, name, label string) (position DispatchConsumerPosition, waiting uint64, info *jetstream.ConsumerInfo, unconfirmed, err error) {
-	info, err = c.consumerInfo(ctx, name)
-	if err != nil {
-		return DispatchConsumerPosition{}, 0, nil, nil, fmt.Errorf("read %s consumer info: %w", label, err)
-	}
-	waiting = info.NumPending + uint64(info.NumAckPending)
-	position = DispatchConsumerPosition{AckFloorStream: int64(info.AckFloor.Stream), Idle: waiting == 0}
-	if !position.Idle {
-		return position, waiting, info, nil, nil
-	}
-	read, cancel := c.spec.Clock.WithTimeout(ctx, c.storedReadBound())
-	defer cancel()
-	stored, err := c.firstStoredAfter(read, info, info.Delivered.Stream)
-	if err != nil {
-		if ctx.Err() != nil {
-			return DispatchConsumerPosition{}, 0, nil, nil, fmt.Errorf("read the %s consumer's next stored message: %w", label, err)
-		}
-		return position, waiting, info, err, nil
-	}
-	position.Idle = stored == nil
-	return position, waiting, info, nil, nil
-}
-
-func (c *Consumers) storedReadBound() time.Duration {
-	if c.spec.Scoped {
-		return scopedProbeReadBound
-	}
-	return consumerOldestBound
-}
-
 type Clock interface {
 	Now() time.Time
 	WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
@@ -804,10 +667,6 @@ const (
 	consumerLagBound = 2 * time.Second
 
 	consumerOldestBound = time.Second
-
-	consumerOldestReads = 8
-
-	dispatchTargetBound = 5 * time.Second
 
 	consumerStallAfter = 60 * time.Second
 )
@@ -942,7 +801,7 @@ func (c *Consumers) oldestWaiting(ctx context.Context, progress *consumerProgres
 	}
 	read, cancel := c.spec.Clock.WithTimeout(ctx, consumerOldestBound)
 	defer cancel()
-	message, err := c.stream.GetMsg(read, next)
+	message, err := c.messages.GetMsg(notificationStream, next, nats.Context(read))
 	eventline.APIError("Consumers.oldestWaiting", "STREAM.MSG.GET", err)
 	if fault.NATS(fault.NATSMessageGet, err).Class == fault.Gone {
 		return time.Time{}, errOldestNotHeld
@@ -980,54 +839,6 @@ func filterTakes(filter, subject string) bool {
 		filter, subject = filterRest, subjectRest
 	}
 }
-
-func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.ConsumerInfo, after uint64) (*jetstream.RawStreamMsg, error) {
-	if c.spec.Scoped {
-		return c.scopedReads.firstStoredAfter(ctx, c.js, info, after)
-	}
-	filters := consumerFilters(info)
-	var (
-		mu     sync.Mutex
-		first  *jetstream.RawStreamMsg
-		failed error
-	)
-	stream := c.stream
-	group, reading := errgroup.WithContext(ctx)
-	group.SetLimit(consumerOldestReads)
-	for _, filter := range filters {
-		group.Go(func() error {
-			message, err := stream.GetMsg(reading, after+1, jetstream.WithGetMsgSubject(filter))
-			eventline.APIError("Consumers.firstStoredAfter", "STREAM.MSG.GET", err)
-			if fault.NATS(fault.NATSMessageGet, err).Class == fault.Gone {
-				return nil
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			switch {
-			case err != nil:
-				if failed == nil {
-					failed = err
-				}
-			case first == nil || message.Sequence < first.Sequence:
-				first = message
-			}
-			if first != nil && first.Sequence == after+1 {
-				return errFirstStoredFound
-			}
-			return nil
-		})
-	}
-	_ = group.Wait()
-	switch {
-	case first != nil && first.Sequence == after+1:
-		return first, nil
-	case failed != nil:
-		return nil, failed
-	}
-	return first, nil
-}
-
-var errFirstStoredFound = errors.New("the first stored message was found")
 
 func (c *Consumers) StartDispatch(ctx context.Context, handlers ...Handler) error {
 	c.mu.Lock()
@@ -1094,8 +905,7 @@ func (c *Consumers) beginConsumer(ctx context.Context, lane intakeLane, handlers
 	names := &issueNames{}
 	applied := newAppliedEvents()
 	filter := consumer.CachedInfo().Config.FilterSubject
-	run := consumerRun{spec: c.spec, pool: c.pool, maxAge: c.maxAge, created: c.created, names: names,
-		remade: c.remade, applied: applied}
+	run := consumerRun{spec: c.spec, pool: c.pool, names: names, remade: c.remade, applied: applied}
 	handle := func(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
 		if consumeMessage(ctx, message, metadata, run, handlers) {
 			progress.settle(metadata, c.spec.Clock.Now())
@@ -1106,14 +916,9 @@ func (c *Consumers) beginConsumer(ctx context.Context, lane intakeLane, handlers
 		metadata *jetstream.MsgMetadata
 	}
 	var rank chan delivery
-	var gaps *taskStreamGaps
 	if c.spec.HandoffIssue != nil && lane.dispatch {
 		rank = make(chan delivery, consumerFetchBatch)
-		if c.spec.DispatchGap != nil {
-			gaps = &taskStreamGaps{wake: make(chan struct{}, 1)}
-		}
 	}
-	delivered := consumer.CachedInfo().Delivered.Stream
 	reading, err := consumeOwn(consumer, c.names, c.spec, func(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
 		lag.observe(message, metadata)
 		progress.hold(metadata)
@@ -1124,13 +929,6 @@ func (c *Consumers) beginConsumer(ctx context.Context, lane intakeLane, handlers
 				progress.settle(metadata, c.spec.Clock.Now())
 			}
 			return
-		}
-		if gaps != nil {
-			sequence := metadata.Sequence.Stream
-			if sequence > delivered+1 {
-				gaps.enqueue(delivered+1, sequence-1)
-			}
-			delivered = max(delivered, sequence)
 		}
 		if lane.dispatch && c.handoffIssue(ctx, message, metadata, progress) {
 			return
@@ -1147,9 +945,6 @@ func (c *Consumers) beginConsumer(ctx context.Context, lane intakeLane, handlers
 	})
 	if err != nil || rank == nil {
 		return reading, err
-	}
-	if gaps != nil {
-		go c.watchTaskStreamGaps(ctx, reading.closed, gaps)
 	}
 	go func() {
 		for {

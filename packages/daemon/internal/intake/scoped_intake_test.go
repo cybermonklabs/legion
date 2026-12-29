@@ -26,7 +26,7 @@ import (
 )
 
 //nolint:paralleltest // The consumer probes have short wall-clock bounds.
-func TestScopedDaemonIntakePreservesBacklogAndStreamInfo(t *testing.T) {
+func TestScopedDaemonIntakePreservesBacklogAndReadsNoStreamInfo(t *testing.T) {
 	for _, scope := range []string{"*", "-"} {
 		t.Run("broker scope "+scope, func(t *testing.T) {
 			scopedDaemonIntakePreservesBacklog(t, scope)
@@ -115,24 +115,9 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 	if _, err := admin.RequestWithContext(ctx, infoSubject, []byte(`{"subjects_filter":">"}`)); err != nil {
 		t.Fatal(err)
 	}
-	infoHasFilter := func() bool {
-		t.Helper()
-		msg, err := tap.NextMsgWithContext(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(msg.Data) == 0 {
-			return false
-		}
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(msg.Data, &fields); err != nil {
-			t.Fatal(err)
-		}
-		_, set := fields["subjects_filter"]
-		return set
-	}
-	if !infoHasFilter() {
-		t.Fatal("the stream-info control did not capture the request body")
+	control, err := tap.NextMsgWithContext(ctx)
+	if err != nil || len(control.Data) == 0 {
+		t.Fatalf("the stream-info control did not capture the request: %v, %v", control, err)
 	}
 
 	file := daemonGrantTokenFile(t)
@@ -176,17 +161,10 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 		t.Fatalf("target = %d, %v; want %d, the last message on the Dispatch filters: the GitHub, wake and stored notice messages and the other project's private one after it (through %d) are on none of them",
 			target, err, issueSent.Sequence, foreignSent.Sequence)
 	}
-	streamOnScopedConnection, err := readNotificationStream(ctx, consumers.js)
-	if err != nil {
-		t.Fatalf("read stream on a scoped connection: %v", err)
-	}
-	if got := streamOnScopedConnection.CachedInfo().State.LastSeq; got != foreignSent.Sequence {
-		t.Fatalf("scope reports stream tail %d, want %d", got, foreignSent.Sequence)
-	}
 	if _, err := stream.Consumer(ctx, githubConsumerName(spec.Project)); !errors.Is(err, jetstream.ErrConsumerNotFound) {
 		t.Fatalf("the new daemon opened the retired GitHub intake lane: %v", err)
 	}
-	if position, err := consumers.ReconcilePosition(ctx); err != nil || position.Idle {
+	if position, err := consumers.DispatchPosition(ctx); err != nil || position.Idle {
 		t.Fatalf("Dispatch position = %+v, %v, want pending backlog", position, err)
 	}
 	waiting := 0
@@ -229,7 +207,7 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 		}
 		want[kind]--
 	}
-	if pos, err := consumers.ReconcilePosition(ctx); err != nil || !pos.Idle {
+	if pos, err := consumers.DispatchPosition(ctx); err != nil || !pos.Idle {
 		t.Fatalf("idle Dispatch read = %+v, %v", pos, err)
 	}
 	stop()
@@ -281,10 +259,11 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 	if got := testwait.Receive(t, "the recovered wake durable to apply its missed event", applied); got != "intake.ListenerWake" {
 		t.Fatalf("recovery applied %s, want ListenerWake", got)
 	}
-	for range 4 {
-		if infoHasFilter() {
-			t.Fatal("the scoped daemon put subjects_filter in its stream-info request")
-		}
+	if err := admin.FlushWithContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if asked, _, err := tap.Pending(); err != nil || asked != 0 {
+		t.Fatalf("the scoped daemon asked for the stream's info %d times, %v; want none", asked, err)
 	}
 	if text := daemonGrantRefusals(logs, hub, spec.Project); strings.TrimSpace(text) != "" {
 		t.Fatalf("scoped daemon received permission errors:\n%s", text)
@@ -412,24 +391,11 @@ type cutMigration struct {
 	dispatch string
 }
 
-func (cut cutMigration) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
-	stream, err := cut.JetStream.Stream(ctx, name)
-	if err != nil {
-		return nil, err
-	}
-	return cutMigrationStream{Stream: stream, dispatch: cut.dispatch}, nil
-}
-
-type cutMigrationStream struct {
-	jetstream.Stream
-	dispatch string
-}
-
-func (cut cutMigrationStream) UpdateConsumer(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+func (cut cutMigration) UpdateConsumer(ctx context.Context, stream string, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
 	if config.Durable == cut.dispatch {
 		return nil, errMigrationInterrupted
 	}
-	return cut.Stream.UpdateConsumer(ctx, config)
+	return cut.JetStream.UpdateConsumer(ctx, stream, config)
 }
 
 type cutScopedNaming struct{ consumerNaming }
@@ -470,12 +436,11 @@ func TestScopedDaemonFreshRankStartsAtTheLiveDispatchFloor(t *testing.T) {
 	pending := publish(t, js, subject, []byte("pending at migration"))
 	spec.Scoped = true
 	remade := &remadeFailures{}
-	scoped, names, err := openConsumerNaming(ctx, js, testpg.ForProject(pool), spec, remade, "legion-go-CAPTURE-dispatch")
+	names, err := openConsumerNaming(ctx, js, testpg.ForProject(pool), spec, remade, "legion-go-CAPTURE-dispatch")
 	if err != nil {
 		t.Fatal(err)
 	}
-	cut := &Consumers{spec: spec, pool: testpg.ForProject(pool), js: js, stream: scoped,
-		names: cutScopedNaming{names}, remade: remade, created: scoped.CachedInfo().Created}
+	cut := &Consumers{spec: spec, pool: testpg.ForProject(pool), js: js, names: cutScopedNaming{names}, remade: remade}
 	err = cut.openScoped(ctx)
 	cut.Close()
 	if !errors.Is(err, errMigrationInterrupted) {
@@ -812,16 +777,12 @@ func TestAScopedDispatchPositionIsHeldByAnEventThatTheServerHasNotCounted(t *tes
 	}
 	publish(t, served, "notifications.dispatch.project.CAPTURE.project.updated", []byte(`{}`))
 	standIn.uncounted = true
-	for name, read := range map[string]func(context.Context) (DispatchConsumerPosition, error){
-		"DispatchPosition": consumers.DispatchPosition, "ReconcilePosition": consumers.ReconcilePosition,
-	} {
-		position, err := read(ctx)
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		if position.Idle || position.AckFloorStream != int64(issue.Sequence) {
-			t.Errorf("%s = %+v with an uncounted rank event after the issue event; want not idle at %d", name, position, issue.Sequence)
-		}
+	position, err := consumers.DispatchPosition(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if position.Idle || position.AckFloorStream != int64(issue.Sequence) {
+		t.Errorf("DispatchPosition = %+v with an uncounted rank event after the issue event; want not idle at %d", position, issue.Sequence)
 	}
 }
 
