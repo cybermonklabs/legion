@@ -449,8 +449,10 @@ func TestCase_A3_APageComesWhileTheOldConnectionCloses(t *testing.T) {
 				before := len(r.host.of(reviewer))
 				r.SetRights(rights("other"))
 				after(2 * time.Second)
-				if got := r.host.of(reviewer)[before:]; reads != 1 || len(got) != 0 {
-					t.Fatalf("after %d reads the host gets %+v while the old connection closes, want nothing by the page of the older rights", reads, got)
+				var asked int
+				r.svc.with(func() { asked = reads })
+				if got := r.host.of(reviewer)[before:]; asked != 1 || len(got) != 0 {
+					t.Fatalf("after %d reads the host gets %+v while the old connection closes, want nothing by the page of the older rights", asked, got)
 				}
 				after(time.Minute)
 				readingWantsGaps(t, r, reviewer)
