@@ -176,6 +176,19 @@ function transcriptOf(path: string, harness: Harness): Transcript {
   return { responses, held };
 }
 
+function agentTranscript(agent: Agent): Transcript {
+  const files = agent.transcripts ?? [agent.transcript];
+  const responses: Response[] = [];
+  const held = new Set<string>();
+  for (const file of files) {
+    const one = transcriptOf(file, agent.harness);
+    responses.push(...one.responses);
+    for (const model of one.held) held.add(model);
+  }
+  responses.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  return { responses, held };
+}
+
 export function transcriptResponses(path: string, harness: Harness): Response[] {
   return transcriptOf(path, harness).responses;
 }
@@ -198,6 +211,8 @@ interface StepLine {
   agent: string;
   lastModel: string | null;
   startedAt: bigint | null;
+  endedAt: bigint | null;
+  result: string;
   setModel: string | null;
   answered: string;
   answers: Answer[] | null;
@@ -259,6 +274,8 @@ function stepLine(issue: string, line: string): StepLine {
     agent: words[7],
     lastModel: words[8] === "-" ? null : words[8],
     startedAt,
+    endedAt: instant(words[10]),
+    result: words[11],
     setModel: words[13] === "-" ? null : words[13],
     answered: words[15],
     answers,
@@ -290,8 +307,119 @@ function stepLines(issue: string, path: string): StepLine[] {
 interface Agent {
   harness: Harness;
   transcript: string;
+  transcripts?: string[];
+  sessions?: string[];
   setModel: string;
   responseWindows?: Array<[bigint, bigint]>;
+  issue?: string;
+  agentKey?: string;
+}
+
+export interface Receipt {
+  claim: string;
+  model: string;
+  id: string;
+  at: bigint;
+  startedAt: bigint;
+}
+
+interface Observation {
+  kind: string;
+  issue: string;
+  task: string;
+  claim: string;
+  session: string;
+  launch: number;
+  attempt: string;
+  ordinal: number;
+  ended: boolean;
+  retired: boolean;
+  asked: bigint;
+  at: bigint;
+  status: number;
+  why: string;
+}
+
+function modelID(model: string): string {
+  const at = model.lastIndexOf("/");
+  return at === -1 ? model : model.slice(at + 1);
+}
+
+function receiptsOf(path: string): Receipt[] {
+  const file = readText(path, "the receipts file");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(file);
+  } catch (error) {
+    throw new Unknown([`the receipts file ${path} is no JSON: ${(error as Error).message}`]);
+  }
+  if (!Array.isArray(parsed)) throw new Unknown([`the receipts file ${path} is no JSON array`]);
+  const receipts: Receipt[] = [];
+  for (const value of parsed) {
+    const held = object(value);
+    if (held === null) throw new Unknown([`the receipts file ${path} holds a value that is no object`]);
+    if (held.subagent === true || held.side === true) continue;
+    const at = instant(held.endedAt);
+    const startedAt = instant(held.startedAt);
+    if (
+      typeof held.claim !== "string" ||
+      typeof held.model !== "string" ||
+      typeof held.id !== "string" ||
+      at === null ||
+      startedAt === null
+    ) {
+      throw new Unknown([`the receipts file ${path} holds a receipt without a claim, a model, an id and its two times`]);
+    }
+    receipts.push({ claim: held.claim, model: held.model, id: held.id, at, startedAt });
+  }
+  if (receipts.length === 0) throw new Unknown([`the receipts file ${path} holds no conversation receipt`]);
+  return receipts;
+}
+
+function observationsOf(path: string): Observation[] {
+  const file = readText(path, "the observations file");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(file);
+  } catch (error) {
+    throw new Unknown([`the observations file ${path} is no JSON: ${(error as Error).message}`]);
+  }
+  if (!Array.isArray(parsed)) throw new Unknown([`the observations file ${path} is no JSON array`]);
+  const seen: Observation[] = [];
+  for (const value of parsed) {
+    const held = object(value);
+    const at = held === null ? null : instant(held.answeredAt);
+    const asked = held === null ? null : instant(held.askedAt);
+    if (
+      held === null ||
+      at === null ||
+      asked === null ||
+      typeof held.kind !== "string" ||
+      typeof held.claim !== "string"
+    ) {
+      throw new Unknown([
+        `the observations file ${path} holds an observation without a kind, a claim and its two times`,
+      ]);
+    }
+    seen.push({
+      kind: held.kind,
+      issue: typeof held.issue === "string" ? held.issue : "",
+      task: typeof held.task === "string" ? held.task : "",
+      claim: held.claim,
+      session: typeof held.session === "string" ? held.session : "",
+      launch: typeof held.launch === "number" ? held.launch : 0,
+      attempt: typeof held.attempt === "string" ? held.attempt : "",
+      ordinal: typeof held.ordinal === "number" ? held.ordinal : 0,
+      ended: held.ended === true,
+      retired: held.retired === true,
+      asked,
+      at,
+      status: typeof held.status === "number" ? held.status : 0,
+      why: typeof held.why === "string" ? held.why : "",
+    });
+  }
+  if (seen.length === 0) throw new Unknown([`the observations file ${path} holds no observation`]);
+  return seen;
 }
 
 function agentsOf(path: string): Map<string, Agent> {
@@ -333,13 +461,31 @@ function agentsOf(path: string): Map<string, Agent> {
         return [start, end];
       });
     }
+    const located = (file: string) => (isAbsolute(file) ? file : resolve(dirname(path), file));
+    let transcripts: string[] | undefined;
+    if (agent.transcripts !== undefined) {
+      if (
+        !Array.isArray(agent.transcripts) ||
+        agent.transcripts.length === 0 ||
+        agent.transcripts.some((file) => typeof file !== "string" || file === "")
+      ) {
+        throw new Unknown([`the agents file ${path} gives ${claim} transcripts that are no list of files`]);
+      }
+      transcripts = (agent.transcripts as string[]).map(located);
+    }
+    const sessions =
+      Array.isArray(agent.sessions) && agent.sessions.every((value) => typeof value === "string")
+        ? (agent.sessions as string[])
+        : undefined;
     agents.set(claim, {
       harness: agent.harness,
-      transcript: isAbsolute(agent.transcript)
-        ? agent.transcript
-        : resolve(dirname(path), agent.transcript),
+      transcript: located(agent.transcript),
+      transcripts,
+      sessions,
       setModel: agent.setModel,
       responseWindows,
+      issue: typeof agent.issue === "string" && agent.issue !== "" ? agent.issue : undefined,
+      agentKey: typeof agent.agentKey === "string" && agent.agentKey !== "" ? agent.agentKey : undefined,
     });
   }
   if (agents.size === 0) throw new Unknown([`the agents file ${path} names no claim`]);
@@ -361,7 +507,7 @@ interface ReadLine {
   endedBy: string | null;
 }
 
-function readLines(path: string): ReadLine[] {
+function readLines(path: string, required = true): ReadLine[] {
   const reads: ReadLine[] = [];
   const texts = readText(path, "the daemon log").split("\n");
   for (let index = 0; index < texts.length; index++) {
@@ -407,7 +553,7 @@ function readLines(path: string): ReadLine[] {
       endedBy: side === "end" ? String(entry.endedBy) : null,
     });
   }
-  if (reads.length === 0) {
+  if (reads.length === 0 && required) {
     throw new Unknown([`the daemon log ${path} holds no line "${READ_LINE}"`]);
   }
   return reads;
@@ -674,15 +820,204 @@ function unheldModels(judged: Judged[]): string[] {
   return lines;
 }
 
+interface Native {
+  step: StepLine;
+  agent: Agent;
+  transcript: Transcript;
+  endedAt: bigint | null;
+  why: string;
+}
+
+function countsIn(models: string[]): Answer[] {
+  const counted: Answer[] = [];
+  for (const model of models) {
+    const answer = counted.find((entry) => entry.model === model);
+    if (answer === undefined) counted.push({ model, calls: 1 });
+    else answer.calls++;
+  }
+  return counted;
+}
+
+function lowerOneOf(counted: Answer[]): Answer[] | null {
+  const at = counted.findIndex((answer) => answer.calls > 1);
+  if (at === -1) return null;
+  return counted.map((answer, index) =>
+    index === at ? { ...answer, calls: answer.calls - 1 } : answer
+  );
+}
+
+function nativeWindow(step: StepLine, endedAt: bigint | null): { from: bigint; to: bigint } | null {
+  return step.startedAt === null || endedAt === null ? null : { from: step.startedAt, to: endedAt };
+}
+
+function judgeNative(
+  comparison: string,
+  taken: Native,
+  receipts: Receipt[],
+  lowerOne: boolean
+): string[] {
+  const { step, agent } = taken;
+  const head = `${comparison}: harness ${agent.harness}: ${stepName(step)}`;
+  const window = nativeWindow(step, taken.endedAt);
+  if (window === null) return [`${comparison}: UNKNOWN: ${stepName(step)} names no start or end`];
+  const faults: string[] = [];
+  if (step.setModel !== agent.setModel) {
+    faults.push(
+      `its set model is ${step.setModel ?? "-"}, and the settings give its role ${agent.setModel}`
+    );
+  }
+  const answered = taken.transcript.responses.filter(
+    (response) => response.counts && response.at > window.from && response.at <= window.to
+  );
+  const observed = receipts.filter(
+    (receipt) =>
+      receipt.claim === step.agent && receipt.at > window.from && receipt.at <= window.to
+  );
+  if (answered.length === 0 || observed.length === 0) {
+    return [
+      `${comparison}: UNKNOWN: ${stepName(step)} holds ${answered.length} transcript responses and ${observed.length} independent receipts between its start and its end`,
+    ];
+  }
+  const counted = countsIn(answered.map((response) => modelID(response.model)));
+  let independent = countsIn(observed.map((receipt) => modelID(receipt.model)));
+  if (lowerOne) {
+    const lowered = lowerOneOf(independent);
+    if (lowered === null) {
+      return [
+        `${comparison}: UNKNOWN: ${stepName(step)} holds no model that answered twice, so the control cannot lower one of them`,
+      ];
+    }
+    independent = lowered;
+  }
+  if (!sameCounts(counted, independent)) {
+    faults.push(
+      `its transcript holds ${countsText(counted)} between its start and its end, and the independent receipts of its session hold ${countsText(independent)}`
+    );
+  }
+  if (step.lastModel === null || !counted.some((answer) => answer.model === modelID(step.lastModel ?? ""))) {
+    faults.push(
+      `its model is ${step.lastModel ?? "-"}, and its transcript holds ${countsText(counted)} between its start and its end`
+    );
+  }
+  if (faults.length > 0) return faults.map((fault) => `FAIL: ${head}: ${fault}`);
+  return [`PASS: ${head}: ${countsText(counted)}`];
+}
+
+function stopOf(step: StepLine, observations: Observation[], after?: bigint): Observation | undefined {
+  return observations.find(
+    (seen) =>
+      seen.kind === "stop" &&
+      seen.claim === step.agent &&
+      seen.issue === step.issue &&
+      seen.task === step.task &&
+      seen.status === 200 &&
+      (after === undefined || seen.asked > after)
+  );
+}
+
+function judgeNativeStop(
+  taken: Native,
+  receipts: Receipt[],
+  observations: Observation[],
+  lowerOne: boolean
+): string[] {
+  const { step, agent } = taken;
+  const head = `live-at-both-reads: harness ${agent.harness}: ${stepName(step)}`;
+  const ofLaunch = (seen: Observation) =>
+    seen.kind === "launch" &&
+    seen.claim === step.agent &&
+    seen.issue === step.issue &&
+    seen.task === step.task &&
+    String(seen.ordinal) === step.attempt;
+  const live = observations.filter(
+    (seen) => ofLaunch(seen) && !seen.ended && !seen.retired && seen.session !== ""
+  );
+  if (live.length < 2) {
+    return [
+      `live-at-both-reads: UNKNOWN: ${stepName(step)} holds ${live.length} live observations of its launch, want two`,
+    ];
+  }
+  const first = live[0];
+  const last = live[live.length - 1];
+  if (first.session !== last.session || first.launch !== last.launch || first.attempt !== last.attempt) {
+    return [
+      `FAIL: ${head}: its two live observations name session ${first.session} of launch ${first.launch} and session ${last.session} of launch ${last.launch}`,
+    ];
+  }
+  if (agent.sessions !== undefined && !agent.sessions.includes(first.session)) {
+    return [
+      `live-at-both-reads: UNKNOWN: ${stepName(step)} ran in session ${first.session}, and no transcript of ${step.agent} is of it`,
+    ];
+  }
+  const between = taken.transcript.responses.filter(
+    (response) => response.counts && response.at > first.at && response.at < last.at
+  );
+  const observed = receipts.filter(
+    (receipt) => receipt.claim === step.agent && receipt.at > first.at && receipt.at < last.at
+  );
+  if (between.length === 0 || observed.length === 0) {
+    return [
+      `FAIL: ${head}: its two live observations hold ${between.length} transcript responses and ${observed.length} independent receipts between them`,
+    ];
+  }
+  const counted = countsIn(between.map((response) => modelID(response.model)));
+  let independent = countsIn(observed.map((receipt) => modelID(receipt.model)));
+  if (lowerOne) {
+    const lowered = lowerOneOf(independent);
+    if (lowered === null) {
+      return [
+        `live-at-both-reads: UNKNOWN: ${stepName(step)} holds no model that answered twice between its live observations, so the control cannot lower one of them`,
+      ];
+    }
+    independent = lowered;
+  }
+  const faults: string[] = [];
+  if (!sameCounts(counted, independent)) {
+    faults.push(
+      `its transcript holds ${countsText(counted)} between its two live observations, and the independent receipts of its session hold ${countsText(independent)}`
+    );
+  }
+  if (step.setModel !== agent.setModel) {
+    faults.push(
+      `its set model is ${step.setModel ?? "-"}, and the settings give its role ${agent.setModel}`
+    );
+  }
+  const stop = stopOf(step, observations, last.at);
+  if (stop === undefined) {
+    faults.push("no stop of its task was answered after its second live observation");
+  } else {
+    const retired = observations.find(
+      (seen) => ofLaunch(seen) && seen.retired && seen.launch === last.launch && seen.at > stop.at
+    );
+    if (retired === undefined) faults.push("its launch was not observed retired after the stop");
+    if (step.endedAt === null || step.endedAt < stop.asked) {
+      faults.push(`its record ends at ${step.endedAt ?? "-"}, before the stop was asked`);
+    }
+  }
+  if (faults.length > 0) return faults.map((fault) => `FAIL: ${head}: ${fault}`);
+  return [
+    `PASS: ${head}: ${countsText(counted)} between its two live observations of session ${first.session}, then the stop and the stopped record`,
+  ];
+}
+
 interface Inputs {
   steps: Array<[string, string]>;
   daemonLog: string;
   agents: string;
+  observations: string;
+  receipts: string;
   lowerOne: boolean;
 }
 
 function inputsOf(argv: string[]): Inputs {
-  const inputs: Inputs = { steps: [], daemonLog: "", agents: "", lowerOne: false };
+  const inputs: Inputs = {
+    steps: [],
+    daemonLog: "",
+    agents: "",
+    observations: "",
+    receipts: "",
+    lowerOne: false,
+  };
   for (let index = 0; index < argv.length; index++) {
     const flag = argv[index];
     if (flag === "--steps" && index + 2 < argv.length) {
@@ -692,6 +1027,10 @@ function inputsOf(argv: string[]): Inputs {
       inputs.daemonLog = argv[++index];
     } else if (flag === "--agents" && index + 1 < argv.length) {
       inputs.agents = argv[++index];
+    } else if (flag === "--observations" && index + 1 < argv.length) {
+      inputs.observations = argv[++index];
+    } else if (flag === "--receipts" && index + 1 < argv.length) {
+      inputs.receipts = argv[++index];
     } else if (flag === "--lower-one") {
       inputs.lowerOne = true;
     } else {
@@ -701,14 +1040,114 @@ function inputsOf(argv: string[]): Inputs {
   if (inputs.steps.length === 0 || inputs.daemonLog === "" || inputs.agents === "") {
     throw new Unknown(["lib/step-models-check.ts needs a --steps, a --daemon-log and an --agents"]);
   }
+  if ((inputs.observations === "") !== (inputs.receipts === "")) {
+    throw new Unknown([
+      "lib/step-models-check.ts judges task records with both an --observations and a --receipts, or neither",
+    ]);
+  }
   return inputs;
+}
+
+function heldNative(transcript: Transcript, model: string): boolean {
+  if (transcript.held.has(model)) return true;
+  return !model.includes("/") && [...transcript.held].some((held) => modelID(held) === model);
+}
+
+function nativeCheck(
+  steps: StepLine[],
+  agents: Map<string, Agent>,
+  inputs: Inputs
+): { lines: string[]; code: number } {
+  const receipts = receiptsOf(inputs.receipts);
+  const observations = observationsOf(inputs.observations);
+  const transcripts = new Map<string, Transcript>();
+  const taken: Native[] = [];
+  for (const step of steps) {
+    const agent = agents.get(step.agent);
+    if (agent === undefined) continue;
+    let transcript = transcripts.get(step.agent);
+    if (transcript === undefined) {
+      transcript = agentTranscript(agent);
+      transcripts.set(step.agent, transcript);
+    }
+    taken.push({ step, agent, transcript, endedAt: step.endedAt, why: "" });
+  }
+  const harnesses = [...new Set([...agents.values()].map((agent) => agent.harness))];
+  const lines: string[] = [];
+  const real: string[] = [];
+  const live: string[] = [];
+  let realUnknown = false;
+  let liveUnknown = false;
+  for (const harness of harnesses) {
+    const ended = taken.filter(
+      (entry) =>
+        entry.agent.harness === harness && (entry.step.result === "passed" || entry.step.result === "failed")
+    );
+    if (ended.length === 0) {
+      real.push(`c-real: UNKNOWN: took no task record of harness ${harness} that its agent ended`);
+      realUnknown = true;
+    }
+    for (const entry of ended) {
+      const judged = judgeNative("c-real", entry, receipts, inputs.lowerOne);
+      if (judged.some((line) => line.startsWith("c-real: UNKNOWN"))) realUnknown = true;
+      real.push(...judged);
+    }
+    const stopped = taken.filter(
+      (entry) => entry.agent.harness === harness && entry.step.result === "stopped"
+    );
+    if (stopped.length === 0) {
+      live.push(`live-at-both-reads: UNKNOWN: took no stopped task record of harness ${harness}`);
+      liveUnknown = true;
+    }
+    for (const entry of stopped) {
+      const judged = judgeNativeStop(entry, receipts, observations, inputs.lowerOne);
+      if (judged.some((line) => line.startsWith("live-at-both-reads: UNKNOWN"))) liveUnknown = true;
+      live.push(...judged);
+    }
+  }
+  const unheld: string[] = [];
+  for (const { step, transcript } of taken) {
+    for (const [which, model] of namedModels(step)) {
+      if (heldNative(transcript, model)) continue;
+      unheld.push(
+        `FAIL: c-real: ${stepName(step)}: its ${which} model ${model} is held by no entry of the transcripts of ${step.agent}`
+      );
+    }
+  }
+  const verdict = (judged: string[], unknown: boolean): Verdict =>
+    judged.some((line) => line.startsWith("FAIL: ")) ? "FAIL" : unknown ? "UNKNOWN" : "PASS";
+  const realVerdict = unheld.length > 0 ? "FAIL" : verdict(real, realUnknown);
+  const liveVerdict = verdict(live, liveUnknown);
+  lines.push(...real, ...unheld, ...live);
+  lines.push(`c-real: ${realVerdict}`, `live-at-both-reads: ${liveVerdict}`);
+  return { lines, code: realVerdict === "PASS" ? 0 : realVerdict === "FAIL" ? 1 : 2 };
 }
 
 function stepModelsCheck(argv: string[]): { lines: string[]; code: number } {
   const inputs = inputsOf(argv);
   const steps = inputs.steps.flatMap(([issue, path]) => stepLines(issue, path));
-  const reads = readLines(inputs.daemonLog);
   const agents = agentsOf(inputs.agents);
+  if (inputs.receipts !== "") {
+    const named = new Map<string, string>();
+    for (const [claim, agent] of agents) {
+      if (agent.issue !== undefined && agent.agentKey !== undefined) named.set(`${agent.issue} ${agent.agentKey}`, claim);
+    }
+    const resolved = steps.map((step) => ({ ...step, agent: named.get(`${step.issue} ${step.agent}`) ?? step.agent }));
+    const missingNative = [
+      ...new Set(resolved.flatMap((step) => (agents.has(step.agent) ? [] : [step.agent]))),
+    ];
+    if (missingNative.length > 0) {
+      throw new Unknown(missingNative.map((claim) => `no transcript of ${claim}`));
+    }
+    const counted = resolved.filter((step) => step.answers !== null);
+    if (counted.length > 0) {
+      throw new Unknown(
+        counted.map((step) => `${stepName(step)} carries counts, and a task run judges records without them`)
+      );
+    }
+    return nativeCheck(resolved, agents, inputs);
+  }
+  const reads = readLines(inputs.daemonLog);
   const missing = [
     ...new Set(
       steps
