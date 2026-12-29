@@ -190,6 +190,8 @@ export type Pending =
 
 /** @internal All search state is plain data, including queued requests; callback functions never enter a snapshot. */
 export interface ServiceState extends Moment {
+  /** @internal How far fan-out has read the log. No restore of another store sets it back. */
+  fanoutPlace: { readonly log_id: string; readonly log_seq: bigint };
   log: LogStore;
   records: RecordStore;
   mailboxes: MailboxStore;

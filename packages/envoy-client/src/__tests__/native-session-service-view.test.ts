@@ -41,25 +41,6 @@ describe("the list in force", () => {
     expect(service.moment().log.last).toBe(2n);
   });
 
-  test("a newer list that the log holds no higher than an older one goes in again above both", async () => {
-    const { service, program } = bench();
-    const first = await program.signIn();
-    const early = service.moment();
-    service.growLog(2n);
-    const { list: base } = await program.stored({ base: first, add: [B] });
-    const { records } = service.moment();
-    service.restore({ log: early.log, records: early.records });
-    const second = await program.stored({ base: first, add: [C] });
-    const third = await program.stored({ base: second.list });
-    expect(third.list.list_seq).toBe(base.list_seq);
-    service.restore({ records });
-    expect(await program.list({ start: false, base })).toMatchObject({
-      status: "changed",
-      list: { list_seq: 4n, topics: [A, C] },
-    });
-    expect(service.gaps(SESSION)).toEqual([openLost(0)]);
-  });
-
   test("at the same running number the log's list counts over a copy under another identity of the records", async () => {
     const { service, program } = bench();
     const base = await program.signIn();
@@ -67,9 +48,10 @@ describe("the list in force", () => {
     await program.stored({ start: false, base, add: [B] });
     const { records: later } = service.moment();
     service.restore({ log, records });
+    service.growLog(2n);
     const { list } = await program.stored({ start: false, base, add: [C] });
     service.restore({ records: later }, { records: "records-2" });
-    expect(await program.known()).toMatchObject({ list_seq: 2n, list_read: true, gaps: true });
+    expect(await program.known()).toMatchObject({ list_seq: 3n, list_read: true, gaps: true });
     expect(service.list(SESSION)).toEqual(list);
   });
 

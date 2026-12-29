@@ -178,7 +178,7 @@ const ORDERS = [
     start:
       "At time 1800000000000 sign in with ACME-1 at count 1/list 1. Save both stores, then add ACME-2 at count 2 and save those records.",
     events:
-      "Restore count-1 log and records with the same ids; add ACME-3 at count 2. Restore only the saved finished ACME-1 plus ACME-2 records, and heartbeat.",
+      "Restore count-1 log and records with the same ids, grow the log to 2, which fan-out has read, and add ACME-3 at count 2. Restore only the saved finished ACME-1 plus ACME-2 records, and heartbeat.",
     wants: "ACME-1 plus ACME-2 wins the count-2 tie, rather than the log's ACME-1 plus ACME-3.",
     calls:
       "Part 2, Envoy-List-Count: At the same number the one that the service's copy holds as finished counts.",
@@ -189,6 +189,7 @@ const ORDERS = [
       await program.stored({ start: false, base: first, add: [B] });
       const { records } = service.moment();
       service.restore({ log: initial.log, records: initial.records });
+      service.growLog(2n);
       await program.stored({ start: false, base: first, add: [C] });
       service.restore({ records });
       await program.known();

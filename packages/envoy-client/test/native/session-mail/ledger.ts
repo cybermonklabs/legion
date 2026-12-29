@@ -1,5 +1,6 @@
 import type { SessionList, SessionMailPageGap, SessionPlace } from "@legion/contracts/envoy-native";
 import { asOne, type Loss, noteGap, noteLostList } from "./gaps";
+import { growLog } from "./log";
 import { expired, freshRecord, gone, RETAIN_MS, unknownLoss } from "./recovery-view";
 import type { Clock, Entry, Presence, ServiceState, SessionRecord, StoredList } from "./types";
 import { listInForce, serviceView } from "./view";
@@ -113,12 +114,12 @@ export class Ledger {
     prior: Pick<StoredList, "context" | "scope" | "waiting">,
     ended = false
   ): StoredList | undefined {
-    const { log, records, settings } = this.state;
-    const { current, isOutOfPlace, isLogShort, toldList } = this.view(session);
+    const { log, records } = this.state;
+    const { current, isOutOfPlace, isLogShort, toldList, canNote } = this.view(session);
     if (isLogShort) return undefined;
     if (current !== undefined && isOutOfPlace) {
       if (toldList === undefined) {
-        if (!settings.canNoteGaps) return undefined;
+        if (!canNote) return undefined;
         this.noteLostList(session);
       }
       this.#putBack(session, current);
@@ -129,7 +130,7 @@ export class Ledger {
       list: {
         ...list,
         log_id: log.id,
-        list_seq: ++log.last,
+        list_seq: growLog(this.state, this.clock.now()),
         leaves_out: list.topics.flatMap((topic) => {
           const rule = this.state.topicRules.get(topic);
           return rule !== undefined && "leaves_out" in rule
@@ -144,7 +145,6 @@ export class Ledger {
       ended,
       writtenAt: this.clock.now(),
     };
-    log.lastAt = entry.writtenAt;
     log.lists.set(session, structuredClone(entry));
     records.lists.set(session, structuredClone(entry));
     return entry;
@@ -205,12 +205,11 @@ export class Ledger {
     delete this.record(session).told_list;
     const entry: StoredList = {
       ...current,
-      list: { ...current.list, log_id: log.id, list_seq: ++log.last },
+      list: { ...current.list, log_id: log.id, list_seq: growLog(this.state, this.clock.now()) },
       writtenLog: log.id,
       writtenRecords: records.id,
       writtenAt: this.clock.now(),
     };
-    log.lastAt = entry.writtenAt;
     log.lists.set(session, structuredClone(entry));
     records.lists.set(session, structuredClone(entry));
   }

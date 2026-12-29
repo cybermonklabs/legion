@@ -1,4 +1,5 @@
 import type { SessionListChange } from "@legion/contracts/envoy-native";
+import { hasRoom } from "./gaps";
 import { RETAIN_MS, type Recovery, recoveryOf } from "./recovery-view";
 import type { ServiceState, SessionRecord, StoredList } from "./types";
 
@@ -11,7 +12,7 @@ interface ListNumber {
 
 export interface InForce {
   readonly current?: StoredList;
-  /** @internal The log lacks this list, or holds it no higher than an older one, so it has to go in again. */
+  /** @internal The log lacks this list, so it has to go in again. */
   readonly isOutOfPlace: boolean;
   /** @internal The list was written back once, and the copy does not know of it. */
   readonly isCopyOlder: boolean;
@@ -31,6 +32,8 @@ export interface ServiceView extends Recovery {
   readonly isListLost: boolean;
   readonly toldList: SessionRecord["told_list"];
   readonly takenOff: ReadonlyMap<string, readonly string[]>;
+  /** @internal Another gap can go into the session's record. */
+  readonly canNote: boolean;
   readonly canSettle: boolean;
 }
 
@@ -54,20 +57,16 @@ export function listInForce({ log, records }: ServiceState, session: string, now
   });
   const saved = logged === undefined || copy?.writtenRecords === records.id ? copy : undefined;
   const isSameEntry = logged !== undefined && logged.write_id === saved?.write_id;
-  const isHigher =
-    logged !== undefined &&
-    (logged.list.log_id !== saved?.list.log_id || logged.list.list_seq > saved.list.list_seq);
+  const isWrittenBack =
+    isSameEntry &&
+    logged.writtenLog === log.id &&
+    (logged.list.log_id !== saved.list.log_id || logged.list.list_seq > saved.list.list_seq);
   const isLoggedNewer =
-    logged !== undefined &&
-    (saved === undefined ||
-      logged.count > saved.count ||
-      (isSameEntry && isHigher && logged.writtenLog === log.id));
+    logged !== undefined && (saved === undefined || logged.count > saved.count || isWrittenBack);
   const current = isLoggedNewer ? logged : saved;
   if (logged === undefined || current === undefined)
     return { current, isOutOfPlace: current !== undefined, isCopyOlder: false };
-  const stands = isLoggedNewer
-    ? isHigher
-    : isSameEntry && logged.list.list_seq === current.list.list_seq;
+  const stands = isLoggedNewer || (isSameEntry && logged.list.list_seq === current.list.list_seq);
   return {
     current: stands ? { ...current, list: logged.list } : current,
     isOutOfPlace: !stands,
@@ -82,7 +81,7 @@ export function serviceView(
   now: number,
   base?: ListNumber
 ): ServiceView {
-  const { log, records, mailboxes, settings } = state;
+  const { log, records, settings } = state;
   const { current, isOutOfPlace, isCopyOlder } = listInForce(state, session, now);
   const recovery = recoveryOf(state, session, now, current);
   const { record, losses, isNewLog, isNewRecords, isNewMailbox } = recovery;
@@ -103,8 +102,8 @@ export function serviceView(
     records.lists.get(session)?.list,
     wanted && { log_id: wanted.log_id, list_seq: wanted.above },
   ]);
-  for (const { type, log_id, log_seq } of mailboxes.entries.get(session) ?? [])
-    if (type === "copy" && log_id === log.id && log_seq > floor) floor = log_seq;
+  const { fanoutPlace } = state;
+  if (fanoutPlace.log_id === log.id && fanoutPlace.log_seq > floor) floor = fanoutPlace.log_seq;
   const isLogShort = log.last < floor;
   const isWholeAwaited =
     wanted?.above !== undefined && wanted.above > inForce && now - wanted.since < WHOLE_WAIT_MS;
@@ -114,6 +113,7 @@ export function serviceView(
   const isListLost =
     isBaseLost ||
     (!isNewLog && ((isOutOfPlace && !isWholeAwaited && !isTold) || (isCopyOlder && !isNewRecords)));
+  const canNote = settings.canNoteGaps && hasRoom(record, state.mailboxes.id);
   return {
     ...recovery,
     current,
@@ -126,7 +126,8 @@ export function serviceView(
     toldList:
       isOutOfPlace && (isTold || !isWholeAwaited) ? current && numberOf(current) : undefined,
     takenOff: current?.list.taken_off ?? new Map(),
-    canSettle: settings.canNoteGaps || (losses.length === 0 && !isListLost),
+    canNote,
+    canSettle: canNote || (losses.length === 0 && !isListLost),
   };
 }
 

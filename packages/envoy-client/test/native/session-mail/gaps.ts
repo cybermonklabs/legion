@@ -1,6 +1,8 @@
 import type { SessionMailGap, SessionMailPageGap } from "@legion/contracts/envoy-native";
 import type { SessionRecord } from "./types";
 
+const MOST_GAPS = 32;
+
 export function sameGap(a: SessionMailGap, b: SessionMailGap): boolean {
   return (
     a.kind === b.kind &&
@@ -52,12 +54,21 @@ function newestLost(
 
 function newestPair(
   gaps: readonly SessionMailPageGap[]
-): readonly [SessionMailPageGap, SessionMailPageGap] {
+): readonly [SessionMailPageGap, SessionMailPageGap] | undefined {
   for (const { mailbox_id } of [...gaps].reverse()) {
     const [older, newer] = newestLost(gaps, mailbox_id);
     if (older !== undefined && newer !== undefined) return [older, newer];
   }
-  throw new Error("32 gaps without two lost names to join");
+  return undefined;
+}
+
+/** @internal A record holds 32 gaps. A further loss of this mailbox needs two lost ones of one mailbox to join. */
+export function hasRoom({ gaps }: SessionRecord, mailbox: string): boolean {
+  return (
+    gaps.length < MOST_GAPS ||
+    newestLost(gaps, mailbox).length > 0 ||
+    newestPair(gaps) !== undefined
+  );
 }
 
 function join(
@@ -79,8 +90,11 @@ function join(
 
 export function noteGap(record: SessionRecord, gap: SessionMailPageGap): SessionMailPageGap {
   const named = distinct(gap, record.gaps);
-  record.gaps.push(named);
-  return record.gaps.length <= 32 ? named : join(record, ...newestPair(record.gaps));
+  const gaps = [...record.gaps, named];
+  const pair = gaps.length > MOST_GAPS ? newestPair(gaps) : undefined;
+  if (gaps.length > MOST_GAPS && pair === undefined) throw new Error("the record has no room");
+  record.gaps = gaps;
+  return pair === undefined ? named : join(record, ...pair);
 }
 
 /** @internal A lost list joins an open `lost` gap of the same mailbox. */

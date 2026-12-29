@@ -104,7 +104,7 @@ export class Calls {
       implausible &&
       !this.ledger.record(session).gaps.some((gap) => gap.kind === "lost")
     ) {
-      if (!this.ledger.state.settings.canNoteGaps)
+      if (!this.ledger.view(session).canNote)
         return fail({ code: "unavailable", retry_after_ms: 1_000 });
       this.ledger.note(session, { open_start: true });
     }

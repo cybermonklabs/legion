@@ -6,6 +6,7 @@ import {
 } from "@legion/contracts/envoy-native";
 import { Fanout } from "./fanout";
 import { Ledger } from "./ledger";
+import { growLog } from "./log";
 import type { StoredMessage } from "./mailbox";
 import { RETAIN_MS } from "./recovery-view";
 import { stateText } from "./state-text";
@@ -37,6 +38,7 @@ export class SessionService {
     this.#state =
       state === undefined
         ? {
+            fanoutPlace: { log_id: "log-1", log_seq: 0n },
             log: { id: "log-1", last: 0n, lists: new Map(), messages: new Map() },
             records: { id: "records-1", sessions: new Map(), lists: new Map() },
             mailboxes: { id: "mailbox-1", last: 0n, entries: new Map() },
@@ -169,8 +171,7 @@ export class SessionService {
 
   growLog(through: bigint): void {
     if (through < this.#state.log.last) throw new Error("the log only grows without a restore");
-    if (through > this.#state.log.last) this.#state.log.lastAt = this.clock.now();
-    this.#state.log.last = through;
+    if (through > this.#state.log.last) growLog(this.#state, this.clock.now(), through);
   }
 
   topic(topic: string, rule?: TopicRule): void {
