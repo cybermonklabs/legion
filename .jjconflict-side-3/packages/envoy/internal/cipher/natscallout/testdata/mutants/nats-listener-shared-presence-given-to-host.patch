@@ -1,0 +1,16 @@
+# nats-listener-shared-presence-given-to-host: a host's sessions can keep the listeners' shared record alive.
+# package: ./natsgrant/
+# must fail: TestOnlyListenersWriteTheirSharedPresenceKey/shared-host
+# package: ./internal/cipher/natscallout/
+# must fail: TestNobodyElseHoldsAListenersRoleRights/as-answered/host
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -696,7 +696,7 @@
+ 		return strings.HasPrefix(entry, bus.NotificationTopicPrefix)
+ 	})
+ 	return built(Permissions{
+-		Publish:       slices.DeleteFunc(union(listener.Publish, agent.Publish), configuresStream),
++		Publish:       append(slices.DeleteFunc(union(listener.Publish, agent.Publish), configuresStream), kvSubjects+native.PresenceBucket+"."+native.ListenersKey),
+ 		Subscribe:     union(subscribe, outside),
+ 		PublishDeny:   append(union(listener.PublishDeny, agent.PublishDeny), contracts.LegionWakeSubject("*"), bus.PrivateLegionWakeSubjects()),
+ 		SubscribeDeny: listener.SubscribeDeny,

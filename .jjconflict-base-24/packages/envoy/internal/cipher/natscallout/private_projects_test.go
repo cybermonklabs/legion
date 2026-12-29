@@ -17,21 +17,40 @@ import (
 func dispatchAnswer(machineID string) natsgrant.Permissions {
 	grant := natsgrant.Dispatch(machineID)
 	grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsWrite()...)
-	grant.Publish = append(grant.Publish, "envoy.roles.v1.send.dispatch."+machineID)
+	grant.Publish = append(grant.Publish, "envoy.roles.v1.send.dispatch."+machineID, "envoy.roles.v1.read.dispatch."+machineID)
 	grant.Subscribe = append(grant.Subscribe, "_INBOX_envoy.dispatch."+machineID+".roles.>")
 	return grant
+}
+
+func roleListenerAnswer(machineID string, projects ...string) natsgrant.Permissions {
+	scope, err := natsgrant.RoleListenerScope(machineID, len(projects) == 0, projects)
+	if err != nil {
+		panic(err)
+	}
+	calls, err := natsgrant.RoleListener(machineID, scope)
+	if err != nil {
+		panic(err)
+	}
+	return calls
+}
+
+func edgeAnswer(t testing.TB, machineID string, projects ...string) natsgrant.Permissions {
+	t.Helper()
+	grant, err := natsgrant.Edge(machineID, projects)
+	require.NoError(t, err)
+	return joined(grant, roleListenerAnswer(machineID, projects...))
 }
 
 func listenerAnswer(machineID string) natsgrant.Permissions {
 	grant := natsgrant.Listener(machineID)
 	grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsRead()...)
-	return joined(grant, natsgrant.RolePassListener())
+	return joined(joined(grant, natsgrant.RolePassListener()), roleListenerAnswer(machineID))
 }
 
 func webhookListenerAnswer(machineID string) natsgrant.Permissions {
 	grant := natsgrant.WebhookListener(machineID)
 	grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsRead()...)
-	return joined(grant, natsgrant.RolePassListener())
+	return joined(joined(grant, natsgrant.RolePassListener()), roleListenerAnswer(machineID))
 }
 
 var privateProjectsSubjects = []string{
@@ -58,6 +77,7 @@ func reachedPrivateProjectsSubjects(grant natsgrant.Permissions) []string {
 
 func TestOnlyTheServiceGrantsDispatchAndTheListenersThePrivateProjectsBucket(t *testing.T) {
 	t.Parallel()
+	listenerCalls := slices.Concat(natsgrant.PrivateProjectsRead(), []string{"_INBOX_envoy.role-service.>"}, roleListenerAnswer("m").Publish)
 	for _, row := range []struct {
 		kind       config.NATSServiceKind
 		static     natsgrant.Permissions
@@ -65,9 +85,9 @@ func TestOnlyTheServiceGrantsDispatchAndTheListenersThePrivateProjectsBucket(t *
 		calls      []string
 		reachesAll bool
 	}{
-		{config.NATSDispatch, natsgrant.Dispatch("m"), dispatchAnswer("m"), append(natsgrant.PrivateProjectsWrite(), "envoy.roles.v1.send.dispatch.m"), true},
-		{config.NATSListener, natsgrant.Listener("m"), listenerAnswer("m"), append(natsgrant.PrivateProjectsRead(), "_INBOX_envoy.role-service.>"), false},
-		{config.NATSWebhookListener, natsgrant.WebhookListener("m"), webhookListenerAnswer("m"), append(natsgrant.PrivateProjectsRead(), "_INBOX_envoy.role-service.>"), false},
+		{config.NATSDispatch, natsgrant.Dispatch("m"), dispatchAnswer("m"), append(natsgrant.PrivateProjectsWrite(), "envoy.roles.v1.send.dispatch.m", "envoy.roles.v1.read.dispatch.m"), true},
+		{config.NATSListener, natsgrant.Listener("m"), listenerAnswer("m"), listenerCalls, false},
+		{config.NATSWebhookListener, natsgrant.WebhookListener("m"), webhookListenerAnswer("m"), listenerCalls, false},
 	} {
 		t.Run(string(row.kind), func(t *testing.T) {
 			t.Parallel()

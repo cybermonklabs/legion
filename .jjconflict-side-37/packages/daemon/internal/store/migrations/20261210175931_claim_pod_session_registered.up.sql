@@ -1,0 +1,35 @@
+-- 20261210175931_claim_pod_session_registered.up.sql — records the process incarnation whose
+-- pod-session registration the secrets broker last took, so a restarted daemon can pace ordinary
+-- rewrites while still writing an unrecorded or new incarnation's binding registration inline.
+--
+-- claims.agent_secrets_registered_incarnation is supervise.Claim.PodSessionRegistered: the
+-- incarnation of the last pod-session registration the broker took for this claim, independent of
+-- agent_secrets_enrollment_incarnation. A process whose registration succeeded while enrollment
+-- failed keeps this marker across restarts, and a process whose enrollment was cleared keeps it
+-- too so a later incarnation's mismatch still forces a binding write.
+--
+-- This migration adds a single nullable text column with no default and no backfill, and builds no
+-- index, so the hot claims table takes only the short metadata lock of the column add and keeps
+-- its HOT updates. Every existing row holds null, so on the first boot after the migration each
+-- claim counts by its process's state and ready age (supervise.BindingWrite) until its first taken
+-- write under the new daemon records its incarnation.
+--
+-- An earlier release names each column of claims it reads and writes (claimSelect and
+-- upsertClaim), so it neither reads nor writes this column: rows it inserts hold null, and rows it
+-- updates keep whatever value they last held. If an older release runs after a rollback without
+-- running the way back below and launches a newer incarnation, any value left behind names an
+-- older incarnation, which only makes the next write after a roll-forward a binding write.
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only and no
+-- .down.sql file exists — so the way back is the one transaction that closes this header, its last
+-- paragraph (migrations.WayBack), run with every daemon of the database stopped and before an
+-- earlier release starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. Dropping the column
+-- and deleting this version row leaves the schema as before the migration; the roll-forward runs
+-- this file again, restores the nullable column with null on every existing row, and falls back to
+-- process state and ready age until each claim's next taken registration writes its incarnation.
+--
+-- begin;
+-- alter table claims drop column if exists agent_secrets_registered_incarnation;
+-- delete from schema_version where version = 20261210175931;
+-- commit;
+alter table claims add column agent_secrets_registered_incarnation text;

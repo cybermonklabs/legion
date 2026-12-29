@@ -56,7 +56,7 @@ func readSession(ctx context.Context, js jetstream.JetStream, sid, op string) ([
 	}
 	entries := make([]PresenceEntry, 0, len(keys))
 	for i, message := range messages {
-		if message == nil || message.Header.Get(kvOperationHeader) != "" || message.Header.Get(jetstream.MarkerReasonHeader) != "" {
+		if message == nil || removed(message) {
 			continue
 		}
 		entry := instances[i]
@@ -65,6 +65,10 @@ func readSession(ctx context.Context, js jetstream.JetStream, sid, op string) ([
 	}
 	slices.SortFunc(entries, func(a, b PresenceEntry) int { return cmp.Compare(a.Revision, b.Revision) })
 	return entries, nil
+}
+
+func removed(message *nats.RawStreamMsg) bool {
+	return message.Header.Get(kvOperationHeader) != "" || message.Header.Get(jetstream.MarkerReasonHeader) != ""
 }
 
 func withinDefault(ctx context.Context, js jetstream.JetStream) (context.Context, context.CancelFunc) {
