@@ -18,6 +18,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatscallout"
 
@@ -30,9 +31,9 @@ import (
 const daemonGrantAccount = "system:serviceaccount:legion-example:legion-daemon"
 
 var daemonGrantCalls = []daemonGrantCall{
-	{"publish", "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "OpenConsumers and DispatchTarget (js.Stream)",
+	{"publish", "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "OpenConsumers and StreamPoint (js.Stream), DispatchTarget's count of a filter that reads as empty (Stream.Info)",
 		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
-	{"publish", "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", "Lag and DispatchPosition (GetMsg)",
+	{"publish", "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", "Lag and DispatchPosition (GetMsg), DispatchTarget (GetLastMsgForSubject)",
 		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
 	{"publish", "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>", "stream.Consumer at the reopen, Lag, DispatchPosition",
 		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
@@ -104,8 +105,8 @@ func daemonGrantRefusals(logs *lockedBuffer, hub *testnatscallout.Hub, project s
 	return strings.Join(lines, "\n")
 }
 
-//nolint:paralleltest // its Lag and position readings hold only while each NATS read beats consumerOldestBound, 1 s, a wall-clock bound the load of tests beside it can cross.
 func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
+	t.Parallel()
 	grant := natsgrant.Daemon()
 	for _, entry := range []struct {
 		direction string
@@ -140,6 +141,7 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	file := daemonGrantTokenFile(t)
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
+	spec.Clock = clocktest.New(time.Now())
 	pool := migratedPool(t)
 	refusals := func() string { return daemonGrantRefusals(logs, hub, spec.Project) }
 	connect := func(which string) jetstream.JetStream {
@@ -176,10 +178,10 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 
 	dispatchSent := publish(t, admin, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 	githubSent := publish(t, admin, "notifications.github.sjawhar.legion.pr.42", capturedGitHubEnvelope(t, "pr-opened.json"))
-	notice := keptNoticeNamed(t, "expired")
-	keptSent := publishKeptNotice(t, admin, keptNoticeOn(t, notice, spec.Project), notice.NatsMsgID, []byte(notice.Body))
+	notice := expiredKeptNotice()
+	keptSent := publishKeptNotice(t, admin, keptNoticeOn(t, notice, spec.Project), notice.id, []byte(notice.body))
 	wakeSent := publish(t, admin, legionWakeSubject, envelopeJSON(t, "listener-wake-grant", "envoy",
-		fmt.Sprintf(`{"kind":"listener_ready","at":%d}`, time.Now().UnixMilli())))
+		fmt.Sprintf(`{"kind":%q,"session":"session-grant","at":%d}`, ListenerWakeAgent, time.Now().UnixMilli())))
 	for _, name := range names {
 		awaitWaiting(t, stream, name, 1)
 	}
@@ -188,13 +190,18 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 		t.Fatalf("Lag read %v, want %v", got, names)
 	}
 	for _, lag := range lags {
-		if lag.Waiting != 1 || lag.OldestAt.IsZero() || lag.Unavailable != "" {
-			t.Errorf("the lag of %s under the auth service's daemon grant = %+v, want its one event waiting with its time and nothing unavailable\n%s", lag.Name, lag, refusals())
+		first, unavailable := lag.Name == names[0], OldestNotHeld
+		if first {
+			unavailable = ""
+		}
+		if lag.Waiting != 1 || lag.OldestAt.IsZero() == first || lag.Unavailable != unavailable {
+			t.Errorf("the lag of %s under the auth service's daemon grant = %+v, want its one event waiting, with its time for %s, whose event is the stream's first, and %q for the others\n%s",
+				lag.Name, lag, names[0], OldestNotHeld, refusals())
 		}
 	}
 	target, err := consumers.DispatchTarget(ctx)
-	if err != nil || target != int64(wakeSent.Sequence) {
-		t.Fatalf("DispatchTarget = %d, %v; want the stream's last sequence, %d\n%s", target, err, wakeSent.Sequence, refusals())
+	if err != nil || target != int64(dispatchSent.Sequence) {
+		t.Fatalf("DispatchTarget = %d, %v; want the Dispatch event's sequence, %d\n%s", target, err, dispatchSent.Sequence, refusals())
 	}
 	if behind, err := consumers.DispatchPosition(ctx); err != nil || behind.Idle {
 		t.Fatalf("DispatchPosition with the Dispatch event waiting = %+v, %v; want a position that is not idle\n%s", behind, err, refusals())

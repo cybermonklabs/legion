@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"testing"
 	"time"
 
@@ -59,7 +60,7 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 		}
 		return fields
 	}
-	wakeReport, err := json.Marshal(map[string]any{"kind": ListenerWakeReady, "at": time.Now().UnixMilli()})
+	wakeReport, err := json.Marshal(map[string]any{"kind": ListenerWakeAgent, "session": "session-inventory", "at": time.Now().UnixMilli()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,12 +126,12 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 	for _, envelope := range envelopes {
 		rows = append(rows, inventoryRow{inventoryEnvelope: envelope, name: "a message that does not decode"})
 	}
-	notice := keptNoticeNamed(t, "expired")
+	notice := expiredKeptNotice()
 	stored := keptNoticeOn(t, notice, "CAPTURE")
-	withID := nats.Header{jetstream.MsgIDHeader: []string{notice.NatsMsgID}}
+	withID := nats.Header{jetstream.MsgIDHeader: []string{notice.id}}
 	rows = append(rows,
-		inventoryRow{inventoryEnvelope{kept, stored, []byte(notice.Body), "intake.KeptNotice"}, "", withID},
-		inventoryRow{inventoryEnvelope{kept, stored, []byte(notice.Body), ""}, "a stored notice with no id", nil},
+		inventoryRow{inventoryEnvelope{kept, stored, []byte(notice.body), "intake.KeptNotice"}, "", withID},
+		inventoryRow{inventoryEnvelope{kept, stored, []byte(notice.body), ""}, "a stored notice with no id", nil},
 		inventoryRow{inventoryEnvelope{kept, stored, []byte(`null`), ""}, "a stored notice whose body is no report", withID},
 	)
 
@@ -148,6 +149,7 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 		return Result{}, errors.New("the handler fails")
 	})
 
+	giveUps := giveUpsOf(t, pool, spec, failing)
 	types := map[string]bool{}
 	for i, row := range rows {
 		name := row.fact
@@ -158,7 +160,7 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 			seq := uint64(1000 + i)
 			delivery := newDelivery(t, row.consumer, row.subject, row.data, seq, time.Now().Add(-time.Minute))
 			delivery.headers = row.headers
-			decoded, decodeErr := decodeDelivery(delivery, spec.Project, spec.Repositories, nil, nil)
+			decoded, decodeErr := decodeDelivery(delivery.Subject(), delivery.Headers(), delivery.Data(), spec.Project, spec.Repositories, nil, nil)
 			switch {
 			case row.fact == "" && decodeErr == nil:
 				t.Fatalf("decoded %#v, want a message that does not decode", decoded.Fact)
@@ -180,6 +182,14 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 			}
 			if readErr != nil || !committed {
 				t.Fatalf("at the termination a committed give-up record was there: %t (%v), want one before the message is terminated", committed, readErr)
+			}
+			given, found := intakeRecordOf(t, pool, row.consumer, seq)
+			if !found {
+				t.Fatal("the give-up record is gone once the message is terminated")
+			}
+			replayed, replayErr := giveUps.decode(given)
+			if !reflect.DeepEqual(replayed, decoded) || fmt.Sprint(replayErr) != fmt.Sprint(decodeErr) {
+				t.Fatalf("a replay of the record decodes to %#v (%v), want what the live message decoded to, %#v (%v)", replayed, replayErr, decoded, decodeErr)
 			}
 		})
 	}

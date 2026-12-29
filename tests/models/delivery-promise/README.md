@@ -37,29 +37,25 @@ This model specifies the delivery promise of Envoy's native delivery: fan-out's 
   A restore of `envoy_fanout` returns its checkpoint, its context and follow state and its owner key to those of an older checkpoint's snapshot.
   Where that owner key is the one in force, it stops the old writers and starts the owner's process again from that checkpoint; where it is an older one, the owner stops, as a forced stop below says.
   After any of them, fan-out rebuilds from a source at or before the oldest source whose copies the mailbox stream may lack, never from a newer checkpoint or position, and writes new records only after the rebuild.
-  The rebuild's boundary, Through, is ENVOY_NOTIFICATIONS' last sequence when the owner reads the recovery after the restore: the live owner reads it at the restore, and the forced restart's owner at its activation.
-  The model lands every lost context record again in the restore's own step, so that read follows the landing wait; a restored stream keeps the positions of the records it lost, so Through is never below the rebuild's start.
-  The rebuild copies every source up to Through in source order, as normal copying does: those that the restored mailbox stream may lack and those that the owner had not reached when the restore came.
-  It applies the context records it passes and stores the registration marker of each registration it applies, with the `stream_replaced` marker that follows it, and the mailbox stream drops each copy or marker whose id its duplicate window holds, which a restore keeps.
-  So the rebuild stores again only a copy or marker that the restore lost, or a copy that expired, which is then a repeat that the receiver's digest record answers as already applied.
-  Only once it has passed Through does fan-out write a `rebuild_complete` marker in each mailbox registered at Through; the owner then commits its checkpoint at Through where it does not stand there yet, and only then copies a source above Through.
-  A registration whose record a restore of ENVOY_NOTIFICATIONS lost and that the source lands again gets its registration marker at its new position, before `rebuild_complete`; a lost registration that a replacing registration took the place of gets no marker, and the replacing registration gets its own.
+  The rebuild applies again the context records it passes, and the mailbox stream drops each copy whose id its duplicate window holds, which a restore keeps, so the rebuild stores again only a copy that the restore lost, or one that expired, which is then a repeat that the receiver's digest record answers as already applied.
+  Once the rebuild passes the restore boundary, fan-out writes a `rebuild_complete` marker in each registered mailbox.
 
 - A restart of the owner's process with the streams kept: neither stream nor `envoy_fanout` is restored or replaced, and there is no takeover.
   A restart is an activation, as each activation of fan-out is: it takes a new term, above the owner key's and every fence's, writes the owner key with that term at a new revision, installs a copy fence and a mailbox fence of that term, and retires the process it replaces.
   The restarted process knows no position beyond its checkpoint, so its position and its context and follow state return to the checkpoint's, it handles again each source it had passed after the checkpoint, and the mailbox stream drops each copy whose id its duplicate window holds, an unexpired one, so only a copy that expired is stored again.
-  A restore after the restart rebuilds up to Through, past the source the restarted owner had reached, so no copy between the checkpoint and the position reached before the restart is lost.
+  A restore after the restart rebuilds up to the checkpoint, the source the restarted owner had reached, and normal copying after `rebuild_complete` handles the sources after it, so no copy between the checkpoint and the position reached before the restart is lost.
 
 - A forced stop after a restore returns a stream or `envoy_fanout` to a point before the owner's activation.
   ENVOY_MAILBOXES holds the mailbox fence history, and its kept prefix determines the newest fence at or below the restore point, or none.
   ENVOY_NOTIFICATIONS holds the copy fence history in the same way, and `envoy_fanout` the owner key's writes and each checkpoint's revision, so a restore of `envoy_fanout` puts back the newest owner key at or below the restored checkpoint's revision.
   The process remembers the mailbox fence and the owner-key revision its writes expect.
   If a restore puts back an older mailbox fence, an older copy fence or an older owner key, the owner stops at the restore and stores none of its markers.
-  With no process active or acquiring, `restartOwner` then takes a term above every fence, recovers its checkpoint, writes the restore's markers at once only to the contexts its checkpoint registers, reads Through, and rebuilds from at or before its checkpoint up to Through, registrations included.
-  Where the restore of ENVOY_MAILBOXES lost the registration marker of N, registered above that checkpoint, the rebuild stores N's registration marker again, with N's `stream_replaced` marker right after it, above `restored_through` and before `rebuild_complete`, and that registration marker activates N.
+  With no process active or acquiring, `restartOwner` then takes a term above every fence, recovers its checkpoint, writes the restore's markers at once only to the contexts its checkpoint registers, and rebuilds up to the checkpoint.
+  Normal copying handles every source above it again, registrations included.
+  Where the restore of ENVOY_MAILBOXES lost the registration marker of N, registered above that checkpoint, N gets its `stream_replaced` marker right after its re-copied registration marker, above `restored_through`, which activates it.
   N's first read under the new identity reports a `stream_replaced` gap, voids its old watermark and position, and starts at the new stream's first copy.
 
-- Activation after a restore of ENVOY_MAILBOXES: under the new identity, a context's activation point is its registration marker in force when that marker is stored above `restored_through`, as for a registration whose marker the rebuild stores again or that fan-out applies after the restore, and otherwise the first `rebuild_complete` marker above `restored_through`.
+- Activation after a restore of ENVOY_MAILBOXES: under the new identity, a context's activation point is its registration marker in force when that marker is stored above `restored_through`, as for a registration that fan-out applies after the rebuild, and otherwise the first `rebuild_complete` marker above `restored_through`.
   A kept marker, at or below `restored_through`, activates no context, so a context reads its merged view, and the copies the other mailboxes of its session kept, until the rebuild completes.
 
 - Retention: copies expire by their TTL, and a read whose watermark is older than the retention clock reports a `retention` gap.
@@ -67,14 +63,6 @@ This model specifies the delivery promise of Envoy's native delivery: fan-out's 
 - Absence: the partition owner retires the context of a session away for the retention period, under the copy fence and the rule in force; the session's next tail check registers it again with a `context_retired` gap.
 
 - Repository authority: the owner writes pass records under the copy fence, a repository source waits for the pass that decides its project's freshness, and a stale project withholds the source with a `repository_withheld` marker.
-  A pass's freshness is its covered time, the stored time of ENVOY_NOTIFICATIONS' newest record when the pass read its names, not the time it landed, so a pass that lands late decides nothing for a source that record is stale for.
-  A pass names the identity of ENVOY_NOTIFICATIONS it read its names under, and only a pass that names the identity fan-out reads a source under decides that source, so after a restore of ENVOY_NOTIFICATIONS each source waits for the first pass under the new identity.
-
-- The leading copy: partition 0 stores each pass first as its copy in ENVOY_CONTROL, naming the copy before it there, and then in ENVOY_NOTIFICATIONS, naming the pass subject's last record there, and stores the next pass's copy only once the pass is stored, so ENVOY_CONTROL leads by at most one pass.
-  A copy and its pass carry the same decided fields: whether the pass names P as read, its covered epoch and the identity it names.
-  A new owner takes the lead over at its activation, before its first pass: where ENVOY_CONTROL leads by one pass and no restore of ENVOY_NOTIFICATIONS came since its newest pass, it stores that copy's pass under its own term; after such a restore it stores no copy, which would name the earlier identity.
-  A restore of ENVOY_NOTIFICATIONS that meets the owner's pass in flight, its copy stored and its pass record not, stops the owner, and the forced restart's owner computes its first pass under the new identity.
-  Catch-up stores a witness on ENVOY_CONTROL conditional on the pass subject's last record, so its witness names the newest copy; it changes nothing of fan-out.
 
 ## Profiles
 
@@ -92,7 +80,6 @@ A run takes each environment event at most as many times as the profile's `budge
 | `restartRestore` | O on A, after it handled two direct messages | one direct or B message, N's registration on A and B, one restart of the owner's process, then one restore of both streams, one tick, one expiry |
 | `restartFanoutRestore` | O on A, after it handled two direct messages | one direct or B message, N's registration on A and B, one restart of the owner's process, then one restore of `envoy_fanout`, one tick, one expiry |
 | `authority` | R on the repository topic G | two G messages, one clock tick, one optional pass |
-| `notificationsRestoreAuthority` | R on the repository topic G | one G message, one optional pass, one restore of ENVOY_NOTIFICATIONS alone, after which the owner, or the forced restart's owner where the restore met its pass in flight, writes its first pass under the new identity |
 | `absence` | O on A | two A messages, one absence, one tick, one expiry, one absence retirement |
 
 The two restart profiles restart the owner's process only where it had passed a source after its checkpoint, between a copy step and its commit, because anywhere else a restart leaves the process's position and state as they were.
@@ -102,28 +89,25 @@ The scenario tests (`run ...Test`) each walk one path of a profile, most of them
 
 ## Rows
 
-The manifest checks the model in twenty rows, so that each row's TLC run and planted faults end well within the `ci` limit on CI's `test-arm64` legs, and CI runs the rows side by side.
+The manifest checks the model in nineteen rows, so that each row's TLC run and planted faults end well within the `ci` limit on CI's `test-arm64` legs, and CI runs the rows side by side.
 `delivery-promise` checks the profiles with no restore.
-`delivery-promise-notifications-restore-authority` checks the repository authority's restore of ENVOY_NOTIFICATIONS (`notificationsRestoreAuthority`), the one profile that writes a pass after a restore, in a row of its own, so the other rows keep their cost.
-Its `ci` depth runs in two legs, each held to the `ci` limit: the Quint stages, and the Go checks, whose fan-out replays of both arms share one trace cache, so each module's traces are generated once.
 Each restore profile runs as split profiles (`SPLITS`), each in a row of its own.
 A split runs as its base profile, but publishes only one of its messages, takes only one form of its restore, takes its restore only before or only after N's registration, or takes a restore of both streams only with the snapshots it names.
 Those are a snapshot of ENVOY_MAILBOXES that keeps the owner's mailbox fence in force, or one that puts an older fence back; a snapshot of ENVOY_NOTIFICATIONS that keeps the restart's copy fence, the newest one, or one that loses it; and a snapshot of ENVOY_MAILBOXES that keeps a number of messages, the restore's `k`, in a given range.
 The `restartRestore` restores that put an older mailbox fence back but keep the restart's copy fence split further by `k`: after N's registration with a direct message into none, one, and two or more messages kept, and with a B message into none, and one or more.
 A base profile allows one message, one restore and one registration of N, and each of them, and the snapshots of each restore, are divided among its splits, so its splits' runs together are its runs.
-Each row has a main module of its own in [`delivery_promise.qnt`](delivery_promise.qnt): `deliveryPromise` declares the properties and holds the scenario tests, and each other row's module declares the same properties, or the first nine of them, over its profile.
+Each row has a main module of its own in [`delivery_promise.qnt`](delivery_promise.qnt): `deliveryPromise` declares the properties and holds the scenario tests, and each other row's module declares the same properties over its split.
 Every row's module takes each property's body from `promise` and imports no other row's module, since `quint compile --target=tlaplus`, which TLC reads, fails to flatten a module that imports `deliveryPromise` under a name.
 
 | Row | Module | Profile | Witnesses | Planted faults |
 | --- | --- | --- | --- | --- |
-| `delivery-promise` | `deliveryPromise` | `window`, `takeover`, `move`, `authority`, `absence` | `deliveredSeen`, `retentionGapSeen`, `contextRetiredGapSeen`, `repositoryWithheldGapSeen`, `quietFollowAfterTakeoverSeen`, `mergedViewSeen` | the first eight of the table below, `watermark-of-registration-alone`, `freshness-by-landing-time`, `copy-with-notification-chain-fields` and `covered-pair-changed-on-copy` |
+| `delivery-promise` | `deliveryPromise` | `window`, `takeover`, `move`, `authority`, `absence` | `deliveredSeen`, `retentionGapSeen`, `contextRetiredGapSeen`, `repositoryWithheldGapSeen`, `quietFollowAfterTakeoverSeen`, `mergedViewSeen` | the first eight of the table below and `watermark-of-registration-alone` |
 | `delivery-promise-restore-streams-direct-unregistered` | `restoreStreamsDirectUnregisteredRow` | `restoreStreamsDirectUnregistered` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `floor-under-old-stream-id`, `rebuild-from-newer-checkpoint`, `rebuild-stores-held-copy` |
 | `delivery-promise-restore-streams-direct-registered` | `restoreStreamsDirectRegisteredRow` | `restoreStreamsDirectRegistered` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `rebuild-from-newer-checkpoint`, `activation-at-kept-marker`, `rebuild-stores-held-copy` |
 | `delivery-promise-restore-streams-topic` | `restoreStreamsTopicRow` | `restoreStreamsTopic` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `rebuild-from-newer-checkpoint`, `rebuild-stores-held-copy` |
 | `delivery-promise-restore-fanout` | `restoreFanoutRow` | `restoreFanout` | `deliveredSeen`, `retentionGapSeen` | `fanout-rebuild-from-newer-position`, `rebuild-stores-held-copy` |
 | `delivery-promise-notifications-restore-direct` | `notificationsRestoreDirectRow` | `notificationsRestoreDirect` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `rebuild-stores-held-copy` |
 | `delivery-promise-notifications-restore-topic` | `notificationsRestoreTopicRow` | `notificationsRestoreTopic` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `marks-only-applied-contexts`, `affected-by-landing-position`, `registration-not-landed-again`, `affected-by-replacing-registration`, `rebuild-stores-held-copy` |
-| `delivery-promise-notifications-restore-authority` | `notificationsRestoreAuthorityRow` | `notificationsRestoreAuthority` | `deliveredSeen`, `repositoryWithheldGapSeen`, `storeLossGapSeen` | `copied-pass-index-under-new-identity`, `copy-into-restored-stream` |
 | `delivery-promise-restart-restore-direct-kept` | `restartRestoreDirectKeptRow` | `restartRestoreDirectKept` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `restart-keeps-old-term`, `rebuild-stores-held-copy` |
 | `delivery-promise-restart-restore-direct-older-unregistered` | `restartRestoreDirectOlderUnregisteredRow` | `restartRestoreDirectOlderUnregistered` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `forced-restart-keeps-pre-stop-position`, `rebuild-stores-held-copy` |
 | `delivery-promise-restart-restore-direct-older-registered-copy-lost` | `restartRestoreDirectOlderRegisteredCopyLostRow` | `restartRestoreDirectOlderRegisteredCopyLost` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `rebuild-stores-held-copy` |
@@ -147,7 +131,7 @@ It also breaks the forced restart after a restore of `envoy_fanout` that puts an
 `fanout-rebuild-from-newer-position` changes the restore of `envoy_fanout`, which only `delivery-promise-restore-fanout` takes.
 `rebuild-stores-held-copy` changes the rebuild that follows every restore, so every split row lists it but the two `copy-kept-k0` rows: their restore keeps no mailbox message, so the rebuild finds no copy that the mailbox stream holds.
 
-Every row checks the nine hold properties; `delivery-promise` and `delivery-promise-notifications-restore-authority` also check the seven of the repository authority and the control store, from `latePassDecidesNothing` on, since only their profiles write a pass or publish a repository source, and `delivery-promise` runs `tracesDecode` and the scenario tests.
+Every row checks the nine hold properties; `delivery-promise` also runs `tracesDecode` and the scenario tests.
 Every split row other than the `envoy_fanout` ones also sees `deliveredSeen`, `retentionGapSeen` and `storeLossGapSeen`; a restore of `envoy_fanout` loses no record, so `delivery-promise-restore-fanout` and the two `restart-fanout-restore` rows reach no `store_loss` gap.
 
 ## Properties
@@ -165,43 +149,15 @@ Each property is a non-temporal invariant with no `stage`, so `simulate` samples
 | `sourceOrder` | hold | Each session's copies and source markers appear in its mailboxes in source order, apart from the repeats fan-out stores once an earlier copy expired. |
 | `copiesOnce` | hold | No mailbox holds two unexpired messages of one kind for one source: the mailbox stream drops a write whose id its duplicate window holds, across a restore too, so fan-out stores again only a copy that expired. |
 | `rolledBackOwnerStoresNothing` | hold | An owner that activated, by takeover or by a restart, after the point to which a restore returns `envoy_fanout` or ENVOY_NOTIFICATIONS stores no copy or marker from that restore on until it activates again. |
-| `latePassDecidesNothing` | hold | Fan-out copies a repository source only once a pass naming P as read covered a record of the source's epoch or a later one, and withholds it only once a pass covered such a record, whatever epoch the pass landed in. |
-| `controlLeadsByOnePass` | hold | Each pass in ENVOY_NOTIFICATIONS had, when its write was sent, the decided fields of ENVOY_CONTROL's newest copy, and ENVOY_CONTROL leads ENVOY_NOTIFICATIONS by at most one pass, except after a restore of ENVOY_NOTIFICATIONS, until the first pass under its new identity. |
-| `passChainsDecode` | hold | Each record on a pass subject decodes as a link of its chain in the stream that stores it: its `predecessor_seq` is below its own sequence and names the subject's record before it there. |
-| `copyMatchesPass` | hold | Each copy's decided fields equal its pass's. |
-| `witnessOnNewestPass` | hold | No witness of catch-up's passes against a pass that a later pass in either store supersedes. |
-| `decidedOnlyByStoredPass` | hold | No repository source is decided against a pass that ENVOY_NOTIFICATIONS lacks. |
-| `noPassOfEarlierIdentityDecides` | hold | No pass decides under an earlier identity: each repository source's copy or marker has a deciding pass that names the identity of ENVOY_NOTIFICATIONS fan-out read the source under. |
 | `deliveredSeen` and the four `...GapSeen` | witness | A settled state with a delivered message, or with a gap of each kind. |
 | `quietFollowAfterTakeoverSeen` | witness | The new owner copied a message that only the quiet follow admits, and s1 holds it. |
 | `mergedViewSeen` | witness | N delivered, through its merged view, a copy only O's mailbox holds and O never handled. |
 | `tracesDecode` | hold, Go | [`TestEachOutcomeTraceDecodes`](../../../packages/envoy/modelreplay/deliverypromise/trace_test.go) generates one ITF trace of each outcome, one of `restartRestore` and one of its forced-restart path, and decodes each through `modelreplay`'s reader. |
 
-The model states the control store's invariants over the state it keeps, with these choices:
-
-- ENVOY_CONTROL keeps one identity, since no profile restores it, so a pass's ENVOY_CONTROL identity is current whenever its write is sent, and `noPassOfEarlierIdentityDecides` reads ENVOY_NOTIFICATIONS' identity alone.
-  The copy fence stands for partition 0's control fence too: one acquisition installs both, so the copy fence refuses a deposed owner's copy where the control fence would.
-
-- While a term's pass is in flight, its copy stored and its pass record not, that term's process takes no other step (`stepping`), because one goroutine runs the owner's pass and its other steps.
-  Other terms, a restore with its writer hold, and whatever stops the term still interleave with the pass.
-
-- `witnessOnNewestPass` checks only catch-up's newest witness.
-  That is enough as a property of each state: each witness is checked in the state that stores it, before a later witness replaces it.
-
-- `controlLeadsByOnePass` compares each pass with ENVOY_CONTROL's newest copy when its write was sent (`newest`), and `copyMatchesPass` compares it with its own copy (`copy`).
-  The pass record keeps both only for these properties, and both name one copy unless the writer breaks its order: a pass sent with no copy of its own, or after a newer copy, breaks the first alone, and a copy whose decided fields are not its pass's breaks the second.
-
-- `noPassOfEarlierIdentityDecides` needs `Item.nid`, the identity of ENVOY_NOTIFICATIONS fan-out read a repository source under, since a pass's identity alone does not say whether its source was decided before or after the restore.
-  Its fault, `copied-pass-index-under-new-identity`, lets a pass of the earlier identity decide under the new one: the model has no authority index and no catch-up visibility, so that decision of fan-out's stands for a read of a copied pass's index under the new identity.
-
-- `decidedOnlyByStoredPass` has no fault, because it holds by the model's construction.
-  `freshness`, the one rule that decides a repository source, reads only the pass records of `stream` that `deciding` keeps: those not lost that name the identity in force; it never reads a copy in ENVOY_CONTROL or the writer's pass in flight.
-  Every pass a restore lost names the earlier identity, so dropping either condition of `deciding` alone leaves the property holding; a fault would have to drop both, or have `freshness` read ENVOY_CONTROL.
-
 ## Assumptions
 
-Fairness: the fan-out processes' copy, commit and acquisition steps, the owner's forced restart once it stopped and no process is active or acquiring, the rebuild after a restore, a pass while a repository source waits for one, a pass record whose copy is stored while its writer's process runs, and each client's reads, live frames, heartbeat, reconnection, recovery from a stalled handler and the library's completion of a change of scope are weakly fair.
-Publishing, frame loss, stalls, absence, takeover, optional process restart, restore, expiry, the clock, the absence retirement, N's registration (`registerN`), O's retirement by the library (`retireO`), passes no source waits for and catch-up's witness are not.
+Fairness: the fan-out processes' copy, commit and acquisition steps, the owner's forced restart once it stopped and no process is active or acquiring, the rebuild after a restore, a pass while a repository source waits for one, and each client's reads, live frames, heartbeat, reconnection, recovery from a stalled handler and the library's completion of a change of scope are weakly fair.
+Publishing, frame loss, stalls, absence, takeover, optional process restart, restore, expiry, the clock, the absence retirement, N's registration (`registerN`), O's retirement by the library (`retireO`) and passes no source waits for are not.
 A run is quiescent where no fair action is enabled, and `deliveredOrGap` and `othersUndelayed` check the promise there, so each is an invariant that stands for the promise under that fairness.
 `settled` and `quiescentFor` read the guards the fair actions use, so a fault that changes a guard changes quiescence with it.
 
@@ -210,17 +166,14 @@ A copy stored before the last tick may expire.
 A read spans no tick, standing for the margins D and 2S of the watermark rule, and a read whose watermark is older than the clock reports a `retention` gap that covers each expired copy it passes.
 A new context takes the older watermark of its registration's and O's, and none when O's position names an old stream; a new `mailbox_stream_id` voids a context's watermark.
 Only the epochs that freshness and expiry read are kept: a repository source's and a pass record's, and a copy's; every other record and every marker carries epoch 0.
-A pass's covered epoch is the epoch of the newest record ENVOY_NOTIFICATIONS holds; the profiles that take a pass, `takeover`, `authority` and `notificationsRestoreAuthority`, hold no record of another kind stored after a tick, so that epoch is the record's own.
 
 Message ids: a copy's id is its mailbox, its kind and its source, and the mailbox stream drops a write whose id its duplicate window holds, an unexpired message of the same mailbox, kind and source; normal copying and the rebuild after a restore follow this one rule, so each stores again a copy that expired, which the window no longer holds.
 The duplicate window holds across a restore through a snapshot (`TestTheDuplicateWindowHoldsAcrossASnapshotRestore` in [`packages/envoy/internal/testnats`](../../../packages/envoy/internal/testnats/duplicate_window_live_test.go) pins it on three replicas of nats-server 2.15.4), so the rebuild after a restore also drops a copy that the stream holds unexpired, and stores again only a copy that the restore lost or that expired.
 Each session's digest record is keyed by the source, so a copy handled through another mailbox, or a copy that expired and that fan-out stored again, is a repeat.
 The records fan-out stores carry no message id; the fences condition them instead.
 
-Repository authority: an epoch of the clock is the 60 seconds of the freshness rule, so a pass whose covered record is of the source's epoch read its names at most 60 seconds before the source, and one whose covered record is of an older epoch more than 60 seconds before it, whenever it landed.
-The model takes a pass's read of its names and the store of its copy in one step, and the store of its pass record in a later one, so a pass lands late where the clock ticked after the newest record it covered, and a pass can land after a source and cover an older record; only a pass that covered the source's epoch or a later one decides it.
+Repository authority: an epoch of the clock is the 60 seconds of the freshness rule, so a pass in the source's epoch before it was stored at most 60 seconds before the source.
 The set in force maps the repository to project P, which R's scope sees.
-The pass that put it in force was stored an epoch before the run's first record (`BEFORE_RUN`), as the replay's setup stores it, so a pass that covers no record of the run decides for none of its sources.
 
 ## What it leaves out
 
@@ -233,25 +186,18 @@ So the commit's compare-and-set (the owner key's revision against the process's)
 A restore of `envoy_fanout` returns the checkpoint, the context and follow state and the owner key of its snapshot, but not the revision of the newest owner-key write, so no owner-key write after it takes a revision an earlier one took.
 Mailbox fence publications are represented at boundaries between mailbox items, without consuming the item sequence numbers used by the clients.
 An empty fence history means no fence; the profiles start with a mailbox fence at boundary 0 and a copy fence before the first record.
-A restore and the live owner's next write attempt are one transition: the owner stops there when the restore put back an older fence or owner key, or when its writer holds a pass whose copy is stored, whose write gets no answer under the restore's writer hold, and otherwise stores the restore's markers.
+A restore and the live owner's next write attempt are one transition: the owner stops there when the restore put back an older fence or owner key, and otherwise stores the restore's markers.
 The model keeps the checkpoint recovery and marker recipients, but leaves out restart timing, retries and the process supervisor.
 An identity-change gap is counted in the client's `streamGaps`, and its `store_loss` entries in `fate` name the messages it covers.
 A `stream_replaced` gap names the messages it covers, which the model computes from the lost records themselves; fan-out and the library read none of them, and the gap's interval, from `restored_through` + 1, stands for them.
 After the source lands a lost registration record again, the registration's resolved pair is the record's new position; the library's answer to a changed pair, `read_seq` again at 0 with the new pair's marker as its activation point, is left out, so the context keeps its first pair, and where fan-out never stored that pair's marker it reads its merged view, its own mailbox included, from then on.
+The rebuild stores no registration marker again; normal copying handles a registration above its boundary after `rebuild_complete`.
 Normal copying, as the rebuild does, drops a write whose id the duplicate window holds, also after a restore, and stores again a copy that expired; a marker never expires.
-So where the rebuild applies again a registration whose marker a restore of ENVOY_MAILBOXES kept, the model stores no marker again above `restored_through`, and the context activates at the restore's `rebuild_complete`.
-The model takes one restore in a run, and no event can restart the owner or take its partition over while a rebuild is open: a restore stops the owner only in the restore's own step, before any rebuild opens, the optional restart comes before the restore, and no restore profile takes the partition over.
-So no later restore replaces an open rebuild, and no next owner reads a rebuild's stored decision: the model keeps the decision in `rebuildAt` and `rebuildTo`, which no restart touches, and drops it at `rebuild_complete`.
-The owner commits no checkpoint during the rebuild.
-The model has no session hold, so no held session's `rebuild_complete` waits for its release.
+So where a restarted owner applies again a registration whose marker a restore of ENVOY_MAILBOXES kept, the model stores no marker again above `restored_through`: the context gets no `rebuild_complete` and reads its merged view, its own mailbox included, from then on.
 No source expires before fan-out copies it.
 Moves only widen scope, and no context unfollows.
 It leaves out the 24-hour context rewrite, fence refresh, liveness, AckWait and outstanding pulls, the catch-up service's admission queue and context cap, dead letters, the `outcome` and `repeats` fields and the crash of a host handler between its effect and its receipt.
 The authority writer's change records and repositories that share a key are not modelled.
-Passes name no authority index, and a pass's covered pair keeps only its record's epoch.
-The model keeps only the pass subject of ENVOY_CONTROL, with partition 0's copies, whose list index stands for the sequence, and catch-up's newest witness; it leaves out the validation records on either pass subject, catch-up's confirmations and visibility reads, the stream's age and a restore of ENVOY_CONTROL, so its identity is current at every write.
-The copy fence stands for the control fence too, since one acquisition installs both and no profile restores ENVOY_CONTROL.
-A restored ENVOY_NOTIFICATIONS goes on from its snapshot's last sequence, so a record stored after the restore takes the sequence of a record the restore lost (`seqOf`); the model keeps the lost record at its position, which names the publication.
 Each profile takes its own environment events, so the model does not combine, for example, a takeover with a restore.
 
 ## Planted faults
@@ -273,19 +219,14 @@ Each patch under [`faults/`](faults/) applies with `-p1` and gives a counterexam
 | `fanout-rebuild-from-newer-position` | `deliveredOrGap` | After a restore of `envoy_fanout`, the owner's process goes on from its newer pre-restore position with the restored, older context state, so a registration applied after the restored checkpoint is lost. |
 | `activation-at-kept-marker` | `deliveredOrGap` | After a restore of ENVOY_MAILBOXES, a context activates at its registration marker that the restore kept, at or below `restored_through`, and leaves its merged view before its `rebuild_complete`, so it misses a copy of a lost record that only another mailbox of its session kept. |
 | `restart-keeps-pre-restart-position` | `deliveredOrGap` | After a restart, the new term's process starts at the position the old one had reached before the restart with the checkpoint's context state, so it skips the sources between its checkpoint and that position, and a registration it had applied there is lost. |
-| `forced-restart-keeps-pre-stop-position` | `deliveredOrGap` | After a restore stops the owner, the forced restart's process and its rebuild start at the pre-stop position rather than at or before the checkpoint, so a source above the checkpoint whose copies were lost is skipped. |
+| `forced-restart-keeps-pre-stop-position` | `deliveredOrGap` | After a restore stops the owner, the forced restart resumes at the pre-stop position rather than the checkpoint, so a source above the checkpoint whose copies were lost is skipped. |
 | `restart-keeps-old-term` | `rolledBackOwnerStoresNothing` | A restart takes the owner's term again rather than a term above every fence. A restore that keeps the restart's mailbox fence and returns ENVOY_NOTIFICATIONS to before the restart then leaves a copy fence of the owner's term in force, so the owner goes on storing markers. Its counterexample is the path of `restoredCopyFenceTest`. |
-| `marks-only-applied-contexts` | `deliveredOrGap` | After a restore of ENVOY_NOTIFICATIONS, fan-out stores `stream_replaced` markers only for the contexts it had applied, so a context whose registration committed before the restore and that fan-out applies after it, in the rebuild, gets no marker. Its counterexample is the path of `notificationsOnlyPathTest`: the restore loses a B message that only N accepts, before fan-out applies N's registration, and B gets no gap. |
+| `marks-only-applied-contexts` | `deliveredOrGap` | After a restore of ENVOY_NOTIFICATIONS, fan-out stores `stream_replaced` markers only for the contexts it had applied, so a context whose registration committed before the restore and that fan-out applies after it gets no marker. Its counterexample is the path of `notificationsOnlyPathTest`: the restore loses a B message that only N accepts, before fan-out applies N's registration, and B gets no gap. |
 | `affected-by-landing-position` | `deliveredOrGap` | Fan-out judges a context affected by the position its registration record lands at rather than by whether its head held a value at the restore, so a registration whose record a restore of ENVOY_NOTIFICATIONS alone lost, and the source landed again above `restored_through`, gets no marker. |
 | `registration-not-landed-again` | `deliveredOrGap` | After a restore of ENVOY_NOTIFICATIONS alone, the source does not land a lost context record again, so fan-out never applies a registration committed before the restore and copies nothing to its context. |
 | `affected-by-replacing-registration` | `deliveredOrGap` | Fan-out judges a context affected by the revision of the registration it applies rather than by whether its head held a value at the restore. Its counterexample is the path of `replacedRegistrationTest`: the restore loses N's registration and a B message that only N accepts, the library registers N again before the source lands N's records, and fan-out applies only the replacement, whose revision is above `context_records_through`, so B gets no gap. |
 | `watermark-of-registration-alone` | `deliveredOrGap` | At a change of scope, N's first watermark is its registration's alone rather than the older of its registration's and O's, so N's merged view passes a copy of O's that expired unread with no `retention` gap. |
-| `freshness-by-landing-time` | `latePassDecidesNothing` | A pass decides for a repository source by the epoch it landed in rather than by the epoch of the newest record it covered, so a pass that read its names more than 60 seconds before the source decides for it. Its counterexample is the path of `latePassTest`: the run's first pass, which covers only the set in force's pass, decides for G2 in its own epoch. |
-| `copy-with-notification-chain-fields` | `passChainsDecode` | The writer stores a pass's copy in ENVOY_CONTROL with ENVOY_NOTIFICATIONS' chain field: its `predecessor_seq` names the pass subject's last record there, not the copy before it, so catch-up's walk over the copies breaks at the second copy. |
-| `covered-pair-changed-on-copy` | `copyMatchesPass` | The writer stores a pass's copy with the clock's epoch as its covered pair rather than the pass's, so a witness passes against a copy whose pass decides differently. |
-| `copied-pass-index-under-new-identity` | `noPassOfEarlierIdentityDecides` | After a restore of ENVOY_NOTIFICATIONS, a pass that names the earlier identity, whose index names positions of the stream before the restore, decides for a source read under the new identity; its counterexample is the path of `restoredPassDecidesNothingTest`, where the restore keeps P2, which decides G1 at once. |
-| `copy-into-restored-stream` | `passChainsDecode` | A restore of ENVOY_NOTIFICATIONS that meets the owner's pass in flight leaves the owner running, so the pass whose copy ENVOY_CONTROL stores lands in the restored stream with the `predecessor_seq` of the stream before the restore; its counterexample is the path of `restoredLeadTest`, where the restore loses P2 and the pass lands at P2's sequence, naming it. |
-| `rebuild-stores-held-copy` | `copiesOnce` | The rebuild after a restore stores again a copy or marker whose id the restored mailbox stream still holds within its duplicate window, which nats-server drops as a duplicate. |
+| `rebuild-stores-held-copy` | `copiesOnce` | The rebuild after a restore stores again a copy whose id the restored mailbox stream still holds within its duplicate window, which nats-server drops as a duplicate. |
 
 The `ci` simulation searches each patched model for the counterexample of its named property.
 `restart-keeps-pre-restart-position` and `forced-restart-keeps-pre-stop-position` change separate branches of `restartOwner`, and `restart-keeps-old-term` the term both branches take.
@@ -299,22 +240,6 @@ The model's watermark is a clock epoch alone, with no `accounted_seq`, and the c
 A watermark as new as the clock comes from a read that ended after the tick and passed every copy of its view stored before the tick, the only copies that can expire, and each copy that the view gains at a new identity was handled by its own mailbox's context, below that context's floor, or has a twin in the reader's own mailbox, above its activation point.
 So a client that kept its old watermark across a new identity would report every gap the rule reports, and no planted fault can show the rule failing; it stays because the design states it.
 The `ci` simulation of the `restore` and `restartRestore` profiles with that change finds no counterexample.
-
-## Controls
-
-A control is a patch under [`controls/`](controls/) that puts a wrong rule into the model.
-Its first lines name the rule and give, each on its own line indented two spaces, the command of each scenario run it must fail.
-Apply it with `git apply` at the repository root, run each command with the pinned Quint, and see `failed`; then take it out with `git apply -R`.
-No manifest row runs a control.
-
-| Control | What it breaks | Scenario runs it fails |
-| --- | --- | --- |
-| `rebuild-complete-before-through` | The rebuild ends at the source the owner had reached, or at the forced restart's checkpoint, not at Through, so fan-out stores `rebuild_complete` before it copies every source up to Through. | `markerAboveRestoreActivationTest`, `relandedRegistrationTest`, `forcedRestartTest`, `restartFanoutRestoreTest` |
-
-The model has no path for three more rules, so they have no control here; fan-out's Go tests cover them.
-No run takes a second restore, so no later restore replaces an open rebuild.
-No event restarts the owner or takes its partition over while a rebuild is open (see [What it leaves out](#what-it-leaves-out)), so no next owner keeps a stored boundary.
-No session is held, so no held session's `rebuild_complete` waits for its release.
 
 ## Traces
 
@@ -333,7 +258,7 @@ A takeover takes term 2, and only the restart profiles reach term 3: the optiona
 Each fence history and the owner key's writes are bounded by takeover, the optional restart and the forced restart.
 The model keeps the owner key's writes and the checkpoints' revisions only while a restore of `envoy_fanout` can still read them, and the latest activation only while a restore can, and a retired process keeps none of its fields, so no two states differ in those fields where no rule reads them.
 
-The `ci` depth samples 10,000 runs of 40 steps at seed `0x51a7` in each row and runs each row's TLC with a 2G heap: with two workers in `delivery-promise` and with four in each other row.
-The largest split rows, `delivery-promise-restore-streams-direct-registered`, `delivery-promise-restart-restore-direct-kept` and `delivery-promise-restore-streams-topic`, have 1,175,824, 1,015,041 and 973,953 distinct states, and on 4 arm64 CPUs, the kind of runner CI's `test-arm64` legs use, their TLC runs ended in 126.6 s, 107.9 s and 129.2 s.
-CI's own legs ran the earlier, unsplit rows about 1.6 times slower than builds Jobs on 4 arm64 CPUs; at that rate the slowest of these TLC runs ends in about 207 s, within the 5-minute `ci` limit.
+The `ci` depth samples 10,000 runs of 40 steps at seed `0x51a7` in each row and runs each row's TLC with a 2G heap: with two workers in `delivery-promise` and with four in each split row.
+The largest split rows, `delivery-promise-restore-streams-direct-registered`, `delivery-promise-restart-restore-direct-kept` and `delivery-promise-restart-restore-direct-older-unregistered`, have 957,170, 900,848 and 886,549 distinct states, and on 4 arm64 CPUs, the kind of runner CI's `test-arm64` legs use, each ended within about 121 s.
+CI's own legs ran the earlier, unsplit rows about 1.6 times slower than builds Jobs on 4 arm64 CPUs; at that rate the largest split row ends in about 195 s, within the 5-minute `ci` limit.
 `deep` samples 200,000 runs at a new seed each time.

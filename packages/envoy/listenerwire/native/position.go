@@ -60,7 +60,7 @@ func NativePositionKey(sid, ctx string) (string, error) {
 	if err := checkContext(sid, ctx); err != nil {
 		return "", err
 	}
-	pkey, err := TextDigest(PositionKeyTag, sid, ctx)
+	pkey, err := textDigest(PositionKeyTag, sid, ctx)
 	if err != nil {
 		return "", err
 	}
@@ -74,7 +74,7 @@ func PredecessorProgressKey(sid, ctx, predecessor string) (string, error) {
 	if err := checkNativeSessionID(predecessor); err != nil {
 		return "", err
 	}
-	pred, err := TextDigest(PredecessorProgressKeyTag, sid, ctx, predecessor)
+	pred, err := textDigest(PredecessorProgressKeyTag, sid, ctx, predecessor)
 	if err != nil {
 		return "", err
 	}

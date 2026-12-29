@@ -39,6 +39,7 @@ go_test(
         "delivery_intent_test.go",
         "event_body_test.go",
         "issue_relations_test.go",
+        "person_words_test.go",
         "reference_changes_test.go",
         "units16_cases_test.go",
     ],

@@ -18,15 +18,16 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/pace"
 )
 
 type legionAgentRegistry struct {
 	logger             *logging.Logger
 	openBucket         func(context.Context, *nats.Conn) (*legionagents.Store, error)
-	moveStore          func(*legionagents.Store, context.Context, *nats.Conn) error
 	conn               atomic.Pointer[nats.Conn]
 	state              atomic.Pointer[legionAgentState]
 	failing            string
+	missing            pace.Repeat
 	reconnected        chan struct{}
 	firstWait, maxWait time.Duration
 	stop               context.CancelFunc
@@ -46,17 +47,14 @@ const (
 func openLegionAgentRegistry(conn *nats.Conn, logger *logging.Logger, opts ...legionagents.Option) *legionAgentRegistry {
 	return startLegionAgentRegistry(conn, logger, func(ctx context.Context, conn *nats.Conn) (*legionagents.Store, error) {
 		return legionagents.Open(ctx, conn, opts...)
-	}, (*legionagents.Store).Reopen, legionAgentRetryFirstWait, legionAgentRetryMaxWait)
+	}, legionAgentRetryFirstWait, legionAgentRetryMaxWait)
 }
 
-func startLegionAgentRegistry(conn *nats.Conn, logger *logging.Logger, openBucket func(context.Context, *nats.Conn) (*legionagents.Store, error),
-	moveStore func(*legionagents.Store, context.Context, *nats.Conn) error, firstWait, maxWait time.Duration,
-) *legionAgentRegistry {
+func startLegionAgentRegistry(conn *nats.Conn, logger *logging.Logger, openBucket func(context.Context, *nats.Conn) (*legionagents.Store, error), firstWait, maxWait time.Duration) *legionAgentRegistry {
 	ctx, stop := context.WithCancel(context.Background())
 	r := &legionAgentRegistry{
 		logger:      logger,
 		openBucket:  openBucket,
-		moveStore:   moveStore,
 		reconnected: make(chan struct{}, 1),
 		firstWait:   firstWait,
 		maxWait:     maxWait,
@@ -64,7 +62,7 @@ func startLegionAgentRegistry(conn *nats.Conn, logger *logging.Logger, openBucke
 		retried:     make(chan struct{}),
 	}
 	r.conn.Store(conn)
-	if r.open(ctx) {
+	if r.open(ctx, firstWait) {
 		stop()
 		close(r.retried)
 		return r
@@ -73,22 +71,29 @@ func startLegionAgentRegistry(conn *nats.Conn, logger *logging.Logger, openBucke
 	return r
 }
 
-func (r *legionAgentRegistry) open(ctx context.Context) bool {
+func (r *legionAgentRegistry) open(ctx context.Context, next time.Duration) bool {
 	conn := r.conn.Load()
 	store, err := r.openBucket(ctx, conn)
 	if err != nil {
 		reason := fmt.Sprintf("envoy: the legion agent registry is unavailable: could not open the %s bucket (a missing grant is the usual cause): %v", bus.LegionAgentBucket, err)
 		r.state.Store(&legionAgentState{unavailable: reason})
-		if r.failing != "open" {
+		repeat := false
+		if bus.BucketMissing(err) {
+			repeat = r.missing.Due(time.Now(), next)
+		} else {
+			r.missing.End()
+		}
+		if r.failing != "open" || repeat {
 			r.failing = "open"
 			r.logger.Error("legion agent registry unavailable: could not open the "+bus.LegionAgentBucket+" bucket (a missing grant is the usual cause), so the /v1/legion/agents routes answer 503 while every other route serves; the listener retries the open in the background",
 				slog.String("bucket", bus.LegionAgentBucket), slog.String("error", err.Error()))
 		}
 		return false
 	}
+	r.missing.End()
 	r.state.Store(&legionAgentState{store: store})
 	if latest := r.conn.Load(); latest != conn {
-		if err := r.moveStore(store, context.Background(), latest); err != nil {
+		if err := store.Reopen(context.Background(), latest); err != nil {
 			reason := fmt.Sprintf("envoy: the legion agent registry is unavailable: it opened the %s bucket, then could not move it to the new NATS connection: %v", bus.LegionAgentBucket, err)
 			r.state.Store(&legionAgentState{unavailable: reason})
 			if r.failing != "move" {
@@ -117,7 +122,7 @@ func (r *legionAgentRegistry) retry(ctx context.Context) {
 		case <-timer.C:
 			wait = min(wait*2, r.maxWait)
 		}
-		if r.open(ctx) {
+		if r.open(ctx, wait) {
 			return
 		}
 		timer.Reset(wait)
@@ -134,7 +139,7 @@ func (r *legionAgentRegistry) close(context.Context) {
 func (r *legionAgentRegistry) reconnect(ctx context.Context, conn *nats.Conn) error {
 	r.conn.Store(conn)
 	if store := r.state.Load().store; store != nil {
-		return r.moveStore(store, ctx, conn)
+		return store.Reopen(ctx, conn)
 	}
 	select {
 	case r.reconnected <- struct{}{}:
@@ -179,6 +184,28 @@ func answerLegionAgents(ctx context.Context, registry *legionagents.Store, sessi
 		entries[i] = answerLegionAgent(sessions, agent, answering)
 	}
 	return listenerwire.LegionAgentList{Entries: entries}, nil
+}
+
+func (d *listenerDeps) hidesLegionAgents(r *http.Request, asked legionagents.Entry) (bool, error) {
+	if !edgeScopeOf(r, nil).showsIssue(asked.Issue) {
+		return true, nil
+	}
+	refusal := d.privateProjects.holdOf(r).agentRefusal(asked)
+	if errors.Is(refusal, errHidden) {
+		return true, nil
+	}
+	return false, refusal
+}
+
+func warnMalformedEntryHidden(logger *logging.Logger, sessionID string, err error) {
+	if errors.Is(err, legionagents.ErrMalformedRecord) {
+		logger.Warn("listener answered as without a Legion agent registry entry that does not decode: the entry names no issue to judge the caller by",
+			slog.String("session_id", sessionID), slog.String("error", err.Error()))
+	}
+}
+
+func noLegionAgents() listenerwire.LegionAgentList {
+	return listenerwire.LegionAgentList{Entries: []listenerwire.LegionAgentAnswer{}}
 }
 
 func legionProjectAnswers(ctx context.Context, registry *legionagents.Store, project string) (bool, error) {
@@ -275,24 +302,39 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 			}
 			ctx, cancel := legionAgentReadContext(r)
 			defer cancel()
-			agent, err := registry.Get(ctx, sessionID)
-			if err == nil {
-				var shown bool
-				var confErr error
-				if agent, shown, confErr = edgeScopeOf(r, nil).showsAgentConfirmed(ctx, d.sessions, agent); confErr != nil {
+			scope, hold := edgeScopeOf(r, nil), d.privateProjects.holdOf(r)
+			entry, err := registry.Entry(ctx, sessionID)
+			if err == nil || errors.Is(err, legionagents.ErrMalformedRecord) {
+				read := err
+				if shown, confErr := scope.showsAgentConfirmed(ctx, d.sessions, entry); confErr != nil {
 					err = confErr
 				} else if !shown {
 					err = legionagents.ErrNotFound
-				} else if refusal := d.privateProjects.holdOf(r).agentRefusal(agent.LegionAgentEntry); errors.Is(refusal, errHiddenAgent) {
+				} else if refusal := hold.agentRefusal(entry); errors.Is(refusal, errHidden) {
 					err = legionagents.ErrNotFound
 				} else if refusal != nil {
 					privateProjectsUnknownRefusal().write(w)
 					return
 				}
+				if errors.Is(err, legionagents.ErrNotFound) {
+					warnMalformedEntryHidden(logger, sessionID, read)
+				}
 			}
 			if errors.Is(err, legionagents.ErrNotFound) {
+				if hold.blind() {
+					privateProjectsUnknownRefusal().write(w)
+					return
+				}
 				writeJSONError(w, http.StatusNotFound, "unknown legion agent "+sessionID)
 				return
+			}
+			var agent legionagents.Agent
+			if err == nil {
+				agent, err = registry.WithReplacement(ctx, entry)
+				err = scope.malformedConfirmed(ctx, d.sessions, entry.Issue, err)
+			}
+			if err == nil {
+				agent, err = scope.replacementConfirmed(ctx, d.sessions, agent)
 			}
 			var answering bool
 			if err == nil {
@@ -354,34 +396,34 @@ func legionAgentRoleHandler(d *listenerDeps) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		ctx, cancel := legionAgentReadContext(r)
-		defer cancel()
-		agents, err := registry.ByRoleToken(ctx, token)
-		if err != nil {
-			writeLegionAgentError(w, err)
-			return
-		}
-		scope, hold := edgeScopeOf(r, nil), d.privateProjects.holdOf(r)
-		agents, err = scope.agentsConfirmed(ctx, d.sessions, agents)
-		if err != nil {
+		if err := legionagents.ValidateRoleToken(token); err != nil {
 			writeLegionAgentError(w, err)
 			return
 		}
 		project, issue := legionagents.RoleTokenParts(token)
-		issueRefusal := hold.agentRefusal(legionagents.Entry{Issue: issue, RoleToken: token})
-		if agents, err = hold.shownAgents(agents); err != nil || (issueRefusal != nil && !errors.Is(issueRefusal, errHiddenAgent)) {
+		hidden, err := d.hidesLegionAgents(r, legionagents.Entry{Issue: issue, RoleToken: token})
+		if err != nil {
 			privateProjectsUnknownRefusal().write(w)
 			return
 		}
-		answering, projects := false, map[string]bool{}
-		if scope.showsIssue(issue) && issueRefusal == nil {
-			if answering, err = legionProjectAnswers(ctx, registry, project); err != nil {
-				writeLegionAgentError(w, err)
-				return
-			}
-			projects[project] = answering
+		if hidden {
+			writeJSON(w, http.StatusOK, listenerwire.LegionRoleAgentList{LegionAgentList: noLegionAgents()})
+			return
 		}
-		list, err := answerLegionAgents(ctx, registry, d.sessions, agents, projects)
+		ctx, cancel := legionAgentReadContext(r)
+		defer cancel()
+		agents, err := registry.ByRoleToken(ctx, token)
+		agents, err = edgeScopeOf(r, nil).agentsConfirmed(ctx, d.sessions, issue, agents, err)
+		if err != nil {
+			writeLegionAgentError(w, err)
+			return
+		}
+		answering, err := legionProjectAnswers(ctx, registry, project)
+		if err != nil {
+			writeLegionAgentError(w, err)
+			return
+		}
+		list, err := answerLegionAgents(ctx, registry, d.sessions, agents, map[string]bool{project: answering})
 		if err != nil {
 			writeLegionAgentError(w, err)
 			return
@@ -403,20 +445,25 @@ func legionAgentsHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFu
 			if !ok {
 				return
 			}
+			if err := legionagents.ValidateIssue(issue); err != nil {
+				writeLegionAgentError(w, err)
+				return
+			}
+			hidden, err := d.hidesLegionAgents(r, legionagents.Entry{Issue: issue})
+			if err != nil {
+				privateProjectsUnknownRefusal().write(w)
+				return
+			}
+			if hidden {
+				writeJSON(w, http.StatusOK, noLegionAgents())
+				return
+			}
 			ctx, cancel := legionAgentReadContext(r)
 			defer cancel()
 			agents, err := registry.ByIssue(ctx, issue)
+			agents, err = edgeScopeOf(r, nil).agentsConfirmed(ctx, d.sessions, issue, agents, err)
 			if err != nil {
 				writeLegionAgentError(w, err)
-				return
-			}
-			agents, err = edgeScopeOf(r, nil).agentsConfirmed(ctx, d.sessions, agents)
-			if err != nil {
-				writeLegionAgentError(w, err)
-				return
-			}
-			if agents, err = d.privateProjects.holdOf(r).shownAgents(agents); err != nil {
-				privateProjectsUnknownRefusal().write(w)
 				return
 			}
 			list, err := answerLegionAgents(ctx, registry, d.sessions, agents, map[string]bool{})

@@ -149,20 +149,15 @@ func TestMeaningVectorFillRaceLeavesNoStaleCopy(t *testing.T) {
 					t.Fatal(err)
 				}
 				if control {
+					filling, fillPID := singleConnection(t, db)
 					filled := make(chan error, 1)
 					go func() {
-						_, err := db.FillMeaningVectorsBatch(context.Background())
+						_, err := filling.FillMeaningVectorsBatch(context.Background())
 						filled <- err
 					}()
-					testwait.Eventually(t, "the fill to wait for the re-embed's uncommitted copy", func() bool {
-						var waiting bool
-						if err := db.Pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity
-							where datname = current_database() and query like '%meaning_vectors_fill_batch%'
-							  and pid <> pg_backend_pid() and `+lockwaittest.WaitingOn("transactionid")+`)`).Scan(&waiting); err != nil {
-							t.Fatal(err)
-						}
-						return waiting
-					})
+					if err, early := awaitBlockedBy(t, db, uint32(writerPID), fillPID, filled); early {
+						t.Fatalf("control: the fill answered (%v) before it waited for the re-embed's uncommitted copy", err)
+					}
 					if err := reembed.Commit(ctx); err != nil {
 						t.Fatal(err)
 					}

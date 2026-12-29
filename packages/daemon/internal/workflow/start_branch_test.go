@@ -219,7 +219,7 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 					case "hand-on":
 						return engine.store.DeleteHandover(ctx, tx, key)
 					case "resume":
-						_, err := engine.startSuspendedOwner(ctx, tx, suspendedOwner{scope: s, role: role, root: issue}, record.Run{})
+						_, err := engine.startQueuedOwner(ctx, tx, queuedOwner{scope: s, role: role, root: issue}, record.Run{})
 						return err
 					case "news only":
 						start := record.SuperviseRequest{Op: "start", Tree: key, Role: role, Phase: phase.Reviewing, Generation: 1, News: true}

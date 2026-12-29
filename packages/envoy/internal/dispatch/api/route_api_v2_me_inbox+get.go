@@ -2,14 +2,15 @@ package api
 
 import (
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/me/inbox", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/me/inbox", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
 		Sight: sightUntilPrivate,
 		Read:  readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: meInboxAtACut},
 		Description: "The caller's whole Inbox (the person scope) in one read: each open ask that waits on them, with " +
@@ -37,7 +38,17 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{
 			Status: http.StatusOK, Response: meInbox{},
 		},
-		OAuthScopes: routeScopeSet{model.ScopePerson},
+		AbsentFields: slices.Concat([]asof.AbsentField{
+			{Pointer: "/items/*/ask/snoozed_until", Reason: asof.ReasonNoEvent},
+			{Pointer: "/items/*/priority_rank", Reason: asof.ReasonPriorityRank},
+			{Pointer: "/items/*/thread", Reason: asof.ReasonThreadMarks},
+			{Pointer: "/total", Reason: asof.ReasonThreadMarks},
+			{Pointer: "/counts/asks_waiting", Reason: asof.ReasonNoEvent},
+			{Pointer: "/counts/threads_unread", Reason: asof.ReasonThreadMarks},
+			{Pointer: "/counts/needs_you", Reason: asof.ReasonThreadMarks},
+			{Pointer: "/counts/by_type", Reason: asof.ReasonThreadMarks},
+		}, asof.AskFields("/items/*/ask"), asof.RouteReachFields("/items/*/ask/thread"), asof.CommentFields("/items/*/ask/thread/replies/*"),
+			asof.DocumentFields("/items/*/ask/approval_gate/*")),
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, assigneeNotSignedInRefusal,
 			{Condition: apicode.QueryOwnersConflict, Code: apicode.InvalidQuery},

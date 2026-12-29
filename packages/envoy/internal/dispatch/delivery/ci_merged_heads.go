@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -30,11 +31,11 @@ const (
 
 var errMergedHeadCINotKept = errors.New("the CI runs of a merged pull request's final head were not kept")
 
-func newMergedHeadRecords(natsClient *bus.Client) CIRecords {
+func newMergedHeadRecords(natsClient *bus.Client, c clock.Clock) CIRecords {
 	if natsClient == nil {
 		return nil
 	}
-	return cistore.NewClientReader(natsClient, cistore.WithSettlerLookup())
+	return cistore.NewClientReader(natsClient, cistore.WithSettlerLookup(), cistore.WithReaderClock(c))
 }
 
 func (w pullRequestWriter) keepMergedHeadCI(ctx context.Context, repo string, number int, sha, source string) error {

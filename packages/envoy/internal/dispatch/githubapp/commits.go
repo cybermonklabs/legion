@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/go-github/v93/github"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
@@ -153,6 +154,33 @@ func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch,
 		}
 	}
 	return holds, nil
+}
+
+// MergeBase is the merge base of base and head in owner/repo, as GitHub's three-dot compare of
+// base...head names it (merge_base_commit), read from the compare's second page of one commit so
+// that the answer carries as few commits and files as GitHub sends. It answers an error where the
+// compare fails, and where GitHub names no whole commit as the merge base.
+func (c *Client) MergeBase(ctx context.Context, token, owner, repo, base, head string) (string, error) {
+	if c == nil {
+		return "", ErrNoAppKey
+	}
+	path := RepoPath(owner, repo) + "/compare/" + url.PathEscape(base) + "..." + url.PathEscape(head) + "?per_page=1&page=2"
+	body, _, err := c.readRepositoryJSON(ctx, token, path, owner+"/"+repo)
+	if err != nil {
+		return "", err
+	}
+	var comparison struct {
+		MergeBase *struct {
+			SHA string `json:"sha"`
+		} `json:"merge_base_commit"`
+	}
+	if err := json.Unmarshal(body, &comparison); err != nil {
+		return "", fmt.Errorf("decode the comparison of %s/%s %s...%s: %w", owner, repo, base, head, ShownErr(err))
+	}
+	if comparison.MergeBase == nil || !commitid.Valid(comparison.MergeBase.SHA) {
+		return "", fmt.Errorf("the comparison of %s/%s %s...%s names no whole merge base commit", owner, repo, base, head)
+	}
+	return comparison.MergeBase.SHA, nil
 }
 
 func compareNotAvailable(body []byte) bool {
@@ -326,6 +354,57 @@ func missingStatusMember(status *github.RepoStatus) string {
 		return "state"
 	}
 	return ""
+}
+
+// HeadWorkflowRun is one GitHub Actions workflow run of a head commit: its id, the id of the check
+// suite it runs as, the event that started it, lower case as GitHub spells it, its workflow file,
+// its attempt and when that attempt started, as GitHub gives it ("" where it gives none).
+type HeadWorkflowRun struct {
+	ID           int64  `json:"id"`
+	CheckSuiteID int64  `json:"check_suite_id"`
+	Event        string `json:"event"`
+	Path         string `json:"path"`
+	RunAttempt   int    `json:"run_attempt"`
+	RunStartedAt string `json:"run_started_at"`
+}
+
+// HeadWorkflowRuns lists GET /repos/{owner}/{repo}/actions/runs?head_sha={sha} within
+// PollResponseLimit, since each run carries its repository and its head repository whole, which
+// puts a full page past responseLimit. It takes of each run its id, its check suite's id, its
+// event, its workflow file and its attempt with that attempt's start. A check run and a check suite
+// name no workflow event; this listing is where GitHub pairs a suite with the event that started
+// its workflow. It gives each run's newest attempt alone. A token without Actions read is answered
+// 403, which is ErrRepositoryUnreadable as every 403 here is.
+func (c *Client) HeadWorkflowRuns(ctx context.Context, token, owner, repo, sha string, maxPages int, before func()) ([]HeadWorkflowRun, error) {
+	if c == nil {
+		return nil, ErrNoAppKey
+	}
+	path := RepoPath(owner, repo) + "/actions/runs?head_sha=" + url.QueryEscape(sha)
+	repoFull := owner + "/" + repo
+	var runs []HeadWorkflowRun
+	err := c.walkPages(path, pageWalk{perPage: objectsPerPage, maxPages: maxPages, capped: PageLimitError(maxPages)}, func(target string, _ int) (*github.Response, bool, error) {
+		if before != nil {
+			before()
+		}
+		page, response, err := readCommitPage(ctx, c, token, target, repoFull, "workflow runs", decodeHeadWorkflowRuns, func(*HeadWorkflowRun) string { return "" })
+		if err != nil {
+			return nil, false, err
+		}
+		runs = append(runs, page...)
+		return response, false, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return runs, nil
+}
+
+func decodeHeadWorkflowRuns(body []byte) ([]HeadWorkflowRun, error) {
+	var answer struct {
+		Runs []HeadWorkflowRun `json:"workflow_runs"`
+	}
+	err := json.Unmarshal(body, &answer)
+	return answer.Runs, err
 }
 
 func readCommitPage[Item any](ctx context.Context, c *Client, token, target, repoFull, field string, decode func([]byte) ([]Item, error), missing func(*Item) string) ([]Item, *github.Response, error) {

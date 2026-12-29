@@ -28,8 +28,7 @@ const (
 	podLoadEnded    podHoldEnd = "load end"
 	podFailedLaunch podHoldEnd = "failed launch"
 	podProcessEnded podHoldEnd = "process end"
-	podSuspension   podHoldEnd = "suspension"
-	podRetirement   podHoldEnd = "retirement"
+	podEnded        podHoldEnd = "end"
 	podBound        podHoldEnd = "bound"
 )
 
@@ -377,10 +376,8 @@ func (m *Machine) endPodPark() {
 
 func podEndFor(state ClaimState, live podHoldEnd) podHoldEnd {
 	switch state {
-	case StateSuspended:
-		return podSuspension
-	case StateRetired:
-		return podRetirement
+	case StateQueued:
+		return podEnded
 	case StateFailed:
 		return podProcessEnded
 	}
@@ -442,7 +439,7 @@ func (m *Machine) podStartFailed(hold *podHold) {
 	}
 	why := podFailedLaunch
 	if m.startCutShort() {
-		why = podSuspension
+		why = podEnded
 	}
 	m.deps.PodStarts.end(hold, why)
 }

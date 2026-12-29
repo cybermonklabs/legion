@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/pause"
@@ -20,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -37,15 +34,10 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 		reach func(t *testing.T)
 	}{
 		{"stopElsewhere stops every claim of a role carried to another tree", stopElsewhereReachesSecondClaim},
-		{"idleReleaseRows names the second claim of a role in its release row", idleReleaseRowsReachesSecondClaim},
 		{"leftPodStopRows names the second claim of a role in its suspend row", leftPodStopRowsReachesSecondClaim},
 		{"pause.StopRow names the second claim of a role in its pause_stop row", pauseStopRowReachesSecondClaim},
 		{"retireLook names the claim that works the check's step in its retire_look row", retireLookReachesSecondClaim},
-		{"retireUnstartedOfLeftIssue retires the second unstarted claim of a role of a left issue", retireUnstartedReachesSecondClaim},
-		{"removeWorkspace waits while the second claim of a role is not retired", removeWorkspaceWaitsForSecondClaim},
-		{"the idle release suspends the second claim of a role as released", releaseReachesSecondClaim},
-		{"armBackstops arms the backstop of the second claim of a role that works the step", armBackstopsReachesSecondClaim},
-		{"the paused cancel stops the second claim of a role and arms its backstop as the step's worker", pausedCancelReachesSecondClaim},
+		{"removeWorkspace waits while the second claim of a role runs", removeWorkspaceWaitsForSecondClaim},
 		{"projectPause.Paused asks the stop of the second claim of a role the pause's transaction missed", pauseCatchUpReachesSecondClaim},
 	} {
 		t.Run(tc.name, func(t *testing.T) { tc.reach(t) })
@@ -79,56 +71,15 @@ func twoClaimView(t *testing.T, issue string, second claim.Token) (pods.IdleView
 	t.Helper()
 	own := mustClaimToken(t, issue, claim.RoleImplementer)
 	view := pods.IdleView{Found: true, Project: "legion", Issue: issue, Tree: issue, Generation: 1,
-		StepStanding: pods.StepStanding{Phase: phase.Testing},
+		StepStanding: pods.StepStanding{Phase: phase.Done},
 		Claims: []pods.IdleClaim{
 			{Token: own, Role: claim.RoleImplementer, State: supervise.StateIdle},
 			{Token: second, Role: claim.RoleImplementer, State: supervise.StateIdle},
 		}}
-	pool, records := isolatedOutboxPool(t), record.NewStore()
-	putOutboxIssue(t, pool, records, record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: "LEGION", Tree: issue, Generation: 1,
-		Phase: phase.Implementing, Status: "in_progress"})
-	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		runs, err := records.OpenRuns(ctx, tx, []string{issue})
-		if err != nil {
-			return err
-		}
-		for _, run := range runs {
-			if run.Role != claim.RoleImplementer {
-				continue
-			}
-			if _, err := restartRun(ctx, tx, records, run, second, record.RunEntry{Entry: 1}, time.Now()); err != nil {
-				return err
-			}
-			return record.FillIdleClaims(ctx, records, tx, issue, view.Generation, view.StepStanding, view.Claims)
-		}
-		t.Fatal("the fixture holds no open implementation run")
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if view.Claims[0].WorkTask != "" || view.Claims[1].WorkTask == "" ||
-		view.Claims[1].WorkRole != claim.RoleImplementer || view.Claims[1].WorkPhase != phase.Implementing {
-		t.Fatalf("the idle claims do not identify the second claim's stored work alone: %+v", view.Claims)
-	}
 	view.Root.Generation = 1
-	decision := workflow.IdleDecision{Release: true, Claims: []store.ReleasedClaim{
+	decision := workflow.IdleDecision{Close: true, Claims: []store.ReleasedClaim{
 		{Token: own, Role: claim.RoleImplementer}, {Token: second, Role: claim.RoleImplementer}}}
 	return view, decision
-}
-
-func idleReleaseRowsReachesSecondClaim(t *testing.T) {
-	t.Parallel()
-	const issue = "LEGION-208"
-	second := secondAgentToken(t, issue, claim.RoleImplementer)
-	view, decision := twoClaimView(t, issue, second)
-	mark, err := idleReleaseRows(view, decision, time.Now().UTC())
-	if err != nil {
-		t.Fatalf("idleReleaseRows = %v", err)
-	}
-	if !markReaches(t, mark, "release", issue, second) {
-		t.Fatalf("no release row of %s names the second claim %s: idleReleaseRows must reach every claim of the role", issue, second)
-	}
 }
 
 func leftPodStopRowsReachesSecondClaim(t *testing.T) {
@@ -140,7 +91,7 @@ func leftPodStopRowsReachesSecondClaim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("leftPodStopRows = %v", err)
 	}
-	if !markReaches(t, mark, "suspend", issue, second) {
+	if !markReaches(t, mark, "end_session", issue, second) {
 		t.Fatalf("no suspend row of %s names the second claim %s: leftPodStopRows must reach every claim of the role", issue, second)
 	}
 }
@@ -187,8 +138,8 @@ func stopElsewhereReachesSecondClaim(t *testing.T) {
 		if !found {
 			t.Fatalf("no machine for %s after the stop", token)
 		}
-		if got := machine.Claim(); got.SuspendedBy != supervise.SuspendedByDaemon {
-			t.Fatalf("the %s claim is suspended by %q (state %s), want the daemon: stopElsewhere must reach every claim of the role", token, got.SuspendedBy, got.State)
+		if got := machine.Claim(); got.State != supervise.StateQueued {
+			t.Fatalf("the %s claim is %s, want it queued: stopElsewhere must reach every claim of the role", token, got.State)
 		}
 	}
 }
@@ -198,7 +149,7 @@ func secondAgentClaim(t *testing.T, sup *supervisor, tree, issue string, role cl
 	token := secondAgentToken(t, issue, role)
 	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: tree, Issue: issue, Role: role, State: supervise.StateQueued,
-	}, "")
+	})
 	if err != nil {
 		t.Fatalf("create %s: %v", token, err)
 	}
@@ -314,15 +265,15 @@ func removeWorkspaceWaitsForSecondClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ownM, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: own, Project: "legion", Tree: root, Issue: child, Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+	ownM, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: own, Project: "legion", Tree: root, Issue: child, Role: claim.RoleImplementer, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatalf("create own claim: %v", err)
 	}
 	if err := ownM.Handle(ctx, supervise.RequestTreeClose{Claim: own}); err != nil {
-		t.Fatalf("retire own claim: %v", err)
+		t.Fatalf("end own claim's session: %v", err)
 	}
 	second := secondAgentToken(t, child, claim.RoleImplementer)
-	if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: second, Project: "legion", Tree: root, Issue: child, Role: claim.RoleImplementer, State: supervise.StateQueued}, ""); err != nil {
+	if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: second, Project: "legion", Tree: root, Issue: child, Role: claim.RoleImplementer, State: supervise.StateIdle}); err != nil {
 		t.Fatalf("create second claim: %v", err)
 	}
 	removals := 0
@@ -332,150 +283,13 @@ func removeWorkspaceWaitsForSecondClaim(t *testing.T) {
 	payload := record.WorkspaceRemove{Linger: 4, Tree: root}
 	err = runner.removeWorkspace(ctx, mustOutboxRow(t, child, payload, now), payload)
 	if !errors.Is(err, wait.ErrWaiting) {
-		t.Fatalf("removeWorkspace = %v, want it to wait for the second claim %s to be retired", err, second)
+		t.Fatalf("removeWorkspace = %v, want it to wait while the second claim %s runs", err, second)
 	}
 	if removals != 0 {
 		t.Fatalf("the workspace was removed %d times while the second claim runs, want none", removals)
 	}
 	if !strings.Contains(err.Error(), string(second)) {
 		t.Fatalf("removeWorkspace waits on %v, want it to name the second claim %s", err, second)
-	}
-}
-
-func retireUnstartedReachesSecondClaim(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
-		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "done"}
-	putOutboxIssue(t, pool, records, issue)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	own := mustClaimToken(t, issue.Key, claim.RoleImplementer)
-	second := secondAgentToken(t, issue.Key, claim.RoleImplementer)
-	machines := make(map[claim.Token]*supervise.Machine, 2)
-	for _, token := range []claim.Token{own, second} {
-		machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-			Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
-		if err != nil {
-			t.Fatalf("create the claim %s: %v", token, err)
-		}
-		if !machine.Claim().Unstarted() {
-			t.Fatalf("the fresh claim %s is not unstarted: %+v", token, machine.Claim())
-		}
-		machines[token] = machine
-	}
-	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, notices: &outboxPublisher{},
-		trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-		}}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-	row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleReviewer, Phase: phase.Reviewing,
-		Entry: 1, Task: "Review.", Generation: 1, Agent: earlierAgent}, time.Now())
-	row.ID = 90
-	if err := runner.execute(ctx, row); err != nil {
-		t.Fatalf("the reviewer start of the left issue %s = %v, want it finished without acting", issue.Key, err)
-	}
-	if got := machines[own].Claim(); got.State != supervise.StateRetired {
-		t.Fatalf("the role's own unstarted claim %s of the left issue %s is %s, want retired: the start's fence retires each claim no start has run against",
-			own, issue.Key, got.State)
-	}
-	if got := machines[second].Claim(); got.State != supervise.StateRetired {
-		t.Fatalf("the second unstarted claim %s of the left issue %s is %s, want retired: retireUnstartedOfLeftIssue must retire every unstarted claim of the role",
-			second, issue.Key, got.State)
-	}
-}
-
-func releaseReachesSecondClaim(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	rig := newIdleRig(t)
-	second := secondAgentToken(t, rig.issue.Key, claim.RoleImplementer)
-	locator, err := rig.rt.Spawn(ctx, runtime.SpawnSpec{Claim: second, Role: claim.RoleImplementer})
-	if err != nil {
-		t.Fatalf("mint a locator for the second claim: %v", err)
-	}
-	pending := supervise.Delivery{ID: "outbox:8", Task: "implement it", Phase: phase.Implementing,
-		Generation: rig.issue.Generation, QueuedAt: time.Now().UTC().Add(-time.Hour)}
-	stored := supervise.Claim{Token: second, Project: "legion", Tree: rig.issue.Tree, Issue: rig.issue.Key,
-		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: rig.issue.Generation, ServingGeneration: rig.issue.Generation,
-		State: supervise.StateIdle, Locator: &locator, Session: "ses-implementer-2",
-		SessionFile: "/tmp/implementer-2.jsonl", PluginContract: api.DaemonAPIVersion(), Pending: &pending}
-	if err := rig.st.PutClaimAndDelivery(ctx, stored, pending); err != nil {
-		t.Fatalf("seed the second idle claim: %v", err)
-	}
-	if _, err := rig.sup.restore(ctx, []supervise.Claim{stored}); err != nil {
-		t.Fatalf("restore the second claim: %v", err)
-	}
-	if _, err := rig.pool.Exec(ctx, `update claims set updated_at = now() - interval '30 minutes',
-		activity_at = now() - interval '25 minutes', activity_background = false,
-		activity_kinds = '', activity_next_reminder_at = null where token = $1`, string(second)); err != nil {
-		t.Fatalf("backdate the second claim: %v", err)
-	}
-	machine, ok := rig.sup.Machine(second)
-	if !ok {
-		t.Fatalf("no machine for the second claim %s", second)
-	}
-	rig.w.releaseIdlePod(ctx, rig.issue.Key)
-	rig.drain(t)
-	if got := machine.Claim(); !got.Released() {
-		t.Fatalf("the second claim %s = %s by %s, want it released: the idle release must reach every claim of the role",
-			second, got.State, got.SuspendedBy)
-	}
-}
-
-func twoReleasedImplementers(t *testing.T, r *pauseRig) (own, second claim.Token) {
-	t.Helper()
-	own, second = mustClaimToken(t, pauseIssue, claim.RoleImplementer), secondAgentToken(t, pauseIssue, claim.RoleImplementer)
-	for _, token := range []claim.Token{own, second} {
-		c := r.claim(claim.RoleImplementer, supervise.StateSuspended)
-		c.Token, c.ServedEntry, c.GivenEntry = token, 1, 1
-		r.putClaim(c)
-	}
-	seedStepWorker(t, r.pool, pauseIssue, claim.RoleImplementer, second)
-	return own, second
-}
-
-func armBackstopsReachesSecondClaim(t *testing.T) {
-	t.Parallel()
-	r := newPauseRig(t)
-	_, second := twoReleasedImplementers(t, r)
-	runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion", backstop: time.Hour,
-		now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	issue, err := runner.issue(r.ctx, pauseIssue)
-	if err != nil {
-		t.Fatalf("read %s as the teardown does: %v", pauseIssue, err)
-	}
-	if err := runner.armBackstops(r.ctx, issue); err != nil {
-		t.Fatalf("arm the backstops of %s's release: %v", pauseIssue, err)
-	}
-	if got, want := openBackstopTokens(t, r.pool, pauseIssue), []string{string(second)}; !slices.Equal(got, want) {
-		t.Fatalf("the release of %s armed the backstops %q, want %q: the second claim of the role, which works the step, and not the role's own claim",
-			pauseIssue, got, want)
-	}
-}
-
-func pausedCancelReachesSecondClaim(t *testing.T) {
-	t.Parallel()
-	r := newPauseRig(t)
-	own, second := twoReleasedImplementers(t, r)
-	if _, err := r.pool.Exec(r.ctx, `insert into issue_releases
-		(project, issue, generation, first_row, boundary_row, last_row, started_row, role, suspended, marked_at)
-		values ('legion', $1, 1, 18, 20, 22, 0, $2, $3, now())`,
-		pauseIssue, string(claim.RoleImplementer), []string{string(own), string(second)}); err != nil {
-		t.Fatalf("mark the release of %s: %v", pauseIssue, err)
-	}
-	held := r.pauseLegion()
-	r.cancelRelease()
-	for _, token := range []claim.Token{own, second} {
-		if got := r.stopsOf(held.ID, token); len(got) != 1 || got[0] != (pauseStopRecord{end: store.PauseStopStopped}) {
-			t.Fatalf("the stops of %s under pause %d = %+v, want one stopped and owed no launch: the cancel records the pause's stop of each claim its release left released",
-				token, held.ID, got)
-		}
-	}
-	if got, want := openBackstopTokens(t, r.pool, pauseIssue), []string{string(second)}; !slices.Equal(got, want) {
-		t.Fatalf("the paused cancel of %s's release armed the backstops %q, want %q: the second claim of the role, the open step's worker, and not the role's own claim",
-			pauseIssue, got, want)
 	}
 }
 

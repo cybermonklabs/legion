@@ -14,9 +14,9 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/fixtureenv"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -114,36 +114,6 @@ func TestAClientWithNoSeedIsRefusedByAServerThatRequiresOne(t *testing.T) {
 	}
 }
 
-// CheckUserSeed takes a user nkey seed alone, as a connection presents one: text that holds no
-// seed is ErrNoSeed, and another type's seed, an account's here, is ErrNotUserSeed.
-func TestCheckUserSeedTakesAUserSeedAlone(t *testing.T) {
-	t.Parallel()
-	account, err := nkeys.CreateAccount()
-	if err != nil {
-		t.Fatalf("create nkey account: %v", err)
-	}
-	accountSeed, err := account.Seed()
-	if err != nil {
-		t.Fatalf("account seed: %v", err)
-	}
-	userSeed, _ := testnats.User(t)
-	for _, tc := range []struct {
-		name string
-		seed []byte
-		want error
-	}{
-		{"a user seed", []byte(userSeed), nil},
-		{"an account seed", accountSeed, bus.ErrNotUserSeed},
-		{"no seed", []byte("SUNOTASEED"), bus.ErrNoSeed},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if err := bus.CheckUserSeed(tc.seed); !errors.Is(err, tc.want) || (tc.want == nil && err != nil) {
-				t.Errorf("CheckUserSeed(%s) = %v, want %v", tc.name, err, tc.want)
-			}
-		})
-	}
-}
-
 type recordedEnvironment struct {
 	values map[string]string
 	mu     sync.Mutex
@@ -197,7 +167,7 @@ func TestAGivenCredentialIsPresentedAndNoCredentialVariableIsRead(t *testing.T) 
 		t.Fatalf("Dial with a given credential: %v", err)
 	}
 	t.Cleanup(conn.Close)
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the connection the server admitted: %v", err)
 	}
 	if beside := testwait.Receive(t, "the keeper's run beside the connection", kept); beside != conn {

@@ -121,15 +121,30 @@ func CheckOwnerEndKey(block []byte) error {
 
 // CheckOperatorEndKey refuses block, the header block stored at an operator's .op end key, unless
 // it passes CheckStoredHeaderBlock with Nats-Expected-Last-Subject-Sequence the one allowed key and
-// holds that key, since the operator's put is a compare-and-set. It requires no Nats-Request-Info:
-// JetStream removes that header before it stores any message.
+// holds that key with nonempty ASCII decimal digits whose value is at most 2^62-1, including leading
+// zeroes, since the operator's put is a compare-and-set on a file-store sequence. It requires no
+// Nats-Request-Info: JetStream removes that header before it stores any message.
 func CheckOperatorEndKey(block []byte) error {
 	header, err := CheckStoredHeaderBlock(block, []string{expectedLastSubjectSequenceHeader})
 	if err != nil {
 		return err
 	}
-	if len(header[expectedLastSubjectSequenceHeader]) == 0 {
+	values := header[expectedLastSubjectSequenceHeader]
+	if len(values) == 0 {
 		return fmt.Errorf("listenerwire: the operator end key's header block holds no %s", expectedLastSubjectSequenceHeader)
+	}
+	value := values[0]
+	if value == "" {
+		return fmt.Errorf("listenerwire: the operator end key's %s is empty", expectedLastSubjectSequenceHeader)
+	}
+	const maxSequence = uint64(1<<62 - 1)
+	var sequence uint64
+	for i := range len(value) {
+		digit := value[i]
+		if digit < '0' || digit > '9' || sequence > (maxSequence-uint64(digit-'0'))/10 {
+			return fmt.Errorf("listenerwire: the operator end key's %s %q is not a decimal sequence from 0 through %d", expectedLastSubjectSequenceHeader, value, maxSequence)
+		}
+		sequence = sequence*10 + uint64(digit-'0')
 	}
 	return nil
 }

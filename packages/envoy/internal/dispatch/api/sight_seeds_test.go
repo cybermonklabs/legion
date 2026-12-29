@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -13,12 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-func sightHiddenDaemon(t *testing.T) string {
-	daemon := httptest.NewServer(http.NotFoundHandler())
-	testcleanup.Add(t, daemon.Close)
-	return daemon.URL
-}
-
 func sightTourRig(tour *routeTour) *brokerTokenRig {
 	return &brokerTokenRig{handler: tour.handler, deps: tour.served.deps, database: tour.database, broker: tour.brokerTokens, served: tour.served}
 }
@@ -27,6 +23,7 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	t.Helper()
 	issue := tourIssue{Key: f.hidden.issue,
 		Document: f.lookup(`select id::text from artifacts where issue_key = $1 order by created_at limit 1`, f.hidden.issue)}
+	writePullRequestHeads(t, tour.database, pullRequestHead{repo: "acme/hidden", number: 17, state: "open", issue: issue.Key})
 	if second := createProjectDocument(t, tour.handler, sightHidden, "notes.md", "# Notes\n\nHIDDEN's second version.\n"); second.ID != f.hidden.document {
 		t.Fatalf("a second notes.md of HIDDEN is the document %s, want a second version of %s", second.ID, f.hidden.document)
 	}
@@ -52,6 +49,7 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	tour.publishRoleHolderSessionSet(t, issue, tourSessionHolders(issue))
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": sightHidden, "title": "A finished HIDDEN issue", "spec": "# Spec\n\nHIDDEN's finished passage.",
+		"labels": []string{"HIDDEN-area"},
 	}, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("file HIDDEN's finished issue: %d %s", created.Code, created.Body.String())
@@ -114,7 +112,6 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 			t.Fatalf("propose HIDDEN's constraint: %d %s", state.Code, state.Body.String())
 		}
 	}
-	fillCoverageCounts(t, tour.database)
 	for path, body := range map[string]string{
 		"/api/v1/comments/" + f.hidden.comment: "A remark on HIDDEN, corrected.",
 		"/api/v1/messages/" + f.hidden.message: "A note on HIDDEN, corrected.",
@@ -129,12 +126,6 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 }
 
 var sightWalkSeeds []func(t *testing.T, tour *routeTour, f *sightFixture)
-
-const (
-	sightSnippetRepository = "example-org/hidden-snippets"
-	sightSnippetCommit     = "0123456789abcdef0123456789abcdef01234567"
-	sightSnippetPath       = "notes.md"
-)
 
 func init() { sightWalkSeeds = append(sightWalkSeeds, seedHiddenSnippet) }
 
@@ -158,4 +149,10 @@ func seedHiddenSnippet(t *testing.T, tour *routeTour, f *sightFixture) {
 		f.walkValues[route+" {owner}"] = owner
 		f.walkValues[route+" {repo}"] = repo
 	}
+}
+
+func sightHiddenDaemon(t *testing.T) string {
+	daemon := httptest.NewServer(http.NotFoundHandler())
+	testcleanup.Add(t, daemon.Close)
+	return daemon.URL
 }

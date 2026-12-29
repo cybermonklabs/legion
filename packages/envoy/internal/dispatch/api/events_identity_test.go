@@ -1,15 +1,15 @@
+//go:build testhooks
+
 package api
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -85,48 +85,11 @@ func TestTheEventFeedClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 	next := resolvedThrough(t, fake, opened.Add(lookupCheck), 1, lookupCheck, logins)
 
 	person.ended.Store(true)
-	closesAtTheNextLookup(t, fake, next, logins, "the event feed's socket", client.ended, func() string { return fmt.Sprint(client.err) }, func() {
+	closesAtTheNextLookup(t, fake, next, logins, "the event feed's socket", liveSocketOpen(client), func() {
 		if closed := client.closeError(t); closed.Code != gws.ClosePolicyViolation {
 			t.Fatalf("the event feed's socket closed with %d %q once its person stopped resolving, want 1008", closed.Code, closed.Text)
 		}
 	})
-}
-
-func TestAgentStreamClosesOnceItsViewerNoLongerResolves(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Events: broker})
-	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
-	person := &endableIdentity{}
-	logins := &countedLogins{Identity: person}
-	source := agentstream.NewMemory()
-	source.SetResponder(plannerSessionID, true)
-	fake := clocktest.New(time.Now())
-	opened := fake.Now()
-	deps, err := NewDeps(DepsInput{
-		Store: database, Identity: logins, AgentTokens: sharedAgentTokens(t, "agent-token"), Docs: documents, Events: broker,
-		AgentStream: source, CredentialCheck: lookupCheck, Clock: fake,
-	})
-	if err != nil {
-		t.Fatalf("new API dependencies: %v", err)
-	}
-	server := serveLiveSockets(t, deps)
-
-	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", nil).read()
-	client.subscribeAgent(t, "agent", plannerSessionID)
-	if data := client.agentFrame(t, "agent", "responder"); data != `{"v":1,"responding":true}` {
-		t.Fatalf("the agent view's first frame has data %s, want the session responding", data)
-	}
-	next := resolvedThrough(t, fake, opened.Add(lookupCheck), 1, lookupCheck, logins)
-
-	person.ended.Store(true)
-	closesAtTheNextLookup(t, fake, next, logins, "the agent view's socket", client.ended, func() string { return fmt.Sprint(client.err) }, func() {
-		if closed := client.closeError(t); closed.Code != gws.ClosePolicyViolation {
-			t.Fatalf("the agent view's socket closed with %d %q once its viewer stopped resolving, want 1008", closed.Code, closed.Text)
-		}
-	})
-	waitUntil(t, "the closed socket's view leaves the session's frames", func() bool { return source.Viewers(plannerSessionID) == 0 })
 }
 
 func TestDocumentSocketClosesOnceItsPersonNoLongerResolves(t *testing.T) {
@@ -166,11 +129,9 @@ func TestDocumentSocketClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 			}
 
 			end(t, rig)
-			closesAtTheNextLookup(t, fake, next, rig.logins, "the document socket", peer.connection().Ended,
-				func() string { return fmt.Sprintf("close frame %d", peer.connection().CloseFrame()) },
-				func() {
-					testwait.Receive(t, "the document socket's close at the first heartbeat after its person's session ended", peer.connection().Ended)
-				})
+			closesAtTheNextLookup(t, fake, next, rig.logins, "the document socket", documentSocketOpen(peer), func() {
+				testwait.Receive(t, "the document socket's close at the first check after its person's session ended", peer.connection().Ended)
+			})
 			if generation, _, err := rig.sessions.CurrentSessionGeneration(context.Background(), rig.email); err != nil || generation != rig.generation+1 {
 				t.Fatalf("session generation after the session ended = %d (%v), want %d", generation, err, rig.generation+1)
 			}
@@ -206,20 +167,6 @@ type documentSocketRig struct {
 	generation int64
 	cookie     *http.Cookie
 	artifactID string
-}
-
-var (
-	signInPoolKeyOnce sync.Once
-	signInPoolKey     *oidctest.Key
-)
-
-func documentSocketSigningKey(t *testing.T) *oidctest.Key {
-	t.Helper()
-	signInPoolKeyOnce.Do(func() { signInPoolKey = oidctest.NewKey(t, "signing-key") })
-	if signInPoolKey == nil {
-		t.Fatal("the sign-in pool's signing key was never generated: the rig that generated it failed first")
-	}
-	return signInPoolKey
 }
 
 func newDocumentSocketRig(t *testing.T, check time.Duration, fake *clocktest.Fake) *documentSocketRig {
@@ -264,7 +211,7 @@ func newDocumentSocketRig(t *testing.T, check time.Duration, fake *clocktest.Fak
 		SigningKey: testSigningKey,
 		Sessions:   rig.sessions,
 		Membership: &identity.Membership{
-			People: rig.people, Sessions: rig.sessions, SignIn: flow, Rule: identity.GroupRule{Group: "dispatch-members"},
+			People: rig.people, SignIn: flow, Rule: identity.GroupRule{Group: "dispatch-members"},
 			Clock: clocktest.TimeoutsAtGiveUp(t, clock.Real()),
 		},
 	}
@@ -374,4 +321,41 @@ func TestASignInIssuerOutageAnswersTheAPIAndTheDocumentSocket503AndKeepsTheSessi
 	if status, body := socket(); status != http.StatusSwitchingProtocols {
 		t.Fatalf("the document socket's handshake once the issuer answers: %d %s, want 101", status, body)
 	}
+}
+
+func TestAgentStreamClosesOnceItsViewerNoLongerResolves(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	documents := docs.New(docs.Deps{Store: database, Events: broker})
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
+	person := &endableIdentity{}
+	logins := &countedLogins{Identity: person}
+	source := agentstream.NewMemory()
+	source.SetResponder(plannerSessionID, true)
+	fake := clocktest.New(time.Now())
+	opened := fake.Now()
+	deps, err := NewDeps(DepsInput{
+		Store: database, Identity: logins, AgentTokens: sharedAgentTokens(t, "agent-token"), Docs: documents, Events: broker,
+		AgentStream: source, CredentialCheck: lookupCheck, Clock: fake,
+	})
+	if err != nil {
+		t.Fatalf("new API dependencies: %v", err)
+	}
+	server := serveLiveSockets(t, deps)
+
+	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", nil).read()
+	client.subscribeAgent(t, "agent", plannerSessionID)
+	if data := client.agentFrame(t, "agent", "responder"); data != `{"v":1,"responding":true}` {
+		t.Fatalf("the agent view's first frame has data %s, want the session responding", data)
+	}
+	next := resolvedThrough(t, fake, opened.Add(lookupCheck), 1, lookupCheck, logins)
+
+	person.ended.Store(true)
+	closesAtTheNextLookup(t, fake, next, logins, "the agent view's socket", liveSocketOpen(client), func() {
+		if closed := client.closeError(t); closed.Code != gws.ClosePolicyViolation {
+			t.Fatalf("the agent view's socket closed with %d %q once its viewer stopped resolving, want 1008", closed.Code, closed.Text)
+		}
+	})
+	waitUntil(t, "the closed socket's view leaves the session's frames", func() bool { return source.Viewers(plannerSessionID) == 0 })
 }

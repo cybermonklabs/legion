@@ -25,11 +25,14 @@ import {
   type CompositionEvent,
   createContext,
   type ReactNode,
+  type Ref,
   type RefObject,
+  startTransition,
   useCallback,
   useContext,
   useEffect,
   useId,
+  useImperativeHandle,
   useMemo,
   useRef,
   useState,
@@ -97,6 +100,9 @@ import { ReferenceHostIs } from "../refs/reference-host";
 import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
+import { ActivityPills } from "./ActivityPills";
+import type { Activity } from "./activity";
+import { BackgroundResult } from "./BackgroundResult";
 import { AGENT_EVENT_PART, type AgentEventData } from "./conversation";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
 import { FittedTextarea } from "./FittedTextarea";
@@ -106,7 +112,7 @@ import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./Refer
 import { ReasoningBody, ReasoningThread, ReasoningTurn, useColumnWidth } from "./reasoning-body";
 import { settleDraftAttachment } from "./settle-draft-attachment";
 import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
-import { useLiveFollow } from "./use-live-follow";
+import { type LineHold, useLiveFollow } from "./use-live-follow";
 import type { EarlierTurns, GapControl } from "./useAgentStream";
 import { useFrameCoalesced } from "./useFrameCoalesced";
 
@@ -265,7 +271,19 @@ function eventPreviewEnd(body: string): number {
   return end > 0 && (body.codePointAt(end - 1) ?? 0) > 0xffff ? end - 1 : end;
 }
 
-const EventPart: DataMessagePartComponent<AgentEventData> = ({ data: { body, code, source } }) => {
+const EventPart: DataMessagePartComponent<AgentEventData> = ({ data }) =>
+  data.backgroundJobs === undefined ? (
+    <GenericEventPart data={data} />
+  ) : (
+    <BackgroundResult
+      body={data.body}
+      jobsTruncated={data.backgroundJobsTruncated}
+      jobs={data.backgroundJobs}
+      source={data.source}
+    />
+  );
+
+function GenericEventPart({ data: { body, code, source } }: { data: AgentEventData }): ReactNode {
   const [expanded, setExpanded] = useState(false);
   const bodyId = useId();
   const previewEnd = eventPreviewEnd(body);
@@ -313,7 +331,7 @@ const EventPart: DataMessagePartComponent<AgentEventData> = ({ data: { body, cod
       ) : null}
     </>
   );
-};
+}
 
 const EVENT_PARTS = { data: { by_name: { [AGENT_EVENT_PART]: EventPart } } };
 
@@ -876,6 +894,8 @@ export interface StopPresentation {
 }
 
 export function AgentThread({
+  activity,
+  activityShown = false,
   commands,
   composer,
   contentIds,
@@ -888,6 +908,7 @@ export function AgentThread({
   held,
   historyPages,
   initialPlace,
+  lineHold,
   modes,
   notice,
   onPickMode,
@@ -899,10 +920,13 @@ export function AgentThread({
   sendAgain,
   sends,
   sessionId,
+  showRest,
   stop,
   storedPending,
   submittedAt,
 }: {
+  activity?: Activity | undefined;
+  activityShown?: boolean;
   commands: readonly AgentStreamCommand[] | undefined;
   composer: ThreadComposerRuntime;
   contentIds: readonly string[];
@@ -915,6 +939,7 @@ export function AgentThread({
   held: boolean;
   historyPages?: number | undefined;
   initialPlace: LivePlace | null;
+  lineHold?: Ref<LineHold> | undefined;
   modes: readonly MessageDeliveryMode[];
   notice: string | undefined;
   onPickMode: (mode: MessageDeliveryMode) => void;
@@ -926,6 +951,7 @@ export function AgentThread({
   sendAgain?: SendAgainControl;
   sends: SessionSends;
   sessionId: string;
+  showRest?: (() => void) | undefined;
   stop?: StopPresentation;
   storedPending?: boolean;
   submittedAt?: RefObject<Event | undefined>;
@@ -946,6 +972,10 @@ export function AgentThread({
     storedPending,
     viewport,
   });
+  useImperativeHandle(lineHold, () => follow.holdLine, [follow.holdLine]);
+  useEffect(() => {
+    if (showRest !== undefined) startTransition(showRest);
+  }, [showRest]);
   const [turnList, setTurnList] = useState<HTMLDivElement | null>(null);
   const nearTurns = useNearCards(follow.placed && front ? turnList : null, {
     attribute: "data-message-id",
@@ -1088,6 +1118,16 @@ export function AgentThread({
           )}
         </div>
       </ErrorBoundary>
+      {activity === undefined ? null : (
+        <ErrorBoundary region="the to-do list and subagents" resetKey={resetKey}>
+          <ActivityPills
+            key={sessionId}
+            paneShown={activityShown}
+            plan={activity.plan}
+            subagents={activity.subagents}
+          />
+        </ErrorBoundary>
+      )}
       {}
       <ComposerPrimitive.Unstable_TriggerPopoverRoot>
         <ComposerPrimitive.Root

@@ -15,10 +15,7 @@ import { settled } from "@legion/test-fixtures/wait";
 import { settledInRealTime } from "../test/settled-in-real-time";
 import { HOST_STOP_GRACE_MS } from "./host-stop";
 
-mock.module("@oh-my-pi/pi-coding-agent", () => ({
-  copyToClipboard: async () => undefined,
-  ...hostAgentRegistryMock,
-}));
+mock.module("@oh-my-pi/pi-coding-agent/registry/agent-registry", () => hostAgentRegistryMock);
 
 const { attributionInputs, createClaimSession } = await import("./claim-session");
 
@@ -160,6 +157,21 @@ function pane(
   } as unknown as SessionContext;
   return { claim, context, claims, exits, exited: exited.promise, reached: reached.promise };
 }
+
+it("exposes only the issue and session ID as registration metadata", async () => {
+  const { claim, context } = pane();
+  jest.useFakeTimers();
+  try {
+    await claim.bootstrap(context);
+
+    const registered = claim.registered();
+    expect(Object.keys(registered ?? {}).sort()).toEqual(["issue", "sessionID"]);
+    expect(registered).toEqual({ issue: "LEGION-208", sessionID: PANE_SESSION });
+  } finally {
+    claim.stop();
+    jest.useRealTimers();
+  }
+});
 
 describe("a claim whose session's stop has begun", () => {
   it("is not made once the session's shutdown stopped the claim session, and exits nothing", async () => {

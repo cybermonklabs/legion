@@ -46,7 +46,8 @@ func (e *UnansweredWrite) Error() string { return e.Err.Error() }
 func (e *UnansweredWrite) Unwrap() error { return e.Err }
 
 func unansweredWrite(err error, changes ...Change) error {
-	if isAPIError(err, ErrCodeTemporarilyUnavailable) {
+	var answer *APIError
+	if errors.As(err, &answer) && answer.momentary() {
 		return &UnansweredWrite{Changes: changes, Err: err}
 	}
 	return err
@@ -65,11 +66,6 @@ func unansweredWrite(err error, changes ...Change) error {
 // subject transform, a mirror and each metadata key the row does not declare but the server's own.
 // nats-server v2.15.1 promotes a mirror to a normal stream with its stored messages when an update
 // removes it (configUpdateCheckLocked, server/stream.go:2591-2592).
-// A row that declares atomic batch publishes (topology.Store.AllowAtomic) has its stream made with
-// allow_atomic on, which nats.go's StreamConfig cannot carry (createConfig), and a row whose stream
-// takes per-message TTLs (topology.Store.AllowMsgTTL for a bucket) has it made with allow_msg_ttl
-// on, which its Config carries; a stream of such a row that lacks either gets it, and Apply never
-// turns it off there (compareStream).
 //
 // It never lowers a byte limit, a message limit, a per-subject message limit (a bucket's history),
 // an age, a replica count or a consumer's limit of unacknowledged deliveries, where a limit of 0 or
@@ -92,8 +88,12 @@ func unansweredWrite(err error, changes ...Change) error {
 // the read found missing with the create action, which nats-server refuses where a consumer of
 // another configuration took the name meanwhile.
 //
-// A create or an update the hub answers ErrCodeTemporarilyUnavailable ends Apply with an
-// UnansweredWrite naming the changes that write carried, since the hub may have made it.
+// A create or an update the hub answers ErrCodeTemporarilyUnavailable, or ErrCodeNoSuitablePeers
+// for a peer offline, ends Apply with an UnansweredWrite naming the changes that write carried,
+// since the hub may have made it: each member keeps the requests it takes in a queue with no age
+// limit and checks that it leads the meta group only when it handles one, so a member that leads
+// by then can make the request after another member answered it (nats-server v2.15.4,
+// server/jetstream_api.go: processJSAPIRoutedRequests, and each create and update handler).
 func Apply(ctx context.Context, conn Requester, stores []topology.Store) ([]Change, error) {
 	var changes []Change
 	var refusals []error
@@ -115,7 +115,7 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 		return nil, nil, fmt.Errorf("read %s: %w", named(name, ""), err)
 	}
 	if !found {
-		if err := makeStream(ctx, conn, createConfig{StreamConfig: store.Config(), AllowAtomicPublish: store.AllowAtomic}); err != nil {
+		if err := makeStream(ctx, conn, store.Config()); err != nil {
 			return nil, nil, unansweredWrite(err, Change{Stream: name})
 		}
 		changes := []Change{{Stream: name}}
@@ -192,13 +192,7 @@ func applyConsumer(ctx context.Context, conn Requester, stream string, streamRep
 	return changes, refusals, nil
 }
 
-// createConfig carries allow_atomic beside the row's Config, which nats.go's StreamConfig cannot.
-type createConfig struct {
-	nats.StreamConfig
-	AllowAtomicPublish bool `json:"allow_atomic,omitempty"`
-}
-
-func makeStream(ctx context.Context, conn Requester, config createConfig) error {
+func makeStream(ctx context.Context, conn Requester, config nats.StreamConfig) error {
 	body, err := json.Marshal(config)
 	if err == nil {
 		err = write(ctx, conn, streamCreateSubject(config.Name), body)

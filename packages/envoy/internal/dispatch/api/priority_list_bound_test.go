@@ -39,30 +39,48 @@ func TestAPriorityListAnswersWithinItsBoundOnEveryPlan(t *testing.T) {
 	t.Parallel()
 	corpus := seedListCorpus(t)
 	t.Log(corpus.String())
-	for _, plan := range []struct{ name, mode string }{
-		{"the generic plan", "force_generic_plan"},
-		{"the plan made for its arguments", "force_custom_plan"},
-	} {
-		t.Run(plan.name, func(t *testing.T) {
-			forced := newForcedPlan(t, corpus.database, plan.mode)
-			for _, request := range priorityListRequests {
-				t.Run(request.name, func(t *testing.T) {
-					target := request.target(corpus)
-					answer, statement := listingRequest(t, forced.handler, forced.trace, target)
-					request.listed(t, target, answer)
-					t.Run("buffers", func(t *testing.T) {
-						warmed := forced.warm(t, target, time.Now(), time.Hour)
-						reading := forced.explain(t, statement, warmed)
-						t.Logf("EXPLAIN (ANALYZE, BUFFERS, SERIALIZE) of %s's statement under %s (plan_cache_mode = %s, jit = %s; %.0f shared buffers sending its rows):\n%s",
-							request.name, plan.name, reading.mode, reading.jit, reading.serialized, reading.plan)
-						if over := corpus.bufferViolations(t, reading, request.shape(), request.rows()); len(over) != 0 {
-							t.Errorf("%s under %s reads more than its shape allows:\n%s", request.name, plan.name, strings.Join(over, "\n"))
-						}
-					})
-				})
-			}
+	forced := newForcedPlan(t, corpus.database, "force_custom_plan")
+	for _, request := range priorityListRequests {
+		t.Run(request.name, func(t *testing.T) {
+			target := request.target(corpus)
+			answer, reads := listingStatementsSent(t, forced.handler, forced.trace, target)
+			request.listed(t, target, answer)
+			t.Run("buffers", func(t *testing.T) {
+				warmed := forced.warm(t, target, time.Now(), time.Hour)
+				readings := forced.explainReads(t, reads, warmed)
+				reading := readingOf(readings)
+				t.Logf("EXPLAIN (ANALYZE, BUFFERS, SERIALIZE) of the %d statements of %s (plan_cache_mode = %s, jit = %s; %.0f shared buffers sending their rows):\n%s",
+					len(reads), request.name, reading.mode, reading.jit, reading.serialized, reading.plan)
+				if over := request.runViolations(t, corpus, reads, readings); len(over) != 0 {
+					t.Errorf("%s reads more than its shape allows:\n%s", request.name, strings.Join(over, "\n"))
+				}
+			})
+			t.Run("on a connection that forces the generic plan", func(t *testing.T) {
+				requirePlannedForItsValues(t, corpus.database, target, listingReadStatements)
+			})
 		})
 	}
+}
+
+func (p forcedPlan) explainReads(t *testing.T, reads []speedStatement, runs int) []forcedPlanReading {
+	t.Helper()
+	readings := make([]forcedPlanReading, len(reads))
+	for index, read := range reads {
+		readings[index] = p.explain(t, read, runs)
+	}
+	return readings
+}
+
+func readingOf(readings []forcedPlanReading) forcedPlanReading {
+	whole := forcedPlanReading{jit: readings[0].jit, mode: readings[0].mode, top: analyzedNode{NodeType: "Statements"}}
+	for _, reading := range readings {
+		whole.top.Plans = append(whole.top.Plans, reading.top)
+		whole.top.SharedHitBlocks += reading.top.SharedHitBlocks
+		whole.top.SharedReadBlocks += reading.top.SharedReadBlocks
+		whole.serialized += reading.serialized
+		whole.plan += reading.plan + "\n"
+	}
+	return whole
 }
 
 func (request priorityListRequest) target(corpus listCorpus) string {
@@ -76,9 +94,9 @@ func (request priorityListRequest) listed(t *testing.T, target string, answer *h
 	t.Helper()
 	switch {
 	case request.v2:
-		listed := decodeBody[page[displaymodel.IssueSummary]](t, answer)
-		if len(listed.Items) != priorityListPage || listed.Total != request.answers {
-			t.Fatalf("%s answers %d issues of %d, want %d of %d", target, len(listed.Items), listed.Total, priorityListPage, request.answers)
+		listed := decodeBody[logPage[displaymodel.IssueSummary]](t, answer)
+		if len(listed.Items) != priorityListPage || listed.Total == nil || *listed.Total != request.answers {
+			t.Fatalf("%s answers %d issues of %v, want %d of %d", target, len(listed.Items), listed.Total, priorityListPage, request.answers)
 		}
 		return listed.Items
 	case request.paged:
@@ -106,7 +124,7 @@ type relationShape struct {
 
 var priorityListShapes = map[bool]map[string]relationShape{
 	false: {
-		"issues":                        {full: 1},
+		"issues":                        {full: 1, walks: []string{"issues_list_order"}},
 		"priority_members":              {full: 2, ranges: 1},
 		"artifacts":                     {full: 1},
 		"issue_resolved":                {full: 1},
@@ -129,15 +147,35 @@ var priorityListShapes = map[bool]map[string]relationShape{
 	},
 }
 
-func (request priorityListRequest) shape() map[string]relationShape {
-	return priorityListShapes[request.paged]
+var priorityListV2PageShape = func() map[string]relationShape {
+	shape := maps.Clone(priorityListShapes[true])
+	shape["issues"] = relationShape{walks: []string{"issues_list_order"}, probes: 2}
+	return shape
+}()
+
+func (request priorityListRequest) shapeOf(run []speedStatement) (map[string]relationShape, int) {
+	if request.v2 {
+		return priorityListV2PageShape, priorityListPage
+	}
+	rows := len(run[slices.IndexFunc(run, readsFacts)].arguments[0].([]string))
+	return priorityListShapes[rows <= priorityListPage], rows
 }
 
-func (request priorityListRequest) rows() int {
-	if request.paged {
-		return priorityListPage
+func readsFacts(read speedStatement) bool { return read.sql == issueFactsQuery }
+
+func (request priorityListRequest) runViolations(t *testing.T, corpus listCorpus, reads []speedStatement, readings []forcedPlanReading) []string {
+	t.Helper()
+	over, from := []string{}, 0
+	for last := range reads {
+		run := reads[from : last+1]
+		if last+1 < len(reads) && (!readsFacts(reads[last+1]) || !slices.ContainsFunc(run, readsFacts)) {
+			continue
+		}
+		shape, rows := request.shapeOf(run)
+		over = append(over, corpus.bufferViolations(t, readingOf(readings[from:last+1]), shape, rows)...)
+		from = last + 1
 	}
-	return request.answers
+	return over
 }
 
 func (c listCorpus) bufferViolations(t *testing.T, reading forcedPlanReading, shape map[string]relationShape, rows int) []string {
@@ -273,11 +311,17 @@ func TestTheListsBufferBoundFailsEachPlantedRead(t *testing.T) {
 	} {
 		t.Run(plant.name, func(t *testing.T) {
 			target := plant.request.target(corpus)
-			answer, statement := listingRequest(t, forced.handler, forced.trace, target)
+			answer, reads := listingStatementsSent(t, forced.handler, forced.trace, target)
 			plant.request.listed(t, target, answer)
-			planted := speedStatement{sql: fmt.Sprintf(plant.wrap, statement.sql), arguments: statement.arguments}
-			reading := forced.explainPlanted(t, planted)
-			over := corpus.bufferViolations(t, reading, plant.request.shape(), plant.request.rows())
+			readings := make([]forcedPlanReading, len(reads))
+			for index, read := range reads {
+				if index == len(reads)-1 {
+					read.sql = fmt.Sprintf(plant.wrap, read.sql)
+				}
+				readings[index] = forced.explainPlanted(t, read)
+			}
+			reading := readingOf(readings)
+			over := plant.request.runViolations(t, corpus, reads, readings)
 			if !slices.ContainsFunc(over, func(line string) bool { return strings.HasPrefix(line, plant.names) }) {
 				t.Errorf("the planted read %q is not caught by the buffer arm by %q: its violations are %q; the plan:\n%s",
 					plant.name, strings.TrimSuffix(plant.names, ": "), over, reading.plan)
@@ -297,10 +341,10 @@ func TestAPriorityListAnswersWhileAWriterHoldsItsTables(t *testing.T) {
 	for _, request := range priorityListRequests {
 		t.Run(request.name, func(t *testing.T) {
 			target := request.target(corpus)
-			answer, statement := listingRequest(t, forced.handler, forced.trace, target)
+			answer, reads := listingStatementsSent(t, forced.handler, forced.trace, target)
 			listed := request.listed(t, target, answer)
 			warmed := forced.warm(t, target, time.Now(), time.Hour)
-			tables := corpus.planTables(t, forced.explain(t, statement, warmed))
+			tables := corpus.planTables(t, readingOf(forced.explainReads(t, reads, warmed)))
 			for _, read := range []struct {
 				name    string
 				planted bool
@@ -319,7 +363,7 @@ func TestAPriorityListAnswersWhileAWriterHoldsItsTables(t *testing.T) {
 						return nil
 					}
 					if read.planted {
-						run = forced.readTakingShare(statement)
+						run = forced.readTakingShare(reads[0])
 					}
 					blocked := corpus.readWhileAWriterHolds(t, forced, tables, listed[0].Key, run)
 					switch {

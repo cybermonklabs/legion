@@ -10,20 +10,30 @@ import (
 
 func linkedPullRequestTerms() string {
 	return `subjects as (select $1::text as key), ` + refs.IssueRepoTerms + `,
-	linked_pulls as materialized (
+	` + linkedPullsTerm(storedIssueLinkURLs,
+		"join issues i on i.key = $1 "+refs.IssueRepoJoin,
+		"not "+attributionHeld("link.repo"))
+}
+
+func linkedPullsTerm(urls, repoJoin, otherRepo string) string {
+	return `linked_pulls as materialized (
 		select link.repo as repo, link.number, link.url
-		from (` + pullRequestLinksQuery + `) link
-		join issues i on i.key = $1
-		` + refs.IssueRepoJoin + `
-		where not ` + attributionHeld("link.repo") + `
+		from (` + pullRequestLinksBegin + urls + pullRequestLinksEnd + `) link
+		` + repoJoin + `
+		where ` + otherRepo + `
 	)`
 }
 
-const pullRequestLinksQuery = `
+const storedIssueLinkURLs = `select url from issue_external_links where issue_key = $1`
+
+const pullRequestLinksQuery = pullRequestLinksBegin + storedIssueLinkURLs + pullRequestLinksEnd
+
+const pullRequestLinksBegin = `
 	select parsed.url, lower(parsed.part[1] || '/' || parsed.part[2]) as repo, parsed.part[3]::int as number
 	from (
 		select l.url, regexp_match(l.url, '` + pullRequestURLPattern + `') as part
-		from issue_external_links l where l.issue_key = $1
+		from (`
+const pullRequestLinksEnd = `) l
 	) parsed
 	where parsed.part is not null and parsed.part[2] not in ('.', '..')`
 
@@ -65,6 +75,20 @@ func (a *Attributor) LinkedPullRequests(ctx context.Context, q store.Queryer, is
 	return linked, nil
 }
 
+// SharedPullRequestHeadRepo reads the repository of a stored open or merged issue pull request
+// that has held both commits as heads, the first by repository and number where several have.
+// An empty repository means no such pull request is stored.
+func (a *Attributor) SharedPullRequestHeadRepo(ctx context.Context, q store.Queryer, issue, from, to string) (string, error) {
+	heads, err := a.HeadsAttributedTo(ctx, q, issue, HeadAnswers{}, nil, &[2]string{from, to})
+	if err != nil {
+		return "", err
+	}
+	if len(heads) == 0 {
+		return "", nil
+	}
+	return heads[0].Repo, nil
+}
+
 func headAttributedQuery() string {
 	return `with recursive ` + linkedPullRequestTerms() + `
 	select exists (
@@ -90,10 +114,6 @@ func (a *Attributor) HeadAttributedTo(ctx context.Context, pool *store.Pool, iss
 		return false, fmt.Errorf("read the pull request heads of %s at %s: %w", issueKey, sha, err)
 	}
 	return found, nil
-}
-
-func mergeInRead() headsStatement {
-	return newHeadsStatement(linkedPullRequestTerms(), mergeInQuery, 2, "")
 }
 
 var mergeInQuery = `

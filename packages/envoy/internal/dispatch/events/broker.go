@@ -4,18 +4,23 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 type Broker struct {
-	stream *Stream[model.Event]
+	stream    *Stream[model.Event]
+	committed atomic.Pointer[metrics.Counter]
 }
 
 const brokerBuffer = 64
@@ -73,6 +78,8 @@ const ownerClosedAtJSON = `coalesce((
 				from (select closed_at at time zone 'UTC' as at from issues where key = $1) c),
 				'null'::jsonb)`
 
+var issueRowNewestEvent = store.IssueNewestEventID("issue.key")
+
 func (b *Broker) QueueAppend(batch *store.WriteBatch, e model.Event, appended func(model.Event)) error {
 	return b.QueueAppendWithLogins(batch, e, nil, appended)
 }
@@ -108,9 +115,9 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 	event := &e
 	lockEventOwner(batch, event)
 	storedPayload, storedLogins, storedClosedAt := `$6`, `null::jsonb`, `null::timestamptz`
-	args := []any{e.IssueKey, e.ArtifactID, e.ProjectKey, e.Type, actor, payload, e.Notify}
+	args := []any{e.IssueKey, e.ArtifactID, e.ProjectKey, e.Type, actor, payload, e.Notify, ReachesNobody(e.Type, payload)}
 	if logins != nil {
-		loginsSQL, loginsArgs := logins.SQL(8)
+		loginsSQL, loginsArgs := logins.SQL(9)
 		storedPayload = `$6::jsonb || jsonb_build_object('thread_logins', (` + loginsSQL + `))`
 		storedLogins = `payload->'thread_logins'`
 		args = append(args, loginsArgs...)
@@ -137,13 +144,20 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		with appended as (
 			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
 			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7,
-				case when $4 = 'message.withdrawn' then now() end)
+				case when $8::boolean then now() end)
 			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
 				`+storedRankRevision+` as rank_revision
 		), issue as (
 			update issues set last_seq = appended.seq, last_event_at = appended.created_at, last_event_at_seq = appended.seq,
 				updated_at = greatest(issues.updated_at, appended.created_at)
 			from appended where issues.key = $1
+			returning issues.key, issues.project_key, appended.id
+		), issue_last as (
+			insert into issue_last_event as stored (key, project_key, last_event_id)
+			select issue.key, issue.project_key, greatest(coalesce(
+				(select s.last_event_id from issue_last_event s where s.key = issue.key), `+issueRowNewestEvent+`), issue.id)
+			from issue
+			`+store.IssueLastEventOnConflict("stored")+`
 		), artifact as (
 			update artifacts set last_seq = appended.seq from appended where artifacts.id = $2
 		), project as (
@@ -332,6 +346,23 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event) {
 	})
 }
 
+// ReachesNobody reports whether an event of eventType with the stored payload is sent to nobody:
+// a withdrawn message, and an agent's report that it ended its own subscription. Such an event is
+// stored as published, so the outbox never takes it up, and the write that made it names no
+// recipient.
+func ReachesNobody(eventType string, payload []byte) bool {
+	switch eventType {
+	case "message.withdrawn":
+		return true
+	case "subscription.removed":
+		var removal struct {
+			Reported bool `json:"reported"`
+		}
+		return json.Unmarshal(payload, &removal) == nil && removal.Reported
+	}
+	return false
+}
+
 func Quiet(e model.Event) bool {
 	if e.Type == "message.delivery" || e.Type == "comment.delivery" || e.Type == "message.withdrawn" {
 		return true
@@ -386,6 +417,8 @@ func (b *Broker) Notify(e model.Event) bool {
 		return false
 	}
 	switch e.Type {
+	case model.ControllerFeedEventType:
+		return true
 	case "child.status", "child.added", "child.removed":
 		return true
 	}
@@ -507,6 +540,46 @@ func (b *Broker) Subscribe() (<-chan model.Event, func()) { return b.stream.Subs
 
 func (b *Broker) SubscriberCount() int { return b.stream.SubscriberCount() }
 
-func (b *Broker) Publish(e model.Event) { b.stream.Publish(e) }
+// CommittedMetric is the counter of the events this process committed, by type.
+const CommittedMetric = "envoy_dispatch_events_committed_total"
+
+const otherEventType = "other"
+
+var committedTypes = func() []string {
+	types := append(slices.Clone(contracts.DispatchEventTypes), "access_group.changed")
+	slices.Sort(types)
+	return types
+}()
+
+func committedType(eventType string) string {
+	if _, known := slices.BinarySearch(committedTypes, eventType); known {
+		return eventType
+	}
+	return otherEventType
+}
+
+// Count registers CommittedMetric on registry and counts on it every event the broker is handed as
+// committed from then on (Committed). cmd/dispatch calls it before the boot's first commit.
+func (b *Broker) Count(registry *metrics.Registry) {
+	b.committed.Store(registry.NewCounter(CommittedMetric,
+		"Events this process committed to the event log, by type; other for a type Dispatch does not write"))
+}
+
+// Committed counts the events of one committed write without publishing them locally.
+// Each writer calls Committed or Publish once after its transaction commits.
+func (b *Broker) Committed(committed ...model.Event) {
+	if counter := b.committed.Load(); counter != nil {
+		for _, event := range committed {
+			counter.Inc([2]string{"type", committedType(event.Type)})
+		}
+	}
+}
+
+// Publish counts a committed event and fans it out to local subscribers.
+// The caller invokes it once after the appending transaction commits.
+func (b *Broker) Publish(e model.Event) {
+	b.Committed(e)
+	b.stream.Publish(e)
+}
 
 func (b *Broker) CloseAll() { b.stream.CloseAll() }

@@ -261,9 +261,6 @@ pane_rig_daemon() {
   daemon_pgpassword=$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')
   errands_token=$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')
   (umask 077 && printf 'pane-rig-operator-%s\n' "$project" >"$work/operator-token")
-  printf 'You are a role in a Legion proof of what a pane holds. You have no work to do.\n' \
-    >"$work/role-prompt.md"
-
   pane_rig_write_stub
   if [ -n "$pane_user" ]; then
     gate_home=$(pane_rig_home_of "$pane_user") ||
@@ -321,17 +318,22 @@ pane_rig_start_daemon() {
   note "the daemon serves on $daemon_url; its private tmux server is $daemon_socket under $tmux_tmpdir"
 }
 
+pane_rig_sh_quote() {
+  local quoted=${1//"'"/"'\\''"}
+  printf "'%s'" "$quoted"
+}
+
 pane_rig_launch_daemon() {
   local command
   pane_rig_daemon_environment
-  command="exec python3 $(printf '%q' "$root/scripts/e2e/lib/held-port.py") exec"
-  command+=" --from $(printf '%q' "${rig_keeper_socket[daemon_keeper]}") --fd-env LEGION_LISTEN_FD"
-  command+=" --env TMUX_TMPDIR=$(printf '%q' "$tmux_tmpdir") --"
-  command+=" $(printf '%q' "$legion") start --config $(printf '%q' "$work/legion.yaml")"
-  command+=" >>$(printf '%q' "$evidence/logs/daemon.log") 2>&1"
+  command="exec python3 $(pane_rig_sh_quote "$root/scripts/e2e/lib/held-port.py") exec"
+  command+=" --from $(pane_rig_sh_quote "${rig_keeper_socket[daemon_keeper]}") --fd-env LEGION_LISTEN_FD"
+  command+=" --env TMUX_TMPDIR=$(pane_rig_sh_quote "$tmux_tmpdir") --"
+  command+=" $(pane_rig_sh_quote "$legion") start --config $(pane_rig_sh_quote "$work/legion.yaml")"
+  command+=" >>$(pane_rig_sh_quote "$evidence/logs/daemon.log") 2>&1"
   read_exec_env
   (exec_with_env "${pane_rig_environment[@]}" -- \
-    tmux -L "$outer_socket" -f /dev/null new-session -d -s daemon "$command") ||
+    tmux -L "$outer_socket" -f /dev/null new-session -d -s daemon /bin/sh -c "$command") ||
     fail "the outer tmux server did not start the daemon's session"
   daemon_pid=$(TMUX_TMPDIR=$outer_tmpdir tmux -L "$outer_socket" display-message -p -t daemon '#{pane_pid}') ||
     fail "the outer tmux server names no process for the daemon's session"
@@ -536,7 +538,7 @@ pane_rig_claims() {
 pane_rig_spawn() {
   local answer
   answer=$(pane_rig_claims spawn --json --tree "$1" --issue "$2" --role "$3" \
-    --prompt-file "$work/role-prompt.md" 2>>"$evidence/logs/legion-cli.log") ||
+    2>>"$evidence/logs/legion-cli.log") ||
     fail "the claim on $3 of $2 was not spawned; see $evidence/logs/legion-cli.log"
   printf '%s\n' "$answer" >"$evidence/answers/spawn-$2-$3.json"
   pane_rig_at "$answer" token

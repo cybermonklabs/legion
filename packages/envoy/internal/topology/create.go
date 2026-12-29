@@ -22,7 +22,7 @@ func (e *UnansweredCreate) Unwrap() error { return e.err }
 
 func unanswered(change Change, err error) error {
 	var answer *APIError
-	if errors.As(err, &answer) && answer.ErrCode != ErrCodeTemporarilyUnavailable ||
+	if errors.As(err, &answer) && !answer.momentary() ||
 		bus.RequestUnsent(err) || errors.Is(err, bus.ErrPublishDenied) || errors.Is(err, nats.ErrNoResponders) {
 		return err
 	}
@@ -37,7 +37,7 @@ func CreateOnly(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 	}
 	var changes []Change
 	if !found {
-		err := makeStream(ctx, conn, createConfig{StreamConfig: store.Config(), AllowAtomicPublish: store.AllowAtomic})
+		err := makeStream(ctx, conn, store.Config())
 		switch {
 		case err == nil:
 			changes = append(changes, Change{Stream: name})

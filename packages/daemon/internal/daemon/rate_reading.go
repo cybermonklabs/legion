@@ -34,7 +34,6 @@ const (
 	callerReviewPermission  = "review_permission"
 	callerDefaultBranch     = "default_branch"
 	callerRoleFile          = "role_file"
-	callerWatchedRun        = "watched_run"
 	callerBootLinks         = "boot_links"
 	callerProjectVisibility = "project_visibility"
 	callerRepositoryRefresh = "repository_refresh"
@@ -69,8 +68,11 @@ type gitHubQuotaListener struct {
 	server   http.Server
 }
 
-func listenGitHubQuota(address string) (*gitHubQuotaListener, error) {
-	listener, err := net.Listen("tcp", address)
+func listenGitHubQuota(listen func(network, address string) (net.Listener, error), address string) (*gitHubQuotaListener, error) {
+	if listen == nil {
+		listen = net.Listen
+	}
+	listener, err := listen("tcp", address)
 	if err != nil {
 		return nil, fmt.Errorf("%s: listen on %s: %w", gitHubQuotaListenAddrVariable, address, err)
 	}

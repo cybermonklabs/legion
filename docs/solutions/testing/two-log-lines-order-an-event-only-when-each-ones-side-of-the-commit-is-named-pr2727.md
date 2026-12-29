@@ -6,7 +6,7 @@ tags:
   - transaction
   - daemon-runtime
 date: 2026-11-03
-status: active
+status: "superseded in part — a held root no longer stops the admission pass, so the root behind it takes a free slot before the release; the runtime test below became `TestAHeldRootKeepsItsPlaceOnTheRuntimeWhileTheRootBehindItTakesAFreeSlot`, and its order check now requires that root's `admission: slot taken` line before the release line and the held root's after it. The rule, that two log lines order an event only when each one's side of the commit is named, stands"
 module: packages/daemon
 related_issues:
   - "sjawhar/legion#2727"

@@ -28,8 +28,8 @@ import { buildIssuePath } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
 import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
-import { type TextSource, textSourceOf } from "../refs/text-references";
-import { isPersonDecision } from "./decision-entries";
+import type { TextSource } from "../refs/text-references";
+import { decisionTextSource, isPersonDecision } from "./decision-entries";
 import { useDecisionHeadingWords } from "./decision-heading";
 import {
   blocksBelowHeading,
@@ -198,7 +198,7 @@ function TabDecision({
   spec: Artifact | undefined;
   writes: boolean;
 }): ReactNode {
-  const source = textSourceOf("artifact", documentId, issueKey);
+  const source = decisionTextSource(decision, documentId, issueKey);
   const path = nodePath(decision.ref);
   const {
     reads,
@@ -301,7 +301,7 @@ function OpenQuestion({ entry, issueKey }: { entry: DecisionEntry; issueKey: str
         <PlainText
           taskComments={WHOLE_TEXT}
           markdown={entry.question ?? ""}
-          source={textSourceOf("ask", entry.node.id, issueKey)}
+          source={decisionTextSource(entry, undefined, issueKey)}
           surface="issue-open-question"
           tree={entry.text_tree}
         >

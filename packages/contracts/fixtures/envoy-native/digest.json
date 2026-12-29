@@ -600,7 +600,7 @@
         "origin_project": "ABCDEFGHIJ",
         "mailbox_subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect",
         "mailbox_stream_id": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
-        "predecessor": "18446744073709551615"
+        "expected_last_subject_sequence": "18446744073709551615"
       },
       "headers": [
         ["Nats-TTL", "never"],
@@ -621,13 +621,12 @@
         [
           "Envoy-Mailbox-Stream-Id",
           "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
-        ],
-        ["Envoy-Role-Predecessor", "18446744073709551615"]
+        ]
       ],
-      "bytes": 4496
+      "bytes": 4450
     },
     {
-      "name": "the first role copy of a role mailbox, with no predecessor",
+      "name": "the first role copy of a role mailbox, which expects no copy before it",
       "writer": "role",
       "input": {
         "origin_subject": "notifications.role.INFRA.legion-infra-architect",
@@ -639,7 +638,7 @@
         "origin_project": "INFRA",
         "mailbox_subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect",
         "mailbox_stream_id": "0123456789abcdef0123456789abcdef",
-        "predecessor": "0"
+        "expected_last_subject_sequence": "0"
       },
       "headers": [
         ["Nats-TTL", "never"],
@@ -654,10 +653,9 @@
         ],
         ["Envoy-Origin-Subject", "notifications.role.INFRA.legion-infra-architect"],
         ["Envoy-Origin-Project", "INFRA"],
-        ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
-        ["Envoy-Role-Predecessor", "0"]
+        ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"]
       ],
-      "bytes": 436
+      "bytes": 409
     }
   ],
   "session_contexts_values": [
@@ -745,7 +743,7 @@
     {
       "name": "a cap past the most context ids a copy header holds",
       "contexts": ["14e606a88223245f1169a43fcdd32cdae9ae0d67ec9c3a38fa062166737cee05"],
-      "context_cap": 870,
+      "context_cap": 871,
       "refused": true
     }
   ],

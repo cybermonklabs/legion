@@ -33,6 +33,7 @@ function userLine(id: string, text: string, clientId?: string): string {
 }
 
 const TYPED = "8b73ada1-99dd-4315-9f41-a8da79cae2a5"
+const HOOK_THREAD = "019bff36-a138-7711-84e7-8179c9080710"
 
 const STAND_IN_RUN = `
 const time = Date.now().toString(16).padStart(12, '0');
@@ -293,8 +294,8 @@ for (const [flush, person] of [
 ] as const) {
   test(`PostToolUse ${person === "legacy" ? "legacy person turn" : person ? "person turn" : "card"} records only after stdout flush ${flush}`, async () => {
     const directory = scratch()
-    const inbox = codexInboxDirectory(directory, "thread")
-    const recipient = person === "legacy" ? "thread" : "original-recipient"
+    const inbox = codexInboxDirectory(directory, HOOK_THREAD)
+    const recipient = person === "legacy" ? HOOK_THREAD : "original-recipient"
     await putInbox(inbox, {
       content: "card text",
       ...(person === "legacy" ? {} : { take: { sessionId: recipient, messageId: "card" } }),
@@ -325,7 +326,16 @@ Bun.write = async (destination, value, ...rest) => {
       ],
       {
         env: { PATH: process.env["PATH"] ?? "", PLUGIN_DATA: directory, ...NO_TRANSPILER_CACHE },
-        stdin: new TextEncoder().encode(JSON.stringify({ session_id: "thread" })),
+        stdin: new TextEncoder().encode(
+          JSON.stringify({
+            session_id: HOOK_THREAD,
+            transcript_path: join(
+              directory,
+              "sessions",
+              `rollout-2026-01-02T03-04-05-${HOOK_THREAD}.jsonl`,
+            ),
+          }),
+        ),
         stdout: "pipe",
         stderr: "pipe",
       },

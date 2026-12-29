@@ -25,7 +25,8 @@ import {
   ENVOY_TRANSFER_VERSION,
   ENVOY_VISIBLE_ASCII_PATTERN,
 } from "../src/envoy-native-records";
-import { goRegexp, goTypedWords, goWord } from "./gen-go-words";
+import { ROLE_PUSH_PROTOCOL } from "../src/envoy-native-role-push";
+import { goRegexp, goWordList } from "./gen-go-words";
 
 const PRESENCE_LIMIT_NAMES = {
   client_instance_id: "PresenceClientInstanceIDMaxBytes",
@@ -33,6 +34,7 @@ const PRESENCE_LIMIT_NAMES = {
   plugin_version: "PresencePluginVersionMaxBytes",
   machine_id: "PresenceMachineIDMaxBytes",
   host: "PresenceHostMaxBytes",
+  machine_label: "PresenceMachineLabelMaxBytes",
   dir: "PresenceDirMaxBytes",
   title: "PresenceTitleMaxBytes",
   capability: "PresenceCapabilityMaxBytes",
@@ -62,12 +64,7 @@ package native
 
 import "regexp"
 
-const (
-${DEAD_LETTER_FORMS.map((form) => `\tDeadLetterForm${goWord(form)} = ${JSON.stringify(form)}`).join("\n")}
-)
-
-// deadLetterForms is every form, in DEAD_LETTER_FORMS's order.
-var deadLetterForms = []string{${DEAD_LETTER_FORMS.map((form) => `DeadLetterForm${goWord(form)}`).join(", ")}}
+${goWordList("DeadLetterForm", "deadLetterForms", "form", "DEAD_LETTER_FORMS", DEAD_LETTER_FORMS)}
 
 type DeadLetter struct {
 	Form string \`json:"form"\`
@@ -79,12 +76,11 @@ type DeadLetter struct {
 	SenderRouting DeadLetterSenderRouting \`json:"sender_routing"\`
 }
 
-// DeadLetterHolder is the role lease's holder and epoch pair whose refusal a role-form record
-// records, under the names a role frame's request gives them (RoleFrameRequest). A role-form record
-// carries it and no other form does, so DeadLetter embeds it by pointer: nil, it writes no field.
+// DeadLetterHolder is the holder of the role lease at the refusal that a role-form record records,
+// and that holder's epoch. A role-form record carries it and no other form does, so DeadLetter
+// embeds it by pointer: nil, it writes no field.
 type DeadLetterHolder struct {
 	Holder string \`json:"holder"\`
-	HolderGeneration uint64 \`json:"holder_generation"\`
 	HolderEpoch uint64 \`json:"holder_epoch"\`
 }
 
@@ -111,12 +107,13 @@ type DeadLetterSenderRouting struct {
 	Subject string \`json:"subject"\`
 }
 
-// The protocol version a presence and a position carry, and the version a transfer state carries
-// in v; a decoder refuses any other. Generated from ENVOY_PRESENCE_PROTOCOL,
-// ENVOY_POSITION_PROTOCOL and ENVOY_TRANSFER_VERSION.
+// The protocol version a presence, a position and a role push carry, and the version a transfer
+// state carries in v; a decoder refuses any other. Generated from ENVOY_PRESENCE_PROTOCOL,
+// ENVOY_POSITION_PROTOCOL, ROLE_PUSH_PROTOCOL and ENVOY_TRANSFER_VERSION.
 const (
 	PresenceProtocol = ${ENVOY_PRESENCE_PROTOCOL}
 	PositionProtocol = ${ENVOY_POSITION_PROTOCOL}
+	RolePushProtocol = ${ROLE_PUSH_PROTOCOL}
 	TransferVersion = ${ENVOY_TRANSFER_VERSION}
 )
 
@@ -144,31 +141,26 @@ const (
 // ENVOY_POSITION_OUTCOMES.
 type PositionOutcome string
 
-${goTypedWords("PositionOutcome", "Outcome", "positionOutcomes", ENVOY_POSITION_OUTCOMES, "positionOutcomes is every outcome, in ENVOY_POSITION_OUTCOMES's order.")}
+${goWordList("Outcome", "positionOutcomes", "outcome", "ENVOY_POSITION_OUTCOMES", ENVOY_POSITION_OUTCOMES, "PositionOutcome")}
 
 // TransferState is the state of a session's transfer key. Generated from ENVOY_TRANSFER_STATES.
 type TransferState string
 
-${goTypedWords("TransferState", "Transfer", "transferStates", ENVOY_TRANSFER_STATES, "transferStates is every state, in ENVOY_TRANSFER_STATES's order.")}
+${goWordList("Transfer", "transferStates", "state", "ENVOY_TRANSFER_STATES", ENVOY_TRANSFER_STATES, "TransferState")}
 
 // TransferReasonPrefix opens the reason of the Cipher transition a move appends, before the
 // transfer id. Generated from ENVOY_TRANSFER_REASON_PREFIX.
 const TransferReasonPrefix = ${JSON.stringify(ENVOY_TRANSFER_REASON_PREFIX)}
 
 // The name of a transfer's target profile. Generated from ENVOY_TRANSFER_PROFILES.
-const (
-${ENVOY_TRANSFER_PROFILES.map((profile) => `\tTransferProfile${goWord(profile)} = ${JSON.stringify(profile)}`).join("\n")}
-)
-
-// transferProfiles is every profile name, in ENVOY_TRANSFER_PROFILES's order.
-var transferProfiles = []string{${ENVOY_TRANSFER_PROFILES.map((profile) => `TransferProfile${goWord(profile)}`).join(", ")}}
+${goWordList("TransferProfile", "transferProfiles", "profile name", "ENVOY_TRANSFER_PROFILES", ENVOY_TRANSFER_PROFILES)}
 
 // FloorUnknownReason is why a committed transfer's start is the source stream's retained start
 // rather than the legacy consumer's acknowledgement floor. Generated from
 // ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS, whose comment says what each word names.
 type FloorUnknownReason string
 
-${goTypedWords("FloorUnknownReason", "FloorUnknown", "floorUnknownReasons", ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS, "floorUnknownReasons is every reason, in ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS's order.")}
+${goWordList("FloorUnknown", "floorUnknownReasons", "reason", "ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS", ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS, "FloorUnknownReason")}
 
 // TransferTopicKeyToken opens a transfer's topic key, t.<tkey>.<topic>, whose tkey is a digest of
 // domain tag TransferKeyTag. Generated from ENVOY_TRANSFER_TOPIC_KEY_TOKEN and
@@ -185,8 +177,7 @@ var (
 	visibleASCII = ${goRegexp(ENVOY_VISIBLE_ASCII_PATTERN)}
 )
 
-// The bound of each presence field. Generated from ENVOY_PRESENCE_LIMITS, whose comments say where
-// each comes from.
+// The bound of each presence field. Generated from ENVOY_PRESENCE_LIMITS.
 const (
 ${limits(PRESENCE_LIMIT_NAMES, ENVOY_PRESENCE_LIMITS)}
 )

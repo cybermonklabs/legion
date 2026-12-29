@@ -65,7 +65,7 @@ func TestASweptResolutionMadeWhileTheConnectionIsDownIsMadeAgainOnceItIsBack(t *
 	if _, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); err != nil {
 		t.Fatalf("keep the copy; the listener log says why:\n%s", harness.logs.String())
 	}
-	resolving := &heldResolutionClock{Clock: clock.Real(), armed: make(chan struct{}), resume: make(chan struct{})}
+	resolving := &heldResolutionClock{Clock: heldBoundsToTheGiveUp(t), armed: make(chan struct{}), resume: make(chan struct{})}
 	cfg := harness.config
 	cfg.clock = resolving
 	ctx := testwait.Context(t)
@@ -382,7 +382,7 @@ func TestARefusedKeptCopysExceptionWaitsForTheConnectionOffTheGuard(t *testing.T
 	if err != nil {
 		t.Fatalf("subscribe to role %s's exceptions: %v", role, err)
 	}
-	if err := watcher.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the exception subscription: %v", err)
 	}
 	logged := newPausedLine(t, harness.logs, keptRoleRefusalLines.modeUnadvertised)

@@ -170,7 +170,7 @@ func TestAMergingIssueStartsItsMerger(t *testing.T) {
 	const root, key = "LEGION-820", "LEGION-821"
 	pool := migratedPool(t)
 	seedTreeAndMember(t, pool, root, key, phase.Merging, 1, false)
-	token := putWorkerClaim(t, pool, root, key, claim.RoleMerger, 1, supervise.StateSuspended, supervise.SuspendedByDaemon)
+	token := putWorkerClaim(t, pool, root, key, claim.RoleMerger, 1, supervise.StateQueued)
 	seedStandingEntry(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleMerger, Claim: token}, seededEntry, seededEntryTask(key), fixedNow)
 
 	tick(t, pool, quiet(t, 1), "tick")

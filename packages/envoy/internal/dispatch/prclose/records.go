@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -45,17 +46,38 @@ const (
 )
 
 func (c *Closer) insertAttempt(ctx context.Context, row *candidate, start attemptStart) error {
-	err := c.pool.QueryRow(ctx, `
+	inserted, err := duty.CollectFenced(ctx, c.pool, func(stored pgx.CollectableRow) (attempt, error) {
+		var a attempt
+		return a, stored.Scan(&a.id, &a.attemptedAt)
+	}, `
 		insert into pull_request_closes (repo, number, issue_key, rule, entry_event, idle_since, entered_at, status, refused_at, dropped_at)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, case when $9 = 'refused' then now() end, case when $9 = 'dropped' then now() end)
 		on conflict (repo, number, issue_key, rule, entry_event, idle_since) do nothing
 		returning id, attempted_at`,
-		row.repo, row.number, row.issue, row.rule, row.entryEvent, row.idleSince, row.enteredAt, row.status, string(start),
-	).Scan(&row.attempt.id, &row.attempt.attemptedAt)
-	if err == nil {
-		row.attempt.status = row.status
+		row.repo, row.number, row.issue, row.rule, row.entryEvent, row.idleSince, row.enteredAt, row.status, string(start))
+	if err != nil {
+		return err
 	}
-	return err
+	if len(inserted) == 0 {
+		return pgx.ErrNoRows
+	}
+	row.attempt.id, row.attempt.attemptedAt, row.attempt.status = inserted[0].id, inserted[0].attemptedAt, row.status
+	return nil
+}
+
+type notSent struct{ error }
+
+func (e *notSent) Unwrap() error { return e.error }
+
+func (c *Closer) whileFenced(ctx context.Context) context.Context {
+	return githubapp.WithRESTRequestPermit(ctx, func(ctx context.Context) error {
+		tx, err := duty.BeginFenced(ctx, c.pool, pgx.TxOptions{})
+		if err != nil {
+			return &notSent{err}
+		}
+		_ = tx.Rollback(ctx)
+		return nil
+	})
 }
 
 func (c *Closer) recordUnwritable(ctx context.Context, row *candidate, start attemptStart) error {
@@ -95,18 +117,18 @@ func (c *Closer) abandonAttempt(ctx context.Context, row candidate) error {
 	if row.attempt.commentID != nil {
 		return c.dropAttempt(ctx, row.attempt.id)
 	}
-	_, err := c.pool.Exec(ctx, `delete from pull_request_closes where id = $1 and comment_id is null and closed_at is null`, row.attempt.id)
+	_, err := duty.ExecFenced(ctx, c.pool, `delete from pull_request_closes where id = $1 and comment_id is null and closed_at is null`, row.attempt.id)
 	return err
 }
 
 func (c *Closer) dropAttempt(ctx context.Context, id int64) error {
-	_, err := c.pool.Exec(ctx, `
+	_, err := duty.ExecFenced(ctx, c.pool, `
 		update pull_request_closes set dropped_at = now() where id = $1 and closed_at is null and dropped_at is null`, id)
 	return err
 }
 
 func (c *Closer) markCloseSent(ctx context.Context, row *candidate) error {
-	_, err := c.pool.Exec(ctx, `update pull_request_closes set close_sent_at = now(), status = $2 where id = $1`, row.attempt.id, row.status)
+	_, err := duty.ExecFenced(ctx, c.pool, `update pull_request_closes set close_sent_at = now(), status = $2 where id = $1`, row.attempt.id, row.status)
 	if err == nil {
 		row.attempt.status = row.status
 	}
@@ -114,12 +136,12 @@ func (c *Closer) markCloseSent(ctx context.Context, row *candidate) error {
 }
 
 func (c *Closer) clearCloseSent(ctx context.Context, id int64) error {
-	_, err := c.pool.Exec(ctx, `update pull_request_closes set close_sent_at = null where id = $1`, id)
+	_, err := duty.ExecFenced(ctx, c.pool, `update pull_request_closes set close_sent_at = null where id = $1`, id)
 	return err
 }
 
 func (c *Closer) markRefused(ctx context.Context, id int64, closeRefused bool) error {
-	_, err := c.pool.Exec(ctx, `
+	_, err := duty.ExecFenced(ctx, c.pool, `
 		update pull_request_closes set refused_at = now(), close_sent_at = case when $2 then null else close_sent_at end
 		where id = $1`, id, closeRefused)
 	return err
@@ -203,7 +225,7 @@ func checkCommentReceipt(comment githubapp.IssueComment) error {
 }
 
 func (c *Closer) recordComment(ctx context.Context, row *candidate, comment githubapp.IssueComment) error {
-	_, err := c.pool.Exec(ctx, `update pull_request_closes set comment_id = $2, commented_at = $3 where id = $1`,
+	_, err := duty.ExecFenced(ctx, c.pool, `update pull_request_closes set comment_id = $2, commented_at = $3 where id = $1`,
 		row.attempt.id, comment.ID, comment.CreatedAt)
 	if err != nil {
 		return fmt.Errorf("record the close comment: %w", err)
@@ -232,7 +254,7 @@ func (row candidate) commentBody() string {
 }
 
 func (c *Closer) recordClose(ctx context.Context, row candidate, commentURL string) (bool, error) {
-	tx, err := c.pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, c.pool, pgx.TxOptions{})
 	if err != nil {
 		return false, err
 	}

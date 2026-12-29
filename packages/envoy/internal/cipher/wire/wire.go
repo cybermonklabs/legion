@@ -14,6 +14,12 @@ const RelayedDeadline = 4 * time.Second
 
 const OAuthDeadline = 8 * time.Second
 
+// CallerMargin is how far below the timeout of each of its callers a bounded route must end: the
+// time the broker's failure needs to reach a caller that is still waiting, on a loaded pod and
+// across the network between them. The broker's tests hold each bound above to it, and
+// Dispatch's tests hold its broker client's window to RelayedDeadline plus it.
+const CallerMargin = time.Second
+
 // PendingEntry is one undecided record in GET /v1/pending's answer: one a decision may still
 // settle, or one whose deadline passed before anybody decided it.
 type PendingEntry struct {
@@ -395,16 +401,6 @@ type StateResponse struct {
 type MachineLookupRequest struct {
 	// The XXXX-XXXX confirmation code the machine shows, as the approver typed it.
 	Code string `json:"code" required:"true"`
-}
-
-// ProjectRepositoriesResponse keeps the broker's relayed Dispatch answer and its readers on one
-// declaration.
-type ProjectRepositoriesResponse struct {
-	// The Dispatch project key whose resolved issue repositories this answer lists.
-	Project string `json:"project"`
-	// Each repository, as owner/name, that an issue of the project resolves to, as Dispatch lists
-	// them: sorted, each once, and [] for none.
-	Repositories []string `json:"repositories"`
 }
 
 // AppOperationRequest is POST /v1/github/app-operations's body: the one GitHub App operation a

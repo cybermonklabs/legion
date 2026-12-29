@@ -1,0 +1,32 @@
+kind: Added
+body: |-
+  Each forward and keep the listener stores names the subject its message was first published on in
+  `Envoy-Origin-Subject`: the role subject for the role lane, the request's topic for the publish
+  and send routes, and the first-published subject for a kept copy's forward, a takeover's copy and
+  a successor's hand-over. No route takes the header from a caller. A role message published on a
+  private project's role subject whose own topic names no project now reaches only a holder with
+  that project. Where only the header takes a copy past the server's max payload, the copy is stored
+  without it, with a WARN line and a count on `envoy_origin_headers_dropped_total{path,source}`,
+  both made before the send. A relay frame that only its `Envoy-Scope-Subject` takes past the limit
+  goes without it, unless the copy is stored on a per-session form. A Dispatch direct message of no
+  project that is handed over without either reaches no successor that a project rule limits. A
+  header that alone names the message's project or repository, or that names the merge-state form,
+  whose repository a reader takes from the payload, is never left out. The publish and send routes
+  then answer 413. Every other path ends the message, with a log line and a count on
+  `envoy_origin_copies_too_large_total{path}`. The role lane, the relay and the takeover and
+  hand-over passes send one dead letter to the session that the message names as its sender, unless
+  the message is under a publisher's source. The line is at WARN where that letter was sent, and at
+  ERROR in every other case. The kept lane's drain always logs at ERROR, and tells the sender as it
+  does for an expired copy: by a dead letter with the reason `too_large`, or by Dispatch's expiry
+  notice, where there is either. A hand-over logs one line for each copy under a publisher's source,
+  the listener's own `envoy` among them, that was first published on an agent subject. The publish
+  route's 400 for a role topic that is malformed or holds a `*` or a `>` names the topic field and
+  says why, where it gave the role store's own error, such as `not a key nats.go accepts`. The send
+  route refuses `400` a `target_session` that is no session id, one that holds a dot, a `*`, a `>`,
+  whitespace or a control character. A role message that a client published by hand on a subject
+  that is malformed or holds a `*` or a `>` is copied by no path: the role lane, the durable path
+  and the relay end it, with a WARN line and the `skipped` count, since no reader takes such an
+  origin.
+time: 2026-12-27T02:00:00Z
+custom:
+    Issue: INFRA-9529

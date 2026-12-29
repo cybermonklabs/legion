@@ -555,6 +555,7 @@ type DispatchCheckState struct {
 	Roles           []string
 	Results         []string
 	CICase          string
+	FailedCIRunIDs  []int64
 	Serial          int64
 }
 
@@ -631,7 +632,9 @@ type OwedPass struct {
 
 func (OwedPass) namedIssue() (string, bool) { return "", false }
 
-type ProjectResumed struct{}
+type ProjectResumed struct {
+	Pause int64
+}
 
 func (ProjectResumed) namedIssue() (string, bool) { return "", false }
 
@@ -1513,10 +1516,6 @@ type IssueLinks struct {
 
 func (DaemonBooted) namedIssue() (string, bool) { return "", false }
 
-type CutoverMergerRepair struct{}
-
-func (CutoverMergerRepair) namedIssue() (string, bool) { return "", false }
-
 type OwnersAcceptanceRepair struct{}
 
 func (OwnersAcceptanceRepair) namedIssue() (string, bool) { return "", false }
@@ -1601,7 +1600,6 @@ const (
 	ListenerWakeRole     = "role_message"
 	ListenerWakeAgent    = "agent_message"
 	ListenerWakeFollowed = "followed_topic"
-	ListenerWakeReady    = "listener_ready"
 )
 
 type KeptNotice struct {
@@ -1610,15 +1608,6 @@ type KeptNotice struct {
 }
 
 func (KeptNotice) namedIssue() (string, bool) { return "", false }
-
-type PodBackstopDue struct {
-	ID    int64
-	Issue string
-	Claim claim.Token
-	Role  claim.Role
-}
-
-func (f PodBackstopDue) namedIssue() (string, bool) { return f.Issue, true }
 
 type OlderPluginTask struct {
 	Issue string
@@ -1951,6 +1940,12 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 	if err := transact(func(ctx context.Context, tx pgx.Tx) error {
 		result = Result{}
 
+		if stale, err := staleClaimGeneration(ctx, tx, fact); err != nil {
+			return err
+		} else if stale != nil {
+			result = Result{Refusal: stale}
+			return nil
+		}
 		rec := &recording{held: map[int]bool{}, points: recordingPoints(ctx, fact), resolved: resolution}
 		ctx = withRecording(ctx, rec)
 		if err := takePullRequestKeys(ctx, tx, rec, numbers); err != nil {

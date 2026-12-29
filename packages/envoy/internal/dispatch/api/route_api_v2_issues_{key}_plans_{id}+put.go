@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}", Caller: callerRule{Kind: callerLegionDaemon, Record: "a plan"}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Write the plan one run of the issue ran from, " +
 			"a bearer naming its session in actor: the Legion daemon writes it under the " +
@@ -39,7 +39,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"and version null for a default plan. A value outside its form, a need or an attester that names no task " +
 			"of the plan, an attester's place below 1 and an attester named twice among them, is 400 PLAN_INPUT naming the field, a " +
 			"step whose role a step record refuses naming the step and its role, and an id whose plan is another " +
-			"issue's 409 PLAN_OTHER_ISSUE; 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+			"issue's 409 PLAN_OTHER_ISSUE; 404 ISSUE_NOT_FOUND for an issue that does not exist, once its rule admits the writer.",
 		Handler:  s.putIssuePlanV2,
 		Resource: "plans", Kind: kindItem, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: planRecordInput{}},

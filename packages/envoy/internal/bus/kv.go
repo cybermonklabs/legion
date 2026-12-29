@@ -76,11 +76,11 @@ func openExisting(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext
 	if err != nil {
 		return KeyValue{}, err
 	}
-	return wrapKeyValue(ctx, conn, kv, false, oneSend, opts...)
+	return wrapKeyValue(ctx, conn, kv, false, oneSend, openOnly, opts...)
 }
 
 func WrapKeyValue(conn *nats.Conn, kv nats.KeyValue) (KeyValue, error) {
-	return wrapKeyValue(context.Background(), conn, kv, false, oneSend)
+	return wrapKeyValue(context.Background(), conn, kv, false, oneSend, openOnly)
 }
 
 const (
@@ -88,7 +88,7 @@ const (
 	oneSend         = false
 )
 
-func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, created, sendAgain bool, opts ...jetstream.JetStreamOpt) (KeyValue, error) {
+func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, created, sendAgain bool, mode bucketOpen, opts ...jetstream.JetStreamOpt) (KeyValue, error) {
 	logger := loggerOwning(conn)
 	owner := clientOwning(conn)
 	js, err := jetstream.New(conn, append(owner.jetStreamOptions(), opts...)...)
@@ -120,6 +120,7 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 		watch, err = open()
 	}
 	if err != nil {
+		err = (refusalReads{conn: conn, createsMissing: mode != openOnly}).missing("KV_"+kv.Bucket(), err)
 		return KeyValue{}, fmt.Errorf("open the jetstream handle of KV bucket %s: %w", kv.Bucket(), err)
 	}
 	return KeyValue{legacy: kv, watch: watch, streams: js, owner: owner}, nil
@@ -312,19 +313,21 @@ func (kv KeyValue) tooLarge(key string, value int, err error) error {
 // bucket's leader. No test here reads a lagging copy: that takes a cluster, and these tests run
 // one server.
 //
-// A read the stream's leader answers exists, and Get makes none outside an edge listener:
-// js.GetLastMsg(stream, subject) without nats.DirectGet is a STREAM.MSG.GET, which the leader
-// answers, and the listener's grant holds $JS.API.STREAM.MSG.GET.KV_<bucket> for every bucket it
-// opens (infra/core's bucketPermissions), so it is this build's choice and not its permissions.
-// What that read answers is a raw stream message rather than a KV entry, so each caller would decode
-// the KV operation markers nats.go's KV decodes for it today -- the KV-Operation header's DEL and
-// PURGE, which the legacy kvs.get and the jetstream package's own kvs.get both answer
-// ErrKeyDeleted for -- to tell a deleted record from a live one, in each of the two reads the
-// repair makes (session.SessionRegistry.Refresh, store.Registry.RefreshAt). The window the direct
-// get leaves is one write wide and is closed without that decoding: a delete and a registration
-// each repair the session's consumer from the bucket's newest record and row (cmd/listener's
-// registeredTarget, which states what a copy behind costs that repair), and the session's next
-// heartbeat registers again.
+// Get makes no read the stream's leader answers outside an edge listener, whose every read is one
+// (WithStreamMessageReads). Reads the stream's leader answers stand beside it, each for a caller
+// that decides a delete, a release or a write on what it reads. Each is js.GetLastMsg(stream,
+// subject), or a get by sequence, without
+// nats.DirectGet: a STREAM.MSG.GET, which the leader answers and the listener's grant holds for
+// every bucket it opens ($JS.API.STREAM.MSG.GET.KV_<bucket>, infra/core's bucketPermissions). What
+// that read answers is a raw stream message rather than a KV entry, so a read of a key's newest
+// message reads the KV-Operation header's DEL and PURGE itself (NewestFromLeader, kvOperation), and
+// GetFromLeader answers a key whose newest message is a delete or a purge marker as
+// nats.ErrKeyNotFound, as Get answers it. The two reads the repair of a session's consumer makes
+// are direct gets (session.SessionRegistry.Refresh, store.Registry.RefreshAt). The window the
+// direct get leaves is one write wide and is closed without a leader read: a delete and a
+// registration each repair the session's consumer from the bucket's newest record and row
+// (cmd/listener's registeredTarget, which states what a copy behind costs that repair), and the
+// session's next heartbeat registers again.
 func (kv KeyValue) Get(key string) (nats.KeyValueEntry, error) {
 	if err := kv.check(key, getOverhead(kv.Bucket())); err != nil {
 		return nil, err
@@ -658,9 +661,6 @@ func RequestOnConnection[T any](ctx context.Context, client *Client, request fun
 // RequestOnConnectionWithoutWait makes one watched request without waiting for admission.
 // A caller holding a lock sends nothing when the connection is down. A slow read keeps
 // waiting within ctx while the connection's status record still reports it up.
-// On a client made with WithoutReconnect, a connection down when the send is due answers
-// ErrConnectionEnded and sends nothing, and a request the drop cuts off is waited for until its own
-// answer, which keeps an ErrUnacknowledged it carries and is ErrConnectionEnded otherwise.
 func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
 	var zero T
 	if client.jetStreamWatchTaken != nil {
@@ -676,9 +676,6 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 	}
 	if client.beforeRequestSend != nil {
 		client.beforeRequestSend()
-	}
-	if err := client.connectionReady(ctx, watch.conn); err != nil {
-		return zero, err
 	}
 	down, read := readHeldWithin(ctx, held, watch.conn, func() bool { return connecting(watch.conn) })
 	if !read {
@@ -706,12 +703,6 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 		if sentNothingWhileDown(ctx, got.err) {
 			return got.value, got.err
 		}
-		// A request that answers it may have stored something keeps that answer: on a client made
-		// with WithoutReconnect the loss would read as ErrConnectionEnded, which says it changed
-		// nothing.
-		if client.withoutReconnect && errors.Is(got.err, ErrUnacknowledged) {
-			return got.value, got.err
-		}
 		named, ok := watch.lossOf(ctx, requestCtx, got.err)
 		if !ok {
 			return got.value, got.err
@@ -733,17 +724,6 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 	}
 	if err := ctx.Err(); err != nil {
 		return zero, err
-	}
-	if client.withoutReconnect {
-		// Without reconnect the drop closes the connection, and nats.go's close answers every
-		// request in flight, so the request's own answer comes and says whether it was a write
-		// that may have stored its message.
-		select {
-		case got := <-answers:
-			return answered(got)
-		case <-ctx.Done():
-			return zero, ctx.Err()
-		}
 	}
 	return zero, jetStreamCallLost(client, nil)
 }
@@ -1313,7 +1293,11 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 		return kv.streams.Stream(ctx, "KV_"+kv.Bucket())
 	}))
 	if errors.Is(err, jetstream.ErrStreamNotFound) {
-		return StreamState{}, fmt.Errorf("read the stream of KV bucket %s: %w: %w", kv.Bucket(), nats.ErrStreamNotFound, err)
+		answer, name := fmt.Errorf("%w: %w", nats.ErrStreamNotFound, err), "KV_"+kv.Bucket()
+		if own, operatorMade := operatorMadeOn(kv.Conn()); operatorMade && MissingStoreRepair(name) != RepairBucketsCreate {
+			return StreamState{}, MissingStore(name, true, own.holds(name), answer)
+		}
+		return StreamState{}, fmt.Errorf("read the stream of KV bucket %s: %w", kv.Bucket(), answer)
 	}
 	if err != nil {
 		return StreamState{}, err

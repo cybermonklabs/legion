@@ -16,9 +16,10 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -43,6 +44,7 @@ func tuningFor(t testing.TB) *intakeTuning {
 	}
 	tuning := newIntakeTuning()
 	tuning.callWait.Store(math.MaxInt64)
+	tuning.mergedHeadClock = clocktest.TimeoutsAtGiveUp(t, clock.Real())
 	for ancestor := name; strings.Contains(ancestor, "/"); {
 		ancestor = ancestor[:strings.LastIndex(ancestor, "/")]
 		if parent, ok := tunings.byTest[ancestor]; ok {
@@ -68,6 +70,7 @@ func copyTuning(from *intakeTuning) *intakeTuning {
 		takeDeadline:            from.takeDeadline,
 		clock:                   from.clock,
 		callClock:               from.callClock,
+		mergedHeadClock:         from.mergedHeadClock,
 		headWriteMaxDeliveries:  from.headWriteMaxDeliveries,
 		headWriteRedeliverAfter: from.headWriteRedeliverAfter,
 		createDurable:           from.createDurable,
@@ -178,7 +181,7 @@ func seedDeliveryProject(t *testing.T, ctx context.Context, pool *store.Pool) {
 	seedProjectRepository(t, ctx, pool, deliveryProject, "Delivery", deliveryRepo)
 }
 
-func publishPullRequestEnvelope(t *testing.T, natsClient *bus.Client, owner, repo string, number int, fields map[string]string) uint64 {
+func publishPullRequestEnvelope(t *testing.T, natsClient *envoybustest.Client, owner, repo string, number int, fields map[string]string) uint64 {
 	t.Helper()
 	payload, err := json.Marshal(fields)
 	if err != nil {
@@ -201,7 +204,7 @@ func publishPullRequestEnvelope(t *testing.T, natsClient *bus.Client, owner, rep
 	return stored.Sequence
 }
 
-func publishGitHubEnvelope(t *testing.T, natsClient *bus.Client, topic, payload string) {
+func publishGitHubEnvelope(t *testing.T, natsClient *envoybustest.Client, topic, payload string) {
 	t.Helper()
 	id := testID(t)
 	if err := natsClient.Publish(contracts.Envelope{
@@ -218,7 +221,7 @@ func testID(t testing.TB) string {
 	return fmt.Sprintf("%s-%d", t.Name(), testSerials.Add(1))
 }
 
-func awaitAcknowledged(t *testing.T, natsClient *bus.Client) {
+func awaitAcknowledged(t *testing.T, natsClient *envoybustest.Client) {
 	t.Helper()
 	last := streamLastSeq(t, natsClient)
 	var (
@@ -226,16 +229,16 @@ func awaitAcknowledged(t *testing.T, natsClient *bus.Client) {
 		err  error
 	)
 	waitFor(t, func() bool {
-		info, err = natsClient.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err = natsClient.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return err == nil && info.AckFloor.Stream >= last && info.NumAckPending == 0
 	}, func() string {
 		return fmt.Sprintf("intake has not acknowledged through stream sequence %d: %+v, %v", last, info, err)
 	})
 }
 
-func streamLastSeq(t *testing.T, client *bus.Client) uint64 {
+func streamLastSeq(t *testing.T, client *envoybustest.Client) uint64 {
 	t.Helper()
-	stream, err := client.JS().StreamInfo(bus.Stream)
+	stream, err := client.JS().StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		t.Fatalf("read the stream: %v", err)
 	}
@@ -246,6 +249,11 @@ func captureIntakeLogs(t *testing.T) func() []map[string]any {
 	t.Helper()
 	var buffer lockedBuffer
 	tuningFor(t).log = slog.New(slog.NewJSONHandler(&buffer, nil))
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the intake's log:\n%s", buffer.String())
+		}
+	})
 	return func() []map[string]any { return loggedRecords(&buffer) }
 }
 
@@ -267,6 +275,11 @@ func loggedRecords(buffer *lockedBuffer) []map[string]any {
 }
 
 type lockedBuffer = logtest.Buffer
+
+func (d *heldDurable) subscribe(deliverSubject string) (*natsgo.Subscription, error) {
+	handling, abandon := context.WithCancel(context.Background())
+	return d.subscribeWith(handling, abandon, deliverSubject)
+}
 
 func pathBaseForTest(workflowPath string) string {
 	if i := strings.LastIndex(workflowPath, "/"); i >= 0 {
@@ -303,7 +316,7 @@ func loadedSettingsCache(t *testing.T, ctx context.Context, pool *store.Pool) *S
 	return settings
 }
 
-func publishWorkflowEnvelope(t *testing.T, natsClient *bus.Client, owner, repo, workflowPath string, runID int64) bool {
+func publishWorkflowEnvelope(t *testing.T, natsClient *envoybustest.Client, owner, repo, workflowPath string, runID int64) bool {
 	t.Helper()
 	payload, err := json.Marshal(map[string]string{
 		"kind": "workflow", "action": "in_progress", "repo": owner + "/" + repo,
@@ -358,22 +371,22 @@ func stopDeliveringJoined(t testing.TB, ctx context.Context, intake *Intake) {
 
 var intakeStreamFixtures sync.Map
 
-func intakeTestClient(t *testing.T, options ...bus.ConnectOption) *bus.Client {
+func intakeTestClient(t *testing.T, options ...envoybustest.ConnectOption) *envoybustest.Client {
 	t.Helper()
 	url := testnats.URL(t)
 	fixture, _ := intakeStreamFixtures.LoadOrStore(t, new(sync.Once))
 	fixture.(*sync.Once).Do(func() {
 		t.Cleanup(func() { intakeStreamFixtures.Delete(t) })
-		bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+		envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	})
 	return reconnectTestClient(t, url, options...)
 }
 
-func awaitBoundDurable(t *testing.T, natsClient *bus.Client) {
+func awaitBoundDurable(t *testing.T, natsClient *envoybustest.Client) {
 	t.Helper()
 	var state string
 	waitFor(t, func() bool {
-		info, err := natsClient.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := natsClient.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		if err != nil {
 			state = err.Error()
 			return false
@@ -385,7 +398,7 @@ func awaitBoundDurable(t *testing.T, natsClient *bus.Client) {
 	})
 }
 
-func awaitRuns(t *testing.T, ctx context.Context, pool *store.Pool, natsClient *bus.Client, want int) {
+func awaitRuns(t *testing.T, ctx context.Context, pool *store.Pool, natsClient *envoybustest.Client, want int) {
 	t.Helper()
 	stored := 0
 	waitFor(t, func() bool {
@@ -407,15 +420,15 @@ type failureText func() string
 
 func (f failureText) String() string { return f() }
 
-func intakeStateReport(t *testing.T, natsClient *bus.Client) string {
+func intakeStateReport(t *testing.T, natsClient *envoybustest.Client) string {
 	t.Helper()
 	report := ""
-	if stream, err := natsClient.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: ">"}); err != nil {
+	if stream, err := natsClient.JS().StreamInfo(testnatsstream.NotificationsStream, &natsgo.StreamInfoRequest{SubjectsFilter: ">"}); err != nil {
 		report += fmt.Sprintf("stream: %v\n", err)
 	} else {
 		report += fmt.Sprintf("stream: %d messages, by subject %v\n", stream.State.Msgs, stream.State.Subjects)
 	}
-	if info, err := natsClient.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable); err != nil {
+	if info, err := natsClient.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable); err != nil {
 		report += fmt.Sprintf("consumer: %v", err)
 	} else {
 		report += fmt.Sprintf("consumer: delivered=%d ack_floor=%d ack_pending=%d pending=%d redelivered=%d filter_subjects=%q",
@@ -425,10 +438,10 @@ func intakeStateReport(t *testing.T, natsClient *bus.Client) string {
 	return report
 }
 
-func singleFilterProbe(t *testing.T, natsClient *bus.Client) string {
+func singleFilterProbe(t *testing.T, natsClient *envoybustest.Client) string {
 	t.Helper()
 	subject := contracts.GithubWorkflowSubject("acme", "widgets", "deploy.yml", "in_progress")
-	probe, err := natsClient.JS().AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+	probe, err := natsClient.JS().AddConsumer(testnatsstream.NotificationsStream, &natsgo.ConsumerConfig{
 		FilterSubject: subject,
 		AckPolicy:     natsgo.AckExplicitPolicy,
 	})
@@ -439,9 +452,9 @@ func singleFilterProbe(t *testing.T, natsClient *bus.Client) string {
 	return fmt.Sprintf("single-filter probe on %q: pending=%d", subject, probe.NumPending)
 }
 
-func deleteProbeConsumer(t *testing.T, natsClient *bus.Client, name string) {
+func deleteProbeConsumer(t *testing.T, natsClient *envoybustest.Client, name string) {
 	t.Helper()
-	if err := natsClient.JS().DeleteConsumer(bus.Stream, name); err != nil {
+	if err := natsClient.JS().DeleteConsumer(testnatsstream.NotificationsStream, name); err != nil {
 		t.Logf("delete probe consumer %s: %v", name, err)
 	}
 }

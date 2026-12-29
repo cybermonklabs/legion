@@ -2,8 +2,9 @@ kind: Added
 body: |-
   An alert rule in `alerts/delivery.rules.yaml` may name an `owner`, the owner whose runbook
   answers it, and `alertrules` renders it as the alert's `owner` annotation beside `summary`. A
-  rule with no owner renders as before, and an owner that is present but blank is refused. No
-  committed rule names an owner yet, so the committed render is unchanged.
+  rule with an omitted or YAML-null owner renders as before; an explicitly empty or
+  whitespace-only owner string is refused. No committed rule names an owner yet, so the
+  committed render is unchanged.
 time: 2026-12-24T12:55:00Z
 custom:
     Issue: INFRA-9901

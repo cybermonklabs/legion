@@ -75,12 +75,12 @@ func newHourRig(t *testing.T) *hourRig {
 	return newHourRigOn(t, testnats.URL(t))
 }
 
-func newHourRigOn(t *testing.T, uri string) *hourRig {
+func newHourRigOn(t *testing.T, uri string, options ...bus.ConnectOption) *hourRig {
 	t.Helper()
 	rig := &hourRig{t: t, uri: uri, ctx: testwait.Context(t), sessionClock: clocktest.New(time.Now())}
 	for i := range rig.listeners {
 		routeClock := heldToTheGiveUp(t)
-		harness := newListenerDeliveryHarnessAt(t, setupPublishTestClientOn(t, uri), rig.sessionClock.Now, []store.OpenOption{store.WithTimerClock(routeClock)})
+		harness := newListenerDeliveryHarnessAt(t, setupPublishTestClientOn(t, uri, options...), rig.sessionClock.Now, []store.OpenOption{store.WithTimerClock(routeClock)})
 		l := &hourListener{harness: harness, cfg: harness.config, sweep: newKeptRoleSweep()}
 		l.cfg.now = rig.now
 		l.route = harness.publishDeps(t)
@@ -308,7 +308,7 @@ func outboxCopy(role, sender, summary string) contracts.Envelope {
 
 func (r *hourRig) keep(role string, item contracts.Envelope) laneCopy {
 	r.t.Helper()
-	if err := r.client().PublishStoredAs(r.ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role)); err != nil {
+	if err := r.client().PublishStoredAs(r.ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(bus.MsgIDKey(item).String(), role)); err != nil {
 		r.t.Fatalf("write event %s to role %s's kept lane: %v", item.EventID, role, err)
 	}
 	stored, err := r.client().LastStoredMessage(r.ctx, bus.KeptRoleSubject(role))
@@ -414,7 +414,7 @@ func (r *hourRig) envoyLetters() []contracts.Envelope {
 }
 
 func isDeadLetter(item contracts.Envelope) bool {
-	return item.Source == "envoy" && strings.HasPrefix(item.DedupeKey, deadLetterKeyPrefix)
+	return item.Source == "envoy" && strings.HasPrefix(item.DedupeKey, "envoy.dead-letter.")
 }
 
 func (r *hourRig) cursor(role string) bus.KeptRoleCursor {
@@ -1501,9 +1501,11 @@ func TestADeadLetterClaimIsTakenOverForTheReasonItWasMade(t *testing.T) {
 	const refusedAfterForward = "Session " + refuser + " held the role. Session " + refuser + " does not take the delivery mode steer. " +
 		"Before that, Envoy started to send the message to the session that held the role then. " +
 		"Envoy did not confirm that send. The message may have reached that session."
-	if verdict := judged(refuser, forward, 30*time.Minute); verdict.step != keptCopyDeadLetter || verdict.drop.Explanation() != refusedAfterForward {
-		t.Fatalf("a forward's claim taken over for a holder that does not take the copy's delivery mode is judged %+v, which explains %q, want a dead letter that explains %q",
-			verdict, verdict.drop.Explanation(), refusedAfterForward)
+	verdict := judged(refuser, forward, 30*time.Minute)
+	if letter, _ := keptRoleDeadLetter("claimed-role", stored, verdict.item, verdict.at, verdict.drop); verdict.step != keptCopyDeadLetter ||
+		!strings.Contains(letter.Payload, "\n"+refusedAfterForward+"\n") {
+		t.Fatalf("a forward's claim taken over for a holder that does not take the copy's delivery mode is judged %+v, whose letter says\n%s\nwant a dead letter that explains %q",
+			verdict, letter.Payload, refusedAfterForward)
 	}
 
 	for _, tc := range []struct {
@@ -1616,8 +1618,10 @@ func TestADeadLetterNamesADispatchPostAndQuotesNoneOfIt(t *testing.T) {
 			"The event ID of the message is " + item.EventID + ".",
 			"",
 			"Envoy kept the message at 2026-11-20T09:00:00Z. Envoy dropped the message at 2026-11-20T10:01:00Z.",
-			drop.Explanation(),
-			"The key of the message is " + strings.TrimPrefix(item.DedupeKey, bus.PublishDedupePrefix) + ". " + rolenotice.NewKeyAdvice,
+			hourExpiryExplained + " You can use envoy_role_get to see which session holds the role before you send the message again.",
+			"The key of the message is " + strings.TrimPrefix(item.DedupeKey, bus.PublishDedupePrefix) + ". " +
+				"If you send the message again with the same key, Envoy can answer as it answered the first send, and possibly no session gets the message. " +
+				"To send the message again, send it as a new message with a new key.",
 		}
 		if len(lines) != len(want) {
 			t.Fatalf("the dead letter has %d lines, want %d:\n%s", len(lines), len(want), letter.Payload)
@@ -1941,7 +1945,7 @@ func TestALapsedHolderIsKeptFor(t *testing.T) {
 		frames := startStandIn(t, rig.uri, holder)
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "lane-"+id.New())
 		item.SourceSession = "ses_hour_lane_sender"
-		rig.listeners[1].lane(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+		rig.listeners[1].lane(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
 		waitForKeptRoleMessage(t, rig.client(), role, item.EventID)
 		rig.returnTo(holder, role, item.EventID, frames)
 	})
@@ -2213,7 +2217,7 @@ func TestAKeptCopyWakesItsRoleUntilTaken(t *testing.T) {
 		}
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+laned, "lane-"+id.New())
 		item.SourceSession = sender
-		rig.listeners[1].lane(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+		rig.listeners[1].lane(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
 		waitForKeptRoleMessage(t, rig.client(), laned, item.EventID)
 		stored[laned] = rig.copyOf(laned, item.EventID)
 		stored[outbox] = rig.keep(outbox, outboxCopy(outbox, sender, "a Dispatch event routed to the role"))

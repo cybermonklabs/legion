@@ -14,7 +14,6 @@ WEB_WIDE_READS = {
 WEB_READS = WEB_WIDE_READS | {
     "../design/checks/classes-in-build-css.ts": [],
     "../design/checks/design-rules.ts": ["../design/checks/rules/"],
-    "../design/checks/font-hash.ts": [],
     "../design/checks/raw-color-pattern.ts": [],
     "../proof-editor/src/lib.css": ["../proof-editor/src/nesting-room.css", "../proof-editor/src/outliner.css"],
     "../test-fixtures/src/deadline.ts": [],
@@ -30,10 +29,12 @@ WEB_READS = WEB_WIDE_READS | {
         _PMDOC + "task-form-paste.json",
     ],
     "web/src/__tests__/setup.ts": _STYLES,
+    "web/src/api/results-reads.property.test.ts": ["web/src/api/results-reads-masks.txt"],
     "web/src/features/agent-view/AgentConversationPage.test.tsx": ["../claude-envoy/tests/fixtures/codex/conversation-kinds.frames.json"],
     "web/src/features/credentials/logic/signins.test.ts": ["../contracts/fixtures/short-thumbprint.json"],
     "web/src/features/dashboard/tiles.test.ts": ["web/src/features/dashboard/fixtures/"],
     "web/src/features/doc/decision-blocks.test.ts": ["../contracts/fixtures/decision-blocks/"],
+    "web/src/features/going/card/useGoingAnswer.test.ts": ["../envoy/going/testdata/answer-text.json"],
     "web/src/features/inbox/AskCard.test.tsx": ["../contracts/fixtures/decision-blocks/"],
     "web/src/features/inbox/inbox-counts.test.ts": [_API + "inbox-counts.json"],
     "web/src/features/issue-page/plan-filter/gantt-chart.test.ts": [
@@ -69,7 +70,6 @@ WEB_READS = WEB_WIDE_READS | {
 WEB_DYNAMIC_READERS = sorted(WEB_WIDE_READS.keys()) + [
     "../design/checks/classes-in-build-css.ts",
     "../design/checks/design-rules.ts",
-    "../design/checks/font-hash.ts",
     "../design/checks/raw-color-pattern.ts",
     "../test-fixtures/src/host-tools.ts",
     "../test-fixtures/src/remove-trees.ts",

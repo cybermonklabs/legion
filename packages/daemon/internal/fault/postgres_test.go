@@ -429,6 +429,28 @@ func testTreeLockFallback(t *testing.T) {
 	}
 }
 
+func TestSessionLogAppendPolicy(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		state string
+		class fault.Class
+		code  string
+	}{
+		{"P1001", fault.CallerFault, "invalid_write"},
+		{"P1002", fault.Permanent, "not_planned"},
+		{"P1003", fault.Permanent, "already_started"},
+		{"P1004", fault.Permanent, "result_exists"},
+		{"P1005", fault.Permanent, "cancelled"},
+	} {
+		checkPostgres(t, fault.SessionLogAppend, fmt.Errorf("append: %w", &pgconn.PgError{Code: row.state}), row.class, row.code)
+	}
+	for _, err := range []error{nil, &pgconn.PgError{Code: "23505"}, &pgconn.PgError{Code: "P1006"}, errors.New("append: P1005")} {
+		if got := fault.Postgres(fault.SessionLogAppend, err); got != nil {
+			t.Errorf("Postgres(SessionLogAppend, %v) = %v, want no classification", err, got)
+		}
+	}
+}
+
 func TestTheServerSQLStateSurvivesWrapping(t *testing.T) {
 	t.Parallel()
 	server := &pgconn.PgError{Code: "P0001"}

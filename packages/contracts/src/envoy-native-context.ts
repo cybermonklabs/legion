@@ -1,5 +1,6 @@
 import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
-import { isWellFormedText, isWholeNumber, textBytes } from "./envoy-native-text";
+import { ENVOY_VISIBLE_ASCII_PATTERN } from "./envoy-native-records";
+import { compareBytes, isWellFormedText, isWholeNumber, textBytes } from "./envoy-native-text";
 import { sha256Hex } from "./sha256";
 
 export const ENVOY_CONTEXT_DOMAIN = "envoy-context-v1" as const;
@@ -13,22 +14,28 @@ export function isContextOwner(value: unknown): value is string {
   return typeof value === "string" && ENVOY_CONTEXT_OWNER_PATTERN.test(value);
 }
 
-/** A session with no owner has owner `""`, and one with no binding has generation 0. Every member
- *  is required, so a caller that holds an owner or a generation cannot leave it out. */
+export const TOKEN_ANSWER_ON_BEHALF_OF_MAX_BYTES = 512;
+export const ON_BEHALF_OF_RULE = `1 to ${TOKEN_ANSWER_ON_BEHALF_OF_MAX_BYTES} bytes of visible ASCII`;
+
+export function isOnBehalfOf(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= TOKEN_ANSWER_ON_BEHALF_OF_MAX_BYTES &&
+    ENVOY_VISIBLE_ASCII_PATTERN.test(value)
+  );
+}
+
+/** A session with no owner has owner `""`, and one with no binding has generation 0. `on_behalf_of` is
+ *  who stands behind the session: one opaque text, which a reader only compares. Every member is
+ *  required, so a caller that holds one of them cannot leave it out. An error about a member names its
+ *  rule and never its text, since `on_behalf_of` is personal data and errors are logged. */
 export interface EnvoyContextAuthority {
   readonly scope: string;
   readonly read_only: boolean;
   readonly projects: readonly string[];
   readonly owner: string;
   readonly binding_generation: number;
-}
-
-function compareBytes(a: Uint8Array, b: Uint8Array): number {
-  for (let i = 0; i < a.length && i < b.length; i++) {
-    const difference = (a[i] as number) - (b[i] as number);
-    if (difference !== 0) return difference;
-  }
-  return a.length - b.length;
+  readonly on_behalf_of: string;
 }
 
 export function contextId(sid: string, authority: EnvoyContextAuthority): string {
@@ -37,7 +44,6 @@ export function contextId(sid: string, authority: EnvoyContextAuthority): string
     .map((project) => ({ project, bytes: textBytes(project) }))
     .sort((left, right) => compareBytes(left.bytes, right.bytes))
     .map(({ project }) => project);
-  // Each member is read by name: a spread copies own properties only, and leaves out a getter's.
   return sha256Hex(
     contextText(sid, {
       scope: authority.scope,
@@ -45,16 +51,20 @@ export function contextId(sid: string, authority: EnvoyContextAuthority): string
       projects: unique,
       owner: authority.owner,
       binding_generation: authority.binding_generation,
+      on_behalf_of: authority.on_behalf_of,
     })
   );
 }
 
 export function contextText(sid: string, authority: EnvoyContextAuthority): Uint8Array {
-  const { scope, projects, owner } = authority;
+  const { scope, projects, owner, on_behalf_of } = authority;
   const generation = authority.binding_generation;
   refuseIllFormed([sid, scope, ...projects]);
   if (owner !== "" && !isContextOwner(owner)) {
-    throw new Error(`a context names an owner that is no session owner: ${JSON.stringify(owner)}`);
+    throw new Error("a context names an owner that is no session owner");
+  }
+  if (!isOnBehalfOf(on_behalf_of)) {
+    throw new Error(`a context names an on_behalf_of that is not ${ON_BEHALF_OF_RULE}`);
   }
   if (!isWholeNumber(generation, JSON_SEQUENCE_MAX)) {
     throw new Error(
@@ -70,14 +80,13 @@ export function contextText(sid: string, authority: EnvoyContextAuthority): Uint
       projects,
       owner,
       generation,
+      on_behalf_of,
     ])
   );
 }
 
 function refuseIllFormed(texts: readonly string[]): void {
-  for (const text of texts) {
-    if (!isWellFormedText(text)) {
-      throw new Error(`a context names text with no UTF-8 encoding: ${JSON.stringify(text)}`);
-    }
+  if (!texts.every(isWellFormedText)) {
+    throw new Error("a context names text with no UTF-8 encoding");
   }
 }

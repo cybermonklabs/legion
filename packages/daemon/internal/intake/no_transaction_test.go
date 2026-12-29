@@ -177,13 +177,13 @@ func TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction(t *testing.T
 
 	keptName := keptConsumerName(spec.Project)
 	takenBefore, processedBefore, writesBefore := locks.taken.Load(), processedEvents(t, pool), writeCount(t, pool)
-	own := keptNoticeNamed(t, "expired")
-	for _, other := range keptNoticeCases(t) {
-		if other.NatsMsgID != own.NatsMsgID {
-			publishKeptNotice(t, js, other.Subject, other.NatsMsgID, []byte(other.Body))
+	own := expiredKeptNotice()
+	for _, other := range keptNoticeCases() {
+		if other.id != own.id {
+			publishKeptNotice(t, js, other.subject, other.id, []byte(other.body))
 		}
 	}
-	waitAcknowledged(t, stream, keptName, publishKeptNotice(t, js, keptNoticeOn(t, own, spec.Project), own.NatsMsgID, []byte(own.Body)).Sequence)
+	waitAcknowledged(t, stream, keptName, publishKeptNotice(t, js, keptNoticeOn(t, own, spec.Project), own.id, []byte(own.body)).Sequence)
 	consumer, err := stream.Consumer(context.Background(), keptName)
 	if err != nil {
 		t.Fatalf("read %s: %v", keptName, err)

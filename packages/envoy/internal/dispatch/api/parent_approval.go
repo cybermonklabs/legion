@@ -120,9 +120,8 @@ func (d parentApprovalDocument) named() model.AskApprovalDocument {
 
 func (s *server) recordParentApproval(w http.ResponseWriter, r *http.Request) {
 	input := v2Body[parentApprovalInput](r)
-	actor, ok := s.brokerCredentialActor(r)
-	if !ok || actor.Kind != "session" || !actor.Proven || actor.ID == "" {
-		writeError(w, r, apicode.ParentApproverRequired, "Only the child's parent architect can approve it. Use that session's proven credential.")
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	recorded, err := bearerSessionActor(r, actor, nil)
@@ -341,7 +340,6 @@ func (s *server) judgeParentDocument(ctx context.Context, q queryer, parent, kin
 	if err != nil {
 		return parentDocumentVerdict{}, err
 	}
-	// A withdrawal ends the basis for scope. It does not authorize weakening its checks.
 	prior, err := readParentApprovalBasis(ctx, q, childDoc.ID, kind == "check")
 	if err != nil {
 		return parentDocumentVerdict{}, err

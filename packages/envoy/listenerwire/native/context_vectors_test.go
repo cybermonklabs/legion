@@ -7,12 +7,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// BindingGeneration is a json.Number because a refused row's -1 is no uint64.
 type contextVector struct {
 	Name              string      `json:"name"`
 	SID               string      `json:"sid"`
@@ -21,6 +21,7 @@ type contextVector struct {
 	Projects          []string    `json:"projects"`
 	Owner             string      `json:"owner"`
 	BindingGeneration json.Number `json:"binding_generation"`
+	OnBehalfOf        string      `json:"on_behalf_of"`
 	JSON              string      `json:"json"`
 	Ctx               string      `json:"ctx"`
 }
@@ -30,7 +31,7 @@ func (row contextVector) contextID() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return native.ContextID(row.SID, native.NewContextAuthority(row.Scope, row.ReadOnly, row.Projects, row.Owner, generation))
+	return native.ContextID(row.SID, native.NewContextAuthority(row.Scope, row.ReadOnly, row.Projects, row.Owner, generation, row.OnBehalfOf))
 }
 
 func TestContextIDVectors(t *testing.T) {
@@ -40,8 +41,6 @@ func TestContextIDVectors(t *testing.T) {
 		Refused []contextVector `json:"refused"`
 	}
 	readVectors(t, "context", &vectors)
-	atLeast(t, "context vectors", len(vectors.Vectors), 13)
-	atLeast(t, "refused context vectors", len(vectors.Refused), 5)
 	for _, row := range vectors.Vectors {
 		got, err := row.contextID()
 		if err != nil || got != row.Ctx {
@@ -55,11 +54,18 @@ func TestContextIDVectors(t *testing.T) {
 		}
 	}
 	for _, row := range vectors.Refused {
-		if got, err := row.contextID(); err == nil {
+		got, err := row.contextID()
+		if err == nil {
 			t.Errorf("%s: ContextID = %q, want a refusal", row.Name, got)
+			continue
+		}
+		for _, text := range []string{row.Owner, row.OnBehalfOf} {
+			if text != "" && strings.Contains(err.Error(), text) {
+				t.Errorf("%s: the refusal %q quotes the text that it refuses", row.Name, err)
+			}
 		}
 	}
-	if got, err := native.ContextID("ses_a", native.NewContextAuthority("projects", false, []string{"\xff"}, "", 0)); err == nil {
+	if got, err := native.ContextID("ses_a", native.NewContextAuthority("projects", false, []string{"\xff"}, "", 0, "person:alex@example.com")); err == nil {
 		t.Errorf("ContextID of a project that is not UTF-8 = %q, want a refusal", got)
 	}
 	if got, err := native.ContextID("ses_a", native.ContextAuthority{}); err == nil {

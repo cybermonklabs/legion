@@ -4,28 +4,11 @@ import (
 	"bytes"
 	"fmt"
 	"slices"
+	"strconv"
 )
 
-// The request of envoy.roles.v1.read.<kind>.<caller> is one JSON object: protocol, then role and
-// project, the tokens RoleMailboxSubject(project, role) takes. The caller is the one the subject
-// names, never a field of the body.
-//
-// Its answer is one JSON object: protocol, then result:
-//   - LeaseResultLease: holder, holder_generation, holder_epoch and serving_side. holder is null
-//     for a vacant lease, which a release leaves with no holder and with its epoch pair, the count
-//     raised. Otherwise it is an object of the holder's session (ValidNativeSessionID), its
-//     client_instance_id, the client instance its presence names, and its holder_state. A
-//     session's connections that sent no instance id are one holder of their own, whose
-//     client_instance_id is "": the field is there either way;
-//   - LeaseResultNoLease: nothing more.
-//
-// A number is a whole number from 0 to JSONSequenceMax, and each decoder takes only the text its
-// encoder writes, so one value has one text. The TypeScript twins are in
-// packages/contracts/src/envoy-native-roles.ts, and both run
-// fixtures/envoy-native/role-lease-read.json.
-
 // RoleLeaseReadRequest is a lease read's request: the role mailbox whose role's lease the caller
-// reads.
+// reads. The role service takes the caller from the request's subject, so the body names none.
 type RoleLeaseReadRequest struct {
 	Role    string
 	Project string
@@ -36,12 +19,11 @@ func (r RoleLeaseReadRequest) MailboxSubject() (string, error) {
 	return RoleMailboxSubject(r.Project, r.Role)
 }
 
-// appendRoleLeaseReadRequest appends the text of r, whatever its values.
 func appendRoleLeaseReadRequest(dst []byte, r RoleLeaseReadRequest) []byte {
 	dst = fmt.Appendf(dst, `{"protocol":%d,"role":`, RoleLeaseReadProtocol)
-	dst = AppendJSONString(dst, r.Role)
+	dst = appendJSONString(dst, r.Role)
 	dst = append(dst, `,"project":`...)
-	dst = AppendJSONString(dst, r.Project)
+	dst = appendJSONString(dst, r.Project)
 	return append(dst, '}')
 }
 
@@ -56,7 +38,7 @@ func EncodeRoleLeaseReadRequest(r RoleLeaseReadRequest) ([]byte, error) {
 }
 
 // DecodeRoleLeaseReadRequest reads a lease read's request, refusing one the role service must not
-// act on: text checkJSONText refuses, not a JSON object, another protocol, a missing, unknown or
+// act on: text that is not UTF-8 or not a JSON object, another protocol, a missing, unknown or
 // malformed field, a role or project RoleMailboxSubject refuses, and any text but the one
 // EncodeRoleLeaseReadRequest writes for what it holds.
 func DecodeRoleLeaseReadRequest(data []byte) (RoleLeaseReadRequest, error) {
@@ -78,56 +60,83 @@ func DecodeRoleLeaseReadRequest(data []byte) (RoleLeaseReadRequest, error) {
 	return req, nil
 }
 
-// RoleLeaseHolder is a held lease's holder: its session, the client instance its presence names
-// ("" for the session's connections that sent no instance id), and its session's state.
+// RoleLeaseHolder is a held lease's holder.
 type RoleLeaseHolder struct {
-	Session          string
+	Session string
+	// ClientInstanceID is the client instance the holder's presence names, "" for the session's
+	// connections that sent no instance id.
 	ClientInstanceID string
 	HolderState      HolderState
+	// LastSeen is when the holder was last seen, in Unix milliseconds, nil where it has no presence.
+	LastSeen *int64
+	// HandedBack reports whether the holder gave the role back, which frees it after one live window.
+	HandedBack bool
 }
 
-// RoleLeaseRead is a decoded lease read. A LeaseResultLease read sets the epoch pair and the
-// serving side, and Holder for a held lease, nil for a vacant one; a LeaseResultNoLease read sets
-// none of them.
+func (h RoleLeaseHolder) equal(o RoleLeaseHolder) bool {
+	if (h.LastSeen == nil) != (o.LastSeen == nil) || (h.LastSeen != nil && *h.LastSeen != *o.LastSeen) {
+		return false
+	}
+	h.LastSeen, o.LastSeen = nil, nil
+	return h == o
+}
+
+// RoleLeaseRead is a lease read's answer. A LeaseResultLease read sets HolderEpoch, and Holder for
+// a held lease: a release leaves the lease with no holder and with its epoch as it is, and the next
+// holder gets a higher epoch. A LeaseResultUnavailable read sets RetryAfterMs, and a
+// LeaseResultNoLease or LeaseResultNotAllowed read sets none of them.
 type RoleLeaseRead struct {
-	Result           LeaseResult
-	Holder           *RoleLeaseHolder
-	HolderGeneration uint64
-	HolderEpoch      uint64
-	ServingSide      ServingSide
+	Result       LeaseResult
+	Holder       *RoleLeaseHolder
+	HolderEpoch  uint64
+	RetryAfterMs uint64
 }
 
-// Equal reports whether r and o are one read: each field alike, the holder compared by its fields
-// rather than by its pointer.
+// Equal reports whether r and o are one read: each field alike, the holder and its LastSeen
+// compared by what they point to.
 func (r RoleLeaseRead) Equal(o RoleLeaseRead) bool {
-	if (r.Holder == nil) != (o.Holder == nil) || (r.Holder != nil && *r.Holder != *o.Holder) {
+	if (r.Holder == nil) != (o.Holder == nil) || (r.Holder != nil && !r.Holder.equal(*o.Holder)) {
 		return false
 	}
 	r.Holder, o.Holder = nil, nil
 	return r == o
 }
 
-// appendRoleLeaseRead appends the text of r, writing the fields of r's result alone.
-func appendRoleLeaseRead(dst []byte, r RoleLeaseRead) []byte {
-	dst = fmt.Appendf(dst, `{"protocol":%d,"result":`, RoleLeaseReadProtocol)
-	dst = AppendJSONString(dst, string(r.Result))
-	if r.Result != LeaseResultLease {
-		return append(dst, '}')
-	}
-	dst = append(dst, `,"holder":`...)
-	if h := r.Holder; h == nil {
+func appendRoleLeaseHolder(dst []byte, h *RoleLeaseHolder) []byte {
+	dst = append(dst, `{"session":`...)
+	dst = appendJSONString(dst, h.Session)
+	dst = append(dst, `,"client_instance_id":`...)
+	dst = appendJSONString(dst, h.ClientInstanceID)
+	dst = append(dst, `,"holder_state":`...)
+	dst = appendJSONString(dst, string(h.HolderState))
+	dst = append(dst, `,"last_seen":`...)
+	if h.LastSeen == nil {
 		dst = append(dst, "null"...)
 	} else {
-		dst = append(dst, `{"session":`...)
-		dst = AppendJSONString(dst, h.Session)
-		dst = append(dst, `,"client_instance_id":`...)
-		dst = AppendJSONString(dst, h.ClientInstanceID)
-		dst = append(dst, `,"holder_state":`...)
-		dst = AppendJSONString(dst, string(h.HolderState))
-		dst = append(dst, '}')
+		dst = strconv.AppendInt(dst, *h.LastSeen, 10)
 	}
-	dst = fmt.Appendf(dst, `,"holder_generation":%d,"holder_epoch":%d,"serving_side":`, r.HolderGeneration, r.HolderEpoch)
-	dst = AppendJSONString(dst, string(r.ServingSide))
+	dst = append(dst, `,"handed_back":`...)
+	dst = strconv.AppendBool(dst, h.HandedBack)
+	return append(dst, '}')
+}
+
+func appendRoleLeaseRead(dst []byte, r RoleLeaseRead) []byte {
+	dst = fmt.Appendf(dst, `{"protocol":%d,"result":`, RoleLeaseReadProtocol)
+	dst = appendJSONString(dst, string(r.Result))
+	switch r.Result {
+	case LeaseResultLease:
+		dst = append(dst, `,"holder":`...)
+		if r.Holder == nil {
+			dst = append(dst, "null"...)
+		} else {
+			dst = appendRoleLeaseHolder(dst, r.Holder)
+		}
+		dst = append(dst, `,"holder_epoch":`...)
+		dst = strconv.AppendUint(dst, r.HolderEpoch, 10)
+	case LeaseResultUnavailable:
+		dst = append(dst, `,"retry_after_ms":`...)
+		dst = strconv.AppendUint(dst, r.RetryAfterMs, 10)
+	}
 	return append(dst, '}')
 }
 
@@ -141,17 +150,15 @@ func EncodeRoleLeaseRead(r RoleLeaseRead) ([]byte, error) {
 		return nil, err
 	}
 	if !read.Equal(r) {
-		return nil, fmt.Errorf("native: a %s lease read sets a field its result does not carry: %+v", r.Result, r)
+		return nil, fmt.Errorf("native: a role lease read of result %s sets a field its result does not carry: %+v", r.Result, r)
 	}
 	return raw, nil
 }
 
-// DecodeRoleLeaseRead reads a lease read, refusing one the library must not act on: text
-// checkJSONText refuses, not a JSON object, another protocol, an unknown result, holder state or
-// serving side, a missing, unknown or malformed field (a holder's client_instance_id among them),
-// a no_lease answer that carries a holder, an epoch pair or a serving side, a holder whose session
-// is no session id, a client instance id the presence record refuses, and any text but the one
-// EncodeRoleLeaseRead writes for what it holds.
+// DecodeRoleLeaseRead reads a lease read, refusing one the library must not act on: text that is
+// not UTF-8 or not a JSON object, another protocol, an unknown result, a missing, unknown or
+// malformed field, a field of another result, and any text but the one EncodeRoleLeaseRead writes
+// for what it holds.
 func DecodeRoleLeaseRead(data []byte) (RoleLeaseRead, error) {
 	r := readRecord("role lease read", data, 0)
 	r.protocol(RoleLeaseReadProtocol)
@@ -162,18 +169,18 @@ func DecodeRoleLeaseRead(data []byte) (RoleLeaseRead, error) {
 	if err := r.failed(); err != nil {
 		return RoleLeaseRead{}, err
 	}
-	if read.Result == LeaseResultNoLease {
-		r.keys([]string{"protocol", "result"})
-	} else {
-		r.keys([]string{"protocol", "result", "holder", "holder_generation", "holder_epoch", "serving_side"})
-		if r.failed() == nil && !IsJSONNull(r.fields["holder"]) {
+	switch read.Result {
+	case LeaseResultLease:
+		r.keys([]string{"protocol", "result", "holder", "holder_epoch"})
+		if r.failed() == nil && !isJSONNull(r.fields["holder"]) {
 			read.Holder = readHolder(r)
 		}
-		read.HolderGeneration = r.integer("holder_generation", JSONSequenceMax)
-		read.HolderEpoch = r.integer("holder_epoch", JSONSequenceMax)
-		if r.decode("serving_side", &read.ServingSide, "a string") && !slices.Contains(servingSides, read.ServingSide) {
-			r.fail("serving_side %q is no serving side", read.ServingSide)
-		}
+		read.HolderEpoch = r.integerWithin("holder_epoch", 1, JSONSequenceMax)
+	case LeaseResultNoLease, LeaseResultNotAllowed:
+		r.keys([]string{"protocol", "result"})
+	case LeaseResultUnavailable:
+		r.keys([]string{"protocol", "result", "retry_after_ms"})
+		read.RetryAfterMs = r.integerWithin("retry_after_ms", 1, JSONSequenceMax)
 	}
 	if r.failed() == nil && !bytes.Equal(appendRoleLeaseRead(make([]byte, 0, len(data)), read), data) {
 		r.fail(notWrittenText)
@@ -184,16 +191,17 @@ func DecodeRoleLeaseRead(data []byte) (RoleLeaseRead, error) {
 	return read, nil
 }
 
-// readHolder reads the holder of r's lease: an object of exactly session, client_instance_id and
-// holder_state, whose client_instance_id is the presence record's text (no control character, at
-// most PresenceClientInstanceIDMaxBytes), "" included.
 func readHolder(r *recordReader) *RoleLeaseHolder {
 	h := r.object("holder", r.fields["holder"])
-	h.keys([]string{"session", "client_instance_id", "holder_state"})
+	h.keys([]string{"session", "client_instance_id", "holder_state", "last_seen", "handed_back"})
 	holder := &RoleLeaseHolder{Session: h.session("session")}
 	holder.ClientInstanceID = h.text("client_instance_id", PresenceClientInstanceIDMaxBytes, false)
 	if h.decode("holder_state", &holder.HolderState, "a string") && !slices.Contains(holderStates, holder.HolderState) {
 		h.fail("holder_state %q is no holder state", holder.HolderState)
 	}
+	if h.failed() == nil && !isJSONNull(h.fields["last_seen"]) {
+		holder.LastSeen = new(int64(h.integer("last_seen", JSONSequenceMax)))
+	}
+	holder.HandedBack = h.boolean("handed_back")
 	return holder
 }

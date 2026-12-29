@@ -16,8 +16,6 @@ import {
   decodeEnvoyContextPartAnswer,
   decodeEnvoyContextPartRequest,
   decodeEnvoyContextRefusal,
-  decodeEnvoyContextRetirementPair,
-  decodeEnvoyContextWatermark,
   ENVOY_CONTEXT_BINDING_MAX_BYTES,
   ENVOY_CONTEXT_CHALLENGE_MAX_BYTES,
   ENVOY_CONTEXT_CHALLENGE_REASONS,
@@ -43,8 +41,6 @@ import {
   encodeEnvoyContextPartAnswer,
   encodeEnvoyContextPartRequest,
   encodeEnvoyContextRefusal,
-  encodeEnvoyContextRetirementPair,
-  encodeEnvoyContextWatermark,
   envoyContextAuthorityKey,
   envoyContextCkey,
   envoyContextHeadKey,
@@ -173,10 +169,6 @@ const records = vectors<{
   }[];
   history_refused: { name: string; current: string; restores: EnvoyContextHistoryRestore[] }[];
   challenge_record_keys: { name: string; binding: string; key: string }[];
-  watermarks: Valid[];
-  watermark_refused: Refused[];
-  retirement_pairs: Valid[];
-  retirement_pair_refused: Refused[];
   source_limit: {
     sourced_head_bytes: number;
     header_block_bytes: number;
@@ -210,7 +202,7 @@ test("the shared context-record vectors hold every section", () => {
     keys: records.keys.length >= 6,
     key_refused: records.key_refused.length >= 5,
     session_keys: records.session_keys.length >= 4,
-    session_key_refused: records.session_key_refused.length >= 4,
+    session_key_refused: records.session_key_refused.length >= 3,
     topic_refused: records.topic_refused.length >= 3,
     part_refused: records.part_refused.length >= 3,
     change_refused: records.change_refused.length >= 3,
@@ -237,10 +229,6 @@ test("the shared context-record vectors hold every section", () => {
     histories: records.histories.length >= 6,
     history_refused: records.history_refused.length >= 3,
     challenge_record_keys: records.challenge_record_keys.length >= 5,
-    watermarks: records.watermarks.length >= 3,
-    watermark_refused: records.watermark_refused.length >= 9,
-    retirement_pairs: records.retirement_pairs.length >= 2,
-    retirement_pair_refused: records.retirement_pair_refused.length >= 8,
   }).toEqual({
     keys: true,
     key_refused: true,
@@ -272,10 +260,6 @@ test("the shared context-record vectors hold every section", () => {
     histories: true,
     history_refused: true,
     challenge_record_keys: true,
-    watermarks: true,
-    watermark_refused: true,
-    retirement_pairs: true,
-    retirement_pair_refused: true,
   });
 });
 
@@ -662,32 +646,6 @@ describe("TestContextChallengeVectors", () => {
   });
 });
 
-test("each watermark and retirement pair encodes on its own to its vector", () => {
-  const forms = [
-    [records.watermarks, decodeEnvoyContextWatermark, encodeEnvoyContextWatermark],
-    [records.retirement_pairs, decodeEnvoyContextRetirementPair, encodeEnvoyContextRetirementPair],
-  ] as const;
-  for (const [rows, decode, encode] of forms) {
-    for (const { name, value, record } of rows) {
-      const decoded = decode(value);
-      expect({ name, decoded }).toEqual({ name, decoded: record as never });
-      expect({ name, encoded: encode(decoded as never) }).toEqual({ name, encoded: value });
-    }
-  }
-  const refusals: [string, Refused[], (body: string | Uint8Array) => unknown][] = [
-    ["watermark", records.watermark_refused, decodeEnvoyContextWatermark],
-    ["retirement pair", records.retirement_pair_refused, decodeEnvoyContextRetirementPair],
-  ];
-  for (const [form, rows, decode] of refusals) {
-    for (const row of rows) {
-      expect(
-        refusalOf(() => decode(vectorBody(row.value, row.splice))),
-        `${form}: ${row.name}`
-      ).toEndWith(row.reason ?? "");
-    }
-  }
-});
-
 describe("TestContextHistoryVectors", () => {
   test("each history is its vector, and each refused history is refused", () => {
     for (const { name, current, restores, history } of records.histories) {
@@ -915,7 +873,7 @@ test("the exported source limit admits the largest sourced head, and every budge
       NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES >= sourced_head_bytes + header_block_bytes,
     subjectFits: subject_bytes <= SUBJECT_MAX_BYTES,
   }).toEqual({ exported: source_limit_min_bytes, admitsTheSourcedHead: true, subjectFits: true });
-  expect(NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES).toBeGreaterThanOrEqual(87_762);
+  expect(NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES).toBeGreaterThanOrEqual(87_197);
   const stages = budgets.stages.filter(
     (stage) => stage.source_limit === NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES
   );

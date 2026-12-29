@@ -31,11 +31,10 @@ type podFacts struct {
 	lacks      map[claim.Role]string
 	made       sandbox.PodContract
 	slotsDrift func(issue, podUID string) (runtime.DriftReasons, error)
-	disk       *podDisk
 }
 
 func (f podFacts) over(rt *fake.Runtime) runtime.Runtime {
-	if f.lacks == nil && f.made.Pod == "" && f.slotsDrift == nil && f.disk == nil {
+	if f.lacks == nil && f.made.Pod == "" && f.slotsDrift == nil {
 		return rt
 	}
 	return podRolesRuntime{Runtime: rt, podFacts: f}
@@ -84,6 +83,20 @@ func (r podRolesRuntime) PodLacksReviewCommits(_ string, role claim.Role) (strin
 		return "", runtime.DriftReason{}, false
 	}
 	return r.made.Pod, reason, true
+}
+
+// PodLacksSHA256ReviewHeads reads a pod made below the sha256-review-heads entry, or recording no
+// maker, as one whose role-init cannot prepare a review of a 64-digit head.
+func (r podRolesRuntime) PodLacksSHA256ReviewHeads(string) (string, runtime.DriftReason, bool) {
+	made, err := strconv.Atoi(r.made.Recorded)
+	if r.made.Pod == "" || r.made.Present && err == nil && made >= api.DaemonAPISHA256ReviewHeads() {
+		return "", runtime.DriftReason{}, false
+	}
+	return r.made.Pod, runtime.DriftReason{Kind: runtime.DriftRoles, Text: sha256ReviewHeadsFakeReason(r.made.Pod)}, true
+}
+
+func sha256ReviewHeadsFakeReason(pod string) string {
+	return "pod " + pod + " cannot prepare a review of a 64-digit head"
 }
 
 func belowReviewCommits(pod string) sandbox.PodContract {
@@ -323,114 +336,45 @@ func outboxPodWaitHeld(t *testing.T, runner *outbox, issue string) []string {
 	return reasons
 }
 
-func TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce(t *testing.T) {
+func TestAPodWaitIsToldOnceForEachStartWrittenOverItsRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	implementer, err := claim.NewToken("legion", "LEGION-208", claim.RoleImplementer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	setup := func(t *testing.T, idleReleases bool, lacks map[claim.Role]string) (*outbox, func(state supervise.ClaimState, recorded bool), record.Issue) {
+	work := runtime.WorkspaceWork{Head: "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128", Commits: []string{"4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128"}, Count: 1}
+	setup := func(t *testing.T, lacks map[claim.Role]string) (*outbox, *supervisor, record.Issue) {
 		t.Helper()
 		runner, sup, _, issue := podWaitRunner(t, lacks)
-		runner.idleReleases = idleReleases
-		implementerIs := func(state supervise.ClaimState, recorded bool) {
-			t.Helper()
-			c := supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
-				TreeEpoch: 1, Generation: 1, State: state}
-			if state == supervise.StateSuspended {
-				c.SuspendedBy = supervise.SuspendedByOperator
-			}
-			if recorded {
-				c.Locator = podUpdateLocator(implementer, issue.Key, "pod-1")
-			}
-			if err := sup.store.PutClaim(ctx, c); err != nil {
-				t.Fatal(err)
-			}
+		if _, err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+			Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateQueued}); err != nil {
+			t.Fatal(err)
 		}
-		return runner, implementerIs, issue
+		return runner, sup, issue
 	}
-	tries := func(t *testing.T, runner *outbox, issue record.Issue) func() error {
+
+	t.Run("no decline holds the pod", func(t *testing.T) {
+		runner, _, issue := setup(t, map[claim.Role]string{"checker": "pod-1"})
 		row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: "checker", Task: "Check it.", Generation: issue.Generation}, time.Now())
 		row.ID = 94
-		return func() error {
-			err := runner.execute(ctx, row)
-			if err != nil {
+		for range 2 {
+			if err := runner.execute(ctx, row); err != nil {
 				row = retriedAfter(row, err, time.Now().UTC())
 			}
-			return err
 		}
-	}
-	checkerLacked := map[claim.Role]string{"checker": "pod-1"}
-
-	t.Run("no claim records a process", func(t *testing.T) {
-		runner, implementerIs, issue := setup(t, false, checkerLacked)
-		implementerIs(supervise.StateSuspended, false)
-		try := tries(t, runner, issue)
-		first := try()
-		notices := outboxPodWaitHeld(t, runner, "LEGION-208")
-		if len(notices) != 1 {
-			t.Fatalf("the first try queued %d pod-wait-held notices, want one", len(notices))
-		}
-		for _, want := range []string{"checker", "LEGION-208", "pod-1", "idle_minutes: 0", "can hold work that a role did not push"} {
-			if !strings.Contains(notices[0], want) {
-				t.Errorf("the notice's reason %q does not name %q", notices[0], want)
-			}
-		}
-		for _, never := range []string{"remove", "delete"} {
-			if strings.Contains(notices[0], never) {
-				t.Errorf("the notice's reason %q says %q: it tells nobody to delete the pod", notices[0], never)
-			}
-		}
-		if first == nil || !strings.HasPrefix(first.Error(), startWaitToldPrefix) {
-			t.Errorf("the first try = %v, want a wait that begins %q", first, startWaitToldPrefix)
-		}
-		_ = try()
-		if notices := outboxPodWaitHeld(t, runner, "LEGION-208"); len(notices) != 1 {
-			t.Errorf("after the row's second try the outbox holds %d pod-wait-held notices, want the first alone", len(notices))
-		}
-	})
-
-	t.Run("a claim records a process in the pod", func(t *testing.T) {
-		runner, implementerIs, issue := setup(t, false, checkerLacked)
-		implementerIs(supervise.StateIdle, true)
-		try := tries(t, runner, issue)
-		for _, attempt := range []string{"first", "second"} {
-			err := try()
-			if notices := outboxPodWaitHeld(t, runner, "LEGION-208"); len(notices) != 0 {
-				t.Errorf("the %s try queued %d pod-wait-held notices, want none: the round replaces that pod after each role pushed", attempt, len(notices))
-			}
-			if err == nil || !strings.HasPrefix(err.Error(), pods.StartWaitsForPodPrefix) || strings.HasPrefix(err.Error(), startWaitToldPrefix) {
-				t.Errorf("the %s try = %v, want a wait that begins %q and not %q", attempt, err, pods.StartWaitsForPodPrefix, startWaitToldPrefix)
-			}
-		}
-		implementerIs(supervise.StateSuspended, false)
-		_ = try()
-		if notices := outboxPodWaitHeld(t, runner, "LEGION-208"); len(notices) != 1 {
-			t.Errorf("after the process ended the outbox holds %d pod-wait-held notices, want one", len(notices))
-		}
-		_ = try()
-		if notices := outboxPodWaitHeld(t, runner, "LEGION-208"); len(notices) != 1 {
-			t.Errorf("after the try after it the outbox holds %d pod-wait-held notices, want the one", len(notices))
-		}
-	})
-
-	t.Run("the idle release is on", func(t *testing.T) {
-		runner, implementerIs, issue := setup(t, true, checkerLacked)
-		implementerIs(supervise.StateSuspended, false)
-		try := tries(t, runner, issue)
-		_ = try()
-		_ = try()
 		if notices := outboxPodWaitHeld(t, runner, "LEGION-208"); len(notices) != 0 {
-			t.Errorf("the tries queued %d pod-wait-held notices, want none: the idle release of a pod no claim holds ends that wait", len(notices))
+			t.Errorf("the tries queued %d pod-wait-held notices, want none: the release of a pod no claim holds ends that wait", len(notices))
 		}
 	})
 
 	t.Run("a start of another role written over the told row", func(t *testing.T) {
-		runner, implementerIs, issue := setup(t, false, map[claim.Role]string{"checker": "pod-1", "critic": "pod-1"})
-		implementerIs(supervise.StateSuspended, false)
+		runner, sup, issue := setup(t, map[claim.Role]string{"checker": "pod-1", "critic": "pod-1"})
 		clock := time.Now().UTC()
 		runner.now = func() time.Time { return clock }
+		if _, err := sup.store.DeclinePodReplacement(ctx, "legion", issue.Key, declineOf(claim.RoleImplementer, "pod-1", clock.Add(-time.Minute), work, nil)); err != nil {
+			t.Fatal(err)
+		}
 		run := func(t *testing.T, role claim.Role, enqueue bool) string {
 			t.Helper()
 			var id int64
@@ -509,8 +453,8 @@ func TestAStartsFenceTellsNothingWhileARoundIsOpenOverAPodNoClaimRecords(t *test
 		t.Fatal(err)
 	}
 	opened := time.Now().UTC()
-	if err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
-		TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator,
+	if _, err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
+		TreeEpoch: 1, Generation: 1, State: supervise.StateQueued,
 		UpdateRound: supervise.PodRound("pod-1"), UpdateReasons: "roles implementer, without checker", UpdateOpenedAt: &opened}); err != nil {
 		t.Fatal(err)
 	}
@@ -547,33 +491,26 @@ func TestAStartThatWaitsBehindAStandingDeclineIsToldOnce(t *testing.T) {
 	queued := time.Now().UTC().Add(-time.Hour)
 	work := runtime.WorkspaceWork{Head: "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128", Commits: []string{"4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128"}, Count: 1}
 	for _, tc := range []struct {
-		name         string
-		idleReleases bool
-		recorded     bool
-		declinedAt   time.Time
-		told         bool
+		name       string
+		recorded   bool
+		declinedAt time.Time
+		told       bool
 	}{
-		{name: "a keep read after the start was queued, the idle release on", idleReleases: true, recorded: true,
-			declinedAt: queued.Add(time.Minute)},
-		{name: "a keep read after the start was queued, the idle release off", recorded: true,
-			declinedAt: queued.Add(time.Minute)},
-		{name: "a keep read before the start was queued", idleReleases: true, recorded: true,
-			declinedAt: queued.Add(-time.Minute)},
-		{name: "a keep of a pod no claim records a process in, the idle release on", idleReleases: true,
-			declinedAt: queued.Add(-time.Minute), told: true},
+		{name: "a keep read after the start was queued", recorded: true, declinedAt: queued.Add(time.Minute)},
+		{name: "a keep read before the start was queued", recorded: true, declinedAt: queued.Add(-time.Minute)},
+		{name: "a keep of a pod no claim records a process in", declinedAt: queued.Add(-time.Minute), told: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			runner, sup, _, issue := podWaitRunner(t, map[claim.Role]string{"checker": "pod-1"})
-			runner.idleReleases = tc.idleReleases
 			c := supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
 				TreeEpoch: 1, Generation: 1, State: supervise.StateIdle}
 			if tc.recorded {
 				c.Locator = podUpdateLocator(implementer, issue.Key, "pod-1")
 			} else {
-				c.State, c.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByOperator
+				c.State = supervise.StateQueued
 			}
-			if err := sup.store.PutClaim(ctx, c); err != nil {
+			if _, err := sup.store.PutClaim(ctx, c); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := sup.store.DeclinePodReplacement(ctx, "legion", issue.Key, declineOf(claim.RoleImplementer, "pod-1", tc.declinedAt, work, nil)); err != nil {
@@ -608,7 +545,7 @@ func TestAStartThatWaitsBehindAStandingDeclineIsToldOnce(t *testing.T) {
 				t.Errorf("the controller notice is of the role %q (%v), want the checker", role, err)
 			}
 			for _, want := range []string{"checker", issue.Key, "pod-1", "work that no branch or tag on origin holds", "starts or runs a turn",
-				"opens no update round", "legion claims resume"} {
+				"opens no update round", "legion claims deliver", "legion claims retry"} {
 				if !strings.Contains(notices[0], want) {
 					t.Errorf("the notice %q does not name %q", notices[0], want)
 				}
@@ -660,8 +597,12 @@ func TestAStartWhoseNoticeTheStoreRefusedStaysAWaitAndIsToldOnceTheStoreTakesIt(
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
-		TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator}); err != nil {
+	if _, err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
+		TreeEpoch: 1, Generation: 1, State: supervise.StateQueued}); err != nil {
+		t.Fatal(err)
+	}
+	work := runtime.WorkspaceWork{Head: "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128", Commits: []string{"4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128"}, Count: 1}
+	if _, err := sup.store.DeclinePodReplacement(ctx, "legion", issue.Key, declineOf(claim.RoleImplementer, "pod-1", time.Now().UTC().Add(-time.Minute), work, nil)); err != nil {
 		t.Fatal(err)
 	}
 	lift := refusePodWaitHeld(t, runner.pool)
@@ -726,7 +667,7 @@ func TestAStartsFenceTellsADeclineOnlyWhereItHoldsThePodAgainstTheRelease(t *tes
 		return func(t *testing.T, now time.Time) store.IdleReleaseDecline {
 			t.Helper()
 			decline, err := noReaderDecline("LEGION-208", claim.RoleArchitect, store.PodReleaseUpdateRound, now.Add(-ago),
-				noReaderRead("LEGION-208", "pod-1"), store.DeclinedWork{}, false)
+				noReaderRead("LEGION-208", "pod-1"), store.DeclinedWork{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -764,7 +705,6 @@ func TestAStartsFenceTellsADeclineOnlyWhereItHoldsThePodAgainstTheRelease(t *tes
 			t.Parallel()
 			now := time.Now().UTC()
 			runner, sup, rt, issue := podWaitRunner(t, map[claim.Role]string{"checker": "pod-1"})
-			runner.idleReleases = true
 			if tc.keptVolume {
 				rt.ScriptKeptVolume(issue.Key, now.Add(-24*time.Hour))
 			}
@@ -772,13 +712,13 @@ func TestAStartsFenceTellsADeclineOnlyWhereItHoldsThePodAgainstTheRelease(t *tes
 			if tc.turned != 0 {
 				turned = now.Add(-tc.turned)
 			}
-			if err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
-				TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator, LastTurnStart: turned}); err != nil {
+			if _, err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
+				TreeEpoch: 1, Generation: 1, State: supervise.StateQueued, LastTurnStart: turned}); err != nil {
 				t.Fatal(err)
 			}
 			if tc.retired != 0 {
-				if err := sup.store.PutClaim(ctx, supervise.Claim{Token: tester, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleTester,
-					TreeEpoch: 1, Generation: 1, State: supervise.StateRetired, LastTurnStart: now.Add(-tc.retired)}); err != nil {
+				if _, err := sup.store.PutClaim(ctx, supervise.Claim{Token: tester, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleTester,
+					TreeEpoch: 1, Generation: 1, State: supervise.StateQueued, LastTurnStart: now.Add(-tc.retired)}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -850,8 +790,7 @@ func TestAStartWhosePlanCannotBeReadKeepsItsWait(t *testing.T) {
 	t.Run("another start's wait, which the fence reads no plan for", func(t *testing.T) {
 		t.Parallel()
 		runner, sup, _, issue := podWaitRunner(t, map[claim.Role]string{"checker": "pod-1"})
-		runner.idleReleases = true
-		if err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
+		if _, err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
 			TreeEpoch: 1, Generation: 1, State: supervise.StateIdle, Locator: podUpdateLocator(implementer, issue.Key, "pod-1")}); err != nil {
 			t.Fatal(err)
 		}

@@ -290,8 +290,8 @@ func (l *rigDaemonLive) awaitMomentRole() {
 	}
 	envoy := notify.New(l.req.EnvoyURL, strings.TrimSpace(string(token)))
 	testwait.WithinPolling(l.t, stepRecordsWait, 200*time.Millisecond, "Envoy to list the real pane as the live holder of "+string(l.moment), func() bool {
-		holder, state, err := envoy.RoleHolder(l.t.Context(), string(l.moment))
-		return err == nil && holder == l.session && state == notify.StateLive
+		holder, err := envoy.RoleHolder(l.t.Context(), string(l.moment))
+		return err == nil && holder.Session == l.session && holder.State == notify.StateLive
 	})
 }
 
@@ -541,7 +541,7 @@ func (l *rigDaemonLive) serve(files rigDaemonFiles, stop <-chan os.Signal) {
 		if time.Since(written) >= 10*time.Second {
 			l.writeStatus(files.status)
 			written = time.Now()
-		} else if l.d.claim(l.moment).State == string(supervise.StateWorking) {
+		} else if claimHeldIn(l.d.claim(l.moment), supervise.StateWorking, nil) {
 			l.inTurnAt = time.Now()
 		}
 	}
@@ -552,7 +552,7 @@ func (l *rigDaemonLive) writeStatus(path string) {
 	status := rigDaemonStatus{At: time.Now().UTC().Format(time.RFC3339Nano), PaneAlive: l.paneAlive(), Turn: "idle", Activity: json.RawMessage("null")}
 	calls := l.calls.all()
 	status.Completed = l.handoffCompleted(calls)
-	if l.d.claim(l.moment).State == string(supervise.StateWorking) {
+	if claimHeldIn(l.d.claim(l.moment), supervise.StateWorking, nil) {
 		status.Turn, l.inTurnAt = "running", time.Now()
 	} else {
 		since := l.readyAt

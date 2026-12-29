@@ -50,6 +50,8 @@ const ServicePoll = servicePoll
 
 const PlaceholderJWT = placeholderJWT
 
+var ExpiryOf = expiryOf
+
 func HoldsSeedWork(text string) (found bool, work uint64) {
 	found = holdsSeed(text, &work)
 	return found, work

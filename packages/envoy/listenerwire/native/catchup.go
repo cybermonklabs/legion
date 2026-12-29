@@ -36,25 +36,8 @@ type PendingCatchupRequest struct {
 }
 
 type FrameAcceptanceContext struct {
-	Session       string
-	RoleMailboxes []string
-	Pending       *PendingCatchupRequest
-}
-
-type RoleCatchupRequest struct {
-	Request   string
-	Project   string
-	Role      string
-	Position  uint64
-	MaxFrames int
-	MaxBytes  int64
-}
-
-type RoleCatchupAnswer struct {
-	Request         string
-	MailboxStreamID string
-	LastSeq         uint64
-	Gaps            []FrameGap
+	Session string
+	Pending *PendingCatchupRequest
 }
 
 func readPredecessorSeqs(r *recordReader, what string, raw json.RawMessage, least uint64) []PredecessorSeq {
@@ -62,7 +45,7 @@ func readPredecessorSeqs(r *recordReader, what string, raw json.RawMessage, leas
 		return nil
 	}
 	var values []json.RawMessage
-	if IsJSONNull(raw) || json.Unmarshal(raw, &values) != nil {
+	if isJSONNull(raw) || json.Unmarshal(raw, &values) != nil {
 		r.fail("%s is not a list", what)
 		return nil
 	}
@@ -96,7 +79,7 @@ func appendPredecessorSeqs(out []byte, entries []PredecessorSeq) ([]byte, error)
 			out = append(out, ',')
 		}
 		out = append(out, `{"session":`...)
-		out = AppendJSONString(out, entry.Session)
+		out = appendJSONString(out, entry.Session)
 		out = append(out, `,"last_seq":`...)
 		if out, err = appendJSONSequence(out, entry.LastSeq); err != nil {
 			return nil, err
@@ -110,11 +93,11 @@ func appendOptionalSession(out []byte, session string) []byte {
 	if session == "" {
 		return append(out, "null"...)
 	}
-	return AppendJSONString(out, session)
+	return appendJSONString(out, session)
 }
 
 func (r *recordReader) optionalSession(key string) string {
-	if r.failed() != nil || IsJSONNull(r.fields[key]) {
+	if r.failed() != nil || isJSONNull(r.fields[key]) {
 		return ""
 	}
 	return r.session(key)
@@ -122,7 +105,7 @@ func (r *recordReader) optionalSession(key string) string {
 
 func DecodeProgressReport(raw []byte) (ProgressReport, error) {
 	r := &recordReader{what: "progress report", err: new(error)}
-	if err := CheckJSONText(raw); err != nil {
+	if err := checkJSONText(raw); err != nil {
 		r.fail("%v", err)
 	}
 	report := readPredecessorSeqs(r, "the report", raw, 1)
@@ -161,7 +144,7 @@ func ProgressReportWithin(report ProgressReport, before *InheritedReadAnswer) bo
 
 func DecodePredecessorMail(raw []byte) (PredecessorMail, error) {
 	var value any
-	if err := CheckJSONText(raw); err != nil {
+	if err := checkJSONText(raw); err != nil {
 		return false, fmt.Errorf("native: predecessor mail: %w", err)
 	}
 	if err := json.Unmarshal(raw, &value); err != nil {
@@ -181,7 +164,7 @@ func EncodePredecessorMail(held PredecessorMail) []byte {
 func appendFormHead(request string) []byte {
 	out := append([]byte(`{"v":`), strconv.Itoa(CatchupFormVersion)...)
 	out = append(out, `,"request":`...)
-	return AppendJSONString(out, request)
+	return appendJSONString(out, request)
 }
 
 func DecodeInheritedReadRequest(raw []byte) (InheritedReadRequest, error) {
@@ -319,8 +302,6 @@ func BuildInheritedReadAnswer(request string, predecessors []PredecessorSeq, sou
 
 func AcceptFrameMailbox(f Frame, c FrameAcceptanceContext) bool {
 	switch {
-	case f.Mailbox == MailboxKindRole:
-		return slices.Contains(c.RoleMailboxes, f.Subject)
 	case f.Mailbox != MailboxKindSession || f.MailboxSession == "":
 		return false
 	case f.MailboxSession == c.Session:
@@ -337,168 +318,9 @@ func (r *recordReader) integerWithin(key string, least, max uint64) uint64 {
 	if r.failed() != nil {
 		return 0
 	}
-	value, ok := WholeNumber(r.fields[key], max)
+	value, ok := wholeNumber(r.fields[key], max)
 	if !ok || value < least {
 		r.fail("%s is not a whole number from %d to %d", key, least, max)
 	}
 	return value
-}
-
-func DecodeRoleCatchupRequest(raw []byte) (RoleCatchupRequest, error) {
-	r := readRecord("role catch-up request", raw, 0)
-	r.keys([]string{"v", "request", "project", "role", "position", "max_frames", "max_bytes"})
-	r.version(CatchupFormVersion)
-	var request RoleCatchupRequest
-	request.Request = r.matching("request", isRandomID, "32 lowercase hexadecimal characters")
-	r.decode("project", &request.Project, "a string")
-	r.decode("role", &request.Role, "a string")
-	if r.failed() == nil {
-		if _, err := RoleMailboxSubject(request.Project, request.Role); err != nil {
-			r.fail("names no role mailbox: %v", err)
-		}
-	}
-	request.Position = r.integer("position", JSONSequenceMax)
-	request.MaxFrames = int(r.integerWithin("max_frames", 1, StoredReadPageMaxItems))
-	request.MaxBytes = int64(r.integerWithin("max_bytes", RoleServiceFrameMaxBytes, JSONSequenceMax))
-	if err := r.failed(); err != nil {
-		return RoleCatchupRequest{}, err
-	}
-	return request, nil
-}
-
-func EncodeRoleCatchupRequest(r RoleCatchupRequest) ([]byte, error) {
-	out := append(appendFormHead(r.Request), `,"project":`...)
-	out = AppendJSONString(out, r.Project)
-	out = append(out, `,"role":`...)
-	out = AppendJSONString(out, r.Role)
-	out = append(out, `,"position":`...)
-	out, err := appendJSONSequence(out, r.Position)
-	if err != nil {
-		return nil, err
-	}
-	out = append(out, `,"max_frames":`...)
-	out = strconv.AppendInt(out, int64(r.MaxFrames), 10)
-	out = append(out, `,"max_bytes":`...)
-	out = strconv.AppendInt(out, r.MaxBytes, 10)
-	out = append(out, '}')
-	if _, err := DecodeRoleCatchupRequest(out); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (r *recordReader) roleGap(subject, streamID string, lastSeq uint64) FrameGap {
-	kind := r.word("kind", roleGapKinds)
-	if !r.has("from") && !r.has("through") {
-		r.keys([]string{"kind", "covered_seq"})
-		covered := r.integer("covered_seq", JSONSequenceMax)
-		if r.failed() == nil && covered == 0 {
-			r.fail("covered_seq is not a whole number from 1 to %d", uint64(JSONSequenceMax))
-		}
-		if r.failed() == nil && covered > lastSeq {
-			r.fail("covered_seq %d is above last_seq %d", covered, lastSeq)
-		}
-		if r.failed() != nil {
-			return FrameGap{}
-		}
-		digest, err := GapDigest(subject, streamID, covered)
-		if err != nil {
-			r.fail("%v", err)
-		}
-		return FrameGap{Kind: kind, Form: GapFormScalar, CoveredSeq: &covered, Digest: digest}
-	}
-	r.keys([]string{"kind", "from", "through"})
-	from := r.integer("from", JSONSequenceMax)
-	through := r.integer("through", JSONSequenceMax)
-	switch {
-	case r.failed() != nil:
-		return FrameGap{}
-	case kind != GapKindRetention:
-		r.fail("a %s gap has no range form", kind)
-		return FrameGap{}
-	case from >= through:
-		r.fail("the interval (%d, %d] is empty", from, through)
-		return FrameGap{}
-	case through > lastSeq:
-		r.fail("through %d is above last_seq %d", through, lastSeq)
-		return FrameGap{}
-	}
-	digest, err := GapRangeDigest(subject, streamID, from, through)
-	if err != nil {
-		r.fail("%v", err)
-	}
-	return FrameGap{Kind: kind, Form: GapFormRange, From: &from, Through: &through, Digest: digest}
-}
-
-func DecodeRoleCatchupAnswer(raw []byte, req RoleCatchupRequest) (RoleCatchupAnswer, error) {
-	subject, err := RoleMailboxSubject(req.Project, req.Role)
-	if err != nil {
-		return RoleCatchupAnswer{}, fmt.Errorf("native: role catch-up answer: the request names no role mailbox: %w", err)
-	}
-	r := readRecord("role catch-up answer", raw, 0)
-	r.keys([]string{"v", "request", "mailbox_stream_id", "last_seq", "gaps"})
-	r.version(CatchupFormVersion)
-	answer := RoleCatchupAnswer{
-		Request:         r.matching("request", func(id string) bool { return id == req.Request }, "the request's id "+req.Request),
-		MailboxStreamID: r.streamIdentity("mailbox_stream_id"),
-		LastSeq:         r.integer("last_seq", JSONSequenceMax),
-	}
-	if r.failed() == nil && answer.LastSeq < req.Position {
-		r.fail("last_seq %d is below the requested position %d", answer.LastSeq, req.Position)
-	}
-	values := r.array("gaps")
-	if r.failed() == nil {
-		answer.Gaps = make([]FrameGap, 0, len(values))
-		for i, value := range values {
-			gap := r.object("gap "+strconv.Itoa(i), value).roleGap(subject, answer.MailboxStreamID, answer.LastSeq)
-			if r.failed() != nil {
-				break
-			}
-			answer.Gaps = append(answer.Gaps, gap)
-		}
-	}
-	if err := r.failed(); err != nil {
-		return RoleCatchupAnswer{}, err
-	}
-	return answer, nil
-}
-
-func EncodeRoleCatchupAnswer(a RoleCatchupAnswer, req RoleCatchupRequest) ([]byte, error) {
-	out := append(appendFormHead(a.Request), `,"mailbox_stream_id":`...)
-	out = AppendJSONString(out, a.MailboxStreamID)
-	out = append(out, `,"last_seq":`...)
-	out, err := appendJSONSequence(out, a.LastSeq)
-	if err != nil {
-		return nil, err
-	}
-	out = append(out, `,"gaps":[`...)
-	for i, gap := range a.Gaps {
-		if i > 0 {
-			out = append(out, ',')
-		}
-		out = append(out, `{"kind":`...)
-		out = AppendJSONString(out, gap.Kind)
-		switch {
-		case gap.Form == GapFormScalar && gap.CoveredSeq != nil:
-			out = append(out, `,"covered_seq":`...)
-			out, err = appendJSONSequence(out, *gap.CoveredSeq)
-		case gap.Form == GapFormRange && gap.From != nil && gap.Through != nil:
-			out = append(out, `,"from":`...)
-			if out, err = appendJSONSequence(out, *gap.From); err == nil {
-				out = append(out, `,"through":`...)
-				out, err = appendJSONSequence(out, *gap.Through)
-			}
-		default:
-			err = fmt.Errorf("native: role catch-up answer: gap %d is neither a scalar gap nor a range", i)
-		}
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, '}')
-	}
-	out = append(out, "]}"...)
-	if _, err := DecodeRoleCatchupAnswer(out, req); err != nil {
-		return nil, err
-	}
-	return out, nil
 }

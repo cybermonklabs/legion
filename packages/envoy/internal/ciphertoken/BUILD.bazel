@@ -50,6 +50,7 @@ go_test(
         "connection_ts_test.go",
         "deadline_test.go",
         "delegation_test.go",
+        "deploystoken_test.go",
         "dpopproof_origin_test.go",
         "export_test.go",
         "googleaccount_test.go",
@@ -65,7 +66,7 @@ go_test(
         "//:bazel_pins",  # keep
     ],
     embed = [":ciphertoken"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     tools = ["quint"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",

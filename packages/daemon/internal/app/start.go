@@ -9,8 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/listenfd"
 	"github.com/sjawhar/legion/daemon/internal/clikit"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -141,11 +143,30 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 			return 1
 		}
 	}
-	if err := daemon.Run(ctx, cfg, log, inherited, dispatchRelease(), paneLegion); err != nil {
+	eventline.Start(eventline.Daemon, cfg.Project)
+	err = runDaemon(ctx, cfg, log, inherited, dispatchRelease(), paneLegion, startLines.Begin)
+	startLines.StopLog()
+	if err != nil {
 		redact.PrintRefusal(stderr, "legion start", err)
 		return 1
 	}
 	return 0
+}
+
+const stopGrace = 30 * time.Second
+
+var (
+	runDaemon  = daemon.Run
+	startLines eventline.StopWindow
+)
+
+func killAfterSIGTERM(signals context.Context, grace time.Duration) func(arrived time.Time) time.Time {
+	return func(arrived time.Time) time.Time {
+		if cause := context.Cause(signals); cause != nil && cause.Error() == syscall.SIGTERM.String()+" signal received" {
+			return arrived.Add(grace)
+		}
+		return time.Time{}
+	}
 }
 
 const listenFDVariable = "LEGION_LISTEN_FD"

@@ -15,12 +15,11 @@ import (
 
 // rehold reads the listener's exception envelope with encoding/json into the three members it
 // needs (event_id, source and payload), so the `role` field an envelope may carry (the role a
-// message Dispatch's API sent for a route to a role was sent for) and the holder epoch a role
-// frame carries - `holder_epoch` alone, or beside the `holder_generation` a role lease's writer
-// adds (the pair) - are ignored: each report is answered as the same report without them, and
-// rehold orders no epochs. No row reaches the outbox's database: a report from another source is
-// refused naming the event, one naming a reason this daemon does not know is logged with that
-// reason, and a report of a publish the listener refused for want of a holder is logged at debug.
+// message Dispatch's API sent for a route to a role was sent for) and the `holder_epoch` a role
+// frame carries are ignored: each report is answered as the same report without them. No row
+// reaches the outbox's database: a report from another source and one naming a reason this daemon
+// does not know are refused naming the event, and a report of a publish the listener refused for
+// want of a holder is logged at debug.
 func TestReholdReadsAnExceptionEnvelopeThatCarriesTheRoleFieldAsWithoutIt(t *testing.T) {
 	t.Parallel()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -37,7 +36,7 @@ func TestReholdReadsAnExceptionEnvelopeThatCarriesTheRoleFieldAsWithoutIt(t *tes
 		wantLog string
 	}{
 		{name: "a report from another source", report: report("delivery_failed"), source: "agent", wantErr: `envelope "evt-role-field" from source "agent"`},
-		{name: "a reason this daemon does not know", report: report("a_later_reason"), wantLog: "reason=a_later_reason"},
+		{name: "a reason this daemon does not know", report: report("a_later_reason"), wantErr: `exception evt-role-field names reason "a_later_reason"`},
 		{name: "a publish the listener refused for want of a holder", report: report("unclaimed"), wantLog: "outbox notice not re-held: the listener refused its publish"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -45,7 +44,6 @@ func TestReholdReadsAnExceptionEnvelopeThatCarriesTheRoleFieldAsWithoutIt(t *tes
 				var lines bytes.Buffer
 				log := slog.New(slog.NewTextHandler(&lines, &slog.HandlerOptions{
 					Level: slog.LevelDebug,
-					// The time differs between two reads; everything else the line says must not.
 					ReplaceAttr: func(groups []string, attr slog.Attr) slog.Attr {
 						if attr.Key == slog.TimeKey && len(groups) == 0 {
 							return slog.Attr{}
@@ -82,9 +80,8 @@ func TestReholdReadsAnExceptionEnvelopeThatCarriesTheRoleFieldAsWithoutIt(t *tes
 				t.Fatalf("rehold of the envelope without the field logged %q, want %q", logged, tc.wantLog)
 			}
 			for field, extra := range map[string]map[string]any{
-				"role":                            {"role": "legion-legion-legion-1-architect"},
-				"the holder epoch alone":          {"holder_epoch": int64(1794992400000000)},
-				"the holder epoch and generation": {"holder_epoch": int64(1794992400000000), "holder_generation": 3},
+				"role":         {"role": "legion-legion-legion-1-architect"},
+				"holder_epoch": {"holder_epoch": int64(1794992400000000)},
 			} {
 				refusalWith, loggedWith := read(extra)
 				if refusalWith != refusal || loggedWith != logged {

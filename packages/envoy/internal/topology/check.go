@@ -118,17 +118,7 @@ func compareStream(store topology.Store, held rawConfig) (comparison[nats.Stream
 	if err != nil {
 		return comparison[nats.StreamConfig]{}, err
 	}
-	rules := streamRules
-	if store.AllowAtomic || declared.AllowMsgTTL {
-		rules = maps.Clone(rules)
-	}
-	if store.AllowAtomic {
-		rules["allow_atomic"] = serverDefault(`true`)
-	}
-	if declared.AllowMsgTTL {
-		rules["allow_msg_ttl"] = serverDefault(`true`)
-	}
-	keys, err := keyDifferences(rules, held, declared.Metadata)
+	keys, err := keyDifferences(streamRules, held, declared.Metadata)
 	if err != nil {
 		return comparison[nats.StreamConfig]{}, err
 	}

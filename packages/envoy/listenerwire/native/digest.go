@@ -69,7 +69,7 @@ func (w *digestWriter) hexSum() (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-func TextDigest(tag string, texts ...string) (string, error) {
+func textDigest(tag string, texts ...string) (string, error) {
 	w := newDigestWriter(tag)
 	for _, text := range texts {
 		w.text(text)
@@ -109,27 +109,18 @@ func SourcePublicationID(msgID, sourceStreamID string, sourceSeq uint64) (Public
 }
 
 func StatedSender(body []byte) string {
-	raw, present := statedEnvelopeFields(body)["sender"]
+	fields, _ := ReadEnvelope(body)
+	raw, present := fields["sender"]
 	if !present {
 		return ""
 	}
 	var sender map[string]json.RawMessage
 	var sessionID string
-	if json.Unmarshal(raw, &sender) != nil || CheckJSONText(sender["session_id"]) != nil ||
+	if json.Unmarshal(raw, &sender) != nil || checkJSONText(sender["session_id"]) != nil ||
 		json.Unmarshal(sender["session_id"], &sessionID) != nil {
 		return ""
 	}
 	return sessionID
-}
-
-// encoding/json matches struct fields without regard to case; the envelope requires the exact key.
-func StatedEventID(body []byte) string {
-	raw, present := statedEnvelopeFields(body)["event_id"]
-	var eventID string
-	if !present || CheckJSONText(raw) != nil || json.Unmarshal(raw, &eventID) != nil {
-		return ""
-	}
-	return eventID
 }
 
 type PublicationDigest [32]byte
@@ -161,14 +152,14 @@ func ParsePublicationDigest(value string) (PublicationDigest, error) {
 }
 
 func isDigestHex(value string) bool {
-	return IsLowerHex(value, digestHexLength)
+	return isLowerHex(value, digestHexLength)
 }
 
 func isRandomID(value string) bool {
-	return IsLowerHex(value, randomIDHexLength)
+	return isLowerHex(value, randomIDHexLength)
 }
 
-func IsLowerHex(value string, length int) bool {
+func isLowerHex(value string, length int) bool {
 	if len(value) != length {
 		return false
 	}

@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -171,18 +170,14 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 }
 
 func (g *GiveUps) decode(given record.IntakeFailure) (decodedMessage, error) {
-	if !strings.HasPrefix(given.Subject, keptNoticePrefix) {
-		return decodeMessage(given.Subject, g.spec.Project, g.repositories(), g.links, given.Payload, g.spec.RankWatch)
-	}
-	var id string
+	var headers nats.Header
 	if given.Headers != nil {
-		headers, err := nats.DecodeHeadersMsg(given.Headers)
-		if err != nil {
-			return decodedMessage{}, fmt.Errorf("read the headers of the stored notice on %s: %w", given.Subject, err)
+		var err error
+		if headers, err = nats.DecodeHeadersMsg(given.Headers); err != nil {
+			return decodedMessage{}, fmt.Errorf("read the headers stored with the message on %s: %w", given.Subject, err)
 		}
-		id = headers.Get(jetstream.MsgIDHeader)
 	}
-	return decodeKeptNotice(given.Subject, g.spec.Project, id, given.Payload)
+	return decodeDelivery(given.Subject, headers, given.Payload, g.spec.Project, g.repositories(), g.links, g.spec.RankWatch)
 }
 
 func (g *GiveUps) replayHandoff(ctx context.Context, replayed ReplayedGiveUp, given record.IntakeFailure, caller string) ReplayedGiveUp {

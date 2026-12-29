@@ -8,7 +8,7 @@ COMPOSE_DIR="${COMPOSE_DIR:-$REPO/packages/envoy/deploy/compose}"
 BACKUPS="${BACKUPS:-/home/ubuntu/tmp/dispatch-backups}"
 IMAGE="${IMAGE:-ghcr.io/cybermonklabs/legion/envoy}"
 COMPOSE_FILE="$COMPOSE_DIR/dispatch.compose.yml"
-PG_DUMP_IMAGE="${PG_DUMP_IMAGE:-postgres:16.11-alpine}"
+PG_DUMP_IMAGE="${PG_DUMP_IMAGE:-postgres:18.7-alpine}"
 SCHEMA_READ_DEADLINE="${SCHEMA_READ_DEADLINE:-60}"
 
 case "$#" in
@@ -156,6 +156,7 @@ env_file() {
 }
 
 declare -A resolved=()
+token_dir_refusal=
 resolved_settings() {
   local sha=$1 image_ref=$2 err answer values value i=0 status command
   local -a names=(DISPATCH_SERVER_URL ENVOY_ACCOUNT_GOOGLE_AUDIENCE ENVOY_ACCOUNT_TOKEN_FILE DATABASE_URL DISPATCH_PORT)
@@ -178,6 +179,7 @@ resolved_settings() {
     log "read $i of the dispatch service's ${#names[@]} settings from docker compose config; not deploying $sha"
     return 1
   }
+  token_dir_refusal=$(nats_token_dir_refusal <<<"$answer")
   return 0
 }
 
@@ -337,7 +339,7 @@ oauth_redirect_uri() {
   local port="$2"
   local host="${origin#http://}"
   host="${host#https://}"
-  curl -s -o /dev/null -w '%{redirect_url}' -H "Host: $host" "http://127.0.0.1:$port/auth/start" |
+  curl -s --max-time 15 -o /dev/null -w '%{redirect_url}' -H "Host: $host" "http://127.0.0.1:$port/auth/start" |
     python3 -c 'import sys, urllib.parse as u; query = u.parse_qs(u.urlparse(sys.stdin.read()).query); print(query.get("redirect_uri", [""])[0])'
 }
 
@@ -428,6 +430,10 @@ deploy() {
     log "Compose resolves neither ENVOY_ACCOUNT_GOOGLE_AUDIENCE nor ENVOY_ACCOUNT_TOKEN_FILE from the env file in $COMPOSE_DIR, and Dispatch refuses to start without its identity at the Envoy listener (see packages/envoy/deploy/README.md, \"Dispatch's identity at the Envoy listener\"); not deploying $sha"
     return 1
   fi
+  if [[ -n "$token_dir_refusal" ]]; then
+    log "$token_dir_refusal; not deploying $sha"
+    return 1
+  fi
   databaseUrl=${resolved[DATABASE_URL]}
   if [[ -z "$databaseUrl" ]]; then
     log "Compose resolves DATABASE_URL empty from the env file in $COMPOSE_DIR; not deploying $sha"
@@ -487,7 +493,7 @@ deploy() {
     roll_back_or_stop "$sha" "$previous" "$baseline" "$dispatchPort"
     return 1
   fi
-  redirect=$(oauth_redirect_uri "$origin" "$dispatchPort")
+  redirect=$(oauth_redirect_uri "$origin" "$dispatchPort") || redirect=""
   expected="$origin/auth/callback"
   if [[ "$redirect" != "$expected" ]]; then
     log "deployed $sha but the OAuth redirect_uri is '$redirect', expected '$expected' - login would break"

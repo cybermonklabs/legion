@@ -15,7 +15,7 @@
 // and so need this package public. LegionHandoff is not an HTTP body: the listener publishes it on
 // the bus for a prospective daemon hand-off reader; no daemon opens that reader yet.
 //
-// It imports the standard library and httpoutage, which imports nothing else (deps_test.go), so a
+// It imports the standard library, httpoutage and native, which import nothing else, so a
 // client links nothing of the server by reading its bodies, and clients_test.go holds each of those
 // clients to these types: one that encodes or decodes a body of its own, even one field of one,
 // fails it. The load-test harness's main package also calls Dispatch, NATS and Cloud SQL, so the
@@ -46,7 +46,6 @@ package listenerwire
 import (
 	"encoding/json"
 	"net/http"
-	"strconv"
 
 	"github.com/sjawhar/envoy/httpoutage"
 )
@@ -388,7 +387,6 @@ type RoleHolder struct {
 	HandedBack       bool         `json:"handed_back,omitempty"`
 	Holder           string       `json:"holder"`
 	HolderEpoch      uint64       `json:"holder_epoch,omitempty"`
-	HolderGeneration *uint64      `json:"holder_generation,omitempty"`
 	HolderState      SessionState `json:"holder_state"`
 	Host             string       `json:"host"`
 	LastSeen         *int64       `json:"last_seen"`
@@ -403,7 +401,6 @@ type RoleRefusal struct {
 	Reason           RoleState    `json:"reason"`
 	Holder           string       `json:"holder,omitempty"`
 	HolderEpoch      uint64       `json:"holder_epoch,omitempty"`
-	HolderGeneration *uint64      `json:"holder_generation,omitempty"`
 	HolderState      SessionState `json:"holder_state,omitempty"`
 	ClientInstanceID string       `json:"client_instance_id,omitempty"`
 	HandedBack       bool         `json:"handed_back,omitempty"`
@@ -515,47 +512,12 @@ type Health struct {
 	Key                  string   `json:"key,omitempty"`
 	MissingBuckets       []string `json:"missing_buckets,omitempty"`
 	*DurableLag
-	OIDC            *bool              `json:"oidc"`
-	OwnerPhases     []FanoutOwnerPhase `json:"owner_phases,omitempty"`
-	Partitions      int                `json:"partitions,omitempty"`
-	Reason          string             `json:"reason,omitempty"`
-	RoleClaimRepair *RoleClaimRepair   `json:"role_claim_repair,omitempty"`
-	Service         string             `json:"service,omitempty"`
+	OIDC            *bool            `json:"oidc"`
+	Reason          string           `json:"reason,omitempty"`
+	RoleClaimRepair *RoleClaimRepair `json:"role_claim_repair,omitempty"`
 	*SessionCache
 	Status string `json:"status"`
 }
-
-const (
-	FanoutReadinessService = "envoy-fanout"
-	FanoutRouterSlot       = "router"
-	FanoutReadinessActive  = "active"
-	fanoutLongestPhase     = "acquiring"
-)
-
-type FanoutOwnerPhase struct {
-	Slot  string `json:"slot"`
-	Phase string `json:"phase"`
-}
-
-func ReadinessHealthMaxBytes(partitions int, router bool) int {
-	const entry = len(`{"slot":"","phase":""}`) + len(fanoutLongestPhase)
-	size := len(`{"google":null,"oidc":null,"owner_phases":[],"partitions":,"service":"","status":""}`) +
-		len(strconv.Itoa(partitions)) + len(FanoutReadinessService) + len(HealthHealthy)
-	slots := partitions
-	if router {
-		slots++
-		size += entry + len(FanoutRouterSlot)
-	}
-	for p := range partitions {
-		size += entry + len(strconv.Itoa(p))
-	}
-	if slots > 1 {
-		size += slots - 1
-	}
-	return size
-}
-
-const FanoutMaxPartitions = 256
 
 type DurableLag struct {
 	NumAckPending int    `json:"num_ack_pending"`

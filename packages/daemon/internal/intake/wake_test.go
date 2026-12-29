@@ -111,15 +111,9 @@ func TestDecodeTheListenerWakeReport(t *testing.T) {
 			want:    ListenerWake{Kind: ListenerWakeFollowed, Session: "session-1", At: at, Report: "wake-1"},
 		},
 		{
-			name:    "the listener's liveness report",
+			name:    "the listener's liveness report, which only an earlier release reads",
 			source:  "envoy",
 			payload: `{"kind":"listener_ready","at":` + strconv.FormatInt(millis, 10) + `}`,
-			want:    ListenerWake{Kind: ListenerWakeReady, At: at, Report: "wake-1"},
-		},
-		{
-			name:    "a fan-out replica's readiness report, naming its service, which this build has no wake for",
-			source:  "envoy",
-			payload: `{"kind":"fanout_ready","at":` + strconv.FormatInt(millis, 10) + `,"service":"envoy-fanout"}`,
 		},
 		{name: "a role message naming no role", source: "envoy", payload: `{"kind":"role_message","at":` + strconv.FormatInt(millis, 10) + `}`},
 		{name: "an agent message naming no session", source: "envoy", payload: `{"kind":"agent_message","at":` + strconv.FormatInt(millis, 10) + `}`},
@@ -168,7 +162,7 @@ func TestTheWakeConsumerNamesItsProjectOnItsOwnSubject(t *testing.T) {
 	if got := WakeConsumerName("CAPTURE"); got != "legion-go-CAPTURE-wake" {
 		t.Fatalf("the wake durable is %q, want legion-go-CAPTURE-wake", got)
 	}
-	for _, other := range []string{dispatchConsumerName("CAPTURE"), githubConsumerName("CAPTURE")} {
+	for _, other := range []string{dispatchConsumerName("CAPTURE"), githubConsumerName("CAPTURE"), keptConsumerName("CAPTURE")} {
 		if other == WakeConsumerName("CAPTURE") {
 			t.Fatalf("the wake durable shares the name %q with another consumer", other)
 		}
@@ -180,7 +174,7 @@ func TestAListenerReportDatedInTheFutureIsReadAsNow(t *testing.T) {
 	const year9999 = 253370764800000
 	before := time.Now().UTC()
 	decoded, err := decodeMessage(legionWakeSubject, "CAPTURE", capturedRepositories, nil,
-		envelopeJSON(t, "wake-forged", "envoy", `{"kind":"listener_ready","at":`+strconv.FormatInt(year9999, 10)+`}`), nil)
+		envelopeJSON(t, "wake-forged", "envoy", `{"kind":"agent_message","session":"session-1","at":`+strconv.FormatInt(year9999, 10)+`}`), nil)
 	if err != nil {
 		t.Fatalf("decode the forged report: %v", err)
 	}

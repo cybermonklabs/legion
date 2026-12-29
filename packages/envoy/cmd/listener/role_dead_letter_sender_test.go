@@ -42,7 +42,6 @@ func TestTheDeadLetterOfALongSenderGoesToItsWholeSubject(t *testing.T) {
 		t.Fatalf("start the durable: %v", err)
 	}
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	// The walk publishes a dead letter on its topic (endKeptCopyWithDeadLetter).
 	if err := harness.config.publishDeadLetter(t.Context(), letter.Topic, letter, msgID); err != nil {
 		t.Fatalf("store the dead letter: %v", err)
 	}

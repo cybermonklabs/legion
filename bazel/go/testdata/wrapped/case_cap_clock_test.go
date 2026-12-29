@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/testwait"
+	"github.com/sjawhar/envoy/testwait/slotwait"
 )
 
 var clockRun int
@@ -30,6 +31,37 @@ func TestCaseCapLiveClock(t *testing.T) {
 		t.Parallel()
 		if clockRun == 2 {
 			time.Sleep(1200 * time.Millisecond)
+		}
+	})
+}
+
+func TestCaseCapSlotWait(t *testing.T) {
+	t.Parallel()
+	if clockRun == 2 {
+		slotwait.ForSlot(t, func() { time.Sleep(1200 * time.Millisecond) })
+	}
+}
+
+func TestCaseCapWorkAfterASlotWait(t *testing.T) {
+	t.Parallel()
+	if clockRun == 2 {
+		slotwait.ForSlot(t, func() { time.Sleep(500 * time.Millisecond) })
+		time.Sleep(1200 * time.Millisecond)
+	}
+}
+
+func TestCaseCapWorkBesideASlotWait(t *testing.T) {
+	t.Parallel()
+	t.Run("work", func(t *testing.T) {
+		t.Parallel()
+		if clockRun == 2 {
+			time.Sleep(1200 * time.Millisecond)
+		}
+	})
+	t.Run("wait", func(t *testing.T) {
+		t.Parallel()
+		if clockRun == 2 {
+			slotwait.ForSlot(t, func() { time.Sleep(1200 * time.Millisecond) })
 		}
 	})
 }

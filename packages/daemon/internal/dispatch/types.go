@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchbody"
 	"github.com/sjawhar/envoy/httpoutage"
 )
 
@@ -31,6 +32,7 @@ type Client interface {
 	ReleaseClaim(ctx context.Context, key string) error
 	HandOver(ctx context.Context, issue Issue, status string) error
 	PostComment(ctx context.Context, key, body, idempotencyKey string) error
+	PostNoticeComment(ctx context.Context, key, rawBody, idempotencyKey string, refusal *dispatchbody.ArtifactRefusal) error
 	NoticeBodiesSince(ctx context.Context, key string, since time.Time) ([]NoticeBody, error)
 	Artifacts(ctx context.Context, key string) ([]Artifact, error)
 	UploadArtifact(ctx context.Context, key, name, content string) (slug string, err error)
@@ -333,6 +335,18 @@ const (
 	PassStandsReasonNoResultFromDeploy      = "no_result_from_deploy"
 	PassStandsReasonNoPullRequestOnBranches = "no_pull_request_on_branches"
 )
+
+// ReadsAsReadFailed reports whether the daemon reads a check unknown for reason as one unknown for PassStandsReasonReadFailed:
+// true for that reason and for every non-empty reason that no PassStandsReason constant names.
+func ReadsAsReadFailed(reason string) bool {
+	switch reason {
+	case "", PassStandsReasonFail, PassStandsReasonNoResult, PassStandsReasonPassAndFail, PassStandsReasonNotPlaced,
+		PassStandsReasonProgramNotNamed, PassStandsReasonNoDeploy, PassStandsReasonDeployNotMerged,
+		PassStandsReasonNoResultFromDeploy, PassStandsReasonNoPullRequestOnBranches:
+		return false
+	}
+	return true
+}
 
 const (
 	CheckBasisNamed       = "named"
