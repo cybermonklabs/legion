@@ -129,13 +129,16 @@ What stands behind it, the connection with its rights, is not written here yet.
 
 - The host's calls outlive a hold of the role, since a host can take minutes for one.
   They count among the 16 of the next hold, and a receipt for one names the epoch that is held when it goes.
+  One that is open for two minutes is a line in the log also after its hold.
 
 - After a lost connection, a change of rights or a new hold, no message is given from memory: another session can have handled it meanwhile, so only a new read says what is unread.
   A copy that the host had put off leaves its place in the row, so that nothing stored after it is given before the read has reached it.
   A gap stays, since it speaks of the mailbox and names no message.
+  It too waits for that read, since another session can have the role by then and saves it itself.
 
 - Only the step for the time gives the host an item, one at most, and the actor asks for that step once it has taken in every event that has come.
   Else an item could start behind one that the host has just put off, also where it answers several from inside one call.
+  A promise that `give` returns can have failed already and says so only later, so the next item waits for a timer of 0 ms.
 
 - The host's calls and its answers are plain function calls, and an answer is taken in before `answer` returns.
   So whatever the host is given after its "not now" was started with that answer known.
@@ -175,6 +178,8 @@ What stands behind it, the connection with its rights, is not written here yet.
   While none is taken, two of them are 40 seconds apart at most: 10 for an answer and 30 of pause, also where the service names a longer one.
   A wait that the service names holds back the regular heartbeat too, up to those 30 seconds.
   The read service relies on that when it judges after an absence of its own which sessions are gone.
+
+- The host's `log`, `tell` and `tellSession` can throw, and no role stops for that.
 
 - A session whose sign-in states no rights makes no call for a role, and its mail stays with the listener.
   A token that comes from a file states none.

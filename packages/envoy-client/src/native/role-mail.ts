@@ -11,7 +11,7 @@ import {
 import type { RoleHost, RoleName, SessionNotice } from "./host";
 import type { Definite } from "./lease";
 import { readRoleCopy } from "./read-copy";
-import { END_MS, isSettled, type Role } from "./role";
+import { END_MS, isSettled } from "./role";
 import { RoleActor, type RoleActorOptions, type RoleLine } from "./role-actor";
 
 const RELEASED_WITHIN_MS = END_MS + 1_000;
@@ -175,11 +175,19 @@ export class RoleMail {
     this.#options.wire.close();
   }
 
+  #log(level: "info" | "warn" | "error", text: string): void {
+    try {
+      this.#options.log(level, text);
+    } catch {
+      return;
+    }
+  }
+
   #tellSession(notice: SessionNotice): void {
     try {
       this.#options.host.tellSession(notice);
     } catch (error) {
-      this.#options.log("error", `a word to the host failed: ${String(error)}`);
+      this.#log("error", `a word to the host failed: ${String(error)}`);
     }
   }
 
@@ -201,9 +209,9 @@ export class RoleMail {
         this.#questions.delete(ask);
       },
       moved: () => this.#look(),
-      line: (line, role) => this.#line(line, role),
+      line: (line) => this.#line(line, name),
       failed: (what, error) =>
-        this.#options.log("error", `${titleOf(name)}: ${what} failed: ${String(error)}`),
+        this.#log("error", `${titleOf(name)}: ${what} failed: ${String(error)}`),
     });
     this.#actors.set(key, actor);
     if (this.#ended) actor.end();
@@ -213,19 +221,17 @@ export class RoleMail {
     return actor;
   }
 
-  #line({ what, since, moves }: RoleLine, role: Role): void {
-    const epoch = role.lease.epoch === undefined ? "" : ` (epoch ${role.lease.epoch})`;
-    const title = `${titleOf(role.inputs.name)}${epoch}`;
+  #line({ what, since, moves, epoch }: RoleLine, name: RoleName): void {
+    const title = `${titleOf(name)}${epoch === undefined ? "" : ` (epoch ${epoch})`}`;
     const waited = WAITS_FOR[what];
     const from = new Date(since).toISOString();
-    if (moves)
-      this.#options.log("info", `${title} moves again. It waited for ${waited} since ${from}`);
-    else this.#options.log(LEVEL_OF[what], `${title} waits for ${waited} since ${from}`);
+    if (moves) this.#log("info", `${title} moves again. It waited for ${waited} since ${from}`);
+    else this.#log(LEVEL_OF[what], `${title} waits for ${waited} since ${from}`);
   }
 
   #endRefused(code: string): void {
     const live = SESSION_LIVE_WINDOW_MS / 1_000;
-    this.#options.log(
+    this.#log(
       "warn",
       `the service refused the end of the session's presence (${code}), so the session can look alive for ${live} seconds`
     );
@@ -287,7 +293,7 @@ export class RoleMail {
         });
         this.#beats.set(beat, drop);
       } catch (error) {
-        this.#options.log("error", `the session's heartbeat failed: ${String(error)}`);
+        this.#log("error", `the session's heartbeat failed: ${String(error)}`);
       }
     }
     for (const notice of tell) this.#tellSession(notice);

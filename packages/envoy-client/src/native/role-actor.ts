@@ -20,7 +20,7 @@ export interface RoleActorOptions extends RoleInputs {
   readonly send: (request: RoleRequest, answer: (answer: RoleAnswer) => void) => () => void;
   readonly holder: (ask: number, answer: Extract<RoleAct, { kind: "holder" }>["answer"]) => void;
   readonly moved: () => void;
-  readonly line: (line: RoleLine, role: Role) => void;
+  readonly line: (line: RoleLine) => void;
   readonly failed: (what: string, error: unknown) => void;
 }
 
@@ -31,6 +31,7 @@ export class RoleActor {
   #busy = false;
   #at: number | undefined;
   #cancelTimer: (() => void) | undefined;
+  #isStarting = false;
   readonly #acts: RoleAct[] = [];
   readonly #open = new Map<number, () => void>();
 
@@ -45,6 +46,7 @@ export class RoleActor {
 
   on(event: RoleEvent): void {
     if (this.#ended) return;
+    if (event.kind === "time") this.#isStarting = false;
     this.#take(event);
     if (this.#busy) return;
     this.#busy = true;
@@ -67,7 +69,8 @@ export class RoleActor {
   }
 
   #isDue(): boolean {
-    return !this.#ended && this.#at !== undefined && this.#at <= this.#options.clock.now();
+    if (this.#ended || this.#isStarting) return false;
+    return this.#at !== undefined && this.#at <= this.#options.clock.now();
   }
 
   #take(event: RoleEvent): void {
@@ -110,7 +113,10 @@ export class RoleActor {
         const answer = (word: RoleWord) => this.on({ kind: "word", call, word });
         const failed = (error: unknown) => this.on({ kind: "failure", call, error });
         try {
-          host.give({ role: name, ...item, answer })?.catch(failed);
+          const going = host.give({ role: name, ...item, answer });
+          if (going === undefined) break;
+          going.catch(failed);
+          this.#isStarting = true;
         } catch (error) {
           failed(error);
         }
@@ -126,7 +132,7 @@ export class RoleActor {
         this.#options.holder(act.ask, act.answer);
         break;
       case "line":
-        this.#options.line(act, this.#role);
+        this.#options.line(act);
         break;
     }
   }

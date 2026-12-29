@@ -114,12 +114,14 @@ export type RoleAct =
       readonly kind: "line";
       readonly what: Standstill["what"];
       readonly since: number;
+      readonly epoch: bigint | undefined;
       readonly moves: boolean;
     };
 
 interface Standstill {
   readonly what: "host" | "refused-gap" | "answer" | "pause";
   readonly since: number;
+  readonly epoch: bigint | undefined;
 }
 
 export interface RoleInputs {
@@ -156,6 +158,7 @@ export interface Role {
   readonly questions: readonly Question[];
   readonly silent: Standstill | undefined;
   readonly stuckHost: Standstill | undefined;
+  readonly lastEpoch: bigint | undefined;
 }
 
 export interface RoleStep {
@@ -186,6 +189,7 @@ export function newRole(inputs: RoleInputs): Role {
     questions: [],
     silent: undefined,
     stuckHost: undefined,
+    lastEpoch: undefined,
   };
 }
 
@@ -338,6 +342,7 @@ class Step {
     this.#set({ lease: change.lease });
     for (const notice of change.tell) this.#tell(notice);
     if (change.mail === "hold") {
+      this.#set({ lastEpoch: change.lease.epoch });
       this.#stopReading();
       this.#recallEndings();
       if (!this.#role.mail.held) this.#startWaitsAgain();
@@ -687,12 +692,11 @@ class Step {
   }
 
   #hostWait(): Standstill | undefined {
-    const { lease, mail } = this.#role;
-    if (lease.epoch === undefined) return undefined;
+    const { mail, lastEpoch: epoch } = this.#role;
     const refused = refusedGapSince(mail);
-    if (refused !== undefined) return { what: "refused-gap", since: refused };
+    if (refused !== undefined) return { what: "refused-gap", since: refused, epoch };
     const since = hostSince(mail);
-    return since === undefined ? undefined : { what: "host", since };
+    return since === undefined ? undefined : { what: "host", since, epoch };
   }
 
   #serviceWait(): Standstill | undefined {
@@ -703,6 +707,7 @@ class Step {
       if (wait !== undefined && (oldest === undefined || wait.since < oldest.since)) oldest = wait;
     }
     if (oldest === undefined) return undefined;
-    return { what: oldest.named ? "pause" : "answer", since: oldest.since };
+    const { epoch } = this.#role.lease;
+    return { what: oldest.named ? "pause" : "answer", since: oldest.since, epoch };
   }
 }

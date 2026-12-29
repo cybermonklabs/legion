@@ -646,6 +646,33 @@ describe("answers that end a hold", () => {
   });
 });
 
+describe("a gap that the host puts off", () => {
+  for (const [what, kind] of [
+    ["the connection is lost", "down"],
+    ["the rights end", "no-rights"],
+  ] as const) {
+    test(`rule 9: comes again only by the read after ${what}`, () => {
+      const rig = new Rig()
+        .start()
+        .answer("claim", HELD)
+        .answer("catchup", page([], false, 0, 5));
+      rig.word("gap 5", "not-now").on({ kind }).since();
+      expect(rig.wait(MINUTE).since()).toEqual([]);
+      rig.on({ kind: "up" }).answer("claim", HELD);
+      expect(rig.wait(SECOND).since()).toEqual(["claim soft", "catchup 7 after 0"]);
+      expect(rig.answer("catchup", page([1])).since()).toEqual(["give gap 5", "give m1"]);
+    });
+  }
+});
+
+test("rule 9: a message from before one that is put off after a cut comes before the read has its answer", () => {
+  const later = Array.from({ length: 16 }, (_, i) => i + 2);
+  const rig = new Rig().holds(...later).on({ kind: "rights" });
+  rig.answer("claim", HELD).answer("catchup", page([1, ...later]));
+  rig.word("m17", "not-now").answer("catchup", NO_ANSWER).since();
+  expect(rig.wait(5 * SECOND).since()).toEqual(["give m1"]);
+});
+
 describe("a host that stands still", () => {
   test("H1: one line after two minutes, and the messages behind it go on", () => {
     const rig = new Rig().holds(1, 2).wait(SECOND).word("m2", "handled").answer("receipt", DONE);
@@ -653,13 +680,14 @@ describe("a host that stands still", () => {
     expect(rig.word("m1", "handled").since()).toEqual(["receipt 7 m1", "line host moves"]);
   });
 
-  test("H1: a call that is open beyond the loss of the role is no line of that role", () => {
-    const rig = new Rig()
-      .holds(1)
-      .on({ kind: "let-go", mode: "release" })
-      .wait(10 * SECOND);
-    rig.answer("release", DONE).since();
-    expect(rig.wait(10 * MINUTE).since()).toEqual([]);
+  test("H1: so does a call that is still open once the role is gone", () => {
+    for (const isLate of [false, true]) {
+      const rig = new Rig().holds(1).wait(isLate ? 3 * MINUTE : 0);
+      rig.on({ kind: "let-go", mode: "release" }).wait(10 * SECOND);
+      rig.answer("release", DONE).wait(10 * MINUTE);
+      expect(rig.since().filter((what) => what.startsWith("line"))).toEqual(["line host"]);
+      expect(rig.word("m1", "handled").since()).toEqual(["line host moves"]);
+    }
   });
 
   test("H2: an hour of not now is one line, and one when it moves", () => {
