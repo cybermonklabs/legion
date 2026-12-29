@@ -18,6 +18,8 @@ message to a session that no store of the listener knows still goes, since Dispa
 on the session's subject itself (`queueForUnknownSession`). See
 [Dispatch's identity at the Envoy listener](#dispatchs-identity-at-the-envoy-listener).
 
+[Session mail](session-mail.md) gives the operator's report and give-again commands, the response to each session-mail alarm and the steps after a restore.
+
 ## Host configuration lives in `compose/.env`
 
 Docker Compose reads `compose/.env` next to the compose files on every
