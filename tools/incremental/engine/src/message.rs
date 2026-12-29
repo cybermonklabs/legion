@@ -568,6 +568,18 @@ pub struct Part<Q = Question> {
     /// link, goes out with it. The questions in `asked` count in each case.
     #[serde(default, skip_serializing_if = "is_false")]
     pub start: bool,
+    /// The programs whose own memory these files are, such as a compiler and its cache, each by the path of its file. Where any
+    /// is named, the files go out only as far as the engine saw that no other program used them, or used what one of these did
+    /// there. Its bytes have to be in the record of the unit; else it is as any other program. Where nobody watched, all count.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub by: Vec<String>,
+}
+
+impl<Q> Part<Q> {
+    /// Whether these files go out only as far as the engine saw how they were used.
+    pub fn is_seen(&self) -> bool {
+        self.start || !self.by.is_empty()
+    }
 }
 
 /// How a unit ended.

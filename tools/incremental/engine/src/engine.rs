@@ -2495,7 +2495,7 @@ impl<'a> Engine<'a> {
             }
             Event::Ran(mut ran) => {
                 // Nobody saw how its program used these files.
-                ran.parts.iter_mut().filter(|part| part.start).for_each(|part| part.files.clear());
+                ran.parts.iter_mut().filter(|part| part.is_seen()).for_each(|part| part.files.clear());
                 return self.hear_end(ran, Vec::new());
             }
             Event::Watched(ran, used, moved) => {
@@ -2884,7 +2884,10 @@ impl<'a> Engine<'a> {
         let before: Vec<NoteNo> = held.before.iter().copied().filter(|note| !is_set(note)).collect();
         let (decided, seen_by) = (held.at, held.seen_by);
         let asks_all = held.asks.complete == Complete::Yes;
-        let in_part = |part: &Part| part.files.iter().map(|file| (file.clone(), part.start)).collect::<Vec<InPart>>();
+        let in_part = |part: &Part| {
+            let is_seen = part.is_seen();
+            part.files.iter().map(|file| (file.clone(), is_seen)).collect::<Vec<InPart>>()
+        };
         let mut parts: Vec<InPart> = ran.parts.iter().flat_map(in_part).collect();
         parts.sort_unstable();
         let (keys, view) = (ran.used, held.sight.view);
@@ -3335,11 +3338,13 @@ fn text(question: &Question) -> String {
     serde_json::to_string(question).unwrap_or_default()
 }
 
-/// The path of a file that a unit used only in part, and whether it used that only to start.
+/// The path of a file that a unit used only in part, and whether the engine saw that all its uses are of that kind
+/// ([`Part::is_seen`]).
 type InPart = (String, bool);
 
 /// Whether a question is about the content of one of these paths, or about something below one that is a directory. What lies
-/// at the path itself, such as a link, is another question. That counts, but not where the path was used only to start.
+/// at the path itself, such as a link, is another question. That counts, but not where the path was used only to start, or
+/// only by the programs of the part.
 fn is_in_part(question: &Question, parts: &[InPart]) -> bool {
     let is_part = |path: &str| parts.binary_search_by(|(part, _)| part.as_str().cmp(path)).is_ok();
     let is_below = |path: &str| path.match_indices('/').any(|(end, _)| end > 0 && is_part(&path[..end]));
@@ -3350,7 +3355,8 @@ fn is_in_part(question: &Question, parts: &[InPart]) -> bool {
         | Question::OthersIn(path, _)
         | Question::Tree(path) => is_part(path) || is_below(path),
         Question::Link(path) | Question::May(path, _) => {
-            is_below(path) || parts.iter().any(|(part, start)| *start && part == path)
+            let is_it = |(part, is_seen): &InPart| (part.as_str(), *is_seen).cmp(&(path.as_str(), true));
+            is_below(path) || parts.binary_search_by(is_it).is_ok()
         }
         _ => false,
     }
