@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -55,32 +56,55 @@ func (m *sessionRelays) frontAnswered(sessionID string, key session.ExpiryKey) b
 }
 
 func (m *sessionRelays) takeExpiry(run *relayRun, streamID string, msg bus.SessionMessage) {
-	if m.cfg.known == nil {
-		return
+	var message session.ExpiryCandidate
+	var untold bool
+	if m.cfg.known != nil {
+		stored := bus.StoredMessage{Sequence: msg.StreamSeq, Subject: msg.Subject, Time: msg.StoredAt, Data: msg.Data,
+			Keep: bus.KeepOf(msg.Subject, msg.Header), TTL: msg.Header.Get(nats.MsgTTLHdr)}
+		message = m.expiryCandidate(run.sessionID, streamID, stored)
+		untold = m.expiryNeverTold(stored, time.Duration(m.expiry.maxAge.Load()))
 	}
-	stored := bus.StoredMessage{Sequence: msg.StreamSeq, Subject: msg.Subject, Time: msg.StoredAt, Data: msg.Data,
-		Keep: bus.KeepOf(msg.Subject, msg.Header), TTL: msg.Header.Get(nats.MsgTTLHdr)}
-	message := m.expiryCandidate(run.sessionID, streamID, stored)
-	untold := m.expiryNeverTold(stored, time.Duration(m.expiry.maxAge.Load()))
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
 	record := run.relay
-	if record == nil || record.ended || record.expiry.streamID != streamID {
+	if record == nil || record.ended {
+		return
+	}
+	record.floorPassedLocked(relayIdentityKey{streamID: streamID, seq: msg.StreamSeq})
+	if m.cfg.known == nil || record.expiry.streamID != streamID {
 		return
 	}
 	record.expiry.taken = true
+	m.handedOutAgainLocked(run.sessionID, message.Key())
 	record.expiry.progress.Take(message, msg.ConsumerSeq)
 	if untold {
 		record.expiry.progress.Answer(msg.StreamSeq)
 	}
 }
 
-func (m *sessionRelays) expirySettled(sessionID string, key session.ExpiryKey) {
+func (m *sessionRelays) handedOutAgainLocked(sessionID string, key session.ExpiryKey) {
+	for record := range m.expiryRecordsLocked(sessionID, key.StreamID) {
+		if done := record.done[key.StreamID]; done != nil {
+			done.withheld.remove(key.Sequence)
+		}
+	}
+	for _, stop := range m.stops[sessionID] {
+		if settled := stop.settled[key.StreamID]; settled != nil {
+			for _, withheld := range settled.withheld {
+				withheld.remove(key.Sequence)
+			}
+		}
+	}
+}
+
+func (m *sessionRelays) expirySettled(sessionID string, key session.ExpiryKey, withheld bool) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
-	for record := range m.expiryRecordsLocked(sessionID, key.StreamID) {
+	records := slices.Collect(m.expiryRecordsLocked(sessionID, key.StreamID))
+	for _, record := range records {
 		record.expiry.progress.Answer(key.Sequence)
 	}
+	m.answeredLocked(sessionID, key, withheld, records...)
 }
 
 func (m *sessionRelays) expiryRecordsLocked(sessionID, streamID string) func(yield func(*relayRecord) bool) {
@@ -229,7 +253,7 @@ func (m *sessionRelays) expiryReadOf(sessionID string, look expiryLook) session.
 		break
 	}
 	if look.answer != nil {
-		read.Proof, read.Relay = look.answer.Prove(relay, young, old), relay
+		read.Proof = look.answer.Prove(relay, young, old)
 	}
 	return read
 }
@@ -255,8 +279,12 @@ func (m *sessionRelays) expiryGone(sessionID string, read session.ExpiryRead) {
 	}
 }
 
-func (record *relayRecord) expiryAnsweredLocked(key session.ExpiryKey) {
-	if record != nil && record.expiry.streamID == key.StreamID {
+func (m *sessionRelays) expiryAnsweredLocked(record *relayRecord, key session.ExpiryKey, withheld bool) {
+	if record == nil || key.Sequence == 0 {
+		return
+	}
+	m.answeredLocked(record.sessionID, key, withheld, record)
+	if record.expiry.streamID == key.StreamID {
 		record.expiry.front.answered = true
 		if message, waited := record.expiry.progress.Answer(key.Sequence); waited {
 			record.expiry.answered = message

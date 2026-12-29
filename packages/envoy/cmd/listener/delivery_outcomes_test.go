@@ -216,7 +216,7 @@ func viewOf(record *relayRecord) relayView {
 	}
 	slices.Sort(view.identities)
 	for _, done := range record.done {
-		view.done = append(view.done, *done...)
+		view.done = append(view.done, done.all...)
 	}
 	return view
 }
@@ -716,6 +716,7 @@ func returnRun(t *testing.T, c relayEndCase) {
 		t.Fatalf("delete the consumer of %s: %v", c.sessionID, err)
 	}
 	c.rig.fake.Set(deadline)
+	outlastMissingConsumer(t, c.rig.fake, deadline)
 	awaitEnded(t, run)
 }
 
@@ -1377,7 +1378,7 @@ func TestARunEndsForTheCauseThatDecidedItFirst(t *testing.T) {
 			moveElsewhere(t, o.rig, o.sessionID)
 			o.stopped(t)
 			o.rig.relays.owned.Store(false)
-			o.requireLookup(t, relayCancelBindingLost)
+			o.requireLookup(t, relayCancelTermEnded)
 			o.probeGoes()
 			o.requireAnswer(t, relayCancelNotOurs)
 		}},
@@ -1876,6 +1877,98 @@ func TestARelayWhoseCompletionsInterleaveKeepsItsDoneRangesWithinTheBound(t *tes
 	}
 }
 
+// Messages that left the stream join the ranges of answered ones into one range of settled ones, so
+// the answered ranges alone show how much the relay keeps. They are held to the bound too.
+func TestTheAnsweredRangesBetweenRemovedMessagesAreHeldToTheBound(t *testing.T) {
+	t.Parallel()
+	const (
+		sessionID = "ses_floor_removed"
+		bound     = 2
+		rounds    = 8
+	)
+	url := testnats.URL(t)
+	rig := newOutcomeRigOnAStillBus(t, url, url)
+	rig.relays.doneRangesBound, rig.relays.floorReadInterval = bound, time.Minute
+	rig.relays.setOwned(true)
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
+	rig.register(t, sessionID)
+	rig.awaitStarted(t, sessionID)
+	streamID, err := rig.harness.client.StreamID(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("read the stream's identity: %v", err)
+	}
+	for round := range rounds {
+		item, _ := storeAs(t, rig.relayRig, sessionID, "done-")
+		gone, removed := storeAs(t, rig.relayRig, sessionID, "open-")
+		requireFrames(t, standIn.receive(t, 2), item, gone)
+		awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): float64(round + 1), outcomeSeries(outcomeReceived): float64(2 * (round + 1))})
+		rig.awaitRelay(t, sessionID, "count the send of the message to delete", func(view relayView) bool {
+			return slices.Equal(view.identities, []uint64{removed}) && view.sends == 1
+		})
+		if err := rig.harness.client.JS().DeleteMsg(bus.Stream, removed, natsgo.Context(testwait.Context(t))); err != nil {
+			t.Fatalf("delete message %d: %v", removed, err)
+		}
+		awaitAckState(t, rig.consumers, sessionID, 0, removed)
+		rig.relays.presenceRemoved(streamID, removed)
+		rig.awaitRelay(t, sessionID, "end any read of its consumer", func(view relayView) bool { return !view.reading })
+		run := rig.ownerOf(t, sessionID)
+		rig.relays.framesMu.Lock()
+		done := run.relay.done[streamID]
+		settled, answered := slices.Clone(done.all), slices.Clone(done.answered)
+		rig.relays.framesMu.Unlock()
+		if len(settled) > 1 {
+			t.Fatalf("UNKNOWN: after round %d the settled ranges are %v, want one", round+1, settled)
+		}
+		if len(answered) > bound+1 {
+			t.Fatalf("after round %d the relay holds %d answered ranges, more than the bound %d and one round's: %v", round+1, len(answered), bound, answered)
+		}
+		rig.fake.Advance(time.Minute)
+	}
+}
+
+func TestTheRangesOfMessagesWithoutAnIdentityAreHeldToTheBound(t *testing.T) {
+	t.Parallel()
+	const (
+		sessionID = "ses_floor_unframed"
+		bound     = 2
+		rounds    = 8
+	)
+	url := testnats.URL(t)
+	rig := newOutcomeRigOnAStillBus(t, url, url)
+	rig.relays.doneRangesBound, rig.relays.floorReadInterval = bound, time.Minute
+	rig.register(t, sessionID)
+	run := &relayRun{sessionID: sessionID, done: make(chan struct{}), resume: make(chan uint64, 1)}
+	rig.relays.relayFor(sessionID, nil, run, relayStartRegistration)
+	start, pull, _ := rig.relays.restart(testwait.Context(t), run)
+	if pull == nil {
+		t.Fatal("the relay pulls no messages")
+	}
+	defer pull.Stop()
+	unfollowed := contracts.LegacyAgentSubject("ses_floor_unframed_unfollowed")
+	for round := range rounds {
+		_, sequence := storeAs(t, rig.relayRig, sessionID, "open-")
+		rig.storeEvent(t, unfollowed)
+		msg, err := pull.Next(testwait.Context(t))
+		if err != nil || msg.StreamSeq != sequence {
+			t.Fatalf("round %d pulled message %d: %v, want %d", round+1, msg.StreamSeq, err, sequence)
+		}
+		rig.relays.takeExpiry(run, start.StreamID, msg)
+		rig.relays.settleWithheld(sessionID, start.StreamID, sequence)
+		if err := msg.Ack(); err != nil {
+			t.Fatalf("acknowledge message %d: %v", sequence, err)
+		}
+		awaitAckState(t, rig.consumers, sessionID, 0, sequence)
+		rig.awaitRelay(t, sessionID, "end any read of its consumer", func(view relayView) bool { return !view.reading })
+		rig.relays.framesMu.Lock()
+		withheld := slices.Clone(run.relay.done[start.StreamID].withheld)
+		rig.relays.framesMu.Unlock()
+		if len(withheld) > bound+2 {
+			t.Fatalf("after round %d the relay holds %d ranges of messages that it withheld, more than the bound %d, one that the read began for and one round's: %v", round+1, len(withheld), bound, withheld)
+		}
+		rig.fake.Advance(time.Minute)
+	}
+}
+
 // A read the relay makes of its own consumer (readFloor) that the server answers only once the
 // consumer was made again, on a stream made again, offers nothing. The read began for the done
 // ranges of the old stream, and the consumer it finds is the one the relay's latest start left
@@ -1982,7 +2075,7 @@ func newFloorRig(created time.Time) *floorRig {
 }
 
 func (r *floorRig) start(created time.Time) {
-	r.relays.relayStarted(r.run, bus.SessionConsumerStart{StreamID: floorStream, CreatedAt: created})
+	r.relays.relayStarted(r.run, bus.SessionConsumerStart{StreamID: floorStream, CreatedAt: created})()
 }
 
 func (r *floorRig) frame(streamID string, seq uint64) *relayFrame {
@@ -2014,7 +2107,7 @@ func (r *floorRig) done(streamID string) []seqRange {
 	r.relays.framesMu.Lock()
 	defer r.relays.framesMu.Unlock()
 	if done := r.run.relay.done[streamID]; done != nil {
-		return slices.Clone(*done)
+		return slices.Clone(done.all)
 	}
 	return nil
 }
@@ -2041,7 +2134,7 @@ func TestReceiptPositionsBelongToTheirStreamAcrossRecreation(t *testing.T) {
 	rig := newFloorRig(created)
 	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{
 		StreamID: floorStream, Created: true, LastSeq: 100, PriorDelivered: 90, CreatedAt: created,
-	})
+	})()
 	old := rig.frame(floorStream, 80)
 	acker := &countingAcker{}
 	old.acker = acker
@@ -2053,7 +2146,7 @@ func TestReceiptPositionsBelongToTheirStreamAcrossRecreation(t *testing.T) {
 	const nextStream = "stream-recreated"
 	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{
 		StreamID: nextStream, Created: true, LastSeq: 2, CreatedAt: created.Add(time.Hour),
-	})
+	})()
 	rig.complete(nextStream, 3)
 	requireCounts(t, rig.met, outcomeCounts{
 		outcomeSeries(outcomeReceived): 1, handoverReceiptsMetric: 0,
@@ -2070,7 +2163,7 @@ func TestReceiptPositionsBelongToTheirStreamAcrossRecreation(t *testing.T) {
 	}
 	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{
 		StreamID: nextStream, LastSeq: 10, PriorDelivered: 4, CreatedAt: created.Add(time.Hour),
-	})
+	})()
 	rig.complete(nextStream, 4, 80)
 	requireCounts(t, rig.met, outcomeCounts{
 		outcomeSeries(outcomeReceived): 3, handoverReceiptsMetric: 1,
@@ -2078,11 +2171,11 @@ func TestReceiptPositionsBelongToTheirStreamAcrossRecreation(t *testing.T) {
 	})
 	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{
 		StreamID: nextStream, Created: true, LastSeq: 10, CreatedAt: created.Add(2 * time.Hour),
-	})
+	})()
 	rig.complete(nextStream, 5)
 	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{
 		StreamID: nextStream, Created: true, LastSeq: 6, CreatedAt: created.Add(3 * time.Hour),
-	})
+	})()
 	rig.complete(nextStream, 7, 11)
 	requireCounts(t, rig.met, outcomeCounts{
 		outcomeSeries(outcomeReceived): 4, handoverReceiptsMetric: 3,
@@ -2132,7 +2225,7 @@ func TestWhichStartsRaiseARelaysBoundary(t *testing.T) {
 				rig.frame(floorStream, 3)
 			}
 			row.start.StreamID, row.start.CreatedAt = floorStream, created
-			rig.relays.relayStarted(rig.run, row.start)
+			rig.relays.relayStarted(rig.run, row.start)()
 			rig.complete(floorStream, 3, 20, 21)
 			requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): row.received, handoverReceiptsMetric: row.handedOver})
 			var raised []uint64
@@ -2909,7 +3002,7 @@ func (g *loopGate) holdLoop(t *testing.T, relays *sessionRelays) {
 }
 
 func ownershipLines(rig *outcomeRig, relaying bool) int {
-	return len(linesIn(rig.harness.logs.String(), "session relays follow the durable binding", map[string]any{"relaying": relaying}))
+	return len(linesIn(rig.harness.logs.String(), "session relays follow the receive-term election", map[string]any{"relaying": relaying}))
 }
 
 // A loss and a gain of the binding that reach the relay loop before one drain still end each relay
