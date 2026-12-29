@@ -167,6 +167,7 @@ bun_test(
         size = "small",
         srcs = _SURFACE_TESTS[name],
         data = _TEST_DATA,
+        bun_args = ["--isolate"] if name == "timeline" else [],
     )
     for name, target in _SURFACE_TEST_TARGETS.items()
 ]
