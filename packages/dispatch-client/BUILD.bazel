@@ -42,13 +42,13 @@ alias(
 bun_test(
     name = "bun_test",
     srcs = ["test/bundle.test.ts"],
-    script = None,
     bun_args = ["./test/bundle.test.ts"],
     data = [":dispatch_cli_bundle"],
     env = {
         "BUN_RUNNER_RUNFILE_ONLY_DISPATCH_CLI_BUNDLE": "$(rlocationpath :dispatch_cli_bundle)",
     },
     install = False,
+    script = None,
 )
 
 exports_files(
