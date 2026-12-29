@@ -30,8 +30,8 @@ type destination struct {
 	id      string
 	role    string
 	forward *roleForward
-	// intent is non-nil for a delivery intent destination of this event (attempt 1, pending,
-	// not waiting under D2's newest rule). intentHolder is the resolved role holder when the
+	// intent is non-nil for a delivery intent destination of this event (attempt 1, pending, its
+	// place taken by no later attempt). intentHolder is the resolved role holder when the
 	// intent targets a role (resolveRoleHolders), empty otherwise.
 	intent       *model.DeliveryIntent
 	intentHolder string
@@ -182,7 +182,9 @@ const (
 	// mention settles (decidePostIntentCopy, errIntentCopyWaits, D4). Nothing was offered to
 	// NATS and nothing failed, so the event settles blocked rather than backed off (settleEvent):
 	// no attempt is counted, no publish failure is counted and no ERROR is logged. The destination
-	// is still owed, and the rest of its chain is held behind it, as a failed send holds it.
+	// is still owed, and the rest of its chain is held behind it, as a failed send holds it. An
+	// intent's own send settles so too where a later release took its attempt after this batch
+	// read it (errIntentLeftToLaterRelease).
 	waiting
 )
 
@@ -653,6 +655,10 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			// delivered the comment to that session, or waiting for a mention still being sent
 			// (issue, decidePostIntentCopy). There is no answer to read, the state is settled
 			// already, and the chain is taken on from there.
+		case errors.Is(err, errIntentLeftToLaterRelease):
+			// The relay sent nothing and nothing failed: the event's next read leaves the intent out,
+			// and a copy behind it is decided then.
+			send.state = waiting
 		case err == nil:
 			if send.standIn != nil {
 				// Logged here, where the stand-in is answered, rather than where it was made:
