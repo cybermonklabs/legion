@@ -205,8 +205,11 @@ func TestPublishedSubjectsKeepTheirRecordedNames(t *testing.T) {
 	if keptExpiryNotices != "notifications.envoy.kept.expired.>" || keptMessages != "notifications.envoy.kept.>" {
 		t.Errorf("kept expiry and message filters = %q, %q, not their recorded names", keptExpiryNotices, keptMessages)
 	}
-	if startup.Subject != "notifications.dispatch.server.started" || startup.Subject != contracts.DispatchServerStartedSubject {
+	if startup.Subject != "notifications.dispatch.server.started" {
 		t.Errorf("server announcement = %q, recorded notifications.dispatch.server.started", startup.Subject)
+	}
+	if startup.Subject != contracts.DispatchServerStartedSubject {
+		t.Errorf("server announcement = %q, generated %q", startup.Subject, contracts.DispatchServerStartedSubject)
 	}
 	if got, want := publishedRoleTopic(t, "legion-acme-controller"), "notifications.role.legion-acme-controller"; got != want || got != contracts.RoleTopic("legion-acme-controller") {
 		t.Errorf("listener role publish = %q, recorded %q", got, want)
