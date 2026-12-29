@@ -228,6 +228,9 @@ func (s *server) dismissInboxThreadsIn(
 	ctx context.Context, tx pgx.Tx, actor model.Actor, plan inboxDismissPlan, rows inboxDismissRows, scope inboxReadScope,
 ) (int, int, []model.Event, error) {
 	login := model.CanonicalLogin(actor.ID)
+	if plan.restore {
+		return 0, 0, nil, nil
+	}
 	read, err := readInboxDismissThreads(ctx, tx, actor, login, plan, rows, scope)
 	if err != nil {
 		return 0, 0, nil, err
