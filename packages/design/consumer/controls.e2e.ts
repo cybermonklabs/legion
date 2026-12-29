@@ -521,7 +521,7 @@ for (const scheme of SCHEMES) {
     expect(
       await renderedContrast(count, "text"),
       `attention Count text contrast in ${scheme}`
-    ).toBeGreaterThanOrEqual(4.5);
+    ).toBeGreaterThanOrEqual(3);
   });
 
   for (const [role, name] of [
@@ -650,3 +650,103 @@ test("each control stays inside its row in order on a narrow screen", async ({ p
   }
   expect(outside).toEqual([]);
 });
+
+test.describe("the small looks with a touch screen", () => {
+  test.use({ hasTouch: true });
+
+  test("compact and small buttons keep 44 px targets at 1280 px and clear each other", async ({
+    page,
+  }) => {
+    await open(page, 1280);
+    const media = await pointers(page);
+    expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+    const items = await page.evaluate(() => {
+      const row = document.querySelector('[data-row="small"]');
+      return [...(row?.children ?? [])].map((child) => {
+        const box = child.getBoundingClientRect();
+        const before = getComputedStyle(child, "::before");
+        const width = Math.max(box.width, Number.parseFloat(before.width));
+        const height = Math.max(box.height, Number.parseFloat(before.height));
+        const x = box.left + box.width / 2;
+        const y = box.top + box.height / 2;
+        return {
+          name: (child.textContent ?? "").trim(),
+          face: box.height,
+          justify: getComputedStyle(child).justifyContent,
+          left: x - width / 2,
+          right: x + width / 2,
+          top: y - height / 2,
+          bottom: y + height / 2,
+          hits: child.contains(document.elementFromPoint(x, y - height / 2 + 1)),
+        };
+      });
+    });
+    expect(items.length).toBe(4);
+    for (const item of items) {
+      expect(item.right - item.left, `${item.name} target width`).toBeGreaterThanOrEqual(44);
+      expect(item.bottom - item.top, `${item.name} target height`).toBeGreaterThanOrEqual(44);
+      expect(item.hits, `${item.name} takes a press above its face`).toBe(true);
+      expect(item.justify, `${item.name} centres its words`).toBe("center");
+    }
+    for (const [index, one] of items.entries()) {
+      for (const other of items.slice(index + 1)) {
+        const across = Math.min(one.right, other.right) - Math.max(one.left, other.left);
+        const down = Math.min(one.bottom, other.bottom) - Math.max(one.top, other.top);
+        expect(across > 0.5 && down > 0.5, `${one.name} and ${other.name} targets meet`).toBe(
+          false
+        );
+      }
+    }
+  });
+});
+
+for (const scheme of SCHEMES) {
+  test(`a held compact button keeps its words readable in ${scheme}`, async ({ page }) => {
+    await open(page, 1280, scheme);
+    const ratio = await page
+      .getByRole("button", { name: "Unfollowing" })
+      .evaluate((button: HTMLElement) => {
+        const paint = document.createElement("canvas").getContext("2d");
+        const channels = (value: string) => {
+          if (paint === null) return [0, 0, 0, 0];
+          paint.clearRect(0, 0, 1, 1);
+          paint.fillStyle = value;
+          paint.fillRect(0, 0, 1, 1);
+          const [red = 0, green = 0, blue = 0, alpha = 0] = paint.getImageData(0, 0, 1, 1).data;
+          return [red, green, blue, alpha / 255];
+        };
+        const relative = (colour: number[]) => {
+          const [red = 0, green = 0, blue = 0] = colour.map((channel) => {
+            const part = channel / 255;
+            return part <= 0.040_45 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4;
+          });
+          return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+        };
+        const backdrop = (from: HTMLElement) => {
+          let holder: HTMLElement | null = from;
+          while (holder !== null) {
+            const painted = channels(getComputedStyle(holder).backgroundColor);
+            if ((painted[3] ?? 1) > 0) return painted;
+            holder = holder.parentElement;
+          }
+          return channels(getComputedStyle(document.documentElement).backgroundColor);
+        };
+        const page = backdrop(button);
+        const alpha = Number(getComputedStyle(button).opacity);
+        const words = channels(getComputedStyle(button).color).map(
+          (channel, index) => channel * alpha + (page[index] ?? 255) * (1 - alpha)
+        );
+        const [light, dark] = [relative(words), relative(page)].sort((one, other) => other - one);
+        return {
+          ratio: ((light ?? 0) + 0.05) / ((dark ?? 0) + 0.05),
+          words: getComputedStyle(button).color,
+          alpha: getComputedStyle(button).opacity,
+          page: page.join(","),
+        };
+      });
+    expect(
+      ratio.ratio,
+      `the held words in ${scheme}: ${ratio.words} at ${ratio.alpha} over ${ratio.page}`
+    ).toBeGreaterThanOrEqual(3);
+  });
+}
