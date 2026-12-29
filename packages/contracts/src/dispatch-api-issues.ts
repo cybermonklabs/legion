@@ -3,7 +3,7 @@ import type { IssueCollaboratorPerson } from "./dispatch-api.generated";
 import { ActorSchema, ExternalLinkSchema } from "./dispatch-api-core";
 import { referenceChangesFields } from "./dispatch-api-refs";
 import type { ISSUE_ROUTE_STATUSES } from "./dispatch-tools";
-import { ISSUE_COMPONENTS_MODES } from "./dispatch-tools-constants";
+import { COMMIT_ID_PATTERN, ISSUE_COMPONENTS_MODES } from "./dispatch-tools-constants";
 import { IssueClosedDispositionSchema } from "./dispatch-verified-close";
 import { lazySchema } from "./lazy-schema";
 import { legionStepRole } from "./legion-claim-recovery";
@@ -59,8 +59,6 @@ export const issueFields = /* @__PURE__ */ lazySchema("issueFields", () => ({
   parent: z.string().nullable(),
   blocked_by: z.array(z.string()),
   needs: z.array(z.string()).optional(),
-  eligible: z.boolean().optional(),
-  unmet_blockers: z.array(z.string()).optional(),
   advances: z
     .array(z.strictObject({ id: z.string(), inherited: z.boolean() }).readonly())
     .nullable()
@@ -155,7 +153,13 @@ export const WrittenIssueEventPayloadSchema = /* @__PURE__ */ lazySchema(
   "WrittenIssueEventPayloadSchema",
   () =>
     z
-      .strictObject({ ...issueFields, ...referenceChangesFields, ...issueEventChangesFields })
+      .strictObject({
+        ...issueFields,
+        ...referenceChangesFields,
+        ...issueEventChangesFields,
+        eligible: z.boolean().optional(),
+        unmet_blockers: z.array(z.string()).optional(),
+      })
       .readonly()
 );
 
@@ -275,16 +279,21 @@ export const DISPATCH_STOP_CAUSES = ["backlog", "label_removed", "cancelled"] as
  * whose write stops it: a move into backlog, icebox or triage (cause `backlog`), a removal of the
  * legion label, or a close as cancelled. The event is the recipient's own and claims no stop of
  * it; `by` names the stopped issue and `by_seq` the stopping event's own sequence on that issue.
- * `cause` is the originating cause, never "ancestor".
+ * `cause` is the originating cause, never "ancestor". `by` and `by_seq` are both absent for a reader
+ * who may not know the stopped issue.
  */
 export const IssueStoppedEventPayloadSchema = /* @__PURE__ */ lazySchema(
   "IssueStoppedEventPayloadSchema",
   () =>
-    z.strictObject({
-      by: z.string(),
-      by_seq: z.number().int().positive(),
-      cause: z.enum(DISPATCH_STOP_CAUSES),
-    })
+    z
+      .strictObject({
+        by: z.string().optional(),
+        by_seq: z.number().int().positive().optional(),
+        cause: z.enum(DISPATCH_STOP_CAUSES),
+      })
+      .refine(({ by, by_seq }) => (by === undefined) === (by_seq === undefined), {
+        message: "by and by_seq are both there or both absent",
+      })
 );
 
 export type IssueStoppedEventPayload = z.output<typeof IssueStoppedEventPayloadSchema>;
@@ -405,7 +414,7 @@ export const CheckStateChangedEventPayloadSchema = /* @__PURE__ */ lazySchema(
         issue: z.string(),
         check_artifact_id: z.string().nullable(),
         repo: z.string(),
-        head: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),
+        head: z.string().regex(COMMIT_ID_PATTERN),
         pull_requests: z.array(z.number().int()),
         checks: z.array(z.string()),
         check: z.string().nullable(),
@@ -414,6 +423,9 @@ export const CheckStateChangedEventPayloadSchema = /* @__PURE__ */ lazySchema(
         reason: z.enum(["", "fail", "no_result", "pass_and_fail", "read_failed"]),
         roles: z.array(z.string()),
         results: z.array(z.string()),
+        result_sources: z
+          .array(z.strictObject({ project: z.string(), role: z.string() }).readonly())
+          .optional(),
         ci_case: z.enum(["", ...CHECK_CI_CASES_ENDED, ...CHECK_CI_CASES_NOT_ENDED]),
         failed_ci_run_ids: z.array(z.number().int().positive()).optional(),
         serial: z.number().int(),

@@ -82,6 +82,11 @@ type endedRequest struct {
 	ID           string
 	EnrollmentID string
 	RecordID     *string
+	// SessionID is the session of the ENROLLMENT that made the request, empty where the
+	// enrollment records none or is revoked. It is never requests.session_id, the request's own
+	// unsigned session override: a receipt goes to the session that made the request, and a
+	// session merely named in the request body gets none.
+	SessionID string
 }
 
 // endPendingRequestsStatement is one statement: the request rows, their audit rows, and their
@@ -98,7 +103,8 @@ const endPendingRequestsStatement = `with ended as (
 	insert into credential_request_events (record_id, event, actor, detail)
 	select record_id, $2::text, $6::text, $5::text from ended where record_id is not null
 )
-select id, enrollment_id, record_id from ended`
+select ended.id, ended.enrollment_id, ended.record_id, coalesce(e.session_id, '')
+from ended left join enrollments e on e.id = ended.enrollment_id and e.revoked_at is null`
 
 // endPendingRequests moves the requests scope selects that are still pending to end.State inside
 // tx, writing in the same statement each one's audit row and, for a request with a
@@ -106,7 +112,7 @@ select id, enrollment_id, record_id from ended`
 // it is. It is how every writer but a decision of a person's or the judge's
 // (Machine.ApplyPageDecision and ApplyJudgeDecision, which write their own event) ends a pending
 // request: the requesting session's cancel (Cancel), the sweep's expiry and its denial of what a
-// broker with BROKER_SIGNIN=off can never put to a person (expirePending, and denyUndecidable in a
+// broker with BROKER_SIGNIN=off can never put to a person (ExpirePending, and denyUndecidable in a
 // fenced transaction, naming its revision), Create's end of a request signed for another broker
 // address (endSignedForAnotherBroker), and an enrollment's end (PendingEnder). Each writes the
 // record's event with the request's transition, but no reader relies on that event being there,
