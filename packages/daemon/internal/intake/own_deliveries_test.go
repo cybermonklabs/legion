@@ -338,7 +338,9 @@ func TestARestartOfTheServerEndsNoReader(t *testing.T) {
 			unserved <- struct{}{}
 		}
 	}}, &fixedNaming{js: r.js}, r.spec, func(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
-		_ = message.Ack()
+		if err := message.DoubleAck(testwait.Context(t)); err != nil {
+			t.Errorf("confirm message %d: %v", metadata.Sequence.Stream, err)
+		}
 		read <- metadata.Sequence.Stream
 	})
 	if err != nil {
@@ -366,6 +368,9 @@ func TestARestartOfTheServerEndsNoReader(t *testing.T) {
 	}
 	r.store(t, intakeReader, 1, nil)
 	requireReading("the message before the restart", func() bool { return len(read) == 1 })
+	if got := <-read; got != 1 {
+		t.Fatalf("the reader read message %d before the restart, want 1", got)
+	}
 
 	server.Stop(t)
 	server.Start(t)
@@ -382,7 +387,33 @@ func TestARestartOfTheServerEndsNoReader(t *testing.T) {
 	}
 	requireReading("the second answer that nobody serves its pull", func() bool { return len(unserved) == 2 })
 	r.store(t, intakeReader, 2, nil)
-	requireReading("the message after the restart", func() bool { return len(read) == 2 })
+	requireReading("the message after the restart", func() bool { return len(read) == 1 })
+	if got := <-read; got != 2 {
+		t.Fatalf("the reader read message %d after the restart, want 2", got)
+	}
+}
+
+type settledStop struct {
+	jetstream.Consumer
+	conn *nats.Conn
+}
+
+func (c settledStop) Consume(handler jetstream.MessageHandler, options ...jetstream.PullConsumeOpt) (jetstream.ConsumeContext, error) {
+	consuming, err := c.Consumer.Consume(handler, options...)
+	return settledStopContext{consuming, c.conn}, err
+}
+
+type settledStopContext struct {
+	jetstream.ConsumeContext
+	conn *nats.Conn
+}
+
+func (c settledStopContext) Stop() {
+	before := c.conn.NumSubscriptions()
+	c.ConsumeContext.Stop()
+	for c.conn.NumSubscriptions() == before {
+		time.Sleep(time.Millisecond)
+	}
 }
 
 func TestAStoppedReaderWaitsForItsLastHandler(t *testing.T) {
@@ -394,7 +425,7 @@ func TestAStoppedReaderWaitsForItsLastHandler(t *testing.T) {
 	}
 	r.store(t, intakeReader, 1, nil)
 	entered, release := make(chan struct{}), make(chan struct{})
-	reading, err := consumeOwn(reader, &fixedNaming{js: r.js}, r.spec, func(jetstream.Msg, *jetstream.MsgMetadata) {
+	reading, err := consumeOwn(settledStop{reader, r.js.Conn()}, &fixedNaming{js: r.js}, r.spec, func(jetstream.Msg, *jetstream.MsgMetadata) {
 		close(entered)
 		<-release
 	})

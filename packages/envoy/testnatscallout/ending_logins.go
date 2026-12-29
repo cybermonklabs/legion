@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -78,13 +79,18 @@ func (e *EndingLogins) Holds(name string) bool {
 	return holds
 }
 
+func sameClient(connected, name string) bool {
+	build, found := strings.CutPrefix(connected, name)
+	return found && (build == "" || strings.HasPrefix(build, " legion@"))
+}
+
 func (e *EndingLogins) login(name string) (id uint64, holds bool) {
 	connections, err := e.server.Connz()
 	if err != nil {
 		return 0, false
 	}
 	for _, connection := range connections.Conns {
-		if connection.Name == name && !natscred.IsServiceUser(connection.AuthorizedUser) {
+		if sameClient(connection.Name, name) && !natscred.IsServiceUser(connection.AuthorizedUser) {
 			id, holds = max(id, connection.Cid), true
 		}
 	}

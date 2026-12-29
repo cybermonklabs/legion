@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/internal/redact"
 )
 
 func TestNewRefusesOnlyASpellingOfLocalhostThatGoSendsToAProxy(t *testing.T) {
@@ -44,7 +43,10 @@ func TestACredentialsFileHoldsNoAddressAtASpellingOfLocalhostThatGoSendsToAProxy
 		{"an impersonated login's source", "impersonated_service_account", `"source_credentials":{"type":"service_account","token_uri":"http://LOCALHOST:1/canary"}`, "source_credentials.token_uri"},
 		{"beside a number out of range", "external_account", `"unread":1e400,"token_url":"http://LOCALHOST:1/canary",` + impersonation, "token_url"},
 		{"a repeated key whose last value is null", "service_account", `"token_uri":"http://LOCALHOST:1/canary","token_uri":null`, "token_uri"},
-		{"a field with a line break", "service_account", `"token\nuri":"http://LOCALHOST:1/canary"`, redact.OneLine("token\nuri")},
+		{"a field with a line break", "service_account", `"token\nuri":"http://LOCALHOST:1/canary"`, "other fields"},
+		{"a field whose name is an address with a secret", "service_account", `"https://example.test/?access_token=canary":"http://LOCALHOST:1/"`, "other fields"},
+		{"such a field below a known one", "external_account", `"credential_source":{"headers":{"canary":{"url":"http://LOCALHOST:1/"}}},` + impersonation, "other fields"},
+		{"a known name in a place of its own", "service_account", `"canary":{"token_uri":"http://LOCALHOST:1/"}`, "other fields"},
 		{"control: this machine", "external_account", `"token_url":"http://localhost:1/sts",` + impersonation, ""},
 		{"control: AWS metadata", "external_account", `"token_url":"https://sts.example.test/token","credential_source":{"environment_id":"aws1",` +
 			`"region_url":"http://169.254.169.254/zone","url":"http://169.254.169.254/keys","imdsv2_session_token_url":"http://169.254.169.254/token"},` + impersonation, ""},

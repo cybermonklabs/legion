@@ -11,7 +11,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -124,12 +123,7 @@ func TrustedBrokerURL(raw string) bool {
 	case "https":
 		return true
 	case "http":
-		host := u.Hostname()
-		if host == "localhost" {
-			return true
-		}
-		addr, err := netip.ParseAddr(host)
-		return err == nil && addr.IsLoopback()
+		return cipheraddr.ThisMachine(u.Hostname())
 	}
 	return false
 }

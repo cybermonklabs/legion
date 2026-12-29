@@ -363,6 +363,27 @@ func CredentialsFileFailure(credential []byte) string {
 	return certificateFailure(*fields.certificate())
 }
 
+const otherCredentialField = "one of its other fields"
+
+var credentialAddressFields = map[string]bool{
+	"auth_uri": true, "token_uri": true, "auth_provider_x509_cert_url": true, "client_x509_cert_url": true,
+	"token_url": true, "token_info_url": true, "revoke_url": true, "service_account_impersonation_url": true,
+	"credential_source": true, "credential_source.url": true, "credential_source.region_url": true,
+	"credential_source.regional_cred_verification_url": true, "credential_source.imdsv2_session_token_url": true,
+	"source_credentials": true,
+}
+
+func credentialField(parent, key string) string {
+	field := key
+	if within, found := strings.CutPrefix(parent, "its "); found {
+		field = within + "." + key
+	}
+	if parent != otherCredentialField && credentialAddressFields[strings.TrimPrefix(field, "source_credentials.")] {
+		return "its " + field
+	}
+	return otherCredentialField
+}
+
 func proxiedLocalhostField(credential []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(credential))
 	dec.UseNumber()
@@ -376,7 +397,7 @@ func proxiedLocalhostIn(dec *json.Decoder, field string) (refusal, unread error)
 		return nil, err
 	}
 	if text, ok := token.(string); ok {
-		return cipheraddr.New(text).RefuseProxiedLocalhost("its " + redact.OneLine(field)), nil
+		return cipheraddr.New(text).RefuseProxiedLocalhost(field), nil
 	}
 	delim, ok := token.(json.Delim)
 	if !ok {
@@ -389,7 +410,7 @@ func proxiedLocalhostIn(dec *json.Decoder, field string) (refusal, unread error)
 			if err != nil {
 				return nil, err
 			}
-			in = strings.TrimPrefix(fmt.Sprintf("%s.%s", field, key), ".")
+			in = credentialField(field, key.(string))
 		}
 		if refusal, err := proxiedLocalhostIn(dec, in); refusal != nil || err != nil {
 			return refusal, err

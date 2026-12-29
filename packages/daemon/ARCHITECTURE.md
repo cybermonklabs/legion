@@ -82,6 +82,9 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   It holds its lock through each runtime call, so an event during a relaunch meets the claim the relaunch left.
   It reads no configuration and knows no runtime's implementation; a runtime reports process facts only.
 
+- The runtime suite (`internal/runtime/runtimetest`) checks the same process contract in tmux and Agent Sandbox for Oh My Pi and Claude Code.
+  A runtime that can freeze a place without replacing its processes also tests freeze and thaw through `runtime.Freezer`.
+
 - Tasks that reuse an agent wait for that agent to be free.
   An independent task with an available agent may start while another task is running.
 
