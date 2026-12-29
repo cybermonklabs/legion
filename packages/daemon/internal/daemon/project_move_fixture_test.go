@@ -437,6 +437,7 @@ func (m *projectMove) raiseEntry(t *testing.T, issue idleRigIssue) string {
 	if status != http.StatusOK {
 		t.Fatalf("%s's %s asking claims/task after its entry was raised = %d %s, want 200", issue.key, issue.role, status, body)
 	}
+	t.Logf("DIAG551 %s's %s asking claims/task after its entry was raised = %d %s", issue.key, issue.role, status, body)
 	return task
 }
 

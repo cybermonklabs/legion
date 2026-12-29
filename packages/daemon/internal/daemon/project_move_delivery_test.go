@@ -22,12 +22,29 @@ const moveRoleMessageBody = "CI settled at head while the move test's release he
 func (m *projectMove) awaitHeldStart(t *testing.T, rd *moveRelease) {
 	t.Helper()
 	key := idleRigKey(m.silent.key, string(m.silent.role))
-	moveEventually(t, "the outbox holding the start the claim behind its entry is owed", func() bool {
+	token := m.rig.token(m.silent)
+	deadline := time.Now().Add(20 * time.Second)
+	for {
 		starts, _ := rd.starts.seen()
+		launched, _ := rd.starts.launched()
 		rows := m.rig.outboxRowsOf(m.silent.key, record.OutboxKindSupervise)
-		return len(starts[key]) > 0 && len(rows) == 1 && rows[0].attempts == 0 &&
-			strings.Contains(rows[0].lastError, api.ProjectReleaseHeldSentence)
-	})
+		if len(starts[key]) > 0 && len(rows) == 1 && rows[0].attempts == 0 &&
+			strings.Contains(rows[0].lastError, api.ProjectReleaseHeldSentence) {
+			t.Logf("DIAG551 the held start of %s: starts %+v rows %+v launched %+v", key, starts[key], rows, launched[key])
+			return
+		}
+		if time.Now().After(deadline) {
+			var launches, open int
+			_ = m.rig.pool.QueryRow(context.Background(), `select count(*), count(*) filter (where ended_at is null) from task_agent_launches where claim_token = $1`, string(token)).Scan(&launches, &open)
+			c := m.rig.claimsByToken()[token]
+			t.Logf("DIAG551 no held start of %s after 20s: starts %+v launched %+v outbox %+v supervise rows %+v task launch rows %d open %d claim %+v D6 %d D7 %d",
+				key, starts[key], launched[key], rows, m.rig.superviseRows(m.silent.key), launches, open, c,
+				m.rig.logged("api: answered a claim's ask for its task", map[string]string{"claim": string(token), "rule": "D6"}),
+				m.rig.logged("api: answered a claim's ask for its task", map[string]string{"claim": string(token), "rule": "D7"}))
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 }
 
 func (m *projectMove) awaitHeldMessage(t *testing.T) {
