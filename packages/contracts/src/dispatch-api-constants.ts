@@ -457,37 +457,35 @@ export const REFERENCE_TARGETS_MAX = 256;
 /**
  * The request header that names one write's intent: the same on every retry of that write, and
  * different for every new press. Dispatch accepts it, optionally, on every `POST` and `PATCH`
- * route but those declared `NoRequestKey`, such as those of `session-moves` and `delivery-rank`
- * (of `PUT` and `DELETE`, only routes of `/api/v2` take it, and not all of them): a repeat with
- * the same key and the same request, once the first has finished, is answered from the first's
- * stored answer, with `IDEMPOTENCY_REPLAYED_HEADER`; the same key with a different request is
- * `422 IDEMPOTENCY_KEY_REUSED`; the same key while the first is still running is
- * `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client asks again after. A 5xx,
- * 401, 408, 429, `403 ISSUE_CREATE_SCOPE_REQUIRED` or `409 STALE_EPOCH` is not stored, so the next
- * attempt runs the request again - unless the first attempt's write committed, which a repeat is
- * answered `409 IDEMPOTENCY_KEY_COMMITTED` for. A `POST /api/v1/definitions` that fails while it
- * stores the definition keeps its 5xx answer, so a repeat receives that answer or the definition it
- * committed.
- * `503 CHECK_STATES_UNSETTLED` is also stored: a `test` handoff's verdict that its wait ran out,
- * from a release whose `test` handoff waits for its issue's check states. A repeat under that key
- * receives the refusal again and never writes the handoff after a later settle.
+ * route (`PUT` and `DELETE` are idempotent already, except the `/api/v1` `DELETE` of a subscriber:
+ * each call stores an unsubscribe request of its own, so a caller that repeats one uses `/api/v2`
+ * and a key): a repeat with the same key and the same request, once the first has finished, is
+ * answered with the first's stored status and body and `IDEMPOTENCY_REPLAYED_HEADER`, and runs
+ * nothing again; the same key with a different request is
+ * `422 IDEMPOTENCY_KEY_REUSED`; the same key while the first is still running (within
+ * `IDEMPOTENCY_LEASE_MS`) is `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client
+ * asks again after. A 5xx, 401, 408 or 429 is not stored, so the next attempt runs the request
+ * again - unless the first attempt's write committed before its answer was lost, which a repeat
+ * is answered `409 IDEMPOTENCY_KEY_COMMITTED` for. A repeat of a `POST /api/v1/definitions` that
+ * committed its definition is answered that definition instead, without another model call.
+ * `503 CHECK_STATES_UNSETTLED` is also stored: a `test` handoff's
+ * verdict that its wait ran out, from a release whose `test` handoff waits for its issue's check
+ * states. A repeat under that key receives the refusal again and never writes the handoff after a
+ * later settle.
  * Keys belong to the signed-in login that sent them and are kept `IDEMPOTENCY_KEY_TTL_MS`.
+ * A repeat of a failed sync of a project's architecture sources imports what the first attempt did
+ * not, and is never `409 IDEMPOTENCY_KEY_COMMITTED`.
  * Five routes answer a repeat from the record they made rather than the stored body: `POST
  * /api/v1/agents/{session_id}/messages`, `POST /api/v1/broadcasts`, `POST
  * /api/v1/issues/{key}/messages`, `POST /api/v1/issues/{key}/comments` and `POST
- * /api/v1/artifacts/{id}/comments` answer `201` with
+ * /api/v1/artifacts/{id}/comments` resume any delivery still owed and answer `201` with
  * `IDEMPOTENCY_REPLAYED_HEADER` and the resource read afresh in the first answer's shape (a
  * broadcast with the first answer's `excluded`), so a recipient whose attempt a live sender holds
  * can still read `pending`, and a repeat after a lost answer is that replay, never
- * `409 IDEMPOTENCY_KEY_COMMITTED`. An upload's route (`POST` to `/artifacts` of a session, an issue
- * or a project) does the same from the file it stored, where the first answer was lost, was too
- * large to keep or was ended by a delete.
- * `POST /api/v1/issues/{key}/status-change` keeps a recovery
+ * `409 IDEMPOTENCY_KEY_COMMITTED`. `POST /api/v1/issues/{key}/status-change` keeps a recovery
  * point too: a repeat of a finished call answers its `200` from what its steps stored, each issue
  * as its step's write answered it, and a repeat that takes the key of a call that stopped runs
- * only the steps the point does not hold. A 4xx that stops it part way is stored and never resumed:
- * read `changed`, then send the change under a new key. Where a first answer was a comment or an
- * issue message,
+ * only the steps the point does not hold. Where a first answer was a comment or an issue message,
  * eight routes answer its repeat with that post read afresh, under the first answer's status: a
  * comment's edit, resolve, reopen, accept and reject, an issue message's edit, and a session's
  * reply to a comment or a message. Any other stored success is not replayed once it holds a
@@ -565,12 +563,12 @@ export const RESULT_CARRY_REASON_MAX = 300;
  * `409 IDEMPOTENCY_KEY_IN_FLIGHT` (the first request under the key is still running), which is
  * Dispatch's keyed-write layer rather than an outage. `503 CHECK_STATES_UNSETTLED` is a stored
  * verdict, so this rule does not retry it. Any other answer outside those outage statuses is
- * Dispatch's verdict, which this rule does not retry, also where the key keeps no answer. Among
- * those are a 401, `403 ISSUE_CREATE_SCOPE_REQUIRED`, since it wrote nothing and the grant it
- * lacked can be turned on, and `409 STALE_EPOCH`, since it holds for the refused write's epoch
- * alone and a later daemon leader sends the write again under its key. The page and the `dispatch`
- * command both retry by this rule. The page first classifies a Define's stored 5xx as Dispatch's
- * refusal, before consulting this rule.
+ * Dispatch's verdict, and the same key would be answered with it again, except
+ * `403 ISSUE_CREATE_SCOPE_REQUIRED`: Dispatch does not store it, since it wrote nothing and the
+ * grant it lacked can be turned on, so a repeat under the same key runs the create again; this rule
+ * still does not retry it. The page and the `dispatch` command both retry by this rule. The page
+ * first takes a Define's 5xx that names a code of Dispatch's own (`INTERNAL`, `DEFINE_NO_MODEL`) as
+ * Dispatch's refusal, before consulting this rule.
  */
 export function retriesUnderKey(status: number, code: string | undefined): boolean {
   if (status === 503 && code === CHECK_STATES_UNSETTLED) return false;
@@ -764,13 +762,39 @@ export const STORE_UNCONFIRMED_CAUSE =
 export const KEPT_FORWARD_UNCONFIRMED_CAUSE =
   "The Envoy listener kept this message for the role, and a forward to its holder was not confirmed before the listener dropped it; the message may already have been delivered.";
 
-/** Causes whose send may already have reached the recipient, so that re-sending a targeted
- * message in another
- * mode delivers it a second time: the one list the dashboard keys that warning on. */
+/**
+ * The cause a send to a role records when Envoy's role service did not say what became of it
+ * (`maybe_stored`): its answer was lost, or the service itself could not tell, so the message may
+ * already have reached the role's holder, as a receipt timeout's recipient may. The dashboard gives
+ * it the receipt timeout's possible-second-delivery warning (`POSSIBLY_DELIVERED_CAUSES`).
+ * Generated into Go as `rolesend.UnconfirmedCause`.
+ *
+ * It is the CAUSE only, as `RECEIPT_TIMEOUT_CAUSE` is.
+ */
+export const ROLE_SEND_UNCONFIRMED_CAUSE =
+  "Envoy did not confirm that it took the message for the role; the message may already have been delivered.";
+
+/**
+ * The cause a send to a role records when Envoy's role service ended it because no session confirmed
+ * the message in time (`ended` with the reason `expired`): an agent can have read the message, and
+ * acted on it, without a receipt. The dashboard gives it the receipt timeout's
+ * possible-second-delivery warning (`POSSIBLY_DELIVERED_CAUSES`). Generated into Go as
+ * `rolesend.UnreadCause`.
+ *
+ * It is the CAUSE only, as `RECEIPT_TIMEOUT_CAUSE` is.
+ */
+export const ROLE_SEND_UNREAD_CAUSE =
+  "Envoy stored the message for the role, and no session confirmed in time that it read it; the message may already have been delivered.";
+
+/** The causes whose send may already have reached the recipient, so that re-sending it in another
+ * mode delivers it a second time: the one list the dashboard keys that warning on. Generated into Go
+ * as `rolesend.PossiblyDeliveredCauses`. */
 export const POSSIBLY_DELIVERED_CAUSES: readonly string[] = [
   RECEIPT_TIMEOUT_CAUSE,
   STORE_UNCONFIRMED_CAUSE,
   KEPT_FORWARD_UNCONFIRMED_CAUSE,
+  ROLE_SEND_UNCONFIRMED_CAUSE,
+  ROLE_SEND_UNREAD_CAUSE,
 ];
 
 /** The kinds a search result and a write suggestion are one of. The route table carries `kind`
