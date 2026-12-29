@@ -1133,19 +1133,21 @@ func TestSearchFindsAPlanByItsTypedNeedForEveryReader(t *testing.T) {
 	rig.database.TextVersionsReachMargin = asOfReachMargin
 	producer := rig.issue(t, privateTestProject, "Input for the indexed plan", nil)
 	consumer := rig.issue(t, brokerTestProject, "Plan and prose searched together", nil)
-	const task = "umbraflint-seaquis"
+	const earlier, later = "umbraflint", "seaquist"
 	const visible = "Inspect the juniper copper rivets."
 	createIssueDocument(t, rig.handler, producer, "plan.md",
-		":::plan_task{#"+task+" role=\"implementer\"}\nPrepare the input.\n:::\n")
-	ref := "dispatch://" + producer + "/artifact/plan-md#b-" + task
-	plan := createIssueDocument(t, rig.handler, consumer, "plan.md",
-		":::plan_task{#assemble role=\"implementer\" needs=\""+ref+"\"}\n"+visible+"\n:::\n")
-	prose := createIssueDocument(t, rig.handler, consumer, "notes.md", "The recorded word is "+task+".")
+		":::plan_task{#"+earlier+" role=\"implementer\"}\nPrepare the input.\n:::\n\n"+
+			":::plan_task{#"+later+" role=\"implementer\"}\nPrepare it again.\n:::\n")
+	ref := "dispatch://" + producer + "/artifact/plan-md#b-"
+	needing := func(task string) string {
+		return ":::plan_task{#assemble role=\"implementer\" needs=\"" + ref + task + "\"}\n" + visible + "\n:::\n"
+	}
+	plan := createIssueDocument(t, rig.handler, consumer, "plan.md", needing(earlier))
+	prose := createIssueDocument(t, rig.handler, consumer, "notes.md", "The recorded word is "+earlier+".")
 	settleServed(t, rig.served)
 	cut := databaseCut(t, rig.database)
 	awaitDatabasePast(t, rig.database, cut.Time())
-	uploadDocument(t, rig.handler, "/api/v1/issues/"+consumer, "plan.md",
-		":::plan_task{#assemble role=\"implementer\"}\n"+visible+"\n:::\n")
+	uploadDocument(t, rig.handler, "/api/v1/issues/"+consumer, "plan.md", needing(later))
 	settleServed(t, rig.served)
 	fillTextVersionsPast(t, rig.database, cut)
 	readsPlan := func(t *testing.T, token string) {
@@ -1155,8 +1157,10 @@ func TestSearchFindsAPlanByItsTypedNeedForEveryReader(t *testing.T) {
 			past   bool
 			want   []string
 		}{
-			{phrase: task, past: true, want: []string{plan.ID, prose.ID}},
-			{phrase: task, want: []string{prose.ID}},
+			{phrase: earlier, past: true, want: []string{plan.ID, prose.ID}},
+			{phrase: earlier, want: []string{prose.ID}},
+			{phrase: later, past: true},
+			{phrase: later, want: []string{plan.ID}},
 			{phrase: "juniper copper rivets", past: true, want: []string{plan.ID}},
 			{phrase: "juniper copper rivets", want: []string{plan.ID}},
 		} {
@@ -1194,8 +1198,8 @@ func TestSearchFindsAPlanByItsTypedNeedForEveryReader(t *testing.T) {
 		readsPlan(t, namingToken)
 		document := rig.send(t, namingToken, http.MethodGet, "/api/v1/artifacts/"+plan.ID+"/versions/1", nil)
 		requireTaken(t, "read the authorized binding", document, http.StatusOK)
-		if markdown := decodeBody[versionBlocksAnswer](t, document).Markdown; !strings.Contains(markdown, ref) {
-			t.Fatalf("authorized plan read lost the original binding %q", ref)
+		if markdown := decodeBody[versionBlocksAnswer](t, document).Markdown; !strings.Contains(markdown, ref+earlier) {
+			t.Fatalf("authorized plan read lost the original binding %q", ref+earlier)
 		}
 	})
 }
