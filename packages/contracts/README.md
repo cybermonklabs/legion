@@ -53,8 +53,8 @@ Change the source and regenerate; never edit these by hand.
   connection and the saved requests, from `schemas/launcher.schema.json`),
   and here `src/block-schema.generated.ts`, `src/envelope.generated.ts` and
   `src/launcher.generated.ts`.
-  `listenerwire/native/role_service_generated.go`, `session_mail_generated.go`, `token_generated.go` and
-  `rolecaller/question_generated.go` come from `src/envoy-native-*.ts` in the same way.
+  `listenerwire/native/role_service_generated.go`, `session_list_generated.go`, `session_mail_generated.go`,
+  `token_generated.go` and `rolecaller/question_generated.go` come from `src/envoy-native-*.ts` in the same way.
 
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
@@ -195,9 +195,9 @@ The role is one subject token of at most `ENVOY_ROLE_MAX_BYTES`, and the epoch a
 The reader passes over each field that it does not know.
 A push is the body of a message on the session's live subject, which also carries the session's frames and the live copies of its mail.
 A live copy has the header `Envoy-Mailbox-Id`, a frame always has `Nats-Stream`, and a push has no header.
-NATS puts `Nats-Stream` on a live copy too, so a client looks for `Envoy-Mailbox-Id` first: it reads a message with it as a live copy (`decodeSessionLiveCopy`), any other with `Nats-Stream` as a frame (`decodeFrame`), and the rest as a push.
+A live copy has `Nats-Stream` too, so a client looks for `Envoy-Mailbox-Id` first: it reads a message with it as a live copy (`decodeSessionLiveCopy`), any other with `Nats-Stream` as a frame (`decodeFrame`), and the rest as a push.
 It never gives the push reader a message that has one of these headers, not even one that its own reader refused: the push reader sees the body alone, and a session's mail can hold `role` and `holder_epoch` too, as `session_frames` in `role-push.json` shows.
-`Envoy-Frame` does not tell the two apart, because a republished frame has none.
+`Envoy-Frame` does not tell a frame from a push, because a republished frame has none.
 
 Every decoder of a native record's body in `src/envoy-native-*.ts` (presence, positions, transfer states and topics, dead letters, role lease reads, the calls of a role holder, role pushes, the calls of session mail, the catch-up forms, the role service's chain request and answer, a role send's request, answer and authority, a token's authority, and the context operation's JSON forms) reads it with one reader, `RecordReader` in `src/envoy-native-record-reader.ts`, the twin of Go's `readRecord` in `listenerwire/native/records.go`.
 Each takes the body's bytes, which it decodes strictly, or a string, which it refuses when it holds a lone surrogate, and refuses a body that is not UTF-8, as Go does, where a lenient decoder would read U+FFFD in place of the bytes.

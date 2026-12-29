@@ -1,0 +1,816 @@
+{
+  "description": "The call list of a session (src/envoy-native-session-list.ts and native's session_list.go), with its requests and its answers. A row is a text that both decoders read as decoded and both encoders write back as it is, or as encoded where the row has one. A read_only row is one that a later release may send: both decoders read it, and both encoders refuse to write it. A refused row is a text that both decoders refuse, and both refusals end in reason; an empty reason says that the two texts differ.",
+  "list_requests": [
+    {
+      "name": "a change on a base",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":false,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[\"notifications.dispatch.acme.issue.ACME-1\"],\"whole\":false,\"saved\":[],\"new_session\":false}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "start": false,
+        "base": {
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "list_seq": 90180
+        },
+        "add": ["notifications.github.acme.api.pr.>"],
+        "remove": ["notifications.dispatch.acme.issue.ACME-1"],
+        "whole": false,
+        "saved": [],
+        "new_session": false
+      }
+    },
+    {
+      "name": "the first list of a program",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":null,\"add\":[],\"remove\":[],\"whole\":false,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "start": true,
+        "base": null,
+        "add": [],
+        "remove": [],
+        "whole": false,
+        "saved": [],
+        "new_session": false,
+        "presence": {
+          "protocol": 1,
+          "session_id": "ses_a",
+          "client_instance_id": "6f1c0d8a2b3e4f5061728394a5b6c7d8",
+          "instance_missing": false,
+          "plugin": "@sjawhar/pi-envoy",
+          "plugin_version": "0.42.0",
+          "machine_id": "",
+          "host": "devbox",
+          "dir": "/home/agent/legion",
+          "title": "INFRA-8631 implementer",
+          "capabilities": ["aside", "btw", "steer"],
+          "tmux_place": {
+            "socket": "/tmp/tmux-1000/default",
+            "server_pid": "4242",
+            "session_name": "legion",
+            "window_id": "@3",
+            "window_index": 2,
+            "window_name": "implementer",
+            "pane_id": "%7",
+            "pane_index": 1,
+            "layout": "b25d,80x24,0,0,7",
+            "zoomed": false
+          }
+        }
+      }
+    },
+    {
+      "name": "a program whose session has moved between the paths",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":null,\"add\":[],\"remove\":[],\"whole\":false,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}},\"path_change\":12}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "start": true,
+        "base": null,
+        "add": [],
+        "remove": [],
+        "whole": false,
+        "saved": [],
+        "new_session": false,
+        "presence": {
+          "protocol": 1,
+          "session_id": "ses_a",
+          "client_instance_id": "6f1c0d8a2b3e4f5061728394a5b6c7d8",
+          "instance_missing": false,
+          "plugin": "@sjawhar/pi-envoy",
+          "plugin_version": "0.42.0",
+          "machine_id": "",
+          "host": "devbox",
+          "dir": "/home/agent/legion",
+          "title": "INFRA-8631 implementer",
+          "capabilities": ["aside", "btw", "steer"],
+          "tmux_place": {
+            "socket": "/tmp/tmux-1000/default",
+            "server_pid": "4242",
+            "session_name": "legion",
+            "window_id": "@3",
+            "window_index": 2,
+            "window_name": "implementer",
+            "pane_id": "%7",
+            "pane_index": 1,
+            "layout": "b25d,80x24,0,0,7",
+            "zoomed": false
+          }
+        },
+        "path_change": 12
+      }
+    },
+    {
+      "name": "a program whose session has never moved",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":null,\"add\":[],\"remove\":[],\"whole\":false,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}},\"path_change\":0}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "start": true,
+        "base": null,
+        "add": [],
+        "remove": [],
+        "whole": false,
+        "saved": [],
+        "new_session": false,
+        "presence": {
+          "protocol": 1,
+          "session_id": "ses_a",
+          "client_instance_id": "6f1c0d8a2b3e4f5061728394a5b6c7d8",
+          "instance_missing": false,
+          "plugin": "@sjawhar/pi-envoy",
+          "plugin_version": "0.42.0",
+          "machine_id": "",
+          "host": "devbox",
+          "dir": "/home/agent/legion",
+          "title": "INFRA-8631 implementer",
+          "capabilities": ["aside", "btw", "steer"],
+          "tmux_place": {
+            "socket": "/tmp/tmux-1000/default",
+            "server_pid": "4242",
+            "session_name": "legion",
+            "window_id": "@3",
+            "window_index": 2,
+            "window_name": "implementer",
+            "pane_id": "%7",
+            "pane_index": 1,
+            "layout": "b25d,80x24,0,0,7",
+            "zoomed": false
+          }
+        },
+        "path_change": 0
+      }
+    },
+    {
+      "name": "a program whose host has saved the answer after a move",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":null,\"add\":[],\"remove\":[],\"whole\":false,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}},\"path_change\":12,\"path_change_saved\":\"7.m0f3_A-z\"}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "start": true,
+        "base": null,
+        "add": [],
+        "remove": [],
+        "whole": false,
+        "saved": [],
+        "new_session": false,
+        "presence": {
+          "protocol": 1,
+          "session_id": "ses_a",
+          "client_instance_id": "6f1c0d8a2b3e4f5061728394a5b6c7d8",
+          "instance_missing": false,
+          "plugin": "@sjawhar/pi-envoy",
+          "plugin_version": "0.42.0",
+          "machine_id": "",
+          "host": "devbox",
+          "dir": "/home/agent/legion",
+          "title": "INFRA-8631 implementer",
+          "capabilities": ["aside", "btw", "steer"],
+          "tmux_place": {
+            "socket": "/tmp/tmux-1000/default",
+            "server_pid": "4242",
+            "session_name": "legion",
+            "window_id": "@3",
+            "window_index": 2,
+            "window_name": "implementer",
+            "pane_id": "%7",
+            "pane_index": 1,
+            "layout": "b25d,80x24,0,0,7",
+            "zoomed": false
+          }
+        },
+        "path_change": 12,
+        "path_change_saved": "7.m0f3_A-z"
+      }
+    },
+    {
+      "name": "what was saved of a move, as long as it may be",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":null,\"add\":[],\"remove\":[],\"whole\":false,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}},\"path_change_saved\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\"}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "start": true,
+        "base": null,
+        "add": [],
+        "remove": [],
+        "whole": false,
+        "saved": [],
+        "new_session": false,
+        "presence": {
+          "protocol": 1,
+          "session_id": "ses_a",
+          "client_instance_id": "6f1c0d8a2b3e4f5061728394a5b6c7d8",
+          "instance_missing": false,
+          "plugin": "@sjawhar/pi-envoy",
+          "plugin_version": "0.42.0",
+          "machine_id": "",
+          "host": "devbox",
+          "dir": "/home/agent/legion",
+          "title": "INFRA-8631 implementer",
+          "capabilities": ["aside", "btw", "steer"],
+          "tmux_place": {
+            "socket": "/tmp/tmux-1000/default",
+            "server_pid": "4242",
+            "session_name": "legion",
+            "window_id": "@3",
+            "window_index": 2,
+            "window_name": "implementer",
+            "pane_id": "%7",
+            "pane_index": 1,
+            "layout": "b25d,80x24,0,0,7",
+            "zoomed": false
+          }
+        },
+        "path_change_saved": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+      }
+    },
+    {
+      "name": "the whole list of a new session",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":null,\"add\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"remove\":[],\"whole\":true,\"saved\":[],\"new_session\":true,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "start": true,
+        "base": null,
+        "add": ["notifications.github.acme.api.pr.>", "notifications.dispatch.acme.issue.ACME-1"],
+        "remove": [],
+        "whole": true,
+        "saved": [],
+        "new_session": true,
+        "presence": {
+          "protocol": 1,
+          "session_id": "ses_a",
+          "client_instance_id": "6f1c0d8a2b3e4f5061728394a5b6c7d8",
+          "instance_missing": false,
+          "plugin": "@sjawhar/pi-envoy",
+          "plugin_version": "0.42.0",
+          "machine_id": "",
+          "host": "devbox",
+          "dir": "/home/agent/legion",
+          "title": "INFRA-8631 implementer",
+          "capabilities": ["aside", "btw", "steer"],
+          "tmux_place": {
+            "socket": "/tmp/tmux-1000/default",
+            "server_pid": "4242",
+            "session_name": "legion",
+            "window_id": "@3",
+            "window_index": 2,
+            "window_name": "implementer",
+            "pane_id": "%7",
+            "pane_index": 1,
+            "layout": "b25d,80x24,0,0,7",
+            "zoomed": false
+          }
+        }
+      }
+    },
+    {
+      "name": "topics that the host has saved, and nothing else",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":false,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180},\"add\":[],\"remove\":[],\"whole\":false,\"saved\":[\"notifications.dispatch.acme.issue.ACME-1\"],\"new_session\":false}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "start": false,
+        "base": {
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "list_seq": 90180
+        },
+        "add": [],
+        "remove": [],
+        "whole": false,
+        "saved": ["notifications.dispatch.acme.issue.ACME-1"],
+        "new_session": false
+      }
+    },
+    {
+      "name": "topics that are no topics, which the service judges",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":false,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180},\"add\":[\"\",\"no topic\",\"é  \\\"\\\\\"],\"remove\":[\">\"],\"whole\":false,\"saved\":[],\"new_session\":false}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "start": false,
+        "base": {
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "list_seq": 90180
+        },
+        "add": ["", "no topic", "é  \"\\"],
+        "remove": [">"],
+        "whole": false,
+        "saved": [],
+        "new_session": false
+      }
+    },
+    {
+      "name": "the end of the list",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"end\":true,\"list_id\":\"s1.0a\"}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "end": true,
+        "list_id": "s1.0a"
+      }
+    },
+    {
+      "name": "a field that a later release asks with",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":false,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[\"notifications.dispatch.acme.issue.ACME-1\"],\"whole\":false,\"saved\":[],\"new_session\":false,\"replaces\":[\"ses_b\"]}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "start": false,
+        "base": {
+          "log_id": "lNOTIFICATIONS.0a1b",
+          "list_seq": 90180
+        },
+        "add": ["notifications.github.acme.api.pr.>"],
+        "remove": ["notifications.dispatch.acme.issue.ACME-1"],
+        "whole": false,
+        "saved": [],
+        "new_session": false
+      },
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":false,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[\"notifications.dispatch.acme.issue.ACME-1\"],\"whole\":false,\"saved\":[],\"new_session\":false}"
+    },
+    {
+      "name": "the end beside a change, which counts for nothing",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":false,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[\"notifications.dispatch.acme.issue.ACME-1\"],\"whole\":false,\"saved\":[],\"new_session\":false,\"end\":true,\"list_id\":\"s1\"}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "end": true,
+        "list_id": "s1"
+      },
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"end\":true,\"list_id\":\"s1\"}"
+    },
+    {
+      "name": "no request id",
+      "body": "{\"start\":false,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[\"notifications.dispatch.acme.issue.ACME-1\"],\"whole\":false,\"saved\":[],\"new_session\":false}",
+      "refused": true,
+      "reason": "request_id is not 32 lowercase hexadecimal characters"
+    },
+    {
+      "name": "an end that is none",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"end\":false,\"list_id\":\"s1\"}",
+      "refused": true,
+      "reason": "end is not true"
+    },
+    {
+      "name": "an end without the id of a list",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"end\":true}",
+      "refused": true,
+      "reason": "list_id is not 1 to 97 letters, digits, dots, hyphens and underscores"
+    },
+    {
+      "name": "no word on the start",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[\"notifications.dispatch.acme.issue.ACME-1\"],\"whole\":false,\"saved\":[],\"new_session\":false}",
+      "refused": true,
+      "reason": "start is not true or false"
+    },
+    {
+      "name": "no word on the base",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":false,\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[\"notifications.dispatch.acme.issue.ACME-1\"],\"whole\":false,\"saved\":[],\"new_session\":false}",
+      "refused": true,
+      "reason": "not a JSON object"
+    },
+    {
+      "name": "a base without its log",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":false,\"base\":{\"list_seq\":90180},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[\"notifications.dispatch.acme.issue.ACME-1\"],\"whole\":false,\"saved\":[],\"new_session\":false}",
+      "refused": true,
+      "reason": "log_id is not 1 to 97 letters, digits, dots, hyphens and underscores"
+    },
+    {
+      "name": "a base at 0",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":false,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":0},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[\"notifications.dispatch.acme.issue.ACME-1\"],\"whole\":false,\"saved\":[],\"new_session\":false}",
+      "refused": true,
+      "reason": "list_seq is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "a whole list on a base",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180},\"add\":[],\"remove\":[],\"whole\":true,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
+      "refused": true,
+      "reason": "a whole list on a base"
+    },
+    {
+      "name": "a whole list without a start",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":false,\"base\":null,\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[\"notifications.dispatch.acme.issue.ACME-1\"],\"whole\":true,\"saved\":[],\"new_session\":false}",
+      "refused": true,
+      "reason": "a whole list without start"
+    },
+    {
+      "name": "a start without the presence",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":null,\"add\":[],\"remove\":[],\"whole\":false,\"saved\":[],\"new_session\":false}",
+      "refused": true,
+      "reason": "only one of start and presence"
+    },
+    {
+      "name": "the presence without a start",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":false,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[\"notifications.dispatch.acme.issue.ACME-1\"],\"whole\":false,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
+      "refused": true,
+      "reason": "only one of start and presence"
+    },
+    {
+      "name": "a move without a start",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":false,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[\"notifications.dispatch.acme.issue.ACME-1\"],\"whole\":false,\"saved\":[],\"new_session\":false,\"path_change\":12}",
+      "refused": true,
+      "reason": "path_change without start"
+    },
+    {
+      "name": "a move that is no number",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":null,\"add\":[],\"remove\":[],\"whole\":false,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}},\"path_change\":\"12\"}",
+      "refused": true,
+      "reason": "path_change is not a whole number from 0 to 9007199254740991"
+    },
+    {
+      "name": "what was saved of a move without a start",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":false,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[\"notifications.dispatch.acme.issue.ACME-1\"],\"whole\":false,\"saved\":[],\"new_session\":false,\"path_change_saved\":\"7.m0f3\"}",
+      "refused": true,
+      "reason": "path_change_saved without start"
+    },
+    {
+      "name": "nothing that was saved of a move",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":null,\"add\":[],\"remove\":[],\"whole\":false,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}},\"path_change_saved\":\"\"}",
+      "refused": true,
+      "reason": "path_change_saved is not 1 to 256 letters, digits, dots, hyphens and underscores"
+    },
+    {
+      "name": "what was saved of a move, one letter too long",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":null,\"add\":[],\"remove\":[],\"whole\":false,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}},\"path_change_saved\":\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\"}",
+      "refused": true,
+      "reason": "path_change_saved is not 1 to 256 letters, digits, dots, hyphens and underscores"
+    },
+    {
+      "name": "what was saved of a move with a space",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":null,\"add\":[],\"remove\":[],\"whole\":false,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}},\"path_change_saved\":\"7 m0f3\"}",
+      "refused": true,
+      "reason": "path_change_saved is not 1 to 256 letters, digits, dots, hyphens and underscores"
+    },
+    {
+      "name": "a presence that cannot be read",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":true,\"base\":null,\"add\":[],\"remove\":[],\"whole\":false,\"saved\":[],\"new_session\":false,\"presence\":{\"protocol\":1,\"session_id\":\"a.b\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}}}",
+      "refused": true,
+      "reason": ""
+    },
+    {
+      "name": "a topic that is no text",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":false,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180},\"add\":[\"notifications.github.acme.api.pr.>\",1],\"remove\":[\"notifications.dispatch.acme.issue.ACME-1\"],\"whole\":false,\"saved\":[],\"new_session\":false}",
+      "refused": true,
+      "reason": "add 1 is not a string"
+    },
+    {
+      "name": "topics as one text",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":false,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":\"notifications.github.acme.api.pr.>\",\"whole\":false,\"saved\":[],\"new_session\":false}",
+      "refused": true,
+      "reason": "remove is not a list"
+    },
+    {
+      "name": "no list of what is saved",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":false,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[\"notifications.dispatch.acme.issue.ACME-1\"],\"whole\":false,\"new_session\":false}",
+      "refused": true,
+      "reason": "saved is not a list"
+    },
+    {
+      "name": "no word on a new session",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"start\":false,\"base\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90180},\"add\":[\"notifications.github.acme.api.pr.>\"],\"remove\":[\"notifications.dispatch.acme.issue.ACME-1\"],\"whole\":false,\"saved\":[]}",
+      "refused": true,
+      "reason": "new_session is not true or false"
+    }
+  ],
+  "list_answers": [
+    {
+      "name": "a change that stands",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "stored",
+          "list": {
+            "log_id": "lNOTIFICATIONS.0a1b",
+            "list_seq": 90211,
+            "list_id": "s1.0a",
+            "topics": [
+              "notifications.github.acme.api.pr.>",
+              "notifications.dispatch.acme.issue.ACME-1"
+            ],
+            "leaves_out": [],
+            "taken_off": {}
+          },
+          "added": [],
+          "refused": []
+        }
+      }
+    },
+    {
+      "name": "a list with everything",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[{\"topic\":\"notifications.>\",\"what\":[\"private_projects\",\"direct_mail\",\"later_word\"]}],\"taken_off\":{\"10\":[\"a\"],\"9\":[],\"private_project\":[\"notifications.dispatch.acme.>\"]}},\"added\":[\"notifications.slack.>\"],\"refused\":[{\"topic\":\"notifications.github.acme.api.ci\",\"reason\":\"raw_ci\",\"instead\":\"notifications.github.acme.api.ci.>\"},{\"topic\":\"\",\"reason\":\"later_word\"}],\"later\":{\"topics\":[\"notifications.dispatch.acme.issue.ACME-1\"],\"retry_after_ms\":3000}}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "stored",
+          "list": {
+            "log_id": "lNOTIFICATIONS.0a1b",
+            "list_seq": 90211,
+            "list_id": "s1.0a",
+            "topics": [
+              "notifications.github.acme.api.pr.>",
+              "notifications.dispatch.acme.issue.ACME-1"
+            ],
+            "leaves_out": [
+              {
+                "topic": "notifications.>",
+                "what": ["private_projects", "direct_mail", "later_word"]
+              }
+            ],
+            "taken_off": {
+              "10": ["a"],
+              "9": [],
+              "private_project": ["notifications.dispatch.acme.>"]
+            }
+          },
+          "added": ["notifications.slack.>"],
+          "refused": [
+            {
+              "topic": "notifications.github.acme.api.ci",
+              "reason": "raw_ci",
+              "instead": "notifications.github.acme.api.ci.>"
+            },
+            {
+              "topic": "",
+              "reason": "later_word"
+            }
+          ],
+          "later": {
+            "topics": ["notifications.dispatch.acme.issue.ACME-1"],
+            "retry_after_ms": 3000
+          }
+        }
+      }
+    },
+    {
+      "name": "a change that stands after a move between the paths",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[],\"path_change_saved\":\"7.m0f3_A-z\"}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "stored",
+          "list": {
+            "log_id": "lNOTIFICATIONS.0a1b",
+            "list_seq": 90211,
+            "list_id": "s1.0a",
+            "topics": [
+              "notifications.github.acme.api.pr.>",
+              "notifications.dispatch.acme.issue.ACME-1"
+            ],
+            "leaves_out": [],
+            "taken_off": {}
+          },
+          "added": [],
+          "refused": [],
+          "path_change_saved": "7.m0f3_A-z"
+        }
+      }
+    },
+    {
+      "name": "another change came first",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"changed\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}}}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "changed",
+          "list": {
+            "log_id": "lNOTIFICATIONS.0a1b",
+            "list_seq": 90211,
+            "list_id": "s1.0a",
+            "topics": [
+              "notifications.github.acme.api.pr.>",
+              "notifications.dispatch.acme.issue.ACME-1"
+            ],
+            "leaves_out": [],
+            "taken_off": {}
+          }
+        }
+      }
+    },
+    {
+      "name": "no list",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\"}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "no_list"
+        }
+      }
+    },
+    {
+      "name": "the list has ended",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"ended\"}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "ended"
+        }
+      }
+    },
+    {
+      "name": "fields that a later release adds",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{},\"inherited\":[\"ses_b\"],\"left_out\":0,\"left_out_since\":1},\"added\":[],\"refused\":[],\"replaced\":{\"ses_b\":\"taken\"}}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "stored",
+          "list": {
+            "log_id": "lNOTIFICATIONS.0a1b",
+            "list_seq": 90211,
+            "list_id": "s1.0a",
+            "topics": [
+              "notifications.github.acme.api.pr.>",
+              "notifications.dispatch.acme.issue.ACME-1"
+            ],
+            "leaves_out": [],
+            "taken_off": {}
+          },
+          "added": [],
+          "refused": []
+        }
+      },
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[]}}"
+    },
+    {
+      "name": "a list beside no_list, which counts for nothing",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}}}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "no_list"
+        }
+      },
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"no_list\"}}"
+    },
+    {
+      "name": "too large a list",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"list_too_large\"}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "refusal": {
+          "code": "list_too_large"
+        }
+      }
+    },
+    {
+      "name": "try again",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":3000}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "refusal": {
+          "code": "unavailable",
+          "retry_after_ms": 3000
+        }
+      }
+    },
+    {
+      "name": "a refusal that a later release adds",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"moved_2\"}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "refusal": {
+          "code": "moved_2"
+        }
+      },
+      "read_only": true
+    },
+    {
+      "name": "another change beside a move, which counts for nothing",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"changed\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"path_change_saved\":\"7.m0f3\"}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "changed",
+          "list": {
+            "log_id": "lNOTIFICATIONS.0a1b",
+            "list_seq": 90211,
+            "list_id": "s1.0a",
+            "topics": [
+              "notifications.github.acme.api.pr.>",
+              "notifications.dispatch.acme.issue.ACME-1"
+            ],
+            "leaves_out": [],
+            "taken_off": {}
+          }
+        }
+      },
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"changed\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}}}}"
+    },
+    {
+      "name": "a stored change with a move that is no word",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[],\"path_change_saved\":7}}",
+      "refused": true,
+      "reason": "path_change_saved is not 1 to 256 letters, digits, dots, hyphens and underscores"
+    },
+    {
+      "name": "a status of no release",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"done\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[]}}",
+      "refused": true,
+      "reason": ""
+    },
+    {
+      "name": "a stored change without its list",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"added\":[],\"refused\":[]}}",
+      "refused": true,
+      "reason": "not a JSON object"
+    },
+    {
+      "name": "another change without its list",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"changed\"}}",
+      "refused": true,
+      "reason": "not a JSON object"
+    },
+    {
+      "name": "a list without its id",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[]}}",
+      "refused": true,
+      "reason": "list_id is not 1 to 97 letters, digits, dots, hyphens and underscores"
+    },
+    {
+      "name": "a list at 0",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":0,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[]}}",
+      "refused": true,
+      "reason": "list_seq is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "a list with replaced sessions that it no longer counts",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{},\"left_out\":7,\"left_out_since\":1798387100000},\"added\":[],\"refused\":[]}}",
+      "decoded": {
+        "request_id": "0123456789abcdef0123456789abcdef",
+        "result": {
+          "status": "stored",
+          "list": {
+            "log_id": "lNOTIFICATIONS.0a1b",
+            "list_seq": 90211,
+            "list_id": "s1.0a",
+            "topics": [
+              "notifications.github.acme.api.pr.>",
+              "notifications.dispatch.acme.issue.ACME-1"
+            ],
+            "leaves_out": [],
+            "taken_off": {},
+            "left_out": 7,
+            "left_out_since": 1798387100000
+          },
+          "added": [],
+          "refused": []
+        }
+      }
+    },
+    {
+      "name": "replaced sessions left out without their time",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{},\"left_out\":7},\"added\":[],\"refused\":[]}}",
+      "refused": true,
+      "reason": "left_out_since is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "replaced sessions left out as a list",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{},\"left_out\":[\"ses_b\"]},\"added\":[],\"refused\":[]}}",
+      "refused": true,
+      "reason": "left_out is not a whole number from 0 to 9007199254740991"
+    },
+    {
+      "name": "a list without its topics",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[]}}",
+      "refused": true,
+      "reason": "topics is not a list"
+    },
+    {
+      "name": "topics that were taken off as a list",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":[]},\"added\":[],\"refused\":[]}}",
+      "refused": true,
+      "reason": "not a JSON object"
+    },
+    {
+      "name": "a topic that was taken off as one text",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{\"raw_ci\":\"notifications.github.acme.api.pr.>\"}},\"added\":[],\"refused\":[]}}",
+      "refused": true,
+      "reason": "raw_ci is not a list"
+    },
+    {
+      "name": "what a topic leaves out without the topic",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[{\"what\":[]}],\"taken_off\":{}},\"added\":[],\"refused\":[]}}",
+      "refused": true,
+      "reason": "topic is not a string"
+    },
+    {
+      "name": "no topics that were added",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"refused\":[]}}",
+      "refused": true,
+      "reason": "added is not a list"
+    },
+    {
+      "name": "a refused topic without its reason",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[{\"topic\":\"notifications.github.acme.api.pr.>\"}]}}",
+      "refused": true,
+      "reason": "reason is not one lowercase word of at most 64 bytes"
+    },
+    {
+      "name": "a refused topic with one to follow that is no text",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[{\"topic\":\"notifications.github.acme.api.pr.>\",\"reason\":\"raw_ci\",\"instead\":1}]}}",
+      "refused": true,
+      "reason": "instead is not a string"
+    },
+    {
+      "name": "a refused topic with an empty one to follow",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[{\"topic\":\"notifications.github.acme.api.pr.>\",\"reason\":\"raw_ci\",\"instead\":\"\"}]}}",
+      "refused": true,
+      "reason": "instead is empty"
+    },
+    {
+      "name": "topics for later without a wait",
+      "body": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"status\":\"stored\",\"list\":{\"log_id\":\"lNOTIFICATIONS.0a1b\",\"list_seq\":90211,\"list_id\":\"s1.0a\",\"topics\":[\"notifications.github.acme.api.pr.>\",\"notifications.dispatch.acme.issue.ACME-1\"],\"leaves_out\":[],\"taken_off\":{}},\"added\":[],\"refused\":[],\"later\":{\"topics\":[\"notifications.github.acme.api.pr.>\"]}}}",
+      "refused": true,
+      "reason": "retry_after_ms is not a whole number from 1 to 9007199254740991"
+    }
+  ]
+}

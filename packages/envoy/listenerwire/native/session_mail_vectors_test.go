@@ -262,7 +262,7 @@ func plainSessionRefuse(c native.SessionRefuseRequest) map[string]any {
 }
 
 func TestSessionMailVectors(t *testing.T) {
-	codecs := map[string]func(*testing.T, sessionMailVector){
+	runSessionCallVectors(t, "session-mail", map[string]func(*testing.T, sessionMailVector){
 		"mail_requests":    sessionMailCodec(native.DecodeSessionMailRequest, native.EncodeSessionMailRequest, plainMailRequest),
 		"mail_answers":     sessionMailCodec(native.DecodeSessionMailAnswer, native.EncodeSessionMailAnswer, plainMailAnswer),
 		"receipt_requests": sessionMailCodec(native.DecodeSessionReceiptRequest, native.EncodeSessionReceiptRequest, plainSessionReceipt),
@@ -275,9 +275,13 @@ func TestSessionMailVectors(t *testing.T) {
 			}
 			return plainSessionAnswer(a.RequestID, a.Refusal, map[string]any{"status": a.Result.Status})
 		}),
-	}
+	})
+}
+
+func runSessionCallVectors(t *testing.T, file string, codecs map[string]func(*testing.T, sessionMailVector)) {
+	t.Helper()
 	var tables map[string]json.RawMessage
-	readVectors(t, "session-mail", &tables)
+	readVectors(t, file, &tables)
 	delete(tables, "description")
 	if len(tables) != len(codecs) {
 		t.Errorf("the vectors hold %d tables, and %d codecs run", len(tables), len(codecs))
