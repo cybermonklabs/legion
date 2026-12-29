@@ -156,7 +156,7 @@ export class LauncherSocket {
 
   send(request: Record<string, unknown>): Promise<LauncherWireLine> {
     if (this.ended) return Promise.reject(new Error("launcher socket is closed"));
-    const id = request.id as string;
+    const id = request["id"] as string;
     const { promise, resolve, reject } = Promise.withResolvers<LauncherWireLine>();
     this.pending.set(id, { id, resolve, reject });
     this.writeRequest(request);
@@ -180,7 +180,7 @@ export class LauncherSocket {
     update: (line: LauncherWireLine) => void
   ): () => void {
     if (this.ended) throw new Error("launcher socket is closed");
-    const id = request.id as string;
+    const id = request["id"] as string;
     const reject = (error: Error): void => {
       update({ id, state: "error", error: error.message });
     };
@@ -298,6 +298,7 @@ export class TurnDelivery {
   private currentRequestId: string | undefined;
   private notified = false;
   private backoffResolve: (() => void) | undefined;
+  private readonly abortHandler: (() => void) | undefined;
 
   constructor(options: TurnDeliveryOptions) {
     this.options = options;
@@ -307,7 +308,10 @@ export class TurnDelivery {
       options.onAborted?.();
       return;
     }
-    options.signal?.addEventListener("abort", () => this.teardown());
+    if (options.signal !== undefined) {
+      this.abortHandler = () => this.teardown();
+      options.signal.addEventListener("abort", this.abortHandler);
+    }
   }
 
   get state(): DeliveryState {
@@ -360,11 +364,13 @@ export class TurnDelivery {
         this._state = "awaiting-turn";
         continue;
       }
-      this.handleAnswer(answer);
       this.notified = true;
+      this.removeAbortListener();
+      this.handleAnswer(answer);
       return;
     }
     this.cancelPendingQuietly();
+    this.removeAbortListener();
     this.notifyAborted();
   }
 
@@ -410,9 +416,16 @@ export class TurnDelivery {
     }
   }
 
+  private removeAbortListener(): void {
+    if (this.abortHandler !== undefined && this.options.signal !== undefined) {
+      this.options.signal.removeEventListener("abort", this.abortHandler);
+    }
+  }
+
   private teardown(): void {
     if (this.aborted) return;
     this.aborted = true;
+    this.removeAbortListener();
     this.clearSilence();
     if (this.backoffResolve !== undefined) {
       const wake = this.backoffResolve;
@@ -438,8 +451,16 @@ export class TurnDelivery {
   resume(): void {
     if (this.aborted) return;
     if (this._state === "stopped" || this._state === "busy-waiting") {
+      if (this.options.signal?.aborted) {
+        this.notified = false;
+        this.teardown();
+        return;
+      }
       this._state = "awaiting-turn";
       this.notified = false;
+      if (this.abortHandler !== undefined && this.options.signal !== undefined) {
+        this.options.signal.addEventListener("abort", this.abortHandler);
+      }
       void this.request();
     }
   }
@@ -463,6 +484,7 @@ export class ConversationWatcher {
   private stopped = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly options: ConversationWatcherOptions;
+  private readonly abortHandler: (() => void) | undefined;
 
   constructor(options: ConversationWatcherOptions) {
     this.options = options;
@@ -471,7 +493,10 @@ export class ConversationWatcher {
       this.stopped = true;
       return;
     }
-    options.signal?.addEventListener("abort", () => this.stop());
+    if (options.signal !== undefined) {
+      this.abortHandler = () => this.stop();
+      options.signal.addEventListener("abort", this.abortHandler);
+    }
     this.subscribe();
   }
 
@@ -545,6 +570,9 @@ export class ConversationWatcher {
     this.clearReconnect();
     this.unsubscribe?.();
     this.unsubscribe = undefined;
+    if (this.abortHandler !== undefined && this.options.signal !== undefined) {
+      this.options.signal.removeEventListener("abort", this.abortHandler);
+    }
   }
 
   get lastTurn(): string | undefined {
@@ -644,12 +672,12 @@ export function requestStartTask(socket: LauncherSocket): Promise<StartTaskAnswe
         };
       }
       if (s === "wait") {
-        return { state: "wait", reason: line.reason as string };
+        return { state: "wait", reason: line["reason"] as string };
       }
       if (s === "none") {
         return { state: "none" };
       }
-      throw new Error(`start-task refused: ${s}${line.code ? ` (${line.code})` : ""}`);
+      throw new Error(`start-task refused: ${s}${line["code"] ? ` (${line["code"]})` : ""}`);
     });
 }
 
@@ -673,7 +701,7 @@ export function requestDeclareWait(
       if (s === "saved") {
         return { state: "saved" };
       }
-      throw new Error(`declare-wait refused: ${s}${line.code ? ` (${line.code})` : ""}`);
+      throw new Error(`declare-wait refused: ${s}${line["code"] ? ` (${line["code"]})` : ""}`);
     });
 }
 
@@ -712,12 +740,35 @@ export interface LauncherClient {
 
 export function createLauncherClient(options: LauncherClientOptions): LauncherClient {
   const socket = new LauncherSocket(options.socketPath, {
-    onError: options.onError,
-    onDisconnected: options.onDisconnected,
+    ...(options.onError !== undefined ? { onError: options.onError } : {}),
+    ...(options.onDisconnected !== undefined ? { onDisconnected: options.onDisconnected } : {}),
   });
-  socket.connect();
-  if (options.signal !== undefined) {
-    options.signal.addEventListener("abort", () => socket.destroy());
+  const watchers = new Set<ConversationWatcher>();
+  let abortHandler: (() => void) | undefined;
+  let destroyed = false;
+
+  function teardownAll(): void {
+    if (destroyed) return;
+    destroyed = true;
+    const active = [...watchers];
+    watchers.clear();
+    for (const w of active) w.stop();
+    if (abortHandler !== undefined && options.signal !== undefined) {
+      options.signal.removeEventListener("abort", abortHandler);
+      abortHandler = undefined;
+    }
+    socket.destroy();
+  }
+
+  if (options.signal?.aborted) {
+    destroyed = true;
+    socket.destroy();
+  } else {
+    socket.connect();
+    if (options.signal !== undefined) {
+      abortHandler = () => teardownAll();
+      options.signal.addEventListener("abort", abortHandler);
+    }
   }
 
   return {
@@ -729,13 +780,14 @@ export function createLauncherClient(options: LauncherClientOptions): LauncherCl
       blocks: readonly AcpContentBlock[],
       existing?: LauncherExistingMessage
     ): Promise<LauncherDeliveryOutcome> {
+      if (destroyed) return Promise.reject(new Error("launcher client destroyed"));
       const { promise, resolve, reject } = Promise.withResolvers<LauncherDeliveryOutcome>();
       const delivery = new TurnDelivery({
         socket,
         conversation,
         messageId,
         blocks,
-        existing,
+        ...(existing !== undefined ? { existing } : {}),
         onConfirmed(turn, proof) {
           resolve({ outcome: "confirmed", turn, proof });
         },
@@ -753,7 +805,7 @@ export function createLauncherClient(options: LauncherClientOptions): LauncherCl
         onAborted() {
           reject(new Error("launcher delivery aborted"));
         },
-        signal: options.signal,
+        ...(options.signal !== undefined ? { signal: options.signal } : {}),
       });
       void delivery.request();
       return promise;
@@ -763,33 +815,45 @@ export function createLauncherClient(options: LauncherClientOptions): LauncherCl
       onState: (state: ConversationState) => void,
       after?: string
     ): ConversationWatcher {
-      return new ConversationWatcher({
+      if (destroyed) throw new Error("launcher client destroyed");
+      const w = new ConversationWatcher({
         socket,
-        after,
+        ...(after !== undefined ? { after } : {}),
         onState,
         onError: options.onError ?? (() => {}),
-        signal: options.signal,
+        ...(options.signal !== undefined ? { signal: options.signal } : {}),
       });
+      const protoStop = w.stop.bind(w);
+      w.stop = () => {
+        watchers.delete(w);
+        protoStop();
+      };
+      watchers.add(w);
+      return w;
     },
 
     stop(conversation: string, turn: string): Promise<StopAnswer> {
+      if (destroyed) return Promise.reject(new Error("launcher client destroyed"));
       return requestStop(socket, conversation, turn, options.signal);
     },
 
     agent(): Promise<LauncherAgentIdentity> {
+      if (destroyed) return Promise.reject(new Error("launcher client destroyed"));
       return requestAgent(socket);
     },
 
     startTask(): Promise<StartTaskAnswer> {
+      if (destroyed) return Promise.reject(new Error("launcher client destroyed"));
       return requestStartTask(socket);
     },
 
     declareWait(key: string): Promise<DeclareWaitAnswer> {
+      if (destroyed) return Promise.reject(new Error("launcher client destroyed"));
       return requestDeclareWait(socket, key);
     },
 
     destroy(): void {
-      socket.destroy();
+      teardownAll();
     },
   };
 }

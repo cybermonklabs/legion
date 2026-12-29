@@ -560,7 +560,7 @@ function startCodex(
     generations.set(thread, generation)
     const value = {
       codex_executable: executable,
-      codex_home: join(root, "codex-home"),
+      codex_home: services.CODEX_HOME ?? join(root, "codex-home"),
       codex_started: started,
       cwd,
       session_id: thread,
