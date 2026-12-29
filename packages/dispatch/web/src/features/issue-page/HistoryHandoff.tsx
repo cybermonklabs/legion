@@ -1,3 +1,4 @@
+import { Button, PaletteScope } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
   memo,
@@ -15,7 +16,7 @@ import {
 import { ScrollingText } from "../../components/ScrollingText";
 import { useNamedScrollers } from "../../components/scroll-box-names";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
-import { pageMarkBg, pageRowAct } from "../../theme/classes";
+import { pageMarkBg } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../refs/task-comments";
@@ -103,16 +104,17 @@ export function HistoryHandoff({
   }, [expanded, handoffId, watch]);
   return (
     <span className="min-w-0 basis-full" ref={place}>
-      <button
-        aria-controls={expanded ? fieldsId : undefined}
-        aria-expanded={expanded}
-        className={`dispatch-inline-link text-xs font-medium ${pageMutedText} ${pageRowAct}`}
-        onClick={() => onFold(expanded)}
-        type="button"
-        {...pageChrome}
-      >
-        {expanded ? CONTROL_LABELS.hide_fields : CONTROL_LABELS.show_fields}
-      </button>
+      <PaletteScope name="page">
+        <Button
+          aria-controls={expanded ? fieldsId : undefined}
+          aria-expanded={expanded}
+          onClick={() => onFold(expanded)}
+          variant="link"
+          {...pageChrome}
+        >
+          {expanded ? CONTROL_LABELS.hide_fields : CONTROL_LABELS.show_fields}
+        </Button>
+      </PaletteScope>
       {expanded ? <HandoffFields handoffId={handoffId} id={fieldsId} loader={loader} /> : null}
     </span>
   );

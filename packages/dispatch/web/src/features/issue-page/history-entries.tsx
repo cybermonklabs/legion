@@ -1,3 +1,4 @@
+import { Button, PaletteScope } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import type { Artifact, HandoffSummary } from "../../api/types";
@@ -573,24 +574,25 @@ function Turn({
       </div>
       {writer === undefined || threads || turn.deleted !== null ? null : (
         <p>
-          <button
-            className={`dispatch-inline-link text-xs font-medium ${pageMutedText} ${pageRowAct}`}
-            data-history-reply={turn.id}
-            onClick={() => {
-              if (phone) drawer?.setOpen(false, "reader");
-              writer.replyTo({
-                author: turn.author,
-                id: turn.id,
-                kind: turn.kind,
-                questionDocument: turn.questionDocument,
-                text: turn.body,
-              });
-            }}
-            type="button"
-            {...pageChrome}
-          >
-            {CONTROL_LABELS.reply}
-          </button>
+          <PaletteScope name="page">
+            <Button
+              data-history-reply={turn.id}
+              onClick={() => {
+                if (phone) drawer?.setOpen(false, "reader");
+                writer.replyTo({
+                  author: turn.author,
+                  id: turn.id,
+                  kind: turn.kind,
+                  questionDocument: turn.questionDocument,
+                  text: turn.body,
+                });
+              }}
+              variant="link"
+              {...pageChrome}
+            >
+              {CONTROL_LABELS.reply}
+            </Button>
+          </PaletteScope>
         </p>
       )}
     </article>

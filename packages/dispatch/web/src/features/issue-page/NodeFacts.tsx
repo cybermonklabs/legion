@@ -1,3 +1,4 @@
+import { Button, PaletteScope } from "@legion/design/ui";
 import { type ReactNode, useRef } from "react";
 
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
@@ -85,16 +86,17 @@ function Command({ command, tabStops }: { command: string; tabStops: boolean }):
       >
         {command}
       </code>
-      <button
-        aria-label={CONTROL_LABELS.copy_command}
-        className={`shrink-0 underline ${pageQuietText}`}
-        onClick={() => copy(command)}
-        tabIndex={tabStops ? undefined : -1}
-        type="button"
-        {...pageChrome}
-      >
-        {CONTROL_LABELS.copy}
-      </button>
+      <PaletteScope name="page">
+        <Button
+          aria-label={CONTROL_LABELS.copy_command}
+          onClick={() => copy(command)}
+          tabIndex={tabStops ? undefined : -1}
+          variant="link"
+          {...pageChrome}
+        >
+          {CONTROL_LABELS.copy}
+        </Button>
+      </PaletteScope>
       {status === "idle" ? null : (
         <span
           aria-live="polite"
