@@ -394,6 +394,25 @@ func TestParseNATSServicesRefusesInvalidCaptureReadEntries(t *testing.T) {
 	}
 }
 
+func TestParseNATSServicesReadsTheRoleStorageKind(t *testing.T) {
+	const account = "system:serviceaccount:example-ns:example-roles"
+	const storage, other = "role-storage/-/*=" + account, "jsread/-/*=" + account
+	services, err := ParseNATSServices(storage+" "+other, noIssuers)
+	require.NoError(t, err, "one account holds the storage entry beside an entry for the user service")
+	require.Equal(t, NATSService{Kind: NATSRoleStorage, Account: inCluster(account), AllProjects: true, Text: storage}, services[0])
+	require.Equal(t, "role-storage/"+account, services[0].Name())
+	require.Equal(t, []string{natscred.RoleStorageUser}, services[0].Users())
+	for raw, why := range map[string]string{
+		"role-storage/host-a/*=" + account: "names a machine id, which a role-storage's grant does not take",
+		"role-storage/-/-=" + account:      "holds the role service's storage to its exchange projects",
+		"role-storage/-/PRIV=" + account:   "must be <kind>/<machine id or ->/<scope>=<account>",
+		storage + " " + storage:            `both entries are asked for by the user "role-storage"`,
+	} {
+		_, err := ParseNATSServices(raw, noIssuers)
+		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
+	}
+}
+
 func TestParseNATSServicesReadsTheAuditKinds(t *testing.T) {
 	const reader, pods = "system:serviceaccount:example-ns:audit-reader", "system:serviceaccount:example-ns:example-worker"
 	services, err := ParseNATSServices("audit-read/-/*="+reader+

@@ -36,6 +36,11 @@ const CaptureReadUser = "capture-read"
 // natsgrant.RoleService grant.
 const RoleServiceUser = "role-service"
 
+// RoleStorageUser is the CONNECT user of the role service's storage identity. It selects an
+// account's role-storage entry, so that one account can also hold the entry of the role service's
+// other sign-in.
+const RoleStorageUser = "role-storage"
+
 // AuditDrillUser and AuditDrillControlUser select an account's audit-drill and audit-drill-control
 // entries, so one account can hold both beside its default entry.
 const (
@@ -56,15 +61,15 @@ const OperatorUserPrefix = "operator-"
 
 // IsServiceUser reports whether user is a CONNECT user that a service presents beside its
 // platform identity token: ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser,
-// AuditDrillUser, AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser, HoldCensusUser, or
-// OperatorUserPrefix and one account word of lower-case letters, digits and '_'. Every other user is
+// RoleStorageUser, AuditDrillUser, AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser,
+// HoldCensusUser, or OperatorUserPrefix and one account word of lower-case letters, digits and '_'. Every other user is
 // no service's, so the auth service reads no platform token beside it. Which entry a user asks for,
 // and whether a step declares the store account an operator user names, is the auth service's to
 // decide.
 func IsServiceUser(user string) bool {
 	switch user {
-	case ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser, AuditDrillUser, AuditDrillControlUser,
-		CatchupStoreUser, CatchupAnswerUser, HoldCensusUser:
+	case ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser, RoleStorageUser, AuditDrillUser,
+		AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser, HoldCensusUser:
 		return true
 	}
 	word, operator := strings.CutPrefix(user, OperatorUserPrefix)
@@ -104,6 +109,10 @@ func StepDown(reader TokenReader) (nats.Option, Keeper) {
 // RoleService is the connection credential of the role service.
 func RoleService(reader TokenReader) (nats.Option, Keeper) {
 	return serviceCredentialOf(reader, RoleServiceUser)
+}
+
+func RoleStorage(reader TokenReader) (nats.Option, Keeper) {
+	return serviceCredentialOf(reader, RoleStorageUser)
 }
 
 func serviceCredentialOf(reader TokenReader, user string) (nats.Option, Keeper) {

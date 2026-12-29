@@ -16,9 +16,9 @@ It verifies raw signatures and writes `ENVOY_INTAKE_DELIVERIES`, putting bodies 
 The listener's existing webhook routes remain available until ingress moves to the receiver.
 The receiver's settings, health policy, metrics and shutdown order are in `cmd/intake-receiver/README.md`.
 
-The standalone `cmd/role-service` takes role sends over NATS from the callers that the auth callout proves.
-It checks each against its caller and passes it on, over one NATS request on `envoy.roles.v1.pass.send`, to a listener, which serves it as its own publish route serves that caller's message.
-The service stores nothing.
+The standalone `cmd/role-service` takes role sends over NATS from the callers that the auth callout proves, and checks each against its caller.
+For a role of a group that it serves, it keeps the message in the role's mailbox and records what became of it.
+Where the group's record names the listener, it passes the send on, over one NATS request on `envoy.roles.v1.pass.send`, to a listener, which serves it as its own publish route serves that caller's message, and stores nothing of it.
 Its settings, answers, metrics and stop are in `cmd/role-service/README.md`.
 
 A listener takes such sends only where it connects to NATS with a service credential of its own, on a server that asks for one.
@@ -173,7 +173,7 @@ At a stop it takes no new one and answers each that runs.
   So while a relay and a socket run builds whose notices differ in more than the holder epoch, or hold their sends to different max payloads, each notice to an edge session is held until they agree: a delay, not a loss.
   A socket of a build that predates this judgment reads a notice by its own fields, as any frame, and can withhold one it cannot judge and answer `done`, which acknowledges the message with no notice reaching the session.
 
-- The lanes' readers' rule: a message stored on the broker's wake lane (`notifications.envoy.brokerwake.<session id>`) or the notice lane (`notifications.envoy.notice.<project>.<session id>`) is applied only under its writer's id form, `brokerwake.<nonce>` on the first and `notice.kept.<nonce>` or `notice.catchup.<nonce>` on the second, each nonce 32 lower-case hex digits (`native.LaneMessageIDAllowed`), and never as a direct get's answer (`bus.LaneMessageRefusal`).
+- The lanes' readers' rule: a message stored on the broker's wake lane (`notifications.envoy.brokerwake.<session id>`) or the notice lane (`notifications.envoy.notice.<project>.<session id>`) is applied only under its writer's id form, `brokerwake.<nonce>` on the first and `notice.kept.<nonce>`, `notice.catchup.<nonce>` or `notice.role.<nonce>` on the second, each nonce 32 lower-case hex digits (`native.LaneMessageIDAllowed`), and never as a direct get's answer (`bus.LaneMessageRefusal`).
   The rule judges the stored subject and the raw header block as the stream stored it (`bus.StoredMessage.HeaderBlock`, read by `STREAM.MSG.GET`), never as nats.go decodes it: a line that does not end in CRLF or holds a bare CR, a status line other than `NATS/1.0`, a header line with no colon, no empty CRLF line or bytes past the first one, or the bytes of `Nats-Msg-Id` anywhere but as the name of one line (JetStream's search for a header's name can stop at such bytes and miss the field) are refused `lane_header_block`; `Nats-Stream`, `Nats-Subject`, `Nats-Sequence` or `Nats-Time-Stamp` are refused `lane_direct_get`; a missing or non-writer id for that lane is refused `lane_message_id`.
   It applies where the message would cause anything: the relay loop re-reads a lane copy of its own session by its sequence before the takeover copy, the private rule and the frame's publish, the pause probe passes on the loop's verdict for a frame the loop already sent, the durable path re-reads before it holds, wakes or hands off, the takeover pass judges each message it takes before it copies it to a successor, and an edge socket's notice check judges the message it reads.
   A refused message reaches no host, successor or daemon; it is acknowledged, counted by `envoy_lane_messages_refused_total{reason,path}` (`path` one of `relay`, `durable`, `handover`, `socket_notice`) and logged at INFO with the session and the subject.
@@ -212,7 +212,7 @@ At a stop it takes no new one and answers each that runs.
   The role claim watcher also reads its bucket in full on a schedule (`kvwatch.WithScheduledRead`, `roleClaimRepairInterval` in `internal/store/role_claim_repair.go`), so a claim the copy lost is put back and one the bucket no longer holds is taken out.
   No act decides from that copy: each reads the role's claim record from the bucket when it acts.
 - `envoy-listener raise-holder-epochs` is the listener binary's one command besides serving (`cmd/listener/raise_holder_epochs.go`), read off its first argument before the listener's configuration is loaded. With the listener's own NATS settings (`NATS_URLS`, `ENVOY_MACHINE_ID`, its credential and, at an edge, `ENVOY_EDGE_PROJECTS`) it opens `envoy_roles` alone, creating no bucket and no stream, and gives each standing role claim a holder epoch above the one it carries (in `grant_id`'s prefix when prefixed, else in `holder_epoch` paired with `holder_epoch_grant_id`, rising above any carried `holder_epoch`), each in one write conditional on the claim it read (`store.Registry.RaiseHolderEpochs`). It prints one line on standard output, `raised <n>; left <m> that a write changed first; left <k> unreadable; failed <f>`, names each raise that failed with its error on standard error, and exits 0 only when `m`, `k` and `f` are 0 and that line was written, else 1, and 2 for bad arguments. It runs while no listener serves the bucket: after a restore of the role bucket and before any listener starts on it, so no epoch answered before the restore is answered again. A second run raises again, which is safe.
-- one Cloud Storage object outside the NATS store holds a role's holder generation (`rolegeneration`), which a recovery raises before the role service serves again, so a store restored from a backup cannot roll the generation back; the role service of `cmd/role-service` needs no such step
+- one Cloud Storage object outside the NATS store holds a role's holder generation (`rolegeneration`), which `envoy-infra roles generation` reads and raises. The role service of `cmd/role-service` takes its epoch from the clock and never reads this object, and no other program does
 
 ## Listener API
 
@@ -572,10 +572,11 @@ optional `holder_epoch` and `claimed_at` to `RoleHolder` and `RoleRefusal`, `hol
 (`HolderEpochs`) to `SubscribeRequest` and `UnsubscribeRequest`, and `role_refusals`
 (`RoleRefusals []RoleEffectRefusal`, with `RoleEffectSuperseded = "superseded"`) to
 `SubscribeResponse` and `UnsubscribeResponse`. `modelreplay/roleepoch` checks the Quint
-one-holder model of `tests/models/role-epoch/`, its properties, step rule, read rule and witnesses,
-and that each of its three planted faults (`destination-skips-check.patch`,
-`destination-keeps-stale-epoch.patch`, `restore-without-raise.patch`) breaks it
-(`TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt`), and replays its traces against
+one-holder model of `tests/models/role-epoch/`, its properties, step rule, read rule and witnesses
+(`TestTheOneHolderModelHolds`), and that each of its three planted faults
+(`destination-skips-check.patch`, `destination-keeps-stale-epoch.patch`,
+`restore-without-raise.patch`) breaks it
+(`TestEachPlantedFaultBreaksTheOneHolderModel`), and replays its traces against
 `internal/store` on an in-process NATS server (`TestTheRoleEpochCodeFollowsTheOneHolderModel`), the
 Go comparison `tests/models/manifest.json`'s `role-epoch` entry names.
 

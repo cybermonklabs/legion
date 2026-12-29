@@ -554,89 +554,27 @@ func (r *recordReader) markPending() MarkPending {
 	return p
 }
 
-type markObject struct {
-	out []byte
-}
-
-func newMarkObject() *markObject {
-	return &markObject{out: []byte{'{'}}
-}
-
-func (o *markObject) key(name string) *markObject {
-	if len(o.out) > 1 {
-		o.out = append(o.out, ',')
-	}
-	o.out = append(appendJSONString(o.out, name), ':')
-	return o
-}
-
-func (o *markObject) text(name, value string) *markObject {
-	o.key(name).out = appendJSONString(o.out, value)
-	return o
-}
-
-func (o *markObject) number(name string, value uint64) *markObject {
-	o.key(name).out = strconv.AppendUint(o.out, value, 10)
-	return o
-}
-
-func (o *markObject) boolean(name string, value bool) *markObject {
-	o.key(name).out = strconv.AppendBool(o.out, value)
-	return o
-}
-
-func (o *markObject) time(name string, value time.Time) *markObject {
-	return o.text(name, canonicalTime(value))
-}
-
-func (o *markObject) raw(name string, value []byte) *markObject {
-	o.key(name).out = append(o.out, value...)
-	return o
-}
-
-func (o *markObject) bytes() []byte {
-	return append(o.out, '}')
-}
-
-func markList[T any](items []T, write func(T) []byte) []byte {
-	out := []byte{'['}
-	for i, item := range items {
-		if i > 0 {
-			out = append(out, ',')
-		}
-		out = append(out, write(item)...)
-	}
-	return append(out, ']')
-}
-
-func checked[T any](out []byte, decode func([]byte) (T, error)) ([]byte, error) {
-	if _, err := decode(out); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
 func (p MarkPosition) json() []byte {
-	return newMarkObject().text("stream_id", p.StreamID).number("seq", p.Seq).bytes()
+	return newJSONObject().text("stream_id", p.StreamID).number("seq", p.Seq).bytes()
 }
 
 func (t MarkTerm) json() []byte {
-	return newMarkObject().number("counter", t.Counter).text("stream_id", t.StreamID).bytes()
+	return newJSONObject().number("counter", t.Counter).text("stream_id", t.StreamID).bytes()
 }
 
 func (v Visibility) json() []byte {
-	o := newMarkObject()
+	o := newJSONObject()
 	if !v.Known {
 		o.raw("unknown", []byte("{}"))
 	}
 	if v.Known || len(v.Projects) > 0 {
-		o.raw("projects", markList(v.Projects, func(key string) []byte { return appendJSONString(nil, key) }))
+		o.raw("projects", jsonList(v.Projects, func(key string) []byte { return appendJSONString(nil, key) }))
 	}
 	return o.bytes()
 }
 
 func (r MarkRecord) json() []byte {
-	o := newMarkObject().text("owner", r.Owner).text("actor", r.Actor).number("binding_generation", r.BindingGeneration).number("n", r.N).text("publication_id", r.PublicationID).text("lane", r.Lane).raw("source", r.Source.json()).time("marked_at", r.MarkedAt)
+	o := newJSONObject().text("owner", r.Owner).text("actor", r.Actor).number("binding_generation", r.BindingGeneration).number("n", r.N).text("publication_id", r.PublicationID).text("lane", r.Lane).raw("source", r.Source.json()).time("marked_at", r.MarkedAt)
 	if r.Host != nil {
 		o.text("host", *r.Host)
 	}
@@ -646,27 +584,27 @@ func (r MarkRecord) json() []byte {
 	if r.StoredVisibility != nil {
 		o.raw("visibility", r.StoredVisibility.json())
 	}
-	state := newMarkObject()
+	state := newJSONObject()
 	if e := r.Ended; e == nil {
 		state.raw("standing", []byte("{}"))
 	} else {
-		state.raw("ended", newMarkObject().text("case", e.Case).number("n", e.N).raw("applied", e.Applied.json()).time("at", e.At).raw("snapshot", e.Snapshot.json()).bytes())
+		state.raw("ended", newJSONObject().text("case", e.Case).number("n", e.N).raw("applied", e.Applied.json()).time("at", e.At).raw("snapshot", e.Snapshot.json()).bytes())
 	}
 	o.raw("state", state.bytes())
 	if len(r.PriorEnds) > 0 {
-		o.raw("prior_ends", markList(r.PriorEnds, func(p MarkPriorEnd) []byte {
-			return newMarkObject().text("owner", p.Owner).number("binding_generation", p.BindingGeneration).text("case", p.Case).number("n", p.N).raw("snapshot", p.Snapshot.json()).time("at", p.At).bytes()
+		o.raw("prior_ends", jsonList(r.PriorEnds, func(p MarkPriorEnd) []byte {
+			return newJSONObject().text("owner", p.Owner).number("binding_generation", p.BindingGeneration).text("case", p.Case).number("n", p.N).raw("snapshot", p.Snapshot.json()).time("at", p.At).bytes()
 		}))
 	}
 	return o.number("version", r.Version).raw("term", r.Term.json()).bytes()
 }
 
 func (t MarkTombstone) json() []byte {
-	return newMarkObject().text("owner", t.Owner).text("actor", t.Actor).number("binding_generation", t.BindingGeneration).text("case", t.Case).number("n", t.N).time("deleted_at", t.DeletedAt).number("version", t.Version).raw("term", t.Term.json()).bytes()
+	return newJSONObject().text("owner", t.Owner).text("actor", t.Actor).number("binding_generation", t.BindingGeneration).text("case", t.Case).number("n", t.N).time("deleted_at", t.DeletedAt).number("version", t.Version).raw("term", t.Term.json()).bytes()
 }
 
 func (p MarkPending) json() []byte {
-	return newMarkObject().text("owner", p.Owner).text("actor", p.Actor).number("binding_generation", p.BindingGeneration).number("n", p.N).text("publication_id", p.PublicationID).text("lane", p.Lane).raw("source", p.Source.json()).time("marked_at", p.MarkedAt).bytes()
+	return newJSONObject().text("owner", p.Owner).text("actor", p.Actor).number("binding_generation", p.BindingGeneration).number("n", p.N).text("publication_id", p.PublicationID).text("lane", p.Lane).raw("source", p.Source.json()).time("marked_at", p.MarkedAt).bytes()
 }
 
 // MarkSubject is the subject of a mark of owner on session sid, the owner form.
@@ -780,7 +718,7 @@ func EncodeMarkSource(m MarkSource) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	o := newMarkObject().number("v", MarkWireVersion).text("kind", "mark").text("publication_id", m.PublicationID).text("actor", m.Actor).number("n", m.N).number("binding_generation", m.BindingGeneration)
+	o := newJSONObject().number("v", MarkWireVersion).text("kind", "mark").text("publication_id", m.PublicationID).text("actor", m.Actor).number("n", m.N).number("binding_generation", m.BindingGeneration)
 	if m.Host != nil {
 		o.text("host", *m.Host)
 	}
@@ -856,7 +794,7 @@ func DecodeMarkCopy(raw []byte) (MarkCopy, error) {
 
 // EncodeMarkCopy encodes the value of markcopy.<sid>.
 func EncodeMarkCopy(c MarkCopy) ([]byte, error) {
-	o := newMarkObject()
+	o := newJSONObject()
 	if c.Record != nil {
 		o.raw("record", c.Record.json())
 	}
@@ -864,7 +802,7 @@ func EncodeMarkCopy(c MarkCopy) ([]byte, error) {
 		o.raw("tombstone", c.Tombstone.json())
 	}
 	if c.Restored != "" {
-		o.raw("restored", newMarkObject().text("id", c.Restored).bytes())
+		o.raw("restored", newJSONObject().text("id", c.Restored).bytes())
 	}
 	if c.Prior != nil {
 		o.raw("prior", c.Prior.json())
@@ -892,7 +830,7 @@ func DecodeMarkEnd(raw []byte) (MarkEnd, error) {
 
 // EncodeMarkEnd encodes the value of an end key.
 func EncodeMarkEnd(end MarkEnd) ([]byte, error) {
-	return checked(newMarkObject().number("v", MarkWireVersion).text("kind", end.Kind).number("n", end.N).text("actor", end.Actor).number("binding_generation", end.BindingGeneration).bytes(), DecodeMarkEnd)
+	return checked(newJSONObject().number("v", MarkWireVersion).text("kind", end.Kind).number("n", end.N).text("actor", end.Actor).number("binding_generation", end.BindingGeneration).bytes(), DecodeMarkEnd)
 }
 
 // DecodeEndAnswered decodes the value of an answered key.
@@ -909,7 +847,7 @@ func DecodeEndAnswered(raw []byte) (EndAnswered, error) {
 
 // EncodeEndAnswered encodes the value of an answered key.
 func EncodeEndAnswered(a EndAnswered) ([]byte, error) {
-	return checked(newMarkObject().number("v", MarkWireVersion).time("answered_at", a.AnsweredAt).number("end_seq", a.EndSeq).text("ends_stream_id", a.EndsStreamID).bytes(), DecodeEndAnswered)
+	return checked(newJSONObject().number("v", MarkWireVersion).time("answered_at", a.AnsweredAt).number("end_seq", a.EndSeq).text("ends_stream_id", a.EndsStreamID).bytes(), DecodeEndAnswered)
 }
 
 func (r *recordReader) markAnswer() MarkAnswer {
@@ -1052,18 +990,18 @@ func DecodeLaneMessage(raw []byte) (LaneMessage, error) {
 }
 
 func (a MarkAnswer) json() []byte {
-	echo := newMarkObject().text("key", a.Echo.Key).number("binding_generation", a.Echo.BindingGeneration).number("n", a.Echo.N)
+	echo := newJSONObject().text("key", a.Echo.Key).number("binding_generation", a.Echo.BindingGeneration).number("n", a.Echo.N)
 	if a.Echo.PublicationID != "" {
 		echo.text("publication_id", a.Echo.PublicationID)
 	}
-	o := newMarkObject().text("session", a.Session).raw("echo", echo.bytes())
+	o := newJSONObject().text("session", a.Session).raw("echo", echo.bytes())
 	if a.Applied != nil {
-		o.raw("applied", newMarkObject().number("p", a.Applied.P).raw("contexts", markList(a.Applied.Contexts, func(c MarkAppliedContext) []byte {
-			return newMarkObject().text("context", c.Context).number("last_below_p", c.LastBelowP).number("handled", c.Handled).bytes()
+		o.raw("applied", newJSONObject().number("p", a.Applied.P).raw("contexts", jsonList(a.Applied.Contexts, func(c MarkAppliedContext) []byte {
+			return newJSONObject().text("context", c.Context).number("last_below_p", c.LastBelowP).number("handled", c.Handled).bytes()
 		})).bytes())
 	}
 	if a.Refused != nil {
-		o.raw("refused", newMarkObject().text("reason", a.Refused.Reason).bytes())
+		o.raw("refused", newJSONObject().text("reason", a.Refused.Reason).bytes())
 	}
 	if a.Stale != nil {
 		o.raw("stale", a.Stale.json())
@@ -1075,28 +1013,28 @@ func (a MarkAnswer) json() []byte {
 }
 
 func (s MarkStale) json() []byte {
-	return newMarkObject().number("standing_n", s.StandingN).bytes()
+	return newJSONObject().number("standing_n", s.StandingN).bytes()
 }
 
 func (e MarkEndReport) json() []byte {
-	return newMarkObject().text("case", e.Case).number("n", e.N).bytes()
+	return newJSONObject().text("case", e.Case).number("n", e.N).bytes()
 }
 
 func (a EndAnswer) json() []byte {
-	echo := newMarkObject()
+	echo := newJSONObject()
 	if a.Echo.Key != "" {
 		echo.text("key", a.Echo.Key)
 	}
 	echo.number("binding_generation", a.Echo.BindingGeneration).number("n", a.Echo.N).text("case", a.Echo.Case)
-	o := newMarkObject().text("session", a.Session).raw("echo", echo.bytes())
+	o := newJSONObject().text("session", a.Session).raw("echo", echo.bytes())
 	if a.Standing != nil {
-		o.raw("standing", newMarkObject().number("n", a.Standing.N).bytes())
+		o.raw("standing", newJSONObject().number("n", a.Standing.N).bytes())
 	}
 	if a.Ended != nil {
 		o.raw("ended", a.Ended.json())
 	}
 	if a.Removed != nil {
-		o.raw("removed", newMarkObject().number("binding_generation", a.Removed.BindingGeneration).number("n", a.Removed.N).bytes())
+		o.raw("removed", newJSONObject().number("binding_generation", a.Removed.BindingGeneration).number("n", a.Removed.N).bytes())
 	}
 	if a.Absent {
 		o.raw("absent", []byte("{}"))
@@ -1109,7 +1047,7 @@ func (a EndAnswer) json() []byte {
 
 // EncodeLaneMessage encodes a message on an owner lane.
 func EncodeLaneMessage(m LaneMessage) ([]byte, error) {
-	o := newMarkObject().number("v", MarkWireVersion)
+	o := newJSONObject().number("v", MarkWireVersion)
 	if m.MarkAnswer != nil {
 		o.raw(LaneKindMarkAnswer, m.MarkAnswer.json())
 	}
@@ -1117,10 +1055,10 @@ func EncodeLaneMessage(m LaneMessage) ([]byte, error) {
 		o.raw(LaneKindEndAnswer, m.EndAnswer.json())
 	}
 	if m.MarkedMail != nil {
-		o.raw(LaneKindMarkedMail, newMarkObject().text("session", m.MarkedMail.Session).time("oldest_waiting_at", m.MarkedMail.OldestWaitingAt).bytes())
+		o.raw(LaneKindMarkedMail, newJSONObject().text("session", m.MarkedMail.Session).time("oldest_waiting_at", m.MarkedMail.OldestWaitingAt).bytes())
 	}
 	if m.MarksRestored != nil {
-		o.raw(LaneKindMarksRestored, newMarkObject().text("bucket", m.MarksRestored.Bucket).text("stream_id", m.MarksRestored.StreamID).bytes())
+		o.raw(LaneKindMarksRestored, newJSONObject().text("bucket", m.MarksRestored.Bucket).text("stream_id", m.MarksRestored.StreamID).bytes())
 	}
 	return checked(o.bytes(), DecodeLaneMessage)
 }
@@ -1144,7 +1082,7 @@ func (r *recordReader) markIdentities(key string, required bool) MarkIdentities 
 }
 
 func (ids MarkIdentities) json() []byte {
-	o := newMarkObject()
+	o := newJSONObject()
 	if ids.Marks != "" {
 		o.text("marks_stream_id", ids.Marks)
 	}
@@ -1191,12 +1129,12 @@ func DecodeMarkHeld(raw []byte) (MarkHeld, error) {
 
 // EncodeMarkHeld encodes the value of markheld.<sid>.
 func EncodeMarkHeld(h MarkHeld) ([]byte, error) {
-	change := newMarkObject()
+	change := newJSONObject()
 	if h.FanoutRecord != "" {
 		change.text("fanout_record", h.FanoutRecord)
 	}
-	changed := newMarkObject().raw(h.Changed, change.bytes()).bytes()
-	return checked(newMarkObject().raw("changed", changed).raw("before", h.Before.json()).raw("after", h.After.json()).bytes(), DecodeMarkHeld)
+	changed := newJSONObject().raw(h.Changed, change.bytes()).bytes()
+	return checked(newJSONObject().raw("changed", changed).raw("before", h.Before.json()).raw("after", h.After.json()).bytes(), DecodeMarkHeld)
 }
 
 // DecodeHeld decodes the value of held.<sid>, which is the empty marker alone.
@@ -1225,7 +1163,7 @@ func DecodeIdentityRecord(raw []byte) (IdentityRecord, error) {
 
 // EncodeIdentityRecord encodes the value of an identity record.
 func EncodeIdentityRecord(rec IdentityRecord) ([]byte, error) {
-	return checked(newMarkObject().text("stream_id", rec.StreamID).bytes(), DecodeIdentityRecord)
+	return checked(newJSONObject().text("stream_id", rec.StreamID).bytes(), DecodeIdentityRecord)
 }
 
 // DecodeFanoutIdentityRecord decodes the value of fanout-identity.
@@ -1244,7 +1182,7 @@ func DecodeFanoutIdentityRecord(raw []byte) (FanoutIdentityRecord, error) {
 
 // EncodeFanoutIdentityRecord encodes the value of fanout-identity.
 func EncodeFanoutIdentityRecord(rec FanoutIdentityRecord) ([]byte, error) {
-	o := newMarkObject().text("stream_id", rec.StreamID)
+	o := newJSONObject().text("stream_id", rec.StreamID)
 	if rec.MarksStreamID != "" {
 		o.text("marks_stream_id", rec.MarksStreamID)
 	}
@@ -1269,7 +1207,7 @@ func DecodeMarksReconciled(raw []byte) (MarksReconciled, error) {
 
 // EncodeMarksReconciled encodes the value of marks-reconciled.
 func EncodeMarksReconciled(m MarksReconciled) ([]byte, error) {
-	o := newMarkObject()
+	o := newJSONObject()
 	if m.MarksStreamID != "" {
 		o.text("marks_stream_id", m.MarksStreamID)
 	}
@@ -1289,7 +1227,7 @@ func DecodeReconcileGen(raw []byte) (ReconcileGen, error) {
 
 // EncodeReconcileGen encodes the value of reconcile-gen.
 func EncodeReconcileGen(g ReconcileGen) ([]byte, error) {
-	return checked(newMarkObject().number("generation", g.Generation).boolean("ended", g.Ended).bytes(), DecodeReconcileGen)
+	return checked(newJSONObject().number("generation", g.Generation).boolean("ended", g.Ended).bytes(), DecodeReconcileGen)
 }
 
 // DecodeFanoutFence decodes the value of fanout-fence.
@@ -1305,7 +1243,7 @@ func DecodeFanoutFence(raw []byte) (FanoutFence, error) {
 
 // EncodeFanoutFence encodes the value of fanout-fence.
 func EncodeFanoutFence(f FanoutFence) ([]byte, error) {
-	return checked(newMarkObject().number("partition", f.Partition).time("put_at", f.PutAt).bytes(), DecodeFanoutFence)
+	return checked(newJSONObject().number("partition", f.Partition).time("put_at", f.PutAt).bytes(), DecodeFanoutFence)
 }
 
 // DecodeWakeKeyValue decodes the value of wake-key.
@@ -1350,7 +1288,7 @@ func DecodeMarksRepairPartition(raw []byte) (MarksRepairPartition, error) {
 
 // EncodeMarksRepairPartition encodes the value of marks-repair.<partition>.
 func EncodeMarksRepairPartition(p MarksRepairPartition) ([]byte, error) {
-	o := newMarkObject().text("marks_stream_id", p.MarksStreamID).time("window_start", p.WindowStart).number("restored", p.Restored)
+	o := newJSONObject().text("marks_stream_id", p.MarksStreamID).time("window_start", p.WindowStart).number("restored", p.Restored)
 	if p.Untouched != nil {
 		o.number("untouched", *p.Untouched)
 	}
@@ -1372,7 +1310,7 @@ func DecodeMarksRepair(raw []byte) (MarksRepair, error) {
 
 // EncodeMarksRepair encodes the value of marks-repair.
 func EncodeMarksRepair(m MarksRepair) ([]byte, error) {
-	return checked(newMarkObject().text("marks_stream_id", m.MarksStreamID).number("restored", m.Restored).number("untouched", m.Untouched).time("closed_at", m.ClosedAt).bytes(), DecodeMarksRepair)
+	return checked(newJSONObject().text("marks_stream_id", m.MarksStreamID).number("restored", m.Restored).number("untouched", m.Untouched).time("closed_at", m.ClosedAt).bytes(), DecodeMarksRepair)
 }
 
 // DecodeMoveBackRequest decodes a move back request, refusing every op but retire.
@@ -1389,7 +1327,7 @@ func DecodeMoveBackRequest(raw []byte) (MoveBackRequest, error) {
 
 // EncodeMoveBackRequest encodes a move back's retire.
 func EncodeMoveBackRequest(req MoveBackRequest) ([]byte, error) {
-	return checked(newMarkObject().text("op", MoveBackOpRetire).text("sid", req.Session).text("run_id", req.RunID).bytes(), DecodeMoveBackRequest)
+	return checked(newJSONObject().text("op", MoveBackOpRetire).text("sid", req.Session).text("run_id", req.RunID).bytes(), DecodeMoveBackRequest)
 }
 
 // DecodeMoveBackReply decodes a move back reply.
@@ -1417,7 +1355,7 @@ func DecodeMoveBackReply(raw []byte) (MoveBackReply, error) {
 
 // EncodeMoveBackReply encodes a move back reply.
 func EncodeMoveBackReply(reply MoveBackReply) ([]byte, error) {
-	o := newMarkObject()
+	o := newJSONObject()
 	if reply.Retire != "" {
 		o.text("retire", reply.Retire)
 	}

@@ -82,7 +82,14 @@ type roleHub struct {
 
 func startRoleHub(t *testing.T, widened natsgrant.Permissions, sessions ...*session) roleHub {
 	t.Helper()
-	return startChangedRoleHub(t, func(grant natsgrant.Permissions) natsgrant.Permissions { return joined(grant, widened) }, sessions...)
+	return startChangedRoleHub(t, func(grant natsgrant.Permissions) natsgrant.Permissions {
+		if len(widened.Publish)+len(widened.Subscribe) == 0 {
+			return grant
+		}
+		wide := joined(grant, widened)
+		wide.Publish = slices.DeleteFunc(slices.Clone(wide.Publish), func(entry string) bool { return entry == natsgrant.LoginSubject })
+		return wide
+	}, sessions...)
 }
 
 func startChangedRoleHub(t *testing.T, change func(natsgrant.Permissions) natsgrant.Permissions, sessions ...*session) roleHub {
@@ -636,8 +643,11 @@ func TestASessionsRoleSubjectsNameItsVerifiedAuthority(t *testing.T) {
 			require.NoError(t, err)
 			today, err := natsgrant.Session("ses_a")
 			require.NoError(t, err)
-			require.Equal(t, append(today.Publish, "envoy.roles.v1.send.session.ses_a."+row.contextID), decision.Grant.Publish)
-			require.Equal(t, append(today.Subscribe, "_INBOX_envoy.session.ses_a."+row.contextID+".roles.>"), decision.Grant.Subscribe)
+			own := ".session.ses_a." + row.contextID
+			require.Equal(t, append(today.Publish,
+				"envoy.roles.v1.send"+own, "envoy.roles.v1.claim"+own, "envoy.roles.v1.read"+own, "envoy.roles.v1.catchup"+own,
+				"envoy.roles.v1.receipt"+own, "envoy.roles.v1.refuse"+own, "envoy.roles.v1.release"+own), decision.Grant.Publish)
+			require.Equal(t, append(today.Subscribe, "_INBOX_envoy"+own+".roles.>", "envoy.live"+own), decision.Grant.Subscribe)
 			require.Equal(t, today.PublishDeny, decision.Grant.PublishDeny)
 			require.Equal(t, today.SubscribeDeny, decision.Grant.SubscribeDeny)
 		})

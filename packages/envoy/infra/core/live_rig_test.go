@@ -258,6 +258,7 @@ var rigServices = []rigServiceEntry{
 	{natsgrant.KindCatchupAnswer, "catchup-answer/-/*", natscred.CatchupAnswerUser, ""},
 	{natsgrant.KindCaptureRead, "capture-read/-/*", natscred.CaptureReadUser, natsgrant.CaptureReadInbox},
 	{natsgrant.KindRoleService, "role-service/-/*", natscred.RoleServiceUser, natsgrant.RoleServiceInbox},
+	{natsgrant.KindRoleStorage, "role-storage/-/*", natscred.RoleStorageUser, natsgrant.RoleStorageInbox},
 }
 
 func TestTheRigAdmitsEveryServiceKind(t *testing.T) {
@@ -416,6 +417,8 @@ type rigSession struct {
 
 func startSessionsRoute(t *testing.T) *rigSessionsRoute {
 	t.Helper()
+	authority, err := json.Marshal(sessionAuthority)
+	require.NoError(t, err)
 	r := &rigSessionsRoute{sessions: map[string]rigSession{}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if err := req.ParseForm(); err != nil {
@@ -432,14 +435,10 @@ func startSessionsRoute(t *testing.T) *rigSessionsRoute {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
-			authority, err := native.EncodeTokenAnswer(sessionAuthority)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
 			answer = oauthwire.Introspection{
 				Active: true, Session: s.id, Person: "person@example.com",
-				ClientID: oauthwire.ExchangeClientID, ProjectScope: oauthwire.ProjectScopePerson, Authority: authority,
+				ClientID: oauthwire.ExchangeClientID, ProjectScope: oauthwire.ProjectScopePerson,
+				Authority:  authority,
 				Thumbprint: base64.RawURLEncoding.EncodeToString(sum), ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(oauthwire.MaxValidFor / time.Second)),
 			}
 		}

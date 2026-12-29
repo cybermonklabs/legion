@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -37,7 +38,7 @@ func scrape(t testing.TB, base string) string {
 func TestEverySendSeriesReadsZeroBeforeTheFirstSend(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	base, _ := startServer(t, url)
+	base, _, _ := runShifts(t, inMemory(url, roleservice.SideListener))
 	awaitReady(t, base, http.StatusOK)
 	var got, want []string
 	for line := range strings.Lines(scrape(t, base)) {
@@ -51,7 +52,8 @@ func TestEverySendSeriesReadsZeroBeforeTheFirstSend(t *testing.T) {
 		"refused": {"forbidden_caller", "forbidden_mode", "holder_lapsed", "key_taken", "no_source_session",
 			"sender_mismatch", "session_stopped", "too_large", "topic_not_in_project", "unclaimed"},
 		"unavailable": {"listener_failed", "listener_maybe_stored", "listener_publish_denied", "listener_unavailable",
-			"no_answer", "no_connection", "no_listener", "sender_rate_limited", "too_many_sends", "unreadable_answer"},
+			"no_answer", "no_connection", "no_listener", "sender_rate_limited", "stores_unavailable", "too_many_sends", "unreadable_answer"},
+		"ended": {"expired", "recipient_refused"},
 		"error": {"foreign_reply", "invalid_request", "listener_refused"},
 	} {
 		for _, reason := range reasons {
@@ -174,7 +176,7 @@ func TestEachSendIsCountedByItsCallersKindAndTheReasonThatTheServiceDecided(t *t
 		}},
 	} {
 		kind := cmp.Or(row.kind, "session")
-		series := fmt.Sprintf("%s{caller_kind=%q,outcome=%q,reason=%q} ", SendsMetric, kind, row.outcome, row.reason)
+		series := seriesOf(kind, row.outcome, row.reason)
 		if kind == "session" {
 			covered[series] = true
 		}
@@ -198,7 +200,7 @@ func TestEachSendIsCountedByItsCallersKindAndTheReasonThatTheServiceDecided(t *t
 			require.Equal(t, strings.Replace(zeros, series+"0\n", series+"1\n", 1), counted)
 		})
 	}
-	require.Len(t, covered, strings.Count(zeros, `{caller_kind="session",`), "one row or more for each reason")
+	require.Len(t, covered, strings.Count(zeros, `{caller_kind="session",`)-len(engineSends), "one row or more for each reason of a hand-over")
 }
 
 func registryText(count func(*Sends)) string {
