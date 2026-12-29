@@ -194,10 +194,12 @@ func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 			t.Parallel()
 			method, pattern, _ := strings.Cut(route, " ")
 			kind := sweepKind(pattern)
+			t.Logf("INFRA9347 kind %q", kind)
 			if kind == "" {
 				return
 			}
 			absent := rig.sweepSend(t, scopedToken, method, sweepMissing(pattern, kind))
+			t.Logf("INFRA9347 absent %d %s", absent.status, absent.code)
 			if absent.code == "OAUTH_SCOPE_REQUIRED" || absent.code == "NOT_JSON" {
 				return
 			}
