@@ -24,12 +24,13 @@ test("a compact secondary button keeps the narrow-screen target and the shared f
   expect(button.hasAttribute("data-design-focus")).toBe(false);
 });
 
-test("a small secondary button takes the shared target and focus ring", () => {
+test("a small secondary button takes the shared target and focus ring, and keeps its label on one line", () => {
   render(<Button variant="secondary-small">Details</Button>);
   const button = screen.getByRole("button", { name: "Details" });
   expect(button.hasAttribute("data-design-focus")).toBe(false);
   expect(button.className).toContain("focus-visible:outline-focus");
   expect(button.className).toContain(CONTROL_TARGET);
+  expect(button.className).toContain("whitespace-nowrap");
 });
 
 test.each([
