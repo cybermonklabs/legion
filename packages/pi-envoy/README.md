@@ -327,8 +327,13 @@ on return if the recipient check stopped its first accept POST. When a `!` accep
 the host has left, Pi replies that it did not run and never runs it on return. A host without
 `sendUserInput` treats `!` lines as ordinary text and still refuses slash commands.
 
+A `!` or `/` command that has not started 60 seconds after the session's take, because Pi had ended
+or its session store did not answer, does not run, and Dispatch says so. One that waits for the
+running turn, an earlier shell command or another message's picture still runs.
+
 If Pi stops during or after shell launch without delivering a result, it does not run the
-command again on return. The Dispatch reply says the result is unknown. If Dispatch already
+command again on return, and no copy or Retry of it runs either, whatever its words, mode or
+recipient. The Dispatch reply says the result is unknown. If Dispatch already
 stored a reply, that reply stands. A reply still in flight across a session switch can finish
 before Pi settles the returned frame. The agent does not receive the raw line of a command
 Pi handles as a command on return.
@@ -356,12 +361,13 @@ that Stop is unavailable.
 On a host with `ctx.withdrawQueued`, Stop first withdraws that session's pending Dispatch Sends
 and Asides, then aborts the turn without awaiting anything between those steps.
 This includes accepted inputs whose pictures are still loading or whose ordered handoff has not
-started, and each message of a person, a shell command too, that Dispatch has not been asked to
-accept yet, as while the session's records cannot be read.
-A shell command whose start is being saved does not run either: once the store answers, its person
-is told that it was not run. A command that already runs goes on.
-A Send or Aside whose accept Dispatch has not yet answered when Stop arrives is withdrawn once
-Dispatch accepts it. The turn is aborted at once, and the stopped answer waits for the accept,
+started, and each message of a person that Dispatch has not been asked to accept yet, as while the
+session's records cannot be read.
+A shell command is withdrawn like any other message until its start is saved, also while it waits
+behind another message's picture or the start is on its way to the store, and a Retry then runs it.
+A command that already runs goes on.
+A message whose accept Dispatch has not yet answered when Stop arrives, a shell command too, is
+withdrawn once Dispatch accepts it. The turn is aborted at once, and the stopped answer waits for the accept,
 within the accept's own time limit, and names the message. If Dispatch refuses the accept, the
 message is not withdrawn and the answer does not name it. If the abort throws, the message is not
 withdrawn either and runs as the next turn. The live view shows the turn's end at once, and a run

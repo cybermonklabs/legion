@@ -58,7 +58,8 @@ claude-envoy is the same design for Claude Code.
   Each imported record gets a new id, since a later takeover can compute the same content again and the records refuse a used id on another record.
   The follow times are saved with a relay position only when they changed, so a position without them leaves the times saved before it as they are.
 
-- A Stop also reaches a person's message that waits for the session's records or for a read of Dispatch, so each step after such a wait checks again that no Stop ended the message.
+- A person's message stays where a Stop finds it from its arrival until Oh My Pi queues it, or until the start of a shell command is saved, whatever it waits for: the records, a read of Dispatch, the accept, or another message's picture.
+  It is in `heldInputs` before Dispatch is asked and in `pendingInputs` from then on, with no gap between them, and each step after a wait checks again that no Stop took it back.
   Where Dispatch is still asked for the message, its answer decides: an accepted message is taken back then, and the Stop's answer waits for it.
   That Stop is saved on the attempt at the press, so a kill before Dispatch's answer leaves the message taken back.
   A Stop names a message as withdrawn only once the records hold the withdrawal of its newest attempt made up to the press, the one that Dispatch marks as not run, and no copy of that attempt has shown or still waits, since the person would otherwise read "not run" of words that the agent has (`README.md`, "Stop a turn from Dispatch").
@@ -68,6 +69,8 @@ claude-envoy is the same design for Claude Code.
   It names at most `AGENT_STREAM_LIMITS.withdrawnMessages` messages, since Dispatch refuses the whole answer where the list is longer.
 
 - A person's command goes through the shared records like every other message: it is saved as started before it runs, and one whose session leaves before that save is answered as not run.
+  Whether it may run is decided at that save (`begin` in the shared delivery) and not when it came, since a copy can start, or a Stop can come, while it waits.
+  A command that the session could not start within a minute of its accept does not run, since its person no longer expects it. That counts from the accept's record, and only where the process was gone or the records were silent at some time since then, so a command that waits only for a long turn or a picture still runs.
   A started command that comes back never runs again: Dispatch is asked first whether its person has an answer, and is told that the result is not known only where there is none.
   A command that was sent before an upgraded session began its records never runs either, since it may have run already.
   Between that save and the start, the plugin also writes `envoy-dispatch-command-receipt`, the one entry by which a release without these records sees that the command was started, so a return to it neither runs the command nor shows it as a card.

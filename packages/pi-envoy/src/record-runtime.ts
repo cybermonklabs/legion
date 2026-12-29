@@ -98,8 +98,11 @@ export interface RecordRuntime {
   saveEntry(customType: string, data: object): Promise<void>;
   complete(identity: HandledIdentity, outcome: HandledOutcome): Promise<void>;
   answering(): boolean;
+  /** Whether the store was seen not to answer at that time or later. */
+  silentSince(time: number): boolean;
   untilAnswering(): Promise<void>;
   deliver(request: RuntimeDelivery): DeliveryWork<HandledOutcome | ImportedOutcome>;
+  takeBack(work: DeliveryWork<unknown>): boolean;
   showCard(
     identity: HandledIdentity,
     message: CardMessage,
@@ -167,12 +170,17 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     }
     await pause(STORE_RETRY_MS, cardLifetime.signal);
   };
+  let lastSilentAt = Number.NEGATIVE_INFINITY;
   const hold = createStoreHold({
     awaitRetry: waitOut,
     refused: (answer) => {
+      lastSilentAt = Date.now();
       if (cardsOut.size === 0) options.outage.refused(answer, RECORDS_PLACE);
     },
-    answered: options.outage.answered,
+    answered: () => {
+      lastSilentAt = Date.now();
+      options.outage.answered();
+    },
   });
   const opening = createStoreHold({
     awaitRetry: (reason) => Promise.reject(new Error(reason)),
@@ -338,6 +346,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     save,
     complete,
     answering: () => !hold.waiting(),
+    silentSince: (time) => hold.waiting() || lastSilentAt >= time,
     untilAnswering,
     deliver(request) {
       const closing =
@@ -355,6 +364,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
       void work.effect.then(settle, settle);
       return work;
     },
+    takeBack: (work) => coordinator.takeBack(work),
     showCard,
     shown,
     async saveEntry(customType, data) {

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { runDispatchCli } from "@legion/envoy-client/dispatch-cli";
+import { COMMAND_LATE_REPLY } from "@legion/envoy-client/host/record-delivery";
 import {
   asMessageFrame,
   cardCommand,
@@ -17,7 +18,6 @@ import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { COMMAND_RECEIPT_ENTRY } from "../src/dispatch-command-receipts";
 import { REPLAY_NOTICE_ENTRY } from "../src/missed-messages";
-import { SHELL_COMMAND_LATE_REPLY } from "../src/typed-shell";
 import { bootRecordedHost, ConfirmedJournal, personMail } from "../test/confirmed-host";
 import { bootConsumer, peer, SESSION } from "../test/consumer-delivery-session";
 import {
@@ -636,7 +636,7 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
         );
 
         expect(standIn.tries.at(-1)).toMatchObject({
-          body: SHELL_COMMAND_LATE_REPLY,
+          body: COMMAND_LATE_REPLY,
           command_outcome: "not_sent",
         });
         expect(notices(session)).toEqual([]);
@@ -666,7 +666,7 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
           expect(notices(session)).toHaveLength(1);
           const [notice] = notices(session);
           expect(notice?.content).toContain("did not store the outcome of this command");
-          expect(notice?.content).toContain(SHELL_COMMAND_LATE_REPLY);
+          expect(notice?.content).toContain(COMMAND_LATE_REPLY);
         });
       })
     );
