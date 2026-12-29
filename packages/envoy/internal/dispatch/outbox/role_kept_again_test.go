@@ -213,7 +213,7 @@ func TestAKeptAgainCopyHoldsTheEventsOwnContent(t *testing.T) {
 		}
 		outbox.passKeptExpiries(ctx, unfenced{})
 
-		want := map[string]string{holder: contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))}
+		want := map[string]string{holder: contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(commentID, target, "steer", 2))}
 		if again := envelopeOf(t, newestCopyOf(t, rig, role, event.ID)); len(keptLane(t, rig.client, role)) != 2 || !maps.Equal(again.MentionDedupeKeys, want) {
 			t.Fatalf("role %s's kept lane holds %d copies, the newest with the mention keys %v, want a second one with %v",
 				role, len(keptLane(t, rig.client, role)), again.MentionDedupeKeys, want)

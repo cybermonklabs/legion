@@ -250,6 +250,7 @@ func TestNoCommentTellsOfAMessageThatALaterReleaseSends(t *testing.T) {
 		{"it takes the attempt during the send", func(t *testing.T, rig *postRig, post listenerwire.DispatchPost) {
 			rig.during = func() {
 				taken(t, rig, post)
+				rig.exec(t, `update message_deliveries set claimed_at = now() where message_id = $1`, post.ID)
 				rig.endKept(t, post, false)
 			}
 		}, model.DeliveryStatePending},

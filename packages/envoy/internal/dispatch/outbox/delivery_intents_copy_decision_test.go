@@ -241,7 +241,7 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			}
 			decide := func() (sendState, *chainSend) {
 				t.Helper()
-				send := &chainSend{dest: destination{subject: contracts.RoleTopicPrefix + role, role: role,
+				send := &chainSend{event: &batchEvent{event: event}, dest: destination{subject: contracts.RoleTopicPrefix + role, role: role,
 					postIntentComment: comment, postIntentTargets: targets, forward: &roleForward{keptFor: role}}}
 				state, err := decideIntentCopy(t.Context(), Deps{Store: database}, send)
 				if err != nil {
