@@ -26,6 +26,7 @@ import {
   DEFAULT_ISSUE_PAGE_LIMIT,
   DEFAULT_THREAD_PAGE_LIMIT,
   DELETED_POST_DELIVERY_ERROR,
+  DELIVERY_ACCEPT_WINDOW_MS,
   DELIVERY_DUPLICATE_WINDOW_MS,
   DISPATCH_APPROVE_ONLY_TOKEN,
   DISPATCH_AS_OF_ABSENT_HEADER,
@@ -272,6 +273,7 @@ import {
   renderDispatchFrameSchemaGo,
   renderDispatchFrameVerdicts,
 } from "./gen-go-dispatch-frame";
+import { renderEnvoyDispatchEndpointsGo } from "./gen-go-envoy-dispatch-endpoints";
 import { renderEnvoyNativeFramesGo } from "./gen-go-envoy-native-frames";
 import { renderEnvoyNativeHeartbeatGo } from "./gen-go-envoy-native-heartbeat";
 import { renderEnvoyNativeMarksGo } from "./gen-go-envoy-native-marks";
@@ -497,6 +499,14 @@ const MessageNotSentPrefix = ${JSON.stringify(MESSAGE_NOT_SENT_PREFIX)}
 // DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts, whose doc comment states the retry promise
 // this window bounds, so the stream, the hosts and the dashboard read one number.
 const DeliveryDuplicateWindow = ${DELIVERY_DUPLICATE_WINDOW_MS} * time.Millisecond
+
+// DeliveryAcceptWindowInterval is how long after an attempt opens Dispatch takes a session's
+// accept of it as fresh, as a Postgres interval. A later accept is refused (409 ACCEPT_STALE) for a
+// connected-only message or a session switch, and otherwise unless the session proves it was
+// handed the message within the last minute. Generated from DELIVERY_ACCEPT_WINDOW_MS in
+// packages/contracts, which the agent live view also reads: in the page that sent a person's Send,
+// it decides how long the Send waits below the session's streamed rows while no row carries it.
+const DeliveryAcceptWindowInterval = "${DELIVERY_ACCEPT_WINDOW_MS} milliseconds"
 
 // IssueClaimUnresponsiveGrace is how long an issue claim is held for a holder the Envoy registry
 // calls unresponsive: a session that missed its heartbeats keeps the issue it is working until it
@@ -1255,9 +1265,8 @@ const IdempotencyLease = ${IDEMPOTENCY_LEASE_MS} * time.Millisecond
 const IdempotencyRunLimit = ${IDEMPOTENCY_RUN_LIMIT_MS} * time.Millisecond
 
 // DispatchAsOfNotServed is the code of the 400 for an as_of that a route cannot answer. A route
-// that holds no history answers only the present, and it refuses every as_of with this code. A
-// route that answers as_of refuses with this code a filter parameter that it cannot evaluate at
-// that time. The message names that parameter. Generated from DISPATCH_AS_OF_NOT_SERVED in
+// that answers as_of can refuse with this code a filter parameter that it cannot evaluate at that
+// time. The message names that parameter. Generated from DISPATCH_AS_OF_NOT_SERVED in
 // packages/contracts so the server's refusal and every client's reading of it cannot drift apart.
 const DispatchAsOfNotServed = ${JSON.stringify(DISPATCH_AS_OF_NOT_SERVED)}
 
@@ -2337,6 +2346,11 @@ const UnsubscribeRequest = ${JSON.stringify(WEB_CAPABILITY_UNSUBSCRIBE_REQUEST)}
   {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/delivery_ready_generated.go"),
     rendered: renderLegionWakeReportGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/dispatch_endpoints_generated.go"),
+    rendered: renderEnvoyDispatchEndpointsGo(),
     language: "go",
   },
   {

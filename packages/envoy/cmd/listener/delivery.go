@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const roleForwardDedupePrefix = contracts.RoleForwardDedupePrefix
@@ -41,6 +42,7 @@ var listenerLaneForwardTimeout = listenerBuildDuration("laneForwardTimeoutBuild"
 
 const (
 	exceptionPublishFailedLine = "listener exception publish failed"
+	programTopicRefusedLine    = "listener ended a message on a program's topic whose envelope names another topic"
 	roleSubjectRefusedLine     = "listener ended a role message published on a subject that is malformed or holds a wildcard, which no copy of it can name as its origin"
 )
 
@@ -98,6 +100,7 @@ type listenerDeliveryHandlerConfig struct {
 	deferredUnplaceable        *unplaceableDeferrals
 	roleKeepDrains             *roleKeepGuards
 	handoff                    *legionHandoff
+	privateProjects            *privateProjects
 	handoffGiveUpWindow        time.Duration
 	handoffGiveUpClock         clock.Timeouts
 	now                        func() time.Time
@@ -466,8 +469,12 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 			return
 		}
 		cfg.messagesReceived.Inc([2]string{"source", item.Source}, [2]string{"topic_prefix", metrics.TopicPrefix(item.Topic)})
-		cfg.logger.Info("listener received", slog.String("source", item.Source), slog.String("source_session", item.SourceSession), slog.String("topic", item.Topic), slog.String("event_id", item.EventID), slog.String("payload_summary", item.PayloadSummary))
+		cfg.logger.Info("listener received", slog.String("source", item.Source), slog.String("source_session", item.SourceSession), slog.String("topic", item.Topic), slog.String("event_id", item.EventID))
 		if (message.mode == coreDelivery || strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix)) && endsUnlessConcrete(cfg, message.subject, item) {
+			message.finalize(false)
+			return
+		}
+		if endsUnlessItNamesItsTopic(cfg, message.subject, item) {
 			message.finalize(false)
 			return
 		}
@@ -488,6 +495,17 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 			fanoutDelivery(cfg, message, item)
 		}
 	}
+}
+
+func endsUnlessItNamesItsTopic(cfg listenerDeliveryHandlerConfig, subject string, item contracts.Envelope) bool {
+	if !strings.HasPrefix(subject, native.ProgramTopicPrefix) || item.Topic == subject {
+		return false
+	}
+	applyDeliveryOutcome(cfg, item, deliveryOutcome{metricStatus: "skipped", log: func(logger *logging.Logger) {
+		logger.Warn(programTopicRefusedLine, slog.String("event_id", item.EventID), slog.String("source", item.Source),
+			slog.String("source_session", item.SourceSession), slog.String("subject", subject), slog.String("topic", item.Topic))
+	}})
+	return true
 }
 
 func endsUnlessConcrete(cfg listenerDeliveryHandlerConfig, subject string, item contracts.Envelope) bool {

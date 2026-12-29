@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -68,11 +69,11 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "issues", Kind: kindCollection, Key: "{key}",
 		Body: requestBody{Kind: bodyJSON, Type: createIssueInput{}},
 		Shape: routeShape{
-			Status: http.StatusCreated, Response: model.Issue{}, Advice: writeAdvice{},
-			OtherAdvice: []any{suggestionsOnlyAdvice{}},
+			Status: http.StatusCreated, Response: model.Issue{}, Advice: displaymodel.WriteAdvice{},
+			OtherAdvice: []any{displaymodel.SuggestionsOnlyAdvice{}},
 			Also: []routeAnswer{{
 				Status: http.StatusOK, Body: model.Issue{},
-				Advice: writeAdvice{}, OtherAdvice: []any{suggestionsOnlyAdvice{}},
+				Advice: displaymodel.WriteAdvice{}, OtherAdvice: []any{displaymodel.SuggestionsOnlyAdvice{}},
 			}},
 			Refusals: []routeAnswer{
 				{Status: http.StatusConflict, Body: issueDuplicateError{}},

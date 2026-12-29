@@ -4,6 +4,8 @@ import (
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func (s *server) documentOwnerForHandler(w http.ResponseWriter, r *http.Request, deleted deletedDocument) (owner, bool) {
@@ -13,43 +15,6 @@ func (s *server) documentOwnerForHandler(w http.ResponseWriter, r *http.Request,
 		return owner{}, false
 	}
 	return documentOwner, true
-}
-
-func (s *server) listArtifactAsks(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
-	if !ok {
-		return
-	}
-	ctx := r.Context()
-	var first pgx.Batch
-	id, err := queueDocumentAskOwner(&first, r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &first).Close(); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	state, err := parseAskListState(r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	asks, _, err := s.readOwnerAskRows(ctx, who, documentOwner(id), state)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	trees := wantsDisplayTrees(r)
-	if err := s.readAskListDetails(ctx, nil, who, askReadPointers(asks), nil, trees); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	reader := s.readDisplayTrees(r.Context(), trees)
-	reads := shapedAsks(asks, reader)
-	reader.resolve()
-	WriteJSON(w, http.StatusOK, reads)
 }
 
 func queueDocumentAskOwner(b *pgx.Batch, r *http.Request) (string, error) {
@@ -65,14 +30,6 @@ func queueDocumentAskOwner(b *pgx.Batch, r *http.Request) (string, error) {
 		return refuseNoProjectDocument(r, artifact)
 	})
 	return id, nil
-}
-
-func (s *server) createArtifactAsk(w http.ResponseWriter, r *http.Request) {
-	owner, ok := s.documentOwnerForHandler(w, r, refusesDeleted)
-	if !ok {
-		return
-	}
-	s.createAskFor(w, r, owner)
 }
 
 func (s *server) listArtifactComments(w http.ResponseWriter, r *http.Request) {
@@ -118,9 +75,9 @@ func (s *server) listArtifactEvents(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	reader := s.readDisplayTrees(r.Context(), texttrees.Wanted(r))
 	attachEventTrees(events, reader)
-	reader.resolve()
+	reader.Resolve()
 	if _, limited := restrictedPersonViewer(r.Context()); limited {
 		w.Header().Set("Cache-Control", "private, no-store")
 	}

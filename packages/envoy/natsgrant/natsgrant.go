@@ -148,6 +148,13 @@ func DispatchReplyPrefix(machineID string) string {
 	return ReplyRoot + ".dispatch." + bus.ListenerSpelling(machineID)
 }
 
+// DispatchEndpointsReplyPrefix is where the listener's endpoints for Dispatch answer that Dispatch's
+// requests. It lies beside the outbox's inbox, which takes any message under it as the stream's
+// answer.
+func DispatchEndpointsReplyPrefix(machineID string) string {
+	return DispatchReplyPrefix(machineID) + ".endpoints"
+}
+
 func EdgeRelayReplyPrefix(machineID string) string {
 	return bus.RelayReplyPrefix + bus.ListenerSpelling(machineID)
 }
@@ -524,10 +531,14 @@ func DispatchOutboxInbox(machineID string) string {
 // owning one, lists the consumers of a stream that still carries the role lanes (envoy-dispatch's
 // own start owns no stream; this user reads no consumer but Dispatch's durables and its listener's,
 // so that start is refused the read of the first other consumer it lists, and returns the
-// refusal), and last the control store's two leader reads (DispatchControlReads), allows with no
-// deny beside them, so a hub takes them by a reload and no deny digest changes. Subscribe: every
-// session's agent stream frames, the document-room subjects, and every subject under Dispatch's
-// reply prefix (DispatchReplyPrefix).
+// refusal), the requests to the listener's endpoints for this Dispatch and their answers
+// (native.DispatchEndpoints, DispatchEndpointsReplyPrefix), since envoy-dispatch asks and the
+// listener beside it answers as this one user, and last the control store's two leader reads
+// (DispatchControlReads), allows with no deny beside them, so a hub takes them by a reload and no
+// deny digest changes. Subscribe: every session's agent stream frames, the document-room subjects,
+// every subject under Dispatch's reply prefix (DispatchReplyPrefix), and each endpoint's requests
+// in the endpoints' queue group alone (bus.DispatchEndpointsQueue), since a plain subscription
+// would take a second copy of each.
 //
 // The topology declares dispatch-ci on ENVOY_CI_COPIES and dispatch-ci-receipts on
 // ENVOY_CI_RECEIPTS, and Dispatch's CI intake only binds them, so the grant holds no create of
@@ -622,10 +633,17 @@ func Dispatch(machineID string) Permissions {
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.ClickHouseDurable)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">", migrationNames)
+	subscribe := append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", DispatchReplyPrefix(machineID)+".>")
+	for _, endpoint := range native.DispatchEndpoints() {
+		subject := native.DispatchEndpointPrefix(endpoint) + bus.ListenerSpelling(machineID)
+		publish = append(publish, subject)
+		subscribe = append(subscribe, subject+" "+bus.DispatchEndpointsQueue)
+	}
+	publish = append(publish, DispatchEndpointsReplyPrefix(machineID)+".>")
 	publish = append(publish, DispatchControlReads()...)
 	return built(Permissions{
 		Publish:     publish,
-		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", DispatchReplyPrefix(machineID)+".>"),
+		Subscribe:   subscribe,
 		PublishDeny: append(listener.PublishDeny, resumeLane),
 	})
 }

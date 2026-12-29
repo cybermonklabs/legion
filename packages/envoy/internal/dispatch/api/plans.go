@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -612,7 +613,7 @@ func (input planRecordInput) matchesLegacyPlan(held workflowstore.Plan) bool {
 	if held.Document != nil {
 		document = *held.Document
 	}
-	return input.document() == document && putChangesNothing(input, planHeld(input, held), noSetterRecorded, "")
+	return input.document() == document && apiform.ChangesNothing(input, planHeld(input, held), apiform.NoSetterRecorded, "")
 }
 
 // refuseLegacyPlanWrite runs under the issue owner lock, before a positional plan is written. Once the
@@ -1118,7 +1119,7 @@ func parsePlansWindow(query url.Values) (workflowstore.Window, error) {
 }
 
 func parsePlansFilter(query url.Values) (workflowstore.PlansFilter, error) {
-	plannedOrRated, present, valid := parseQueryBool(query, "planned_or_rated", false, true)
+	plannedOrRated, present, valid := apiform.QueryBool(query, "planned_or_rated", false, true)
 	if present && !valid {
 		return workflowstore.PlansFilter{}, errorf(apicode.InvalidQuery, "planned_or_rated must be true or false")
 	}

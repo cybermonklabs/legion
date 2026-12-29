@@ -521,7 +521,7 @@ func (s *server) liveSocketFrame(socket *liveSocket, data []byte) {
 		if !text.Storable(sub) {
 			sub = ""
 		}
-		socket.Send(liveRefusal(sub, refusal.code.V1Name(), refusal.message))
+		socket.Send(liveRefusal(sub, refusal.Code.V1Name(), refusal.Message))
 		return
 	}
 	if (head.Type == "subscribe" || head.Type == "unsubscribe") && socket.ctx.Err() != nil {
@@ -536,7 +536,7 @@ func (s *server) liveSocketFrame(socket *liveSocket, data []byte) {
 		}
 		if frame.View.Query != nil {
 			if refusal := unstorableQuery(*frame.View.Query); refusal != nil {
-				socket.Send(liveRefusal(sub, refusal.code.V1Name(), refusal.message))
+				socket.Send(liveRefusal(sub, refusal.Code.V1Name(), refusal.Message))
 				return
 			}
 		}

@@ -511,9 +511,9 @@ func webhookRoutes(cfg *webhook.WebhookConfig, refused, ciLane *metrics.Counter,
 
 func ciCopiesLine(github *webhook.GitHubWebhook) (string, []slog.Attr) {
 	if !github.CICopies {
-		return webhook.CICopiesEnvVar + " unset: no CI delivery is published whole on GitHub's lane", nil
+		return webhook.CICopiesEnvVar + " unset: no copy of a CI delivery is published on GitHub's lane", nil
 	}
-	line := webhook.CICopiesEnvVar + "=on: each CI delivery is also published whole on GitHub's lane, notifications.github.<owner>.<repo>.ci.<event>.<action>"
+	line := webhook.CICopiesEnvVar + "=on: a copy of each CI delivery, the fields Dispatch reads, is also published on GitHub's lane, notifications.github.<owner>.<repo>.ci.<event>.<action>"
 	if app := github.MergeWindowAppID; app != "" {
 		return line + "; a status only when the merge window's App, status_app_id, delivered it", []slog.Attr{slog.String("status_app_id", app)}
 	}
@@ -908,7 +908,19 @@ func main() {
 	unreadableSubjects := bus.RegisterUnreadableSubjects(met)
 	dialOptions = append(slices.Clip(dialOptions), bus.WithUnreadableSubjects(unreadableSubjects, "listener"))
 	start.extra = dialOptions
-	registerProbeRoutes(mux, &deps, missing, &startingClient, start, func(health *listenerwire.Health) { issuerHealthFields(apiAuthConfig, health) })
+	endpointsOn, endpointsErr := dispatchEndpointsSetting(os.LookupEnv)
+	if endpointsErr != nil {
+		log.Fatal(endpointsErr)
+	}
+	endpointSeries := newDispatchEndpointSeries(met)
+	var endpoints atomic.Pointer[dispatchEndpoints]
+	registerProbeRoutes(mux, &deps, missing, &startingClient, start, func(health *listenerwire.Health) {
+		issuerHealthFields(apiAuthConfig, health)
+		if endpointsOn {
+			served := endpoints.Load().serves()
+			health.DispatchEndpoints = &served
+		}
+	})
 
 	webhookGate, v1Gate := newStartingGate("webhook", logger), newStartingGate("v1", logger)
 	hooks := webhookRoutes(webhookCfg,
@@ -1328,7 +1340,7 @@ func main() {
 		return int64(roleForwards.outstanding())
 	})
 
-	private := privateProjectsFor(cfg, client, logger, os.LookupEnv)
+	private := privateProjectsFor(cfg, endpointsOn, client, logger, os.LookupEnv)
 	var stopPrivate func()
 	var privateDone chan struct{}
 	if private != nil {
@@ -1343,11 +1355,12 @@ func main() {
 			private.run(privateCtx, ticker.C)
 		}()
 		relays.private, relays.privateWithheld = private, newPrivateWithheldCounter(met)
+		deliveryConfig.privateProjects = private
 		met.NewGaugeFunc("envoy_private_projects_unknown",
-			"1 while the listener holds no list of private projects it may act on - none read yet from a bucket that exists, a bucket Dispatch's writer has not finished, a refused read, a bucket missing after it existed or, with ENVOY_STREAMS_OPERATOR_MADE=1, at any read, or its last list older than 30 s - so it answers 503 private_projects_unknown to a broker token's act for a project the token does not name and holds frames that need the list; 0 while it holds one",
+			"1 while the listener holds no list of private projects it may act on - none read yet from a bucket that exists, a bucket Dispatch's writer has not finished, a refused read, a bucket missing after it existed or, with ENVOY_STREAMS_OPERATOR_MADE=1 or ENVOY_DISPATCH_ENDPOINTS=on, at any read, or its last list older than 30 s - so it answers 503 private_projects_unknown to a broker token's act for a project the token does not name and holds frames that need the list; 0 while it holds one",
 			private.unknown)
 		met.NewGaugeFunc("envoy_private_projects_absent",
-			"1 while the private projects' bucket does not exist and this listener has never seen it exist, so it reads no project as private, as before the private projects; 0 otherwise, and always with ENVOY_STREAMS_OPERATOR_MADE=1",
+			"1 while the private projects' bucket does not exist and this listener has never seen it exist, so it reads no project as private, as before the private projects; 0 otherwise, and always with ENVOY_STREAMS_OPERATOR_MADE=1 or ENVOY_DISPATCH_ENDPOINTS=on",
 			private.absent)
 	}
 	parts := listenerParts{
@@ -1456,6 +1469,16 @@ func main() {
 		loops.mergeState = mergeStateReady
 	}
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
+	if endpointsOn {
+		served, err := newDispatchEndpoints(ready, cfg.MachineID, endpointSeries, logger)
+		if err != nil {
+			logger.Error("the endpoints for Dispatch cannot be served", slog.String("error", err.Error()))
+			shutdownListener(logger, parts, listenerLoops{receiver: receiver, kvLoopsDone: kvLoopsDone})
+		}
+		served.start()
+		endpoints.Store(served)
+		parts.endpoints = served
+	}
 
 	if deliveryLease != nil {
 		deliveryLease.Start(context.Background(), receiver.receiveUp)
@@ -1595,6 +1618,7 @@ type listenerParts struct {
 	handovers   *roleKeepGuards
 	stopPrivate func()
 	privateDone <-chan struct{}
+	endpoints   *dispatchEndpoints
 }
 
 const (
@@ -1636,6 +1660,7 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	if err := parts.server.Shutdown(shutdownCtx); err != nil {
 		logger.Warn("http shutdown error", slog.String("error", err.Error()))
 	}
+	parts.endpoints.stop(shutdownCtx)
 	parts.delivery.awaitDeletes(shutdownCtx)
 	parts.delivery.drain(shutdownCtx)
 

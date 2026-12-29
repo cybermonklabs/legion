@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/roleholder"
 )
 
@@ -158,7 +160,7 @@ const acceptedAsUserTurn = "user_turn"
 
 var MessageDeliveryAcceptances = []string{acceptedAsUserTurn}
 
-const acceptFresh = `created_at >= now() - interval '1 minute'`
+const acceptFresh = `created_at >= now() - interval '` + contracts.DeliveryAcceptWindowInterval + `'`
 
 const acceptByAuthor = `coalesce(
 	lower(requested_by ->> 'id') = (select lower(author ->> 'id') from messages where id = $1),
@@ -906,7 +908,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			writeError(w, r, apicode.ReplyForbidden, "a command outcome follow-up requires a first reply by the original session")
 			return
 		}
-		read, posted, err := s.replyAfterAnswer(r.Context(), tx, answer, actor, input.Body != nil && followUp, plan, wantsDisplayTrees(r))
+		read, posted, err := s.replyAfterAnswer(r.Context(), tx, answer, actor, input.Body != nil && followUp, plan, texttrees.Wanted(r))
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -916,7 +918,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			shapeBuilt(wantsDisplayTrees(r), read.shape)
+			texttrees.ShapeBuilt(texttrees.Wanted(r), read.shape)
 		}
 		response = read
 		if posted != nil {
@@ -972,7 +974,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		response, events, status = replyRead{shapedMessage: newShapedMessage(reply, wantsDisplayTrees(r))}, append(events, answered), http.StatusCreated
+		response, events, status = replyRead{shapedMessage: newShapedMessage(reply, texttrees.Wanted(r))}, append(events, answered), http.StatusCreated
 	}
 	if input.CommandOutcome != nil && len(events) != 0 {
 		if _, err := tx.Exec(r.Context(), `

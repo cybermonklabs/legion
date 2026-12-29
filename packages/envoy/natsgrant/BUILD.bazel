@@ -50,6 +50,8 @@ go_test(
         "daemon_denies_test.go",
         "daemon_scope_live_test.go",
         "dispatch_ci_grant_test.go",
+        "dispatch_endpoints_live_test.go",
+        "dispatch_endpoints_test.go",
         "dispatch_inbox_live_test.go",
         "dispatch_reply_prefix_test.go",
         "dispatch_runner_events_grant_test.go",

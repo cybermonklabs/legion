@@ -6,6 +6,9 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -24,7 +27,7 @@ type auditedRead struct {
 var auditedReads = []auditedRead{
 	{
 		name:       "an issue's asks, every state",
-		query:      readerIssueAsksQueryAll,
+		query:      askStatement(asks.OfIssue("TEST-1", asks.StateAll, nil)),
 		relation:   "asks",
 		index:      "asks_issue_key",
 		parameters: []string{"text", "jsonb"},
@@ -40,11 +43,11 @@ var auditedReads = []auditedRead{
 	},
 	{
 		name:       "a document's open asks",
-		query:      readerArtifactAsksQueryOpen,
+		query:      askStatement(asks.OfDocument("00000000-0000-4000-8000-00000000000a", asks.StateOpen, nil)),
 		relation:   "asks",
 		index:      "asks_artifact_id",
-		parameters: []string{"uuid", "jsonb"},
-		literals:   []string{"'00000000-0000-4000-8000-00000000000a'", "null"},
+		parameters: []string{"uuid", "text", "jsonb"},
+		literals:   []string{"'00000000-0000-4000-8000-00000000000a'", "'open'", "null"},
 	},
 	{
 		name:       "an issue's comment thread page",
@@ -64,7 +67,7 @@ var auditedReads = []auditedRead{
 	},
 	{
 		name:       "an issue's ask thread page, every state",
-		query:      askThreadPageQueryAll,
+		query:      asks.ThreadPageStatements[asks.StateAll],
 		relation:   "asks",
 		index:      "asks_issue_key",
 		parameters: []string{"text", "text", "timestamptz", "uuid", "integer"},
@@ -72,12 +75,24 @@ var auditedReads = []auditedRead{
 	},
 	{
 		name:       "an issue's open ask thread page",
-		query:      askThreadPageQueryOpen,
+		query:      asks.ThreadPageStatements[asks.StateOpen],
 		relation:   "asks",
 		index:      "asks_issue_key",
 		parameters: []string{"text", "text", "timestamptz", "uuid", "integer"},
 		literals:   []string{"'TEST-1'", "''", "null", "null", "20"},
 	},
+}
+
+func askStatement(c asks.Case) string {
+	return askStatementFor(asks.Reader{Who: model.Actor{Kind: "user", ID: "alice"}}, c)
+}
+
+func askStatementFor(reader asks.Reader, c asks.Case) string {
+	batch := &pgx.Batch{}
+	if _, err := unsentAskServer().askReads().Queue(context.Background(), batch, reader, c); err != nil {
+		panic(err)
+	}
+	return batch.QueuedQueries[batch.Len()-1].SQL
 }
 
 // If this test fails because it is brittle, delete it.

@@ -2,6 +2,7 @@
 title: Dispatch documents
 parent: dispatch-server
 depends_on:
+  dispatch-asks: build
   dispatch-graph: build
   dispatch-issues: build
   dispatch-lib: build
