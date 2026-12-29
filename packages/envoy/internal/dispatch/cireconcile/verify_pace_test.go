@@ -30,7 +30,7 @@ type timedReads struct {
 }
 
 func (r *timedReads) RoundTrip(request *http.Request) (*http.Response, error) {
-	if r.paths[githubtest.Path(request.URL.Path)] {
+	if r.paths == nil || r.paths[githubtest.Path(request.URL.Path)] {
 		r.mu.Lock()
 		r.took = append(r.took, r.clock.Now())
 		r.mu.Unlock()

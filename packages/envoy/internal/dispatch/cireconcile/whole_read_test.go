@@ -982,17 +982,18 @@ func TestAReadOfASuiteMissingItsCompletionKeepsGitHubsCountOfItsRuns(t *testing.
 func TestAReadThatGitHubAnswersShortOfASuitesCountIsReadAgainOnTheBackoff(t *testing.T) {
 	t.Parallel()
 	const shortLine = "ci verify read a head GitHub still lists short of a suite's runs; it leaves the head to the listener's asks"
+	const readLine = "ci verify read a held head from GitHub"
 	for _, row := range []struct {
-		name   string
-		pull   fakePull
-		first  int
-		later  int
-		reads  int
-		settle bool
+		name        string
+		pull        fakePull
+		first       int
+		later       int
+		readMinutes []int
+		settle      bool
 	}{
-		{"GitHub lists one run, then both", head(93), 1, 2, 2, true},
-		{"GitHub lists both runs at once", head(94), 2, 2, 1, true},
-		{"GitHub lists one run at every read", head(95), 1, 1, 4, false},
+		{"GitHub lists one run, then both", head(93), 1, 2, []int{0, 1}, true},
+		{"GitHub lists both runs at once", head(94), 2, 2, []int{0}, true},
+		{"GitHub lists one run at every read", head(95), 1, 1, []int{0, 1, 3, 7}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1028,15 +1029,20 @@ func TestAReadThatGitHubAnswersShortOfASuitesCountIsReadAgainOnTheBackoff(t *tes
 			settlements := h.subscribeTo(pull.number)
 			h.writeReadRequest(pull)
 
-			h.verifyPass()
-			h.github.setCheckRuns(gitHubRepository, pull.sha, listed(row.later)...)
-			for range 6 {
-				advance(verifyRetryMax)
+			var readMinutes []int
+			for minute := 0; minute <= 10; minute++ {
+				before := strings.Count(h.logs.String(), readLine)
 				h.verifyPass()
+				for range strings.Count(h.logs.String(), readLine) - before {
+					readMinutes = append(readMinutes, minute)
+				}
+				if minute == 0 {
+					h.github.setCheckRuns(gitHubRepository, pull.sha, listed(row.later)...)
+				}
+				advance(time.Minute)
 			}
-
-			if reads := strings.Count(h.logs.String(), "ci verify read a held head from GitHub"); reads != row.reads {
-				t.Fatalf("the verify loop read the head %d times, want %d:\n%s", reads, row.reads, h.logs.String())
+			if !slices.Equal(readMinutes, row.readMinutes) {
+				t.Fatalf("the verify loop read the head at minutes %v, want %v:\n%s", readMinutes, row.readMinutes, h.logs.String())
 			}
 			if left := h.readRequests(); len(left) != 0 {
 				t.Fatalf("the reads left the read requests %+v, want none:\n%s", left, h.logs.String())
@@ -1070,31 +1076,27 @@ func (c sleepMovesClock) Sleep(ctx context.Context, d time.Duration) error {
 // The verify loop paces its reads of a backlog of read requests: 286 heads of one installation,
 // each overdue for a read, as a rollout of the listener's asks finds them, cost at most 300
 // requests to GitHub in any minute, and every request but the first comes at least the pace after
-// the one before, the first request of each read included. The pace between requests
-// (Reconciler.Pace, RequestPace in production) moves a fake clock, which is the verify loop's own,
-// so the minute is the pace's and not the test's wall time; the loop's passes are 5 seconds of that
-// clock apart. A count of fewer than two requests for each head fails, since it could not show the
-// pace.
+// the one before, including the first call for each head. Drive the shared transport permit with
+// the verify scheduler's clock so the rolling-minute count uses the simulated request times.
 func TestABacklogOfReadRequestsIsReadAtTheRequestPace(t *testing.T) {
 	t.Parallel()
 	const backlog = 286
+	const wantPace = 200 * time.Millisecond
 	h := newHarness(t, verdictAppID)
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
-	fake := clocktest.New(harnessStart)
-	h.reconciler.passClock = sleepMovesClock{fake}
-	h.reconciler.now = fake.Now
-	h.reconciler.Pace = RequestPace
+	paced := &simClock{Fake: clocktest.New(harnessStart), running: map[*simBudget]bool{}, waiting: -1}
+	h.reconciler.passClock = paced
+	h.reconciler.now = paced.Now
+	h.reconciler.VerifyPace = VerifyRequestPace
+	h.reconciler.hooks = &passHooks{answersWait: paced.answersWait, takenUp: paced.takenUp}
 	var (
 		mu sync.Mutex
 		at []time.Time
 	)
 	h.github.mu.Lock()
-	h.github.beforeAnswer = func(request *http.Request) {
-		if path := request.URL.Path; strings.HasSuffix(path, "/installation") || strings.Contains(path, "/access_tokens") {
-			return
-		}
+	h.github.beforeAnswer = func(_ *http.Request) {
 		mu.Lock()
-		at = append(at, fake.Now())
+		at = append(at, paced.Now())
 		mu.Unlock()
 	}
 	h.github.mu.Unlock()
@@ -1103,6 +1105,7 @@ func TestABacklogOfReadRequestsIsReadAtTheRequestPace(t *testing.T) {
 			atHead(gitHubRepository, pull.sha, checkRun(1000+pull.number, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:06:00Z")))
 		h.writeReadRequest(pull)
 	}
+	start := paced.Now()
 	for pass := 0; ; pass++ {
 		left := h.readRequests()
 		if len(left) == 0 {
@@ -1111,8 +1114,15 @@ func TestABacklogOfReadRequestsIsReadAtTheRequestPace(t *testing.T) {
 		if pass == 600 {
 			t.Fatalf("%d read requests are left after %d verify passes, want the backlog read:\n%s", len(left), pass, h.logs.String())
 		}
-		h.verifyPass()
-		fake.Advance(VerifyInterval)
+		started := paced.Now()
+		var next time.Time
+		paced.run(t, func() { next = h.reconciler.Verify(h.ctx) }, nil)
+		if next.Before(started.Add(VerifyInterval)) {
+			next = started.Add(VerifyInterval)
+		}
+		if len(h.readRequests()) > 0 && paced.Now().Before(next) {
+			paced.Set(next)
+		}
 	}
 	mu.Lock()
 	times := slices.Clone(at)
@@ -1122,8 +1132,8 @@ func TestABacklogOfReadRequestsIsReadAtTheRequestPace(t *testing.T) {
 	}
 	slices.SortFunc(times, time.Time.Compare)
 	for i := 1; i < len(times); i++ {
-		if gap := times[i].Sub(times[i-1]); gap < RequestPace {
-			t.Fatalf("request %d of the backlog's reads came %s after the one before, want every request but the first to wait the pace, %s", i+1, gap, RequestPace)
+		if gap := times[i].Sub(times[i-1]); gap < wantPace {
+			t.Fatalf("request %d of the backlog's reads came %s after the one before, want at least %s", i+1, gap, wantPace)
 		}
 	}
 	busiest, from := 0, 0
@@ -1133,7 +1143,8 @@ func TestABacklogOfReadRequestsIsReadAtTheRequestPace(t *testing.T) {
 		}
 		busiest = max(busiest, last-from+1)
 	}
-	t.Logf("the backlog's %d reads sent %d requests to GitHub, at most %d in a minute", backlog, len(times), busiest)
+	t.Logf("the backlog's %d reads sent %d calls in %s of simulated scheduler time, with %d starts in the busiest rolling minute",
+		backlog, len(times), paced.Now().Sub(start), busiest)
 	if busiest > 300 {
 		t.Fatalf("the backlog's reads sent %d requests to GitHub in one minute, want at most 300", busiest)
 	}

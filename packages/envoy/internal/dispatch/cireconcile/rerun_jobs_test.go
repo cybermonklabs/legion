@@ -10,8 +10,10 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
 const (
@@ -401,6 +403,44 @@ func TestARerunOfMoreJobsThanAPageHoldsSettles(t *testing.T) {
 	if pages := h.github.countPath(rerunJobsPath); pages != 2 {
 		t.Fatalf("GitHub was asked for %d pages of the run's jobs, want 2", pages)
 	}
+}
+
+func TestEachPageOfARerunsJobListWaitsForTheVerifyPermit(t *testing.T) {
+	t.Parallel()
+	const more = runJobsPerPage + 20
+	const wantPace = 200 * time.Millisecond
+	h := newHarnessBeforeTheListener(t, verdictAppID)
+	settlements := h.rerunHarnessSettled(false, rerunFirst().withMoreJobs(more, false))
+	rerun := rerunFailedJobs("success").withMoreJobs(more, true)
+	h.rerunListed(rerun)
+	h.rerunDelivered(rerun)
+	drivenUntil(h, "the listener's read request for the re-run", func() (int, bool) {
+		reads := len(h.readRequests())
+		return reads, reads == 1
+	})
+
+	paced := &simClock{Fake: clocktest.New(harnessStart), running: map[*simBudget]bool{}, waiting: -1}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	t.Cleanup(transport.CloseIdleConnections)
+	reads := &timedReads{base: transport, clock: paced.Fake}
+	h.reconciler.GitHub = h.github.client(h.reconciler.Limits, githubapp.WithHTTPClient(&http.Client{Transport: reads}))
+	h.reconciler.passClock = paced
+	h.reconciler.VerifyPace = VerifyRequestPace
+	h.reconciler.hooks = &passHooks{answersWait: paced.answersWait, takenUp: paced.takenUp}
+	paced.run(t, h.verifyPass, nil)
+
+	arrivals := reads.arrivals()
+	if pages := h.github.countPath(rerunJobsPath); pages != 2 || len(arrivals) <= pages {
+		t.Fatalf("the read sent %d job pages with %d timed calls, want two pages and the head reads before them", pages, len(arrivals))
+	}
+	for i := 1; i < len(arrivals); i++ {
+		if gap := arrivals[i].Sub(arrivals[i-1]); gap < wantPace {
+			t.Fatalf("calls %d and %d started %s apart, want at least %s", i, i+1, gap, wantPace)
+		}
+	}
+
+	h.reconciler.VerifyPace = 0
+	h.wantRerunSettled(settlements, rerunSettlesIn, 2+more, 0, 2)
 }
 
 func TestARerunSettlesWhereGitHubListsTheRunsOfBothAttempts(t *testing.T) {
