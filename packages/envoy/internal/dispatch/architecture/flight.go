@@ -193,7 +193,9 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		return source.ArchitectureSource, errSourceMoved
 	}
 	owner, name, token, importErr, err := i.resolve(ctx, &source, claim)
-	if err != nil {
+	if err != nil && !errors.Is(err, errFenced) {
+		importErr = err // MUTANT
+	} else if err != nil {
 		return model.ArchitectureSource{}, err
 	}
 	if importErr != nil {
@@ -320,7 +322,8 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		return i.failed(ctx, parent, source, &contentFailure{kind: failedParse, tree: archTreeSHA, err: importErr}, flight, mapWrite, claim)
 	}
 	updated, importErr := i.project(ctx, source, commit, archTreeSHA, files, parsed, flight, mapWrite, claim)
-	if refusesNotes(importErr) {
+	if importErr != nil && !errors.Is(importErr, errSourceMoved) && !errors.Is(importErr, ErrNoSource) &&
+		!errors.Is(importErr, errFenced) { // MUTANT
 		return i.failed(ctx, parent, source, importErr, flight, mapWrite, claim)
 	}
 	return updated, importErr
