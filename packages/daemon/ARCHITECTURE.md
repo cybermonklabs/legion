@@ -140,8 +140,18 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A person's manual close does not record a check pass.
 
 - Dispatch's `issue.stopped` notice stops its recipient even when the ancestor's project is hidden and the notice names neither the ancestor nor its stopping sequence.
-  Such a stop is recorded under the recipient's own key at the notice's own sequence, distinct from each of the recipient's status moves in the same event log.
+  Such a stop is recorded under the recipient's own key at the notice's own sequence.
+  A hidden notice claims no already-seen stop mark: the recipient's own-key mark belongs to its own parks.
   The record's own-key stop can therefore mean its own stop or an unseen ancestor's stop; text derived from that record must allow both.
+  A person's or controller's authorized `todo` clears a hold only after its stored stop sequence.
+  Where that sequence is unknown, a named holder is dated only by its latest matching stop notice in the recipient's own log.
+  A hidden notice can match a holder from another project when Dispatch does not show that source.
+  An unknown hold under the recipient's own key instead counts every stop notice, own park and label removal in that log.
+  Only an own-key hold with neither a stored sequence nor a stop event in that log uses the record's cursor instead.
+  A notice that reaches an unknown hold from a different source does not date it.
+  A session resumes a child only from the stop that the session made.
+  Every applicable ancestor notice removes that permission, including one whose walk already took the stop fence or whose recipient is a parked intermediate.
+  Only a person or the project's controller resumes that child afterward.
 
 - Legion admits a root, or an orphan as a root of its own, only when it carries the `legion` label, so it can share a Dispatch project with people and other agents; a child runs under its tree without the label.
   Under the main admission rule, P0 issues hold slots outside `admission_cap`, under a bound of their own where `admission_p0_bound` sets one.

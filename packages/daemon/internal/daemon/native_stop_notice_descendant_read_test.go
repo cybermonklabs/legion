@@ -176,3 +176,60 @@ func TestANativeStopNoticeDoesNotWaitOnADescendantsHistory(t *testing.T) {
 		}
 	})
 }
+
+func TestAHiddenStopNoticeWakesEveryRecordedDescendant(t *testing.T) {
+	t.Parallel()
+	const recipient, held, unheld, sameSource = "LEGION-414", "LEGION-415", "LEGION-416", "LEGION-417"
+	const source = "OTHER-1"
+	for _, hidden := range []bool{true, false} {
+		name := "hidden source wakes every descendant"
+		if !hidden {
+			name = "named source leaves a descendant already held by that source"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			putOutboxIssue(t, pool, records, record.Issue{Key: recipient, Tree: recipient, Project: "LEGION", Title: recipient,
+				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Implementing,
+				Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1})
+			for _, key := range []string{held, unheld, sameSource} {
+				putOutboxIssue(t, pool, records, record.Issue{Key: key, Tree: recipient, Parent: record.ParentOf(recipient), Project: "LEGION", Title: key,
+					Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Implementing,
+					Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 1})
+			}
+			seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+				if _, err := records.MarkStopped(ctx, tx, []string{held}, recipient); err != nil {
+					return err
+				}
+				_, err := records.MarkStopped(ctx, tx, []string{sameSource}, source)
+				return err
+			})
+			payload := map[string]any{"cause": "backlog"}
+			if !hidden {
+				payload["by"], payload["by_seq"] = source, 21
+			}
+			notice := issueEvent(recipient, 2, intake.StopReachedEventType, dispatch.Actor{Kind: "user", ID: "smoke"}, payload)
+			board := &nativeStopBoard{events: map[int64]json.RawMessage{1002: notice}}
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+			queue := nativeStopQueue(t, pool, records, board, engine)
+			if err := queue.applyStopReached(t.Context(), intake.IssueHint{Issue: recipient, Kind: intake.StopReachedEventType, Event: 1002, Revision: 2}); err != nil {
+				t.Fatal(err)
+			}
+			for _, tc := range []struct {
+				key, by string
+				queued  bool
+			}{
+				{key: held, by: recipient, queued: true},
+				{key: unheld, queued: true},
+				{key: sameSource, by: source, queued: hidden},
+			} {
+				if got := readIssue(t, pool, tc.key); got.StoppedBy != tc.by || got.Generation != 1 {
+					t.Errorf("the notice changed descendant %s to %+v, want holder %q at generation 1 retained", tc.key, got, tc.by)
+				}
+				if got := queuedRead(queue, tc.key); got != tc.queued {
+					t.Errorf("descendant %s has a queued read %t, want %t", tc.key, got, tc.queued)
+				}
+			}
+		})
+	}
+}

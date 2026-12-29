@@ -68,7 +68,7 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 		return nil
 	}
 	if issue.StoppedBy != "" {
-		return fmt.Errorf("the architect of %s is stopped by %s: %w", c.Issue, issue.StoppedBy, supervise.ErrLaunchWaits)
+		return fmt.Errorf("the architect of %s is stopped by %s: %w", c.Issue, record.StopSource(issue.Key, issue.StoppedBy), supervise.ErrLaunchWaits)
 	}
 	if issue.Readmitted() == nil && issue.Phase == phase.Admitted && c.ServingGeneration == 0 {
 		stopped, native, err := firstArchitectAdmissionStopped(ctx, w.taskIssues.client, *issue, w.clockNow())
@@ -239,7 +239,7 @@ func (w *workflowRuntime) orderArchitectStart(ctx context.Context, issue string,
 			return fmt.Errorf("check the stop of %s before starting its architect: %w", issue, err)
 		}
 		if by != "" {
-			return fmt.Errorf("the architect of %s is stopped by %s", issue, by)
+			return fmt.Errorf("the architect of %s is stopped by %s", issue, record.StopSource(issue, by))
 		}
 		return nil
 	})
