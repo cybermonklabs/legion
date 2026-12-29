@@ -15,8 +15,9 @@ body: |-
   runs; the call's result stays the second way. Three limits: a page of a subagent says that the
   sessions its rows come from are unknown, since nothing reads a subagent record's own chain; a
   subagent of a subagent gets no row of its own, so only the subagents a session lists open; and a
-  record that is not beside the session's transcript, as after a resume that moved the session,
-  gives its row no cursor.
+  record that is not there when the row is listed, as after a resume that moved the session, gives
+  the row no cursor, while one moved away after its cursor was minted leaves the row a button whose
+  page then answers nothing.
 time: 2026-12-29T20:17:10Z
 custom:
   Issue: LINUX-2501
