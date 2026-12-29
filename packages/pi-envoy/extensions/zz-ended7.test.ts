@@ -400,6 +400,7 @@ async function startParent(
         if (data.kind !== "direct-deliver") return;
         const answer = (result: { readonly value: string } | { readonly error: string }) =>
           link.postMessage({ kind: "direct-written", requestID: data.requestID, ...result });
+        if (state === "written" && failsWith !== undefined) return;
         if (state === "written") answer({ value: "" });
         if (state === "writing") {
           answer({ error: "the task subagent is still writing this direct Envoy message" });
@@ -1671,7 +1672,7 @@ describe("mail for a task subagent that has ended", () => {
         const worker = await parent.startWorker(seconds * 1_000, CHILD_SAVE_NOT_CONFIRMED);
         try {
           listener.send("ses_peer", "are you there?");
-          await clock.steps(9_000, 500);
+          await clock.steps(seconds * 1_000 + 500, 500);
           worker.end("finished");
           await clock.steps(180_000, 500);
           console.log("D7 D4", seconds, JSON.stringify({ texts: parent.texts(), cards: parent.cards.length, repeatWord: JSON.stringify(parent.cards).includes("repeat"), card: JSON.stringify(parent.cards).slice(0, 900), settled: settledSeqs(listener) }));

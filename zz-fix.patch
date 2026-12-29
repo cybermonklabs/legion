@@ -1,6 +1,31 @@
 --- a/packages/pi-envoy/extensions/envoy.ts	2026-12-29 21:20:33.058627334 +0000
-+++ b/packages/pi-envoy/extensions/envoy.ts	2026-12-29 21:20:33.287627308 +0000
-@@ -6975,9 +6975,10 @@
++++ b/packages/pi-envoy/extensions/envoy.ts	2026-12-29 21:48:06.847434537 +0000
+@@ -4513,9 +4513,9 @@
+         identity,
+         claim,
+         work,
+-        mayBeRepeat: owner.earlier.cards.some((card) =>
+-          repeats(heldAs(card, STILL_HELD), identity, 0)
+-        ),
++        mayBeRepeat:
++          owner.earlier.attempts.has(handledAttemptKey(delivery.id, delivery.attempt)) ||
++          owner.earlier.cards.some((card) => repeats(heldAs(card, STILL_HELD), identity, 0)),
+       });
+       if (!owner.works.has(work)) owner.heldInputs.set(claim, input);
+     }
+@@ -4632,7 +4632,10 @@
+         step = turnSteps.next(sent);
+       }
+       if (claim !== undefined && step.value === undefined) owner.heldInputs.delete(claim);
+-      if (step.value === undefined) return;
++      if (step.value === undefined) {
++        relayed.release();
++        return;
++      }
+       const { outcome, acceptance } = step.value;
+       const handoff = owner.handoff.then(async () => {
+         await acceptance;
+@@ -6975,9 +6978,10 @@
                  },
                  WITHDRAWN_UNHANDED
                );
