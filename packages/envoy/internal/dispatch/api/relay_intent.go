@@ -125,7 +125,7 @@ func (s *server) tryIntent(
 	}
 	switch err := turn.Await(ctx); {
 	case errors.Is(err, model.ErrSendTurnStopped):
-		if undoErr := attempt.undoStopped(ctx, model.Fence{}); undoErr != nil {
+		if undoErr := attempt.undoStopped(ctx, fence); undoErr != nil {
 			return model.IntentOutcome{}, undoErr
 		}
 		return model.IntentOutcome{}, err
@@ -136,7 +136,7 @@ func (s *server) tryIntent(
 	if outcome.failure == "" {
 		instead, err := attempt.refuseStale(ctx, prepared.target)
 		if err != nil {
-			if undoErr := attempt.undoStopped(ctx, model.Fence{}); undoErr != nil {
+			if undoErr := attempt.undoStopped(ctx, fence); undoErr != nil {
 				return model.IntentOutcome{}, undoErr
 			}
 			return model.IntentOutcome{}, err
@@ -148,7 +148,7 @@ func (s *server) tryIntent(
 	beforeClock := time.Now()
 	now, err := s.relayNow(ctx)
 	if err != nil {
-		if undoErr := attempt.undoStopped(ctx, model.Fence{}); undoErr != nil {
+		if undoErr := attempt.undoStopped(ctx, fence); undoErr != nil {
 			return model.IntentOutcome{}, undoErr
 		}
 		return model.IntentOutcome{}, err
@@ -158,9 +158,9 @@ func (s *server) tryIntent(
 		return s.settlePastBoundIntent(ctx, intent, attempt, state, now, fence)
 	}
 	untried, sendBy := state, beforeClock.Add(limit.Sub(now))
-	stamped, err := attempt.stampFirstTry(ctx, state)
+	stamped, err := attempt.stampFirstTry(ctx, state, fence)
 	if err != nil || stamped == nil {
-		if undoErr := attempt.undoStopped(ctx, model.Fence{}); undoErr != nil {
+		if undoErr := attempt.undoStopped(ctx, fence); undoErr != nil {
 			return model.IntentOutcome{}, undoErr
 		}
 		return model.IntentOutcome{}, err
@@ -313,7 +313,7 @@ type relayedAttempt interface {
 	prepare(ctx context.Context, state relayAttemptState) (send resolvedDelivery, instead *relaySettle, err error)
 	undoStopped(ctx context.Context, fence model.Fence) error
 	refuseStale(ctx context.Context, target ResolvedMention) (instead *relaySettle, err error)
-	stampFirstTry(ctx context.Context, state relayAttemptState) (firstTried *time.Time, err error)
+	stampFirstTry(ctx context.Context, state relayAttemptState, fence model.Fence) (firstTried *time.Time, err error)
 	clearFirstTry(ctx context.Context, untried relayAttemptState, written time.Time, fence model.Fence) error
 	endUnreadable(ctx context.Context, tx pgx.Tx, failure string) (state string, lastError *string, err error)
 	createdAt() time.Time
@@ -551,7 +551,7 @@ const stampFirstTrySQL = `
 		  and exists (
 		      select 1 from comment_deliveries held
 		      where held.comment_id = d.post_id and held.target = d.target and held.attempt = d.attempt
-		        and held.state = 'pending' and held.claimed_at = $3
+		        and held.state = 'pending'
 		  )
 		returning d.first_tried_at`
 

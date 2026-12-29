@@ -317,16 +317,34 @@ func (c *commentRelay) checkFixFinding(ctx context.Context, target ResolvedMenti
 }
 
 func (c *commentRelay) undoStopped(ctx context.Context, fence model.Fence) error {
-	return c.s.undoStoppedMentionResolution(ctx, c.intent, c.read, c.recorded, c.renewed, fence)
+	return c.s.undoStoppedMentionResolution(ctx, c.intent, c.read, c.recorded, fence)
 }
 
-func (c *commentRelay) stampFirstTry(ctx context.Context, state relayAttemptState) (*time.Time, error) {
-	var stamped *time.Time
-	err := c.s.deps.Store.Pool.QueryRow(ctx, stampFirstTrySQL, c.intent.ID, state.firstTried, c.renewed.claimedAt).Scan(&stamped)
+// stampFirstTry is the last write before a send, and asks for each try whether it is still this
+// relay's to make: the attempt is pending, its first try is the one this relay read, and the
+// publisher's hold stands. The claim's time says nothing here, since the publisher renews it while a
+// try waits (outbox renewPendingIntentClaims).
+func (c *commentRelay) stampFirstTry(ctx context.Context, state relayAttemptState, fence model.Fence) (*time.Time, error) {
+	tx, err := c.s.begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var stamped time.Time
+	err = tx.QueryRow(ctx, stampFirstTrySQL, c.intent.ID, state.firstTried).Scan(&stamped)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
-	return stamped, err
+	if err != nil {
+		return nil, err
+	}
+	if err := fence.Lock(ctx, tx); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return &stamped, nil
 }
 
 func (c *commentRelay) clearFirstTry(ctx context.Context, untried relayAttemptState, written time.Time, fence model.Fence) error {
@@ -595,7 +613,7 @@ func lockCommentAttemptTx(ctx context.Context, tx pgx.Tx, commentID, target stri
 }
 
 func (s *server) undoStoppedMentionResolution(
-	ctx context.Context, intent model.DeliveryIntent, read, recorded model.CommentDelivery, claim attemptClaim, fence model.Fence,
+	ctx context.Context, intent model.DeliveryIntent, read, recorded model.CommentDelivery, fence model.Fence,
 ) error {
 	if read.Delivery == recorded.Delivery && equalStringPointers(read.SessionID, recorded.SessionID) &&
 		equalStringPointers(read.ResolveError, recorded.ResolveError) {
@@ -615,9 +633,9 @@ func (s *server) undoStoppedMentionResolution(
 			set delivery = $4, session_id = $5, resolve_error = $6
 			where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' and accepted_at is null
 			  and delivery = $7 and session_id is not distinct from $8 and resolve_error is not distinct from $9
-			  and claimed_at = $10`,
+			  and `+intentClaimHeldHere("$10"),
 			intent.PostID, intent.Target, intent.Attempt, read.Delivery, read.SessionID, read.ResolveError,
-			recorded.Delivery, recorded.SessionID, recorded.ResolveError, claim.claimedAt,
+			recorded.Delivery, recorded.SessionID, recorded.ResolveError, intent.ID,
 		); err != nil {
 			return err
 		}

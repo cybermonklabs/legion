@@ -348,22 +348,35 @@ func TestAFirstTryThatWaitsPastItsWindowMakesNoSend(t *testing.T) {
 	}
 }
 
-// Before each send, the first and every later one, the relay asks whether it still holds the attempt.
-// One that another process tried or claimed since this relay claimed it is left to that process: this
-// relay sends nothing, counts nothing, and leaves the other's claim, session and first try as they are.
-func TestAnAttemptThatAnotherProcessTookBeforeTheSendIsLeftToIt(t *testing.T) {
+// Before each send, the first and every later one, the relay asks whether the attempt is still its own.
+// What proves it is the publisher's hold: that publisher renews the claims of a try that waits, and the
+// try goes out once all the same. A try whose attempt the release before this one has tried since, or
+// whose publisher lost the hold, sends nothing and counts nothing. It puts back the session it recorded
+// while the hold stands, and leaves everything to the next publisher where it does not.
+func TestARelayAsksBeforeEachSendWhetherTheAttemptIsStillItsOwn(t *testing.T) {
 	t.Parallel()
+	const holder, next = "00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"
 	const tries = `update delivery_intents set first_tried_at = now() where post_id = $1`
-	const claims = `
-		with taken as (update comment_deliveries set claimed_at = clock_timestamp() where comment_id = $1 returning claimed_at)
-		update delivery_intents set claimed_at = (select claimed_at from taken) where post_id = $1`
+	const renews = `
+		with renewed as (update comment_deliveries set claimed_at = clock_timestamp() where comment_id = $1 returning claimed_at)
+		update delivery_intents set claimed_at = (select claimed_at from renewed) where post_id = $1`
+	const takesTheHold = `
+		update duty_holds set holder = '` + next + `' where name = 'dispatch-outbox' and exists (select 1 from comments where id = $1)`
+	errLost := errors.New("another process took the publisher's hold")
 	for _, row := range []struct {
-		name, takes string
-		tried       bool
+		name      string
+		meanwhile []string
+		tried     bool
+		sent      bool
+		undone    bool
+		err       error
 	}{
-		{"the release before this one tries it first", tries, false},
-		{"another process claims it before the first send", claims, false},
-		{"another process claims it before a later send", claims, true},
+		{name: "its own publisher renews the claims before the first send", meanwhile: []string{renews}, sent: true},
+		{name: "its own publisher renews the claims before a later send", meanwhile: []string{renews}, tried: true, sent: true},
+		{name: "the release before this one tries it first", meanwhile: []string{tries}, undone: true},
+		{name: "the release before this one tries it first, after a renewal", meanwhile: []string{renews, tries}, undone: true},
+		{name: "another publisher takes over before the first send", meanwhile: []string{takesTheHold, renews}, err: errLost},
+		{name: "another publisher takes over before a later send", meanwhile: []string{takesTheHold, renews}, tried: true, err: errLost},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -377,6 +390,20 @@ func TestAnAttemptThatAnotherProcessTookBeforeTheSendIsLeftToIt(t *testing.T) {
 				seedExec(t, rig.database, "record this release's earlier try", `
 					update delivery_intents set first_tried_at = created_at, comment_relay_first_tried_at = created_at where post_id = $1`, message)
 			}
+			seedExec(t, rig.database, "take the publisher's hold", `
+				insert into duty_holds (name, holder, expires_at) values ('dispatch-outbox', $1, now() + interval '1 hour')`, holder)
+			fence := model.Fence{Hold: func(ctx context.Context, tx pgx.Tx) error {
+				var mine bool
+				if err := tx.QueryRow(ctx, `
+					select holder = $1::uuid and expires_at > now() from duty_holds where name = 'dispatch-outbox' for share
+				`, holder).Scan(&mine); err != nil {
+					return err
+				}
+				if !mine {
+					return errLost
+				}
+				return nil
+			}}
 			type stored struct {
 				Claimed, Tried, TriedHere *time.Time
 				Session                   *string
@@ -394,27 +421,33 @@ func TestAnAttemptThatAnotherProcessTookBeforeTheSendIsLeftToIt(t *testing.T) {
 				}
 				return held
 			}
-			var taken *stored
+			var before *stored
 			stamp.Arm(stampsAFirstTry, func(context.Context, *pgx.Conn) {
-				seedExec(t, rig.database, "take the attempt as another process does", row.takes, message)
-				taken = new(read())
+				for _, statement := range row.meanwhile {
+					seedExec(t, rig.database, "change the attempt while the relay waits", statement, message)
+				}
+				before = new(read())
 			})
-			outcome, err := rig.served.background().RelayIntent(t.Context(), intentsOf(t, rig.database, message)[0], nil, model.Fence{})
-			if err != nil || outcome != (model.IntentOutcome{}) {
-				t.Errorf("the relay answered %+v, %v; want the attempt left pending with nothing counted", outcome, err)
+			outcome, err := rig.served.background().RelayIntent(t.Context(), intentsOf(t, rig.database, message)[0], nil, fence)
+			if before == nil {
+				t.Fatal("the relay did not ask before its send whether the attempt is still its own")
 			}
-			if taken == nil {
-				t.Fatal("the relay did not ask whether it still holds the attempt before its send")
+			sends := rig.listened.sendsOf("a message to s-takes")
+			if row.sent {
+				if err != nil || outcome.State != model.IntentSent || len(sends) != 1 {
+					t.Errorf("the relay answered %+v, %v after the sends %v; want the message sent once", outcome, err, sends)
+				}
+				return
 			}
-			if sends := rig.listened.sendsOf("a message to s-takes"); len(sends) != 0 {
-				t.Errorf("the listener took %v, want no send", sends)
+			if !errors.Is(err, row.err) || row.err == nil && err != nil || outcome != (model.IntentOutcome{}) || len(sends) != 0 {
+				t.Errorf("the relay answered %+v, %v after the sends %v; want no send, nothing counted and the error %v", outcome, err, sends, row.err)
 			}
-			want := *taken
-			if row.takes == tries {
+			want := *before
+			if row.undone {
 				want.Session = nil
 			}
 			if left := read(); !reflect.DeepEqual(left, want) {
-				t.Errorf("the relay left %+v, want what the other process wrote, %+v", left, want)
+				t.Errorf("the relay left %+v, want %+v", left, want)
 			}
 		})
 	}
