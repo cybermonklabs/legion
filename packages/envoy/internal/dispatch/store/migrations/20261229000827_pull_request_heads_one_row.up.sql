@@ -18,9 +18,15 @@
 -- Dispatch reads them to decide whether a check's result still counts at a later head:
 --
 --   begin;
+--   select pg_advisory_xact_lock(hashtextextended('pull-request-link-read:' || lower('<repo of the row to delete>') || '#' || <number>, 0));
 --   select check_states_rekey_former_heads('<repo of the row to delete>', '<repo of the row to keep>', <number>);
---   delete from pull_request_heads where repo = '<repo of the row to delete>' and number = <number>;
+--   delete from pull_request_heads where repo = '<repo of the row to delete>' and number = <number>
+--     and exists (select from pull_request_heads where repo = '<repo of the row to keep>' and number = <number>);
 --   commit;
+--
+-- The lock is the one that every head write takes. A server of the release before this one merges two
+-- such rows by itself at some writes, and it can drop the row to keep. The delete then removes 0 rows,
+-- and nothing is left to do.
 --
 -- Then run the migration again: the runner drops the INVALID index that the failed build leaves, and
 -- builds the index again. The build is concurrent, so no read or write of a head waits for it.
