@@ -4,10 +4,11 @@ body: |-
   characters: the first 128 bits of the HMAC-SHA256 under the webhook secret over the copy's key
   and subject, in base64url. The id was `ci-webhook.`, 64 hex digits, a colon and the subject. The
   stream keeps each id for its duplicate window, so the shorter id cuts the memory the hub needs
-  for that window. A redelivery still stores no second copy within the window. The reference and
-  the receipt on `ENVOY_NOTIFICATIONS` keep their id, and the receipt on `ENVOY_CI_RECEIPTS` still
-  has none. During a rolling deploy, one delivery can be stored twice, once under each form;
-  Dispatch applies a delivery once by its GUID, so the second copy adds nothing.
+  for that window. A redelivery under the same secret still stores no second copy within the
+  window. The reference and the receipt on `ENVOY_NOTIFICATIONS` keep their id, and the receipt on
+  `ENVOY_CI_RECEIPTS` still has none. During a rolling deploy, one delivery can be stored twice,
+  once under each form; Dispatch refuses a copy of a delivery GUID whose effects it already
+  applied, logs it at WARN and counts it in `envoy_dispatch_ci_intake_refused_total`.
 time: 2026-12-29T01:05:44Z
 custom:
     Issue: INFRA-3663
