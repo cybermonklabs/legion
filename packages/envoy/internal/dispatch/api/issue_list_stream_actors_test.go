@@ -20,7 +20,12 @@ func TestAStreamRetainsOnlyItsCurrentBlocksActors(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, statement := listingRequest(t, handler, trace, "/api/v1/issues?project=ACTR")
-	tx, err := database.Pool.BeginTx(t.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	conn, err := database.Pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	tx, err := conn.BeginTx(t.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +64,12 @@ func TestAStreamRetainsNoValuesOfTheBlocksItHasRead(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{tracer: trace})
 	seedLongStreamIssues(t, database, "VALUES", defaultIssueStreamBlockSize+3*issueRunPart)
 	_, statement := listingRequest(t, handler, trace, "/api/v1/issues?project=VALUES")
-	tx, err := database.Pool.BeginTx(t.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	conn, err := database.Pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	tx, err := conn.BeginTx(t.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		t.Fatal(err)
 	}

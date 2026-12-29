@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
@@ -310,7 +311,8 @@ func TestRollbackAndReleaseLeavesNoSavepoint(t *testing.T) {
 func TestTheClassesOfStatementsAreKeptWithinTheirBound(t *testing.T) {
 	t.Parallel()
 	kept := store.NewClassCacheForTest()
-	text := func(i int) string { return fmt.Sprintf("select %d /* %0*d */", i, store.ClassedTextKept/8, 0) }
+	long := strings.Repeat("0", store.ClassedTextKept/8)
+	text := func(i int) string { return fmt.Sprintf("select %d /* %s */", i, long) }
 	var sizes []int
 	for i := range 20 {
 		if class := kept.Class(text(i)); class != store.Read {

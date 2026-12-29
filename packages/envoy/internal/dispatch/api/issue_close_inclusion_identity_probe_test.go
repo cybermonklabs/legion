@@ -228,7 +228,9 @@ func (rig *inclusionCloseRig) upgradeLegacyReceipt(t *testing.T, attempt string)
 	if err != nil {
 		t.Fatal(err)
 	}
-	seedExec(t, rig.database, "restore the schema that predates identity columns", string(down))
+	if _, err := rig.database.Pool.Exec(t.Context(), string(down)); err != nil {
+		t.Fatalf("restore the schema that predates identity columns: %v", err)
+	}
 	seedExec(t, rig.database, "restore the earlier schema migration history", `delete from schema_migrations where version = $1`, int64(version))
 	var receipt string
 	if err := rig.database.Pool.QueryRow(t.Context(), `select id::text from workflow_run_reports
