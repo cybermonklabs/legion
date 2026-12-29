@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -80,7 +81,7 @@ func TestTheContainmentRenderAnswersDispatchsOutboxOnItsInbox(t *testing.T) {
 	}
 
 	outbox, err := bus.DialReplyPath([]string{r.url}, r.inbox, func(time.Duration) {}, bus.WithName("dispatch-outbox"),
-		bus.WithEnvironment(func(key string) (string, bool) { return r.seed, key == bus.NkeySeedEnvVar }))
+		bus.WithEnvironment(testnats.SeedOnly(r.seed)))
 	require.NoError(t, err)
 	t.Cleanup(outbox.Close)
 	require.True(t, outbox.Connected(), "the outbox's connection is not confirmed: %+v", outbox.Status())

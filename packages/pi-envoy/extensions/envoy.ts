@@ -298,6 +298,7 @@ import { encode } from "@toon-format/toon";
 import { name as packageName, version as packageVersion } from "../package.json" with {
   type: "json",
 };
+import { SessionWork, SUBAGENT_LIFECYCLE, SUBAGENT_PROGRESS } from "../src/agent-stream-work";
 import { CARD_DELIVERED_ENTRY, CardAges, readCardTimesAhead } from "../src/card-age";
 import {
   CardWake,
@@ -1025,6 +1026,7 @@ interface EnvoyExtensionLater {
   refreshAgentStreamSettings: (session: string) => void;
   publishAgentStreamTurn: (session: string, turnId?: string) => void;
   settleAgentStreamTurn: () => void;
+  agentStreamWork: SessionWork;
   hostSessionID: () => string;
   sessionOpen: (id: string) => boolean;
   roleTopicFollows: RoleTopicFollows;
@@ -1667,6 +1669,7 @@ function installSessionRestore(
     vars.activeSessionContext = context;
     if (resetTurn) publishAgentStreamTurn(vars.sessionID);
     const branch = context.sessionManager.getBranch?.() ?? [];
+    later.agentStreamWork.restore(branch, starting || previousSessionID !== vars.sessionID);
     resetAskAwarenessForSession({ vars, abortSelfCheck });
     restoreLegionManagedTranscript({ vars, branch });
     const entries = context.sessionManager.getEntries();
@@ -5797,6 +5800,33 @@ function installAgentStream(
   };
   later.refreshAgentStreamSettings = refreshAgentStreamSettings;
 
+  const agentStreamWork = new SessionWork({
+    publish: (plan, subagents) => {
+      const session = vars.sessionID;
+      if (session === "") return;
+      try {
+        const ring = agentStreamOf(session);
+        ring.setPlan(agentStreamFramesSubject(session), plan);
+        ring.setSubagents(agentStreamFramesSubject(session), subagents);
+      } catch (error) {
+        logger.warn("envoy: could not publish the agent stream's to-do list and subagents", {
+          error: messageFor(error),
+          sessionID: session,
+        });
+      }
+    },
+    sessionFile: () => vars.activeSessionContext?.sessionManager.getSessionFile(),
+  });
+  later.agentStreamWork = agentStreamWork;
+  const subagentEvents = [
+    pi.events?.on(SUBAGENT_LIFECYCLE, (data) => agentStreamWork.lifecycle(data)),
+    pi.events?.on(SUBAGENT_PROGRESS, (data) => agentStreamWork.progress(data)),
+  ];
+  const stopAgentStreamWork = (): void => {
+    agentStreamWork.stop();
+    for (const off of subagentEvents) off?.();
+  };
+
   const CONTEXT_FRAME_INTERVAL_MS =
     Number(process.env.ENVOY_CONTEXT_FRAME_INTERVAL_MS ?? "") || 2_000;
   const publishAgentStreamContext = (
@@ -5992,6 +6022,7 @@ function installAgentStream(
       return;
     }
     vars.agentStreamTurn = undefined;
+    agentStreamWork.turnEnded();
     if (turn.stop?.timer !== undefined) clearTimeout(turn.stop.timer);
     if (vars.shuttingDown) return;
     publishAgentStreamTurn(turn.session);
@@ -6273,6 +6304,10 @@ function installAgentStream(
               vars.agentStreamCommandsRefreshedOnWatchAt = Date.now();
             }
           }
+          const live = vars.activeSessionContext;
+          if (session === vars.sessionID && live !== undefined) {
+            agentStreamWork.refresh(live.sessionManager.getBranch?.() ?? []);
+          }
           const ring = agentStreamOf(session);
           if (vars.activeSessionContext !== undefined) {
             recordStreamBranchEvents(session, vars.activeSessionContext);
@@ -6291,6 +6326,7 @@ function installAgentStream(
           firstWatch = false;
           if (answer === undefined || reply === undefined) continue;
           transport.publish(reply, codec.encode(answer));
+          ring.publishWork(subject);
         } catch (error) {
           warn(error);
         }
@@ -6397,6 +6433,7 @@ function installAgentStream(
     const { message } = event;
     if (!vars.shuttingDown) cardWake.messageEnd(message, context);
     const host = eventSessionID(context);
+    if (!vars.shuttingDown && host === vars.sessionID) agentStreamWork.messageEnded(message);
     noteSubagentWrite({ vars, subagentWrites: later.subagentWrites, host, message });
     const userTurn = nativeUserTurn(message) ? message : undefined;
     const mayMatchDispatch =
@@ -6476,6 +6513,8 @@ function installAgentStream(
     settleAgentStreamTurn,
     watchAgentStream,
     eventSessionID,
+    agentStreamWork,
+    stopAgentStreamWork,
   };
 }
 
@@ -8458,6 +8497,8 @@ function installSessionLifecycle(
     isSubagent,
     subagentWrites,
     subagentTopicTarget,
+    agentStreamWork,
+    stopAgentStreamWork,
   } = scope;
   pi.on("session_start", async (_event, context) => {
     if (await isSubagent(context)) {
@@ -8558,6 +8599,7 @@ function installSessionLifecycle(
         context,
         reason,
       });
+      agentStreamWork.restore(context.sessionManager.getBranch?.() ?? [], false);
     }
     const held = registrationState.heldRole();
     const launchRoleRefused = held !== undefined && sessionRoleRefusal(host, held) !== undefined;
@@ -8604,6 +8646,7 @@ function installSessionLifecycle(
     return rebind(undefined, context);
   });
   const announce = (reason: SessionSwitchReason | undefined, context: SessionContext): void => {
+    agentStreamWork.switching(reason);
     cardWake.cancel();
     const from = context.sessionManager.getSessionId();
     noteMove(from);
@@ -8639,6 +8682,7 @@ function installSessionLifecycle(
   const shutDownSession = async (context: SessionContext): Promise<void> => {
     cancelStopAtExit?.();
     cancelStopAtExit = undefined;
+    stopAgentStreamWork();
     stopRuntimeSubscription({ vars });
     vars.shuttingDown = true;
     registrations.stop();
@@ -8900,6 +8944,7 @@ function installRunHooks(
     publishAgentStreamTurn,
     settleAgentStreamTurn,
     eventSessionID,
+    agentStreamWork,
     dispatchTitleWriter,
     isSubagent,
   } = scope;
@@ -8924,6 +8969,9 @@ function installRunHooks(
       settleAgentStreamTurn();
       vars.agentStreamTurn = { id: crypto.randomUUID(), session };
       publishAgentStreamTurn(session, vars.agentStreamTurn.id);
+      if (session === vars.sessionID) {
+        agentStreamWork.turnStarted(context.sessionManager.getBranch?.() ?? []);
+      }
     }
     runSeq += 1;
     startEnvoyRun({ vars, cardWake, session });
