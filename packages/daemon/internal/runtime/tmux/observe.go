@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
+const githubLaunchStamp = ": legion-github-launch-key="
+
 func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, generation uint64) (runtime.Locator, bool, error) {
 	r.launchMu.Lock()
 	defer r.launchMu.Unlock()
@@ -30,7 +32,11 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
 	var found runtime.Locator
 	for _, line := range strings.Split(result.stdout, "\n") {
 		fields := strings.SplitN(line, "\t", 5)
-		if len(fields) != 5 || fields[3] != "0" || !strings.Contains(fields[4], stamp) || !strings.Contains(fields[4], bootFile) {
+		if len(fields) != 5 || fields[3] != "0" {
+			continue
+		}
+		_, command, stamped := strings.Cut(fields[4], stamp)
+		if !stamped || !strings.Contains(command, bootFile) {
 			continue
 		}
 		pid, err := strconv.Atoi(fields[2])
@@ -50,6 +56,11 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
 		found = runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token,
 			Incarnation: incarnation{pid: pid, ticks: ticks}.String(),
 			Tmux:        &runtime.TmuxLocator{Window: fields[1], Pane: fields[0]}}
+		if marker, stamped := strings.CutPrefix(command, githubLaunchStamp); stamped {
+			if thumbprint, _, ok := strings.Cut(marker, " && "); ok {
+				found.GitHubEnrollmentThumbprint = thumbprint
+			}
+		}
 	}
 	return found, found.Claim != "", nil
 }

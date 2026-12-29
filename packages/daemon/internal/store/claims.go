@@ -344,8 +344,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 	}
 	var locator []byte
 	if c.Locator != nil {
-		encoded, err := json.Marshal(claimLocator{Locator: *c.Locator,
-			GitHubEnrollmentThumbprint: c.Locator.GitHubEnrollmentThumbprint, GitHubRoleSessions: c.Locator.GitHubRoleSessions})
+		encoded, err := json.Marshal(storedLocatorOf(c.Locator))
 		if err != nil {
 			return false, refusedRow(supervise.RuleJSONEncode, "put claim %s: encode its locator: %w", c.Token, err)
 		}
@@ -1639,16 +1638,14 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		c.ActivityKinds = strings.Split(kinds, ",")
 	}
 	if locator != nil {
-		var loc claimLocator
+		var loc storedLocator
 		if err := json.Unmarshal(locator, &loc); err != nil {
 			return supervise.Claim{}, fmt.Errorf("read claim %s: decode its locator: %w", token, err)
 		}
 		if err := loc.Validate(); err != nil {
 			return supervise.Claim{}, fmt.Errorf("read claim %s: %w", token, err)
 		}
-		loc.Locator.GitHubEnrollmentThumbprint = loc.GitHubEnrollmentThumbprint
-		loc.Locator.GitHubRoleSessions = loc.GitHubRoleSessions
-		c.Locator = &loc.Locator
+		c.Locator = loc.runtimeLocator()
 	}
 	if c.WorkingRepository, err = workingRepositoryOf(working, workingIncarnation, c.Locator); err != nil {
 		return supervise.Claim{}, fmt.Errorf("read claim %s: %w", token, err)
@@ -1760,10 +1757,31 @@ func workingRepositoryColumns(c supervise.Claim) (repository *string, incarnatio
 	return &name, c.Locator.Incarnation
 }
 
-type claimLocator struct {
+type storedLocator struct {
 	runtime.Locator
 	GitHubEnrollmentThumbprint string `json:"githubEnrollmentThumbprint,omitempty"`
 	GitHubRoleSessions         bool   `json:"githubRoleSessions,omitempty"`
+}
+
+func storedLocatorOf(loc *runtime.Locator) *storedLocator {
+	if loc == nil {
+		return nil
+	}
+	return &storedLocator{
+		Locator:                    *loc,
+		GitHubEnrollmentThumbprint: loc.GitHubEnrollmentThumbprint,
+		GitHubRoleSessions:         loc.GitHubRoleSessions,
+	}
+}
+
+func (loc *storedLocator) runtimeLocator() *runtime.Locator {
+	if loc == nil {
+		return nil
+	}
+	value := loc.Locator
+	value.GitHubEnrollmentThumbprint = loc.GitHubEnrollmentThumbprint
+	value.GitHubRoleSessions = loc.GitHubRoleSessions
+	return &value
 }
 
 func workingRepositoryOf(repository *string, written string, loc *runtime.Locator) (*ghrepo.Repository, error) {

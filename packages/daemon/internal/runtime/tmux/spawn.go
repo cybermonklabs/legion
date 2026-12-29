@@ -565,10 +565,6 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		streamAddress: r.streamAddress, bootTokenFile: files[0].Path, providerEnvDir: r.providerEnvDir,
 		sudo: r.pane.Sudo(), paneUser: r.pane.Account().Name, inner: inner, taskScope: spec.TaskScope,
 	})
-	command = "export LEGION_GENERATION=" + strconv.FormatUint(spec.Generation, 10) + " && " + command
-	if backend == runtime.BackendCodex {
-		command = "unset " + strings.Join(r.codexPaneUnsets(broker), " ") + " && " + command
-	}
 	leakCheck, err := resolveLeakCheck(r.ownEnviron)
 	if err != nil {
 		if broken, ok := leakguard.BrokenAt(err); ok {
@@ -595,6 +591,11 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	}
 	if launchFile != "" {
 		backendPairs = append(backendPairs, "-e", shimwire.GitHubCipherLaunchFile+"="+launchFile)
+		command = githubLaunchStamp + shellprefix.Word(githubThumbprint) + " && " + command
+	}
+	command = "export LEGION_GENERATION=" + strconv.FormatUint(spec.Generation, 10) + " && " + command
+	if backend == runtime.BackendCodex {
+		command = "unset " + strings.Join(r.codexPaneUnsets(broker), " ") + " && " + command
 	}
 	loc, err := r.openPane(ctx, spec, ghDefault, githubThumbprint, paneCommand(append(pairs, backendPairs...), command))
 	if err != nil {
