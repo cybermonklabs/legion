@@ -113,6 +113,11 @@ func (a *answer) input(refusal string) string {
 }
 
 func (a *answer) write(ctx context.Context) (Outcome, error) {
+	if a.request.Shown {
+		if err := a.run.Show(ctx, FrameReplace, ReplaceData{Blocks: true}); err != nil {
+			return Outcome{}, err
+		}
+	}
 	for _, block := range a.blocks {
 		if err := a.run.Show(ctx, FrameBlock, block); err != nil {
 			return Outcome{}, err
@@ -142,7 +147,7 @@ func (a *answer) write(ctx context.Context) (Outcome, error) {
 			return a.finish(ctx, final)
 		}
 		if stream.sent {
-			if err := a.run.Show(ctx, FrameReplace, struct{}{}); err != nil {
+			if err := a.run.Show(ctx, FrameReplace, ReplaceData{}); err != nil {
 				return Outcome{}, err
 			}
 		}
@@ -398,7 +403,7 @@ func (s *streamer) flush(done bool) error {
 		if !done {
 			return nil
 		}
-		if err := s.run.Show(s.ctx, FrameReplace, struct{}{}); err != nil {
+		if err := s.run.Show(s.ctx, FrameReplace, ReplaceData{}); err != nil {
 			return err
 		}
 		s.shown = ""

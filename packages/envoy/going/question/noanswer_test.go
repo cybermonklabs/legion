@@ -3,6 +3,7 @@ package question
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/going"
 )
@@ -61,5 +62,29 @@ func TestAfterTwoRefusalsTheAnswerNamesTheReadThatDidNotAnswer(t *testing.T) {
 	}
 	if !strings.Contains(outcome.Answer, "Read the comments of FERRY-7") {
 		t.Errorf("the answer is %q, want it to name the read that did not answer", outcome.Answer)
+	}
+}
+
+func TestARunThatStartsAgainTakesBackTheWordsAndTheBlocksItShowed(t *testing.T) {
+	for _, shown := range []bool{false, true} {
+		run := ferryRun("[FERRY-7](1) is about the winter timetable.")
+		a := newAnswer(run, Request{Words: "what does FERRY-7 say", Now: time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC), Shown: shown})
+		a.blocks = []going.BlockData{{Kind: going.BlockTable, Title: "Sailings"}}
+		a.cite(Item{Kind: "issue", ID: "FERRY-7", Href: "dispatch://FERRY-7"}, "the winter timetable")
+		if _, err := a.write(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if !shown {
+			if replaced := run.named(FrameReplace); replaced != 0 {
+				t.Errorf("a first run sent %d replace frames, want none", replaced)
+			}
+			continue
+		}
+		if len(run.frames) == 0 || run.frames[0].name != FrameReplace {
+			t.Fatalf("a run that starts again sends %+v first, want a replace before every block and every piece of text", run.frames)
+		}
+		if run.frames[0].data != `{"blocks":true}` {
+			t.Errorf("the replace of a run that starts again is %s, want it to take back the blocks as well", run.frames[0].data)
+		}
 	}
 }
