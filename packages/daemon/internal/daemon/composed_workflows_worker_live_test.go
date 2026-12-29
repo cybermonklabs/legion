@@ -925,6 +925,11 @@ func composedWorkerProcess(t *testing.T) error {
 		} else if endErr != nil {
 			return endErr
 		}
+		if submission.AwaitNextTask && submission.NextTaskWait > 0 {
+			if err := stream.writer.WriteFrame(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true, Status: shimwire.PromptStatusCompleted}); err != nil {
+				return err
+			}
+		}
 		next = submission.AwaitNextTask
 		nextTaskDeadline = time.Time{}
 		if next && submission.NextTaskWait > 0 {
