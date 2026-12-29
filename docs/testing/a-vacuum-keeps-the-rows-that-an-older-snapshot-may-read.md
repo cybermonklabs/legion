@@ -1,14 +1,20 @@
 # A vacuum keeps the rows that an older snapshot may read
 
-A test that checks what a `VACUUM` left behind cannot expect it to have removed every dead row.
+A test that checks what a `VACUUM` left behind cannot expect one run to have removed every dead row.
 PostgreSQL keeps a dead row while a snapshot in the same database may still read it, and a snapshot reaches back to the oldest transaction that runs anywhere on the server.
 The tests of a shard share a server, so a transaction of another test's database is often that old, and an automatic `ANALYZE` in the test's own database takes a snapshot at any time.
 Autovacuum turned off on the test's table does not prevent this.
 
-So read the report of a second `VACUUM (VERBOSE)` by both of its counts:
+So such a test asks for no dead rows in one of a few tries, each on a new database.
+A snapshot that held the rows by chance costs another try, and a vacuum that does not do its work fails each of them.
 
-- Dead item identifiers that the second vacuum made by removing dead rows itself say only that a snapshot held those rows during the first one.
+It counts the dead rows by a second `VACUUM (VERBOSE)`, as the sum of three figures of its report, since each can be 0 while another is not:
 
-- Dead item identifiers beyond those were there before it: the first vacuum removed the rows and skipped the indexes.
+- `dead item identifiers`: rows that this vacuum removed itself, or that were removed before without their index entries.
 
-`vacuumReport` in `packages/envoy/internal/dispatch/store/baseline_runner_test.go` reads it this way.
+- `are dead but not yet removable`: rows that a snapshot still holds.
+
+- `tuples missed: … dead`: rows on a page that another session, such as the checkpointer, had pinned.
+  The report leaves this line out when there are none.
+
+`deadRowsOf` in `packages/envoy/internal/dispatch/store/baseline_runner_test.go` counts this way.
