@@ -138,8 +138,9 @@
 -- runs none of this group. Key that exception to the migrations the target holds, read from the
 -- target itself, not to a contract number: the contract 217 merge, #4273 at 8aec7bfa3f87, holds
 -- none of these four migrations, so a rollback to it crosses all four and runs the whole group.
--- The merge that adds this one is #4869 at 5d64e1b7ee. The inner comment of 20261125023100's way
--- back names contract 217 for the same target shape, and is read the same way.
+-- The merge that adds this one is #4869 at 5d64e1b7ee. The inner comments in the ways back of
+-- 20261125023041, 20261125023100 and 20261129151407 name contract 217 for that same target. This
+-- rule supersedes that label in all three, and each of those headers says so above its way back.
 --
 -- A rollback past 20261207034849_workspace_no_reader first takes the audit-table export steps in
 -- the header of 20261207034849_workspace_no_reader.up.sql. Its way back is in the last paragraph of
