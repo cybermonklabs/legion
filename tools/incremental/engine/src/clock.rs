@@ -248,23 +248,28 @@ mod tests {
         let clock = Clock::new(dir.join("store"), Places::new(dir.clone()));
         let output = Output::Path(Below::from("out"));
         let mut seen = BTreeMap::new();
-        for _ in 0..200 {
+        for number in 0..200 {
             fs::write(dir.join("out"), "made").unwrap();
             settle(&[dir.join("out")]);
             let said = clock.take([&output]);
             let waited = said.changed(&dir.join("out"));
+            if number % 2 == 1 {
+                std::thread::sleep(Duration::from_millis(20)); // a tick can be 10 ms long
+            }
             fs::write(dir.join("out"), "edited").unwrap();
             let edited = said.changed(&dir.join("out")).map(|doubt| doubt.why).unwrap_or_default();
             let same = edited == UNWAITED;
-            seen.insert(same, (waited, edited));
-            if seen.len() == 2 {
+            assert!(waited.is_none(), "{waited:?}");
+            seen.insert(same, edited);
+            if seen.len() == 2 && number >= 40 {
                 break;
             }
         }
         fs::remove_dir_all(&dir).unwrap();
         // Both cases came: an edit in the tick of the line, and one in a later tick.
-        assert_eq!(seen.keys().copied().collect::<Vec<_>>(), [false, true], "{seen:?}");
-        assert!(seen.values().all(|(waited, edited)| waited.is_none() && !edited.is_empty()), "{seen:?}");
+        assert!(seen.contains_key(&true), "no edit came in the tick of the line, in half of 200 tries: {seen:?}");
+        assert!(seen.contains_key(&false), "no edit came after the tick of the line, though 100 waited: {seen:?}");
+        assert!(seen.values().all(|edited| !edited.is_empty()), "{seen:?}");
     }
 
     /// The plug-in does not wait, and writes the line in the tick of its last write: that is no keep.
@@ -283,7 +288,7 @@ mod tests {
             }
         }
         fs::remove_dir_all(&dir).unwrap();
-        assert!(is_seen);
+        assert!(is_seen, "no line came in the tick of the last write, in 200 tries");
     }
 
     /// An output that leads to another file system is compared with the time of that one, and one on a file system that gave

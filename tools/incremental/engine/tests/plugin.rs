@@ -466,7 +466,8 @@ fn an_output_that_changed_after_the_host_said_that_its_unit_ended_and_before_the
 /// units. One that waits for the clock leaves none.
 #[test]
 fn a_check_finds_a_plug_in_that_does_not_wait_for_the_clock() {
-    for (how, waits) in [("hasty", false), ("copy", true)] {
+    // How many of eight units the check finds.
+    let found = |how: &str| {
         let scratch = Scratch::new();
         let units: Vec<String> = (0..8).map(|n| format!("u{n}={how}:in{n}")).collect();
         for n in 0..8 {
@@ -482,14 +483,14 @@ fn a_check_finds_a_plug_in_that_does_not_wait_for_the_clock() {
         let said = String::from_utf8_lossy(&checked.stdout).into_owned();
         let found = said.lines().filter(|line| line.contains(r#""unwaited""#)).count();
         let told = String::from_utf8_lossy(&checked.stderr).into_owned();
-        if waits {
-            assert_eq!((found, checked.status.code()), (0, Some(0)), "{how}: {said} {told}");
-        } else {
-            // A tick of the clock can come between the write and the line, so not each unit is found.
-            assert!(found > 0 && checked.status.code() == Some(1), "{how}: {said} {told}");
-        }
+        assert_eq!(checked.status.code(), Some(i32::from(found > 0)), "{how}: {said} {told}");
         assert!(told.contains("8 units have a record"), "{how}: {told}");
-    }
+        found
+    };
+    (0..10).for_each(|_| assert_eq!(found("copy"), 0));
+    // A tick of the clock can come between a write and its line, and then nobody can tell. So this goes on until a line came
+    // in the tick of the write.
+    assert!((0..100).any(|_| found("hasty") > 0), "no line came in the tick of the write, in 100 runs of 8 units");
 }
 
 #[test]
@@ -658,17 +659,25 @@ fn collecting_removes_what_nothing_names_and_no_more() {
     assert_eq!((count("records"), count("objects")), (0, 0));
 }
 
+/// Linux 6.18 gives a file that somebody looked at another time with each change, so there no two texts have the time of one
+/// tick, and only the second part can fail. On Linux 6.6 both can.
 #[test]
 fn a_file_that_changes_within_one_tick_or_keeps_its_time_is_read_again() {
     let scratch = Scratch::new();
     let world = World::new(scratch.path(""));
     let answer = || world.answer(&file("in")).unwrap();
+    let mut told = 0;
     for _ in 0..50 {
         scratch.write("in", "a");
         let first = answer();
         scratch.write("in", "b");
-        assert_ne!(first, answer(), "the second text came within the same tick");
+        let second = answer();
+        // A process that another test starts just now can have the file open for writing, and then there is no answer.
+        assert!(first != second || second == Answer::Unknown, "the second text came within the same tick: {first:?}");
+        told += u32::from(first != Answer::Unknown && second != Answer::Unknown);
     }
+    assert!(told > 25, "only {told} of 50 were told apart");
+    let answer = || std::iter::repeat_with(answer).find(|answer| *answer != Answer::Unknown).unwrap();
     std::thread::sleep(Duration::from_millis(60));
     let first = answer();
     let time = fs::metadata(scratch.path("in")).unwrap().modified().unwrap();
