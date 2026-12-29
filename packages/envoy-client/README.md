@@ -2492,8 +2492,8 @@ of a CI job's `dispatch result --project` with no Dispatch set (below). It exits
 on success. It exits 1 when Dispatch refused the call, Dispatch failed, the command could
 not reach Dispatch, its trade for a token at the secrets broker failed, or Dispatch kept no answer
 for a call that writes nothing. It exits 2 on a usage error or on a session or configuration it
-cannot use (above). `dispatch whoami` and `dispatch read --message` without a host and without
-`DISPATCH_SESSION_ID` are the exception: they print that refusal on standard output and exit 1.
+cannot use (above). With Dispatch configured, `dispatch whoami` and `dispatch read --message`
+without a host and without `DISPATCH_SESSION_ID` are the exception: they print that refusal on standard output and exit 1.
 A usage error
 includes every refusal of the flags or arguments before any request but that of a text Dispatch
 cannot store or of an unreadable `--path` file (exit 1), and a corrupted `state.json`.
