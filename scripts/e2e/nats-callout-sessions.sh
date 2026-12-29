@@ -832,7 +832,6 @@ fi
 restart listener USR2
 message_each receives-after-listener-restart
 
-# A plugin keeps the wait of its last redials for 60 s, so only the run's first outage is redialed at once, while the hub is down.
 restart natsd USR1
 message_each receives-after-hub-restart
 [ "$hosts" = real ] || message_each_while_away
