@@ -1,11 +1,11 @@
-import { Field, Input, Radio, RadioGroup } from "@legion/design/ui";
+import { Button, Field, Input, Radio, RadioGroup } from "@legion/design/ui";
 import { type FormEvent, type ReactNode, useRef, useState } from "react";
 
 import type { DispatchTokenScope } from "../../api/types";
 import { armHeldClick, heldField } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { textPrimaryOnSurface } from "../../theme/classes";
-import { inputClasses, secondaryButton, textSecondaryOnSurface } from "../../theme/shell-classes";
+import { textSecondaryOnSurface } from "../../theme/shell-classes";
 import { ModalForm } from "../shell/ModalForm";
 import {
   DEFAULT_EXPIRY,
@@ -17,7 +17,7 @@ import {
   fullDate,
 } from "./agent-token-expiry";
 import { NEW_TOKEN_SCOPES, TokenScopeChoices } from "./agent-token-scopes";
-import { dialogGroupLegend, dialogSubmitButton } from "./classes";
+import { dialogGroupLegend } from "./classes";
 import type { DispatchScopeChoice } from "./dispatch-scope-choices";
 
 export interface NewTokenInput {
@@ -83,11 +83,8 @@ export function NewTokenDialogBody({
   };
   return (
     <ModalForm initialFocusRef={labelRef} onCancel={onCancel} onSubmit={submit} title="New token">
-      <label className={`block text-sm font-medium ${textSecondaryOnSurface}`}>
-        Label
-        {/* biome-ignore lint/plugin: a native input; the shared design's migration replaces it */}
-        <input
-          className={`mt-1 block min-h-11 w-full rounded-lg border px-3 py-2 text-sm font-normal outline-none ${inputClasses(true)} ${textPrimaryOnSurface}`}
+      <Field label="Label">
+        <Input
           onChange={(event) => {
             onLabelChange();
             setName(event.target.value);
@@ -96,7 +93,7 @@ export function NewTokenDialogBody({
           required
           value={name}
         />
-      </label>
+      </Field>
       <fieldset className="space-y-2">
         <legend className={dialogGroupLegend}>Scopes</legend>
         <TokenScopeChoices
@@ -171,18 +168,21 @@ export function NewTokenDialogBody({
       </div>
       {refusal}
       <div className="flex items-center justify-end gap-2">
-        {/* biome-ignore lint/plugin: a native button; the shared design's migration replaces it */}
-        <button className={secondaryButton} onClick={onCancel} type="button">
-          Cancel
-        </button>
-        {/* biome-ignore lint/plugin: a native button; the shared design's migration replaces it */}
-        <button
-          aria-disabled={createHeld || undefined}
-          className={dialogSubmitButton}
+        <Button onClick={onCancel}>Cancel</Button>
+        <Button
+          pending={minting}
+          refused={
+            callerPending
+              ? "Dispatch has not checked which projects the new token needs."
+              : projectRequired
+                ? "The new token needs a project."
+                : undefined
+          }
           type="submit"
+          variant="primary"
         >
           {minting ? "Creating token…" : "Create token"}
-        </button>
+        </Button>
       </div>
     </ModalForm>
   );

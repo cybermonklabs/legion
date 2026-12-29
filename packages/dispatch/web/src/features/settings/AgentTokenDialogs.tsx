@@ -2,13 +2,7 @@ import { Button } from "@legion/design/ui";
 import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 
 import type { AgentToken } from "../../api/types";
-import {
-  borderDefault,
-  card,
-  dangerText,
-  secondaryButton,
-  textMutedOnSurface,
-} from "../../theme/shell-classes";
+import { borderDefault, card, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
 import { ModalForm } from "../shell/ModalForm";
 import { UNSAVED_HOLD_WORDS, usePersonReload } from "../shell/save-before-reload";
 import { useDialog } from "../shell/useDialog";
@@ -20,7 +14,7 @@ import {
   WRITING_TOKEN_SCOPES,
   type WritingTokenScope,
 } from "./agent-token-scopes";
-import { dialogGroupLegend, dialogSubmitButton } from "./classes";
+import { dialogGroupLegend } from "./classes";
 import type { DispatchScopeChoice } from "./dispatch-scope-choices";
 import type { NewTokenDialogBody, NewTokenDialogProps, NewTokenInput } from "./NewTokenDialogBody";
 
@@ -98,24 +92,13 @@ export function EditTokenDialog({
       <div className="flex items-center justify-end gap-2">
         {editable ? (
           <>
-            {/* biome-ignore lint/plugin: a native button; the shared design's migration replaces it */}
-            <button className={secondaryButton} onClick={onCancel} type="button">
-              Cancel
-            </button>
-            {/* biome-ignore lint/plugin: a native button; the shared design's migration replaces it */}
-            <button
-              aria-disabled={saving || undefined}
-              className={dialogSubmitButton}
-              type="submit"
-            >
+            <Button onClick={onCancel}>Cancel</Button>
+            <Button pending={saving} type="submit" variant="primary">
               {saving ? "Saving…" : "Save"}
-            </button>
+            </Button>
           </>
         ) : (
-          // biome-ignore lint/plugin: a native button; the shared design's migration replaces it
-          <button className={secondaryButton} onClick={onCancel} type="button">
-            Close
-          </button>
+          <Button onClick={onCancel}>Close</Button>
         )}
       </div>
     </ModalForm>
