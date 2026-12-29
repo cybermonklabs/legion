@@ -101,12 +101,14 @@ type TokenRequest struct {
 	Actor           bool
 }
 
-// Login is one sign-in of a session at the hub, by what its token says.
+// Login is one sign-in of a session at the hub, by what its token says. Refused is one that the hub turns
+// away before it asks for the path, so that a listener's word stores no first path for it (Store.Serves).
 type Login struct {
 	Session, Holder string
 	Told            Told
 	Programs        []Path
 	Actor           bool
+	Refused         bool
 }
 
 // LoginOf is the login by a token that is introspected as answer.

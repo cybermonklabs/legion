@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
@@ -23,12 +24,12 @@ type introspectionBatchResponse = oauthwire.IntrospectionBatch
 // BROKER_EXCHANGE_INTROSPECTORS binds to other accounts than who.proved, the listed account the
 // caller's token proved, is answered not live at its position. The request runs under
 // wire.RequestDeadline, as scalar introspection does.
-func (s *server) introspectBatch(w http.ResponseWriter, r *http.Request, who caller) {
+func (s *server) introspectBatch(w http.ResponseWriter, r *http.Request, _ Account, reader identity.Account) {
 	var body introspectionBatchBody
 	if !readIntrospectionBatchBody(w, r, &body) {
 		return
 	}
-	read, err := s.deps.OAuth.IntrospectBatch(r.Context(), body.Tokens, who.proved)
+	read, err := s.deps.OAuth.IntrospectBatch(r.Context(), body.Tokens, reader)
 	if err != nil {
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "introspect token", err)
 		return
