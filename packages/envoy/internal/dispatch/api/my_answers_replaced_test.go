@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// replacedMyAnswers answers the request with the statement that read a person's list from events and
-// comments before person_answers kept it.
 func replacedMyAnswers(t *testing.T, served *server, login, query string) displaymodel.MyAnswersResponse {
 	t.Helper()
 	r := withAdmittedCaller(t, served, newDispatchRequest(t, http.MethodGet, "/api/v1/me/answers"+query, nil, login))
@@ -34,7 +32,10 @@ func replacedMyAnswers(t *testing.T, served *server, login, query string) displa
 		t.Fatalf("%s: read the filters: %v", query, err)
 	}
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset, refs.VisibilityArg(caller)}
-	where := filters.where(&args, "coalesce(i.project_key, ar.project_key)", "coalesce(a.issue_key, ar.issue_key)", "m.act", "m.at")
+	where := filters.where(&args, historyColumns{
+		project: "coalesce(i.project_key, ar.project_key)", issue: "coalesce(a.issue_key, ar.issue_key)",
+		actRecorded: "coalesce(m.act, 'null'::jsonb) <> 'null'::jsonb", tokenName: "m.act->>'token_name'", at: "m.at",
+	})
 	rows, err := served.deps.Store.Pool.Query(r.Context(), `
 		with answered as (
 			select distinct on (e.payload->>'id', e.payload->'answer'->>'at') e.created_at as at, 'answer' as kind, e.payload->>'id' as ask_id,
@@ -201,7 +202,7 @@ func seedReplacedAnswers(t *testing.T) replacedAnswersSeed {
 	}
 	onDocument := decodeBody[model.Ask](t, created)
 	answer(onDocument.ID, "alice")
-	exec("bob's reply on the project's document", `insert into comments (artifact_id, ask_id, author, body, turn) values ($1, $2, '{"kind":"user","id":"alice"}', 'Alice on the document', 'human')`, document.ID, onDocument.ID)
+	exec("alice's reply on the project's document", `insert into comments (artifact_id, ask_id, author, body, turn) values ($1, $2, '{"kind":"user","id":"alice"}', 'Alice on the document', 'human')`, document.ID, onDocument.ID)
 
 	edited := createAnswerListAsk(t, handler, root.Key, "Edited after its answer")
 	answer(edited.ID, "bob")
@@ -227,19 +228,19 @@ func TestMyAnswersAnswerWhatTheReplacedStatementAnswers(t *testing.T) {
 		filters string
 		total   int
 	}{
-		{"alice", "", 16},
-		{"alice", "project=TEST", 12},
+		{"alice", "", 15},
+		{"alice", "project=TEST", 11},
 		{"alice", "project=OTHER", 4},
-		{"alice", "project=TEST&project=OTHER", 16},
+		{"alice", "project=TEST&project=OTHER", 15},
 		{"alice", "project=NONE", 0},
-		{"alice", "root=" + seed.root, 12},
+		{"alice", "root=" + seed.root, 11},
 		{"alice", "root=" + seed.child, 6},
 		{"alice", "root=TEST-999999", 0},
 		{"alice", "through_token=yes", 3},
-		{"alice", "through_token=no", 13},
+		{"alice", "through_token=no", 12},
 		{"alice", "through_token=decision-reader", 2},
 		{"alice", "through_token=absent", 0},
-		{"alice", bounds, 16},
+		{"alice", bounds, 15},
 		{"alice", until, 5},
 		{"alice", "project=TEST&" + until, 3},
 		{"alice", "project=TEST&root=" + seed.child + "&through_token=yes&" + bounds + "&" + until, 1},
