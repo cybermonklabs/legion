@@ -362,7 +362,6 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 		defer func() {
 			if t.Failed() && holds != "" {
 				t.Logf("the claim whose turn the %s release cut holds %s", rd.name, holds)
-				t.Logf("the launch pass of %s reads: %s", m.turn.key, m.launchPassReading(t, turnToken, m.turn))
 			}
 		}()
 		reads := m.rig.tasks.foldsOf(m.turn.key, rd.turnAttempt)
