@@ -30,7 +30,9 @@ def plan(packages):
     dispatch = PROGRAMS + '/dispatch' in packages
     if WEB in packages and not touches(ENVOY):
         return ['layout', 'other']
-    if not (WEB in packages or SCRIPTS in packages or
+    plugins = {'packages/pi-envoy', 'packages/claude-envoy'} <= packages
+    mixed_scripts = 'scripts' in packages and (dispatch or (plugins and {'packages/daemon', ENVOY} <= packages))
+    if not (WEB in packages or SCRIPTS in packages or mixed_scripts or
             (dispatch and (touches(INFRA) or API in packages))):
         return []
     parts = []
@@ -46,7 +48,7 @@ def plan(packages):
         parts.append('client')
     if '' in packages or 'scripts' in packages:
         parts.append('tools')
-        if 'packages/pi-envoy' in packages and 'packages/claude-envoy' in packages:
+        if plugins:
             parts.append('plugins')
     if (dispatch and API in packages) or ('tools' in parts and touches(PROGRAMS)):
         parts.append('programs')
