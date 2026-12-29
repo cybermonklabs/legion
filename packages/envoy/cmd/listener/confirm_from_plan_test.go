@@ -224,21 +224,23 @@ func TestConfirmFromPlanKeepsReplacementConsumerWhenEntryRecreated(t *testing.T)
 }
 
 // TestConfirmFromPlanHandlesConcurrentInterestChange exercises a session whose interest row is
-// replaced with different topics by another writer (simulating a concurrent registration with
+// extended with a different topic by another writer (simulating a concurrent registration with
 // changed interests on another listener). The beforeRepairPlan hook deletes the consumer and
-// writes a new interest row with different topics. The consumer deletion makes Ensure create a
-// new consumer (Created=true), so the closure returns filterWriteLanded and the fence reads
-// storedTopics. The fence sees the new revision, calls the closure again (passed=true →
-// filterWriteNotMade), and returns errFilterOlderRow. confirmRegisteredFromPlan falls to the
-// full repairRegistered path, which reads the bucket and builds the filter from the replaced
-// topics. The key assertion: the consumer ends up filtering on the topics the bucket holds, not
-// the topics this registration planned.
+// upserts a new topic into the interest row. Registry.Upsert merges the requested topics with
+// the row's current topics, so the stored row holds both original and added after the hook.
+// The consumer deletion makes Ensure create a new consumer (Created=true), so the closure
+// returns filterWriteLanded and the fence reads storedTopics. The fence sees the new revision,
+// calls the closure again (passed=true → filterWriteNotMade), and returns errFilterOlderRow.
+// confirmRegisteredFromPlan falls to the full repairRegistered path, which reads the bucket
+// and builds the filter from both topics. The key assertion: the consumer ends up filtering on
+// every topic the bucket holds (original and added), not only the topics this registration
+// planned (original alone).
 func TestConfirmFromPlanHandlesConcurrentInterestChange(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
 	const sessionID = "ses_plan_concurrent"
 	const original = "notifications.dispatch.issue.PLANCONCURRENTORIGINAL.>"
-	const replaced = "notifications.dispatch.issue.PLANCONCURRENTREPLACED.>"
+	const added = "notifications.dispatch.issue.PLANCONCURRENTADDED.>"
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", original))
 	freezeRegistrationBudgets(rig.deps)
 
@@ -255,8 +257,10 @@ func TestConfirmFromPlanHandlesConcurrentInterestChange(t *testing.T) {
 			if _, _, err := rig.consumers.DeleteAnswered(ctx, sessionID, nil); err != nil {
 				t.Errorf("delete the consumer of %s under the confirmation: %v", sessionID, err)
 			}
-			if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{replaced}); err != nil {
-				t.Errorf("write a different interest row for %s under the confirmation: %v", sessionID, err)
+			// Upsert merges: the stored row gets [original, added], and its revision
+			// advances past the plan's. The fence detects the new revision.
+			if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{added}); err != nil {
+				t.Errorf("upsert an additional topic for %s under the confirmation: %v", sessionID, err)
 			}
 		})
 	}
@@ -268,13 +272,14 @@ func TestConfirmFromPlanHandlesConcurrentInterestChange(t *testing.T) {
 		t.Fatalf("confirmRegisteredFromPlan made %d passes, want at least 2: the first from plan data (Ensure created the consumer after the hook deleted it) and a second from full registeredTarget after the fence detected the row moved to the other writer's topics", made)
 	}
 
-	// The consumer must filter on 'replaced', not 'original': the full path's registeredTarget
-	// reads the bucket and builds the filter from the replaced topics. This assertion is the
-	// negative control: without the full path, the consumer would keep the original topics.
-	requireFilters(t, rig, sessionID, replaced)
+	// The consumer must filter on both original and added: the full path's registeredTarget
+	// reads the bucket, which holds the merged row [original, added]. The added topic in
+	// the filter proves the full path read the bucket; without the full path the consumer
+	// would keep only the plan's original topic.
+	requireFilters(t, rig, sessionID, original, added)
 
-	// Verify the consumer receives a message on the replaced topic, not the original.
-	rig.store(t, "notifications.dispatch.issue.PLANCONCURRENTREPLACED.comment")
+	// Verify the consumer receives a message on the added topic.
+	rig.store(t, "notifications.dispatch.issue.PLANCONCURRENTADDED.comment")
 	rig.awaitPending(t, sessionID, 1)
 }
 
