@@ -33,8 +33,8 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-//nolint:paralleltest // it sets the process-wide accesslog.SetOutput.
 func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
+	t.Parallel()
 	ctx := testwait.Context(t)
 	storetest.SkipWithoutDatabase(t)
 	dsn := os.Getenv(storetest.DatabaseURLEnv)
@@ -641,8 +641,8 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 		defer func() { _ = tx.Rollback(ctx) }()
 		before := at()
 		recorder = oneTripTrace{}
-		logged := captureRequestLines(t)
-		accesslog.Handler("/read", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		logged := &logtest.Buffer{}
+		accesslog.HandlerOn("/read", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 			var batch pgx.Batch
 			batch.Queue(first, 3).Query(func(rows pgx.Rows) error {
 				_, err := pgx.CollectRows(rows, pgx.RowTo[int])
@@ -654,7 +654,7 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 			})
 			batch.Queue("select $1::int", 17)
 			mustClose(t, pool.SendTxBatchInOneTrip(r.Context(), tx, &batch))
-		}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodGet, "/read", nil))
+		}), nil, slog.New(slog.NewTextHandler(logged, nil)), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodGet, "/read", nil))
 		sqls := []string{first, "select $1::text", "select $1::int"}
 		checkTrips(t, before, sqls)
 		lines := accesslogtest.Lines(logged.String())
@@ -688,8 +688,8 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 	})
 }
 
-//nolint:paralleltest // it sets the process-wide accesslog.SetOutput.
 func TestSendBatchInOneTripThroughEachWayAPoolIsMade(t *testing.T) {
+	t.Parallel()
 	ctx := testwait.Context(t)
 	storetest.SkipWithoutDatabase(t)
 	dsn := os.Getenv(storetest.DatabaseURLEnv)
@@ -739,9 +739,9 @@ func TestSendBatchInOneTripThroughEachWayAPoolIsMade(t *testing.T) {
 	} {
 		t.Run(way.name, func(t *testing.T) {
 			before := len(sent.RoundTrips())
-			logged := captureRequestLines(t)
+			logged := &logtest.Buffer{}
 			got := make([]string, len(names))
-			accesslog.Handler("/read", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			accesslog.HandlerOn("/read", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 				var batch pgx.Batch
 				for i, name := range names {
 					batch.Queue("select current_setting('" + name + "')").QueryRow(func(row pgx.Row) error { return row.Scan(&got[i]) })
@@ -749,7 +749,7 @@ func TestSendBatchInOneTripThroughEachWayAPoolIsMade(t *testing.T) {
 				if err := way.pool.SendBatchInOneTrip(r.Context(), &batch).Close(); err != nil {
 					t.Errorf("send the batch: %v", err)
 				}
-			}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodGet, "/read", nil))
+			}), nil, slog.New(slog.NewTextHandler(logged, nil)), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodGet, "/read", nil))
 			got[0], _, _ = strings.Cut(got[0], ",")
 			if !slices.Equal(got, want) {
 				t.Errorf("the connection reads %q as %q, want %q", names, got, want)
