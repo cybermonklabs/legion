@@ -99,24 +99,14 @@ func TestAReindexOfACopiedTextKeepsTheReplicasBacklinks(t *testing.T) {
 	}
 }
 
-// TestTheServersBootFillGivesEachCopiedDocumentItsVersionCount finds the copy's
-// artifact_version_counts empty (copyRules omits it), and after the fill a server's boot runs
-// (store.FillVersionCounts) one row for every artifact of the multiplied tables, replicas among
-// them, holding that artifact's count of versions.
-func TestTheServersBootFillGivesEachCopiedDocumentItsVersionCount(t *testing.T) {
+// TestTheCopyLeavesTheServersBootFillNoVersionCount finds in the copy's artifact_version_counts
+// one row for every artifact of the multiplied tables, replicas among them, holding that
+// artifact's count of versions, so the fill a server's boot runs (store.FillVersionCounts) before
+// it listens stores none.
+func TestTheCopyLeavesTheServersBootFillNoVersionCount(t *testing.T) {
 	t.Parallel()
 	database, _ := openCopiedFixture(t)
 	ctx := context.Background()
-	if kept := countTable(t, ctx, database.Pool, "artifact_version_counts"); kept != 0 {
-		t.Fatalf("the copy left %d rows in artifact_version_counts; want none, for the server's boot fill to store", kept)
-	}
-	filled, err := store.FillVersionCounts(ctx, database.Pool)
-	if err != nil {
-		t.Fatalf("FillVersionCounts over the copy: %v", err)
-	}
-	if artifacts := countTable(t, ctx, database.Pool, "artifacts"); filled != artifacts {
-		t.Errorf("the boot fill stored %d rows; want one for each of the copy's %d artifacts", filled, artifacts)
-	}
 	var replicas, wrong int64
 	if err := database.Pool.QueryRow(ctx, `
 		select (select count(*) from artifacts where id in (select md5(id::text || ':1')::uuid from artifacts)),
@@ -128,7 +118,10 @@ func TestTheServersBootFillGivesEachCopiedDocumentItsVersionCount(t *testing.T) 
 		t.Fatalf("compare each artifact's stored count with its versions: %v", err)
 	}
 	if replicas == 0 || wrong != 0 {
-		t.Errorf("after the boot fill, %d artifacts' stored counts differ from their versions (%d replicas of replica number 1 read); want none, over at least one replica", wrong, replicas)
+		t.Errorf("%d artifacts' stored counts differ from their versions (%d replicas of replica number 1 read); want none, over at least one replica", wrong, replicas)
+	}
+	if filled, err := store.FillVersionCounts(ctx, database.Pool); err != nil || filled != 0 {
+		t.Errorf("the server's boot fill stored %d counts over the copy, %v; want none left to store", filled, err)
 	}
 }
 

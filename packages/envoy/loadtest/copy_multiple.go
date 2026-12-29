@@ -216,5 +216,10 @@ func logCopyMultiple(logger *log.Logger, rec *copyRecord) {
 		}
 		logger.Printf("%s  floor %s", line, floor)
 	}
+	for _, k := range rec.Kinds {
+		if k.Kind == copyKindMeaningVectors && k.Copy > 0 && rec.Multiple > 0 {
+			logger.Printf("%-17s source %12d  copy %12d  a replica %d", k.Kind, k.Clone, k.Copy, k.Copy/int64(rec.Multiple))
+		}
+	}
 	logger.Printf("multiple %d: %s", rec.Multiple, rec.MultipleRule.Rule)
 }

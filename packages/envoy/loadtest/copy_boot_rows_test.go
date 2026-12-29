@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -176,20 +175,6 @@ var copyBootWork = map[string]copyBootWorkRun{
 	"meaning_vectors_owner_repairs": {skip: copyQueueOfALoop},
 }
 
-func runCopyDisplayTreeFill(t *testing.T, ctx context.Context, database *store.Store) error {
-	if err := texttreefill.RecordBuild(ctx, database.Pool, "copy-test"); err != nil {
-		return err
-	}
-	fillCtx, stop := context.WithCancel(ctx)
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		texttreefill.Run(fillCtx, database.Pool, storetest.Leases(t, database.Pool), "copy-test")
-	}()
-	defer func() { stop(); testwait.Receive(t, "the display tree fill to stop", stopped) }()
-	return awaitCopyWorkSettled(t, ctx, database, "text_tree_rebuild")
-}
-
 func runCopyKeywordFill(t *testing.T, ctx context.Context, database *store.Store) error {
 	callers, err := database.Pool.Leases()
 	if err != nil {
@@ -216,20 +201,6 @@ func runCopyKeywordFill(t *testing.T, ctx context.Context, database *store.Store
 	return settled
 }
 
-func awaitCopyWorkSettled(t *testing.T, ctx context.Context, database *store.Store, name string) error {
-	work, ok := bootWorkNamed(name)
-	if !ok {
-		t.Fatalf("no Work of bootwork.Works is named %s", name)
-	}
-	var readErr error
-	testwait.Until(t, "the copy to owe none of "+name, func() (bool, bool) {
-		n, err := work.Owed(ctx, database.Pool)
-		readErr = err
-		return n == 0 || err != nil, n == 0 || err != nil
-	})
-	return readErr
-}
-
 // TestTheServersFillsRunOnTheCopy copies a small source at multiple 2 and runs on the copy the
 // boot's passes that read what the copy keeps before the server serves (cmd/dispatch's
 // startup_database.go), then, for each Work of the server's boot work (bootwork.Works), the server's
@@ -237,7 +208,7 @@ func awaitCopyWorkSettled(t *testing.T, ctx context.Context, database *store.Sto
 // not. Each fill reads the record a migration inserted: a copy that empties one stops the boot, or
 // stops that fill for good. Once they ran, the copy owes none of the Works the test ran. The
 // embedder's token bucket and the suggestion sweep's cursor, which no fill reads, are each one row,
-// the cursor at the start of a pass.
+// the cursor at the copy's newest event.
 func TestTheServersFillsRunOnTheCopy(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -287,11 +258,11 @@ func TestTheServersFillsRunOnTheCopy(t *testing.T) {
 		t.Errorf("the copy holds %d rows of the embedder's token bucket (embeddings_rate_limit), want its one row", n)
 	}
 	var cursors int
-	var cursor *int64
-	if err := database.Pool.QueryRow(ctx, `select count(*) over (), event_id from suggestion_outcome_cursor`).Scan(&cursors, &cursor); err != nil {
+	var cursor, newest *int64
+	if err := database.Pool.QueryRow(ctx, `select count(*) over (), event_id, (select max(id) from events) from suggestion_outcome_cursor`).Scan(&cursors, &cursor, &newest); err != nil {
 		t.Fatalf("read the suggestion sweep's cursor: %v", err)
 	}
-	if cursors != 1 || cursor != nil {
-		t.Errorf("the copy holds %d suggestion sweep cursors at event %v, want one at the start of a pass (null)", cursors, cursor)
+	if cursors != 1 || cursor == nil || newest == nil || *cursor != *newest {
+		t.Errorf("the copy holds %d suggestion sweep cursors at event %v, want one at its newest event %v", cursors, cursor, newest)
 	}
 }

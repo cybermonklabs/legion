@@ -11,11 +11,13 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	dispatchidentity "github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 )
@@ -58,7 +60,7 @@ func startCopyTestServer(t *testing.T, database *store.Store, set func(*dispatch
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	broker := events.NewBroker()
-	ident := identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("copy-test-signing-key"), nil)}
+	ident := dispatchidentity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("copy-test-signing-key"), nil)}
 	docSvc := docs.New(docs.Deps{
 		Store:    database,
 		Events:   broker,
@@ -93,13 +95,18 @@ func startCopyTestServer(t *testing.T, database *store.Store, set func(*dispatch
 
 func copyTestPost(t *testing.T, handler http.Handler, path, body string) []byte {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	return copyTestSend(t, handler, http.MethodPost, path, body)
+}
+
+func copyTestSend(t *testing.T, handler http.Handler, method, path, body string) []byte {
+	t.Helper()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Dispatch-User", "alice")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
-		t.Fatalf("POST %s -> %d: %s", path, rec.Code, rec.Body.String())
+		t.Fatalf("%s %s -> %d: %s", method, path, rec.Code, rec.Body.String())
 	}
 	return rec.Body.Bytes()
 }
@@ -178,5 +185,14 @@ func writeResumeCopySource(t *testing.T, database *store.Store) {
 		if _, err := database.Pool.Exec(ctx, `insert into session_owners (session_id, login, first_at) values ($1, 'alice', now())`, sid); err != nil {
 			t.Fatalf("insert session_owners: %v", err)
 		}
+	}
+}
+
+func recordRestoreSource(t *testing.T, conn *pgx.Conn, rec restoreRecord) {
+	t.Helper()
+	if err := pgx.BeginFunc(t.Context(), conn, func(tx pgx.Tx) error {
+		return writeRestoreRecord(t.Context(), tx, restoreRecordSource, rec)
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
