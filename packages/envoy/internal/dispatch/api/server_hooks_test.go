@@ -3,9 +3,11 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -16,6 +18,10 @@ func init() {
 		if input.AgentPublisher == nil && !options.noAgentPublisher {
 			input.AgentPublisher = NewAgentPublishRecorder()
 		}
+	}
+	documentHooksOn = true
+	documentsIdle = func(_ testing.TB, ctx context.Context, documents *docs.Service) error {
+		return documents.IdleForTest(ctx)
 	}
 }
 

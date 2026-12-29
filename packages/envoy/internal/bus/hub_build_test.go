@@ -20,6 +20,14 @@ import (
 	"github.com/sjawhar/envoy/natsversion"
 )
 
+// newHubGateForTest is NewHubGate checking rule in place of the hub's own rule, which is unset
+// until a release hold or the first fixed build, for a test of a service on the hub.
+func newHubGateForTest(service natsversion.Service, rule natsversion.HubRule, connections ...func() *nats.Conn) *HubGate {
+	return newHubGate(func(ctx context.Context, read func(context.Context) (natsversion.HubBuild, error)) error {
+		return rule.Refusal(ctx, service, read)
+	}, connections)
+}
+
 // fakeHub is the address of a server that sends the i-th client it admits the INFO of builds[i]
 // (the last build to each after them) as the server hub-<i+1>, and answers each PING it reads.
 // served receives i once the server answered the i-th client's first PING, and drop ends the
@@ -113,7 +121,7 @@ func TestAServiceStopsServingAfterAReconnectToAnUnlistedBuild(t *testing.T) {
 	t.Parallel()
 	gate := func(conn *nats.Conn) func(context.Context) error {
 		rule := natsversion.HubRule{Minimum: "2.15.5", Patched: []natsversion.HubBuild{listed}}
-		return NewHubGateForTest(t, natsversion.ServiceFanOut, rule, func() *nats.Conn { return conn }).Serving
+		return newHubGateForTest(natsversion.ServiceFanOut, rule, func() *nats.Conn { return conn }).Serving
 	}
 	atStart, afterReconnect := servingAcrossAReconnect(t, gate)
 	require.NoError(t, atStart, "the service on the listed server")
@@ -160,14 +168,14 @@ func TestAGateRefusesWhereAnyOfItsConnectionsIsOnAServerThatDoesNotPass(t *testi
 	}
 	first, second := dial(listed), dial(natsversion.HubBuild{Version: "2.15.4", GitCommit: "def5678"})
 
-	err := NewHubGateForTest(t, natsversion.ServiceFanOut, rule, first, second).Serving(testwait.Context(t))
+	err := newHubGateForTest(natsversion.ServiceFanOut, rule, first, second).Serving(testwait.Context(t))
 	require.ErrorIs(t, err, natsversion.ErrHubNotFixed, "the gate of both connections")
 	require.ErrorContains(t, err, "def5678")
 
-	require.NoError(t, NewHubGateForTest(t, natsversion.ServiceFanOut, rule, first).Serving(testwait.Context(t)),
+	require.NoError(t, newHubGateForTest(natsversion.ServiceFanOut, rule, first).Serving(testwait.Context(t)),
 		"control: a gate that reads only the first connection serves, which the gate of both refuses")
 
-	require.ErrorIs(t, NewHubGateForTest(t, natsversion.ServiceFanOut, rule).Serving(testwait.Context(t)), natsversion.ErrHubUnread,
+	require.ErrorIs(t, newHubGateForTest(natsversion.ServiceFanOut, rule).Serving(testwait.Context(t)), natsversion.ErrHubUnread,
 		"a gate with no connection")
 }
 
@@ -319,7 +327,7 @@ func TestAGateServesOnlyTheBuildsTheRulePasses(t *testing.T) {
 				g.refusal = refusal
 				return g.Serving(testwait.Context(t))
 			}
-			err = NewHubGateForTest(t, row.service, row.rule, func() *nats.Conn { return conn }).Serving(testwait.Context(t))
+			err = newHubGateForTest(row.service, row.rule, func() *nats.Conn { return conn }).Serving(testwait.Context(t))
 			if row.serves {
 				require.NoError(t, err)
 			} else {
@@ -385,7 +393,7 @@ func TestAGateRefusesAStampedServerReadWithoutItsCommit(t *testing.T) {
 		t.Fatalf("the in-process nats-server %s names no git_commit, so it is not stamped: run the test with %s, as bus_test's x_defs does", build.Version, stampFlag)
 	}
 	rule := natsversion.HubRule{Hold: []natsversion.Service{natsversion.ServiceCatchUp, natsversion.ServiceFanOut}, Patched: []natsversion.HubBuild{build}}
-	require.NoError(t, NewHubGateForTest(t, natsversion.ServiceFanOut, rule, func() *nats.Conn { return direct }).Serving(testwait.Context(t)),
+	require.NoError(t, newHubGateForTest(natsversion.ServiceFanOut, rule, func() *nats.Conn { return direct }).Serving(testwait.Context(t)),
 		"the stamped server %s at %s, listed, reached directly", build.Version, build.GitCommit)
 	stripped, err := Dial(t.Name()+"-stripped", []string{testnats.StripCommitRelay(t, url)}, lookupOf(nil))
 	require.NoError(t, err)
@@ -393,5 +401,5 @@ func TestAGateRefusesAStampedServerReadWithoutItsCommit(t *testing.T) {
 	read, _, err := connectedHubBuild(testwait.Context(t), stripped)
 	require.NoError(t, err)
 	require.Equal(t, natsversion.HubBuild{Version: build.Version}, read, "the build read through the relay")
-	require.ErrorIs(t, NewHubGateForTest(t, natsversion.ServiceFanOut, rule, func() *nats.Conn { return stripped }).Serving(testwait.Context(t)), natsversion.ErrHubNotFixed)
+	require.ErrorIs(t, newHubGateForTest(natsversion.ServiceFanOut, rule, func() *nats.Conn { return stripped }).Serving(testwait.Context(t)), natsversion.ErrHubNotFixed)
 }
