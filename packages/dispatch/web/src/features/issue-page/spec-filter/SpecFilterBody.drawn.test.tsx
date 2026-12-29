@@ -1508,6 +1508,47 @@ test("from a decision's cell, j and ArrowDown move to the statement after its ru
   }
 });
 
+test("in a decision's cell, f reaches the link in its words, Escape gives the cell back, and one on the cell keeps it", async () => {
+  const user = userEvent.setup();
+  const linked = "Follow [the guide](https://example.com/guide).";
+  const tree = displayTree(linked);
+  if (tree === undefined) throw new Error("the engine read no tree of the decision's words");
+  const { read, view } = drawBody(
+    issueTree([statement("r1"), decisionNode("d1", { text: linked, tree })]),
+    [
+      decision({
+        block_id: "d1",
+        kind: "agent",
+        links: [shaped(statementRef("r1"))],
+        text: linked,
+        text_tree: tree,
+      }),
+    ]
+  );
+  try {
+    const link = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>(
+        '[data-spec-cell] a[href="https://example.com/guide"]'
+      );
+      if (found === null) throw new Error("the decision's cell draws no link in its words");
+      return found;
+    });
+    act(() => rowOf(view, "spec#b-r1").focus());
+    await user.keyboard("w");
+    const cell = view.container.querySelector<HTMLElement>("[data-spec-cell]");
+    expect(document.activeElement).toBe(cell);
+    await user.keyboard("f");
+    expect(document.activeElement, "f did not reach the link in the decision's words").toBe(link);
+    await user.keyboard("{Escape}");
+    expect(document.activeElement, "Escape did not give the cell back").toBe(cell);
+    await user.keyboard("{Escape}");
+    expect(document.activeElement, "Escape on the cell itself moved the focus").toBe(cell);
+  } finally {
+    view.unmount();
+    read.mockRestore();
+  }
+});
+
 test("a cell or a link inside a statement takes the focus, its look and Details from the statement that had it", async () => {
   const user = userEvent.setup();
   const linked = "**R2.** Read [the guide](https://example.com/guide) first.";

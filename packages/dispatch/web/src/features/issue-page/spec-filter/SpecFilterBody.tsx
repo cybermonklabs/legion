@@ -94,6 +94,7 @@ import {
   type FocusedRowNote,
   focusedRowIn,
   focusedRowNote,
+  focusedTreeItem,
   nearestRowIn,
   nodeRowSelectorOf,
   TAB_STOP_ROW,
@@ -105,7 +106,7 @@ import { moveToRow, useTreeKeymap } from "../useTreeKeymap";
 import { CAP } from "../verification-filter/VerificationFilterBody";
 import { treeItemOf, useAddressActed, useAddressLanding } from "./address-landing";
 import { holdWhereItStands } from "./hold-where-it-stands";
-import { focusedTreeItem, statementWordsAt } from "./pressed-words";
+import { statementWordsAt } from "./pressed-words";
 import {
   type SpecDecision,
   type SpecGroup,

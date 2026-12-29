@@ -87,6 +87,7 @@ import {
   SPINE_CHECK_BLOCK_ID,
   SPINE_REQUIREMENTS,
   SPINE_SPEC,
+  specBlockRef,
 } from "./issue-layout-seed-text";
 import {
   detailsClose,
@@ -4908,6 +4909,117 @@ test("Down on a link in a read-only staged document that fits its box moves to t
       "Down on a link in a read-only staged document that fits its box did not move to the next row"
     ).toBeFocused();
   });
+});
+
+// SLOW(>=2s): the page draws a seeded diagram in its worker, then keys walk to it.
+test("a diagram's Mermaid source line is no Tab stop of the outline, and f reaches it from its row", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    async () => {
+      await createProject({ key: "MSL", name: "A diagram's source line" });
+      const issue = await createIssue({ project: "MSL", title: "A comment draws a diagram" });
+      const before = await createComment(issue.key, { body: "A row above the diagram." });
+      const diagram = await createComment(issue.key, {
+        body: "The flow:\n\n```mermaid\ngraph TD\n  Start --> Finish\n```\n",
+      });
+      return { before: before.id, diagram: diagram.id, key: issue.key };
+    },
+    async (page, seeded) => {
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      await expectIssuePageDrawn(page);
+      await expectOpeningLanded(page);
+      const row = nodeRow(page, seeded.diagram).first();
+      const line = row.locator("summary", { hasText: "Mermaid source" });
+      const source = row.locator("pre", { hasText: "Start --> Finish" });
+      await expect(line, "the comment's row draws no diagram").toBeVisible();
+
+      for (const [from, what] of [
+        [seeded.before, "the row above the diagram's"],
+        [seeded.diagram, "the diagram's row"],
+      ] as const) {
+        await focusRow(page, from);
+        await page.keyboard.press("Tab");
+        await expect
+          .poll(() => focusInside(tree(page)), { message: `Tab from ${what} stays in the outline` })
+          .toBe(false);
+      }
+
+      await focusRow(page, seeded.diagram);
+      await page.keyboard.press("f");
+      await expect(line, "f does not reach the diagram's source line").toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(source, "Enter on the source line does not open the source").toBeVisible();
+      await page.keyboard.press("Space");
+      await expect(source, "Space on the source line does not close the source").toBeHidden();
+      await expect(source, "closing the source took it off the row").toHaveCount(1);
+      await expect(line, "opening and closing the source took the focus").toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(row, "Escape does not give the row back from its source line").toBeFocused();
+    }
+  );
+});
+
+// SLOW(>=2s): the page draws a seeded diagram in its worker, then keys walk to it.
+test("f reaches the Mermaid source line of a decision's cell in the Spec view", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    async () => {
+      await createProject({ key: "MSC", name: "A cell's source line" });
+      const issue = await createIssue({
+        project: "MSC",
+        spec: [
+          ":::requirement{#r-flow}",
+          "The flow has two steps.",
+          ":::",
+          "",
+          "## Decisions",
+          "",
+          `:::decision{#d-flow shaped="${specBlockRef("MSC-1", "r-flow")}"}`,
+          "### Two steps",
+          "",
+          "```mermaid",
+          "graph TD",
+          "  Start --> Finish",
+          "```",
+          ":::",
+          "",
+        ].join("\n"),
+        title: "A decision draws a diagram",
+      });
+      expect(issue.key, "the decision shapes a statement of another issue").toBe("MSC-1");
+      return { key: issue.key, statement: blockNodeId(await primarySlug(issue.key), "r-flow") };
+    },
+    async (page, seeded) => {
+      await gotoIssue(page, presetPath(seeded.key, "spec"));
+      const statement = nodeRow(page, seeded.statement).first();
+      const cell = page.locator("[data-spec-cell]");
+      const line = cell.locator("summary", { hasText: "Mermaid source" });
+      await expect(line, "the decision's cell draws no diagram").toBeVisible();
+      await expect(line, "the cell's source line is a Tab stop").toHaveAttribute("tabindex", "-1");
+      await statement.focus();
+      await expect(statement).toBeFocused();
+      await page.keyboard.press("w");
+      await expect(cell, "w does not reach the decision's cell").toBeFocused();
+      await page.keyboard.press("f");
+      await expect(
+        cell.locator("[data-spec-whole]"),
+        "f does not reach the cell's link to the whole decision"
+      ).toBeFocused();
+      await page.keyboard.press("f");
+      await expect(line, "f does not reach the cell's source line").toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(
+        cell.locator("pre", { hasText: "Start --> Finish" }),
+        "Enter on the source line does not open the source"
+      ).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(cell, "Escape does not give the cell back from its source line").toBeFocused();
+    }
+  );
 });
 
 // SLOW(>=2s): a view chord is held across a parent-link removal delivered by the live feed.
