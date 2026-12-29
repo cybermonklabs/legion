@@ -54,7 +54,7 @@ func (s *Store) RegisterActorBinding(ctx context.Context, b ActorBinding, holder
 	}
 	// The live-session index serializes simultaneous registrations, including the first one.
 	db := s.db(ctx)
-	_, err = db.Exec(ctx, `insert into oauth_actor_bindings (id, session, actor_uid, generation, registrar, owner, thumbprint, person, project_scope, projects)
+	inserted, err := db.Exec(ctx, `insert into oauth_actor_bindings (id, session, actor_uid, generation, registrar, owner, thumbprint, person, project_scope, projects)
 		select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10 where not exists (
 			select 1 from oauth_actor_bindings where session = $2 and generation >= $4)
 		on conflict do nothing`, uuid.New(), b.Session, b.ActorUID, b.Generation, b.Registrar, b.Owner, b.Thumbprint,
@@ -71,9 +71,11 @@ func (s *Store) RegisterActorBinding(ctx context.Context, b ActorBinding, holder
 		stored.Thumbprint != b.Thumbprint || stored.Person != b.Person || stored.ProjectScope != b.ProjectScope || !slices.Equal(stored.Projects, b.Projects) {
 		return ActorBinding{}, "", ErrActorBindingUnavailable
 	}
-	if _, err := db.Exec(ctx, `update oauth_actor_bindings set holder = $2 where id = $1 and holder is distinct from $2`,
-		stored.ID, holder); err != nil {
-		return ActorBinding{}, "", fmt.Errorf("register actor binding: name the holder of the session name: %w", err)
+	if inserted.RowsAffected() != 0 {
+		if _, err := db.Exec(ctx, `update oauth_actor_bindings set holder = $2 where id = $1 and holder is distinct from $2`,
+			stored.ID, holder); err != nil {
+			return ActorBinding{}, "", fmt.Errorf("register actor binding: name the holder of the session name: %w", err)
+		}
 	}
 	take, err := s.bindSession(ctx, ExchangeClaim{Session: b.Session, Principal: holder, Fixed: true})
 	if err != nil {
