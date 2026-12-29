@@ -139,7 +139,6 @@ function collectIo(): {
   };
 }
 
-/** Extract request key from fetch init and return a Response echoing it. */
 function echoKeyResponse(
   init: RequestInit | undefined,
   body: string,
@@ -1309,7 +1308,6 @@ describe("start-task reads task text after may-start", () => {
     expect(output).toContain(reportPath);
     expect(output).toContain("dispatch report");
     expect(output).toContain("do the task");
-    // Notice comes before task text
     const noticeIdx = output.indexOf("earlier start");
     const taskIdx = output.indexOf("do the task");
     expect(noticeIdx).toBeLessThan(taskIdx);
@@ -4861,14 +4859,6 @@ describe("report sends once, daemon files after", () => {
 });
 
 describe("saved request size limit (983040 bytes)", () => {
-  /**
-   * Build a fixture whose serialized saved file is exactly `targetSize` bytes.
-   * Returns the report body JSON string to pass as --body.
-   * The saved file format is JSON.stringify({v:1, key, kind:"report", method:"PUT",
-   * path, body:JSON.stringify(completedBody), issue, attempt, launch, binding_id,
-   * session, saved_at}) + "\n".
-   * The command completes the body with launch and binding_id from the identity.
-   */
   function reportBodyForSize(targetSize: number): string {
     const baseFields = {
       v: 1,
@@ -4884,7 +4874,6 @@ describe("saved request size limit (983040 bytes)", () => {
       session: "test-session-1",
       saved_at: "2026-12-29T00:00:00.000Z",
     };
-    // The command will add launch:1, binding_id:"bind-xyz" to the body object.
     const bodyObj: Record<string, unknown> = { p: "", launch: 1, binding_id: "bind-xyz" };
     baseFields.body = JSON.stringify(bodyObj);
     const overhead = Buffer.byteLength(JSON.stringify(baseFields) + "\n", "utf8");
@@ -4897,7 +4886,6 @@ describe("saved request size limit (983040 bytes)", () => {
     if (check !== targetSize) {
       throw new Error(`size mismatch: got ${check}, wanted ${targetSize}`);
     }
-    // Return the body WITHOUT launch and binding_id (the command adds them)
     const { launch: _l, binding_id: _b, ...userBody } = bodyObj;
     return JSON.stringify(userBody);
   }
@@ -5047,8 +5035,6 @@ describe("saved request size limit (983040 bytes)", () => {
     const { io, stderr } = collectIo();
     io.fetchImpl = async () => new Response("{}", { status: 200 });
 
-    // "\u2603" is 3 bytes in UTF-8 but 1 JS char.
-    // 350000 chars × 3 bytes = 1050000 bytes, well over 983040 limit.
     const multibyte = "\u2603".repeat(350000);
     const code = await runReportCommand(
       ["--body", JSON.stringify({ outcome: "completed", padding: multibyte })],

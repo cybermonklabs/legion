@@ -965,7 +965,6 @@ export async function runReportCommand(
       return savedAndSent("temporary failure");
     }
 
-    // Final answer: save the answer file.
     const answer = {
       status: response.status,
       body: responseBody,
@@ -978,7 +977,6 @@ export async function runReportCommand(
       return OK;
     }
 
-    // Permanent refusal: show the reason safely.
     io.stderr(`dispatch report: refused (${response.status}): ${redact(responseBody)}\n`);
     io.stdout(`${JSON.stringify({ key, saved: true, sent: true, status: response.status })}\n`);
     return REFUSED;
