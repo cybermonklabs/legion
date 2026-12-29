@@ -44,8 +44,8 @@ func TestTheIntakeWritesOneLineForEachAnswerItSends(t *testing.T) {
 	t.Run("on fresh names", answerLinesOnFreshNames)
 }
 
-// A missing notification stream is reported when the intake opens it and when a fresh wake
-// consumer tries to recreate at its retained position. The first answer names STREAM.INFO
+// A missing notification stream is reported when the intake opens its first consumer and when a fresh
+// wake consumer tries to recreate at its retained position. The first answer names CONSUMER.INFO
 // and the second names CONSUMER.CREATE.
 //
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
@@ -53,11 +53,11 @@ func TestAMissingStreamWritesTheLinesOfIntakeOpenAndWakeRecreate(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Daemon, "CAPTURE", time.Hour)
 	pool := migratedPool(t)
 	js := testnats.JetStream(t)
-	spec := freshSpec(t, &lockedBuffer{}, js)
 	ctx := testwait.Context(t)
-	if _, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec); !errors.Is(err, jetstream.ErrStreamNotFound) {
+	if _, err := OpenConsumers(ctx, js, testpg.ForProject(pool), consumerSpec(&lockedBuffer{})); !errors.Is(err, jetstream.ErrStreamNotFound) {
 		t.Fatalf("OpenConsumers with no %s = %v, want %v", notificationStream, err, jetstream.ErrStreamNotFound)
 	}
+	spec := freshSpec(t, &lockedBuffer{}, js)
 	d, err := newDurableNames(js, pool, spec, &remadeFailures{})
 	if err != nil {
 		t.Fatalf("the daemon's creator: %v", err)
@@ -70,7 +70,7 @@ func TestAMissingStreamWritesTheLinesOfIntakeOpenAndWakeRecreate(t *testing.T) {
 	}
 	code := int(jetstream.JSErrCodeStreamNotFound)
 	want := []eventlinetest.APIError{
-		{Family: "STREAM.INFO", Code: code, Caller: "readNotificationStream"},
+		{Family: "CONSUMER.INFO", Code: code, Caller: "openConsumer"},
 		{Family: "CONSUMER.CREATE", Code: code, Caller: "durableNames.create"},
 	}
 	if got := lines.APIErrors(t); !slices.Equal(got, want) {

@@ -16,8 +16,9 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/subjectforms"
+
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -150,8 +151,8 @@ func TestAMessageWhoseHandlingNeverEndsIsGivenUpWithoutRunningItAgain(t *testing
 	}
 }
 
-//nolint:paralleltest // its first delivery has to come before the stream's 3 s MaxAge deletes the message, a margin the load of tests beside it can eat.
 func TestAMessageTheStreamWouldDeleteBeforeItsNextDeliveryIsGivenUpAtOnce(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name string
 		stop bool
@@ -161,10 +162,11 @@ func TestAMessageTheStreamWouldDeleteBeforeItsNextDeliveryIsGivenUpAtOnce(t *tes
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			js := testnats.JetStream(t)
-			stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}, MaxAge: 3 * time.Second})
+			js, stream := testJetStream(t)
 			spec := consumerSpec(&lockedBuffer{})
-			spec.NakDelay, spec.RetentionMargin = 2*time.Second, time.Second
+			clock := newSweepClock()
+			clock.ahead.Store(int64(subjectforms.NotificationRetention - defaultRetentionMargin))
+			spec.Clock, spec.NakDelay = clock, 2*time.Second
 			var calls atomic.Int32
 			entered := make(chan struct{}, 1)
 			handler := handlerFunc(func(ctx context.Context, _ pgx.Tx, _ Fact) (Result, error) {

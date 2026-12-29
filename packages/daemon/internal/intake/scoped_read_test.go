@@ -133,38 +133,50 @@ func TestScopedReadFindsTheLastMessageOnItsFilterAtTheStreamLeader(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	testnats.CreateStream(t, js, jetstream.StreamConfig{
+	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{
 		Name: notificationStream, Subjects: []string{"notifications.>", "private.*.notifications.>"}, Replicas: 3,
 	})
-	info := &jetstream.ConsumerInfo{
-		Name: "legion-go-ACME-dispatch", Stream: notificationStream,
-		Config: jetstream.ConsumerConfig{FilterSubject: "notifications.dispatch.issue.>"},
-	}
 	var reads scopedReads
-	if last, err := reads.lastStored(ctx, js, info); err != nil || last != 0 {
-		t.Fatalf("the last message of a filter with none stored = %d, %v; want none", last, err)
-	}
-	publish(t, js, "notifications.dispatch.issue.ACME-1.issue.updated", []byte("the project's own issue"))
-	last := publish(t, js, "notifications.dispatch.issue.PEER-2.issue.updated", []byte("another project's public issue"))
-	publish(t, js, "private.PEER.notifications.dispatch.issue.PEER-3.issue.updated", []byte("another project's private issue"))
-	publish(t, js, "notifications.github.acme.widget.pr.42", []byte("another family's message"))
-	if got, err := reads.lastStored(ctx, js, info); err != nil || got != last.Sequence {
-		t.Fatalf("the filter's last message = %d, %v; want %d: the later messages are on other filters", got, err, last.Sequence)
+	for _, tc := range []struct {
+		name    string
+		filters jetstream.ConsumerConfig
+	}{
+		{"one filter", jetstream.ConsumerConfig{FilterSubject: "notifications.dispatch.issue.>"}},
+		{"several filters, the last of them with no message", jetstream.ConsumerConfig{FilterSubjects: []string{
+			"notifications.dispatch.issue.>", "notifications.dispatch.project.ACME.project.updated"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := &jetstream.ConsumerInfo{Name: "legion-go-ACME-dispatch", Stream: notificationStream, Config: tc.filters}
+			if err := stream.Purge(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if last, err := reads.lastStored(ctx, js, info); err != nil || last != 0 {
+				t.Fatalf("the last message of a filter with none stored = %d, %v; want none", last, err)
+			}
+			publish(t, js, "notifications.dispatch.issue.ACME-1.issue.updated", []byte("the project's own issue"))
+			last := publish(t, js, "notifications.dispatch.issue.PEER-2.issue.updated", []byte("another project's public issue"))
+			publish(t, js, "private.PEER.notifications.dispatch.issue.PEER-3.issue.updated", []byte("another project's private issue"))
+			publish(t, js, "notifications.github.acme.widget.pr.42", []byte("another family's message"))
+			if got, err := reads.lastStored(ctx, js, info); err != nil || got != last.Sequence {
+				t.Fatalf("the filter's last message = %d, %v; want %d: the later messages are on other filters", got, err, last.Sequence)
+			}
+			if next, err := reads.firstStoredAfter(ctx, js, info, last.Sequence-1); err != nil || next == nil || next.Sequence != last.Sequence {
+				t.Fatalf("the filter's first message after %d = %+v, %v; want %d", last.Sequence-1, next, err, last.Sequence)
+			}
+			if next, err := reads.firstStoredAfter(ctx, js, info, last.Sequence); err != nil || next != nil {
+				t.Fatalf("the filter's first message after %d = %+v, %v; want none", last.Sequence, next, err)
+			}
+		})
 	}
 }
 
-// The daemon's STREAM.INFO reads stay behind three functions, one for the stream, one for the count of a
-// filter's messages and one for the deleted sequences, so a later server-derived read replaces one
-// call.
-func TestTheIntakeReadsTheStreamsInfoOnlyInItsThreeFunctions(t *testing.T) {
+// A daemon whose NATS user may not read the notification stream's info runs whole, so the intake asks
+// for the info of no stream.
+func TestTheIntakeReadsTheInfoOfNoStream(t *testing.T) {
 	t.Parallel()
 	dir := testcheckout.Dir(t)
-	sites := streamReadSites(t, dir, nil)
-	if len(sites.inside) != len(streamInfoReaders) {
-		t.Fatalf("UNKNOWN: the walk found %v in %v, want one stream read in each", sites.inside, streamInfoReaders)
-	}
-	if len(sites.outside) != 0 {
-		t.Fatalf("intake code reads stream info outside %v: %v", streamInfoReaders, sites.outside)
+	if sites := streamReadSites(t, dir, nil); len(sites) != 0 {
+		t.Fatalf("intake code reads stream info: %v", sites)
 	}
 	planted := filepath.Join(dir, "planted_stream_read.go")
 	source := []byte(`package intake
@@ -185,7 +197,7 @@ var plantedStreamLiteral = func(ctx context.Context, js jetstream.JetStream) {
 	_, _ = js.Stream(ctx, notificationStream)
 }
 `)
-	got := streamReadSites(t, dir, map[string][]byte{planted: source}).outside
+	got := streamReadSites(t, dir, map[string][]byte{planted: source})
 	want := []string{
 		"planted_stream_read.go:10 (github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
 		"planted_stream_read.go:11 (github.com/nats-io/nats.go/jetstream.Stream).Info",
@@ -196,11 +208,7 @@ var plantedStreamLiteral = func(ctx context.Context, js jetstream.JetStream) {
 	}
 }
 
-var streamInfoReaders = []string{"readNotificationStream", "holdsNone", "stateWithDeleted"}
-
-type streamReads struct{ inside, outside []string }
-
-func streamReadSites(t *testing.T, dir string, overlay map[string][]byte) streamReads {
+func streamReadSites(t *testing.T, dir string, overlay map[string][]byte) []string {
 	t.Helper()
 	loaded, err := packages.Load(&packages.Config{
 		Dir: dir, Overlay: overlay,
@@ -214,34 +222,25 @@ func streamReadSites(t *testing.T, dir string, overlay map[string][]byte) stream
 		t.Fatalf("UNKNOWN: cannot load the intake package's types: %d packages", len(loaded))
 	}
 	pkg := loaded[0]
-	var sites streamReads
+	var sites []string
 	for _, file := range pkg.Syntax {
-		for _, decl := range file.Decls {
-			fn, isFunc := decl.(*ast.FuncDecl)
-			inside := isFunc && fn.Recv == nil && slices.Contains(streamInfoReaders, fn.Name.Name)
-			ast.Inspect(decl, func(node ast.Node) bool {
-				call, ok := node.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				selector, ok := call.Fun.(*ast.SelectorExpr)
-				if !ok {
-					return true
-				}
-				method, ok := pkg.TypesInfo.Uses[selector.Sel].(*types.Func)
-				if !ok || !readsStreamInfo(method) {
-					return true
-				}
-				at := pkg.Fset.Position(call.Pos())
-				site := fmt.Sprintf("%s:%d %s", filepath.Base(at.Filename), at.Line, method.FullName())
-				if inside {
-					sites.inside = append(sites.inside, site)
-				} else {
-					sites.outside = append(sites.outside, site)
-				}
+		ast.Inspect(file, func(node ast.Node) bool {
+			call, ok := node.(*ast.CallExpr)
+			if !ok {
 				return true
-			})
-		}
+			}
+			selector, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			method, ok := pkg.TypesInfo.Uses[selector.Sel].(*types.Func)
+			if !ok || !readsStreamInfo(method) {
+				return true
+			}
+			at := pkg.Fset.Position(call.Pos())
+			sites = append(sites, fmt.Sprintf("%s:%d %s", filepath.Base(at.Filename), at.Line, method.FullName()))
+			return true
+		})
 	}
 	return sites
 }
