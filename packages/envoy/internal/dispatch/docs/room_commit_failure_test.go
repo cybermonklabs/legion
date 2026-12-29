@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -1035,7 +1036,7 @@ func beginRefusedStamp(t *testing.T, service *Service, artifactID string) (commi
 	}
 }
 
-func beginFailingFlush(t *testing.T, service *Service, artifactID string, write func(ctx context.Context) error) (commit func() error) {
+func holdBrowserParagraph(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
 	if err := service.HoldRoomPersistenceUntilFlush(artifactID, time.Hour); err != nil {
 		t.Fatalf("hold the room's appends: %v", err)
@@ -1045,6 +1046,11 @@ func beginFailingFlush(t *testing.T, service *Service, artifactID string, write 
 	testwait.Eventually(t, "the browser's edit to be handed to the room's persistence and held there", func() bool {
 		return !service.hasPendingUpdates(artifactID) && service.hasDurableAppend(artifactID)
 	})
+}
+
+func beginFailingFlush(t *testing.T, service *Service, artifactID string, write func(ctx context.Context) error) (commit func() error) {
+	t.Helper()
+	holdBrowserParagraph(t, service, artifactID)
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
@@ -1062,6 +1068,18 @@ func beginFailingFlush(t *testing.T, service *Service, artifactID string, write 
 		t.Fatal("the write stored no edit of the room with its own, so nothing here is tested")
 	}
 	return func() error { return ledger.Commit(ctx) }
+}
+
+func requireStoredAnchor(t *testing.T, service *Service, artifactID string, anchored Anchored) {
+	t.Helper()
+	stored := anchored.BlockID == ""
+	pmdoc.Walk(storedProofTree(t, service, artifactID), func(node *pmdoc.Node) bool {
+		stored = stored || node.ID() == anchored.BlockID
+		return !stored
+	})
+	if !stored {
+		t.Errorf("the request anchored to block %q, which the store does not hold", anchored.BlockID)
+	}
 }
 
 // Postgres lets go of a document's lock as a transaction rolls back, before its commit has answered,
@@ -1162,15 +1180,8 @@ func TestARequestQueuedBehindAFailedCommitFindsItsRoomFailed(t *testing.T) {
 				if !errors.Is(err, ErrServiceUnavailable) {
 					t.Errorf("the queued request answered %v, want the failed room's refusal", err)
 				}
-				if err == nil && anchored.BlockID != "" {
-					stored := false
-					pmdoc.Walk(storedProofTree(t, service, artifactID), func(node *pmdoc.Node) bool {
-						stored = stored || node.ID() == anchored.BlockID
-						return !stored
-					})
-					if !stored {
-						t.Errorf("the queued request anchored to block %q, which the store does not hold", anchored.BlockID)
-					}
+				if err == nil {
+					requireStoredAnchor(t, service, artifactID, anchored)
 				}
 				if err := testwait.Receive(t, "the failed commit to answer", ended); err == nil {
 					t.Error("the commit answered no error, so nothing here is tested")
@@ -1181,5 +1192,83 @@ func TestARequestQueuedBehindAFailedCommitFindsItsRoomFailed(t *testing.T) {
 				reload()
 			})
 		}
+	}
+}
+
+// The browser's own append takes only the document's lock, so it can fail the room while a request
+// that holds the owner's lock is between its read of the document and its flush. The failed append
+// leaves the queue with its edit unstored, so the flush finds nothing to store and only the room's
+// failure tells the request that it read an edit the store does not hold.
+func TestARequestThatReadItsRoomBeforeTheRoomFailedIsRefused(t *testing.T) {
+	t.Parallel()
+	agent := model.Actor{Kind: "session", ID: "agent-session"}
+	for _, request := range []struct {
+		name string
+		make func(ctx context.Context, service *Service, artifactID string, lastRead func()) (Anchored, error)
+	}{
+		{name: "a named version", make: func(ctx context.Context, service *Service, artifactID string, lastRead func()) (Anchored, error) {
+			lastRead()
+			_, err := service.NamedVersion(ctx, artifactID, "read before the failure", agent)
+			return Anchored{}, err
+		}},
+		{name: "an anchor to a mark the document holds", make: func(ctx context.Context, service *Service, artifactID string, lastRead func()) (Anchored, error) {
+			anchored, err := service.VerifyMark(ctx, artifactID, MarkComment, queuedMark)
+			if err != nil {
+				return Anchored{}, err
+			}
+			if err := service.JoinWrite(ctx, artifactID); err != nil {
+				return Anchored{}, err
+			}
+			lastRead()
+			_, err = service.SnapshotVersion(ctx, artifactID, agent)
+			return anchored, err
+		}},
+	} {
+		t.Run(request.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			service.hooks = newTestHooks()
+			service.safeDeleteHooks = &safedeletehooks.Switches{}
+			seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
+			if err := service.warmLiveDocument(ctx, artifactID); err != nil {
+				t.Fatalf("load the room: %v", err)
+			}
+			waitForLandedAppends(t, service, artifactID)
+			holdBrowserParagraph(t, service, artifactID)
+			saved, head := savedVersion(t, service.store, artifactID), storedHead(t, service.store, artifactID)
+			_, reload := holdFailedEviction(t, service, artifactID)
+			hook, read, goOn := holdFirst(t, artifactID)
+
+			var anchored Anchored
+			answered := make(chan error, 1)
+			go func() {
+				answered <- joinedWrite(service, func(ctx context.Context) (err error) {
+					anchored, err = request.make(ctx, service, artifactID, func() { service.commitHooks.beforeReadPointDrain.Store(&hook) })
+					return err
+				})
+			}()
+			testwait.Receive(t, "the request to read the document", read)
+			service.safeDeleteHooks.Set(safedeletehooks.Settings{FailNextAppend: artifactID})
+			service.hooks.releaseFlushHold(artifactID)
+			testwait.Eventually(t, "the browser's append to fail and leave the queue", func() bool { return !service.hasDurableAppend(artifactID) })
+			if service.roomFailure(artifactID) == nil {
+				t.Fatal("the failed append left the room open, so nothing here is tested")
+			}
+			goOn()
+
+			err := testwait.Receive(t, "the request to answer", answered)
+			if !errors.Is(err, ErrServiceUnavailable) {
+				t.Errorf("the request answered %v, want the failed room's refusal", err)
+			}
+			if err == nil {
+				requireStoredAnchor(t, service, artifactID, anchored)
+			}
+			if number, stored := savedVersion(t, service.store, artifactID), storedHead(t, service.store, artifactID); number != saved || stored != head {
+				t.Errorf("the document is at version %d and update %d, want %d and %d as before the failed append", number, stored, saved, head)
+			}
+			reload()
+		})
 	}
 }

@@ -357,7 +357,7 @@ func TestServedRequestsQueuedBehindAFailedLiveWriteKeepStoredBlockIDs(t *testing
 				}
 				releaseWrite()
 				testwait.Receive(t, "the failed live write to release its room state", atFailure)
-				answer := gapResumeRequest(t, rig, waitingPID, queued, resumeFailure, true)
+				answer := gapResumeRequest(t, rig, artifact, waitingPID, queued, resumeFailure, true, nil)
 				writeAnswer := testwait.Receive(t, "the failed live write", failed)
 				if outcome == "refused" {
 					requireFenceRefusal(t, "the live write", writeAnswer, http.StatusConflict, contracts.StaleEpochCode, "")
@@ -409,7 +409,7 @@ func TestServedRequestsQueuedBehindAFailedSettlementKeepStoredBlockIDs(t *testin
 				}
 				rig.resume()
 				testwait.Receive(t, "the failed settlement to release its room state", atFailure)
-				answer := gapResumeRequest(t, rig, waitingPID, queued, resumeFailure, false)
+				answer := gapResumeRequest(t, rig, artifact, waitingPID, queued, resumeFailure, false, nil)
 				writeAnswer := testwait.Receive(t, "the failed close", failed)
 				if outcome == "refused" {
 					requireFenceRefusal(t, "the close", writeAnswer, http.StatusConflict, contracts.StaleEpochCode, "")
@@ -453,7 +453,7 @@ func holdGapInsert(t *testing.T, database *store.Store, artifact string, pid uin
 	return release
 }
 
-func gapResumeRequest(t *testing.T, rig *refusedWriteRig, pid uint32, queued <-chan *httptest.ResponseRecorder, resume func(), live bool) *httptest.ResponseRecorder {
+func gapResumeRequest(t *testing.T, rig *refusedWriteRig, artifact string, pid uint32, queued <-chan *httptest.ResponseRecorder, resume func(), live bool, dropEdit func()) *httptest.ResponseRecorder {
 	t.Helper()
 	var answered *httptest.ResponseRecorder
 	testwait.Eventually(t, "the queued request to answer or reach the failed commit's barrier", func() bool {
@@ -474,6 +474,21 @@ func gapResumeRequest(t *testing.T, rig *refusedWriteRig, pid uint32, queued <-c
 		}
 		return holds
 	})
+	if answered == nil && dropEdit != nil {
+		hook, read, flush := holdGapRoom(t, artifact)
+		rig.documents.OnReadPointDrainForTest(hook)
+		resume()
+		select {
+		case answered = <-queued:
+		case <-read:
+			rig.documents.OnReadPointDrainForTest(nil)
+			dropEdit()
+			t.Log("the browser's edit was dropped between the queued request's read and its flush")
+			flush()
+		case <-testwait.Context(t).Done():
+			t.Fatal("the queued request neither answered nor read the document")
+		}
+	}
 	resume()
 	if answered == nil {
 		answered = testwait.Receive(t, "the queued request", queued)
@@ -517,7 +532,16 @@ func TestServedRequestsQueuedBehindAFailedBrowserFlushKeepStoredBlockIDs(t *test
 				}
 				release()
 				testwait.Receive(t, "the failed browser flush to release its room state", atFailure)
-				answer := gapResumeRequest(t, rig, waitingPID, queued, resumeFailure, false)
+				var dropEdit func()
+				if outcome == "failed" {
+					dropEdit = func() {
+						releasePersistence()
+						testwait.Eventually(t, "the failed room to drop the browser's edit", func() bool {
+							return rig.documents.RoomFigures().DurableAppends == 0
+						})
+					}
+				}
+				answer := gapResumeRequest(t, rig, artifact, waitingPID, queued, resumeFailure, false, dropEdit)
 				writeAnswer := testwait.Receive(t, "the failed browser flush", failed)
 				if outcome == "refused" {
 					requireFenceRefusal(t, "the browser flush", writeAnswer, http.StatusConflict, contracts.StaleEpochCode, "")
