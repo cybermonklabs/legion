@@ -2187,7 +2187,7 @@ describe("gaps", () => {
   });
 
   test("stream_recreated is still told (not suppressed by retention_gap changes)", () => {
-    const { delivery, gaps, persisted } = setup();
+    const { delivery, gaps } = setup();
     delivery.restore({ resume: { stream_id: "stream-old", seq: 90 }, follows: {} });
 
     delivery.registration();
@@ -2199,21 +2199,23 @@ describe("gaps", () => {
     });
 
     expect(gaps.map((notice) => notice.kind)).toEqual(["stream_recreated"]);
-    expect(delivery.snapshot().gap_pending).toBe(true);
+  });
+
+  test("stream_recreated with consumer_start does not produce retention_gap", () => {
+    const { delivery, gaps } = setup();
+    delivery.restore({ resume: { stream_id: "stream-old", seq: 90 }, follows: {} });
 
     delivery.registration();
     delivery.answered({
       mode: "consumer",
       subject: deliverSubject(SESSION),
       stream_id: "stream-new",
-      gap: false,
-      consumer_start: 1,
+      gap: true,
+      consumer_start: 151,
     });
-    expect(gaps.map((notice) => notice.kind)).toEqual([
-      "stream_recreated",
-      "retention_gap",
-    ]);
-    expect(persisted.at(-1)!.gap_pending).toBeUndefined();
+
+    expect(gaps.map((notice) => notice.kind)).toEqual(["stream_recreated"]);
+    expect(delivery.snapshot().gap_pending).toBeUndefined();
   });
   test("gap_floor is not persisted when the host rejects the gap notice synchronously", () => {
     const failGaps: ConsumerGapNotice[] = [];

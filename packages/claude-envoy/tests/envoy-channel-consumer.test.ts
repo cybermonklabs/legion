@@ -2651,7 +2651,7 @@ test("retention gap: stream recreation at same floor produces different eventId"
   }
 })
 
-test("retention gap: gap:true on recreation preserved through gap:false and retold", async () => {
+test("retention gap: gap:true on recreation produces only stream_recreated", async () => {
   const directory = scratchState()
   await writeReplayState(replayStateFile(directory, SESSION), {
     ledger: [],
@@ -2698,17 +2698,14 @@ test("retention gap: gap:true on recreation preserved through gap:false and reto
     session.capabilitiesChanged()
     await waitFor(async () => registrations.length > before, "gap:false registration completed")
 
-    await waitFor(async () => held.written.length >= 3, "retold retention gap written")
-    expect(held.written[2]?.content).toContain("72 hours")
-    expect(held.written[2]?.eventId).toBe("retention-gap:stream-2")
+    expect(held.written).toHaveLength(2)
 
-    held.pending[2]?.resolve()
     await settled()
-    session.observe({ kind: "turn-start", turnId: "turn-after-retell" })
+    session.observe({ kind: "turn-start", turnId: "turn-after-recreation" })
     await waitFor(async () => {
       const s = await readReplayState(replayStateFile(directory, SESSION))
       return s.consumer?.gap_pending === undefined
-    }, "gap_pending cleared after display")
+    }, "gap_pending cleared")
   } finally {
     for (const write of held.pending) write.resolve()
     await session.shutdown()
