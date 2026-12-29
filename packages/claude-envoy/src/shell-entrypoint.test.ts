@@ -430,12 +430,15 @@ describe("Claude entrypoint: runClaudeShellCommand", () => {
         },
       },
     )
-    // The outer sh writes its own PID (the spawned bash's direct child).
-    // The inner sh writes its PID (a true grandchild). We verify they differ.
+    // shellInvocation wraps in bash -c, which exec-optimises the single sh -c
+    // into the spawned process. The inner (…) subshell is depth 1. Without
+    // "& wait" inside the parens, the subshell exec-optimises into the inner sh,
+    // leaving no grandchild. The "& wait" forces the subshell to stay, so the
+    // inner sh (→ sleep) is depth 2: a true grandchild of the spawned process.
     const running = runClaudeShellCommand(
       adapter,
       state.sessionId,
-      `!sh -c 'echo $$ > ${JSON.stringify(parentPidFile)}; (sh -c "echo \\$\\$ > ${JSON.stringify(pidFile)}; exec sleep 300") & wait'`,
+      `!sh -c 'echo $$ > ${JSON.stringify(parentPidFile)}; (sh -c "echo \\$\\$ > ${JSON.stringify(pidFile)}; exec sleep 300" & wait) & wait'`,
       { limitMs: 10_000, messageId: "msg_desc" },
     )
     await started
@@ -608,7 +611,7 @@ describe("Codex entrypoint: runCodexShellCommand", () => {
     const running = runCodexShellCommand(
       adapter,
       state.sessionId,
-      `!sh -c 'echo $$ > ${JSON.stringify(parentPidFile)}; (sh -c "echo \\$\\$ > ${JSON.stringify(pidFile)}; exec sleep 300") & wait'`,
+      `!sh -c 'echo $$ > ${JSON.stringify(parentPidFile)}; (sh -c "echo \\$\\$ > ${JSON.stringify(pidFile)}; exec sleep 300" & wait) & wait'`,
       { limitMs: 10_000, messageId: "msg_desc" },
     )
     await started
@@ -1767,7 +1770,7 @@ describe("shell and model turn lifetimes are independent", () => {
         },
       },
     )
-    const cmd = `sh -c 'echo $$ > ${JSON.stringify(parentPidFile)}; (sh -c "echo \\$\\$ > ${JSON.stringify(pidFile)}; exec sleep 300") & wait'`
+    const cmd = `sh -c 'echo $$ > ${JSON.stringify(parentPidFile)}; (sh -c "echo \\$\\$ > ${JSON.stringify(pidFile)}; exec sleep 300" & wait) & wait'`
     const running = executeShellCommand(
       adapter,
       "ses_shutdown",
@@ -1809,7 +1812,7 @@ describe("shell and model turn lifetimes are independent", () => {
         },
       },
     )
-    const cmd = `sh -c 'echo $$ > ${JSON.stringify(parentPidFile)}; (sh -c "echo \\$\\$ > ${JSON.stringify(pidFile)}; exec sleep 300") & wait'`
+    const cmd = `sh -c 'echo $$ > ${JSON.stringify(parentPidFile)}; (sh -c "echo \\$\\$ > ${JSON.stringify(pidFile)}; exec sleep 300" & wait) & wait'`
     const running = executeShellCommand(
       adapter,
       "ses_timeout",
