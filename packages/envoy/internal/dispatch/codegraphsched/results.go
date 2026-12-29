@@ -43,17 +43,24 @@ func success(outcome string) bool {
 
 func (s *Scheduler) settle(ctx context.Context, attempt attemptRow, result *Result, outcome string, now time.Time, ownsLease func() error) error {
 	var generation int64
+	var inspectionErr error
 	if attempt.request.Bundle != nil {
 		if !s.cancelBundleStage(attempt.request.Name) {
 			return nil
 		}
-		var err error
-		generation, err = s.inspectSourceBundle(ctx, attempt.request)
-		if err != nil {
-			return err
+		generation, inspectionErr = s.inspectSourceBundle(ctx, attempt.request)
+		if errors.Is(inspectionErr, ErrSourceBundleInvalid) {
+			if result == nil {
+				if outcome == "" {
+					outcome = attemptOutcome(attempt.request, nil)
+				}
+				result = &Result{Reason: inspectionErr.Error()}
+			}
+		} else if inspectionErr != nil {
+			return inspectionErr
 		}
 	}
-	return s.settleObserved(ctx, attempt, result, outcome, now, generation, ownsLease)
+	return errors.Join(inspectionErr, s.settleObserved(ctx, attempt, result, outcome, now, generation, ownsLease))
 }
 
 func (s *Scheduler) settleObserved(ctx context.Context, attempt attemptRow, result *Result, outcome string, now time.Time, generation int64, ownsLease func() error) error {

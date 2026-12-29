@@ -13,20 +13,21 @@ import (
 const fixtureSourceBucket = "example-codegraph-source"
 
 type fakeSourceBundles struct {
-	fixture      *fixture
-	mu           sync.Mutex
-	staged       []JobRequest
-	objects      map[SourceBundle]BundleObject
-	probeOnly    bool
-	beforeStage  func(context.Context) error
-	afterInspect func()
-	inspectErr   error
-	stageErr     error
-	deleteErr    error
-	listErr      error
-	beforeDelete func(SourceBundle, int64)
-	writeOnError bool
-	lists        int
+	fixture       *fixture
+	mu            sync.Mutex
+	staged        []JobRequest
+	objects       map[SourceBundle]BundleObject
+	probeOnly     bool
+	beforeStage   func(context.Context) error
+	afterInspect  func()
+	inspectErr    error
+	inspectErrFor string
+	stageErr      error
+	deleteErr     error
+	listErr       error
+	beforeDelete  func(SourceBundle, int64)
+	writeOnError  bool
+	lists         int
 }
 
 func (b *fakeSourceBundles) BundleBucket(request JobRequest) string {
@@ -81,7 +82,7 @@ func (b *fakeSourceBundles) InspectBundle(_ context.Context, request JobRequest)
 	if b.afterInspect != nil {
 		b.afterInspect()
 	}
-	if b.inspectErr != nil {
+	if b.inspectErr != nil && (b.inspectErrFor == "" || b.inspectErrFor == request.Name) {
 		return 0, b.inspectErr
 	}
 	return b.objects[*request.Bundle].Generation, nil
@@ -544,6 +545,81 @@ func TestSourceBundleIncompleteInspectionAndLostOwnerPreserveAttempt(t *testing.
 				t.Fatalf("reconciliation staged %d times, want one", staged)
 			}
 		})
+	}
+}
+
+func TestSourceBundleInvalidObjectClosesOnlyUnderItsLease(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		elapsed time.Duration
+		outcome string
+	}{
+		{name: "recoverable attempt", outcome: "source"},
+		{name: "attempt past its cutoff", elapsed: 24 * time.Hour, outcome: "no result"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t)
+			f.add(true, engineA)
+			bundles := &fakeSourceBundles{fixture: f, objects: make(map[SourceBundle]BundleObject)}
+			scheduler := f.scheduler().WithSourceBundles(bundles)
+			t.Cleanup(scheduler.StopBundleStage)
+			f.tick()
+			awaitSourceBundleSignal(t, scheduler.BundleStageDone())
+			request := onlyStagedSourceBundle(t, bundles)
+			f.now = f.now.Add(tc.elapsed)
+			bundles.inspectErr = ErrSourceBundleInvalid
+			bundles.inspectErrFor = request.Name
+
+			var ownerErr error
+			bundles.afterInspect = func() { ownerErr = errStop }
+			checkOwner := func(context.Context) error { return ownerErr }
+			if err := scheduler.TickOwned(f.ctx, checkOwner); !errors.Is(err, errStop) {
+				t.Errorf("lost lease after observing an invalid object: %v", err)
+			}
+			assertSourceBundleUnsubmitted(t, f, request.Name)
+
+			bundles.afterInspect = nil
+			ownerErr = nil
+			if err := scheduler.TickOwned(f.ctx, checkOwner); !errors.Is(err, ErrSourceBundleInvalid) {
+				t.Errorf("lost the invalid-object finding: %v", err)
+			}
+			var outcome string
+			var finished *time.Time
+			requireOK(t, f.db.QueryRow(f.ctx, `select outcome, finished_at from codegraph_attempts where job_name = $1`, request.Name).Scan(&outcome, &finished))
+			if outcome != tc.outcome || finished == nil || !finished.Equal(f.now) || scheduler.BundleStageDone() != nil || len(f.ports.builds()) != 0 {
+				t.Fatalf("completed invalid-object observation left outcome=%q (want %q) finished=%v stage=%v Jobs=%+v",
+					outcome, tc.outcome, finished, scheduler.BundleStageDone(), f.ports.builds())
+			}
+		})
+	}
+}
+
+func TestSourceBundleIncompleteInspectionDoesNotBlockAnotherStage(t *testing.T) {
+	f := setup(t)
+	f.add(true, engineA)
+	bundles := &fakeSourceBundles{fixture: f, objects: make(map[SourceBundle]BundleObject)}
+	scheduler := f.scheduler().WithSourceBundles(bundles)
+	t.Cleanup(scheduler.StopBundleStage)
+	f.tick()
+	firstDone := scheduler.BundleStageDone()
+	awaitSourceBundleSignal(t, firstDone)
+	first := onlyStagedSourceBundle(t, bundles)
+	bundles.inspectErr = errors.New("first bundle listing was incomplete")
+	bundles.inspectErrFor = first.Name
+	requireOK(t, f.admin.AddEngine(f.ctx, engine(engineB, true)))
+
+	if err := scheduler.Tick(f.ctx); !errors.Is(err, bundles.inspectErr) {
+		t.Fatalf("missing the first bundle's inspection failure: %v", err)
+	}
+	assertSourceBundleUnsubmitted(t, f, first.Name)
+	secondDone := scheduler.BundleStageDone()
+	if secondDone == nil || secondDone == firstDone {
+		t.Fatal("the first bundle's completed stage kept the slot while its listing was incomplete")
+	}
+	awaitSourceBundleSignal(t, secondDone)
+	stages := bundles.stagedRequests()
+	if len(stages) != 2 || stages[1].Engine.Hash != engineB {
+		t.Fatalf("scheduler staged %+v, want the second engine to stage after the first", stages)
 	}
 }
 

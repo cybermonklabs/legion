@@ -280,6 +280,9 @@ func (b *codegraphBackend) InspectBundle(ctx context.Context, request codegraphs
 		return 0, err
 	}
 	if err := verifyStagedSourceBundle(attrs, request); err != nil {
+		if attrs.Bucket == request.Bundle.Bucket && attrs.Name == request.Bundle.Object && attrs.Generation > 0 {
+			return 0, fmt.Errorf("%w: %w", codegraphsched.ErrSourceBundleInvalid, err)
+		}
 		return 0, err
 	}
 	return attrs.Generation, nil

@@ -17,6 +17,9 @@ const SourceBundlePrefix = "codegraph-source/attempts/"
 // ErrSourceBundleWriteUnconfirmed keeps the sealed attempt open when staging may have written its object.
 var ErrSourceBundleWriteUnconfirmed = errors.New("source bundle write is unconfirmed")
 
+// ErrSourceBundleInvalid means the exact stored object was found but failed verification.
+var ErrSourceBundleInvalid = errors.New("stored source bundle is invalid")
+
 // SourceBundle is the immutable storage address sealed in an attempt's request.
 type SourceBundle struct {
 	Bucket string
@@ -113,19 +116,41 @@ func (s *Scheduler) StopBundleStage() {
 	}
 }
 
-func (s *Scheduler) pruneBundleStage(attempts []attemptRow) {
-	if s.bundleStage == nil {
+func (s *Scheduler) collectBundleStage() {
+	task := s.bundleStage
+	if task == nil || !task.finished() {
 		return
 	}
+	s.bundleStage = nil
+	if !task.cancelled {
+		if s.completedStages == nil {
+			s.completedStages = make(map[string]error)
+		}
+		s.completedStages[task.name] = task.err
+	}
+}
+
+func (s *Scheduler) pruneBundleStage(attempts []attemptRow) {
+	s.collectBundleStage()
+	if s.bundleStage == nil && len(s.completedStages) == 0 {
+		return
+	}
+	open := make(map[string]bool, len(attempts))
 	for _, attempt := range attempts {
-		if attempt.request.Name == s.bundleStage.name {
-			return
+		open[attempt.request.Name] = true
+	}
+	if task := s.bundleStage; task != nil && !open[task.name] {
+		s.cancelBundleStage(task.name)
+	}
+	for name := range s.completedStages {
+		if !open[name] {
+			delete(s.completedStages, name)
 		}
 	}
-	s.cancelBundleStage(s.bundleStage.name)
 }
 
 func (s *Scheduler) cancelBundleStage(name string) bool {
+	delete(s.completedStages, name)
 	task := s.bundleStage
 	if task == nil || task.name != name {
 		return true
@@ -158,12 +183,14 @@ func (s *Scheduler) inspectSourceBundle(ctx context.Context, request JobRequest)
 
 func (s *Scheduler) stageBundleIfNeeded(ctx context.Context, attempt attemptRow, now time.Time, ownsLease func() error) (bool, error) {
 	request := attempt.request
-	task := s.bundleStage
-	ownTask := task != nil && task.name == request.Name
-	if ownTask && !task.finished() {
+	s.collectBundleStage()
+	if task := s.bundleStage; task != nil && task.name == request.Name {
 		return false, nil
 	}
 	generation, err := s.inspectSourceBundle(ctx, request)
+	if errors.Is(err, ErrSourceBundleInvalid) {
+		return false, s.settleBundleFailure(ctx, attempt, err, now, ownsLease)
+	}
 	if err != nil {
 		return false, err
 	}
@@ -171,44 +198,40 @@ func (s *Scheduler) stageBundleIfNeeded(ctx context.Context, attempt attemptRow,
 		s.cancelBundleStage(request.Name)
 		return true, nil
 	}
-	if ownTask {
-		if task.cancelled || errors.Is(task.err, ErrSourceBundleWriteUnconfirmed) {
-			s.cancelBundleStage(request.Name)
-			return false, task.err
+	if failure, completed := s.completedStages[request.Name]; completed {
+		if errors.Is(failure, ErrSourceBundleWriteUnconfirmed) {
+			delete(s.completedStages, request.Name)
+			return false, failure
 		}
-		failure := task.err
 		if failure == nil {
 			failure = errors.New("sealed source bundle is absent after staging")
 		}
-		err := s.settleBundleFailure(ctx, attempt, failure, now, ownsLease)
-		if err == nil {
-			s.cancelBundleStage(request.Name)
-		}
-		return false, errors.Join(failure, err)
+		return false, s.settleBundleFailure(ctx, attempt, failure, now, ownsLease)
 	}
-	if task == nil {
-		if err := ownsLease(); err != nil {
-			return false, err
-		}
-		stage, err := s.bundles.PrepareBundle(ctx, request)
-		if err != nil {
-			return false, errors.Join(err, s.settleBundleFailure(ctx, attempt, err, now, ownsLease))
-		}
-		if err := ownsLease(); err != nil {
-			return false, err
-		}
-		stageCtx, cancel := context.WithCancel(ctx)
-		task := &bundleStage{name: request.Name, cancel: cancel, done: make(chan struct{})}
-		s.bundleStage = task
-		go func() {
-			defer close(task.done)
-			defer cancel()
-			task.err = stage(stageCtx)
-			if err := stageCtx.Err(); err != nil {
-				task.err = errors.Join(ErrSourceBundleWriteUnconfirmed, task.err, err)
-			}
-		}()
+	if s.bundleStage != nil {
+		return false, nil
 	}
+	if err := ownsLease(); err != nil {
+		return false, err
+	}
+	stage, err := s.bundles.PrepareBundle(ctx, request)
+	if err != nil {
+		return false, s.settleBundleFailure(ctx, attempt, err, now, ownsLease)
+	}
+	if err := ownsLease(); err != nil {
+		return false, err
+	}
+	stageCtx, cancel := context.WithCancel(ctx)
+	task := &bundleStage{name: request.Name, cancel: cancel, done: make(chan struct{})}
+	s.bundleStage = task
+	go func() {
+		defer close(task.done)
+		defer cancel()
+		task.err = stage(stageCtx)
+		if err := stageCtx.Err(); err != nil {
+			task.err = errors.Join(ErrSourceBundleWriteUnconfirmed, task.err, err)
+		}
+	}()
 	return false, nil
 }
 
@@ -217,7 +240,11 @@ func (s *Scheduler) settleBundleFailure(ctx context.Context, attempt attemptRow,
 	if errors.Is(failure, ErrJobRefused) {
 		outcome = "refused"
 	}
-	return s.settleObserved(ctx, attempt, &Result{Reason: failure.Error()}, outcome, now, 0, ownsLease)
+	err := s.settleObserved(ctx, attempt, &Result{Reason: failure.Error()}, outcome, now, 0, ownsLease)
+	if err == nil {
+		delete(s.completedStages, attempt.request.Name)
+	}
+	return errors.Join(failure, err)
 }
 
 func (s *Scheduler) sweepSourceBundles(ctx context.Context, now time.Time) error {

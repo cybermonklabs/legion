@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -406,8 +407,8 @@ func TestCodegraphSourceBundleStorageReusesAnUncertainCreateAndDeletesByGenerati
 		original := object[fault.field]
 		object[fault.field] = fault.value
 		mu.Unlock()
-		if generation, err := backend.InspectBundle(t.Context(), request); err == nil || generation != 0 {
-			t.Errorf("accepted object whose server %s disagreed with upload metadata: generation=%d err=%v", fault.field, generation, err)
+		if generation, err := backend.InspectBundle(t.Context(), request); !errors.Is(err, codegraphsched.ErrSourceBundleInvalid) || generation != 0 {
+			t.Errorf("server %s disagreed with upload metadata without a definitive rejection: generation=%d err=%v", fault.field, generation, err)
 		}
 		mu.Lock()
 		object[fault.field] = original

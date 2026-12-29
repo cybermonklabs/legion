@@ -16,6 +16,7 @@ type Scheduler struct {
 	testOnly        bool
 	bundles         SourceBundles
 	bundleStage     *bundleStage
+	completedStages map[string]error
 	nextBundleSweep time.Time
 }
 
