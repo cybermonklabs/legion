@@ -18,7 +18,7 @@ const (
 	fanoutSource = "dispatch://INFRA-8633/artifact/fanout-way-a-draft-spec-txt"
 )
 
-const fanoutMaxBytes = 8448 << 20
+const fanoutMaxBytes = 8704 << 20
 
 const fanoutMaxMsgSize = len("NATS/1.0\r\n\r\n") + len("Nats-Expected-Last-Subject-Sequence: \r\n") + 20 +
 	len("Nats-Expected-Last-Subject-Sequence-Subject: \r\n") + native.FanoutOwnerSubjectMaxBytes + native.FanoutBehindMaxBytes

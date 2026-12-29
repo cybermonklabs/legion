@@ -30,6 +30,7 @@ go_test(
     name = "topology_test",
     size = "small",
     srcs = [
+        "fanout_owner_readers_test.go",
         "fanout_stores_test.go",
         "fixed_infra-9512_test.go",
         "lacking_servers_test.go",

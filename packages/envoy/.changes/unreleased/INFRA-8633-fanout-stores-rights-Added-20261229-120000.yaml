@@ -1,12 +1,15 @@
 kind: Added
 body: |-
   `topology.Declared` holds fan-out's stores: `envoy_fanout`, one value for each key, no roll-ups,
-  per-message ages, a limit of 8,448 MiB and a largest message of one behind mark, with the reader of
+  per-message ages, a limit of 8,704 MiB and a largest message of one behind mark, with the reader of
   each slice's rows; and `envoy_fanout_liveness`, whose keys end after 7 seconds.
   `topology.FanoutLogReaders` declares each slice's log reader and old-log reader on the log.
   `natsgrant.Fanout` and `natsgrant.FanoutAnswer` are the grants of fan-out's two logins, `fanout`
   and `fanout-answer`, which `BROKER_NATS_SERVICES` now takes from a Kubernetes ServiceAccount, each
-  under a CONNECT user of its own. Fan-out's 24 readers are protected readers that only
+  under a CONNECT user of its own, so one ServiceAccount can hold both without sharing rights. The
+  auth service admits both users, places `fanout` in FANOUT and `fanout-answer` in CLIENTS, and ends
+  each of their logins at most ten minutes after the hub's request (`natsgrant.MailLoginLife`).
+  Fan-out's 24 readers are protected readers that only
   `natsgrant.FanoutOwner` sets back, pulls from and acknowledges. The listeners and Dispatch may ask
   `envoy.fanout.ask` who follows a topic, and hear fan-out's answers at their own reply prefixes.
   Removed: the daemon's read of fan-out's `readiness` key, its import into CLIENTS, and the FANOUT

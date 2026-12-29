@@ -33,8 +33,8 @@ const (
 	KindAuditDrillControl = natscred.AuditDrillControlUser
 	KindSessionMove       = "session-move"
 	KindClickHouse        = natscred.ClickHouseUser
-	KindFanout            = "fanout"
-	KindFanoutAnswer      = "fanout-answer"
+	KindFanout            = natscred.FanoutUser
+	KindFanoutAnswer      = natscred.FanoutAnswerUser
 	KindCatchupStore      = "catchup-store"
 	KindCatchupAnswer     = "catchup-answer"
 	KindCatchupCensus     = "catchup-census"
