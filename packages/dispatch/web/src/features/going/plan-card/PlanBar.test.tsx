@@ -9,6 +9,7 @@ import { appKeymap } from "../../shell/keymap";
 import {
   ASKED,
   astrolabe,
+  type Bar,
   box,
   comment,
   DO_ROW,
