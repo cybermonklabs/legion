@@ -145,36 +145,44 @@ export function stopAllCommands(): void {
 }
 
 export interface CommandScope {
-  /** Wraps executeShellCommand and tracks live commands for this scope. */
+  /** Wraps executeShellCommand, tracking live claim handles for this scope. */
   executeCommand: typeof executeShellCommand;
-  /** Stops only the live commands this scope owns, leaving other scopes intact. */
+  /** Stops only the live claims this scope owns, leaving other scopes intact. */
   stopAll: () => void;
 }
 
 /**
- * Creates an instance-scoped command tracker. Each extension instance creates
- * its own scope so that shutdown stops only the commands it owns, while
- * commands owned by another instance continue normally. A session ID is
- * tracked only while this scope's command is running; refused or completed
- * commands release the session so another scope can use the same ID safely.
+ * Creates an instance-scoped command tracker.  Each extension instance
+ * creates its own scope so that shutdown stops only the claims it owns.
+ *
+ * Claim handles are captured at the `onCommandStarted` callback and
+ * released on `claim.finished`.  `stopAll` checks that the module map
+ * still holds the same claim before stopping it, so a new claim that
+ * races in after `finished.resolve()` is never killed by an old scope.
  */
 export function createCommandScope(): CommandScope {
-  const live = new Set<string>();
+  const owned = new Map<string, RunningShellCommand>();
   return {
-    async executeCommand(adapter, sessionId, command, line, options) {
-      const refused = checkShellRefusal(adapter, sessionId, line);
-      if (refused !== undefined) {
-        return { report: refused.refusal, refusal: refused.reason, started: false };
-      }
-      live.add(sessionId);
-      try {
-        return await executeShellCommand(adapter, sessionId, command, line, options);
-      } finally {
-        live.delete(sessionId);
-      }
+    executeCommand(adapter, sessionId, command, line, options) {
+      const wrapped: ShellHostAdapter = {
+        ...adapter,
+        onCommandStarted(sid, claim) {
+          owned.set(sid, claim);
+          claim.finished.then(() => {
+            if (owned.get(sid) === claim) owned.delete(sid);
+          });
+          adapter.onCommandStarted?.(sid, claim);
+        },
+      };
+      return executeShellCommand(wrapped, sessionId, command, line, options);
     },
     stopAll() {
-      for (const sid of live) stopSessionCommands(sid);
+      for (const [sid, claim] of owned) {
+        if (runningCommands.get(sid) === claim) {
+          claim.stop();
+        }
+      }
+      owned.clear();
     },
   };
 }

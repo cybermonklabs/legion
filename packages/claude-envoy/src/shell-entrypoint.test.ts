@@ -10,6 +10,7 @@ import {
   createCommandScope,
   executeShellCommand,
   getRunningCommand,
+  type RunningShellCommand,
   SHELL_COMMAND_LIMIT_MS,
   type ShellHostAdapter,
   type ShellSessionState,
@@ -47,6 +48,7 @@ import {
   createClaudeShellAdapter,
   runClaudeShellCommand,
 } from "./shell-adapter"
+import { channelShellCommand } from "./envoy-channel-server"
 
 function scratch(): string {
   return mkdtempSync(join(tmpdir(), "shell-entry-"))
@@ -2672,6 +2674,65 @@ describe("production adapter acceptance: real host factories", () => {
     await runB
     expect(getRunningCommand("ses_reuse")).toBeUndefined()
   })
+
+  test("ordering: new claim on finished.resolve does not get killed by old scope stopAll", async () => {
+    const scopeX = createCommandScope()
+    const scopeY = createCommandScope()
+    const st = claudeState("ses_order", directory)
+    const adapterX = createClaudeShellAdapter(st)
+    const adapterY = createClaudeShellAdapter(st)
+
+    // Start a short command in scope X that completes naturally
+    const { promise: startedX, resolve: onX } = Promise.withResolvers<void>()
+    let claimX: RunningShellCommand | undefined
+    const runX = scopeX.executeCommand(
+      {
+        ...adapterX,
+        onCommandStarted: (_sid, claim) => {
+          claimX = claim
+          onX()
+        },
+      },
+      "ses_order",
+      "printf x_done",
+      "!printf x_done",
+      { messageId: "msg_order_x" },
+    )
+    await startedX
+
+    // Chain on the claim's finished promise: when X finishes,
+    // immediately start Y on the same session ID.
+    const { promise: startedY, resolve: onY } = Promise.withResolvers<void>()
+    const raceReady = Promise.withResolvers<void>()
+    claimX!.finished.then(() => {
+      // X's claim has been removed from runningCommands. Start Y.
+      raceReady.resolve()
+    })
+
+    // Wait for X to complete
+    await runX
+    await raceReady.promise
+
+    // Now start Y in scope Y on the same session, right after X's
+    // finished.resolve() microtask ran.
+    const runY = scopeY.executeCommand(
+      { ...adapterY, onCommandStarted: () => onY() },
+      "ses_order",
+      "sleep 60",
+      "!sleep 60",
+      { limitMs: 10_000, messageId: "msg_order_y" },
+    )
+    await startedY
+    expect(getRunningCommand("ses_order")).toBeDefined()
+
+    // X.stopAll must not kill Y's claim — X's claim is gone from runningCommands
+    scopeX.stopAll()
+    expect(getRunningCommand("ses_order")).toBeDefined()
+
+    scopeY.stopAll()
+    await runY
+    expect(getRunningCommand("ses_order")).toBeUndefined()
+  })
 })
 
 describe("router shellCommand wiring control", () => {
@@ -2733,7 +2794,7 @@ describe("router shellCommand wiring control", () => {
     return renderInbound(raw, SESSION, DIRECT)
   }
 
-  test("with shellCommand wired: shell delivery returns acceptedKind command", async () => {
+  test("with channelShellCommand wired: shell delivery returns acceptedKind command", async () => {
     const scope = createCommandScope()
     const st: ClaudeShellState = {
       sessionId: () => SESSION,
@@ -2743,9 +2804,8 @@ describe("router shellCommand wiring control", () => {
       workingDirectory: () => directory,
     }
     const adapter = createClaudeShellAdapter(st)
-    const { router, replies } = minimalRouter((command, line, messageId) =>
-      scope.executeCommand(adapter, SESSION, command, line, { messageId }),
-    )
+    const shellCommand = channelShellCommand(scope, adapter, () => SESSION)
+    const { router, replies } = minimalRouter(shellCommand)
     const rendered = shellDelivery()
     const prepared = await router.prepare(
       rendered,

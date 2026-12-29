@@ -71,7 +71,9 @@ import {
   sessionSettings,
 } from "@legion/envoy-client/session-settings"
 import {
+  type CommandScope,
   createCommandScope,
+  type ShellCommandOutcome,
   type ShellHostAdapter,
 } from "@legion/envoy-client/shell-host"
 import { postSlackReply } from "@legion/envoy-client/slack-post"
@@ -296,6 +298,20 @@ export function sessionCapabilities(session: {
 }): readonly DeliveryCapability[] {
   if (!session.pane) return session.mod ? DELIVERY_CAPABILITIES : []
   return legionPaneCapabilities(session)
+}
+
+/**
+ * Creates the `shellCommand` callback that the channel router uses to run
+ * commands through a command scope.  Extracted so the same composition is
+ * shared between production and its integration test.
+ */
+export function channelShellCommand(
+  scope: CommandScope,
+  adapter: ShellHostAdapter,
+  sessionId: () => string,
+): (command: string, line: string, messageId: string) => Promise<ShellCommandOutcome> {
+  return (command, line, messageId) =>
+    scope.executeCommand(adapter, sessionId(), command, line, { messageId })
 }
 
 interface ChannelNotificationOf<Take, Block> {
@@ -4257,8 +4273,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
       reply,
       session: claude,
       sessionId: () => identity.id,
-      shellCommand: (command, line, messageId) =>
-        commandScope.executeCommand(adapter, identity.id, command, line, { messageId }),
+      shellCommand: channelShellCommand(commandScope, adapter, () => identity.id),
       state,
       taken,
       tell,
