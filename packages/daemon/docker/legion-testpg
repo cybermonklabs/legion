@@ -150,8 +150,10 @@ answering() {
 ownmnt=$(readlink "/proc/$$/ns/mnt" 2> /dev/null) || ownmnt=
 
 ours() {
-	[ -n "$ownmnt" ] || return 0
-	[ "$(readlink "/proc/$1/ns/mnt" 2> /dev/null)" = "$ownmnt" ]
+	[ -n "$ownmnt" ] || return 2
+	process_mnt=$(readlink "/proc/$1/ns/mnt" 2> /dev/null) || return 2
+	[ -n "$process_mnt" ] || return 2
+	[ "$process_mnt" = "$ownmnt" ]
 }
 
 # The shell xargs runs for each batch of links: $0 is the -lname pattern, $1 the quote find puts
@@ -179,13 +181,11 @@ q=$1
 shift
 nl="
 "
-links=
 for link; do
 	pid=${link#/proc/}
 	pid=${pid%/cwd}
 	case $pid in "" | *[!0-9]*) exit 255 ;; esac
 	[ "$link" = "/proc/$pid/cwd" ] || exit 255
-	links="$links $link"
 done
 [ -n "$(find /proc/self/cwd -maxdepth 0 -lname "*" 2> /dev/null)" ] || exit 255
 { errors=$(LC_ALL=C find "$@" -maxdepth 0 -lname "$0" 2>&1 >&3 3>&-); status=$?; } 3>&1
@@ -202,13 +202,36 @@ while [ -n "$errors" ]; do
 	"find: $q"*"$q: Permission denied") said=${line#"find: $q"} ; said=${said%"$q: Permission denied"} ;;
 	*) exit 255 ;;
 	esac
-	case " $links " in
-	*" $said "*) ;;
-	*) exit 255 ;;
-	esac
+	matched=
+	for link; do
+		[ "$said" = "$link" ] || continue
+		matched=1
+		break
+	done
+	[ -n "$matched" ] || exit 255
 done
 echo "scanned $#"
 '
+
+# A missing data directory can be recreated after a cut reset. When cd fails, verify
+# absence by listing the parent without traversing its entries. The dot confirms find
+# read the parent path, and a failed listing or any match leaves the holder unknown.
+target_absent() (
+	case $1 in
+	*/*) parent=${1%/*} ;;
+	*) parent=. ;;
+	esac
+	leaf=${1##*/}
+	case $leaf in "" | . | ..) exit 1 ;; esac
+	CDPATH='' cd "${parent:-/}" 2> /dev/null || exit 1
+	escaped=$(
+		sed 's/[][\\*?]/\\&/g' << EOF && echo .
+$leaf
+EOF
+	) || exit 1
+	entries=$(find . -maxdepth 1 -name . -printf . -o -name "${escaped%??}" -printf x 2> /dev/null) || exit 1
+	[ "$entries" = . ]
+)
 
 # A process works in $1 when its cwd, read through /proc, is $1. find reads the /proc/<pid>/cwd
 # links, so a scan starts a few processes, not one per /proc entry: a readlink per entry made a
@@ -218,7 +241,13 @@ echo "scanned $#"
 # A scan that did not read every link names an unknown holder, so it never reads as no holder.
 holders() {
 	# Each substitution ends in a sentinel, so a final newline of the physical path survives it.
-	target=$(cd "$1" 2> /dev/null && pwd -P && echo .) || return 1
+	target=$(cd "$1" 2> /dev/null && pwd -P && echo .) || {
+		if target_absent "$1"; then
+			return 1
+		fi
+		holder="unknown (the physical path of $1 could not be read)"
+		return 0
+	}
 	target=${target%??}
 	# A here-document gives sed the path, so sed's own status is the substitution's: a pipeline
 	# would report only its last command.
@@ -240,6 +269,7 @@ EOF
 	listed=$(printf '%s\n' "$@" | xargs sh -c "$holders_batch" "$pattern" "'" || :)
 	scanned=0
 	found=
+	unknown_mnt=
 	while IFS= read -r entry; do
 		case $entry in
 		"scanned "*) scanned=$((scanned + ${entry#scanned })) ;;
@@ -247,8 +277,12 @@ EOF
 			[ -z "$found" ] || continue
 			entry=${entry%/cwd}
 			[ "${entry#/proc/}" != "$$" ] || continue
-			ours "${entry#/proc/}" || continue
-			found=${entry#/proc/}
+			pid=${entry#/proc/}
+			if ours "$pid"; then
+				found=$pid
+			elif [ "$?" -eq 2 ]; then
+				unknown_mnt=$pid
+			fi
 			;;
 		esac
 	done <<-EOF
@@ -256,6 +290,10 @@ EOF
 	EOF
 	if [ "$scanned" -ne $# ]; then
 		holder="unknown (the scan of /proc read $scanned of $# links)"
+		return 0
+	fi
+	if [ -z "$found" ] && [ -n "$unknown_mnt" ]; then
+		holder="unknown (the mount namespace of process $unknown_mnt could not be read)"
 		return 0
 	fi
 	[ -n "$found" ] || return 1
