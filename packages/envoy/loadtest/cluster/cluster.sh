@@ -4262,6 +4262,13 @@ dispatch_env_split() {
   key=$(jq -rn --argjson d "$DISPATCH_ENV_JSON" --argjson p "$PRODUCTION_ENV_JSON" '[$d | keys[] | select(in($p))][0] // empty') ||
     die "$CMD: comparing --dispatch-env with --production-env failed"
   [ -z "$key" ] || die "$CMD: --dispatch-env and --production-env both name $key; give it once"
+  dispatch_env_compatible "$(jq -c --argjson p "$PRODUCTION_ENV_JSON" '. + $p' <<<"$DISPATCH_ENV_JSON")" "$CMD"
+}
+
+dispatch_env_compatible() {
+  if jq -e '.DISPATCH_MEANING_VECTOR_ARMS == "on" and ((.DISPATCH_SEARCH_HEDGE_AFTER // "") | length > 0)' <<<"$1" >/dev/null; then
+    die "$2: DISPATCH_MEANING_VECTOR_ARMS=on cannot be combined with DISPATCH_SEARCH_HEDGE_AFTER; unset the hedge or turn the arms off"
+  fi
 }
 
 production_env_place() {
@@ -4450,6 +4457,19 @@ migrate_job_run() {
       MIGRATE_JOB=$(jq -c --arg n "$job" '{name: $n, completed_at: .status.completionTime}' <<<"$body") ||
         die "migrate step: the Job $job completed, and reading its completion time from kubectl's answer failed"
       note "migrate step: the Job $job completed at $(jq -r .completed_at <<<"$MIGRATE_JOB")"
+      if state_is '.restore.dump_prefix != null'; then
+        local database=dispatch host port
+        host=$(state '.cloudsql.host // "incluster"') port=$(state '.cloudsql.port // "5432"')
+        for kv in "$@"; do
+          case $kv in
+            DSN_DBNAME=*) database=${kv#*=} ;;
+            DSN_HOST=*) host=${kv#*=} ;;
+            DSN_PORT=*) port=${kv#*=} ;;
+          esac
+        done
+        state_set '.image_migrations[$db] = {host: $host, port: $port, image: $image, job: $job}' \
+          --arg db "$database" --arg host "$host" --arg port "$port" --arg image "$image" --argjson job "$MIGRATE_JOB"
+      fi
       return 0
       ;;
     Failed) why=failed ;;
@@ -5081,11 +5101,44 @@ copy_load_state() {
   fi
 }
 
+copy_image_migrated() {
+  jq -e --arg db "$1" '.image_migrations[$db] as $m
+    | $m != null and $m.image == .images.dispatch and $m.host == (.cloudsql.host // "incluster")
+      and $m.port == (.cloudsql.port // "5432") and ($m.job.completed_at | type == "string" and length > 0)' "$STATE" >/dev/null
+}
+
+copy_image_migration_require() {
+  if state_is '.restore.dump_prefix != null' && ! copy_image_migrated "$1"; then
+    die "$CMD: dump database $1 has no recorded successful migrate step of $(state .images.dispatch) on this database; no copy write ran"
+  fi
+}
+
+copy_mode_flags() {
+  if copy_image_migrated "$1"; then
+    printf '%s' ' -image-migrated -after-copy-fill search_items'
+  fi
+}
+
 copy_script() {
   local marker=$1 db=$2 head=$3 tail=$4 mark="" headp=""
   [ -z "$marker" ] || mark="# $marker"$'\n'
   [ -z "$head" ] || headp="$head "
-  printf '%sDSN_DBNAME=%s\n%s\n/work/loadgen copy %s%s %s\n' "$mark" "$db" "$COPY_DSN_ENV_PREFIX" "$headp" "$COPY_TARGET" "$tail"
+  printf '%sDSN_DBNAME=%s\n%s\n/work/loadgen copy %s%s%s %s\n' "$mark" "$db" "$COPY_DSN_ENV_PREFIX" "$headp" "$COPY_TARGET" "$(copy_mode_flags "$db")" "$tail"
+}
+
+copy_fill_counts_check() {
+  local record
+  record=$(runner_exec cat "$COPY_DIR/copy-fills.json") ||
+    die "copy: the explicit search_items fill wrote no readable copy-fills.json; no server was started"
+  jq -e --arg id "$RUN" '
+    def counts: type == "object" and (keys | sort) == ["ask","comment","document","issue","message"]
+      and all(.[]; type == "number" and . >= 0 and floor == .);
+    .copy_id == $id and .fill == "search_items"
+      and (.expected | counts) and (.actual | counts) and .expected == .actual' <<<"$record" >/dev/null ||
+    die "copy: copy-fills.json does not prove matching expected and actual search_items counts for every kind of copy $RUN; no server was started"
+  printf '%s\n' "$record" >"$RUN_DIR/copy-fills.json" ||
+    die "copy: writing the explicit search_items fill counts failed"
+  note "copy: the explicit search_items fill counts match for all five kinds: $(jq -c .actual <<<"$record")"
 }
 
 copy_detached() {
@@ -5100,10 +5153,11 @@ copy_detached() {
 SEED_UNINDEXED_DOCUMENTS=4
 
 seed_finish_script() {
-  local unindexed=""
+  local unindexed="" image=""
   [ -z "$SEED_MANIFEST" ] && [ "$SHAPE_COPY_SOURCE_KIND" != seed ] || unindexed=" -unindexed-documents $SEED_UNINDEXED_DOCUMENTS"
   # shellcheck disable=SC2016 # $f is the runner's sh variable
-  printf '# %s\n%s\n/work/loadgen seed-finish -pg-file "$f"%s -timeout %s\n' "$1" "$COPY_DSN_ENV_PREFIX" "$unindexed" "$SEED_FINISH_TIMEOUT"
+  if copy_image_migrated dispatch || state_is '.copy_image_migrated // false'; then image=" -image-migrated"; fi
+  printf '# %s\n%s\n/work/loadgen seed-finish -pg-file "$f"%s%s -timeout %s\n' "$1" "$COPY_DSN_ENV_PREFIX" "$unindexed" "$image" "$SEED_FINISH_TIMEOUT"
 }
 
 copy_rank_clone_done() {
@@ -5164,6 +5218,7 @@ copy_run() {
     --arg s "$snapshot" --arg b "$build_start" --arg m "$COPY_MULTIPLE"
 
   copy_guard copy ", so no Dispatch was scaled above 0; its message is above"
+  copy_image_migration_require dispatch
   dispatch_stop
   listener_start
 
@@ -5195,6 +5250,12 @@ copy_run() {
   started=$(utc_ms)
   copy_detached copy-multiply 86400 "the multiply (loadgen copy)" "$(copy_script copy-multiply dispatch "" "$tail")"
   copy_step multiply "$started"
+  if copy_image_migrated dispatch; then
+    script=$(copy_script copy-fills dispatch "" "-copy-id $RUN -out $COPY_DIR")
+    script=${script/\/work\/loadgen copy /\/work\/loadgen copy-fills }
+    copy_detached copy-fills 86400 "the explicit search_items copy fill (loadgen copy-fills)" "$script"
+    copy_fill_counts_check
+  fi
 
   github_fake_start
   COPY_DISPATCH_STARTED=$(utc_ms)
@@ -5209,6 +5270,11 @@ copy_run() {
   COPY_SEED_FINISH_STARTED=$(utc_ms)
   copy_detached copy-seed-finish "$SEED_FINISH_JOB_SECONDS" "loadgen seed-finish" "$(seed_finish_script copy-seed-finish)"
   COPY_SEED_FINISH_ENDED=$(utc_ms)
+  if copy_image_migrated dispatch; then
+    sql_pod_up "copy: the image-migrated copy's readiness"
+    copy_ready_all "$(duration_seconds "$SEED_FINISH_TIMEOUT")" copy
+    restore_delete
+  fi
 
   note "copy: ranking the copy through the copy's Dispatch (loadgen copy -rank -rank-side copy${COPY_DEFER_READY:+ -defer-ready})"
   script=$(copy_script copy-rank-copy dispatch "-rank -rank-side copy${COPY_DEFER_READY:+ -defer-ready}" "-server http://${P}dispatch.$NS.svc:8766 -out $COPY_DIR")
@@ -9584,6 +9650,7 @@ reuse_copy_run() {
   put_loadgen
   copy_guard "start --reuse-copy" ", so no Dispatch was scaled up; its message is above"
   reuse_check_complete "$file_copy_id"
+  state_set '.copy_image_migrated = $image' --argjson image "$(jq -r '.image_migrated // false' "$file")"
   runner_exec mkdir -p "$COPY_DIR" || die "start --reuse-copy: mkdir $COPY_DIR in the runner failed"
   runner_put "$file" "$COPY_DIR/copy.json"
   note "start --reuse-copy: copy $file_copy_id is complete on the run's database; starting the copy's listener and Dispatch"
@@ -9725,6 +9792,9 @@ cmd_tenfold() {
       note "tenfold: the copy's write targets are the seed's own events before $write_to, the seed's end, since the seed wrote none on the mix's day ($(jq -r .source.from "$mix"))"
     else
       [ -z "$bucket" ] || restore_run "$DUMP_BUCKET" "$DUMP_PREFIX" "$DUMP_SA" "$DUMP_JOBS"
+      if [ -n "$bucket" ]; then
+        prepare_migrate
+      fi
       snapshot=$(copy_snapshot tenfold)
       build_start=$(copy_build_start tenfold)
     fi
