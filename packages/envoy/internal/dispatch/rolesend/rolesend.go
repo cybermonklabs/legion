@@ -7,6 +7,7 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -214,8 +215,8 @@ const (
 
 // Account is what Dispatch tells of a send that has not arrived, as far as it knows.
 type Account struct {
-	// Failure is the text to keep with the send and to show on its delivery line. One of
-	// PossiblyDeliveredCauses stands there alone, since the page compares the whole text.
+	// Failure is the text to keep with the send and to show on its delivery line. The page warns of a
+	// second delivery where it is one of PossiblyDeliveredCauses or ends with one as its last sentence.
 	Failure string
 	Arrival Arrival
 	// Why ends the comment's sentence about the end of the send, as Words does.
@@ -287,5 +288,7 @@ func Tell(kept, last string) Account {
 }
 
 func mayHaveArrived(text string) bool {
-	return slices.Contains(PossiblyDeliveredCauses, text)
+	return slices.ContainsFunc(PossiblyDeliveredCauses, func(cause string) bool {
+		return text == cause || strings.HasSuffix(text, " "+cause)
+	})
 }

@@ -103,6 +103,7 @@ func TestARoleSendsDecisionFollowsItsAnswer(t *testing.T) {
 		store    = contracts.StoreUnconfirmedCause
 		forward  = contracts.KeptForwardUnconfirmedCause
 		unread   = rolesend.UnreadCause
+		kept     = "The listener deferred the message, and its forward to the holder of role:planner was not confirmed. " + forward
 
 		expiredNotice = "no session took it in time (`expired`)"
 		couldNotTake  = "the session that held the role could not take it (`recipient_refused`)"
@@ -150,6 +151,10 @@ func TestARoleSendsDecisionFollowsItsAnswer(t *testing.T) {
 			rolesend.Account{Failure: expiredNotice, Arrival: rolesend.NotDelivered, Why: expiredNotice}},
 		{"an expiry notice with an unconfirmed forward", rolesend.TellExpiry(true),
 			rolesend.Account{Failure: forward, Arrival: rolesend.MayHaveArrived, Why: "Envoy did not confirm it, so it may have arrived"}},
+		{"a kept forward's failure that names its role", rolesend.Tell("", kept),
+			rolesend.Account{Failure: kept, Arrival: rolesend.MayHaveArrived, Why: "Envoy did not confirm it, so it may have arrived"}},
+		{"a text that runs into a cause with no sentence before it", rolesend.Tell("", "role:planner"+forward),
+			rolesend.Account{Failure: "role:planner" + forward, Arrival: rolesend.NotDelivered, Why: "role:planner" + forward}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
