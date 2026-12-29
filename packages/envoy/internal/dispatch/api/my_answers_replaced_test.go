@@ -51,7 +51,7 @@ func replacedMyAnswers(t *testing.T, served *server, login, query string) displa
 			where c.ask_id is not null and c.author->>'kind' = 'user' and user_threads_login(c.author->>'id') = $1
 		)
 		select count(*) over () as total, m.at, m.kind, m.ask_id, m.answer, m.reply_id, m.body, m.event_id, m.reply_edited_at, m.deleted_at, m.deleted_by, m.act,
-		       `+myAnswerItemColumns(viewerHidesRows(r.Context()))+`
+		       `+myAnswerItemColumns(false)+`
 		from mine m
 		join asks a on a.id = m.ask_id::uuid`+inboxsql.AskedOfPersonJoins+`
 		where true `+where+`
