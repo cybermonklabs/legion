@@ -615,7 +615,6 @@ var callerUnadmitted = map[string]string{
 	"POST /api/v1/artifacts/{id}/restores": callerNoRestore,
 	"POST /api/v2/artifacts/{id}/restores": callerNoRestore,
 	"POST /api/v2/session-moves":           callerNoBoxSession,
-	"PUT /api/v2/going-runs/{id}/plan-review": "for one capture",
 	"POST /api/v2/session-moves/consume":   callerNoBoxSession,
 	"POST /api/v2/session-moves/assign":    "an assignment reads the session's owner from the Envoy listener's registration of the session (sessionMoveRegistryOwner), which no world's listener serves",
 }
