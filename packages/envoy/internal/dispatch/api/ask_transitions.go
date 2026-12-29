@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -354,22 +353,8 @@ func (s *server) sessionOrPerson(w http.ResponseWriter, r *http.Request, supplie
 		s.writeHandlerError(w, r, err)
 		return model.Actor{}, "", false
 	}
-	named := ""
-	if actsAsPerson(r) {
-		named = requestSession(r)
-		if named != "" && caller.Credential.TokenID != "" && caller.Credential.Session == "" {
-			person, _ := personLogin(caller)
-			if err := s.refuseSessionOfAnotherPerson(r.Context(), &person, named); err != nil {
-				s.writeHandlerError(w, r, err)
-				return model.Actor{}, "", false
-			}
-		}
-	}
-	if named == "" || named == strings.TrimSpace(noted) {
+	if named := requestSession(r); !actsAsPerson(r) || named == "" || named == strings.TrimSpace(noted) {
 		noteActorSession(r, noted, supplied)
-	}
-	if named != "" {
-		accesslog.NoteActingSession(r.Context(), named)
 	}
 	return actor, noted, true
 }

@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -882,6 +883,17 @@ func TestAPersonalTokenRefusedAnotherPersonsSessionKeepsItsCharge(t *testing.T) 
 	}, nil)
 	request.Header.Set("X-Dispatch-User", sessionPersonOther)
 	browser.send(t, request, sessionPersonOther)
+	const foreignSession = "ses-another-persons-query-session"
+	if err := access.TieSession(t.Context(), p.rig.database.Pool, foreignSession, sessionPersonOther); err != nil {
+		t.Fatal(err)
+	}
+	authored := openAskAs(t, p.rig.handler, p.key, brokerTestSession, "Which session authored this ask?")
+	asAuthor := measureCharges(p.rig.handler, logged, charged, "session", http.StatusOK)
+	request = jsonRequest(t, http.MethodPost, "/api/v1/asks/"+authored+"/resolve?session="+foreignSession, map[string]any{
+		"kind": "resolved", "reason": "The session that asked closes its ask.", "actor": namedSession(brokerTestSession),
+	}, nil)
+	request.Header.Set("Authorization", "Bearer "+alice.Token)
+	asAuthor.send(t, request, brokerTestSession)
 }
 
 func requireChargedToTheActingSession(t *testing.T, what string, rig *delegationAPIRig, charged *chargeLog, lines []string) {
