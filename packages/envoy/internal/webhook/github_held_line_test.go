@@ -89,7 +89,7 @@ func TestAHeldCIDeliveryWritesTheLineItsRecordsMakeIt(t *testing.T) {
 			recorder := &mockRecorder{heldRecords: row.records, heldErr: row.err}
 			var opts []GitHubOption
 			if row.copies {
-				opts = append(opts, WithCICopies(true, func() int64 { return 12345 }, nil))
+				opts = append(opts, WithCICopies(true, func() int64 { return 12345 }, copyEpochAt(12345)))
 			}
 			handler := GitHubHandler("s", "@legion", "77", publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), opts...)
 			raw, err := json.Marshal(row.body)
