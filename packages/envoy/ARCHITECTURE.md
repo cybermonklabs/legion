@@ -261,6 +261,12 @@ The three share one module, which pins their dependency versions, and one image;
   Close preflight uses that discovery without flushing on the pool; it persists a nonempty batch in a short transaction outside the close action's commit hooks, so a refused close stores the refresh without committing its Idempotency-Key.
   Dry-run, read-only and at-cut reads add no refresh writes.
 
+- Results reads share a process pool of 64 GitHub page calls, and each read holds at most 32.
+  Each page attempt takes its read's slot before the process's slot and releases both before a retry wait; branch and merge comparisons and legacy check-run pages use the same pool.
+  Token mints and installation lookups take no slot.
+  A 40-second timer bounds only the commit-message history reads reached by results and record-time read-through, without canceling other GitHub calls or database work.
+  A commit-pulls read whose history that timer cuts stores no head row, including rows attributed before the cut, and releases its claim so a healthy read can ask again.
+
 - Dispatch's CI intake writes a Postgres CI record from the listener's copies of GitHub's CI deliveries on `ENVOY_CI_COPIES`, its receipt of each copy on `ENVOY_CI_RECEIPTS` and the repair's answers on the GitHub lane, through the durables `dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications`.
   The intake binds the `dispatch-ci` and `dispatch-ci-receipts` the topology declares and creates `dispatch-ci-notifications` itself;
   it deletes and changes none of them, because deleting a consumer of an interest-retention stream can remove its unread messages.
@@ -565,7 +571,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Those keys then decide the pull request at its merged head and base branch: only a read that shows the pull request merged, in the row's own repository, at that head and base, with its last commit at the head, files keys under that version, and a merged pull request's head and base no longer move.
   A delivery step that read the whole history writes the issue of a head row that exists and creates none, but leaves a row incomplete that its own event's cut body left incomplete; it marks the delivery row's commit keys as the whole history's, and a head row that comes to exist later takes them; under the head row's lock, a credit from a cut list never replaces keys that a whole read stored.
   A credit from the whole history replaces a credit from a cut list whatever their event times, a history that no read shows whole leaves nobody credited from the cut list, and the event-time guard orders only two credits of the same kind.
-  A results read, and the read-through of a recorded result, reads no page of a history; where stored whole-history keys credit another issue than the list, the read follows that issue's merge, and a side merge's landing costs it one comparison call.
+  A results read, and the read-through of a recorded result, reads no whole-history comparison; where stored whole-history keys credit another issue than the list, the read follows that issue's merge, and a side merge's landing costs it one comparison call.
   A pull request that has not merged is credited from the commits its writes read, and its keys are filed and taken under the parser's version.
   An intake event or a reconcile pass reads a history at most once while its head and base stay the same, a failed or refused read included, apart from four cases where no row can carry what the first read found: a head row that is not read beside a partial delivery row, a head row that is not read beside a delivery row whose inputs no read stored, an owed merge replayed with no delivery row, and old rows of one pull request stored under two spellings of its repository.
   A history that GitHub refuses for good, of 10,000 commits or more or whose comparison counts another number of commits than the merged pull request, leaves its rows incomplete, stamps the head row read and credits nobody from the cut list, and the backfill asks again only after a back-off of 15 minutes to a day, with the row still listed; a page that fails, or a walk that ends short of the comparison's count, leaves them unread for the next pass.

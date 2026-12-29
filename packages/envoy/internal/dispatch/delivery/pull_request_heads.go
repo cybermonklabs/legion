@@ -2531,6 +2531,9 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 		defer cancel()
 	}
 	readToken := func() (string, error) { return token(readCtx) }
+	historyCtx, historyDone := boundHistoryRead(readCtx, pullRepo, number, read.at.sha)
+	readCtx = historyCtx
+	defer func() { historyDone(nil) }()
 	var listed githubapp.CommitList
 	var readErr error
 	elsewhere := read.at.merged && !strings.EqualFold(pullRepo, read.keysRepo)
@@ -2556,6 +2559,7 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 			cut = true
 		}
 	}
+	readErr = historyDone(readErr)
 	if readErr != nil {
 		if limited, ok := githubapp.AsRateLimit(readErr); ok {
 			return headAttributionResult{source: string(sourceNone)}, limited
@@ -3091,11 +3095,9 @@ func RepositoryUnreadable(err error) bool {
 // The rows written say nothing of it on their own: the row of a pull request whose head has
 // moved on is written at the head it has now, not at the commit that was asked about.
 //
-// An attribution that fails part-way leaves the rows attributed before it written, as it always
-// has, and answers its error. A write that fails stops the store and answers its error; by then
-// every pull request GitHub named has been attributed, since the read comes first, so that
-// failure can cost the commit-message reads of the pull requests after the failed row, which
-// change nothing stored.
+// An attribution that fails part-way leaves the rows attributed before it written and answers
+// its error, unless WithHistoryDeadline stopped a history read: that read writes no row.
+// A write that fails stops the store and answers its error.
 //
 // broker is the caller's own event broker, which a row this read re-attributes records its move
 // through (UpsertPullRequestHead); a caller that holds none hands over nil and the move is
@@ -3121,10 +3123,11 @@ func (a *Attributor) ReadThroughCommitPulls(
 // request (HeadAnswers.Add), whose reads of the results path lay them on the stored rows
 // (Branches.ApplyCommitOnBranch among them), so both reads answer alike.
 type CommitPulls struct {
-	Heads     []PullRequestHead
-	AtHead    bool
-	OtherBase bool
-	stamped   bool
+	Heads       []PullRequestHead
+	AtHead      bool
+	OtherBase   bool
+	stamped     bool
+	historyStop error
 }
 
 // ReadCommitPulls is the read half of ReadThroughCommitPulls, and writes nothing: it asks GitHub
@@ -3228,6 +3231,9 @@ func (a *Attributor) ReadCommitPulls(
 		if err != nil {
 			return pulls, err
 		}
+		if historyWasStopped(attributed.commitReadErr) {
+			pulls.historyStop = attributed.commitReadErr
+		}
 		head := headRow(key, readVia, payload, attributed, nil)
 		if attributed.complete {
 			facts := heldFacts(repoFull, key, payload)
@@ -3251,7 +3257,11 @@ func (a *Attributor) ReadCommitPulls(
 // (rekeyAndDropHead). Each write records its attribution move through broker and a merge's
 // branch answer with it (UpsertPullRequestHead). It answers how many rows it wrote, and stops at
 // the first write that fails.
+// A history stopped by WithHistoryDeadline writes no row.
 func StoreCommitPulls(ctx context.Context, pool *store.Pool, broker *events.Broker, pulls CommitPulls) (int, error) {
+	if pulls.historyStop != nil {
+		return 0, pulls.historyStop
+	}
 	ctx = store.WithoutBeforeCommit(ctx)
 	written := 0
 	for _, head := range pulls.Heads {

@@ -47,6 +47,51 @@ func appendPage[Item any](items, page []Item) []Item {
 	return append(items, page...)
 }
 
+type callSlotsKey struct{}
+
+type callSlots struct {
+	pool, limit chan struct{}
+}
+
+// WithCallSlots limits concurrent page attempts on ctx to limit and shares pool with other reads.
+// A page gives both slots back before waiting to retry.
+func WithCallSlots(ctx context.Context, pool chan struct{}, limit int) context.Context {
+	return githubapp.WithPageCallSlot(context.WithValue(ctx, callSlotsKey{}, callSlots{pool: pool, limit: make(chan struct{}, limit)}), TakeCallSlot)
+}
+
+// TakeCallSlot takes the read's slot before the shared pool's, until release is called.
+// A canceled wait gives back any slot it acquired.
+func TakeCallSlot(ctx context.Context) (release func(), err error) {
+	slots, carries := ctx.Value(callSlotsKey{}).(callSlots)
+	if !carries {
+		return func() {}, nil
+	}
+	if err := takeCall(ctx, slots.limit); err != nil {
+		return nil, err
+	}
+	if err := takeCall(ctx, slots.pool); err != nil {
+		<-slots.limit
+		return nil, err
+	}
+	return func() {
+		<-slots.pool
+		<-slots.limit
+	}, nil
+}
+
+func takeCall(ctx context.Context, calls chan struct{}) error {
+	select {
+	case calls <- struct{}{}:
+		if ctx.Err() != nil {
+			<-calls
+			return context.Cause(ctx)
+		}
+		return nil
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	}
+}
+
 func askGitHubPage(ctx context.Context, waits pageClock, ask func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error) {
 	return askRetryableGitHubPage(ctx, waits, func(asked context.Context) ([]byte, int, http.Header, bool, error) {
 		body, status, header, err := ask(asked)
@@ -55,12 +100,30 @@ func askGitHubPage(ctx context.Context, waits pageClock, ask func(context.Contex
 }
 
 func askRetryableGitHubPage(ctx context.Context, waits pageClock, ask func(context.Context) ([]byte, int, http.Header, bool, error)) ([]byte, int, http.Header, error) {
+	meter := historyMeterOf(ctx)
 	for attempt := 1; ; attempt++ {
+		release, err := TakeCallSlot(ctx)
+		if err != nil {
+			return nil, 0, nil, err
+		}
 		asked, held := githubreads.Hold(ctx)
+		var started time.Time
+		if meter != nil {
+			started = time.Now()
+		}
 		body, status, header, canRetry, err := ask(asked)
-		if canRetry && retryGitHubPage(ctx, attempt, status, err) && waits.Sleep(ctx, githubPageBackoff.Ceiling(attempt)) == nil {
-			held.Drop()
-			continue
+		if meter != nil {
+			meter.add(time.Since(started))
+		}
+		release()
+		if canRetry && retryGitHubPage(ctx, attempt, status, err) {
+			if waitErr := waits.Sleep(ctx, githubPageBackoff.Ceiling(attempt)); waitErr == nil {
+				held.Drop()
+				continue
+			} else if meter != nil {
+				held.Keep()
+				return nil, status, header, waitErr
+			}
 		}
 		held.Keep()
 		return body, status, header, err

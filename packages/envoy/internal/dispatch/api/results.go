@@ -716,10 +716,12 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 	var reader *comparisonReader
 	if !atCut {
 		if s.deps.resultsGitHub() != nil {
-			if err := s.takeResultsRead(ctx); err != nil {
+			computation, release, err := s.startResultsComputation(ctx)
+			if err != nil {
 				return issueCheckResults{}, nil, err
 			}
-			defer func() { <-s.resultsReads }()
+			ctx = computation
+			defer release()
 		}
 		reader = newComparisonReader(s, at, readOnly, map[string]repositoryAnswer{issueKey: repo})
 		if gate != nil {
@@ -1278,7 +1280,6 @@ func (s *server) refuseResultScreenshots(ctx context.Context, q queryer, issueKe
 	return nil
 }
 
-// commit is taken to be of: the linked repository refuseUnknownCommit answered before the write
 func (s *server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha string, repo *string) {
 	if repo == nil || s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return
@@ -1291,6 +1292,8 @@ func (s *server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha
 	if known {
 		return
 	}
+	ctx, cancel := s.resultsHistoryRead(ctx)
+	defer cancel()
 	if _, _, err := s.deps.Attributor.ReadThroughCommitPulls(
 		ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), s.deps.Events, *repo, sha, time.Now()); err != nil {
 		slog.Info("dispatch: GitHub named no pull request for a recorded result's commit",

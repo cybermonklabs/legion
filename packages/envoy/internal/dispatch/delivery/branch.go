@@ -407,6 +407,11 @@ func readRepository(ctx context.Context, client *githubapp.Client, repoFull stri
 	if err != nil {
 		return githubapp.RepositoryAnswer{}, err
 	}
+	release, err := TakeCallSlot(ctx)
+	if err != nil {
+		return githubapp.RepositoryAnswer{}, err
+	}
+	defer release()
 	return client.Repository(ctx, token, owner, repo)
 }
 
@@ -415,5 +420,10 @@ func askGitHubCommitOnBranch(ctx context.Context, client *githubapp.Client, repo
 	if err != nil {
 		return false, err
 	}
+	release, err := TakeCallSlot(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer release()
 	return client.CommitOnBranch(ctx, token, owner, repo, branch, sha)
 }
