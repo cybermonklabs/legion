@@ -293,6 +293,56 @@ test("an approval card offers the same actions at 1280, 1024 and 1023 px", async
   expect(named[1023], "1023 px against 1280 px").toEqual(named[1280]);
 });
 
+// SLOW(>=2s): one approval request seeded, then its foot read at 1024 and 1280.
+test("at 1024 and 1280 px the approval's foot holds its box, then Reaches and every button on one line inside the pane", async ({
+  page,
+}) => {
+  const { id } = await seedApproval();
+  for (const width of [1024, 1280]) {
+    const card = await openCard(page, width, id);
+    const controls = heldFoot(card).locator("[data-ask-box-controls]");
+    await expect(controls.locator("[data-approval-request-approve]")).toBeVisible();
+    await expect(controls.locator("[data-ask-reaches]")).toHaveText("Reaches 1");
+    const row = await controls.evaluate((line) => {
+      const pane = line.closest('[data-testid="inbox-pane"]');
+      const foot = line.closest("[data-held-foot]");
+      if (pane === null || foot === null) throw new Error("the foot is not in the pane");
+      const parts = [line.querySelector("[data-ask-reaches]"), ...line.querySelectorAll("button")]
+        .filter((one): one is HTMLElement => one instanceof HTMLElement)
+        .filter((one, at, all) => all.indexOf(one) === at && one.getClientRects().length > 0)
+        .map((one) => {
+          const box = one.getBoundingClientRect();
+          return {
+            middle: Math.round(box.top + box.height / 2),
+            name: (one.getAttribute("aria-label") ?? one.textContent ?? "").trim(),
+            right: box.right,
+          };
+        });
+      return {
+        footSpills: foot.scrollWidth > foot.clientWidth,
+        lineRight: line.getBoundingClientRect().right,
+        paneRight: pane.getBoundingClientRect().right,
+        parts,
+      };
+    });
+    expect(
+      row.parts.map(({ name }) => name),
+      `${width} px: the foot's controls`
+    ).toEqual(["Reaches 1", "Reply", "More actions", "Approve", "Request changes"]);
+    const reaches = row.parts[0]?.middle;
+    for (const part of row.parts) {
+      expect(part.middle, `${width} px: ${part.name} on the line of Reaches`).toBe(reaches);
+      expect(part.right, `${width} px: ${part.name} inside the foot`).toBeLessThanOrEqual(
+        row.lineRight + 0.5
+      );
+    }
+    expect(row.lineRight, `${width} px: the foot inside the pane`).toBeLessThanOrEqual(
+      row.paneRight
+    );
+    expect(row.footSpills, `${width} px: the foot scrolls sideways`).toBe(false);
+  }
+});
+
 // SLOW(>=2s): one question seeded, then read at 390 and at 1440 with a badge put in its place.
 test("a rewrite badge in the asker's line moves nothing: below 768 px it takes the place of asked and the time, at 1440 it stands after them", async ({
   page,
@@ -373,6 +423,47 @@ async function shownLines(box: Locator): Promise<{ lines: number; scrolls: boole
   });
 }
 
+// SLOW(>=2s): one question of three paragraphs seeded, its card read in the phone's reading view.
+test("on a touch floor the card's question sits on 24 px lines in the reading view @phone @phone-only", async ({
+  page,
+}) => {
+  await createProject({ key: "CARD", name: "Card" });
+  const issue = await createIssue({ project: "CARD", title: "Lease mirror" });
+  const ask = await createAsk(
+    issue.key,
+    {
+      options: OPTIONS,
+      question: [
+        QUESTION,
+        "",
+        "The ledger reads the lease before each write.",
+        "",
+        "[Upper choice](https://example.invalid/upper)\\\n[Lower choice](https://example.invalid/lower)",
+      ].join("\n"),
+    },
+    agent
+  );
+  const card = await openCard(page, 390, ask.id);
+  expect(
+    await page.evaluate(() => matchMedia("(width < 80rem) and (any-pointer: coarse)").matches),
+    "the touch floor applies"
+  ).toBe(true);
+  const paragraphs = card.locator("[data-ask-question] p");
+  await expect(paragraphs).toHaveCount(3);
+  await expect(paragraphs.last().getByRole("link", { name: "Lower choice" })).toBeVisible();
+  const drawn = await paragraphs.evaluateAll((all) =>
+    all.map((one) => {
+      const style = getComputedStyle(one);
+      return `${style.fontSize}/${style.lineHeight}`;
+    })
+  );
+  expect(drawn, "each paragraph's size and line").toEqual(["14px/24px", "14px/24px", "14px/24px"]);
+  expect(
+    Math.round((await boxOf(paragraphs.last(), "the two-line paragraph")).height),
+    "the paragraph of two links takes two 24 px lines"
+  ).toBe(48);
+});
+
 test.describe("on a touch screen", () => {
   test.use({ hasTouch: true });
 
@@ -426,47 +517,6 @@ test.describe("on a touch screen", () => {
       scrolls: true,
     });
     expect(await buttonTops(), "the buttons stay where they are").toEqual(before);
-// SLOW(>=2s): one question of three paragraphs seeded, its card read in the phone's reading view.
-test("on a touch floor the card's question sits on 24 px lines in the reading view @phone @phone-only", async ({
-  page,
-}) => {
-  await createProject({ key: "CARD", name: "Card" });
-  const issue = await createIssue({ project: "CARD", title: "Lease mirror" });
-  const ask = await createAsk(
-    issue.key,
-    {
-      options: OPTIONS,
-      question: [
-        QUESTION,
-        "",
-        "The ledger reads the lease before each write.",
-        "",
-        "[Upper choice](https://example.invalid/upper)\\\n[Lower choice](https://example.invalid/lower)",
-      ].join("\n"),
-    },
-    agent
-  );
-  const card = await openCard(page, 390, ask.id);
-  expect(
-    await page.evaluate(() => matchMedia("(width < 80rem) and (any-pointer: coarse)").matches),
-    "the touch floor applies"
-  ).toBe(true);
-  const paragraphs = card.locator("[data-ask-question] p");
-  await expect(paragraphs).toHaveCount(3);
-  await expect(paragraphs.last().getByRole("link", { name: "Lower choice" })).toBeVisible();
-  const drawn = await paragraphs.evaluateAll((all) =>
-    all.map((one) => {
-      const style = getComputedStyle(one);
-      return `${style.fontSize}/${style.lineHeight}`;
-    })
-  );
-  expect(drawn, "each paragraph's size and line").toEqual(["14px/24px", "14px/24px", "14px/24px"]);
-  expect(
-    Math.round((await boxOf(paragraphs.last(), "the two-line paragraph")).height),
-    "the paragraph of two links takes two 24 px lines"
-  ).toBe(48);
-});
-
   });
 });
 

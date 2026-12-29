@@ -571,7 +571,14 @@ export function AskBody({
         </button>
       </div>
     ) : framed ? (
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-3" data-ask-box-controls="">
+      <div
+        className={
+          approvalFoot === undefined
+            ? "flex flex-wrap items-center gap-x-2 gap-y-3"
+            : "@container/ask-foot flex flex-wrap items-center gap-x-2 gap-y-3"
+        }
+        data-ask-box-controls=""
+      >
         <AskRecipients
           askId={displayedAsk.id}
           claimant={threadQuery.data?.claimant ?? null}
@@ -600,7 +607,7 @@ export function AskBody({
         {replySent ? (
           <ReplySent className={tooltips ? textSecondaryOnSurface : pageMutedText} />
         ) : null}
-        <div className="ml-auto flex flex-wrap items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center gap-2 @max-[30rem]/ask-foot:gap-1 @max-[30rem]/ask-foot:[&_button]:px-2">
           {approvalFoot !== undefined && reasonRequired ? (
             <>
               {/* biome-ignore lint/plugin/native-control: Cancel takes the card's secondary look (refusableLook card-secondary) beside Send request for changes; the design Button takes no className, so it cannot draw this look unchanged */}
