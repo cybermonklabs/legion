@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -38,7 +39,7 @@ func TestAQuestionMapHoldsItsDocumentToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 			ask := testwait.Until(t, "the settlement that opens the ask of "+privateTestProject+"'s handbook", func() (string, bool) {
 				read := rig.asPerson(t, http.MethodGet, mapPath, nil)
 				requireTaken(t, "read "+mapPath, read, http.StatusOK)
-				for _, question := range decodeBody[referenceQuestions](t, read).Questions {
+				for _, question := range decodeBody[displaymodel.ReferenceQuestions](t, read).Questions {
 					if question.BlockID == handbookQuestion && question.Ask != "" {
 						return question.Ask, true
 					}

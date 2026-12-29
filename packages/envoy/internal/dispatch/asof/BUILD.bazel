@@ -10,6 +10,8 @@ go_library(
         "decorator.go",
         "doc.go",
         "event_log.go",
+        "ids.go",
+        "leave_out.go",
         "one_trip.go",
         "shadows.go",
         "shadows_asks.go",

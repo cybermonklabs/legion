@@ -77,7 +77,7 @@ The pick can hold a row too many, which the statement's own test of the row at t
 With `since` it also asks if any ask of that project or session, closed or not, opened from then to the cut, and builds such asks one by one until one existed at the cut (`asof.AskCandidatesSince`).
 A row's time can be a server's clock, and an event's is the database's, so the pick keeps an ask whose row closed up to an hour before the cut.
 `GET /api/v1/agents/{session_id}/answers` picks the comments and messages with an attempt to that session (`asof.PostsAttemptedTo`).
-The text of a document picks the asks whose block stands in it now, and every ask of its issue, since an ask block can move to another document of its issue (`asof.BlockAskCandidates`).
+The text of a document picks the asks whose block stands in it now, and every ask of its issue, since an ask block can move to another document of its issue (`asof.AsksOfDocuments`).
 A block with no ask of its own can be a copy, and the read that looks for its source picks the asks of the issue's documents, or of the project's documents where the text is on no issue.
 The state of a delivery attempt is `sent` once a reply answered it at the cut, and else comes from its newest receipt at the cut, which the comment's id finds through `events_comment_receipts` and the message's through `events_message_copy`.
 So the events of other kinds on an issue, and the attempts on other posts, add no work to a read of an issue's comments or of a session's answers.

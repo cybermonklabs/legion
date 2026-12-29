@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -104,9 +105,9 @@ func TestTaskCarryRefusesAPlanWrittenAfterItsEvidence(t *testing.T) {
 				}
 				return
 			}
-			var refusal *apiError
-			if !errors.Is(err, errReportStale) || !errors.As(err, &refusal) || refusal.code.Name() != "RUN_REPORT_CONFLICT" ||
-				refusal.code.Status() != http.StatusConflict || all != 0 {
+			var refusal *apicode.Refused
+			if !errors.Is(err, errReportStale) || !errors.As(err, &refusal) || refusal.Code.Name() != "RUN_REPORT_CONFLICT" ||
+				refusal.Code.Status() != http.StatusConflict || all != 0 {
 				t.Fatalf("the carry of %s at %s after the plan write: err=%v, %d carried heads, want 409 RUN_REPORT_CONFLICT and none",
 					receipt.ID, head, err, all)
 			}

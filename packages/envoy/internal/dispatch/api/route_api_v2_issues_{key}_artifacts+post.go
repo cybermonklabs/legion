@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"net/http"
 )
 
@@ -17,7 +18,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "artifacts", Kind: kindCollection, Key: "{id}",
 		Body: requestBody{Kind: bodyUpload, Type: jsonArtifactUpload{}},
 		Shape: routeShape{
-			Status: http.StatusCreated, Response: artifactUploadV2{}, Advice: writeAdvice{},
+			Status: http.StatusCreated, Response: artifactUploadV2{}, Advice: displaymodel.WriteAdvice{},
 			OtherAdvice: []any{documentWriteAdvice{}}, Refusals: uploadPreconditionRefusalAnswers(),
 		},
 		Scope: scopeProject, ProjectOf: projectPathIssue,

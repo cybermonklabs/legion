@@ -27,6 +27,7 @@ go_library(
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/clock",
+        "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelpace",

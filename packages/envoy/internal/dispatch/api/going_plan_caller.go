@@ -422,7 +422,7 @@ func readGoingApproval(ctx context.Context, q queryer, run string, plan int, log
 
 func (s *server) serveGoingWrite(ctx context.Context, caller resolvedCaller, call goingplan.Call, mutation *goingRouteMutation) agentwire.CallAnswer {
 	ctx = context.WithValue(ctx, resolvedCallerKey{}, caller)
-	ctx = context.WithValue(ctx, goingMutationKey{}, mutation)
+	ctx = withGoingMutation(ctx, mutation)
 	r, err := http.NewRequestWithContext(ctx, call.Method, s.deps.Origins.Canonical()+call.Path, bytes.NewReader(call.Body))
 	if err != nil {
 		return agentwire.CallAnswer{Status: http.StatusInternalServerError}

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -646,7 +647,7 @@ func (rig sweepRig) strandStoppedDefine(document string) string {
 		insert into definitions (id, person, artifact_id, words, attempts, started_at, heartbeat_at, created_at)
 		values (gen_random_uuid(), 'alice', $1::uuid, array['word'], 1, now() - $2::interval, now() - $2::interval, now() - $2::interval)
 		returning id::text
-	`, document, intervalOf(runHeartbeatLapse+5*time.Second)).Scan(&id); err != nil {
+	`, document, intervalOf(askrows.RewriteHeartbeatLapse+5*time.Second)).Scan(&id); err != nil {
 		rig.t.Fatalf("strand a stopped Define: %v", err)
 	}
 	return id

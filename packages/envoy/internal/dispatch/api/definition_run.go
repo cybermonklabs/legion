@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
@@ -27,7 +28,7 @@ const (
 	definitionAttempts = 3
 	pendingDefinition  = "d.attempts is not null and d.finished_at is null"
 
-	definitionClaimWait = runHeartbeatLapse - 2*runHeartbeat
+	definitionClaimWait = askrows.RewriteHeartbeatLapse - 2*runHeartbeat
 )
 
 type definitionRun struct {
@@ -52,8 +53,7 @@ func definitionDocumentLive(id string) string {
 func definitionVisible(alias, viewer string) string {
 	return `(` + alias + `.project is null or ` + access.ProjectClause(alias+".project", viewer) + `) and
 		(case when ` + alias + `.ask_id is not null then exists (
-			select 1 from asks a where a.id = ` + alias + `.ask_id and ` +
-		access.ItemOwnerClause("a.issue_key", "a.artifact_id", viewer) + ` and ` +
+			select 1 from ` + askrows.Seen(viewer, askrows.ID, askrows.ArtifactID, askrows.BlockArtifactID, askrows.BlockID, askrows.Anchor) + ` a where a.id = ` + alias + `.ask_id and ` +
 		definitionDocumentLive(reviewer.AskDocumentIDSQL+"::uuid") + `)
 		else exists (
 			select 1 from artifacts a where a.id = ` + alias + `.artifact_id and ` +
@@ -269,7 +269,7 @@ func (s *server) streamDefinition(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	options := draftstream.Options{Poll: draftStreamPoll, Bound: s.defineBound(), Clock: s.clock()}
+	options := draftstream.Options{Poll: draftstream.Poll, Bound: s.defineBound(), Clock: s.clock()}
 	statement := `
 		select draft, ` + pendingDefinition + `, (` + pendingDefinition + ` and ` + stoppedRun("d", options.Bound) + `)
 		from definitions d where id = $1 and person = $2 and ` + definitionVisible("d", "$3")

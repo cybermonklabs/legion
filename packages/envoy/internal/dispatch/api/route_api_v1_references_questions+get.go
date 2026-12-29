@@ -1,6 +1,8 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"net/http"
 )
 
@@ -15,13 +17,13 @@ var _ = declareRoute(routeDecl{
 		"Sending If-None-Match answers 304 Not Modified with the tag and no body, from one statement over the revision tables, only when it holds the tag of the caller's last answer, alone or in a comma-separated list of at most " +
 		routeDescriptionNumbers.Sprintf("%d", questionMapETagMaxList) +
 		" entity tags compared weakly (RFC 9110 §13.1.2, with `*` read as no field), while no write of the map's document, of a document its copies are read from, of the owner's reply chains, primary spec, copies, removals or node visibility, or of the project's access has been made. A longer list reads the map, which answers 200 with a fresh tag. " +
-		"A tag opens only for the reader, the source, the build and the " + displayTreesHeader + " variant it was sealed for. Two reads of one state give two tags. " +
+		"A tag opens only for the reader, the source, the build and the " + texttrees.Header + " variant it was sealed for. Two reads of one state give two tags. " +
 		"The map of an ask, a comment or a message carries Cache-Control: private, max-age=60 and Vary: Cookie on both 200 and 304, so a browser answers a repeat within the minute from its own cache, and only under the sign-in that read it; the map of a document (kind=artifact), which an event refreshes, and every refusal carry no cache header. " +
 		"GET /api/v2/asks?source=<kind>:<id>, its /api/v2 successor, reads the same map and answers no ETag and no 304. " +
 		"A source whose text belongs to no document - a direct message, an id nothing holds (an ask, comment or message id, or a kind=artifact id prefix; a whole kind=artifact id nothing holds answers [], as above) - and an ask, comment or message source whose document the reader may not see are 404 NOT_FOUND; a kind that is none of the four is 400 INVALID_KIND; a missing id is 400 INVALID_QUERY; an id prefix two sources carry is 409 ID_AMBIGUOUS.",
 	Handler:               (*server).getReferenceQuestions,
 	Successor:             deletedFor(http.MethodGet, "/asks?source={kind}:{id}"),
 	Read:                  readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape:                 routeShape{Status: http.StatusOK, Response: referenceQuestions{}, Params: referenceQuestionsQuery{}},
+	Shape:                 routeShape{Status: http.StatusOK, Response: displaymodel.ReferenceQuestions{}, Params: referenceQuestionsQuery{}},
 	ResolvesQueryIDPrefix: true,
 })

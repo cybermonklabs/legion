@@ -63,15 +63,15 @@ func (write unreadableRowWrite) missingAnswer(caller unreadableRowCaller) (statu
 	switch {
 	case caller.delegated && !write.delegation:
 		refusal := delegationRefusal("this route is not a session read or a permitted text answer operation")
-		return http.StatusForbidden, write.codeName(refusal.code), refusal.message
+		return http.StatusForbidden, write.codeName(refusal.Code), refusal.Message
 	case caller.delegated:
 		refusal := delegationRefusal("this write does not resolve within the delegated project")
-		return http.StatusForbidden, write.codeName(refusal.code), refusal.message
+		return http.StatusForbidden, write.codeName(refusal.Code), refusal.Message
 	case caller.names != "" && write.personScope:
 		return http.StatusForbidden, write.codeName(apicode.OAuthScopeRequired), ""
 	case caller.names != "":
 		refusal := outsideProjectScopeError(caller.names)
-		return http.StatusForbidden, write.codeName(refusal.code), refusal.message
+		return http.StatusForbidden, write.codeName(refusal.Code), refusal.Message
 	case caller.approveOnly && !write.approveOnly:
 		return http.StatusForbidden, write.codeName(apicode.ApproveOnlyToken), ""
 	case caller.personPod && write.podDecision:

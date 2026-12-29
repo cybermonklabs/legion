@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 )
 
 var plainRewriteBodyRefusal = apicode.Refusal{Condition: apicode.RewriteBodyGiven, Code: apicode.InvalidJSON}
@@ -37,10 +38,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"who deleted it and when, before any model call. It needs the person scope, and with no model group for Rewrite and Define " +
 			"(DISPATCH_REWRITE_DEFINE_MODEL_*) it is 503 REWRITE_NO_MODEL. A Dispatch-Test-Model header is 400 " +
 			"TEST_MODEL_REFUSED but on a server with its test hooks that lists the model it names (DISPATCH_TEST_MODELS).",
-		Handler:     s.rewriteAsk,
+		Handler:     func(w http.ResponseWriter, r *http.Request) { s.askRoutes().Rewrite(w, r) },
 		GoingExempt: goingWriteNoToolYet,
 		Resource:    "rewrites", Kind: kindCollection,
-		Shape: routeShape{Status: http.StatusAccepted, Response: askRewriteAnswer{}},
+		Shape: routeShape{Status: http.StatusAccepted, Response: askroutes.AskRewriteAnswer{}},
 		Scope: scopeProject, ProjectOf: projectPathAsk,
 		IDs: &idRoute{Kind: "ask", NotFound: apicode.NotFound},
 		Refusals: []apicode.Refusal{
