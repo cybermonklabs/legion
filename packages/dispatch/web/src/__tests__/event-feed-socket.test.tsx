@@ -1658,3 +1658,163 @@ test("an event during the Inbox GET gets one trailing read after the quiet windo
     read.mockRestore();
   }
 });
+
+// GitHub card recovery comparison. Keep this block runnable on the merge base.
+const recoveryLink = "https://github.com/Acme/Widgets/pull/7";
+const recoveryHead = "a".repeat(40);
+const recoveryNextHead = "b".repeat(40);
+const recoveryCases = [
+  { name: "CI starts after an empty answer and fails", move: true, empty: true, outcome: "failure" },
+  { name: "CI finishes without a Dispatch check event", pending: true, outcome: "success" },
+  { name: "a new head takes five seconds to reach GitHub", move: true, delay: true, outcome: "success" },
+  { name: "a finalized pull stays open for five seconds", close: true, delay: true, outcome: "merged" },
+  { name: "a pull merges without a finalized event", close: true, signal: true, outcome: "merged" },
+  { name: "the first finalized-event read fails", close: true, failPull: true, outcome: "merged" },
+  { name: "the first event check-list read fails", pending: true, failChecks: true, outcome: "success" },
+  { name: "a kept answer carries Age", age: true, outcome: "Merged title" },
+  { name: "twenty check updates during one CI run", busy: true, outcome: "success" },
+] satisfies readonly RecoveryCase[];
+
+interface RecoveryCase {
+  readonly name: string;
+  readonly move?: boolean;
+  readonly empty?: boolean;
+  readonly pending?: boolean;
+  readonly delay?: boolean;
+  readonly close?: boolean;
+  readonly signal?: boolean;
+  readonly failPull?: boolean;
+  readonly failChecks?: boolean;
+  readonly age?: boolean;
+  readonly busy?: boolean;
+  readonly outcome: string;
+}
+
+function recoveryCheckEvent(head: string): DispatchEvent {
+  return {
+    ...issueUpdated(1),
+    type: "check.state_changed",
+    payload: {
+      issue: "CORE-1", check_artifact_id: null, repo: "acme/widgets", head, pull_requests: [7],
+      checks: [], check: null, check_version: null, state: null, reason: "", roles: [], results: [],
+      ci_case: "", serial: 1,
+    },
+  };
+}
+
+function recoveryFinalizedEvent(): DispatchEvent {
+  return {
+    ...issueUpdated(1),
+    type: "pull_request.finalized",
+    payload: {
+      repository: "acme/widgets", number: 7, head: recoveryHead, merge: recoveryNextHead,
+      state: "merged", base: "main", protected: true,
+    },
+  };
+}
+
+for (const row of recoveryCases as readonly RecoveryCase[]) {
+  test(`GitHub card recovers: ${row.name}`, async () => {
+    jest.useFakeTimers();
+    const fixedFocus = focusManager.isFocused();
+    focusManager.setFocused(true);
+    const client = newClient({ staleTime: 30_000 });
+    const start = Date.now();
+    const triggerAt = 2_000;
+    const pullPath = "repos/Acme/Widgets/pulls/7";
+    const proxyCache = new Map<string, { at: number; body: string }>();
+    const counts = { proxy: 0, upstream: 0, changed: 0 };
+    let deliveredFailure = false;
+    let deliveredAge = false;
+    let reachedHead: string = recoveryHead;
+    const githubRest = spyOn(api, "githubRest").mockImplementation(async (path, init) => {
+      counts.proxy++;
+      const now = Date.now() - start;
+      const afterEvent = now >= triggerAt;
+      const afterDelay = now >= triggerAt + 5_000;
+      const afterCI = now >= triggerAt + 9_000;
+      const finished = row.busy ? now >= triggerAt + 100_000 : afterCI;
+      const readsPull = path === pullPath;
+      const head = row.move && afterEvent && (!row.delay || afterDelay) ? recoveryNextHead : recoveryHead;
+      const merged = row.age || (row.close && afterEvent && (!row.delay || afterDelay));
+      let body: object;
+      if (readsPull) {
+        body = {
+          head: { sha: head }, state: merged ? "closed" : "open", merged: Boolean(merged),
+          title: merged && (!row.age || afterEvent) ? "Merged title" : "Original title",
+        };
+      } else if (path.includes("/check-runs?")) {
+        const atNewHead = path.includes(recoveryNextHead);
+        const pending = ((row.move && !atNewHead) || row.pending || row.busy) && !finished;
+        const conclusion = row.empty && atNewHead ? "failure" : "success";
+        const check = { id: 1, name: "build", status: pending ? "in_progress" : "completed", conclusion: pending ? null : conclusion };
+        body = { check_runs: row.empty && atNewHead && !afterCI ? [] : [check] };
+      } else if (path.includes("/actions/runs?")) {
+        body = { workflow_runs: [] };
+      } else {
+        throw new Error(`Unexpected GitHub read: ${path}`);
+      }
+      const held = proxyCache.get(path);
+      if (held !== undefined && now - held.at < 15_000 && init?.headers?.["Cache-Control"] !== "no-cache") {
+        return new Response(held.body);
+      }
+      counts.upstream++;
+      if (afterEvent && !deliveredFailure && ((readsPull && row.failPull) || (path.includes("/check-runs?") && row.failChecks))) {
+        deliveredFailure = true;
+        throw new Error("simulated GitHub read failure");
+      }
+      if (afterEvent && readsPull && row.age && held !== undefined && !deliveredAge) {
+        deliveredAge = true;
+        return new Response(held.body, { headers: { Age: "60" } });
+      }
+      const encoded = JSON.stringify(body);
+      if (encoded !== held?.body) counts.changed++;
+      proxyCache.set(path, { at: now, body: encoded });
+      if (readsPull) reachedHead = head;
+      return new Response(encoded);
+    });
+    function Card(): ReactNode {
+      useEventFeed();
+      return <GitHubLink link={{ kind: "github_pr", url: recoveryLink }} />;
+    }
+    const view = render(<QueryClientProvider client={client}><Card /></QueryClientProvider>);
+    const consoleError = quietConsoleError();
+    try {
+      const { socket, sub } = openFeed();
+      const signal = (head: string, state?: "merged") => receive(socket, {
+        type: "github_head_changed", sub, repo: "acme/widgets", head, number: 7, ...(state && { state }),
+      } as unknown as LiveServerFrame);
+      await tick(triggerAt, 50);
+      if (row.signal) {
+        signal(recoveryHead, "merged");
+      } else if (row.close || row.age) {
+        receive(socket, eventFrame(sub, recoveryFinalizedEvent()));
+      } else if (row.move || row.failChecks) {
+        receive(socket, eventFrame(sub, recoveryCheckEvent(row.move ? recoveryNextHead : recoveryHead)));
+      }
+      await tick(2_000, 50);
+      const early = view.container.textContent ?? "";
+      for (let elapsed = triggerAt + 2_000; elapsed < 600_000; elapsed += 5_000) {
+        receive(socket, { type: "heartbeat" });
+        // Two CI writes per coalesced signal, twenty changes in all over this run.
+        if (row.busy && elapsed >= 14_000 && elapsed <= 104_000 && elapsed % 10_000 === 4_000) {
+          signal(recoveryHead);
+        }
+        await tick(Math.min(5_000, 600_000 - elapsed), 250);
+      }
+      const end = view.container.textContent ?? "";
+      console.log("GitHub recovery evidence", JSON.stringify({ case: row.name, early, end, head: reachedHead, ...counts }));
+      expect(end).toContain(row.close || row.age ? row.outcome : `checks: ${row.outcome}`);
+      if (row.move) expect(reachedHead).toBe(recoveryNextHead);
+      if (row.failPull) expect(early).toContain("Original title");
+      if (row.empty && process.env.ROUND8_COMPARE_BASE !== "1") expect(early).not.toContain("checks: success");
+    } finally {
+      view.unmount();
+      consoleError.mockRestore();
+      githubRest.mockRestore();
+      focusManager.setFocused(fixedFocus);
+      realClock();
+    }
+  });
+}
+// End GitHub card recovery comparison.
