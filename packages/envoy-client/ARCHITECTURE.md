@@ -108,6 +108,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   It takes off five minutes, since a message that the log stored just before can still have waited for its copy when the list was lost.
   While the program runs, the host also gives it the times of the library's `status()`, for this session alone: they say nothing about the mailbox of a session that it replaced.
   The entry of a replaced session holds the facts and not the time that `missingSince` makes of them, so a later build can correct that rule for sessions that have ended already.
+  Without a saved list it leaves out the time in `connectedAt`: the host saves that time before it opens the mail, so alone it does not show that the session ever reached Envoy.
   Only a new session replaces another, at its own first start, so a replaced session that the record already names is the same replacement written again, and keeps its answer.
 
 - A follow that was ended, as a host ends the topics of a role that it no longer holds, keeps its relay filter open until a frame stored past its saved end time arrives and every owed older frame completes.

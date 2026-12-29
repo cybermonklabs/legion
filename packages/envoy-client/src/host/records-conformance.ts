@@ -493,10 +493,12 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
         expect(replacedChain(view, "native").map(missingSince)).toEqual([since]);
         return since;
       };
-      const connected = optional(binding, "connected", "native-session", {
-        connectedAt: 10 * minute,
-      });
-      expect(await missingSinceAfter(connected)).toEqual({ since: 10 * minute, orEarlier: true });
+      const opened = optional(binding, "opened", "native-session", { connectedAt: 10 * minute });
+      expect((await (await harness.open()).append(binding, [opened])).kind).toBe("committed");
+      const { native } = value(await (await harness.open()).read(binding));
+      expect(missingSince(native)).toEqual({ since: 10 * minute, orEarlier: true });
+      const listed = optional(binding, "listed", "native-session", { list: numbered });
+      expect(await missingSinceAfter(listed)).toEqual({ since: 10 * minute, orEarlier: true });
       const newer = handled("newer", {
         logStoredAt: 30 * minute,
         oldestOpenStoredAt: 20 * minute,
