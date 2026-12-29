@@ -1,13 +1,11 @@
 kind: Added
 body: |-
-  The broker writes the line `broker: GitHub answered a mint call` for each answer GitHub gives
-  one of its own GitHub App calls (list installations, mint or revoke an installation token, read
-  the App of a Cloud KMS key, and `TokenLive`'s check of a scope's token), success or failure. The line names `path`, `status`, `app`,
-  `installation` when the call has one, and GitHub's `ratelimit_remaining`, `ratelimit_reset`,
-  `ratelimit_resource` and `retry_after` when GitHub sends them, and `rate_limited` when the
-  broker's own rate rule reads an unwanted answer as a rate limit. agent-infra's `github-quota-seen`
-  metric counts it, so the GitHub quota census can tell a broker credential GitHub answered from
-  one no line names. A call GitHub does not answer writes no line.
+  The broker records each answer GitHub gives to one of its own GitHub App calls.
+  The existing `github_quota_refusal` record carries the response fields for answers
+  the refusal classifier counts. Other answers use `broker: GitHub answered a mint call`,
+  which the `github-quota-seen` metric reads to identify credentials that received a response.
+  Both records carry the request path, status, and GitHub's `ratelimit_remaining`,
+  `ratelimit_reset`, `ratelimit_resource`, and `retry_after` when GitHub sends them.
 time: 2026-12-28T22:10:49Z
 custom:
   Issue: INFRA-3663
