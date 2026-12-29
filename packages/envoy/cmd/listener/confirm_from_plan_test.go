@@ -12,6 +12,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -486,13 +487,21 @@ func TestConfirmFromPlanDetectsRowChangeWhenEnsureSettles(t *testing.T) {
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", topicA, topicB))
 	rig.deps.consumers.beforeRepairPlan = nil
 
-	// The authoritative row holds only topicA after the removal.
+	// The authoritative row holds the built-in agent subject and topicA after the removal.
 	row, _, err := rig.harness.registry.RefreshAt(ctx, sessionID)
 	if err != nil {
 		t.Fatalf("read the interest row of %s: %v", sessionID, err)
 	}
-	if !slices.Equal(row.Topics, []string{topicA}) {
-		t.Fatalf("interest row topics = %v, want [%s]: the Remove must have taken topicB out", row.Topics, topicA)
+	agentSubject := contracts.LegacyAgentSubject(sessionID)
+	want := []string{agentSubject, topicA}
+	got := slices.Clone(row.Topics)
+	slices.Sort(want)
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Fatalf("interest row topics = %v, want %v: the Remove must have taken topicB out and the agent subject must remain", row.Topics, want)
+	}
+	if slices.Contains(row.Topics, topicB) {
+		t.Fatalf("interest row still contains topicB %s after the Remove", topicB)
 	}
 
 	// The consumer's filter must match the row: topicA only.
