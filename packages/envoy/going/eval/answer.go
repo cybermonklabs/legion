@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -27,6 +28,42 @@ func MissingLinks(links []string, answer string, blocks []json.RawMessage) []str
 }
 
 var markdownTarget = regexp.MustCompile(`\]\(([^()\s]+)\)`)
+
+// TableText is the cells of each table among blocks, a row to a line, so that what a table shows
+// counts as said.
+func TableText(blocks []json.RawMessage) string {
+	var lines []string
+	for _, raw := range blocks {
+		var block struct {
+			Kind    string           `json:"kind"`
+			Columns []string         `json:"columns"`
+			Rows    []map[string]any `json:"rows"`
+			Spec    struct {
+				Columns []string `json:"columns"`
+			} `json:"spec"`
+		}
+		if json.Unmarshal(raw, &block) != nil || block.Kind != "table" {
+			continue
+		}
+		columns := block.Columns
+		if len(columns) == 0 {
+			columns = block.Spec.Columns
+		}
+		for _, row := range block.Rows {
+			if len(columns) == 0 {
+				columns = slices.Sorted(maps.Keys(row))
+			}
+			cells := make([]string, 0, len(columns))
+			for _, column := range columns {
+				if value, held := row[column]; held && value != nil {
+					cells = append(cells, fmt.Sprint(value))
+				}
+			}
+			lines = append(lines, strings.Join(cells, " · "))
+		}
+	}
+	return strings.Join(lines, "\n")
+}
 
 func linkTargets(answer string, blocks []json.RawMessage) []string {
 	var targets []string
@@ -133,8 +170,9 @@ func MissingChartRows(rows []ChartRow, answer string, blocks []json.RawMessage) 
 }
 
 // RepeatedRows is each row of a drawn table or chart whose label and count the answer's words
-// also write, near each other, as label=count. The table or chart is the answer, so its words
-// repeat none of its rows.
+// also write, near each other, as label=count. A count is the value of a column the block's
+// chain counts or sums; a table of the items themselves has none. The table or chart is the
+// answer, so its words repeat none of its rows.
 func RepeatedRows(answer string, blocks []json.RawMessage) []string {
 	lines := strings.Split(strings.ToLower(linkWords.ReplaceAllString(answer, "$1")), "\n")
 	var repeated []string
@@ -143,14 +181,15 @@ func RepeatedRows(answer string, blocks []json.RawMessage) []string {
 		if json.Unmarshal(raw, &block) != nil || block.Kind != "table" && block.Kind != "chart" {
 			continue
 		}
+		_, aggregates := block.countColumns()
 		for _, row := range block.Rows {
 			for _, label := range row {
 				text, isText := label.(string)
 				if !isText || len([]rune(text)) < 2 {
 					continue
 				}
-				for _, count := range row {
-					number, isNumber := count.(float64)
+				for _, aggregate := range aggregates {
+					number, isNumber := row[aggregate].(float64)
 					if !isNumber || number != float64(int(number)) {
 						continue
 					}
