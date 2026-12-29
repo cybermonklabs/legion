@@ -147,8 +147,10 @@ const (
 
 // MessageSupersededByModeChange is the error of a message's attempt that a Retry in another mode
 // superseded, in its row and in its message.delivery receipt: the message is still on its way, by a
-// later attempt, where every other failure ends its delivery (sessionanswers.pendingIntents). Two
-// builds serve one store while a release rolls, so its words are a stored format.
+// later attempt. That holds too for an attempt that Dispatch never tried to send
+// (sessionanswers.MessageReplacedUntried), and every other failure ends the message's delivery
+// (sessionanswers.pendingIntents). Two builds serve one store while a release rolls, so its words
+// are a stored format.
 const MessageSupersededByModeChange = "superseded by a retry in another mode; it may already have been delivered"
 
 // DeliveryStates are the states a comment or message delivery attempt may hold.
