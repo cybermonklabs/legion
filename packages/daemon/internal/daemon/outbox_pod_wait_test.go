@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -643,11 +642,6 @@ func TestAStartWhoseNoticeTheStoreRefusedStaysAWaitAndIsToldOnceTheStoreTakesIt(
 func TestAStartsFenceTellsADeclineOnlyWhereItHoldsThePodAgainstTheRelease(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	const (
-		checker    claim.Role = "checker"
-		podUID                = "pod-1"
-		recentRead            = 10 * time.Minute
-	)
 	implementer, err := claim.NewToken("legion", "LEGION-208", claim.RoleImplementer)
 	if err != nil {
 		t.Fatal(err)
@@ -661,19 +655,19 @@ func TestAStartsFenceTellsADeclineOnlyWhereItHoldsThePodAgainstTheRelease(t *tes
 	type read func(t *testing.T, now time.Time) store.IdleReleaseDecline
 	found := func(ago time.Duration) read {
 		return func(_ *testing.T, now time.Time) store.IdleReleaseDecline {
-			return declineOf(claim.RoleImplementer, podUID, now.Add(-ago), work, nil)
+			return declineOf(claim.RoleImplementer, "pod-1", now.Add(-ago), work, nil)
 		}
 	}
 	failed := func(ago time.Duration) read {
 		return func(_ *testing.T, now time.Time) store.IdleReleaseDecline {
-			return declineOf(claim.RoleImplementer, podUID, now.Add(-ago), runtime.WorkspaceWork{}, unread)
+			return declineOf(claim.RoleImplementer, "pod-1", now.Add(-ago), runtime.WorkspaceWork{}, unread)
 		}
 	}
 	noReader := func(ago time.Duration) read {
 		return func(t *testing.T, now time.Time) store.IdleReleaseDecline {
 			t.Helper()
 			decline, err := noReaderDecline("LEGION-208", claim.RoleArchitect, store.PodReleaseUpdateRound, now.Add(-ago),
-				noReaderRead("LEGION-208", podUID), store.DeclinedWork{})
+				noReaderRead("LEGION-208", "pod-1"), store.DeclinedWork{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -685,7 +679,8 @@ func TestAStartsFenceTellsADeclineOnlyWhereItHoldsThePodAgainstTheRelease(t *tes
 		declines        []read
 		turned, retired time.Duration
 		keptVolume      bool
-		hold            workflow.IdleHold
+		says            []string
+		never           []string
 	}{
 		{name: "a read that found work, then a stopped claim's turn", declines: []read{found(2 * time.Hour)},
 			turned: time.Hour},
@@ -693,22 +688,23 @@ func TestAStartsFenceTellsADeclineOnlyWhereItHoldsThePodAgainstTheRelease(t *tes
 			retired: time.Hour},
 		{name: "a read that found work, then a read that failed over an hour ago",
 			declines: []read{found(3 * time.Hour), failed(2 * time.Hour)},
-			hold:     workflow.IdleHoldUnownedUnpushedWork},
-		{name: "a read that failed inside the hour, no kept volume", declines: []read{failed(recentRead)},
-			hold: workflow.IdleHoldUnownedWorkspaceUnread},
-		{name: "a read that failed inside the hour, a kept volume", declines: []read{failed(recentRead)},
+			says:     []string{"found work that no branch or tag on origin holds", "starts or runs a turn"}, never: []string{"one hour after that read"}},
+		{name: "a read that failed inside the hour, no kept volume", declines: []read{failed(10 * time.Minute)},
+			says: []string{"The last read of its workspace failed.", "one hour after that read"}},
+		{name: "a read that failed inside the hour, a kept volume", declines: []read{failed(10 * time.Minute)},
 			keptVolume: true},
 		{name: "a read that found no path of the pod over an hour ago", declines: []read{noReader(2 * time.Hour)},
-			hold: workflow.IdleHoldUnownedWorkspaceNoReader},
+			says: []string{"checker of LEGION-208 cannot start", "pod pod-1", "No role runs in the pod",
+				"No path in the pod can read its workspace", "workspace-no-reader"},
+			never: []string{"found work that no branch or tag on origin holds", "confirms that the workspace"}},
 		{name: "a read that found work, then a read that found no path of the same pod",
 			declines: []read{found(3 * time.Hour), noReader(2 * time.Hour)},
-			hold:     workflow.IdleHoldUnownedUnpushedWork},
+			says:     []string{"found work that no branch or tag on origin holds", "starts or runs a turn"}, never: []string{"confirms that the workspace"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			now := time.Now().UTC().Truncate(time.Microsecond)
-			runner, sup, rt, issue := podWaitRunner(t, map[claim.Role]string{checker: podUID})
-			runner.now = func() time.Time { return now }
+			now := time.Now().UTC()
+			runner, sup, rt, issue := podWaitRunner(t, map[claim.Role]string{"checker": "pod-1"})
 			if tc.keptVolume {
 				rt.ScriptKeptVolume(issue.Key, now.Add(-24*time.Hour))
 			}
@@ -731,57 +727,34 @@ func TestAStartsFenceTellsADeclineOnlyWhereItHoldsThePodAgainstTheRelease(t *tes
 					t.Fatal(err)
 				}
 			}
-			row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: checker, Task: "Check it.", Generation: issue.Generation}, now)
+			row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: "checker", Task: "Check it.", Generation: issue.Generation}, now)
 			row.ID = 98
-			startErr := runner.execute(ctx, row)
-			if !errors.Is(startErr, wait.ErrWaiting) || !errors.Is(startErr, runtime.ErrAwaitsPodUpdate) {
-				t.Fatalf("the start = %v, want a wait for the existing pod", startErr)
-			}
-			token, err := claim.NewToken("legion", issue.Key, checker)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, found, err := sup.store.ReadClaim(ctx, token); err != nil || found {
-				t.Fatalf("the waiting start left a checker claim: found=%t, err=%v", found, err)
-			}
-			held, err := runner.readPodStartWait(ctx, issue.Key, checker, podUID)
-			if err != nil || held.decline != tc.hold {
-				t.Fatalf("the idle release hold = %q, %v, want %q", held.decline, err, tc.hold)
-			}
+			err := runner.execute(ctx, row)
 			notices := outboxPodWaitHeld(t, runner, issue.Key)
-			if tc.hold == workflow.IdleHoldNone {
+			if len(tc.says) == 0 {
 				if len(notices) != 0 {
 					t.Errorf("the try queued the pod-wait-held notices %q, want none: the idle release of a pod no claim holds does not hold the pod for that decline", notices)
 				}
-				if !strings.HasPrefix(startErr.Error(), pods.StartWaitsForPodPrefix) || strings.HasPrefix(startErr.Error(), startWaitToldPrefix) {
-					t.Errorf("the untold start returned %v", startErr)
+				if err == nil || !strings.HasPrefix(err.Error(), pods.StartWaitsForPodPrefix) || strings.HasPrefix(err.Error(), startWaitToldPrefix) {
+					t.Errorf("the try = %v, want a wait that begins %q and not %q", err, pods.StartWaitsForPodPrefix, startWaitToldPrefix)
 				}
 				return
 			}
 			if len(notices) != 1 {
 				t.Fatalf("the try queued the pod-wait-held notices %q, want one: the decline holds the pod against the idle release", notices)
 			}
-			var role claim.Role
-			if err := runner.pool.QueryRow(ctx, `select payload->>'role' from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3`,
-				issue.Key, string(record.OutboxKindControllerNotice), string(record.PodWaitHeldNotice)).Scan(&role); err != nil || role != checker {
-				t.Errorf("the controller notice is of role %q, %v, want %s", role, err, checker)
+			for _, want := range tc.says {
+				if !strings.Contains(notices[0], want) {
+					t.Errorf("the notice %q does not say %q", notices[0], want)
+				}
 			}
-			assertNoticeFacts(t, notices[0], issue.Key, podUID)
-			if tc.hold == workflow.IdleHoldUnownedWorkspaceNoReader {
-				assertNoticeFacts(t, notices[0], string(record.WorkspaceNoReaderNotice))
+			for _, not := range tc.never {
+				if strings.Contains(notices[0], not) {
+					t.Errorf("the notice %q says %q, which it does not say of this hold", notices[0], not)
+				}
 			}
-			if !strings.HasPrefix(startErr.Error(), startWaitToldPrefix) {
-				t.Errorf("the told start returned %v", startErr)
-			}
-
-			runner.now = func() time.Time { return now.Add(time.Hour - recentRead) }
-			afterHour := tc.hold
-			if tc.hold == workflow.IdleHoldUnownedWorkspaceUnread {
-				afterHour = workflow.IdleHoldNone
-			}
-			held, err = runner.readPodStartWait(ctx, issue.Key, checker, podUID)
-			if err != nil || held.decline != afterHour {
-				t.Errorf("the idle release hold at the failed read's expiry = %q, %v, want %q", held.decline, err, afterHour)
+			if err == nil || !strings.HasPrefix(err.Error(), startWaitToldPrefix) {
+				t.Errorf("the try = %v, want a wait that begins %q", err, startWaitToldPrefix)
 			}
 		})
 	}

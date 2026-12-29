@@ -605,6 +605,8 @@ func wantRoundEnd(t *testing.T, rig *podUpdateRig, end roundPodEnd, kind memberK
 	}
 }
 
+const podWentKeptOnVolumeLine = "supervise: the pod of an open update round is gone; its disk is a kept volume, so what the roles that had not answered did not push is still on it"
+
 func wantKeptSaid(t *testing.T, message string, kept bool, says string) {
 	t.Helper()
 	if strings.Contains(message, says) != kept {

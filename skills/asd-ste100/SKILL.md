@@ -1,8 +1,6 @@
 ---
 name: asd-ste100
 description: "Use when tool descriptions, error messages, agent instructions, system prompts, status reports or other English must be clear without a human to resolve ambiguity, when English is dense or easy to misparse, or when it needs an STE100 or plain-language rewrite. Not for creative or marketing copy."
-metadata:
-  plugins: pi-envoy pi-dispatch claude-code-dispatch codex-dispatch
 ---
 
 # Simplified Technical English (ASD-STE100)

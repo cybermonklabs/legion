@@ -213,12 +213,8 @@ func TestProjectReleaseTakesEachPodOfTheProject(t *testing.T) {
 			t.Fatalf("the unpushed pod's role was asked %d times, want once; its messages: %+v", len(asks),
 				rig.agents.role(unpushed.key, string(unpushed.role)).Messages)
 		}
-		var text string
-		if err := json.Unmarshal([]byte(asks[0].Text), &text); err != nil {
-			t.Fatalf("decode the release's ask %q: %v", asks[0].Text, err)
-		}
-		for _, want := range []string{fmt.Sprintf(`"release:%d"`, release.ID), "ready_for_update", release.BoundAt.UTC().Format(time.RFC3339)} {
-			if !strings.Contains(text, want) {
+		for _, want := range []string{"release:", "legion/" + unpushed.key, "ready_for_update", "is lost with the pod", release.BoundAt.UTC().Format(time.RFC3339)} {
+			if !strings.Contains(asks[0].Text, want) {
 				t.Fatalf("the ask %q does not say %q", asks[0].Text, want)
 			}
 		}

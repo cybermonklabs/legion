@@ -23,36 +23,8 @@ env:
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
-  admission:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    cache-mode: none
-    permissions:
-      actions: read
-      contents: read
-    outputs:
-      admitted: ${{ steps.admission.outputs.admitted }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          path: release-admission
-          persist-credentials: false
-          sparse-checkout: .github/scripts/release-admission.sh
-          sparse-checkout-cone-mode: false
-      - name: Admit this source before it queues for planning
-        id: admission
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: '"$GITHUB_WORKSPACE/release-admission/.github/scripts/release-admission.sh"'
-
   plan_and_reserve:
-    needs: admission
-    if: >-
-      always() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      needs.admission.result == 'success' && needs.admission.outputs.admitted == 'true'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     uses: ./.github/workflows/release-plan-reserve.yaml
     permissions:
       contents: write

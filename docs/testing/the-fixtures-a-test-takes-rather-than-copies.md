@@ -231,9 +231,6 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   A reader of open connections alone keeps its own body, since a closed record's lateness does not reach it:
   `cmd/dispatch`'s `natsSubscribers`, which looks for live subscribers, and `packages/daemon/internal/testnats`'s `Connections`, which lists the open clients its drain and leak check read.
 
-- A test whose subject is a nats-server configuration (a rendered `auth.conf`, a cluster without JetStream, a websocket listener) starts its server with `packages/envoy/internal/testnats`'s `StartOptions`, which takes the `Options` as the test made them and changes none.
-  A server that the test creates and shuts down itself can still write in its store directory after `WaitForShutdown` returns, and the removal of that directory then fails with "directory not empty".
-
 - A test that a command line keeps the rules of a cobra command line takes `packages/envoy/clitest`, one body for both modules: `packages/daemon` can import it through its `replace` of `packages/envoy`.
   It uses only the Envoy module and the standard library, so importing it adds no module dependency.
   `Conformance` runs the built binary, of any framework, and checks help on every command; a typo, an unknown flag at the root and on each command, an unknown shell for `completion` and an unknown topic for `help` that each exit 2, print the word they refuse, are no Go runtime crash and make no contact with its `Recorder`; a flag read after a positional; the completion script of each shell; and `__complete`.

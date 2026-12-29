@@ -18,6 +18,7 @@ import (
 )
 
 const (
+	podUpdateReplacedLine  = "supervise: the pod of this update round is replaced and the round is over"
 	podUpdateBoundLine     = "supervise pod update replaced at the bound"
 	podUpdateRefusedNotice = "supervise: tell the controller that an update round is held past its bound; telling again at the next sweep"
 )

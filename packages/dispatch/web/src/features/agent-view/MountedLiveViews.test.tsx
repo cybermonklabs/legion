@@ -509,48 +509,6 @@ test("a view in the background takes a change of the activity pane only as it co
   expect(paneOf(PLANNER) === null).toBe(true);
 });
 
-test("a view that fell asleep before it could draw its first list comes back without the pane, which opens with the next report", async () => {
-  const user = userEvent.setup();
-  mockDispatch();
-  measurePages(() => 1_000);
-  renderShell(`/agents/${PLANNER}/live`);
-  await screen.findByTestId("agent-conversation");
-  const socket = openSocket();
-  await user.click(screen.getByRole("link", { name: "Open Reviewer" }));
-  await waitFor(() => expect(watched(socket)).toEqual([PLANNER, REVIEWER]));
-  report(socket, PLANNER, ONE_TODO);
-  await user.click(screen.getByRole("link", { name: "Open Tester" }));
-  await waitFor(() => expect(mountedSessions()).toEqual([REVIEWER, TESTER]));
-
-  await user.click(screen.getByRole("link", { name: "Open Planner" }));
-  await waitFor(() => expect(viewOf(PLANNER).getAttribute("data-front")).toBe("true"));
-  expect(paneOf(PLANNER) === null).toBe(true);
-  report(socket, PLANNER, ONE_TODO);
-  await waitFor(() => expect(paneOf(PLANNER) === null).toBe(false));
-});
-
-test("a pane drawn for a list that came and went in the background is still there after the view was asleep", async () => {
-  const user = userEvent.setup();
-  mockDispatch();
-  measurePages(() => 1_000);
-  renderShell(`/agents/${PLANNER}/live`);
-  await screen.findByTestId("agent-conversation");
-  const socket = openSocket();
-  await user.click(screen.getByRole("link", { name: "Open Reviewer" }));
-  await waitFor(() => expect(watched(socket)).toEqual([PLANNER, REVIEWER]));
-  report(socket, PLANNER, ONE_TODO);
-  report(socket, PLANNER, { ...ONE_TODO, entries: [], seq: 2 });
-  await user.click(screen.getByRole("link", { name: "Open Planner" }));
-  await waitFor(() => expect(paneOf(PLANNER) === null).toBe(false));
-
-  await user.click(screen.getByRole("link", { name: "Open Reviewer" }));
-  await user.click(screen.getByRole("link", { name: "Open Tester" }));
-  await waitFor(() => expect(mountedSessions()).toEqual([REVIEWER, TESTER]));
-  await user.click(screen.getByRole("link", { name: "Open Planner" }));
-  await waitFor(() => expect(viewOf(PLANNER).getAttribute("data-front")).toBe("true"));
-  expect(paneOf(PLANNER) === null).toBe(false);
-});
-
 test("the width a view has in the background does not take its activity pane away as it comes back", async () => {
   const user = userEvent.setup();
   mockDispatch();

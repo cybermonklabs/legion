@@ -293,11 +293,7 @@ function startHarness(
   return {
     atEnd: () => read().atEnd,
     count: () => read().newCount,
-    holdLine: () => {
-      const hold = read().holdLine;
-      if (hold === undefined) throw new Error("the reader is not placed yet");
-      return hold();
-    },
+    holdLine: () => read().holdLine(),
     jumpToEnd: () => {
       act(() => {
         read().jumpToEnd();
@@ -1361,27 +1357,6 @@ test("a replaced viewport element still answers the reader's scroll", () => {
   }
 });
 
-test("a line held while a rebuild waits for its turns stays in place once they are drawn", async () => {
-  jest.useFakeTimers();
-  const live = startHarness([...SIX]);
-
-  try {
-    live.scroll({ scrollTop: 120 });
-    live.update({ contentIds: [...SIX, "g"], renderedIds: [...SIX], replayCount: 1 });
-    const release = live.holdLine();
-    expect(offsetOf(live, "c")).toBe(80);
-    live.layout({ grown: { b: 60 } });
-    await live.updateRendered([...SIX, "g"]);
-
-    expect(offsetOf(live, "c")).toBe(80);
-    expect(live.position()).toBe(180);
-    release();
-  } finally {
-    realClock();
-    live.stop();
-  }
-});
-
 // If this test fails because it is brittle, delete it.
 test("a rebuild whose turns reach the DOM a commit later still finds the reader's turn gone", async () => {
   jest.useFakeTimers();
@@ -1406,23 +1381,20 @@ test("a rebuild whose turns reach the DOM a commit later still finds the reader'
   }
 });
 
-test("a view that wakes at a stored place reports the reader placed, and offers a line to hold, only once the replay has drawn their turn back where they left it", async () => {
+test("a view that wakes at a stored place reports the reader placed only once the replay has drawn their turn back where they left it", async () => {
   jest.useFakeTimers();
   const live = startHarness([], { id: "c", top: -10 });
 
   try {
     expect(live.placed()).toBe(false);
-    expect(live.holdLine).toThrow("not placed yet");
 
     live.update({ contentIds: [...SIX], renderedIds: [], replayCount: 1 });
     expect(live.placed()).toBe(false);
-    expect(live.holdLine).toThrow("not placed yet");
 
     await live.updateRendered([...SIX]);
 
     expect(offsetOf(live, "c")).toBe(-10);
     expect(live.placed()).toBe(true);
-    live.holdLine()();
   } finally {
     realClock();
     live.stop();

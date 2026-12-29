@@ -2,8 +2,6 @@
 name: thermonuclear-deep-review
 description: Use when asked for a thermonuclear or deep review of a branch or PR diff, or for a security and correctness audit of that diff.
 disable-model-invocation: true
-metadata:
-  plugins: pi-envoy pi-legion
 ---
 
 # Thermonuclear Deep Review

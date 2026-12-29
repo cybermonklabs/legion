@@ -6,7 +6,6 @@ import hashlib
 import io
 import json
 import os
-import select
 import shutil
 import subprocess
 import sys
@@ -18,7 +17,6 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 from http.server import HTTPServer
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import copy_run_job as job
@@ -291,7 +289,6 @@ server.serve_forever()
 
 class JobFixture(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.object(job.copy_coverage, "COUNT_SECONDS", 1 / 8))
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.scratch = Path(tmp.name)
@@ -966,35 +963,6 @@ class GuardedWorkerTest(JobFixture):
 
 
 class RunRefusalTest(JobFixture):
-    def record_search_waits(self):
-        waits = self.scratch / "search-waits"
-        (self.tool / "scripts").unlink()
-        program = self.tool / "scripts/search-measure/score_set.py"
-        program.parent.mkdir(parents=True)
-        program.write_text(f"""
-import runpy
-import sys
-import time
-
-sys.path.insert(0, {str(HERE)!r})
-import quality_run
-
-class Clock:
-    now = 0.0
-
-    def monotonic(self):
-        return self.now
-
-    def sleep(self, seconds):
-        self.now += seconds
-        with open({str(waits)!r}, "a", encoding="ascii") as stream:
-            print(time.monotonic(), seconds, file=stream)
-
-quality_run.time = Clock()
-runpy.run_path({str(HERE / "score_set.py")!r}, run_name="__main__")
-""", encoding="utf-8")
-        return waits
-
     def run_with_stderr(self, mode, stderr, status):
         build = self.build("main")
         set_path = self.scratch / "set.jsonl.gz"
@@ -1045,13 +1013,11 @@ runpy.run_path({str(HERE / "score_set.py")!r}, run_name="__main__")
         self.plan["set"]["version"] = 3
         build = self.build("main")
         set_path = self.scratch / "set.jsonl.gz"
-        waits = self.record_search_waits()
         write_rows(set_path, {"meta": {"version": 3}}, {"id": "q1", "text": "blue parcel", "filters": {}})
         output = io.StringIO()
-        search_errors, polls = [], []
+        search_errors = []
 
         def run_set(run):
-            run.tool_tree = self.tool
             directory = run.work / "build-1"
             directory.mkdir()
             try:
@@ -1060,22 +1026,11 @@ runpy.run_path({str(HERE / "score_set.py")!r}, run_name="__main__")
             finally:
                 search_errors.append((directory / "full.stderr.log").read_bytes())
 
-        def poll_after_silence(readers, writers, errors, timeout):
-            polls.append(timeout)
-            if len(polls) <= 10 and timeout:
-                return [], [], []
-            return select.select(readers, writers, errors, timeout)
-
         with (patch.object(job.CopyJob, "run", run_set),
               patch("copy_run.decode_run_plan", return_value=self.plan),
-              patch.object(job, "installed_versions", return_value={"kind": "versions"}),
-              patch.object(job, "select", SimpleNamespace(select=poll_after_silence))):
+              patch.object(job, "installed_versions", return_value={"kind": "versions"})):
             self.assertEqual(job.main(["plan"], out=output, scratch=self.scratch), 1)
         self.assertEqual([request[1] for request in server.requests], ["/api/v1/search/results"] * 2)
-        [(waited_at, seconds)] = [map(float, line.split()) for line in waits.read_text(encoding="ascii").splitlines()]
-        self.assertEqual(seconds, 10)
-        self.assertLess(server.requests[0][0], waited_at)
-        self.assertLess(waited_at, server.requests[1][0])
         records = read_frames(output.getvalue().splitlines())
         self.assertNotIn("q1", json.dumps(records))
         expected = "search row 1 query <held-out>: request failed (HTTP 403)"

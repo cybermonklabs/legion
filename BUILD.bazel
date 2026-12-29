@@ -278,7 +278,6 @@ tool_harness_test(
     data = [
         ".github/scripts/test-target.py",
         ".github/scripts/test_target_cache_test.py",
-        "//bazel:change_base_staging_files",
     ],
     tags = ["block-network"],
     tools = ["git"],
@@ -660,7 +659,6 @@ _RELEASE_WORKFLOW_DATA = [
     ".github/release-version-args.json",
     ".github/scripts/check-private-names.sh",
     ".github/scripts/ci-tools.sh",
-    ".github/scripts/release-admission.sh",
     ".github/scripts/release-bump.sh",
     ".github/scripts/release-create.sh",
     ".github/scripts/release-current-source.sh",
@@ -676,7 +674,7 @@ _RELEASE_WORKFLOW_DATA = [
     ".github/workflows/release-envoy-listener.yaml",
     ".github/workflows/release-plan-reserve.yaml",
     ".github/workflows/worker-image.yaml",
-] + glob([".github/scripts/testdata/release-admission/**"])
+]
 
 # keep
 [

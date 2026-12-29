@@ -17,7 +17,7 @@ from dispatch_read import DispatchRefused, DispatchUnanswered
 from quality_gate import GATE_RECORD, case_wordings, compare, fold_query, leave_out_queries
 from quality_gate_test import CHANGE, DRY_ISSUE, DispatchFixture
 from quality_judge import Judge, JudgePrompt, JudgingResult, kappa_text
-from quality_judge_test import IN_PROCESS_RESAMPLES, OTHER_MODEL, PROMPT
+from quality_judge_test import OTHER_MODEL, PROMPT
 from quality_run import MODES, SavedRun, read_saved_run, write_saved_run
 from quality_score import ScoreRefused
 from quality_score_test import answer, request
@@ -169,7 +169,6 @@ class LeaveOutGateTest(unittest.TestCase):
         self.ids = [*self.held, *self.tuning]
         self.client = GateDispatch([agent(qid, pool={ITEM: 3, BAD: 0}) for qid in self.ids])
         self.records = {}
-        self.enterContext(patch("quality_score.BOOTSTRAP_RESAMPLES", IN_PROCESS_RESAMPLES))
         self.enterContext(patch("score_set.ReadOnlyDispatch", return_value=self.client))
         self.enterContext(patch("quality_gate.ReadOnlyDispatch", return_value=self.client))
 

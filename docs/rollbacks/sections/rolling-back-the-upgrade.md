@@ -24,10 +24,8 @@ Do these steps in this order:
 
 1. **Have every running issue's work pushed, and confirm it, while this release still runs.**
    List the issue pods (`kubectl -n <namespace> get pods -l 'legion.dev/project=<project>,legion.dev/issue'
-   -L legion.dev/issue`), then ask the role with work in hand on each, through Dispatch, to push deliverable work to its assigned branch when safe and permitted.
-   Confirm each assigned-branch push as the cutover does ([Cutting over to the pod-owned disk](../../kubernetes/cutting-over-to-the-pod-owned-disk.md#cutting-over-to-the-pod-owned-disk), step 1).
-   For work saved on a recovery branch, confirm that the recorded full ref in the recorded repository points to the recorded commit.
-   Pushed work remains on its assigned branch or recovery branch after rollback.
+   -L legion.dev/issue`), ask the role with work in hand on each, through Dispatch, to push it to `legion/<KEY>`, and confirm each push as the cutover does ([Cutting over to the pod-owned disk](../../kubernetes/cutting-over-to-the-pod-owned-disk.md#cutting-over-to-the-pod-owned-disk), step 1).
+   The pushed branch is the only copy of an issue's work the rollback keeps.
 
 2. **Stop this release's daemon and keep it stopped:**
 

@@ -21,7 +21,6 @@ test_suite(
         ":unittest_copy_test",
         ":unittest_judge_test",
         ":unittest_measure_test",
-        ":unittest_quality_test",
     ],
 )
 
@@ -38,14 +37,6 @@ harness_test(
     size = "small",
     src = "unittest.test.sh",
     args = ["judge"],
-    data = _UNITTEST_INPUTS,
-)
-
-harness_test(
-    name = "unittest_quality_test",
-    size = "small",
-    src = "unittest.test.sh",
-    args = ["quality"],
     data = _UNITTEST_INPUTS,
 )
 

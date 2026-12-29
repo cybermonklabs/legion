@@ -30,12 +30,12 @@ The cutover, in this order:
    Under the earlier daemon, still running, list the issues it has pods for: `kubectl -n legion get pods -l
    'legion.dev/project=<project>,legion.dev/issue' -L legion.dev/issue`.
    Each one holds a live claim, so each is one the boot would cut over.
-   Ask each role with work in hand, through Dispatch, to finish its turn and push its own deliverable changes to its assigned branch when safe and permitted.
-   If it cannot, have it save only its own work from a separate checkout on a new recovery branch.
-   Have the role record each pushed copy's repository, full branch ref and exact commit on the Dispatch task.
-   Verify each receipt with `git fetch --no-tags https://github.com/<owner>/<repo> refs/heads/<branch>` in any clone of that repository.
-   For an assigned branch, `git merge-base --is-ancestor <commit> FETCH_HEAD` must exit 0.
-   For a recovery branch, `git rev-parse FETCH_HEAD` must print the exact recorded commit.
+   Ask the role that has work in hand on each, through Dispatch, to push it to `legion/<KEY>`, letting a role mid-turn finish first;
+   a role between phases pushed when it completed.
+   Then confirm rather than trust the answer: take the commit id the role reports, and in any clone of the repository `git fetch
+   https://github.com/<owner>/<repo> legion/<KEY> && git merge-base --is-ancestor <commit>
+   FETCH_HEAD` exits 0 only when the branch carries it.
+   The pushed branch is the one copy of the issue's work that survives the cutover.
 
 2. **Stop those issues.**
    A person moves each out of the workflow (`backlog`, from the Dispatch dashboard or with that earlier release's own `legion issue status <KEY> backlog --operator-token-file <file>`, since the earlier daemon refuses the `expectedSequence` that a later `legion issue status --sequence` sends);
@@ -71,8 +71,7 @@ The cutover, in this order:
 
 7. **Start each stopped issue again.**
    A person moves it back into the workflow (`todo`, the same two ways).
-   Its launch deletes the Sandbox of the previous shape and the volume it owns, creates a Sandbox of the new shape, and provisions the new pod's disk from the issue branch on origin, or the default branch if the issue branch is absent.
-   Fetch each recovery ref separately from the repository in its receipt and verify its exact commit before using the saved work.
+   Its launch deletes the Sandbox of the previous shape and the volume it owns, creates a Sandbox of the new shape, and its pod brings a disk of its own, provisioned from the pushed branch step 1 confirmed.
 
 8. **Delete the old-shape Sandboxes no issue will start again.**
    A `Suspended` Sandbox whose issue nobody launches keeps its volume indefinitely, so the operator deletes each by name once its issue is one no person intends to resume:

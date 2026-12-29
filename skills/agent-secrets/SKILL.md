@@ -1,8 +1,6 @@
 ---
 name: agent-secrets
 description: Use when a command needs a token, key or password, when storing a secret for agents, before reporting a service or API unreachable, or when instructions name `agent-secrets`.
-metadata:
-  plugins: pi-envoy pi-cipher claude-code-cipher codex-cipher
 ---
 
 # agent-secrets

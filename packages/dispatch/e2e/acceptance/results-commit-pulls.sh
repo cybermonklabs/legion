@@ -31,7 +31,7 @@ readonly stamp
 readonly session="results-commit-pulls-$stamp"
 readonly repo=acme/widgets fork_repo=acme/forked
 readonly fixture="$e2e_dir/../../envoy/scripts/fixtures/github/recorded/pull_request-opened.json"
-readonly held_least=$((35 * 3600 + 50 * 60)) held_most=$((72 * 3600))
+readonly held_least=$((11 * 3600 + 50 * 60)) held_most=$((24 * 3600))
 
 declare -A sha
 for name in X1 X2 X3 X4 X5 N1 G1 P1 Y Y6 F1 F2 F9 D1 D2; do

@@ -24,6 +24,7 @@ import {
   IDEMPOTENCY_KEY_IN_FLIGHT,
   IDEMPOTENCY_REPLAYED_HEADER,
   MARKDOWN_DOCUMENT_MAX_BYTES,
+  NO_ROUTE_RETRY_DELAYS_MS,
   PROJECT_KEY_RULE,
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
@@ -33,7 +34,6 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled } from "@legion/test-fixtures/wait";
 import { TEST_MAIN_GUARD_MS } from "../../test/command-guards";
 import { hang, keyedLayer, keyInFlight } from "../../test/keyed-layer";
-import { moveNoRouteWaits, withRetryWaits } from "../../test/retry-waits";
 import { leastAnswerFor, routeAnswer } from "../../test/route-answers";
 import { SPEC_COMMIT, storedSpecResult } from "../../test/spec-check-result";
 import { forgetBrokerClients } from "../broker-credential";
@@ -764,6 +764,52 @@ function keyedDispatch(failing: number): {
 
 const LATE_TIMER_MS = 5;
 
+interface RetryWaits {
+  readonly ended: () => boolean;
+  readonly waiting: (fromMs: number, toMs: number) => boolean;
+}
+
+async function withRetryWaits<T>(
+  fetchImpl: typeof fetch,
+  call: (fetchImpl: typeof fetch) => Promise<T>,
+  drive: (waits: RetryWaits) => Promise<void>
+): Promise<T> {
+  jest.useFakeTimers();
+  const faked = globalThis.setTimeout;
+  const delays: number[] = [];
+  globalThis.setTimeout = ((handler: TimerHandler, delay?: number, ...rest: unknown[]) => {
+    delays.push(delay ?? 0);
+    return faked(handler, delay, ...rest);
+  }) as unknown as typeof setTimeout;
+  let inFlight = 0;
+  const counted = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    inFlight += 1;
+    try {
+      return await fetchImpl(input, init);
+    } finally {
+      inFlight -= 1;
+    }
+  }) as typeof fetch;
+  try {
+    let ended = false;
+    const running = call(counted);
+    const end = (): void => {
+      ended = true;
+    };
+    running.then(end, end);
+    await drive({
+      ended: () => ended,
+      waiting: (fromMs, toMs) =>
+        inFlight === 0 && delays.some((delay) => fromMs <= delay && delay <= toMs),
+    });
+    await turnsUntil("the command to end", () => ended);
+    return await running;
+  } finally {
+    globalThis.setTimeout = faked;
+    jest.useRealTimers();
+  }
+}
+
 function ledger(sessionId: string): { tool: string; error?: string }[] {
   const path = join(stateDir, "sessions", sessionId, "results.jsonl");
   return readFileSync(path, "utf-8")
@@ -1293,7 +1339,17 @@ describe("the dispatch CLI", () => {
       const { code, stdout } = await withRetryWaits(
         fetch,
         (fetchImpl) => run(["answers"], omp, "", { fetchImpl }),
-        (waits) => moveNoRouteWaits(waits, () => requests.length)
+        async (waits) => {
+          for (const [index, delay] of NO_ROUTE_RETRY_DELAYS_MS.entries()) {
+            await turnsUntil(
+              `the client waiting to ask again after its failed request ${index + 1}`,
+              () =>
+                waits.ended() ||
+                (requests.length === index + 1 && waits.waiting(delay * 0.75, delay * 1.25))
+            );
+            jest.advanceTimersByTime(delay * 1.25);
+          }
+        }
       );
       expect(code).toBe(1);
       expect(stdout).toBe(

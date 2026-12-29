@@ -19,7 +19,7 @@ import type { ReactNode } from "react";
 import { api } from "../api/client";
 import { useEventFeed, WHOLE_CACHE_REFRESH_MS } from "../api/event-feed";
 import { liveSocketFor } from "../api/live-socket";
-import { GITHUB, inboxQuery, issueAsksQuery, issueDocumentAsksQuery } from "../api/queries";
+import { GITHUB, inboxQuery } from "../api/queries";
 import * as queryClientModule from "../api/query-client";
 import { DispatchQueryClient } from "../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS } from "../api/query-refresh";
@@ -686,77 +686,6 @@ test("an empty log's head is resumed from like any other", () => {
     receive(socket, { type: "events_start", sub, since: "0", replay_complete: true });
     expect(rotate().subscribed("events").resume).toEqual({ since: "0" });
   } finally {
-    hook.unmount();
-  }
-});
-
-test("a live plan answer survives an older issue ask read until a later read lands", async () => {
-  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
-  clients.push(client);
-  signIn(client);
-  const baseEvent = quietEvent(2);
-  const event: Extract<DispatchEvent, { type: "ask.answered" }> = {
-    ...baseEvent,
-    actor: { id: "bob", kind: "user" },
-    issue_key: "CORE-1",
-    notify: true,
-    payload: {
-      anchor: {
-        artifact_id: "plan-doc",
-        block_id: null,
-        mark_id: "plan-mark",
-        orphaned: false,
-        quote: "Publish the notes",
-        version: 1,
-      },
-      answer: { at: baseEvent.created_at, selected: [], text: "Publish them.", user: "bob" },
-      artifact_id: null,
-      asked_of: null,
-      asked_of_at: null,
-      asked_of_by: null,
-      author: { id: "session-1", kind: "session" },
-      block_id: null,
-      created_at: baseEvent.created_at,
-      edited_at: null,
-      id: "plan-ask",
-      issue_key: "CORE-1",
-      kind: "question",
-      multiple: false,
-      opened_event_id: 1,
-      options: [],
-      question: "Which approach?",
-      state: "answered",
-      urgency: "med",
-    },
-    type: "ask.answered",
-  };
-  const planAsk = { ...event.payload, answer: null, state: "open" as const };
-  const pending = issueAsk({ id: "pending-ask" });
-  const rows = [planAsk, pending];
-  const issueAsks = issueAsksQuery("CORE-1").queryKey;
-  const specAsks = issueDocumentAsksQuery("CORE-1", "spec-doc").queryKey;
-  const otherIssueAsks = issueAsksQuery("CORE-2").queryKey;
-  client.setQueryData(specAsks, [pending]);
-  client.setQueryData(otherIssueAsks, []);
-
-  const snapshot = Promise.withResolvers<typeof rows>();
-  const olderRead = client.fetchQuery({ queryFn: () => snapshot.promise, queryKey: issueAsks });
-  const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(client) });
-  try {
-    const { socket, sub } = openFeed("0", true);
-    receive(socket, eventFrame(sub, event));
-    snapshot.resolve(rows);
-    await olderRead;
-
-    expect(client.getQueryData<typeof rows>(issueAsks)).toEqual(rows);
-    expect(Array.from(client.askListAnswers(issueAsks)?.keys() ?? [])).toEqual(["plan-ask"]);
-    expect(Array.from(client.askListAnswers(specAsks)?.keys() ?? [])).toEqual(["plan-ask"]);
-    expect(client.askListAnswers(otherIssueAsks)).toBeUndefined();
-
-    await client.fetchQuery({ queryFn: async () => [event.payload, pending], queryKey: issueAsks });
-    expect(client.askListAnswers(issueAsks)).toBeUndefined();
-  } finally {
-    snapshot.resolve(rows);
     hook.unmount();
   }
 });

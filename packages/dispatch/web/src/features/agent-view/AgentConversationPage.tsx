@@ -175,8 +175,6 @@ function sentAgainTurn(mutationKey: readonly string[]): string | undefined {
   return scope === "agent-live" && action === "send-again" ? turn : undefined;
 }
 
-export const LISTS_WAIT_MS = 1_000;
-
 function afterResize(then: () => void): void {
   requestAnimationFrame(() => requestAnimationFrame(then));
 }
@@ -201,39 +199,31 @@ export function AgentConversationPage({
   const { conversation, hasReplayOrCommands, history, replayedIds, replays, responding, status } =
     useAgentStream(sessionId);
   const { plan, subagents, turn } = conversation;
-  const [holdLine, setHoldLine] = useState<LineHold>();
-  const lineHold = useCallback((hold: LineHold | null) => setHoldLine(() => hold ?? undefined), []);
+  const lineHold = useRef<LineHold>(null);
   const views = useLiveViews();
   const active = hasPlan(plan) || hasSubagents(subagents);
   const [seenActive, setSeenActive] = useState(() => views.hadActivity(sessionId));
   if (active && !seenActive) setSeenActive(true);
+  useLayoutEffect(() => {
+    if (active) views.rememberActivity(sessionId);
+  }, [active, sessionId, views]);
   const [panes, setPanes] = useState<HTMLDivElement | null>(null);
   const width = useColumnWidth(front ? panes : null);
-  const paneHasRoom = width !== null && width >= ACTIVITY_PANE_FITS_PX;
-  const paneFits = seenActive && paneHasRoom;
+  const paneFits = seenActive && width !== null && width >= ACTIVITY_PANE_FITS_PX;
   const [paneOpen, setPaneOpen] = useUserPreference(
     "agents.activity-pane",
     (stored) => stored !== "closed",
     (open) => (open ? "open" : "closed")
   );
-  const listsIn = paneFits && paneOpen ? "pane" : "pills";
-  const listsWanted = width === null ? null : seenActive ? listsIn : "nowhere";
-  const [listsDrawn, setListsDrawn] = useState<typeof listsWanted>(null);
+  const paneWanted = width === null ? null : paneFits && paneOpen;
+  const [paneDrawn, setPaneDrawn] = useState<boolean | null>(null);
   useLayoutEffect(() => {
-    if (!front || listsWanted === listsDrawn) return;
-    if (listsDrawn === "nowhere" && holdLine === undefined) {
-      const wait = setTimeout(() => setListsDrawn(listsWanted), LISTS_WAIT_MS);
-      return () => clearTimeout(wait);
-    }
-    const release = listsDrawn === null ? undefined : holdLine?.();
-    setListsDrawn(listsWanted);
+    if (!front || paneWanted === paneDrawn) return;
+    const release = paneDrawn === null ? undefined : lineHold.current?.();
+    setPaneDrawn(paneWanted);
     if (release !== undefined) afterResize(release);
-  }, [front, holdLine, listsDrawn, listsWanted]);
-  const listsShown = listsDrawn === "pane" || listsDrawn === "pills";
-  useLayoutEffect(() => {
-    if (listsShown) views.rememberActivity(sessionId);
-  }, [listsShown, sessionId, views]);
-  const paneShown = listsDrawn === "pane";
+  }, [front, paneDrawn, paneWanted]);
+  const paneShown = paneDrawn === true;
   const paneId = useId();
   let stopUnavailable: string | undefined;
   if (status === "live") {
@@ -465,18 +455,16 @@ export function AgentConversationPage({
           title={pinned ? "Unpin agent" : "Pin agent"}
         />
         <div className="ml-auto flex shrink-0 items-center gap-2">
-          {paneHasRoom ? (
-            <span className={paneFits ? "flex" : "invisible flex"}>
-              <Button
-                aria-controls={paneShown ? paneId : undefined}
-                aria-expanded={paneShown}
-                data-testid="agent-activity-toggle"
-                onClick={() => setPaneOpen(!paneOpen)}
-                variant="secondary-compact"
-              >
-                Activity
-              </Button>
-            </span>
+          {paneFits ? (
+            <Button
+              aria-controls={paneShown ? paneId : undefined}
+              aria-expanded={paneShown}
+              data-testid="agent-activity-toggle"
+              onClick={() => setPaneOpen(!paneOpen)}
+              variant="secondary-compact"
+            >
+              Activity
+            </Button>
           ) : null}
           {paneControls}
         </div>
@@ -514,7 +502,7 @@ export function AgentConversationPage({
     <>
       <ErrorBoundary region="this conversation" resetKey={sessionId}>
         <AgentRuntimeThread
-          activityShown={listsDrawn !== "pills"}
+          activityShown={paneShown}
           commands={commands}
           conversation={conversation}
           empty={texts?.empty ?? NOTHING_YET_TEXT}

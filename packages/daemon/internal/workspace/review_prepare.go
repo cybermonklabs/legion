@@ -298,7 +298,6 @@ func (store *reviewObjectStore) fetchCommits(ctx context.Context, origin ReviewO
 	if err != nil {
 		return fmt.Errorf("prepare the read credential for the pinned review commits: %w", err)
 	}
-	store.endStreams()
 	defer func() { _ = cred.remove() }()
 
 	args := make([]string, 0, len(reviewGit)+16+len(fetch.ids))

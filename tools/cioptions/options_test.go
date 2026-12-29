@@ -363,7 +363,7 @@ func TestAnOptionThatCITakesIsFoundHoweverItIsWritten(t *testing.T) {
 		}
 	}
 	after := func(planted string) func(string) string { return func(text string) string { return text + planted } }
-	const flags, command = "            --jobs=100)\n", "--build_tests_only \\\n"
+	const flags, command = "            --jobs=64)\n", "--build_tests_only \\\n"
 	alone := map[string]string{"after another on one line": "build --keep_going\n", "on the next line": "build --keep_going\n"}
 	for name, c := range map[string]struct {
 		file, want string

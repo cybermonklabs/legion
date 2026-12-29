@@ -150,8 +150,7 @@ export function isRenderableFrame(
       message.role === "assistant" &&
       typeof part.toolCallId === "string" &&
       typeof part.toolName === "string" &&
-      typeof part.argsText === "string" &&
-      (part.title === undefined || typeof part.title === "string")
+      typeof part.argsText === "string"
     );
   });
 }

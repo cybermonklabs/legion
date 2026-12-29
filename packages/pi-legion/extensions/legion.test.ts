@@ -110,6 +110,7 @@ import type envoyEntryDefault from "../../pi-envoy/extensions/envoy";
 import type { resetNatsConnectForTests as ResetNatsConnectForTests } from "../../pi-envoy/extensions/envoy";
 import pkg from "../package.json";
 import { trialLineageFor } from "../src/arm-prompt-exposure";
+import { type TrialStatus, createVendorBaseTrial } from "../src/vendor-base-trial";
 import {
   type CapabilityHost,
   ENVOY_TOOL_NAMES,
@@ -131,11 +132,6 @@ import {
   type StallWatchRecord,
 } from "../src/stall-evidence";
 import { stallExitsFile } from "../src/stall-exits";
-import {
-  createVendorBaseTrial,
-  type TrialExposure,
-  type TrialStatus,
-} from "../src/vendor-base-trial";
 import { settledInRealTime } from "../test/settled-in-real-time";
 import type legionEntryDefault from "./legion";
 import type {
@@ -8323,17 +8319,13 @@ describe.skipIf(skip)("the recreated-workspace notice", () => {
     expect(await beforeAgentStart({ prompt: "task" }, context)).toBeUndefined();
     expect(await requestOf({ messages: [copy(id), task, copy(id)] }, context)).toBeUndefined();
     branch = branch.slice(0, 1);
-    const restored = await beforeAgentStart({ prompt: "task" }, context);
-    expect(restored).toEqual({
+    expect(await beforeAgentStart({ prompt: "task" }, context)).toEqual({
       message: {
         customType: "legion-workspace-recreated",
-        content: expect.stringContaining("`legion/REPO-43`"),
+        content: expect.stringContaining("from what was pushed to legion/REPO-43"),
         display: true,
         details: { id },
       },
-    });
-    expect(restored).toMatchObject({
-      message: { content: expect.stringContaining("dispatch handoff-read --issue REPO-43") },
     });
     await pane.handlers.get("agent_start")?.({}, context);
     expect(await beforeAgentStart({ prompt: "task" }, context)).toBeUndefined();
@@ -9223,8 +9215,6 @@ describe("the Legion plugin's inventory", () => {
       "legion-plan-review",
       "legion-retro",
       "legion-stalled-work",
-      "thermonuclear-code-quality",
-      "thermonuclear-deep-review",
     ],
   };
 
@@ -9778,7 +9768,7 @@ describe("the vendor base trial", () => {
       });
       const before = statSync(trialConfigPath);
       chmodSync(trialConfigPath, 0);
-      let unavailable: { blocks?: string[]; exposure: TrialExposure };
+      let unavailable;
       try {
         unavailable = await instance.blocks({ blocks: ["base"], subagent: false, issueKey });
       } finally {

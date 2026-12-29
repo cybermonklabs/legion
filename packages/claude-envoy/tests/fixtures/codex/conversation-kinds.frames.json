@@ -1399,8 +1399,7 @@
           "argsText": "{\n  \"cmd\": \"echo step\"\n}",
           "toolCallId": "call_20",
           "toolName": "exec_command",
-          "type": "tool-call",
-          "title": "echo step"
+          "type": "tool-call"
         }
       ],
       "role": "assistant",
@@ -1573,8 +1572,7 @@
           "argsText": "{\n  \"type\": \"search\",\n  \"query\": \"Codex rollout format\"\n}",
           "toolCallId": "web-search",
           "toolName": "web_search",
-          "type": "tool-call",
-          "title": "Codex rollout format"
+          "type": "tool-call"
         }
       ],
       "role": "assistant",

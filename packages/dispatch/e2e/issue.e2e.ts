@@ -26,7 +26,7 @@ import { watchWrites } from "./keyed-writes";
 import { resetDatabase } from "./reset";
 import { safariPress } from "./safari-press";
 import { clearIssueCreator } from "./seed";
-import { type Browser, expect, type Locator, test } from "./test";
+import { expect, type Locator, test } from "./test";
 import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
@@ -733,50 +733,21 @@ test("a later-started document read keeps the pending question that an earlier r
 test("an externally answered anchored question stays out after an overlapping issue read", async ({
   browser,
 }) => {
-  await expectExternalAnswerStaysOut(browser, "spec");
-});
-
-test("an externally answered unanchored question stays out after an overlapping issue read", async ({
-  browser,
-}) => {
-  await expectExternalAnswerStaysOut(browser);
-});
-
-// SLOW(>=2s): real Spec and issue reads overlap a write by another viewer.
-test("an externally answered plan question stays out after an overlapping issue read", async ({
-  browser,
-}) => {
-  await expectExternalAnswerStaysOut(browser, "plan");
-});
-
-async function expectExternalAnswerStaysOut(browser: Browser, anchorDocument?: "spec" | "plan") {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
     project: "CORE",
     spec: "The release is ready for review.",
     title: "Release",
   });
-  const plan =
-    anchorDocument === "plan"
-      ? (await createIssueArtifact(issue.key, { content: "The rollout is ready.", name: "plan.md" }))
-          .artifact
-      : undefined;
-  const question = await createAsk(
+  const anchored = await createAsk(
     issue.key,
     {
-      anchor:
-        anchorDocument === undefined
-          ? undefined
-          : { artifact: plan?.slug ?? "spec", quote: plan ? "rollout is ready" : "ready for review" },
+      anchor: { artifact: "spec", quote: "ready for review" },
       options: [{ label: "Ship" }, { label: "Hold" }],
       question: "Ship the reviewed release?",
     },
     session
   );
-  if (plan !== undefined) {
-    expect(plan.role).toBe("plan");
-    expect(question.anchor?.artifact_id).toBe(plan.id);
-  }
   const driver = await createAsk(
     issue.key,
     { options: [{ label: "Publish" }, { label: "Wait" }], question: "Who publishes the notes?" },
@@ -798,13 +769,13 @@ async function expectExternalAnswerStaysOut(browser: Browser, anchorDocument?: "
   const readSpec = Promise.withResolvers<void>();
   const wholeSnapshot = Promise.withResolvers<unknown>();
   const releaseWhole = Promise.withResolvers<void>();
-  const staleCard = needsYouCards(page).getByTestId(`ask-${question.id}`);
+  const staleCard = needsYouCards(page).getByTestId(`ask-${anchored.id}`);
   const pendingCard = needsYouCards(page).getByTestId(`ask-${driver.id}`);
   const answeredCard = page.locator(
-    `[data-margin-item="${question.id}"][data-margin-section="decided"]`
+    `[data-margin-item="${anchored.id}"][data-margin-section="decided"]`
   );
-  const openRow = expect.objectContaining({ id: question.id, state: "open" });
-  const answeredRow = expect.objectContaining({ id: question.id, state: "answered" });
+  const openRow = expect.objectContaining({ id: anchored.id, state: "open" });
+  const answeredRow = expect.objectContaining({ id: anchored.id, state: "answered" });
   try {
     await page.goto(`/issues/${issue.key}/spec`);
     await expectQueriesSettled(page, traffic, () => expect(staleCard).toBeVisible());
@@ -840,8 +811,8 @@ async function expectExternalAnswerStaysOut(browser: Browser, anchorDocument?: "
     expect(staleRows).not.toEqual(expect.arrayContaining([answeredRow]));
 
     const answer = await answerAsk(
-      question.id,
-      { expected_edited_at: question.edited_at, selected: ["Ship"] },
+      anchored.id,
+      { expected_edited_at: anchored.edited_at, selected: ["Ship"] },
       { login: "bob" }
     );
     expect(answer.state).toBe("answered");
@@ -851,17 +822,8 @@ async function expectExternalAnswerStaysOut(browser: Browser, anchorDocument?: "
     );
     readSpec.resolve();
     const fresh = await freshResponse;
-    expect(fresh.status()).toBe(200);
-    const freshRows: { id: string; state: string }[] = await fresh.json();
-    expect(freshRows).toEqual(
-      expect.arrayContaining([expect.objectContaining({ id: driver.id, state: "open" })])
-    );
-    if (anchorDocument === "spec") {
-      expect(freshRows).toEqual(expect.arrayContaining([answeredRow]));
-      await expect(answeredCard).toContainText("Ship");
-    } else {
-      expect(freshRows.some((row) => row.id === question.id)).toBe(false);
-    }
+    expect(await fresh.json()).toEqual(expect.arrayContaining([answeredRow]));
+    await expect(answeredCard).toContainText("Ship");
     await expect(staleCard).toHaveCount(0);
 
     const staleResponse = page.waitForResponse(
@@ -873,14 +835,13 @@ async function expectExternalAnswerStaysOut(browser: Browser, anchorDocument?: "
     expect(await stale.json()).toEqual(staleRows);
     await expectQueriesSettled(page, traffic, () => expect(pendingCard).toBeVisible());
     await expect(staleCard).toHaveCount(0, { timeout: 2000 });
-    if (anchorDocument === "spec") await expect(answeredCard).toContainText("Ship");
-    if (plan !== undefined) expect(new URL(page.url()).pathname).toBe(`/issues/${issue.key}/spec`);
+    await expect(answeredCard).toContainText("Ship");
   } finally {
     readSpec.resolve();
     releaseWhole.resolve();
     await alice.close();
   }
-}
+});
 
 test("a quote-anchored ask identifies its document in the margin and Conversation", async ({
   browser,

@@ -1,7 +1,7 @@
 # Skills
 
 Each directory here is one skill.
-A skill's front matter can name the plugins that ship it in `metadata.plugins`: one string of plugin names separated by single spaces, each an npm name without its scope, from `pi-envoy`, `pi-cipher`, `pi-dispatch`, `pi-legion`, `claude-envoy`, `claude-code-dispatch`, `claude-code-cipher`, `codex-envoy`, `codex-dispatch` and `codex-cipher`.
+A skill's front matter can name the plugins that ship it in `metadata.plugins`: one string of plugin names separated by single spaces, each an npm name without its scope, from `pi-envoy`, `pi-dispatch`, `pi-legion`, `claude-envoy` and `codex-envoy`.
 `scripts/plugin-skills.ts` reads the field for each plugin's pack and build, and refuses a value it cannot read.
 A skill that no front matter places ships where it is listed: in a plugin's list in `scripts/pi-plugin-prepack.sh`, as a link in `packages/claude-envoy/skills/` (Claude Code and Codex), or, for a Legion skill, in a row of `packages/pi-shared/src/role-skills.json`.
 A new skill also joins both `patch_paths` and `paths` of the entry in `.github/release-version-args.json` of each plugin that ships it.
