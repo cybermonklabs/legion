@@ -118,7 +118,6 @@ Set `shard_count` to the `shards` value in `packages/envoy/internal/dispatch/sto
 Each target starts its own PostgreSQL server.
 `store_builtin_ranker_test` runs a plain build on PostgreSQL 17, and `store_down_files_test` runs the same build on PostgreSQL 18.
 The other targets run under the race detector on PostgreSQL 18.
-Under the detector, the SQL parser that `store_down_files_test` starts takes about 15 of its 60 seconds.
 The whole-package `--go packages/envoy ./internal/dispatch/store --race` command instead runs the store tests in one process under Go's package deadline.
 Keep `--go` with `--run` for a named test.
 
