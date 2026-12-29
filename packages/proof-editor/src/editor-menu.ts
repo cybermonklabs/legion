@@ -41,7 +41,7 @@ export interface MenuChoice {
 }
 
 export function insertControl(box: HTMLElement, name: string, icon: IconName): HTMLButtonElement {
-  const button = createButton(box.ownerDocument, { icon, name });
+  const button = createButton(box.ownerDocument, { icon, look: "secondary", name });
   button.tabIndex = -1;
   button.classList.add("proof-editor-menu-trigger");
   button.hidden = true;
