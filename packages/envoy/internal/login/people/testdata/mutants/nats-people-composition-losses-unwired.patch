@@ -1,0 +1,9 @@
+# nats-people-composition-losses-unwired: applied losses never reach the cut's resolver.
+# package: ./cmd/cipherd/
+# must fail: TestApplyingDispatchLossStartsTheCutWithoutWaitingForItsTick
+--- a/packages/envoy/cmd/cipherd/dispatch_follower.go
++++ b/packages/envoy/cmd/cipherd/dispatch_follower.go
+@@ -25,3 +25,2 @@
+ 		cut.looks.begins = make(chan chan struct{})
+-		cut.looks.resolveBy(newDispatchLosses(store, *cfg.AccessKeys))
+ 	}
