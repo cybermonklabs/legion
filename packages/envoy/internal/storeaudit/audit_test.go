@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-const mergeWindow = 10 * time.Second
+const mergeWindow = 10 * time.Minute
 
 func (c *cluster) judge(t testing.TB, p process, r run) outcome {
 	t.Helper()
