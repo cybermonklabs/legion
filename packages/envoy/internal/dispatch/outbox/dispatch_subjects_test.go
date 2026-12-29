@@ -234,32 +234,37 @@ func TestEveryRoleTopicDispatchWritesSaysTheRolesProject(t *testing.T) {
 		})
 	}
 	for _, way := range recorded {
-		for _, refused := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s, refused %t", way.name, refused), func(t *testing.T) {
-				t.Parallel()
-				rig := &roleRig{database: storetest.Open(t), broker: events.NewBroker()}
-				event := way.write(t, rig)
-				publisher := &refusingPublisher{attempts: map[string]int{}}
-				wantReached, wantRefused := []string{way.topic}, []string{}
-				if refused {
-					publisher.refuse = way.topic
-					wantReached, wantRefused = wantRefused, wantReached
-				}
+		for _, marked := range []bool{false, true} {
+			for _, refused := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, marked %t, refused %t", way.name, marked, refused), func(t *testing.T) {
+					t.Parallel()
+					rig := &roleRig{database: storetest.Open(t), broker: events.NewBroker()}
+					if marked {
+						rig.broker.RecordRecipients()
+					}
+					event := way.write(t, rig)
+					publisher := &refusingPublisher{attempts: map[string]int{}}
+					wantReached, wantRefused := []string{way.topic}, []string{}
+					if refused {
+						publisher.refuse = way.topic
+						wantReached, wantRefused = wantRefused, wantReached
+					}
 
-				holding(t, withHeldRoles(Deps{Store: rig.database, Publisher: publisher, Broker: rig.broker})).scan(context.Background(), unfenced{})
+					holding(t, withHeldRoles(Deps{Store: rig.database, Publisher: publisher, Broker: rig.broker})).scan(context.Background(), unfenced{})
 
-				attempts, _ := publisher.snapshot()
-				if got := roleTopicsAmong(maps.Keys(attempts)); !slices.Equal(got, []string{way.topic}) {
-					t.Errorf("the role's envelope went on %v, want %s alone", got, way.topic)
-				}
-				row := readRefusedRow(t, rig.database, event.ID)
-				if got := roleTopicsAmong(slices.Values(row.destinations)); !slices.Equal(got, wantReached) {
-					t.Errorf("published_destinations hold the role topics %v, want %v", got, wantReached)
-				}
-				if got := roleTopicsAmong(maps.Keys(row.refused)); !slices.Equal(got, wantRefused) {
-					t.Errorf("refused_destinations hold the role topics %v, want %v", got, wantRefused)
-				}
-			})
+					attempts, _ := publisher.snapshot()
+					if got := roleTopicsAmong(maps.Keys(attempts)); !slices.Equal(got, []string{way.topic}) {
+						t.Errorf("the role's envelope went on %v, want %s alone", got, way.topic)
+					}
+					row := readRefusedRow(t, rig.database, event.ID)
+					if got := roleTopicsAmong(slices.Values(row.destinations)); !slices.Equal(got, wantReached) {
+						t.Errorf("published_destinations hold the role topics %v, want %v", got, wantReached)
+					}
+					if got := roleTopicsAmong(maps.Keys(row.refused)); !slices.Equal(got, wantRefused) {
+						t.Errorf("refused_destinations hold the role topics %v, want %v", got, wantRefused)
+					}
+				})
+			}
 		}
 	}
 }
