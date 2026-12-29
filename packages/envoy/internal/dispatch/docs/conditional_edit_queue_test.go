@@ -258,3 +258,49 @@ func TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnect
 		t.Fatalf("after every edit left, the queue holds %d edits in %d rows, want none", queued, rows)
 	}
 }
+
+func TestEditsWithoutAPreconditionFillNoQueue(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	first, err := service.AcquireEditTurn(context.Background(), artifactID)
+	if err != nil {
+		t.Fatalf("take the turn of the first edit: %v", err)
+	}
+	type acquired struct {
+		release func()
+		err     error
+	}
+	turns := make(chan acquired, maxQueuedConditionalEdits+1)
+	wait := func(acquire func(context.Context, string) (func(), error)) {
+		release, err := acquire(testwait.Context(t), artifactID)
+		turns <- acquired{release: release, err: err}
+	}
+	for range maxQueuedConditionalEdits {
+		go wait(service.AcquireEditTurn)
+	}
+	testwait.UntilBeforeAnswer(t, "32 edits without a precondition to wait for the first one's turn (the users of the document's gate)", "one of them", turns,
+		func() (int, bool) {
+			held, ok := service.conditionalGates.Load(artifactID)
+			if !ok {
+				return 0, false
+			}
+			gate := held.(*conditionalEditGate)
+			gate.mu.Lock()
+			defer gate.mu.Unlock()
+			return gate.users, gate.users == maxQueuedConditionalEdits+1
+		})
+	go wait(service.AcquireConditionalEdit)
+	testwait.UntilBeforeAnswer(t, "a conditional edit to be the only one that the queue counts beside them", "the conditional edit", turns,
+		func() (int, bool) {
+			queued, _ := queuedAcrossProcesses(t, service.store, artifactID)
+			return queued, queued == 1
+		})
+	first()
+	for range maxQueuedConditionalEdits + 1 {
+		turn := testwait.Receive(t, "the next edit's turn", turns)
+		if turn.err != nil {
+			t.Fatalf("an edit that waited for its turn: %v", turn.err)
+		}
+		turn.release()
+	}
+}

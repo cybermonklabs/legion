@@ -22,6 +22,28 @@ func (s *Service) flushOtherRooms(ctx context.Context, ledger *Ledger, artifactI
 	return err
 }
 
+type askedBeforeLockKey struct{}
+
+// LoadBeforeLock asks the other processes to store their rooms' updates of the document, before the
+// caller's transaction takes a lock that would then be held for as long as one of them stays silent.
+// A write joined under the context it returns does not ask again. What another process takes after
+// its answer is judged by refuseLostWrite.
+func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string) (context.Context, error) {
+	rooms, err := s.store.Pool.Rooms()
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+	}
+	if _, _, err := s.roomQueries.ask(ctx, rooms, artifactID, roomQueryFlush); err != nil {
+		return nil, err
+	}
+	return context.WithValue(ctx, askedBeforeLockKey{}, artifactID), nil
+}
+
+func askedBeforeLock(ctx context.Context, artifactID string) bool {
+	asked, _ := ctx.Value(askedBeforeLockKey{}).(string)
+	return asked == artifactID
+}
+
 func (s *Service) readStoredHeadAndDeletes(ctx context.Context, artifactID string) (head, deletes int64, err error) {
 	var q store.Queryer
 	if tx, joined := txFromContext(ctx); joined {

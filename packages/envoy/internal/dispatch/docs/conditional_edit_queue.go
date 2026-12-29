@@ -63,6 +63,23 @@ func (s *Service) AcquireConditionalEdit(ctx context.Context, artifactID string)
 	}
 }
 
+// AcquireEditTurn waits for the document's turn without counting toward the bound of
+// AcquireConditionalEdit, so a full queue refuses no edit that names no precondition, and such edits
+// fill the queue for no other.
+func (s *Service) AcquireEditTurn(ctx context.Context, artifactID string) (func(), error) {
+	gate := s.joinConditionalGate(artifactID)
+	select {
+	case <-gate.turn:
+		return func() {
+			gate.turn <- struct{}{}
+			s.leaveConditionalGate(artifactID, gate)
+		}, nil
+	case <-ctx.Done():
+		s.leaveConditionalGate(artifactID, gate)
+		return nil, ctx.Err()
+	}
+}
+
 func (s *Service) joinConditionalGate(artifactID string) *conditionalEditGate {
 	for {
 		created := &conditionalEditGate{admit: make(chan struct{}, 1), turn: make(chan struct{}, 1)}

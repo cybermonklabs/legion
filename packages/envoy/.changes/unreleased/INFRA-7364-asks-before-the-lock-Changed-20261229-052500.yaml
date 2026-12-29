@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  An edit of a document asks the other Dispatch servers to store their open copies before it takes the lock of the document's issue, and no longer while it holds it.
+  A server that does not answer now holds up the other writes on that issue for half a second per edit, where it was a whole second.
+  Edits of one document that name no precondition now wait for each other before they take the lock. They count for nothing in the queue of 32 that refuses an edit with `EDIT_QUEUE_FULL`.
+time: 2026-12-29T05:25:00Z
+custom:
+  Issue: INFRA-7364
