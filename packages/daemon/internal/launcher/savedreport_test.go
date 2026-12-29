@@ -1,11 +1,13 @@
 package launcher
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -90,7 +92,9 @@ func TestADaemonThatDoesNotKnowSavedReportsGetsNone(t *testing.T) {
 	m.mu.Lock()
 	m.writer = shimwire.NewWriter(written)
 	m.mu.Unlock()
-	if _, _, err := (&agentDaemon{m: m, generation: 7}).SendReport(t.Context(), json.RawMessage("{}")); !errors.Is(err, errNoAgentRuns) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if _, _, err := (&agentDaemon{m: m, generation: 7}).SendReport(ctx, json.RawMessage("{}")); !errors.Is(err, errNoAgentRuns) {
 		t.Fatalf("got the error %v, want errNoAgentRuns", err)
 	}
 	if written.String() != "" {
