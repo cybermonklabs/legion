@@ -28,7 +28,17 @@ _EVENT_STORE_PARTS = [
     (
         "event_store_boot_test",
         "TestDispatchAppliesTheEventStoreAtBoot",
-        "clickhouse_before_starting_state",
+        "clickhouse_migrated",
+        {"tags": [
+            "cpu:4",
+            "exclusive-if-local",
+            "resources:memory:1500",
+        ]},
+    ),
+    (
+        "event_store_delivery_test",
+        "TestDispatchSendsTheEventStoreLateCIAndEachEventOnce",
+        "clickhouse_migrated",
         {"tags": [
             "cpu:4",
             "exclusive-if-local",
@@ -379,6 +389,18 @@ _LIVE_BINARIES = [_PLAIN_BINARY] + [
 
 # keep
 _DISPATCH_TEST_PARTS = [
+    dict(
+        cases = ["TestDispatchBootsWhileItsEventStoreRefuses"],
+        rule = dict(
+            name = "event_store_refused_boot_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres_dispatch"],
+            shared = True,
+        ),
+    ),
     dict(
         args = ["-test.parallel=1"],
         cases = [
