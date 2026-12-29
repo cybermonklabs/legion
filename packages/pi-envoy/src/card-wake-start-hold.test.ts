@@ -15,6 +15,7 @@ import {
   STARTUP_TURN_CAP_MS,
   STARTUP_TURN_POLL_MS,
   startupTurnCap,
+  unreadCards,
 } from "./card-wake";
 
 const TWO_OLD_CAPS_MS = 60_000;
@@ -99,6 +100,8 @@ describe("the start-turn mark holds the startup wake until a fact clears it, or 
       startupTurn: () => ({ session: "ses_own", sentAt }),
       isOwnSession: (session) => session === "ses_own",
       startupTurnCapMs: TEST_CAP_MS,
+      unreadCards: (host, cards, owed) =>
+        unreadCards(host.sessionManager.getBranch?.() ?? [], cards, owed),
     });
     const context: CardWakeContext = {
       isIdle: () => true,
@@ -107,7 +110,7 @@ describe("the start-turn mark holds the startup wake until a fact clears it, or 
         timers.push(callback);
         delays.push(delayMs);
       },
-      sessionManager: { getBranch: () => [] },
+      sessionManager: { getBranch: () => [], getEntries: () => [], getSessionId: () => "ses_own" },
     };
     const polls = async (ms: number): Promise<void> => {
       for (let held = 0; held < ms; held += STARTUP_TURN_POLL_MS) {

@@ -90,6 +90,13 @@ async function snapshotParseCache(
   }
 }
 
+export async function switchParseCache(from: string, to: string, home: string): Promise<void> {
+  await keepParseCache(from, home);
+  const file = path.join(home, PARSE_CACHE);
+  for (const written of [file, `${file}-wal`, `${file}-shm`]) await rm(written, { force: true });
+  await seedParseCache(to, home);
+}
+
 async function keptAnswers(kept: string): Promise<number> {
   if (!(await exists(kept))) return 0;
   const database = new Database(kept, { readonly: true });

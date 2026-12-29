@@ -269,6 +269,8 @@ async function staleSession(
     readonly reply?: (step: number, turn: number) => readonly Block[] | undefined;
     readonly extension?: string;
     readonly twoCopies?: boolean;
+    /** What the extension reads as the host's `sessionReducerReads`, in place of the host's own. */
+    readonly sessionReducerReads?: 1 | "absent";
     readonly env?: Readonly<Record<string, string>>;
   } = {}
 ) {
@@ -278,6 +280,22 @@ async function staleSession(
   const extensionDir = path.join(import.meta.dir, "..", "extensions");
   const envoy = path.join(extensionDir, "envoy.ts");
   const extensions = [envoy];
+  if (options.sessionReducerReads !== undefined) {
+    const reads = options.sessionReducerReads === "absent" ? undefined : 1;
+    const file = path.join(root, "envoy-reads.ts");
+    await writeFile(
+      file,
+      `import envoy from ${JSON.stringify(envoy)};
+export default (pi) =>
+  envoy(
+    new Proxy(pi, {
+      get: (host, name) => (name === "sessionReducerReads" ? ${reads} : Reflect.get(host, name, host)),
+    })
+  );
+`
+    );
+    extensions.splice(0, 1, file);
+  }
   if (options.twoCopies === true) {
     const copy = path.join(extensionDir, `.envoy-copy-${process.pid}-${Date.now()}.ts`);
     await link(envoy, copy);
@@ -289,6 +307,7 @@ async function staleSession(
     await writeFile(file, options.extension);
     extensions.push(file);
   }
+  const extensionErrors: object[] = [];
   let runEnded = Promise.withResolvers<void>();
   const responses = new Map<string, PromiseWithResolvers<Record<string, unknown>>>();
   let commands = 0;
@@ -314,6 +333,7 @@ async function staleSession(
           if ("type" in frame && frame.type === "response" && "id" in frame) {
             responses.get(String(frame.id))?.resolve(frame as Record<string, unknown>);
           }
+          if ("type" in frame && frame.type === "extension_error") extensionErrors.push(frame);
         },
       },
       cleanup
@@ -334,6 +354,7 @@ async function staleSession(
   };
   return {
     ...stand,
+    extensionErrors,
     sessions,
     sendPrompt,
     prompt,

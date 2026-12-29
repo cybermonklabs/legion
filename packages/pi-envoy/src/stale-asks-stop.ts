@@ -3,14 +3,13 @@ import { messageFor } from "@legion/envoy-client/errors";
 import {
   evaluateStaleAsks,
   type StaleAskLedger,
-  staleAskLedgerOf,
   staleAskThresholdSeconds,
 } from "@legion/envoy-client/stale-asks";
-import { customEntries } from "@legion/pi-shared/custom-entry";
-import type { PiApi, SessionContext, SessionStopEventResult } from "@legion/pi-shared/pi-types";
+import type { PiApi, SessionStopEventResult } from "@legion/pi-shared/pi-types";
+import { HISTORY_MOVED, readHistory } from "@legion/pi-shared/session-history";
+import { readReducer } from "@legion/pi-shared/session-reducers";
 import { clearUpdateAnswered, hasUpdateAnswered } from "@legion/pi-shared/update-answered";
-
-export const STALE_ASKS_PROMPTED_ENTRY = "envoy-stale-asks-prompted";
+import { STALE_ASK_LEDGERS, STALE_ASKS_PROMPTED_ENTRY } from "./stale-ask-ledgers";
 
 export interface StaleAsksRead {
   readonly snapshot: OpenAsksResponse;
@@ -118,9 +117,27 @@ export function registerStaleAsksStop(pi: PiApi, deps: StaleAsksStopDeps): void 
     if (!(read.snapshot.asks ?? []).some((ask) => ask.age_seconds >= thresholdSeconds)) {
       return undefined;
     }
+    const manager = context.sessionManager;
+    const reading = readHistory(
+      manager,
+      () =>
+        manager.getSessionId() === sessionID
+          ? readReducer(manager, STALE_ASK_LEDGERS, sessionID)
+          : undefined,
+      "pi-envoy stale-ask check"
+    );
+    const recorded = reading instanceof Promise ? await reading : reading;
+    if (
+      recorded === HISTORY_MOVED ||
+      manager.getSessionId() !== sessionID ||
+      deps.shuttingDown() ||
+      event.signal.aborted
+    ) {
+      return undefined;
+    }
     const evaluation = evaluateStaleAsks(
       read.snapshot,
-      ledgerOf(context, sessionID, state.fallback.get(sessionID)),
+      ledgerOf(recorded, state.fallback.get(sessionID)),
       { thresholdSeconds, linkBase: read.linkBase, nowMs: deps.now(), host: "omp" }
     );
     if (evaluation.prompt === null) return undefined;
@@ -180,28 +197,8 @@ export function registerStaleAsksStop(pi: PiApi, deps: StaleAsksStopDeps): void 
   });
 }
 
-function ledgerOf(
-  context: SessionContext,
-  sessionID: string,
-  fallback: Prompted | undefined
-): StaleAskLedger {
-  const manager = context.sessionManager;
-  const entries =
-    typeof manager.getEntries === "function" ? manager.getEntries() : (manager.getBranch?.() ?? []);
-  let recorded: Prompted = {};
-  for (const data of customEntries(entries, STALE_ASKS_PROMPTED_ENTRY)) {
-    if (
-      typeof data !== "object" ||
-      data === null ||
-      !("session_id" in data) ||
-      data.session_id !== sessionID
-    ) {
-      continue;
-    }
-    const ledger = staleAskLedgerOf(data);
-    if (ledger !== undefined) recorded = ledger.prompted;
-  }
-  const merged = new Map(Object.entries(recorded));
+function ledgerOf(recorded: Prompted | undefined, fallback: Prompted | undefined): StaleAskLedger {
+  const merged = new Map(Object.entries(recorded ?? {}));
   for (const [id, stamp] of Object.entries(fallback ?? {})) {
     const kept = merged.get(id);
     const keptMs = kept === undefined ? Number.NaN : Date.parse(kept);

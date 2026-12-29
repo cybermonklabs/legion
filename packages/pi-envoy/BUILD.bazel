@@ -34,8 +34,10 @@ _PACK_DATA = _SRCS + [
 _PACKS = ["//:bun_install_inputs"]
 
 _TEST_DATA = _PACK_DATA + [
+    "//packages/contracts:daemon_api_fixtures",
     "//packages/contracts:reads_pi_envoy",
     "//packages/daemon/internal/prompts:markdown",
+    "//packages/pi-legion:tree",
     "//packages/pi-shared:test_support",
 ]
 
@@ -114,6 +116,8 @@ _LIFECYCLE_TESTS = [
     "src/skills-guard.test.ts",
 ]
 
+_OLDER_ENTRIES_TEST = "extensions/older-entries.test.ts"
+
 _REGISTRATION_TESTS = [
     "extensions/consumer-delivery-outage.test.ts",
     "extensions/heartbeat-registration.test.ts",
@@ -142,6 +146,18 @@ bun_test(
     script = None,
 )
 
+# Each pull request that changes pi-envoy, pi-legion or pi-shared runs this one, since pi-legion's own plugin tests are
+# medium.
+bun_test(
+    name = "bun_test_older_entries",
+    size = "small",
+    srcs = [_OLDER_ENTRIES_TEST],
+    bun_args = _TIMEOUT,
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+)
+
 bun_test(
     name = "bun_test",
     size = "small",
@@ -149,6 +165,7 @@ bun_test(
         ["**/*.test.ts"],
         exclude = _OMP + _LIFECYCLE_TESTS + _REGISTRATION_TESTS + [
             _ENVOY,
+            _OLDER_ENTRIES_TEST,
             "extensions/role-topics.test.ts",
             "scripts/prepack.test.ts",
         ],

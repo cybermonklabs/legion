@@ -109,6 +109,20 @@ describe("the session's to-do list and subagents", () => {
     expect(frame.entries.at(-1)?.content).toBe(`Step ${AGENT_STREAM_WORK_LIMITS.planEntries - 1}`);
   });
 
+  test("the tasks a caller left out are counted with those past the entry limit", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    const limit = AGENT_STREAM_WORK_LIMITS.planEntries;
+    const entries = Array.from({ length: limit + 1 }, () => step("Ship it", "pending"));
+    publisher.setPlan(SUBJECT, entries, 4);
+    publisher.setPlan(SUBJECT, entries.slice(0, 1), 4);
+
+    expect(published).toMatchObject([
+      { kind: "plan", omitted: 5 },
+      { kind: "plan", omitted: 4 },
+    ]);
+  });
+
   test("subagents past the limit keep the running and pending ones, then the most recently ended, in the order given", () => {
     const { published, publisher } = harness();
     publisher.noteViewer();

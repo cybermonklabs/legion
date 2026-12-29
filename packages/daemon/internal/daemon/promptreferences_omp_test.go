@@ -125,9 +125,9 @@ func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
 		answer    []string
 		refusal   string
 	}{
-		{"pi-envoy alone", []string{envoy}, []string{"LEGION_PLUGIN_LOADED=no\n", "LEGION_ENVOY_INTERFACE=12\n"},
+		{"pi-envoy alone", []string{envoy}, []string{"LEGION_PLUGIN_LOADED=no\n", "LEGION_ENVOY_INTERFACE=13\n"},
 			"pi-legion manifest at @MANIFEST could not be read"},
-		{"both", []string{envoy, legion}, []string{"LEGION_PLUGIN_LOADED=yes\n", "LEGION_PLUGIN_ENVOY_INTERFACE=12\n", "LEGION_ENVOY_INTERFACE=12\n"}, ""},
+		{"both", []string{envoy, legion}, []string{"LEGION_PLUGIN_LOADED=yes\n", "LEGION_PLUGIN_ENVOY_INTERFACE=13\n", "LEGION_ENVOY_INTERFACE=13\n"}, ""},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			dir := testbin.OMPDirForChild(t)

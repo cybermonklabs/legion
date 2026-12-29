@@ -37,7 +37,6 @@ import {
   assistantRanTool,
   isInbound,
   PHASE_STALL_ENTRY,
-  restorePhaseStallEntry,
   turnEndOf,
 } from "@legion/pi-shared/phase-stall";
 import type {
@@ -58,6 +57,8 @@ import {
   sessionActivity,
   sessionActivityRequest,
 } from "@legion/pi-shared/session-activity";
+import { HISTORY_MOVED, historyFence, readHistory } from "@legion/pi-shared/session-history";
+import { declareSessionReducers, readReducer } from "@legion/pi-shared/session-reducers";
 import { stallLimits, stallSweepMs } from "@legion/pi-shared/stall-limits";
 import {
   createStallWatchdog,
@@ -70,10 +71,7 @@ import { markUpdateAnswered } from "@legion/pi-shared/update-answered";
 import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
 import {
-  hasPreparedTrialPolicy,
-  hasTrialJournalEntry,
   type LaunchTrialPrompt,
-  latestVendorBaseRecord,
   readLaunchTrialPrompt,
   systemPromptArmsVariable,
   type TrialPromptLineage,
@@ -100,6 +98,7 @@ import { createModelFallback } from "../src/model-fallback";
 import { RepositorySkills } from "../src/repository-skills";
 import { SkillCollections, sessionSkills } from "../src/role-skills";
 import { sessionActivityPeriodMs } from "../src/session-activity-period";
+import { LEGION_UNCARRIED, legionSessionReducers, PHASE_STALL } from "../src/session-reducers";
 import { applySessionTitle, legionSessionTitle } from "../src/session-title";
 import { createStallAborter } from "../src/stall-abort";
 import { createStallTeller } from "../src/stall-evidence";
@@ -113,7 +112,6 @@ import {
   vendorBaseTrialVariable,
 } from "../src/vendor-base-trial";
 import {
-  branchHoldsWorkspaceRecreatedNotice,
   type WorkspaceRecreatedNotice,
   withoutRepeatedWorkspaceRecreatedNotice,
   workspaceRecreatedMessage,
@@ -191,6 +189,8 @@ function envoyPluginRefusal(): string | undefined {
 }
 
 export default function legionExtension(pi: PiApi): void {
+  const reducers = legionSessionReducers(historyFence);
+  declareSessionReducers(pi, LEGION_UNCARRIED, Object.values(reducers));
   const instance = randomUUID().slice(0, 8);
   logger.debug("extension instance loaded", { extension: import.meta.url, instance });
   (globalThis as Record<symbol, unknown>)[LEGION_PLUGIN_LOADED_KEY] = {
@@ -523,13 +523,42 @@ export default function legionExtension(pi: PiApi): void {
     trialHost = { sessionID, lineage };
   };
 
+  const journalTrialRecords = async (
+    context: SessionContext,
+    records: readonly unknown[]
+  ): Promise<void> => {
+    const sessionID = context.sessionManager.getSessionId();
+    const reading = readHistory(
+      context.sessionManager,
+      () =>
+        records.map((record) =>
+          readReducer(context.sessionManager, reducers.trialJournal, { record })
+        ),
+      "pi-legion trial journal"
+    );
+    const journaled = reading instanceof Promise ? await reading : reading;
+    if (journaled === HISTORY_MOVED || context.sessionManager.getSessionId() !== sessionID) return;
+    for (const [index, record] of records.entries()) {
+      if (!journaled[index]) pi.appendEntry("experiments", record);
+    }
+  };
+
   pi.on("session_start", async (_event, context) => {
     if (await checkSubagentSession(context)) return;
     attachTrialHost(context);
+    const sessionID = context.sessionManager.getSessionId();
+    const restoring = readHistory(
+      context.sessionManager,
+      () => readReducer(context.sessionManager, PHASE_STALL, undefined),
+      "pi-legion phase-stall restore"
+    );
+    const read = restoring instanceof Promise ? await restoring : restoring;
+    const restored = context.sessionManager.getSessionId() === sessionID ? read : HISTORY_MOVED;
     await titleSession(context);
     paneContext = context;
-    const branch = context.sessionManager.getBranch?.() ?? [];
-    phaseReminder.restore(restorePhaseStallEntry(branch));
+    if (restored !== HISTORY_MOVED && context.sessionManager.getSessionId() === sessionID) {
+      phaseReminder.restore(restored);
+    }
     const session = classifySession(process.env);
     if (session.kind === "not-legion") return;
     const refusal = envoyPluginRefusal();
@@ -619,7 +648,7 @@ export default function legionExtension(pi: PiApi): void {
     const ordinary = () =>
       base &&
       (priorPreparedChildSession === sessionID ||
-        hasPreparedTrialPolicy(context.sessionManager.getBranch?.() ?? []))
+        readReducer(context.sessionManager, reducers.trialJournal, { prepared: true }))
         ? { systemPrompt: base, replaceSystemPromptPrefix: true }
         : undefined;
     if (context.agent?.kind !== "sub") {
@@ -628,10 +657,8 @@ export default function legionExtension(pi: PiApi): void {
       if (trialRootID !== sessionID || !claimSession.capability(sessionID)) {
         return { systemPrompt: base, replaceSystemPromptPrefix: true };
       }
-      const entries = context.sessionManager.getBranch?.() ?? [];
-      for (const record of rootTrial.arms) {
-        if (!hasTrialJournalEntry(entries, record)) pi.appendEntry("experiments", record);
-      }
+      await journalTrialRecords(context, rootTrial.arms);
+      if (context.sessionManager.getSessionId() !== sessionID) return undefined;
       const passages = rootTrial.arms.map(({ live }) => live.intendedText).filter(Boolean);
       return { systemPrompt: [...base, ...passages, marker], replaceSystemPromptPrefix: true };
     }
@@ -639,6 +666,7 @@ export default function legionExtension(pi: PiApi): void {
     if (!roster) return ordinary();
     const lineage = trialLineageFor(roster);
     const answer = await lineage.resolveChild(sessionID);
+    if (context.sessionManager.getSessionId() !== sessionID) return undefined;
     if (!answer || answer.kind === "no-trial") return ordinary();
     if (answer.kind === "unverified") {
       const rootSessionId = answer.rootSessionID ?? lineage.soleRootSessionID();
@@ -733,8 +761,7 @@ export default function legionExtension(pi: PiApi): void {
       v: 1,
       live: { ...exposure, surface: "system_prompt", transform: "vendor-base" },
     };
-    const latest = latestVendorBaseRecord(context.sessionManager.getBranch?.() ?? []);
-    if (latest !== undefined && Bun.deepEquals(latest, record)) return;
+    if (readReducer(context.sessionManager, reducers.vendorBase, record)) return;
     pi.appendEntry("experiments", record);
   };
   pi.on("before_agent_start", async (event, context) => {
@@ -762,11 +789,21 @@ export default function legionExtension(pi: PiApi): void {
 
   let resentNoticeId: string | undefined;
   pi.on("before_agent_start", async (_event, context) => {
-    if (recreatedNotice === undefined) return undefined;
-    const branch = context.sessionManager.getBranch?.() ?? [];
-    if (branchHoldsWorkspaceRecreatedNotice(branch, recreatedNotice.id)) return undefined;
-    resentNoticeId = recreatedNotice.id;
-    return { message: workspaceRecreatedMessage(recreatedNotice) };
+    const notice = recreatedNotice;
+    if (notice === undefined) return undefined;
+    const sessionID = context.sessionManager.getSessionId();
+    const checking = readHistory(
+      context.sessionManager,
+      () => readReducer(context.sessionManager, reducers.notices, notice.id),
+      "pi-legion workspace notice"
+    );
+    const resent = checking instanceof Promise ? await checking : checking;
+    if (resent === HISTORY_MOVED || resent || context.sessionManager.getSessionId() !== sessionID) {
+      return undefined;
+    }
+    if (recreatedNotice !== notice) return undefined;
+    resentNoticeId = notice.id;
+    return { message: workspaceRecreatedMessage(notice) };
   });
   pi.on("agent_start", async (_event, context) => {
     recreatedNotice = undefined;
@@ -887,10 +924,7 @@ export default function legionExtension(pi: PiApi): void {
     const sessionID = context.sessionManager.getSessionId();
     turnOutcomes.requestSent(sessionID);
     if (pendingChildTrial?.sessionID === sessionID) {
-      const entries = context.sessionManager.getBranch?.() ?? [];
-      for (const record of pendingChildTrial.records) {
-        if (!hasTrialJournalEntry(entries, record)) pi.appendEntry("experiments", record);
-      }
+      await journalTrialRecords(context, pendingChildTrial.records);
     }
     return undefined;
   });

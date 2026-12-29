@@ -14,6 +14,12 @@ declare module "@oh-my-pi/pi-coding-agent" {
   }
 }
 
+declare module "@oh-my-pi/pi-coding-agent/session/session-history-error" {
+  export class SessionHistoryNotLoadedError extends Error {
+    constructor(operation: string, pastBound?: boolean);
+  }
+}
+
 declare module "@oh-my-pi/pi-coding-agent/registry/agent-registry" {
   export type AgentKind = "main" | "sub" | "advisor";
   export interface AgentRef {
@@ -26,7 +32,19 @@ declare module "@oh-my-pi/pi-coding-agent/registry/agent-registry" {
       readonly sessionManager: {
         getSessionId(): string;
         getBranch?(): readonly unknown[];
-      };
+        isHistoryLoaded?(): boolean;
+        loadHistory?(reason?: string): Promise<void>;
+      } & (
+        | { readonly readReducer?: undefined }
+        | {
+            getEntries(): readonly unknown[];
+            readonly readReducer: <State, Answer, Query>(
+              reducer: import("./pi-types").SessionReducer<State, Answer, Query>,
+              query: Query,
+              now?: number
+            ) => Answer;
+          }
+      );
       readonly slashCommands?: readonly { readonly name: string; readonly description: string }[];
       readonly promptTemplates?: readonly { readonly name: string; readonly description: string }[];
       readonly model?: { readonly provider: string; readonly id: string };

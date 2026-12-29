@@ -293,6 +293,11 @@ function recordOf(value: unknown): Record<string, unknown> | undefined {
 
 const journalData = readOnce((entry) => ({ data: Reflect.get(entry, "data") as unknown }));
 
+/** Whether `data` is a vendor base trial's exposure record, which the journal holds beside the arms' records. */
+export function isVendorBaseRecord(data: unknown): boolean {
+  return recordOf(recordOf(data)?.live)?.transform === "vendor-base";
+}
+
 const trialJournal = grownWalk((entry) => {
   const row = recordOf(entry);
   return row?.type === "custom" && row.customType === "experiments" ? journalData(row) : undefined;
@@ -312,16 +317,6 @@ export function hasPreparedTrialPolicy(entries: readonly unknown[]): boolean {
       !("intendedArm" in live)
     );
   });
-}
-
-export function hasTrialJournalEntry(entries: readonly unknown[], data: unknown): boolean {
-  return trialJournal(entries).some((row) => Bun.deepEquals(row.data, data));
-}
-
-export function latestVendorBaseRecord(entries: readonly unknown[]): unknown {
-  return trialJournal(entries).findLast(
-    (row) => recordOf(recordOf(row.data)?.live)?.transform === "vendor-base"
-  )?.data;
 }
 
 export function readLaunchTrialPrompt(

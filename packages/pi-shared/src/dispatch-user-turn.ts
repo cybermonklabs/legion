@@ -125,7 +125,7 @@ const handled = grownFold<HandledWalk>(
   }
 );
 
-function handledRecord(
+export function handledRecord(
   entry: unknown
 ): { readonly messageId: string; readonly attempt: number } | undefined {
   const data = customData(entry, HANDLED_ATTEMPT_ENTRY);

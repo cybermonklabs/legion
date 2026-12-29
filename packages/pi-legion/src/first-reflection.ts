@@ -1,11 +1,17 @@
 import { randomUUID } from "node:crypto";
 import { grownFold } from "@legion/pi-shared/grown-fold";
 import { hostAgentRegistry } from "@legion/pi-shared/host-agent-registry";
-import type { BeforeAgentStartResult, SessionContext } from "@legion/pi-shared/pi-types";
+import type {
+  BeforeAgentStartResult,
+  SessionContext,
+  SessionReducer,
+} from "@legion/pi-shared/pi-types";
 import { readOnce } from "@legion/pi-shared/read-once";
+import { readReducer } from "@legion/pi-shared/session-reducers";
 import { logger } from "@oh-my-pi/pi-utils";
 
-const reflectionEntry = "legion-first-reflection";
+/** The entry that records the outcome of a session's first-task reflection. */
+export const FIRST_REFLECTION_ENTRY = "legion-first-reflection";
 const armAttribute = "legion.arms=";
 // Both native reflect backends return this text when they have no result.
 const emptyNativeReflection = "No relevant information found to reflect on.";
@@ -15,7 +21,7 @@ type ReflectionStatus = "ok" | "empty" | "error" | "timeout";
 function reflectionRecord(status: ReflectionStatus, text = ""): BeforeAgentStartResult {
   return {
     message: {
-      customType: reflectionEntry,
+      customType: FIRST_REFLECTION_ENTRY,
       content: status === "ok" ? JSON.stringify({ memoryReflection: text }) : "",
       details: { status },
       display: false,
@@ -40,7 +46,7 @@ function hasTask(entry: unknown): boolean {
   if (!entry || typeof entry !== "object" || !("type" in entry)) return false;
   if (entry.type === "custom_message") {
     return (
-      ("customType" in entry && entry.customType === reflectionEntry) ||
+      ("customType" in entry && entry.customType === FIRST_REFLECTION_ENTRY) ||
       ("startedTurn" in entry &&
         entry.startedTurn === true &&
         "attribution" in entry &&
@@ -52,18 +58,37 @@ function hasTask(entry: unknown): boolean {
   return !!message && typeof message === "object" && "role" in message && message.role === "user";
 }
 
+/** Whether the branch holds a task: a user message, a turn a person started, or the record of a first-task reflection. */
+export const FIRST_TASK: SessionReducer<{ given: boolean }, boolean> = {
+  id: "pi-legion.first-task",
+  version: 1,
+  scope: "path",
+  retains:
+    "whether the branch holds a user message, a turn a person started or a first-task reflection",
+  init: () => ({ given: false }),
+  step(state, entry) {
+    if (!state.given) state.given = hasTask(entry);
+  },
+  read: (state) => state.given,
+  validate: (state): state is { given: boolean } =>
+    typeof state === "object" &&
+    state !== null &&
+    "given" in state &&
+    typeof state.given === "boolean",
+};
+
 export function firstReflection() {
   let prepared:
     | { sessionId: string; prompt: string; result: Promise<BeforeAgentStartResult | undefined> }
     | undefined;
   return (prompt: string, context: SessionContext) => {
-    const branch = context.sessionManager.getBranch?.();
-    if (!prompt.trim() || !branch) return undefined;
-    if (branch.some(hasTask)) {
+    const manager = context.sessionManager;
+    if (!prompt.trim() || manager.getBranch === undefined) return undefined;
+    if (readReducer(manager, FIRST_TASK, undefined)) {
       prepared = undefined;
       return undefined;
     }
-    const sessionId = context.sessionManager.getSessionId();
+    const sessionId = manager.getSessionId();
     if (prepared?.sessionId === sessionId && prepared.prompt === prompt) return prepared.result;
     const session = hostAgentRegistry
       ?.global()
@@ -124,7 +149,7 @@ const projectReflection = readOnce<ReflectionProjection>((value) => {
     !("role" in value) ||
     value.role !== "custom" ||
     !("customType" in value) ||
-    value.customType !== reflectionEntry
+    value.customType !== FIRST_REFLECTION_ENTRY
   ) {
     return undefined;
   }

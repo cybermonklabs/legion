@@ -1,6 +1,23 @@
 import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
-import type { AgentStreamSubagent } from "@legion/contracts/agent-stream";
-import { latestPlan, SessionSubagents, SessionWork } from "./agent-stream-work";
+import {
+  AGENT_STREAM_WORK_LIMITS,
+  type AgentStreamPlanStatus,
+  type AgentStreamSubagent,
+} from "@legion/contracts/agent-stream";
+import type { HostEntry } from "@legion/pi-shared/pi-types";
+import {
+  fullAnswer,
+  generatedHistory,
+  resumedAcross,
+  storedState,
+} from "@legion/pi-shared/test/session-reducers";
+import {
+  type NewestPlan,
+  PLAN_MAX_BYTES,
+  SessionSubagents,
+  SessionWork,
+  TODO_PLAN,
+} from "./agent-stream-work";
 
 const PARENT = "/sessions/2026-12-28T20-22-40-349Z_parent.jsonl";
 
@@ -22,6 +39,9 @@ function userEdit(phases: unknown) {
 
 const phase = (name: string, ...tasks: unknown[]) => ({ name, tasks });
 
+const newest = (branch: readonly HostEntry[]): NewestPlan =>
+  fullAnswer(TODO_PLAN, branch, branch, 0, undefined);
+
 describe("the to-do list read from a session's branch", () => {
   test("is the newest todo result's phases, flattened with each task's phase", () => {
     const branch = [
@@ -32,7 +52,7 @@ describe("the to-do list read from a session's branch", () => {
         phase("", { content: "Fix it", status: "blocked", blocker: "Needs a key" }),
       ]),
     ];
-    expect(latestPlan(branch).plan).toEqual([
+    expect(newest(branch).plan.entries).toEqual([
       { content: "Read the code", phase: "Read", status: "completed" },
       { blocker: "Needs a key", content: "Fix it", status: "blocked" },
     ]);
@@ -43,7 +63,7 @@ describe("the to-do list read from a session's branch", () => {
       todoResult([phase("Plan", { content: "Agent step", status: "pending" })]),
       userEdit([phase("Plan", { content: "Edited step", status: "in_progress" })]),
     ];
-    expect(latestPlan(branch).plan).toEqual([
+    expect(newest(branch).plan.entries).toEqual([
       { content: "Edited step", phase: "Plan", status: "in_progress" },
     ]);
   });
@@ -58,15 +78,130 @@ describe("the to-do list read from a session's branch", () => {
         message: { role: "toolResult", toolName: "todo", details: { op: "view", phases: [] } },
       },
     ];
-    expect(latestPlan(branch).plan).toEqual([
+    expect(newest(branch).plan.entries).toEqual([
       { content: "Kept", phase: "Plan", status: "pending" },
     ]);
     expect(
-      latestPlan([
+      newest([
         todoResult([phase("Plan", { content: "Odd", status: "maybe" }, { status: "pending" }, 7)]),
-      ]).plan
+      ]).plan.entries
     ).toEqual([]);
-    expect(latestPlan([]).plan).toEqual([]);
+    expect(newest([]).plan.entries).toEqual([]);
+  });
+});
+
+describe("the to-do list of a session opened from its newest compaction", () => {
+  const START = Date.parse("2026-12-01T00:00:00.000Z");
+  const tasks = (count: number, characters: number, letter = "x") =>
+    Array.from({ length: count }, (_, index) => ({
+      content: letter.repeat(characters),
+      status: index === count - 1 ? "pending" : "completed",
+    }));
+  const stored = (phases: unknown[]) => {
+    const entries: HostEntry[] = [
+      { id: "list", parentId: null, ...todoResult(phases) },
+      { id: "cut", parentId: "list", type: "message", message: { role: "user", content: "Next." } },
+    ];
+    const { state } = storedState(TODO_PLAN, entries, new Set(["list", "cut"]), "cut", START);
+    if (!TODO_PLAN.validate(state)) throw new Error("the stored to-do list is refused");
+    return { bytes: Buffer.byteLength(JSON.stringify(state)), plan: state.plan };
+  };
+
+  test("is the one a full read gives, with whether a turn followed it, across cuts and abandoned branches", () => {
+    let tailDiffers = 0;
+    const followed = new Set<boolean>();
+    for (let seed = 1; seed <= 32; seed++) {
+      const lists = new Map<string, AgentStreamPlanStatus>();
+      const turns = new Set<string>();
+      const { entries, branch, cuts, now } = generatedHistory(
+        seed,
+        300,
+        START,
+        60_000,
+        (index, random) => {
+          const id = `generated-${seed}-${index}`;
+          const status: AgentStreamPlanStatus = random(2) === 0 ? "completed" : "in_progress";
+          const phases = [phase("Plan", { content: `Step ${index}`, status })];
+          switch (random(240)) {
+            case 0:
+              lists.set(id, status);
+              return todoResult(phases);
+            case 1:
+              lists.set(id, status);
+              return userEdit(phases);
+            case 2:
+              return todoResult(phases, { isError: true });
+            case 3:
+              return todoResult(undefined, { details: { op: "view", phases } });
+            case 4:
+              turns.add(id);
+              return { type: "message", message: { role: "user", content: `Ask ${index}` } };
+            case 5:
+              turns.add(id);
+              return { type: "custom_message", customType: "envoy", startedTurn: true };
+            case 6:
+              return { type: "custom_message", customType: "envoy", content: `Note ${index}` };
+            default:
+              return { type: "message", message: { role: "assistant", content: `Reply ${index}` } };
+          }
+        }
+      );
+      const at = branch.findLastIndex(({ id }) => lists.has(String(id)));
+      const status = lists.get(String(branch[at]?.id));
+      const step = `Step ${String(branch[at]?.id).split("-").at(-1)}`;
+      const expected: NewestPlan = {
+        plan: {
+          entries: status === undefined ? [] : [{ content: step, status, phase: "Plan" }],
+          omitted: 0,
+          finished: status === "completed",
+        },
+        followed: at !== -1 && branch.slice(at).some(({ id }) => turns.has(String(id))),
+      };
+      followed.add(expected.followed);
+      expect(newest(branch)).toEqual(expected);
+      expect(resumedAcross(TODO_PLAN, entries, branch, undefined, cuts, now)).toEqual(expected);
+      const tail = branch.slice(branch.findIndex(({ id }) => id === cuts.at(-1)));
+      if (!Bun.deepEquals(newest(tail), expected)) tailDiffers += 1;
+    }
+    expect([...followed].sort()).toEqual([false, true]);
+    expect(tailDiffers).toBeGreaterThan(8);
+  });
+
+  test("is stored whole for 50 tasks of 100 characters", () => {
+    const { bytes, plan } = stored([phase("Plan", ...tasks(50, 100))]);
+    expect(plan?.entries).toHaveLength(50);
+    expect(plan?.omitted).toBe(0);
+    expect(bytes).toBeLessThan(PLAN_MAX_BYTES);
+  });
+
+  test("is stored within its bytes however long it is, the tasks past them counted and still telling whether it ended", () => {
+    const long = tasks(1_000, 2_000, "\u65e5").map((task) => ({ ...task, blocker: task.content }));
+    const { bytes, plan } = stored([phase("\u65e5".repeat(2_000), ...long)]);
+    const kept = plan?.entries.length ?? 0;
+    expect(kept).toBeGreaterThan(0);
+    expect(kept).toBeLessThan(AGENT_STREAM_WORK_LIMITS.planEntries);
+    expect(plan?.omitted).toBe(1_000 - kept);
+    expect(plan?.finished).toBe(false);
+    expect(bytes).toBeLessThan(PLAN_MAX_BYTES + 256);
+  });
+
+  test("is refused where its state is no list the live view sends", () => {
+    const good = { plan: { entries: [], omitted: 0, finished: false }, followed: false };
+    expect(TODO_PLAN.validate(TODO_PLAN.init())).toBe(true);
+    expect(TODO_PLAN.validate(good)).toBe(true);
+    for (const state of [
+      null,
+      {},
+      { plan: null },
+      { ...good, followed: "no" },
+      { ...good, plan: [] },
+      { ...good, plan: { ...good.plan, omitted: undefined } },
+      { ...good, plan: { ...good.plan, omitted: -1 } },
+      { ...good, plan: { ...good.plan, finished: 1 } },
+      { ...good, plan: { ...good.plan, entries: [{ content: "Odd", status: "maybe" }] } },
+    ]) {
+      expect(TODO_PLAN.validate(state)).toBe(false);
+    }
   });
 });
 
@@ -75,9 +210,9 @@ function work() {
   const failed: string[] = [];
   const connection = { open: true };
   const session = new SessionWork({
-    publish: (plan, subagents) => {
+    publish: ({ entries }, subagents) => {
       if (!connection.open) throw new Error("draining");
-      published.push({ plan: [...plan], subagents: [...subagents] });
+      published.push({ plan: [...entries], subagents: [...subagents] });
     },
     sessionFile: () => PARENT,
     failed: (action, error) => failed.push(`${action}: ${(error as Error).message}`),
@@ -85,7 +220,7 @@ function work() {
   return { connection, failed, published, session };
 }
 
-const unreadable = (): readonly unknown[] => {
+const unreadable = (): NewestPlan => {
   throw new Error("closed");
 };
 
@@ -102,23 +237,23 @@ describe("a session's to-do list and subagents together", () => {
 
   test("a finished list stays readable, is cleared when the agent's next turn starts, and a new list shows", () => {
     const { published, session } = work();
-    session.restore(() => finished, true);
+    session.restore(() => newest(finished), true);
     expect(published.at(-1)?.plan).toHaveLength(2);
-    session.turnStarted(() => finished);
+    session.turnStarted(() => newest(finished));
     expect(published.at(-1)?.plan).toEqual([]);
-    session.restore(() => finished, false);
+    session.restore(() => newest(finished), false);
     expect(published.at(-1)?.plan).toEqual([]);
 
     const next = [...finished, todoResult([phase("Next", { content: "New", status: "pending" })])];
-    session.restore(() => next, false);
+    session.restore(() => newest(next), false);
     expect(published.at(-1)?.plan).toEqual([{ content: "New", phase: "Next", status: "pending" }]);
   });
 
   test("a list with open work is not cleared when a turn starts", () => {
     const { published, session } = work();
-    session.turnStarted(() => [
-      todoResult([phase("Plan", { content: "Open", status: "in_progress" })]),
-    ]);
+    session.turnStarted(() =>
+      newest([todoResult([phase("Plan", { content: "Open", status: "in_progress" })])])
+    );
     expect(published.at(-1)?.plan).toHaveLength(1);
   });
 
@@ -136,14 +271,14 @@ describe("a session's to-do list and subagents together", () => {
 
   test("a session that moves lists no subagents and shows its own list, even one cleared before", () => {
     const { published, session } = work();
-    session.restore(() => finished, true);
-    session.turnStarted(() => finished);
+    session.restore(() => newest(finished), true);
+    session.turnStarted(() => newest(finished));
     session.lifecycle(lifecycle("Scout", "started"));
-    session.restore(() => finished, false);
+    session.restore(() => newest(finished), false);
     expect(published.at(-1)?.subagents.map(({ id }) => id)).toEqual(["Scout"]);
 
     const count = published.length;
-    session.restore(() => finished, true);
+    session.restore(() => newest(finished), true);
     expect(published.slice(count)).toEqual([{ plan: published[0]?.plan ?? [], subagents: [] }]);
   });
 
@@ -156,14 +291,14 @@ describe("a session's to-do list and subagents together", () => {
         { content: "Dropped", status: "pending" }
       ),
     ]);
-    session.restore(() => finished, true);
-    session.turnStarted(() => finished);
+    session.restore(() => newest(finished), true);
+    session.turnStarted(() => newest(finished));
     session.messageEnded(open.message);
     session.messageEnded(finished[0]?.message);
     expect(published.at(-1)?.plan).toHaveLength(2);
-    session.restore(() => [...finished, open, ...finished], false);
+    session.restore(() => newest([...finished, open, ...finished]), false);
     expect(published.at(-1)?.plan).toHaveLength(2);
-    session.turnStarted(() => [...finished, open, ...finished]);
+    session.turnStarted(() => newest([...finished, open, ...finished]));
     expect(published.at(-1)?.plan).toEqual([]);
   });
 
@@ -179,15 +314,15 @@ describe("a session's to-do list and subagents together", () => {
     const reply = { type: "message", message: { role: "assistant", content: [] } };
     for (const later of [person, wake]) {
       const { published, session } = work();
-      session.restore(() => [...finished, reply, note], true);
+      session.restore(() => newest([...finished, reply, note]), true);
       expect(published.at(-1)?.plan).toHaveLength(2);
-      session.restore(() => [...finished, reply, later], true);
+      session.restore(() => newest([...finished, reply, later]), true);
       expect(published.at(-1)?.plan).toEqual([]);
-      session.refresh(() => [...finished, reply, later]);
+      session.refresh(() => newest([...finished, reply, later]));
       expect(published.at(-1)?.plan).toEqual([]);
 
       const open = todoResult([phase("Plan", { content: "Open", status: "in_progress" })]);
-      session.restore(() => [open, later], true);
+      session.restore(() => newest([open, later]), true);
       expect(published.at(-1)?.plan).toHaveLength(1);
     }
   });
@@ -195,10 +330,10 @@ describe("a session's to-do list and subagents together", () => {
   test("a person's message after a finished list does not clear it at a watch before the next turn", () => {
     const person = { type: "message", message: { role: "user", content: "Next." } };
     const { published, session } = work();
-    session.restore(() => [], true);
-    session.turnStarted(() => []);
+    session.restore(() => newest([]), true);
+    session.turnStarted(() => newest([]));
     session.messageEnded(finished[0]?.message);
-    session.refresh(() => [...finished, person]);
+    session.refresh(() => newest([...finished, person]));
     expect(published.at(-1)?.plan).toHaveLength(2);
   });
 
@@ -206,16 +341,16 @@ describe("a session's to-do list and subagents together", () => {
     const person = { type: "message", message: { role: "user", content: "Next." } };
     const newer = todoResult([phase("Land", { content: "Merge", status: "completed" })]);
     const { published, session } = work();
-    session.restore(() => [...finished, person, newer], true);
+    session.restore(() => newest([...finished, person, newer]), true);
     expect(published.at(-1)?.plan).toHaveLength(1);
-    session.restore(() => [...finished, person], false);
+    session.restore(() => newest([...finished, person]), false);
     expect(published.at(-1)?.plan).toEqual([]);
   });
 
   test("a subagent whose end an earlier turn took leaves when the next turn starts, and running ones stay", () => {
     const { published, session } = work();
     const ids = () => published.at(-1)?.subagents.map(({ id, state }) => `${id}:${state}`);
-    session.turnStarted(() => []);
+    session.turnStarted(() => newest([]));
     for (const id of ["ended-in-turn", "running", "ended-idle"]) {
       session.lifecycle(lifecycle(id, "started"));
     }
@@ -224,21 +359,21 @@ describe("a session's to-do list and subagents together", () => {
     session.lifecycle(lifecycle("ended-idle", "failed"));
     expect(ids()).toEqual(["ended-in-turn:completed", "running:running", "ended-idle:failed"]);
 
-    session.turnStarted(() => []);
+    session.turnStarted(() => newest([]));
     expect(ids()).toEqual(["running:running", "ended-idle:failed"]);
     session.turnEnded();
-    session.turnStarted(() => []);
+    session.turnStarted(() => newest([]));
     expect(ids()).toEqual(["running:running"]);
   });
 
   test("a subagent that runs again after its end stays until an end of the new run is behind a turn", () => {
     const { published, session } = work();
-    session.turnStarted(() => []);
+    session.turnStarted(() => newest([]));
     session.lifecycle(lifecycle("Wren", "started"));
     session.lifecycle(lifecycle("Wren", "completed"));
     session.lifecycle(lifecycle("Wren", "started"));
     session.turnEnded();
-    session.turnStarted(() => []);
+    session.turnStarted(() => newest([]));
     expect(published.at(-1)?.subagents.map(({ state }) => state)).toEqual(["running"]);
   });
 
@@ -252,11 +387,11 @@ describe("a session's to-do list and subagents together", () => {
         throw error;
       },
     });
-    session.restore(() => [], true);
+    session.restore(() => newest([]), true);
     session.lifecycle(lifecycle("Scout", "started"));
     session.switching("fork");
     sessionFile = "/sessions/2026-12-28T21-00-00-000Z_fork.jsonl";
-    session.restore(() => finished, true);
+    session.restore(() => newest(finished), true);
     expect(published.at(-1)?.map(({ id }) => id)).toEqual(["Scout"]);
 
     session.lifecycle(lifecycle("Scout", "completed"));
@@ -272,7 +407,7 @@ describe("a session's to-do list and subagents together", () => {
       "Own:running",
     ]);
 
-    session.restore(() => [], true);
+    session.restore(() => newest([]), true);
     expect(published.at(-1)).toEqual([]);
   });
 
@@ -286,21 +421,21 @@ describe("a session's to-do list and subagents together", () => {
         throw error;
       },
     });
-    session.restore(() => [], true);
+    session.restore(() => newest([]), true);
     session.lifecycle(lifecycle("Scout", "started"));
     session.switching("fork");
     sessionFile = "/sessions/2026-12-28T21-00-00-000Z_fork.jsonl";
-    session.restore(() => [], true);
+    session.restore(() => newest([]), true);
     session.lifecycle(lifecycle("Scout", "completed"));
-    session.turnStarted(() => []);
+    session.turnStarted(() => newest([]));
     session.turnEnded();
-    session.turnStarted(() => []);
+    session.turnStarted(() => newest([]));
     expect(published.at(-1)).toEqual([]);
 
     session.lifecycle(lifecycle("Scout", "started"));
     expect(published.at(-1)?.map(({ id }) => id)).toEqual(["Scout"]);
 
-    session.restore(() => [], true);
+    session.restore(() => newest([]), true);
     session.lifecycle(lifecycle("Scout", "started"));
     expect(published.at(-1)).toEqual([]);
   });
@@ -310,7 +445,7 @@ describe("a session's to-do list and subagents together", () => {
       const { published, session } = work();
       session.lifecycle(lifecycle("Scout", "started"));
       session.switching(reason);
-      session.restore(() => [], true);
+      session.restore(() => newest([]), true);
       expect(published.at(-1)?.subagents).toEqual([]);
     }
   });
@@ -318,22 +453,22 @@ describe("a session's to-do list and subagents together", () => {
   test("a branch that cannot be read keeps the last list, and is reported once until a read succeeds", () => {
     const { failed, published, session } = work();
     const open = [todoResult([phase("Plan", { content: "Open", status: "pending" })])];
-    session.restore(() => open, true);
+    session.restore(() => newest(open), true);
     session.refresh(unreadable);
     session.restore(unreadable, false);
     session.turnStarted(unreadable);
     expect(published.map(({ plan }) => plan.length)).toEqual([1, 1, 1, 1]);
     expect(failed).toEqual(["read: closed"]);
 
-    session.refresh(() => open);
+    session.refresh(() => newest(open));
     session.refresh(unreadable);
     expect(failed).toEqual(["read: closed", "read: closed"]);
   });
 
   test("a turn that starts while the branch cannot be read clears a finished list, which stays cleared, and drops ended subagents", () => {
     const { published, session } = work();
-    session.restore(() => finished, true);
-    session.turnStarted(() => finished);
+    session.restore(() => newest(finished), true);
+    session.turnStarted(() => newest(finished));
     session.messageEnded(
       todoResult([phase("Plan", { content: "Open", status: "pending" })]).message
     );
@@ -344,7 +479,7 @@ describe("a session's to-do list and subagents together", () => {
     session.turnStarted(unreadable);
     expect(published.at(-1)).toEqual({ plan: [], subagents: [] });
     session.turnStarted(unreadable);
-    session.refresh(() => finished);
+    session.refresh(() => newest(finished));
     expect(published.at(-1)?.plan).toEqual([]);
   });
 
@@ -354,7 +489,7 @@ describe("a session's to-do list and subagents together", () => {
       ["fork", 2],
     ] as const) {
       const { published, session } = work();
-      session.restore(() => finished, true);
+      session.restore(() => newest(finished), true);
       session.switching(reason);
       session.restore(unreadable, true);
       expect(published.at(-1)?.plan).toHaveLength(shown);
@@ -367,18 +502,18 @@ describe("a session's to-do list and subagents together", () => {
     const { connection, failed, published, session } = work();
     session.lifecycle(lifecycle("Scout", "started"));
     connection.open = false;
-    session.turnStarted(() => []);
+    session.turnStarted(() => newest([]));
     session.messageEnded(finished[0]?.message);
     session.refresh(unreadable);
     session.stop();
     expect(failed).toEqual(["publish: draining", "read: closed"]);
 
     connection.open = true;
-    session.refresh(() => finished);
+    session.refresh(() => newest(finished));
     expect(published.at(-1)?.plan).toHaveLength(2);
     expect(published.at(-1)?.subagents).toMatchObject([{ state: "incomplete" }]);
     connection.open = false;
-    session.refresh(() => finished);
+    session.refresh(() => newest(finished));
     expect(failed).toHaveLength(3);
   });
 

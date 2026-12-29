@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+    On Oh My Pi builds that read through session reducers (`sessionReducerReads` of 1 or more),
+    register session reducers at factory load for phase-stall restoration and recreated-workspace
+    notice checks. A resumed role reads the branch's newest readable stall state, including legacy
+    normalization and report fields, without walking pre-cut history. Notice ids retain their
+    branch semantics when failed-turn recovery moves the branch. On those builds, and on
+    any other with carry rules, where the extension registers no reducer and keeps full-history
+    admission, no Legion custom entries are copied into the resume record. Other hosts use the
+    same reducers over full history. The vendor base prompt trial compares its exposure with the branch's newest
+    journaled one through a reducer too, and the memory arm asks one whether the session had its
+    first task. A history-fence load retries only a pure read, never a claim or other hook
+    effect.
+time: 2026-12-05T12:03:53Z
+custom:
+    Issue: INFRA-7923

@@ -21,7 +21,11 @@ import type {
 import type { ExecFn } from "@legion/envoy-client/dispatch-cwd";
 import type { TmuxPlaceReading } from "@legion/envoy-client/tmux-place";
 import { resetEnvoyPluginInterfaceForTests } from "@legion/pi-shared/interface";
-import { hostAgentRegistryMock, testAgentRoster } from "@legion/pi-shared/test/host-registry";
+import {
+  hostAgentRegistryMock,
+  hostSessionHistoryErrorMock,
+  testAgentRoster,
+} from "@legion/pi-shared/test/host-registry";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { realTimeDeadline } from "@legion/test-fixtures/deadline";
 import { captureEnvironment, restoreEnvironment } from "@legion/test-fixtures/environment";
@@ -63,6 +67,10 @@ mock.module("@oh-my-pi/pi-coding-agent/utils/clipboard", () => ({
   },
 }));
 mock.module("@oh-my-pi/pi-coding-agent/registry/agent-registry", () => hostAgentRegistryMock);
+mock.module(
+  "@oh-my-pi/pi-coding-agent/session/session-history-error",
+  () => hostSessionHistoryErrorMock
+);
 export const hostBuiltins: UserInputBuiltinCommand[] = [];
 mock.module("@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler", () => ({
   listUserInputBuiltinCommands: () => hostBuiltins,

@@ -91,6 +91,26 @@ same flags: the bundle's whitespace is minified (`--minify-whitespace`) and no s
 Every identifier, function name and literal stays, so a stack trace from the plugin still names
 each function, but its line and column point into the minified `dist/legion.js`.
 
+## Session history on resume
+
+The extension registers its phase-stall, workspace-notice, trial-journal, vendor-base and first-task reducers synchronously at factory load on hosts whose `sessionReducerReads` is 1 or more, and registers none on any other host, also where `registerSessionReducer` is offered.
+The first copy registers each id once per process and stores the registered object on interface version 13 in `@legion/pi-shared`.
+Later factory bindings and same-interface copies, including independent bundles, hand the host the first copy's object instead of registering their own, add no carry rule, and read through the first copy's objects with their own session managers.
+A copy that finds another interface version declares nothing; the existing interface refusal still decides whether a Legion pane may run.
+Version-12 objects may lack the reducer contract; a version-12/version-13 pair is refused before a worker claims or exposes the `legion` tool.
+The host's owner and digest checks remain unchanged: it registers the object again for a later binding of its owner and, where it has the join, for a copy at another path; an older host refuses that copy, which catches only that refusal and keeps full-history admission, having registered no reducer.
+The stall reducer reads the branch's newest record this build understands, with legacy-state normalization and the existing report fields.
+The notice reducer keeps notice ids on the active branch, so recovery that leaves a copy on an abandoned branch still resends the current process's notice.
+The trial-journal reducer answers whether the active branch journals a prepared trial policy and whether it journals a given `experiments` record; it keeps the SHA-256 keys of the 16 records journaled last and a filter of the keys that window displaced.
+A record whose key that filter may hold fences the read, so a false match in the filter never leaves a trial record unwritten.
+The vendor-base reducer keeps the key of the branch's newest vendor base trial record, so a request journals an exposure only when it changed.
+The first-task reducer answers whether the active branch holds a user message, a turn a person started or a first-task reflection, so a resumed session in the memory arm reflects on no later prompt.
+These readers do not walk pre-cut entries on a partial resume.
+A missing-history fence loads full history and retries only the pure read, before a claim or other effect.
+Every other host uses the same reducers over full history.
+Every Legion custom type but `experiments` declares the carry rule `none` on a host that takes the reducers, and on any other host with carry rules, where the extension keeps full-history admission, including the retired `legion-watched-workflows` notice and `legion-controller-records-reread` re-read, so their old bodies are not copied into new records; `experiments` entries stay in records.
+`packages/pi-envoy/extensions/session-reducer-copies-omp.test.ts` runs both real plugins as independent and hard-linked bundles on the reducer host, checking that each later copy hands the host the first copy's objects and nonempty canonical reads from both copies.
+
 ## Development install
 
 The repository root `package.json` loads `../pi-envoy/extensions/envoy.ts` for dev sessions inside

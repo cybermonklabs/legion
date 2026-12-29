@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
-import type { PiApi } from "@legion/pi-shared/pi-types";
+import type { HostEntry, PiApi } from "@legion/pi-shared/pi-types";
+import {
+  type CompactedSession,
+  CompactedSessionHost,
+} from "@legion/pi-shared/test/compacted-session";
 import {
   hostAgentRegistryMock,
   type TestAgentRef,
@@ -13,7 +17,7 @@ import {
 import { decode } from "@toon-format/toon";
 import { z } from "zod";
 import { LISTENER_LONGEST_WAIT_MS } from "../src/ended-subagent-mail";
-import { CONSUMER_STATE_ENTRY } from "../src/missed-messages";
+import { CONSUMER_STATE_ENTRY, REPLAY_DELIVERED_ENTRY } from "../src/missed-messages";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
   createPi,
@@ -253,7 +257,8 @@ async function startParent(
   clock: PassClock,
   listener: MailListener,
   files: Files,
-  prior: readonly unknown[] = []
+  prior: readonly unknown[] = [],
+  compactedAt?: string
 ) {
   processes += 1;
   const { default: envoyExtension }: EnvoyModule = await import(
@@ -275,15 +280,21 @@ async function startParent(
     turn: Promise.resolve(),
   };
   const entries = () => [...prior, ...fixture.entries, ...written];
+  const host = new CompactedSessionHost();
+  const resumed: CompactedSession | undefined =
+    compactedAt === undefined
+      ? undefined
+      : host.resume(PARENT, [...prior] as HostEntry[], compactedAt);
   const notices = () => cards.map((card) => NoticeCard.parse(decode(card)).envoy);
   const context = {
     ...sessionContext(PARENT),
     sessionManager: {
       ...topLevelSession,
       getSessionId: () => PARENT,
-      getSessionFile: () => files.parent,
       getBranch: entries,
       getEntries: entries,
+      ...resumed?.sessionManager,
+      getSessionFile: () => files.parent,
     },
     isIdle: () => true,
     hasPendingMessages: () => false,
@@ -293,6 +304,7 @@ async function startParent(
   } satisfies SessionContext & Record<string, unknown>;
   await envoyExtension({
     ...fixture.pi,
+    ...(resumed && host.registration),
     agents: {
       ensureLive: async (id: string) => {
         if (state.revival !== undefined) return await state.revival;
@@ -306,6 +318,7 @@ async function startParent(
         throw new Error("the session file takes no entry");
       }
       fixture.pi.appendEntry(customType, data);
+      resumed?.append({ type: "custom", customType, data });
     },
     sendMessage: (message: SentMessage) => {
       const { content, customType, display, details } = message;
@@ -313,7 +326,9 @@ async function startParent(
       if (isCard && state.refusesCards) throw new Error("the session takes no card");
       void state.turn.then(() =>
         setImmediate(() => {
-          written.push({ type: "custom_message", customType, content, display, details });
+          const card = { type: "custom_message", customType, content, display, details };
+          written.push(card);
+          resumed?.append(card);
           if (isCard) {
             cards.push(content);
             listener.events.push("card");
@@ -358,6 +373,7 @@ async function startParent(
   return {
     context,
     fixture,
+    historyLoads: () => host.olderReads.filter((read) => read.includes("loadHistory")),
     state,
     beat: () => {
       for (const callback of intervals) callback();
@@ -566,6 +582,47 @@ describe("mail for a task subagent that has ended", () => {
       expect(parent.wakes).toHaveLength(wakes);
       expect(listener.registered()).toBe(false);
       expect(listener.events.at(-1)).toBe("released");
+    })
+  );
+
+  test(
+    "a message that the parent was told of is not told again after a restart from its newest compaction, though the ledger must first load its older entries",
+    row(async (clock, files) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const parent = await parkedSubagent(clock, listener, files);
+      listener.send("ses_peer", "are you there?");
+      await clock.steps(40_000, 500);
+      expect(parent.texts()).toEqual(["are you there?"]);
+      expect(settledSeqs(listener)).toEqual([1]);
+
+      const left = [...(await parent.end("killed"))] as HostEntry[];
+      testAgentRoster().splice(0);
+      const later = Array.from({ length: 200 }, (_, index) => ({
+        type: "custom",
+        customType: REPLAY_DELIVERED_ENTRY,
+        data: { event_id: `later-${index}`, at: Date.now() },
+      }));
+      const rows: HostEntry[] = [
+        ...left,
+        ...later,
+        { type: "message", message: { role: "user", content: "Go on." } },
+      ];
+      const cut = `entry-${rows.length - 1}`;
+      const compaction = { type: "compaction", summary: "Mail came.", firstKeptEntryId: cut };
+      const entries = [...rows, compaction].map((entry, index) => ({
+        ...entry,
+        id: `entry-${index}`,
+        parentId: index === 0 ? null : `entry-${index - 1}`,
+        timestamp: new Date().toISOString(),
+      }));
+      const restarted = await startParent(clock, listener, files, entries, cut);
+      expect(restarted.historyLoads()).toEqual([]);
+
+      listener.repeat(1);
+      await clock.steps(180_000, 1_000);
+      expect(restarted.historyLoads()).toHaveLength(1);
+      expect(restarted.cards).toEqual([]);
+      expect(settledSeqs(listener)).toEqual([1]);
     })
   );
 

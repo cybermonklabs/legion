@@ -51,6 +51,7 @@ import {
   type BrokerSessionName,
   forgetBrokerSession,
 } from "@legion/envoy-client/broker-credential";
+import type { ConsumerDeliverySnapshot } from "@legion/envoy-client/consumer-delivery";
 import {
   type CloseRefusal,
   type ConsumerDelivery,
@@ -84,6 +85,7 @@ import {
   type DeliveryLedger,
   envoyNoticeText,
   failureNoticeFields,
+  type LedgerSnapshot,
   ledgerIdentity,
   releasedOnResume,
   storedText,
@@ -219,23 +221,19 @@ import {
   isUserTurnCandidate,
 } from "@legion/pi-shared/accept-user-turn";
 import {
+  type AgentStreamHistoryRead,
   AgentStreamPublisher,
   type AgentStreamSettingsState,
   type DispatchMessageCardDetails,
   modelReference,
 } from "@legion/pi-shared/agent-stream";
 import { isHandoffPrompt, isSideTurn } from "@legion/pi-shared/context-request";
-import {
-  liveContext,
-  transcriptPictures,
-  withDeliveredPictures,
-} from "@legion/pi-shared/delivery-pictures";
+import { withDeliveredPictures } from "@legion/pi-shared/delivery-pictures";
 import { currentSessionID } from "@legion/pi-shared/dispatch-session-id";
 import {
   type AcceptedUserTurn,
   HANDLED_ATTEMPT_ENTRY,
   handledAttemptKey,
-  handledAttempts,
   handledMessages,
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
@@ -281,6 +279,12 @@ import {
 } from "@legion/pi-shared/role-claim-bridge";
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping";
 import { everyRowSkills } from "@legion/pi-shared/role-skills";
+import { HISTORY_MOVED, historyFence, readHistory } from "@legion/pi-shared/session-history";
+import {
+  declareSessionReducers,
+  readReducer,
+  readReducersAhead,
+} from "@legion/pi-shared/session-reducers";
 import { dispatchCommandHead } from "@legion/pi-shared/shell-command";
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import {
@@ -300,13 +304,14 @@ import { name as packageName, version as packageVersion } from "../package.json"
 };
 import {
   endsEval,
+  type NewestPlan,
   PLAN_REREAD_MS,
   runsTodoCommand,
   SessionWork,
   SUBAGENT_LIFECYCLE,
   SUBAGENT_PROGRESS,
 } from "../src/agent-stream-work";
-import { CARD_DELIVERED_ENTRY, CardAges, readCardTimesAhead } from "../src/card-age";
+import { CARD_DELIVERED_ENTRY, CardAges, NO_CARD_TIMES } from "../src/card-age";
 import {
   CardWake,
   cardWakeRecord,
@@ -314,13 +319,11 @@ import {
   STARTUP_TURN_CAP_MS,
   startupTurnCap,
 } from "../src/card-wake";
-import { declareNoCarry } from "../src/carry-rules";
 import { controllerInbound } from "../src/controller-inbound";
 import {
   COMMAND_RECEIPT_ENTRY,
   type CommandAddress,
   type CommandReceipt,
-  commandReceipts,
   readLateCommandReceipt,
   recordLateCommandReceipt,
 } from "../src/dispatch-command-receipts";
@@ -346,14 +349,10 @@ import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inboun
 import { listenerRoleKey } from "../src/listener-role-name";
 import {
   CONSUMER_STATE_ENTRY,
-  consumerSnapshot,
-  ENVOY_MESSAGE,
-  heldReplayNotices,
-  newestReplayState,
   REPLAY_DELIVERED_ENTRY,
   REPLAY_NOTICE_ENTRY,
   REPLAY_STATE_ENTRY,
-  replaySnapshot,
+  replayOmissions,
 } from "../src/missed-messages";
 import { opensAsk } from "../src/opens-ask";
 import { registrationProofStore } from "../src/registration-proof";
@@ -375,31 +374,42 @@ import { ServerClock } from "../src/server-clock";
 import { bindServiceRequester } from "../src/service-requester";
 import { type SessionInbound, sessionInbound } from "../src/session-inbound";
 import {
+  ASK_REMINDER_MESSAGE,
+  LEGION_MANAGED_ENTRY,
+  ROLE_CLAIM_ENTRY,
+  type RoleClaimEntry,
+} from "../src/session-records";
+import { ENVOY_UNCARRIED, envoySessionReducers } from "../src/session-reducers";
+import {
   deregisterAndDrain,
   SHUTDOWN_DEADLINE_MS,
   SHUTDOWN_RELEASE_MS,
 } from "../src/session-shutdown";
 import { sideTurn } from "../src/side-turn";
-import { registerStaleAsksStop, STALE_ASKS_PROMPTED_ENTRY } from "../src/stale-asks-stop";
+import { registerStaleAsksStop } from "../src/stale-asks-stop";
 import { followBoundMs, startTradeBoundMs } from "../src/start-bound";
 import { gatedLogger } from "../src/stop-gates";
 import { STOP_WITHDRAWN_ENTRY, type StopWithdrawn } from "../src/stop-withdrawn";
 import { refuseStep, stepWasRefused, taskWasAbandoned } from "../src/task-queue";
 import {
   AGENT_STREAM_BRANCH_ENTRY,
+  branchAfter,
+  branchNewestFirst,
+  type TranscriptBranchDecision,
   type TranscriptBranchPosition,
   type TranscriptBranchRebuild,
+  type TranscriptBranchView,
   transcriptBranchDecision,
-  transcriptBranchId,
   transcriptBranchLeaf,
   transcriptHistoryStart,
-  transcriptMayHaveHistory,
+  transcriptViewBranch,
 } from "../src/transcript-branch";
 import {
   DISPATCH_FIRST_ENTRY,
   isControllerStartTurn,
   journalMessageFingerprint,
   journalUserTurn,
+  journalUserTurnIds,
   keptBranchProjection,
   type LegionTurnOrigin,
   type NativeUserTurn,
@@ -409,9 +419,11 @@ import {
   ordinaryStreamMessage,
   RUNTIME_CONTEXT_ENTRY,
   runtimeTranscriptOrder,
+  type TurnOrigins,
   transcriptEntryId,
   transcriptMessage,
   transcriptMessages,
+  transcriptTags,
   USER_TURN_ORIGIN_ENTRY,
   type UserTurnOrigin,
   type UserTurnOriginRecord,
@@ -432,6 +444,8 @@ import { MESSAGE_TAKEN_ENTRY, messageTaken } from "../src/untaken-messages";
 import { type CardDelivery, UnwrittenFrames } from "../src/unwritten-frames";
 import { registerEnvoyMessageRenderer } from "./envoy-message-renderer";
 import { registerEnvoyWhoamiCommand } from "./envoy-whoami-command";
+
+const SESSION_REDUCERS = envoySessionReducers(historyFence);
 
 let hostBuiltinCommands: (() => readonly UserInputBuiltinCommand[]) | undefined;
 void import("@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler").then(
@@ -631,38 +645,7 @@ const ClaimIdentitySchema = DedupeIdentitySchema.extend({
   source_event_id: DedupeIdentitySchema.shape.source_event_id.catch(undefined),
 });
 
-const ROLE_CLAIM_ENTRY = "envoy-role-claim";
-
 const OPEN_ASKS_TIMEOUT_MS = 3_000;
-
-const LEGION_MANAGED_ENTRY = "legion-managed-session";
-
-const ASK_REMINDER_MESSAGE = "dispatch-ask-reminder";
-
-const ANSWERS_SENT_ENTRY = "envoy-answers-sent";
-
-const ENVOY_ENTRY_KINDS = [
-  ENVOY_MESSAGE,
-  ASK_REMINDER_MESSAGE,
-  ANSWERS_SENT_ENTRY,
-  AGENT_STREAM_BRANCH_ENTRY,
-  CARD_DELIVERED_ENTRY,
-  COMMAND_RECEIPT_ENTRY,
-  CONSUMER_STATE_ENTRY,
-  DISPATCH_FIRST_ENTRY,
-  ENDED_SUBAGENT_MAIL_ENTRY,
-  HANDLED_ATTEMPT_ENTRY,
-  LEGION_MANAGED_ENTRY,
-  MESSAGE_TAKEN_ENTRY,
-  REPLAY_DELIVERED_ENTRY,
-  REPLAY_NOTICE_ENTRY,
-  REPLAY_STATE_ENTRY,
-  ROLE_CLAIM_ENTRY,
-  RUNTIME_CONTEXT_ENTRY,
-  STALE_ASKS_PROMPTED_ENTRY,
-  STOP_WITHDRAWN_ENTRY,
-  USER_TURN_ORIGIN_ENTRY,
-];
 
 const ASK_SELF_CHECK_PROMPT = (
   asks: readonly Pick<OpenAsk, "question" | "age_seconds">[]
@@ -727,31 +710,6 @@ interface AskSettle {
   readonly generation: number;
 }
 
-interface LegionManagedEntry {
-  readonly type: "custom";
-  readonly customType: typeof LEGION_MANAGED_ENTRY;
-  readonly data: { readonly session_id: string };
-}
-
-function isLegionManagedEntry(entry: unknown): entry is LegionManagedEntry {
-  if (typeof entry !== "object" || entry === null) return false;
-  if (!("type" in entry) || entry.type !== "custom") return false;
-  if (!("customType" in entry) || entry.customType !== LEGION_MANAGED_ENTRY) return false;
-  if (!("data" in entry) || typeof entry.data !== "object" || entry.data === null) return false;
-  return "session_id" in entry.data && typeof entry.data.session_id === "string";
-}
-
-interface RoleClaimEntry {
-  readonly type: "custom";
-  readonly customType: typeof ROLE_CLAIM_ENTRY;
-  readonly data: {
-    readonly role: string | null;
-    readonly session_id?: string;
-    readonly client_instance_id?: string;
-    readonly launch_role?: string;
-  };
-}
-
 class SessionLeftError extends Error {}
 
 class RegistrationError extends Error {}
@@ -762,21 +720,6 @@ class InboundError extends Error {
     super(message, options);
     this.decided = decided;
   }
-}
-
-function isRoleClaimEntry(entry: unknown): entry is RoleClaimEntry {
-  if (typeof entry !== "object" || entry === null) return false;
-  if (!("type" in entry) || entry.type !== "custom") return false;
-  if (!("customType" in entry) || entry.customType !== ROLE_CLAIM_ENTRY) return false;
-  if (!("data" in entry) || typeof entry.data !== "object" || entry.data === null) return false;
-  if (!("role" in entry.data)) return false;
-  if (!(entry.data.role === null || typeof entry.data.role === "string")) return false;
-  if ("session_id" in entry.data && typeof entry.data.session_id !== "string") return false;
-  if ("client_instance_id" in entry.data && typeof entry.data.client_instance_id !== "string") {
-    return false;
-  }
-  if ("launch_role" in entry.data && typeof entry.data.launch_role !== "string") return false;
-  return true;
 }
 
 const PACKED_SKILLS_DIRECTORY = resolve(MODULE_DIRECTORY, "skills");
@@ -913,6 +856,42 @@ type AgentStreamTurn = {
   };
 };
 
+type AgentStreamRebuild = TranscriptBranchRebuild & {
+  readonly handled: ReadonlySet<string>;
+  readonly origins: TurnOrigins;
+};
+
+type AgentStreamBranchRefreshCause = "navigation" | "arm";
+
+interface AgentStreamBranchRead {
+  readonly previous: TranscriptBranchPosition | undefined;
+  readonly leaf: TranscriptBranchPosition["leaf"];
+  readonly decision:
+    | Exclude<TranscriptBranchDecision, TranscriptBranchRebuild>
+    | AgentStreamRebuild;
+}
+
+function handledLiveMessages(
+  manager: SessionContext["sessionManager"],
+  entries: readonly unknown[]
+): ReadonlySet<string> {
+  return readReducer(manager, SESSION_REDUCERS.handled, {
+    attempts: [],
+    messages: transcriptTags(entries),
+  }).messages;
+}
+
+function turnOriginsOf(
+  manager: SessionContext["sessionManager"],
+  entries: readonly unknown[]
+): TurnOrigins {
+  return readReducer(manager, SESSION_REDUCERS.origins, journalUserTurnIds(entries));
+}
+
+function newestPlanOf(manager: SessionContext["sessionManager"]): NewestPlan {
+  return readReducer(manager, SESSION_REDUCERS.todo, undefined);
+}
+
 interface EnvoyExtensionState {
   shuttingDown: boolean;
   connection: SessionInbound | undefined;
@@ -933,6 +912,7 @@ interface EnvoyExtensionState {
   legionManagedTranscript: boolean;
   handledDispatchAttempts: Set<string>;
   dispatchCommands: Map<string, CommandReceipt>;
+  resolvedAttempts: Set<string>;
   stopDirectRosterWatch: (() => void) | undefined;
   hasRelayedSubagentTopics: boolean;
   shortRegistry: { sessionID: string; keys: Map<string, string> } | undefined;
@@ -976,6 +956,7 @@ function newEnvoyExtensionState(): EnvoyExtensionState {
     legionManagedTranscript: false,
     handledDispatchAttempts: new Set<string>(),
     dispatchCommands: new Map<string, CommandReceipt>(),
+    resolvedAttempts: new Set<string>(),
     stopDirectRosterWatch: undefined,
     hasRelayedSubagentTopics: false,
     shortRegistry: undefined,
@@ -1029,15 +1010,20 @@ interface EnvoyExtensionLater {
   renewRelayEpoch: () => void;
   agentStreamOf: (session: string) => AgentStreamPublisher;
   matchStreamTurn: (session: string, message: unknown, daemonRpc: boolean) => string | undefined;
-  refreshAgentStreamBranch: (
+  readAgentStreamBranch: (
+    session: string,
+    manager: SessionContext["sessionManager"],
+    known?: {
+      readonly view: TranscriptBranchView;
+      readonly handled: ReadonlySet<string>;
+      readonly origins: TurnOrigins;
+    },
+    cause?: AgentStreamBranchRefreshCause
+  ) => AgentStreamBranchRead | undefined;
+  applyAgentStreamBranch: (
     session: string,
     context: SessionContext,
-    known?: {
-      readonly branch: readonly unknown[];
-      readonly live: readonly unknown[];
-      readonly entries: readonly unknown[];
-    },
-    navigated?: boolean
+    read: AgentStreamBranchRead | undefined
   ) => void;
   bindStreamRuntimeContext: (context: SessionContext) => void;
   refreshAgentStreamSettings: (session: string) => void;
@@ -1054,7 +1040,6 @@ interface EnvoyExtensionLater {
   registrations: RegistrationLane<SubscribeResult>;
   registerSession: () => Promise<SubscribeResult>;
   ensureHeartbeat: (context: SessionContext) => void;
-  transcriptRoleRecord: (branch: readonly unknown[]) => RoleClaimEntry["data"] | undefined;
   sharedInterestTurns: Map<string, Promise<void>>;
   inTopicTurns: <T>(
     topics: readonly string[],
@@ -1101,6 +1086,11 @@ function askNudgeSettingFor(): SessionSwitchSetting | Promise<SessionSwitchSetti
 
 export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const pi = scrubbedHost(hostApi);
+  declareSessionReducers(
+    pi,
+    [...ENVOY_UNCARRIED, MESSAGE_TAKEN_ENTRY],
+    Object.values(SESSION_REDUCERS)
+  );
   const vars = newEnvoyExtensionState();
   const logger = gatedLogger(() => vars.shuttingDown, scrubbedHostLogger);
   const notify = (
@@ -1598,30 +1588,19 @@ function resetAskAwarenessForSession(
   }
 }
 
-function restoreLegionManagedTranscript(scope: {
-  readonly vars: EnvoyExtensionState;
-  readonly branch: readonly unknown[];
-}): void {
-  const { vars, branch } = scope;
-  vars.legionManagedTranscript = branch.some(isLegionManagedEntry);
-}
-
 function restoreDispatchTranscript(scope: {
   readonly vars: EnvoyExtensionState;
-  readonly refreshAgentStreamBranch: EnvoyExtensionLater["refreshAgentStreamBranch"];
+  readonly applyAgentStreamBranch: EnvoyExtensionLater["applyAgentStreamBranch"];
   readonly bindStreamRuntimeContext: EnvoyExtensionLater["bindStreamRuntimeContext"];
   readonly context: SessionContext;
-  readonly branch: readonly unknown[];
-  readonly entries: readonly unknown[];
-}): readonly unknown[] {
-  const { vars, refreshAgentStreamBranch, bindStreamRuntimeContext, context, branch, entries } =
-    scope;
-  vars.handledDispatchAttempts = handledAttempts(entries);
-  vars.dispatchCommands = commandReceipts(entries, vars.sessionID);
-  const live = liveContext(branch);
-  refreshAgentStreamBranch(vars.sessionID, context, { branch, live, entries });
+  readonly stream: AgentStreamBranchRead | undefined;
+}): void {
+  const { vars, applyAgentStreamBranch, bindStreamRuntimeContext, context, stream } = scope;
+  vars.handledDispatchAttempts = new Set();
+  vars.dispatchCommands = new Map();
+  vars.resolvedAttempts = new Set();
+  applyAgentStreamBranch(vars.sessionID, context, stream);
   bindStreamRuntimeContext(context);
-  return live;
 }
 
 function forgetDispatchSession(
@@ -1651,8 +1630,11 @@ function installSessionRestore(
     later.clearSubagentTopics(...args);
   const undoPendingFollows: EnvoyExtensionLater["undoPendingFollows"] = (...args) =>
     later.undoPendingFollows(...args);
-  const refreshAgentStreamBranch: EnvoyExtensionLater["refreshAgentStreamBranch"] = (...args) =>
-    later.refreshAgentStreamBranch(...args);
+  const sessionOpen: EnvoyExtensionLater["sessionOpen"] = (...args) => later.sessionOpen(...args);
+  const readAgentStreamBranch: EnvoyExtensionLater["readAgentStreamBranch"] = (...args) =>
+    later.readAgentStreamBranch(...args);
+  const applyAgentStreamBranch: EnvoyExtensionLater["applyAgentStreamBranch"] = (...args) =>
+    later.applyAgentStreamBranch(...args);
   const bindStreamRuntimeContext: EnvoyExtensionLater["bindStreamRuntimeContext"] = (...args) =>
     later.bindStreamRuntimeContext(...args);
   const publishAgentStreamTurn: EnvoyExtensionLater["publishAgentStreamTurn"] = (...args) =>
@@ -1663,7 +1645,55 @@ function installSessionRestore(
     later.deregisterSession(...args);
   const makeSubagentTopicRelay: EnvoyExtensionLater["makeSubagentTopicRelay"] = (...args) =>
     later.makeSubagentTopicRelay(...args);
-  const restoreLocalSessionState = (context: SessionContext, starting = false): void => {
+  const wholeReplayLedger = async (
+    manager: SessionContext["sessionManager"],
+    restoredID: string
+  ): Promise<LedgerSnapshot> => {
+    const reading = readHistory(
+      manager,
+      () => readReducer(manager, SESSION_REDUCERS.replay, "whole"),
+      "pi-envoy replay ledger"
+    );
+    const whole = reading instanceof Promise ? await reading : reading;
+    if (whole === HISTORY_MOVED || !sessionOpen(restoredID)) {
+      throw new Error(`session ${restoredID} is no longer open to read its replay ledger`);
+    }
+    return whole;
+  };
+
+  const restoreLocalSessionState = (
+    context: SessionContext,
+    starting = false
+  ): void | Promise<void> => {
+    const manager = context.sessionManager;
+    const host = manager.getSessionId();
+    const restored = readHistory(
+      manager,
+      () => {
+        const live = readReducer(manager, SESSION_REDUCERS.live, undefined);
+        const { pictures } = live;
+        return {
+          managed: readReducer(manager, SESSION_REDUCERS.managed, undefined),
+          replay: readReducer(manager, SESSION_REDUCERS.replay, "restore"),
+          notices: readReducer(manager, SESSION_REDUCERS.notices, undefined),
+          todo: readReducer(manager, SESSION_REDUCERS.todo, undefined),
+          pictures,
+          stream: readAgentStreamBranch(manager.getSessionId(), manager, {
+            view: live.branch,
+            handled: handledLiveMessages(manager, live.branch.live),
+            origins: turnOriginsOf(manager, live.branch.live),
+          }),
+        };
+      },
+      "pi-envoy session restore"
+    );
+    if (restored instanceof Promise) {
+      return restored.then((answer) =>
+        answer === HISTORY_MOVED || manager.getSessionId() !== host
+          ? undefined
+          : restoreLocalSessionState(context, starting)
+      );
+    }
     const previousSessionID = vars.sessionID;
     vars.sessionDirectory = context.cwd;
     vars.sessionID = context.sessionManager.getSessionId();
@@ -1689,24 +1719,29 @@ function installSessionRestore(
     });
     vars.activeSessionContext = context;
     if (resetTurn) publishAgentStreamTurn(vars.sessionID);
-    let read: readonly unknown[] | undefined;
-    const readBranch = () => (read ??= context.sessionManager.getBranch?.() ?? []);
-    later.agentStreamWork.restore(readBranch, starting || previousSessionID !== vars.sessionID);
-    const branch = readBranch();
+    later.agentStreamWork.restore(
+      () => restored.todo,
+      starting || previousSessionID !== vars.sessionID
+    );
     resetAskAwarenessForSession({ vars, abortSelfCheck });
-    restoreLegionManagedTranscript({ vars, branch });
-    const entries = context.sessionManager.getEntries();
-    const live = restoreDispatchTranscript({
+    vars.legionManagedTranscript = restored.managed;
+    restoreDispatchTranscript({
       vars,
-      refreshAgentStreamBranch,
+      applyAgentStreamBranch,
       bindStreamRuntimeContext,
       context,
-      branch,
-      entries,
+      stream: restored.stream,
     });
-    later.ledger?.restore(replaySnapshot(entries));
-    later.unwritten.requeueNotices(heldReplayNotices(entries));
-    markPicturesShown(shownPictures(vars.sessionID), transcriptPictures(live));
+    const restoredID = vars.sessionID;
+    const omitted = restored.replay.omitted;
+    later.ledger?.restore(
+      restored.replay,
+      omitted === undefined
+        ? undefined
+        : replayOmissions(omitted, () => wholeReplayLedger(manager, restoredID))
+    );
+    later.unwritten.requeueNotices(restored.notices);
+    markPicturesShown(shownPictures(vars.sessionID), restored.pictures);
     if (previousSessionID !== vars.sessionID) {
       forgetDispatchSession({
         vars,
@@ -1783,7 +1818,6 @@ function installInboundDial(
   const renewRelayEpoch: EnvoyExtensionLater["renewRelayEpoch"] = (...args) =>
     later.renewRelayEpoch(...args);
   registerEnvoyMessageRenderer(pi);
-  declareNoCarry(pi, ENVOY_ENTRY_KINDS, (message, detail) => logger.warn(message, detail));
 
   const requireInbound = () => {
     const { inbound } = requireEnvoy().settings;
@@ -2016,6 +2050,14 @@ function installCards(
     later.hostSessionID(...args);
   const sessionOpen: EnvoyExtensionLater["sessionOpen"] = (...args) => later.sessionOpen(...args);
   const cardWake = new CardWake({
+    unreadCards: (context, cards, owed) => {
+      const manager = context.sessionManager;
+      return readHistory(
+        manager,
+        () => readReducer(manager, SESSION_REDUCERS.reads, { cards, owed }),
+        "pi-envoy card wake"
+      );
+    },
     now: () => Date.now(),
     sendMessage: (message, options) => pi.sendMessage(message, options),
     startupTurn: () => publishedInterface?.startupTurn,
@@ -2039,6 +2081,15 @@ function installCards(
       }
     },
   });
+
+  const readCardTimes = (
+    manager: SessionContext["sessionManager"],
+    events: readonly string[],
+    reason: string
+  ) =>
+    events.length === 0
+      ? NO_CARD_TIMES
+      : readHistory(manager, () => readReducer(manager, SESSION_REDUCERS.cards, events), reason);
 
   const handCard = (
     content: string | readonly ContentBlock[],
@@ -2092,7 +2143,7 @@ function installCards(
     });
   };
 
-  return { cardWake, cardAges, handCard, hostSettled, cardNotShown };
+  return { cardWake, cardAges, readCardTimes, handCard, hostSettled, cardNotShown };
 }
 
 type CardsPart = ReturnType<typeof installCards>;
@@ -2732,6 +2783,42 @@ function installPersonTurns(
     return undefined;
   };
 
+  const resolveAttemptHistory = (session: string, key: string): void | Promise<void> => {
+    const manager = vars.activeSessionContext?.sessionManager;
+    if (
+      manager === undefined ||
+      manager.getSessionId() !== session ||
+      vars.resolvedAttempts.has(key)
+    ) {
+      return;
+    }
+    const reading = readHistory(
+      manager,
+      () => ({
+        handled: readReducer(manager, SESSION_REDUCERS.handled, { attempts: [key], messages: [] }),
+        receipt: readReducer(manager, SESSION_REDUCERS.commands, { session, keys: [key] }).get(key),
+      }),
+      "pi-envoy accept check"
+    );
+    const resolve = (read: Awaited<typeof reading>): void => {
+      if (
+        read === HISTORY_MOVED ||
+        manager.getSessionId() !== session ||
+        vars.sessionID !== session
+      ) {
+        return;
+      }
+      const { handled, receipt } = read;
+      vars.resolvedAttempts.add(key);
+      if (handled.attempts.has(key)) vars.handledDispatchAttempts.add(key);
+      if (receipt !== undefined && !vars.dispatchCommands.has(key)) {
+        vars.dispatchCommands.set(key, receipt);
+      }
+    };
+    if (reading instanceof Promise) return reading.then(resolve);
+    resolve(reading);
+  };
+
   const acceptedUserTurn = (
     rendered: RenderInboundResult & { readonly delivery: DispatchDelivery },
     owner: Relay,
@@ -3002,6 +3089,7 @@ function installPersonTurns(
     runTypedInput,
     isHumanDispatchCard,
     commandKind,
+    resolveAttemptHistory,
     markCommand,
     movedBtwFile,
     movedBtwReplies,
@@ -3336,6 +3424,7 @@ function* acceptPersonTurn(
     Pick<DispatchReplyPart, "postDispatchReply"> &
     Pick<
       PersonTurnsPart,
+      | "resolveAttemptHistory"
       | "commandAnswerKey"
       | "returnedShells"
       | "pendingShellTimeLeft"
@@ -3369,6 +3458,7 @@ function* acceptPersonTurn(
     acceptingDispatchAttempts,
     underWay,
     postDispatchReply,
+    resolveAttemptHistory,
     commandAnswerKey,
     returnedShells,
     pendingShellTimeLeft,
@@ -3404,6 +3494,8 @@ function* acceptPersonTurn(
     const scoped = commandAnswerKey(address);
     const inFlight = acceptingDispatchAttempts.get(scoped);
     if (inFlight !== undefined) yield* awaited(inFlight);
+    const resolving = resolveAttemptHistory(session, key);
+    if (resolving instanceof Promise) yield* awaited(resolving);
     if (relayOpen(owner)) {
       resumedCommand = vars.dispatchCommands.get(key) ?? returnedShells.get(scoped)?.receipt;
       if (resumedCommand?.state !== "answered" && resumedCommand?.state !== "spent") {
@@ -4061,6 +4153,7 @@ function installDelivery(
     runTypedInput,
     isHumanDispatchCard,
     commandKind,
+    resolveAttemptHistory,
     markCommand,
     movedBtwFile,
     readMovedBtw,
@@ -4149,10 +4242,16 @@ function installDelivery(
       btwFile,
     });
     if (movedBtw !== undefined) return movedBtw.result;
+    let written = false;
+    if (!rendered.skip) {
+      const known = takenBefore(owner, relayed, identity);
+      const taken = known instanceof Promise ? await known : known;
+      if (taken === undefined) return;
+      written = taken;
+    }
     const held = rendered.skip ? undefined : delivered.claim(identity);
     const claim = held === undefined ? undefined : createRelayDeliveryClaim(owner, relayed, held);
-    const repeat =
-      held !== undefined && identity !== undefined && ledger?.delivered(identity) === true;
+    const repeat = held !== undefined && written;
     const returnBtw = movedBtwReturn({
       rememberMovedBtw,
       replyToMovedBtw,
@@ -4186,6 +4285,7 @@ function installDelivery(
         acceptingDispatchAttempts,
         underWay,
         postDispatchReply,
+        resolveAttemptHistory,
         commandAnswerKey,
         returnedShells,
         pendingShellTimeLeft,
@@ -4848,6 +4948,38 @@ function installDelivery(
   const closedRelayRefusal = (): CloseRefusal => (vars.shuttingDown ? "shutdown" : "switch");
   later.closedRelayRefusal = closedRelayRefusal;
 
+  /**
+   * Whether the ledger holds `identity`. A session opened from its newest compaction may first have
+   * to load its older entries, so the answer can be a promise; that gives undefined once the frame
+   * was sent back, because they could not be read or the relay closed meanwhile.
+   */
+  const takenBefore = (
+    owner: Relay,
+    frame: ConsumerFrame,
+    identity: DedupeIdentity | undefined
+  ): boolean | Promise<boolean | undefined> => {
+    const known = identity === undefined ? false : (ledger?.delivered(identity) ?? false);
+    if (!(known instanceof Promise)) return known;
+    return known.then(
+      (taken) => {
+        if (relayOpen(owner)) return taken;
+        frame.nak(closedRelayRefusal());
+        return undefined;
+      },
+      (error: unknown) => {
+        if (!relayOpen(owner)) {
+          frame.nak(closedRelayRefusal());
+          return undefined;
+        }
+        logger.warn("envoy: could not read the replay ledger for a frame; it comes again", {
+          error: messageFor(error),
+        });
+        frame.nak("other");
+        return undefined;
+      }
+    );
+  };
+
   const subagentMail = new EndedSubagentMail({
     sessionFile: () => vars.activeSessionContext?.sessionManager.getSessionFile(),
     delivered: (identity) => ledger?.delivered(identity) === true,
@@ -4965,8 +5097,10 @@ function installDelivery(
           rendered.envelope?.source === "agent" &&
           rendered.envelope.role === undefined
         ) {
-          frame.release();
           const message = subagentMessage(frame, rendered.envelope);
+          const known = takenBefore(owner, frame, message.identity);
+          if (known instanceof Promise && (await known) === undefined) return;
+          frame.release();
           await deliverToSubagent(owner, frame, subject, rendered, message);
           return;
         }
@@ -5041,7 +5175,11 @@ function installDelivery(
       await deliver(owner, frame);
     });
   };
-  const createRelay = (id: string, entries: readonly unknown[], ledger: DeliveryLedger): Relay => {
+  const createRelay = (
+    id: string,
+    restored: ConsumerDeliverySnapshot | undefined,
+    ledger: DeliveryLedger
+  ): Relay => {
     let persistedFollows = "";
     const delivery: ConsumerDelivery = createConsumerDelivery({
       sessionID: id,
@@ -5049,8 +5187,11 @@ function installDelivery(
         liveFailed: ledger.liveFailed,
         delivered: (identity) => {
           if (subagentTargets.size > 0) return false;
-          if (!ledger.delivered(identity)) return false;
-          return movedBtwDelivered({ readMovedBtw, movedBtwFile, id, identity });
+          const settled = () => movedBtwDelivered({ readMovedBtw, movedBtwFile, id, identity });
+          const known = ledger.delivered(identity);
+          return known instanceof Promise
+            ? known.then((seen) => seen && settled())
+            : known && settled();
         },
       },
       host: {
@@ -5086,7 +5227,6 @@ function installDelivery(
         return true;
       },
     });
-    const restored = consumerSnapshot(entries, id);
     if (restored !== undefined) delivery.restore(restored);
     persistedFollows = JSON.stringify(delivery.snapshot().follows);
     const agentPrefix = legacyAgentSubject("");
@@ -5159,8 +5299,21 @@ function installDelivery(
   ): Promise<void> => {
     if (ledger === undefined) return;
     if (vars.relay?.sessionID !== id) {
+      const state = readHistory(
+        context.sessionManager,
+        () => readReducer(context.sessionManager, SESSION_REDUCERS.consumer, id),
+        "pi-envoy consumer restore"
+      );
+      const restored = state instanceof Promise ? await state : state;
+      if (
+        restored === HISTORY_MOVED ||
+        context.sessionManager.getSessionId() !== id ||
+        vars.shuttingDown
+      ) {
+        return;
+      }
       closeRelay();
-      vars.relay = createRelay(id, context.sessionManager.getEntries(), ledger);
+      vars.relay = createRelay(id, restored, ledger);
     }
     await subscribeRelay(vars.relay, connect);
   };
@@ -5355,11 +5508,14 @@ type AgentStreamPublishersPart = ReturnType<typeof installAgentStreamPublishers>
 
 function installManagedStreamSession(scope: LegionManagedPart, vars: EnvoyExtensionState) {
   const { legionManaged } = scope;
-  const managedStreamSession = (session: string, readBranch: () => readonly unknown[]): boolean =>
+  const managedStreamSession = (
+    session: string,
+    manager: SessionContext["sessionManager"]
+  ): boolean =>
     session === vars.sessionID
       ? legionManaged(session)
       : legionRoleClaimBridge().managedSessions.has(session) ||
-        readBranch().some(isLegionManagedEntry);
+        readReducer(manager, SESSION_REDUCERS.managed, undefined);
 
   return { managedStreamSession };
 }
@@ -5465,6 +5621,7 @@ function installAgentStream(
     typedPictures,
     cardWake,
     cardAges,
+    readCardTimes,
     recordTake,
     unwritten,
     commandAnswerKey,
@@ -5530,12 +5687,12 @@ function installAgentStream(
 
   const streamTurnOrigins = (
     stream: AgentStreamPublisher,
-    branch: readonly unknown[],
     context: SessionContext,
     session: string,
     dispatchIdOf: (message: unknown) => string | undefined
   ): ((entry: unknown) => LegionTurnOrigin | undefined) => {
-    const daemonRpc = context.mode === "rpc" && managedStreamSession(session, () => branch);
+    const daemonRpc =
+      context.mode === "rpc" && managedStreamSession(session, context.sessionManager);
     return (entry) => {
       const turn = journalUserTurn(entry);
       if (turn === undefined) return undefined;
@@ -5562,7 +5719,7 @@ function installAgentStream(
     const { hasDispatchFirst, messages } = transcriptMessages(
       branch,
       live,
-      streamTurnOrigins(stream, branch, context, session, dispatchIdOf)
+      streamTurnOrigins(stream, context, session, dispatchIdOf)
     );
     if (hasDispatchFirst) agentStreamDispatchFirst.add(stream);
     else agentStreamDispatchFirst.delete(stream);
@@ -5571,26 +5728,19 @@ function installAgentStream(
   const restoreAgentStream = (
     session: string,
     context: SessionContext,
-    { branch, kind, position }: TranscriptBranchRebuild,
-    known?: { readonly live: readonly unknown[]; readonly entries: readonly unknown[] }
+    { kind, position, view, handled, origins }: AgentStreamRebuild
   ): void => {
     const manager = context.sessionManager;
     const replace = kind !== "initial";
-    const { historyStart, resetId } = position;
     const ring = agentStreamOf(session);
     const subject = agentStreamFramesSubject(session);
     if (replace) {
       ring.resetConversation();
       ring.replaceConversation(subject, undefined, undefined, false);
     }
-    const entries = known?.entries ?? manager.getEntries();
-    agentStreamUserOrigins
-      .get(ring)
-      ?.restore(entries, context.mode === "tui" && legionManaged(session));
-    const handled = handledMessages(entries);
+    const userOrigins = agentStreamUserOrigins.get(ring);
+    userOrigins?.restore(origins, context.mode === "tui" && legionManaged(session));
     const dispatchIdOf = (message: unknown) => recordedDispatchTurn(handled, message);
-    const live = known?.live ?? liveContext(branch);
-    const liveStart = Math.max(historyStart, branch.length - live.length);
     let whole: (() => Iterable<unknown> | undefined) | undefined;
     if (manager.getBranch !== undefined) {
       let conversationId: string;
@@ -5603,202 +5753,343 @@ function installAgentStream(
             ? transcriptBranchLeaf(manager.getBranch())
             : manager.getLeafId();
       } else {
-        conversationId =
-          transcriptBranchId(branch, historyStart) ?? resetId ?? `session:${session}`;
+        conversationId = view.branchId ?? view.resetId ?? `session:${session}`;
       }
       ring.setConversation(subject, conversationId, replace);
-      const hasEarlier = transcriptMayHaveHistory(branch, historyStart, liveStart);
+      const { hasEarlier } = view;
       const projection = keptBranchProjection((hasDispatchFirst) => {
         if (hasDispatchFirst) agentStreamDispatchFirst.add(ring);
         else agentStreamDispatchFirst.delete(ring);
       });
       const readActive = <T>(
+        current: SessionContext["sessionManager"],
         project: (
           active: readonly unknown[],
           start: number,
           origins: (entry: unknown) => LegionTurnOrigin | undefined
         ) => T
       ): T | undefined => {
-        const current = vars.activeSessionContext?.sessionManager;
-        if (!sessionOpen(session) || current?.getBranch === undefined) return undefined;
-        const active = current.getBranch();
+        if (!sessionOpen(session) || vars.activeSessionContext?.sessionManager !== current) {
+          return undefined;
+        }
+        const active = current.getBranch?.();
+        if (active === undefined) return undefined;
         const start = transcriptHistoryStart(active);
         let activeHandled: ReadonlySet<string> | undefined;
-        const dispatchIdOf = (message: unknown) => {
+        const originOf = streamTurnOrigins(ring, context, session, (message) => {
           activeHandled ??= handledMessages(current.getEntries());
           return recordedDispatchTurn(activeHandled, message);
-        };
-        return project(
-          active,
-          start,
-          streamTurnOrigins(ring, active, context, session, dispatchIdOf)
-        );
+        });
+        return project(active, start, (entry) => {
+          if (journalUserTurn(entry) !== undefined) {
+            userOrigins?.learn(turnOriginsOf(current, [entry]));
+          }
+          return originOf(entry);
+        });
       };
-      if (hasEarlier) whole = () => readActive(projection.read);
+      const historyRead = (
+        current: SessionContext["sessionManager"],
+        messages: readonly unknown[] | undefined
+      ): AgentStreamHistoryRead<unknown> | undefined => {
+        if (messages === undefined) return undefined;
+        let handledOnBranch: ReadonlySet<string> | undefined;
+        return {
+          messages,
+          current: () =>
+            sessionOpen(session) && vars.activeSessionContext?.sessionManager === current,
+          dispatchMessageIdOf: (message) => {
+            if (!sessionOpen(session) || vars.activeSessionContext?.sessionManager !== current) {
+              return undefined;
+            }
+            handledOnBranch ??= handledMessages(current.getEntries());
+            return recordedDispatchTurn(handledOnBranch, message);
+          },
+          withMessageBodies: (use) => use(async (message) => message),
+        };
+      };
+      if (hasEarlier) {
+        whole = () => {
+          const current = vars.activeSessionContext?.sessionManager;
+          if (current === undefined || current.isHistoryLoaded?.() === false) return undefined;
+          return readActive(current, projection.read);
+        };
+      }
       ring.attachHistory(
         session,
         {
           read: () => {
-            const messages = readActive(projection.messages);
-            if (messages === undefined) return undefined;
-            let handledOnBranch: ReadonlySet<string> | undefined;
-            return {
-              messages,
-              dispatchMessageIdOf: (message) => {
-                handledOnBranch ??= handledMessages(manager.getEntries());
-                return recordedDispatchTurn(handledOnBranch, message);
-              },
-              withMessageBodies: (use) => use(async (message) => message),
-            };
+            const current = vars.activeSessionContext?.sessionManager;
+            if (current === undefined) return undefined;
+            const read = readHistory(
+              current,
+              () => readActive(current, projection.messages),
+              "pi-envoy agent stream history page"
+            );
+            return read instanceof Promise
+              ? read.then((messages) =>
+                  messages === HISTORY_MOVED ? undefined : historyRead(current, messages)
+                )
+              : historyRead(current, read);
           },
         },
         () => hasEarlier
       );
     }
     restoredAgentStreams.set(session, position);
-    const tip = transcriptEntryId(branch.at(-1));
-    if (tip !== undefined) agentStreamTip.set(ring, tip);
+    if (typeof view.leaf === "string") agentStreamTip.set(ring, view.leaf);
     else agentStreamTip.delete(ring);
     const announced = ring.restore(
-      projectStreamBranch(ring, branch, branch.slice(liveStart), context, session, dispatchIdOf),
+      projectStreamBranch(
+        ring,
+        transcriptViewBranch(view),
+        view.live,
+        context,
+        session,
+        dispatchIdOf
+      ),
       dispatchIdOf,
-      whole
+      whole,
+      () => sessionOpen(session)
     );
     if (replace && !announced) ring.publishReplacement(subject);
   };
 
-  const refreshAgentStreamBranch = (
+  const requireWholeBranch = (manager: SessionContext["sessionManager"]): void => {
+    if (manager.isHistoryLoaded?.() === false) {
+      throw historyFence(
+        "read pi-envoy agent stream order (the whole branch a viewer's arm reads)",
+        false
+      );
+    }
+  };
+
+  const readAgentStreamBranch = (
+    session: string,
+    manager: SessionContext["sessionManager"],
+    known?: {
+      readonly view: TranscriptBranchView;
+      readonly handled: ReadonlySet<string>;
+      readonly origins: TurnOrigins;
+    },
+    cause?: AgentStreamBranchRefreshCause
+  ): AgentStreamBranchRead | undefined => {
+    if (session === "") return undefined;
+    const previous = restoredAgentStreams.get(session);
+    if (known === undefined && (previous === undefined || manager.getBranch === undefined)) {
+      return undefined;
+    }
+    const decision = transcriptBranchDecision(
+      manager,
+      previous,
+      () => known?.view ?? readReducer(manager, SESSION_REDUCERS.live, undefined).branch,
+      cause === "navigation"
+    );
+    const ring = agentStreams.get(session);
+    const leaf = previous?.leaf;
+    if (decision === undefined || decision.kind === "continued") {
+      if (cause === "arm" && ring?.ordersOnArm === true) requireWholeBranch(manager);
+      return { previous, leaf, decision };
+    }
+    if ((cause === "arm" || ring?.watched === true) && decision.view.hasEarlier) {
+      requireWholeBranch(manager);
+    }
+    const handled = known?.handled ?? handledLiveMessages(manager, decision.view.live);
+    const origins = known?.origins ?? turnOriginsOf(manager, decision.view.live);
+    return { previous, leaf, decision: { ...decision, handled, origins } };
+  };
+
+  const applyAgentStreamBranch = (
     session: string,
     context: SessionContext,
-    known?: {
-      readonly branch: readonly unknown[];
-      readonly live: readonly unknown[];
-      readonly entries: readonly unknown[];
-    },
-    navigated = false
+    read: AgentStreamBranchRead | undefined
   ): void => {
-    if (session === "") return;
-    const manager = context.sessionManager;
-    const previous = restoredAgentStreams.get(session);
-    if (known === undefined && (previous === undefined || manager.getBranch === undefined)) return;
-    const decision = transcriptBranchDecision(manager, previous, known?.branch, navigated);
+    if (read === undefined) return;
+    const { decision, previous } = read;
     if (decision === undefined) return;
     if (decision.kind === "continued") {
       if (previous !== undefined) previous.leaf = decision.leaf;
-    } else {
-      restoreAgentStream(session, context, decision, known);
+      return;
     }
+    restoreAgentStream(session, context, decision);
   };
-  later.refreshAgentStreamBranch = refreshAgentStreamBranch;
+
+  later.readAgentStreamBranch = readAgentStreamBranch;
+  later.applyAgentStreamBranch = applyAgentStreamBranch;
+
+  const refreshAgentStreamBranchNow = (
+    session: string,
+    context: SessionContext,
+    cause?: AgentStreamBranchRefreshCause
+  ): void | Promise<void> => {
+    const manager = context.sessionManager;
+    const read = readHistory(
+      manager,
+      () =>
+        !vars.shuttingDown && sessionOpen(session) && manager.getSessionId() === session
+          ? readAgentStreamBranch(session, manager, undefined, cause)
+          : undefined,
+      "pi-envoy agent stream branch"
+    );
+    if (!(read instanceof Promise)) {
+      applyAgentStreamBranch(session, context, read);
+      return;
+    }
+    return read.then((loaded) => {
+      if (
+        loaded === HISTORY_MOVED ||
+        vars.shuttingDown ||
+        !sessionOpen(session) ||
+        manager.getSessionId() !== session
+      ) {
+        return;
+      }
+      const current = restoredAgentStreams.get(session);
+      if (current !== loaded?.previous || current?.leaf !== loaded?.leaf) {
+        return refreshAgentStreamBranchNow(session, context, cause);
+      }
+      applyAgentStreamBranch(session, context, loaded);
+    });
+  };
+
+  let agentStreamBranchWait: Promise<void> | undefined;
+  const refreshAgentStreamBranch = (
+    session: string,
+    context: SessionContext,
+    cause?: AgentStreamBranchRefreshCause
+  ): void | Promise<void> => {
+    const refresh = () => refreshAgentStreamBranchNow(session, context, cause);
+    const waiting = agentStreamBranchWait;
+    const refreshed = waiting === undefined ? refresh() : waiting.then(refresh, refresh);
+    if (!(refreshed instanceof Promise)) return;
+    const tracked = refreshed.finally(() => {
+      if (agentStreamBranchWait === tracked) agentStreamBranchWait = undefined;
+    });
+    agentStreamBranchWait = tracked;
+    return tracked;
+  };
 
   const recordStreamBranchEvents = (
     session: string,
     context: SessionContext,
-    readBranch = () => context.sessionManager.getBranch?.() ?? [],
     settled = false
   ): void => {
-    if (
-      vars.sessionID === "" ||
-      session === "" ||
-      context.sessionManager.getSessionId() !== session
-    ) {
-      return;
-    }
-    try {
-      const stream = agentStreamOf(session);
-      const previous = agentStreamTip.get(stream);
-      if (previous !== undefined && previous === context.sessionManager.getLeafId?.()) return;
-      const branch = readBranch();
-      const tip = transcriptEntryId(branch.at(-1));
-      if (tip === previous) return;
-      const from =
-        previous === undefined
-          ? -1
-          : branch.findLastIndex((entry) => transcriptEntryId(entry) === previous);
-      let replace = previous !== undefined && from === -1;
-      for (let index = from + 1; !replace && index < branch.length; index += 1) {
-        const entry = branch[index];
-        replace =
-          entry !== null &&
-          typeof entry === "object" &&
-          "type" in entry &&
-          entry.type === "reset_boundary";
-      }
-      if (replace) {
-        refreshAgentStreamBranch(session, context, {
-          branch,
-          live: liveContext(branch),
-          entries: context.sessionManager.getEntries(),
-        });
-        return;
-      }
-      const subject = agentStreamFramesSubject(session);
-      const order = runtimeTranscriptOrder(branch, from + 1, settled);
-      const end = order?.end ?? branch.length;
-      const managed = managedStreamSession(session, () => branch);
-      const daemonRpc = managed && context.mode === "rpc";
-      let handled: ReadonlySet<string> | undefined;
-      if (from === -1) {
-        const entries = context.sessionManager.getEntries();
-        handled = handledMessages(entries);
-        agentStreamUserOrigins.get(stream)?.restore(entries, managed && context.mode === "tui");
-      }
-      const dispatchIdOf = (message: unknown) => {
-        const live = matchStreamTurn(session, message, daemonRpc);
-        const tag = storedTag(message);
-        if (live !== undefined || tag === undefined || tag === CONTROLLER_START_TAG) return live;
-        handled ??= handledMessages(context.sessionManager.getEntries());
-        return recordedDispatchTurn(handled, message);
-      };
-      if (from === -1) {
-        const inspectedBranch = end === branch.length ? branch : branch.slice(0, end);
-        const messages = projectStreamBranch(
-          stream,
-          inspectedBranch,
-          liveContext(inspectedBranch),
-          context,
-          session,
-          dispatchIdOf
-        );
-        for (const message of messages) {
-          stream.record(subject, message, false, dispatchIdOf(message), "journal");
-        }
-      } else {
-        for (let index = from + 1; index < end; index += 1) {
-          const entry = order === undefined ? branch[index] : order.entries[index - from - 1];
-          const turn = journalUserTurn(entry);
-          const dispatch = turn === undefined ? undefined : dispatchIdOf(turn);
-          const origin =
-            turn === undefined
-              ? undefined
-              : legionTurnOrigin(
-                  stream,
-                  context,
-                  session,
-                  entry,
-                  turn,
-                  daemonRpc,
-                  dispatch !== undefined
-                );
-          const message = transcriptMessage(entry, origin);
-          if (message === undefined) continue;
-          stream.record(
-            subject,
-            message,
-            false,
-            turn === undefined ? dispatchIdOf(message) : dispatch,
-            "journal"
-          );
-        }
-      }
-      const inspected = end === branch.length ? tip : transcriptEntryId(branch[end - 1]);
-      if (inspected === undefined) agentStreamTip.delete(stream);
-      else agentStreamTip.set(stream, inspected);
-    } catch (error) {
+    const manager = context.sessionManager;
+    if (vars.sessionID === "" || session === "" || manager.getSessionId() !== session) return;
+    const warn = (error: unknown): void => {
       logger.warn("envoy: could not stream agent conversation events", {
         error: messageFor(error),
         sessionID: session,
       });
+    };
+    try {
+      const stream = agentStreamOf(session);
+      const previous = agentStreamTip.get(stream);
+      if (previous !== undefined && previous === manager.getLeafId?.()) return;
+      const subject = agentStreamFramesSubject(session);
+      const managed = managedStreamSession(session, manager);
+      const daemonRpc = managed && context.mode === "rpc";
+      let handled: ReadonlySet<string> | undefined;
+      const dispatchIdOf = (read: readonly unknown[]) => (message: unknown) => {
+        const live = matchStreamTurn(session, message, daemonRpc);
+        const tag = storedTag(message);
+        if (live !== undefined || tag === undefined || tag === CONTROLLER_START_TAG) return live;
+        handled ??= handledLiveMessages(manager, read);
+        return recordedDispatchTurn(handled, message);
+      };
+      if (previous === undefined) {
+        const reading = readHistory(
+          manager,
+          () => {
+            const view = readReducer(manager, SESSION_REDUCERS.live, undefined).branch;
+            return {
+              view,
+              handled: handledLiveMessages(manager, view.live),
+              origins: turnOriginsOf(manager, view.live),
+            };
+          },
+          "pi-envoy agent stream records"
+        );
+        if (reading instanceof Promise) {
+          void reading
+            .then((answer) => {
+              if (answer !== HISTORY_MOVED) recordStreamBranchEvents(session, context, settled);
+            })
+            .catch(warn);
+          return;
+        }
+        const { view, origins } = reading;
+        handled = reading.handled;
+        agentStreamUserOrigins.get(stream)?.restore(origins, managed && context.mode === "tui");
+        const end = runtimeTranscriptOrder(view.live, 0, settled)?.end ?? view.live.length;
+        const live = view.live.slice(0, end);
+        const identify = dispatchIdOf(live);
+        const messages = projectStreamBranch(
+          stream,
+          transcriptViewBranch({ ...view, live }),
+          live,
+          context,
+          session,
+          identify
+        );
+        for (const message of messages) {
+          stream.record(subject, message, false, identify(message), "journal");
+        }
+        const inspected =
+          end === view.live.length ? (view.leaf ?? undefined) : transcriptEntryId(live.at(-1));
+        if (inspected === undefined) agentStreamTip.delete(stream);
+        else agentStreamTip.set(stream, inspected);
+        return;
+      }
+      const fresh = branchAfter(manager, previous);
+      if (
+        fresh === undefined ||
+        fresh.some(
+          (entry) =>
+            entry !== null &&
+            typeof entry === "object" &&
+            "type" in entry &&
+            entry.type === "reset_boundary"
+        )
+      ) {
+        const refreshed = refreshAgentStreamBranch(session, context);
+        if (refreshed instanceof Promise) refreshed.catch(warn);
+        return;
+      }
+      if (fresh.length === 0) return;
+      const order = runtimeTranscriptOrder(fresh, 0, settled);
+      const end = order?.end ?? fresh.length;
+      const identify = dispatchIdOf(fresh);
+      for (let index = 0; index < end; index += 1) {
+        const entry = order === undefined ? fresh[index] : order.entries[index];
+        const turn = journalUserTurn(entry);
+        const dispatch = turn === undefined ? undefined : identify(turn);
+        const origin =
+          turn === undefined
+            ? undefined
+            : legionTurnOrigin(
+                stream,
+                context,
+                session,
+                entry,
+                turn,
+                daemonRpc,
+                dispatch !== undefined
+              );
+        const message = transcriptMessage(entry, origin);
+        if (message === undefined) continue;
+        stream.record(
+          subject,
+          message,
+          false,
+          turn === undefined ? identify(message) : dispatch,
+          "journal"
+        );
+      }
+      const inspected = end === 0 ? previous : transcriptEntryId(fresh[end - 1]);
+      if (inspected === undefined) agentStreamTip.delete(stream);
+      else agentStreamTip.set(stream, inspected);
+    } catch (error) {
+      warn(error);
     }
   };
 
@@ -5826,24 +6117,24 @@ function installAgentStream(
           return;
         }
         try {
-          const branch = manager.getBranch?.() ?? [];
           let after: string | undefined;
           if (prior?.session === session) {
             const preceding = nativeMessageFingerprint(prior.message);
             if (preceding !== undefined) {
               const boundary = prior.leaf;
-              const index =
-                boundary === undefined
-                  ? 0
-                  : branch.findLastIndex((entry) => transcriptEntryId(entry) === boundary);
-              if (index !== -1) {
-                after = preceding;
-                for (let position = branch.length - 1; position >= index; position -= 1) {
-                  if (journalMessageFingerprint(branch[position]) !== preceding) continue;
-                  after = undefined;
+              let reached = boundary === undefined;
+              let written = false;
+              for (const entry of branchNewestFirst(manager)) {
+                if (journalMessageFingerprint(entry) === preceding) {
+                  written = true;
+                  break;
+                }
+                if (boundary !== undefined && transcriptEntryId(entry) === boundary) {
+                  reached = true;
                   break;
                 }
               }
+              if (reached && !written) after = preceding;
             }
           }
           pi.appendEntry(RUNTIME_CONTEXT_ENTRY, after === undefined ? note : { ...note, after });
@@ -5937,7 +6228,7 @@ function installAgentStream(
       const session = vars.sessionID;
       if (session === "") return;
       const ring = agentStreamOf(session);
-      ring.setPlan(agentStreamFramesSubject(session), plan);
+      ring.setPlan(agentStreamFramesSubject(session), plan.entries, plan.omitted);
       ring.setSubagents(agentStreamFramesSubject(session), subagents);
     },
     sessionFile: () => vars.activeSessionContext?.sessionManager.getSessionFile(),
@@ -5954,7 +6245,7 @@ function installAgentStream(
     const session = context.sessionManager.getSessionId();
     context.setTimeout(() => {
       if (!sessionOpen(session)) return;
-      agentStreamWork.refresh(() => context.sessionManager.getBranch?.() ?? []);
+      agentStreamWork.refresh(() => newestPlanOf(context.sessionManager));
     }, PLAN_REREAD_MS);
   };
   later.rereadPlanSoon = rereadPlanSoon;
@@ -6059,6 +6350,7 @@ function installAgentStream(
     ) {
       return;
     }
+    const manager = context.sessionManager;
     const current = (): boolean => {
       if (
         vars.shuttingDown ||
@@ -6074,14 +6366,20 @@ function installAgentStream(
       ) {
         return false;
       }
-      const decision = transcriptBranchDecision(context.sessionManager, branch);
+      const decision = transcriptBranchDecision(
+        manager,
+        branch,
+        () => readReducer(manager, SESSION_REDUCERS.live, undefined).branch
+      );
       return decision === undefined || decision.kind === "continued";
     };
-    if (!current()) return;
+    const checking = readHistory(manager, current, "pi-envoy agent stream history");
+    if (!(checking instanceof Promise ? (await checking) === true && current() : checking)) return;
     const answer = await ring.history(session, before);
-    if (answer !== undefined && current()) {
-      transport.publish(reply, codec.encode(JSON.stringify(answer)));
-    }
+    if (answer === undefined) return;
+    const checked = readHistory(manager, current, "pi-envoy agent stream history");
+    if (!(checked instanceof Promise ? (await checked) === true && current() : checked)) return;
+    transport.publish(reply, codec.encode(JSON.stringify(answer)));
   };
 
   const publishAgentStreamTurn = (session: string, turnId?: string): void => {
@@ -6391,6 +6689,51 @@ function installAgentStream(
     }
   };
 
+  const answerAgentStreamControl = (
+    session: string,
+    transport: SessionInbound,
+    type: AgentStreamControlMessage["type"],
+    reply: string | undefined,
+    firstWatch: boolean
+  ): void => {
+    refreshAgentStreamSettings(session);
+    const attached = vars.agentStreamViewerAttached;
+    if (
+      type === "replay" ||
+      !attached ||
+      Date.now() - vars.agentStreamCommandsRefreshedOnWatchAt >= AGENT_STREAM_WATCH_INTERVAL_MS
+    ) {
+      try {
+        refreshAgentStreamCommands(session);
+      } catch (error) {
+        logger.warn("envoy: could not refresh agent stream commands", {
+          error: messageFor(error),
+          sessionID: session,
+        });
+      }
+      if (type === "watch" && attached) {
+        vars.agentStreamCommandsRefreshedOnWatchAt = Date.now();
+      }
+    }
+    const live = vars.activeSessionContext;
+    if (session === vars.sessionID && live !== undefined) {
+      agentStreamWork.refresh(() => newestPlanOf(live.sessionManager));
+    }
+    const ring = agentStreamOf(session);
+    if (live !== undefined) recordStreamBranchEvents(session, live);
+    const answer =
+      type === "replay" && reply !== undefined ? JSON.stringify(ring.replay(session)) : undefined;
+    const arming = !ring.watched;
+    ring.noteViewer();
+    vars.agentStreamViewerAttached = true;
+    const subject = agentStreamFramesSubject(session);
+    if (arming) ring.publishState(subject);
+    if (arming || firstWatch) ring.publishReplacement(subject);
+    if (answer === undefined || reply === undefined) return;
+    transport.publish(reply, codec.encode(answer));
+    ring.publishWork(subject);
+  };
+
   const pumpAgentStreamControl = async (
     subscription: InboundSubscription,
     session: string,
@@ -6403,6 +6746,7 @@ function installAgentStream(
         sessionID: session,
       });
     };
+    let answering: Promise<void> | undefined;
     try {
       for await (const message of subscription) {
         try {
@@ -6441,52 +6785,36 @@ function installAgentStream(
           const request = parsed as AgentStreamControlMessage;
           if (request.type !== "replay" && request.type !== "watch") continue;
           if (vars.agentStreamControlSession !== session) continue;
-          if (vars.activeSessionContext !== undefined && sessionOpen(session)) {
-            refreshAgentStreamBranch(session, vars.activeSessionContext);
-          }
-          refreshAgentStreamSettings(session);
-          const attached = vars.agentStreamViewerAttached;
-          if (
-            request.type === "replay" ||
-            !attached ||
-            Date.now() - vars.agentStreamCommandsRefreshedOnWatchAt >=
-              AGENT_STREAM_WATCH_INTERVAL_MS
-          ) {
-            try {
-              refreshAgentStreamCommands(session);
-            } catch (error) {
-              logger.warn("envoy: could not refresh agent stream commands", {
-                error: messageFor(error),
-                sessionID: session,
-              });
-            }
-            if (request.type === "watch" && attached) {
-              vars.agentStreamCommandsRefreshedOnWatchAt = Date.now();
-            }
-          }
-          const live = vars.activeSessionContext;
-          if (sessionOpen(session) && live !== undefined) {
-            agentStreamWork.refresh(() => live.sessionManager.getBranch?.() ?? []);
-          }
-          const ring = agentStreamOf(session);
-          if (vars.activeSessionContext !== undefined) {
-            recordStreamBranchEvents(session, vars.activeSessionContext);
-          }
           const reply = message.reply;
-          const answer =
-            request.type === "replay" && reply !== undefined
-              ? JSON.stringify(ring.replay(session))
+          const refreshed =
+            vars.activeSessionContext !== undefined && sessionOpen(session)
+              ? refreshAgentStreamBranch(session, vars.activeSessionContext, "arm")
               : undefined;
-          const arming = !ring.watched;
-          ring.noteViewer();
-          vars.agentStreamViewerAttached = true;
-          const subject = agentStreamFramesSubject(session);
-          if (arming) ring.publishState(subject);
-          if (arming || firstWatch) ring.publishReplacement(subject);
-          firstWatch = false;
-          if (answer === undefined || reply === undefined) continue;
-          transport.publish(reply, codec.encode(answer));
-          ring.publishWork(subject);
+          const answer = () => {
+            answerAgentStreamControl(session, transport, request.type, reply, firstWatch);
+            firstWatch = false;
+          };
+          if (answering === undefined && !(refreshed instanceof Promise)) {
+            answer();
+            continue;
+          }
+          const answered = Promise.all([answering, refreshed])
+            .then(() => {
+              if (
+                vars.shuttingDown ||
+                vars.agentStreamControl !== subscription ||
+                vars.agentStreamControlSession !== session ||
+                (refreshed instanceof Promise && !sessionOpen(session))
+              ) {
+                return;
+              }
+              answer();
+            })
+            .catch(warn);
+          answering = answered;
+          void answered.then(() => {
+            if (answering === answered) answering = undefined;
+          });
         } catch (error) {
           warn(error);
         }
@@ -6556,7 +6884,7 @@ function installAgentStream(
       userTurn !== undefined &&
       !controllerStart &&
       context.mode === "rpc" &&
-      managedStreamSession(host, () => context.sessionManager.getBranch?.() ?? []);
+      managedStreamSession(host, context.sessionManager);
     const dispatch = matchStreamTurn(host, message, daemonRpc);
     if (userTurn !== undefined) {
       let origin: UserTurnOrigin = "ordinary";
@@ -6581,7 +6909,8 @@ function installAgentStream(
     if (shown !== undefined) markPicturesShown(shownPictures(vars.sessionID), shown);
     const session = eventSessionID(context);
     if (vars.activeSessionContext !== undefined && sessionOpen(session)) {
-      refreshAgentStreamBranch(session, vars.activeSessionContext);
+      const refreshed = refreshAgentStreamBranch(session, vars.activeSessionContext);
+      if (refreshed instanceof Promise) await refreshed;
     }
     recordAgentStreamMessage(event.message, true, session, context);
   });
@@ -6601,7 +6930,7 @@ function installAgentStream(
       userTurn === undefined ||
       messageTag(message) !== undefined ||
       context.mode !== "rpc" ||
-      !managedStreamSession(host, () => context.sessionManager.getBranch?.() ?? []);
+      !managedStreamSession(host, context.sessionManager);
     const recorded = recordAgentStreamMessage(message, false, host, context);
     const dispatchMessage = matchStreamTurn(host, message, !mayMatchDispatch);
     if (dispatchMessage !== undefined && messageTag(message) === undefined) {
@@ -6611,16 +6940,14 @@ function installAgentStream(
     const origins = stream === undefined ? undefined : agentStreamUserOrigins.get(stream);
     if (origins !== undefined && userTurn !== undefined) {
       const write = (data: UserTurnOriginRecord) => writeUserTurnOrigin(context, host, data);
-      const readBranch = () => context.sessionManager.getBranch?.() ?? [];
       if (
         context.sessionManager.getSessionId() === host &&
-        !origins.bindIfCommitted(userTurn, readBranch, write)
+        !origins.bindIfCommitted(userTurn, branchNewestFirst(context.sessionManager), write)
       ) {
         await setImmediate();
         if (context.sessionManager.getSessionId() === host) {
-          const branch = readBranch();
-          recordStreamBranchEvents(host, context, () => branch);
-          origins.bindIfCommitted(userTurn, () => branch, write);
+          recordStreamBranchEvents(host, context);
+          origins.bindIfCommitted(userTurn, branchNewestFirst(context.sessionManager), write);
         }
       }
       origins.finish(userTurn);
@@ -6630,11 +6957,13 @@ function installAgentStream(
       recordStreamBranchEvents(host, context);
     }
     refreshAgentStreamContext(host);
-    cardAges.written(
-      message,
-      context.sessionManager.getSessionId(),
-      () => context.sessionManager.getBranch?.() ?? []
-    );
+    const manager = context.sessionManager;
+    if (manager.getSessionId() !== host) return;
+    const events = cardAges.writtenEvents(message, host);
+    const reading = readCardTimes(manager, events, "pi-envoy card delivery");
+    const times = reading instanceof Promise ? await reading : reading;
+    if (times === HISTORY_MOVED || manager.getSessionId() !== host) return;
+    cardAges.written(message, host, times);
     if (mayMatchDispatch) await unwritten.written(message);
   });
   pi.on("session_compact", async (_event, context) => {
@@ -6645,12 +6974,26 @@ function installAgentStream(
     cardWake.noteIfIdle(context);
     recordStreamBranchEvents(session, context);
     refreshAgentStreamContext(session);
+    const manager = context.sessionManager;
+    const reading = readHistory(
+      manager,
+      () =>
+        manager.getSessionId() === session
+          ? readReducer(manager, SESSION_REDUCERS.live, undefined).pictures
+          : undefined,
+      "pi-envoy pictures after compaction"
+    );
+    const pictures = reading instanceof Promise ? await reading : reading;
+    if (
+      pictures === undefined ||
+      pictures === HISTORY_MOVED ||
+      manager.getSessionId() !== session
+    ) {
+      return;
+    }
     const shown = shownPictures(session);
     shown.clear();
-    markPicturesShown(
-      shown,
-      transcriptPictures(liveContext(context.sessionManager.getBranch?.() ?? []))
-    );
+    markPicturesShown(shown, pictures);
   });
   pi.on("auto_compaction_end", async (_event, context) => {
     refreshAgentStreamContext(eventSessionID(context));
@@ -6767,8 +7110,6 @@ function installRegistration(
   } = scope;
   const ensureHeartbeat: EnvoyExtensionLater["ensureHeartbeat"] = (...args) =>
     later.ensureHeartbeat(...args);
-  const transcriptRoleRecord: EnvoyExtensionLater["transcriptRoleRecord"] = (...args) =>
-    later.transcriptRoleRecord(...args);
   const inTopicTurns: EnvoyExtensionLater["inTopicTurns"] = (...args) =>
     later.inTopicTurns(...args);
   const sessionRole = goTrimSpace(process.env.ENVOY_SESSION_ROLE ?? "") || undefined;
@@ -6819,8 +7160,10 @@ function installRegistration(
     appendRoleClaimEntry: ({ role, sessionID: claimedFor, clientInstanceID }) => {
       if (vars.shuttingDown) return;
       const newest =
-        sessionRole !== undefined && listenerRoleKey(role) === listenerRoleKey(sessionRole)
-          ? transcriptRoleRecord(vars.activeSessionContext?.sessionManager.getBranch?.() ?? [])
+        sessionRole !== undefined &&
+        listenerRoleKey(role) === listenerRoleKey(sessionRole) &&
+        vars.activeSessionContext !== undefined
+          ? readReducer(vars.activeSessionContext.sessionManager, SESSION_REDUCERS.role, undefined)
           : undefined;
       const recorded =
         newest?.role === role &&
@@ -7356,7 +7699,11 @@ function installReconcile(
       vars.shortRegistry =
         shortKeys === undefined ? undefined : { sessionID: vars.sessionID, keys: shortKeys };
     }
-    const state = newestReplayState(vars.activeSessionContext?.sessionManager.getEntries() ?? []);
+    const state =
+      vars.activeSessionContext === undefined
+        ? undefined
+        : readReducer(vars.activeSessionContext.sessionManager, SESSION_REDUCERS.replay, "state")
+            .state;
     const remembered = rememberedTopics(state?.topics).map(normalizeSubscriptionTopic);
     const own = new Set(remembered);
     const agentSubject = legacyAgentSubject(vars.sessionID);
@@ -7458,7 +7805,9 @@ function installReconcile(
     const wanted = await desiredRole(
       handle,
       vars.sessionID,
-      vars.activeSessionContext?.sessionManager.getBranch?.() ?? [],
+      vars.activeSessionContext === undefined
+        ? undefined
+        : readReducer(vars.activeSessionContext.sessionManager, SESSION_REDUCERS.role, undefined),
       registry.known ? (registry.row ?? false) : false
     );
     if (typeof wanted === "string") {
@@ -7536,10 +7885,6 @@ function installReconcile(
     }
   };
 
-  const transcriptRoleRecord = (branch: readonly unknown[]): RoleClaimEntry["data"] | undefined =>
-    branch.findLast(isRoleClaimEntry)?.data;
-  later.transcriptRoleRecord = transcriptRoleRecord;
-
   const launchRoleOver = (
     id: string,
     record: RoleClaimEntry["data"] | undefined
@@ -7561,8 +7906,10 @@ function installReconcile(
       : sessionRole;
   };
 
-  const recordedRole = (id: string, branch: readonly unknown[]): string | null | undefined => {
-    const record = transcriptRoleRecord(branch);
+  const recordedRole = (
+    id: string,
+    record: RoleClaimEntry["data"] | undefined
+  ): string | null | undefined => {
     if (record === undefined) return undefined;
     const mayAct = mayActOnRoleRecord(
       record.client_instance_id,
@@ -7578,15 +7925,14 @@ function installReconcile(
   const desiredRole = async (
     handle: TaskHandle,
     id: string,
-    branch: readonly unknown[],
+    record: RoleClaimEntry["data"] | undefined,
     rows: boolean | Interest | undefined
   ): Promise<string | undefined | typeof ROLE_READ_FAILED> => {
     const want = (role: string) =>
       registrationState.refusalFor(id) === role || sessionRoleRefusal(id, role) !== undefined
         ? undefined
         : role;
-    const record = transcriptRoleRecord(branch);
-    const recorded = recordedRole(id, branch);
+    const recorded = recordedRole(id, record);
     if (recorded === null) return undefined;
     if (recorded !== undefined) {
       return launchRoleOver(id, record) === recorded ? recorded : want(recorded);
@@ -7693,7 +8039,12 @@ function installReconcile(
     if (vars.shuttingDown) return false;
     const host = context.sessionManager.getSessionId();
     noteMove(host);
-    if (vars.sessionID !== host) restoreLocalSessionState(context);
+    if (vars.relay !== undefined && vars.relay.sessionID !== host) closeRelay();
+    if (vars.sessionID !== host) {
+      const restoring = restoreLocalSessionState(context);
+      if (restoring instanceof Promise) await restoring;
+      handle.check();
+    }
     handle.actFor(host);
     if (registrationState.establishedFor() !== host) {
       rebindDispatchSession({ bindDispatchSession, host });
@@ -7704,7 +8055,6 @@ function installReconcile(
       unfollow(legacyAgentSubject(other));
       leftSessions.add(other);
     }
-    if (vars.relay !== undefined && vars.relay.sessionID !== host) closeRelay();
     leaveAgentStream({ vars, pruneAgentStreams, forgetAgentStreamContext, host });
     if (host === "") {
       handle.markEstablished(host);
@@ -7730,7 +8080,7 @@ function installReconcile(
         await openRelay(context, host, handle.connect);
         await watchAgentStream(host, handle.connect);
         if (opening) {
-          if ((context.sessionManager.getBranch?.() ?? []).length > 0) {
+          if (readReducer(context.sessionManager, SESSION_REDUCERS.started, undefined)) {
             await recoverRegisteredInterests(handle);
           }
           handle.markInboundOpen(visit);
@@ -7831,10 +8181,12 @@ function installReconcile(
     handle: TaskHandle
   ): Promise<{ readonly decided: boolean; readonly role: string | undefined }> => {
     handle.actFor(host);
-    const branch = context.sessionManager.getBranch?.() ?? [];
+    const record = readReducer(context.sessionManager, SESSION_REDUCERS.role, undefined);
     const settled = registrationState.roleSettledSession();
-    const readRows = settled !== host && (branch.length > 0 || settled !== "");
-    const read = await desiredRole(handle, host, branch, readRows);
+    const readRows =
+      settled !== host &&
+      (readReducer(context.sessionManager, SESSION_REDUCERS.started, undefined) || settled !== "");
+    const read = await desiredRole(handle, host, record, readRows);
     const roleUnknown = read === ROLE_READ_FAILED;
     const desired = roleUnknown ? undefined : read;
     const unheard = vars.lastHeard !== host;
@@ -8506,12 +8858,14 @@ function refreshAgentStreamOnRebind(
     AgentStreamPart,
     "refreshAgentStreamBranch" | "settleAgentStreamTurn" | "publishAgentStreamTurn"
   > & {
+    readonly vars: EnvoyExtensionState;
     readonly host: string;
     readonly context: SessionContext;
     readonly reason: SessionSwitchReason | undefined;
   }
-): void {
+): void | Promise<void> {
   const {
+    vars,
     refreshAgentStreamBranch,
     settleAgentStreamTurn,
     publishAgentStreamTurn,
@@ -8519,11 +8873,18 @@ function refreshAgentStreamOnRebind(
     context,
     reason,
   } = scope;
-  refreshAgentStreamBranch(host, context);
-  if (reason !== undefined) {
+  const restartTurn = (): void => {
+    if (reason === undefined) return;
     settleAgentStreamTurn();
     publishAgentStreamTurn(host);
+  };
+  const refreshed = refreshAgentStreamBranch(host, context);
+  if (refreshed instanceof Promise) {
+    return refreshed.then(() => {
+      if (context.sessionManager.getSessionId() === host && !vars.shuttingDown) restartTurn();
+    });
   }
+  restartTurn();
 }
 
 function refreshAgentStreamOnTree(
@@ -8532,13 +8893,17 @@ function refreshAgentStreamOnTree(
       readonly vars: EnvoyExtensionState;
       readonly context: SessionContext;
     }
-): void {
+): void | Promise<void> {
   const { vars, sessionOpen, refreshAgentStreamBranch, recordStreamBranchEvents, context } = scope;
-  if (!vars.shuttingDown) {
-    const session = context.sessionManager.getSessionId();
-    if (sessionOpen(session)) refreshAgentStreamBranch(session, context, undefined, true);
-    recordStreamBranchEvents(session, context);
+  if (vars.shuttingDown) return;
+  const session = context.sessionManager.getSessionId();
+  const refreshed = sessionOpen(session)
+    ? refreshAgentStreamBranch(session, context, "navigation")
+    : undefined;
+  if (refreshed instanceof Promise) {
+    return refreshed.then(() => recordStreamBranchEvents(session, context));
   }
+  recordStreamBranchEvents(session, context);
 }
 
 function stopRuntimeSubscription(scope: { readonly vars: EnvoyExtensionState }): void {
@@ -8703,7 +9068,8 @@ function installSessionLifecycle(
       exitOnly: true,
     });
     bindDispatchSession(context.sessionManager.getSessionId());
-    restoreLocalSessionState(context, true);
+    const restoring = restoreLocalSessionState(context, true);
+    if (restoring instanceof Promise) await restoring;
     vars.lastHeard = context.sessionManager.getSessionId();
     if (startNotice !== "") notify(context, `envoy: ${startNotice}`, "warning");
     notifyAskNudgeProblems({ notify, askNudge, askNudgeState, askNudgeEnvironmentError, context });
@@ -8774,10 +9140,13 @@ function installSessionLifecycle(
     registrationState.clearRefusal(host);
     if (vars.relay !== undefined && vars.relay.sessionID !== host) closeRelay();
     if (vars.sessionID !== host) {
-      restoreLocalSessionState(context);
+      const restoring = restoreLocalSessionState(context);
+      if (restoring instanceof Promise) await restoring;
+      if (context.sessionManager.getSessionId() !== host || vars.shuttingDown) return;
     } else {
       vars.activeSessionContext = context;
-      refreshAgentStreamOnRebind({
+      const refreshed = refreshAgentStreamOnRebind({
+        vars,
         refreshAgentStreamBranch,
         settleAgentStreamTurn,
         publishAgentStreamTurn,
@@ -8785,13 +9154,19 @@ function installSessionLifecycle(
         context,
         reason,
       });
-      agentStreamWork.restore(() => context.sessionManager.getBranch?.() ?? [], false);
+      if (refreshed instanceof Promise) {
+        await refreshed;
+        if (context.sessionManager.getSessionId() !== host || vars.shuttingDown) return;
+      }
+      agentStreamWork.restore(() => newestPlanOf(context.sessionManager), false);
     }
     const held = registrationState.heldRole();
     const launchRoleRefused = held !== undefined && sessionRoleRefusal(host, held) !== undefined;
     registrationState.endUnwantedRole(
       host,
-      launchRoleRefused ? null : recordedRole(host, context.sessionManager.getBranch?.() ?? []),
+      launchRoleRefused
+        ? null
+        : recordedRole(host, readReducer(context.sessionManager, SESSION_REDUCERS.role, undefined)),
       continuedBy(host)
     );
     if (!inbound) return;
@@ -8821,14 +9196,15 @@ function installSessionLifecycle(
     return rebindDispatch(event.reason, context);
   });
   pi.on("session_branch", (_event, context) => rebindDispatch(undefined, context));
-  pi.on("session_tree", (_event, context) => {
-    refreshAgentStreamOnTree({
+  pi.on("session_tree", async (_event, context) => {
+    const refreshed = refreshAgentStreamOnTree({
       vars,
       sessionOpen,
       refreshAgentStreamBranch,
       recordStreamBranchEvents,
       context,
     });
+    if (refreshed instanceof Promise) await refreshed;
     return rebind(undefined, context);
   });
   const announce = (reason: SessionSwitchReason | undefined, context: SessionContext): void => {
@@ -8981,11 +9357,15 @@ function installEnvoyToolsAndCardTimes(
   }
 
   let readingAhead: Promise<void> = Promise.resolve();
-  const readRequestAhead = (readBranch: () => readonly unknown[] | undefined): Promise<void> => {
+  const readRequestAhead = (
+    readManager: () => SessionContext["sessionManager"] | undefined
+  ): Promise<void> => {
     readingAhead = readingAhead
       .then(async () => {
-        const branch = readBranch();
-        if (branch !== undefined) await readCardTimesAhead(branch);
+        const manager = readManager();
+        if (manager !== undefined) {
+          await readReducersAhead(manager, [SESSION_REDUCERS.cards]);
+        }
       })
       .catch(() => undefined);
     return readingAhead;
@@ -9021,6 +9401,7 @@ function installContextHook(
     atStart,
     inbound,
     cardAges,
+    readCardTimes,
     recordStreamBranchEvents,
     recordStreamDispatchFirst,
     readRequestAhead,
@@ -9033,27 +9414,19 @@ function installContextHook(
         id !== "" &&
         !isSideTurn(event.messages) &&
         !isHandoffPrompt(event.messages);
-      let branch: readonly unknown[] | undefined;
-      let branchLeaf: string | null | undefined;
-      const readBranch = () => {
-        if (branch === undefined) {
-          branchLeaf = context.sessionManager.getLeafId?.();
-          branch = context.sessionManager.getBranch?.() ?? [];
-        }
-        return branch;
-      };
       if (mainContext) {
-        recordStreamBranchEvents(id, context, readBranch);
-        await readRequestAhead(() => {
-          if (context.sessionManager.getSessionId() !== id) return undefined;
-          if (branchLeaf === undefined || branchLeaf !== context.sessionManager.getLeafId?.()) {
-            branch = undefined;
-          }
-          return readBranch();
-        });
+        recordStreamBranchEvents(id, context);
+        await readRequestAhead(() =>
+          context.sessionManager.getSessionId() === id ? context.sessionManager : undefined
+        );
         if (context.sessionManager.getSessionId() !== id) return undefined;
       }
-      const aged = cardAges.annotate(event.messages, readBranch, id, context.models?.current());
+      const model = context.models?.current();
+      const events = cardAges.requestEvents(event.messages, id);
+      const reading = readCardTimes(context.sessionManager, events, "pi-envoy request card times");
+      const times = reading instanceof Promise ? await reading : reading;
+      if (times === HISTORY_MOVED || context.sessionManager.getSessionId() !== id) return undefined;
+      const aged = cardAges.annotate(event.messages, times, id, model);
       if (!atStart.dispatch.enabled) return aged === undefined ? undefined : { messages: aged };
       return withDispatchFirstContext({
         recordStreamDispatchFirst,
@@ -9156,7 +9529,7 @@ function installRunHooks(
       vars.agentStreamTurn = { id: crypto.randomUUID(), session };
       publishAgentStreamTurn(session, vars.agentStreamTurn.id);
       if (session === vars.sessionID) {
-        agentStreamWork.turnStarted(() => context.sessionManager.getBranch?.() ?? []);
+        agentStreamWork.turnStarted(() => newestPlanOf(context.sessionManager));
       }
     }
     runSeq += 1;
@@ -9219,7 +9592,7 @@ function installRunHooks(
       settleAgentStreamTurn();
     }
     cardWake.agentEnd(context);
-    recordStreamBranchEvents(id, context, undefined, true);
+    recordStreamBranchEvents(id, context, true);
     const lastReply = event.messages?.findLast((message) => message.role === "assistant");
     if (lastReply?.stopReason === "aborted") unwritten.runAborted();
     endInjectedUserTurns(vars.sessionID);

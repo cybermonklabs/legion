@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+    The recreated-workspace notice ids that a compaction stores for a resumed session no longer
+    grow with the session's length: the record keeps the 16 ids noticed last, a notice seen again
+    moving to the end, and a 1 KiB filter of every id that window displaced. A query of an id the
+    window does not keep and the filter may hold reads the session's whole history. A notice seen
+    again after the window displaced its id returns to the window, and never makes the host build
+    a record from every entry. Reducer version 4.
+time: 2026-12-19T12:00:00Z
+custom:
+    Issue: INFRA-7923
