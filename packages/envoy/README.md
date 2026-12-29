@@ -38,7 +38,7 @@ A command that needs one gets it at run time through `agent-secrets <NAME> -- <c
 - `internal/`: the implementation packages, some of which `infra/` imports.
   Packages the daemon imports, such as `listenerwire`, sit outside `internal/`, most of them at the module's root (`ARCHITECTURE.md`, "Invariants").
 
-- `internal/contracts`, `listenerwire` and `internal/dispatch/pmdoc`: their `*generated.go` files, which `packages/contracts/scripts/gen-go.ts` writes.
+- `internal/contracts`, `listenerwire`, `internal/dispatch/pmdoc` and `internal/dispatch/webcaps`: their `*generated.go` files, which `packages/contracts/scripts/gen-go.ts` writes.
 
 - `infra/`: the Pulumi components and the `envoy-infra` command, a Go module of its own with its own guide.
 

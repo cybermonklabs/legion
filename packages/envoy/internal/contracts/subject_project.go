@@ -117,6 +117,9 @@ func init() {
 			return project, repo
 		}},
 		{family: "notifications.envoy.kept.>", read: func(rest []string) (string, string) {
+			if rest[0] == "daemon" && len(rest) >= 3 {
+				return projectOfToken(rest[1]), ""
+			}
 			if rest[0] == "for" && len(rest) >= 4 {
 				rest = rest[2:]
 			}
