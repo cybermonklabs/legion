@@ -206,11 +206,7 @@ func TestAnEditsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
 	}
 }
 
-// TestAColdEditOfAHistoryAlreadyPastTheDecodeCapIsRefused holds a cold agent edit of a document
-// whose stored history is already past the decode cap to ErrDocumentUnloadable, with the stored
-// history left as it was, where the same edit of the paragraph alone is taken.
-//
-//nolint:paralleltest // it holds a history of a million items.
+//nolint:paralleltest // its oversizedHistory fixture peaks at 543 MB of HeapInuse without the race detector (TestAnUndecodableHistoryLoadsAsDocumentUnloadable); keeping its million structs beside other tests would exceed this target's memory.
 func TestAColdEditOfAHistoryAlreadyPastTheDecodeCapIsRefused(t *testing.T) {
 	ops := []model.EditOp{{Op: "replace", Find: editBefore, With: editAfter}}
 	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}

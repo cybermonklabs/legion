@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -31,35 +32,39 @@ func BenchmarkColdAgentEditLockHold(b *testing.B) {
 		{"prose=100KiB", 100 << 10},
 		{"prose=1MiB", pmdoc.MaxDocumentBytes},
 	} {
-		b.Run(prose.name, func(b *testing.B) {
-			fixture := newLockHoldFixture(b, prose.most)
-			b.ReportAllocs()
-			b.ResetTimer()
-			for range b.N {
-				fixture.edit(b)
-			}
-			b.StopTimer()
-			holds, held := fixture.holds.taken()
-			if holds != b.N {
-				b.Fatalf("the tracer saw %d holds of the room lock end at a commit, want %d", holds, b.N)
-			}
-			b.ReportMetric(float64(held.Nanoseconds())/float64(holds), "ns/hold")
-			b.ReportMetric(float64(fixture.rows), "rows")
-			b.ReportMetric(float64(fixture.bytes), "markdown-bytes")
-		})
+		for _, shape := range []string{"agent-edit-rows", "keystroke-rows"} {
+			b.Run(prose.name+"/"+shape, func(b *testing.B) {
+				fixture := newLockHoldFixture(b, prose.most, shape)
+				b.ReportAllocs()
+				b.ResetTimer()
+				for range b.N {
+					fixture.edit(b)
+				}
+				b.StopTimer()
+				holds, held := fixture.holds.taken()
+				if holds != b.N {
+					b.Fatalf("the tracer saw %d holds of the room lock end at a commit, want %d", holds, b.N)
+				}
+				b.ReportMetric(float64(held.Nanoseconds())/float64(holds), "ns/hold")
+				b.ReportMetric(float64(fixture.rows), "rows")
+				b.ReportMetric(float64(fixture.bytes), "markdown-bytes")
+				b.ReportMetric(float64(fixture.historyBytes), "history-bytes")
+			})
+		}
 	}
 }
 
 type lockHoldFixture struct {
-	service    *Service
-	artifactID string
-	holds      *roomLockHolds
-	word       string
-	rows       int
-	bytes      int
+	service      *Service
+	artifactID   string
+	holds        *roomLockHolds
+	word         string
+	rows         int
+	bytes        int
+	historyBytes int64
 }
 
-func newLockHoldFixture(b *testing.B, most int) *lockHoldFixture {
+func newLockHoldFixture(b *testing.B, most int, shape string) *lockHoldFixture {
 	b.Helper()
 	database := storetest.Open(b)
 	artifactID := createIssueDocument(b, database, 1, "# First")
@@ -74,6 +79,9 @@ func newLockHoldFixture(b *testing.B, most int) *lockHoldFixture {
 		}
 	})
 	prose := lockHoldProse(most)
+	if shape == "keystroke-rows" {
+		prose = lockHoldProse(most - 256)
+	}
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		_, err := service.SeedText(ctx, artifactID, prose, model.Actor{Kind: "user", ID: "seed"})
 		return err
@@ -84,6 +92,10 @@ func newLockHoldFixture(b *testing.B, most int) *lockHoldFixture {
 		evictRoomLoadRoom(b, service, artifactID)
 	}
 	fixture := &lockHoldFixture{service: service, artifactID: artifactID, holds: holds, word: "Kestrel", bytes: len(prose)}
+	if shape == "keystroke-rows" {
+		appendLockHoldKeystrokes(b, service, artifactID)
+		fixture.bytes += 256
+	}
 	for range lockHoldSetupEdits {
 		fixture.edit(b)
 	}
@@ -91,8 +103,40 @@ func newLockHoldFixture(b *testing.B, most int) *lockHoldFixture {
 		b.Fatal("the document's room is resident, so its edits are not cold")
 	}
 	fixture.rows = storedUpdateCount(b, database, artifactID)
+	if err := database.Pool.QueryRow(context.Background(), `select coalesce(sum(octet_length(update)), 0)::bigint from doc_updates where artifact_id = $1`, artifactID).Scan(&fixture.historyBytes); err != nil {
+		b.Fatalf("count the stored history's bytes: %v", err)
+	}
 	holds.taken()
 	return fixture
+}
+
+func appendLockHoldKeystrokes(b *testing.B, service *Service, artifactID string) {
+	b.Helper()
+	loaded, err := service.persistence.LoadRoom(context.Background(), artifactID)
+	if err != nil {
+		b.Fatal(err)
+	}
+	writer, err := buildFork(crdt.NewClientID(), loaded.Update)
+	if err != nil {
+		b.Fatal(err)
+	}
+	children := writer.GetXmlFragment(fragmentName).Children()
+	last, ok := children[len(children)-1].(*crdt.YXmlElement)
+	if !ok {
+		b.Fatal("the benchmark's last block is not a paragraph")
+	}
+	parts := last.Children()
+	text, ok := parts[len(parts)-1].(*crdt.YXmlText)
+	if !ok {
+		b.Fatal("the benchmark's last paragraph has no text run")
+	}
+	for range 256 {
+		before := writer.StateVector()
+		writer.Transact(func(txn *crdt.Transaction) { text.Insert(txn, text.Len(), "x", nil) })
+		if _, err := service.persistence.AppendUpdate(context.Background(), artifactID, crdt.EncodeStateAsUpdateV1(writer, before)); err != nil {
+			b.Fatalf("store a page keystroke: %v", err)
+		}
+	}
 }
 
 func lockHoldProse(most int) string {
@@ -114,16 +158,11 @@ func (fixture *lockHoldFixture) edit(b *testing.B) {
 	if fixture.word == next {
 		next = "Kestrel"
 	}
-	ctx := context.Background()
-	if loader, ok := any(fixture.service).(interface {
-		LoadBeforeLock(context.Context, string) (context.Context, error)
-	}); ok {
-		loaded, err := loader.LoadBeforeLock(ctx, fixture.artifactID)
-		if err != nil {
-			b.Fatalf("the load before the lock: %v", err)
-		}
-		ctx = loaded
+	ctx, release, err := fixture.service.LoadBeforeLock(context.Background(), fixture.artifactID, false)
+	if err != nil {
+		b.Fatalf("the load before the lock: %v", err)
 	}
+	defer release()
 	ctx = context.WithValue(ctx, lockHoldEdit{}, true)
 	if err := fixture.write(ctx, []model.EditOp{{Op: "replace", Find: fixture.word, With: next}}); err != nil {
 		b.Fatalf("replace %s with %s: %v", fixture.word, next, err)
@@ -132,17 +171,10 @@ func (fixture *lockHoldFixture) edit(b *testing.B) {
 }
 
 func (fixture *lockHoldFixture) write(ctx context.Context, ops []model.EditOp) error {
-	tx, err := fixture.service.store.Pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("begin the edit's transaction: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	joined, ledger := fixture.service.Join(ctx, tx)
-	defer ledger.Discard()
-	if _, err := fixture.service.ApplyOps(joined, fixture.artifactID, ops, lockHoldAgent, nil); err != nil {
+	return joinedWriteContext(ctx, fixture.service, func(joined context.Context) error {
+		_, err := fixture.service.ApplyOps(joined, fixture.artifactID, ops, lockHoldAgent, nil)
 		return err
-	}
-	return ledger.Commit(ctx)
+	})
 }
 
 type lockHoldEdit struct{}

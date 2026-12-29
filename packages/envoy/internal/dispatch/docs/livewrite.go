@@ -171,7 +171,7 @@ func (s *Service) forkLive(ctx context.Context, write *liveWrite) (*crdt.Doc, er
 	case len(write.updates) == 0:
 		fork, err = s.readFork(ctx, write)
 	default:
-		fork, err = s.rebuildFork(ctx, write)
+		fork, err = s.rebuildFork(ctx, write, nil)
 	}
 	if err != nil {
 		return nil, err
@@ -190,9 +190,9 @@ func (s *Service) forkLive(ctx context.Context, write *liveWrite) (*crdt.Doc, er
 
 var errForkReleased = fmt.Errorf("%w: the transaction can no longer write this document: the write has ended, or an operation failed after it changed the document and the document has changed since", ErrServiceUnavailable)
 
-func (s *Service) rebuildFork(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
+func (s *Service) rebuildFork(ctx context.Context, write *liveWrite, pending [][]byte) (*crdt.Doc, error) {
 	var fork *crdt.Doc
-	updates := write.updates
+	updates, generation := write.updates, write.generation
 	switch {
 	case write.rebuilt:
 		fork, updates = crdt.New(forkOptions(write.clientID)...), write.updates[write.rebuiltAt:]
@@ -204,7 +204,7 @@ func (s *Service) rebuildFork(ctx context.Context, write *liveWrite) (*crdt.Doc,
 		if fork, err = buildFork(write.clientID, loaded.Update); err != nil {
 			return nil, fmt.Errorf("fork live document: %w", err)
 		}
-		write.generation = loaded.Generation
+		generation = loaded.Generation
 	default:
 		live := s.srv.GetDoc(write.artifactID)
 		if live == nil {
@@ -215,13 +215,19 @@ func (s *Service) rebuildFork(ctx context.Context, write *liveWrite) (*crdt.Doc,
 			return nil, err
 		}
 	}
-	for _, update := range updates {
-		if err := crdt.ApplyUpdateV1(fork, update, nil); err != nil {
-			return nil, fmt.Errorf("fork live document with transaction writes: %w", err)
+	for _, run := range [][][]byte{updates, pending} {
+		for _, update := range run {
+			if err := crdt.ApplyUpdateV1(fork, update, nil); err != nil {
+				return nil, fmt.Errorf("fork live document with transaction writes: %w", err)
+			}
 		}
+	}
+	if pending != nil {
+		crdt.WithClientID(write.clientID)(fork)
 	}
 	write.clientID = fork.ClientID()
 	write.fork, write.forkMarkdown = fork, nil
+	write.generation = generation
 	return fork, nil
 }
 
@@ -311,135 +317,51 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, stored history
 	if err != nil {
 		return nil, s.coldLoadFailed(write.artifactID, err)
 	}
-	if document.Doc != nil {
-		live, err := s.roomToForkFrom(ctx, write, stored, deletes)
-		if err != nil {
-			return nil, err
-		}
-		if live != nil {
-			return s.warmFork(write, live)
-		}
-		write.takeCold(document.Doc, document.Stamp.Version, document.Generation)
-		return document.Doc, nil
-	}
-	loaded, err := s.persistence.LoadRoom(ctx, write.artifactID)
-	if err != nil {
-		return nil, s.coldLoadFailed(write.artifactID, err)
-	}
 	live, err := s.roomToForkFrom(ctx, write, stored, deletes)
 	if err != nil {
 		return nil, err
 	}
 	if live != nil {
-		loaded.Update = nil
 		return s.warmFork(write, live)
 	}
-	fork, err := buildFork(write.clientID, loaded.Update)
-	loaded.Update = nil
-	if err != nil {
-		s.failRoom(write.artifactID, fmt.Errorf("decode live document: %w", err))
-		return nil, fmt.Errorf("%w: decode live document: %w", ErrDocumentUnloadable, err)
-	}
-	write.takeCold(fork, int64(loaded.Version), loaded.Generation)
-	return fork, nil
+	write.takeCold(document.Doc, document.Stamp.Version, document.Generation)
+	return document.Doc, nil
 }
 
 func (s *Service) coldDocument(ctx context.Context, write *liveWrite) (LoadedDocument, error) {
-	edit, err := s.preloaded(ctx, write)
+	document, err := s.preloaded(ctx, write)
 	if err != nil {
 		return LoadedDocument{}, err
 	}
-	if edit != nil {
-		return edit.take(), nil
+	if document == nil {
+		loaded, err := s.persistence.LoadForEdit(ctx, write.artifactID, write.clientID)
+		if err != nil {
+			return LoadedDocument{}, editLoadError(err)
+		}
+		document = &loaded
 	}
-	if loader, ok := s.persistence.(editLoader); ok {
-		return loader.loadForEdit(ctx, write.artifactID, write.clientID)
+	if document.Doc != nil {
+		loaded := *document
+		*document = LoadedDocument{}
+		return loaded, nil
 	}
-	return LoadedDocument{}, nil
-}
-
-type preloadedEdit struct {
-	artifactID string
-	loaded     LoadedDocument
-	taken      bool
-}
-
-type preloadedEditKey struct{}
-
-func (e *preloadedEdit) take() LoadedDocument {
-	loaded := e.loaded
-	e.loaded, e.taken = LoadedDocument{}, true
-	return loaded
-}
-
-// LoadBeforeLock loads artifactID's stored document for the edit a request is about to make,
-// before the edit opens its transaction and takes the document's lock, and returns ctx carrying it.
-// Under the lock the edit keeps that document where the stored history has not moved, applies the
-// rows stored since, or loads again where the history was replaced since the load: where its
-// history generation rose, or its rows no longer reach the load's head. It loads nothing where a
-// room of the document is resident here. A failed load is no error: the edit then loads under the
-// lock as it would without it.
-func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string) (context.Context, error) {
-	defer s.hooks.parkLiveWrite(s.logger, artifactID, PauseBeforeLock)
-	loader, ok := s.persistence.(editLoader)
-	if !ok || s.srv.GetDoc(artifactID) != nil {
-		return ctx, nil
-	}
-	loaded, err := loader.loadForEdit(ctx, artifactID, crdt.NewClientID())
-	if err != nil || loaded.Doc == nil {
-		return ctx, nil
-	}
-	return context.WithValue(ctx, preloadedEditKey{}, &preloadedEdit{artifactID: artifactID, loaded: loaded}), nil
-}
-
-func (s *Service) preloaded(ctx context.Context, write *liveWrite) (*preloadedEdit, error) {
-	edit, ok := ctx.Value(preloadedEditKey{}).(*preloadedEdit)
-	if !ok || edit.artifactID != write.artifactID || edit.taken {
-		return nil, nil
-	}
-	if edit.loaded.Doc == nil {
-		return edit, nil
-	}
-	tx, _ := txFromContext(ctx)
-	stand := roomStand{through: edit.loaded.Stamp.Version, generation: edit.loaded.Generation}
-	bounds, rows, err := readCatchUp(ctx, tx, write.artifactID, stand.through)
+	loaded, err := s.persistence.LoadRoom(ctx, write.artifactID)
 	if err != nil {
-		return nil, err
+		return LoadedDocument{}, editLoadError(err)
 	}
-	if !storedHistoryReplaced(stand, bounds) && caughtUp(edit.loaded.Doc, rows) {
-		edit.loaded.Stamp, edit.loaded.Generation = DocumentStamp{Version: bounds.high}, bounds.generation
-		return edit, nil
+	fork, err := buildFork(write.clientID, loaded.Update)
+	if err != nil {
+		return LoadedDocument{}, fmt.Errorf("%w: decode live document: %w", ErrDocumentUnloadable, err)
 	}
-	edit.loaded = LoadedDocument{}
-	if loader, ok := s.persistence.(editLoader); ok {
-		if edit.loaded, err = loader.loadForEdit(ctx, write.artifactID, crdt.NewClientID()); err != nil {
-			return nil, err
-		}
-	}
-	return edit, nil
-}
-
-func caughtUp(doc *crdt.Doc, rows []storedRow) bool {
-	for _, row := range rows {
-		if len(row.markers) > 0 && string(row.markers) != "null" {
-			return false
-		}
-		if decodeStoredState(doc, row.update) != nil {
-			return false
-		}
-	}
-	return !parks(doc)
+	return LoadedDocument{Doc: fork, Stamp: DocumentStamp{Version: int64(loaded.Version)}, Generation: loaded.Generation}, nil
 }
 
 func (s *Service) coldLoadFailed(room string, err error) error {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return err
+	err = editLoadError(err)
+	if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		s.failRoom(room, err)
 	}
-	s.failRoom(room, err)
-	if errors.Is(err, ErrDocumentUnloadable) {
-		return err
-	}
-	return fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+	return err
 }
 
 func (w *liveWrite) takeCold(fork *crdt.Doc, loaded, generation int64) {
@@ -620,7 +542,7 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 		s.beforePublish(write)
 	}
 	var written *crdt.Doc
-	if write.cold {
+	if write.cold && write.unsharedFork() {
 		written = write.fork
 	}
 	write.releaseFork()

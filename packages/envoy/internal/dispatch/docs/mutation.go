@@ -133,6 +133,13 @@ func (op *liveOperation) change(mutate func() error) (*marginWatch, error) {
 func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, actor model.Actor, rendered renderedTree, contentChanged bool, rendering publishedRendering) error {
 	var update []byte
 	var version persistence.Version
+	if op.write.cold && !op.write.rebuilt && needsDecodeCapCheck(op.fork) {
+		fork, err := s.rebuildFork(ctx, op.write, op.updates)
+		if err != nil {
+			return err
+		}
+		op.fork = fork
+	}
 	if refusal := refuseUndecodable(op.fork); refusal != nil {
 		// kept for one release: decisions-step
 		if op.capRebuild == capRebuildNone && !op.decisionsStep {
@@ -1615,15 +1622,12 @@ func (s *Service) prevalidationTree(ctx context.Context, artifactID string) (*pm
 	if live != nil {
 		return s.liveTree(live)
 	}
-	edit, err := s.preloaded(ctx, write)
+	document, err := s.preloaded(ctx, write)
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, err
-		}
-		return nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+		return nil, err
 	}
-	if edit != nil && edit.loaded.Doc != nil {
-		return treeOf(edit.loaded.Doc)
+	if document != nil {
+		return treeOf(document.Doc)
 	}
 	return s.storedTree(ctx, artifactID)
 }

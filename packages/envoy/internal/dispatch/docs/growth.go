@@ -225,8 +225,14 @@ func elements(size pmdoc.DocumentSize) string {
 	return fmt.Sprintf("more than %d", pmdoc.MaxDocumentElements)
 }
 
+const parkedEncodeStructsPerItem = 2
+
+func needsDecodeCapCheck(fork *crdt.Doc) bool {
+	return fork.StructCount()+parkedEncodeStructsPerItem*fork.PendingStats().Items > maxUpdateItems
+}
+
 func refuseUndecodable(fork *crdt.Doc) error {
-	if fork.StructCount()+2*fork.PendingStats().Items <= maxUpdateItems {
+	if !needsDecodeCapCheck(fork) {
 		return nil
 	}
 	state := crdt.EncodeStateAsUpdateV1(fork, nil)

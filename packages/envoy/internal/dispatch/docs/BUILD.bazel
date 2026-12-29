@@ -82,6 +82,7 @@ go_library(
         "pending_author_rows.go",
         "pending_authors.go",
         "persistence.go",
+        "preloaded_edit.go",
         "read_cache.go",
         "rebuild.go",
         "reference_excerpts.go",
@@ -217,6 +218,9 @@ _EDIT_REBUILD = ["TestAnEditPastTheDecodeCapRebuildsTheDocument"]
 # keep
 _EDIT_REBUILD_REFUSALS = [
     "TestAColdEditOfAHistoryAlreadyPastTheDecodeCapIsRefused",
+    "TestACatchUpPastTheDecodeCapIsRefusedWithoutChangingHistory",
+    "TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision",
+    "TestTheColdCapFallbackKeepsARefusalWithParkedItems",
     "TestAnEditsRebuildIsRefusedByAMemberSilentPastTheWait",
     "TestAnEditsRebuildIsRefusedByARoomLoadingInAnotherProcess",
     "TestAnEditsRebuildRefusesWhereARoomMayBeOpen",
@@ -457,6 +461,7 @@ go_test(
         "plan_task_size_text_test.go",
         "precondition_race_test.go",
         "precondition_token_test.go",
+        "preloaded_edit_cap_test.go",
         "preloaded_edit_test.go",
         "process_pair_test.go",
         "prose_fixture_test.go",
@@ -801,12 +806,15 @@ go_test_part(
 # keep
 go_test_part(
     name = "docs_norace_decode_cap_check_test",
+    size = "small",
+    timeout = "short",
     of = "docs_norace_test",
     args = [
         "-test.run",
         anchored(_DECODE_CAP_CHECK),
         "-test.v",
     ],
+    deadline = 60,
     shared = True,
 )
 

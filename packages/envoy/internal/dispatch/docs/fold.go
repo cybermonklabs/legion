@@ -310,11 +310,11 @@ func (p *PgVersioned) LoadDocument(ctx context.Context, room string) (LoadedDocu
 	return LoadedDocument{Doc: doc, Stamp: stamp, Generation: generation}, nil
 }
 
-type editLoader interface {
-	loadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error)
-}
-
-func (p *PgVersioned) loadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
+// LoadForEdit decodes the stored history into the document an edit can own, with the head and
+// history generation of the same read. A nil document asks the caller to use LoadRoom instead.
+// The document can retain run boundaries between rows; a write that crosses the decode-cap
+// bound must be judged on the folded history with its operation updates replayed.
+func (p *PgVersioned) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
 	var doc *crdt.Doc
 	stamp, generation, err := p.loadStored(ctx, room, func(_ persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
 		if cuts != nil {
@@ -331,19 +331,23 @@ func (p *PgVersioned) loadForEdit(ctx context.Context, room string, client crdt.
 
 func editDocument(updates updateSource, client crdt.ClientID, maxItems int) (*crdt.Doc, error) {
 	doc := crdt.New(forkOptions(client)...)
-	undecodable := false
 	err := updates(func(update []byte) error {
-		err := decodeStoredState(doc, update)
-		undecodable = err != nil
-		return err
+		if err := decodeStoredState(doc, update); err != nil {
+			return fmt.Errorf("%w: %w", errUnfoldable, err)
+		}
+		return nil
 	})
 	switch {
-	case undecodable:
+	case errors.Is(err, errUnfoldable):
 		return nil, nil
 	case err != nil:
 		return nil, err
-	case parks(doc) || doc.StructCount() > maxItems:
+	case !eligibleEditDocument(doc, maxItems):
 		return nil, nil
 	}
 	return doc, nil
+}
+
+func eligibleEditDocument(doc *crdt.Doc, maxItems int) bool {
+	return !parks(doc) && doc.StructCount() <= maxItems
 }

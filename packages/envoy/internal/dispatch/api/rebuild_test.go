@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -109,6 +110,13 @@ func (s *invalidLoadOnceStore) LoadDocument(ctx context.Context, room string) (d
 		return docs.LoadedDocument{}, fmt.Errorf("%w: decode live document: the history this test stored does not decode", docs.ErrDocumentUnloadable)
 	}
 	return s.VersionedStore.LoadDocument(ctx, room)
+}
+
+func (s *invalidLoadOnceStore) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (docs.LoadedDocument, error) {
+	if s.takeInvalid(room) {
+		return docs.LoadedDocument{}, fmt.Errorf("%w: decode live document: the history this test stored does not decode", docs.ErrDocumentUnloadable)
+	}
+	return s.VersionedStore.LoadForEdit(ctx, room, client)
 }
 
 func newBrokenTestServer(t *testing.T) (http.Handler, *store.Store, *invalidLoadOnceStore) {

@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// If this test fails because it is brittle, delete it.
 func TestAColdWriteLoadsNoRoom(t *testing.T) {
 	t.Parallel()
 	for _, conditional := range []bool{false, true} {
@@ -80,7 +79,6 @@ func TestAColdWriteLoadsNoRoom(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestColdWritesSettledOneAfterAnotherLoadTheDocumentOnce(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -121,17 +119,15 @@ type insideFirstLoadStore struct {
 	during func()
 }
 
-// LoadRoom is the room's own load and the cold read behind a socket's admission, and loadForEdit
-// a cold write's, which is where the window this store holds opens; Load, ygo's, runs through
-// LoadRoom so a cold write's read lands in the same window.
+// LoadRoom and LoadForEdit open the same held window for room loads and cold writes.
 func (s *insideFirstLoadStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
 	result, err := s.VersionedStore.LoadRoom(ctx, room)
 	s.afterRead(room, err)
 	return result, err
 }
 
-func (s *insideFirstLoadStore) loadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
-	loaded, err := s.VersionedStore.(editLoader).loadForEdit(ctx, room, client)
+func (s *insideFirstLoadStore) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
+	loaded, err := s.VersionedStore.LoadForEdit(ctx, room, client)
 	s.afterRead(room, err)
 	return loaded, err
 }

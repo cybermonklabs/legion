@@ -37,6 +37,15 @@ func (w *liveWrite) newShadow() *roomShadow {
 	return w.shadow
 }
 
+func (w *liveWrite) unsharedFork() bool {
+	if w.shadow == nil {
+		return true
+	}
+	w.shadow.mu.Lock()
+	defer w.shadow.mu.Unlock()
+	return w.shadow.doc == nil
+}
+
 func (s *Service) installShadowLocked(room string, state *roomState, shadow *roomShadow) {
 	if state.released || state.failed != nil {
 		shadow.doc = nil

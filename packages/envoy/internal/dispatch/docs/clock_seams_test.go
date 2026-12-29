@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/clock"
@@ -61,6 +62,14 @@ func (s *contextBoundLoads) Load(ctx context.Context, room string) (persistence.
 	case <-s.ended:
 		return persistence.LoadResult{}, errors.New("test: the test ended with the load held")
 	}
+}
+
+func (s *contextBoundLoads) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
+	if room != s.room {
+		return s.VersionedStore.LoadForEdit(ctx, room, client)
+	}
+	_, err := s.Load(ctx, room)
+	return LoadedDocument{}, err
 }
 
 func TestAnEditDuringTheSettleDelayStartsTheDelayAgain(t *testing.T) {

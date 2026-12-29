@@ -25,11 +25,15 @@ func (p *forkHistoryStore) LoadRoom(context.Context, string) (StoredLoad, error)
 	return StoredLoad{Update: p.update, Version: 1, Generation: p.generation}, nil
 }
 
+func (p *forkHistoryStore) LoadForEdit(context.Context, string, crdt.ClientID) (LoadedDocument, error) {
+	return LoadedDocument{}, nil
+}
+
 type forkHistoryEditStore struct {
 	forkHistoryStore
 }
 
-func (p *forkHistoryEditStore) loadForEdit(ctx context.Context, _ string, client crdt.ClientID) (LoadedDocument, error) {
+func (p *forkHistoryEditStore) LoadForEdit(ctx context.Context, _ string, client crdt.ClientID) (LoadedDocument, error) {
 	doc, err := editDocument(memoryUpdates(ctx, [][]byte{p.update}), client, maxUpdateItems)
 	return LoadedDocument{Doc: doc, Stamp: DocumentStamp{Version: 1}, Generation: p.generation}, err
 }
