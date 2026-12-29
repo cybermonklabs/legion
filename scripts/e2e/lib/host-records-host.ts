@@ -123,6 +123,8 @@ export class Host {
   server?: Server;
   rpc?: Rpc;
   private launcherExit?: Json;
+  /** The `legion` that runs the bridge, where it is not the head's. */
+  legion?: string;
   private recordsEnding?: "ndjson" | "jsonl";
   readonly launcherSockets = new Set<Socket>();
   active = false;
@@ -143,6 +145,12 @@ export class Host {
   forkFrom?: string;
   receiptEvidence = false;
   localKeeper = false;
+  /** What a local launcher's start adds to the environment that the launcher itself reads. */
+  launcherEnvironment: Readonly<Record<string, string>> = {};
+  /** How many starts of a program that does not exist go before the next start, in a local launcher. */
+  startsThatFail = 0;
+  /** The launcher's answers to those starts. */
+  readonly refusals: string[] = [];
   readonly agentFile: string = "scripts/e2e/lib/host-records-agent.ts";
   readonly podSetup: string =
     "mkdir -p /proof/claude; cp /opt/legion/claude-code/package*.json /proof/claude/; cd /proof/claude && npm ci --ignore-scripts --no-audit --no-fund && ";
@@ -300,7 +308,8 @@ export class Host {
           ? "/proof/claude/node_modules/@anthropic-ai/claude-code-linux-x64/claude"
           : this.rig.claude,
       claudeVersion: this.rig.claudeVersion,
-      legion: this.placement === "pod" ? "/opt/legion/bin/legion" : this.rig.legion,
+      legion:
+        this.placement === "pod" ? "/opt/legion/bin/legion" : (this.legion ?? this.rig.legion),
       bind: "127.0.0.1",
       controlPort: this.placement === "pod" ? 8787 : 0,
       environment: this.environment,
@@ -533,7 +542,34 @@ export class Host {
       "connected",
       `The local launcher ended with ${connectedOrExited.kind === "exited" ? connectedOrExited.status : ""} before it connected`
     );
+    const environment = cleanEnvironment({
+      HOST_RECORDS_RUN: this.run,
+      HOME: home,
+      LEGION_CLAUDE_SESSION_ID: this.id,
+      CLAUDE_CONFIG_DIR: join(this.root, "config"),
+      OMP_SESSION_STORAGE: "sql",
+      OMP_SESSION_SQL_DSN_FILE: this.rig.databaseFile,
+      OMP_SESSION_SQL_CREATE_TABLE: "1",
+      ...this.launcherEnvironment,
+    });
+    for (; this.startsThatFail > 0; this.startsThatFail -= 1) {
+      const answer = await this.rpc!.call({
+        type: "launcher_start",
+        id: randomUUID(),
+        generation: this.generation,
+        claim: this.run,
+        argv: ["/host-records-no-such-program"],
+        env: Object.entries(environment).flatMap(([name, value]) =>
+          value === undefined ? [] : [`${name}=${value}`]
+        ),
+        ...(resume ? { resumeFile: await this.sqlTranscriptPath() } : {}),
+      });
+      assert.equal(answer.ok, false, "The launcher started a program that does not exist");
+      this.refusals.push(String(answer.error));
+      this.generation += 1;
+    }
     const env = cleanEnvironment({
+      ...this.launcherEnvironment,
       HOST_RECORDS_LAUNCH_JSON: JSON.stringify(this.launch(resume, plugin)),
       HOST_RECORDS_RUN: this.run,
       HOME: home,
