@@ -2,16 +2,12 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -61,20 +57,8 @@ func lockExternalIssueCreation(ctx context.Context, tx pgx.Tx, reference string)
 }
 
 func (s *server) answerExistingExternalCreate(w http.ResponseWriter, r *http.Request, input createIssueInput, external issueCreationExternal, existingKey string, actor model.Actor) {
-	var existingProject string
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), `
-		select project_key from issues where key = $1
-	`, existingKey).Scan(&existingProject); err != nil {
+	if err := externalProjectRefusal(r.Context(), s.deps.Store.Pool, input.External, existingKey, input.Project); err != nil {
 		s.writeHandlerError(w, r, err)
-		return
-	}
-	if existingProject != input.Project {
-		linked := fmt.Sprintf("%s of project %s", existingKey, existingProject)
-		if viewer, held := viewerFrom(r.Context()); held && !access.SeesEveryRow(viewer) && !slices.Contains(viewer.Sees, existingProject) {
-			linked = "an issue of another project"
-		}
-		writeError(w, r, apicode.ExternalProjectMismatch, fmt.Sprintf(
-			"%s is already linked to %s, so it cannot be imported into project %s", input.External, linked, input.Project))
 		return
 	}
 	var opening *model.OpeningGitHubReference

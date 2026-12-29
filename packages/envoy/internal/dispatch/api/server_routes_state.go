@@ -3,12 +3,15 @@ package api
 import "net/http"
 
 type serverRouteState struct {
-	resultsRefusal  string
-	deploysRefusal  string
-	approveRefusal  string
-	routeIndex      []routeIndexEntry
-	routeIndexV2    []routeIndexV2Entry
-	openAPI         servedOpenAPI
-	referenceReads  *http.ServeMux
-	routeRegistries routeRegistries
+	resultsRefusal   string
+	deploysRefusal   string
+	approveRefusal   string
+	readOnlyRefusal  string
+	publisherRefusal string
+	routeIndex       []routeIndexEntry
+	routeIndexV2     []routeIndexV2Entry
+	openAPI          servedOpenAPI
+	capabilityRoutes []apiRoute
+	referenceReads   *http.ServeMux
+	routeRegistries  routeRegistries
 }

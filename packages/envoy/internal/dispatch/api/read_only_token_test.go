@@ -54,6 +54,8 @@ func (token readOnlyWalkToken) probe(t *testing.T, caller *brokerCaller, route a
 	return request
 }
 
+const theReadOnlyRefusal = "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads (all but GET /api/v1/agents/{session_id}/stream/history, GET /api/v2/agents/{session_id}/stream/history) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/openapi): nothing ran"
+
 var readWalkScopeCode = apicode.OAuthScopeRequired.Name()
 
 const readWalkRuleRefusal = "the caller rule's own refusal"

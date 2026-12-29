@@ -113,8 +113,8 @@ func (s *server) getMergeBotStaging(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if legionPublisher(caller) && (query.Repo != "cybermonklabs/legion" || query.By != "started") {
-		writeError(w, r, apicode.ReadOnlyToken, legionPublisherReadRefusal)
+	if legionPublisher(caller) && (query.Repo != legionPublisherStagingRepo || query.By != legionPublisherStagingBy) {
+		writeError(w, r, apicode.ReadOnlyToken, s.publisherRefusal)
 		return
 	}
 	repo, day, viewer, ok := s.mergeBotDayViewer(w, r, query.mergeBotDayQuery)

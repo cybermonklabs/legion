@@ -58,27 +58,31 @@ const (
 )
 
 func (s *server) documentOwnerFromRequest(ctx context.Context, q queryer, r *http.Request, deleted deletedDocument) (model.Artifact, owner, error) {
-	artifact, err := s.loadArtifact(ctx, q, r.PathValue("id"))
+	return s.documentOwnerOf(ctx, q, r.PathValue("id"), requestAPIVersion(r), deleted)
+}
+
+func (s *server) documentOwnerOf(ctx context.Context, q queryer, id string, version apiVersion, deleted deletedDocument) (model.Artifact, owner, error) {
+	artifact, err := s.loadArtifact(ctx, q, id)
 	if err == nil && deleted == refusesDeleted {
 		err = artifactDeletedError(artifact)
 	}
 	if err != nil {
 		return model.Artifact{}, owner{}, err
 	}
-	if err := refuseNoProjectDocument(r, artifact); err != nil {
+	if err := refuseNoProjectDocument(version, artifact); err != nil {
 		return model.Artifact{}, owner{}, err
 	}
 	return artifact, documentOwner(artifact.ID), nil
 }
 
 // refuseNoProjectDocument answers the refusal of an artifact that is no project document, and nil
-func refuseNoProjectDocument(r *http.Request, artifact model.Artifact) error {
+func refuseNoProjectDocument(version apiVersion, artifact model.Artifact) error {
 	if artifact.IssueKey != nil {
 		return errorf(
 			apicode.ArtifactLinked,
 			"artifact belongs to issue %s; use %s/issues/%s/...",
 			*artifact.IssueKey,
-			versionPrefix(requestAPIVersion(r)),
+			versionPrefix(version),
 			*artifact.IssueKey,
 		)
 	}
@@ -205,7 +209,11 @@ func (s *server) refuseOwnerBeforeResolving(ctx context.Context, owner owner, wr
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
-	_, open, err := ownerStatus(ctx, owner, pooledOwnerRead(s.deps.Store.Pool), refusesDeleted)
+	return openOwnerRefusal(ctx, s.deps.Store.Pool, owner, write)
+}
+
+func openOwnerRefusal(ctx context.Context, q queryer, owner owner, write closedWrite) error {
+	_, open, err := ownerStatus(ctx, owner, pooledOwnerRead(q), refusesDeleted)
 	if err != nil {
 		return err
 	}

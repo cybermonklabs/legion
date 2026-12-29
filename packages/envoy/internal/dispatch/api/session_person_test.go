@@ -501,6 +501,21 @@ func TestATokenReadsNoAnswersOfAnotherPersonsSession(t *testing.T) {
 		agentRequest(t, handler, http.MethodGet, "/api/v1/agents/"+sessionPersonUnprovedID+"/answers", nil, bob.Token), http.StatusOK)
 }
 
+func TestSessionAnswersValidatesItsQueryWithoutAStore(t *testing.T) {
+	t.Parallel()
+	served := directServer(Deps{})
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/agents/"+sessionPersonUnprovedID+"/answers?since=not-a-time", nil)
+	request.SetPathValue("session_id", sessionPersonUnprovedID)
+	request = request.WithContext(context.WithValue(request.Context(), admittedCallerKey{}, resolvedCaller{
+		actor: model.Actor{Kind: "session", ID: sessionPersonUnprovedID, Owner: new(brokerTestPerson), Credential: &model.Credential{}},
+	}))
+	response := httptest.NewRecorder()
+	served.listSessionAnswers(response, request)
+	if response.Code != http.StatusBadRequest || responseCode(t, response) != "INVALID_QUERY" {
+		t.Fatalf("the unconfigured server's query answered %d %s, want 400 INVALID_QUERY", response.Code, response.Body)
+	}
+}
+
 // TestTheEventFeedsCarryNoDirectMessageOfAnotherPersonsSession: the events of a direct conversation
 // carry its words (message.created and message.answered their bodies, a reply the first line of the
 // message it answers), and the event log and the events view of the live socket serve the events

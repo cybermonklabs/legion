@@ -135,3 +135,71 @@ func jsonMembersOf(body requestBody) map[string]bool {
 	}
 	return members
 }
+
+func TestAGoingCallWritesWhatItsArgumentsName(t *testing.T) {
+	t.Parallel()
+	tour := newRouteTour(t)
+	toured := tour.issue(t)
+	issue, ask := toured.Key, tour.ask(t, toured)
+	project, _, _ := strings.Cut(issue, "-")
+	filed := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": project, "title": "Another issue of the board", "force": true}, "alice")
+	requireTaken(t, "file another issue", filed, http.StatusCreated)
+	other := decodeBody[model.Issue](t, filed).Key
+	perform := func(t *testing.T, catalogue GoingCatalogue, status int, action string, arguments map[string]any) map[string]any {
+		t.Helper()
+		caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: &handlerDoer{handler: tour.handler, login: "alice"}}
+		response, err := caller.Do(t.Context(), action, arguments)
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer, err := io.ReadAll(response.Body)
+		if err != nil || response.StatusCode != status {
+			t.Fatalf("%s %v answered %d %s (%v), want %d", action, arguments, response.StatusCode, answer, err, status)
+		}
+		var body map[string]any
+		if err := json.Unmarshal(answer, &body); err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+	for name, catalogue := range map[string]GoingCatalogue{"v1": tour.served.going, "v2": tour.served.goingV2} {
+		t.Run(name+" board move", func(t *testing.T) {
+			for _, move := range [][2]string{{issue, other}, {other, issue}} {
+				perform(t, catalogue, http.StatusOK, "dispatch_issue_update", map[string]any{"issue": move[0], "before": move[1]})
+				var above bool
+				if err := tour.database.Pool.QueryRow(t.Context(), `select moved.rank collate "C" < stays.rank collate "C"
+					from issues moved, issues stays where moved.key = $1 and stays.key = $2`, move[0], move[1]).Scan(&above); err != nil {
+					t.Fatal(err)
+				}
+				if !above {
+					t.Errorf("%s stands below %s after a move above it", move[0], move[1])
+				}
+			}
+		})
+	}
+	for _, call := range []struct {
+		name, action string
+		arguments    map[string]any
+		member, want string
+	}{
+		{"a comment's quote", "dispatch_comment", map[string]any{"body": "On these words.", "artifact": "spec", "quote": "the tour reads"},
+			"anchor.quote", "the tour reads"},
+		{"a suggestion's replacement", "dispatch_suggest", map[string]any{"artifact": "spec", "quote": "A passage", "replace_with": "Some words"},
+			"suggestion.replace_with", "Some words"},
+		{"a reply to an ask", "dispatch_comment", map[string]any{"body": "It goes west.", "reply_to_ask": ask}, "ask_id", ask},
+	} {
+		t.Run("v2 "+call.name, func(t *testing.T) {
+			call.arguments["issue"] = issue
+			answer := perform(t, tour.served.goingV2, http.StatusCreated, call.action, call.arguments)
+			parent, member, nested := strings.Cut(call.member, ".")
+			got := answer[parent]
+			if object, _ := got.(map[string]any); nested {
+				got = object[member]
+			}
+			if got != call.want {
+				t.Errorf("the stored comment has %s %v, want %q; the call answered %v", call.member, got, call.want, answer)
+			}
+		})
+	}
+}

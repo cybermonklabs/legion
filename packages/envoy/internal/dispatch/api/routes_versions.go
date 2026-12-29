@@ -301,6 +301,7 @@ type apiRoute struct {
 	ApproveApprovalAsks bool
 	Delegation          delegationWrite
 	DelegationState     string
+	TestHook            bool
 	storesNothing       bool
 	columns             bool
 	ref                 RouteRef
@@ -404,6 +405,7 @@ func mountRow(row routeRow) []apiRoute {
 
 func testHookRoutes(s *server, hook routeDecl) []apiRoute {
 	atV1 := v1Route(s, hook)
+	atV1.TestHook = true
 	atV2 := atV1
 	atV2.Pattern = testHookV2Pattern(hook.Pattern)
 	atV2.Version = apiV2

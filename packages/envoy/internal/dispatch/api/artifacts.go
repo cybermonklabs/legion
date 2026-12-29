@@ -197,7 +197,8 @@ func (s *server) uploadArtifact(w http.ResponseWriter, r *http.Request) {
 
 // refuseUploadToAClosedIssue answers an upload to an issue that is closed, or missing, with the
 // answers. A request whose run withinGoingRun refused and left to its key (goingRunRefused) goes on
-func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.HandlerFunc {
+func (s *server) refuseUploadToAClosedIssue(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	mounted := route
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, refused := r.Context().Value(goingRunRefusedKey{}).(goingRunRefused); refused {
 			handler(w, r)
@@ -212,13 +213,9 @@ func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.Handl
 		if !ok {
 			return
 		}
-		reads, err := s.callerReadsIssue(r.Context(), actor, r.PathValue("key"))
-		refusal := err
-		switch {
-		case err == nil && !reads:
+		readable, refusal := s.closedOwnerRefusal(r.Context(), s.deps.Store.Pool, func(ctx context.Context) (model.Viewer, error) { return s.viewerAt(ctx, actor) }, &mounted, r)
+		if refusal == nil && !readable {
 			refusal = pgx.ErrNoRows
-		case err == nil:
-			refusal = s.refuseOwnerBeforeResolving(r.Context(), issueOwner(r.PathValue("key")), refusedWhenClosed)
 		}
 		if refusal == nil {
 			handler(w, r)
@@ -240,6 +237,34 @@ func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.Handl
 		}
 		s.writeHandlerError(w, r, refusal)
 	}
+}
+
+func (s *server) closedOwnerRefusal(ctx context.Context, q queryer, viewer func(context.Context) (model.Viewer, error), route *apiRoute, path pathValues) (readable bool, err error) {
+	if !route.RefusesClosedOwner {
+		return true, nil
+	}
+	key := path.PathValue("key")
+	project, _, err := issueProject(asof.WithoutCut(ctx), q, key)
+	if err != nil {
+		return false, err
+	}
+	if project != "" {
+		reads, err := viewer(ctx)
+		if err != nil {
+			return false, err
+		}
+		if !viewerReads(reads, project) {
+			return false, nil
+		}
+	}
+	_, open, err := ownerStatus(ctx, issueOwner(key), pooledOwnerRead(q), refusesDeleted)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	return true, refuseClosed(open, refusedWhenClosed)
 }
 
 type artifactUploadResponse struct {
@@ -345,7 +370,7 @@ func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artif
 
 func uploadKind(input artifactUploadInput, target artifactTarget) (kind, storedType string, err error) {
 	if input.name == "" {
-		return "", "", errorf(apicode.InvalidArtifact, "artifact name is required")
+		return "", "", inputErrorf("name", apicode.InvalidArtifact, "artifact name is required")
 	}
 	if len(input.content) > maxArtifactBlobSize {
 		return "", "", errUploadTooLarge
@@ -825,9 +850,8 @@ func (s *server) storeArtifact(
 	var documentChanges model.ReferenceChanges
 	var indexedBlocks graphstore.Uncaused
 	var repaired bool
-	// held to it before its object is written too (refuseUploadBeforeItsObject).
-	if (created || converted) && input.precondition != nil {
-		s.writeUploadNoTokenError(w, r, input.name)
+	if err := firstUploadTokenRefusal(destination, input.name, input.precondition); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if kind == "doc" {
@@ -992,6 +1016,18 @@ type uploadDestination struct {
 	role      *string
 }
 
+func (destination uploadDestination) uploaded(target artifactTarget, kind string) model.Artifact {
+	artifact := destination.artifact
+	if destination.created {
+		artifact = model.Artifact{IssueKey: target.IssueKey, Slug: destination.slug, Project: legionProjectOf(target.refPrefix())}
+	}
+	artifact.Kind = kind
+	if destination.role != nil {
+		artifact.Role = *destination.role
+	}
+	return artifact
+}
+
 func (destination uploadDestination) standing() model.Version {
 	if count := len(destination.artifact.Versions); count > 0 {
 		return destination.artifact.Versions[count-1]
@@ -1052,6 +1088,13 @@ func blankUploadRefusal(destination uploadDestination, name, kind string) error 
 		return artifactKindMismatch(name, destination.artifact, kind)
 	}
 	return blankWriteToADocumentThatExists(name, destination.artifact)
+}
+
+func firstUploadTokenRefusal(destination uploadDestination, name string, precondition *model.EditPrecondition) error {
+	if (destination.created || destination.converted) && precondition != nil {
+		return uploadNoTokenRefusal(name)
+	}
+	return nil
 }
 
 func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
@@ -2086,9 +2129,13 @@ func replaceFieldsRefusal(ops []model.EditOp, body []byte) error {
 			slices.Sort(foreign)
 			problems = append(problems, fmt.Sprintf("carries %s, which replace does not take", strings.Join(foreign, " and ")))
 		}
-		return errorf(apicode.ReplaceFields,
+		refusal := errorf(apicode.ReplaceFields,
 			`operation %d: replace %s; a replace takes find, with and occurrence alone: write the new text in with, or with "" to delete the match on purpose`,
 			index, strings.Join(problems, ", and "))
+		if !withNamed && len(foreign) == 0 {
+			refusal.input = "ops.with"
+		}
+		return refusal
 	}
 	return nil
 }
@@ -2184,8 +2231,8 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	if personScoped {
 		documentCtx = docs.WithPersonScope(documentCtx)
 	}
-	if input.Precondition != nil && input.Precondition.Document == "" && len(input.Precondition.Blocks) == 0 {
-		s.writeHandlerError(w, r, &docs.ErrInvalidPrecondition{Reason: "provide exactly one of document or blocks"})
+	if err := tokenlessPreconditionRefusal(input.Precondition); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	edit, err := s.deps.Docs.ApplyOps(documentCtx, artifact.ID, input.Ops, actor, documentPrecondition(input.Precondition, input.DeleteCount))
@@ -2300,6 +2347,17 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	advice.SupersededApproval = superseded
 	advice.MovedApprovalRequest = moved
 	WriteJSON(w, http.StatusOK, withAdvice(responsePayload, advice))
+}
+
+func tokenlessPreconditionRefusal(precondition *model.EditPrecondition) error {
+	if precondition == nil || precondition.Document != "" || len(precondition.Blocks) != 0 {
+		return nil
+	}
+	refusal := &docs.ErrInvalidPrecondition{Reason: "provide exactly one of document or blocks"}
+	if precondition.Blocks == nil {
+		return inputErrorf("precondition.document", apicode.InvalidPrecondition, "%s", refusal)
+	}
+	return refusal
 }
 
 func artifactIssueKey(artifact model.Artifact) string {
@@ -2609,13 +2667,31 @@ func (s *server) artifactForRequest(
 	if r.PathValue("session_id") != "" {
 		return s.loadAgentArtifact(ctx, q, r, bySlug)
 	}
-	key := r.PathValue("key")
-	if key == "" {
-		return byID(ctx, q, r.PathValue("id"))
-	}
 	var owner documentOwnerKind
 	if route, mounted := mountedRoute(r.Context()); mounted {
 		owner = route.DocumentOwner
+	}
+	return s.documentOfPath(ctx, q, r, owner, r.Pattern, bySlug, byID, onMatch)
+}
+
+func (s *server) loadDocumentOfPath(ctx context.Context, q queryer, path pathValues, owner documentOwnerKind, pattern string) (model.Artifact, error) {
+	return s.documentOfPath(ctx, q, path, owner, pattern, s.loadArtifactAtSlug, s.loadArtifact,
+		func(matched model.Artifact) (model.Artifact, error) { return s.loadArtifact(ctx, q, matched.ID) })
+}
+
+func (s *server) documentOfPath(
+	ctx context.Context,
+	q queryer,
+	path pathValues,
+	owner documentOwnerKind,
+	pattern string,
+	bySlug artifactSlugLookup,
+	byID artifactLookup,
+	onMatch func(matched model.Artifact) (model.Artifact, error),
+) (model.Artifact, error) {
+	key := path.PathValue("key")
+	if key == "" {
+		return byID(ctx, q, path.PathValue("id"))
 	}
 	var target artifactTarget
 	switch owner {
@@ -2624,9 +2700,9 @@ func (s *server) artifactForRequest(
 	case documentOwnerProject:
 		target = artifactTarget{Project: key}
 	default:
-		return model.Artifact{}, fmt.Errorf("%s reads a document by its path's {key} and the row names no owner of its documents (routeRow.DocumentOwner)", r.Pattern)
+		return model.Artifact{}, fmt.Errorf("%s reads a document by its path's {key} and the row names no owner of its documents (routeRow.DocumentOwner)", pattern)
 	}
-	return resolveDocumentReferenceMatch(ctx, s, q, target, r.PathValue("slug"),
+	return resolveDocumentReferenceMatch(ctx, s, q, target, path.PathValue("slug"),
 		func(slug string) (model.Artifact, error) { return bySlug(ctx, q, target, slug) },
 		onMatch,
 	)

@@ -126,7 +126,7 @@ func v2RouteTour(t *testing.T, table []apiRoute) {
 				}
 				response := tour.serve(sending)
 				refusal := decodeBody[QueryKeyUnknownBody](t, response)
-				if want := declaredQueryKeys(route.Query); response.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" ||
+				if want := declaredQueryKeys(route); response.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" ||
 					refusal.Key != "zz_undeclared" || !slices.Equal(refusal.Declared, want) {
 					t.Fatalf("answered %d %s, want 400 QUERY_KEY_UNKNOWN naming zz_undeclared and %v", response.Code, response.Body.String(), want)
 				}

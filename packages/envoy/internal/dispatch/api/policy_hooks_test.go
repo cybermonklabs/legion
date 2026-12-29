@@ -49,6 +49,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"DelegationState":        "stamped by applyDelegationPolicy",
 		"storesNothing":          "computed by routes() across rows",
 		"columns":                "which kind of declaration mounted the route",
+		"TestHook":               "stamped by testHookRoutes",
 		"ref":                    "the declaration's reference",
 		"handlerKey":             "the declaration's handler key, which binds its handler",
 		"DecisionBlockExempt":    "the reason the route leaves an ask block unrefused, which no layer reads",

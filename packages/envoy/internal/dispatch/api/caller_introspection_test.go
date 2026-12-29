@@ -1,8 +1,10 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -10,9 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -22,23 +23,25 @@ import (
 const (
 	introspectionDocument = "GET /api/v2/openapi"
 	introspectionCheck    = "POST /api/v2/me/capability-checks"
+	introspectionRead     = "GET /api/v2/me/invocations/{id}"
 )
 
 func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	t.Parallel()
 	table := readOnlyTable()
-	future := futureIntrospectionRoutes()
+	read := futureIntrospectionRead()
+	check := introspectionRoute(t, table, introspectionCheck)
 
 	t.Run("fourth-route", func(t *testing.T) {
 		getIssues := introspectionRoute(t, table, "GET /api/v2/issues")
 		postIssues := introspectionRoute(t, table, "POST /api/v2/issues")
 		deletion := mountRow(routeRow{Method: http.MethodDelete, Pattern: "/openapi", Versions: onlyV2})[0]
-		bothVersions := future[1].routeRow
+		bothVersions := read.routeRow
 		bothVersions.Versions = 0
 		bothVersions.Pattern = strings.TrimPrefix(bothVersions.Pattern, "/api/v2")
-		credentialRoute := future[0]
+		credentialRoute := check
 		credentialRoute.CreatesCredential = true
-		credentialStates := future[0]
+		credentialStates := check
 		credentialStates.CreatesCredentialStates = []string{"approved"}
 		for _, route := range []apiRoute{getIssues, postIssues, deletion, mountRow(bothVersions)[0], credentialRoute, credentialStates} {
 			route.CallerIntrospection = true
@@ -51,10 +54,10 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	})
 
 	t.Run("future-routes", func(t *testing.T) {
-		if faults := readClassRefusals(future); len(faults) != 0 {
-			t.Fatalf("the two future introspection routes were refused: %v", faults)
+		if faults := readClassRefusals([]apiRoute{read}); len(faults) != 0 {
+			t.Fatalf("the future invocation read was refused: %v", faults)
 		}
-		post := future[0]
+		post := check
 		post.Read = readNoHistory
 		if faults := readClassRefusals([]apiRoute{post}); len(faults) != 1 || !strings.HasPrefix(faults[0], introspectionCheck+":") {
 			t.Errorf("a marked POST stating a read class must be refused by name, got %v", faults)
@@ -62,7 +65,37 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	})
 
 	t.Run("admission", func(t *testing.T) {
-		driveCallerIntrospectionAdmission(t, append([]apiRoute{introspectionRoute(t, table, introspectionDocument)}, future...))
+		driveCallerIntrospectionAdmission(t, []apiRoute{introspectionRoute(t, table, introspectionDocument), check, read})
+	})
+
+	t.Run("deploys-only", func(t *testing.T) {
+		rig := newBrokerTokenRig(t)
+		caller := newBrokerCaller(t)
+		rig.broker.Says("deploys-only", deploysOnlyToken(caller.jkt))
+		credential := &model.Credential{DeploysOnly: true, ProjectScope: ciphertoken.ProjectScopeDeploys}
+		actor := model.Actor{Service: new(deploysTokenService), Credential: credential}
+		judgedCaller := ruleCaller{actor: actor, credential: credential, broker: true}
+		for _, route := range []apiRoute{introspectionRoute(t, table, introspectionDocument), check, read} {
+			t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
+				if !route.CallerIntrospection || route.DeploysScope {
+					t.Fatal("the admission probe must use CallerIntrospection without DeploysScope")
+				}
+				request := caller.presenting(t, route.Method, readOnlyProbePath(route.Pattern), "deploys-only", routeProbeBodyValue(route))
+				assertIntrospectionAdmits(t, rig.served, route, request)
+				step := &ruleStep{route: &route}
+				judged, err := rig.served.judgeLimitedToken(t.Context(), nil, judgedCaller, step, nil)
+				want := layerVerdict{passed: true}
+				if got := judgeVerdict(t, rig.served, request, judged, err); got != want {
+					t.Errorf("the limited-token judge answered %+v, want %+v", got, want)
+				}
+				if route.Method != http.MethodGet {
+					judged, err = rig.served.judgeSignIn(t.Context(), nil, judgedCaller, step, nil)
+					if got := judgeVerdict(t, rig.served, request, judged, err); got != want {
+						t.Errorf("the sign-in judge answered %+v, want %+v", got, want)
+					}
+				}
+			})
+		}
 	})
 
 	t.Run("mark-removed", func(t *testing.T) {
@@ -118,12 +151,16 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 			}
 			return row
 		}
-		limited := []string{"APPROVE_ONLY_TOKEN", "RESULTS_ONLY_TOKEN", "READ_ONLY_TOKEN", "AS_OF_TOKEN_NOT_SERVED"}
-		check := func(name string, codes map[string]any, public bool) {
+		limited := []string{"APPROVE_ONLY_TOKEN", "RESULTS_ONLY_TOKEN", "AS_OF_TOKEN_NOT_SERVED", "DEPLOYS_ONLY_TOKEN"}
+		holds := func(name string, codes map[string]any, public bool) {
 			for _, code := range limited {
 				if _, exists := codes[code]; exists {
 					t.Errorf("%s lists %s, which the route does not answer", name, code)
 				}
+			}
+			// A publisher's token with no read mark gets it (TestAMalformedServiceTokenIsRefusedOnItsReadsAndCallerIntrospection).
+			if got := fmt.Sprint(codes["READ_ONLY_TOKEN"]); got != "403" {
+				t.Errorf("%s lists READ_ONLY_TOKEN at %s, want 403", name, got)
 			}
 			for _, callerCode := range CallerCodes() {
 				if _, exists := codes[callerCode.Name()]; exists == public {
@@ -131,16 +168,16 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 				}
 			}
 		}
-		wantDeployRefusal := func(name string, codes map[string]any) {
-			if got := codes["DEPLOYS_ONLY_TOKEN"]; got != http.StatusForbidden && got != float64(http.StatusForbidden) {
-				t.Errorf("%s lists DEPLOYS_ONLY_TOKEN at %v, want 403", name, got)
+		documentCodes := operation("/api/v2/openapi").RefusalCodes
+		holds(introspectionDocument, documentCodes, true)
+		readCodes := RefusalCodes(mountedPolicy(read), routeFactsOf(read, false))
+		holds(introspectionRead, readCodes, false)
+		checked := RefusalCodes(mountedPolicy(check), routeFactsOf(check, false))
+		holds(introspectionCheck, checked, false)
+		for _, code := range []apicode.Code{apicode.SignInRequired, apicode.KeyReused, apicode.KeyInFlight, apicode.KeyInvalid, apicode.KeyCommitted, apicode.AnswerNotKept} {
+			if _, exists := checked[code.Name()]; exists {
+				t.Errorf("%s lists %s, which no credential and no Idempotency-Key gets of it", introspectionCheck, code.Name())
 			}
-		}
-		check(introspectionDocument, operation("/api/v2/openapi").RefusalCodes, true)
-		wantDeployRefusal(introspectionDocument, operation("/api/v2/openapi").RefusalCodes)
-		for _, route := range future {
-			check(route.Method+" "+route.Pattern, RefusalCodes(mountedPolicy(route), routeFactsOf(route, false)), false)
-			wantDeployRefusal(route.Method+" "+route.Pattern, RefusalCodes(mountedPolicy(route), routeFactsOf(route, false)))
 		}
 		me := operation("/api/v2/me")
 		for _, code := range limited[:2] {
@@ -161,36 +198,68 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	t.Run("refusal-texts", func(t *testing.T) {
 		rig := newBrokerTokenRig(t)
 		caller := newBrokerCaller(t)
+		routeNames := regexp.MustCompile(`(?:GET|POST|PUT|PATCH|DELETE) /[^ ,;)]+`)
 		for _, row := range []struct {
-			name, code string
-			answer     ciphertoken.Introspection
-			listed     func(apiRoute) bool
+			name, code, prefix string
+			answer             ciphertoken.Introspection
+			listed             func(apiRoute) bool
+			requests           []string
 		}{
-			{"results-only", "RESULTS_ONLY_TOKEN", resultsOnlyToken(caller.jkt, resultsTokenProject), func(route apiRoute) bool { return route.ResultsScope }},
-			{"approve-only", "APPROVE_ONLY_TOKEN", approveOnlyAnswer(caller.jkt), func(route apiRoute) bool { return route.ApproveOnly }},
+			{"results-only", "RESULTS_ONLY_TOKEN", "this request's credential is a results token, which may call only the routes Dispatch's results list names (",
+				resultsOnlyToken(caller.jkt, resultsTokenProject), func(route apiRoute) bool { return route.ResultsScope },
+				[]string{"GET /api/v2/me", "GET /api/v1/whoami", "GET /ws/live", "GET /ws/doc/00000000-0000-0000-0000-000000000001"}},
+			{"approve-only", "APPROVE_ONLY_TOKEN", "this request's credential is an approve-only token, which may call only the routes Dispatch's approve list names (",
+				approveOnlyAnswer(caller.jkt), func(route apiRoute) bool { return route.ApproveOnly },
+				[]string{"GET /api/v2/me", "GET /api/v1/whoami", "GET /ws/live", "GET /ws/doc/00000000-0000-0000-0000-000000000001"}},
+			{"deploys-only", "DEPLOYS_ONLY_TOKEN", "this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (",
+				deploysOnlyToken(caller.jkt), func(route apiRoute) bool { return route.DeploysScope },
+				[]string{"POST /api/v2/issues", "POST /api/v1/issues", "GET /ws/live", "GET /ws/doc/00000000-0000-0000-0000-000000000001"}},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				rig.broker.Says(row.name, row.answer)
+				var listed, introspection []string
+				for _, route := range rig.served.routes() {
+					name := route.Method + " " + route.Pattern
+					if row.listed(route) {
+						listed = append(listed, name)
+					}
+					if route.CallerIntrospection {
+						introspection = append(introspection, name)
+					}
+				}
+				var wantDeployMessage string
+				if row.name == "deploys-only" {
+					wantDeployMessage = row.prefix + strings.Join(listed, ", ") + ")"
+					if len(introspection) != 0 {
+						wantDeployMessage += " and the caller-introspection routes (" + strings.Join(introspection, ", ") + ")"
+					}
+					wantDeployMessage += ": nothing ran"
+				}
+				wantRoutes := append(slices.Clone(listed), introspection...)
+				slices.Sort(wantRoutes)
 				var message string
-				for _, path := range []string{"/api/v2/me", "/api/v1/whoami", "/ws/live"} {
-					response := rig.serve(caller.presenting(t, http.MethodGet, path, row.name, nil))
+				for _, named := range row.requests {
+					method, path, _ := strings.Cut(named, " ")
+					response := rig.serve(caller.presenting(t, method, path, row.name, nil))
 					if why := notTheGatesRefusal(response, row.code, ""); why != "" {
-						t.Errorf("GET %s %s, want 403 %s", path, why, row.code)
+						t.Errorf("%s %s, want 403 %s", named, why, row.code)
 					}
 					got := gateRefusalOf(response).Error
-					if path == "/api/v2/me" {
+					if message == "" {
 						message = got
 					} else if got != message {
-						t.Errorf("GET %s refusal message %q differs from GET /api/v2/me's %q", path, got, message)
+						t.Errorf("%s refusal message %q differs from %q", named, got, message)
 					}
-				}
-				if !strings.HasSuffix(message, " and the caller-introspection routes (GET /api/v2/openapi): nothing ran") {
-					t.Errorf("the shared %s refusal does not name GET /api/v2/openapi as caller introspection: %q", row.code, message)
-				}
-				for _, route := range table {
-					name := route.Method + " " + route.Pattern
-					if row.listed(route) && !strings.Contains(message, name) {
-						t.Errorf("the shared %s refusal does not name listed route %s", row.code, name)
+					if !strings.HasPrefix(got, row.prefix) || !strings.HasSuffix(got, ": nothing ran") {
+						t.Errorf("%s refusal message %q does not explain the limited-token admission", named, got)
+					}
+					if wantDeployMessage != "" && got != wantDeployMessage {
+						t.Errorf("%s deploy admission message %q, want independently declared message %q", named, got, wantDeployMessage)
+					}
+					gotRoutes := routeNames.FindAllString(got, -1)
+					slices.Sort(gotRoutes)
+					if !slices.Equal(gotRoutes, wantRoutes) {
+						t.Errorf("%s refusal names %v, want mounted declaration inventory %v", named, gotRoutes, wantRoutes)
 					}
 				}
 			})
@@ -209,81 +278,52 @@ func introspectionRoute(t *testing.T, table []apiRoute, name string) apiRoute {
 	return apiRoute{}
 }
 
-func futureIntrospectionRoutes() []apiRoute {
-	check := mountRow(routeRow{
-		Method: http.MethodPost, Pattern: "/me/capability-checks", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Resource: "capability-checks", Kind: kindComputation, CallerIntrospection: true,
-	})[0]
-	read := mountRow(routeRow{
+func futureIntrospectionRead() apiRoute {
+	return mountRow(routeRow{
 		Method: http.MethodGet, Pattern: "/me/invocations/{id}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Resource: "invocations", Kind: kindItem, Key: "{id}", Read: readNoHistory, CallerIntrospection: true,
 	})[0]
-	return []apiRoute{check, read}
 }
 
 func driveCallerIntrospectionAdmission(t *testing.T, routes []apiRoute) {
 	t.Helper()
 	database := storetest.Open(t)
-	sessions := peoplestore.NewPgSessionStore(database.Pool)
+	if err := writeCredentialClassRows(t.Context(), database); err != nil {
+		t.Fatalf("write the credential classes' rows: %v", err)
+	}
 	issuer := newServiceTokenIssuer(t)
 	rig := newBrokerTokenRigOn(t, testServerOptions{
-		store: database, oidc: issuer.verifier(t), identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
-	})
-	generation, err := sessions.EnsureSession(t.Context(), brokerTestPerson)
-	if err != nil {
-		t.Fatalf("establish browser session: %v", err)
-	}
-	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(brokerTestPerson, generation, testSigningKey, true))
-	if err != nil {
-		t.Fatalf("parse browser session cookie: %v", err)
-	}
-	browser := func(method, path string) *http.Request {
-		request := brokerRequest(t, method, path, nil, "", "")
-		request.AddCookie(cookie)
-		return request
-	}
-	bearer := func(token string) func(string, string) *http.Request {
-		return func(method, path string) *http.Request {
-			return brokerRequest(t, method, path, nil, "Bearer "+token, "")
-		}
-	}
-	caller := newBrokerCaller(t)
-	broker := func(name string, answer ciphertoken.Introspection) func(string, string) *http.Request {
-		rig.broker.Says(name, answer)
-		return func(method, path string) *http.Request {
-			return caller.presenting(t, method, path, name, nil)
-		}
-	}
-	readOnlyMint := brokerRequest(t, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{
-		"name": "introspection reader", "scopes": []string{model.ScopeRead},
-	}, "", "")
-	readOnlyMint.AddCookie(cookie)
-	minted := rig.serve(readOnlyMint)
-	if minted.Code != http.StatusCreated {
-		t.Fatalf("mint a read-only personal token: %d %s", minted.Code, minted.Body)
-	}
-	readOnlyPersonal := decodeBody[agentTokenResponse](t, minted).Token
+		store: database, oidc: issuer.verifier(t),
+		identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: peoplestore.NewPgSessionStore(database.Pool)},
+	}, serveDelegationForTest)
 	cut := asof.CutAt(databaseClock(t, database).Add(-time.Hour))
-	for _, credential := range []struct {
-		name, refusal string
-		request       func(string, string) *http.Request
-		want          meV2
+	expected := map[string]struct {
+		refusal string
+		want    meV2
 	}{
-		{name: "browser", request: browser, want: meV2{Kind: "user", Person: new(brokerTestPerson)}},
-		{name: "person-broker", request: broker("person", personScopedTokenAnswer(caller.jkt)), want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession)}},
-		{name: "service-broker", request: broker("service", serviceOnlyToken(caller.jkt)), want: meV2{Kind: "agent", Service: new(brokerTestService), Session: new(brokerTestSession), SignInRequired: true}},
-		{name: "box-sign-in", request: broker("box", signInApproveAnswer(caller.jkt)), want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession), Scopes: []string{"person", "approve"}}},
-		{name: "results-only", request: broker("results", resultsOnlyToken(caller.jkt, resultsTokenProject)), refusal: "RESULTS_ONLY_TOKEN"},
-		{name: "approve-only", request: broker("approve", approveOnlyAnswer(caller.jkt)), refusal: "APPROVE_ONLY_TOKEN"},
-		{name: "read-only-broker", request: broker("reader", readOnlyToken(caller.jkt)), want: meV2{Kind: "agent", Service: new(brokerTestReader), Session: new(brokerTestSession), Scopes: []string{"read"}}},
-		{name: "cut", request: broker("cut", cutTokenAnswer(t, caller.jkt, cut)), want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession), Cut: new(cutText(cut.Time())), Scopes: []string{"person", "read"}}},
-		{name: "read-only-personal", request: bearer(readOnlyPersonal), want: meV2{Kind: "agent", Person: new(brokerTestPerson), Scopes: []string{"read"}}},
-		{name: "writing-personal", request: bearer(personalTokenHolding(t, database, model.ScopePerson)), want: meV2{Kind: "agent", Person: new(brokerTestPerson), Scopes: []string{"person"}}},
-		{name: "shared-agent", request: bearer("agent-token"), want: meV2{Kind: "agent"}},
-		{name: "service-token", request: bearer(issuer.mint(t, serviceTokenAudience)), want: meV2{Kind: "agent", Service: new(serviceTokenSubject)}},
-	} {
-		t.Run(credential.name, func(t *testing.T) {
-			me := rig.serve(credential.request(http.MethodGet, "/api/v2/me"))
+		"browser":            {want: meV2{Kind: "user", Person: new(brokerTestPerson)}},
+		"person-broker":      {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession)}},
+		"person-pod":         {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession)}},
+		"project-scoped":     {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession)}},
+		"service-broker":     {want: meV2{Kind: "agent", Service: new(brokerTestService), Session: new(brokerTestSession), SignInRequired: true}},
+		"box-sign-in":        {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession), Scopes: []string{"person", "approve"}}},
+		"results-only":       {refusal: "RESULTS_ONLY_TOKEN"},
+		"approve-only":       {refusal: "APPROVE_ONLY_TOKEN"},
+		"delegated":          {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession)}},
+		"read-only-broker":   {want: meV2{Kind: "agent", Service: new(brokerTestReader), Session: new(brokerTestSession), Scopes: []string{"read"}}},
+		"cut":                {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession), Cut: new(cutText(cut.Time())), Scopes: []string{"person", "read"}}},
+		"read-only-personal": {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Scopes: []string{"read"}}},
+		"writing-personal":   {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Scopes: []string{"person"}}},
+		"shared-agent":       {want: meV2{Kind: "agent"}},
+		"service-token":      {want: meV2{Kind: "agent", Service: new(serviceTokenSubject)}},
+	}
+	for _, class := range credentialClasses(t, issuer, cut, rig) {
+		credential, named := expected[class.name]
+		if !named {
+			t.Fatalf("no answer of GET /api/v2/me is named for the class %s", class.name)
+		}
+		t.Run(class.name, func(t *testing.T) {
+			me := rig.serve(class.request(t, http.MethodGet, "/api/v2/me", nil))
 			if credential.refusal != "" {
 				if why := notTheGatesRefusal(me, credential.refusal, ""); why != "" {
 					t.Fatalf("GET /api/v2/me %s, want 403 %s", why, credential.refusal)
@@ -303,20 +343,20 @@ func driveCallerIntrospectionAdmission(t *testing.T, routes []apiRoute) {
 						me.Body, want.Kind, ptrText(want.Person), ptrText(want.Service), ptrText(want.Session), ptrText(want.Cut), want.Scopes, want.SignInRequired, want.Admin)
 				}
 			}
-			switch credential.name {
+			switch class.name {
 			case "cut":
-				response := rig.serve(credential.request(http.MethodGet, "/api/v2/block-schema"))
+				response := rig.serve(class.request(t, http.MethodGet, "/api/v2/block-schema", nil))
 				if why := notTheGatesRefusal(response, "AS_OF_TOKEN_NOT_SERVED", cutText(cut.Time())); why != "" {
 					t.Fatalf("GET /api/v2/block-schema %s, want 403 AS_OF_TOKEN_NOT_SERVED", why)
 				}
 			case "service-broker":
-				response := rig.serve(credential.request(http.MethodPost, "/api/v2/issues"))
+				response := rig.serve(class.request(t, http.MethodPost, "/api/v2/issues", nil))
 				if response.Code != http.StatusForbidden || gateRefusalOf(response).Code != "SIGN_IN_REQUIRED" {
 					t.Fatalf("POST /api/v2/issues = %d %s, want 403 SIGN_IN_REQUIRED", response.Code, response.Body)
 				}
 			}
 			for _, route := range routes {
-				assertIntrospectionAdmits(t, rig.served, route, credential.request(route.Method, readOnlyProbePath(route.Pattern)))
+				assertIntrospectionAdmits(t, rig.served, route, class.request(t, route.Method, readOnlyProbePath(route.Pattern), routeProbeBodyValue(route)))
 			}
 		})
 	}
@@ -331,16 +371,8 @@ func assertIntrospectionAdmits(t *testing.T, served *server, route apiRoute, req
 	name := route.Method + " " + route.Pattern
 	recorder := &cutRecorder{}
 	route.Handler = recorder.handler
-	var handler http.HandlerFunc
-	if route.Method == http.MethodPost {
-		admitted := served.refuseLimitedToken(route, route.Handler)
-		outer := served.decideBrokerToken(routeContext(served.drainBeforeAnswer(route, varyOnDisplayTrees(admitted))))
-		handler = withMountedRoute(route, loneCRWarner{callers: &served.loneCRCallers, clock: served.clock()}, accesslog.HandlerFuncOn(route.Pattern, compressAnswers(outer), served.clock(), served.deps.Logger, served.deps.Shares))
-	} else {
-		handler = served.routeHandler(route)
-	}
 	mux := http.NewServeMux()
-	mux.Handle(name, handler)
+	mux.Handle(name, served.routeHandler(route))
 	response := httptest.NewRecorder()
 	mux.ServeHTTP(response, request)
 	if response.Code != http.StatusNoContent || !slices.Equal(recorder.runs, []string{""}) || response.Header().Get(contracts.DispatchAsOfHeader) != "" {

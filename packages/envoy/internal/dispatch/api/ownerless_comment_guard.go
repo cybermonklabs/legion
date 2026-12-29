@@ -26,7 +26,11 @@ func (s *server) refuseOwnerlessComment(route apiRoute, handler http.HandlerFunc
 			s.writeAuthenticationError(w, r, err)
 			return
 		}
-		if refusal := s.ownerlessRefusal(r.Context(), r.PathValue("id")); refusal != nil {
+		var q queryer
+		if s.deps.Store != nil {
+			q = s.deps.Store.Pool
+		}
+		if refusal := s.ownerlessRefusal(r.Context(), q, r.PathValue("id")); refusal != nil {
 			s.writeHandlerError(w, r, refusal)
 			return
 		}
@@ -61,13 +65,13 @@ func writesAComment(route apiRoute) bool {
 	return route.IDs != nil && route.IDs.Kind == "comment" && route.Method != http.MethodGet
 }
 
-func (s *server) ownerlessRefusal(ctx context.Context, requested string) error {
+func (*server) ownerlessRefusal(ctx context.Context, q queryer, requested string) error {
 	id, ok := postgresUUID(requested)
 	if !ok {
 		return nil
 	}
 	var ownerless bool
-	err := s.deps.Store.Pool.QueryRow(ctx,
+	err := q.QueryRow(ctx,
 		`select `+model.OwnerlessCommentSQL("c")+` from public.comments c where c.id = $1`, id).Scan(&ownerless)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows), err == nil && !ownerless:
@@ -91,22 +95,33 @@ var laterPostRoutes = []string{
 	http.MethodPut + " /api/v2/messages/{id}/deliveries/{attempt}/state",
 }
 
-func (s *server) refuseMissingMessage(w http.ResponseWriter, r *http.Request, q queryer, missing error) {
-	later, err := namesLaterPost(r.Context(), q, r.PathValue("id"))
-	switch {
-	case err != nil:
-		s.writeHandlerError(w, r, err)
-	case later:
-		s.sendOnToTheLaterBuild(w, r)
-	default:
-		s.writeHandlerError(w, r, missing)
+var errLaterPost = errorf(apicode.RecoveryUnreadable,
+	"this server does not read this post: send the request again, and a server that reads it can answer")
+
+func missingMessageRefusal(ctx context.Context, q queryer, id string, missing error) (refusal, err error) {
+	later, err := namesLaterPost(ctx, q, id)
+	if err != nil {
+		return nil, err
 	}
+	if later {
+		return errLaterPost, nil
+	}
+	return missing, nil
 }
 
-func (s *server) sendOnToTheLaterBuild(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Connection", "close")
-	s.writeHandlerError(w, r, errorf(apicode.RecoveryUnreadable,
-		"this server does not read this post: send the request again, and a server that reads it can answer"))
+func (s *server) refuseMissingMessage(w http.ResponseWriter, r *http.Request, q queryer, missing error) {
+	refusal, err := missingMessageRefusal(r.Context(), q, r.PathValue("id"), missing)
+	if err == nil {
+		err = refusal
+	}
+	s.writeMissingMessage(w, r, err)
+}
+
+func (s *server) writeMissingMessage(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, errLaterPost) {
+		w.Header().Set("Connection", "close")
+	}
+	s.writeHandlerError(w, r, err)
 }
 
 func namesLaterPost(ctx context.Context, q queryer, requested string) (bool, error) {
@@ -136,7 +151,11 @@ func (s *server) actsAsSession(r *http.Request, supplied *model.Actor) bool {
 func (s *server) ownerlessRefusalAfterBody(r *http.Request, requested string) error {
 	ctx, cancel := s.clock().WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)
 	defer cancel()
-	return s.ownerlessRefusal(ctx, requested)
+	var q queryer
+	if s.deps.Store != nil {
+		q = s.deps.Store.Pool
+	}
+	return s.ownerlessRefusal(ctx, q, requested)
 }
 
 type commentBodyCheckKey struct{}

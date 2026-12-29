@@ -69,6 +69,7 @@ func resultsLimitedToken() limitedToken {
 		listAnswers: map[string]limitedAnswer{
 			"POST /api/v1/projects/{key}/results": {http.StatusBadRequest, "RESULT_INPUT"},
 			"GET /api/v2/openapi":                 {http.StatusOK, ""},
+			"POST /api/v2/me/capability-checks":   {http.StatusOK, ""},
 		},
 		seed: func(t *testing.T, rig *brokerTokenRig) {
 			t.Helper()

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type approveRoute struct {
@@ -101,7 +102,7 @@ func applyApprovePolicy(table []apiRoute, list []approveRoute) []string {
 func approveOnlyRefusalFor(routes []apiRoute) string {
 	var v1, v2 []string
 	for _, route := range routes {
-		if !route.ApproveOnly {
+		if !route.ApproveOnly || route.TestHook {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
@@ -124,54 +125,71 @@ func (s *server) gateApproveOnlyStates(route apiRoute, next http.HandlerFunc) ht
 	if len(route.ApproveStates) == 0 {
 		return next
 	}
-	method, pattern, states := route.Method, route.Pattern, route.ApproveStates
+	mounted := route
 	return func(w http.ResponseWriter, r *http.Request) {
-		decoded, ok := decodedV2(r)
-		if !ok {
-			s.writeHandlerError(w, r, fmt.Errorf("%s %s: the approve-only state gate holds no decoded request", method, pattern))
-			return
-		}
 		credential, ok := s.admittedCredential(w, r)
 		if !ok {
 			return
 		}
-		if credential.ApproveOnly {
-			if state, outside := decoded.stateOutside(states); outside {
-				writeError(w, r, apicode.ApproveOnlyToken, fmt.Sprintf(
-					"this request's credential is an approve-only token, which may send %s %s the state %s alone, and this request sends state %q: nothing ran",
-					method, pattern, strings.Join(states, " or "), state))
-				return
-			}
+		decoded, _ := decodedV2(r)
+		if err := approveOnlyStateRefusal(credential, &mounted, decoded); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
 		}
 		next(w, r)
 	}
+}
+
+func approveOnlyStateRefusal(credential *model.Credential, route *apiRoute, decoded *v2Request) error {
+	if len(route.ApproveStates) == 0 {
+		return nil
+	}
+	if decoded == nil {
+		return fmt.Errorf("%s %s: the approve-only state gate holds no decoded request", route.Method, route.Pattern)
+	}
+	if credential == nil || !credential.ApproveOnly {
+		return nil
+	}
+	if state, outside := decoded.stateOutside(route.ApproveStates); outside {
+		return errorf(apicode.ApproveOnlyToken,
+			"this request's credential is an approve-only token, which may send %s %s the state %s alone, and this request sends state %q: nothing ran",
+			route.Method, route.Pattern, strings.Join(route.ApproveStates, " or "), state)
+	}
+	return nil
 }
 
 func (s *server) gateCredentialCreationStates(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	if len(route.CreatesCredentialStates) == 0 {
 		return next
 	}
-	method, pattern, states := route.Method, route.Pattern, route.CreatesCredentialStates
+	mounted := route
 	return func(w http.ResponseWriter, r *http.Request) {
 		credential, ok := s.admittedCredential(w, r)
 		if !ok {
 			return
 		}
-		if credential.SignInApprove {
-			decoded, ok := decodedV2(r)
-			if !ok || !decoded.bodyRead {
-				s.writeHandlerError(w, r, fmt.Errorf("%s %s: the credential creation gate holds no decoded body", method, pattern))
-				return
-			}
-			if slices.ContainsFunc(states, func(state string) bool {
-				return holdsFor(authorityRule{Where: authorityWhere{In: partBody, Name: "state"}, Value: state}, decoded)
-			}) {
-				writeCredentialNeedsBrowser(w, r)
-				return
-			}
+		decoded, _ := decodedV2(r)
+		if err := credentialCreationStateRefusal(credential, &mounted, decoded); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
 		}
 		next(w, r)
 	}
+}
+
+func credentialCreationStateRefusal(credential *model.Credential, route *apiRoute, decoded *v2Request) error {
+	if len(route.CreatesCredentialStates) == 0 || credential == nil || !credential.SignInApprove {
+		return nil
+	}
+	if decoded == nil || !decoded.bodyRead {
+		return fmt.Errorf("%s %s: the credential creation gate holds no decoded body", route.Method, route.Pattern)
+	}
+	if slices.ContainsFunc(route.CreatesCredentialStates, func(state string) bool {
+		return holdsFor(authorityRule{Where: authorityWhere{In: partBody, Name: "state"}, Value: state}, decoded)
+	}) {
+		return credentialNeedsBrowserError()
+	}
+	return nil
 }
 
 func (d *v2Request) stateOutside(allowed []string) (string, bool) {
@@ -212,7 +230,7 @@ func (s *server) gateApproveOnlyAskAnswer(route apiRoute, next http.HandlerFunc)
 		if !s.requireCallerReads(w, r, route.HidesRow(id), route.ProjectOf) {
 			return
 		}
-		kind, err := s.askKind(r.Context(), id)
+		kind, err := askKind(r.Context(), s.deps.Store.Pool, id)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows) && route.Version == apiV2:
 			err = askNotFoundV2(id)
@@ -227,19 +245,15 @@ func (s *server) gateApproveOnlyAskAnswer(route apiRoute, next http.HandlerFunc)
 	}
 }
 
-func (s *server) askKind(ctx context.Context, id string) (string, error) {
+func askKind(ctx context.Context, q queryer, id string) (string, error) {
 	if _, err := uuid.Parse(id); err != nil {
 		return "", pgx.ErrNoRows
-	}
-	pool, err := s.readyPool()
-	if err != nil {
-		return "", err
 	}
 	if hidesID(ctx, id) {
 		return "", pgx.ErrNoRows
 	}
 	var kind string
-	switch err := pool.QueryRow(ctx, `select kind from asks where id = $1`, id).Scan(&kind); {
+	switch err := q.QueryRow(ctx, `select kind from asks where id = $1`, id).Scan(&kind); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return "", err
 	case err != nil:
@@ -248,21 +262,23 @@ func (s *server) askKind(ctx context.Context, id string) (string, error) {
 	return kind, nil
 }
 
-func approveOnlyRequest(r *http.Request) bool {
-	credential := resolvedCredential(r.Context())
-	return credential != nil && credential.ApproveOnly
-}
-
 func (s *server) refusePersonPodDecision(w http.ResponseWriter, r *http.Request, decision string) bool {
 	credential, ok := s.admittedCredential(w, r)
 	if !ok {
 		return true
 	}
-	if !credential.PersonPod {
-		return false
+	if err := personPodRefusal(credential, decision); err != nil {
+		s.writeHandlerError(w, r, err)
+		return true
 	}
-	writeError(w, r, apicode.PersonPodToken, personPodDecisionRefusal(decision+" is the person's own decision"))
-	return true
+	return false
+}
+
+func personPodRefusal(credential *model.Credential, decision string) error {
+	if credential == nil || !credential.PersonPod {
+		return nil
+	}
+	return errorf(apicode.PersonPodToken, "%s", personPodDecisionRefusal(decision+" is the person's own decision"))
 }
 
 func personPodDecisionRefusal(why string) string {
