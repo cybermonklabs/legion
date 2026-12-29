@@ -7,6 +7,7 @@ tip() { git ls-remote $URL refs/heads/$1 2>/dev/null | cut -c1-40; }
 H=$(tip $BRANCH); [ ${#H} = 40 ] || exit 0
 P=; [ -e $L/WITH-PAR ] && P=$(tip $PAR); [ "$P" = "$H" ] && P=
 E=$(grep "^$N " $L/EPOCH 2>/dev/null | cut -d' ' -f2); E=${E:-1}; T=$N-${H:0:8}; [ $E = 1 ] || T=$T-e$E
+F=$(grep "^$N " $L/FIXTURE 2>/dev/null | cut -d' ' -f2); F=${F:-0}; [ $F = 0 ] || T=$T-f$F; RP=$O/replay-$N.json; [ $F = 0 ] || RP=$O/replay-$N-f$F.json
 WANT=$(cat $L/STAGES-$N 2>/dev/null || cat $L/STAGES)
 mark() { local again=$(grep "^$N $1 " $L/REDO 2>/dev/null | cut -d' ' -f3); echo "$S/$T-$1${again:+-again$again}"; }
 left=; for s in $WANT; do [ -e $(mark $s) ] || left="$left $s"; done; [ -n "$left" ] || exit 0
@@ -41,23 +42,32 @@ current() { local now=$(tip $BRANCH); [ ${#now} != 40 ] || [ "$now" = "$H" ] || 
 stage() { local s=$1; case " $WANT " in *" $s "*) ;; *) return 0;; esac; [ -e $(mark $s) ] && return 0; current; echo "NAMED STAGE $s of $T starts $(date -u +%T)"; local was=$rc; rc=0; do_$s; local c=$?
   [ $c = 0 ] && [ $rc = 0 ] || { down 2>/dev/null; echo "PROVES NOTHING: stage $s of $T ended $c, rc $rc $(date -u +%T)"; touch $(mark $s); [ $s = trees ] || [ $s = load ] && exit 0; rc=1; return 1; }
   touch $(mark $s); echo "NAMED STAGE $s of $T is done $(date -u +%T)"; rc=$was; }
-R=Z_REPLAY=$O/replay-$N.json
+R=Z_REPLAY=$RP
 do_trees() { true; }
 ready() { local mt mb was; git fetch -q --no-tags $URL refs/heads/main && mt=$(git rev-parse FETCH_HEAD); git fetch -q --no-tags $URL $H; mb=$(git merge-base $mt $H) || return 1; B=$M; git merge-base --is-ancestor $mb $M || B=$mb
   local landed=$(git log --first-parent --format='%H %s' $M..$mt 2>/dev/null | grep -F '(#15601)' | tail -1 | cut -c1-40); if [ -n "$landed" ] && git merge-base --is-ancestor $landed $B; then B=$(git rev-parse $landed^); echo "NAMED REFERENCE: #15601 is on main as $landed, so answers are compared with the last main before it"; fi
-  echo "NAMED ROUND $T: head $H of $BRANCH, which holds main at $mb; answers are compared with main $B; kit $KITSHA; $(date -u +%T)"
+  echo "NAMED ROUND $T, fixture $F: head $H of $BRANCH, which holds main at $mb; answers are compared with main $B; kit $KITSHA; $(date -u +%T)"
   was=$(cat $S/base 2>/dev/null || echo $M); if [ "$was" != "$B" ] || [ ! -e /work/tmp/bins/exact.test ]; then tree base $B && tree exact $B && echo $B > $S/base || return 1; fi; migrate base || return 1
   [ "$(cat $S/tree-rank 2>/dev/null)" = "$H $B $(sha256sum < $L/probe/z_tester_serve_test.go)" ] || { tree rank $H && echo "$H $B $(sha256sum < $L/probe/z_tester_serve_test.go)" > $S/tree-rank || return 1; }; migrate rank || return 1
   if [ -n "$P" ]; then git fetch -q --no-tags $URL $P; [ "$(cat $S/tree-par 2>/dev/null)" = "$P $B" ] || { tree par $P && echo "$P $B" > $S/tree-par || P=; }; fi; [ -z "$P" ] || migrate par || P=
   q z_kept_$N -c "select 'NAMED DATABASE $N: ' || (select count(*) from public.events) || ' events, ' || (select count(*) from public.embeddings) || ' windows, ' || pg_size_pretty(pg_database_size(current_database())) || ', PostgreSQL ' || current_setting('server_version') || ', shared_buffers ' || current_setting('shared_buffers') || ', random_page_cost ' || current_setting('random_page_cost') || ', workers per gather ' || current_setting('max_parallel_workers_per_gather')"; }
-do_load() { local try c; export Z_RAISE=$O/raise-$N.json; for try in 1 2 3 4 5 6; do
-    if [ $try != 1 ] || [ ! -s $O/replay-$N.json ]; then run $T-queries$try base TestTesterReplayBuild Z_DB=z_kept_$N Z_MIX=$MIX $R Z_PRODUCTION_SPAN_DAYS=74 Z_POSTINGS=/work/tmp/postings-$N Z_RAISE=$Z_RAISE > /dev/null; c=$?
-      grep -a '^ZZROW\|^ZZREPLAY\|_test.go:[0-9]*:\|^panic' $O/$T-queries$try.log | grep -av 'cloned from' | say "$T try $try"; [ $c = 0 ] || return 1; fi
-    serve rank rank 18203 $R || return 1; python3 $L/replay.py count $O/replay-$N.json $O/$T-count$try.jsonl rank=18203 > $O/$T-count$try.txt 2>&1; c=$?; down; grep -av '^COUNT' $O/$T-count$try.txt | say "$T try $try"; [ $c = 0 ] || [ $c = 3 ] || return 1
-    cp $O/$T-count$try.jsonl $O/$T-count.jsonl; [ $c = 0 ] && break; [ $try = ${TRIES:-5} ] && break; done
-  grep -a '^COUNT\|^MISS' $O/$T-count$try.txt | say "$T last"; [ $c = 0 ] && echo "NAMED LOAD $T: every row holds its load" || echo "NAMED LOAD $T: rows miss their load after $try tries"
-  python3 -c "import json,sys; json.dump([{k: v for k, v in r.items() if k != 'vector'} for r in json.load(open(sys.argv[1]))], open(sys.argv[2], 'w'))" $O/replay-$N.json $O/$T-rows.json; emit $O/$T-rows.json $O/$T-count.jsonl; }
-lane() { local k=$1 name=$2 turns=$3; shift 3; TOGETHER=$k TURNS=$turns again $name time $O/replay-$N.json $O/$name.jsonl "$@"; emit $O/$name.jsonl; }
+tally() { local name=$1; serve rank rank 18203 Z_REPLAY=$2 || return 1; python3 $L/replay.py count $2 $O/$name.jsonl rank=18203 > $O/$name.txt 2>&1; local c=$?; down; grep -av '^COUNT' $O/$name.txt | say "$name"; [ $c = 0 ] || [ $c = 3 ] || return 1; return $c; }
+queries() { local name=$1; shift; run $name base TestTesterReplayBuild Z_DB=z_kept_$N Z_MIX=$MIX Z_PRODUCTION_SPAN_DAYS=74 Z_POSTINGS=/work/tmp/postings-$N Z_RAISE=$Z_RAISE "$@" > /dev/null; local c=$?
+  grep -a '^ZZROW\|^ZZREPLAY\|_test.go:[0-9]*:\|^panic' $O/$name.log | grep -av 'cloned from' | say "$name"; return $c; }
+do_load() { local try c; export Z_RAISE=$O/raise-$N-f$F.json; [ $F != 0 ] || { echo "PROVES NOTHING: this kit measures a numbered fixture alone"; return 1; }
+  if [ "$(cat $S/fixture 2>/dev/null)" != "$F" ]; then echo "NAMED FIXTURE $F of $N begins $(date -u +%T): what was measured before it is of another epoch"
+    serve rank rank 18203 Z_NO_QUERIES=1 || return 1; python3 $L/fixture.py "$(dsn)" 18203 $SCALE 2>&1 | say $T-fixture; c=${PIPESTATUS[0]}; down; [ $c = 0 ] || return 1
+    [ -s $O/replay-$N.json ] || { Z_RAISE=/none queries $T-first Z_REPLAY=$O/replay-$N.json || return 1; }
+    tally $T-before $O/replay-$N.json; c=$?; [ $c = 0 ] || [ $c = 3 ] || return 1; cp $O/replay-$N.json $O/unplanted-$N.json; cp $O/$T-before.jsonl $O/$T-tally.jsonl; cp $O/unplanted-$N.json $RP; rm -f $O/planted-$N-f$F.json $Z_RAISE
+    for try in $(seq ${TRIES:-6}); do
+      python3 $L/plant.py "$(dsn)" $RP $O/$T-tally.jsonl $O/planted-$N-f$F.json 2>&1 | say $T-plant$try; c=${PIPESTATUS[0]}; [ $c = 0 ] || [ $c = 3 ] || return 1
+      queries $T-queries$try Z_REPLAY=$RP Z_PLANTED=$O/planted-$N-f$F.json || return 1
+      tally $T-tally$try $RP; c=$?; [ $c = 0 ] || [ $c = 3 ] || return 1; cp $O/$T-tally$try.jsonl $O/$T-tally.jsonl; cp $O/$T-tally$try.txt $O/$T-tally.txt; [ $c = 0 ] && break; done
+    q z_kept_$N -c 'vacuum analyze public.events' -c 'vacuum analyze public.comments' -c 'vacuum analyze public.messages' -c 'vacuum analyze public.asks' > /dev/null; echo $F > $S/fixture
+    grep -a '^COUNT\|^MISS' $O/$T-tally.txt | say "$T load"; emit $O/planted-$N-f$F.json; fi
+  tally $T-count $RP; c=$?; [ $c = 0 ] || [ $c = 3 ] || return 1; grep -a '^MISS' $O/$T-count.txt | say "$T last"; [ $c = 0 ] && echo "NAMED LOAD $T: every row holds its load" || echo "NAMED LOAD $T: rows miss their load"
+  python3 -c "import json,sys; json.dump([{k: v for k, v in r.items() if k != 'vector'} for r in json.load(open(sys.argv[1]))], open(sys.argv[2], 'w'))" $RP $O/$T-rows.json; emit $O/$T-rows.json $O/$T-count.jsonl; }
+lane() { local k=$1 name=$2 turns=$3; shift 3; TOGETHER=$k TURNS=$turns again $name time $RP $O/$name.jsonl "$@"; emit $O/$name.jsonl; }
 judge() { local side=$1 name=$2; shift 2; python3 $L/verdict.py search $O/$T-rows.json $O/$T-count.jsonl "$side" "$@" 2>&1 | grep -v '^SHORT' | say "$name verdict"; return ${PIPESTATUS[0]}; }
 twice() { local side=$1 port=$2; shift 2; serve $side $side $port $R "$@" || return 1; [ ! -e $L/TWO ] || serve $side-2 $side $((port + 10)) $R "$@"; }
 ports() { [ -e $L/TWO ] && echo "$1+$(($1 + 10))" || echo $1; }
@@ -67,15 +77,14 @@ do_eight() { decided rank 18203 $T || return 1; [ -z "$P" ] || decided par 18202
 do_one() { local two=; [ -z "$P" ] || { two=par=$(ports 18202); twice par 18202 || return 1; }; mkdir -p $O/explain-$T; twice base 18201 && twice rank 18203 || return 1
   FEWER=main:1 EXPLAIN=$O/explain-$T BLOCKS=1 lane 1 $T-at1 ${PASSES:-3} main=$(ports 18201) $two rank=$(ports 18203); down
   q z_kept_$N -c "copy (select id, coalesce(shape, ''), coalesce(total_us, 0), coalesce(embed_us, 0), steps from public.search_records) to stdout" > $O/$T-records.tsv
-  python3 $L/replay.py steps $O/replay-$N.json $O/$T-at1.jsonl $O/$T-records.tsv $O/$T-steps.jsonl 2>&1 | say $T-steps; }
+  python3 $L/replay.py steps $RP $O/$T-at1.jsonl $O/$T-records.tsv $O/$T-steps.jsonl 2>&1 | say $T-steps; }
 do_same() { local two=; [ -z "$P" ] || { two=par=18202; serve par par 18202 || return 1; }; serve main base 18201 && serve rank rank 18203 && serve exact exact 18204 || return 1
   AT="early,middle,recent,8 minutes" QUERIES=2 EXACT=exact python3 $L/turns3.py same $O/places-$N.json $O/$T-same.jsonl main=18201 $two rank=18203 exact=18204 2>&1 | tee $O/$T-same.txt | say $T-same; [ ${PIPESTATUS[0]} = 0 ] || rc=1; grep -q 'PROVES NOTHING' $O/$T-same.txt && rc=1; down; emit $O/$T-same.jsonl; }
-do_ask() { [ -e $S/ask-$N ] && return 0; serve rank rank 18203 Z_NO_QUERIES=1 || return 1; python3 $L/askfix.py "$(dsn)" 18203 $([ $N = Rf ] && echo 329061 || echo 9000) 2>&1 | say $T-ask; [ ${PIPESTATUS[0]} = 0 ] && touch $S/ask-$N || rc=1; down; }
 do_matrix() { local p=$(tip $SMALL) c=$H t; [ ${#p} != 40 ] || { git fetch -q --no-tags $URL $p; git merge-base --is-ancestor $p $H || { t=$(git merge-tree --write-tree $H $p | head -1) && c=$(mc $t $H $p) && echo "NAMED final is $H with $p of $SMALL" || { c=$H; echo "NAMED final is $H alone: $p of $SMALL conflicts"; }; }; }
   tree final $c && migrate final && serve main base 18201 Z_NO_QUERIES=1 && serve final final 18205 Z_NO_QUERIES=1 || return 1; python3 $L/matrix.py "$(dsn)" $O/$T-matrix.jsonl main=18201 final=18205 2>&1 | tee $O/$T-matrix.txt | say $T-matrix; [ ${PIPESTATUS[0]} = 0 ] || rc=1; down; emit $O/$T-matrix.jsonl; }
 do_lanes() { local k; twice rank 18203 || return 1; for k in 2 4; do lane $k $T-at$k ${PASSES:-3} rank=$(ports 18203); done; down; }
 do_slow() { decided rank 18203 $T-slow Z_SLOW_MEANING=1000; }
 do_eval() { :; }
 ready || { echo "PROVES NOTHING: the round of $T could not start"; for s in $WANT; do touch $(mark $s); done; exit 0; }
-for s in load eight one same ask matrix lanes slow; do stage $s; done
+for s in load eight one same matrix lanes slow; do stage $s; done
 echo "NAMED ROUND $T is over $(date -u +%T)"; exit 0

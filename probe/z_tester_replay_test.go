@@ -73,6 +73,7 @@ type zReplayed struct {
 	WordsKnown  bool      `json:"words_known"`
 	FoundWords  int       `json:"found_by_words"`
 	FoundNear   int       `json:"found_by_meaning"`
+	NearKinds   string    `json:"found_by_meaning_kinds"`
 	Distinct    int       `json:"distinct_words"`
 	EmbeddingMS int64     `json:"embedding_ms"`
 	Production  string    `json:"production_ms"`
@@ -277,6 +278,15 @@ func TestTesterReplayBuild(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	planted := map[string]struct {
+		Query string `json:"query"`
+		Found int    `json:"found"`
+	}{}
+	if held, err := os.ReadFile(os.Getenv("Z_PLANTED")); err == nil {
+		if err := json.Unmarshal(held, &planted); err != nil {
+			t.Fatal(err)
+		}
+	}
 	made, used := map[string]*zReplayed{}, map[string]bool{}
 	var replay []*zReplayed
 	for _, row := range table[1:] {
@@ -305,11 +315,21 @@ func TestTesterReplayBuild(t *testing.T) {
 			one.ByWords = max(least, one.ByWords, most[one.Project+" "+one.Kinds])
 		}
 		one.Raise = cmp.Or(raised[one.N], 1)
-		same := fmt.Sprint(one.Raise, "|", one.Mode, "|", one.Project, "|", one.Kinds, "|", one.Words, "|", one.Matching, "|", one.ByWords, "|", int(one.Age)/600)
+		same := fmt.Sprint(one.Raise, "|", one.Mode, "|", one.Project, "|", one.Kinds, "|", one.Words, "|", one.Matching, "|", one.ByWords, "|", int(one.Age)/600, "|", planted[one.N].Query)
 		if earlier := made[same]; earlier != nil {
 			one.Query, one.Vector, one.FoundWords, one.FoundNear, one.Distinct, one.Joined = earlier.Query, earlier.Vector, earlier.FoundWords, earlier.FoundNear, earlier.Distinct, earlier.Joined
+			one.NearKinds = earlier.NearKinds
 		} else {
-			zMatch(t, conn.Conn(), database, one, items, postings, words, vocabulary, projects, size, used)
+			if held, ok := planted[one.N]; ok {
+				if zWords(held.Query) != one.Words {
+					t.Fatalf("row %s: the planted query has %d words, want %d", one.N, zWords(held.Query), one.Words)
+				}
+				seed, _ := strconv.ParseUint(one.N, 10, 64)
+				one.Query, one.FoundWords, one.Distinct, one.Joined = held.Query, held.Found, len(strings.Fields(held.Query)), "planted"
+				zFit(t, conn.Conn(), one, zProjectOf(one, projects), rand.New(rand.NewPCG(7377, 100+seed)))
+			} else {
+				zMatch(t, conn.Conn(), database, one, items, postings, words, vocabulary, projects, size, used)
+			}
 			made[same], used[one.Query] = one, true
 		}
 		values := url.Values{"q": {one.Query}}
@@ -325,8 +345,8 @@ func TestTesterReplayBuild(t *testing.T) {
 		one.Route = cmp.Or(at("route"), "/api/v1/search/results")
 		one.Target = one.Route + "?" + values.Encode()
 		replay = append(replay, one)
-		fmt.Printf("ZZROW %s %s %s %s | %d words, %d of them different | by words %d of %d wanted | by meaning %d of %d | query of %d words and %d characters | %.1f h back | joined by %s, raised %.2f\n", one.N, one.Mode, one.Project, one.Kinds,
-			one.Words, one.Distinct, one.FoundWords, one.ByWords, one.FoundNear, one.Matching-one.ByWords, zWords(one.Query), len(one.Query), one.Age/3600, one.Joined, one.Raise)
+		fmt.Printf("ZZROW %s %s %s %s | %d words, %d of them different | by words %d of %d wanted | by meaning %d of %d (%s) | query of %d words and %d characters | %.1f h back | joined by %s, raised %.2f\n", one.N, one.Mode, one.Project, one.Kinds,
+			one.Words, one.Distinct, one.FoundWords, one.ByWords, one.FoundNear, one.Matching-one.ByWords, one.NearKinds, zWords(one.Query), len(one.Query), one.Age/3600, one.Joined, one.Raise)
 	}
 	text, err := json.Marshal(replay)
 	if err != nil {
@@ -479,6 +499,12 @@ func zMatch(t *testing.T, conn *pgx.Conn, database *store.Store, one *zReplayed,
 			t.Errorf("row %s has the words of an earlier row that is another search: %q", one.N, one.Query)
 		}
 	}
+	zFit(t, conn, one, project, random)
+}
+
+// zFit gives a search by meaning a vector that finds what the row's union holds beyond its word matches.
+func zFit(t *testing.T, conn *pgx.Conn, one *zReplayed, project string, random *rand.Rand) {
+	t.Helper()
 	if one.Mode != "meaning" {
 		return
 	}
@@ -491,8 +517,11 @@ func zMatch(t *testing.T, conn *pgx.Conn, database *store.Store, one *zReplayed,
 		}
 		return out
 	}
+	kinds := map[float64]string{}
+	order := "embedding <=> $1::vector"
 	near := func(share float64) int {
 		total := 0
+		var parts []string
 		for _, of := range []struct {
 			kind, texts string
 			limit       int
@@ -504,17 +533,25 @@ func zMatch(t *testing.T, conn *pgx.Conn, database *store.Store, one *zReplayed,
 			if project != "" {
 				where, args = " and project_key = $5", append(args, project)
 			}
-			var held int
-			if err := conn.QueryRow(t.Context(), `select count(distinct split_part(id, '#', 1)) from (select id, embedding <=> $1::vector as distance from public.embeddings
-				where kind = '`+of.texts+`' and embedding is not null and model = $2 and embedded_at <= $3`+where+` order by embedding <=> $1::vector limit `+strconv.Itoa(of.limit)+`) nearest where distance <= $4`, args...).Scan(&held); err != nil {
+			var held, windows int
+			if err := conn.QueryRow(t.Context(), `select count(distinct split_part(id, '#', 1)) filter (where distance <= $4), count(*) from (select id, embedding <=> $1::vector as distance from public.embeddings
+				where kind = '`+of.texts+`' and embedding is not null and model = $2 and embedded_at <= $3`+where+` order by `+order+` limit `+strconv.Itoa(of.limit)+`) nearest`, args...).Scan(&held, &windows); err != nil {
 				t.Fatal(err)
 			}
 			total += held
+			parts = append(parts, fmt.Sprintf("%s %d from %d of %d windows", of.kind, held, windows, of.limit))
 		}
+		kinds[share] = strings.Join(parts, ", ")
 		return total
 	}
+	chosen := 0.0
+	defer func() {
+		order = "(embedding <=> $1::vector) + 0"
+		one.FoundNear = near(chosen)
+		one.NearKinds = kinds[chosen]
+	}()
 	if !one.WordsKnown {
-		one.Vector, one.FoundNear = lean(1), near(1)
+		one.Vector, one.FoundNear, chosen = lean(1), near(1), 1
 		return
 	}
 	want := int(math.Ceil(float64(one.Matching)*one.Raise)) - one.FoundWords
@@ -524,13 +561,13 @@ func zMatch(t *testing.T, conn *pgx.Conn, database *store.Store, one *zReplayed,
 		return
 	}
 	if full := near(1); zOff(full, want) < zOff(one.FoundNear, want) {
-		one.Vector, one.FoundNear = lean(1), full
+		one.Vector, one.FoundNear, chosen = lean(1), full, 1
 	}
 	for range 10 {
 		share := (least + most) / 2
 		found := near(share)
 		if zOff(found, want) < zOff(one.FoundNear, want) {
-			one.Vector, one.FoundNear = lean(share), found
+			one.Vector, one.FoundNear, chosen = lean(share), found, share
 		}
 		if found < want && share < 1 {
 			least = share

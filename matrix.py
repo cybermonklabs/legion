@@ -19,36 +19,37 @@ def picked(sizes, *more):
         n = len((sql(f'select * from ({one}) s limit 1') or [[]])[0]) - 1
         if n > 0: chosen[f'worst {index}'] = sql(f'select * from ({one}) s order by {n + 1} desc, 1 limit 1')[0][:n]
     return chosen
+newest_, oldest_ = sql("select extract(epoch from max(created_at)), extract(epoch from min(created_at)) from events")[0]; OLD = f"to_timestamp({float(newest_ or 0) - (float(newest_ or 0) - float(oldest_ or 0)) * (OLDEST / SPAN)})"  # each item is older than the oldest past time, so every read finds it
 q = lambda v: u.quote(v, safe='')
-docs = "a.kind = 'doc'"; latest = "(select octet_length(v.markdown) from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1)"
-by_issue = lambda table, more='': f"select issue_key, count(*) from {table} where issue_key is not null {more} group by 1"
+docs = f"a.kind = 'doc' and a.created_at <= {OLD}"; latest = "(select octet_length(v.markdown) from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1)"
+by_issue = lambda table, more='': f"select t.issue_key, count(*) from {table} t join issues o on o.key = t.issue_key and o.created_at <= {OLD} where t.created_at <= {OLD} {more} group by 1"
 text = picked(f"select a.id::text, coalesce({latest}, 0) from artifacts a where {docs}", f"select a.id::text, count(*) from artifacts a join asks k on a.id in (k.artifact_id, k.block_artifact_id) where {docs} group by 1")
-issues = picked(by_issue('events'), by_issue('comments'), by_issue('artifacts'), "select parent_key, count(*) from issues where parent_key is not null group by 1", by_issue('asks'))
+issues = picked(by_issue('events'), by_issue('comments'), by_issue('artifacts'), f"select c.parent_key, count(*) from issues c join issues o on o.key = c.parent_key and o.created_at <= {OLD} where c.created_at <= {OLD} group by 1", by_issue('asks'))
 of_issue = picked(f"select a.issue_key, a.slug, coalesce({latest}, 0) from artifacts a where {docs} and a.issue_key is not null", f"select a.issue_key, a.slug, count(*) from artifacts a join asks k on a.id in (k.artifact_id, k.block_artifact_id) where {docs} and a.issue_key is not null group by 1, 2")
-session = "select session_id, count(*) from (select session_id from comment_deliveries union all select session_id from message_deliveries union all select target from messages) d where session_id is not null and session_id <> '' group by 1"
-comment = picked("select c.id::text, length(c.body) from comments c where c.deleted_at is null", "select reply_to::text, count(*) from comments where reply_to is not null group by 1")
+session = f"select session_id, count(*) from (select session_id from comment_deliveries where created_at <= {OLD} union all select session_id from message_deliveries where created_at <= {OLD}) d where session_id is not null and session_id <> '' group by 1"
+comment = picked(f"select c.id::text, length(c.body) from comments c where c.deleted_at is null and c.created_at <= {OLD}", f"select c.reply_to::text, count(*) from comments c join comments o on o.id = c.reply_to and o.created_at <= {OLD} and o.deleted_at is null group by 1")
 ROUTES = [
     ('/api/v1/issues/{key}/events', 'as_of=set', issues, lambda k: f'/api/v1/issues/{q(k)}/events'),
     ('/api/v1/issues/{key}', 'as_of=set;referenced_by_count=none', issues, lambda k: f'/api/v1/issues/{q(k)}?referenced_by_count=none'),
     ('/api/v1/issues/{key}', 'as_of=set', issues, lambda k: f'/api/v1/issues/{q(k)}'),
     ('/api/v1/comments/{id}', 'as_of=set', comment, lambda i: f'/api/v1/comments/{i}'),
     ('/api/v1/issues/{key}/comments', 'as_of=set', picked(by_issue('comments')), lambda k: f'/api/v1/issues/{q(k)}/comments'),
-    ('/api/v1/asks/{id}', 'as_of=set', picked("select id::text, length(question) + length(options::text) from asks", "select ask_id::text, count(*) from comments where ask_id is not null group by 1"), lambda i: f'/api/v1/asks/{i}'),
+    ('/api/v1/asks/{id}', 'as_of=set', picked(f"select id::text, length(question) + length(options::text) from asks where created_at <= {OLD}", f"select c.ask_id::text, count(*) from comments c join asks o on o.id = c.ask_id and o.created_at <= {OLD} group by 1"), lambda i: f'/api/v1/asks/{i}'),
     ('/api/v1/artifacts/{id}/text', 'as_of=set', text, lambda i: f'/api/v1/artifacts/{i}/text'),
     ('/api/v1/artifacts/{id}/text', 'as_of=set;blocks=true', text, lambda i: f'/api/v1/artifacts/{i}/text?blocks=true'),
-    ('/api/v1/artifacts/{id}/versions/{number}', 'as_of=set', picked(f"select v.artifact_id::text, v.number::text, octet_length(v.markdown) from artifact_versions v join artifacts a on a.id = v.artifact_id where {docs} and v.markdown is not null"), lambda i, n: f'/api/v1/artifacts/{i}/versions/{n}'),
-    ('/api/v1/asks/open', 'as_of=set', {'typical': [], 'worst': []}, lambda: '/api/v1/asks/open'),
-    ('/api/v1/issues/{key}/results', 'as_of=set', picked("select issue_key, count(*) from check_results group by 1", "select issue_key, count(*) from events where type like 'result%' and issue_key is not null group by 1"), lambda k: f'/api/v1/issues/{q(k)}/results'),
+    ('/api/v1/artifacts/{id}/versions/{number}', 'as_of=set', picked(f"select v.artifact_id::text, v.number::text, octet_length(v.markdown) from artifact_versions v join artifacts a on a.id = v.artifact_id where {docs} and v.created_at <= {OLD} and v.markdown is not null"), lambda i, n: f'/api/v1/artifacts/{i}/versions/{n}'),
+    ('/api/v1/asks/open', 'as_of=set', picked(f"select i.project_key, count(*) from asks k join issues i on i.key = k.issue_key where k.created_at <= {OLD} group by 1"), lambda p: f'/api/v1/asks/open?project={q(p)}'),
+    ('/api/v1/issues/{key}/results', 'as_of=set', picked(by_issue('check_results')), lambda k: f'/api/v1/issues/{q(k)}/results'),
     ('/api/v1/issues/{key}/artifacts/{slug}/blocks', 'as_of=set', of_issue, lambda k, s: f'/api/v1/issues/{q(k)}/artifacts/{q(s)}/blocks'),
     ('/api/v1/issues/{key}/artifacts/{slug}', 'as_of=set', of_issue, lambda k, s: f'/api/v1/issues/{q(k)}/artifacts/{q(s)}'),
     ('/api/v1/issues/{key}/asks', 'as_of=set', picked(by_issue('asks')), lambda k: f'/api/v1/issues/{q(k)}/asks'),
     ('/api/v1/agents/{session_id}/answers', 'as_of=set', picked(session), lambda s: f'/api/v1/agents/{q(s)}/answers'),
-    ('/api/v1/issues/{key}/messages/{id}', 'as_of=set', picked("select issue_key, id::text, length(body) from messages where issue_key is not null and deleted_at is null", "select m.issue_key, m.id::text, count(*) from messages m join messages n on n.in_reply_to = m.id where m.issue_key is not null group by 1, 2"), lambda k, i: f'/api/v1/issues/{q(k)}/messages/{i}'),
+    ('/api/v1/issues/{key}/messages/{id}', 'as_of=set', picked(f"select m.issue_key, m.id::text, length(m.body) from messages m where m.issue_key is not null and m.deleted_at is null and m.created_at <= {OLD}", f"select m.issue_key, m.id::text, count(*) from messages m join messages n on n.in_reply_to = m.id where m.issue_key is not null and m.created_at <= {OLD} group by 1, 2"), lambda k, i: f'/api/v1/issues/{q(k)}/messages/{i}'),
     ('/api/v1/issues/{key}/artifacts', 'as_of=set;include_deleted=true', picked(by_issue('artifacts')), lambda k: f'/api/v1/issues/{q(k)}/artifacts?include_deleted=true'),
     ('/api/v1/issues/{key}/artifacts', 'as_of=set;versions=latest', picked(by_issue('artifacts')), lambda k: f'/api/v1/issues/{q(k)}/artifacts?versions=latest'),
     ('/api/v1/projects/{key}/artifacts/{slug}', 'as_of=set', picked(f"select a.project_key, a.slug, coalesce({latest}, 0) from artifacts a where {docs} and a.issue_key is null and a.project_key is not null and a.session_id is null"), lambda p, s: f'/api/v1/projects/{q(p)}/artifacts/{q(s)}'),
-    ('/api/v1/artifacts/{id}/comments', 'as_of=set', picked("select artifact_id::text, count(*) from comments where artifact_id is not null group by 1", "select anchor->>'artifact_id', count(*) from comments where anchor ? 'artifact_id' group by 1"), lambda i: f'/api/v1/artifacts/{i}/comments'),
-    ('/api/v1/artifacts/{id}/asks', 'as_of=set', picked("select coalesce(artifact_id, block_artifact_id)::text, count(*) from asks where coalesce(artifact_id, block_artifact_id) is not null group by 1"), lambda i: f'/api/v1/artifacts/{i}/asks'),
+    ('/api/v1/artifacts/{id}/comments', 'as_of=set', picked(f"select c.artifact_id::text, count(*) from comments c join artifacts a on a.id = c.artifact_id and {docs} where c.created_at <= {OLD} group by 1"), lambda i: f'/api/v1/artifacts/{i}/comments'),
+    ('/api/v1/artifacts/{id}/asks', 'as_of=set', picked(f"select k.artifact_id::text, count(*) from asks k join artifacts a on a.id = k.artifact_id and {docs} where k.created_at <= {OLD} group by 1"), lambda i: f'/api/v1/artifacts/{i}/asks'),
     ('/api/v1/issues/resolve', 'as_of=set', issues, lambda k: f'/api/v1/issues/resolve?ref={q(k)}'),
     ('/api/v2/me/inbox', 'as_of=set', {'typical': [], 'worst': []}, lambda: '/api/v2/me/inbox'),
 ]

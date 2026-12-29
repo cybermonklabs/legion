@@ -11,7 +11,7 @@ if sys.argv[1] == 'search':
     count = {r['n']: r for r in map(json.loads, open(sys.argv[3]))}; short = []
     for n in sorted(real, key=int):
         c = count.get(n)
-        if c is None or c['status'] != 200 or (c['total_by_words'] or 0) < c['by_words'] or c['union_known'] and (c['total'] or 0) < c['matching']:
+        if c is None or c['status'] != 200 or (c['total_by_words'] or 0) < c['by_words'] or c['words_known'] and not c['by_words'] and c['total_by_words'] or c['union_known'] and (c['total'] or 0) < c['matching']:
             short.append(n); print(f"SHORT row {n}: " + ('not counted' if c is None else f"status {c['status']}, words {c['total_by_words']} of {c['by_words']}, union {c['total']} of {c['matching']}{'' if c['union_known'] else ' (not held to)'}"))
     rule('rows below their load', len(short), 0, 'rows'); print(f'ROWS {len(real)} of production, {len(rows) - len(real)} supplementary')
     lanes = {int(a.split(':')[0]): a.split(':')[1] for a in sys.argv[5:]}; missed = {}
