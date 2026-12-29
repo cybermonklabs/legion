@@ -2223,6 +2223,29 @@ describe("a Stop says only what it knows", () => {
       })()
   );
 
+  test.each<Return>(["the process is killed", "the session is left and opened again"])(
+    "a message that Oh My Pi lost before a Stop stays away where %s before the next heartbeat, and its person is told once",
+    async (way) =>
+      await inRow(async () => {
+        const raw = personMail();
+        const label = `stop-lost-${way.length}`;
+        const host = await bootRecordedHost(label, new ConfirmedJournal(), { dispatch: service() });
+        await host.startTurn();
+        await bringTo("queued by Oh My Pi", host, 1, raw, RECORDED_MESSAGE);
+        host.loseQueued(RECORDED_MESSAGE);
+        const withdrawn = await host.pressStop();
+        expect(withdrawn()).toEqual([]);
+
+        const back = await comeBack(way, host, `${label}-back`);
+        const again = back.relay(1, raw, { delivered: 2 });
+        await settlement(back, again);
+        expect(back.settled(again)).toEqual(["done"]);
+        expect(reached(back)).toBe(0);
+        expect(recorded(back.journal())).toBe("stop-not-known");
+        expect(back.dispatch.replies).toEqual([toldNotKnown()]);
+      })()
+  );
+
   const ACCEPTED = "accepts it";
   const REFUSED = "refuses it";
   const UNANSWERED = "gives no answer";

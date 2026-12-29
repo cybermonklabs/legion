@@ -207,9 +207,10 @@ export class UnwrittenFrames {
     if (turn !== undefined) turn.handedAt = this.#moments;
   }
 
-  turnStopped(messageID: string): void {
+  turnStopped(messageID: string): HandedTurn | undefined {
     const turn = this.#turns.get(messageID);
     if (turn !== undefined) turn.stopped = true;
+    return turn;
   }
 
   async turnEnded(messageID: string, outcome: HandledOutcome): Promise<void> {

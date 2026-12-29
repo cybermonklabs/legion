@@ -461,6 +461,7 @@ import { MESSAGE_TAKEN_ENTRY } from "../src/untaken-messages";
 import {
   type CardDelivery,
   type FrameClaim,
+  STOP_SAVE_WAIT_MS,
   type TurnClaim,
   UnwrittenFrames,
 } from "../src/unwritten-frames";
@@ -3376,7 +3377,7 @@ interface Relay {
   readonly tellUntold: () => Promise<void>;
   readonly attempts: Map<string, number>;
   readonly seen: SeenAttempts;
-  readonly stoppedTakes: ReadonlySet<string>;
+  readonly stoppedAttempts: ReadonlySet<string>;
   readonly directMail: Map<string, { readonly identity: HandledIdentity; ended: boolean }>;
   /** The attempts that Dispatch is being asked for. A copy of one waits for its answer. */
   readonly asking: Set<string>;
@@ -3688,7 +3689,7 @@ function* acceptPersonTurn(
         endAs(endedAs);
         return undefined;
       }
-      if (owner.stoppedTakes.has(key)) {
+      if (owner.stoppedAttempts.has(key)) {
         if (shown?.delivery.reply_id != null) {
           endAs({ kind: "withdrawn", shown: false, reason: WITHDRAWN_UNHANDED });
           return undefined;
@@ -5536,7 +5537,7 @@ function installDelivery(
         })
       ),
       seen: seenAttemptsOf(view),
-      stoppedTakes: new Set(
+      stoppedAttempts: new Set(
         [...view.attempts.values()].flatMap(({ payload: { identity, stoppedAt } }) => {
           const { person } = identity;
           return isTargetedPost(person) && stoppedAt !== undefined
@@ -5954,6 +5955,7 @@ function installAgentStream(
     runningShellCommands,
     answers,
     answerKey,
+    within,
     RESUBSCRIBE_DELAY_MS,
     confirmSubscribed,
     agentStreams,
@@ -6721,19 +6723,25 @@ function installAgentStream(
     return withdrawal;
   };
 
-  const saveStopOfTake = (owner: Relay, input: PendingDispatchInput, stoppedAt: number): void => {
-    const { address, identity } = input;
-    const key = handledAttemptKey(address.message_id, address.attempt);
-    const acceptedAt = owner.attempts.get(key) ?? stoppedAt;
-    owner.records
-      .save("acceptance-attempt", { identity, acceptedAt, stoppedAt })
-      .catch((error: unknown) => {
-        logger.warn("envoy: a Stop during the take of a message was not saved", {
-          error: messageFor(error),
-          messageID: address.message_id,
-          sessionID: owner.sessionID,
-        });
+  const saveStop = async (
+    owner: Relay,
+    { identity, delivery }: Pick<PendingDispatchInput, "identity" | "delivery">,
+    stoppedAt: number
+  ): Promise<void> => {
+    const acceptedAt = owner.attempts.get(handledAttemptKey(delivery.id, delivery.attempt));
+    try {
+      await owner.records.save("acceptance-attempt", {
+        identity,
+        acceptedAt: acceptedAt ?? stoppedAt,
+        stoppedAt,
       });
+    } catch (error) {
+      logger.warn("envoy: a Stop was not saved on the message it met", {
+        error: messageFor(error),
+        messageID: delivery.id,
+        sessionID: owner.sessionID,
+      });
+    }
   };
 
   const finishStopWithdrawal = (
@@ -6741,7 +6749,7 @@ function installAgentStream(
     withdrawal: StopWithdrawal,
     aborted: boolean
   ): Promise<void> => {
-    const { removed, unplaced, saved } = withdrawal;
+    const { owner, pressedAt, removed, unplaced, saved } = withdrawal;
     const failed = (messageID: string, error: unknown): void => {
       logger.warn("envoy: a withdrawn Dispatch input could not be recorded or released", {
         error: messageFor(error),
@@ -6750,7 +6758,15 @@ function installAgentStream(
       });
     };
     const saves: Promise<void>[] = [];
-    if (aborted) for (const messageID of unplaced) unwritten.turnStopped(messageID);
+    for (const messageID of aborted ? unplaced : []) {
+      const stopped = unwritten.turnStopped(messageID);
+      if (owner === undefined || stopped === undefined) continue;
+      saves.push(
+        within(saveStop(owner, stopped, pressedAt), STOP_SAVE_WAIT_MS, "saving a Stop").catch(
+          () => undefined
+        )
+      );
+    }
     for (const taken of removed) {
       const { messageID, input } = taken;
       try {
@@ -6864,8 +6880,8 @@ function installAgentStream(
       const pending = abort.call(context);
       runningShellCommands.get(session)?.stopStart();
       const saved = finishStopWithdrawal(turn, withdrawal, true);
-      if (owner !== undefined) for (const input of taking) saveStopOfTake(owner, input, pressedAt);
-      if (withdrawal.removed.length === 0) closeWithdrawal();
+      if (owner !== undefined) for (const input of taking) void saveStop(owner, input, pressedAt);
+      if (withdrawal.removed.length + withdrawal.unplaced.length === 0) closeWithdrawal();
       else void saved.then(closeWithdrawal);
       if (pending !== undefined) {
         void pending.catch((error: unknown) => {
