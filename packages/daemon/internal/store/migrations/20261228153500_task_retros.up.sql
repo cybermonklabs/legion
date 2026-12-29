@@ -1,5 +1,12 @@
 -- The records stay for roll-forward. Older outbox readers do not know the task key.
 --
+-- Before the way back, and before pinning a daemon that serves only one merge per issue, let the
+-- active plans with several merging tasks finish, and let the open task retros finish: the earlier
+-- daemon cannot resume those plans or serve more than one retro in the same run. After the way
+-- back, the database keeps the completed task retro records, and keeps the explicit merges="false"
+-- choices as long as the rollback leaves the plan tables; the earlier daemon reads neither. If the
+-- rollback drops the plan tables, give the plans again after the upgrade.
+--
 -- begin;
 -- drop view if exists retro_lifecycles;
 -- alter table task_retros drop constraint if exists task_retros_issue_generation_fkey;
