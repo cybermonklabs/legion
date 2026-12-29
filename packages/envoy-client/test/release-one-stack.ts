@@ -609,7 +609,6 @@ export async function liveEntry(
 export interface OmpSession {
   readonly label: string;
   readonly sid: string;
-  send(command: Record<string, unknown>): void;
   prompt(message: string): Promise<void>;
   settled(): Promise<void>;
   end(): Promise<void>;
@@ -674,7 +673,6 @@ export async function startOmpSession(
   return {
     label,
     sid,
-    send: (command) => rpc.send(command),
     prompt: async (message) => {
       await until(
         `Oh My Pi session ${label} (${sid}) to take the prompt "${message}"`,

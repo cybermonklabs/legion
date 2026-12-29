@@ -382,18 +382,6 @@ func newShapedMessage(message model.Message, trees bool) shapedMessage {
 	return read
 }
 
-func shapedMessages(messages []model.Message, reader *displayTreeReader) []shapedMessage {
-	if messages == nil {
-		return nil
-	}
-	reads := make([]shapedMessage, len(messages))
-	for index := range messages {
-		reads[index].Message = messages[index]
-		reads[index].shape(reader)
-	}
-	return reads
-}
-
 type artifactReviewRead struct {
 	model.ArtifactReview
 	ReasonTree displaymodel.DisplayTree `json:"reason_tree,omitempty"`

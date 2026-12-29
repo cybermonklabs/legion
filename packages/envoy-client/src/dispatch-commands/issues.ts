@@ -240,6 +240,9 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
       throw error;
     }
     const candidates = duplicateCandidates(error);
+    if (candidates.length === 0) {
+      return { text: error.message, details: { duplicates: candidates }, refused: true };
+    }
     return {
       text: [
         `Not created: "${title}" is a near copy of an open issue.`,

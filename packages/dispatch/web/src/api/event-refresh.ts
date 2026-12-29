@@ -479,10 +479,6 @@ function appendCommentConversations(targets: RefreshTarget[], event: DispatchEve
   }
 }
 
-/**
- * Whether the block node belongs to the post. A post is known by its id alone: older text and an
- * older server's events name a comment as a message.
- */
 export function isBlockOfPost(node: string, id: string): boolean {
   return node.startsWith(`comment/${id}#`) || node.startsWith(`message/${id}#`);
 }
