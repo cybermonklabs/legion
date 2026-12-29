@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { sessionCalls } from "../sources/time-split-reads";
 import { type ExactWindow, exactWindow, nsOfMs } from "./time-ns";
 import {
   type ApiPart,
@@ -160,6 +161,15 @@ function input(intervals: StateInterval[], over: InputOver = {}): SessionInput {
 
 function envoy(at: number, op: EnvoyCall["op"], topics: EnvoyCall["topics"]): EnvoyCall {
   return { at, op, topics, callId: `${op}-${at}`, outcome: "ok" };
+}
+
+function recordedSubscription(at: number, topic: string) {
+  return sessionCalls([
+    {
+      call_id: `subscribe-${at}`,
+      newest: ["envoy_subscribe", at, false, JSON.stringify({ topics: [topic] }), false],
+    },
+  ]).envoyCalls;
 }
 
 function declare(at: number, wakeAt: number, text: string): DeclaredWait {
@@ -853,7 +863,7 @@ test("R5: merge queue beats CI beats a wait on agents across live subscriptions"
   const split = splitSession(
     input([wait], {
       envoyCalls: [
-        envoy(at(-9), "subscribe", ["notifications.dispatch.issue.EXA.EXA-1009.>"]),
+        ...recordedSubscription(at(-9), "notifications.dispatch.issue.EXA.EXA-1009.>"),
         envoy(at(10), "subscribe", [prTopic(6, ".checks")]),
         envoy(at(20), "subscribe", [prTopic(5)]),
       ],
@@ -3152,9 +3162,7 @@ test("an Envoy pull request subscription keeps the event subject and trailing wi
   const split = splitSession(
     recoveryInput([wait], {
       repository: "example/project.v2",
-      envoyCalls: [
-        envoy(0, "subscribe", ["notifications.github.example.project.v2.pr.7.checks.>"]),
-      ],
+      envoyCalls: recordedSubscription(0, "notifications.github.example.project.v2.pr.7.checks.>"),
       pullRequests: new Map([[7, prFacts({ queue: [{ from: 0, to: 2000 }] })]]),
     }),
     exact(0, 2000)
@@ -3162,6 +3170,38 @@ test("an Envoy pull request subscription keeps the event subject and trailing wi
   expect(exactSlices(split)).toEqual([["merge_queue_wait", 0n, 2_000_000_000n]]);
   expect(split.slices[0]?.ruleId).toBe("7");
 });
+
+test.each([
+  ["github.example.project.pr.7.>", 2_000_000_000n, "6", "7"],
+  ["notifications.github.example.project.pr.7.>", 2_000_000_000n, "6", "7"],
+  ["notifications.notifications.github.example.project.pr.7.>", 0n, "14", "14"],
+] as const)(
+  "an Envoy topic normalizes the namespace once for %s",
+  (topic, queue, directRule, subscriptionRule) => {
+    const pullRequests = new Map([[7, prFacts({ queue: [{ from: 0, to: 2000 }] })]]);
+    const direct = splitSession(
+      recoveryInput([iv("message_wait", 0, 2000, [["envoy", topic]])], {
+        repository: "example/project",
+        pullRequests,
+      }),
+      exact(0, 2000)
+    );
+    expect(direct.sumsNs.merge_queue_wait).toBe(queue);
+    expect(direct.slices[0]?.ruleId).toBe(directRule);
+    const envoyCalls = recordedSubscription(0, topic);
+    expect(envoyCalls).toHaveLength(1);
+    const subscription = splitSession(
+      recoveryInput([iv("message_wait", 0, 2000)], {
+        repository: "example/project",
+        pullRequests,
+        envoyCalls,
+      }),
+      exact(0, 2000)
+    );
+    expect(subscription.sumsNs.merge_queue_wait).toBe(queue);
+    expect(subscription.slices[0]?.ruleId).toBe(subscriptionRule);
+  }
+);
 
 test.each([
   [

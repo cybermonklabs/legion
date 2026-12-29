@@ -125,7 +125,7 @@ export type StateInterval = Span & {
  * turn.
  */
 export type SessionMessage = { at: number; role: string; kind: string; text?: string };
-/** An Envoy subscription change. `topics` null removes every topic. */
+/** An Envoy subscription change. The reader strips one `notifications.` prefix. `topics` null removes all topics. */
 export type EnvoyCall = {
   at: number;
   callId: string;
@@ -832,7 +832,7 @@ class Session {
   }
 
   private pullRequestOf(topic: string): PullRequestTopic {
-    const match = pullRequestTopic.exec(topic.replace(/^notifications\./, ""));
+    const match = pullRequestTopic.exec(topic);
     if (match === null) return undefined;
     const repository = `${match[1]}/${match[2]}`.toLowerCase();
     const assigned = this.input.repository.toLowerCase();
@@ -846,20 +846,19 @@ class Session {
 
   private topic(topic: string, x: Ns, rule: "6" | "7", pr = this.pullRequestOf(topic)): Verdict {
     if (typeof pr === "number") return this.pullRequest(pr, x, rule);
-    const subject = topic.replace(/^notifications\./, "");
     if (pr !== undefined)
       return gap(
         prMembers,
         reason(
           rule === "6" ? "intervals" : "envoyCalls",
-          subject,
+          topic,
           pr,
           pr === "absent"
             ? "the encoded topic does not establish the pull request's repository"
             : "the topic has no valid pull request number and event selector"
         )
       );
-    return /^dispatch\.issue\.[^.]+\.[^.]+/.test(subject)
+    return /^dispatch\.issue\.[^.]+\.[^.]+/.test(topic)
       ? cause("agent_wait", rule, "Dispatch issue topic")
       : null;
   }
@@ -932,7 +931,7 @@ class Session {
           target.target
             .split(/\s+/)
             .filter(Boolean)
-            .map((topic) => this.topic(topic, x, "6"))
+            .map((topic) => this.topic(topic.replace(/^notifications\./, ""), x, "6"))
         )
       );
     if (kind === "command") {

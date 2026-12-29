@@ -294,7 +294,7 @@ def exit_mark(row):
 
 
 def pr_topic(topic, repository):
-    fields = topic_key(topic).split('.', 2)
+    fields = topic.split('.', 2)
     if len(fields) != 3:
         return None
     prefix, owner, resource = fields
@@ -499,7 +499,7 @@ class Session:
         if isinstance(pr, int):
             return self.pull_request(pr, x, rule)
         if pr is not None:
-            return gap('intervals' if rule == '6' else 'envoyCalls', topic_key(topic), pr, PR_PARTS)
+            return gap('intervals' if rule == '6' else 'envoyCalls', topic, pr, PR_PARTS)
         if topic.startswith('dispatch.issue.'):
             return Decision('agent_wait', rule)
         return None
