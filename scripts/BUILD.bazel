@@ -643,6 +643,23 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_e2e_guide_links",
+    size = "small",
+    srcs = ["e2e-guide-links.test.ts"],
+    bun_args = [
+        "--timeout=60000",
+        "scripts/e2e-guide-links.test.ts",
+    ],
+    data = [
+        "markdown-tree.ts",
+        ":e2e_files",
+        "//scripts/e2e/lib:all_files",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
     name = "bun_test_results_many_heads_receipts",
     size = "small",
     srcs = ["e2e/results-many-heads-receipts.test.ts"],
@@ -670,6 +687,7 @@ bun_script_test(
         "scripts/tsconfig.guide-layout.json",
     ],
     data = ["tsconfig.guide-layout.json"] + glob([
+        "e2e-guide-links.test.ts",
         "markdown-tree.ts",
         "semantic-line-breaks*.ts",
     ]),
