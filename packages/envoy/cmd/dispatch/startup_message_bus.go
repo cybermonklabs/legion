@@ -93,6 +93,13 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	default:
 		slog.Info("dispatch: a targeted message to a session no store holds fails: queueing it needs NATS")
 	}
+	if natsClient != nil && boot.Roles.Has(dispatchroles.Worker) && !boot.TestHooksEnabled {
+		go func() {
+			if js, err := natsClient.Conn.JetStream(); err == nil {
+				_, _ = js.KeyValue(bus.LegionAgentBucket)
+			}
+		}()
+	}
 	state.natsClient = natsClient
 	state.presence = presence
 	state.agentStream = agentStream
