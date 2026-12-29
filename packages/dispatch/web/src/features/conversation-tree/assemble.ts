@@ -135,10 +135,15 @@ function finish(draft: Draft, depth: number): TreeRow {
   };
 }
 
+export interface HeldPlace {
+  readonly after: string | null;
+}
+
 export function assembleTree(
   nodes: readonly ConversationNode[],
   kept: ReadonlyMap<string, KeptRow> = new Map(),
-  placed: ReadonlyMap<string, string | null> = new Map()
+  placed: ReadonlyMap<string, string | null> = new Map(),
+  held: ReadonlyMap<string, HeldPlace> = new Map()
 ): AssembledTree {
   const drafts = new Map<string, Draft>();
   const roots: string[] = [];
@@ -216,6 +221,17 @@ export function assembleTree(
     draft.parent = holder === undefined ? null : parent;
     const siblings = holder === undefined ? roots : holder.children;
     if (!siblings.includes(draft.id)) siblings.push(draft.id);
+  }
+  for (const [id, place] of held) {
+    const draft = drafts.get(id);
+    if (draft === undefined) continue;
+    const siblings = childrenOf(draft.parent);
+    const at = siblings.indexOf(id);
+    if (at === -1) continue;
+    const before = place.after === null ? -1 : siblings.indexOf(place.after);
+    if (place.after !== null && before === -1) continue;
+    siblings.splice(at, 1);
+    siblings.splice(place.after === null ? 0 : siblings.indexOf(place.after) + 1, 0, id);
   }
   const rows = new Map<string, TreeRow>();
   const order: string[] = [];

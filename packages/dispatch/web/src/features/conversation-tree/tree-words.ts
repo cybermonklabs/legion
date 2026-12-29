@@ -11,7 +11,7 @@ export const TREE_WORDS = {
   empty: "No questions or posts yet.",
   emptyLabel: "Tree empty state",
   failed: "The tree could not be read.",
-  fields: { by: "By", status: "Status" },
+  fields: { by: "By", failsWhen: "Fails when", status: "Status" },
   kinds: {
     answer: "answer",
     check: "check",

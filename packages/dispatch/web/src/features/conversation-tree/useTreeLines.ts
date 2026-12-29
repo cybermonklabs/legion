@@ -270,11 +270,16 @@ export function useTreeLines({
     (key: string) => {
       window.clearTimeout(pauses.current.get(key));
       window.clearTimeout(retries.current.get(key)?.timer);
-      commit((before) =>
-        before
+      commit((before) => {
+        const gone = before.find((line) => line.key === key);
+        return before
           .filter((line) => line.key !== key)
-          .map((line) => (line.after === key ? { ...line, after: null } : line))
-      );
+          .map((line) =>
+            line.after === key && gone !== undefined
+              ? { ...line, after: gone.after, parent: gone.parent }
+              : line
+          );
+      });
       setLive((now) => (now === key ? null : now));
     },
     [commit]

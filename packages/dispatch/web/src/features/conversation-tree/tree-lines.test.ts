@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 
 import { answerRowId, assembleTree, rowIdOf } from "./assemble";
+import { answered, IDS, KEY, READER, treeNode } from "./tree-fixtures";
 import {
   createRequest,
   drawnItems,
@@ -11,14 +12,18 @@ import {
   storedFrom,
   underAddress,
 } from "./tree-lines";
-import { answered, IDS, KEY, READER, treeNode } from "./tree-fixtures";
 
 const POST = rowIdOf("comment", IDS.post);
 const Q1 = rowIdOf("ask", IDS.q1);
 const R1 = rowIdOf("requirement", IDS.r1);
 
 function smallTree() {
-  const post = treeNode({ author: [READER], id: IDS.post, kind: "comment", text: "A log in order." });
+  const post = treeNode({
+    author: [READER],
+    id: IDS.post,
+    kind: "comment",
+    text: "A log in order.",
+  });
   const ask = answered(treeNode({ id: IDS.q1, kind: "ask", text: "Which order?" }, post), {
     selected: ["Write order"],
   });
@@ -92,25 +97,26 @@ test("a kind tag sets the kind and leaves the words, and a kind the parent refus
   expect(kindsTyped("#c", here)).toEqual([]);
 });
 
-test("a row's line is drawn where it was opened: at the end of its parent, after a sibling, or in its stored row's place", () => {
+test("a row's line is drawn where it was opened: first under its parent, after a sibling, or as its stored row", () => {
   const tree = smallTree();
-  const atEnd = line({ key: "line:end", parent: POST });
-  const after = line({ after: "line:end", key: "line:after", parent: POST });
+  const first = line({ key: "line:first", parent: POST });
+  const next = line({ after: "line:first", key: "line:next", parent: POST });
+  const afterRow = line({ after: Q1, key: "line:after-q1", parent: POST });
   const top = line({ key: "line:top" });
-  expect(drawnItems(tree, [atEnd, after, top], new Set(), new Map()).map((item) => item.id)).toEqual(
-    [
-      POST,
-      Q1,
-      answerRowId(Q1),
-      R1,
-      rowIdOf("ask", IDS.q2),
-      "line:end",
-      "line:after",
-      "line:top",
-    ]
-  );
+  expect(drawnItems(tree, [first, next, afterRow, top], new Set()).map((item) => item.id)).toEqual([
+    "line:top",
+    POST,
+    "line:first",
+    "line:next",
+    Q1,
+    answerRowId(Q1),
+    R1,
+    "line:after-q1",
+    rowIdOf("ask", IDS.q2),
+  ]);
   const editing = line({ key: "line:edit", stored: { id: IDS.post, kind: "comment" } });
-  const drawn = drawnItems(tree, [editing], new Set(), new Map([[POST, "line:edit"]]));
+  const drawn = drawnItems(tree, [editing], new Set());
+  expect(drawn.map((item) => item.id)).not.toContain(POST);
   expect(drawn[0]).toEqual({ depth: 0, id: "line:edit", parent: null });
   expect(drawn[1]).toMatchObject({ id: Q1, parent: "line:edit" });
 });
@@ -118,8 +124,9 @@ test("a row's line is drawn where it was opened: at the end of its parent, after
 test("a stored create is read from the write's answer", () => {
   expect(storedFrom("post", { id: "c-1" })).toEqual({ id: "c-1", kind: "comment" });
   expect(storedFrom("question", { id: "a-1" })).toEqual({ id: "a-1", kind: "ask" });
-  expect(
-    storedFrom("check", { nodes: [{ address: `dispatch://check/${IDS.c1}` }] })
-  ).toEqual({ id: IDS.c1, kind: "check" });
+  expect(storedFrom("check", { nodes: [{ address: `dispatch://check/${IDS.c1}` }] })).toEqual({
+    id: IDS.c1,
+    kind: "check",
+  });
   expect(storedFrom("requirement", { nodes: [] })).toBe(undefined);
 });

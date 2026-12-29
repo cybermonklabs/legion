@@ -253,3 +253,19 @@ test("you are here: what waits on the reader in the branch they wrote in last, e
   expect(hereOf(settled, READER.id, true)).toBe(R1);
   expect(hereOf(assembleTree([]), READER.id, true)).toBe(undefined);
 });
+
+test("a row the reader wrote stays where they wrote it: first under its parent, or after the sibling it followed", () => {
+  const nodes = underTheIssue();
+  expect(assembleTree(nodes).roots).toEqual([POST, Q1, R1]);
+  const first = assembleTree(nodes, new Map(), new Map(), new Map([[R1, { after: null }]]));
+  expect(first.roots).toEqual([R1, POST, Q1]);
+  const after = assembleTree(nodes, new Map(), new Map(), new Map([[R1, { after: POST }]]));
+  expect(after.roots).toEqual([POST, R1, Q1]);
+  const lost = assembleTree(
+    nodes,
+    new Map(),
+    new Map(),
+    new Map([[R1, { after: "comment/gone" }]])
+  );
+  expect(lost.roots).toEqual([POST, Q1, R1]);
+});

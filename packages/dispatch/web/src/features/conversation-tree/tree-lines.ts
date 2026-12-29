@@ -204,22 +204,18 @@ export interface DrawnItem {
 export function drawnItems(
   tree: AssembledTree,
   lines: readonly Line[],
-  folded: ReadonlySet<string>,
-  replaced: ReadonlyMap<string, string>
+  folded: ReadonlySet<string>
 ): readonly DrawnItem[] {
   const drawn: DrawnItem[] = [];
-  const atEnd = new Map<string | null, Line[]>();
+  const first = new Map<string | null, Line[]>();
   const after = new Map<string, Line[]>();
-  const byKey = new Map(lines.map((line) => [line.key, line]));
+  const standing = new Map<string, Line>();
   for (const line of lines) {
-    if (line.after !== null) {
-      const list = after.get(line.after) ?? [];
-      list.push(line);
-      after.set(line.after, list);
+    if (line.stored !== undefined) standing.set(storedRowId(line.stored), line);
+    if (line.after === null) {
+      first.set(line.parent, [...(first.get(line.parent) ?? []), line]);
     } else {
-      const list = atEnd.get(line.parent) ?? [];
-      list.push(line);
-      atEnd.set(line.parent, list);
+      after.set(line.after, [...(after.get(line.after) ?? []), line]);
     }
   }
   const seen = new Set<string>();
@@ -227,28 +223,23 @@ export function drawnItems(
     if (seen.has(line.key)) return;
     seen.add(line.key);
     drawn.push({ depth, id: line.key, parent });
-    for (const child of atEnd.get(line.key) ?? []) placeLine(child, depth + 1, line.key);
+    const rowId = line.stored === undefined ? undefined : storedRowId(line.stored);
+    const row = rowId === undefined ? undefined : tree.rows.get(rowId);
+    walk(row === undefined || folded.has(row.id) ? [] : row.children, depth + 1, line.key);
     for (const next of after.get(line.key) ?? []) placeLine(next, depth, parent);
+    if (rowId !== undefined) {
+      for (const next of after.get(rowId) ?? []) placeLine(next, depth, parent);
+    }
   };
   const walk = (ids: readonly string[], depth: number, parent: string | null): void => {
+    for (const line of [...(first.get(parent) ?? [])].reverse()) placeLine(line, depth, parent);
     for (const id of ids) {
       const row = tree.rows.get(id);
-      if (row === undefined) continue;
-      const lineKey = replaced.get(id);
-      const line = lineKey === undefined ? undefined : byKey.get(lineKey);
-      if (line !== undefined && !seen.has(line.key)) {
-        seen.add(line.key);
-        drawn.push({ depth, id: line.key, parent });
-        walk(row.children, depth + 1, line.key);
-        for (const child of atEnd.get(line.key) ?? []) placeLine(child, depth + 1, line.key);
-        for (const next of after.get(line.key) ?? []) placeLine(next, depth, parent);
-      } else {
-        drawn.push({ depth, id, parent });
-        if (!folded.has(id)) walk(row.children, depth + 1, id);
-      }
+      if (row === undefined || standing.has(id)) continue;
+      drawn.push({ depth, id, parent });
+      if (!folded.has(id)) walk(row.children, depth + 1, id);
       for (const next of after.get(id) ?? []) placeLine(next, depth, parent);
     }
-    for (const line of atEnd.get(parent) ?? []) placeLine(line, depth, parent);
   };
   walk(tree.roots, 0, null);
   for (const line of lines) {

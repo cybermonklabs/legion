@@ -1,4 +1,7 @@
 import { blockAttributeLabel, CHECK_WHEN_WORDS } from "../issue-page/page-words";
+import { TREE_WORDS } from "./tree-words";
+
+const DEFAULT_WHEN = "before_merge";
 
 const CHECK_FIELD_ORDER = [
   "negative_control",
@@ -37,8 +40,9 @@ export function checkFields(attributes: Readonly<Record<string, string>>): reado
   for (const name of CHECK_FIELD_ORDER) {
     const value = attributes[name]?.trim();
     if (value === undefined || value === "") continue;
+    if (name === "when" && value === DEFAULT_WHEN) continue;
     lines.push({
-      label: fieldLabel(name),
+      label: name === "negative_control" ? TREE_WORDS.fields.failsWhen : fieldLabel(name),
       name,
       value: name === "when" ? (whenWords[value] ?? value) : value,
     });

@@ -14,12 +14,14 @@ import { AskInPlace } from "./AskInPlace";
 import { isProposalKind, type TreeRow as Row, type RowKind } from "./assemble";
 import { checkFields, fieldLabel } from "./check-fields";
 import type { NodePlace } from "./conversation-wire";
+import { QuestionOptions } from "./QuestionOptions";
 import { TREE_WORDS } from "./tree-words";
 
 export type RowAct = "accept" | "edit" | "reject";
 
 export interface RowHands {
   act(id: string, act: RowAct): void;
+  answer(id: string, label: string): void;
   draft(id: string, text: string): void;
   leave(id: string): void;
 }
@@ -155,16 +157,31 @@ function Who({ actor }: { readonly actor: Actor }): ReactNode {
   );
 }
 
-function ByLine({ row }: { readonly row: Row }): ReactNode {
-  if (row.by === undefined && row.at === null) return null;
+function NarrowKind({ row }: { readonly row: Row }): ReactNode {
+  const decided = row.kind === "question" && row.node.answer !== undefined;
   return (
-    <span className="col-span-full py-1 text-xs text-page-muted" data-tree-field="by">
-      {row.by === undefined ? null : <Who actor={row.by} />}
-      {row.by !== undefined && row.at !== null ? " · " : null}
-      {row.at === null ? null : <Timestamp at={row.at} />}
-      {row.kind === "question" && row.children.every((child) => !child.endsWith("/answer")) ? (
-        <span className="text-page-waiting-text"> · {TREE_WORDS.unanswered}</span>
-      ) : null}
+    <span
+      aria-hidden
+      className={`ml-auto shrink-0 pl-3 text-xs font-semibold @min-[600px]/tree:hidden ${row.state === "gone" ? "text-page-quiet" : decided ? "text-page-decision" : MARGIN_COLOUR[row.kind]}`}
+      data-tree-narrow-kind=""
+    >
+      {decided ? TREE_WORDS.decided : TREE_WORDS.kinds[row.kind]}
+    </span>
+  );
+}
+
+function ByLine({ row }: { readonly row: Row }): ReactNode {
+  return (
+    <span className="col-span-full flex min-w-0 py-1 text-xs text-page-muted" data-tree-field="by">
+      <span className="min-w-0">
+        {row.by === undefined ? null : <Who actor={row.by} />}
+        {row.by !== undefined && row.at !== null ? " · " : null}
+        {row.at === null ? null : <Timestamp at={row.at} />}
+        {row.kind === "question" && row.children.every((child) => !child.endsWith("/answer")) ? (
+          <span className="text-page-waiting-text"> · {TREE_WORDS.unanswered}</span>
+        ) : null}
+      </span>
+      <NarrowKind row={row} />
     </span>
   );
 }
@@ -283,6 +300,7 @@ function StatusLine({
         <span className="sr-only" data-tree-note={row.id} role="status">
           {note}
         </span>
+        <NarrowKind row={row} />
       </span>
     </Field>
   );
@@ -423,7 +441,7 @@ function TreeRowView({
       aria-posinset={position}
       aria-selected={selected}
       aria-setsize={siblings}
-      className={`grid grid-cols-[20px_minmax(0,1fr)] gap-x-1 rounded-md py-2 pr-2 outline-none [contain-intrinsic-size:auto_64px] [content-visibility:auto] has-[textarea:focus]:shadow-[inset_2px_0_0_var(--color-page-ink)] @min-[600px]/tree:grid-cols-[20px_minmax(0,1fr)_auto] ${rowTint(row, selected)} ${selected ? "forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid" : ""}`}
+      className={`grid grid-cols-[20px_minmax(0,1fr)] gap-x-1 rounded-md py-2 pr-2 outline-none [contain-intrinsic-size:auto_64px] [content-visibility:auto] @min-[600px]/tree:grid-cols-[20px_minmax(0,1fr)_auto] ${rowTint(row, selected)} ${selected ? "forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid" : ""}`}
       data-tree-kind={row.kind}
       data-tree-parent={parentNode ?? undefined}
       data-tree-state={row.state}
@@ -468,6 +486,13 @@ function TreeRowView({
         ) : (
           <Words issueKey={issueKey} near={isNear} row={row} />
         )}
+        {row.kind === "question" && !answering ? (
+          <QuestionOptions
+            askId={row.node.id}
+            issueKey={issueKey}
+            pickable={!decided && row.state !== "gone" && mayWrite}
+          />
+        ) : null}
       </div>
       <span
         className={`col-start-3 row-start-1 hidden pl-3 whitespace-nowrap text-xs leading-prose font-semibold @min-[600px]/tree:block ${row.state === "gone" ? "text-page-quiet" : decided ? "text-page-decision" : MARGIN_COLOUR[row.kind]}`}

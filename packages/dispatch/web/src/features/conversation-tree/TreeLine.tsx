@@ -74,7 +74,7 @@ function TreeLineView({
       aria-posinset={position}
       aria-selected={selected}
       aria-setsize={siblings}
-      className={`grid grid-cols-[20px_minmax(0,1fr)] gap-x-1 rounded-md py-2 pr-2 outline-none @min-[600px]/tree:grid-cols-[20px_minmax(0,1fr)_auto] ${live ? "shadow-[inset_2px_0_0_var(--color-page-ink)]" : ""} ${selected && !live ? "bg-page-mark forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid" : ""}`}
+      className={`grid grid-cols-[20px_minmax(0,1fr)] gap-x-1 rounded-md py-2 pr-2 outline-none @min-[600px]/tree:grid-cols-[20px_minmax(0,1fr)_auto] ${live || selected ? "bg-page-mark" : ""} ${selected && !live ? "forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid" : ""}`}
       data-tree-kind={line.kind}
       data-tree-line=""
       data-tree-parent={parent ?? undefined}
@@ -97,7 +97,7 @@ function TreeLineView({
       </span>
       <div
         // biome-ignore lint/plugin/literal-style: an iPhone zooms the page when a field under 16 px takes the focus, so below 768 px a row's words and its field are both 16 px
-        className="col-start-2 row-start-1 flex min-w-0 flex-wrap text-sm leading-prose max-md:text-base max-md:leading-6"
+        className={`col-start-2 row-start-1 flex min-w-0 flex-wrap text-sm leading-prose max-md:text-base max-md:leading-6 ${live || line.kind === "post" ? "border-l-2 border-page-person pl-3" : ""}`}
       >
         {live ? (
           <MentionField
@@ -147,6 +147,13 @@ function TreeLineView({
         aria-hidden
         className={`col-start-3 row-start-1 hidden pl-3 whitespace-nowrap text-xs leading-prose font-semibold @min-[600px]/tree:block ${MARGIN_COLOUR[line.kind]}`}
         data-tree-margin=""
+      >
+        {TREE_WORDS.kinds[line.kind]}
+      </span>
+      <span
+        aria-hidden
+        className={`col-start-2 row-start-2 mt-1 flex justify-end py-1 text-xs font-semibold @min-[600px]/tree:hidden ${MARGIN_COLOUR[line.kind]}`}
+        data-tree-narrow-kind=""
       >
         {TREE_WORDS.kinds[line.kind]}
       </span>
