@@ -80,7 +80,24 @@ pub fn compile(project: &Project, graph: &Graph, node: usize, more: &[&str]) -> 
         Ok(setup) => setup,
         Err(why) => return Ok(Compiled::failed(why, start)),
     };
-    let identity = identity(project, graph, node, &me.sha256)?;
+    let mut setup = setup;
+    let mut libs = Vec::new();
+    match crate::native::plan(project, graph, node) {
+        Ok(loads) => {
+            for load in loads {
+                let Ok(bytes) = std::fs::read(&load.file) else {
+                    return Ok(Compiled::failed(
+                        format!("it loads {}, which is not there", load.file.display()),
+                        start,
+                    ));
+                };
+                libs.push((load, sha256(&bytes)));
+            }
+        }
+        Err(why) => return Ok(Compiled::failed(why, start)),
+    }
+    setup.libs = libs.iter().map(|(load, _)| load.clone()).collect();
+    let identity = identity(project, graph, node, &me.sha256, &libs)?;
     let files = Files::of(lib, module);
     let stage = Stage::new(lib, &module.name)?;
     let staged = |file: &Path| stage.dir.join(file.file_name().expect("each file has a name"));
@@ -118,7 +135,8 @@ pub fn compile(project: &Project, graph: &Graph, node: usize, more: &[&str]) -> 
     if std::fs::read(&module.source).map(|now| now != source).unwrap_or(true) {
         missing.push("its source changed while it compiled".to_owned());
     }
-    let handed: HashSet<String> = setup.paths().collect();
+    let mut handed: HashSet<String> = setup.paths().collect();
+    handed.extend(setup.libs.iter().map(|load| load.file.display().to_string()));
     let (asked, unread) = reads_of(project, &reads, &handed, &stage.dir, &setup_file);
     missing.extend(unread);
     let keys = std::fs::read(staged(&files.qkeys)).ok();
@@ -271,7 +289,13 @@ impl Drop for Stage {
 
 /// The compile identity (`Lake.Usage.compileIdentity`): the SHA-256 of the canonical JSON of what the library shares with
 /// the keys that the source decides.
-fn identity(project: &Project, graph: &Graph, node: usize, source_sha: &str) -> Result<String> {
+fn identity(
+    project: &Project,
+    graph: &Graph,
+    node: usize,
+    source_sha: &str,
+    libs: &[(crate::native::Load, String)],
+) -> Result<String> {
     let me = &graph.nodes[node];
     let module = &project.modules[me.module.expect("a module of the project")];
     let lib = project.lib(module);
@@ -298,6 +322,20 @@ fn identity(project: &Project, graph: &Graph, node: usize, source_sha: &str) -> 
     fields.insert("prelude".to_owned(), Json::Bool(prelude));
     fields.insert("imports".to_owned(), Json::Arr(me.imports.iter().map(import).collect()));
     fields.insert("lean_flags".to_owned(), Json::Arr(flags.iter().map(|flag| Json::Str(flag.clone())).collect()));
+    // `pluginInitFnName`: from the file's name without `lib` and `_shared`
+    let plugin = |(load, sha): &(crate::native::Load, String)| {
+        let stem = load.file.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+        let stem = stem.strip_prefix("lib").unwrap_or(&stem);
+        let stem = stem.strip_suffix("_shared").unwrap_or(stem);
+        Json::Obj(BTreeMap::from([
+            ("initFn".to_owned(), Json::Str(format!("initialize_{stem}"))),
+            ("sha256".to_owned(), Json::Str(sha.clone())),
+        ]))
+    };
+    let plugins = libs.iter().filter(|(load, _)| load.plugin).map(plugin).collect();
+    let dynlibs = libs.iter().filter(|(load, _)| !load.plugin).map(|(_, sha)| Json::Str(sha.clone())).collect();
+    fields.insert("plugins".to_owned(), Json::Arr(plugins));
+    fields.insert("dynlibs".to_owned(), Json::Arr(dynlibs));
     let mut text = String::new();
     compress(&Json::Obj(fields), &mut text);
     Ok(sha256(text.as_bytes()))
@@ -635,6 +673,8 @@ struct Setup {
     options: Json,
     /// The entry of each module that it loads, from the last name to the first, as Lean prints an object.
     entries: Vec<Arc<Entry>>,
+    /// The shared libraries that the compile loads, in their order ([`crate::native::loads`]).
+    libs: Vec<crate::native::Load>,
 }
 
 impl Setup {
@@ -665,6 +705,7 @@ impl Setup {
             is_module: me.is_module,
             options: Json::of(&lib.options),
             entries,
+            libs: Vec::new(),
         })
     }
 
@@ -676,6 +717,14 @@ impl Setup {
     /// The device, inode and state of each file that it hands the compile, as Lake writes them for `lean --reads-stamps`.
     fn stamps(&self) -> String {
         let mut text = String::new();
+        // Each library first, where its path is its own real path (`lib` lines of `Lake.Module.recBuildLean`)
+        for file in self.libs.iter().map(|load| &load.file) {
+            let path = file.display().to_string();
+            let is_real = file.canonicalize().is_ok_and(|real| real == *file);
+            if let (true, false, Ok(meta)) = (is_real, path.contains(['\t', '\n']), std::fs::metadata(file)) {
+                let _ = writeln!(text, "lib\t{path}\t{}\t{}\t{}", meta.dev(), meta.ino(), state_of(&meta));
+            }
+        }
         for path in self.paths().filter(|path| !path.contains(['\t', '\n'])) {
             if let Ok(meta) = std::fs::metadata(&path) {
                 let _ = writeln!(text, "{path}\t{}\t{}\t{}", meta.dev(), meta.ino(), state_of(&meta));
@@ -686,11 +735,13 @@ impl Setup {
 
     /// The fields of the setup but `importArts`, by their keys (`ModuleSetup`'s `ToJson`).
     fn fields(&self) -> BTreeMap<String, Json> {
+        let path = |load: &crate::native::Load| Json::Str(load.file.display().to_string());
+        let plugin = |load: &crate::native::Load| Json::Obj(BTreeMap::from([("path".to_owned(), path(load))]));
         let mut fields = BTreeMap::from([
             ("name".to_owned(), Json::Str(self.name.clone())),
             ("isModule".to_owned(), Json::Bool(self.is_module)),
-            ("dynlibs".to_owned(), Json::Arr(Vec::new())),
-            ("plugins".to_owned(), Json::Arr(Vec::new())),
+            ("dynlibs".to_owned(), Json::Arr(self.libs.iter().filter(|load| !load.plugin).map(path).collect())),
+            ("plugins".to_owned(), Json::Arr(self.libs.iter().filter(|load| load.plugin).map(plugin).collect())),
             ("options".to_owned(), self.options.clone()),
             ("importArtsComplete".to_owned(), Json::Bool(true)),
             ("toolchainByName".to_owned(), Json::Bool(true)),
@@ -1226,7 +1277,7 @@ fn reads_of(
         if scratch.has(path, op, state, dev, ino) {
             continue;
         }
-        if handed.contains(path) && phases == "h" {
+        if handed.contains(path) && (phases == "h" || path.ends_with(".so")) {
             continue;
         }
         if state == "varied" || read == "varied" {

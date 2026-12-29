@@ -20,6 +20,10 @@ doc = false
 name = "garden"
 path = "examples/garden.rs"
 
+[[example]]
+name = "native"
+path = "examples/native.rs"
+
 [features]
 # Plants a fault that the tests have to find: what a module no longer gives counts as unchanged.
 planted = []
