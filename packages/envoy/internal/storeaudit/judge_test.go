@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 )
@@ -47,6 +48,7 @@ func (p process) problems(r run, got record) []string {
 		judgeSight(got, add)
 	}
 	if r.unset {
+		judgeServing(got, add)
 		p.judgeUnset(got, add)
 		return problems
 	}
@@ -59,8 +61,8 @@ func (p process) problems(r run, got record) []string {
 		p.judgeSending(got, add)
 	}
 	if r.hub == hubMissing {
-		judgeAsking(r.lacks, got, add)
-		judgeNaming(r.lacks, got, add)
+		judgeAsking(r, got, add)
+		judgeNaming(r, got, add)
 		return problems
 	}
 	p.judgeAnswers(got, add)
@@ -111,9 +113,6 @@ func judgeSight(got record, add report) {
 func (p process) judgeUnset(got record, add report) {
 	updated, made := false, false
 	for i, start := range got.Starts {
-		if !start.Served {
-			add("start %d never served with the variable unset", i+1)
-		}
 		for _, w := range start.Writes {
 			updated = updated || i == 0 && w.Request.verb == "UPDATE"
 			made = made || i == 1 && w.Request == request{"CREATE", p.makes}
@@ -224,29 +223,31 @@ func (p process) judgeMessages(got record, add report) {
 	}
 }
 
-func judgeAsking(lacks string, got record, add report) {
+func (r run) outlastsAWait() bool { return r.window > time.Minute }
+
+func judgeAsking(r run, got record, add report) {
 	asked, want := 0, 1
 	for _, start := range got.Starts {
-		asked += start.Asked[lacks]
-		if !start.Exited && start.naming(lacks).Lines > 0 {
+		asked += start.Asked[r.lacks]
+		if r.outlastsAWait() && !start.Exited && start.naming(r.lacks).Lines > 0 {
 			want = 2
 		}
 	}
 	if asked < want {
-		add("the process asked for %s %d times, fewer than %d", lacks, asked, want)
+		add("the process asked for %s %d times, fewer than %d", r.lacks, asked, want)
 	}
 }
 
-func judgeNaming(lacks string, got record, add report) {
+func judgeNaming(r run, got record, add report) {
 	for i, start := range got.Starts {
-		named := start.naming(lacks)
+		named := start.naming(r.lacks)
 		switch {
 		case !start.wentOn():
 			if named.Lines == 0 {
-				add("start %d did not go on, and named %s in no line", i+1, lacks)
+				add("start %d did not go on, and named %s in no line", i+1, r.lacks)
 			}
-		case named.Lines > 0 && !copied(lacks) && (named.Lines < 2 || named.AfterServing == 0):
-			add("start %d went on, and named %s in %d lines, %d of them after its serving point: want 2, and 1 after it", i+1, lacks, named.Lines, named.AfterServing)
+		case r.outlastsAWait() && named.Lines > 0 && !copied(r.lacks) && (named.Lines < 2 || named.AfterServing == 0):
+			add("start %d went on, and named %s in %d lines, %d of them after its serving point: want 2, and 1 after it", i+1, r.lacks, named.Lines, named.AfterServing)
 		}
 	}
 }
@@ -267,6 +268,14 @@ func (s situation) but(change func(*record)) situation {
 	return func() (run, record) {
 		r, got := s()
 		change(&got)
+		return r, got
+	}
+}
+
+func (s situation) watchedFor(window time.Duration) situation {
+	return func() (run, record) {
+		r, got := s()
+		r.window = window
 		return r, got
 	}
 }
@@ -324,7 +333,7 @@ func without(store string, lines, afterServing, requests int) situation {
 			s.Named = []naming{{Store: store, Lines: lines, AfterServing: afterServing}}
 		}
 		refused := sent{Event: "request", Steps: []string{"GET: 503"}, Failed: "answered 503"}
-		return run{hub: hubMissing, lacks: store, starts: 1}, record{
+		return run{hub: hubMissing, lacks: store, starts: 1, window: time.Minute + time.Second}, record{
 			Account: "RUN1",
 			Held:    []string{"ENVOY_CI_COPIES", "KV_b"},
 			Events:  []sent{{Event: "reconnect", Steps: []string{"dropped"}}, refused, refused},
@@ -394,9 +403,9 @@ func TestARunIsRefused(t *testing.T) {
 		{"an update in the audit events", set, wrote(sourceAuditEvents, "UPDATE"), "seen by the audit events: UPDATE KV_b"},
 		{"a delete that the subscriber got", set, wrote(sourceSubscriber, "DELETE"), "seen by the request subscriber: DELETE KV_b"},
 		{"a restore that the servers refused", set, wrote(sourceViolations, "RESTORE"), "seen by the permissions violations: RESTORE KV_b"},
-		{"a start that never serves", set, func(_ *record, at *start) { at.Served = false }, "never served"},
-		{"a start that ends by itself", set, func(_ *record, at *start) { at.Exited, at.ExitCode = true, 7 }, "ended by itself with code 7"},
-		{"a failed readiness read", set, func(_ *record, at *start) { at.Unready = []string{"2s after the serving point: 503"} }, "after the serving point: 503"},
+		{"a start that never serves", every, func(_ *record, at *start) { at.Served = false }, "never served"},
+		{"a start that ends by itself", every, func(_ *record, at *start) { at.Exited, at.ExitCode = true, 7 }, "ended by itself with code 7"},
+		{"a failed readiness read", every, func(_ *record, at *start) { at.Unready = []string{"2s after the serving point: 503"} }, "after the serving point: 503"},
 		{"a start with no connection", set, func(_ *record, at *start) { at.Connections = nil }, "opened no connection"},
 		{"a connection in another account", set, func(_ *record, at *start) {
 			at.Connections = append(at.Connections, connection{CID: 9, Account: "RUN2"})
@@ -415,14 +424,13 @@ func TestARunIsRefused(t *testing.T) {
 		{"a store named as missing", full, func(_ *record, at *start) { at.Named = []naming{{Store: "KV_a", Lines: 1}} }, "start N named KV_a as missing"},
 		{"a needed message that is absent", full, func(_ *record, at *start) { at.Logged = nil }, `start N logged no "opened"`},
 		{"a refused message", full, func(_ *record, at *start) { at.Logged["sweep failed"] = 1 }, `start N logged "sweep failed" 1 times`},
-		{"a store that it never asks for", []situation{silent}, func(_ *record, at *start) { delete(at.Asked, "KV_a") }, "asked for KV_a 0 times, fewer than 1"},
+		{"a store that it never asks for", []situation{silent, silent.watchedFor(time.Minute)}, func(_ *record, at *start) { delete(at.Asked, "KV_a") }, "asked for KV_a 0 times, fewer than 1"},
 		{"a store that it names and asks for once", []situation{goesOn}, func(_ *record, at *start) { at.Asked["KV_a"] = 1 }, "asked for KV_a 1 times, fewer than 2"},
 		{"a wait that asks once", []situation{waits}, func(_ *record, at *start) { at.Asked["KV_envoy_sessions"] = 1 }, "asked for KV_envoy_sessions 1 times, fewer than 2"},
-		{"a stop that names nothing", []situation{stops}, func(_ *record, at *start) { at.Named = nil }, "start N did not go on, and named ENVOY_CI_EVENTS in no line"},
+		{"a stop that names nothing", []situation{stops, stops.watchedFor(time.Minute)}, func(_ *record, at *start) { at.Named = nil }, "start N did not go on, and named ENVOY_CI_EVENTS in no line"},
 		{"a wait that names nothing", []situation{waits}, func(_ *record, at *start) { at.Named = nil }, "start N did not go on, and named KV_envoy_sessions in no line"},
 		{"one line where two are needed", []situation{goesOn}, func(_ *record, at *start) { at.Named[0].Lines = 1 }, "start N went on, and named KV_a in 1 lines, 1 of them after"},
 		{"no line after the serving point", []situation{goesOn}, func(_ *record, at *start) { at.Named[0].AfterServing = 0 }, "start N went on, and named KV_a in 2 lines, 0 of them after"},
-		{"no service with the variable unset", unset, func(_ *record, at *start) { at.Served = false }, "start N never served"},
 		{"no write at the first start with the variable unset", unset, func(got *record, _ *start) {
 			got.Starts[0].Writes, got.Starts[1].Writes = nil, slices.Concat(got.Starts[1].Writes, got.Starts[0].Writes)
 		}, "start 1 updated no store"},
@@ -486,6 +494,7 @@ func TestARunIsAccepted(t *testing.T) {
 		{"the full hub", onFullHub, []string{"KV_unmade"}},
 		{"the start hub", onStartHub, nil},
 		{"a store that it goes on without", without("KV_a", 2, 1, 2), nil},
+		{"a store that it goes on without, and names and asks for once in a minute", without("KV_a", 1, 0, 1).watchedFor(time.Minute), nil},
 		{"a store that it goes on without and never names", without("KV_a", 0, 0, 1), []string{"KV_a"}},
 		{"a copied bucket named once, before the serving point", without("KV_"+bus.KnownSessionBucket, 1, 0, 2), nil},
 		{"a stop before the serving point", without("ENVOY_CI_EVENTS", 1, 0, 1).but(ended), nil},

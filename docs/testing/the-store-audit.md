@@ -101,7 +101,7 @@ On the full hub, production's build must ask for no store that the other build d
      The SHA-256 must be the one of step 1.
 
    - `storeaudit summary` holds sorted names alone: the stores that the process asked for, the durables that it subscribed to, and the unnamed stores of each run.
-     It leaves out the runs on the start hub, which lacks most stores on purpose.
+     Its unnamed stores leave out the runs on the start hub, which lacks most stores on purpose.
 
    - `storeaudit report` holds each run's record: the SHA-256 and the build tags of the program, its settings, its grant and where that came from, how the hub was filled, the stores that it asked for, the durables that it subscribed to, its events and connections, and the run's problems.
 
@@ -109,10 +109,10 @@ On the full hub, production's build must ask for no store that the other build d
    sed -n 's/.*storeaudit summary //p' "$log" | jq -S .
    ```
 
-The check passes where the test ends in `--- PASS`.
-Where it fails, each fault of the process is a line of the test's output that names the run, and the report holds it under `problems`.
+The check passes where the test ends in `--- PASS` and the process needs none of its unnamed stores, which a person judges.
+Where the test fails, each fault of the process is a line of the test's output that names the run, and the report holds it under `problems`.
 [The table for a merge](#when-a-target-fails) says what most of them ask for.
-Three more faults come from this check alone:
+Three more faults are not in that table:
 
 - Without one store, the process never served or stopped, and named the store in no line.
 
@@ -122,14 +122,14 @@ Three more faults come from this check alone:
   Give `worker` the setting or the event in `processes_test.go` that makes the build with `testhooks` ask for it.
 
 A store is unnamed where the process asked for it, the hub lacked it and no line said so.
-That fails no run, because a process may ask for a store that it does not need, so a person judges it.
+That fails no run, because a process may ask for a store that it does not need.
 Keep the summary with the result of the check, where the next one can find it.
 
 - With no earlier summary of the same process, judge each unnamed store from the source, and write with the result why the process does not need it.
 
 - With an earlier one, compare the two with `diff`, and judge only what is new.
 
-A store that the process needs and does not name fails the check.
+A store that the process needs and does not name fails the check, though the test passes.
 
 ## A release that has no audit
 
