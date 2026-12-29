@@ -1,0 +1,202 @@
+{
+  "rows": [
+    {
+      "id": "R1-1",
+      "head": "first",
+      "only": "rule 10: a restored topic is not told",
+      "story": [
+        "the host gives its whole list",
+        "the program starts again"
+      ],
+      "never": [
+        "the list is asked once more"
+      ]
+    },
+    {
+      "id": "R1-2",
+      "head": "first",
+      "only": "rule 7: an owed sign-in does not go",
+      "story": [
+        "the host gives its whole list",
+        "the save succeeds"
+      ],
+      "never": [
+        "the list is asked once more",
+        "the program starts again"
+      ]
+    },
+    {
+      "id": "R1-3",
+      "head": "first",
+      "only": "rule 10: a restored topic is told twice for one loss",
+      "story": [
+        "the host gives its whole list",
+        "the list is asked once more"
+      ],
+      "never": []
+    },
+    {
+      "id": "R1-6",
+      "head": "first",
+      "only": "rule 13: a live copy of the present list is not given",
+      "story": [
+        "the heartbeat is answered",
+        "the host does not know its list"
+      ],
+      "never": [
+        "the list is asked once more",
+        "the program starts again",
+        "the program starts again without its saved list",
+        "the program is the first of a new session"
+      ]
+    },
+    {
+      "id": "R2-1-crash",
+      "head": "second",
+      "only": "rule 7: the host is not asked for its list",
+      "story": [
+        "the save succeeds",
+        "the program starts again without its saved list"
+      ],
+      "never": [
+        "the list is asked once more",
+        "a page is past the gaps"
+      ]
+    },
+    {
+      "id": "R2-1-no-crash",
+      "head": "second",
+      "only": "rule 7: the host is not asked for its list",
+      "story": [
+        "the list is asked once more",
+        "the save succeeds"
+      ],
+      "never": [
+        "the program starts again",
+        "a page is past the gaps"
+      ]
+    },
+    {
+      "id": "R2-2-stored",
+      "head": "second",
+      "only": "rule 7: the whole list does not go after no_list",
+      "story": [
+        "the list is answered",
+        "the list is asked once more"
+      ],
+      "never": [
+        "the program starts again",
+        "the program starts again without its saved list",
+        "the program is the first of a new session"
+      ]
+    },
+    {
+      "id": "R2-2-start",
+      "head": "second",
+      "only": "rule 7: a start goes that nobody owes",
+      "story": [
+        "the list is answered",
+        "the list is asked once more"
+      ],
+      "never": [
+        "the program starts again",
+        "the program starts again without its saved list",
+        "the program is the first of a new session"
+      ]
+    },
+    {
+      "id": "R2-3",
+      "head": "second",
+      "only": "rule 6: no list goes under the new rights",
+      "story": [
+        "the rights change",
+        "the host does not know its list"
+      ],
+      "never": [
+        "the list is asked once more",
+        "the program starts again",
+        "the program starts again without its saved list",
+        "the program is the first of a new session"
+      ],
+      "alphabet": [
+        "the list is asked",
+        "the list is judged",
+        "the list is answered",
+        "the save goes out",
+        "the save succeeds",
+        "the log goes far back",
+        "the rights change",
+        "the host does not know its list",
+        "a heartbeat goes out",
+        "the heartbeat is answered",
+        "the host follows u"
+      ]
+    },
+    {
+      "id": "R2-4",
+      "head": "second",
+      "only": "rule 7: an owed sign-in does not go",
+      "story": [
+        "the host gives its whole list",
+        "the list is asked once more",
+        "the save succeeds"
+      ],
+      "never": [
+        "the program starts again"
+      ]
+    },
+    {
+      "id": "R2-5",
+      "head": "second",
+      "only": "rule 7: the host is not asked for its list",
+      "story": [
+        "a page is past the gaps",
+        "the heartbeat is answered"
+      ],
+      "never": [
+        "the list is asked once more",
+        "the program starts again",
+        "the program starts again without its saved list",
+        "the program is the first of a new session"
+      ],
+      "alphabet": [
+        "the list is asked",
+        "the list is judged",
+        "the list is answered",
+        "the save goes out",
+        "the save succeeds",
+        "the list is lost",
+        "a page is past the gaps",
+        "the records of the session are restored",
+        "a heartbeat goes out",
+        "the heartbeat is answered",
+        "the log comes back under another name",
+        "another program ends t"
+      ]
+    },
+    {
+      "id": "R2-6",
+      "head": "second",
+      "only": "rule 10: one save tells a topic as back and as gone",
+      "story": [
+        "the service takes t off"
+      ],
+      "never": [
+        "the list is asked once more",
+        "the program starts again",
+        "the program starts again without its saved list",
+        "the program is the first of a new session"
+      ]
+    }
+  ],
+  "hashes": {
+    "first": {
+      "follows": "2331e97e34ffa3c557d4dffcb2efeb16d37bd50a33b523e699e4b19a9ada0824",
+      "list-answer": "12c2280dd3be651589215e08b53526faa0316eb97b93049e1637bdaaab6000f8"
+    },
+    "second": {
+      "follows": "85cf24f50b220250c2957ee552537c72baa45ce31aa91868077ed72dbc44650b",
+      "list-answer": "f5ef586eb1d3668ca5b909ba3dee6a803cce1f50148ff750c75e70d8614fecf7"
+    }
+  }
+}
