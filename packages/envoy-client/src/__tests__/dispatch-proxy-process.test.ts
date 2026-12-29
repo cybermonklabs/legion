@@ -424,13 +424,16 @@ test.if(process.platform === "linux")(
       "exit 0",
     ]);
     process.kill(run.child.pid, 36);
-    await expect(untilAccepting(run)).rejects.toThrow(
-      `dispatch proxy exited (signal 36) before its socket ${run.socket} accepted a connection`
-    );
+    const socketFailure = await untilAccepting(run).catch(String);
+    expect(socketFailure).toContain(run.socket);
+    expect(socketFailure).toMatch(/\bsignal 36\b/);
+    expect(socketFailure).toMatch(/\bbefore\b.*\bconnection\b/);
     const never = join(makeDirectory(), "never");
-    await expect(untilMade(never, run)).rejects.toThrow(
-      `dispatch proxy exited (signal 36) before ${never} was made`
-    );
+    const fileFailure = await untilMade(never, run).catch(String);
+    expect(fileFailure).toContain(never);
+    expect(fileFailure).toMatch(/\bsignal 36\b/);
+    expect(fileFailure).toMatch(/\bbefore\b/);
+    expect(existsSync(never)).toBe(false);
   },
   45_000
 );

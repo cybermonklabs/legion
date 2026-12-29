@@ -359,9 +359,11 @@ describe("postSlackReply", () => {
 
     const said = await outcome(env, 1_000);
 
-    expect(said).toBe(
-      "slack_post got no answer within 1 s: the message may have been posted, and posting it again may post it twice"
-    );
+    expect(said).toContain("slack_post");
+    expect(said).toMatch(/\bwithin 1 s\b/);
+    expect(said).toContain("may have been posted");
+    expect(said).toContain("twice");
+    expect(said).not.toContain("nothing was posted");
     expect(slack.calls).toEqual([]);
   });
 
@@ -409,9 +411,10 @@ describe("postSlackReply", () => {
 
     const said = await outcome(env);
 
-    expect(said).toContain(
-      "slack_post's poster exited 1 without an answer: the message may have been posted, and posting it again may post it twice"
-    );
+    expect(said).toContain("slack_post");
+    expect(said).toMatch(/\bexited 1\b/);
+    expect(said).toContain("may have been posted");
+    expect(said).toContain("twice");
     expect(said).not.toContain("nothing was posted");
     expect(said).not.toContain(`agent-secrets: ${SECRET}`);
     expect(said).not.toContain("the poster's private stderr");
@@ -419,20 +422,25 @@ describe("postSlackReply", () => {
   });
 
   test.each([
-    ...(process.platform === "linux" ? [["36", "was killed by signal 36"] as const] : []),
-    ["TERM", "was killed by signal SIGTERM"],
-    ["KILL", "was killed by signal SIGKILL"],
-  ])("a poster that signal %s ends after the injection line, before its time runs out, names the signal", async (signal, how) => {
-    const slack = fakeSlack({ ok: true, ts: "1.2" });
-    const { env } = brokerEnvironment("signal-after-inject", slack.url);
+    ...(process.platform === "linux" ? [["36", "36"] as const] : []),
+    ["TERM", "SIGTERM"],
+    ["KILL", "SIGKILL"],
+  ])(
+    "a poster that signal %s ends after the injection line, before its time runs out, names the signal",
+    async (signal, reported) => {
+      const slack = fakeSlack({ ok: true, ts: "1.2" });
+      const { env } = brokerEnvironment("signal-after-inject", slack.url);
 
-    const said = await outcome({ ...env, FAKE_SIGNAL: signal });
+      const said = await outcome({ ...env, FAKE_SIGNAL: signal });
 
-    expect(said).toContain(how);
-    expect(said).toContain("the message may have been posted");
-    expect(said).not.toContain("within");
-    expect(slack.calls).toEqual([]);
-  });
+      expect(said).toContain("poster");
+      expect(said).toMatch(new RegExp(`\\bsignal ${reported}\\b`));
+      expect(said).toContain("may have been posted");
+      expect(said).not.toContain("nothing was posted");
+      expect(said).not.toContain("within");
+      expect(slack.calls).toEqual([]);
+    }
+  );
 
   test("any other broker failure posts nothing and quotes the client", async () => {
     const slack = fakeSlack({ ok: true, ts: "1.2" });

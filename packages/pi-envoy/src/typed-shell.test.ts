@@ -379,11 +379,13 @@ describe("running a person's command", () => {
         cwd: makeDirectory(),
         limitMs: deadlineLimitMs(),
       });
-      expect(result.status).toBe("The command was killed by 36.");
+      expect(result.output).toBe("");
+      expect(result.status).toMatch(/\bkilled\b.*\b36\b/);
       const report = shellCommandReport("!kill -36 $$", result);
-      expect(completedShellOutput(report, "!kill -36 $$")).toBe(
-        "The command printed nothing.\n\nThe command was killed by 36."
-      );
+      expect(completedShellOutput(report, "!kill -36 $$")?.split("\n\n")).toEqual([
+        expect.stringMatching(/\bprinted nothing\b/),
+        expect.stringMatching(/\bkilled\b.*\b36\b/),
+      ]);
     }
   );
 

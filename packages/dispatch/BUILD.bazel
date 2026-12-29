@@ -272,23 +272,6 @@ bun_test(
     tools = ["node"],
 )
 
-bun_test(
-    name = "local_instance_support_test",
-    size = "small",
-    srcs = [
-        "e2e/harness-reaper.ts",
-        "e2e/local-instance-support.test.ts",
-        "e2e/local-instance-support.ts",
-        "e2e/reaper.ts",
-    ],
-    bun_args = ["e2e/local-instance-support.test.ts"],
-    data = [
-        "//packages/contracts:srcs",
-        "//packages/test-fixtures:srcs",
-    ],
-    script = "test:harness",
-)
-
 _HARNESS_RUNTIME_INPUTS = [
     "e2e/harness-broker.ts",
     "e2e/harness-embedder.ts",
@@ -304,6 +287,19 @@ _HARNESS_RUNTIME_INPUTS = [
     "e2e/run-file.ts",
     "//packages/test-fixtures:srcs",
 ] + E2E_READS["e2e/harness-reaper.ts"]
+
+bun_test(
+    name = "local_instance_support_test",
+    size = "small",
+    srcs = ["e2e/local-instance-support.test.ts"],
+    bun_args = ["e2e/local-instance-support.test.ts"],
+    data = _HARNESS_RUNTIME_INPUTS + [
+        "e2e/configurations.ts",
+        "e2e/local-instance-support.ts",
+        "//packages/contracts:srcs",
+    ],
+    script = "test:harness",
+)
 
 _HARNESS_START_INPUTS = _HARNESS_RUNTIME_INPUTS + [
     "e2e/configurations.ts",

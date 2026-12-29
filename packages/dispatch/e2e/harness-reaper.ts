@@ -118,7 +118,9 @@ function ensureReaper(base = tmpdir()): Reaper {
     return true;
   };
   const ended = (child: EndedChild): void =>
-    fail(`${endedHow(child)} ${ready ? "after it said it was ready" : "before it said it was ready"}`);
+    fail(
+      `${endedHow(child)} ${ready ? "after it said it was ready" : "before it said it was ready"}`
+    );
   const didNotStart = (error: unknown): void =>
     fail(`did not start: ${error instanceof Error ? error.message : String(error)}`);
   if (typeof Bun === "undefined") {

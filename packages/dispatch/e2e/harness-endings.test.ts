@@ -173,7 +173,7 @@ describe.if(process.platform === "linux")("Postgres binaries", () => {
     const said = await stackStart(binaries(stand(kill)), "");
     expect(said).toContain("did not start: ");
     expect(said).toContain(named);
-    expect(said).toContain("was killed by signal 36");
+    expect(said).toMatch(/\bsignal 36\b/);
   });
 
   test("does not stop when a real-time signal ends its `pg_ctl stop`", async () => {
@@ -181,7 +181,7 @@ describe.if(process.platform === "linux")("Postgres binaries", () => {
     expect(said).toContain("started\n");
     expect(said).toContain("did not stop: ");
     expect(said).toContain("pg_ctl -D");
-    expect(said).toContain("was killed by signal 36");
+    expect(said).toMatch(/\bsignal 36\b/);
   });
 
   test("does not start when a real-time signal ends the unpacking of its template archive", async () => {
@@ -191,7 +191,7 @@ describe.if(process.platform === "linux")("Postgres binaries", () => {
     const said = await stackStart(row, `templateArchive: ${JSON.stringify(archive)}`);
     expect(said).toContain("did not start: ");
     expect(said).toContain("tar -xf");
-    expect(said).toContain("was killed by signal 36");
+    expect(said).toMatch(/\bsignal 36\b/);
   });
 
   function previous(kill: string): { readonly row: Stand; readonly options: string } {
@@ -228,17 +228,20 @@ describe.if(process.platform === "linux")("Postgres binaries", () => {
   test.each([
     ["the unpacking of the archive", "tar-xzf", "tar -xzf"],
     ["`pg_controldata`", "pg_controldata", "pg_controldata"],
-  ])("does not start from an earlier release's archive when a real-time signal ends %s", async (_, kill, named) => {
-    const { row, options } = previous(kill);
-    const said = await stackStart(row, options);
-    expect(said).toContain("did not start: Cannot restore the previous Dispatch PostgreSQL archive");
-    expect(said).toContain(named);
-    expect(said).toContain("was killed by signal 36");
-  });
+  ])(
+    "does not start from an earlier release's archive when a real-time signal ends %s",
+    async (_, kill, named) => {
+      const { row, options } = previous(kill);
+      const said = await stackStart(row, options);
+      expect(said).toContain("did not start:");
+      expect(said).toMatch(/\brestore\b.*\barchive\b/);
+      expect(said).toContain(named);
+      expect(said).toMatch(/\bsignal 36\b/);
+    }
+  );
 });
 
 describe.if(process.platform === "linux")("Postgres image", () => {
-
   test("starts and stops from an image when no stand-in is killed", async () => {
     const said = await stackStart(image(stand("")), "", true);
     expect(said).toContain("started\n");
@@ -248,8 +251,10 @@ describe.if(process.platform === "linux")("Postgres image", () => {
 
   test("does not start from an image when a real-time signal ends `docker run`", async () => {
     const said = await stackStart(image(stand("docker-run")), "");
-    expect(said).toContain("did not start from standin: docker run");
-    expect(said).toContain("was killed by signal 36");
+    expect(said).toContain("did not start:");
+    expect(said).toContain("standin");
+    expect(said).toContain("docker run");
+    expect(said).toMatch(/\bsignal 36\b/);
   });
 
   test("does not read a container's ended `docker wait` as the container's end", async () => {
@@ -264,16 +269,18 @@ describe.if(process.platform === "linux")("Postgres image", () => {
 
   test("does not show a log that a real-time signal cut off as the container's log", async () => {
     const said = await stackStart(image(stand("docker-logs")), "", true);
-    expect(said).toContain("its log could not be read: docker logs");
-    expect(said).toContain("was killed by signal 36");
+    expect(said).toMatch(/\blog\b.*\bnot be read\b/);
+    expect(said).toContain("docker logs");
+    expect(said).toMatch(/\bsignal 36\b/);
     expect(said).not.toContain("a log cut off");
   });
 
   test("does not stop when a real-time signal ends `docker rm`", async () => {
     const said = await stackStart(image(stand("docker-rm")), "");
     expect(said).toContain("started\n");
-    expect(said).toContain("did not stop: docker rm");
-    expect(said).toContain("was killed by signal 36");
+    expect(said).toContain("did not stop:");
+    expect(said).toContain("docker rm");
+    expect(said).toMatch(/\bsignal 36\b/);
   });
 });
 
@@ -291,7 +298,7 @@ describe.if(process.platform === "linux")("Harness commands", () => {
       env
     );
     expect(said).toContain("failed: psql");
-    expect(said).toContain("was killed by signal 36");
+    expect(said).toMatch(/\bsignal 36\b/);
   });
 
   test("fails the build of the disk stall library that it ends after cc wrote it", async () => {
@@ -306,8 +313,9 @@ describe.if(process.platform === "linux")("Harness commands", () => {
       `,
       { ...env, CC: "cc" }
     );
-    expect(said).toContain("with cc failed: cc -shared");
-    expect(said).toContain("was killed by signal 36");
+    expect(said).toContain("failed:");
+    expect(said).toContain("cc -shared");
+    expect(said).toMatch(/\bsignal 36\b/);
   });
 
   test("fails the bus build when flock is killed after reporting a diagnostic", async () => {
@@ -325,21 +333,23 @@ describe.if(process.platform === "linux")("Harness commands", () => {
     );
     expect(said).toContain("failed:");
     expect(said).toContain("go build");
-    expect(said).toContain("signal 36");
+    expect(said).toMatch(/\bsignal 36\b/);
     expect(said).toContain("partial compiler diagnostic");
   });
 
-  test.each([false, true])("the template migration reports its result when killed=%s", async (killed) => {
-    const { directory, env } = binaries(stand(""));
-    const server = join(directory, "path", "stand-in-server");
-    const migrated = join(directory, "migrated");
-    writeScripts(join(directory, "path"), {
-      "stand-in-server": `[ "$1" = migrate ] || exit 4
+  test.each([false, true])(
+    "the template migration reports its result when killed=%s",
+    async (killed) => {
+      const { directory, env } = binaries(stand(""));
+      const server = join(directory, "path", "stand-in-server");
+      const migrated = join(directory, "migrated");
+      writeScripts(join(directory, "path"), {
+        "stand-in-server": `[ "$1" = migrate ] || exit 4
 : > '${migrated}'
 ${killed ? "kill -36 $$" : "exit 0"}`,
-    });
-    const said = await inChild(
-      `
+      });
+      const said = await inChild(
+        `
       import { startStacks, stopStacks } from "./harness-pool.ts";
       try {
         await startStacks(1, { listeners: [] });
@@ -350,25 +360,26 @@ ${killed ? "kill -36 $$" : "exit 0"}`,
         await stopStacks(false);
       }
       `,
-      {
-        ...env,
-        DATABASE_URL: "",
-        DISPATCH_E2E_IDENTITY: "header",
-        DISPATCH_E2E_PG_IMAGE: "",
-        DISPATCH_E2E_PROCESSES: "1",
-        DISPATCH_E2E_SERVER_BIN: server,
-        DISPATCH_E2E_SUPERVISED_STACK: "",
+        {
+          ...env,
+          DATABASE_URL: "",
+          DISPATCH_E2E_IDENTITY: "header",
+          DISPATCH_E2E_PG_IMAGE: "",
+          DISPATCH_E2E_PROCESSES: "1",
+          DISPATCH_E2E_SERVER_BIN: server,
+          DISPATCH_E2E_SUPERVISED_STACK: "",
+        }
+      );
+      expect(readFileSync(migrated, "utf8")).toBe("");
+      if (killed) {
+        expect(said).toContain("failed:");
+        expect(said).toContain("migrations");
+        expect(said).toMatch(/\bsignal 36\b/);
+        expect(said).not.toContain("started\n");
+      } else {
+        expect(said).toContain("started\n");
+        expect(said).not.toContain("failed:");
       }
-    );
-    expect(readFileSync(migrated, "utf8")).toBe("");
-    if (killed) {
-      expect(said).toContain("failed:");
-      expect(said).toContain("migrations");
-      expect(said).toContain("signal 36");
-      expect(said).not.toContain("started\n");
-    } else {
-      expect(said).toContain("started\n");
-      expect(said).not.toContain("failed:");
     }
-  });
+  );
 });

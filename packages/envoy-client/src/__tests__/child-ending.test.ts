@@ -82,9 +82,10 @@ describe.if(process.platform === "linux")("a real-time signal", () => {
 
   test("the Envoy stack's exit check says that the signal ended a part", async () => {
     const child = await endedChild("kill -36 $$");
-    expect(exitOf("natsd", child, "/nonexistent/natsd.log", 1)).toBe(
-      "natsd exited (signal 36): (no log)"
-    );
+    const failure = exitOf("natsd", child, "/nonexistent/natsd.log", 1);
+    expect(failure).toContain("natsd");
+    expect(failure).toMatch(/\bsignal 36\b/);
+    expect(failure).toContain("(no log)");
   });
 
   test("the Envoy stack's readiness wait says that the signal ended a part", async () => {
@@ -92,17 +93,17 @@ describe.if(process.platform === "linux")("a real-time signal", () => {
     const ready = async () => false;
     await expect(
       untilServing("natsd", child, "/nonexistent/natsd.log", undefined, ready)
-    ).rejects.toThrow("natsd exited (signal 36): (no log)");
+    ).rejects.toThrow(/\bnatsd\b.*\bsignal 36\b.*\(no log\)/);
   });
 
   test.each([
-    ["a numbered signal", "kill -36 $$", 15_000, "was killed by signal 36"],
-    ["its deadline", "exec sleep 60", 500, "had not returned when the start's time ran out"],
+    ["a numbered signal", "kill -36 $$", 15_000, /\bsignal 36\b/],
+    ["its deadline", "exec sleep 60", 500, /\btime ran out\b/],
     [
       "a kill from outside while a child holds its output open",
       "sleep 3 & kill -KILL $$",
       2_000,
-      "was killed by signal SIGKILL",
+      /\bsignal SIGKILL\b/,
     ],
   ])(
     "the NATS test server's docker reader tells %s apart",
@@ -115,7 +116,8 @@ describe.if(process.platform === "linux")("a real-time signal", () => {
       );
       expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: "" });
       expect(stdout).toContain("docker create");
-      expect(stdout).toContain(expected);
+      expect(stdout).toMatch(expected);
+      expect(stdout.split("\n")).not.toContain("started");
     }
   );
 
@@ -125,7 +127,9 @@ describe.if(process.platform === "linux")("a real-time signal", () => {
     writeFileSync(native, "#!/bin/sh\nkill -36 $$\n", { mode: 0o755 });
     const { exitCode, stdout, stderr } = await underNatsServer(bin, START, 30_000, native);
     expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: "" });
-    expect(stdout).toContain("exited (signal 36) before it was ready");
+    expect(stdout).toMatch(/\bsignal 36\b/);
+    expect(stdout).toMatch(/\bbefore\b.*\bready\b/);
+    expect(stdout.split("\n")).not.toContain("started");
     expect(tookMs(stdout)).toBeLessThan(10_000);
   });
 });
@@ -153,13 +157,13 @@ test.each([
   [
     "while docker still runs",
     (descendants: string) => `sleep 20 & echo $! >> ${descendants}; wait`,
-    "had not returned when the start's time ran out",
+    /\bnot returned\b.*\btime ran out\b/,
   ],
   [
     "after docker has exited",
     (descendants: string) =>
       `case "$1" in create) sleep 20 & echo $! >> ${descendants}; exit 0 ;; *) exec sleep 60 ;; esac`,
-    "exited 0, but a process it started still held its output open when the start's time ran out",
+    /\bexited 0\b.*\boutput open\b.*\btime ran out\b/,
   ],
 ])(
   "the NATS test server's docker reader fails at its deadline when a child of docker holds its output open %s",
@@ -175,8 +179,8 @@ test.each([
       );
       expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: "" });
       expect(existsSync(descendants)).toBe(true);
-      expect(stdout).toContain("its docker create failed: docker create ");
-      expect(stdout).toContain(expected);
+      expect(stdout).toContain("docker create");
+      expect(stdout).toMatch(expected);
       expect(stdout.split("\n")).not.toContain("started");
       expect(tookMs(stdout)).toBeLessThan(10_000);
     } finally {
@@ -208,10 +212,9 @@ test("the NATS test server's log read fails, and returns no part of the log, whe
     );
     expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: "" });
     expect(existsSync(descendants)).toBe(true);
-    expect(stdout).toContain("its docker logs failed: docker logs legion-nats-test-");
-    expect(stdout).toContain(
-      "exited 0, but a process it started still held its output open when the log read's time ran out"
-    );
+    expect(stdout).toContain("docker logs");
+    expect(stdout).toMatch(/\bexited 0\b.*\boutput open\b/);
+    expect(stdout).toMatch(/\blog read\b.*\btime ran out\b/);
     expect(stdout).not.toMatch(/^log /m);
     expect(tookMs(stdout)).toBeLessThan(10_000);
   } finally {

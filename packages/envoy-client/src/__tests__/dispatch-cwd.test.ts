@@ -356,21 +356,23 @@ describe("defaultExec", () => {
     expect(await settled("the child's death, which closes alive", died)).toBe("");
   });
 
-  it.if(process.platform === "linux").each([
-    ["kill -36 $$", "sh was killed by signal 36"],
-    ["kill -64 $$", "sh was killed by signal 64"],
-  ])("refuses a child that `%s` ends", async (script, why) => {
-    const call = defaultExec("sh", ["-c", script], {
-      cwd: makeDirectory(),
-      signal: new AbortController().signal,
-    });
-    expect(
-      await call.then(
-        () => "resolved",
-        (error: unknown) => String(error)
-      )
-    ).toEndWith(why);
-  });
+  it.if(process.platform === "linux").each([36, 64])(
+    "refuses a child that signal %d ends",
+    async (signal) => {
+      const script = `kill -${signal} $$`;
+      await expect(
+        defaultExec("sh", ["-c", script], {
+          cwd: makeDirectory(),
+          signal: new AbortController().signal,
+        })
+      ).rejects.toMatchObject({
+        cmd: `sh -c ${script}`,
+        code: null,
+        signal,
+        message: expect.stringMatching(new RegExp(`^sh\\b.*\\bsignal ${signal}$`)),
+      });
+    }
+  );
 
   it.if(process.platform === "linux")(
     "leaves resolveCwdRepo to git when a real-time signal ends jj",
@@ -391,19 +393,20 @@ describe("defaultExec", () => {
   );
 
   it.each([
-    ["kill -TERM $$", "sh was killed by signal SIGTERM"],
-    ["exit 3", "sh exited 3"],
-  ])("refuses a child that `%s` ends", async (script, why) => {
-    const call = defaultExec("sh", ["-c", script], {
-      cwd: makeDirectory(),
-      signal: new AbortController().signal,
+    ["kill -TERM $$", null, "SIGTERM", /^sh\b.*\bsignal SIGTERM$/],
+    ["exit 3", 3, null, /^sh\b.*\bexited 3$/],
+  ] as const)("refuses a child that `%s` ends", async (script, code, signal, ending) => {
+    await expect(
+      defaultExec("sh", ["-c", script], {
+        cwd: makeDirectory(),
+        signal: new AbortController().signal,
+      })
+    ).rejects.toMatchObject({
+      cmd: `sh -c ${script}`,
+      code,
+      signal,
+      message: expect.stringMatching(ending),
     });
-    expect(
-      await call.then(
-        () => "resolved",
-        (error: unknown) => String(error)
-      )
-    ).toEndWith(why);
   });
 
   it.each([

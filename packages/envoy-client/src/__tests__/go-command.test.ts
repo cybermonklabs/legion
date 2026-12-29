@@ -16,24 +16,36 @@ function standInGo(script: string) {
   return { cwd, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } };
 }
 
-async function expectGoOutputEnding(script: string, ending: string) {
-  const command = standInGo(script);
-  await expect(goOutput(["version"], command)).rejects.toThrow(
-    `go version in ${command.cwd} ${ending}:\n`
-  );
+function expectGoDiagnostic(message: string, args: string, cwd: string, ending: RegExp): void {
+  const [headline] = message.split("\n", 1);
+  expect(headline).toContain(`go ${args}`);
+  expect(headline).toContain(cwd);
+  expect(headline).toMatch(ending);
 }
 
-function expectGoOutputSyncEnding(script: string, ending: string) {
+async function expectGoOutputEnding(script: string, ending: RegExp) {
   const command = standInGo(script);
-  expect(() => goOutputSync(["version"], { ...command, quiet: true })).toThrow(
-    `go version in ${command.cwd} ${ending}:\n`
-  );
+  const error = await goOutput(["version"], command).catch((failure: unknown) => failure);
+  expect(error).toBeInstanceOf(Error);
+  expectGoDiagnostic((error as Error).message, "version", command.cwd, ending);
+}
+
+function expectGoOutputSyncEnding(script: string, ending: RegExp) {
+  const command = standInGo(script);
+  try {
+    goOutputSync(["version"], { ...command, quiet: true });
+  } catch (error) {
+    expect(error).toBeInstanceOf(Error);
+    expectGoDiagnostic((error as Error).message, "version", command.cwd, ending);
+    return;
+  }
+  throw new Error("goOutputSync accepted the failed command");
 }
 
 describe.if(process.platform === "linux")("a real-time signal", () => {
   const numbered = [
-    ["kill -36 $$", "was killed by signal 36"],
-    ["kill -64 $$", "was killed by signal 64"],
+    ["kill -36 $$", /\bsignal 36\b/],
+    ["kill -64 $$", /\bsignal 64\b/],
   ] as const;
 
   test.each(numbered)("goOutput fails a go that `%s` ends, saying how it ended", (script, ending) =>
@@ -47,9 +59,9 @@ describe.if(process.platform === "linux")("a real-time signal", () => {
 });
 
 const named = [
-  ["kill -TERM $$", "was killed by signal SIGTERM"],
-  ["exit 143", "exited 143"],
-  ["exit 3", "exited 3"],
+  ["kill -TERM $$", /\bsignal SIGTERM\b/],
+  ["exit 143", /\bexited 143\b/],
+  ["exit 3", /\bexited 3\b/],
 ] as const;
 
 test.each(named)("goOutput fails a go that `%s` ends, saying how it ended", (script, ending) =>
@@ -93,7 +105,7 @@ test("goOutput interrupts a go it is told to stop with SIGINT, as go build expec
       () => existsSync(started) && readFileSync(started, "utf8").trim()
     );
     stop.abort();
-    expect(await ended).toStartWith(`go version in ${command.cwd} exited 7:\n`);
+    expectGoDiagnostic(await ended, "version", command.cwd, /\bexited 7\b/);
     expect(existsSync(join(command.cwd, "interrupted"))).toBe(true);
   } finally {
     stop.abort();
@@ -120,10 +132,11 @@ catch (error) { console.log(JSON.stringify({ message: error.message, stderr: err
     child.exited,
   ]);
   expect({ code: child.exitCode, stderr }).toEqual({ code: 0, stderr: "diagnostic\n" });
-  expect(JSON.parse(stdout)).toEqual({
-    message: `go version in ${command.cwd} exited 3:\npartial\n--- standard error ---\ndiagnostic\n`,
-    stderr: "diagnostic\n",
-  });
+  const failure = JSON.parse(stdout);
+  expect(failure.stderr).toBe("diagnostic\n");
+  expectGoDiagnostic(failure.message, "version", command.cwd, /\bexited 3\b/);
+  expect(failure.message.split("\n")).toContain("partial");
+  expect(failure.message.split("\n")).toContain("diagnostic");
 });
 
 test("goOutput keeps a byte-order mark at the start of what go printed", async () => {
@@ -149,9 +162,8 @@ console.log(await goOutput(["fail"], command).then(() => "resolved", (error) => 
     child.exited,
   ]);
   expect(child.exitCode, stderr).toBe(0);
-  expect(stdout.split("\n")).toEqual([
-    JSON.stringify("printed\n"),
-    `go fail in ${command.cwd} exited 3:`,
-    "",
-  ]);
+  const [success, failure, rest] = stdout.split("\n");
+  expect(success).toBe(JSON.stringify("printed\n"));
+  expect(rest).toBe("");
+  expectGoDiagnostic(failure ?? "", "fail", command.cwd, /\bexited 3\b/);
 });

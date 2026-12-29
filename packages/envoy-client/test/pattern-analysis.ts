@@ -125,7 +125,9 @@ export async function rewritePatternRecord(
     const run = Bun.spawnSync([process.execPath, Bun.main, name], { stderr: "inherit" });
     if (!run.success) {
       const ending =
-        run.exitCode === null ? `was killed by signal ${run.signalCode}` : `exited with ${run.exitCode}`;
+        run.exitCode === null
+          ? `was killed by signal ${run.signalCode}`
+          : `exited with ${run.exitCode}`;
       throw new Error(`the analysis of ${name} ${ending}`);
     }
     const analysis = PatternAnalysis.parse(JSON.parse(run.stdout.toString()));

@@ -452,9 +452,7 @@ export async function postSlackReply(
     }
     const ending =
       child.signalCode === null ? `exited ${code}` : `was killed by signal ${child.signalCode}`;
-    throw new Error(
-      `slack_post's poster ${ending} without an answer${detail}: ${MAY_HAVE_POSTED}`
-    );
+    throw new Error(`slack_post's poster ${ending} without an answer${detail}: ${MAY_HAVE_POSTED}`);
   }
   if (line.unsent !== undefined) {
     throw new Error(`slack_post's poster did not call Slack: ${line.unsent}; nothing was posted`);

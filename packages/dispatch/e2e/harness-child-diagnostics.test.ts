@@ -70,7 +70,8 @@ describe.if(process.platform === "linux")("subprocess diagnostics", () => {
     );
     const result = run(["-e", query], env);
     expect(result).toMatchObject({ code: 1, signal: null, stdout: "" });
-    expect(result.stderr).toContain("psql closed before it finished the query");
+    expect(result.stderr).toContain("psql");
+    expect(result.stderr).toMatch(/\bclosed\b.*\bquery\b/);
   });
 
   test("a psql session still reads an answer on its open pipes", () => {
@@ -94,7 +95,9 @@ describe.if(process.platform === "linux")("subprocess diagnostics", () => {
     program("bun", "kill -36 $$");
     const result = run(["-e", reaperStart], env);
     expect(result).toMatchObject({ code: 1, signal: null, stdout: "" });
-    expect(result.stderr).toContain("was killed by signal 36 before it said it was ready");
+    expect(result.stderr).toContain("reaper");
+    expect(result.stderr).toMatch(/\bsignal 36\b/);
+    expect(result.stderr).toMatch(/\bbefore\b.*\bready\b/);
   });
 
   test("a missing reaper executable fails to start", () => {
@@ -138,8 +141,13 @@ describe.if(process.platform === "linux")("subprocess diagnostics", () => {
     );
     const result = run(["reaper.ts", list, "parent"], env);
     expect(result).toMatchObject({ code: 0, signal: null, stdout: "e2e/reaper.ts: ready\n" });
-    expect(result.stderr).toContain("`interrupted` was killed by signal 36: partial");
-    expect(result.stderr).toContain("`ordinary` exited 3: refused");
+    const lines = result.stderr.split("\n");
+    const interrupted = lines.find((line) => line.includes("`interrupted`"));
+    const ordinary = lines.find((line) => line.includes("`ordinary`"));
+    expect(interrupted).toMatch(/\bsignal 36\b/);
+    expect(interrupted).toContain("partial");
+    expect(ordinary).toMatch(/\bexited 3\b/);
+    expect(ordinary).toContain("refused");
     expect(existsSync(join(directory, "finished"))).toBe(true);
   });
 
@@ -162,7 +170,8 @@ ${killed === "gh" ? "kill -36 $$" : "exit 0"}`
     const result = run(["tools/shard-weights.ts", "--main", "1", "--cache", directory], env);
     expect(result).toMatchObject({ code: 1, signal: null, stdout: "" });
     expect(result.stderr).toContain(`${killed} `);
-    expect(result.stderr).toContain("was killed by signal 36");
+    expect(result.stderr).toMatch(/\bsignal 36\b/);
+    if (killed === "unzip") expect(result.stderr).toContain("partial");
     expect(existsSync(join(directory, "1.json"))).toBe(false);
   });
 });

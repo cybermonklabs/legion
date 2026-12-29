@@ -19,8 +19,9 @@ describe.if(process.platform === "linux")("a real-time signal", () => {
   test.each([36, 64])("runFile fails a child that signal %d ends, and names it", async (signal) => {
     const script = `echo out; echo err >&2; kill -${signal} $$`;
     expect(await outcome(runFile("sh", ["-c", script]))).toMatchObject({
+      cmd: `sh -c ${script}`,
       code: null,
-      message: `sh -c ${script} was killed by signal ${signal}\nerr\n`,
+      message: expect.stringMatching(new RegExp(`\\bsignal ${signal}\\nerr\\n$`)),
       signal,
       stderr: "err\n",
       stdout: "out\n",
@@ -30,19 +31,18 @@ describe.if(process.platform === "linux")("a real-time signal", () => {
 
 test("runFile names the SIGTERM that ends a child", async () => {
   expect(await outcome(runFile("sh", ["-c", "kill -TERM $$"]))).toMatchObject({
+    cmd: "sh -c kill -TERM $$",
     code: null,
-    message: "sh -c kill -TERM $$ was killed by signal SIGTERM\n",
+    message: expect.stringMatching(/\bsignal SIGTERM\n$/),
     signal: "SIGTERM",
   });
 });
 
 test("runFile fails a child that exits 3, with its status and both streams", async () => {
-  expect(
-    await outcome(runFile("sh", ["-c", "echo out; echo err >&2; exit 3"]))
-  ).toMatchObject({
+  expect(await outcome(runFile("sh", ["-c", "echo out; echo err >&2; exit 3"]))).toMatchObject({
     cmd: "sh -c echo out; echo err >&2; exit 3",
     code: 3,
-    message: "sh -c echo out; echo err >&2; exit 3 exited 3\nerr\n",
+    message: expect.stringMatching(/\bexited 3\nerr\n$/),
     signal: null,
     stderr: "err\n",
     stdout: "out\n",

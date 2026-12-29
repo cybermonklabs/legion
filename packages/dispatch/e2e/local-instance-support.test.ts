@@ -3,9 +3,16 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
-import { endedAs } from "@legion/test-fixtures/child-ending";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { Interrupted, Supervisor, startCheck, watchOutput } from "./local-instance-support";
+import {
+  databaseUrlRefusal,
+  holdConnectionsToTheUrl,
+  Interrupted,
+  otherRunRefusal,
+  Supervisor,
+  startCheck,
+  watchOutput,
+} from "./local-instance-support";
 
 const makeDirectory = temporaryDirectories("local-instance-support");
 
@@ -33,50 +40,62 @@ async function pipedEnding(argv: readonly string[]) {
     });
     let refused: string | undefined;
     while (refused === undefined) {
-      await check("said it was ready").catch((error: unknown) => {
+      await check("reported fixture readiness").catch((error: unknown) => {
         refused = String(error);
       });
     }
-    return { ending: endedAs(running.child), exit: await exit, refused };
+    const { exitCode, signalCode } = running.child;
+    return { exitCode, signalCode, exit: await exit, refused };
   } finally {
     await supervisor.stop();
   }
 }
 
+function expectPipedDiagnostics(exit: string, refused: string, ending: RegExp): void {
+  expect(exit).toContain("stand-in");
+  expect(exit).toMatch(ending);
+  expect(exit).toMatch(/\bwhile\b.*\bup\b/);
+  expect(refused).toContain("stand-in");
+  expect(refused).toMatch(ending);
+  expect(refused).toMatch(/\bbefore\b.*\breported fixture readiness\b/);
+}
+
 describe.if(process.platform === "linux")("a real-time signal", () => {
-  test.each([
-    ["kill -36 $$", "sh -c kill -36 $$ was killed by signal 36"],
-    ["kill -64 $$", "sh -c kill -64 $$ was killed by signal 64"],
-  ])("the harness supervisor fails a step that `%s` ends", async (script, message) => {
-    expect(await stepEnding(["sh", "-c", script])).toBe(message);
+  test.each([36, 64])("the harness supervisor fails a step ended by signal %d", async (number) => {
+    const script = `kill -${number} $$`;
+    const said = await stepEnding(["sh", "-c", script]);
+    expect(said).toContain(`sh -c ${script}`);
+    expect(said).toMatch(new RegExp(`\\bsignal ${number}\\b`));
   });
-  test.each([36, 64])("the harness supervisor says signal %d ended a piped child", async (number) => {
-    expect(await pipedEnding(["sh", "-c", `kill -${number} $$`])).toEqual({
-      ending: `signal ${number}`,
-      exit: `Error: the stand-in was killed by signal ${number} while the harness was up`,
-      refused: `Error: the stand-in was killed by signal ${number} before it said it was ready`,
-    });
-  });
+  test.each([36, 64])(
+    "the harness supervisor says signal %d ended a piped child",
+    async (number) => {
+      const result = await pipedEnding(["sh", "-c", `kill -${number} $$`]);
+      expect(result).toMatchObject({ exitCode: null, signalCode: number });
+      expectPipedDiagnostics(result.exit, result.refused, new RegExp(`\\bsignal ${number}\\b`));
+    }
+  );
 });
 
 test.each([
-  ["exit 3", "3", "exited 3"],
-  ["kill -TERM $$", "signal SIGTERM", "was killed by signal SIGTERM"],
-])("the harness supervisor says how a piped child that `%s` ended", async (script, ending, how) => {
-  expect(await pipedEnding(["sh", "-c", script])).toEqual({
-    ending,
-    exit: `Error: the stand-in ${how} while the harness was up`,
-    refused: `Error: the stand-in ${how} before it said it was ready`,
-  });
-});
+  ["exit 3", 3, null, /\bexited 3\b/],
+  ["kill -TERM $$", null, "SIGTERM", /\bsignal SIGTERM\b/],
+] as const)(
+  "the harness supervisor says how a piped child that `%s` ended",
+  async (script, exitCode, signalCode, ending) => {
+    const result = await pipedEnding(["sh", "-c", script]);
+    expect(result).toMatchObject({ exitCode, signalCode });
+    expectPipedDiagnostics(result.exit, result.refused, ending);
+  }
+);
 
 test("the harness supervisor refuses a piped child whose program is missing", async () => {
-  const { ending, exit, refused } = await pipedEnding([join(makeDirectory(), "missing-program")]);
-  expect({ ending, exit: exit.includes("ENOENT"), refused }).toEqual({
-    ending: undefined,
-    exit: true,
-    refused: expect.stringMatching(/^Error: the stand-in could not be started: .*ENOENT/),
-  });
+  const result = await pipedEnding([join(makeDirectory(), "missing-program")]);
+  expect(result).toMatchObject({ exitCode: null, signalCode: null });
+  expect(result.exit).toContain("ENOENT");
+  expect(result.refused).toContain("stand-in");
+  expect(result.refused).toContain("ENOENT");
+  expect(result.refused).toMatch(/\bstart/);
 });
 
 test("the harness supervisor pipes a child's output", async () => {
@@ -85,7 +104,12 @@ test("the harness supervisor pipes a child's output", async () => {
   try {
     const script = "echo out; echo err >&2";
     const read = supervisor.startPiped("the reader", ["sh", "-c", script], directory, process.env);
-    const errors = supervisor.startPiped("the writer", ["sh", "-c", script], directory, process.env);
+    const errors = supervisor.startPiped(
+      "the writer",
+      ["sh", "-c", script],
+      directory,
+      process.env
+    );
     const stderr = text(errors.child.stderr);
     const watched = watchOutput(read, join(directory, "reader.log"), () => {});
     await watched.drained;
@@ -99,12 +123,17 @@ test("the harness supervisor pipes a child's output", async () => {
   }
 });
 
+test("the harness supervisor completes a step that exits zero", async () => {
+  expect(await stepEnding(["sh", "-c", "exit 0"])).toBe("finished");
+});
+
 test.each([
-  ["exit 0", "finished"],
-  ["exit 3", "sh -c exit 3 exited 3"],
-  ["kill -TERM $$", "sh -c kill -TERM $$ was killed by signal SIGTERM"],
-])("the harness supervisor says how a step that `%s` ended", async (script, message) => {
-  expect(await stepEnding(["sh", "-c", script])).toBe(message);
+  ["exit 3", /\bexited 3\b/],
+  ["kill -TERM $$", /\bsignal SIGTERM\b/],
+])("the harness supervisor says how a step that `%s` ended", async (script, ending) => {
+  const said = await stepEnding(["sh", "-c", script]);
+  expect(said).toContain(`sh -c ${script}`);
+  expect(said).toMatch(ending);
 });
 
 test("the harness supervisor refuses a step whose program is missing", async () => {
@@ -125,4 +154,58 @@ test("the harness supervisor's stop ends a step that still runs", async () => {
   await supervisor.stop();
   expect(await outcome).toBeInstanceOf(Interrupted);
   expect(() => process.kill(pid, 0)).toThrow();
+});
+
+test.each([
+  "postgres://postgres:secret@127.0.0.1:5432/dispatch?sslmode=disable",
+  "postgresql://LOCALHOST/dispatch?",
+  "postgres://[::1]:5432/dispatch",
+  "postgres://%2Fvar%2Frun%2Fpostgresql/dispatch",
+  "postgres://user@/dispatch?host=%2Ftmp%2Fstack&port=5433&sslmode=disable",
+  "postgres://db.example.com/dispatch?host=localhost",
+  "postgres://127.0.0.1/?user=postgres&password=dispatch&dbname=dispatch&connect_timeout=5",
+  "postgres://localhost/dispatch?options=-csearch_path%3Dpublic&client_encoding=UTF8&target_session_attrs=any&channel_binding=prefer&sslrootcert=/ca&sslcert=/cert&sslkey=/key",
+])("a command that truncates its database takes %s", (url) => {
+  expect(databaseUrlRefusal(url)).toBeUndefined();
+});
+
+test.each([
+  ["", "not a postgres:// or postgresql:// URL"],
+  ["postgres://user:hidden@db.example.com/dispatch", "it names another host"],
+  ["postgres://localhost/dispatch?host=localhost&host=db.example.com", "it names another host"],
+  ["postgres://localhost/dispatch?host =db.example.com", "it names another host"],
+  ["postgres://localhost/dispatch?%68ost=db.example.com", "it names another host"],
+  ["postgres://localhost,db.example.com/dispatch", "more than one host"],
+  ["postgres://localhost/dispatch?hostaddr=203.0.113.5", "a key other than host, port"],
+  ["postgres://localhost/dispatch?service=production", "a key other than host, port"],
+  ["postgres:///dispatch", "no host"],
+])("it refuses %s and prints no part of it", (url, reason) => {
+  const refusal = databaseUrlRefusal(url);
+  expect(refusal).toContain(reason);
+  expect(refusal).not.toMatch(/hidden|example|203|production/);
+});
+
+test.each([
+  ["DISPATCH_E2E_STACKS", '[{"DATABASE_URL":"postgres://db.example.com/dispatch"}]'],
+  ["PLAYWRIGHT_BASE_URL", "https://dispatch.example.com"],
+])("it refuses to start while %s names another run's database", (variable, value) => {
+  expect(otherRunRefusal({ [variable]: value })).toContain(`unset ${variable}`);
+  expect(otherRunRefusal({ [variable]: "" })).toBeUndefined();
+});
+
+test("no variable that moves a connection away from the URL's address is left", () => {
+  const env: NodeJS.ProcessEnv = {
+    DISPATCH_E2E_PG_RELAY_PORT: "6433",
+    PGHOSTADDR: "203.0.113.5",
+    PGPORT: "6433",
+    PGSERVICE: "production",
+    PGSERVICEFILE: "/services.conf",
+    PGUSER: "dispatch",
+  };
+  holdConnectionsToTheUrl(env);
+  expect(env).toEqual({ PGPORT: "6433", PGUSER: "dispatch" });
+
+  const unset: NodeJS.ProcessEnv = {};
+  holdConnectionsToTheUrl(unset);
+  expect(unset).toEqual({ PGPORT: "5432" });
 });

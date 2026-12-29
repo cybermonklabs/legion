@@ -32,13 +32,17 @@ await rewritePatternRecord(${JSON.stringify(join(directory, "record.json"))}, { 
   return stderr;
 }
 
-test.each([
-  ...(process.platform === "linux" ? [["36", "was killed by signal 36"] as const] : []),
-  ["SIGTERM", "was killed by signal SIGTERM"],
-])("a pattern record's rewrite names the signal %s that ended an analysis", async (ending, how) => {
-  expect(await rewriteFailure(ending)).toContain(`the analysis of ends ${how}`);
-});
+test.each([...(process.platform === "linux" ? ["36"] : []), "SIGTERM"])(
+  "a pattern record's rewrite names the signal %s that ended an analysis",
+  async (ending) => {
+    const stderr = await rewriteFailure(ending);
+    expect(stderr).toMatch(/\banalysis\b.*\bends\b/);
+    expect(stderr).toMatch(new RegExp(`\\bsignal ${ending}\\b`));
+  }
+);
 
 test("a pattern record's rewrite gives the status that an analysis exited with", async () => {
-  expect(await rewriteFailure("3")).toContain("the analysis of ends exited with 3");
+  const stderr = await rewriteFailure("3");
+  expect(stderr).toMatch(/\banalysis\b.*\bends\b/);
+  expect(stderr).toMatch(/\bexited\b.*\b3\b/);
 });

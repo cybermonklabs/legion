@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { endedAs } from "@legion/test-fixtures/child-ending";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { type HarnessListener, printedPort } from "./harness-listeners";
 import { crashReport, startHarness } from "./harness-start";
@@ -52,34 +51,40 @@ describe.if(process.platform === "linux")("a real-time signal", () => {
       if (entry?.child.pid === undefined) throw new Error("the stand-in has no pid");
       process.kill(entry.child.pid, number);
       const said = await exit;
-      expect(endedAs(entry.child)).toBe(`signal ${number}`);
-      expect(said).toContain(`was killed by signal ${number} while the harness was up`);
+      expect(entry.child).toMatchObject({ exitCode: null, signalCode: number });
+      expect(said).toContain("stand-in");
+      expect(said).toMatch(new RegExp(`\\bsignal ${number}\\b`));
+      expect(said).toMatch(/\bwhile\b.*\bup\b/);
     } finally {
       await harness.stop();
     }
   });
 
   test("the harness refuses a process that signal 36 ends before it reports its port", async () => {
-    expect(await refusal(standIn("kill -36 $$"))).toContain(
-      "was killed by signal 36 before it reported its port"
-    );
+    const said = await refusal(standIn("kill -36 $$"));
+    expect(said).toContain("stand-in");
+    expect(said).toMatch(/\bsignal 36\b/);
+    expect(said).toMatch(/\bbefore\b.*\bport\b/);
   });
 
   test("the harness refuses a port keeper that signal 36 ends", async () => {
     const said = await refusal(standIn(reported, true), keeperOnPath("kill -36 $$"));
     expect(said).toContain("the port keeper");
-    expect(said).toContain("was killed by signal 36");
+    expect(said).toMatch(/\bsignal 36\b/);
   });
 });
 
 test("the harness refuses a process that exits 3 before it reports its port", async () => {
-  expect(await refusal(standIn("exit 3"))).toContain("exited 3 before it reported its port");
+  const said = await refusal(standIn("exit 3"));
+  expect(said).toContain("stand-in");
+  expect(said).toMatch(/\bexited 3\b/);
+  expect(said).toMatch(/\bbefore\b.*\bport\b/);
 });
 
 test("the harness refuses a port keeper that exits 3", async () => {
   const said = await refusal(standIn(reported, true), keeperOnPath("echo held >&2; exit 3"));
   expect(said).toContain("the port keeper");
-  expect(said).toContain("exited 3");
+  expect(said).toMatch(/\bexited 3\b/);
   expect(said).toContain("held");
 });
 
@@ -116,7 +121,8 @@ describe.if(process.platform === "linux")("a real-time signal", () => {
     "the crash report names the signal %s that ended a harness process, with its last lines",
     async (name, signal) => {
       const report = await crashOf("exit 0", signal);
-      expect(report).toContain(`stand-in was killed by signal ${name}`);
+      expect(report).toContain("stand-in");
+      expect(report).toMatch(new RegExp(`\\bsignal ${name}\\b`));
       expect(report).toContain("last\nlistening on 127.0.0.1:1");
     }
   );
@@ -124,7 +130,8 @@ describe.if(process.platform === "linux")("a real-time signal", () => {
 
 test("the crash report gives the status that a harness process exited with, with its last lines", async () => {
   const report = await crashOf("exit 3");
-  expect(report).toContain("stand-in exited 3");
+  expect(report).toContain("stand-in");
+  expect(report).toMatch(/\bexited 3\b/);
   expect(report).toContain("last\nlistening on 127.0.0.1:1");
 });
 

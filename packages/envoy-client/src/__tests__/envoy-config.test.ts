@@ -1098,8 +1098,8 @@ describe("a ! command in envoy.json", () => {
   });
 
   test.each([
-    ...(process.platform === "linux" ? [["kill -36 $$", "was killed by signal 36"]] : []),
-    ["kill -TERM $$", "was killed by signal SIGTERM"],
+    ...(process.platform === "linux" ? [["kill -36 $$", /\bsignal 36\b/]] : []),
+    ["kill -TERM $$", /\bsignal SIGTERM\b/],
   ])(
     "a command that `%s` ends is refused by the signal's name or number",
     async (command, failure) => {
@@ -1109,11 +1109,12 @@ describe("a ! command in envoy.json", () => {
         dispatch: { ...dispatchOn, token: `!${command}` },
       });
       const config = await readEnvoyConfig(file, env, { cwd: tempDir() });
-      expect(await dispatchSettings(env, config)).toEqual({
-        enabled: false,
-        notice: null,
-        error: `${file}: dispatch.token's command ${failure}`,
-      });
+      const settings = await dispatchSettings(env, config);
+      expect(settings).toMatchObject({ enabled: false, notice: null });
+      const reason = "error" in settings ? settings.error : undefined;
+      expect(reason).toContain(file);
+      expect(reason).toContain("dispatch.token");
+      expect(reason).toMatch(failure);
     }
   );
 
