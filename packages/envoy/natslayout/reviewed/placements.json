@@ -8,9 +8,19 @@
     "account": "JETSTREAM"
   },
   { "step": "first-hold", "kind": "operator", "user": "hold-census", "account": "$SYS" },
-  { "step": "first-hold", "kind": "catchup-store", "user": "service", "account": "CATCHUP_STORE" },
+  {
+    "step": "first-hold",
+    "kind": "catchup-store",
+    "user": "catchup-store",
+    "account": "CATCHUP_STORE"
+  },
   { "step": "first-hold", "kind": "catchup-census", "user": "service", "account": "SERVING" },
-  { "step": "first-hold", "kind": "catchup-answer", "user": "service", "account": "SERVING" },
+  {
+    "step": "first-hold",
+    "kind": "catchup-answer",
+    "user": "catchup-answer",
+    "account": "SERVING"
+  },
   { "step": "first-hold", "kind": "fanout", "user": "service", "account": "FANOUT" },
   { "step": "first-hold", "kind": "dispatch", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "listener", "user": "service", "account": "CLIENTS" },
@@ -79,9 +89,19 @@
   },
   { "step": "containment", "kind": "operator", "user": "operator-store", "account": "STORE" },
   { "step": "containment", "kind": "operator", "user": "hold-census", "account": "$SYS" },
-  { "step": "containment", "kind": "catchup-store", "user": "service", "account": "CATCHUP_STORE" },
+  {
+    "step": "containment",
+    "kind": "catchup-store",
+    "user": "catchup-store",
+    "account": "CATCHUP_STORE"
+  },
   { "step": "containment", "kind": "catchup-census", "user": "service", "account": "SERVING" },
-  { "step": "containment", "kind": "catchup-answer", "user": "service", "account": "SERVING" },
+  {
+    "step": "containment",
+    "kind": "catchup-answer",
+    "user": "catchup-answer",
+    "account": "SERVING"
+  },
   { "step": "containment", "kind": "fanout", "user": "service", "account": "FANOUT" },
   { "step": "containment", "kind": "dispatch", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "listener", "user": "service", "account": "CLIENTS" },

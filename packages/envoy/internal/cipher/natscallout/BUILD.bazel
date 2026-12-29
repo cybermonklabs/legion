@@ -202,6 +202,7 @@ go_test(
         "admitted_grants_test.go",
         "answerkeys_test.go",
         "callout_test.go",
+        "catchup_test.go",
         "clickhouse_test.go",
         "consumer_drill_test.go",
         "deadline_test.go",
