@@ -75,6 +75,13 @@ type sendOutcome struct {
 	refused     *ResolvedMention
 	reached     string
 	roleNotKept bool
+	destination string
+}
+
+func (outcome sendOutcome) observeDelivered(fence model.Fence) {
+	if outcome.destination != "" {
+		fence.Delivered(outcome.destination)
+	}
 }
 
 func refusedWith(answer *ResolvedMention) sendOutcome {
@@ -130,13 +137,21 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 		return sendOutcome{failure: listenerFailureText(err), roleNotKept: errors.Is(err, dispatchenvoy.ErrRoleNotKept)}
 	}
 	queued := send.State == dispatchenvoy.SendStateStopped
+	destination := "session"
+	if send.Kept {
+		destination = "role_kept"
+	} else if routeRole(d.route) != "" {
+		destination = "role_forward"
+	}
 	if target.redirect != nil && queued {
-		return refusedWith(&target.redirect.listenerAnswer)
+		outcome := refusedWith(&target.redirect.listenerAnswer)
+		outcome.destination = destination
+		return outcome
 	}
 	if send.Duplicate {
-		return sendOutcome{duplicate: true, queued: queued}
+		return sendOutcome{duplicate: true, queued: queued, destination: destination}
 	}
-	return sendOutcome{envelopeID: &send.EnvelopeID, queued: queued, kept: send.Kept}
+	return sendOutcome{envelopeID: &send.EnvelopeID, queued: queued, kept: send.Kept, destination: destination}
 }
 
 func keptForIssueRole(target ResolvedMention, issueKey *string) (kept ResolvedMention, ok bool) {
@@ -214,7 +229,12 @@ func (s *server) publishForRole(ctx context.Context, d resolvedDelivery) sendOut
 	if err != nil {
 		return sendOutcome{failure: listenerFailureText(err)}
 	}
-	return sendOutcome{envelopeID: &published.EnvelopeID, queued: published.Kept, reached: published.Session}
+	destination := "role_forward"
+	if published.Kept {
+		destination = "role_kept"
+	}
+	return sendOutcome{envelopeID: &published.EnvelopeID, queued: published.Kept, reached: published.Session,
+		destination: destination}
 }
 
 func keptRoleAttempt(target, sessionID, state string) bool {
@@ -587,11 +607,15 @@ func scanCommentDelivery(row pgx.Row, extra ...any) (model.CommentDelivery, erro
 }
 
 func loadCommentDelivery(ctx context.Context, q queryer, commentID, target string, attemptNumber int) (model.CommentDelivery, error) {
-	return scanCommentDelivery(q.QueryRow(ctx, `
+	attempt, err := scanCommentDelivery(q.QueryRow(ctx, `
 		select `+inboxsql.CommentDeliveryColumns+`
 		from comment_deliveries
 		where comment_id = $1 and target = $2 and attempt = $3
 	`, commentID, target, attemptNumber))
+	if err != nil {
+		return model.CommentDelivery{}, err
+	}
+	return timedCommentAttempt(ctx, q, attempt)
 }
 
 type createCommentDeliveryInput struct {
@@ -1009,6 +1033,10 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if attempt.State == "failed" && input.Error != nil {
+		if attempt, err = timedCommentAttempt(r.Context(), tx, attempt); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		if err := tx.Commit(r.Context()); err != nil {
 			s.writeHandlerError(w, r, err)
 			return

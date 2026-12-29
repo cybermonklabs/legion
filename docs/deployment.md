@@ -307,7 +307,9 @@ that marker (`agent-task`, `api`, `browse`, `cache`, `discussion`, `issue`, `lab
 `release`, `repo`, `ruleset`, `run` and `workflow`, as gh's `pkg/cmd/root/root.go` builds them;
 `repo set-default` only with `--view` or `--unset`), because gh itself acts on `origin` there. A
 command naming no owner, in a directory whose remotes name none, runs at the issue owner's. A
-command whose last `--help` is true, and `gh --version` and `gh -h`, each alone, only print. It fails closed: a
+command whose last `--help` is true, and `gh --version` and `gh -h`, each alone, only print.
+Of them, `gh --version` alone runs no leak check: gh prints its version whatever aliases and extensions it has, and the guard only holds the check it finds to the manifest digest told.
+`gh help` runs as `gh --help`, and `gh help <command>` as `gh <command> --help`, so gh's own help answers whatever extensions are installed. It fails closed: a
 command it cannot read for certain (an option the leaf's
 help does not list or names a repository with in a way it does not know, a subcommand gh does not
 know, a first word gh's own help does not list, anything before the command but `-R` and
@@ -346,7 +348,8 @@ naming an owner the bundle does not hold is refused as above.
 It refuses the same way, before gh runs: `--editor`/`-e` on any command, because gh runs the
 editor after the leak guard has read the call and posts what it wrote; `gh gist edit`, which opens
 an editor unless a file is named; `gh agent-task`, which sends the token to the Copilot API host
-GitHub names; `gh auth login`, `logout`, `refresh` and `switch`, which write the gh directory the
+GitHub names; `gh alias set` and `gh alias import`, which set aliases that `legion gh` never runs;
+`gh auth login`, `logout`, `refresh` and `switch`, which write the gh directory the
 daemon alone writes; `gh auth setup-git`, which writes git's global configuration, a file the git
 `legion gh` runs never reads; `--recurse-submodules` on any command (`gh pr checkout`'s), which
 runs `git submodule update`, whose fetch reads each submodule's own configuration; and any git
@@ -361,8 +364,11 @@ from (`--reference`, `--separate-git-dir`, `--upload-pack`). It refuses as well 
 whose `hosts.yml` or `config.yml` is no regular file
 (a named pipe, a symbolic link, a directory) or is larger than any the daemon writes, which it
 reads without following a link or waiting on a pipe, or names `api_host` or `http_unix_socket`
-anywhere gh would read it as a key, a list's items among them; a `config.yml` that holds a `hosts`
-block or an alias named `help`, which gh would run on `legion gh help`; and a working directory
+anywhere gh would read it as a key, a list's items among them; a `config.yml` that is not one YAML
+document with a mapping of settings at its top, that holds an anchor, an alias of an anchor, a merge
+key, a tag or one key twice, that holds a `hosts` block, or that sets any gh alias but gh's own
+default, `co: pr checkout`, which is refused on every call, `legion gh auth git-credential` among
+them, with what to remove from the file; and a working directory
 whose repository configuration sets an `http` ssl or proxy key, generic or for a URL, but an
 `sslVerify` that is true, or a credential helper other than `legion git-credential`, since git
 reads it before the command line and a URL-scoped `sslVerify=false` there beats every entry the
@@ -384,6 +390,7 @@ In an issue pod every role runs as one user, but `legion launcher role-init` bin
 Under tmux one user runs every role and the copies are in that user's state home (`$XDG_STATE_HOME`, else `$HOME/.local/state`), so there another role is not kept out.
 It reads the help from gh again when one of these changes: the gh binary, the file the `LEGION_GH_PATH` path's links end at (its path, device, inode, size, modification time, change time or mode); `config.yml` or `hosts.yml` in `GH_CONFIG_DIR` (gh lists its aliases in its help, and prints no help when either file does not parse); gh's extensions directory; or one of those variables.
 Where the links end at a file not named `gh`, such as the `mise` binary a mise shim links to, which picks the gh it runs on each run, it keeps nothing and reads every help from gh.
+`legion gh` reads `config.yml` once for a call, and every gh it starts for that call runs under a temporary directory that holds what it judged, for a help read as for the relay below.
 The leak guard's own visibility reads, the shared check's fork-parent lookup and `gh api rate_limit` read no help at all.
 In `legion gh` and `legion leak-check`, the leak guard runs its own two visibility reads with the real gh itself, with the gh directory `legion gh` routes the read's repository to and the environment `legion gh` would hand gh for it, so a guarded call starts one `legion gh`, not two, and so does the shared check's own visibility read, which `legion gh` answers with the guard's read; where the first `gh` on `PATH` is not the Legion wrapper, and outside these two commands, the guard runs `gh` from `PATH`, and `legion gh` still answers the guard's two visibility reads when such a guard sends them to it.
 `legion gh` answers the shared check's fork-parent lookup itself as well: a call that is exactly `gh api --hostname github.com repos/<owner>/<name> --jq '[.full_name, .fork, .parent.full_name, .parent.visibility] | @tsv'`, for a repository name GitHub can serve, with `GH_HOST=github.com` and no `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN` or `PUBLIC_LEAK_CHECK_VISIBILITY_READ` set, runs the real gh once with that argv and the gh directory `legion gh` routes the repository to, through the relay below as the guard's reads go, with no leak guard, and gives the caller gh's standard output, standard error and exit status unchanged.
@@ -522,6 +529,9 @@ Retry only the newest push-triggered release after this cutover with `gh run rer
 A rerun uses its original workflow and source; the versioned publisher rechecks its reserved tag and newer public releases before writing.
 Before planning, an automatic run inside `release-production` ends without reserving anything if a non-completed main-push run of the same workflow is at a strict descendant.
 An unreadable run list or commit comparison fails that run.
+Each signer publishes in a queue of its own, so a slow publisher holds up neither planning nor the other signers.
+A publishing job whose source a newer public release supersedes skips its versioned writes, and the run succeeds and names that release in the run summary; images tagged only with their commit may already be pushed.
+The Legion release is made outside every queue, so it can appear after a newer Legion release; readers find a release by its tag, not by its order.
 Manual chosen-commit builds use neither production planning nor the production lock.
 
 In a pod, each call writes JSON lines to the `roles` container's log behind its role's prefix, and none of them to the caller.
@@ -1382,7 +1392,9 @@ The project's `default_steps` and the operator's `legion claims spawn` take Legi
 A step of a role an issue's plan defines runs at the phase `step`, at the place the task's steps give it.
 It writes no handoff record: it reports its step with `handoff_complete`, the verdict `pass` or `fail` and the commit its workspace stands on, and a fail may name `return_to`, the place of an earlier step of its task.
 Such a role runs on Oh My Pi.
-The role part of its agent's prompt is the daemon's `roles/pod.md`, the role's text from its block or file, and the daemon's `roles/common.md`, in that order (`Composer.ComposeStep`, `packages/daemon/internal/prompts`).
+The daemon puts `roles/pod.md` first and `roles/common.md` last, with the role's own text from its block or file between them.
+For `planning`, `implementation`, `testing` and `review`, the daemon puts the corresponding built-in instructions just before the role's own text.
+These instructions apply within the role's existing authority.
 The rest of the prompt follows as for Legion's roles: the sentence that says which claim it is, the deployment's `instructions` and each drawn arm's (below, "A role's system prompt is a file").
 Where the role names a `model`, which must be one `models` lists, its agent runs that model (`--model <model>`); without one, Oh My Pi runs its `default` model role (`--model @default`).
 The role acts on GitHub as the implement App where its type is `implementation`, and as the review App for another type or none.
