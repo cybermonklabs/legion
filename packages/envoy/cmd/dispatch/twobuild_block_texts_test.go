@@ -28,8 +28,6 @@ func savedBlockText(words string) string {
 	return ":::requirement{#" + savedBlock + "}\n" + words + "\n:::"
 }
 
-// save writes the document's next version through p, with the block saying words, or without the
-// block for removedBlock.
 func (h *blockHistory) save(t *testing.T, p *dispatchProcess, database *store.Store, project, words string) {
 	t.Helper()
 	version := len(h.texts) + 1

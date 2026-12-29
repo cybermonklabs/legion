@@ -28,16 +28,6 @@ func sweepLeases(t *testing.T, database *store.Store) *store.LeasePool {
 	return storetest.Leases(t, database.Pool)
 }
 
-func countLeaseLines(logs *storetest.LockedLog, message, lease string) int {
-	count := 0
-	for line := range strings.Lines(logs.String()) {
-		if strings.Contains(line, `msg="`+message+`"`) && strings.Contains(line, "lease="+lease) {
-			count++
-		}
-	}
-	return count
-}
-
 func countStatements(recorded []string, needle string) int {
 	count := 0
 	for _, sql := range recorded {

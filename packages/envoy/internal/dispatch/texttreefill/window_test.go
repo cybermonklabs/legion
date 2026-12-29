@@ -24,6 +24,20 @@ func ageEveryText(t *testing.T, database *store.Store, days int) {
 	}
 }
 
+func windowRowsLeft(t *testing.T, fill *store.Pool, version int) int64 {
+	t.Helper()
+	ctx := context.Background()
+	at, err := openCursor(ctx, fill, version)
+	if err != nil {
+		t.Fatalf("open the cursor: %v", err)
+	}
+	left, err := rowsLeft(ctx, fill, at)
+	if err != nil {
+		t.Fatalf("count the rows left: %v", err)
+	}
+	return left
+}
+
 func TestTheFillStoresTheTextsOfTheLastThirtyDaysAndNoDocumentVersion(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)
@@ -33,18 +47,7 @@ func TestTheFillStoresTheTextsOfTheLastThirtyDaysAndNoDocumentVersion(t *testing
 	}
 	withFillBatch(t, 1)
 	version := pmdoc.DisplayTreeVersionNow()
-	countLeft := func() int64 {
-		t.Helper()
-		at, err := openCursor(ctx, fill, version)
-		if err != nil {
-			t.Fatalf("open the cursor: %v", err)
-		}
-		left, err := rowsLeft(ctx, fill, at)
-		if err != nil {
-			t.Fatalf("count the rows left: %v", err)
-		}
-		return left
-	}
+	countLeft := func() int64 { return windowRowsLeft(t, fill, version) }
 
 	ageEveryText(t, database, 31)
 	if left := countLeft(); left != 0 {
@@ -99,14 +102,7 @@ func TestAPassGoesOnFromTheVersionsAnOlderBuildWasReading(t *testing.T) {
 		t.Fatalf("write the older build's cursor: %v", err)
 	}
 
-	at, err := openCursor(ctx, fill, version)
-	if err != nil {
-		t.Fatalf("open the cursor: %v", err)
-	}
-	left, err := rowsLeft(ctx, fill, at)
-	if err != nil {
-		t.Fatalf("count the rows left: %v", err)
-	}
+	left := windowRowsLeft(t, fill, version)
 	done, err := fillVersion(ctx, fill, version, unpaced())
 	if err != nil {
 		t.Fatalf("go on from the older build's cursor: %v", err)
@@ -132,14 +128,7 @@ func TestTheWindowCountsFromTheStartOfThePass(t *testing.T) {
 	version := pmdoc.DisplayTreeVersionNow()
 	seed(t, database, fmt.Sprintf(`insert into text_tree_rebuild (version, through) values (%d, now() - interval '2 days')`, version))
 
-	at, err := openCursor(ctx, fill, version)
-	if err != nil {
-		t.Fatalf("open the cursor: %v", err)
-	}
-	left, err := rowsLeft(ctx, fill, at)
-	if err != nil {
-		t.Fatalf("count the rows left: %v", err)
-	}
+	left := windowRowsLeft(t, fill, version)
 	done, err := fillVersion(ctx, fill, version, unpaced())
 	if err != nil || !done.finished {
 		t.Fatalf("go on with the pass that started two days ago: finished=%v, %v", done.finished, err)
