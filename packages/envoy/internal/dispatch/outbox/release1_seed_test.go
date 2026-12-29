@@ -469,6 +469,22 @@ func seedLaterHeldBehindAPair(t *testing.T, db *store.Store, rig *relayRig, thre
 	return reply, event.ID
 }
 
+func seedLaterHeldBehindAPairPastAFailure(t *testing.T, db *store.Store, rig *relayRig, thread, session string) (string, int64) {
+	t.Helper()
+	post, event := seedLaterHeldBehindAPair(t, db, rig, thread, session)
+	for table, id := range map[string]string{
+		"comment_deliveries": "comment_id", "message_deliveries": "message_id", "delivery_intents": "post_id",
+	} {
+		laterExec(t, db, "room for an attempt before those of "+table, `update `+table+` set attempt = attempt + 10 where `+id+` = $1`, post)
+		laterExec(t, db, "the attempts of "+table+", each one later", `update `+table+` set attempt = attempt - 9 where `+id+` = $1`, post)
+	}
+	laterExec(t, db, "the reply's failed attempt 1", `
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error, created_at)
+		values ($1, 'session:' || $2::text, 1, 'steer', $2, 'failed', 'the listener gave no answer', now() - interval '40 minutes')
+	`, post, session)
+	return post, event
+}
+
 func seedLaterRoleEdit(t *testing.T, db *store.Store, rig *relayRig, post, role string) (string, int64) {
 	t.Helper()
 	return seedLaterRoleEditBy(t, db, rig, post, role, laterAuthor)

@@ -45,15 +45,19 @@ func (p *laterRolePublisher) keeps() []keptPublish {
 }
 
 func (p *laterRolePublisher) copies(topic string, event int64) int {
+	return len(p.copyKeys(topic, event))
+}
+
+func (p *laterRolePublisher) copyKeys(topic string, event int64) []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	count := 0
+	var keys []string
 	for _, item := range p.items {
 		if item.Topic == topic && item.EventID == envelopeKey(event) {
-			count++
+			keys = append(keys, item.DedupeKey)
 		}
 	}
-	return count
+	return keys
 }
 
 type laterRoleLookup struct{ standInRoles }

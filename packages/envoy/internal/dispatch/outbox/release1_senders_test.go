@@ -751,7 +751,9 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 //     one key, its comment intent on the event beside the message intent of the same attempt, which
 //     the copy decision reads;
 //   - a reply whose own intent of attempt 1 waits behind a newer pending intent of its key that
-//     both builds' intents of attempt 2 leave to that release.
+//     both builds' intents of attempt 2 leave to that release;
+//   - the same with a failed attempt before the two: the copy carries that attempt's key, so a
+//     session that holds the mention drops it.
 //
 // The role rows mention the role later-held, which starts held by s-held, in place of
 // s-paired, and s-held claims T-1, so the event's claimant copy is bound for s-held and its route
@@ -782,6 +784,7 @@ func TestALaterReleasesAttemptEndsNoSessionsCopy(t *testing.T) {
 		seed      func(*testing.T, *store.Store, *relayRig, string, string) (string, int64)
 		role      bool
 		lapsed    bool
+		failed    bool
 		delivered string
 	}{
 		{name: "a paired attempt opened 10 minutes ago", seed: pairedOpened(10 * time.Minute)},
@@ -790,6 +793,7 @@ func TestALaterReleasesAttemptEndsNoSessionsCopy(t *testing.T) {
 		{name: "a mirror whose comment.created names no intent, its attempt 2 a pair", seed: seedLaterMirroredPair},
 		{name: "a pair a comment Retry of an older build made over the mirror of attempt 2", seed: seedLaterRetriedOverItsMirror},
 		{name: "an intent of attempt 1 held behind a newer pair of its key", seed: seedLaterHeldBehindAPair},
+		{name: "an intent of attempt 2 held behind a newer pair, attempt 1 failed", seed: seedLaterHeldBehindAPairPastAFailure, failed: true},
 		{name: "the carried post's edit mentioning a role, its attempt naming no session", seed: seedLaterRoleEdit, role: true},
 		{name: "a mirror whose comment.created names no intent, its role attempt a pair", seed: seedLaterRolePair, role: true},
 		{name: "the carried post's edit mentioning a role, its attempt naming its session", seed: func(t *testing.T, db *store.Store, rig *relayRig, thread, role string) (string, int64) {
@@ -866,6 +870,12 @@ func TestALaterReleasesAttemptEndsNoSessionsCopy(t *testing.T) {
 				if count := publisher.copies(contracts.LegacyAgentSubject(bound), ev); count != wantCopies {
 					t.Errorf("the post's event %d went to %s's subject %d times, the session the later release's attempt is bound for, "+
 						"want %d: one while that attempt can still fail, none once it was delivered", ev, bound, count, wantCopies)
+				}
+				if row.failed {
+					want := []string{contracts.AgentSendDedupeKey(bound, model.CommentMentionIdempotencyKey(post, "session:"+bound, "steer", 1))}
+					if keys := publisher.copyKeys(contracts.LegacyAgentSubject(bound), ev); !slices.Equal(keys, want) {
+						t.Errorf("the copy of the post's event %d to %s carries the keys %q, want the failed attempt's, %q", ev, bound, keys, want)
+					}
 				}
 				if row.role {
 					if count := publisher.copies(contracts.LegacyAgentSubject(laterPaired), ev); count != 1 {
