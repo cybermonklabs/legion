@@ -49,7 +49,7 @@ func (s *server) prepareWithdrawal(ctx context.Context, tx pgx.Tx, issueKey stri
 	if err != nil {
 		return withdrawal{}, err
 	}
-	if _, err := s.deps.Docs.WriteIssueAskStates(ctx, issueKey, shown, actor, false); err != nil {
+	if err := s.deps.Docs.WriteIssueAskStates(ctx, issueKey, shown, actor, false); err != nil {
 		return withdrawal{}, err
 	}
 	return planWithdrawal(ctx, tx, issueKey, open, actor)
@@ -145,7 +145,7 @@ func (s *server) prepareRestoration(ctx context.Context, tx pgx.Tx, issueKey str
 	if err := docs.WriteRestoredAsks(ctx, tx, others, actor, result.at, othersHeld); err != nil {
 		return restoration{}, err
 	}
-	if _, err := s.deps.Docs.WriteIssueAskStates(ctx, issueKey, others, actor, false); err != nil {
+	if err := s.deps.Docs.WriteIssueAskStates(ctx, issueKey, others, actor, false); err != nil {
 		return restoration{}, err
 	}
 	if err := s.deps.Docs.MarkReopenOwedAskDocuments(ctx, issueKey); err != nil {
@@ -310,26 +310,21 @@ func (s *server) sweepClosedIssueAsksTx(ctx context.Context, issueKey string, wi
 	for index, ask := range withdrawn {
 		ids[index] = ask.ID
 	}
-	if _, err := s.sweepIssueAskBlocksTx(documentCtx, tx, issueKey, ids, nil, actor); err != nil {
+	if err := s.sweepIssueAskBlocksTx(documentCtx, tx, issueKey, ids, nil, actor); err != nil {
 		return err
 	}
 	return ledger.Commit(ctx)
 }
 
-func (s *server) sweepIssueAskBlocksTx(ctx context.Context, tx pgx.Tx, issueKey string, withdrawnIDs []string, withdrawing []model.Ask, actor model.Actor) ([]docs.BlockRef, error) {
+func (s *server) sweepIssueAskBlocksTx(ctx context.Context, tx pgx.Tx, issueKey string, withdrawnIDs []string, withdrawing []model.Ask, actor model.Actor) error {
 	current, err := s.readIssueAsks(ctx, tx, `
 		where a.issue_key = $1 and (a.id = any($2::uuid[]) or (a.state in ('resolved', 'answered') and a.block_id is not null))
 		order by a.id
 	`, issueKey, withdrawnIDs)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	marked, err := s.deps.Docs.WriteIssueAskStates(ctx, issueKey, append(current, withdrawing...), actor, true)
-	if err != nil {
-		return nil, err
-	}
-	// kept for one release: roll-window-attributes
-	return marked, nil
+	return s.deps.Docs.WriteIssueAskStates(ctx, issueKey, append(current, withdrawing...), actor, true)
 }
 
 type askWithScope struct {

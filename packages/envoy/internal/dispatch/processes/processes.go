@@ -286,20 +286,6 @@ func EveryLiveServes(ctx context.Context, db store.Queryer, commit string) (bool
 	return true, nil
 }
 
-// QueueLive queues in b the read Live makes, for a caller that sends it beside other reads in one
-// round trip: once b has run, live holds what Live would have returned. The fleet guard of an ask
-// block's write is its one caller (docs' blockWriteReads).
-//
-// kept for one release: roll-window-attributes
-// kept for one release: stored-ask-state
-func QueueLive(b *pgx.Batch, live *[]Process) {
-	b.Queue(selectLive, LiveWindow.Seconds()).Query(func(rows pgx.Rows) error {
-		read, err := collectLive(rows)
-		*live = read
-		return err
-	})
-}
-
 func collectLive(rows pgx.Rows) ([]Process, error) {
 	defer rows.Close()
 	var live []Process

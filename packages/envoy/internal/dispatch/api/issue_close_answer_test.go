@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"testing"
 	"time"
@@ -29,12 +28,9 @@ func TestClosingAndReopeningAnswerTheSequenceTheWritePhaseCommitted(t *testing.T
 	} {
 		staleAnchorQuote(t, f.database, anchored.ID)
 		before := readIssueDetail(t, f.handler, f.issue)
-		var patched *httptest.ResponseRecorder
-		whileTheReleaseBeforeServes(t, f.database, func() {
-			patched = dispatchRequest(t, f.handler, http.MethodPatch, "/api/v1/issues/"+f.issue, map[string]any{
-				"status": move.status,
-			}, "alice")
-		})
+		patched := dispatchRequest(t, f.handler, http.MethodPatch, "/api/v1/issues/"+f.issue, map[string]any{
+			"status": move.status,
+		}, "alice")
 		if patched.Code != http.StatusOK {
 			t.Fatalf("%s: status=%d body=%s", move.name, patched.Code, patched.Body.String())
 		}
