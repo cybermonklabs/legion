@@ -33,6 +33,7 @@ CLOSED_OPERATOR = [
     "TestClosedOperatorCreatesAndUpdatesEachDestinationStore",
     "TestReleasedOperatorReadsBothMirrorConsumerStates",
     "TestServingOperatorCannotMutateCopiedProtectedReaders",
+    "TestTheHeldOperatorPutsAndRemovesTheBarrierOfItsOwnStoresAlone",
 ]
 
 go_library(
