@@ -283,10 +283,7 @@ func (m *Machine) claimHoldsTask(ctx context.Context) (bool, error) {
 	if p := m.claim.Pending; p != nil && p.TaskLaunch != nil {
 		return true, nil
 	}
-	if m.deps.TaskClaim == nil {
-		return false, nil
-	}
-	return m.deps.TaskClaim(ctx, m.claim.Token)
+	return false, nil
 }
 
 // LiftStop clears a claim's recorded stop.
