@@ -15,6 +15,7 @@ type TaskDependentNotice struct {
 	InputTask        string
 	InputAttempt     string
 	Revision         string
+	Pulls            []report.ResultPullRequest
 	Receipt          string
 	Change           string
 	Check            string
@@ -84,6 +85,43 @@ func (w *TaskWorkflow) TaskNoticeBasis() TaskNoticeBasis {
 	return basis
 }
 
+// RevisionPulls returns each pull request that a text with the attempt's revision tells of. One commit can stand in
+// several pull requests, also of different repositories, and names all of them.
+func (w *TaskWorkflow) RevisionPulls(attempt *TaskAttempt, revision string) []report.ResultPullRequest {
+	var pulls []report.ResultPullRequest
+	add := func(repository string, number int) {
+		pull := report.ResultPullRequest{Repository: strings.ToLower(repository), Number: number}
+		if !slices.Contains(pulls, pull) {
+			pulls = append(pulls, pull)
+		}
+	}
+	if own := ResultPullRequest(attempt); own != nil {
+		add(own.Repository, own.Number)
+	}
+	for pull := range w.pullObservations() {
+		if pull.Head == revision {
+			add(pull.Repository, pull.Number)
+		}
+	}
+	for i := range w.Checks {
+		set := &w.Checks[i]
+		if set.Head != revision {
+			continue
+		}
+		facts := w.checkFacts(set)
+		if facts.pullChecks != nil {
+			for _, scope := range facts.pullChecks.Pulls {
+				add(scope.Repository, scope.Number)
+			}
+			continue
+		}
+		for _, number := range facts.pullRequests {
+			add(set.Repository, number)
+		}
+	}
+	return pulls
+}
+
 func (w *TaskWorkflow) DependentNotices(before TaskNoticeBasis) []TaskDependentNotice {
 	changes := w.taskNoticeChanges(before)
 	if len(changes) == 0 {
@@ -98,6 +136,7 @@ func (w *TaskWorkflow) DependentNotices(before TaskNoticeBasis) []TaskDependentN
 	}
 	var notices []TaskDependentNotice
 	for _, change := range changes {
+		pulls := w.RevisionPulls(change.input, change.commit)
 		pending := []string{change.input.ID}
 		if change.change == "was attested" {
 			// Running tasks keep their old attempt edges when the same input is attested again.
@@ -126,7 +165,7 @@ func (w *TaskWorkflow) DependentNotices(before TaskNoticeBasis) []TaskDependentN
 				}
 				notices = append(notices, TaskDependentNotice{
 					Session: launch.Session, DependentTask: a.Task, DependentAttempt: a.ID,
-					InputTask: change.input.Task, InputAttempt: change.input.ID, Revision: change.commit,
+					InputTask: change.input.Task, InputAttempt: change.input.ID, Revision: change.commit, Pulls: pulls,
 					Receipt: change.receipt, Change: change.change, Check: change.check,
 				})
 			}
