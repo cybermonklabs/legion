@@ -135,7 +135,10 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   Where the stored copy is past the limit only with such a header, no copy is made (`bus.OriginTooLargeError`), the end is counted on `envoy_origin_copies_too_large_total{path}`, and no message behind it is held back.
   The kept walk ends it at once with the step that ends an expired copy, so a session sender gets a dead letter whose reason is `too_large`, Dispatch gets its expiry notice, and a copy with neither counts on `envoy_role_kept_expired_unaccounted_total`; where a holder may already have an earlier forward, the letter says so.
   The role lane, the relay's role copy, and the takeover and hand-over passes send the session the message names as its `source_session` one dead letter, unless the message is under a publisher's source (`endedOriginCopy`, `cmd/listener/origin_copy.go`).
-  On the takeover and hand-over passes and on the relay the letter names the session that held the role, or the replaced session, says that it may have received the message, and says to look there before sending it again.
+  On the takeover and hand-over passes and on the relay the letter says that a session may have received the message.
+  On the role lane it says so only for a repeat that is too large to keep, of a message whose earlier kept copy was handed over or had ended (`errRepeatTooLarge`).
+  A repeat that is too large for a live holder gets no such sentence: the lane forwards it without a question to the stream, so the listener does not know of an earlier send.
+  For a direct message it names the session that the sender addressed, read from the subject the message was first published on, and says that a session that replaced it may have the message too: a hand-over knows only the session it replaces, and not each session that a copy went to before.
   The relay's letter says so at a first delivery too: the delivery count starts at 1 again with each new consumer of the session, and at a restart that keeps the consumer and finds messages waiting for an acknowledgement, so it cannot show that the session received nothing.
   Its id is made of the message's event id and where the message was sent, so two listeners that end one message send one letter, and it quotes nothing of the message, since `source_session` is the publisher's own claim.
   The end is then a WARN line that names the letter, and an ERROR line where there is none, a letter that the bus refuses among them, such as one for a `source_session` too long for a subject.
@@ -2255,8 +2258,26 @@ role, when Envoy kept and dropped the message, and why (`rolenotice.Drop`). Its 
 The listener's letter has the message id
 `envoy.dead-letter.<role>.<sequence>` of the whole role, an event id of the first 32 hexadecimal
 characters of that key's SHA-256 (`id.Keyed`), and the same key as its dedupe key,
-with the role rendered at its cap, so listeners of two versions store one letter for one copy. A
-letter about a message a Legion daemon published under its own session with receipts asked (the
+with the role rendered at its cap, so listeners of two versions store one letter for one copy.
+
+No dead letter, of `internal/rolenotice` or of `endedOriginCopy`, gives the id of a session other
+than its reader and the session that its reader addressed: the session that holds or held the role
+can be in a private project that the reader may not see. The log lines keep the ids. A letter about a
+role points to `envoy_role_get`, which hides what its caller may not see and names only the present
+holder. Where a session may have received the message, the letter says so and asks the sender to say
+in a repeat that it may repeat an earlier one. That is where:
+
+- a forward was not confirmed;
+- the holder took the message and refused it (`recipient_refused`);
+- the copy was taken from the subject of a session that held the role before (`keptFrameMark`);
+- the copy was kept for a repeat of a message whose earlier kept copy was handed over or had ended
+  (`keptAgainMark`).
+
+"A copy too large for its origin header", above, has the cases of `endedOriginCopy`.
+
+A receipt to a Legion daemon is no dead letter, and names the session that took the message.
+
+A letter about a message a Legion daemon published under its own session with receipts asked (the
 listener's `daemonReports`) goes to that daemon's report subject in place of the sender's agent
 subject, with the sender's key in `source_dedupe_key`; the builder takes a report subject only where
 it is no wider than the agent subject.
@@ -2271,7 +2292,7 @@ it answered the first.
 The builder refuses no field for its length, because a letter the bus refuses would end a message in
 silence. Every body it builds is at most 4,096 bytes as `json.Marshal` writes it, plus the sender's
 escaped bytes past 128. Each field it copies renders unchanged within its cap, measured on its
-escaped JSON bytes: 128 bytes for the role, the holder and the source event id, 256 for the key in
+escaped JSON bytes: 128 bytes for the role and the source event id, 256 for the key in
 the text and 128 for it in `source_dedupe_key`, 64 for the delivery mode, and 192 for each id a role
 service chose. Past its cap a field renders as its longest rune-whole prefix that leaves room, then
 `…~sha256:` and the first 32 hexadecimal digits of the SHA-256 of the whole value. The line that
@@ -3008,14 +3029,14 @@ an issue's lock. The pass's other writes to `outbox_role_copy_expiries` are sing
 check the hold themselves.
 
 A comment or a message to a role that ends undelivered gets such a comment too, in the transaction
-that ends its attempt. Two ends count: the relay's limit with no final answer
-(`model.IntentMaxRetryAge`), and an expiry notice of the copy that was kept for it. A refusal of the
-listener stays on the delivery line alone. The comment gives the time of the post's first try
-(`delivery_intents.first_tried_at`), or says that it was never tried or that the time is not known.
-Where one of its tries may have arrived (`rolesend.PossiblyDeliveredCauses`), the comment says that
-Dispatch does not know, whatever the last answer was. No comment is written where the post, its
-mention or its document is gone, or where another attempt of it for the role is on its way or
-arrived. One function of the API writes the comment for the relay and for the outbox
+that ends its attempt. Three ends count: the relay's limit with no final answer
+(`model.IntentMaxRetryAge`), an expiry notice of the copy that was kept for it, and a refusal of the
+role service. A refusal of the listener stays on the delivery line alone. The comment gives the time
+of the post's first try (`delivery_intents.first_tried_at`), or says that it was never tried or that
+the time is not known. Where one of its tries may have arrived (`rolesend.PossiblyDeliveredCauses`),
+the comment says that Dispatch does not know, whatever the last answer was. No comment is written
+where the post, its mention or its document is gone, or where another attempt of it for the role is
+on its way or arrived. One function of the API writes the comment for the relay and for the outbox
 (`queueUndelivered`), and the words are in `rolesend.UndeliveredSend`.
 
 The comment is stored once for everybody who reads its issue or document, so it tells nothing of
@@ -3023,6 +3044,26 @@ another project. A role whose name holds one is not named, nor is an event about
 such a role the reason stands only where it is Dispatch's own sentence (`rolesend.Account.Own`), since
 a text of Envoy or of the listener can hold the role's name. The line in the log that goes with the
 comment has the role, the event's id and the reason.
+
+Where Dispatch has a role sender (`RoleSender` in the API's and the outbox's `Deps`), each comment,
+message and event's copy for a role goes to Envoy's role service, and never back to the listener's
+publish route or to the outbox's own forwards and keeps. `internal/dispatch/rolesend` holds the
+rules that both sides follow. No production start sets a role sender. Every try has the same key, so
+the stream drops a repeat: `publish.<dedupe id>` for a post, and the event's own dedupe key for an
+event's copy. A copy that is kept again has a publication id of its own (`bus.KeptAttemptMsgID`).
+The answer decides:
+
+| Answer | What Dispatch does |
+| --- | --- |
+| `delivered`, `stored` | The send is settled. |
+| `refused` | The send ends with a comment. `forbidden_caller` and `topic_not_in_project` are faults of the deployment, so they end nothing, and the send is tried again. |
+| `ended` | An earlier try was stored and has ended since. The send ends with a comment, and nothing of it is sent again. |
+| `unavailable` | The send is tried again: a post until its limit, and an event's copy on the outbox's back-off with no limit, counted under `role_service`. |
+
+Envoy keeps a copy for a silent holder too, so only a holder that could not be read holds an event
+back. A copy that is too large goes once more with its payload left out, under the same id, and only a
+refusal of that copy ends it. An event of the controller feed goes to a running session alone
+(`connected_only`): while none holds the role it waits, with no attempt counted.
 
 A build before the comment noted such an event in `outbox_role_undelivered_notes` for one message per
 role, issue and hour. Nothing writes that table now. The outbox still posts the notes that such a
