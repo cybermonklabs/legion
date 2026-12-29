@@ -10,7 +10,8 @@ import (
 
 func heldMetrics(t *testing.T, rig *sessionConsumerRig) (counted func(writer, cause string) int64, held func() int64) {
 	t.Helper()
-	serveInterestRowHeld(rig.harness.metrics, rig.deps.consumers)
+	rig.deps.consumers.interestRowHeld = newInterestRowHeldCounter(rig.harness.metrics)
+	serveInterestRowsHeld(rig.harness.metrics, rig.deps.consumers)
 	read := func(series string) int64 {
 		t.Helper()
 		for line := range strings.Lines(metricsBody(t, rig.harness)) {
