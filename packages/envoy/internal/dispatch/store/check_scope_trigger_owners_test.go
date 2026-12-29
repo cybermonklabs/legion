@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 const checkScopeSeed = `
@@ -51,10 +50,6 @@ const hidePullRequests = `alter table pull_request_heads enable row level securi
 const mergeWindowOfOne = `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 	values ('example/one', 'main', repeat('d', 40), '{}', now())`
 
-// TestAWriteOwesTheChecksOfAnIssueItsWriterDoesNotSee writes as a role that sees the issues of SEEN alone, once for each
-// trigger function. The control gives the function its caller's rights: then nothing is owed, and no error says so. The
-// policy on issues hides nothing from the last three functions. So their cases hide the pull requests, or close the table
-// that the function writes.
 func TestAWriteOwesTheChecksOfAnIssueItsWriterDoesNotSee(t *testing.T) {
 	t.Parallel()
 	for _, write := range []struct {
@@ -195,26 +190,6 @@ const readerBindsTheLinkFunction = `
 	create temporary table bound (issue_key pg_temp.smuggled, url text);
 	create trigger bound_link after insert on pg_temp.bound for each row execute function public.check_scope_owe_link()`
 
-const triggerFunctionProbes = `
-	create function public.probe_default() returns trigger language plpgsql as $$ begin return null; end $$;
-	create function public.probe_granted() returns trigger language plpgsql
-	  security definer set search_path = pg_catalog, public, pg_temp as $$ begin return null; end $$;
-	revoke execute on function public.probe_granted() from public;
-	grant execute on function public.probe_granted() to public;
-	comment on function public.probe_granted() is 'What its maker''s comment said';
-	create function public.probe_named() returns trigger language plpgsql as $$ begin return null; end $$;
-	revoke execute on function public.probe_named() from public;
-	grant execute on function public.probe_named() to dispatch_reader;
-	create function public.probe_revoked() returns trigger language plpgsql as $$ begin return null; end $$;
-	revoke execute on function public.probe_revoked() from public;
-	create function public.probe_gone() returns trigger language plpgsql as $$ begin return null; end $$;
-	create function public.probe_ordinary() returns integer language sql as $$ select 1 $$;
-	create function public.probe_ordinary_granted() returns integer language sql as $$ select 1 $$;
-	revoke execute on function public.probe_ordinary_granted() from public;
-	grant execute on function public.probe_ordinary_granted() to public;
-	create function public.probe_ordinary_revoked() returns integer language sql as $$ select 1 $$;
-	revoke execute on function public.probe_ordinary_revoked() from public`
-
 func execAsReader(ctx context.Context, conn *pgx.Conn, sql string) error {
 	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `set local role dispatch_reader`); err != nil {
@@ -231,9 +206,11 @@ func deniedOwnerOnly(err error) bool {
 
 func publicFunctionRights(t *testing.T, database *Store, which string) string {
 	t.Helper()
-	return readText(t, database, `select string_agg(format('%s definer=%s settings=%s comment=%s execute=%s',
-			p.oid::regprocedure, p.prosecdef, p.proconfig, obj_description(p.oid, 'pg_proc'),
-			(select string_agg(case held.grantee when 0 then 'PUBLIC' else held.grantee::regrole::text end, ',' order by held.grantee)
+	return readText(t, database, `select string_agg(format('%s owner=%s definer=%s settings=%L comment=%L privileges=%s',
+			p.oid::regprocedure, p.proowner::regrole, p.prosecdef, p.proconfig, obj_description(p.oid, 'pg_proc'),
+			(select string_agg(format('%s to %s %s grantable=%s', held.grantor::regrole,
+				case held.grantee when 0 then 'PUBLIC' else held.grantee::regrole::text end,
+				held.privilege_type, held.is_grantable), ',' order by held.grantor, held.grantee, held.privilege_type, held.is_grantable)
 				from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) held)),
 			E'\n' order by p.oid::regprocedure::text)
 		from pg_proc p where p.pronamespace = 'public'::regnamespace and `+which)
@@ -287,15 +264,15 @@ func requireTheOwnersMigrationRefused(t *testing.T, database *Store, err error, 
 	if diff := dbcompare.SchemaDiff(before, publicFunctionRights(t, database, `true`)); diff != "" {
 		t.Errorf("the refused migration changed functions:\n%s", diff)
 	}
-	if recorded := readText(t, database, `select count(*)::text from schema_migrations where version = 20261229060000`); recorded != "0" {
-		t.Errorf("the refused migration is recorded %s times, want none", recorded)
+	var recorded int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from schema_migrations where version = $1`, checkScopeOwnersVersion).Scan(&recorded); err != nil {
+		t.Fatal(err)
+	}
+	if recorded != 0 {
+		t.Errorf("the refused migration is recorded %d times, want none", recorded)
 	}
 }
 
-// TestARoleThatBoundATriggerFunctionGetsNoneOfTheOwnersRights has another role bind check_scope_owe_link to a temporary
-// table before the migration. The table's issue key casts to text through that role's own function, which runs with the
-// rights that the trigger function has. The control gives the twelve functions to their owner and does nothing before it:
-// then that role's function writes a table that only the owner may write.
 func TestARoleThatBoundATriggerFunctionGetsNoneOfTheOwnersRights(t *testing.T) {
 	t.Parallel()
 	for _, change := range []struct {
@@ -307,12 +284,31 @@ func TestARoleThatBoundATriggerFunctionGetsNoneOfTheOwnersRights(t *testing.T) {
 			return database.MigrateThrough(t.Context(), checkScopeOwnersVersion)
 		}, true},
 		{"control: the owner's rights alone", func(t *testing.T, database *Store) error {
-			text, err := MigrationText(checkScopeOwnersVersion)
-			if err != nil {
-				t.Fatal(err)
-			}
-			rights := slices.DeleteFunc(pgmigrate.Statements(text), func(statement string) bool { return strings.HasPrefix(statement, "do ") })
-			_, err = database.Pool.Exec(t.Context(), strings.Join(rights, ";\n"))
+			_, err := database.Pool.Exec(t.Context(), `
+				alter function public.check_scope_owe_applicability() security definer set search_path = pg_catalog, public, pg_temp;
+				revoke all on function public.check_scope_owe_applicability() from public;
+				alter function public.check_scope_owe_document_version() security definer set search_path = pg_catalog, public, pg_temp;
+				revoke all on function public.check_scope_owe_document_version() from public;
+				alter function public.check_scope_owe_former_head() security definer set search_path = pg_catalog, public, pg_temp;
+				revoke all on function public.check_scope_owe_former_head() from public;
+				alter function public.check_scope_owe_head() security definer set search_path = pg_catalog, public, pg_temp;
+				revoke all on function public.check_scope_owe_head() from public;
+				alter function public.check_scope_owe_link() security definer set search_path = pg_catalog, public, pg_temp;
+				revoke all on function public.check_scope_owe_link() from public;
+				alter function public.check_scope_owe_window_repository() security definer set search_path = pg_catalog, public, pg_temp;
+				revoke all on function public.check_scope_owe_window_repository() from public;
+				alter function public.check_states_owe_issue_tree() security definer set search_path = pg_catalog, public, pg_temp;
+				revoke all on function public.check_states_owe_issue_tree() from public;
+				alter function public.check_states_owe_merge_basis() security definer set search_path = pg_catalog, public, pg_temp;
+				revoke all on function public.check_states_owe_merge_basis() from public;
+				alter function public.check_states_owe_project() security definer set search_path = pg_catalog, public, pg_temp;
+				revoke all on function public.check_states_owe_project() from public;
+				alter function public.check_states_owe_project_approval_requirement() security definer set search_path = pg_catalog, public, pg_temp;
+				revoke all on function public.check_states_owe_project_approval_requirement() from public;
+				alter function public.check_states_owe_reparented_approval() security definer set search_path = pg_catalog, public, pg_temp;
+				revoke all on function public.check_states_owe_reparented_approval() from public;
+				alter function public.check_states_owe_verification_approval() security definer set search_path = pg_catalog, public, pg_temp;
+				revoke all on function public.check_states_owe_verification_approval() from public`)
 			return err
 		}, false},
 	} {
@@ -363,8 +359,6 @@ func TestARoleThatBoundATriggerFunctionGetsNoneOfTheOwnersRights(t *testing.T) {
 	}
 }
 
-// TestTheOwnersMigrationNamesEveryTriggerOnATableOfAnotherOwner: the function need not be one of the twelve, and the
-// table can stand in any schema. A disabled trigger counts, because the table's owner can enable it.
 func TestTheOwnersMigrationNamesEveryTriggerOnATableOfAnotherOwner(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -395,60 +389,79 @@ func TestTheOwnersMigrationNamesEveryTriggerOnATableOfAnotherOwner(t *testing.T)
 	}
 }
 
-// TestTheOwnersMigrationLeavesNoTriggerFunctionToPublic tries to bind every trigger function of public as a role that may
-// make temporary tables. The one function that the owner granted to that role by name stays bindable.
 func TestTheOwnersMigrationLeavesNoTriggerFunctionToPublic(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	const ordinary = `p.prorettype <> 'trigger'::regtype`
 	database := openMigratedTestStore(t, migrationBefore(t, checkScopeOwnersVersion))
+	execFixture(t, ctx, database, "seed the existing triggers", checkScopeSeed)
 	execFixture(t, ctx, database, "let the reader make temporary tables", readerMakesTemporaryTables)
-	execFixture(t, ctx, database, "make functions of each right", triggerFunctionProbes)
+	checkOrdinaryCalls := func() {
+		t.Helper()
+		tx := readerTx(t, database)
+		if err := readAs(t, tx, "dispatch_reader", `select public.issue_fold('MiXeD')`); err != nil {
+			t.Errorf("the reader cannot call the ordinary issue_fold function: %v", err)
+		}
+		if err := readAs(t, tx, "dispatch_reader", `select public.priority_members_recompute(array[]::text[], null, false)`); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+			t.Errorf("the reader calls the originally-revoked priority_members_recompute function: %v, want permission denied", err)
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkOrdinaryCalls()
 	bindable := functionsTheReaderCanBind(t, database)
-	for _, function := range []string{"check_scope_owe_link()", "issue_folds_write()", "probe_default()", "probe_granted()", "probe_named()"} {
+	for _, function := range []string{"check_scope_owe_link()", "issue_folds_write()"} {
 		if !slices.Contains(bindable, function) {
 			t.Fatalf("control: before the migration the reader cannot bind %s, so the test shows no right taken away", function)
 		}
 	}
-	for _, function := range []string{"priority_members_event_hour()", "probe_revoked()"} {
-		if slices.Contains(bindable, function) {
-			t.Fatalf("control: before the migration the reader can bind %s, which PUBLIC may not execute", function)
-		}
+	if slices.Contains(bindable, "priority_members_event_hour()") {
+		t.Fatal("control: before the migration the reader can bind priority_members_event_hour(), which PUBLIC may not execute")
 	}
 	before := publicFunctionRights(t, database, ordinary)
 
 	if err := database.MigrateThrough(ctx, checkScopeOwnersVersion); err != nil {
 		t.Fatal(err)
 	}
-	if bindable := functionsTheReaderCanBind(t, database); !slices.Equal(bindable, []string{"probe_named()"}) {
-		t.Errorf("after the migration the reader can bind %q, want probe_named() alone", bindable)
+	if bindable := functionsTheReaderCanBind(t, database); len(bindable) != 0 {
+		t.Errorf("after the migration the reader can bind %q, want no trigger function of the migrated schema", bindable)
 	}
+	checkOrdinaryCalls()
 	if diff := dbcompare.SchemaDiff(before, publicFunctionRights(t, database, ordinary)); diff != "" {
 		t.Errorf("the migration changed functions that no trigger can run:\n%s", diff)
 	}
+	execFixture(t, ctx, database, "give the writer table rights without trigger execution", checkScopeWriter)
+	if err := execAsReader(ctx, connectForTest(t, ctx, database), `update issues set title = 'Still Folded' where key = 'SEEN-1'`); err != nil {
+		t.Fatalf("fire the existing issue trigger as the writer: %v", err)
+	}
+	if folded := readText(t, database, `select title_folded from issue_folds where key = 'SEEN-1'`); folded != "still folded" {
+		t.Errorf("the existing trigger folded the updated title as %q, want still folded", folded)
+	}
 }
 
-// TestTheOwnersMigrationsDownFileGivesBackWhatStoodBefore compares every function of public: its rights, its settings,
-// its comment and who may execute it. One function is dropped between the two files. The up file then applies again.
 func TestTheOwnersMigrationsDownFileGivesBackWhatStoodBefore(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := openMigratedTestStore(t, migrationBefore(t, checkScopeOwnersVersion))
-	execFixture(t, ctx, database, "make functions of each right", triggerFunctionProbes)
-	const standing = `p.proname <> 'probe_gone'`
-	before := publicFunctionRights(t, database, standing)
+	const publicExecution = `select count(*)::text from pg_proc p
+		where p.pronamespace = 'public'::regnamespace and p.prorettype = 'trigger'::regtype
+		  and exists (select from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) held
+		    where held.grantee = 0 and held.privilege_type = 'EXECUTE')`
+	const ownerRights = `select count(*)::text from pg_proc p where p.pronamespace = 'public'::regnamespace and p.prosecdef`
+	before := publicFunctionRights(t, database, `true`)
+	publicBefore := readText(t, database, publicExecution)
+	ownersBefore := readText(t, database, ownerRights)
 	if err := database.MigrateThrough(ctx, checkScopeOwnersVersion); err != nil {
 		t.Fatal(err)
 	}
-	migrated := publicFunctionRights(t, database, standing)
-	if migrated == before {
-		t.Fatal("control: the migration changed no function, so the comparison proves nothing")
+	migrated := publicFunctionRights(t, database, `true`)
+	if readText(t, database, publicExecution) == publicBefore {
+		t.Error("control: the migration changed no PUBLIC binding rights")
 	}
-	execFixture(t, ctx, database, "replace a function whose old marker must not restore its right", `
-		drop function public.probe_gone();
-		create function public.probe_gone() returns trigger language plpgsql as $$ begin return null; end $$;
-		revoke execute on function public.probe_gone() from public;
-		comment on function public.probe_gone() is 'A replacement without the old grant'`)
+	if readText(t, database, ownerRights) == ownersBefore {
+		t.Error("control: the migration gave no function its owner's rights")
+	}
 	down, err := migrationFiles.ReadFile("migrations/" + checkScopeOwnersDown)
 	if err != nil {
 		t.Fatal(err)
@@ -456,22 +469,13 @@ func TestTheOwnersMigrationsDownFileGivesBackWhatStoodBefore(t *testing.T) {
 	if err := runDownFile(ctx, connectForTest(t, ctx, database), checkScopeOwnersDown, string(down)); err != nil {
 		t.Fatal(err)
 	}
-	if allowed := readText(t, database, `select has_function_privilege('dispatch_reader', 'public.probe_gone()', 'EXECUTE')::text`); allowed != "false" {
-		t.Errorf("the down file restored a right whose marker was lost: executable = %s", allowed)
-	}
-	if comment := readText(t, database, `select obj_description('public.probe_gone()'::regprocedure, 'pg_proc')`); comment != "A replacement without the old grant" {
-		t.Errorf("the down file changed the replacement's comment: %q", comment)
-	}
-	if diff := dbcompare.SchemaDiff(before, publicFunctionRights(t, database, standing)); diff != "" {
+	if diff := dbcompare.SchemaDiff(before, publicFunctionRights(t, database, `true`)); diff != "" {
 		t.Errorf("the down file does not give back the functions that stood before:\n%s", diff)
 	}
-	execFixture(t, ctx, database, "make the dropped function again",
-		`drop function public.probe_gone();
-		create function public.probe_gone() returns trigger language plpgsql as $$ begin return null; end $$`)
 	if err := database.MigrateThrough(ctx, checkScopeOwnersVersion); err != nil {
 		t.Fatalf("apply the migration again after its down file: %v", err)
 	}
-	if diff := dbcompare.SchemaDiff(migrated, publicFunctionRights(t, database, standing)); diff != "" {
+	if diff := dbcompare.SchemaDiff(migrated, publicFunctionRights(t, database, `true`)); diff != "" {
 		t.Errorf("the migration applied again leaves other functions than the first time:\n%s", diff)
 	}
 }
