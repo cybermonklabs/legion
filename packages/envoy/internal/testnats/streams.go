@@ -186,12 +186,11 @@ func HoldStreamWithoutLeader(t testing.TB, cluster *Cluster, stream string, read
 			cluster.Servers[member].Stop(t)
 		}
 		js := cluster.MemberJetStream(t, kept)
-		answer := awaitInfoAllowing(t, fmt.Sprintf("a read of %s on member %d, the copy left running, to be answered", stream, kept), readWait,
+		answer := awaitInfoWithin(t, fmt.Sprintf("a read of %s on member %d, the copy left running, to be answered", stream, kept),
 			func(ctx context.Context) (*natsgo.StreamInfo, error) {
 				return js.StreamInfo(stream, natsgo.Context(ctx))
 			},
 			func(*natsgo.StreamInfo) bool { return true },
-			nil,
 			describeStream)
 		if answer.Cluster == nil {
 			t.Fatalf("the read of %s on member %d names no cluster: %+v", stream, kept, answer)
@@ -569,11 +568,6 @@ const infoReadPace = 500 * time.Millisecond
 
 func awaitInfoWithin[T any](t testing.TB, what string, read func(context.Context) (*T, error), done func(*T) bool, describe func(*T) string) *T {
 	t.Helper()
-	return awaitInfoAllowing(t, what, readWait, read, done, nil, describe)
-}
-
-func awaitInfoAllowing[T any](t testing.TB, what string, allowance time.Duration, read func(context.Context) (*T, error), done func(*T) bool, act func(*T) error, describe func(*T) string) *T {
-	t.Helper()
 	ctx, end := context.WithCancel(context.Background())
 	var open sync.WaitGroup
 	defer func() {
@@ -582,7 +576,7 @@ func awaitInfoAllowing[T any](t testing.TB, what string, allowance time.Duration
 	}()
 	send := func(answers chan<- infoRead[T]) {
 		open.Go(func() {
-			bounded, release := context.WithTimeout(ctx, allowance)
+			bounded, release := context.WithTimeout(ctx, readWait)
 			defer release()
 			info, err := read(bounded)
 			select {
@@ -606,9 +600,6 @@ func awaitInfoAllowing[T any](t testing.TB, what string, allowance time.Duration
 					answer.info = seen
 				}
 				seen = answer.info
-				if act != nil && answer.err == nil && !done(answer.info) {
-					answer.err = act(answer.info)
-				}
 				return answer, shows(answer)
 			case answer := <-extra:
 				if shows(answer) {
