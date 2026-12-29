@@ -419,3 +419,15 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	t.Logf("%d of %d routes declared WritesContent reached a content write of the document service; %d undeclared routes of a document, an ask or a comment were each sent a request",
 		reached, len(declared), len(undeclared))
 }
+
+func contentWritesUnder(route, document string) int {
+	recordedContentWrites.Lock()
+	defer recordedContentWrites.Unlock()
+	total := 0
+	for call, count := range recordedContentWrites.calls {
+		if call.route == route && call.document == document && call.entry != seedEntry {
+			total += count
+		}
+	}
+	return total
+}

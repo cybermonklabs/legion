@@ -1,11 +1,9 @@
-/** One row of a transcript in which a plugin may have delivered a message. */
 export interface DeliveryRow {
   readonly at: string;
   readonly role: string;
   readonly text: string;
 }
 
-/** One card of an Envoy delivery, as the ids in it name it. */
 export interface Card {
   readonly at: number;
   readonly eventId: string | undefined;
@@ -16,13 +14,39 @@ export interface Card {
   readonly oneLine: boolean;
 }
 
-/** The first words of the prompt Claude Code writes for a message that starts a turn. */
-export const CLAUDE_PROMPT = "The claude-envoy plugin sent a message:\n";
-/** The first words of the context a Codex hook adds for the messages that came during a turn. */
-export const CODEX_HOOK = "Messages delivered to this session while it worked";
-
 const CARD = "envoy:\n";
 const CHANNEL = /^<channel source="[^"]*envoy[^"]*"[^>]*>\n/;
+const CLAUDE_PROMPT = "The claude-envoy plugin sent a message:\n";
+const CLAUDE_MARK = /^Every label below starts with the mark \[(\w+)\]\./m;
+const CLAUDE_LABEL = "An Envoy message delivered to this session, which nobody here typed:\n";
+const CODEX_HOOK = "Messages delivered to this session while it worked";
+const CODEX_PERSON = "\n\nA person wrote to you from Dispatch (message ";
+
+const theRow = (text: string): string[] => [text];
+
+function inAClaudePrompt(text: string): string[] {
+  if (!text.startsWith(CLAUDE_PROMPT)) return [];
+  const prompt = text.slice(CLAUDE_PROMPT.length);
+  if (prompt.startsWith(CARD)) return [prompt];
+  const mark = CLAUDE_MARK.exec(prompt)?.[1];
+  return mark === undefined ? [] : prompt.split(`\n[${mark}] ${CLAUDE_LABEL}`).slice(1);
+}
+
+function inACodexHook(text: string): string[] {
+  if (!text.startsWith(CODEX_HOOK)) return [];
+  const [beforeAPerson = ""] = text.split(CODEX_PERSON, 1);
+  return beforeAPerson.split(/\n\n(?=envoy:\n)/).slice(1);
+}
+
+const ROWS_WITH_CARDS: Readonly<
+  Record<string, Readonly<Record<string, (text: string) => string[]>>>
+> = {
+  omp: { "custom:envoy-message": theRow },
+  claude: { user: inAClaudePrompt, "user:meta": (text) => [text.replace(CHANNEL, "")] },
+  codex: { user: theRow, developer: inACodexHook, "developer:harness": inACodexHook },
+};
+export const CARD_ROLES = [...new Set(Object.values(ROWS_WITH_CARDS).flatMap(Object.keys))];
+
 const ONE_LINE =
   /^You were shown this comment before\. .+ sent it to you as `(?:steer|aside)`: .+\. Its text is not repeated here\.$/;
 
@@ -63,23 +87,6 @@ function member(value: unknown, name: string): unknown {
 const words = (value: unknown): string | undefined =>
   typeof value === "string" ? value : undefined;
 
-function cardTexts(format: string, { role, text }: DeliveryRow): string[] {
-  switch (`${format} ${role}`) {
-    case "omp custom:envoy-message":
-    case "codex user":
-      return [text];
-    case "claude user:meta":
-      return CHANNEL.test(text) ? [text.replace(CHANNEL, "")] : [];
-    case "claude user":
-      return text.startsWith(CLAUDE_PROMPT) ? [text.slice(CLAUDE_PROMPT.length)] : [];
-    case "codex developer":
-    case "codex developer:harness":
-      return text.startsWith(CODEX_HOOK) ? text.split(/\n\n(?=envoy:\n)/).slice(1) : [];
-    default:
-      return [];
-  }
-}
-
 function cardOf(text: string, at: number): Card {
   const [head = ""] = text.split("\n\n", 1);
   const event = eventWrittenAsText(head);
@@ -109,12 +116,7 @@ function cardOf(text: string, at: number): Card {
   };
 }
 
-/**
- * The cards that one transcript row holds, for each program in the rows its plugin writes. A row
- * that only quotes a comment, such as the output of `dispatch read`, holds none.
- */
-export function cardsOf(format: string, row: DeliveryRow): Card[] {
-  return cardTexts(format, row)
-    .filter((text) => text.startsWith(CARD))
-    .map((text) => cardOf(text, Date.parse(row.at)));
+export function cardsOf(format: string, { at, role, text }: DeliveryRow): Card[] {
+  const texts = ROWS_WITH_CARDS[format]?.[role]?.(text) ?? [];
+  return texts.filter((card) => card.startsWith(CARD)).map((card) => cardOf(card, Date.parse(at)));
 }

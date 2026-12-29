@@ -123,7 +123,8 @@ func shapedMessageOf(comment shapedComment) shapedMessage {
 // it gave when the post was a message: its target is messageTargetOfComment's; in_reply_to is the
 // post it answers, else the head of its thread; and its attempts are the comment's at
 // messageMentionOf, in a message attempt's shape (messageDeliveryOf). An attempt at another mention
-// has a number of that mention's own, which a message's reader would take for one of these.
+// has a number of that mention's own, which a message's reader would take for one of these. The
+// attempt of a broadcast's copy names the copy's session before it goes out, as it always has.
 func messageOfComment(comment model.Comment) model.Message {
 	inReplyTo := comment.Answers
 	if inReplyTo == nil {
@@ -133,7 +134,11 @@ func messageOfComment(comment model.Comment) model.Message {
 	deliveries := make([]model.MessageDelivery, 0, len(comment.Deliveries))
 	for _, delivery := range comment.Deliveries {
 		if target != nil && delivery.Target == *target {
-			deliveries = append(deliveries, messageDeliveryOf(delivery))
+			attempt := messageDeliveryOf(delivery)
+			if comment.BroadcastID != nil && attempt.SessionID == "" {
+				attempt.SessionID = deref(comment.DirectSessionID)
+			}
+			deliveries = append(deliveries, attempt)
 		}
 	}
 	return model.Message{

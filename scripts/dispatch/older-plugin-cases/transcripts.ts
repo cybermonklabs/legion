@@ -1,14 +1,17 @@
-import { readFile } from "node:fs/promises";
 import { z } from "zod";
-import { CLAUDE_PROMPT, CODEX_HOOK, cardsOf } from "./cards.ts";
+import { CARD_ROLES, type Card, cardsOf } from "./cards.ts";
+import { DATABASE_VARIABLE } from "./dispatch-records.ts";
 import { grouped } from "./grouped.ts";
 import type { StoredSession } from "./rule.ts";
 import type { ConversationRow } from "./turns.ts";
 
-/** A stored session before its cards and its conversation are read. */
-export type SessionHead = Omit<StoredSession, "cards" | "conversation">;
+export type SessionHead = Omit<StoredSession, "cards">;
 
-/** One row of a transcript in which a plugin may have delivered a message. */
+export interface SecondRead {
+  readonly session: StoredSession;
+  readonly conversation: readonly ConversationRow[];
+}
+
 export interface StoredDelivery {
   readonly sessionId: string;
   readonly at: string;
@@ -16,19 +19,14 @@ export interface StoredDelivery {
   readonly text: string;
 }
 
-/** Where the count reads the stored transcripts. */
 export interface TranscriptSource {
   heads(sessionIds: readonly string[]): Promise<SessionHead[]>;
-  deliveries(sessionIds: readonly string[], from: string): Promise<StoredDelivery[]>;
-  /** Each session's conversation in its order, from the last row before `from`. */
+  deliveries(sessionIds: readonly string[], from: string): AsyncIterable<StoredDelivery>;
   conversations(
     sessionIds: readonly string[],
     from: string
   ): Promise<Map<string, ConversationRow[]>>;
 }
-
-/** Runs one statement on the transcript store and gives its rows as JSON lines. */
-export type TranscriptQuery = (statement: string) => Promise<string>;
 
 const SESSIONS_A_QUERY = 200;
 
@@ -40,7 +38,6 @@ const Head = z.object({
   parent: z.string().nullable(),
   startedAt: z.string().nullable(),
   endedAt: z.string().nullable(),
-  loadedAt: z.string().nullable(),
   openCallAt: z.string().nullable(),
 });
 const Delivery = z.object({
@@ -55,31 +52,28 @@ const Conversation = z.object({
   kind: z.string(),
   role: z.string(),
 });
-const PlantedRow = z.object({
-  at: z.string(),
-  kind: z.string(),
-  role: z.string(),
-  text: z.string(),
-});
-const Planted = z.array(Head.extend({ rows: z.array(PlantedRow) }));
 
-/** Whole transcripts, as a test or a saved file gives them. */
-export type PlantedSession = z.infer<typeof Planted>[number];
-
-async function tq(statement: string): Promise<string> {
+async function* tqLines(statement: string): AsyncGenerator<string> {
   const child = Bun.spawn(["tq", "sql", "--format", "JSONEachRow", "-"], {
+    env: { ...process.env, [DATABASE_VARIABLE]: undefined },
     stdin: new Blob([statement]),
     stdout: "pipe",
     stderr: "pipe",
   });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-  if (code !== 0) throw new Error(`tq sql exited ${code}: ${stderr.trim()}`);
-  return stdout;
+  const stderr = new Response(child.stderr).text();
+  const decoder = new TextDecoder();
+  let rest = "";
+  for await (const chunk of child.stdout) {
+    const lines = (rest + decoder.decode(chunk, { stream: true })).split("\n");
+    rest = lines.pop() ?? "";
+    yield* lines;
+  }
+  const code = await child.exited;
+  if (code !== 0) throw new Error(`tq sql exited ${code}: ${(await stderr).trim()}`);
+  if (rest !== "") throw new Error("tq sql ended inside a row");
 }
+
+const copyWithoutTheRow = (card: Card): Card => structuredClone(card);
 
 const quoted = (value: string): string =>
   `'${value.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`;
@@ -87,44 +81,39 @@ const utc = (column: string): string =>
   `concat(replaceOne(toString(toTimeZone(${column}, 'UTC')), ' ', 'T'), 'Z')`;
 const since = (from: string): string => `parseDateTime64BestEffort(${quoted(from)}, 3, 'UTC')`;
 
-const A_DELIVERY = `(role IN ('custom:envoy-message', 'user:meta')
-  OR role = 'user' AND (startsWith(text, 'envoy:') OR startsWith(text, ${quoted(CLAUDE_PROMPT.trim())}))
-  OR role IN ('developer', 'developer:harness') AND startsWith(text, ${quoted(CODEX_HOOK)}))`;
+const HOLDS_A_CARD = `role IN (${CARD_ROLES.map(quoted).join(", ")}) AND position(text, 'envoy:') > 0`;
 const OF_THE_CONVERSATION = `(kind IN ('user', 'assistant', 'tool_result', 'thinking', 'error')
   OR role IN ('custom:envoy-message', 'custom:async-result', 'user:meta'))`;
 
-/** The transcript store, read with `tq sql`, which refuses a statement that writes. */
-export function transcriptStore(query: TranscriptQuery = tq): TranscriptSource {
-  async function rows<T>(
+export function transcriptStore(): TranscriptSource {
+  async function* rows<T>(
     row: z.ZodType<T>,
     sessionIds: readonly string[],
     statement: (sessions: string) => string
-  ): Promise<T[]> {
-    const read: T[] = [];
+  ): AsyncGenerator<T> {
     for (let start = 0; start < sessionIds.length; start += SESSIONS_A_QUERY) {
       const sessions = sessionIds.slice(start, start + SESSIONS_A_QUERY).map(quoted);
-      for (const line of (await query(statement(sessions.join(", ")))).split("\n")) {
-        if (line !== "") read.push(row.parse(JSON.parse(line)));
+      for await (const line of tqLines(statement(sessions.join(", ")))) {
+        yield row.parse(JSON.parse(line));
       }
     }
-    return read;
   }
   return {
     heads: (sessionIds) =>
-      rows(
-        Head,
-        sessionIds,
-        (sessions) => `
+      Array.fromAsync(
+        rows(
+          Head,
+          sessionIds,
+          (sessions) => `
           SELECT s.session_id AS id, s.host AS host, nullIf(s.cwd, '') AS cwd, s.format AS format,
             nullIf(s.parent_session, '') AS parent, ${utc("s.started_at")} AS startedAt,
-            ${utc("s.ended_at")} AS endedAt, l.loadedAt AS loadedAt, c.openCallAt AS openCallAt
+            ${utc("s.ended_at")} AS endedAt, c.openCallAt AS openCallAt
           FROM sessions_latest AS s
-          LEFT JOIN (SELECT host, toNullable(${utc("max(loaded_at)")}) AS loadedAt
-            FROM loads GROUP BY host) AS l ON l.host = s.host
           LEFT JOIN (SELECT session_id, toNullable(${utc("max(started_at)")}) AS openCallAt
             FROM calls WHERE session_id IN (${sessions}) AND ended_at IS NULL
             GROUP BY session_id) AS c ON c.session_id = s.session_id
           WHERE s.session_id IN (${sessions})`
+        )
       ),
     deliveries: (sessionIds, from) =>
       rows(
@@ -132,15 +121,15 @@ export function transcriptStore(query: TranscriptQuery = tq): TranscriptSource {
         sessionIds,
         (sessions) => `
           SELECT session_id AS sessionId, ${utc("ts")} AS at, role, text FROM messages
-          WHERE session_id IN (${sessions}) AND ts >= ${since(from)} AND ${A_DELIVERY}
-            AND position(text, 'envoy:') > 0
+          WHERE session_id IN (${sessions}) AND ts >= ${since(from)} AND ${HOLDS_A_CARD}
           ORDER BY session_id, seq`
       ),
     async conversations(sessionIds, from) {
-      const read = await rows(
-        Conversation,
-        sessionIds,
-        (sessions) => `
+      const read = await Array.fromAsync(
+        rows(
+          Conversation,
+          sessionIds,
+          (sessions) => `
           SELECT sessionId, at, kind, role FROM (
             SELECT session_id AS sessionId, seq, ${utc("ts")} AS at, kind, role FROM messages
             WHERE session_id IN (${sessions}) AND ts >= ${since(from)} AND ${OF_THE_CONVERSATION}
@@ -150,67 +139,66 @@ export function transcriptStore(query: TranscriptQuery = tq): TranscriptSource {
               WHERE session_id IN (${sessions}) AND ts < ${since(from)} AND ${OF_THE_CONVERSATION}
               ORDER BY seq DESC LIMIT 1 BY session_id)
           ) ORDER BY sessionId, seq`
+        )
       );
       return grouped(read, (row) => row.sessionId);
     },
   };
 }
 
-/** Transcripts held in memory. */
-export function plantedTranscripts(sessions: readonly PlantedSession[]): TranscriptSource {
-  const asked = (ids: readonly string[]) => sessions.filter(({ id }) => ids.includes(id));
-  return {
-    heads: async (ids) => asked(ids).map(({ rows: _rows, ...head }) => head),
-    deliveries: async (ids) =>
-      asked(ids).flatMap(({ id, rows }) => rows.map((row) => ({ sessionId: id, ...row }))),
-    conversations: async (ids) => new Map(asked(ids).map(({ id, rows }) => [id, rows])),
-  };
+async function readCards(
+  source: TranscriptSource,
+  heads: ReadonlyMap<string, SessionHead>,
+  names: ReadonlyMap<string, ReadonlySet<string>>,
+  from: string
+): Promise<Map<string, Card[]>> {
+  const cards = new Map<string, Card[]>([...heads.keys()].map((id) => [id, []]));
+  for await (const row of source.deliveries([...heads.keys()], from)) {
+    const known = names.get(row.sessionId);
+    for (const card of cardsOf(heads.get(row.sessionId)?.format ?? "", row)) {
+      const named = [card.commentId, card.eventId, card.askId].some(
+        (name) => name !== undefined && known?.has(name)
+      );
+      if (named) cards.get(row.sessionId)?.push(copyWithoutTheRow(card));
+    }
+  }
+  return cards;
 }
 
-/** Transcripts saved as a JSON file, one object for each session with all its rows. */
-export async function transcriptFile(path: string): Promise<TranscriptSource> {
-  return plantedTranscripts(Planted.parse(JSON.parse(await readFile(path, "utf8"))));
-}
-
-/**
- * Reads the sessions with their cards, and each session that one of them was forked from. The
- * conversations are left for `withConversations`, since only a session with no card needs one.
- */
 export async function readSessions(
   source: TranscriptSource,
-  sessionIds: readonly string[],
+  names: Map<string, Set<string>>,
   from: string
 ): Promise<Map<string, StoredSession>> {
-  const heads = new Map<string, SessionHead>();
-  let wanted = [...new Set(sessionIds)];
-  while (wanted.length > 0) {
-    const found = await source.heads(wanted);
-    for (const head of found) heads.set(head.id, head);
-    const parents = new Set(found.flatMap(({ parent }) => parent ?? []));
-    wanted = [...parents].filter((id) => !heads.has(id));
+  const sessions = await source.heads([...names.keys()]);
+  const heads = new Map(sessions.map((head) => [head.id, head]));
+  const parents = new Set<string>();
+  for (const { id, parent } of sessions) {
+    if (parent === null) continue;
+    names.set(parent, new Set([...(names.get(parent) ?? []), ...(names.get(id) ?? [])]));
+    if (!heads.has(parent)) parents.add(parent);
   }
-  const deliveries = await source.deliveries([...heads.keys()], from);
-  const bySession = grouped(deliveries, (row) => row.sessionId);
-  return new Map(
-    [...heads].map(([id, head]) => {
-      const cards = (bySession.get(id) ?? []).flatMap((row) => cardsOf(head.format, row));
-      return [id, { ...head, cards, conversation: [] }];
-    })
-  );
+  for (const head of await source.heads([...parents])) heads.set(head.id, head);
+  const cards = await readCards(source, heads, names, from);
+  return new Map([...heads].map(([id, head]) => [id, { ...head, cards: cards.get(id) ?? [] }]));
 }
 
-/** The same sessions, with the conversation of each one that `sessionIds` names. */
-export async function withConversations(
+export async function readAgain(
   source: TranscriptSource,
-  stored: ReadonlyMap<string, StoredSession>,
-  sessionIds: readonly string[],
+  sessions: readonly SessionHead[],
+  names: ReadonlyMap<string, ReadonlySet<string>>,
   from: string
-): Promise<Map<string, StoredSession>> {
-  const conversations = await source.conversations([...new Set(sessionIds)], from);
+): Promise<Map<string, SecondRead>> {
+  const heads = new Map(sessions.map((session) => [session.id, session]));
+  const conversations = await source.conversations([...heads.keys()], from);
+  const cards = await readCards(source, heads, names, from);
   return new Map(
-    [...stored].map(([id, session]) => [
+    [...heads].map(([id, head]) => [
       id,
-      { ...session, conversation: conversations.get(id) ?? [] },
+      {
+        session: { ...head, cards: cards.get(id) ?? [] },
+        conversation: conversations.get(id) ?? [],
+      },
     ])
   );
 }

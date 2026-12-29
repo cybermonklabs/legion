@@ -1,21 +1,27 @@
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { SQL } from "bun";
-import { readComments } from "./older-plugin-cases/dispatch-records.ts";
+import { DATABASE_VARIABLE, readComments } from "./older-plugin-cases/dispatch-records.ts";
+import { grouped } from "./older-plugin-cases/grouped.ts";
 import { type Report, renderReport, windowReport } from "./older-plugin-cases/report.ts";
-import { judgeWindow, sessionsOf, type WindowInput } from "./older-plugin-cases/rule.ts";
+import {
+  namesBySession,
+  type Pair,
+  pairsOf,
+  type WindowCount,
+  type WindowInput,
+} from "./older-plugin-cases/rule.ts";
 import { parseSessionList, sessionLists } from "./older-plugin-cases/session-lists.ts";
 import {
+  readAgain,
   readSessions,
   type TranscriptSource,
-  transcriptFile,
   transcriptStore,
-  withConversations,
 } from "./older-plugin-cases/transcripts.ts";
+import type { TurnAfter } from "./older-plugin-cases/turns.ts";
 import { dayWindow, lastWorkingDayBefore, type TimeWindow } from "./older-plugin-cases/windows.ts";
 
-/** The environment variable that holds the URL of Dispatch's database, for a read-only login. */
-export const DATABASE_VARIABLE = "OLDER_PLUGIN_CASES_DATABASE_URL";
+const SESSIONS_AT_A_TIME = 20;
 
 interface Options {
   readonly releaseAt: string;
@@ -24,7 +30,6 @@ interface Options {
   readonly before: TimeWindow;
   readonly attached: readonly string[];
   readonly now: readonly string[];
-  readonly transcripts: string | undefined;
   readonly json: boolean;
 }
 
@@ -47,7 +52,6 @@ function parseArguments(argv: readonly string[]): Options {
       "sessions-attached": { type: "string", multiple: true },
       "sessions-now": { type: "string", multiple: true },
       "counted-at": { type: "string" },
-      transcripts: { type: "string" },
       json: { type: "boolean" },
     },
     strict: true,
@@ -83,7 +87,6 @@ function parseArguments(argv: readonly string[]): Options {
     before,
     attached,
     now: values["sessions-now"] ?? [],
-    transcripts: values.transcripts,
     json: values.json === true,
   };
 }
@@ -95,20 +98,35 @@ async function readLists(paths: readonly string[]) {
   return texts.flatMap(parseSessionList);
 }
 
-async function count(options: Options, sql: SQL, source: TranscriptSource): Promise<Report> {
+export async function countWindow(
+  source: TranscriptSource,
+  from: string,
+  input: Omit<WindowInput, "stored">
+): Promise<WindowCount> {
+  const names = namesBySession(input.comments);
+  const stored = await readSessions(source, names, from);
+  const { pairs, ...window } = pairsOf({ ...input, stored });
+  const withNoCard = pairs.filter((pair) => pair.cards.length === 0 && pair.session !== undefined);
+  const bySession = [...grouped(withNoCard, (pair) => pair.sessionId)];
+  const turns = new Map<Pair, TurnAfter[]>();
+  for (let start = 0; start < bySession.length; start += SESSIONS_AT_A_TIME) {
+    const group = new Map(bySession.slice(start, start + SESSIONS_AT_A_TIME));
+    const sessions = [...group.keys()].flatMap((id) => stored.get(id) ?? []);
+    for (const [id, again] of await readAgain(source, sessions, names, from)) {
+      stored.set(id, again.session);
+      for (const pair of group.get(id) ?? []) turns.set(pair, pair.turnsIn(again.conversation));
+    }
+  }
+  return { ...window, pairs: pairs.map((pair) => pair.judged(turns.get(pair))) };
+}
+
+async function count(options: Options, connect: () => SQL): Promise<Report> {
   const lists = sessionLists(await readLists(options.attached), await readLists(options.now));
+  const source = transcriptStore();
   const windowOf = async (window: TimeWindow, after: boolean) => {
-    const comments = await readComments(sql, window, after);
-    const stored = await readSessions(source, comments.flatMap(sessionsOf), window.from);
-    const input: WindowInput = { comments, stored, lists, releaseAt: options.releaseAt, after };
-    const withNoCard = judgeWindow(input).pairs.filter((pair) => pair.cards === 0);
-    const sessions = await withConversations(
-      source,
-      stored,
-      withNoCard.map((pair) => pair.sessionId).filter((id) => stored.has(id)),
-      window.from
-    );
-    return windowReport(window, judgeWindow({ ...input, stored: sessions }));
+    const comments = await readComments(connect, window, after);
+    const counted = await countWindow(source, window.from, { comments, lists, after });
+    return windowReport(window, counted);
   };
   return {
     releaseAt: options.releaseAt,
@@ -125,17 +143,8 @@ async function run(argv: readonly string[]): Promise<string> {
   if (url === undefined || url === "") {
     throw new Error(`${DATABASE_VARIABLE} is not set: it holds the URL of a read-only login`);
   }
-  const source =
-    options.transcripts === undefined
-      ? transcriptStore()
-      : await transcriptFile(options.transcripts);
-  const sql = new SQL(url, { max: 1 });
-  try {
-    const report = await count(options, sql, source);
-    return options.json ? `${JSON.stringify(report)}\n` : renderReport(report);
-  } finally {
-    await sql.close();
-  }
+  const report = await count(options, () => new SQL(url, { max: 1 }));
+  return options.json ? `${JSON.stringify(report)}\n` : renderReport(report);
 }
 
 if (import.meta.main) {

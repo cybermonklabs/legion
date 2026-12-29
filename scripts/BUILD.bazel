@@ -768,11 +768,14 @@ exports_files(
         "//packages/pi-legion:__pkg__",
         "//packages/pi-shared:__pkg__",
         "//plugins/pi-dispatch:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
     ],
 )
 
 exports_files(
     [
+        "e2e/approved-version-news.sh",
+        "e2e/broker-boot-recovery.sh",
         "e2e/daemon-go-job.sh",
         "e2e/daemon-go-job.yaml",
     ],
@@ -786,7 +789,10 @@ exports_files(
 
 exports_files(
     ["daemon-contract-order.sh"],
-    visibility = ["//:__pkg__"],
+    visibility = [
+        "//:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
+    ],
 )
 
 exports_files(
@@ -823,6 +829,7 @@ exports_files(
         "//packages/envoy/internal/dispatch/api:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
         "//packages/envoy/internal/dispatch/store:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
     ],
 )
 

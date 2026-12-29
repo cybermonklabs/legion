@@ -1,4 +1,3 @@
-/** Groups items by a key, each group and its items in the order of `items`. */
 export function grouped<Item>(
   items: readonly Item[],
   key: (item: Item) => string

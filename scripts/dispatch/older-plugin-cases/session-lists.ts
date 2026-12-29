@@ -1,16 +1,9 @@
 import { z } from "zod";
 
-/** The programs a session can run, `other` for one with no plugin of ours. */
 export const PROGRAMS = ["omp", "claude", "codex", "other", "unknown"] as const;
-/** The program a session runs, `unknown` where neither a list nor a transcript names it. */
 export type Program = (typeof PROGRAMS)[number];
 
-/**
- * Where a session stands: on the list attached before the release, else in the read at the count
- * without or with `comment-once`, else on no list.
- */
 export const LISTS = ["attached", "without", "with", "none"] as const;
-/** One of the places in `LISTS`. */
 export type List = (typeof LISTS)[number];
 
 const Session = z.object({
@@ -21,21 +14,16 @@ const Session = z.object({
 });
 const SessionList = z.union([z.array(Session), z.object({ sessions: z.array(Session) })]);
 
-/** One session of a hub's list. */
 export type ListedSession = z.infer<typeof Session>;
 
-/** What the lists say of one session. */
 export interface SessionStanding {
   readonly list: List;
   readonly program: Program;
   readonly live: boolean;
-  /** Whether the session had the rules for the whole count, as far as the lists show. */
   readonly rules: boolean;
-  /** Whether a session of the attached list has the rules now. No list says since when. */
   readonly rulesLoadedSince: boolean;
 }
 
-/** The two lists of the count. */
 export interface SessionLists {
   find(sessionId: string, format: string | undefined): SessionStanding;
 }
@@ -54,14 +42,12 @@ function programOf(plugin: string | undefined, format: string | undefined): Prog
   return PROGRAMS.find((program) => program === format) ?? "unknown";
 }
 
-/** Reads one hub's `GET /v1/sessions?include=unresponsive`, as its rows alone or as it answers. */
 export function parseSessionList(text: string): ListedSession[] {
   const read = SessionList.safeParse(JSON.parse(text));
   if (!read.success) throw new Error("the file holds no session list of a hub");
   return Array.isArray(read.data) ? read.data : read.data.sessions;
 }
 
-/** Joins the list attached before the release with the read at the count. */
 export function sessionLists(
   attached: readonly ListedSession[],
   now: readonly ListedSession[]

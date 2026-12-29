@@ -690,10 +690,10 @@ func (s *server) listAgentMessagesV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	reads, total, err := s.agentConversations(r.Context(), who, caller, args, agentCommentRoots+`
-		select count(*) from roots where not $5::boolean or unread`, agentCommentRoots+`
+	reads, total, err := s.agentConversations(r.Context(), who, caller, args, agentMessageRootsQuery+`
+		select count(*) from message_roots where not $5::boolean or unread`, agentMessageRootsQuery+`
 		select `+inboxsql.CommentColumns+`, unread
-		from comments join roots using (id)
+		from comments join message_roots using (id)
 		where not $5::boolean or unread
 		order by last_moved desc, id desc
 		limit $6 offset $7`, []any{query.Limit, query.Offset}, wantsDisplayTrees(r))
