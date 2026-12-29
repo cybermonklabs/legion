@@ -799,6 +799,12 @@ const dispatchFrameSchemaJSON = `{
               },
               "created_at": {
                 "type": "string"
+              },
+              "first_tried_at": {
+                "type": "string"
+              },
+              "stopped_at": {
+                "type": "string"
               }
             },
             "required": [
