@@ -16,7 +16,7 @@ var daemonDurableNames = []struct {
 	atBoot bool
 }{
 	{"legion-go-CAPTURE-dispatch", true},
-	{"legion-go-CAPTURE-github", true},
+	{"legion-go-CAPTURE-github", false},
 	{"legion-go-CAPTURE-kept", true},
 	{"legion-go-CAPTURE-wake", true},
 	{"legion-go-CAPTURE-wake-project", true},
