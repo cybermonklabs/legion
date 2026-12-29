@@ -146,6 +146,52 @@ func (s *Store) LiveSessionHolder(ctx context.Context, session string) (LiveSess
 	return held, nil
 }
 
+// PaneSessionHold is who holds a session name as the write of a pane's registration reads it,
+// in its own transaction once it holds the name's hold lock (RegisterPaneSession): the name's live
+// binding (LiveSessionHolding), and ActorBound, whether a live actor binding holds the name (a row
+// of oauth_actor_bindings that has not ended). While one does, the name's binding counts as held
+// whatever its expiry, the expiry an older broker's reservation pass gave the binding's hold and
+// one that has passed too, and a name with no binding row is held by "".
+type PaneSessionHold struct {
+	LiveSessionHolding
+	ActorBound bool
+}
+
+// lockSessionHold takes session's hold lock, a transaction-level advisory lock, in the transaction
+// ctx carries. An actor binding's registration (RegisterActorBinding) takes it before it holds the
+// name, and the write of a pane's registration (RegisterPaneSession) before it reads who holds the
+// name, so that write reads the hold of a registration that committed while it waited, or the
+// registration waits for the write to commit.
+func (s *Store) lockSessionHold(ctx context.Context, session string) error {
+	if _, err := s.db(ctx).Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('oauthstore.sessionHold:' || $1::text, 0))`, session); err != nil {
+		return fmt.Errorf("wait for the session name's hold lock: %w", err)
+	}
+	return nil
+}
+
+// paneSessionHold reads who holds session (PaneSessionHold) in the transaction ctx carries. Its
+// caller holds the name's hold lock (lockSessionHold) and reads this in a statement of its own
+// after that lock, so the statement's snapshot holds what a registration it waited on committed.
+func (s *Store) paneSessionHold(ctx context.Context, session string) (PaneSessionHold, error) {
+	var held PaneSessionHold
+	var live bool
+	err := s.db(ctx).QueryRow(ctx, `select coalesce(binding.principal, ''), coalesce(binding.pane, false),
+			coalesce(binding.expires_at = `+heldByConfiguration+`, false), coalesce(binding.expires_at > now(), false),
+			coalesce(registrar.machine, ''), coalesce(registrar.person, ''),
+			exists (select 1 from oauth_actor_bindings actor where actor.session = wanted.session and actor.ended_at is null)
+		from (select $1::text as session) wanted
+			left join oauth_session_bindings binding on binding.session = wanted.session
+			left join pane_session_registrars registrar on registrar.session_name = wanted.session`,
+		session).Scan(&held.Holder, &held.Pane, &held.Fixed, &live, &held.Registrar, &held.Person, &held.ActorBound)
+	if err != nil {
+		return PaneSessionHold{}, fmt.Errorf("read who holds the session name: %w", err)
+	}
+	if !live && !held.ActorBound {
+		return PaneSessionHold{}, nil
+	}
+	return held, nil
+}
+
 type SessionHandover struct {
 	Session, From, To, Registrar string
 }
@@ -320,7 +366,11 @@ func (s *Store) PairedWith(principal string) []string {
 // holders it read. It gives every other hold with no expiry a SessionRetention expiry, so a name
 // an earlier configuration fixed lapses in time, but not a hold of a session a live actor binding
 // holds: the binding's registration made that hold, and a replica whose settings do not name the
-// actor pilot, during a rollout of those settings, must not shorten it.
+// actor pilot, during a rollout of those settings, must not shorten it. For the same reason it
+// gives a live hold with an expiry of a session a live actor binding holds no expiry again, as the
+// pass of a broker from before that rule gave such a hold a SessionRetention expiry; a name
+// reserved maps is left to the hold above. A hold that has lapsed holds nothing, and keeps its
+// expiry.
 //
 // It is one read-committed transaction of its own, so a ctx already carrying a transaction is
 // refused; no caller passes one. It first takes a transaction-level advisory lock that every pass
@@ -364,6 +414,11 @@ func (s *Store) ReserveSessions(ctx context.Context, reserved map[string]string)
 			update oauth_session_bindings set expires_at = $3
 			where session = any($4)
 				and not exists (select 1 from oauth_actor_bindings actor
+					where actor.session = oauth_session_bindings.session and actor.ended_at is null)
+		), restored as (
+			update oauth_session_bindings set expires_at = `+heldByConfiguration+`
+			where expires_at <> `+heldByConfiguration+` and expires_at > now() and session <> all($1)
+				and exists (select 1 from oauth_actor_bindings actor
 					where actor.session = oauth_session_bindings.session and actor.ended_at is null)
 		), held as (
 			insert into oauth_session_bindings (session, principal, expires_at)

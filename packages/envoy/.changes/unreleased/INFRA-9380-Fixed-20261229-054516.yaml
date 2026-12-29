@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The secrets broker refuses a pane session registration at `POST /v1/oauth/exchange/pane-sessions` with `409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR`, and writes nothing, when a live actor binding holds the name and this broker cannot tell whom the hold's holder acts for, whatever the expiry of that hold. It reads who holds the name in the registration's own transaction, after a lock of the name that the actor binding's registration also takes. The reservation pass also gives the live hold of a live actor binding's session no expiry again where it has one. Before, the registration read the hold before its transaction, so a pane registration could pass while the binding's registration committed, and a broker refused only a hold with no expiry, which the reservation pass of an older broker could have changed to a 90-day expiry. In both cases, a broker whose settings do not name the pilot could bind the pilot's session name to another person's pane.
+time: 2026-12-29T05:45:16Z
+custom:
+  Issue: INFRA-9380

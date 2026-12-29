@@ -22,10 +22,10 @@ var ErrPaneSessionHeld = errors.New("another person holds this pane session name
 // swept. It is ErrPaneSessionHeld (errors.Is). Session is the name, Holder the machine that first
 // registered it, and Person the person the name belongs to, or "" for a name bound before names
 // were bound to a person whose machine's exchange entry names no person now, which no other
-// machine registers. With Bound set it is instead the refusal of a name whose live session binding
-// (oauth_session_bindings) Holder holds, which acts for Person, another person than the machine's,
-// or, with Person "", a hold with no expiry of a holder whose person the broker cannot tell
-// (oauth.Provider.RegisterPaneSession).
+// machine registers. With Bound set it is instead the refusal of a name whose session binding
+// (oauth_session_bindings) Holder holds (PaneSessionHold), which acts for Person, another person
+// than the machine's, or, with Person "", a hold with no expiry or one a live actor binding holds,
+// of a holder whose person the broker cannot tell (oauth.Provider.RegisterPaneSession).
 type PaneSessionHeldError struct {
 	Session, Holder, Person string
 	Bound                   bool
@@ -34,9 +34,9 @@ type PaneSessionHeldError struct {
 func (e *PaneSessionHeldError) Error() string {
 	switch {
 	case e.Bound && e.Person == "":
-		return fmt.Sprintf("the pane session name %s is held by %s with no expiry, and this broker cannot tell whom it acts for", e.Session, e.Holder)
+		return fmt.Sprintf("the pane session name %s is held by %q with no expiry or for a live actor binding, and this broker cannot tell whom it acts for", e.Session, e.Holder)
 	case e.Bound:
-		return fmt.Sprintf("%s: %s is held by %s, which acts for %s, under its live session binding", ErrPaneSessionHeld, e.Session, e.Holder, e.Person)
+		return fmt.Sprintf("%s: %s is held by %s, which acts for %s, under its session binding", ErrPaneSessionHeld, e.Session, e.Holder, e.Person)
 	case e.Person == "":
 		return fmt.Sprintf("%s: %s is bound to %s, which registered it first and whose exchange entry names no person now", ErrPaneSessionHeld, e.Session, e.Holder)
 	}
@@ -58,6 +58,10 @@ type PaneRegistrant struct {
 	// decides whom a name bound before names were bound to a person (a row with no person) belongs
 	// to: the person its machine's entry names now.
 	PersonOf func(machine string) string
+	// Hold judges who holds the name, as the write reads it in its transaction once it holds the
+	// name's hold lock (PaneSessionHold): an error refuses the write, which then writes nothing.
+	// With Hold nil the write takes no such lock and reads no holder.
+	Hold func(PaneSessionHold) error
 }
 
 // PaneSessionRegistration is one machine's registration of one pane session name as the broker
@@ -95,9 +99,17 @@ type PaneSessionRegistration struct {
 // the name keeps the generation rule: a write of a lower generation than a live, unreleased row's
 // changes nothing and is answered the row as it stands, so a write an old incarnation of a role
 // sent that commits after the new incarnation's leaves the new key in place. Every other write
-// sets the row whole: its key, its generation and an expiry PodSessionRetention from now, never
-// earlier than the row's, and clears its release. A row that lapsed or was released carries
-// nothing over.
+// sets the row whole: its key, its generation and an expiry PodSessionRetention from now, or the
+// row's own expiry where that is later, and clears its release. A release moves no expiry, so a
+// write over a released row keeps that row's expiry where it is the later one; nothing else of a
+// lapsed or released row stays.
+//
+// With registrant.Hold set, the write first takes the name's hold lock (lockSessionHold), which an
+// actor binding's registration takes too, then reads who holds the name (PaneSessionHold) in a
+// statement of its own, and asks registrant.Hold; a refusal ends the write, which writes nothing.
+// So the check of the hold and the write are one decision: the write reads the hold of a
+// registration that committed while it waited on the lock, and a registration that comes later
+// waits for the write to commit.
 //
 // It is one read-committed transaction of its own, for the reasons RegisterPodSession gives:
 // the binding's read must see the binding a write it waited on committed. So a ctx already
@@ -128,13 +140,26 @@ func (s *Store) RegisterPaneSession(ctx context.Context, registrant PaneRegistra
 	return stored, nil
 }
 
-// writePaneSession is RegisterPaneSession's write, in the transaction ctx carries: it binds the
-// name to registrant's machine and person when nothing is bound to it yet, refuses a name that
-// belongs to another person, and records registrant's person on a name bound with none; then it
-// locks the machine's row of the name and inserts it, applies the generation rule to a live,
-// unreleased row, or sets a lapsed or released row whole.
+// writePaneSession is RegisterPaneSession's write, in the transaction ctx carries: it has
+// registrant.Hold judge who holds the name under the name's hold lock; it binds the name to
+// registrant's machine and person when nothing is bound to it yet, refuses a name that belongs to
+// another person, and records registrant's person on a name bound with none; then it locks the
+// machine's row of the name and inserts it, applies the generation rule to a live, unreleased row,
+// or sets a lapsed or released row whole.
 func (s *Store) writePaneSession(ctx context.Context, registrant PaneRegistrant, session, jkt string, generation int64) (PaneSessionRegistration, error) {
 	machine := registrant.Machine
+	if registrant.Hold != nil {
+		if err := s.lockSessionHold(ctx, session); err != nil {
+			return PaneSessionRegistration{}, err
+		}
+		held, err := s.paneSessionHold(ctx, session)
+		if err != nil {
+			return PaneSessionRegistration{}, err
+		}
+		if err := registrant.Hold(held); err != nil {
+			return PaneSessionRegistration{}, err
+		}
+	}
 	if _, err := s.db(ctx).Exec(ctx, `insert into pane_session_registrars (session_name, machine, person) values ($1, $2, $3) on conflict (session_name) do nothing`,
 		session, machine, registrant.Person); err != nil {
 		return PaneSessionRegistration{}, fmt.Errorf("bind the session name: %w", err)

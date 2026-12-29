@@ -135,13 +135,13 @@ func (p *Provider) PaneRegistrar(principal string) bool {
 // would refuse every trade, ErrMachineRefused; and a session that is another caller's own, a Legion
 // daemon's, a person's pod's, or one an exchange entry fixes (the machine's own, another machine's
 // or the actor pilot's), exchange.ErrSessionInvalid. Only a name none of those refuses is read for
-// who holds it: one whose live session binding an identity acting for another person than the
-// machine's holds, or that a hold with no expiry binds to an identity whose person this broker
-// cannot tell, is refused heldForAnotherPerson's *oauthstore.PaneSessionHeldError. The store
-// then binds the name to the person the machine's entry names, and a name that belongs to another
-// person is its *oauthstore.PaneSessionHeldError (oauthstore.Store.RegisterPaneSession); a name
-// bound before names were bound to a person belongs to the person its machine's entry names now
-// (panePerson).
+// who holds it, in the store's write under the name's hold lock: one whose live session binding an
+// identity acting for another person than the machine's holds, or that a hold with no expiry or a
+// live actor binding holds for an identity whose person this broker cannot tell, is refused
+// heldForAnotherPerson's *oauthstore.PaneSessionHeldError. The store then binds the name to the
+// person the machine's entry names, and a name that belongs to another person is its
+// *oauthstore.PaneSessionHeldError (oauthstore.Store.RegisterPaneSession); a name bound before
+// names were bound to a person belongs to the person its machine's entry names now (panePerson).
 func (p *Provider) RegisterPaneSession(ctx context.Context, machine, session, jkt string, generation int64) (oauthstore.PaneSessionRegistration, error) {
 	if !p.PaneRegistrar(machine) {
 		return oauthstore.PaneSessionRegistration{}, fmt.Errorf("%w: %s is not listed to register pane sessions (BROKER_PANE_REGISTRARS)", ErrPaneRegistrarNotListed, machine)
@@ -161,28 +161,24 @@ func (p *Provider) RegisterPaneSession(ctx context.Context, machine, session, jk
 	case p.fixedSession(session):
 		return oauthstore.PaneSessionRegistration{}, fmt.Errorf("%w: the registration of %s names %s, a session an exchange entry fixes, which only that entry's own exchange is granted", exchange.ErrSessionInvalid, machine, session)
 	}
-	if err := p.heldForAnotherPerson(ctx, session, listing.Person); err != nil {
-		return oauthstore.PaneSessionRegistration{}, err
-	}
-	return p.store.RegisterPaneSession(ctx, oauthstore.PaneRegistrant{Machine: machine, Person: listing.Person, PersonOf: p.panePerson}, session, jkt, generation)
+	person := listing.Person
+	return p.store.RegisterPaneSession(ctx, oauthstore.PaneRegistrant{Machine: machine, Person: person, PersonOf: p.panePerson,
+		Hold: func(held oauthstore.PaneSessionHold) error { return p.heldForAnotherPerson(session, person, held) }}, session, jkt, generation)
 }
 
-// heldForAnotherPerson answers a *oauthstore.PaneSessionHeldError (Bound) when the live binding of
-// session (oauthstore.Store.LiveSessionHolder) is held by an identity acting for a person other
-// than person (holdingPerson). A holder acting for no person refuses nothing here: no pane's trade
-// takes the name from it (samePersonHolder). But a hold with no expiry, which only the
-// configuration or an actor binding's registration makes, whose holder this broker cannot tell
-// the person of is refused (Person ""): during a rollout of the settings that fix it, this
-// replica's settings may not name its holder, so it fails closed. The read takes no lock, since
-// the registration grants no name: the trade's claim decides who holds it.
-func (p *Provider) heldForAnotherPerson(ctx context.Context, session, person string) error {
-	held, err := p.store.LiveSessionHolder(ctx, session)
-	if err != nil || held.Holder == "" {
-		return err
-	}
-	acting := p.holdingPerson(held)
+// heldForAnotherPerson answers a *oauthstore.PaneSessionHeldError (Bound) when held, who holds
+// session as the store's write reads it (oauthstore.PaneSessionHold), is an identity acting for a
+// person other than person (holdingPerson). A holder acting for no person refuses nothing here: no
+// pane's trade takes the name from it (samePersonHolder). But a hold with no expiry, which only the
+// configuration or an actor binding's registration makes, and the hold of a name a live actor
+// binding holds, whatever its expiry, whose holder this broker cannot tell the person of are
+// refused (Person ""): during a rollout of the settings that fix the name, this replica's
+// settings may not name its holder, so it fails closed, also where the pass of a broker from
+// before this rule gave the actor binding's hold an expiry or that expiry has passed.
+func (p *Provider) heldForAnotherPerson(session, person string, held oauthstore.PaneSessionHold) error {
+	acting := p.holdingPerson(held.LiveSessionHolding)
 	switch {
-	case acting == "" && held.Fixed:
+	case acting == "" && (held.Fixed || held.ActorBound):
 		return &oauthstore.PaneSessionHeldError{Session: session, Holder: held.Holder, Bound: true}
 	case acting == "", fold.Login(acting) == fold.Login(person):
 		return nil

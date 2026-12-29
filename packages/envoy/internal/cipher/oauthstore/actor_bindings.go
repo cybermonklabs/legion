@@ -36,13 +36,18 @@ func readActorBinding(row pgx.Row) (ActorBinding, error) {
 }
 
 // RegisterActorBinding stores the registrar's grant and takes the session name for holder in
-// the same transaction, including on an exact retry. It returns any displaced live holder.
+// the same transaction, including on an exact retry. It returns any displaced live holder. It
+// first takes the name's hold lock (lockSessionHold), so a pane's registration of the name that
+// holds the lock commits first, and one that waits for it reads this binding and its hold.
 func (s *Store) RegisterActorBinding(ctx context.Context, b ActorBinding, holder string) (ActorBinding, string, error) {
 	ctx, err := s.BeginTX(ctx)
 	if err != nil {
 		return ActorBinding{}, "", fmt.Errorf("register actor binding: %w", err)
 	}
 	defer s.Rollback(ctx)
+	if err := s.lockSessionHold(ctx, b.Session); err != nil {
+		return ActorBinding{}, "", fmt.Errorf("register actor binding: %w", err)
+	}
 	// The live-session index serializes simultaneous registrations, including the first one.
 	db := s.db(ctx)
 	_, err = db.Exec(ctx, `insert into oauth_actor_bindings (id, session, actor_uid, generation, registrar, owner, thumbprint, person, project_scope, projects)

@@ -1000,7 +1000,7 @@ pane's trade is admitted only while its machine acts for that person. The WARN l
 that identity as `holder`, with `binding` true, and the `409` says that the name's live session
 binding refuses the registration, not that the name belongs to another person: no machine may
 have registered the name yet, or its registration may record the machine's own person. A binding
-that has lapsed refuses nothing. A pod
+that has lapsed refuses nothing, unless a live actor binding holds the name (below). A pod
 whose account no `BROKER_EXCHANGE_ACCOUNTS` entry lists acts for no person the broker knows, so its
 binding refuses no registration while it has an expiry: another person's machine can still
 register a pane for that pod's name, and that registration then binds the name to that other
@@ -1011,15 +1011,20 @@ stands and is logged `broker: a pane's session registration was not written: the
 holds a later generation` at WARN, so a write an old launch sent that lands after the new launch's
 leaves the new key in place. Every
 other write sets the registration whole, its key, its generation and an expiry 24 hours on, never
-earlier than the one it had, and clears a release; a lapsed or released registration carries nothing
-over. An applied write is logged `broker: registered a pane to trade under a session name` at INFO,
-naming the machine, the session, the thumbprint and generation sent and stored, and the thumbprint
-it replaced where it put another key on a live registration.
+earlier than the one it had, and clears a release. A release moves no expiry, so a write after a
+release keeps the released registration's expiry where it is the later one; nothing else of a
+lapsed or released registration stays. An applied write is logged `broker: registered a pane to
+trade under a session name` at INFO, naming the machine, the session, the thumbprint and
+generation sent and stored, and the thumbprint it replaced where it put another key on a live
+registration.
 
-A name held with no expiry, as the broker holds a session an exchange entry fixes or the actor
-pilot's session while its binding is live, is refused that `409` too, and writes nothing, when
-this broker cannot tell whom its holder acts for. The WARN line then names that holder as
-`holder`, with `binding` true and an empty `holder_person`.
+A name held with no expiry, as the broker holds a session an exchange entry fixes, and a name a
+live actor binding holds, as the actor pilot's session while its binding is live, whatever the
+expiry of its hold, are refused that `409` too, and write nothing, when this broker cannot tell
+whom the holder acts for. The WARN line then names that holder as `holder`, with `binding` true
+and an empty `holder_person`. The broker reads who holds the name in the registration's own
+transaction, after a lock of the name that an actor binding's registration also takes, so a
+registration that waits for the binding's registration reads the hold it made.
 
 The pane trades with `subject_token_type` `urn:envoy:params:oauth:token-type:pane-session`, the
 registration's `machine` as its `subject_token`, its `session` and a DPoP proof of the registered
@@ -2161,10 +2166,14 @@ The reservation pass of a broker whose settings do not name the pilot, as a repl
 rollout that adds or changes `BROKER_ACTOR_PILOT`, does not give that hold an expiry while the
 binding is live: the pass, which it runs once before its first token exchange or delegation,
 gives each name held with no expiry that its own settings do not fix a 90-day expiry, but never
-the session of a live actor binding. When such a broker cannot tell whom that hold's holder acts
-for, it also refuses a pane registration under the pilot's session that the route's earlier checks
-let through with `409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR`, and writes no pane row, while that
-hold has no expiry.
+the session of a live actor binding. A pass of a broker from before this rule may have given that
+hold a 90-day expiry, so the pass also gives a live hold with an expiry of a live binding's session
+no expiry again; it leaves a hold whose expiry has passed as it is. While the binding is live, a
+broker that cannot tell whom the hold's holder acts for refuses a pane registration under the
+pilot's session that the route's earlier checks let through with
+`409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR`, and writes no pane row, whatever that hold's expiry,
+also once it has passed. The registration and the pane's write take one lock of the name, so a
+pane's write that waits for the binding's registration reads the hold the registration made.
 The session exchanges its Google token and proof of the registered key at `POST /v1/oauth/token`. It gets no launcher credential.
 The answer carries `binding_id`, `owner` and `binding_generation`.
 To renew, the session sends a new Demonstrating Proof of Possession (DPoP) proof for `POST /v1/oauth/exchange/actor-bindings/{id}/renew`. Use the returned `binding_id` for `id`. Renewal needs no Google token.

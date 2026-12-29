@@ -142,10 +142,11 @@ func (s *server) paneMachine(w http.ResponseWriter, r *http.Request) (exchange.C
 // any body outside paneSessionBody's shape); the list (403 PANE_REGISTRAR_NOT_LISTED); the
 // machine's entry (403 MACHINE_REFUSED); the session (400 SESSION_INVALID); and then the name's
 // holder (409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR), read only for a session no check before
-// refuses. That 409 also refuses a name held with no expiry, as the configuration or an actor
-// binding's registration holds one, by an identity whose person this broker cannot tell: a replica
-// that a rollout of the settings fixing the name has not reached fails closed. The list is
-// BROKER_PANE_REGISTRARS
+// refuses, in the store's write under the name's hold lock, which an actor binding's registration
+// takes too. That 409 also refuses a name held with no expiry, as the configuration or an actor
+// binding's registration holds one, or a name a live actor binding holds whatever its hold's
+// expiry, by an identity whose person this broker cannot tell: a replica that a rollout of the
+// settings fixing the name has not reached fails closed. The list is BROKER_PANE_REGISTRARS
 // (oauth.ExchangeConfig.PaneRegistrars), the registration's authority: a machine it does not list
 // is refused, naming the machine, the one 403 a registrar retries, and with the setting unset
 // every registration is. The machine's exchange entry must name a person and give no job list,
@@ -160,12 +161,13 @@ func (s *server) paneMachine(w http.ResponseWriter, r *http.Request) (exchange.C
 // the machine, the session, the machine that registered it first and the person it belongs to. So
 // is a write of a name whose live session binding an identity acting for another person holds, a
 // pod's among them, whatever its pane rows (oauth.Provider.RegisterPaneSession); the log line then
-// names that identity as the holder, with binding true, and the 409 says that the name's live
-// session binding refuses the write and refuses nothing once it lapses, not that the name belongs
-// to another person. A name bound before names were bound to a person belongs to the person its
-// machine's entry names now, and one whose machine's entry names none now is held by that machine
-// alone, which the 409 names. The answer is always the registration as stored after the write: a
-// write of a lower generation than the machine's live row's changes nothing, is answered the row
+// names that identity as the holder, with binding true, and the 409 says that the name's session
+// binding refuses the write and refuses nothing once it lapses, unless a live actor binding holds
+// the name, not that the name belongs to another person. A name bound before names were bound to
+// a person belongs to the person its machine's entry names now, and one whose machine's entry
+// names none now is held by that machine alone, which the 409 names. The answer is always the
+// registration as stored after the write: a write of a lower generation than the machine's live
+// row's changes nothing, is answered the row
 // unchanged and logged at Warn; an applied write is logged at Info naming the machine, the
 // session, the thumbprint and generation sent beside the ones stored, and the thumbprint it
 // replaced when it took a key off a live row, since the registrar is the authority here and these
@@ -199,9 +201,9 @@ func (s *server) registerPaneSession(w http.ResponseWriter, r *http.Request) {
 		refusal := fmt.Sprintf("the session name %s belongs to another person, and only that person's machines register it", held.Session)
 		switch {
 		case held.Bound && held.Person == "":
-			refusal = fmt.Sprintf("the session name %s is held with no expiry by an identity whose person this broker cannot tell", held.Session)
+			refusal = fmt.Sprintf("the session name %s is held, with no expiry or for a live actor binding, by an identity whose person this broker cannot tell", held.Session)
 		case held.Bound:
-			refusal = fmt.Sprintf("the session name %s is held under its live session binding by an identity that this broker resolves to another person than the one this machine's exchange entry names, and that binding refuses no registration once it lapses", held.Session)
+			refusal = fmt.Sprintf("the session name %s is held under its session binding by an identity that this broker resolves to another person than the one this machine's exchange entry names, and that binding refuses no registration once it lapses, unless a live actor binding holds the name", held.Session)
 		case held.Person == "":
 			refusal = fmt.Sprintf("the session name %s is bound to %s, which registered it first and whose exchange entry names no person now, and no other machine registers it", held.Session, held.Holder)
 		}

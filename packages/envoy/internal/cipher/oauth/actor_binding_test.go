@@ -554,19 +554,119 @@ func TestAReplicaWithoutThePilotSettingsRefusesAPaneUnderThePilotsName(t *testin
 	f := pilotFixtureWith(t, func(*oauth.Config) {}, []kubernetes.AccountEntry{{Account: otherAccount, Project: otherProject, Person: otherPerson}})
 	registerPilot(t, f, newKey(t), 1)
 	replica := f.withoutPilot(t, func(c *oauth.Config) { listsPaneRegistrars(c, otherAccount) })
-	other := kubernetes.Principal(otherAccount)
+	refusesPaneUnderThePilotsName(t, f, registerPaneUnderThePilotsName(t, replica), google.Principal(signInMachine), "on the replica")
+	pilotHasFixedHold(t, f, "after the replica refused the pane")
+}
+
+// paneRegistration is the answer of a pane's registration.
+type paneRegistration struct {
+	stored oauthstore.PaneSessionRegistration
+	err    error
+}
+
+// registerPaneUnderThePilotsName is the registration of another person's pane under the pilot's
+// session through replica, a broker whose settings list otherAccount as a pane registrar.
+func registerPaneUnderThePilotsName(t *testing.T, replica *fixture) paneRegistration {
+	t.Helper()
+	stored, err := replica.provider.RegisterPaneSession(t.Context(), kubernetes.Principal(otherAccount), pilotSession, thumbprint(t, newKey(t)), 1)
+	return paneRegistration{stored, err}
+}
+
+// refusesPaneUnderThePilotsName checks that got, a registration of another person's pane under
+// the pilot's session, was refused as held by holder, whose person the broker cannot tell, and
+// that no pane row of the name exists.
+func refusesPaneUnderThePilotsName(t *testing.T, f *signInFixture, got paneRegistration, holder, when string) {
+	t.Helper()
 	var held *oauthstore.PaneSessionHeldError
-	stored, err := replica.provider.RegisterPaneSession(t.Context(), other, pilotSession, thumbprint(t, newKey(t)), 1)
-	if !errors.As(err, &held) || !held.Bound || held.Holder != google.Principal(signInMachine) {
-		t.Fatalf("%s's pane registration of the pilot's session on the replica = %+v, %v; want *oauthstore.PaneSessionHeldError, Bound, naming %s",
-			other, stored, err, google.Principal(signInMachine))
+	if !errors.As(got.err, &held) || !held.Bound || held.Person != "" || held.Holder != holder {
+		t.Fatalf("%s's pane registration of the pilot's session %s = %+v, %v; want *oauthstore.PaneSessionHeldError, Bound, naming %q and no person",
+			kubernetes.Principal(otherAccount), when, got.stored, got.err, holder)
 	}
 	var rows int
 	if err := f.pool.QueryRow(t.Context(), `select (select count(*) from oauth_pane_sessions where session = $1) + (select count(*) from pane_session_registrars where session_name = $1)`,
 		pilotSession).Scan(&rows); err != nil || rows != 0 {
-		t.Fatalf("the refused registration left %d pane rows of %s (%v), want none", rows, pilotSession, err)
+		t.Fatalf("the refused registration %s left %d pane rows of %s (%v), want none", when, rows, pilotSession, err)
 	}
+}
+
+// TestAPaneRegistrationWaitingOnThePilotsRegistrationIsRefused registers another person's pane
+// under the pilot's session on a replica whose settings do not name the pilot, while the pilot's
+// first registration, which no hold of the name preceded, has not committed. The pane's write
+// waits on that registration's lock of the name's hold, then reads the hold it committed, cannot
+// tell whom its holder acts for, and refuses the pane, writing no row. A replica that reads the
+// hold before its write's transaction reads none there and answers the pane before the
+// registration commits.
+func TestAPaneRegistrationWaitingOnThePilotsRegistrationIsRefused(t *testing.T) {
+	t.Parallel()
+	f := pilotFixtureWith(t, func(*oauth.Config) {}, []kubernetes.AccountEntry{{Account: otherAccount, Project: otherProject, Person: otherPerson}})
+	replica := f.withoutPilot(t, func(c *oauth.Config) { listsPaneRegistrars(c, otherAccount) })
+	ctx := t.Context()
+	tx, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := f.provider.RegisterActorBinding(oauthstore.WithTx(ctx, tx), registrar, pilotBinding(t, newKey(t), 1)); err != nil {
+		t.Fatalf("register the pilot: %v", err)
+	}
+	key := thumbprint(t, newKey(t))
+	answered := make(chan paneRegistration, 1)
+	go func() {
+		stored, err := replica.provider.RegisterPaneSession(ctx, kubernetes.Principal(otherAccount), pilotSession, key, 1)
+		answered <- paneRegistration{stored, err}
+	}()
+	testwait.UntilBeforeAnswer(t, "the pane registration waits on the pilot's registration", "the pane registration", answered, func() ([]int32, bool) {
+		waiting := storetest.LockWaitersBehind(t, f.pool, tx.Conn().PgConn().PID())
+		return waiting, len(waiting) > 0
+	})
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	refusesPaneUnderThePilotsName(t, f, <-answered, google.Principal(signInMachine), "that waited on the pilot's registration")
 	pilotHasFixedHold(t, f, "after the replica refused the pane")
+}
+
+// TestAReplicaRefusesAPaneUnderALiveBindingsHoldWhateverItsExpiry gives the hold of the pilot's
+// live binding an expiry 90 days on, as the reservation pass of a broker from before the rule
+// that keeps it left it, or one that has passed, or sweeps it. A replica whose settings do not
+// name the pilot still refuses another person's pane registration under the pilot's session,
+// since a live actor binding holds the name, and writes no row; a rule that refuses only a hold
+// with no expiry lets it through. The replica's own reservation pass then gives the live hold no
+// expiry again, and leaves the lapsed and the swept ones alone.
+func TestAReplicaRefusesAPaneUnderALiveBindingsHoldWhateverItsExpiry(t *testing.T) {
+	t.Parallel()
+	pilot := google.Principal(signInMachine)
+	for _, row := range []struct {
+		name, change, holder string
+		restored             bool
+	}{
+		{"an expiry 90 days on", `update oauth_session_bindings set expires_at = now() + interval '90 days' where session = $1`, pilot, true},
+		{"an expiry that has passed", `update oauth_session_bindings set expires_at = now() - interval '1 second' where session = $1`, pilot, false},
+		{"a hold the sweep deleted", `delete from oauth_session_bindings where session = $1`, "", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			f := pilotFixtureWith(t, func(*oauth.Config) {}, []kubernetes.AccountEntry{{Account: otherAccount, Project: otherProject, Person: otherPerson}})
+			registerPilot(t, f, newKey(t), 1)
+			if changed, err := f.pool.Exec(t.Context(), row.change, pilotSession); err != nil || changed.RowsAffected() != 1 {
+				t.Fatalf("give the pilot's hold %s: %d rows, %v; want 1", row.name, changed.RowsAffected(), err)
+			}
+			replica := f.withoutPilot(t, func(c *oauth.Config) { listsPaneRegistrars(c, otherAccount) })
+			refusesPaneUnderThePilotsName(t, f, registerPaneUnderThePilotsName(t, replica), row.holder, "on the replica, with "+row.name)
+			status, _, body := replica.post(t, "/token", exchangeForm("unregistered", oauthwire.SubjectTokenTypePaneSession, "unregistered-pane"), newKey(t))
+			if status != http.StatusBadRequest || body["error"] != "invalid_grant" || body["access_token"] != nil {
+				t.Fatalf("the replica's unregistered pane trade, to run its reservation pass = %d %v, want 400 invalid_grant", status, body)
+			}
+			if row.restored {
+				pilotHasFixedHold(t, f, "after the replica's reservation pass")
+				return
+			}
+			var live int
+			if err := f.pool.QueryRow(t.Context(), `select count(*) from oauth_session_bindings where session = $1 and expires_at > now()`, pilotSession).Scan(&live); err != nil || live != 0 {
+				t.Fatalf("after the replica's reservation pass, %d live holds of %s (%v), want none", live, pilotSession, err)
+			}
+		})
+	}
 }
 
 // TestTheSweepKeepsAHoldRegisteredWhileItWaits waits until the sweep tries to delete a claim
