@@ -105,22 +105,6 @@ func (c *Client) NextStoredMessage(ctx context.Context, subject string, seq uint
 	}, func(end storedEnd) bool { return end.seq != 0 && end.seq >= seq })
 }
 
-// StoredMessageAt reads the message the notification stream holds at sequence seq, with one
-// STREAM.MSG.GET that names that sequence alone, so the leader loads the one block that holds it.
-// It answers nats.ErrMsgNotFound when the stream holds nothing there. A read of a known sequence
-// must not go through NextStoredMessage: a next_by_subj read whose message is gone walks every
-// block after it, under the stream's read lock, to the subject's next message or the stream's
-// end, and every publish to the stream waits behind that walk.
-func (c *Client) StoredMessageAt(ctx context.Context, seq uint64) (StoredMessage, error) {
-	stored, err := c.storedMessage(ctx, struct {
-		Seq uint64 `json:"seq"`
-	}{Seq: seq}, leaderReadTry)
-	if err == nil && stored.Sequence != seq {
-		return StoredMessage{}, fmt.Errorf("bus: the stored-message answer from %s for sequence %d names sequence %d", Stream, seq, stored.Sequence)
-	}
-	return stored, err
-}
-
 // StoredMessageAtOn is StoredMessageAt for a sequence the caller knows was stored on subject. When
 // the exact read misses and the leader still lists seq as subject's newest message, it reads once
 // more and answers ErrUnreadableSubject if that read misses too. A miss below subject's newest
