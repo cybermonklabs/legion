@@ -194,6 +194,26 @@ func TestACommandHoldsTheGenerationItWasStartedFor(t *testing.T) {
 	}
 }
 
+// TestTheLoginOfARunHoldsItsOwnGeneration covers F11 where the login starts: its keygen runs before
+// the program of the run, so the manager sees no child of that generation, and the end of the
+// generation before it must not refuse the command.
+func TestTheLoginOfARunHoldsItsOwnGeneration(t *testing.T) {
+	t.Parallel()
+	r := newLoginRig(t)
+	m := r.commands.m
+	m.mu.Lock()
+	m.child, m.lastExit = nil, &shimwire.LauncherExit{Generation: 8}
+	m.mu.Unlock()
+	m.endRoleCommands(8)
+	if _, err := r.login.Open(t.Context(), r.env); err != nil {
+		t.Fatalf("the login of generation 9 after the end of generation 8: %v", err)
+	}
+	// The control: a command of the ended generation is refused, so this case can fail.
+	if err := m.Run(t.Context(), roleCommand{Argv: []string{"/bin/true"}, Generation: 8}); !errors.Is(err, errCommandsEnded) {
+		t.Errorf("a command of generation 8 returned %v, want %v", err, errCommandsEnded)
+	}
+}
+
 // TestNoCommandStartsForAGenerationWhoseCommandsHaveEnded covers F11: the end of a generation's
 // commands returns when nothing of them runs, so a command that asks afterwards is refused. A
 // command of another generation is not.

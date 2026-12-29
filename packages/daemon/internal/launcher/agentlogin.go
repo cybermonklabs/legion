@@ -170,10 +170,11 @@ func (l *AgentLogin) keygen(ctx context.Context) error {
 	defer cancel()
 	var printed, said bytes.Buffer
 	err := l.commands.Run(bounded, roleCommand{
-		Argv:   []string{l.binary, shimwire.AgentSecretsKeygen, "--out", l.roleKeyDir},
-		Env:    l.env,
-		Stdout: &printed,
-		Stderr: &said,
+		Argv:       []string{l.binary, shimwire.AgentSecretsKeygen, "--out", l.roleKeyDir},
+		Env:        l.env,
+		Generation: l.generation,
+		Stdout:     &printed,
+		Stderr:     &said,
 	})
 	if err != nil {
 		l.say("launcher: agent-secrets: keygen --out %s failed: %v; it wrote %d bytes of its own, which the launcher does not repeat",
@@ -358,8 +359,9 @@ func (l *AgentLogin) renew(ctx context.Context, enrollmentID string) {
 	defer l.ended.Done()
 	for ctx.Err() == nil {
 		err := l.commands.Beside(ctx, roleCommand{
-			Argv: []string{l.binary, shimwire.AgentSecretsRenew, "--pod-token-file", l.tokenFile},
-			Env:  l.env,
+			Argv:       []string{l.binary, shimwire.AgentSecretsRenew, "--pod-token-file", l.tokenFile},
+			Env:        l.env,
+			Generation: l.generation,
 		})
 		if exit, ended := commandEnded(err); ended && exit.Code == agentSecretsRefusedExit {
 			l.say("launcher: agent-secrets: the renewer of enrollment %s was permanently refused (exit %d); its own lines above say why, and the daemon sends that enrollment again only as the one this run holds, which has a renewer no more",
