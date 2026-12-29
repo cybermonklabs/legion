@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"slices"
 	"sync"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
@@ -119,11 +121,12 @@ func TestTaskAdmissionGrantWakesCurrentIssueAfterCommit(t *testing.T) {
 
 func TestTaskAdmissionDoesNotWaitOnUnrelatedLegacyTreeLock(t *testing.T) {
 	t.Parallel()
-	t.Run("idle legacy gate", func(t *testing.T) { checkAdmissionPastLegacyGate(t, false) })
-	t.Run("retained listing waiting at the legacy gate", func(t *testing.T) { checkAdmissionPastLegacyGate(t, true) })
+	t.Run("idle legacy gate", func(t *testing.T) { checkAdmissionPastLegacyGate(t, false, false) })
+	t.Run("retained listing waiting at the legacy gate", func(t *testing.T) { checkAdmissionPastLegacyGate(t, true, false) })
+	t.Run("fresh listing entry", func(t *testing.T) { checkAdmissionPastLegacyGate(t, false, true) })
 }
 
-func checkAdmissionPastLegacyGate(t *testing.T, withRetainedListing bool) {
+func checkAdmissionPastLegacyGate(t *testing.T, withRetainedListing, listingEntry bool) {
 	t.Helper()
 	r := newBusRig(t)
 	r.cfg.AdmissionCap = 1
@@ -157,6 +160,15 @@ func checkAdmissionPastLegacyGate(t *testing.T, withRetainedListing bool) {
 		}
 		return true
 	})
+	var reconnect *testnats.CutProxy
+	if listingEntry {
+		upstream, err := url.Parse(r.js.Conn().ConnectedUrl())
+		if err != nil {
+			t.Fatal(err)
+		}
+		reconnect = testnats.NewCutProxy(t, upstream.Host)
+		r.cfg.NatsURLs = []string{"nats://" + reconnect.Addr}
+	}
 	r.boot()
 	testwait.Eventually(t, "the daemon to prepare its repository", func() bool {
 		return len(r.lines("legion workflow prepared the repositories its records name", nil)) != 0
@@ -204,7 +216,12 @@ func checkAdmissionPastLegacyGate(t *testing.T, withRetainedListing bool) {
 	r.board.sequence(issue, "A1", 2)
 	changed := r.issueUpdated(issue, "todo", 2)
 	r.store(changed)
-	r.publish(changed)
+	if listingEntry {
+		r.board.listing()
+		reconnect.Drop()
+	} else {
+		r.publish(changed)
+	}
 	admittedAndStarted := func() bool {
 		return taskAdmissionSlot(ctx, t, r, issue) && slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
 			return call.Method == "Spawn" && call.Spec.Issue == issue && call.Spec.Role == claim.RoleArchitect

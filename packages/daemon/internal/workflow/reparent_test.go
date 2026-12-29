@@ -9,10 +9,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 func TestARootThatRanIsToldOncePerParentThatItStaysItsOwnTree(t *testing.T) {
@@ -84,6 +86,57 @@ func TestARootThatRanIsToldOncePerParentThatItStaysItsOwnTree(t *testing.T) {
 	}
 	if got := treeOf(t, pool, "LEGION-500"); got != "LEGION-500" {
 		t.Fatalf("the re-parented root is recorded in the tree of %s, want its own", got)
+	}
+}
+
+func TestAProvenTodoThatChangesTheParentStillTellsTheRootItStaysItsOwnTree(t *testing.T) {
+	t.Parallel()
+	closedAt := time.Date(2026, 10, 23, 17, 0, 2, 0, time.UTC)
+	for _, tc := range []struct {
+		name   string
+		closed bool
+	}{
+		{name: "ordinary proven todo"},
+		{name: "closed-period recovery todo", closed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			seedLiveRoot(t, pool, "LEGION-208", 0)
+			root := record.Issue{Key: "LEGION-500", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+				Tree: "LEGION-500", Project: "LEGION", Title: "a tree of its own", Phase: phase.Done, Generation: 2, Status: "backlog",
+				DispatchStatus: "backlog", HandedOver: true, TakenBack: true, Rank: "Z", LastDispatchSeq: 4}
+			proof := &intake.TaskIndependentRootProof{
+				Issue: "LEGION-500", Project: "LEGION", Tree: "LEGION-500", Generation: 2, Cursor: 4, Todo: 5, Parent: "LEGION-208",
+			}
+			if tc.closed {
+				root.Status, root.DispatchStatus, root.ClosedOnChecksAt = record.DoneStatus, record.DoneStatus, &closedAt
+				proof.Close, proof.ClosedAt = intake.TaskCloseObservation{Event: 1003}, closedAt
+			}
+			seedAt(t, pool, root, phase.Done)
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				return record.NewStore().ReplacePullRequestLinks(t.Context(), tx, root.Key,
+					[]record.PullRequestLink{{Issue: root.Key, Repo: "sjawhar/legion", Number: 8}})
+			})
+			todo := intake.DispatchIssue{Key: "LEGION-500", ResolvedRepo: "sjawhar/legion", Seq: 5, Type: "issue.updated", Status: "todo",
+				StatusChanged: true, PersonActor: "a-person", Title: "a tree of its own", Parent: "LEGION-208", Rank: "Z", HandedOver: true,
+				LinksKnown: true, Links: []intake.PullRequestLink{{Repo: "sjawhar/legion", Number: 9}}}
+			ctx := intake.WithTaskIndependentRootProof(t.Context(), proof)
+			if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "dispatch", "proven-todo-under-208", todo,
+				blockers.NewMirror(record.NewStore(), "LEGION"), testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+				t.Fatal(err)
+			}
+			seeds := reparentSeeds(t, pool, "LEGION-500")
+			if len(seeds) != 1 || seeds[0].Parent != "LEGION-208" || seeds[0].Tree != "LEGION-208" {
+				t.Fatalf("the re-parent seeds of a root whose proven todo names a new parent = %#v, want one reading LEGION-208", seeds)
+			}
+			if got := toldParent(t, pool, "LEGION-500"); got != "LEGION-208" {
+				t.Fatalf("the parent recorded as told = %q, want LEGION-208", got)
+			}
+			if links := storedLinks(t, pool, root.Key); len(links) != 1 || links[0].Repo != "sjawhar/legion" || links[0].Number != 9 {
+				t.Fatalf("the proven todo left stale pull-request links: %+v, want only sjawhar/legion#9", links)
+			}
+		})
 	}
 }
 
