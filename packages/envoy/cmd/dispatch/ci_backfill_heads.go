@@ -88,6 +88,11 @@ func heldContexts(ctx context.Context, pool *store.Pool, h backfillHead) (map[st
 	for _, held := range head.Statuses {
 		want[held.Context] = true
 	}
+	for _, gap := range head.Missing {
+		if gap.Reason == cievents.GapCICopyNotApplied && gap.FromStatus && gap.Name != "" {
+			want[gap.Name] = true
+		}
+	}
 	return want, nil
 }
 

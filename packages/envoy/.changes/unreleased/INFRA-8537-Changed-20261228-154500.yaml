@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `natscensus.Read` asks for the graphs of all accounts of one server at the same time. Each request
+  still gathers answers for the whole `Options.Wait`, but one server's accounts now cost one wait
+  together, not one each. Where one account gets no answer and another gets a wrong one, the refusal
+  names the wrong answer and is no `ErrServerSilent`.
+time: 2026-12-28T15:45:00Z
+custom:
+    Issue: pr9239

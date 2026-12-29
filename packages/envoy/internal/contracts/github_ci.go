@@ -46,32 +46,53 @@ type GitHubCIReceiptRepository struct {
 }
 
 // GitHubCIReceipt names a raw copy without retaining the signed body past that copy's expiry.
-// The broker's receipt timestamp bounds the raw store time from above.
+// A listener that stores each receipt before its copy marks every receipt of the dedicated stream
+// receipt_first: it stores one such receipt each time it takes a delivery, with no Nats-Msg-Id,
+// before the copy, and its raw_sequence is the sequence after the copy stream's last as the
+// listener read it, a lower bound of the sequence the copy takes. A receipt with no mark is an
+// earlier release's, stored after its copy and naming the copy's own sequence. A marked receipt
+// of a commit status names that status by its created_at and GitHub id (status_created_at,
+// status_id), so a read settles it only when its answer holds that status or a newer one.
 type GitHubCIReceipt struct {
-	Repository   GitHubCIReceiptRepository `json:"repository"`
-	HeadSHA      string                    `json:"head_sha"`
-	Kind         string                    `json:"kind"`
-	ObjectID     uint64                    `json:"object_id,omitempty"`
-	Context      string                    `json:"context,omitempty"`
-	Attempt      uint64                    `json:"attempt,omitempty"`
-	DeliveryGUID string                    `json:"-"`
-	RawStream    string                    `json:"raw_stream,omitempty"`
-	RawSequence  uint64                    `json:"raw_sequence"`
-	RawEpoch     int64                     `json:"raw_epoch,omitempty"` // Broker Created in Unix microseconds.
+	Repository      GitHubCIReceiptRepository `json:"repository"`
+	HeadSHA         string                    `json:"head_sha"`
+	Kind            string                    `json:"kind"`
+	ObjectID        uint64                    `json:"object_id,omitempty"`
+	Context         string                    `json:"context,omitempty"`
+	Attempt         uint64                    `json:"attempt,omitempty"`
+	DeliveryGUID    string                    `json:"-"`
+	RawStream       string                    `json:"raw_stream,omitempty"`
+	RawSequence     uint64                    `json:"raw_sequence"`
+	RawEpoch        int64                     `json:"raw_epoch,omitempty"` // Broker Created in Unix microseconds.
+	ReceiptFirst    bool                      `json:"receipt_first,omitempty"`
+	StatusCreatedAt string                    `json:"status_created_at,omitempty"`
+	StatusID        uint64                    `json:"status_id,omitempty"`
 }
 
 func GitHubCIReceiptDedupeKey(delivery string) string { return "ci-receipt." + delivery }
 
 // GitHubCIReceiptFor names the object of the signed delivery whose raw copy the stream acknowledged.
 func GitHubCIReceiptFor(input GithubEnvelopeInput, rawSequence uint64) (Envelope, error) {
-	return githubCIReceiptFor(input, "", rawSequence, 0)
+	return githubCIReceiptFor(input, "", rawSequence, 0, false)
 }
 
+// GitHubCIReceiptForCopy names a copy the dedicated copy stream stored at rawSequence, as a
+// session follower's reference carries it, with no receipt_first mark.
 func GitHubCIReceiptForCopy(input GithubEnvelopeInput, rawSequence uint64, rawEpoch int64) (Envelope, error) {
+	return githubCIReceiptForCopy(input, rawSequence, rawEpoch, false)
+}
+
+// GitHubCIReceiptFirstForCopy is the receipt the listener stores in ENVOY_CI_RECEIPTS before the
+// copy, marked receipt_first: rawSequence is a lower bound of the sequence the copy takes.
+func GitHubCIReceiptFirstForCopy(input GithubEnvelopeInput, rawSequence uint64, rawEpoch int64) (Envelope, error) {
+	return githubCIReceiptForCopy(input, rawSequence, rawEpoch, true)
+}
+
+func githubCIReceiptForCopy(input GithubEnvelopeInput, rawSequence uint64, rawEpoch int64, receiptFirst bool) (Envelope, error) {
 	if rawEpoch <= 0 {
 		return Envelope{}, fmt.Errorf("GitHub CI copy receipt must name a positive stream epoch")
 	}
-	return githubCIReceiptFor(input, cievidence.CopiesStream, rawSequence, rawEpoch)
+	return githubCIReceiptFor(input, cievidence.CopiesStream, rawSequence, rawEpoch, receiptFirst)
 }
 
 func GitHubCIReceiptForDispatch(copy, receipt Envelope) Envelope {
@@ -79,7 +100,7 @@ func GitHubCIReceiptForDispatch(copy, receipt Envelope) Envelope {
 	return receipt
 }
 
-func githubCIReceiptFor(input GithubEnvelopeInput, rawStream string, rawSequence uint64, rawEpoch int64) (Envelope, error) {
+func githubCIReceiptFor(input GithubEnvelopeInput, rawStream string, rawSequence uint64, rawEpoch int64, receiptFirst bool) (Envelope, error) {
 	id, context, attempt, head := githubCIObject(input.Event, input.Body)
 	switch input.Event {
 	case "status":
@@ -106,6 +127,11 @@ func githubCIReceiptFor(input GithubEnvelopeInput, rawStream string, rawSequence
 		Repository: GitHubCIReceiptRepository{FullName: fullName, ID: repoID},
 		HeadSHA:    head, Kind: input.Event, ObjectID: objectID, Context: context, Attempt: runAttempt,
 		DeliveryGUID: input.Delivery, RawStream: rawStream, RawSequence: rawSequence, RawEpoch: rawEpoch,
+		ReceiptFirst: receiptFirst,
+	}
+	if receiptFirst && input.Event == GithubStatusKind {
+		statusID, _ := strconv.ParseUint(nestedNumberString(input.Body, "id"), 10, 64)
+		receipt.StatusCreatedAt, receipt.StatusID = nestedString(input.Body, "created_at"), statusID
 	}
 	topic := githubCIReceiptSubject(owner, repo)
 	if err := receipt.validate(topic); err != nil {

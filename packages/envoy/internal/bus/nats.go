@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/natsconn"
 )
 
 type ConnectOption interface{ apply(*connectOpts) }
@@ -116,7 +117,7 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 		settings = append(settings, detectSilentCuts(o.silentCutPingInterval))
 	}
 	if o.promptReconnect {
-		settings = append(settings, promptRedial(o.redialWait))
+		settings = append(settings, natsconn.PromptReconnect(o.redialWait), nats.IgnoreAuthErrorAbort())
 	}
 	if o.writeDeadline > 0 {
 		settings = append(settings, nats.FlusherTimeout(o.writeDeadline))
@@ -238,7 +239,7 @@ func WithLogger(logger *slog.Logger) DialOption {
 }
 
 func WithConnectInBackground() DialOption {
-	return func(o *connectOpts) { o.background = true }
+	return func(o *connectOpts) { o.background, o.promptReconnect = true, true }
 }
 
 func WithSilentCutDetection() DialOption {
@@ -367,6 +368,7 @@ type Client struct {
 	consumerAnswered            atomic.Bool
 	sessionReaderHandle         *SessionConsumers
 	sessionReaderOnce           sync.Once
+	deleteFinished              atomic.Pointer[func(sessionID string)]
 	beforeRequestWait           func(loss <-chan struct{})
 	replyWaitBegins             atomic.Pointer[func()]
 	beforeConfirmedPublish      atomic.Pointer[func(requestCtx context.Context)]
@@ -484,7 +486,8 @@ type Client struct {
 // returns the connection before it has connected (a core subscription made on it before then is
 // sent once it connects), WithSilentCutDetection, WithPromptReconnect, WithWriteDeadline,
 // WithInboxPrefix, WithLogger, WithReconnectErrClock, and, for a test, WithClock, WithDialClock,
-// WithReconnectWait and WithRedialWait.
+// WithReconnectWait and WithRedialWait. WithConnectInBackground implies WithPromptReconnect, whose
+// connection stays open however often a server refuses it.
 //
 // For JetStream-backed publishing or a durable consumer, use Connect; to reconcile the stream
 // this codebase owns, ConnectOwningStream.
@@ -2137,6 +2140,48 @@ func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Env
 		published(item.Topic, ack.Duplicate, ack.Resent, ack.copiedFileBytes)
 	}
 	return ack.Sequence, nil
+}
+
+// PublishStoredOnceWithin stores item on stream with no Nats-Msg-Id, so the stream remembers no id
+// for it and deduplicates nothing. It sends the publish once, since a resend could store it twice.
+func (c *Client) PublishStoredOnceWithin(ctx context.Context, item contracts.Envelope, stream string) (uint64, error) {
+	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), item.Topic) {
+		return 0, subjectNotDeployed(item.Topic)
+	}
+	msg, err := storedOnceMsg(item, stream)
+	if err != nil {
+		return 0, err
+	}
+	if err := ownTopicTooLarge(int64(len(msg.Data)), msg.Header, item.Topic, c.payloadLimit()); err != nil {
+		return 0, err
+	}
+	if err := checkSubject(item.Topic); err != nil {
+		return 0, err
+	}
+	ack, err := c.sendStoredWithin(ctx, msg)
+	if err != nil {
+		return 0, err
+	}
+	return ack.Sequence, nil
+}
+
+// StoredOnceFileBytes is the size of the record a file-backed stream keeps for item as
+// PublishStoredOnceWithin stores it on stream: the record's 22-byte header, four-byte NATS header
+// length and eight-byte checksum, the subject, the NATS header and the data.
+func StoredOnceFileBytes(item contracts.Envelope, stream string) (int, error) {
+	msg, err := storedOnceMsg(item, stream)
+	if err != nil {
+		return 0, err
+	}
+	return 34 + len(msg.Subject) + MessageBytes(msg), nil
+}
+
+func storedOnceMsg(item contracts.Envelope, stream string) (*nats.Msg, error) {
+	data, err := json.Marshal(item)
+	if err != nil {
+		return nil, err
+	}
+	return &nats.Msg{Subject: item.Topic, Data: data, Header: nats.Header{nats.ExpectedStreamHdr: {stream}}}, nil
 }
 
 func (c *Client) publishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header, originDropped func(contracts.Envelope)) (StoredAck, error) {

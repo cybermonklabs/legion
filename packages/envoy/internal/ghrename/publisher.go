@@ -2,8 +2,11 @@ package ghrename
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 )
@@ -13,6 +16,8 @@ type Bus interface {
 	PublishEachWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) error
 	MaxPayload(ctx context.Context) (int64, bool)
 	PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, privateKey string, published func(string, bool, bool, int)) (uint64, error)
+	PublishStoredOnceWithin(ctx context.Context, item contracts.Envelope, stream string) (uint64, error)
+	CIStreamInfo(ctx context.Context, stream string) (bus.NotificationStreamState, error)
 }
 
 type Publisher struct {
@@ -49,8 +54,56 @@ func (p *Publisher) PublishEachWithin(ctx context.Context, item contracts.Envelo
 	return p.bus.PublishEachWithin(ctx, item, published)
 }
 
+// heldBus is a Bus that answers the envelope the stream holds for each publish (bus.Client).
+type heldBus interface {
+	PublishHeldWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) (contracts.Envelope, error)
+}
+
+// PublishHeldWithin publishes item as PublishEachWithin does and answers the envelope the stream
+// holds for it under the current name: the one an earlier publish stored where the stream already
+// held item's id. A bus that cannot read what the stream holds answers item.
+func (p *Publisher) PublishHeldWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) (contracts.Envelope, error) {
+	held := item
+	if bus, ok := p.bus.(heldBus); ok {
+		var err error
+		if held, err = bus.PublishHeldWithin(ctx, item, published); err != nil {
+			return contracts.Envelope{}, err
+		}
+	} else if err := p.bus.PublishEachWithin(ctx, item, published); err != nil {
+		return contracts.Envelope{}, err
+	}
+	former, ok := p.formerTopic(item.Topic)
+	if !ok {
+		return held, nil
+	}
+	item.Topic = former
+	return held, p.bus.PublishEachWithin(ctx, item, published)
+}
+
+// holdsBus is a Bus that can tell whether the stream holds an envelope (bus.Client).
+type holdsBus interface {
+	HoldsWithin(ctx context.Context, item contracts.Envelope, since, until time.Time) (bool, error)
+}
+
+var errNoStreamRead = errors.New("ghrename: the bus cannot read what the stream holds")
+
+// HoldsWithin reports whether the stream holds item on its subject, under the current name alone,
+// among the messages stored there from since through until. It sends nothing. A bus that cannot
+// read what the stream holds answers an error.
+func (p *Publisher) HoldsWithin(ctx context.Context, item contracts.Envelope, since, until time.Time) (bool, error) {
+	bus, ok := p.bus.(holdsBus)
+	if !ok {
+		return false, errNoStreamRead
+	}
+	return bus.HoldsWithin(ctx, item, since, until)
+}
+
 func (p *Publisher) MaxPayload(ctx context.Context) (int64, bool) {
 	return p.bus.MaxPayload(ctx)
+}
+
+func (p *Publisher) CIStreamInfo(ctx context.Context, stream string) (bus.NotificationStreamState, error) {
+	return p.bus.CIStreamInfo(ctx, stream)
 }
 
 func (p *Publisher) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, privateKey string, published func(string, bool, bool, int)) (uint64, error) {
@@ -65,7 +118,17 @@ func (p *Publisher) PublishStoredEachWithin(ctx context.Context, item contracts.
 	return sequence, err
 }
 
+func (p *Publisher) PublishStoredOnceWithin(ctx context.Context, item contracts.Envelope, stream string) (uint64, error) {
+	return p.bus.PublishStoredOnceWithin(ctx, item, stream)
+}
+
+// formerTopic is the subject under the repository's former name that a copy of topic also goes to.
+// A repository's body subject has none: its readers take one body copy for each delivery, on the
+// current name alone.
 func (p *Publisher) formerTopic(topic string) (string, bool) {
+	if contracts.IsGithubBodySubject(topic) {
+		return "", false
+	}
 	former, pair, named := p.renames.rewrite(topic)
 	if !named {
 		return "", false
