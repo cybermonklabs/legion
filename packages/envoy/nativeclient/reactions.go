@@ -104,6 +104,9 @@ func afterRead(raw []byte, s standing) (verdict, error) {
 	switch {
 	case a.HolderEpoch < s.epoch:
 	case s.ending && h == nil:
+		if a.HolderEpoch > s.epoch {
+			return verdict{do: claimAgain}, nil
+		}
 	case h == nil || h.Session != s.session:
 		if concerns || !s.wanted || s.ending {
 			return verdict{do: lose, holder: h}, nil

@@ -40,8 +40,8 @@ type Host interface {
 // Item is a copy of a message, or a gap in the role's mail.
 //
 // Copy is the message, nil for a gap. Gap is when mail of the role last expired unread or can have been lost,
-// the zero time for a copy. A gap comes again until the host has answered Handled, also after a restart: any
-// other answer puts it off.
+// the zero time for a copy. A gap comes again until the host has answered Handled, also under a later hold of
+// the role and after a restart: any other answer puts it off.
 //
 // PutOffs is how many "not now"s of the role the session had taken in when it started this call. A new Session
 // counts from 0, so the host then forgets the number that the one before gave it.
@@ -119,8 +119,8 @@ const (
 	// WordNoRights says that the session was given no rights, so no role of it gets mail until SetRights
 	// gives it some.
 	WordNoRights WordKind = "no_rights"
-	// WordHeartbeatRefused says that the session is not present: the read service refuses its heartbeat,
-	// or a field of its presence does not fit. Word.Reason is the service's code or the field's name.
+	// WordHeartbeatRefused says that the session is not present, since the read service refuses its
+	// heartbeat. Word.Reason is the service's code.
 	WordHeartbeatRefused WordKind = "heartbeat_refused"
 )
 

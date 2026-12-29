@@ -204,6 +204,10 @@ func (h *holder) step() (next time.Time) {
 	if !h.lossBy.IsZero() && !now.Before(h.lossBy) {
 		h.lost(nil)
 	}
+	if c := h.losing; c != nil && c.open != 0 && h.outlived(c) && !now.Before(c.went.Add(h.s.times.Repeat)) {
+		c.once, c.at = true, c.went.Add(h.s.times.RepeatMost)
+		h.looks, h.losing = append(h.looks, c), nil
+	}
 	if h.link != nil {
 		if h.askLoss && !h.wish.force && h.losing == nil && !now.Before(h.freeAt()) {
 			if c := h.asking; c != nil && c.looks() {
@@ -287,7 +291,7 @@ func (h *holder) mayAsk() bool {
 
 func (h *holder) hasRoomForALook(now time.Time) bool {
 	c := h.asking
-	if c == nil || h.losing != nil || len(h.looks) != 0 {
+	if c == nil || h.losing != nil || slices.ContainsFunc(h.looks, func(c *call) bool { return c.why == beside }) {
 		return false
 	}
 	waits := h.due(c).After(now) && (c.paused || h.keptItsPlace(c, now))
@@ -404,7 +408,7 @@ func (h *holder) react(c *call, v verdict) {
 		h.forbid(now)
 	case holdAndClaim:
 		h.hold(v.epoch, now)
-		if claims && !h.claims() {
+		if claims {
 			h.claimSoon(now, routine)
 		}
 	case claimSoftly:
@@ -497,7 +501,7 @@ func (h *holder) leased(epoch uint64, now time.Time) {
 
 func (h *holder) finds(epoch uint64, now time.Time) {
 	switch {
-	case epoch <= h.dead || h.hasLease() && epoch <= h.epoch:
+	case epoch <= h.dead:
 	case h.wanted:
 		h.adopt(epoch, now)
 	default:
@@ -507,7 +511,7 @@ func (h *holder) finds(epoch uint64, now time.Time) {
 
 func (h *holder) giveUp(epoch uint64, now time.Time) {
 	by := h.releaseBy
-	if !h.releasing || h.ending && epoch != h.epoch {
+	if !h.releasing || epoch != h.epoch {
 		by = now.Add(h.s.times.End)
 	}
 	if h.forbidden {
@@ -1010,7 +1014,6 @@ func (h *holder) finish(until time.Time, bound time.Duration) {
 	}
 	h.stopLosing()
 	h.askLoss, h.lossBy = false, time.Time{}
-	h.finds(h.found.epoch, h.now())
 	h.row.stop()
 	h.stopReading()
 }

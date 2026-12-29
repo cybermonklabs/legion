@@ -65,7 +65,7 @@ func (h *holder) sees(asked time.Time, holder *native.RoleLeaseHolder) {
 
 func (h *holder) refusedLate(c *call) {
 	h.forget(c)
-	if !h.answers(c) || !h.wanted || h.ending || h.hasLease() || h.claimIsDue() {
+	if !h.answers(c) || !h.wanted || h.ending || h.hasLease() {
 		return
 	}
 	if o := h.heard.holder; o != nil && o.Session != h.s.cfg.Session {
@@ -78,7 +78,7 @@ func (h *holder) refusedLate(c *call) {
 }
 
 func (h *holder) searches() bool {
-	owed := h.owes && (len(h.ends) > 0 || h.row.busy())
+	owed := h.owes && len(h.ends) > 0
 	return h.ending && len(h.out) > 0 && (owed || !h.wanted)
 }
 

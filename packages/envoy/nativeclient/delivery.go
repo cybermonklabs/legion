@@ -198,7 +198,7 @@ func (r *row) answerLocked(e *entry, given uint64, a Answer) uint64 {
 			e.state = putOff
 			break
 		}
-		if e.item.Copy == nil && r.mine {
+		if e.item.Copy == nil {
 			e.state = waiting
 		} else {
 			r.entries = slices.Delete(r.entries, at, at+1)
@@ -264,8 +264,10 @@ func (r *row) giveUp() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.mine = false
-	r.entries = slices.DeleteFunc(r.entries, func(e *entry) bool { return e.state != open })
-	r.forgetLocked()
+	r.keepOpenLocked()
+	maps.DeleteFunc(r.asked, func(id string, _ time.Time) bool {
+		return !slices.ContainsFunc(r.entries, func(e *entry) bool { return e.id == id && e.state == open })
+	})
 }
 
 func (r *row) readToTheEnd() {

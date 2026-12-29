@@ -40,22 +40,25 @@ func TestAClaimCanWinUntilItIsSettled(t *testing.T) {
 		for i, went := range c.out {
 			out = append(out, try{number: uint64(i + 1), went: start.Add(went)})
 		}
-		for names, want := range map[string]bool{"no epoch of ours": c.other, "one that an answer named": c.other, "one that an earlier look named": c.other, "a new one": c.ofOurs} {
-			h, epoch := loneHolder(), uint64(5)
-			switch names {
-			case "no epoch of ours":
-				epoch = 0
-			case "one that an answer named":
-				h.answeredEpoch = 5
-			case "one that an earlier look named":
-				h.looked(start.Add(-time.Minute), 5)
-			}
+		for _, seen := range []struct {
+			name  string
+			epoch uint64
+			set   func(*holder)
+			want  bool
+		}{
+			{"no epoch of ours", 0, func(*holder) {}, c.other},
+			{"one that an answer named", 5, func(h *holder) { h.answeredEpoch = 5 }, c.other},
+			{"one that an earlier look named", 5, func(h *holder) { h.looked(start.Add(-time.Minute), 5) }, c.other},
+			{"a new one", 5, func(*holder) {}, c.ofOurs},
+		} {
+			h := loneHolder()
+			seen.set(h)
 			h.out = out
 			if c.asked != never {
-				h.looked(start.Add(c.asked), epoch)
+				h.looked(start.Add(c.asked), seen.epoch)
 			}
-			if got := len(h.out) > 0; got != want {
-				t.Errorf("%s, and it names %s: a claim can win %t, want %t", c.name, names, got, want)
+			if got := len(h.out) > 0; got != seen.want {
+				t.Errorf("%s, and it names %s: a claim can win %t, want %t", c.name, seen.name, got, seen.want)
 			}
 		}
 	}
@@ -139,18 +142,6 @@ func TestTheEndingLooksWhileAClaimCanWin(t *testing.T) {
 	}
 }
 
-func TestTheEndingLooksEachQuarterOfItsWholeBound(t *testing.T) {
-	t.Parallel()
-	for bound, want := range map[time.Duration]time.Duration{time.Second: 250 * time.Millisecond, 15 * time.Second: time.Second} {
-		h, now := loneHolder(), time.Now()
-		h.finish(now.Add(bound/2), bound)
-		h.lastLook = now
-		if got := h.nextLook().Sub(now); got != want {
-			t.Errorf("with %s for the end the next look follows after %s, want %s", bound, got, want)
-		}
-	}
-}
-
 func leaseRead(t *testing.T, a native.RoleLeaseRead) []byte {
 	t.Helper()
 	raw, err := native.EncodeRoleLeaseRead(a)
@@ -188,6 +179,23 @@ func TestTheLooksOfTheEndingStandApart(t *testing.T) {
 		h.answered([]*call{oldest, older}[i], uint64(3+i), leaseRead(t, answer), nil)
 		if got := h.pauses[native.RoleCallVerbRead].until; until.IsZero() || !got.Equal(until) {
 			t.Errorf("after an older look is answered %s the next one may go at %s, want the %s that the service named", answer.Result, got, until)
+		}
+	}
+}
+
+func TestTheEndingHonorsOnlyThePauseNamedForRead(t *testing.T) {
+	t.Parallel()
+	h, now := loneHolder(), time.Now()
+	h.finish(now.Add(10*time.Second), 15*time.Second)
+	h.lastLook = now
+	for _, verb := range []string{native.RoleCallVerbClaim, native.RoleCallVerbRelease, native.RoleCallVerbRead} {
+		h.pauses = map[string]pause{verb: {until: now.Add(time.Minute)}}
+		want := time.Second
+		if verb == native.RoleCallVerbRead {
+			want = time.Minute
+		}
+		if got := h.nextLook().Sub(now); got != want {
+			t.Errorf("the service paused %s: the next look goes after %s, want %s", verb, got, want)
 		}
 	}
 }

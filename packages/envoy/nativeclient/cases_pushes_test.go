@@ -1395,41 +1395,53 @@ func TestCase_P14_ADialThroughNATSIsOneAttempt(t *testing.T) {
 
 func TestCase_P15(t *testing.T) {
 	t.Parallel()
-	const most, private = native.PresenceTitleMaxBytes, "private words"
+	const private = "private words"
 	place := func(window, layout string) *native.TmuxPlace {
 		return &native.TmuxPlace{Socket: "s", ServerPID: "1", SessionName: "n", WindowID: "@1", WindowName: window, PaneID: "%1", Layout: layout}
 	}
-	titled := func(title string) func(p *native.Presence) { return func(p *native.Presence) { p.Title = title } }
-	in := func(place *native.TmuxPlace) func(p *native.Presence) {
-		return func(p *native.Presence) { p.TmuxPlace = place }
+	in := func(text string, most int) string {
+		return private + strings.Repeat(text, (most-len(private))/len(text))
 	}
+	type presence = func(p *native.Presence)
+	title := func(text string) presence { return func(p *native.Presence) { p.Title = text } }
+	dir := func(text string) presence { return func(p *native.Presence) { p.Dir = text } }
+	tmux := func(place *native.TmuxPlace) presence { return func(p *native.Presence) { p.TmuxPlace = place } }
 	for _, run := range []struct {
-		name  string
-		spoil func(p *native.Presence)
-		title string
-		place *native.TmuxPlace
-		field string
-		bytes int
+		name        string
+		given, sent presence
+		field       string
+		bytes       int
 	}{
-		{"a title that is too long", titled(private + strings.Repeat("\u00e9", 1000)), private + strings.Repeat("\u00e9", (most-len(private))/2), nil, "title", len(private) + 2000},
-		{"a title of characters of four bytes that is too long", titled(private + strings.Repeat("\U0001F600", 1000)), private + strings.Repeat("\U0001F600", (most-len(private))/4), nil, "title", len(private) + 4000},
-		{"a title with half a character that is too long", titled(private + "\xc3" + strings.Repeat("w", 2000)), private + "\uFFFD" + strings.Repeat("w", most-len(private)-len("\uFFFD")), nil, "title", len(private) + 2001},
-		{"a title of two lines", titled(private + "\nand more"), private + " and more", nil, "title", len(private) + 9},
-		{"a title in colour", titled("\x1b[31m" + private), " [31m" + private, nil, "title", len(private) + 5},
-		{"half a character in the title", titled(private + "\xc3"), private + "\uFFFD", nil, "title", len(private) + 1},
-		{"a window name that is too long", in(place(private+strings.Repeat("w", 300), "l")), "t", nil, "tmux_place.window_name", len(private) + 300},
-		{"a layout of two lines", in(place("w", private+"\n")), "t", nil, "tmux_place.layout", len(private) + 1},
-		{"a tmux place that fits", in(place("w", "l")), "t", place("w", "l"), "", 0},
+		{"a title that is too long", title(in("\u00e9", 2013)), title(in("\u00e9", native.PresenceTitleMaxBytes)), "title", 2013},
+		{"a title of characters of four bytes that is too long", title(in("\U0001F600", 4013)), title(in("\U0001F600", native.PresenceTitleMaxBytes)), "title", 4013},
+		{"a title with half a character that is too long", title(private + "\xc3" + strings.Repeat("w", 2000)), title(private + "\uFFFD" + strings.Repeat("w", native.PresenceTitleMaxBytes-len(private)-len("\uFFFD"))), "title", 2014},
+		{"a title of two lines", title(private + "\nand more"), title(private + " and more"), "title", 22},
+		{"a title in colour", title("\x1b[31m" + private), title(" [31m" + private), "title", 18},
+		{"half a character in the title", title(private + "\xc3"), title(private + "\uFFFD"), "title", 14},
+		{"a directory that is too long", dir(in("\u00e9", 5013)), dir(in("\u00e9", native.PresenceDirMaxBytes)), "dir", 5013},
+		{"a directory of two lines", dir(private + "\n"), dir(private + " "), "dir", 14},
+		{"half a character in the directory", dir(private + "\xc3"), dir(private + "\uFFFD"), "dir", 14},
+		{"a machine", func(p *native.Presence) { p.MachineID = in("m", 313) }, func(p *native.Presence) { p.MachineID = in("m", native.PresenceMachineIDMaxBytes) }, "machine_id", 313},
+		{"a machine's label", func(p *native.Presence) { p.MachineLabel = private + "\xff" }, func(p *native.Presence) { p.MachineLabel = private + "\uFFFD" }, "machine_label", 14},
+		{"a capability", func(p *native.Presence) { p.Capabilities = []string{"steer", private} }, func(p *native.Presence) { p.Capabilities = []string{"steer"} }, "capabilities", 19},
+		{"a window name that is too long", tmux(place(in("w", 313), "l")), tmux(place(in("w", native.PresenceTmuxNameMaxBytes), "l")), "tmux_place.window_name", 313},
+		{"a layout of two lines", tmux(place("w", private+"\n")), tmux(place("w", "")), "tmux_place.layout", 14},
+		{"a tmux place without a socket", tmux(&native.TmuxPlace{ServerPID: "1", SessionName: private, WindowID: "@1", PaneID: "%1"}), tmux(nil), "tmux_place", 0},
+		{"a tmux place that fits", tmux(place("w", "l")), tmux(place("w", "l")), "", 0},
 	} {
 		for _, later := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, later %t", run.name, later), func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					r := newRig(t, reviewer)
+					fits := r.config.Presence()
+					fits.SessionID, fits.ClientInstanceID = mySession, myProcess
+					sent := fits
+					run.sent(&sent)
 					var spoilt atomic.Bool
 					spoilt.Store(!later)
 					pushPresence(r, func(p *native.Presence) {
 						if spoilt.Load() {
-							run.spoil(p)
+							run.given(p)
 						}
 					})
 					r.start(t)
@@ -1441,12 +1453,15 @@ func TestCase_P15(t *testing.T) {
 						t.Fatalf("%d heartbeats went out in eleven minutes, want one every 90 seconds whatever describes the session", len(beats))
 					}
 					for i, b := range beats {
-						title, place := run.title, run.place
+						want, got := sent, *b.beat.Presence
 						if later && i == 0 {
-							title, place = "t", nil
+							want = fits
 						}
-						if got := b.beat.Presence; got.Title != title || !reflect.DeepEqual(got.TmuxPlace, place) {
-							t.Fatalf("heartbeat %d says the title %q and the place %+v, want %q and %+v", i+1, got.Title, got.TmuxPlace, title, place)
+						if len(got.Capabilities) == 0 {
+							got.Capabilities = nil
+						}
+						if !reflect.DeepEqual(got, want) {
+							t.Fatalf("heartbeat %d says %+v, want %+v", i+1, got, want)
 						}
 					}
 					wantHeard(t, r, nativeclient.Role{})
@@ -1461,64 +1476,30 @@ func TestCase_P15(t *testing.T) {
 	}
 }
 
-func TestCase_P15_AFieldThatIsNeverChanged(t *testing.T) {
+func TestCase_P15_AnIDIsNeverChanged(t *testing.T) {
 	t.Parallel()
-	const private = "/private words"
-	for _, run := range []struct {
-		name  string
-		spoil func(p *native.Presence)
+	for name, run := range map[string]struct {
+		spoil func(*nativeclient.Config)
 		field string
-		bytes int
 	}{
-		{"a directory that is too long", func(p *native.Presence) { p.Dir = private + strings.Repeat("d", 5000) }, "dir", len(private) + 5000},
-		{"half a character in the directory", func(p *native.Presence) { p.Dir = private + "\xc3" }, "dir", len(private) + 1},
-		{"a directory and a title", func(p *native.Presence) { p.Dir, p.Title = private+"\n", "t" }, "dir", len(private) + 1},
-		{"a machine", func(p *native.Presence) { p.MachineID = private + strings.Repeat("m", 300) }, "machine_id", len(private) + 300},
-		{"a machine's label", func(p *native.Presence) { p.MachineLabel = private + strings.Repeat("l", 300) }, "machine_label", len(private) + 300},
-		{"a machine's label that is not UTF-8", func(p *native.Presence) { p.MachineLabel = private + "\xff" }, "machine_label", len(private) + 1},
-		{"a capability", func(p *native.Presence) { p.Capabilities = []string{private} }, "capabilities", len(private)},
+		"the session's id":                {func(c *nativeclient.Config) { c.Session += "\n" }, "session id"},
+		"a process that is too long":      {func(c *nativeclient.Config) { c.ClientInstanceID = strings.Repeat("p", 1000) }, "client instance id"},
+		"half a character in the process": {func(c *nativeclient.Config) { c.ClientInstanceID += "\xc3" }, "client instance id"},
 	} {
-		for _, later := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s, later %t", run.name, later), func(t *testing.T) {
-				synctest.Test(t, func(t *testing.T) {
-					r := newRig(t, reviewer)
-					var spoilt atomic.Bool
-					spoilt.Store(!later)
-					pushPresence(r, func(p *native.Presence) {
-						if spoilt.Load() {
-							run.spoil(p)
-						}
-					})
-					r.start(t)
-					after(time.Second)
-					before := len(r.svc.sent(native.HeartbeatVerb, nativeclient.Role{}))
-					spoilt.Store(true)
-					if later {
-						after(90 * time.Second)
-					}
-					wantHeard(t, r, nativeclient.Role{}, nativeclient.WordHeartbeatRefused)
-					if refused := wordsOf(r, nativeclient.Role{}, nativeclient.WordHeartbeatRefused); len(refused) == 1 && refused[0].Reason != run.field {
-						t.Errorf("the host heard the reason %q, want %q", refused[0].Reason, run.field)
-					}
-					after(10 * time.Minute)
-					if n := len(r.svc.sent(native.HeartbeatVerb, nativeclient.Role{})); n != before {
-						t.Errorf("%d heartbeats went out with a field that does not fit", n-before)
-					}
-					wantHeard(t, r, nativeclient.Role{}, nativeclient.WordHeartbeatRefused)
-					wantHeard(t, r, reviewer, nativeclient.WordHeld)
-					pushLogged(t, r, "ERROR", run.field, run.bytes)
-					if strings.Contains(r.logs.String(), private) {
-						t.Errorf("the log holds the text of the field: %s", r.logs)
-					}
-
-					spoilt.Store(false)
-					after(90 * time.Second)
-					if n := len(r.svc.sent(native.HeartbeatVerb, nativeclient.Role{})); n != before+1 {
-						t.Errorf("%d heartbeats went out in the 90 seconds after the field fitted again, want one", n-before)
-					}
-				})
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				run.spoil(&r.config)
+				if s, err := nativeclient.Start(r.config); err == nil || !strings.Contains(err.Error(), run.field) {
+					t.Fatalf("the session starts as %v with the error %v, want one that names the %s", s, err, run.field)
+				}
+				after(10 * time.Minute)
+				if beats := r.svc.sent(native.HeartbeatVerb, nativeclient.Role{}); len(beats) != 0 {
+					t.Errorf("%d heartbeats go out, want none under an id that was changed", len(beats))
+				}
 			})
-		}
+		})
 	}
 }
 

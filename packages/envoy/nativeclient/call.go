@@ -68,6 +68,12 @@ func (c *call) again(now time.Time) {
 }
 
 func (h *holder) due(c *call) time.Time {
+	if c.why == atEnd && c.open != 0 {
+		return h.endUntil
+	}
+	if c.why == afterLoss && h.outlived(c) && c.once {
+		return c.at
+	}
 	if h.needless(c) {
 		if c.open == 0 {
 			return time.Time{}
@@ -153,12 +159,18 @@ func (h *holder) send(c *call, now time.Time) {
 		h.log().Warn("a role call cannot be sent", "call", c.verb, "error", err)
 		return
 	}
+	h.tries++
 	if c.verb == native.RoleCallVerbClaim {
 		h.claimSent = now
-		h.out = append(h.out, try{number: h.tries + 1, went: now})
+		h.out = append(h.out, try{number: h.tries, went: now})
 	}
-	ctx, cancel := h.s.clock.WithTimeout(h.s.ctx, wait)
-	h.tries++
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if c.why == atEnd || c.why == afterLoss {
+		ctx, cancel = context.WithCancel(h.s.ctx)
+	} else {
+		ctx, cancel = h.s.clock.WithTimeout(h.s.ctx, wait)
+	}
 	c.open, c.cancel = h.tries, cancel
 	if c.verb == native.RoleCallVerbRelease {
 		h.releasesOut++
@@ -238,7 +250,18 @@ func (h *holder) askBlindly() {
 }
 
 func (h *holder) answered(c *call, mine uint64, raw []byte, err error) {
-	if c.open != mine || h.link != nil && h.link.replaced() {
+	if c.open != mine {
+		return
+	}
+	if h.link != nil && h.link.replaced() {
+		if err == nil && c.verb == native.RoleCallVerbCatchup && c.knew == h.epoch {
+			v, readErr := c.read(raw)
+			if readErr == nil && (v.do == askHolder || v.do == claimAgain) {
+				c.stop()
+				h.forget(c)
+				h.react(c, v)
+			}
+		}
 		return
 	}
 	c.open = 0
@@ -276,9 +299,6 @@ func (h *holder) answered(c *call, mine uint64, raw []byte, err error) {
 	}
 	c.stop()
 	c.tries, c.since = 0, time.Time{}
-	if !h.pauses[c.key].asked.After(c.went) {
-		delete(h.pauses, c.key)
-	}
 	delete(h.silent, c.key)
 	h.movedAt = now
 	switch c.verb {
@@ -290,10 +310,6 @@ func (h *holder) answered(c *call, mine uint64, raw []byte, err error) {
 	case native.RoleCallVerbClaim:
 		h.renewed = c.went
 		h.claimAnswered(mine, v.epoch)
-	}
-	if h.outlived(c) && v.do != giveUp && (v.do != lose || h.hasLease()) {
-		h.forget(c)
-		return
 	}
 	c.react(v)
 	if c.verb == native.RoleCallVerbRead && v.do == forbid {

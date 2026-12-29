@@ -7,7 +7,10 @@ body: |-
   `Never` is one value and no longer takes a text, and `NeverRun` refuses an instruction with its case. The
   host hears of a message that cannot be read (`WordUnreadable`). What the host has handled is confirmed also
   after a time in which its rights did not reach the project, and a claim that is refused late no longer names
-  a holder who has lost the role since. No program contains the package yet.
+  a holder who has lost the role since. A late answer counts for what it says: a newer epoch of this session is
+  a hold, and a newer one of nobody or of another session ends the older. A directory, or another text that only
+  describes the session, is fitted where it is too long or cannot go out, and the session stays present. No
+  program contains the package yet.
 time: 2026-12-29T04:15:00Z
 custom:
   Issue: INFRA-9024

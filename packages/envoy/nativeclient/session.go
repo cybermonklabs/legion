@@ -515,8 +515,9 @@ func (s *Session) roleEnded(h *holder) {
 // a later session of the agent takes the others over at once.
 //
 // A claim that went out and has no answer can still win. So where something is owed, or the host has given the
-// role up, it asks the service who has the role until such a claim is settled, and gives up what one wins. An
-// end can take its whole bound for that.
+// role up, it asks the service who has the role until such a claim is settled, and gives up what one wins.
+// Each answer counts while the roles' bound allows it, even after a later look has gone out. A newly found
+// epoch gets its own receipt wait, shortened to fit the ending. An end can take its whole bound for that.
 //
 // It ends within Times.End and Times.Farewell together, or by the deadline of ctx where that is sooner. The
 // goodbye keeps a share of that time, since without it the agent's next session waits until this one no longer
@@ -567,10 +568,9 @@ func (s *Session) waitForAConnection(ctx context.Context) {
 		return
 	default:
 	}
-	if !down {
-		return
+	if down {
+		s.within(ctx, s.endsBy.Sub(s.clock.Now()), s.back)
 	}
-	s.within(ctx, s.endsBy.Sub(s.clock.Now()), s.back)
 	s.mu.Lock()
 	left := s.rolesUntil.Sub(s.clock.Now())
 	s.mu.Unlock()
