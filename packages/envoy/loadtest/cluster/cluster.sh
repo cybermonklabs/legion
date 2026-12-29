@@ -432,9 +432,13 @@
 #       12h) is the time the multiply's work after its last replica may take together (its index
 #       builds, the display trees, search_items and the vacuum), which its check against the Job's
 #       deadline adds to the replicas left; without it the check leaves that work out.
-#       --migrate-image REF@sha256:DIGEST is the image of the migrate Job alone, for a copy whose
-#       tables take that step's reads longer than the server's build allows them; state.json keeps
-#       it (migrate_image), and each Job's record names the image it ran. The runner leaves copy.json,
+#       --migrate-image REF@sha256:DIGEST is an image whose migrate step gives the object pass's reads
+#       more time, for a copy whose tables may take them past the server build's own limit. The
+#       server image's own migrate Job runs first, and only where it fails at that limit does the
+#       Job migrate-image-<deployment> of this image run, then the server image's own again
+#       (migrate-again-<deployment>), all within one --migrate-deadline. state.json keeps the image
+#       (migrate_image), and each Job's record names the image it ran, its time and its error.
+#       The runner leaves copy.json,
 #       copy-steps.json, census-<snapshot>.md and the two rankings in its step directory /work/copy;
 #       the Job has no Dispatch credential, so replay-mix writes them to the Job's log rather than uploading
 #       them. --resume skips the source's ranking when it is already in /work/copy and runs the
@@ -1636,6 +1640,7 @@ MIGRATE_DEADLINE_SECONDS=1800
 MIGRATE_DEADLINE_MIN_SECONDS=60
 MIGRATE_DEADLINE_MAX_SECONDS=86400
 MIGRATE_WAIT_SLACK_SECONDS=300
+MIGRATE_OBJECT_LIMIT_RE='^migrate: decisions-phase-1: .*rows their marker does not mark: .*canceling statement due to statement timeout \(SQLSTATE 57014\)$'
 MIGRATE_PASS_LINE='dispatch: filled task run starts for stored document versions'
 MIGRATE_EARLIER_PASS_LINES=('dispatch: filled document_search for the documents stored before this release'
   'dispatch: filled session_titles for the events stored before this release'
@@ -1695,7 +1700,7 @@ declare -A REPLAY_POD_DEPLOYMENT=() REPLAY_POD_ADDRESS=()
 REPLAY_POD_WATCH_PID="" REPLAY_POD_PARSE_PID=""
 declare -A PG_LOG_FOLLOW_PIDS=() PG_LOG_FOLLOW_RESTARTS=()
 MANIFEST_OVERRIDES=()
-MIGRATE_CARRIES=false FINAL_METRICS_LOG="" PROBE_SETTINGS=null MIGRATE_JOB=null MIGRATE_ERROR="" ROLLOUT_WATCHER=""
+MIGRATE_CARRIES=false FINAL_METRICS_LOG="" PROBE_SETTINGS=null MIGRATE_JOB=null MIGRATE_ERROR="" MIGRATE_AT_LIMIT=false ROLLOUT_WATCHER=""
 REPLAY_MANIFEST=""
 REPLAY_TEMPLATE=dispatch_replay
 REPLAY_POD_DUMP=/var/lib/postgresql/copy/replay-seed.dump
@@ -3675,13 +3680,43 @@ migrate_probe_result() {
     note "deleting the Job migrate-probe failed; down deletes it with the run"
 }
 
+# The migrate step of a build: its image's own Job. Where --migrate-image is set and that Job failed
+# at the time limit its build gives the reads of the object pass, and for no other error, a Job of
+# that image does the work, and the build's own Job then runs again, since a server waits for the
+# receipts and the dashboard that only its own build writes. The three share one deadline.
 migrate_job_run() {
-  local name=$1 job=migrate-$1 log=$RUN_DIR/logs/migrate-$1.log image values=() text manifest kv deadline seconds body="" cond="" why msg="" seen logs_read=true
+  local name=$1 fallback="" seconds end job left first image=()
   shift
-  image=$(state '.migrate_image // .images.dispatch') || die "migrate step: reading the run's image from state.json failed"
   seconds=$(state ".migrate_deadline_seconds // $MIGRATE_DEADLINE_SECONDS") || die "migrate step: reading the run's migrate deadline from state.json failed"
+  if [[ " $*" != *" ENVOY_IMAGE="* ]]; then
+    fallback=$(state '.migrate_image // empty') || die "migrate step: reading --migrate-image from state.json failed"
+  fi
+  # shellcheck disable=SC2016 # $n is jq's variable
+  [ -z "$fallback" ] || state_set 'del(.migrate_jobs["migrate-image-" + $n], .migrate_jobs["migrate-again-" + $n])' --arg n "$name"
+  end=$(($(now) + seconds))
+  ! migrate_job_one "migrate-$name" "$name" "$seconds" "$@" || return 0
+  [ -n "$fallback" ] && $MIGRATE_AT_LIMIT || return 1
+  first=$MIGRATE_ERROR
+  note "$first"
+  note "migrate step: that is the time limit of the build's own object reads, so a Job of $fallback (--migrate-image) runs, and then the build's own again"
+  for job in image again; do
+    image=()
+    [ "$job" = again ] || image=("ENVOY_IMAGE=$fallback")
+    left=$((end - $(now)))
+    if ((left < MIGRATE_DEADLINE_MIN_SECONDS)); then
+      MIGRATE_ERROR="$first; the step's deadline of $seconds s leaves the Job migrate-$job-$name $left s, less than $MIGRATE_DEADLINE_MIN_SECONDS"
+      return 1
+    fi
+    migrate_job_one "migrate-$job-$name" "$name" "$left" "$@" "${image[@]}" || return 1
+  done
+}
+
+migrate_job_one() {
+  local job=$1 name=$2 seconds=$3 log=$RUN_DIR/logs/$1.log image values=() text manifest kv deadline body="" cond="" why msg="" seen logs_read=true
+  shift 3
+  image=$(state .images.dispatch) || die "migrate step: reading the run's image from state.json failed"
   for kv in "$@"; do [[ $kv != ENVOY_IMAGE=* ]] || image=${kv#*=}; done
-  MIGRATE_JOB=null MIGRATE_ERROR=""
+  MIGRATE_JOB=null MIGRATE_ERROR="" MIGRATE_AT_LIMIT=false
   copy_is_ours "the Job $job" ||
     die "refusing to create the Job $job in $NS: the lock does not give this run the copy (above)"
   kube delete job "$job" --ignore-not-found --cascade=foreground --wait=true >/dev/null ||
@@ -3706,7 +3741,7 @@ migrate_job_run() {
     sleep 3
   done
   kube_read logs "job/$job" -c envoy-dispatch >"$log" 2>&1 || logs_read=false
-  migrate_job_record "$job" "$name" "$image" "$seconds" "$cond" "$body" "$log" "$logs_read"
+  migrate_job_record "$job" "${job#migrate-}" "$image" "$seconds" "$cond" "$body" "$log" "$logs_read"
   case $cond in
     Complete)
       MIGRATE_JOB=$(jq -c --arg n "$job" '{name: $n, completed_at: .status.completionTime}' <<<"$body") ||
@@ -3726,7 +3761,14 @@ migrate_job_run() {
     msg=$(tail -n 20 "$log") || msg=""
   fi
   [ -n "$msg" ] || msg="no pod of the Job left a termination message, and kubectl gave no log of it"
-  MIGRATE_ERROR="the migrate step failed: the Job $job of $image $why: $(tr '\n' ' ' <<<"$msg" | tail -c 2000)"
+  if [ "$cond" = Failed ] && ! jq -e 'any(.status.conditions[]?; .reason == "DeadlineExceeded")' <<<"$body" >/dev/null &&
+    tail -n 1 <<<"$msg" | grep -qE -- "$MIGRATE_OBJECT_LIMIT_RE"; then
+    MIGRATE_AT_LIMIT=true
+  fi
+  msg=$(tr '\n' ' ' <<<"$msg" | tail -c 2000)
+  # shellcheck disable=SC2016 # $j and $e are jq's variables
+  state_set '.migrate_jobs[$j].error = $e' --arg j "$job" --arg e "${msg% }"
+  MIGRATE_ERROR="the migrate step failed: the Job $job of $image $why: $msg"
   return 1
 }
 
@@ -7217,7 +7259,7 @@ copy_migrate_image() {
   [ -n "${OPT[migrate-image]:-}" ] || return 0
   # shellcheck disable=SC2016 # $i is jq's variable
   state_set '.migrate_image = $i' --arg i "${OPT[migrate-image]}"
-  note "migrate step: from now on the migrate Job runs ${OPT[migrate-image]} (--migrate-image), and every server $(state .images.dispatch)"
+  note "migrate step: from now on a migrate Job of $(state .images.dispatch), which every server runs, that fails at its object reads' time limit is followed by one of ${OPT[migrate-image]} (--migrate-image)"
 }
 
 copy_snapshot() {
