@@ -1,0 +1,162 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"net/http"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestAPatchWritesOnlyTheLinksThatChange(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	key := createTestIssue(t, handler, "LINKED", "Linked work")
+	if _, err := database.Pool.Exec(t.Context(), `create table link_writes (op text not null, url text not null);
+		create function note_link_write() returns trigger language plpgsql as $$ begin
+			insert into link_writes values (tg_op, case when tg_op = 'DELETE' then old.url else new.url end);
+			return null;
+		end $$;
+		create trigger note_link_write after insert or update or delete on issue_external_links for each row execute function note_link_write()`); err != nil {
+		t.Fatal(err)
+	}
+	link := func(number int) model.ExternalLink {
+		return model.ExternalLink{URL: fmt.Sprintf("https://example.com/work/%d", number), Kind: "url"}
+	}
+	note := model.ExternalLink{URL: link(2).URL, Kind: "note"}
+	for _, step := range []struct {
+		name          string
+		links, answer []model.ExternalLink
+		writes        map[string]int64
+	}{
+		{"the first links", []model.ExternalLink{link(1), link(2), link(3)}, []model.ExternalLink{link(1), link(2), link(3)}, map[string]int64{"INSERT": 3}},
+		{"one more, in another order", []model.ExternalLink{link(4), link(3), link(1), link(2)}, []model.ExternalLink{link(1), link(2), link(3), link(4)}, map[string]int64{"INSERT": 1}},
+		{"the same again", []model.ExternalLink{link(1), link(2), link(3), link(4)}, []model.ExternalLink{link(1), link(2), link(3), link(4)}, map[string]int64{}},
+		{"another kind of one", []model.ExternalLink{link(1), note, link(3), link(4)}, []model.ExternalLink{link(1), note, link(3), link(4)}, map[string]int64{"INSERT": 1, "DELETE": 1}},
+		{"one for another", []model.ExternalLink{link(1), note, link(3), link(5)}, []model.ExternalLink{link(1), note, link(3), link(5)}, map[string]int64{"INSERT": 1, "DELETE": 1}},
+		{"none", []model.ExternalLink{}, []model.ExternalLink{}, map[string]int64{"DELETE": 4}},
+	} {
+		response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"external_links": step.links}, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d body=%s", step.name, response.Code, response.Body.String())
+		}
+		if answered := decodeBody[model.Issue](t, response).ExternalLinks; !slices.Equal(answered, step.answer) {
+			t.Errorf("%s: the answer holds %v, want %v", step.name, answered, step.answer)
+		}
+		if read := readTestIssue(t, handler, key).ExternalLinks; !slices.Equal(read, step.answer) {
+			t.Errorf("%s: a read finds %v, want %v", step.name, read, step.answer)
+		}
+		writes := map[string]int64{}
+		for _, op := range []string{"INSERT", "UPDATE", "DELETE"} {
+			if rows := countRows(t, database, `select count(*) from link_writes where op = $1`, op); rows != 0 {
+				writes[op] = rows
+			}
+		}
+		if !maps.Equal(writes, step.writes) {
+			t.Errorf("%s: the patch wrote the rows %v, want %v", step.name, writes, step.writes)
+		}
+		if _, err := database.Pool.Exec(t.Context(), `truncate link_writes`); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestASaveOfTwoLinksAndAPullRequestThatCitesBothDoNotDeadlock holds the link that a pull request locks first until both
+// writes wait for it. The control stores the links in the order of their addresses, and has the other one by then.
+func TestASaveOfTwoLinksAndAPullRequestThatCitesBothDoNotDeadlock(t *testing.T) {
+	t.Parallel()
+	repo := "acme/cited"
+	for _, byAddress := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stored by address %t", byAddress), func(t *testing.T) {
+			t.Parallel()
+			handler, database, _ := newTestServer(t, testServerOptions{})
+			ctx := testwait.Context(t)
+			key := createTestIssue(t, handler, "LINKED", "Linked work")
+			if _, err := database.Pool.Exec(ctx, `update issues set repo = $1 where key = $2`, repo, key); err != nil {
+				t.Fatal(err)
+			}
+			var firstByKey, firstByAddress string
+			if err := database.Pool.QueryRow(ctx, `with linked as (
+					select url, `+store.ValueLockKey("issue_external_links", "url")+` as key
+					from generate_series(100, 199) number cross join lateral (select 'https://github.com/' || $1 || '/issues/' || number as url) address)
+				select later.url, earlier.url from linked earlier join linked later on earlier.url < later.url and earlier.key > later.key
+				order by earlier.url, later.url limit 1`, repo).Scan(&firstByKey, &firstByAddress); err != nil {
+				t.Fatal(err)
+			}
+			holder, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = holder.Rollback(context.Background()) }()
+			if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock($1, `+store.ValueLockKey("issue_external_links", "$2::text")+`)`,
+				store.ValueLockNamespace, firstByKey); err != nil {
+				t.Fatal(err)
+			}
+			awaitWaiting := func(want int) {
+				t.Helper()
+				testwait.Until(t, fmt.Sprintf("%d writes to wait for the held link", want), func() (int, bool) {
+					var waiting int
+					if err := database.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity
+						where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'`).Scan(&waiting); err != nil {
+						t.Fatal(err)
+					}
+					return waiting, waiting >= want
+				})
+			}
+			cited, saved := make(chan error, 1), make(chan error, 1)
+			merged := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+			go func() {
+				cited <- delivery.UpsertPullRequest(ctx, database.Pool, delivery.DeliveryPullRequest{
+					Repo: repo, Number: 7, Title: "Work", URL: "https://github.com/" + repo + "/pull/7", Author: "octocat",
+					CreatedAt: &merged, MergedAt: &merged,
+					Attribution: &delivery.AttributionInputs{CitedIssues: []string{firstByAddress, firstByKey}, HeadRepo: &repo},
+				})
+			}()
+			awaitWaiting(1)
+			go func() {
+				if byAddress {
+					_, err := database.Pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind)
+						select $1, url, 'url' from unnest($2::text[]) url order by url`, key, []string{firstByAddress, firstByKey})
+					saved <- err
+					return
+				}
+				response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{
+					"external_links": []model.ExternalLink{{URL: firstByAddress, Kind: "url"}, {URL: firstByKey, Kind: "url"}},
+				}, "alice")
+				if response.Code != http.StatusOK {
+					saved <- fmt.Errorf("the save answers %d %s", response.Code, response.Body.String())
+					return
+				}
+				saved <- nil
+			}()
+			awaitWaiting(2)
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			citedErr := testwait.Receive(t, "the pull request that cites both links", cited)
+			savedErr := testwait.Receive(t, "the save of both links", saved)
+			if stopped := citedErr != nil || savedErr != nil; stopped != byAddress {
+				t.Fatalf("the pull request ends with %v and the save with %v; want one of them stopped: %t", citedErr, savedErr, byAddress)
+			}
+			if byAddress {
+				return
+			}
+			if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
+				t.Fatal(err)
+			}
+			var claims []string
+			var unread bool
+			if err := database.Pool.QueryRow(ctx, `select item_claim_issue_keys, item_words_unread from pull_request_items where repo = $1 and number = 7`,
+				repo).Scan(&claims, &unread); err != nil || !slices.Equal(claims, []string{key}) || unread {
+				t.Errorf("the pull request is claimed by %v, its words unread %t, %v; want %s, which links what it cites", claims, unread, err, key)
+			}
+		})
+	}
+}

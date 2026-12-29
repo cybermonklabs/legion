@@ -285,7 +285,10 @@ func payloadKind(payload string) string {
 	return named.Kind
 }
 
-// ApplyBatch applies batch in stream order in tx, each message under its own savepoint (D6): its
+// ApplyBatch applies batch in stream order in tx. Before its first CI row it locks for key share
+// the pull request heads at the commits of the rows it writes, in the order that the rows' stamps
+// lock them: a head's write takes the head before those rows, and a batch that took them after a
+// row would deadlock with it. Each message then runs under its own savepoint (D6): its
 // claim of (its id, each handler's effect) in applied_deliveries, then each handler's Apply. An
 // undecodable message is parked undecodable; a kind with no handler parks its message no_handler
 // with its whole envelope; a handler's ErrPoison, or a write Postgres refused with a data or
@@ -375,7 +378,15 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 	if err != nil {
 		return result, err
 	}
-	applied, outcome, applyErr := applyHandlers(ctx, savepoint, handlers, msg, raw.Hold)
+	var applied []Applied
+	var outcome Outcome
+	var applyErr error
+	if parkAny {
+		applyErr = lockHeads(ctx, savepoint, registry, []decoded{d})
+	}
+	if applyErr == nil {
+		applied, outcome, applyErr = applyHandlers(ctx, savepoint, handlers, msg, raw.Hold)
+	}
 	if errors.Is(applyErr, NeedsMessage) {
 		applyErr = fmt.Errorf("%w: %w", ErrPoison, applyErr)
 	}
