@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -194,6 +195,7 @@ func TestTaskCarryKeepsAStoppedPassWhenItsInputsStillStand(t *testing.T) {
 	h := mergewindowtest.NewHarness(t, f.database)
 	const repo = mergewindowtest.Repo
 	setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), repo)
+	setIssueStatus(t, f.handler, f.issue.Key, "in_progress")
 	reported := h.Origin.SHA("p11")
 	writeTaskCarryHead(t, f, repo, reported, "")
 	finish := func(task, session string, pull int, verdict, body string) report.Receipt {
@@ -230,15 +232,6 @@ func TestTaskCarryKeepsAStoppedPassWhenItsInputsStillStand(t *testing.T) {
 		t.Fatalf("the gate refused the active producer at its reported revision: %+v %v", active, err)
 	}
 
-	closeReportedTask(t, f, "join", receipt.Run)
-	stopped := f.workflow(t)
-	if got := taskAttemptIn(t, stopped, receipt.Run); got.Current || !got.PassStands ||
-		got.Report == nil || got.Report.ID != receipt.ID || got.Report.Commit != reported ||
-		!slices.Equal(got.Inputs, []workflowstore.AttemptInput{{Attempt: input.Run}}) ||
-		!taskAttemptIn(t, stopped, input.Run).PassStands {
-		t.Fatalf("expected the stopped producer's exact report and input to still stand: %+v", got)
-	}
-
 	base := h.Origin.Commit(t, work, h.Origin.SHA("main"), "advance main", map[string]string{"base.txt": "base work\n"})
 	h.Origin.Git(t, work, "checkout", "--quiet", "--detach", reported)
 	h.Origin.Git(t, work, "merge", "--quiet", "--no-ff", "--no-edit", base)
@@ -246,15 +239,74 @@ func TestTaskCarryKeepsAStoppedPassWhenItsInputsStillStand(t *testing.T) {
 	h.Origin.Push(t, work, carried)
 	h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, base, repo)
 	writeTaskCarryHead(t, f, repo, carried, "")
+	hasCarry := func() bool {
+		t.Helper()
+		var carry bool
+		if err := f.database.Pool.QueryRow(t.Context(), `select exists(select 1 from workflow_task_carried_heads
+			where issue_key = $1 and receipt_id = $2 and repository = $3 and pull_request = $4
+			  and base_ref = 'main' and base_sha = $5 and head_sha = $6)`, f.issue.Key, receipt.ID, repo, settlementPull, base, carried).Scan(&carry); err != nil {
+			t.Fatalf("read the carry of %s at %s: %v", receipt.ID, carried, err)
+		}
+		return carry
+	}
+	if hasCarry() {
+		t.Fatal("the updated head already has a carry before the stop")
+	}
+
+	closed := decodeBody[workflowstore.TaskRelease](t, wantStatus(t, "the person stops the exact reporting attempt",
+		f.call(t, http.MethodPost, "/tasks/join/release/close", tourPerson("alice"), map[string]string{
+			"team_run": f.team, "attempt": receipt.Run,
+		}), http.StatusOK))
+	if closed.ClosedAt == nil || closed.ReleaseID == "" ||
+		!slices.Equal(closed.Launches, []workflowstore.LaunchEnd{{Attempt: receipt.Run, Number: 1}}) {
+		t.Fatalf("the stop did not identify the exact reporting launch: %+v", closed)
+	}
+	setIssueStatus(t, f.handler, f.issue.Key, "backlog")
+	issueStatus := func() string {
+		t.Helper()
+		return decodeBody[model.Issue](t, wantStatus(t, "read the stopped issue",
+			dispatchRequest(t, f.handler, http.MethodGet, "/api/v1/issues/"+f.issue.Key, nil, "alice"), http.StatusOK)).Status
+	}
+	stopped := f.workflow(t)
+	stoppedSlot := taskSlotIn(t, stopped, "join")
+	if status := issueStatus(); status != "backlog" || stoppedSlot.ClosedAt == nil || !stoppedSlot.ClosedAt.Equal(*closed.ClosedAt) ||
+		stoppedSlot.ReleaseID != closed.ReleaseID || stoppedSlot.Attempt != receipt.Run || stoppedSlot.LaunchReady {
+		t.Fatalf("the fixture did not stop the reporting attempt in backlog: status=%s slot=%+v", status, stoppedSlot)
+	}
+	if got := taskAttemptIn(t, stopped, receipt.Run); got.Current || !got.PassStands ||
+		got.Report == nil || got.Report.ID != receipt.ID || got.Report.Commit != reported ||
+		!slices.Equal(got.Inputs, []workflowstore.AttemptInput{{Attempt: input.Run}}) ||
+		!taskAttemptIn(t, stopped, input.Run).PassStands {
+		t.Fatalf("expected the stopped producer's exact report and input to still stand: %+v", got)
+	}
+	if hasCarry() {
+		t.Fatal("the stop recorded a carry before the gate read the updated head")
+	}
+
 	decision, err := gate.ResultsAt(t.Context(), f.issue.Key, carried, repo, base, settlementPull)
 	if err != nil || !decision.Read || !decision.AcceptanceRequired || !decision.AcceptancePassed || len(decision.Failing) != 0 {
 		t.Fatalf("the gate refused the stopped producer's exact forward merge at %s: %+v %v", carried, decision, err)
 	}
-	var carry bool
-	if err := f.database.Pool.QueryRow(t.Context(), `select exists(select 1 from workflow_task_carried_heads
-		where issue_key = $1 and receipt_id = $2 and repository = $3 and pull_request = $4
-		  and base_ref = 'main' and base_sha = $5 and head_sha = $6)`, f.issue.Key, receipt.ID, repo, settlementPull, base, carried).Scan(&carry); err != nil || !carry {
-		t.Fatalf("the gate did not record the stopped producer's carry for %s at %s: %v", receipt.ID, carried, err)
+	if !hasCarry() {
+		t.Fatalf("the gate did not record the stopped producer's carry for %s at %s", receipt.ID, carried)
+	}
+	after := f.workflow(t)
+	slot := taskSlotIn(t, after, "join")
+	attempt := taskAttemptIn(t, after, receipt.Run)
+	if attempt.Current || slot.ClosedAt == nil || !slot.ClosedAt.Equal(*closed.ClosedAt) ||
+		slot.ReleaseID != closed.ReleaseID || slot.Attempt != receipt.Run || slot.Ready || slot.LaunchReady {
+		t.Errorf("the clean carry reopened the stopped attempt: current=%t slot=%+v", attempt.Current, slot)
+	}
+	if !attempt.PassStands || attempt.Report == nil || attempt.Report.ID != receipt.ID || attempt.Report.Commit != reported {
+		t.Errorf("the clean carry did not preserve the original standing receipt: %+v", attempt)
+	}
+	if status := issueStatus(); status != "backlog" {
+		t.Errorf("the clean carry moved the stopped issue to %s, want backlog", status)
+	}
+	if len(after.Attempts) != len(stopped.Attempts) || slices.ContainsFunc(after.Tasks, func(slot workflowstore.TaskSlot) bool {
+		return slot.LaunchReady
+	}) {
+		t.Errorf("the clean carry started or authorized a launch while stopped: attempts=%+v slots=%+v", after.Attempts, after.Tasks)
 	}
 
 	unproven := h.Origin.Commit(t, work, carried, "ordinary edit", map[string]string{"own.txt": "unreviewed\n"})
@@ -264,6 +316,7 @@ func TestTaskCarryKeepsAStoppedPassWhenItsInputsStillStand(t *testing.T) {
 	if err != nil || !decision.Read || decision.AcceptancePassed || !slices.Equal(decision.Failing, []string{"task_delivery_head"}) {
 		t.Fatalf("the gate did not refuse the stopped producer's unproven revision at %s: %+v %v", unproven, decision, err)
 	}
+	var carry bool
 	if err := f.database.Pool.QueryRow(t.Context(), `select exists(select 1 from workflow_task_carried_heads
 		where issue_key = $1 and receipt_id = $2 and head_sha = $3)`, f.issue.Key, receipt.ID, unproven).Scan(&carry); err != nil || carry {
 		t.Fatalf("carry for the unproven revision %s = %t, want false: %v", unproven, carry, err)

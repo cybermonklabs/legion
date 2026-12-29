@@ -100,6 +100,129 @@ func TestTaskPlanCancellationReplaysTheFirstAnswer(t *testing.T) {
 	}
 }
 
+func TestReasonedDefectTaskCancellationKeepsAParkedIssueStopped(t *testing.T) {
+	t.Parallel()
+	for _, park := range []struct {
+		status, project string
+	}{{"backlog", "VCLPB"}, {"icebox", "VCLPI"}} {
+		t.Run(park.status, func(t *testing.T) {
+			t.Parallel()
+			fixture := newCloseRig(t, park.project)
+			rig := taskWorkflowRig{routeTour: fixture.routeTour, issue: tourIssue{Key: fixture.issue}, daemon: fixture.daemon}
+			person := tourPerson("alice")
+			wantStatus(t, "make the labeled issue active",
+				rig.call(t, http.MethodPatch, "", person, map[string]any{"status": "in_progress", "labels": []string{"legion"}}), http.StatusOK)
+			fixture.protectedMerge(t, 70)
+			defect := fixture.seedDefect(t)
+			work, keep := closeTask("work", nil), closeTask("keep", nil)
+			fix := closeTask("fix", map[string]any{"fixes_defect": defect})
+			original := uuid.NewString()
+			wantStatus(t, "select the exact defect fix", fixture.putPlan(t, original, map[string]any{
+				"tasks": []any{work, keep, fix},
+			}), http.StatusOK)
+
+			read := func() issueWorkflowSnapshot {
+				t.Helper()
+				view := decodeBody[issueWorkflowSnapshot](t, wantStatus(t, "read the selected workflow",
+					rig.call(t, http.MethodGet, "/workflow", person, nil), http.StatusOK))
+				if view.TaskWorkflow == nil || view.Issue != rig.issue.Key || view.Plan == nil {
+					t.Fatalf("workflow lacks the selected plan for %s: %+v", rig.issue.Key, view)
+				}
+				return view
+			}
+			active := read()
+			fixSlot := taskSlotIn(t, *active.TaskWorkflow, "fix")
+			keepSlot := taskSlotIn(t, *active.TaskWorkflow, "keep")
+			selectedFix := active.Plan.ID == original && slices.ContainsFunc(active.Plan.Tasks, func(task model.PlanTask) bool {
+				return task.ID == "fix" && task.FixesDefect == defect
+			})
+			if active.WorkflowIssueFacts.Status != "in_progress" || !active.Labeled || !active.Admission.Eligible ||
+				!selectedFix || fixSlot.Cancelled || fixSlot.Attempt != "" || !keepSlot.Ready {
+				t.Fatalf("the active issue must be eligible with the selected defect fix and a ready retained task: %+v, fix %+v, keep %+v", active, fixSlot, keepSlot)
+			}
+			team := uuid.NewString()
+			attempt := rig.take(t, "keep", team)
+			worker := rig.worker(t, "session-parked-cancellation")
+			rig.confirm(t, attempt, team, worker)
+			launchPath := "/runs/" + attempt + "/launches/1?task=keep"
+			probeLaunch := func() *httptest.ResponseRecorder {
+				t.Helper()
+				return rig.call(t, http.MethodGet, launchPath, worker, nil)
+			}
+			eligible := decodeBody[report.TaskLaunchEligibility](t, wantStatus(t, "the retained launch is eligible before the park",
+				probeLaunch(), http.StatusOK))
+			if !eligible.Eligible {
+				t.Fatal("the bound launch must be eligible before the park")
+			}
+			requireStopped := func(when string) {
+				t.Helper()
+				refused := wantStatus(t, "the park bars the retained launch "+when, probeLaunch(), http.StatusConflict)
+				if code, _ := refusalOf(t, refused); code != apicode.RunReportConflict.Name() {
+					t.Fatalf("the parked launch %s was refused with %q, want %s", when, code, apicode.RunReportConflict.Name())
+				}
+			}
+
+			setIssueStatus(t, rig.handler, rig.issue.Key, park.status)
+			parked := read()
+			if parked.WorkflowIssueFacts.Status != park.status || !parked.Open || !parked.Labeled || parked.Admission.Eligible {
+				t.Fatalf("explicit park left status %q, open=%t, labeled=%t, admission=%+v", parked.WorkflowIssueFacts.Status, parked.Open, parked.Labeled, parked.Admission)
+			}
+			requireStopped("before cancellation")
+			type authority struct {
+				stop, cutoff int64
+				stopsWork    bool
+				attempts     int
+				launches     int
+			}
+			readAuthority := func() authority {
+				t.Helper()
+				var got authority
+				if err := rig.database.Pool.QueryRow(t.Context(), `
+					select e.id, e.stops_work, l.team_lifecycle_event_id,
+						(select count(*) from workflow_task_attempts where issue_key = l.issue_key),
+						(select count(*) from workflow_run_launches where issue_key = l.issue_key)
+					from workflow_run_launches l
+					cross join lateral (select id, stops_work from workflow_task_issue_lifecycle
+						where issue_key = l.issue_key order by seq desc limit 1) e
+					where l.issue_key = $1 and l.run_id = $2::uuid and l.launch = 1`,
+					rig.issue.Key, attempt).Scan(&got.stop, &got.stopsWork, &got.cutoff, &got.attempts, &got.launches); err != nil {
+					t.Fatalf("read the park event and bound launch: %v", err)
+				}
+				return got
+			}
+			before := readAuthority()
+			if !before.stopsWork || before.cutoff <= 0 || before.stop <= before.cutoff {
+				t.Fatalf("the park must record a stop after the bound launch: %+v", before)
+			}
+
+			const reason = "The retry failure came from the fixture."
+			replacement := uuid.NewString()
+			wantStatus(t, "cancel the selected defect fix while parked", fixture.putPlan(t, replacement, map[string]any{
+				"tasks": []any{work, keep}, "cancellations": []map[string]string{{"task": "fix", "reason": reason}},
+			}), http.StatusOK)
+			after := read()
+			cancelled := taskSlotIn(t, *after.TaskWorkflow, "fix")
+			if after.Plan.ID != replacement || slices.ContainsFunc(after.Plan.Tasks, func(task model.PlanTask) bool { return task.ID == "fix" }) ||
+				cancelled.Key != fixSlot.Key || !cancelled.Cancelled || cancelled.CancelReason == nil || *cancelled.CancelReason != reason ||
+				cancelled.Ready || cancelled.LaunchReady || cancelled.Attempt != "" {
+				t.Fatalf("stored cancellation of the selected defect fix: plan %s, slot %+v, want plan %s and reason %q",
+					after.Plan.ID, cancelled, replacement, reason)
+			}
+			requireStopped("after cancellation")
+			if after.WorkflowIssueFacts.Status != park.status || !after.Open || !after.Labeled || after.Admission.Eligible {
+				t.Fatalf("cancellation changed park authority: status %q, open=%t, labeled=%t, admission=%+v",
+					after.WorkflowIssueFacts.Status, after.Open, after.Labeled, after.Admission)
+			}
+			if kept := taskSlotIn(t, *after.TaskWorkflow, "keep"); kept.Attempt != attempt || kept.TeamRun != team || kept.Cancelled || kept.ClosedAt != nil {
+				t.Fatalf("cancellation changed the retained task's custody: %+v, want attempt %s and team %s", kept, attempt, team)
+			}
+			if got := readAuthority(); got != before {
+				t.Fatalf("cancellation changed stop or launch records: before %+v, after %+v", before, got)
+			}
+		})
+	}
+}
+
 func TestTaskPlanCancellationNotifiesOnlyTheCancelledLaunch(t *testing.T) {
 	testTask := map[string]any{"id": "test", "role": "tester", "attests": []string{"join"}}
 	f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("review"), testTask)
