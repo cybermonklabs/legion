@@ -93,30 +93,27 @@ function listedPulls(
   base: string | undefined
 ) {
   const baseName = base ?? own;
-  return (numbers ?? []).map((number) => {
-    const pull = seededPull(baseName, number);
-    return {
-      base: {
-        ref: "main",
-        repo: {
-          id: repositoryIdOf(baseName),
-          name: baseName.split("/")[1] ?? baseName,
-          url: `https://api.github.com/repos/${baseName}`,
-        },
+  return (numbers ?? []).map((number) => ({
+    base: {
+      ref: "main",
+      repo: {
+        id: repositoryIdOf(baseName),
+        name: baseName.split("/")[1] ?? baseName,
+        url: `https://api.github.com/repos/${baseName}`,
       },
-      head: {
-        ref: `topic-${number}`,
-        repo: {
-          id: repositoryIdOf(own),
-          name: own.split("/")[1] ?? own,
-          url: `https://api.github.com/repos/${own}`,
-        },
+    },
+    head: {
+      ref: `topic-${number}`,
+      repo: {
+        id: repositoryIdOf(own),
+        name: own.split("/")[1] ?? own,
+        url: `https://api.github.com/repos/${own}`,
       },
-      id: pullIdOf(pull?.base_repo ?? baseName, number),
-      number,
-      url: `https://api.github.com/repos/${baseName}/pulls/${number}`,
-    };
-  });
+    },
+    id: pullIdOf(baseName, number),
+    number,
+    url: `https://api.github.com/repos/${baseName}/pulls/${number}`,
+  }));
 }
 
 type FakeCheckRunFault = { readonly status: number } | { readonly hold_ms: number };
@@ -237,37 +234,35 @@ function currentName(fullName: string): string {
   return repos.has(fullName) ? fullName : (renamedTo.get(fullName) ?? fullName);
 }
 
-function seededPull(baseName: string, number: number): FakePull | undefined {
-  const own = repos.get(baseName)?.pulls?.[String(number)];
-  if (own !== undefined) return own;
-  const base = currentName(baseName);
-  for (const repo of repos.values()) {
-    const elsewhere = repo.pulls?.[String(number)];
-    const named = elsewhere?.base_repo;
-    if (named !== undefined && currentName(named) === base) return elsewhere;
+function answeredPulls(): (readonly [string, number])[] {
+  const answered: (readonly [string, number])[] = [];
+  for (const [fullName, repo] of repos) {
+    for (const [number, pull] of Object.entries(repo.pulls ?? {})) {
+      answered.push([pull.base_repo ?? fullName, Number(number)]);
+    }
+    const checks = [
+      ...Object.values(repo.check_runs ?? {}),
+      ...Object.values(repo.check_suites ?? {}),
+    ].flat();
+    for (const check of checks) {
+      for (const number of check.pull_requests ?? []) {
+        answered.push([check.pull_requests_base ?? fullName, number]);
+      }
+    }
   }
-  return undefined;
+  return answered;
 }
 
 function pullIdFault(): string | undefined {
   const holders = new Map<number, string>();
-  const answered = new Map<string, number>();
-  for (const [fullName, repo] of repos) {
-    for (const [number, pull] of Object.entries(repo.pulls ?? {})) {
-      const baseName = pull.base_repo ?? fullName;
-      const holder = `${currentName(baseName)}#${Number(number)}`;
-      const id = pullIdOf(baseName, Number(number));
-      const held = holders.get(id);
-      if (held !== undefined && held !== holder) {
-        return `pulls ${held} and ${holder} would both answer the GitHub id ${id}`;
-      }
-      const earlier = answered.get(holder);
-      if (earlier !== undefined && earlier !== id) {
-        return `pull ${holder} would answer the GitHub ids ${earlier} and ${id}`;
-      }
-      holders.set(id, holder);
-      answered.set(holder, id);
+  for (const [baseName, number] of answeredPulls()) {
+    const holder = `${currentName(baseName)}#${number}`;
+    const id = pullIdOf(baseName, number);
+    const held = holders.get(id);
+    if (held !== undefined && held !== holder) {
+      return `pulls ${held} and ${holder} would both answer the GitHub id ${id}`;
     }
+    holders.set(id, holder);
   }
   return undefined;
 }
