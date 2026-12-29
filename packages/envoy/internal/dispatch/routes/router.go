@@ -667,7 +667,7 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 	if database := r.ctx.apiDeps.Store; database != nil {
 		restricted, err := api.RestrictedMember(req.Context(), database, login)
 		if err != nil {
-			if !accesslog.ClosedByClient(w, err) {
+			if !accesslog.ClosedByClientOrDeadline(w, err) {
 				slog.Error("dispatch: the GitHub proxy could not read whether its caller is a restricted member", "error", docs.LoggedFault(err))
 			}
 			writeCodeError(w, http.StatusInternalServerError, "the GitHub proxy could not read what kind of member its caller is", apicode.InternalError.Name())

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -279,6 +280,7 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	if read.stales != nil {
 		stales = read.stales(owner, repo, group)
 	}
+	httpanswer.DeclareReadBound(w, cache.readTimeout+httpanswer.OwnBoundMargin)
 	answer, err := cache.read(r.Context(), responseKey{client: client, path: target}, stales, func(ctx context.Context, etag string) (proxyResponse, error) {
 		body, status, header, err := client.ReadConditionalWithin(ctx, token, target, etag, limit)
 		if err == nil {

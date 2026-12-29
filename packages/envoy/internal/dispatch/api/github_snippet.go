@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -128,6 +129,7 @@ func (s *server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 		return
 	}
+	httpanswer.DeclareReadBound(w, snippetReadBound)
 	file, err := s.githubSnippets.read(r.Context(), s.deps.GitHub, pool, reader, as, authority.Generation, owner, name, query.Blob, segments)
 	if err != nil {
 		warn("dispatch: the file of a GitHub snippet could not be read", err)
