@@ -106,6 +106,7 @@ go_test(
         "delivery_intents_day_bound_test.go",
         "delivery_intents_edited_answer_test.go",
         "delivery_intents_expiry_boundary_test.go",
+        "delivery_intents_fill_deadlock_test.go",
         "delivery_intents_kill_test.go",
         "delivery_intents_mention_rule_test.go",
         "delivery_intents_no_nats_test.go",

@@ -200,6 +200,111 @@ func TestInactiveBaselineParentPropagatesOnlyToInstalledChildren(t *testing.T) {
 	requireRowSecurityFields(t, database.Pool.QueryRow(ctx, rowSecurityReadRetirement), rowSecurityBetaRetirement)
 }
 
+func TestCanonicalFillScheduleContainsEachTableOnce(t *testing.T) {
+	t.Parallel()
+	seen := map[string]bool{}
+	for index, fill := range rowSecurityKeyFills() {
+		progress := fill.progress
+		if progress == "" {
+			progress = fill.table
+		}
+		if seen[progress] {
+			t.Errorf("duplicate fill progress for %s", progress)
+		}
+		seen[progress] = true
+		if index == 0 && (fill.table != "agent_sessions" || fill.over != "events" || fill.statement != sessionsOfEvents) {
+			t.Errorf("first fill = %+v, want historical sessions", fill)
+		}
+		if index == 1 && progress != "agent_sessions_projects" {
+			t.Errorf("second fill = %+v, want the projects of the historical sessions before each table that takes them", fill)
+		}
+	}
+	if !seen["search_records"] || !seen["search_opened_hits"] || !seen["messages"] || !seen["agent_sessions_keys"] {
+		t.Fatalf("active content fills missing: %v", seen)
+	}
+}
+
+func TestTheGraphsTuplesAreFilledAfterEveryOtherTable(t *testing.T) {
+	t.Parallel()
+	joined := maps.Clone(RowSecurityClasses)
+	for name, table := range joined {
+		if table.Surface != "" {
+			table.Unkeyed, table.Activated = false, true
+			joined[name] = table
+		}
+	}
+	for name, table := range map[string]RowSecurityTable{"graph_nodes": joined["graph_nodes"], "graph_tuples": joined["graph_tuples"]} {
+		if !table.installed() {
+			t.Fatalf("%s is not installed in the joined list, so the test proves nothing", name)
+		}
+	}
+	fills := joined.keyFills()
+	if last := fills[len(fills)-1].table; last != "graph_tuples" {
+		t.Errorf("the last fill is %s, want graph_tuples", last)
+	}
+	if at := slices.IndexFunc(fills, func(fill keyFill) bool { return fill.table == "graph_tuples" }); at != len(fills)-1 {
+		t.Errorf("graph_tuples is filled at place %d of %d: a table that is filled earlier takes its keys from it", at, len(fills))
+	}
+}
+
+func copiesFilledTooEarly(classes RowSecurityList) []string {
+	place := map[string]int{}
+	for index, fill := range classes.keyFills() {
+		place[fill.table] = index
+	}
+	var early []string
+	for _, name := range slices.Sorted(maps.Keys(classes)) {
+		at, filled := place[name]
+		if !filled {
+			continue
+		}
+		for _, source := range classes[name].edges() {
+			from, sourceFilled := place[source.Table]
+			if source.Copy && sourceFilled && source.Table != name && from > at && !classes.changeStamps(source.Table, name) {
+				early = append(early, name+" before "+source.Table)
+			}
+		}
+	}
+	return slices.Compact(early)
+}
+
+// TestEachCopiedTableIsFilledBeforeItsCopy: a copy whose source is filled after it and does not stamp it again would
+// keep no keys for good, because its own fill has ended by then. The control is a loop of tables.
+func TestEachCopiedTableIsFilledBeforeItsCopy(t *testing.T) {
+	t.Parallel()
+	if early := copiesFilledTooEarly(RowSecurityClasses); len(early) != 0 {
+		t.Errorf("filled before the table that they copy from: %v", early)
+	}
+	copies := func(from string) RowSecurityTable {
+		return RowSecurityTable{Class: RowSecurityLink, Parents: []RowSecurityParent{{Table: from, On: "p.id = t.id", Copy: true}}}
+	}
+	loop := RowSecurityList{"first": copies("second"), "second": copies("third"), "third": copies("first")}
+	if early := copiesFilledTooEarly(loop); !slices.Equal(early, []string{"third before first"}) {
+		t.Errorf("a loop of three copies gives %v, want its one edge that stands the wrong way round", early)
+	}
+}
+
+func TestOwnerInferenceEndsAtACycleAndFindsAnOwnerBeyondIt(t *testing.T) {
+	t.Parallel()
+	for _, owned := range []bool{false, true} {
+		t.Run(fmt.Sprintf("owned=%t", owned), func(t *testing.T) {
+			classes := RowSecurityList{
+				"first":  {Class: RowSecurityLink, Parents: from{rowOf("second", "p.id = t.id")}},
+				"second": {Class: RowSecurityLink, Parents: from{rowOf("first", "p.id = t.id"), rowOf("source", "p.id = t.id")}},
+				"source": {Class: RowSecurityProject},
+			}
+			if owned {
+				classes["source"] = RowSecurityTable{Class: RowSecurityOwned}
+			}
+			for _, name := range []string{"first", "second"} {
+				if got := classes.HoldsOwner(name); got != owned {
+					t.Errorf("%s holds an owner: %t, want %t", name, got, owned)
+				}
+			}
+		})
+	}
+}
+
 func TestRetirablePartitionRemainsClassifiedBeforeAndAfterRetention(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)

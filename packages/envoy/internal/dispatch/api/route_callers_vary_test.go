@@ -547,7 +547,11 @@ func (v callerVary) recorded(t *testing.T, built callerBuilt) []byte {
 			_ = json.Unmarshal(raw, &body)
 		}
 	}
+<<<<<<< be577013d29adce3b4dea3b6140739f7194338cf
 	if written, err := v.w.served.recordedActor(presented, actor, human, body.Actor); err == nil {
+=======
+	if written, err := judgedActor(presented, actor, human, body.Actor); err == nil {
+>>>>>>> 3ffebc2b7c954d41085ab8464ed6f427e567e9b4
 		actor = written
 	}
 	encoded, err := json.Marshal(actor.Recorded())

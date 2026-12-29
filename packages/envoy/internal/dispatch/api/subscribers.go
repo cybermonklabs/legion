@@ -321,10 +321,20 @@ func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 		return asTheSession, true
 	case caller.Credential.Holds(model.ScopePerson):
 		acting, ok := s.actingPersonOf(w, r, caller)
+<<<<<<< be577013d29adce3b4dea3b6140739f7194338cf
 		if !ok || !s.pathSessionOfThePerson(w, r, acting, r.PathValue("session_id")) {
 			return model.Actor{}, false
 		}
 		return s.actSessionFromBody(w, r, acting, named)
+=======
+		if !ok {
+			return model.Actor{}, false
+		}
+		return s.actSessionFromBody(w, r, acting, named)
+	case sessionErr != nil:
+		s.writeHandlerError(w, r, sessionErr)
+		return model.Actor{}, false
+>>>>>>> 3ffebc2b7c954d41085ab8464ed6f427e567e9b4
 	default:
 		s.writeHandlerError(w, r, errRemoverNotAdmitted)
 		return model.Actor{}, false

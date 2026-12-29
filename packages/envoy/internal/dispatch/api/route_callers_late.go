@@ -63,7 +63,11 @@ func (s *server) gateDaemonWriter(route apiRoute, next http.HandlerFunc) http.Ha
 		if !ok {
 			return
 		}
+<<<<<<< be577013d29adce3b4dea3b6140739f7194338cf
 		actor, err := s.recordedActor(r, caller, human, supplied)
+=======
+		actor, err := judgedActor(r, caller, human, supplied)
+>>>>>>> 3ffebc2b7c954d41085ab8464ed6f427e567e9b4
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -98,7 +102,11 @@ func (s *server) gatePathSession(route apiRoute, next http.HandlerFunc) http.Han
 		acting := caller
 		var err error
 		if !credentialProvesSession(caller) {
+<<<<<<< be577013d29adce3b4dea3b6140739f7194338cf
 			acting, err = s.bearerSessionActor(r, caller, supplied)
+=======
+			acting, err = judgedSessionActor(r, caller, supplied)
+>>>>>>> 3ffebc2b7c954d41085ab8464ed6f427e567e9b4
 		}
 		if err == nil && acting.ID != strings.TrimSpace(r.PathValue(sessionPath)) {
 			s.refuseCaller(w, r, rule)
@@ -140,7 +148,11 @@ func (s *server) gateSubscriptionRemover(route apiRoute, next http.HandlerFunc) 
 			return
 		}
 		proven := credentialProvesSession(caller)
+<<<<<<< be577013d29adce3b4dea3b6140739f7194338cf
 		session, err := s.bearerSessionActor(r, caller, supplied)
+=======
+		session, err := judgedSessionActor(r, caller, supplied)
+>>>>>>> 3ffebc2b7c954d41085ab8464ed6f427e567e9b4
 		if proven && err == nil && session.ID == r.PathValue(sessionPath) {
 			next(w, r)
 			return
@@ -188,7 +200,11 @@ func (s *server) gateNamedSession(route apiRoute, next http.HandlerFunc) http.Ha
 			if !ok {
 				return
 			}
+<<<<<<< be577013d29adce3b4dea3b6140739f7194338cf
 			acting, err = s.bearerSessionActor(r, caller, supplied)
+=======
+			acting, err = judgedSessionActor(r, caller, supplied)
+>>>>>>> 3ffebc2b7c954d41085ab8464ed6f427e567e9b4
 		}
 		if err == nil && acting.ID != addressed {
 			s.refuseCaller(w, r, rule)
@@ -201,7 +217,7 @@ func (s *server) gateNamedSession(route apiRoute, next http.HandlerFunc) http.Ha
 func (s *server) gateProjectController(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule, keyPath := route.Caller, callerKindFactsOf(route.Caller.Kind).path
 	return func(w http.ResponseWriter, r *http.Request) {
-		writer, err := s.requestWriter(r, v2Body[projectControllerInput](r).Actor)
+		writer, err := s.judgedWriter(r, v2Body[projectControllerInput](r).Actor)
 		if err != nil {
 			s.writeAuthenticationError(w, r, err)
 			return
@@ -254,7 +270,7 @@ func (s *server) gateIssueCloser(route apiRoute, next http.HandlerFunc) http.Han
 func (s *server) gateProjectDaemon(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule, keyPath := route.Caller, callerKindFactsOf(route.Caller.Kind).path
 	return func(w http.ResponseWriter, r *http.Request) {
-		writer, err := s.requestWriter(r, nil)
+		writer, err := s.judgedWriter(r, nil)
 		if err != nil {
 			s.writeAuthenticationError(w, r, err)
 			return
@@ -289,7 +305,7 @@ func (s *server) gateProjectDaemon(route apiRoute, next http.HandlerFunc) http.H
 func (s *server) gateRunReport(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule, keyPath := route.Caller, callerKindFactsOf(route.Caller.Kind).path
 	return func(w http.ResponseWriter, r *http.Request) {
-		writer, err := s.requestWriter(r, nil)
+		writer, err := s.judgedWriter(r, nil)
 		if err != nil {
 			s.writeAuthenticationError(w, r, err)
 			return
@@ -426,7 +442,11 @@ func (s *server) gateUploadActor(route apiRoute, next http.HandlerFunc) http.Han
 				}
 				supplied = upload.input.supplied
 			}
+<<<<<<< be577013d29adce3b4dea3b6140739f7194338cf
 			_, err := s.bearerSessionActor(r, caller, supplied)
+=======
+			_, err := judgedSessionActor(r, caller, supplied)
+>>>>>>> 3ffebc2b7c954d41085ab8464ed6f427e567e9b4
 			return true, err
 		})
 		defer prepared.close()

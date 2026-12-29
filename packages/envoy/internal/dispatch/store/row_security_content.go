@@ -56,7 +56,7 @@ var contentRelations = []string{
 	"comment_list_marks", "comment_mentions", "comment_thread_follows", "comment_watermarks", "comments",
 	"component_depends", "component_facts", "components", "decision_keeps", "definitions", "delivery_intents",
 	"doc_ask_block_authors", "doc_checkpoints", "doc_closed_edit_sources", "doc_conditional_edit_queue",
-	"doc_guarded_ranges", "doc_pending_authors", "doc_refused_clients", "doc_retired_clients", "doc_snapshots",
+	"doc_guarded_ranges", "doc_pending_authors", "doc_refused_clients", "doc_retired_clients", documentRoomState, "doc_snapshots",
 	"doc_updates", "document_block_texts", "document_block_versions", "document_blocks", "document_edit_notices",
 	"document_indexed_versions", "document_search", "embedding_issue_sources", "embedding_window_states",
 	"embeddings", "event_write_ids", "events", "file_text", "going_events", "going_plan_landings", "going_plan_rows", "going_plans",
@@ -68,7 +68,7 @@ var contentRelations = []string{
 	"message_send_request_keys", "messages", "outbox_role_copy_expiries", "post_body_history",
 	"question_document_revisions", "question_owner_revisions", "question_project_revisions", "question_version_revisions",
 	"reference_excerpt_freshness", "reference_excerpt_owed", "route_roster", "search_coverage_issues",
-	"search_term_queue", "search_term_stats", "search_term_totals",
+	"search_opened_hits", "search_records", "search_term_queue", "search_term_stats", "search_term_totals",
 	"search_text_versions", "search_text_versions_spec", "session_owners", "session_titles", "spec_check_results",
 	"spec_check_run_reads", "user_agent_pin", "user_agent_read", "user_agent_reply_read", "user_agent_state",
 	"user_agent_thread_dismissed", "user_ask_snooze", "user_document_reads", "word_questions", "write_suggestions",
@@ -113,6 +113,10 @@ const unnamedHolderStep = `if new.kind = 'issue' and (was_unfilled or copy_repla
   new.target_project_keys := null;
 end if;
 `
+
+const unnamedHolderWaits = `t.kind = 'issue' and t.target_project_keys is null and t.copied_project_keys is not null
+  and (t.project_key is not null or t.owner is not null)
+  and not exists (select from public.going_request_sources agent where agent.request_id = t.request_id and agent.kind = 'session')`
 
 // GoingRunShapeWithSources is the first shape of a stored run (goingrun.Shape) whose run row names the projects of
 // everything that the run has read, before the run stores what it made from it. Nothing says where the steps, frames and
@@ -247,6 +251,13 @@ func init() {
 	}
 	replay.giveTargets("request_keys", append(copiedRowsOf(secondProjectsOf(replay.Parents)), secondProjectOf(rowOf("request_key_steps", "p.login = t.login and p.idempotency_key = t.idempotency_key"))))
 	RowSecurityClasses["request_keys"] = replay
+	heads := RowSecurityClasses["pull_request_heads"]
+	heads.JudgedTriggers = map[string]string{
+		"pull_request_heads_older_read": "it owes a read where the read mark is set anew or a fact (head, base, state, title, url) changes, " +
+			"skips an update of an older read order, and otherwise returns the row as it is",
+		"pull_request_heads_unread_write": "it takes the read mark away only where a fact changes, and otherwise returns the row as it is",
+	}
+	RowSecurityClasses["pull_request_heads"] = heads
 	steps := RowSecurityClasses["request_key_steps"]
 	steps.Source, steps.EachTarget = true, true
 	steps.Parents = copiedRowsOf(from{rowOf("issues", "p.key = t.entry ->> 'key'")})
@@ -275,6 +286,7 @@ func init() {
 	event.EveryProjectReader = true
 	RowSecurityClasses["events"] = event
 	contentMigrationRegistry = beforeJoinedStage(RowSecurityClasses)
+	contentMigrationRegistry[documentRoomState] = RowSecurityTable{Class: RowSecurityOpen}
 	documentRevisionSources(RowSecurityClasses)
 	for _, name := range []string{"issue_sessions", "search_coverage_issues"} {
 		table := RowSecurityClasses[name]

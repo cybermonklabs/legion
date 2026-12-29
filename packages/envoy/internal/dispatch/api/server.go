@@ -2188,6 +2188,19 @@ func (s *server) recordedActor(r *http.Request, caller model.Actor, present bool
 	if !present {
 		var err error
 		if caller, err = s.bearerSessionActor(r, caller, supplied); err != nil {
+<<<<<<< be577013d29adce3b4dea3b6140739f7194338cf
+=======
+			return model.Actor{}, err
+		}
+	}
+	return caller.Recorded(), nil
+}
+
+func judgedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, error) {
+	if !present {
+		var err error
+		if caller, err = judgedSessionActor(r, caller, supplied); err != nil {
+>>>>>>> 3ffebc2b7c954d41085ab8464ed6f427e567e9b4
 			return model.Actor{}, err
 		}
 	}
@@ -2238,10 +2251,26 @@ func actScopes(credential *model.Credential) []string {
 // rather than silently recording the write as a session the caller merely asked for. The refusal
 // names no session ID: it points the caller at whoami, which names the session the credential
 // proved. Every credential that proves no session — a cookie, a personal token, a Kubernetes
+<<<<<<< be577013d29adce3b4dea3b6140739f7194338cf
 // service-account token — keeps the rule above exactly, but for the person rule a credential that
 // names a person is held to: it may not name a session that acts for another person
 // (refuseSessionOfAnotherPerson).
 func (s *server) bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
+=======
+// service-account token — keeps the rule above exactly.
+func (s *server) bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
+	actor, err := judgedSessionActor(r, authenticated, supplied)
+	if err != nil {
+		return model.Actor{}, err
+	}
+	if err := s.recordNamedSession(r.Context(), authenticated, actor.ID); err != nil {
+		return model.Actor{}, err
+	}
+	return actor, nil
+}
+
+func judgedSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
+>>>>>>> 3ffebc2b7c954d41085ab8464ed6f427e567e9b4
 	// The origin of the body's actor is free text a reader is shown, so it is stored with line
 	// feeds alone (pmdoc.LineFeeds), as every free text a write stores is, on both branches below.
 	// The id is left as sent: it names the writer.
@@ -2790,6 +2819,10 @@ func (s *server) actingPersonOf(w http.ResponseWriter, r *http.Request, actor mo
 				}
 			}
 			session = named
+			if err := s.recordNamedSession(r.Context(), actor, session); err != nil {
+				s.writeHandlerError(w, r, err)
+				return model.Actor{}, false
+			}
 		}
 	}
 	personWithCredential := personActor(actor, session)
@@ -2870,6 +2903,7 @@ func (s *server) actSessionFromBody(w http.ResponseWriter, r *http.Request, acto
 			"this request acts for a session of its own, and its actor names another session; GET /api/v1/whoami names the session its credential proved, and otherwise its session parameter names it")
 		return model.Actor{}, false
 	}
+<<<<<<< be577013d29adce3b4dea3b6140739f7194338cf
 	// A session the credential did not prove is the person's word: it may name no session of
 	// another person (refuseSessionOfAnotherPerson). actor is that person, by canonical login, as
 	// actingPerson answers every caller of this function.
@@ -2878,6 +2912,15 @@ func (s *server) actSessionFromBody(w http.ResponseWriter, r *http.Request, acto
 			s.writeHandlerError(w, r, err)
 			return model.Actor{}, false
 		}
+=======
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
+		return model.Actor{}, false
+	}
+	if err := s.recordNamedSession(r.Context(), caller, named); err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Actor{}, false
+>>>>>>> 3ffebc2b7c954d41085ab8464ed6f427e567e9b4
 	}
 	// A copy, so a handler holding the actor actingPerson answered keeps the act it was given.
 	act := *actor.Act

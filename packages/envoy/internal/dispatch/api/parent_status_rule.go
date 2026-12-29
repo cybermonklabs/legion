@@ -80,11 +80,23 @@ type issueWriter struct {
 }
 
 func (s *server) requestWriter(r *http.Request, supplied *model.Actor) (issueWriter, error) {
+	return s.writerBy(r, supplied, s.recordedActor)
+}
+
+func (s *server) judgedWriter(r *http.Request, supplied *model.Actor) (issueWriter, error) {
+	return s.writerBy(r, supplied, judgedActor)
+}
+
+func (s *server) writerBy(r *http.Request, supplied *model.Actor, resolve func(*http.Request, model.Actor, bool, *model.Actor) (model.Actor, error)) (issueWriter, error) {
 	caller, human, ok := admittedCallerOf(r)
 	if !ok {
 		return issueWriter{}, errNoAdmittedCaller
 	}
+<<<<<<< be577013d29adce3b4dea3b6140739f7194338cf
 	actor, err := s.recordedActor(r, caller, human, supplied)
+=======
+	actor, err := resolve(r, caller, human, supplied)
+>>>>>>> 3ffebc2b7c954d41085ab8464ed6f427e567e9b4
 	if err != nil {
 		return issueWriter{}, err
 	}
