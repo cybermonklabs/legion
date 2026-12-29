@@ -189,6 +189,9 @@ func TestATypedAddressBesideABlankOrALineBreakKeepsBoth(t *testing.T) {
 		typedRow{"characters of more than one byte before the address and in it", paragraph, []*Node{typedText("é 😀 https://x.test/é ")}, "é 😀 <https://x.test/é>&#32;\n",
 			[]*Node{typedText("é 😀 "), typedLink("https://x.test/é", "https://x.test/é"), blank}},
 	))
+	typedRow{"a link, a tilde and a blank right behind an address", paragraph, []*Node{typedText("see https://x.test/b"), linked, typedText("~ ")}, "see <https://x.test/b>" + address + "~&#32;\n", nil}.stores(t)
+	typedRow{"a link, a tilde and a blank right behind an address in struck text", paragraph,
+		[]*Node{typedText("see https://x.test/b", typedStruck), typedLink(address, address, typedStruck), typedText("~ ", typedStruck)}, "~~see <https://x.test/b>" + address + "\\~&#32;~~\n", nil}.stores(t)
 	typedRow{"a blank at the end of italic text before a word", paragraph, []*Node{typedText(address+" ", typedItalic), typedText("next")}, "*<" + address + ">&#32;*next\n", nil}.stores(t)
 }
 

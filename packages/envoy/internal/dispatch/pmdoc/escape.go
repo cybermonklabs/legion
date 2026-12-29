@@ -554,6 +554,9 @@ func (r *renderer) escapesTyped(node *Node, offset int, char rune, unwritten str
 	if char == '~' && !inside && !escape {
 		escape = typed.openingTildes[offset]
 	}
+	if char == '~' && offset == 0 && !flankingNeutral(r.characterBefore(unwritten)) && !HasMark(node, "strike_through") {
+		return false
+	}
 	switch {
 	case escape && inside && typed.url && (char == '*' || char == '_' || char == '~'):
 		typed.taken = typed.taken || r.addressTakes(unwritten, escaped(char))
