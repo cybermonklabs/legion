@@ -4140,10 +4140,12 @@ nats_box() {
 }
 
 scale_to() {
-  local d=$1 n=$2 seconds=${3:-$POD_WAIT_SECONDS} selector=${4:-$DEPLOYMENT_LABEL=$1} deadline pods
+  local d=$1 n=$2 seconds=${3:-$POD_WAIT_SECONDS} selector=${4:-$DEPLOYMENT_LABEL=$1} db=${5:-dispatch} at=${6:-} deadline pods mark_n=$2
   copy_is_ours "deployment $d" ||
     die "refusing to scale deployment $d to $n in $NS: the lock does not give this run that deployment (above), and scaling it would start or stop another run's copy under it"
-  kube scale deployment "$d" --replicas "$n" >/dev/null || die "kubectl could not scale deployment $d to $n"
+  case $d in "${P}listener" | "${P}dispatch-listener") mark_n=0 ;; esac
+  copy_server_change "$db" "$at" "$mark_n" kube scale deployment "$d" --replicas "$n" >/dev/null ||
+    die "kubectl could not scale deployment $d to $n"
   if ((n == 0)); then
     deadline=$((EPOCHSECONDS + 180))
     while :; do
@@ -4317,18 +4319,21 @@ several_servers_refuse() {
 }
 
 apply_dispatch_one() {
-  local i=$1 values=() text replicas name
+  local i=$1 values=() text replicas name start_replicas=0
   # shellcheck disable=SC2016 # $i is jq's variable
   text=$(deployments_jq 'deployments[$i] | (.name, .replicas, dispatch_values)' --argjson i "$i") ||
     die "reading the values of the run's Dispatch Deployment $i from state.json failed"
   mapfile -t values <<<"$text"
   name=${values[0]} replicas=${values[1]}
   values=("${values[@]:2}")
-  [ "${2:-}" != current ] || values+=("DISPATCH_REPLICAS=$replicas")
+  if [ "${2:-}" = current ]; then
+    values+=("DISPATCH_REPLICAS=$replicas")
+    start_replicas=$replicas
+  fi
   text=$(sql_proxy_values servers) || die "reading the run's Auth Proxy from state.json failed"
   [ -z "$text" ] || mapfile -t -O "${#values[@]}" values <<<"$text"
   MANIFEST_OVERRIDES=("${values[@]}")
-  apply_manifest dispatch.yaml
+  copy_server_change dispatch "" "$start_replicas" apply_manifest dispatch.yaml
   MANIFEST_OVERRIDES=()
   dispatch_env_set "$name"
 }
@@ -4445,7 +4450,8 @@ dispatch_scale_ready() {
   local d=$1 n=$2 body
   copy_is_ours "deployment $d" ||
     die "refusing to scale deployment $d to $n in $NS: the lock does not give this run that deployment (above), and scaling it would start or stop another run's copy under it"
-  kube scale deployment "$d" --replicas "$n" >/dev/null || die "kubectl could not scale deployment $d to $n"
+  copy_server_change dispatch "" "$n" kube scale deployment "$d" --replicas "$n" >/dev/null ||
+    die "kubectl could not scale deployment $d to $n"
   if ! kube_for $((POD_WAIT_SECONDS + 60)) rollout status "deployment/$d" --timeout="${POD_WAIT_SECONDS}s" >/dev/null; then
     body=$(readyz_of "$d")
     die "deployment $d: its pods were not ready on /readyz within $POD_WAIT_SECONDS s; /readyz answers ${body:-nothing} (kubectl -n $NS describe deployment $d says more)"
@@ -5223,6 +5229,23 @@ copy_image_migrated() {
       and $m.port == (.cloudsql.port // "5432") and ($m.job.completed_at | type == "string" and length > 0)' "$STATE" >/dev/null
 }
 
+copy_mark_serving() {
+  local db=${1:-dispatch} at=${2:-} script
+  if ! copy_image_migrated "$db" && ! state_is '.copy_image_migrated // false'; then return; fi
+  copy_load_state
+  script=$(printf '%s\nDSN_DBNAME=%s\n%s\n/work/loadgen copy-fills -mark-serving %s -image-migrated -after-copy-fill search_items\n' \
+    "$at" "$db" "$COPY_DSN_ENV_PREFIX" "$COPY_TARGET")
+  runner_check "checking database $db before a Dispatch server starts" \
+    "copy-fills refused database $db" ", so no Dispatch server was started" "$script"
+}
+
+copy_server_change() {
+  local db=$1 at=$2 replicas=$3
+  shift 3
+  if ((replicas > 0)); then copy_mark_serving "$db" "$at"; fi
+  "$@"
+}
+
 copy_image_migration_require() {
   if state_is '.restore.dump_prefix != null' && ! copy_image_migrated "$1"; then
     die "$CMD: dump database $1 has no recorded successful migrate step of $(state .images.dispatch) on this database; no copy write ran"
@@ -5298,7 +5321,8 @@ apply_dispatch_rank() {
   mapfile -t values <<<"$text"
   manifest=$(render_manifest "$MANIFESTS/dispatch.yaml" "${RANK_VALUES[@]}" "${values[@]}") ||
     die "copy: rendering dispatch-rank (the ranking Dispatch) from manifests/dispatch.yaml failed (above), so it was not applied"
-  kube "${SSA[@]}" <<<"$manifest" >/dev/null || die "copy: applying dispatch-rank (the ranking Dispatch) failed"
+  copy_server_change "$COPY_RANK_DB" "" 0 kube "${SSA[@]}" <<<"$manifest" >/dev/null ||
+    die "copy: applying dispatch-rank (the ranking Dispatch) failed"
   dispatch_env_set "${P}dispatch-rank"
 }
 
@@ -5358,7 +5382,7 @@ copy_run() {
       migrate_job_run "${P}dispatch-rank" "${RANK_VALUES[@]:1}" || die "copy: $MIGRATE_ERROR"
     fi
     apply_dispatch_rank
-    scale_to "${P}dispatch-rank" 1
+    scale_to "${P}dispatch-rank" 1 "$POD_WAIT_SECONDS" "$DEPLOYMENT_LABEL=${P}dispatch-rank" "$COPY_RANK_DB"
     script=$(copy_script rank-clone "$COPY_RANK_DB" "-rank -rank-side clone" "-server http://${P}dispatch-rank.$NS.svc:8766 -out $COPY_DIR && touch $COPY_DIR/rank-clone.done")
     runner_exec -t 7200 sh -c "$script" sh || rc=$?
     ((rc == 0)) || die "copy: ranking the source failed (exit $rc); dispatch-rank's logs say why"
@@ -7133,7 +7157,8 @@ replay_prepare_start_dispatch() {
   if state_is '.migrate_step // false' && state_is '.migrate_job != false'; then
     migrate_job_run "${P}dispatch" || die "replay-prepare: $MIGRATE_ERROR"
   fi
-  kube scale deployment "${P}dispatch" --replicas 1 >/dev/null || die "kubectl could not scale deployment ${P}dispatch to 1"
+  copy_server_change dispatch "" 1 kube scale deployment "${P}dispatch" --replicas 1 >/dev/null ||
+    die "kubectl could not scale deployment ${P}dispatch to 1"
   kube_for $((seconds + 60)) rollout status "deployment/${P}dispatch" --timeout="${seconds}s" >/dev/null ||
     die "deployment ${P}dispatch was not ready within $seconds s (kubectl -n $NS describe deployment ${P}dispatch says why)"
 }
@@ -9004,7 +9029,8 @@ apply_dispatch_fleet() {
   manifest=$(render_manifest "$MANIFESTS/dispatch.yaml" "DISPATCH_NAME=$name" "DISPATCH_ROLE=dispatch" "DISPATCH_BUILD=$name" \
     "ENVOY_IMAGE=$image" "DISPATCH_MIGRATE_STEP=$step" "DISPATCH_FINAL_METRICS_LOG=$FINAL_METRICS_LOG" "${probe[@]}" "${values[@]}") ||
     die "replay-mix: rendering the fleet build $name from manifests/dispatch.yaml failed (above), so it was not applied"
-  kube "${SSA[@]}" <<<"$manifest" >/dev/null || die "replay-mix: applying the fleet build $name failed"
+  copy_server_change dispatch "" 0 kube "${SSA[@]}" <<<"$manifest" >/dev/null ||
+    die "replay-mix: applying the fleet build $name failed"
   dispatch_env_set "$name"
 }
 

@@ -1542,6 +1542,12 @@ case $verb in
         fi
         exit 0
         ;;
+      *"/work/loadgen copy-fills "*"-mark-serving"*)
+        if [ "${FAKE_SEARCH_SERVING_FAIL:-}" = 1 ]; then
+          echo 'loadgen copy-fills: copy has no search-fill success' >&2
+          exit 1
+        fi
+        ;;
       *"/work/loadgen copy -probe-visibility "*)
         probe_v=${c##*-probe-visibility }
         probe_v=${probe_v%% *}
@@ -8149,6 +8155,18 @@ start_sites_problems() {
     }' "$lines" >"$sites"
   grep -qP '\tkubectl\t' "$sites" && grep -qP '\tdispatch\.yaml\t' "$sites" ||
     printf '%s\n' "the start-site inventory found no kubectl scale or no render of dispatch.yaml in $*, so its reading of the lines is broken"
+  awk -F'\t' '
+    $3 ~ /render_manifest[^|;&]*[ \/"]dispatch\.yaml/ { manifest[$2] = 1 }
+    {
+      text = $3
+      if (text ~ /^(die|note)[ \t]/) next
+      if (text ~ /(^|[^A-Za-z0-9_])copy_server_change([ \t]|$)/) next
+      if (text ~ /--replicas +0([ ;)]|$)/) next
+      raw = text ~ /(^|[^A-Za-z0-9_$-])kube(ctl|_[a-z]+)?[^|;&]* (scale deployment|set image|rollout (restart|undo)|patch "?deploy)/
+      raw = raw || text ~ /apply_manifest[ \t]+dispatch\.yaml/
+      raw = raw || (manifest[$2] && text ~ /(^|[^A-Za-z0-9_])kube[ \t]/ && text ~ /<<<.*manifest/)
+      if (raw) printf "%s in %s changes a Dispatch without copy_server_change: %s\n", $1, $2, text
+    }' "$lines"
   while IFS=$'\t' read -r line fn what text; do
     [[ $helpers != *" $what "* ]] || called+="$what "
     if [ -z "${classes[$fn]:-}" ]; then
@@ -8233,6 +8251,12 @@ problems=$(start_sites_problems "$mutated" "${sourced[@]}" 3>/dev/null)
 grep -qF 'in replay_fleet_build_up, which is classified guarded, starts where a build that carries migrate can reach it without the probe of its image and then its migrate step (migrate_job_run): apply_dispatch_fleet "$d" "$image" on /readyz' <<<"$problems" ||
   fail "a fleet build's start after a migrate step a second condition can skip was not named: $problems"
 pass "a start after a migrate step that a condition beside the probe's answer can skip is named, although it comes after that step in the function's lines"
+
+awk '/^scale_to\(\) \{/ { f = 1 } f && /copy_server_change/ { sub(/copy_server_change "\$db" "\$at" "\$mark_n" /, "") } /^}$/ { f = 0 } 1' "$cluster" >"$mutated"
+problems=$(start_sites_problems "$mutated" "${sourced[@]}" 3>/dev/null)
+grep -q 'in scale_to changes a Dispatch without copy_server_change' <<<"$problems" ||
+  fail "an unmarked scale-up escaped the start-site inventory: $problems"
+pass "every Dispatch apply or scale-up uses copy_server_change; an unmarked scale-up is refused"
 }
 
 selects() {
@@ -9868,6 +9892,7 @@ FAKE_FILL_STATE=paused FAKE_MIGRATE=carries run_cluster prepare "${up_args[@]}" 
 ((RC == 0)) || fail "prepare did not resume the migrated copy's paused fill: $(cat "$tmp/out")"
 in_order "migrate=$(job_event poll migrate-dispatch 0 Complete)" \
   "resume=$(kline 'update public.meaning_vectors_fill set backup_ref = ')" \
+  "mark=$(kline '/work/loadgen copy-fills -mark-serving')" \
   "fill=$(kline 'scale deployment dispatch-fill --replicas 1')"
 grep -qF "paused = false" "$fake/pod-calls" || fail "prepare left the fill paused"
 
@@ -9912,10 +9937,14 @@ FAKE_FILL_PAUSED_AFTER_MULTIPLY=1 run_cluster prepare "${up_args[@]}" --dispatch
 [ "$(grep -c '^psql dispatch update public.meaning_vectors_fill set backup_ref = ' "$fake/pod-calls")" = 1 ] ||
   fail "the multiplied copy's fill was not resumed exactly once: $(cat "$fake/pod-calls")"
 in_order "multiply=$(kline '# copy-multiply')" "resume=$(kline 'update public.meaning_vectors_fill set backup_ref = ')" \
+  "mark=$(kline '/work/loadgen copy-fills -mark-serving' last)" \
   "serves=$(kline 'scale deployment dispatch --replicas 1')"
 jq -e --arg ref "gs://$restore_bucket/$restore_prefix" '.fill_resumes.multiplied.backup_ref == $ref' \
   "$fake/runner/work/copy/prepare.json" >/dev/null ||
   fail "prepare did not record the multiplied fill's backup reference"
+}
+
+part_prepare_multiplied_resume_failed() {
 
 prepare_stop_setup "$tmp/root-prepare-multiplied-resume-failed"
 FAKE_FILL_PAUSED_AFTER_MULTIPLY=1 FAKE_FILL_RESUME_FAIL_AFTER_MULTIPLY=1 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
@@ -9923,6 +9952,13 @@ FAKE_FILL_PAUSED_AFTER_MULTIPLY=1 FAKE_FILL_RESUME_FAIL_AFTER_MULTIPLY=1 run_clu
   fail "prepare accepted a failed multiplied fill resume: $(cat "$tmp/out")"
 ! grep -qF 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" ||
   fail "prepare started the multiplied server after its fill resume failed"
+
+prepare_stop_setup "$tmp/root-prepare-serving-refused"
+FAKE_SEARCH_SERVING_FAIL=1 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+((RC != 0)) || fail "prepare started a server after its serving mark failed"
+! grep -qF 'scale deployment dispatch-fill --replicas 1' "$fake/kubectl.log" ||
+  fail "prepare started dispatch-fill after its serving mark failed"
+pass "each server of prepare starts after its database's serving mark, and none starts once the mark is refused"
 }
 
 part_prepare_m1_failed() {

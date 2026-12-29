@@ -223,6 +223,7 @@ go_library(
         "copy_cmd.go",
         "copy_complete.go",
         "copy_constraints.go",
+        "copy_fills.go",
         "copy_guard.go",
         "copy_indexes.go",
         "copy_largest.go",
@@ -603,6 +604,77 @@ go_test(
         "sse_test.go",
     ],
     embed = [":loadtest_lib"],
+)
+
+# gazelle:exclude copy_fills_args_test.go
+# keep
+go_test(
+    name = "loadtest_copy_fills_args_test",
+    size = "small",
+    srcs = ["copy_fills_args_test.go"],
+    data = ["common.sh"] + glob([
+        "cluster/*.sh",
+        "cluster/*.sql",
+    ]),
+    embed = [":loadtest_lib"],
+    tools = ["jq"],
+)
+
+# gazelle:exclude copy_fill_compat_test.go
+# gazelle:exclude copy_fill_fixture_test.go
+# gazelle:exclude copy_fill_resume_test.go
+# keep
+go_test(
+    name = "loadtest_copy_fill_compat_test",
+    size = "small",
+    srcs = [
+        "copy_fill_compat_test.go",
+        "copy_fill_fixture_test.go",
+        "copy_fill_resume_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+# gazelle:exclude copy_fill_rate_test.go
+# keep
+go_test(
+    name = "loadtest_copy_fill_rate_test",
+    size = "small",
+    srcs = [
+        "copy_fill_compat_test.go",
+        "copy_fill_fixture_test.go",
+        "copy_fill_rate_test.go",
+        "copy_fill_resume_test.go",
+        "testmain_test.go",
+    ],
+    args = [
+        "-test.run=^TestCopySearchFillReportsTimesAndRates$$",
+        "-test.v",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
 )
 
 # gazelle:exclude mentions_test.go
@@ -3035,5 +3107,26 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "loadtest_fill_fixture_generate",
+    size = "large",
+    src = "testdata/fillcompat/regenerate.sh",
+    checkout = True,
+    data = glob(["testdata/fillcompat/*"]),
+    deadline = 1800,
+    services = ["postgres"],
+    tags = [
+        "manual",
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = [
+        "git",
+        "go",
+        "postgresql",
     ],
 )

@@ -932,7 +932,8 @@ prepare_natsfree_apply() {
   manifest=$(RENDER_WITHOUT_GITHUB_FAKE=1 render_manifest "$MANIFESTS/dispatch.yaml" "DISPATCH_NAME=$name" "DISPATCH_SERVICE=$name" \
     "DISPATCH_ROLE=$name" "DSN_HOST=$2" "DSN_LOGIN_SECRET=$3" "DSN_INSTANCE=$4" "${values[@]}") ||
     die "prepare: rendering $name, a Dispatch with no NATS, from manifests/dispatch.yaml failed (above), so it was not applied"
-  kube "${SSA[@]}" <<<"$manifest" >/dev/null || die "prepare: applying $name, a Dispatch with no NATS, failed"
+  copy_server_change dispatch "" 0 kube "${SSA[@]}" <<<"$manifest" >/dev/null ||
+    die "prepare: applying $name, a Dispatch with no NATS, failed"
   dispatch_env_set "$name"
   kube set env "deployment/$name" DISPATCH_NATS_DISABLED=1 ENVOY_ACCOUNT_TOKEN_FILE- >/dev/null ||
     die "prepare: kubectl could not set DISPATCH_NATS_DISABLED=1 and take ENVOY_ACCOUNT_TOKEN_FILE off deployment $name, so it was not started"
@@ -1097,7 +1098,7 @@ prepare_m1_build() {
     "$at"$'\n'"$(copy_script "" dispatch -check-target "")"
   started=$(utc_ms)
   prepare_natsfree_apply "${P}dispatch-m1" "$PREPARE_M1_ADDRESS" "$PREPARE_M1_SECRET" "$PREPARE_M1"
-  scale_to "${P}dispatch-m1" 1
+  scale_to "${P}dispatch-m1" 1 "$POD_WAIT_SECONDS" "$DEPLOYMENT_LABEL=${P}dispatch-m1" dispatch "$at"
   note "prepare: building the meaning graphs at multiple 1 on the clone $PREPARE_M1 (dispatch-m1, then loadgen seed-finish -only meaning_vectors)"
   left=$(($(date -u -d "$PREPARE_M1_DELETE_AFTER" +%s) - $(now) - PREPARE_M1_MARGIN_SECONDS))
   ((left > 0)) ||
