@@ -67,6 +67,9 @@ func TestATakenReadSnapshotKeepsItsConnectionUntilRelease(t *testing.T) {
 		}
 		defer read.Release(context.Background())
 		before := read.Transaction()
+		if BackendPID(before) != 0 || TxStatus(before) != 'I' || ConnClosed(before) {
+			t.Fatal("a Snapshot before Begin reports a connection")
+		}
 		if _, err := before.Exec(ctx, "select 1"); !errors.Is(err, pgx.ErrTxClosed) {
 			t.Fatalf("before Begin: %v, want ErrTxClosed", err)
 		}
@@ -96,6 +99,9 @@ func TestATakenReadSnapshotKeepsItsConnectionUntilRelease(t *testing.T) {
 		}
 		if _, err := read.Transaction().Exec(ctx, "select 1"); !errors.Is(err, pgx.ErrTxClosed) {
 			t.Fatalf("after Release: %v, want ErrTxClosed", err)
+		}
+		if ended := read.Transaction(); BackendPID(ended) != 0 || TxStatus(ended) != 'I' || ConnClosed(ended) {
+			t.Fatal("a Snapshot after Release reports a connection")
 		}
 	}
 }

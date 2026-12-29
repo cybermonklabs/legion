@@ -115,7 +115,7 @@ The three share one module, which pins their dependency versions, and one image;
 - A source's question-map scope, revisions, body and copy sources share one read-only repeatable-read snapshot, so a concurrent edit cannot pair a new validator with an older answer.
   For `GET /api/v1/references/questions`, opening statements share the transaction's begin round trip, and copy-source reads share its commit round trip; without pending copies, the transaction commits separately.
   A `store.ReadSnapshot` judges every opening, middle and closing batch before sending it, with the same Read-only statement and row-connection refusals as `store.Pool.Snapshot`.
-  The issue list retains its connection until its final display trees are shaped, then releases it before writing the last block.
+  A streamed issue list retains its connection until its final display trees are shaped, then releases it before writing the last block; a page releases its connection before shaping its display trees.
   `GET /api/v2/asks?source=` uses an ordinary read-only repeatable-read transaction.
   A direct document map without pending copies uses one statement and no explicit map transaction.
   Current caller grants are checked separately from revision equality, and the parsed-block cache holds no authorization result.

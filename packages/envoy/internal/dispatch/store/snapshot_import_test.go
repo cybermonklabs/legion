@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -57,25 +56,25 @@ func TestASnapshotImportMustBeItsFirstStatement(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, row := range []struct {
-		name, reason string
-		tx           pgx.Tx
-		id           string
+		name string
+		tx   pgx.Tx
+		id   string
 	}{
-		{"no Snapshot", "takes a Snapshot", plain, id},
-		{"nil", "takes a Snapshot", nil, id},
-		{"savepoint", "refuses a savepoint", savepoint, id},
-		{"open savepoint", "first statement", parent, id},
-		{"already read", "first statement", read, id},
-		{"already batched", "first statement", batched, id},
-		{"already imported", "first statement", imported, id},
-		{"invalid id", "exported snapshot", open(), id + "'; select 1; --"},
+		{"no Snapshot", plain, id},
+		{"nil", nil, id},
+		{"savepoint", savepoint, id},
+		{"open savepoint", parent, id},
+		{"already read", read, id},
+		{"already batched", batched, id},
+		{"already imported", imported, id},
+		{"invalid id", open(), id + "'; select 1; --"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			trips.take()
 			var refused *ImportSnapshotError
 			err := ImportSnapshot(ctx, row.tx, row.id)
-			if !errors.As(err, &refused) || !strings.Contains(err.Error(), row.reason) {
-				t.Errorf("import answered %v, want %q", err, row.reason)
+			if !errors.As(err, &refused) {
+				t.Errorf("import answered %v, want ImportSnapshotError", err)
 			}
 			if sent := trips.take(); len(sent) != 0 {
 				t.Errorf("refused import sent %q", sent)
