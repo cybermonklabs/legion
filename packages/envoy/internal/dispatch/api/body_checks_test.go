@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -36,13 +37,17 @@ func (body *namedPaint) ValidateJSONBody([]byte) error {
 	return nil
 }
 
-type waitingPaint struct {
-	BlockedBy json.RawMessage `json:"blocked_by"`
-	Coats     int             `json:"coats"`
+type layeredPaint struct {
+	Layers json.RawMessage `json:"layers"`
+	Coats  int             `json:"coats"`
 }
 
-func (body *waitingPaint) DependencyMembers() routing.IssueDependencyMembers {
-	return routing.IssueDependencyMembers{BlockedBy: body.BlockedBy, Owner: "waitingPaint"}
+func (body *layeredPaint) FirstJSONFault(_ []byte, decodeErr error) error {
+	var layers []string
+	if err := json.Unmarshal(body.Layers, &layers); err != nil {
+		return fmt.Errorf("the layers: %w", err)
+	}
+	return decodeErr
 }
 
 // writing is an operation of module scratch that writes noun to a project from a body of type B.
@@ -63,12 +68,12 @@ func writing[B any](noun string) routing.Binding {
 }
 
 // TestTheServerAsksAModulesBodyForItsChecks: a body declared outside package api is held to the
-// sessions it names, to its own refusals and to the place of a fault in its dependency list, as a
-// body of package api is.
+// sessions it names and to its own refusals, and is refused for the fault it names first, as a body
+// of package api is.
 func TestTheServerAsksAModulesBodyForItsChecks(t *testing.T) {
 	t.Parallel()
 	rig := api.NewOperationRig(t)
-	server := served(t, rig.Deps(), writing[paintNote]("notes"), writing[namedPaint]("named"), writing[waitingPaint]("waiting"))
+	server := served(t, rig.Deps(), writing[paintNote]("notes"), writing[namedPaint]("named"), writing[layeredPaint]("layered"))
 	for _, sent := range []struct {
 		why, noun, body string
 		status          int
@@ -78,8 +83,8 @@ func TestTheServerAsksAModulesBodyForItsChecks(t *testing.T) {
 		{"a write into the caller's own session", "notes", `{"session":"` + api.OperationRigSession + `"}`, http.StatusOK, ""},
 		{"a body that its own check refuses", "named", `{"colour":"red","code":"F00"}`, http.StatusBadRequest, "give colour or code, not both"},
 		{"a body that its own check admits", "named", `{"colour":"red"}`, http.StatusOK, ""},
-		{"a dependency list at fault before another member", "waiting", `{"blocked_by":[7],"coats":"two"}`, http.StatusBadRequest, "waitingPaint.blocked_by"},
-		{"a dependency list at fault after another member", "waiting", `{"coats":"two","blocked_by":[7]}`, http.StatusBadRequest, "waitingPaint.coats"},
+		{"a body that names an earlier fault than its decode", "layered", `{"layers":5,"coats":"two"}`, http.StatusBadRequest, "invalid JSON body: the layers: "},
+		{"a body that knows of no earlier fault", "layered", `{"layers":["red"],"coats":"two"}`, http.StatusBadRequest, "layeredPaint.coats"},
 	} {
 		response := httptest.NewRecorder()
 		server.ServeHTTP(response, rig.Request(t, http.MethodPost, "/api/v2/projects/BRK/"+sent.noun, json.RawMessage(sent.body)))
@@ -109,7 +114,7 @@ func TestEachBodyThatHasACheckIsAskedForIt(t *testing.T) {
 			"POST /api/v2/issues",
 			"POST /api/v2/issues/{key}/parent-approvals",
 		}},
-		{reflect.TypeFor[routing.IssueDependencyBody](), []string{
+		{reflect.TypeFor[routing.JSONFaultNamer](), []string{
 			"PATCH /api/v2/issues/{key}",
 			"POST /api/v2/issues",
 		}},

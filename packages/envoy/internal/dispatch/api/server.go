@@ -3547,8 +3547,8 @@ func readJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *
 		if errors.As(err, &maxBytes) {
 			return nil, tooLarge
 		}
-		if refusal := dependencyFaultFirst(value, read.Bytes(), err); refusal != nil {
-			return nil, refusal
+		if naming, ok := value.(routing.JSONFaultNamer); ok {
+			err = naming.FirstJSONFault(read.Bytes(), err)
 		}
 		return nil, invalidJSONBody(err)
 	}

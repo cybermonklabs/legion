@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -580,10 +579,22 @@ func TestIssueBlockedByDecodeKeepsTheStringListDecoderText(t *testing.T) {
 			if stringListErr == nil {
 				t.Fatalf("%s accepted malformed blocked_by %s", route.owner, raw)
 			}
-			_, got := decodeIssueWaits(routing.IssueDependencyMembers{BlockedBy: json.RawMessage(raw), Owner: route.owner}, []byte(body))
+			_, got := decodeIssueWaits(issueDependencyMembers{blockedBy: json.RawMessage(raw), owner: route.owner}, []byte(body))
 			want := "invalid JSON body: " + stringListErr.Error()
 			if got == nil || got.Error() != want {
 				t.Fatalf("%s blocked_by %s: the route's refusal %v, the []string decoder's %q", route.owner, raw, got, want)
+			}
+		}
+		for _, sent := range []struct{ body, named string }{
+			{`{"blocked_by":5,"title":7}`, ".blocked_by of type "},
+			{`{"title":7,"blocked_by":5}`, ".title of type "},
+		} {
+			request := rawJSONRequest(route.method, route.path, sent.body)
+			request.Header.Set("X-Dispatch-User", "alice")
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if got := decodeBody[errorBody](t, response); response.Code != http.StatusBadRequest || got.Code != "INVALID_JSON" || !strings.Contains(got.Error, sent.named) {
+				t.Errorf("%s %s of %s: answered %d %+v, want 400 INVALID_JSON for its first mistyped member, %q", route.method, route.path, sent.body, response.Code, got, sent.named)
 			}
 		}
 		for _, row := range []struct {

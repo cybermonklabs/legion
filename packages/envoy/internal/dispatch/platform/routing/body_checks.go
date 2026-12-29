@@ -1,9 +1,6 @@
 package routing
 
-import (
-	"encoding/json"
-	"net/http"
-)
+import "net/http"
 
 // The server asks a decoded body for each of these interfaces by its methods. They are exported so
 // that a check moves with its body: Go matches an unexported method only in the package of the
@@ -23,16 +20,9 @@ type JSONBodyValidator interface {
 	ValidateJSONBody(body []byte) error
 }
 
-// IssueDependencyBody is a body that takes the issues an issue waits for. Its members keep that list
-// undecoded, so a body whose list and whose later member both have a wrong type is refused for the
-// list, as it would be if the decoder had read both.
-type IssueDependencyBody interface {
-	DependencyMembers() IssueDependencyMembers
-}
-
-// IssueDependencyMembers are the two members that can state the list, and the name that a refusal
-// gives the body.
-type IssueDependencyMembers struct {
-	Needs, BlockedBy json.RawMessage
-	Owner            string
+// JSONFaultNamer is a body that can know of an earlier fault than the one its decode failed with, in
+// a member that it keeps undecoded. It gives the fault to refuse the body for, which is decodeErr
+// where it knows of no earlier one. The refusal is 400 INVALID_JSON either way, and its text differs.
+type JSONFaultNamer interface {
+	FirstJSONFault(body []byte, decodeErr error) error
 }
