@@ -18,18 +18,19 @@ func TestASearchForAPlanTasksHiddenKeyAfterAnAskMentionFindsNothing(t *testing.T
 	ctx := t.Context()
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
 	createTestProject(t, handler, "OPEN")
-	createTestProject(t, handler, "VAULT")
+	createTestProject(t, handler, "HUSHKEY")
 	open := createAtCutIssue(t, handler, "OPEN", "The open survey", nil)
-	sealed := createAtCutIssue(t, handler, "VAULT", "The sealed survey", nil)
+	createAtCutIssue(t, handler, "HUSHKEY", "The first sealed survey", nil)
+	sealed := createAtCutIssue(t, handler, "HUSHKEY", "The sealed survey", nil)
 	plan := createIssueDocument(t, handler, open, "plan.md", "Write `:::ask{#q}` to ask a question.\n\n"+
 		":::plan_task{#build issue=\"dispatch://"+sealed+"\"}\nSearch the cinnabar compass.\n:::\n")
 	seedMember(t, database, deps, "bob", "full", "")
-	accessWrite(t, database, "make VAULT private to alice", func(tx pgx.Tx) error {
+	accessWrite(t, database, "make HUSHKEY private to alice", func(tx pgx.Tx) error {
 		by := model.Actor{Kind: "user", ID: "alice"}
-		if _, _, err := access.SetOwner(ctx, tx, deps.Events, "VAULT", "alice", by); err != nil {
+		if _, _, err := access.SetOwner(ctx, tx, deps.Events, "HUSHKEY", "alice", by); err != nil {
 			return err
 		}
-		_, _, err := access.SetVisibility(ctx, tx, deps.Events, "VAULT", model.ProjectPrivate, by)
+		_, _, err := access.SetVisibility(ctx, tx, deps.Events, "HUSHKEY", model.ProjectPrivate, by)
 		return err
 	})
 	awaitBackgroundWrites(t, served)

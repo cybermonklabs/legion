@@ -1,11 +1,11 @@
 kind: Fixed
 body: |-
-  Search no longer keeps the issue keys of a plan task's `needs` and `issue` values when a
-  `:::ask{` comes before the task in prose, inline code, a code block, a list item or a quote. The
-  removal of ask blocks ran first and took the task's opening colons, so the cut of plan values no
-  longer saw the task; the cut now runs first. A document or an issue written after the upgrade
-  is indexed without the keys; a row stored before it keeps its text until its next write or a
-  rebuild.
+  A search's text no longer holds the issue keys of a plan task's `needs` and `issue` values in
+  two forms. In the first a `:::ask{` in prose, inline code, a code block, a list item or a quote
+  comes before the task: the removal of ask blocks ran first and took the task's opening colons,
+  so the cut of plan values no longer saw the task, and the cut now runs first. In the second the
+  task is written in a footnote: the cut read no footnote label, and it reads one now. A row
+  stored before the upgrade keeps its search text until its next write or a rebuild.
 time: 2026-12-29T06:17:26Z
 custom:
   Issue: INFRA-3570

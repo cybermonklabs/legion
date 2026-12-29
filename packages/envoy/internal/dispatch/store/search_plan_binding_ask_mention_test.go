@@ -47,6 +47,24 @@ func TestSearchDocumentTextCutsPlanValuesAfterAnAskMention(t *testing.T) {
 	check("a plan task alone", askMentionTask, "")
 	check("a real ask block before a task",
 		":::ask{#q urgency=\"med\"}\nShould the vellum question stay out of search?\n:::\n\n"+askMentionTask, "vellum")
+	for _, footnote := range []struct{ form, markdown string }{
+		{"a footnote", "Text[^1].\n\n[^1]: " + askMentionTask},
+		{"a footnote with a list item", "Text[^1].\n\n[^1]: - " + askMentionTask},
+		{"a footnote in a quote", "> Text[^1].\n>\n> [^1]: " + askMentionTask},
+		{"a footnote in a list item", "- Text[^1].\n\n  [^1]: " + askMentionTask},
+		{"a footnote with a long label", "Text[^a-b_c].\n\n[^a-b_c]: " + askMentionTask},
+		{"a footnote after an ask mention", "Text[^1]. Write `:::ask{#q}`.\n\n[^1]: " + askMentionTask},
+	} {
+		check(footnote.form, footnote.markdown, "")
+	}
+	var roleAsk string
+	if err := db.Pool.QueryRow(ctx, `select search_document_text($1)`,
+		":::plan_task{#build role=\":::ask{\" issue=\"dispatch://HUSHKEY-2\"}\nSearch the cinnabar compass.\n:::\n").Scan(&roleAsk); err != nil {
+		t.Fatal(err)
+	}
+	if planKeyLeaks(roleAsk) {
+		t.Errorf("a task whose role value names an ask block: search text %q holds a plan value", roleAsk)
+	}
 }
 
 func TestStoreWritesAfterAnAskMentionKeepPlanValuesOutOfSearch(t *testing.T) {
