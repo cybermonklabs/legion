@@ -316,7 +316,7 @@ func (p *PgVersioned) LoadDocument(ctx context.Context, room string) (LoadedDocu
 // bound must be judged on the folded history with its operation updates replayed.
 func (p *PgVersioned) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
 	var doc *crdt.Doc
-	stamp, generation, err := p.loadStored(ctx, room, func(_ persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
+	stored, err := p.loadStored(ctx, room, func(_ persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
 		if cuts != nil {
 			return nil
 		}
@@ -326,7 +326,7 @@ func (p *PgVersioned) LoadForEdit(ctx context.Context, room string, client crdt.
 	if err != nil {
 		return LoadedDocument{}, err
 	}
-	return LoadedDocument{Doc: doc, Stamp: stamp, Generation: generation}, nil
+	return LoadedDocument{Doc: doc, Stamp: stored.stamp, Generation: stored.generation}, nil
 }
 
 func editDocument(updates updateSource, client crdt.ClientID, maxItems int) (*crdt.Doc, error) {
