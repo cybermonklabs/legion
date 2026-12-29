@@ -21,10 +21,10 @@ begin
   end if;
   while v_parent is not null and v_depth < 64 loop
     v_root := v_parent;
-    select in_reply_to into v_parent from public.messages where id = v_root;
+    select in_reply_to into v_parent from messages where id = v_root;
     v_depth := v_depth + 1;
   end loop;
-  perform public.user_threads_record(
+  perform user_threads_record(
     v_root, 'message', new.author->>'kind', new.author->>'id', new.created_at, new.id, true,
     new.issue_key, null
   );
