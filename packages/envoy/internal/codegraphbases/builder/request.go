@@ -30,10 +30,10 @@ type SourceBundle struct {
 
 // Request is the non-secret Job payload passed from the scheduler to the builder.
 type Request struct {
-	Repo               string                    `json:"repo"`
-	RepositoryID       int64                     `json:"repositoryId"`
+	Repo               string                    `json:"repo,omitempty"`
+	RepositoryID       int64                     `json:"repositoryId,omitempty"`
 	Attempt            int                       `json:"attempt"`
-	Engine             codegraphbases.Engine     `json:"engine"`
+	Engine             codegraphbases.Engine     `json:"engine,omitzero"`
 	Sources            codegraphbases.Sources    `json:"sources"`
 	Buckets            codegraphbases.BucketPair `json:"buckets"`
 	Test               bool                      `json:"test,omitempty"`
@@ -56,8 +56,20 @@ type Request struct {
 
 // Validate checks the inputs needed by kind before any builder client starts.
 func (r Request) Validate(kind jobspec.Kind) error {
-	if _, err := codegraphbases.IndexObjectName(r.Repo, r.RepositoryID, r.Engine.Hash); err != nil {
-		return fmt.Errorf("repository and engine: %w", err)
+	switch kind {
+	case jobspec.List:
+		if r.Repo != "" || r.RepositoryID != 0 || r.Engine.Hash != "" || r.Engine.Release != "" || r.Engine.Settings != nil {
+			return errors.New("list is tenant-wide and requires no repository or engine")
+		}
+		if !canonicalUUID(r.Run) || r.Sources.Revision < 0 {
+			return errors.New("list needs a canonical run UUID and a nonnegative source list revision")
+		}
+	case jobspec.Update, jobspec.Full, jobspec.FetchProbe, jobspec.Withdraw, jobspec.BucketGC, jobspec.Retire:
+		if _, err := codegraphbases.IndexObjectName(r.Repo, r.RepositoryID, r.Engine.Hash); err != nil {
+			return fmt.Errorf("repository and engine: %w", err)
+		}
+	default:
+		return fmt.Errorf("unknown builder kind %q", kind)
 	}
 	if r.Attempt < 1 {
 		return errors.New("attempt must be positive")
@@ -95,9 +107,6 @@ func (r Request) Validate(kind jobspec.Kind) error {
 		if !canonicalUUID(r.WithdrawGeneration) {
 			return errors.New("withdrawal needs a canonical generation UUID")
 		}
-	case jobspec.List, jobspec.BucketGC, jobspec.Retire:
-	default:
-		return fmt.Errorf("unknown builder kind %q", kind)
 	}
 	return r.validateSourceBundle()
 }

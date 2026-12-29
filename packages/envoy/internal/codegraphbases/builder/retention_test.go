@@ -18,18 +18,30 @@ func TestPruneKeepsRecentAndNewestOfUTCDays(t *testing.T) {
 	oldEngine := engine
 	oldEngine.Settings = map[string]string{"CODEGRAPH_VALUE_REFS": "0"}
 	var entries []codegraphbases.Entry
-	for i, created := range []time.Time{
-		now.AddDate(0, 0, -30),
-		time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC),
-		time.Date(2027, 1, 27, 19, 0, 0, 0, time.FixedZone("minus five", -5*60*60)),
-		time.Date(2027, 1, 28, 23, 59, 0, 0, time.UTC),
-		now.Add(-48 * time.Hour),
-		now.Add(-47 * time.Hour),
-		now.Add(-time.Hour),
+	var wantKept []string
+	var wantRetired []codegraphbases.RetiredEntry
+	for i, tc := range []struct {
+		created time.Time
+		keep    bool
+	}{
+		{now.AddDate(0, 0, -31), false},
+		{now.AddDate(0, 0, -30), false},
+		{time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC), true},
+		{time.Date(2027, 1, 27, 19, 0, 0, 0, time.FixedZone("minus five", -5*60*60)), false},
+		{time.Date(2027, 1, 28, 23, 59, 0, 0, time.UTC), true},
+		{now.Add(-49 * time.Hour), false},
+		{now.Add(-48 * time.Hour), true},
+		{now.Add(-47 * time.Hour), true},
+		{now.Add(-time.Hour), true},
 	} {
-		fake.advance(created.UTC())
-		entry := publishFixture(t, store, publicationWest, publicationEntry(i+1, i+1, created), "fixture database")
+		fake.advance(tc.created.UTC())
+		entry := publishFixture(t, store, publicationWest, publicationEntry(i+1, i+1, tc.created), "fixture database")
 		entries = append(entries, entry)
+		if tc.keep {
+			wantKept = append(wantKept, entry.Generation)
+		} else {
+			wantRetired = append(wantRetired, codegraphbases.RetiredEntry{Generation: entry.Generation, RunSequence: entry.RunSequence, LeftAt: now})
+		}
 	}
 	index := codegraphbases.Index{Engine: oldEngine, Entries: entries, Withdrawn: []string{entries[0].Generation}}
 	fake.putJSON(publicationWest, publicationIndex(engine), index, now)
@@ -38,13 +50,8 @@ func TestPruneKeepsRecentAndNewestOfUTCDays(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := readPublicationIndex(t, store, publicationWest, engine)
-	wantKept := []string{entries[1].Generation, entries[3].Generation, entries[4].Generation, entries[5].Generation, entries[6].Generation}
 	if ids := publicationIDs(got.Entries); !reflect.DeepEqual(ids, wantKept) {
 		t.Fatalf("listed generations = %v, want %v", ids, wantKept)
-	}
-	wantRetired := []codegraphbases.RetiredEntry{
-		{Generation: entries[0].Generation, RunSequence: entries[0].RunSequence, LeftAt: now},
-		{Generation: entries[2].Generation, RunSequence: entries[2].RunSequence, LeftAt: now},
 	}
 	if !reflect.DeepEqual(got.Retired, wantRetired) || !reflect.DeepEqual(got.Withdrawn, index.Withdrawn) || !reflect.DeepEqual(got.Engine, engine) {
 		t.Fatalf("pruned index = %+v", got)
