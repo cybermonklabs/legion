@@ -39,12 +39,18 @@ func newCommandWitness(t *testing.T) commandWitness {
 
 func newCookieCommandWitness(t *testing.T, db *store.Store, testHooks bool) commandWitness {
 	t.Helper()
+	return newCookieCommandWitnessWith(t, db, testServerOptions{testHooks: testHooks})
+}
+
+func newCookieCommandWitnessWith(t *testing.T, db *store.Store, options testServerOptions) commandWitness {
+	t.Helper()
 	people := peoplestore.NewPgPeopleStore(db.Pool, testSigningKey, nil)
 	sessions := peoplestore.NewPgSessionStore(db.Pool)
-	mux, _, _, served := newRegisteredTestServer(t, testServerOptions{store: db, testHooks: testHooks, identity: identity.CookieIdentity{
+	options.store, options.identity = db, identity.CookieIdentity{
 		SigningKey: testSigningKey, Sessions: sessions,
 		Membership: &identity.Membership{People: people},
-	}})
+	}
+	mux, _, _, served := newRegisteredTestServer(t, options)
 	signIn := func(login string) (*http.Cookie, http.Handler) {
 		t.Helper()
 		if err := people.SignIn(t.Context(), login, "fixture-refresh-token", login); err != nil {

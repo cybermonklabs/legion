@@ -1,0 +1,5 @@
+kind: Fixed
+body: "The command bar finds the agents that work on an issue, on every page of its list, and the agents a person may list. A restricted member can use the bar too: a list that they may not read counts as empty."
+time: 2026-12-29T02:45:32Z
+custom:
+  Issue: INFRA-1588

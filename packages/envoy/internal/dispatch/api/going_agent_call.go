@@ -181,7 +181,8 @@ func goingAgentReadRoute(pattern string) bool {
 		"/api/v2/issues", "/api/v2/issues/{key}", "/api/v2/projects/{key}/issues",
 		"/api/v2/projects/{key}/architecture",
 		"/api/v1/people", "/api/v2/projects", "/api/v2/projects/{key}/labels",
-		"/api/v2/issues/{key}/comments", "/api/v2/artifacts/{id}", "/api/v2/search-results":
+		"/api/v2/issues/{key}/comments", "/api/v2/artifacts/{id}", "/api/v2/search-results",
+		"/api/v2/agents", "/api/v2/issues/{key}/collaborators":
 		return true
 	}
 	return false
@@ -280,6 +281,10 @@ func (a *AgentListener) serveRead(ctx context.Context, caller resolvedCaller, pa
 	ctx = context.WithValue(ctx, resolvedCallerKey{}, caller)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.s.deps.Origins.Canonical()+path, nil)
 	if err != nil {
+		return agentwire.CallAnswer{Status: http.StatusInternalServerError}
+	}
+	if _, pattern := a.s.agentReadRoutes.Handler(req); pattern == "" {
+		a.s.log().Error("dispatch: a command-bar read names a route its read list does not mount", "path", req.URL.Path)
 		return agentwire.CallAnswer{Status: http.StatusInternalServerError}
 	}
 	out := &goingAgentResponse{header: make(http.Header)}
