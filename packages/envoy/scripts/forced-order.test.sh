@@ -85,6 +85,7 @@ member=bcd2345ef067
 changed=cde3456f0078
 fixedbase=def4567a0189
 laterbase=ef05678b129a
+longername=fa06789c23ab
 reverted_commit=0123456789abcdef0123456789abcdef01234567
 
 set_of() {
@@ -243,6 +244,17 @@ drift "$(hooked "$root")/v2.15.4/drifted/server.patch"
 mkdir "$work/driftedset.out"
 forced "$root" "$(planner "$none")" -prepare "$work/driftedset.out"
 check "a set that applies only with fuzz does not fit beside the set that applies exactly" "$(is "$status" 0)"
+
+echo "case: VERSION is read from its own declaration, not from a longer name that ends in it"
+module "$fork" "$(pseudo $longername)" 2.15.4 unfixed
+declared=$GOMODCACHE/$fork@$(pseudo $longername)/server/const.go
+chmod u+w "$declared"
+printf 'package server\n\nconst (\nconstVERSION = "2.15.3"\n\tVERSION = "2.15.4"\n)\n' >"$declared"
+root=$(checkout longername v2.15.4 "$longername" no no)
+mkdir "$work/longername.out"
+forced "$root" "$(planner "$none")" -prepare "$work/longername.out"
+check "a cut that declares constVERSION before VERSION is prepared" "$(is "$status" 0)"
+check "it is taken for the release its VERSION names" "$(contains "$out" "nats-server v2.15.4 ")"
 
 echo "case: -build takes linked or without-fix, and no -server, -compile or -prepare"
 root=$(checkout usage v2.15.4)

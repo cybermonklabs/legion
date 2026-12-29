@@ -213,9 +213,10 @@ type cursorRace struct {
 	afterFaultResult *cursorAfter
 	// planted is set for a control, whose walks run the planted changes.
 	planted bool
-	// markedDrained is the Kept the planted walk marked the cursor at (markDrained), 0 where it
-	// marked none.
+	// markedDrained is the Kept the planted walk tried to mark the cursor at (markDrained), 0 where
+	// it tried none, and drainedOn what its read of the lane answered.
 	markedDrained uint64
+	drainedOn     string
 }
 
 // newCursorRace opens the two listeners on the rig, has the holder claim the role, and keeps
@@ -289,6 +290,10 @@ func (r *cursorRace) walkSecond(ctx context.Context, answered func()) error {
 	head, err := readKeptLaneHead(ctx, r.second.client, lane)
 	switch {
 	case r.planted && (errors.Is(err, bus.ErrUnreadableSubject) || err == nil && !head.left):
+		r.drainedOn = "no copy past the cursor"
+		if err != nil {
+			r.drainedOn = err.Error()
+		}
 		return r.markDrained(ctx, lane)
 	case err != nil:
 		return err
@@ -398,7 +403,7 @@ func (r *cursorRace) afterFault(ctx context.Context, t *testing.T, trial lastseq
 		after.effects = append(after.effects, fmt.Sprintf("the second walk's write moved the cursor back from kept %d to kept %d", r.firstKept, secondKept))
 	}
 	if r.markedDrained != 0 {
-		after.effects = append(after.effects, fmt.Sprintf("planted: the second walk read the lane's \"no message\" as drained to its end and marked the cursor at kept %d", r.markedDrained))
+		after.effects = append(after.effects, fmt.Sprintf("planted: the second walk's read of the lane answered %q, which it took for a lane drained to its end, and it tried to mark the cursor at kept %d", r.drainedOn, r.markedDrained))
 	}
 	again, fresh := r.forwardsOf(r.secondTally)
 	if len(again) > 0 {

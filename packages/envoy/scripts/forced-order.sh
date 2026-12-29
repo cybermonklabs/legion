@@ -468,7 +468,7 @@ fetch() {
 
 release_of() {
   local release
-  release="$(sed -n '/^\(const\)\{0,1\}[[:space:]]*VERSION[[:space:]]*=/{s/^[^"]*"\([^"]*\)".*$/\1/p;q;}' "$1/server/const.go")"
+  release="$(sed -n '/^\(const[[:space:]]\{1,\}\)\{0,1\}[[:space:]]*VERSION[[:space:]]*=/{s/^[^"]*"\([^"]*\)".*$/\1/p;q;}' "$1/server/const.go")"
   [ -n "$release" ] && echo "$release"
 }
 

@@ -1298,8 +1298,8 @@ this test decides is checked by a reviewer.
   which the record's reviewer checks by the go-live read's test.
 - The files a build (2) of a NATS release needs, in that same pull request: the module tree of the
   release it copies, which `go.mod` does not name (`bazel/tools/nats-server-modules/v<release>/`,
-  its `go.mod` and `go.sum` listed under `go_module_proxy` in `MODULE.bazel`), since the build runs
-  offline; and that release's hook set
+  its `go.mod` and `go.sum` listed in `_PROXY_SRCS["workspace"]` of `bazel/go/module_proxy.bzl`),
+  since the build runs offline; and that release's hook set
   (`packages/envoy/internal/testnats/testdata/hooked/v<release>/`), with `revert.patch` and
   `revert.commits` where the build reverts the fix's commits.
 - The member's diff for a new base, `v<base>/loadlastseq-fix.patch`, in each pull request that makes the `replace` name a cut on a base below its line's first fixed release or on a line with no shipped-fix record.
