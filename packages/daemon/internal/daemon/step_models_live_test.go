@@ -1892,7 +1892,7 @@ func (r *stepModelsLive) watchStop(stop stepModelsStop) {
 		defer close(watch.done)
 		for {
 			asked := time.Now()
-			if stepModelsPastBound(stop.clock, asked) {
+			if stepModelsPastBound(stop.clock, stepModelsWait, asked) {
 				return
 			}
 			read, cancel := context.WithDeadline(context.Background(), deadline)
@@ -1900,7 +1900,7 @@ func (r *stepModelsLive) watchStop(stop stepModelsStop) {
 			err := r.readWorkflow(read, stop.issue, &snapshot)
 			answered := time.Now()
 			cancel()
-			if stepModelsPastBound(stop.clock, answered) {
+			if stepModelsPastBound(stop.clock, stepModelsWait, answered) {
 				return
 			}
 			if err != nil {
@@ -1929,8 +1929,8 @@ func (r *stepModelsLive) watchStop(stop stepModelsStop) {
 	}()
 }
 
-func stepModelsPastBound(clock, at time.Time) bool {
-	return !at.Before(clock.Add(stepModelsWait))
+func stepModelsPastBound(clock time.Time, bound time.Duration, at time.Time) bool {
+	return !at.Before(clock.Add(bound))
 }
 
 func (r *stepModelsLive) watchFailure(wait bool) *stepModelsStopWatch {
@@ -2025,7 +2025,9 @@ func (r *stepModelsLive) awaitStopRecordedLocally() {
 			if _, seen := ended[stop.issue.name]; seen {
 				continue
 			}
-			if at, recorded := r.localStopEnd(stop); recorded {
+			at, recorded := r.localStopEnd(stop)
+			answered := time.Now()
+			if recorded && !stepModelsPastBound(stop.clock, stepModelsLocalStopBound, answered) {
 				ended[stop.issue.name] = at
 			}
 		}
@@ -2034,7 +2036,7 @@ func (r *stepModelsLive) awaitStopRecordedLocally() {
 	for _, stop := range r.stops {
 		at, recorded := ended[stop.issue.name]
 		if !recorded {
-			r.fails("the stop's local end", "within %s of the stop request at %s, the daemon's own store holds no end of launch %d of %s's attempt %s bound to session %s",
+			r.fails("the stop's local end", "within %s of the stop request at %s, no read of the daemon's own store answered with an end of launch %d of %s's attempt %s bound to session %s",
 				stepModelsLocalStopBound, stop.asked.Format(time.RFC3339Nano), stop.launch, stop.issue.key, stop.attempt, stop.session)
 		}
 		if at.Before(stop.asked) || at.After(stop.asked.Add(stepModelsLocalStopBound)) {
@@ -2235,16 +2237,20 @@ func TestStepModelsStopJudgesSyntheticOutsideWork(t *testing.T) {
 func TestStepModelsStopBoundCountsElapsedTime(t *testing.T) {
 	asked := time.Now()
 	for _, c := range []struct {
-		name string
-		at   time.Time
-		past bool
+		name  string
+		bound time.Duration
+		at    time.Time
+		past  bool
 	}{
-		{name: "an answer 30.3s after the stop request", at: asked.Add(30300 * time.Millisecond), past: true},
-		{name: "an answer at the bound", at: asked.Add(stepModelsWait), past: true},
-		{name: "an answer 1ms inside the bound", at: asked.Add(stepModelsWait - time.Millisecond), past: false},
-		{name: "an answer at the stop request", at: asked, past: false},
+		{name: "an answer 30.3s after the stop request", bound: stepModelsWait, at: asked.Add(30300 * time.Millisecond), past: true},
+		{name: "an answer at the bound", bound: stepModelsWait, at: asked.Add(stepModelsWait), past: true},
+		{name: "an answer 1ms inside the bound", bound: stepModelsWait, at: asked.Add(stepModelsWait - time.Millisecond), past: false},
+		{name: "an answer at the stop request", bound: stepModelsWait, at: asked, past: false},
+		{name: "a local end read 10.3s after the stop request", bound: stepModelsLocalStopBound, at: asked.Add(10300 * time.Millisecond), past: true},
+		{name: "a local end read at its bound", bound: stepModelsLocalStopBound, at: asked.Add(stepModelsLocalStopBound), past: true},
+		{name: "a local end read 1ms inside its bound", bound: stepModelsLocalStopBound, at: asked.Add(stepModelsLocalStopBound - time.Millisecond), past: false},
 	} {
-		if past := stepModelsPastBound(asked, c.at); past != c.past {
+		if past := stepModelsPastBound(asked, c.bound, c.at); past != c.past {
 			t.Errorf("%s: past the bound %t, want %t", c.name, past, c.past)
 		}
 	}
