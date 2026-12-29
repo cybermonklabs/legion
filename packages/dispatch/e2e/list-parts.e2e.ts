@@ -696,10 +696,7 @@ test("Inbox reading pane and phone reading view draw each ask's priority control
       }
       await expectPriorityControl(await headControls(page), seeded, side, "design");
       await expect(listForm(inboxPane(page), "urgency", "badge")).toHaveCount(0);
-      if (isPhone(page)) {
-        await page.keyboard.press("Escape");
-        await backToList(page);
-      }
+      if (isPhone(page)) await backToList(page);
     }
   } finally {
     await alice.close();

@@ -24,7 +24,7 @@ import {
   snoozeAsk,
   unsnoozeAsk,
 } from "./api";
-import { askBack, openAskRecipients, pressMenuItem } from "./ask-card";
+import { askBack, openCardRecipients, pressMenuItem } from "./ask-card";
 import { recordClipboard } from "./clipboard";
 import { needsYouCards } from "./editor";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
@@ -208,7 +208,8 @@ test("an ask thread shows its newest two replies, expands the earlier ones, and 
     await expect.poll(replyBodies).toEqual(["Newer reply", "Newest reply"]);
 
     await askBack(card, "Fresh reply");
-    await expect.poll(replyBodies).toEqual(["Newest reply", "Fresh reply"]);
+    await expect.poll(replyBodies).toEqual(["Newer reply", "Newest reply", "Fresh reply"]);
+    await expect(showMore).toHaveAttribute("aria-expanded", "false");
     const after = testInfo.outputPath(`ask-thread-after-${testInfo.project.name}.png`);
     await page.screenshot({ path: after, fullPage: true });
     await testInfo.attach(`ask thread after (${testInfo.project.name})`, {
@@ -1688,7 +1689,7 @@ test("an ask card's time stays with its author, never opening a line of its own 
       const box = await locator.boundingBox();
       return Math.round((box?.y ?? -1) + (box?.height ?? 0) / 2);
     };
-    const chip = card.getByRole("button", { name: /Reviewing PR #1489/ });
+    const chip = card.getByRole("link", { name: /Reviewing PR #1489/ });
     const time = card.locator("time").first();
     await expect(chip).toBeVisible();
     await expect(time).toBeVisible();
@@ -1732,16 +1733,17 @@ test("on a phone the reading view a row opens sets its issue's priority, opens w
     expect((await patch).postDataJSON()).toEqual({ priority: 0 });
     await expect.poll(() => getIssue(first.key)).toMatchObject({ priority: 0 });
 
-    const more = readingView(page).getByRole("button", { exact: true, name: "More" });
-    await more.click();
+    const more = controls.locator("[data-ask-card-head] [data-ask-more]");
     await expect(more).toHaveAttribute("aria-expanded", "false");
     const card = inboxPane(page).getByTestId(`ask-${ask.id}`);
-    const recipients = await openAskRecipients(card);
+    const recipients = await openCardRecipients(card);
     await expect(recipients).toContainText("Reaches");
-    const asker = card.locator('[data-control="panel-trigger"]');
-    await expect(asker).toHaveAttribute("aria-expanded", "true");
-    await page.keyboard.press("Escape");
-    await expect(recipients).toHaveCount(0);
+    const reaches = recipients.locator("[data-ask-reaches]");
+    await expect(reaches).toHaveAttribute("aria-expanded", "true");
+    await expect(recipients.getByRole("listitem").first()).toBeVisible();
+    await reaches.click();
+    await expect(reaches).toHaveAttribute("aria-expanded", "false");
+    await expect(recipients.getByRole("listitem")).toHaveCount(0);
 
     await card.getByRole("radio", { name: "Ship" }).click();
     await card.getByRole("button", { exact: true, name: "Answer" }).click();
