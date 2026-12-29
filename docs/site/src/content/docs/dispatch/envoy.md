@@ -1223,9 +1223,9 @@ What the daemon does depends on the original message:
   long as that approval stands. A request for changes on a later version ends it, and the older
   request may then come back beside the newer one. Once the tree was admitted again, and until its
   design step is registered again, the daemon no longer holds what may have replaced a decision:
-  every request for changes and every answer comes back, and the catch-up tells the architect to
-  read each. The approval does not come back once the tree was admitted again, since the admission
-  has already kept the one that stands.
+  every request for changes, every answer and every approval that was kept as a decision comes
+  back, and the catch-up tells the architect to read each. The approval that the admission keeps
+  does not come back then: it stands already.
 - **Another message of its own,** whose key begins `legion-outbox:`, `legion-answer:` or
   `legion-update-ask:`: an outbox notice to the controller, an answer, an update ask, or an
   architect's notice whose key is past those 7 days. The daemon ends nothing and writes one warning,
@@ -1250,9 +1250,10 @@ the project works in),
 subject) and
 `legion-go-<project>-kept` (filtering `notifications.envoy.kept.daemon.<project>.>`, the notices
 [above](#notices-of-a-role-message-envoy-did-not-deliver)). With `scoped_nats_intake` it opens five
-more, which read the project events of Dispatch and its own private subjects, each under its own
-filter. Each takes explicit acknowledgements: the daemon acknowledges a message once it has handled
-it.
+more, each under its own filter: `legion-go-<project>-project` and `-project-access` read the project
+events of Dispatch, and `-private-dispatch`, `-private-project` and `-private-wake` its own private
+subjects. Each takes explicit acknowledgements: the daemon acknowledges a message once it has
+handled it.
 The listener reports three kinds of wake on `notifications.legion.wake`: `role_message` for a
 role with no live holder,
 `agent_message` for a direct message to a gone session, and `followed_topic` for a message on a

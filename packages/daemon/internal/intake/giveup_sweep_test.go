@@ -189,7 +189,7 @@ func TestOnFreshNamesTheSweepGivesUpAFailingMessageOfEachDurable(t *testing.T) {
 	failing := map[string]uint64{
 		dispatchConsumerName(spec.Project): publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t)).Sequence,
 		githubConsumerName(spec.Project):   publish(t, js, "notifications.github.sjawhar.legion.pr.1", pullRequestOpenedEnvelope(t, 1)).Sequence,
-		WakeConsumerName(spec.Project):     publish(t, js, legionWakeSubject, ready).Sequence,
+		wakeConsumerName(spec.Project):     publish(t, js, legionWakeSubject, ready).Sequence,
 		keptConsumerName(spec.Project):     publishKeptNotice(t, js, keptNoticeOn(t, notice, spec.Project), notice.id, []byte(notice.body)).Sequence,
 	}
 	for logical, seq := range failing {

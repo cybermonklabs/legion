@@ -892,6 +892,9 @@ func (r *childAdoptionLive) releaseRefuses() {
 	r.frees(r.key(20), r.key(19), "the root step 10 slotted")
 	ctx := context.Background()
 	r.board.show(u, "in_progress")
+	if _, err := r.st.OpenTreeLifecycle(ctx, r.project, u, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatalf("open the lifecycle of %s: %v", u, err)
+	}
 	r.write(fmt.Sprintf("%s, a second tree holding a free slot, and %s, its child parked in backlog", u, g), func(tx pgx.Tx) error {
 		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: u, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: u, Project: r.cfg.Project,
@@ -910,9 +913,6 @@ func (r *childAdoptionLive) releaseRefuses() {
 		}, phase.Done)
 		return err
 	})
-	if _, err := r.st.OpenTreeLifecycle(ctx, r.project, u, treelifecycle.AuthorityWorkflow); err != nil {
-		t.Fatalf("open the lifecycle of %s: %v", u, err)
-	}
 	r.inTree(g, u)
 	if got := r.issue(u); got.Slot == nil {
 		t.Fatalf("%s holds no slot", u)

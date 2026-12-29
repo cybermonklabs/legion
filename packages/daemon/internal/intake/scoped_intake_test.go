@@ -218,7 +218,7 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 		t.Fatal("successful rank delivery did not clear its migrated failure")
 	}
 	assertAcknowledgedThrough(t, stream, githubConsumerName(spec.Project), checkSent)
-	assertAcknowledgedThrough(t, stream, WakeConsumerName(spec.Project), wakeSent)
+	assertAcknowledgedThrough(t, stream, wakeConsumerName(spec.Project), wakeSent)
 	assertAcknowledgedThrough(t, stream, keptConsumerName(spec.Project), noticeSent)
 	privateWake := publish(t, adminJS, "private.CAPTURE.notifications.legion.wake", envelopeJSON(t, "private-scope-wake", "envoy",
 		fmt.Sprintf(`{"kind":%q,"session":"ses_private_scope_wake","at":%d}`, ListenerWakeAgent, time.Now().UnixMilli())))
@@ -454,7 +454,7 @@ func TestScopedDaemonFreshRankStartsAtTheLiveDispatchFloor(t *testing.T) {
 	}
 	cut := &Consumers{spec: spec, pool: testpg.ForProject(pool), js: js, stream: scoped,
 		names: cutScopedNaming{names}, remade: remade, created: scoped.CachedInfo().Created}
-	err = cut.openScoped(ctx)
+	err = cut.openLanes(ctx, dispatchConsumerConfig(spec, nil), githubConsumerConfig(spec, spec.Repositories))
 	cut.Close()
 	if !errors.Is(err, errMigrationInterrupted) {
 		t.Fatalf("fresh split did not reach the interruption before narrowing Dispatch: %v", err)
@@ -613,7 +613,7 @@ func TestScopedDaemonPrivateLanesStartAfterTheirLegacyFloors(t *testing.T) {
 		t.Fatal(err)
 	}
 	oldWake, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{
-		Durable: WakeConsumerName(spec.Project), FilterSubject: legionWakeSubject, AckPolicy: jetstream.AckExplicitPolicy,
+		Durable: wakeConsumerName(spec.Project), FilterSubject: legionWakeSubject, AckPolicy: jetstream.AckExplicitPolicy,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -640,7 +640,7 @@ func TestScopedDaemonPrivateLanesStartAfterTheirLegacyFloors(t *testing.T) {
 		}
 	}
 	wake := publish(t, admin, legionWakeSubject, []byte("prior shared wake"))
-	ackFloor(oldWake, WakeConsumerName(spec.Project), wake.Sequence)
+	ackFloor(oldWake, wakeConsumerName(spec.Project), wake.Sequence)
 	privateWake := publish(t, admin, rows[2].subject, []byte("above wake floor but below Dispatch floor"))
 	public := publish(t, admin, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte("prior public issue"))
 	ackFloor(old, dispatchConsumerName(spec.Project), public.Sequence)

@@ -1365,7 +1365,8 @@ What each part is for:
   seeds for the agents and for the daemon's own connection, each in a file only its owner can read.
 - **`consumer_names`** (optional) is how the daemon names its durable consumers,
   `legion-go-<project>-dispatch`, `-github`, `-wake`, `-kept`, the five more that
-  `scoped_nats_intake` opens and the hand-off consumer `legion-go-<token>-answers`, `<token>` the
+  `scoped_nats_intake` opens (`-project`, `-project-access`, `-private-dispatch`, `-private-project`
+  and `-private-wake`) and the hand-off consumer `legion-go-<token>-answers`, `<token>` the
   project's letters and digits in lower case: `fixed` (the default) keeps those names,
   and `fresh` makes a new name at each creation, `<logical>~<id>`, which the daemon's
   `intake_consumers` table selects. An absent key, or one with no value (null), is the default; an
@@ -2476,7 +2477,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   the project's roles ended undelivered; nothing publishes them yet, and
   [Envoy](/legion/dispatch/envoy/#notices-of-a-role-message-envoy-did-not-deliver) says what they
   carry and what the daemon does with each). With `scoped_nats_intake` there is a line for each of
-  the five more that the daemon then opens. Each says how
+  the five more that the daemon then opens (`-project`, `-project-access`, `-private-dispatch`,
+  `-private-project` and `-private-wake`). Each says how
   many messages wait for the consumer, delivered and not yet handled or not yet delivered, the
   events the daemon will acknowledge without acting on included, and how long ago the oldest of
   them was stored (`oldest unknown` when that message is not known). A message is handled

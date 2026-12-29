@@ -3242,7 +3242,9 @@ tells nothing: that completion decides the issue.
 - **`intake: a durable consumer's physical name could not be settled`** (an error line with
   `consumer`, `physical`, `op` and `error`). The daemon runs with `consumer_names: fresh`, so
   each of its durable consumers, the logical names `legion-go-<project>-dispatch`, `-github`,
-  `-wake`, `-kept` and the hand-off consumer's `legion-go-<token>-answers` (`consumer`), is a physical consumer of its own at each creation,
+  `-wake`, `-kept`, the five more that `scoped_nats_intake` opens (`-project`, `-project-access`,
+  `-private-dispatch`, `-private-project` and `-private-wake`) and the hand-off consumer's
+  `legion-go-<token>-answers` (`consumer`), is a physical consumer of its own at each creation,
   `<logical>~<id>` (`physical`, empty when none was read), which the logical name's row of the
   daemon's `intake_consumers` table selects. One step of settling that name failed (`op`): `select`
   refuses before anything is made, `create` and `missing_current` are a create, `recover` settles a
