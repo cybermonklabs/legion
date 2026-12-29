@@ -88,10 +88,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
       const heading = page.getByRole("heading", { level: 1, name: /^Inbox( \d+)?$/ });
       const wideEnoughForPane = wideLayout(page);
       return wideEnoughForPane
-        ? [
-            heading,
-            inboxAnswerFootDrawn(page).first().or(inboxApprovalCardDrawn(page).first()),
-          ]
+        ? [heading, inboxAnswerFootDrawn(page).first().or(inboxApprovalCardDrawn(page).first())]
         : [
             heading
               .or(page.getByRole("button", { exact: true, name: "Back to the Inbox list" }))
