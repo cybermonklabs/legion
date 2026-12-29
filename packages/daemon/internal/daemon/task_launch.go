@@ -95,11 +95,7 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 }
 
 func (w *workflowRuntime) taskLaunchAllowed(ctx context.Context, issue string) (bool, error) {
-	if w.releaseMark.held() {
-		return false, nil
-	}
-	release, found, err := w.bootStore.ReadProjectRelease(ctx, w.projectID)
-	if err != nil || found && release.EndedAt.IsZero() {
+	if _, _, err := w.bootStore.ReadProjectRelease(ctx, w.projectID); err != nil {
 		return false, err
 	}
 	_, paused, err := w.bootStore.OpenPause(ctx, w.dispatchProject)
