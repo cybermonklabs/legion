@@ -79,9 +79,9 @@ func (w *world) startReads() *reads {
 }
 
 type statement struct {
-	owner            string
-	projects, topics []string
-	replaces         []string
+	owner    string
+	topics   []string
+	replaces []string
 }
 
 func (r *reads) states(ctx context.Context, session string, said statement) (listID string, err error) {
@@ -110,7 +110,7 @@ func (r *reads) states(ctx context.Context, session string, said statement) (lis
 	if _, err := write(ctx, r.conn, recordKey(session), stored, revision); err != nil {
 		return "", err
 	}
-	entry := listEntry{ListID: newID(), Owner: said.owner, Projects: said.projects, Topics: said.topics, StatedLogID: stores.Log}
+	entry := listEntry{ListID: newID(), Owner: said.owner, Topics: said.topics, StatedLogID: stores.Log}
 	if err := r.log(ctx, session, entry); err != nil {
 		return "", err
 	}

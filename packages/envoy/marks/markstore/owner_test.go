@@ -32,14 +32,17 @@ const (
 )
 
 func ownerRights() testnats.Grant {
-	allow := []string{"$KV." + native.MarksBucket + ".mark." + owner + ".*", "$KV." + native.MarksBucket + ".complete." + owner}
+	allow := []string{
+		"$KV." + native.MarksBucket + ".mark." + owner + ".*", "$KV." + native.MarksBucket + ".complete." + owner,
+		"$JS.API.CONSUMER.RESET.KV_" + native.MarksBucket + "." + topology.OwnerReaderName(owner),
+	}
 	for bucket, keys := range map[string][]string{
 		native.MarksBucket:  {"mark." + owner + ".*", "complete." + owner},
 		native.FanoutBucket: {"mail." + owner + ".*"},
 		roleAnswersBucket:   {"roles." + owner + ".*"},
 	} {
 		reader := "KV_" + bucket + "." + topology.OwnerReaderName(owner)
-		allow = append(allow, "$JS.API.CONSUMER.INFO."+reader, "$JS.API.CONSUMER.RESET."+reader, "$JS.API.CONSUMER.MSG.NEXT."+reader)
+		allow = append(allow, "$JS.API.CONSUMER.INFO."+reader, "$JS.API.CONSUMER.MSG.NEXT."+reader)
 		for _, key := range keys {
 			allow = append(allow, "$JS.API.DIRECT.GET.KV_"+bucket+".$KV."+bucket+"."+key)
 		}

@@ -1,11 +1,11 @@
---- a/packages/envoy/internal/fanout/marks/marks.go
-+++ b/packages/envoy/internal/fanout/marks/marks.go
-@@ -19,7 +19,7 @@
- 	JudgedAnewAfter = 10
- 
- 	triesAgainEvery = time.Second
--	workers         = 8
-+	workers         = 1
- )
- 
- // Store is what Marks reads and writes of the store of marks. A markstore.Store is one.
+--- a/packages/envoy/internal/fanout/marks/run.go
++++ b/packages/envoy/internal/fanout/marks/run.go
+@@ -22,7 +22,7 @@
+ // failed is tried again within a second. failed is told of each failure, from several goroutines.
+ func (m *Marks) Run(ctx context.Context, failed func(error)) {
+ 	var all sync.WaitGroup
+-	for _, order := range workers {
++	for _, order := range workers[1:2] {
+ 		all.Go(func() { m.works(ctx, order, failed) })
+ 	}
+ 	again, compare := time.NewTicker(triesAgainEvery), time.NewTicker(m.CompareEvery)

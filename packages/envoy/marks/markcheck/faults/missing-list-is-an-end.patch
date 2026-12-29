@@ -1,17 +1,13 @@
 --- a/packages/envoy/internal/fanout/marks/judge.go
 +++ b/packages/envoy/internal/fanout/marks/judge.go
-@@ -111,7 +111,7 @@
- 		w.next.hasPassed = w.slice.Passed(w.of.Session, w.next.waitsFor)
- 	}
- 	w.list = w.slice.List(w.of.Session)
--	if w.hasSpoken && w.list.IsEnded {
-+	if w.hasSpoken && !w.list.IsStated {
- 		if hasEnded, err := w.ends(ctx); hasEnded || err != nil {
- 			return err
- 		}
-@@ -132,11 +132,11 @@
+@@ -147,15 +147,15 @@
+ }
  
  func (w *work) ends(ctx context.Context) (hasEnded bool, err error) {
+-	if !w.hasSpoken || !w.list.IsEnded {
++	if !w.hasSpoken || w.list.IsStated {
+ 		return false, nil
+ 	}
  	last, err := w.slice.LastOfList(ctx, w.of.Session)
 -	if err != nil || !last.IsEnded {
 +	if err != nil || last.IsStated {

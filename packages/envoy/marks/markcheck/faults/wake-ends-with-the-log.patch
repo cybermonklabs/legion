@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markcheck/fanout.go
 +++ b/packages/envoy/marks/markcheck/fanout.go
-@@ -596,6 +596,13 @@
+@@ -594,6 +594,13 @@
  			return err
  		}
  		step = "writes " + answer.State

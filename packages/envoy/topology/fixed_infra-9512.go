@@ -69,7 +69,8 @@ type OwnerReader struct {
 func OwnerReaderName(owner string) string { return "marks-" + owner }
 
 // OwnerReaders declares the three fixed readers of owner: its own keys in the store of marks, fan-out's
-// answers and the role service's. Provisioning makes them, and the owner resets and reads them by name.
+// answers and the role service's. Provisioning makes them, and the owner reads them by name. It resets the one in the
+// store of marks alone.
 // Each is filtered to this owner's keys, since another owner's name and titles can be private. The owner
 // may not read the state of the store, so its reader there carries the store's identity: whoever makes
 // the store under a new identity makes this reader with it.

@@ -27,6 +27,7 @@ go_test(
     name = "marks_test",
     size = "small",  # keep
     srcs = [
+        "independent_test.go",
         "marks_test.go",
         "random_test.go",
         "standins_test.go",

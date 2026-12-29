@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"slices"
 
 	"github.com/sjawhar/envoy/marks"
 	"github.com/sjawhar/envoy/marks/markstore"
@@ -33,18 +32,12 @@ type List struct {
 	// IsStated is true for a list, and IsEnded for the end of one.
 	IsStated, IsEnded bool
 	// Owner is the owner that the session's token named at its sign-in, empty for a session without one.
-	Owner    string
-	Projects []string
+	Owner string
 	// Log is the identity of the log in which the session itself stated the list, or in which the end
 	// was written.
 	Log string
 	// IsMove is true for the end that a move to another listener writes.
 	IsMove bool
-}
-
-func (l List) equal(other List) bool {
-	return l.IsStated == other.IsStated && l.IsEnded == other.IsEnded && l.IsMove == other.IsMove && l.Owner == other.Owner &&
-		l.Log == other.Log && slices.Equal(l.Projects, other.Projects)
 }
 
 // Record is what the read service has stored of a session.

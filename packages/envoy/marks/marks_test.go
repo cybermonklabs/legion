@@ -5,7 +5,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/marks"
 )
 
@@ -105,26 +104,5 @@ func TestParseOwnersReadsTheStacksSetting(t *testing.T) {
 		if owners, err := marks.ParseOwners(value); err == nil {
 			t.Errorf("ParseOwners(%q) = %v, want a refusal", value, owners)
 		}
-	}
-}
-
-func TestViewersAreThoseOfTheMarksOwnProjects(t *testing.T) {
-	mark := native.Mark{ID: "1"}
-	for _, row := range []struct {
-		name     string
-		projects *native.Projects
-		want     []string
-		known    bool
-	}{
-		{"the mark's projects", &native.Projects{ID: "1", Projects: []string{"DSP"}}, []string{"DSP"}, true},
-		{"a session of no project", &native.Projects{ID: "1", Projects: []string{}}, nil, true},
-		{"no value", nil, nil, false},
-		{"another mark's projects", &native.Projects{ID: "0", Projects: []string{"DSP"}}, nil, false},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			if got, known := marks.Viewers(mark, row.projects); known != row.known || !slices.Equal(got, row.want) {
-				t.Errorf("Viewers = %v, %t; want %v, %t", got, known, row.want, row.known)
-			}
-		})
 	}
 }

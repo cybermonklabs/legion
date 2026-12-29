@@ -2,13 +2,18 @@ package marks
 
 import (
 	"context"
+	"fmt"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/marks"
 	"github.com/sjawhar/envoy/marks/markstore"
 )
 
-const answersWithin = 5 * time.Second
+const (
+	answersWithin = 5 * time.Second
+	triesWhenLate = 2
+)
 
 func within[T any](ctx context.Context, call func(context.Context) (T, error)) (T, error) {
 	ctx, cancel := context.WithTimeout(ctx, answersWithin)
@@ -16,47 +21,90 @@ func within[T any](ctx context.Context, call func(context.Context) (T, error)) (
 	return call(ctx)
 }
 
-type boundedSlice struct{ Slice }
-
-func (b boundedSlice) LogEnd(ctx context.Context) (Position, error) {
-	return within(ctx, b.Slice.LogEnd)
+type line struct {
+	mu     sync.Mutex
+	open   int
+	isLate bool
 }
 
-func (b boundedSlice) FirstHeld(ctx context.Context) (marks.Copy, error) {
-	return within(ctx, b.Slice.FirstHeld)
+func (l *line) enters() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.isLate && l.open >= triesWhenLate {
+		return false
+	}
+	l.open++
+	return true
 }
 
-func (b boundedSlice) LastOfList(ctx context.Context, session string) (List, error) {
-	return within(ctx, func(ctx context.Context) (List, error) { return b.Slice.LastOfList(ctx, session) })
+func (l *line) leaves(isLate bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.open--
+	l.isLate = isLate
 }
 
-func (b boundedSlice) Stored(ctx context.Context, key string) (markstore.Value, error) {
-	return within(ctx, func(ctx context.Context) (markstore.Value, error) { return b.Slice.Stored(ctx, key) })
+func through[T any](ctx context.Context, l *line, call func(context.Context) (T, error)) (answer T, err error) {
+	if !l.enters() {
+		return answer, fmt.Errorf("not asked, since the last call of its kind got no answer: %w", context.DeadlineExceeded)
+	}
+	return within(ctx, func(ctx context.Context) (T, error) {
+		answer, err := call(ctx)
+		l.leaves(err != nil && ctx.Err() != nil)
+		return answer, err
+	})
 }
 
-func (b boundedSlice) Write(ctx context.Context, key string, data []byte, revision uint64) error {
-	_, err := within(ctx, func(ctx context.Context) (struct{}, error) {
+type boundedSlice struct {
+	Slice
+	logEnd, firstHeld, lastOfList, stored, write line
+}
+
+func (b *boundedSlice) LogEnd(ctx context.Context) (Position, error) {
+	return through(ctx, &b.logEnd, b.Slice.LogEnd)
+}
+
+func (b *boundedSlice) FirstHeld(ctx context.Context) (marks.Copy, error) {
+	return through(ctx, &b.firstHeld, b.Slice.FirstHeld)
+}
+
+func (b *boundedSlice) LastOfList(ctx context.Context, session string) (List, error) {
+	return through(ctx, &b.lastOfList, func(ctx context.Context) (List, error) { return b.Slice.LastOfList(ctx, session) })
+}
+
+func (b *boundedSlice) Stored(ctx context.Context, key string) (markstore.Value, error) {
+	return through(ctx, &b.stored, func(ctx context.Context) (markstore.Value, error) { return b.Slice.Stored(ctx, key) })
+}
+
+func (b *boundedSlice) Write(ctx context.Context, key string, data []byte, revision uint64) error {
+	_, err := through(ctx, &b.write, func(ctx context.Context) (struct{}, error) {
 		return struct{}{}, b.Slice.Write(ctx, key, data, revision)
 	})
 	return err
 }
 
-type boundedRecords struct{ records Records }
-
-func (b boundedRecords) Record(ctx context.Context, session string) (Record, error) {
-	return within(ctx, func(ctx context.Context) (Record, error) { return b.records.Record(ctx, session) })
+type boundedRecords struct {
+	records       Records
+	record, moves line
 }
 
-func (b boundedRecords) IsServedByListener(ctx context.Context, session string) (bool, error) {
-	return within(ctx, func(ctx context.Context) (bool, error) { return b.records.IsServedByListener(ctx, session) })
+func (b *boundedRecords) Record(ctx context.Context, session string) (Record, error) {
+	return through(ctx, &b.record, func(ctx context.Context) (Record, error) { return b.records.Record(ctx, session) })
 }
 
-type boundedStore struct{ store Store }
-
-func (b boundedStore) Read(ctx context.Context, owner, session string) (markstore.Reading, error) {
-	return within(ctx, func(ctx context.Context) (markstore.Reading, error) { return b.store.Read(ctx, owner, session) })
+func (b *boundedRecords) IsServedByListener(ctx context.Context, session string) (bool, error) {
+	return through(ctx, &b.moves, func(ctx context.Context) (bool, error) { return b.records.IsServedByListener(ctx, session) })
 }
 
-func (b boundedStore) End(ctx context.Context, at markstore.Reading, reason string, when time.Time) (uint64, error) {
-	return within(ctx, func(ctx context.Context) (uint64, error) { return b.store.End(ctx, at, reason, when) })
+type boundedStore struct {
+	store     Store
+	read, end line
+}
+
+func (b *boundedStore) Read(ctx context.Context, owner, session string) (markstore.Reading, error) {
+	return through(ctx, &b.read, func(ctx context.Context) (markstore.Reading, error) { return b.store.Read(ctx, owner, session) })
+}
+
+func (b *boundedStore) End(ctx context.Context, at markstore.Reading, reason string, when time.Time) (uint64, error) {
+	return through(ctx, &b.end, func(ctx context.Context) (uint64, error) { return b.store.End(ctx, at, reason, when) })
 }

@@ -8,13 +8,20 @@ import (
 	"time"
 )
 
-// Run works on each mark that is due, on up to 8 of them side by side, and compares all marks every CompareEvery. It
+var workers = [16][]class{
+	{background, change, wake}, {wake, change, background}, {wake, change, background}, {wake, change, background},
+	{wake, change, background}, {wake, change, background}, {wake, change, background}, {wake, change, background},
+	{change, wake}, {wake, change}, {wake, change}, {wake, change},
+	{wake, change}, {wake, change}, {wake, change}, {wake},
+}
+
+// Run works on each mark that is due, on up to 16 of them side by side, and compares all marks every CompareEvery. It
 // returns once ctx has ended and no call to the slice is under way: from then on nothing asks the slice. One that
 // failed is tried again within a second. failed is told of each failure, from several goroutines.
 func (m *Marks) Run(ctx context.Context, failed func(error)) {
 	var all sync.WaitGroup
-	for range workers {
-		all.Go(func() { m.works(ctx, failed) })
+	for _, order := range workers {
+		all.Go(func() { m.works(ctx, order, failed) })
 	}
 	again, compare := time.NewTicker(triesAgainEvery), time.NewTicker(m.CompareEvery)
 	defer again.Stop()
@@ -31,21 +38,21 @@ func (m *Marks) Run(ctx context.Context, failed func(error)) {
 	all.Wait()
 }
 
-func (m *Marks) works(ctx context.Context, failed func(error)) {
+func (m *Marks) works(ctx context.Context, order []class, failed func(error)) {
 	for ctx.Err() == nil {
 		m.findsReady()
-		of, isDue := m.next()
-		if !isDue {
+		of, idle := m.next(order)
+		if idle != nil {
 			select {
 			case <-ctx.Done():
-			case <-m.wake:
+			case <-idle:
 			}
 			continue
 		}
-		isUnread, err := m.settle(ctx, of)
-		m.finish(of, isUnread, err)
-		if err != nil && ctx.Err() == nil {
-			failed(fmt.Errorf("the mark of %s under %s: %w", of.Session, of.Owner, err))
+		found := m.settle(ctx, of)
+		m.finish(of, found)
+		if found.err != nil && ctx.Err() == nil {
+			failed(fmt.Errorf("the mark of %s under %s: %w", of.Session, of.Owner, found.err))
 		}
 	}
 }
@@ -53,8 +60,8 @@ func (m *Marks) works(ctx context.Context, failed func(error)) {
 func (m *Marks) triesAgain() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for of := range m.failed {
-		m.makeDue(of)
+	for of, as := range m.failed {
+		m.makeDue(of, as)
 	}
 	clear(m.failed)
 }
@@ -92,39 +99,44 @@ func (m *Marks) isReady(of Name, known mark) bool {
 func (m *Marks) waitsNoLonger(of Name) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.waiting, of)
-	m.makeDue(of)
+	if as, isWaiting := m.waiting[of]; isWaiting {
+		delete(m.waiting, of)
+		m.makeDue(of, as)
+	}
 }
 
-func (m *Marks) next() (Name, bool) {
+func (m *Marks) next(order []class) (of Name, idle <-chan struct{}) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !m.hasStarted {
-		return Name{}, false
+		return Name{}, m.idle
 	}
-	for _, from := range [...]map[Name]struct{}{m.woken, m.due} {
-		for of := range from {
+	for _, as := range order {
+		for of := range m.due[as] {
 			if _, isBusy := m.busy[of]; isBusy {
 				continue
 			}
-			delete(m.woken, of)
-			delete(m.due, of)
+			delete(m.due[as], of)
 			delete(m.failed, of)
-			m.busy[of] = struct{}{}
-			return of, true
+			m.busy[of] = as
+			return of, nil
 		}
 	}
-	return Name{}, false
+	return Name{}, m.idle
 }
 
-func (m *Marks) finish(of Name, isUnread bool, err error) {
+func (m *Marks) finish(of Name, found outcome) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	as := m.busy[of]
 	delete(m.busy, of)
 	switch {
-	case isUnread:
-		m.unread[of] = struct{}{}
-	case err != nil:
-		m.failed[of] = struct{}{}
+	case found.isUnread:
+		m.unread[of] = as
+	case found.err != nil && found.owesWake:
+		m.failed[of] = wake
+	case found.err != nil:
+		m.failed[of] = background
 	}
+	m.signal()
 }

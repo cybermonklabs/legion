@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -170,6 +172,50 @@ func TestASliceIsAskedNothingOnceRunHasReturned(t *testing.T) {
 		r.passes(2 * marks.CompareEvery)
 		require.Zero(r, r.slice.memory.Load(), "the slice left while the list was read")
 	})
+}
+
+func TestDetachWaitsForWhatIsAskedAndAdmitsNothingMore(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(r *rig) {
+		watch := watched(r.T, newNews(), r.slice)
+		r.stores(mailOf("ses_a"), r.encoded(r.none(first, 7)))
+		r.stores(mailOf("ses_b"), r.encoded(r.none(first, 7)))
+		var slice sync.Mutex
+		var asked, askedLate atomic.Int64
+		var hasForgotten, hasLeft atomic.Bool
+		reached, goesOn := make(chan struct{}), make(chan struct{})
+		watch.Attach(r.marks, func(string) bool {
+			slice.Lock()
+			defer slice.Unlock()
+			if hasForgotten.Load() {
+				askedLate.Add(1)
+			}
+			if asked.Add(1) == 1 {
+				close(reached)
+				<-goesOn
+			}
+			return true
+		})
+		<-reached
+		go func() {
+			watch.Detach(r.marks)
+			hasLeft.Store(true)
+			hasForgotten.Store(true)
+		}()
+		time.Sleep(time.Second)
+		require.False(r, hasLeft.Load(), "the slice is still asked")
+		require.Contains(r, string(metricsOf(watch)), "envoy_marks_standing 0", "the watch goes on meanwhile")
+		close(goesOn)
+		time.Sleep(3 * marks.CompareEvery)
+		require.True(r, hasLeft.Load())
+		require.Zero(r, askedLate.Load())
+	})
+}
+
+func metricsOf(watch *marks.Watch) []byte {
+	registry := metrics.New()
+	watch.Register(registry)
+	return registry.Text("envoy_marks_standing")
 }
 
 func TestASliceThatStartsWhileTheStoreIsKnownToBeSilentWakesAtOnce(t *testing.T) {

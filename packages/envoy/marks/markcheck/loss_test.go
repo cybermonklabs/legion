@@ -213,14 +213,14 @@ func (c *rigCase) cannotRead(member int, at key) {
 	c.cluster.AwaitStreamStored(c.t, "$G", at.store, 3, summary.LastSeq)
 }
 
-func (c *rigCase) found(member int, at key, canRead bool) (stored bus.StreamValue) {
+// found is what a look at key brings. Any server that holds the store answers one, so where a single server cannot read
+// the value, the looks bring it and nothing in turn.
+func (c *rigCase) found(at key, canRead bool) (stored bus.StreamValue) {
 	c.t.Helper()
-	conn := c.connectTo(c.cluster.URLs()[member], adminName)
-	defer conn.Close()
-	testwait.Eventually(c.t, fmt.Sprintf("%s answers a look (it can read the value: %t)", c.cluster.Name(member), canRead), func() bool {
+	testwait.Eventually(c.t, fmt.Sprintf("a look at %s brings a value: %t", at.name, canRead), func() bool {
 		ctx, cancel := c.context()
 		defer cancel()
-		answer, err := conn.RequestWithContext(ctx, "$JS.API.DIRECT.GET."+at.store+"."+at.subject(), nil)
+		answer, err := c.admin.RequestWithContext(ctx, "$JS.API.DIRECT.GET."+at.store+"."+at.subject(), nil)
 		if err != nil {
 			return false
 		}
@@ -232,6 +232,21 @@ func (c *rigCase) found(member int, at key, canRead bool) (stored bus.StreamValu
 		return err == nil && (stored.Seq != 0) == canRead
 	})
 	return stored
+}
+
+// misses waits until a look of the owner's own has found nothing at key, and the pass that made it has ended.
+func (c *rigCase) misses(at key) {
+	c.t.Helper()
+	name, isOne := native.ParseMarkKey(at.name)
+	require.True(c.t, isOne)
+	missed := func() int64 {
+		c.owner.mu.Lock()
+		defer c.owner.mu.Unlock()
+		return c.owner.missed[name]
+	}
+	before := missed()
+	testwait.Eventually(c.t, "the owner finds nothing at "+at.name, func() bool { return missed() > before })
+	c.passes(1)
 }
 
 func (f *fanout) unreadable() int {
@@ -438,7 +453,7 @@ func TestLoss8AMarkThatTheStoresLeaderCannotRead(t *testing.T) {
 	cannotReadAKey(t, markKey(ownerA, "a1"), false)
 }
 
-func TestLoss8AMarkThatTheServerOfTheOwnersLooksCannotRead(t *testing.T) {
+func TestLoss8AMarkThatTheServerOfTheOwnersReaderCannotRead(t *testing.T) {
 	cannotReadAKey(t, markKey(ownerA, "a1"), true)
 }
 
@@ -446,11 +461,11 @@ func TestLoss8ACompleteThatTheStoresLeaderCannotRead(t *testing.T) {
 	cannotReadAKey(t, completeKey(ownerA), false)
 }
 
-func TestLoss8ACompleteThatTheServerOfTheOwnersLooksCannotRead(t *testing.T) {
+func TestLoss8ACompleteThatTheServerOfTheOwnersReaderCannotRead(t *testing.T) {
 	cannotReadAKey(t, completeKey(ownerA), true)
 }
 
-func cannotReadAKey(t *testing.T, at key, isOwners bool) {
+func cannotReadAKey(t *testing.T, at key, isOfReader bool) {
 	t.Parallel()
 	c := begin(t)
 	first, second, third := c.agent("a1", news), c.agent("a2", news), c.agent("a3", news)
@@ -464,23 +479,20 @@ func cannotReadAKey(t *testing.T, at key, isOwners bool) {
 	good := (bad + 1) % 3
 	c.cannotRead(bad, at)
 	leader, reader := bad, good
-	if isOwners {
+	if isOfReader {
 		leader, reader = good, bad
 	}
 	c.leads(leader, marksStore, "")
 	c.leads(reader, marksStore, topology.OwnerReaderName(ownerA))
-	before := c.found(good, at, true)
+	before := c.found(at, true)
 	require.NotNil(t, before.Data)
-	c.found(bad, at, false)
+	c.found(at, false)
 	isMark := at != completeKey(ownerA)
 	reached, ends := func() {}, func() {}
 	if isMark {
 		reached, ends = c.hold("owner-2 ends a1")
 	}
-	c.owner = c.startOwner("owner-2", ownerA, c.owner.book, func(o *owner) {
-		o.server = c.cluster.URLs()[reader]
-		o.hasNoRoom.Store(true)
-	})
+	c.owner = c.startOwner("owner-2", ownerA, c.owner.book, func(o *owner) { o.hasNoRoom.Store(true) })
 	c.owner.suspends("a3")
 	c.stands("a3")
 	c.fanout = c.startFanout("fanout-2", 0, 1)
@@ -488,14 +500,14 @@ func cannotReadAKey(t *testing.T, at key, isOwners bool) {
 	c.keepsRoles(errMarked, "a1")
 	c.owner.hasNoRoom.Store(false)
 	if !isMark {
-		c.passes(3)
+		c.misses(at)
 	} else {
-		if !isOwners {
+		if !isOfReader {
 			reached()
 		}
 		testwait.Eventually(t, "the agent whose mark nobody can read is started", func() bool { return first.begun() == 1 })
 	}
-	require.Equal(t, before, c.found(good, at, true), "nothing is written over the value")
+	require.Equal(t, before, c.found(at, true), "nothing is written over the value")
 	started := second.begun()
 	if !isMark {
 		started += first.begun()
@@ -511,12 +523,12 @@ func cannotReadAKey(t *testing.T, at key, isOwners bool) {
 	if isMark {
 		stored, err := native.DecodeMark(before.Data)
 		require.NoError(t, err)
-		after, err := native.DecodeMark(c.found(good, at, true).Data)
+		after, err := native.DecodeMark(c.found(at, true).Data)
 		require.NoError(t, err)
 		require.Equal(t, stored.ID, after.ID, "no new mark is written over the value")
 		require.Positive(t, c.fanout.unreadable()+int(c.owner.unread.Load()), "the value is counted")
 	} else {
-		require.Equal(t, before, c.found(good, at, true), "nothing is written over the value")
+		require.Equal(t, before, c.found(at, true), "nothing is written over the value")
 	}
 }
 

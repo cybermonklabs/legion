@@ -15,11 +15,19 @@ const (
 	// CompareEvery is how often Run compares each mark with what the slice knows, and how often a Watch lists the
 	// answers.
 	CompareEvery = time.Minute
-	// JudgedAnewAfter is how many comparisons lie between two in which a mark is judged anew, whatever is known of it.
-	JudgedAnewAfter = 10
+	// ReadAnewAfter is how many comparisons lie between two in which a mark is read again, whatever is known of it.
+	ReadAnewAfter = 10
 
 	triesAgainEvery = time.Second
-	workers         = 8
+)
+
+type class int
+
+const (
+	background class = iota
+	change
+	wake
+	classes
 )
 
 // Store is what Marks reads and writes of the store of marks. A markstore.Store is one.
@@ -35,8 +43,9 @@ type Store interface {
 // Every method but Run says that something has changed. A slice changes its own memory first and calls after that:
 // the other way round, an agent can sleep on until the next comparison.
 type Marks struct {
-	// CompareEvery replaces the constant of its name, for a test. It is set before Run.
-	CompareEvery time.Duration
+	// CompareEvery and ReadAnewAfter replace the constants of their names, for a test. They are set before Run.
+	CompareEvery  time.Duration
+	ReadAnewAfter uint32
 
 	slice   Slice
 	records Records
@@ -45,22 +54,21 @@ type Marks struct {
 
 	mu       sync.Mutex
 	sessions map[string]map[string]*mark
-	queues
-	comparisons   uint32
-	hasProgressed bool
-	hasStarted    bool
-	isSilent      bool
-	wake          chan struct{}
-}
-
-type queues struct {
-	woken, due, busy, failed, unread, waiting map[Name]struct{}
+	due      [classes]map[Name]struct{}
+	// busy, failed, unread and waiting keep the class in which each mark was due.
+	busy, failed, unread, waiting map[Name]class
+	comparisons                   uint32
+	hasProgressed                 bool
+	hasStarted                    bool
+	isSilent                      bool
+	idle                          chan struct{}
 }
 
 type mark struct {
 	id          string
 	at          time.Time
 	stands      bool
+	waitsID     string
 	waitsSince  time.Time
 	asks, asked uint64
 	waitsFor    Position
@@ -76,20 +84,20 @@ type comparison struct {
 
 // New returns the marks of slice in store. now is the clock of the answers.
 func New(slice Slice, records Records, store Store, now func() time.Time) *Marks {
-	return &Marks{CompareEvery: CompareEvery, slice: boundedSlice{slice}, records: boundedRecords{records}, store: boundedStore{store},
-		now: now, sessions: map[string]map[string]*mark{}, wake: make(chan struct{}, workers),
-		queues: queues{woken: map[Name]struct{}{}, due: map[Name]struct{}{}, busy: map[Name]struct{}{},
-			failed: map[Name]struct{}{}, unread: map[Name]struct{}{}, waiting: map[Name]struct{}{}}}
+	return &Marks{CompareEvery: CompareEvery, ReadAnewAfter: ReadAnewAfter, slice: &boundedSlice{Slice: slice},
+		records: &boundedRecords{records: records}, store: &boundedStore{store: store}, now: now, sessions: map[string]map[string]*mark{},
+		due:  [classes]map[Name]struct{}{{}, {}, {}},
+		busy: map[Name]class{}, failed: map[Name]class{}, unread: map[Name]class{}, waiting: map[Name]class{}, idle: make(chan struct{})}
 }
 
 // MarkChanged says that owner's mark on session was written, has gone, or cannot be read.
 func (m *Marks) MarkChanged(owner, session string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.learns(Name{owner, session})
+	m.learns(Name{owner, session}, change)
 }
 
-func (m *Marks) learns(of Name) {
+func (m *Marks) learns(of Name, as class) {
 	owners := m.sessions[of.Session]
 	if owners == nil {
 		owners = map[string]*mark{}
@@ -98,22 +106,22 @@ func (m *Marks) learns(of Name) {
 	if owners[of.Owner] == nil {
 		owners[of.Owner] = &mark{}
 	}
-	m.asks(of, owners[of.Owner])
+	m.asks(of, owners[of.Owner], as)
 }
 
-func (m *Marks) asks(of Name, known *mark) {
+func (m *Marks) asks(of Name, known *mark, as class) {
 	known.asks++
-	m.makeDue(of)
+	m.makeDue(of, as)
 }
 
-// Answered says which answers and projects fan-out's bucket holds. A former owner of the slice can write one at any
+// Answered says which answers fan-out's bucket holds. A former owner of the slice can write one at any
 // time after the present one has started, so a name that is new is worked on.
 func (m *Marks) Answered(keys []native.MarkKeyName) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, key := range keys {
 		if m.sessions[key.Session][key.Owner] == nil {
-			m.learns(Name{key.Owner, key.Session})
+			m.learns(Name{key.Owner, key.Session}, change)
 		}
 	}
 }
@@ -124,8 +132,8 @@ func (m *Marks) StoreAnswers() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.isSilent = false
-	for of := range m.unread {
-		m.makeDue(of)
+	for of, as := range m.unread {
+		m.makeDue(of, as)
 	}
 	clear(m.unread)
 }
@@ -143,8 +151,7 @@ func (m *Marks) NewestRose(session string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for owner := range m.sessions[session] {
-		m.woken[Name{owner, session}] = struct{}{}
-		m.signal()
+		m.makeDue(Name{owner, session}, wake)
 	}
 }
 
@@ -155,7 +162,7 @@ func (m *Marks) ListChanged(session string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for owner, known := range m.sessions[session] {
-		m.asks(Name{owner, session}, known)
+		m.asks(Name{owner, session}, known, change)
 	}
 }
 
@@ -177,40 +184,43 @@ func (m *Marks) Started() {
 	m.hasStarted = true
 	for session, of := range m.sessions {
 		for owner, known := range of {
-			m.asks(Name{owner, session}, known)
+			m.asks(Name{owner, session}, known, background)
 		}
 	}
+	m.signal()
 }
 
 func (m *Marks) compares() {
-	all, hasStarted := m.takesAll()
-	if !hasStarted {
+	all, comparisons := m.snapshots()
+	if comparisons == 0 {
 		return
 	}
 	stores := m.slice.Stores()
-	maps.DeleteFunc(all, func(of Name, known mark) bool { return m.isSettled(of, known, stores) })
+	maps.DeleteFunc(all, func(of Name, known mark) bool {
+		isReadAnew := crc32.ChecksumIEEE([]byte(of.Session))%m.ReadAnewAfter == comparisons%m.ReadAnewAfter
+		return !isReadAnew && m.isSettled(of, known, stores)
+	})
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for of := range all {
-		m.makeDue(of)
+		m.makeDue(of, background)
 	}
 }
 
-func (m *Marks) takesAll() (all map[Name]mark, hasStarted bool) {
+func (m *Marks) snapshots() (all map[Name]mark, comparisons uint32) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if !m.hasStarted {
+		return nil, 0
+	}
 	m.comparisons++
 	all = map[Name]mark{}
 	for session, of := range m.sessions {
-		isAnew := crc32.ChecksumIEEE([]byte(session))%JudgedAnewAfter == m.comparisons%JudgedAnewAfter
 		for owner, known := range of {
-			if isAnew {
-				known.asks++
-			}
 			all[Name{owner, session}] = *known
 		}
 	}
-	return all, m.hasStarted
+	return all, m.comparisons
 }
 
 func (m *Marks) isSettled(of Name, known mark, stores Stores) bool {
@@ -219,18 +229,23 @@ func (m *Marks) isSettled(of Name, known mark, stores Stores) bool {
 }
 
 func (k mark) isComparedWith(now comparison) bool {
-	return k.asked == k.asks && k.compared != nil && k.compared.newest == now.newest && k.compared.stores == now.stores &&
-		k.compared.list.equal(now.list)
+	return k.asked == k.asks && k.compared != nil && *k.compared == now
 }
 
-func (m *Marks) makeDue(of Name) {
-	m.due[of] = struct{}{}
+func (m *Marks) makeDue(of Name, as class) {
+	for higher := as; higher < classes; higher++ {
+		if _, isDue := m.due[higher][of]; isDue {
+			return
+		}
+	}
+	for lower := range as {
+		delete(m.due[lower], of)
+	}
+	m.due[as][of] = struct{}{}
 	m.signal()
 }
 
 func (m *Marks) signal() {
-	select {
-	case m.wake <- struct{}{}:
-	default:
-	}
+	close(m.idle)
+	m.idle = make(chan struct{})
 }

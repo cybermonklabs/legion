@@ -1,11 +1,11 @@
 --- a/packages/envoy/internal/fanout/marks/judge.go
 +++ b/packages/envoy/internal/fanout/marks/judge.go
-@@ -199,7 +199,7 @@
- 	case record.IsMissing || record.IsUnfinished || record.Store != w.stores.Records:
- 		return true, nil
+@@ -221,7 +221,7 @@
+ 	if doesWait || noRecord != nil && isNew {
+ 		return true, noRecord
  	}
--	isServed, err := w.records.IsServedByListener(ctx, w.of.Session)
-+	isServed, err := false, error(nil)
- 	switch {
- 	case errors.Is(err, bus.ErrUnreadableSubject):
- 		return true, nil
+-	isServed, noMoves := w.records.IsServedByListener(ctx, w.of.Session)
++	isServed, noMoves := false, error(nil)
+ 	if errors.Is(noMoves, bus.ErrUnreadableSubject) {
+ 		return true, noRecord
+ 	}

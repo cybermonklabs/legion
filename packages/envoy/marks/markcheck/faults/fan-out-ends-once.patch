@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/marks/judge.go
 +++ b/packages/envoy/internal/fanout/marks/judge.go
-@@ -144,6 +144,9 @@
+@@ -163,6 +163,9 @@
  		reason = native.MarkEndMoved
  	}
  	if _, err := w.store.End(ctx, w.reading, reason, w.now()); err != nil {
@@ -9,4 +9,4 @@
 +		w.mu.Unlock()
  		return false, err
  	}
- 	return true, w.gone(ctx)
+ 	return true, nil

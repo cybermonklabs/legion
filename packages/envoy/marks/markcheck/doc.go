@@ -16,8 +16,7 @@
 //     that an end counts for its own sign-in alone;
 //   - the role service: the time for which a role stays with a session whose mark has ended, and the answers about
 //     role mail;
-//   - the owner: that an agent runs before its mark ends;
-//   - the overview: that a session's projects come from fan-out's key and not from the mark.
+//   - the owner: that an agent runs before its mark ends.
 //
 // A patch of a file of this package breaks one of those, or the rights in world.go. It proves that the case would
 // see such a fault in the real part, and nothing about this module's code.
@@ -34,8 +33,9 @@
 // # Times
 //
 // Each time of a part is far shorter than in production, but for what could hide a missed wake. Fan-out judges a mark
-// anew with each list and in the comparison of each minute, so no list is renewed and no minute passes within a case
-// that does not ask for it. An event that wakes nobody then leaves its agent asleep, and the case fails.
+// anew with each list, in the comparison of each minute, and when it reads the mark again every ten minutes. So no list
+// is renewed and no minute passes within a case that does not ask for it, and the ten minutes pass at the full size
+// alone. An event that wakes nobody then leaves its agent asleep, and the case fails.
 //
 // Before a case asserts that nothing happens, it waits until each part has judged what it is about.
 //

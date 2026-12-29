@@ -247,17 +247,6 @@ func (c *rigCase) renews(session string) {
 	require.NoError(c.t, c.reads.keeps(ctx, session))
 }
 
-// restates writes the list of session again with other projects, as after a change of what its token may see.
-func (c *rigCase) restates(session string, projects ...string) {
-	c.t.Helper()
-	ctx, cancel := c.context()
-	defer cancel()
-	entry, err := lastList(ctx, c.api, session)
-	require.NoError(c.t, err)
-	entry.Projects = projects
-	require.NoError(c.t, c.reads.log(ctx, session, entry))
-}
-
 func (c *rigCase) moves(session, serves string) {
 	c.t.Helper()
 	ctx, cancel := c.context()
@@ -471,26 +460,4 @@ func (c *rigCase) text(at key) string {
 
 func markKey(owner, session string) key {
 	return key{marksStore, native.MarkKindMark + "." + owner + "." + session}
-}
-
-func (c *rigCase) shown(owner, session string) (native.Mark, []string, bool) {
-	c.t.Helper()
-	standing, mark := c.standing(owner, session)
-	if standing != marks.Stands {
-		return mark, nil, false
-	}
-	ctx, cancel := c.context()
-	defer cancel()
-	name, err := native.ProjectsKey(owner, session)
-	require.NoError(c.t, err)
-	stored, err := bus.LastValue(ctx, c.api, fanoutStore, key{fanoutStore, name}.subject(), "markcheck")
-	require.NoError(c.t, err)
-	var known *native.Projects
-	if stored.Data != nil {
-		decoded, err := native.DecodeProjects(stored.Data)
-		require.NoError(c.t, err)
-		known = &decoded
-	}
-	projects, isKnown := marks.Viewers(mark, known)
-	return mark, projects, isKnown
 }

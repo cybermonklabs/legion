@@ -20,13 +20,12 @@ import (
 	"github.com/sjawhar/envoy/marks/markstore"
 )
 
-func TestAMarkIsAnsweredWithTheNewestCopyTheStoresAndTheProjects(t *testing.T) {
+func TestAMarkIsAnsweredWithTheNewestCopyAndTheStores(t *testing.T) {
 	t.Parallel()
 	bubble(t, func(r *rig) {
 		r.set(first)
 		r.works()
 		require.Equal(r, r.none(first, 7), r.answer())
-		r.shows(first, "INFRA")
 	})
 }
 
@@ -82,7 +81,7 @@ func TestAWakeGoesBeforeEveryOtherMarkThatIsDue(t *testing.T) {
 		r.passes(1600 * time.Millisecond)
 		r.works()
 		require.Equal(r, r.waits(first), r.answer())
-		require.Less(r, len(r.slice.looked), 30)
+		require.Less(r, len(r.slice.looked), 100, "others are still due")
 	})
 }
 
@@ -109,7 +108,7 @@ func TestAMarkIsWorkedOnByOneWorkerAtATime(t *testing.T) {
 
 func TestACallThatHangsHoldsBackItsOwnMarkAlone(t *testing.T) {
 	t.Parallel()
-	for _, call := range []string{"read mail", "read projects", "log end", "record", "moves", "write mail", "write projects"} {
+	for _, call := range []string{"read mail", "log end", "record", "moves", "write mail"} {
 		t.Run(call, func(t *testing.T) {
 			t.Parallel()
 			bubble(t, func(r *rig) {
@@ -144,7 +143,6 @@ func TestACallThatNoOtherMarkMakesIsGivenUpAndTriedAgain(t *testing.T) {
 		comes  func(*rig)
 		isDone func(*rig) bool
 	}{
-		"first held":   {(*rig).arrives, func(r *rig) bool { return r.answer().State == native.AnswerStateWaits }},
 		"last of list": {ends, func(r *rig) bool { return r.standing().State == native.MarkStateEnded }},
 		"end":          {ends, func(r *rig) bool { return r.standing().State == native.MarkStateEnded }},
 	} {
@@ -166,6 +164,59 @@ func TestACallThatNoOtherMarkMakesIsGivenUpAndTriedAgain(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestACopyThatNobodyCanCompareWakes(t *testing.T) {
+	t.Parallel()
+	for call, place := range map[string]uint64{"record": 7, "first held": 7, "moves": 8} {
+		t.Run(call, func(t *testing.T) {
+			t.Parallel()
+			bubble(t, func(r *rig) {
+				r.frozen()
+				r.slice.record.Place.Number = place
+				r.slice.hang(call)
+				r.arrives()
+				r.passes(5 * time.Second)
+				r.failsWith(context.DeadlineExceeded)
+				require.Equal(r, r.waits(first), r.answer())
+			})
+		})
+	}
+}
+
+func TestAStoreThatHangsHoldsBackNoMarkThatDoesNotNeedIt(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(r *rig) {
+		r.frozen()
+		r.set(second)
+		r.works()
+		r.has("ses_ended", 7)
+		r.stores(mailOf("ses_ended"), r.encoded(r.none(first, 7)))
+		others := make([]string, 1000)
+		for n := range others {
+			others[n] = fmt.Sprintf("ses_%d", n)
+			r.has(others[n], 7)
+			r.store.put(others[n], r.mark(first))
+		}
+		r.takesOver()
+		r.slice.hang("record")
+		for _, session := range append(others, "ses_ended", session) {
+			r.marks.MarkChanged(owner, session)
+		}
+		r.marks.Started()
+		r.passes(6 * time.Second)
+		require.Nil(r, r.answerOf("ses_ended"))
+		r.arrives()
+		r.passes(time.Second)
+		require.Equal(r, r.waits(second), r.answer())
+		r.failsWith(context.DeadlineExceeded)
+
+		r.slice.heals()
+		r.passes(7 * time.Second)
+		for _, session := range others {
+			require.NotNil(r, r.answerOf(session), "%s, once the records can be read again", session)
+		}
+	})
 }
 
 func TestOneFailedReadingOfANewMarkIsTriedAgainWithinASecond(t *testing.T) {
@@ -335,7 +386,7 @@ func TestAMarkIsAnsweredOnceTheNewestCopyIsKnown(t *testing.T) {
 
 func TestMailThatComesWhileAMarkGetsItsFirstAnswerWakes(t *testing.T) {
 	t.Parallel()
-	for _, call := range []string{"read mail", "log end", "record", "moves", "read projects", "write projects", "write mail"} {
+	for _, call := range []string{"read mail", "log end", "record", "moves", "write mail"} {
 		t.Run("after "+call, func(t *testing.T) {
 			t.Parallel()
 			bubble(t, func(r *rig) {
@@ -408,156 +459,7 @@ func TestAnAnswerToAnEarlierMarkIsReplaced(t *testing.T) {
 		r.marks.Progressed()
 		r.works()
 		require.Equal(r, r.none(second, 8), r.answer())
-		r.shows(second, "INFRA")
 	})
-}
-
-func TestTheProjectsFollowTheListForAsLongAsTheMarkStands(t *testing.T) {
-	t.Parallel()
-	for state, reaches := range map[string]func(*rig){
-		"nothing waits": func(*rig) {},
-		"mail waits":    func(r *rig) { r.arrives(); r.works() },
-	} {
-		for name, row := range map[string]struct {
-			change   func(*fakeSlice)
-			projects []string
-			answer   func(*rig) *native.Answer
-		}{
-			"the session loses a project": {func(s *fakeSlice) { s.list.Projects = []string{"LAB"} }, []string{"LAB"}, (*rig).answer},
-			"the session has none":        {func(s *fakeSlice) { s.list.Projects = []string{} }, []string{}, (*rig).answer},
-			"another owner":               {func(s *fakeSlice) { s.list.Owner = "legion" }, nil, func(*rig) *native.Answer { return refused }},
-			"a list from another log":     {func(s *fakeSlice) { s.list.Log = "log-0" }, nil, func(r *rig) *native.Answer { return r.waits(first) }},
-			"a list that has left the log": {func(s *fakeSlice) { s.list = marks.List{} }, nil,
-				func(r *rig) *native.Answer { return r.waits(first) }},
-		} {
-			t.Run(state+", "+name, func(t *testing.T) {
-				t.Parallel()
-				bubble(t, func(r *rig) {
-					r.frozen()
-					reaches(r)
-					want := row.answer(r)
-					row.change(r.slice)
-					r.passes(marks.CompareEvery)
-					r.works()
-					require.Equal(r, want, r.answer())
-					if row.projects == nil {
-						require.Nil(r, r.projects())
-					} else {
-						r.shows(first, row.projects...)
-					}
-				})
-			})
-		}
-	}
-}
-
-func TestAMarkUnderAWrongOwnerHasNoProjects(t *testing.T) {
-	t.Parallel()
-	bubble(t, func(r *rig) {
-		r.slice.list.Owner = "legion"
-		r.set(first)
-		r.works()
-		require.Equal(r, refused, r.answer())
-		require.Nil(r, r.projects())
-
-		late, err := native.EncodeProjects(native.Projects{ID: first, Projects: []string{"INFRA"}})
-		require.NoError(r, err)
-		r.stores(projectsOf(session), late)
-		r.passes(marks.JudgedAnewAfter * marks.CompareEvery)
-		r.works()
-		require.Nil(r, r.projects(), "a former owner of the slice wrote them late")
-		require.Equal(r, refused, r.answer())
-	})
-}
-
-func TestARefusedMarkHasNoProjectsAlsoOnceItsOwnerHasTheSession(t *testing.T) {
-	t.Parallel()
-	bubble(t, func(r *rig) {
-		r.slice.list.Owner = "legion"
-		r.set(first)
-		r.works()
-		r.slice.list.Owner = owner
-		r.marks.ListChanged(session)
-		r.works()
-		require.Equal(r, refused, r.answer())
-		require.Nil(r, r.projects())
-	})
-}
-
-func TestProjectsThatAreNotThoseOfTheListAreFound(t *testing.T) {
-	t.Parallel()
-	for name, row := range map[string]struct {
-		within time.Duration
-		comes  func(*rig)
-	}{
-		"a write whose answer is lost": {time.Second, func(r *rig) {
-			r.slice.landsUnheard = true
-			r.slice.states(marks.List{IsStated: true, Owner: owner, Projects: []string{"ALPHA", "INFRA"}, Log: "log-1"})
-			r.marks.ListChanged(session)
-			r.failsWith(context.DeadlineExceeded)
-			r.slice.landsUnheard = false
-			r.slice.states(marks.List{IsStated: true, Owner: owner, Projects: []string{"INFRA"}, Log: "log-1"})
-			r.marks.ListChanged(session)
-		}},
-		"a late write of a former owner": {marks.JudgedAnewAfter * marks.CompareEvery, func(r *rig) {
-			late, err := native.EncodeProjects(native.Projects{ID: first, Projects: []string{"ALPHA", "INFRA"}})
-			require.NoError(r, err)
-			r.stores(projectsOf(session), late)
-		}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			bubble(t, func(r *rig) {
-				r.frozen()
-				row.comes(r)
-				r.passes(row.within)
-				r.works()
-				r.shows(first, "INFRA")
-			})
-		})
-	}
-}
-
-func TestNoFailureOfTheProjectsHoldsBackAWake(t *testing.T) {
-	t.Parallel()
-	for _, call := range []string{"read projects", "write projects"} {
-		t.Run(call, func(t *testing.T) {
-			t.Parallel()
-			bubble(t, func(r *rig) {
-				r.frozen()
-				r.slice.fail(call, errNoLeader)
-				r.slice.list.Projects = []string{"LAB"}
-				r.marks.ListChanged(session)
-				r.failsWith(errNoLeader)
-				r.arrives()
-				r.failsWith(errNoLeader)
-				require.Equal(r, r.waits(first), r.answer())
-				r.slice.heals()
-				r.worksAgain()
-				r.shows(first, "LAB")
-			})
-		})
-	}
-}
-
-func TestInSilenceOnlyTheProjectsOfTheSlicesOwnAnswerFollowTheList(t *testing.T) {
-	t.Parallel()
-	for id, want := range map[string][]string{first: {"LAB"}, second: {"INFRA"}} {
-		t.Run(id, func(t *testing.T) {
-			t.Parallel()
-			bubble(t, func(r *rig) {
-				r.frozen()
-				r.silent()
-				shown, err := native.EncodeProjects(native.Projects{ID: id, Projects: []string{"INFRA"}})
-				require.NoError(r, err)
-				r.stores(projectsOf(session), shown)
-				r.slice.list.Projects = []string{"LAB"}
-				r.marks.ListChanged(session)
-				r.works()
-				r.shows(id, want...)
-			})
-		})
-	}
 }
 
 func TestARefusalIsWrittenOnce(t *testing.T) {
@@ -569,7 +471,7 @@ func TestARefusalIsWrittenOnce(t *testing.T) {
 		r.works()
 		require.Equal(r, refused, r.answer())
 		r.compares()
-		require.Equal(r, map[key]int{mailOf(session): 1, projectsOf(session): 1}, r.slice.written)
+		require.Equal(r, map[key]int{mailOf(session): 1}, r.slice.written)
 	})
 }
 
@@ -788,11 +690,8 @@ func TestAWriteThatLandsWithoutAnAnswerCountsAsWritten(t *testing.T) {
 		r.slice.landsUnheard = true
 		r.set(first)
 		r.failsWith(context.DeadlineExceeded)
-		r.passes(time.Second)
-		r.failsWith(context.DeadlineExceeded)
 		r.worksAgain()
 		require.Equal(r, r.none(first, 7), r.answer())
-		r.shows(first, "INFRA")
 		r.goesOn(time.Minute)
 		r.arrives()
 		r.failsWith(context.DeadlineExceeded)
@@ -800,7 +699,7 @@ func TestAWriteThatLandsWithoutAnAnswerCountsAsWritten(t *testing.T) {
 		r.goesOn(time.Minute)
 		r.worksAgain()
 		require.Equal(r, since, r.answer().Since)
-		require.Equal(r, map[key]int{mailOf(session): 2, projectsOf(session): 1}, r.slice.written, "one message for each change")
+		require.Equal(r, map[key]int{mailOf(session): 2}, r.slice.written, "one message for each change")
 	})
 }
 
@@ -829,50 +728,50 @@ func TestAWakeThatTheServersLostIsWrittenAgainWithinAMinute(t *testing.T) {
 	}
 }
 
-func TestEachMarkIsJudgedAnewEveryTenMinutesAndReadNoOtherTime(t *testing.T) {
+func TestEachMarkIsReadAnewEveryTenMinutesAndAtNoOtherTime(t *testing.T) {
 	t.Parallel()
 	bubble(t, func(r *rig) {
 		r.frozen()
-		for range marks.JudgedAnewAfter {
+		for range marks.ReadAnewAfter {
 			r.hearsWhatIsAnswered()
 			r.compares()
 		}
-		for _, call := range []string{"read mail", "read projects", "record", "moves"} {
-			require.Equal(r, 1, r.slice.count(call), call)
-		}
+		require.Equal(r, 1, r.slice.count("read mail"))
 		require.Equal(r, 1, r.store.count("read"))
+		require.Zero(r, r.slice.count("record"), "what is compared already is not read again")
 		require.Empty(r, r.slice.written)
-		r.slice.record.IsUnfinished = true
-		r.passes(marks.JudgedAnewAfter * marks.CompareEvery)
+
+		r.store.unreadable = true
+		r.passes(marks.ReadAnewAfter * marks.CompareEvery)
 		r.works()
-		require.Equal(r, r.waits(first), r.answer(), "of a mailbox that is unfinished again no event tells")
+		require.Equal(r, r.waits(first), r.answer(), "a new leader of the store cannot read the mark")
 	})
 }
 
-func TestTheMarksAreJudgedAnewSpreadOverTheMinutes(t *testing.T) {
+func TestTheMarksAreReadAnewSpreadOverTheMinutes(t *testing.T) {
 	t.Parallel()
 	bubble(t, func(r *rig) {
 		for n := range 1000 {
 			r.sets(fmt.Sprintf("ses_%d", n), first)
 		}
 		r.works()
-		for range marks.JudgedAnewAfter {
+		for range marks.ReadAnewAfter {
 			r.forgets()
 			r.compares()
-			require.InDelta(r, 1000/marks.JudgedAnewAfter, r.slice.count("record"), 40)
+			require.InDelta(r, 1000/marks.ReadAnewAfter, r.store.count("read"), 40)
 		}
 	})
 }
 
-func TestACopyThatIsComparedAlreadyReadsTheMarkAndItsOwnKeysAlone(t *testing.T) {
+func TestACopyThatIsComparedAlreadyReadsTheMarkAndItsAnswerAlone(t *testing.T) {
 	t.Parallel()
 	bubble(t, func(r *rig) {
 		r.frozen()
 		r.marks.NewestRose(session)
 		r.works()
 		require.Equal(r, 1, r.slice.count("read mail"))
-		require.Equal(r, 1, r.slice.count("read projects"))
-		require.Equal(r, 2, r.slice.total())
+		require.Equal(r, 1, r.slice.total())
+		require.Equal(r, 1, r.store.count("read"))
 	})
 }
 
@@ -919,14 +818,12 @@ func TestWhatIsLeftOfAMarkThatHasGoneIsCleared(t *testing.T) {
 		r.ends()
 		r.works()
 		require.Nil(r, r.answer())
-		require.Nil(r, r.projects())
 		for at, value := range left {
 			r.stores(at, value.Data)
 		}
 		r.hearsWhatIsAnswered()
 		r.works()
 		require.Nil(r, r.answer(), "a former owner of the slice wrote it late")
-		require.Nil(r, r.projects())
 	})
 }
 
@@ -961,7 +858,7 @@ func TestANewListOfAMarkedSessionReadsItsRecordAgain(t *testing.T) {
 	})
 }
 
-func TestAnEndedOrMissingMarkTakesItsAnswerAndProjectsAlong(t *testing.T) {
+func TestAnEndedOrMissingMarkTakesItsAnswerAlong(t *testing.T) {
 	t.Parallel()
 	for name, end := range map[string]func(*rig){
 		"ended": (*rig).ends,
@@ -977,79 +874,159 @@ func TestAnEndedOrMissingMarkTakesItsAnswerAndProjectsAlong(t *testing.T) {
 				end(r)
 				r.works()
 				require.Nil(r, r.answer())
-				require.Nil(r, r.projects())
 				require.Zero(r, r.marks.Measure())
 			})
 		})
 	}
 }
 
-func TestProjectsAreWrittenBeforeTheAnswerAndRemovedBeforeIt(t *testing.T) {
+func TestAnEndThatTheStoreHasNoRoomForHidesNoWake(t *testing.T) {
 	t.Parallel()
 	bubble(t, func(r *rig) {
-		r.slice.fail("write projects", context.DeadlineExceeded)
-		r.set(first)
-		r.failsWith(context.DeadlineExceeded)
-		require.Nil(r, r.answer(), "no agent is frozen before its projects are shown")
-		r.slice.heals()
+		errFull := errors.New("maximum bytes exceeded")
+		r.frozen()
+		r.store.fail("end", errFull)
+		r.slice.list = marks.List{IsEnded: true, Log: "log-1"}
+		r.slice.last = r.slice.list
+		r.marks.ListChanged(session)
+		r.failsWith(errFull)
+		require.Equal(r, r.waits(first), r.answer())
+		require.Equal(r, native.MarkStateStands, r.standing().State)
+		r.store.heals()
 		r.worksAgain()
-		require.Equal(r, r.none(first, 7), r.answer())
-
-		r.slice.fail("write projects", context.DeadlineExceeded)
-		r.ends()
-		r.failsWith(context.DeadlineExceeded)
-		require.NotNil(r, r.answer())
-		r.slice.heals()
-		r.worksAgain()
+		require.Equal(r, native.MarkEndSession, r.standing().Reason)
 		require.Nil(r, r.answer())
-		require.Nil(r, r.projects())
 	})
 }
 
-func TestTheNextOwnerOfTheSliceRemovesProjectsThatNeverGotTheirAnswer(t *testing.T) {
+func TestAWakeThatIsWrittenAgainKeepsItsTime(t *testing.T) {
+	t.Parallel()
+	for id, isKept := range map[string]bool{first: true, second: false} {
+		t.Run(id, func(t *testing.T) {
+			t.Parallel()
+			bubble(t, func(r *rig) {
+				r.frozen()
+				r.arrives()
+				r.works()
+				since := r.now
+				r.goesOn(59 * time.Minute)
+				if !isKept {
+					since = r.now
+				}
+				r.stores(mailOf(session), r.encoded(r.none(id, 7)))
+				r.set(id)
+				r.works()
+				require.Equal(r, native.AnswerStateWaits, r.answer().State)
+				require.Equal(r, since, r.answer().Since)
+			})
+		})
+	}
+}
+
+func TestNoWaitIsMeasuredUnderARefusedMark(t *testing.T) {
 	t.Parallel()
 	bubble(t, func(r *rig) {
-		r.slice.fail("write mail", context.DeadlineExceeded)
-		r.set(first)
-		r.failsWith(context.DeadlineExceeded)
-		require.NotNil(r, r.projects())
-
-		r.slice.heals()
-		delete(r.store.values, name{Owner: owner, Session: session})
-		r.takesOver()
-		r.hearsWhatIsAnswered()
-		r.marks.Started()
+		r.frozen()
+		r.arrives()
 		r.works()
-		require.Nil(r, r.projects())
+		require.Equal(r, r.now, r.marks.Measure().WaitsSince)
+		r.lists(session, marks.List{IsStated: true, Owner: "legion", Log: "log-1"})
+		r.works()
+		require.Equal(r, refused, r.answer())
+		require.Equal(r, marks.Measure{Standing: 1, Oldest: now}, r.marks.Measure())
 	})
 }
 
-func TestAFormerOwnerOfTheSliceLeavesTheProjectsOfANewerMark(t *testing.T) {
+func TestAMarkIsRefusedForAListOfThePresentLogAlone(t *testing.T) {
 	t.Parallel()
-	for name, row := range map[string]struct{ before, judges func(*rig) }{
-		"judging a mark that ended": {(*rig).frozen, (*rig).ends},
-		"judging a mark that stood": {func(*rig) {}, func(r *rig) { r.set(first) }},
+	bubble(t, func(r *rig) {
+		r.frozen()
+		r.slice.list.Owner, r.slice.list.Log = "legion", "log-0"
+		r.marks.ListChanged(session)
+		r.works()
+		require.Equal(r, r.waits(first), r.answer())
+	})
+}
+
+func TestMarksThatWakeAgainAndAgainLeaveNoOtherOut(t *testing.T) {
+	t.Parallel()
+	for name, comes := range map[string]func(r *rig){
+		"a change":        func(r *rig) { r.marks.MarkChanged(owner, session) },
+		"a slice's start": func(r *rig) { r.marks.Started() },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			bubble(t, func(r *rig) {
-				row.before(r)
-				newer, err := native.EncodeProjects(native.Projects{ID: second, Projects: []string{"INFRA", "LAB"}})
-				require.NoError(r, err)
-				isWritten := false
-				r.store.then(func(call string) {
-					if call == "read" && !isWritten {
-						isWritten = true
-						r.store.put(session, r.mark(second))
-						r.stores(projectsOf(session), newer)
-					}
-				})
-				row.judges(r)
-				r.failsWith(markstore.ErrChanged)
-				r.shows(second, "INFRA", "LAB")
+				stop := r.keepsWaking(40, time.Millisecond)
+				r.set(first)
+				r.passes(100 * time.Millisecond)
+				require.Equal(r, r.none(first, 7), r.answer())
+				r.stores(mailOf(session), nil)
+				comes(r)
+				r.passes(100 * time.Millisecond)
+				require.NotNil(r, r.answer())
+				stop()
+				r.works()
 			})
 		})
 	}
+}
+
+// TestOneMarkThroughAllThatCanHappenToIt runs the marks and their watch as fan-out does, beside marks that a busy topic
+// wakes without end. All of it ends before the first comparison, which could hide a step that nothing else did.
+func TestOneMarkThroughAllThatCanHappenToIt(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(r *rig) {
+		began, errFull := time.Now(), errors.New("maximum bytes exceeded")
+		watch := watched(r.T, storeNews{r.store}, r.slice)
+		watch.Attach(r.marks, ownsAll)
+		stop := r.keepsWaking(40, 50*time.Millisecond)
+		r.store.put(session, r.mark(first))
+		r.passes(marks.AskEvery + time.Second)
+		require.Equal(r, r.none(first, 7), r.answer())
+
+		r.store.fail("end", errFull)
+		r.lists(session, marks.List{IsEnded: true, Log: "log-1"})
+		r.passes(time.Second)
+		since := r.now
+		require.Equal(r, r.waits(first), r.answer(), "the end that finds no room hides no wake")
+		r.failsWith(errFull)
+		require.Equal(r, marks.Measure{Standing: 41, Oldest: now, WaitsSince: since}, r.marks.Measure())
+
+		r.goesOn(time.Hour)
+		r.slice.mu.Lock()
+		r.stores(mailOf(session), r.encoded(r.none(first, 7)))
+		r.slice.mu.Unlock()
+		r.passes(2 * time.Second)
+		require.Equal(r, native.AnswerStateWaits, r.answer().State, "the servers had lost it")
+		require.Equal(r, since, r.answer().Since)
+		require.Equal(r, since, r.marks.Measure().WaitsSince)
+		r.failsWith(errFull)
+
+		r.store.heals()
+		r.passes(2 * time.Second)
+		require.Equal(r, native.MarkEndSession, r.standing().Reason)
+		require.Nil(r, r.answer())
+		require.Equal(r, marks.Measure{Standing: 40, Oldest: now}, r.marks.Measure())
+		_ = r.takesFailures()
+
+		r.lists(session, marks.List{IsStated: true, Owner: owner, Log: "log-1"})
+		r.store.put(session, r.mark(second))
+		r.passes(marks.AskEvery + time.Second)
+		require.Equal(r, r.none(second, 7), r.answer())
+		require.Equal(r, marks.Measure{Standing: 41, Oldest: now}, r.marks.Measure(), "it inherits no wait")
+
+		stop()
+		watch.Detach(r.marks)
+		r.takesOver()
+		r.has(session, 8)
+		watch.Attach(r.marks, ownsAll)
+		r.marks.Started()
+		r.passes(time.Second)
+		require.Equal(r, r.waits(second), r.answer(), "the next owner of the slice finds the copy")
+		require.Empty(r, r.takesFailures())
+		require.Less(r, time.Since(began), marks.CompareEvery)
+	})
 }
 
 func TestTheEndOfTheListEndsTheMark(t *testing.T) {

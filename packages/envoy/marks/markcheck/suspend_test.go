@@ -377,24 +377,21 @@ func TestSuspend9AnOwnerReadsNothingOfAnotherOwner(t *testing.T) {
 	conn := c.connect(ownerA)
 	for _, store := range []string{marksStore, fanoutStore, rolesStore} {
 		kind := map[string]string{marksStore: native.MarkKindMark, fanoutStore: native.MarkKindMail, rolesStore: native.MarkKindRoles}[store]
-		keys := []string{kind + "." + ownerB + ".a1"}
-		if store == fanoutStore {
-			keys = append(keys, native.MarkKindProjects+"."+ownerB+".a1", native.MarkKindProjects+"."+ownerA+".a1")
-		}
+		subject := key{store, kind + "." + ownerB + ".a1"}.subject()
 		asked := []string{
 			"$JS.API.STREAM.INFO." + store, "$JS.API.STREAM.MSG.GET." + store, "$JS.API.DIRECT.GET." + store,
 			"$JS.API.CONSUMER.CREATE." + store, "$JS.API.CONSUMER.LIST." + store,
 			"$JS.API.CONSUMER.MSG.NEXT." + store + "." + topology.OwnerReaderName(ownerB),
 			"$JS.API.CONSUMER.RESET." + store + "." + topology.OwnerReaderName(ownerB),
 			"$JS.API.CONSUMER.INFO." + store + "." + topology.OwnerReaderName(ownerB),
+			"$JS.API.DIRECT.GET." + store + "." + subject, "$JS.API.CONSUMER.CREATE." + store + ".mine." + subject, subject,
 		}
-		for _, name := range keys {
-			subject := key{store, name}.subject()
-			asked = append(asked, "$JS.API.DIRECT.GET."+store+"."+subject, "$JS.API.CONSUMER.CREATE."+store+".mine."+subject, subject)
-			_, err := conn.SubscribeSync(subject)
-			require.NoError(t, err)
-			c.refused(conn, "Subscription to \""+subject+"\"")
+		if store != marksStore {
+			asked = append(asked, "$JS.API.CONSUMER.RESET."+store+"."+topology.OwnerReaderName(ownerA))
 		}
+		_, err := conn.SubscribeSync(subject)
+		require.NoError(t, err)
+		c.refused(conn, "Subscription to \""+subject+"\"")
 		for _, subject := range asked {
 			require.NoError(t, conn.PublishRequest(subject, "_INBOX.markcheck", nil))
 			c.refused(conn, "Publish to \""+subject+"\"")

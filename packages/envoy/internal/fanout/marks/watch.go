@@ -25,9 +25,8 @@ type News interface {
 
 // Answers is what a Watch reads of fan-out's bucket.
 type Answers interface {
-	// Answered returns each key of the bucket that holds an answer or projects, of every slice, at the bucket's leader:
-	// the kinds native.MarkKindMail and native.MarkKindProjects. One that fails is an error and never an empty list, and
-	// it ends at the deadline of ctx.
+	// Answered returns each key of the bucket that holds an answer, of every slice, at the bucket's leader: the kind
+	// native.MarkKindMail. One that fails is an error and never an empty list, and it ends at the deadline of ctx.
 	Answered(ctx context.Context) ([]native.MarkKeyName, error)
 }
 
@@ -43,7 +42,7 @@ type Watch struct {
 	now     func() time.Time
 
 	mu          sync.Mutex
-	slices      map[*Marks]func(session string) bool
+	slices      map[*Marks]*attachment
 	known       map[Name]struct{}
 	next        markstore.Position
 	isSilent    bool
@@ -51,18 +50,23 @@ type Watch struct {
 	asks, lists chan struct{}
 }
 
+type attachment struct {
+	owns   func(session string) bool
+	asking sync.WaitGroup
+}
+
 // NewWatch returns the watch over news and answers. owners are those of ENVOY_MARK_OWNERS.
 func NewWatch(news News, answers Answers, owners marks.Owners, now func() time.Time) *Watch {
 	return &Watch{AskEvery: AskEvery, ListEvery: CompareEvery, news: news, answers: answers, owners: slices.Sorted(maps.Keys(owners)), now: now,
-		slices: map[*Marks]func(string) bool{}, known: map[Name]struct{}{}, incomplete: map[string]bool{},
+		slices: map[*Marks]*attachment{}, known: map[Name]struct{}{}, incomplete: map[string]bool{},
 		asks: make(chan struct{}, 1), lists: make(chan struct{}, 1)}
 }
 
 // Attach gives m each mark of the sessions that its slice owns: those that the watch knows at once, and then what both
 // stores hold now. The slice has taken over before: what its former owner has answered until then is among it. owns
-// answers from memory. It can still be called shortly after Detach.
+// answers from memory, and is called until Detach returns.
 func (w *Watch) Attach(m *Marks, owns func(session string) bool) {
-	gives(m, owns, w.adds(m, owns))
+	m.takes(owns, w.adds(m, owns), background)
 	for _, loop := range []chan struct{}{w.asks, w.lists} {
 		select {
 		case loop <- struct{}{}:
@@ -74,32 +78,61 @@ func (w *Watch) Attach(m *Marks, owns func(session string) bool) {
 func (w *Watch) adds(m *Marks, owns func(session string) bool) (known map[Name]struct{}) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.slices[m] = owns
+	w.slices[m] = &attachment{owns: owns}
 	if w.isSilent {
 		m.StoreIsSilent()
 	}
 	return maps.Clone(w.known)
 }
 
-func gives(m *Marks, owns func(session string) bool, names map[Name]struct{}) {
+func (m *Marks) takes(owns func(session string) bool, names map[Name]struct{}, as class) {
 	for of := range names {
 		if owns(of.Session) {
-			m.MarkChanged(of.Owner, of.Session)
+			m.mu.Lock()
+			m.learns(of, as)
+			m.mu.Unlock()
 		}
 	}
 }
 
-// Detach ends what Attach began.
+// Detach ends what Attach began. It returns once no call of owns is under way, so a slice calls it under no lock that
+// owns needs.
 func (w *Watch) Detach(m *Marks) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
+	of := w.slices[m]
 	delete(w.slices, m)
+	w.mu.Unlock()
+	if of != nil {
+		of.asking.Wait()
+	}
 }
 
-func (w *Watch) attached() map[*Marks]func(session string) bool {
+func (w *Watch) gives(to func(m *Marks, owns func(session string) bool)) {
+	w.mu.Lock()
+	attached := slices.Collect(maps.Keys(w.slices))
+	w.mu.Unlock()
+	for _, m := range attached {
+		if of := w.admits(m); of != nil {
+			to(m, of.owns)
+			of.asking.Done()
+		}
+	}
+}
+
+func (w *Watch) admits(m *Marks) *attachment {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return maps.Clone(w.slices)
+	of := w.slices[m]
+	if of != nil {
+		of.asking.Add(1)
+	}
+	return of
+}
+
+func (w *Watch) isIdle() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.slices) == 0
 }
 
 // Run asks the store of marks every AskEvery, and lists the answers every ListEvery, until ctx ends. The two run beside
@@ -127,19 +160,19 @@ func (w *Watch) repeats(ctx context.Context, every time.Duration, atOnce <-chan 
 	}
 }
 
-// List reads which answers and projects fan-out's bucket holds and gives each to its slice. One reading serves all of
+// List reads which answers fan-out's bucket holds and gives each to its slice. One reading serves all of
 // them. One that fails says nothing: each slice keeps the marks that it knows.
 func (w *Watch) List(ctx context.Context) error {
-	if len(w.attached()) == 0 {
+	if w.isIdle() {
 		return nil
 	}
 	keys, err := within(ctx, w.answers.Answered)
 	if err != nil {
 		return fmt.Errorf("read which marks have an answer: %w", err)
 	}
-	for m, owns := range w.attached() {
+	w.gives(func(m *Marks, owns func(string) bool) {
 		m.Answered(slices.DeleteFunc(slices.Clone(keys), func(key native.MarkKeyName) bool { return !owns(key.Session) }))
-	}
+	})
 	return nil
 }
 
@@ -177,9 +210,11 @@ func (w *Watch) hearsNothing() {
 
 func (w *Watch) takes(news markstore.News) {
 	changed := w.learns(news)
-	for m, owns := range w.attached() {
-		gives(m, owns, changed)
+	as := change
+	if news.IsWhole {
+		as = background
 	}
+	w.gives(func(m *Marks, owns func(string) bool) { m.takes(owns, changed, as) })
 }
 
 func (w *Watch) learns(news markstore.News) (changed map[Name]struct{}) {

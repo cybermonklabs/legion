@@ -158,10 +158,6 @@ The third case that the design accepts, a loss of the role service's leases toge
 
 - A message that the log loses by its age before fan-out copied it.
 
-- The line of projects that fan-out keeps beside its answer.
-  `TestRandomOrders` in `packages/envoy/internal/fanout/marks` checks it in random orders of the same events.
-  The tests of `packages/envoy/internal/fanout/marks` show that it is written before the answer that nothing waits and removed before each answer, and that it follows the session's list while the mark stands.
-
 - A slice that still knows the log from before a loss, when that log has come back under another identity.
   In the model fan-out learns of a loss at once.
   The code asks the log for its identity again before it ends a mark.
@@ -189,7 +185,7 @@ The third case that the design accepts, a loss of the role service's leases toge
 
 - A value that a server cannot read.
   For the owner it is a look that brings nothing and a write that is refused, which the model has.
-  Fan-out finds one when it judges each mark anew, which it does every ten minutes.
+  Fan-out finds one when it reads each mark again, which it does every ten minutes.
   The tests of `packages/envoy/marks/markstore` show both against a real server.
 
 ## Faults

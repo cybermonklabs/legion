@@ -34,7 +34,7 @@ const (
 //nolint:paralleltest // it measures times, which another case beside it would change
 func TestWakeTime1AtTenTimesTodaysLoad(t *testing.T) {
 	w := startWorldOnDisk(t)
-	w.ages.minute, w.comparesEachMinute = time.Minute, true
+	w.ages.minute, w.comparesEachMinute, w.readsAnew = time.Minute, true, true
 	w.fresh()
 	t.Log(machine(w.cluster.Servers[0].StoreDir()))
 	began := time.Now()

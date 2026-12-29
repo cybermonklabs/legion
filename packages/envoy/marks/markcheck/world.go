@@ -72,6 +72,8 @@ type world struct {
 	// comparesEachMinute has fan-out compare its answers every ages.minute. Left out, no comparison can hide a wake
 	// that fan-out has missed.
 	comparesEachMinute bool
+	// readsAnew has fan-out read each mark anew after ten comparisons, which hides one too.
+	readsAnew bool
 }
 
 const adminName = "admin"
@@ -155,13 +157,14 @@ func ownerGrant(owner string) testnats.Grant {
 	allow := []string{
 		keys + native.MarkKindMark + "." + owner + ".*", keys + native.MarkKindComplete + "." + owner,
 		"$JS.API.DIRECT.GET." + marksStore + "." + keys + native.MarkKindComplete + "." + owner,
+		"$JS.API.CONSUMER.RESET." + marksStore + "." + topology.OwnerReaderName(owner),
 	}
 	for store, kind := range map[string]string{marksStore: native.MarkKindMark, fanoutStore: native.MarkKindMail, rolesStore: native.MarkKindRoles} {
 		allow = append(allow, "$JS.API.DIRECT.GET."+store+"."+key{store, kind + "." + owner + ".*"}.subject())
 	}
 	for _, store := range []string{marksStore, fanoutStore, rolesStore} {
 		reader := store + "." + topology.OwnerReaderName(owner)
-		allow = append(allow, "$JS.API.CONSUMER.INFO."+reader, "$JS.API.CONSUMER.RESET."+reader, "$JS.API.CONSUMER.MSG.NEXT."+reader)
+		allow = append(allow, "$JS.API.CONSUMER.INFO."+reader, "$JS.API.CONSUMER.MSG.NEXT."+reader)
 	}
 	return testnats.Grant{Publish: testnats.GrantRules{Allow: allow}, Subscribe: testnats.GrantRules{Allow: []string{"_INBOX.>"}}}
 }

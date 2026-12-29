@@ -4,10 +4,7 @@
 //
 // Marks answers the marks of the sessions that one slice copies for, and reaches the slice only through
 // Slice. Each event only makes a mark due, and Run works on those beside the slice: a store of marks
-// without a leader holds up no copy. It works on up to 8 marks side by side, since a message to a topic can
-// make many due at once. Each call that waits for a server has a deadline of 5 seconds, so one that gets no answer
-// holds back its own mark and one worker until then. A mark that a copy wakes goes before all others: a start of the
-// slice makes every mark due, and working on those takes seconds.
+// without a leader holds up no copy.
 //
 // A Watch follows the store of marks for all slices of a process, and lists the answers that fan-out's bucket holds.
 //
@@ -17,18 +14,38 @@
 // and "mail waits" where the servers have lost it. The Watch's list finds an answer to a mark that the slice does not
 // know, as one that a former owner of the slice has written late.
 //
-// Every ten minutes each mark is judged anew, with all that is read for a new list, and a tenth of them in each minute.
-// That finds the rest: "nothing waits" where the servers have lost it, projects that a former owner of the slice has
-// written late, a mark that a new leader of the store cannot read, and a record that has changed. Nothing is remembered
-// of what the bucket holds: each work on a mark reads it.
+// Every ten minutes each mark and its answer are read again, a tenth of them in each minute. That finds a mark that a
+// new leader of the store cannot read, and "nothing waits" where the servers have lost it.
+//
+// # Each result for itself
+//
+// Work on one mark can end the mark, write its answer and note how long mail waits. A failure of one keeps back no
+// other, and all are told. So a store of marks that has no room for an end hides no wake: the mark is judged as one
+// without a list. A wake that is written again keeps its time, since an alert reads how long mail has waited.
+//
+// A copy above the one that "nothing waits" names makes that answer wrong. Where the session's record cannot be read,
+// mail waits then, though the agent may have handled that copy before it was frozen: a start for nothing costs less
+// than an agent that sleeps on its mail.
+//
+// # Who is worked on first
+//
+// Up to 16 marks are worked on side by side, since a message to a topic can make many due at once. What is due is of
+// one of three classes: a copy came, the mark or a list changed, and the background. The background is a slice's
+// start, the comparisons and what has failed, but for a wake that could not be written, which stays a wake. A start
+// makes every mark due, and working on those takes seconds. So wakes go first, and the background gets at most half of
+// the workers. One worker each takes changes and the background first, so a busy topic leaves neither out, and one
+// takes wakes alone.
+//
+// Each call that waits for a server ends after 5 seconds. Once one has got no answer, no more than two of its kind are
+// under way until one gets its answer, and all others fail at once. So a store that hangs holds back the marks that
+// need it, for one deadline all others too, and then those alone.
 //
 // # While the store of marks is silent
 //
 // The slice's own answer then stands in for the mark. It is judged in the same way, but for what only a mark that was
 // read allows: nothing is ended or refused, and a mark without an answer gets none. So an end, a move or another owner
 // says that mail waits, as a missing list does: its agent may be frozen, and nobody else would start it. A mark that
-// cannot be read counts the same, and mail waits under it at once. Of the projects, those that carry the id of this
-// answer follow the list, and all others stay, since they can belong to a newer mark.
+// cannot be read counts the same, and mail waits under it at once.
 //
 // The first marks that meet the silence find it out by their own deadline. From the Watch's next question on, nothing
 // asks the store but the Watch. While the bucket's keys cannot be listed either, a slice that has just started may not
@@ -36,29 +53,20 @@
 //
 // # The order of the reads
 //
-// Work on one mark reads the answer and the projects that stand, then the mark, and for a mark without an answer then
-// the end of the log. It waits until the slice has passed that end, judges, and writes on the revisions that it read.
-// With any other order a message that was sent before the mark can be in neither the answer nor the mailbox, a list that
-// the slice has not read yet looks like a missing one, and what another owner of the slice has written for a newer mark
-// is overwritten. The end is asked for once for each mark: asking again would move it on with each message of the log.
-// The model in tests/models/suspended-marks holds that order.
+// Work on one mark reads the answer that stands, then the mark, and for a mark without an answer then the end of the
+// log. It waits until the slice has passed that end, judges, and writes on the revision of the answer that it read.
+// With any other order a message that was sent before the mark can be in neither the answer nor the mailbox, and a list
+// that the slice has not read yet looks like a missing one. The end is asked for once for each mark: asking again would
+// move it on with each message of the log. The model in tests/models/suspended-marks holds that order.
 //
 // The end of a list counts in the log in which it was written alone: after a restore under another identity the last
-// entry can be the end of an earlier agent.
+// entry can be the end of an earlier agent. A list of another owner refuses the mark in the present log alone, too.
 //
 // # The writes
 //
 // The answer is one message on its own revision, without a condition on the slice's owner. A former owner can
 // still answer a mark that the present one has not answered yet. The present owner's write is refused then,
 // and it looks again. So no late answer stands over waiting mail, and the slice needs no batch.
-//
-// The projects are a message of their own before the answer, also at a removal: no agent is frozen before its projects
-// are shown. Only "mail waits" goes first, so a failure of the projects holds back no wake. Their read comes before the
-// mark's, though: where it gets no answer, the wake waits for its deadline.
-//
-// The projects follow the session's list for as long as the mark stands, so a session that leaves a project is no
-// longer shown to those who see that project alone. A refused mark has none, and neither has one whose list was stated
-// in a log that is lost.
 //
 // # What counts as waiting
 //

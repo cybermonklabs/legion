@@ -113,6 +113,8 @@ type owner struct {
 
 	mu      sync.Mutex
 	brought map[string]bool
+	// missed counts the looks at each key that found nothing.
+	missed map[native.MarkKeyName]int64
 
 	passes, gaps, heard, unread atomic.Int64
 	isOff, hasNoRoom            atomic.Bool
@@ -316,6 +318,11 @@ func (k ownerKeys) Changes(ctx context.Context, kind string, wait time.Duration)
 func (k ownerKeys) Look(ctx context.Context, kind, session string) (markstore.Look, error) {
 	k.goesOn()
 	look, err := k.side.Look(ctx, kind, session)
+	if err == nil && look.Data == nil {
+		k.mu.Lock()
+		k.missed[look.Key]++
+		k.mu.Unlock()
+	}
 	if err != nil || kind != native.MarkKindMark {
 		return look, err
 	}

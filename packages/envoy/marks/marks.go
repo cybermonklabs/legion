@@ -132,13 +132,3 @@ func (o Owners) Has(owner string) bool {
 	_, ok := o[owner]
 	return ok
 }
-
-// Viewers returns the projects under which the overview may show the session of mark, and false where
-// they are not known: projects is nil where the key is missing, and one that names another mark's id
-// says nothing of this one.
-func Viewers(mark native.Mark, projects *native.Projects) ([]string, bool) {
-	if projects == nil || projects.ID != mark.ID {
-		return nil, false
-	}
-	return projects.Projects, true
-}

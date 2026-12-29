@@ -1,11 +1,11 @@
 --- a/packages/envoy/internal/fanout/marks/judge.go
 +++ b/packages/envoy/internal/fanout/marks/judge.go
-@@ -159,7 +159,7 @@
- 		return true, nil
+@@ -176,7 +176,7 @@
+ 			w.verdict = &native.Answer{ID: w.id, State: native.AnswerStateRefused, Reason: native.AnswerRefusalNotOwner}
+ 		}
  	case isAnswered && w.answer.State != native.AnswerStateNone:
- 		return true, nil
 -	case w.isUnreadable || !w.isListed() || isAnswered && w.answer.UpTo.Stores != digest:
 +	case w.isUnreadable || !w.list.IsStated || isAnswered && w.answer.UpTo.Stores != digest:
- 		w.becomes(waits)
- 		return true, nil
- 	}
+ 		w.waits()
+ 	default:
+ 		newest, isKnown := w.slice.Newest(w.of.Session)

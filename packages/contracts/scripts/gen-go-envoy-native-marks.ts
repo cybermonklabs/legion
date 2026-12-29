@@ -12,12 +12,10 @@ import {
   MARK_MAX_BYTES,
   MARK_OWNER_MAX_BYTES,
   MARK_OWNER_PATTERN,
-  MARK_PROJECTS_MAX,
   MARK_SESSION_KEY_KINDS,
   MARK_STATES,
   MARK_TITLE_MAX_BYTES,
   MARKS_BUCKET,
-  PROJECTS_MAX_BYTES,
 } from "../src/envoy-native-marks";
 import { goRegexp, goWordList } from "./gen-go-words";
 
@@ -35,11 +33,9 @@ const RENDERED = new Set([
   "MARK_OWNER_PATTERN",
   "MARK_HOST_MAX_BYTES",
   "MARK_TITLE_MAX_BYTES",
-  "MARK_PROJECTS_MAX",
   "MARK_MAX_BYTES",
   "COMPLETE_MAX_BYTES",
   "ANSWER_MAX_BYTES",
-  "PROJECTS_MAX_BYTES",
 ]);
 
 export function renderEnvoyNativeMarksGo(): string {
@@ -55,8 +51,8 @@ package native
 
 import "regexp"
 
-// The bucket of the marks, and fan-out's own, which holds its answers and the projects among its
-// other keys. Generated from MARKS_BUCKET and FANOUT_BUCKET.
+// The bucket of the marks, and fan-out's own, which holds its answers among its other keys. Generated
+// from MARKS_BUCKET and FANOUT_BUCKET.
 const (
 	MarksBucket = ${JSON.stringify(MARKS_BUCKET)}
 	FanoutBucket = ${JSON.stringify(FANOUT_BUCKET)}
@@ -84,23 +80,20 @@ ${goWordList("AnswerRefusal", "answerRefusalReasons", "reason", "ANSWER_REFUSAL_
 // MarkEndedTTLSeconds is how long an end stays in the store. Generated from MARK_ENDED_TTL_SECONDS.
 const MarkEndedTTLSeconds = ${MARK_ENDED_TTL_SECONDS}
 
-// The bounds of the fields: an owner token's bytes, the UTF-8 bytes of a machine's label and of a
-// title, and the most project keys. Generated from MARK_OWNER_MAX_BYTES, MARK_HOST_MAX_BYTES,
-// MARK_TITLE_MAX_BYTES and MARK_PROJECTS_MAX.
+// The bounds of the fields: an owner token's bytes, and the UTF-8 bytes of a machine's label and of a
+// title. Generated from MARK_OWNER_MAX_BYTES, MARK_HOST_MAX_BYTES and MARK_TITLE_MAX_BYTES.
 const (
 	MarkOwnerMaxBytes = ${MARK_OWNER_MAX_BYTES}
 	MarkHostMaxBytes = ${MARK_HOST_MAX_BYTES}
 	MarkTitleMaxBytes = ${MARK_TITLE_MAX_BYTES}
-	MarkProjectsMax = ${MARK_PROJECTS_MAX}
 )
 
 // The encoded size of each value with every field at its bound. Generated from MARK_MAX_BYTES,
-// COMPLETE_MAX_BYTES, ANSWER_MAX_BYTES and PROJECTS_MAX_BYTES.
+// COMPLETE_MAX_BYTES and ANSWER_MAX_BYTES.
 const (
 	MarkMaxBytes = ${MARK_MAX_BYTES}
 	CompleteMaxBytes = ${COMPLETE_MAX_BYTES}
 	AnswerMaxBytes = ${ANSWER_MAX_BYTES}
-	ProjectsMaxBytes = ${PROJECTS_MAX_BYTES}
 )
 
 // markOwnerPattern is an owner token. Generated from MARK_OWNER_PATTERN.

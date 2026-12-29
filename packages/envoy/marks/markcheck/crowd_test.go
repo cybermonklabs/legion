@@ -81,7 +81,7 @@ func (c *crowd) stored() iter.Seq2[*nats.Msg, error] {
 		}
 		for i, session := range c.sessions {
 			id := c.ids[i]
-			list, err := json.Marshal(listEntry{ListID: newID(), Owner: ownerA, Projects: []string{"ALPHA"}, StatedLogID: stores.Log})
+			list, err := json.Marshal(listEntry{ListID: newID(), Owner: ownerA, StatedLogID: stores.Log})
 			if !puts(listPrefix+session, list, err) {
 				return
 			}

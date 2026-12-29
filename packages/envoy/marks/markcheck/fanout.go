@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -36,7 +37,6 @@ func sliceOf(session string) int {
 type listEntry struct {
 	ListID      string   `json:"list_id"`
 	Owner       string   `json:"owner"`
-	Projects    []string `json:"projects"`
 	Topics      []string `json:"topics"`
 	StatedLogID string   `json:"stated_log_id"`
 	Ended       bool     `json:"ended"`
@@ -114,6 +114,9 @@ func (f *fanout) takesOver(index int) {
 		return
 	}
 	s.marks.CompareEvery = f.w.compareEvery()
+	if !f.w.readsAnew {
+		s.marks.ReadAnewAfter = math.MaxUint32
+	}
 	f.watch.Attach(s.marks, func(session string) bool { return sliceOf(session) == index })
 	s.answering = f.w.runs(s.marks.Run)
 	f.runs = append(f.runs, s.answering)
@@ -530,7 +533,7 @@ func (s *slice) List(session string) fanoutmarks.List {
 
 func listOf(entry listEntry) fanoutmarks.List {
 	return fanoutmarks.List{IsStated: entry.ListID != "" && !entry.Ended && entry.LeadsTo == "", IsEnded: entry.Ended, Owner: entry.Owner,
-		Projects: entry.Projects, Log: entry.StatedLogID, IsMove: entry.LeftBy != ""}
+		Log: entry.StatedLogID, IsMove: entry.LeftBy != ""}
 }
 
 func (s *slice) LogEnd(ctx context.Context) (fanoutmarks.Position, error) {
@@ -562,16 +565,14 @@ func (s *slice) LastOfList(ctx context.Context, session string) (fanoutmarks.Lis
 // Answered serves every slice of the process.
 func (f *fanout) Answered(ctx context.Context) ([]native.MarkKeyName, error) {
 	prefix := key{fanoutStore, ""}.subject()
+	subjects, err := bus.ListSubjects(ctx, f.api, fanoutStore, prefix+native.MarkKindMail+".*.*")
+	if err != nil {
+		return nil, err
+	}
 	var names []native.MarkKeyName
-	for _, kind := range []string{native.MarkKindMail, native.MarkKindProjects} {
-		subjects, err := bus.ListSubjects(ctx, f.api, fanoutStore, prefix+kind+".*.*")
-		if err != nil {
-			return nil, err
-		}
-		for _, subject := range subjects {
-			if name, ok := native.ParseMarkKey(strings.TrimPrefix(subject, prefix)); ok {
-				names = append(names, name)
-			}
+	for _, subject := range subjects {
+		if name, ok := native.ParseMarkKey(strings.TrimPrefix(subject, prefix)); ok {
+			names = append(names, name)
 		}
 	}
 	return names, nil
@@ -587,10 +588,7 @@ func (s *slice) Stored(ctx context.Context, name string) (markstore.Value, error
 // It stands for a process that stands still: its message is sent at its release, however long that takes.
 func (s *slice) Write(ctx context.Context, name string, data []byte, revision uint64) error {
 	step := "removes " + name
-	switch at, _ := native.ParseMarkKey(name); {
-	case at.Kind == native.MarkKindProjects:
-		step = "writes projects"
-	case data != nil:
+	if data != nil {
 		answer, err := native.DecodeAnswer(data)
 		if err != nil {
 			return err

@@ -1,11 +1,11 @@
 --- a/packages/envoy/internal/fanout/marks/judge.go
 +++ b/packages/envoy/internal/fanout/marks/judge.go
-@@ -108,7 +108,7 @@
- 				return err
- 			}
+@@ -142,7 +142,7 @@
+ 			return err
  		}
--		w.next.hasPassed = w.slice.Passed(w.of.Session, w.next.waitsFor)
-+		w.next.hasPassed = true
  	}
- 	w.list = w.slice.List(w.of.Session)
- 	if w.hasSpoken && w.list.IsEnded {
+-	w.next.hasPassed = w.slice.Passed(w.of.Session, w.next.waitsFor)
++	w.next.hasPassed = true
+ 	return nil
+ }
+ 

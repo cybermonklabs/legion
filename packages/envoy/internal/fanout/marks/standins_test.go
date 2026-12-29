@@ -41,9 +41,6 @@ type (
 func mailOf(session string) key {
 	return key{Kind: native.MarkKindMail, Owner: owner, Session: session}
 }
-func projectsOf(session string) key {
-	return key{Kind: native.MarkKindProjects, Owner: owner, Session: session}
-}
 
 // calls is how each stand-in answers a call: it counts it, can hang or fail, and tells the test once it is over.
 type calls struct {
@@ -129,6 +126,7 @@ type fakeSlice struct {
 	unknown   bool
 	list      marks.List
 	last      marks.List
+	lists     map[string]marks.List
 	record    marks.Record
 	served    bool
 	firstHeld rules.Copy
@@ -166,11 +164,22 @@ func (s *fakeSlice) Newest(session string) (uint64, bool) {
 	return s.newest[session], !s.unknown
 }
 
-func (s *fakeSlice) List(string) marks.List {
+func (s *fakeSlice) List(session string) marks.List {
 	s.memory.Add(1)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if own, isOwn := s.lists[session]; isOwn {
+		return own
+	}
 	return s.list
+}
+
+// lists has session alone state list.
+func (r *rig) lists(session string, list marks.List) {
+	r.slice.mu.Lock()
+	r.slice.lists = map[string]marks.List{session: list}
+	r.slice.mu.Unlock()
+	r.marks.ListChanged(session)
 }
 
 func (s *fakeSlice) states(list marks.List) {
@@ -194,6 +203,11 @@ func (s *fakeSlice) FirstHeld(ctx context.Context) (rules.Copy, error) {
 func (s *fakeSlice) LastOfList(ctx context.Context, session string) (marks.List, error) {
 	defer s.done("last of list")
 	err := s.call(ctx, "last of list", session)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if own, isOwn := s.lists[session]; isOwn {
+		return own, err
+	}
 	return s.last, err
 }
 
@@ -334,7 +348,7 @@ type rig struct {
 
 func newRig(t *testing.T) *rig {
 	stores := marks.Stores{Mailbox: "mailbox-1", Log: "log-1", Records: "records-1"}
-	stated := marks.List{IsStated: true, Owner: owner, Projects: []string{"INFRA"}, Log: stores.Log}
+	stated := marks.List{IsStated: true, Owner: owner, Log: stores.Log}
 	r := &rig{T: t, now: now, stops: func() {}, store: &fakeStore{calls: newCalls(), values: map[name]markstore.Value{}}, slice: &fakeSlice{
 		calls: newCalls(), stores: stores, end: marks.Position{Log: stores.Log, Number: 10}, passed: 10,
 		newest: map[string]uint64{session: 7}, list: stated, last: stated,
@@ -453,22 +467,6 @@ func (r *rig) answerOf(session string) *native.Answer {
 
 func (r *rig) answer() *native.Answer { r.Helper(); return r.answerOf(session) }
 
-func (r *rig) projects() *native.Projects {
-	r.Helper()
-	stored := r.slice.values[projectsOf(session)]
-	if stored.Data == nil {
-		return nil
-	}
-	projects, err := native.DecodeProjects(stored.Data)
-	require.NoError(r, err)
-	return &projects
-}
-
-func (r *rig) shows(id string, projects ...string) {
-	r.Helper()
-	require.Equal(r, &native.Projects{ID: id, Projects: projects}, r.projects())
-}
-
 func (r *rig) standing() native.Mark {
 	r.Helper()
 	mark, err := native.DecodeMark(r.store.values[name{Owner: owner, Session: session}].Data)
@@ -516,6 +514,29 @@ func (r *rig) forgets() {
 	r.store.mu.Unlock()
 	clear(r.slice.written)
 	r.slice.looked = nil
+}
+
+// keepsWaking has copies for n other marked sessions come faster than they are worked on, until it is told to stop.
+func (r *rig) keepsWaking(n int, takes time.Duration) (stop func()) {
+	busy := make([]string, n)
+	for i := range busy {
+		busy[i] = fmt.Sprintf("ses_busy_%d", i)
+		r.has(busy[i], 7)
+		r.sets(busy[i], first)
+	}
+	r.works()
+	var isOver atomic.Bool
+	r.slice.then(func(call string) {
+		if call != "read mail" || isOver.Load() {
+			return
+		}
+		for _, session := range busy {
+			r.marks.NewestRose(session)
+		}
+		time.Sleep(takes)
+	})
+	r.marks.NewestRose(busy[0])
+	return func() { isOver.Store(true) }
 }
 
 func (r *rig) ends() {
@@ -594,6 +615,24 @@ func (n *fakeNews) Read(ctx context.Context, owner, _ string) (markstore.Reading
 	return markstore.Reading{Owner: owner, Store: "marks-1", Complete: markstore.Value{Data: value, Revision: 1}}, err
 }
 
+// storeNews gives what is new in a fakeStore.
+type storeNews struct{ *fakeStore }
+
+func (n storeNews) Since(ctx context.Context, from markstore.Position) (markstore.News, error) {
+	if err := n.call(ctx, "since", ""); err != nil {
+		return markstore.News{}, err
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	news := markstore.News{IsWhole: from == markstore.Position{}, Next: at(n.revision)}
+	for of, value := range n.values {
+		if value.Revision > from.Number {
+			news.Entries = append(news.Entries, markstore.Entry{Owner: of.Owner, Session: of.Session, Value: value})
+		}
+	}
+	return news, nil
+}
+
 func entriesOf(sessions ...string) []markstore.Entry {
 	entries := make([]markstore.Entry, len(sessions))
 	for i, session := range sessions {
@@ -622,7 +661,7 @@ func (r *rig) looksAt() []string {
 }
 
 // watched runs a watch over news and answers until the test ends.
-func watched(t *testing.T, news *fakeNews, answers marks.Answers) *marks.Watch {
+func watched(t *testing.T, news marks.News, answers marks.Answers) *marks.Watch {
 	watch := marks.NewWatch(news, answers, rules.Owners{owner: {}}, time.Now)
 	go watch.Run(t.Context(), func(error) {})
 	synctest.Wait()
