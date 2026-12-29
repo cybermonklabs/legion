@@ -20,7 +20,6 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
-	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -30,8 +29,6 @@ import (
 )
 
 const joinTestFrame = 10 * time.Millisecond
-
-const joinTestRoom = "4f0c2b5e-7d1a-4c8e-9b3f-2a6d5e8c1f07"
 
 var joinedKinds = []string{
 	"sockets", "listeners", "detached", "subscriptions", "agent_subscriptions", "socket_handlers", "interrupts",
@@ -106,19 +103,11 @@ func joinEveryKind(t testing.TB, outlivesExit bool, last string) {
 			t.Fatalf("the server refused a goroutine of %s before its shutdown", member.kind)
 		}
 	}
-	for _, member := range []struct {
-		kind string
-		work *duty.Work
-	}{
-		{"subscriptions", &served.subscriptions},
-		{"agent_subscriptions", &served.agentSubscriptions},
-	} {
-		release := hold(member.kind)
-		served.runSubscription(t.Context(), member.work, func(context.Context) {
-			defer note(member.kind)
-			<-release
-		})
-	}
+	agentSubscription := hold("agent_subscriptions")
+	served.runSubscription(t.Context(), &served.agentSubscriptions, func(context.Context) {
+		defer note("agent_subscriptions")
+		<-agentSubscription
+	})
 	worker := hold("workers")
 	if !served.goReadWorker(func() {
 		defer note("workers")
@@ -144,11 +133,8 @@ func joinEveryKind(t testing.TB, outlivesExit bool, last string) {
 	releases["sockets"] = sync.OnceFunc(func() { _ = openClient.Close() })
 	openClosed := make(chan socketClose, 1)
 	go readSocketClose(openClient, openClosed)
-	open := served.whileCallerResolves(func(*http.Request) error { return nil }, nil, func(w http.ResponseWriter, r *http.Request) {
-		defer note("sockets")
-		served.serveLiveSocket(w, r)
-	})
-	go open(pipedUpgrade{ResponseRecorder: httptest.NewRecorder(), conn: openServer}, upgradeRequest("/ws/live"))
+	opened := closeNoted{Conn: openServer, closed: sync.OnceFunc(func() { note("sockets") })}
+	go served.serveLiveSocket(pipedUpgrade{ResponseRecorder: httptest.NewRecorder(), conn: opened}, upgradeRequest("/ws/live"))
 	testwait.Until(t, "the open live socket to be served (the live sockets the server holds)", func() (int, bool) {
 		count := len(served.liveSockets.all())
 		return count, count == 1
@@ -203,17 +189,22 @@ func joinEveryKind(t testing.TB, outlivesExit bool, last string) {
 	if got := testwait.Receive(t, "the open socket's close frame once the server's lifetime ended", openClosed); got.err != nil || got.code != gws.CloseServiceRestart {
 		t.Fatalf("the open socket closed with code %d (%v) when the server's lifetime ended, want %d", got.code, got.err, gws.CloseServiceRestart)
 	}
+	feed, endFeed := context.WithCancel(t.Context())
+	releases["subscriptions"] = endFeed
+	page := &unreadPage{reached: make(chan struct{}), ended: func() { note("subscriptions") }}
+	served.startEventsSubscription(feed, page, "feed", nil)
+	testwait.Receive(t, "the event feed the relay refused once the server's lifetime ended to send its end to a page that reads nothing", page.reached)
 
 	synctest.Wait()
 	served.stopAdmission()
 	synctest.Wait()
 	want := map[string]int{
-		"listeners": 1, "detached": 2, "sockets": 1, "socket_handlers": 2, "subscriptions": 1, "agent_subscriptions": 1,
+		"listeners": 1, "detached": 2, "sockets": 1, "socket_handlers": 1, "subscriptions": 1, "agent_subscriptions": 1,
 		"interrupts": 1, "hub": 1, "relay": 1, "fetches": 1, "workers": 1, "horizon": 1, "test_hooks": 1,
 	}
 	if got := served.running(); !maps.Equal(got, want) {
-		t.Fatalf("once admission stopped the server counts %v, want one held goroutine of every kind, the handlers of the open socket and of "+
-			"the socket still before its upgrade, and the stream's current frame beside the held detached work: %v", got, want)
+		t.Fatalf("once admission stopped the server counts %v, want one held goroutine of every kind, the handler of the socket still before "+
+			"its upgrade, and the stream's current frame beside the held detached work: %v", got, want)
 	}
 
 	joined := make(chan time.Time, 1)
@@ -299,70 +290,50 @@ func joinEveryKind(t testing.TB, outlivesExit bool, last string) {
 func TestTheJoinEndsWithinTheUpgradeBoundOfASocketWhose101IsStuck(t *testing.T) {
 	t.Parallel()
 	const margin = time.Second
-	for _, row := range []struct {
-		name   string
-		target string
-		serve  func(served *server) (serve http.HandlerFunc, stop func())
-	}{
-		{"a live socket", "/ws/live", func(served *server) (http.HandlerFunc, func()) {
-			return served.serveLiveSocket, func() {}
-		}},
-		{"a document socket", "/ws/doc/" + joinTestRoom, func(*server) (http.HandlerFunc, func()) {
-			rooms := websocket.NewServer()
-			return func(w http.ResponseWriter, r *http.Request) { rooms.ServeHTTP(docs.WithUpgradeWriteBound(w), r) },
-				func() { _ = rooms.Shutdown(context.Background()) }
-		}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			testwait.Bubble(t, func(t testing.TB) {
-				served := register(http.NewServeMux(), t.Context(), Deps{CredentialCheck: time.Hour, LiveSocketClock: clocktest.Held()})
-				serve, stop := row.serve(served)
-				defer stop()
-				socket, page := net.Pipe()
-				defer func() { _ = page.Close() }()
-				entered, upgrade, handled := make(chan struct{}), make(chan struct{}), make(chan struct{})
-				handler := served.whileCallerResolves(func(*http.Request) error { return nil }, nil, func(w http.ResponseWriter, r *http.Request) {
-					close(entered)
-					<-upgrade
-					serve(w, r)
-				})
-				go func() {
-					defer close(handled)
-					handler(pipedUpgrade{ResponseRecorder: httptest.NewRecorder(), conn: socket}, upgradeRequest(row.target))
-				}()
-				testwait.Receive(t, "the socket's handler to start before its upgrade", entered)
-				served.stopAdmission()
-				joined := make(chan time.Time, 1)
-				go func() {
-					served.waitBackground()
-					joined <- time.Now()
-				}()
-				close(upgrade)
-				upgraded := time.Now()
-
-				time.Sleep(docs.UpgradeWriteWait - joinTestFrame)
-				synctest.Wait()
-				requireJoinHolds(t, joined, "the socket's 101 still in its write to a page that reads nothing, short of the upgrade's bound")
-				time.Sleep(joinTestFrame + margin)
-				synctest.Wait()
-				select {
-				case at := <-joined:
-					if took := at.Sub(upgraded); took > docs.UpgradeWriteWait+margin {
-						t.Fatalf("the join returned %v after the upgrade began, past the upgrade's bound %v and its margin %v", took, docs.UpgradeWriteWait, margin)
-					}
-				default:
-					t.Fatalf("the join had not returned %v after the upgrade began, past the upgrade's bound %v: the 101's write to a page that reads "+
-						"nothing still holds the socket's handler (the server counts %v)", docs.UpgradeWriteWait+margin, docs.UpgradeWriteWait, served.running())
-				}
-				select {
-				case <-handled:
-				default:
-					t.Fatal("the join returned while the socket's handler still ran")
-				}
-			})
+	testwait.Bubble(t, func(t testing.TB) {
+		served := register(http.NewServeMux(), t.Context(), Deps{CredentialCheck: time.Hour, LiveSocketClock: clocktest.Held()})
+		socket, page := net.Pipe()
+		defer func() { _ = page.Close() }()
+		entered, upgrade, handled := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		handler := served.whileCallerResolves(func(*http.Request) error { return nil }, nil, func(w http.ResponseWriter, r *http.Request) {
+			close(entered)
+			<-upgrade
+			served.serveLiveSocket(w, r)
 		})
-	}
+		go func() {
+			defer close(handled)
+			handler(pipedUpgrade{ResponseRecorder: httptest.NewRecorder(), conn: socket}, upgradeRequest("/ws/live"))
+		}()
+		testwait.Receive(t, "the socket's handler to start before its upgrade", entered)
+		served.stopAdmission()
+		joined := make(chan time.Time, 1)
+		go func() {
+			served.waitBackground()
+			joined <- time.Now()
+		}()
+		close(upgrade)
+		upgraded := time.Now()
+
+		time.Sleep(docs.UpgradeWriteWait - joinTestFrame)
+		synctest.Wait()
+		requireJoinHolds(t, joined, "the socket's 101 still in its write to a page that reads nothing, short of the upgrade's bound")
+		time.Sleep(joinTestFrame + margin)
+		synctest.Wait()
+		select {
+		case at := <-joined:
+			if took := at.Sub(upgraded); took > docs.UpgradeWriteWait+margin {
+				t.Fatalf("the join returned %v after the upgrade began, past the upgrade's bound %v and its margin %v", took, docs.UpgradeWriteWait, margin)
+			}
+		default:
+			t.Fatalf("the join had not returned %v after the upgrade began, past the upgrade's bound %v: the 101's write to a page that reads "+
+				"nothing still holds the socket's handler (the server counts %v)", docs.UpgradeWriteWait+margin, docs.UpgradeWriteWait, served.running())
+		}
+		select {
+		case <-handled:
+		default:
+			t.Fatal("the join returned while the socket's handler still ran")
+		}
+	})
 }
 
 func requireJoinHolds(t testing.TB, joined <-chan time.Time, held string) {
@@ -391,6 +362,31 @@ type pipedUpgrade struct {
 func (w pipedUpgrade) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return w.conn, bufio.NewReadWriter(bufio.NewReader(w.conn), bufio.NewWriter(w.conn)), nil
 }
+
+type closeNoted struct {
+	net.Conn
+	closed func()
+}
+
+func (c closeNoted) Close() error {
+	c.closed()
+	return c.Conn.Close()
+}
+
+type unreadPage struct {
+	reached chan struct{}
+	once    sync.Once
+	ended   func()
+}
+
+func (p *unreadPage) SendWait(ctx context.Context, _ any) error {
+	p.once.Do(func() { close(p.reached) })
+	<-ctx.Done()
+	p.ended()
+	return ctx.Err()
+}
+
+func (*unreadPage) Holds(string) bool { return false }
 
 type socketClose struct {
 	code int

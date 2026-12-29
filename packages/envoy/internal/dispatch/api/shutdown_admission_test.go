@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -306,6 +308,44 @@ func TestASearchRouteReservesItsRecordBeforeItAnswers(t *testing.T) {
 	})
 }
 
+type stopWindowClock struct {
+	*clocktest.Fake
+	reached, release chan struct{}
+	once             sync.Once
+}
+
+func (c *stopWindowClock) WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc) {
+	var caller [1]uintptr
+	runtime.Callers(2, caller[:])
+	if frame, _ := runtime.CallersFrames(caller[:]).Next(); strings.HasSuffix(frame.Function, ".(*server).waitForAgentStop") {
+		c.once.Do(func() {
+			close(c.reached)
+			<-c.release
+		})
+	}
+	return c.Fake.WithDeadline(ctx, at)
+}
+
+func joinParkedOnTheAgentInterrupts(t *testing.T, served *server, still string) <-chan struct{} {
+	t.Helper()
+	ids, joined := make(chan uint64, 1), make(chan struct{})
+	go func() {
+		defer close(joined)
+		ids <- goroutinetest.ID()
+		served.waitBackground()
+	}()
+	id := testwait.Receive(t, "shutdown's join's goroutine to start", ids)
+	awaitParked(t, "shutdown's join", id, "select", "duty.(*Work).WaitContext", func() string {
+		select {
+		case <-joined:
+			return "shutdown's join returned while " + still
+		default:
+			return ""
+		}
+	})
+	return joined
+}
+
 func TestAStopRequestReservesItsWorkBeforeTheStopIsSent(t *testing.T) {
 	t.Parallel()
 	t.Run("admission stopped before the reservation", func(t *testing.T) {
@@ -342,6 +382,62 @@ func TestAStopRequestReservesItsWorkBeforeTheStopIsSent(t *testing.T) {
 		testwait.Returns(t, "shutdown's join", served.waitBackground)
 		if line := logged.Lines(`msg="dispatch: agent stop"`); strings.Count(line, `msg="dispatch: agent stop"`) != 1 || !strings.Contains(line, "outcome=nothing_to_stop") {
 			t.Fatalf("shutdown's join returned with the stop's outcome logged as %q, want its one line, which the stop reserved before the stop of admission:\n%s", line, logged.String())
+		}
+	})
+	t.Run("admission stopped between its two reservations and its launches", func(t *testing.T) {
+		t.Parallel()
+		window := &stopWindowClock{Fake: clocktest.New(time.Now()), reached: make(chan struct{}), release: make(chan struct{})}
+		defer window.Set(window.Now().Add(stopAnswerWait + lateStopAnswerWindow))
+		stream := agentstream.NewMemory()
+		stream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
+		entered, held := make(chan struct{}), make(chan struct{})
+		answer := sync.OnceFunc(func() { close(held) })
+		defer answer()
+		source := interruptSource{Source: stream, answer: func(send, reply context.Context, session, turn string) (agentstream.Frame, error) {
+			close(entered)
+			<-held
+			return stream.Interrupt(send, reply, session, turn)
+		}}
+		launch := sync.OnceFunc(func() { close(window.release) })
+		defer launch()
+		logged, logger := serverLog()
+		handler, _, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source, logger: logger, clock: window})
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() { answered <- postInterrupt(t, handler, "held") }()
+		testwait.Receive(t, "the stop to reach its first deadline after both its reservations", window.reached)
+		if reserved := served.agentInterrupts.Running(); reserved != 1 {
+			t.Fatalf("before the stop launches its workers the server counts %d agent interrupts, want the one place the stop reserved", reserved)
+		}
+		served.stopAdmission()
+		launch()
+		testwait.Receive(t, "the stop to reach the session's transport once admission stopped", entered)
+		joined := joinParkedOnTheAgentInterrupts(t, served, "the stop's transport was still held")
+		answer()
+		response := testwait.Receive(t, "the stop request's answer", answered)
+		if response.Code != http.StatusOK {
+			t.Fatalf("the stop request whose workers launched once admission stopped answered %d %s, want 200 with the session's answer", response.Code, response.Body.String())
+		}
+		if got := decodeBody[agentInterruptResponse](t, response); got.Outcome != agentstream.NothingToStop {
+			t.Fatalf("the stop request whose workers launched once admission stopped answered %+v, want the session's %s", got, agentstream.NothingToStop)
+		}
+		testwait.Receive(t, "shutdown's join once the stop's workers and its outcome log ended", joined)
+		if line := logged.Lines(`msg="dispatch: agent stop"`); strings.Count(line, `msg="dispatch: agent stop"`) != 1 || !strings.Contains(line, "outcome=nothing_to_stop") {
+			t.Fatalf("shutdown's join returned with the stop's outcome logged as %q, want its one line:\n%s", line, logged.String())
+		}
+	})
+	t.Run("its second reservation refused", func(t *testing.T) {
+		t.Parallel()
+		stream := agentstream.NewMemory()
+		stream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
+		handler, _, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: stream})
+		served.agentInterrupts.Stop()
+		requireShuttingDown(t, "a stop request refused its agent interrupt's place", postInterrupt(t, handler, "refused"))
+		if sent := stream.Interrupts(interruptTestSession); len(sent) != 0 {
+			t.Fatalf("the stop request refused its agent interrupt's place sent the stops %q to the session, want none", sent)
+		}
+		if held := served.detached.Running(); held != 0 {
+			t.Fatalf("the stop request refused its agent interrupt's place left %d places held on the server's detached work, want none: "+
+				"the place its collector reserved first given back", held)
 		}
 	})
 }
