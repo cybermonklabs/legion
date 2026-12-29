@@ -149,9 +149,10 @@ rm -- "$dir/$new_file" "$dir/$same_name_in_cipher"
 printf 'alter table workflow_task_carried_heads drop column base_ref;\n' >>"$dir/$historical_file"
 again "$dir" "$dir" "$base/state"
 check "an edited historical migration with a new finding fails" "$(is "$status" 1)"
-check "the edited migration reports the dropped column" "$(contains "$out" 'ban-drop-column')"
-check "the edited migration still warns about dropping the constraint" \
-  "$(contains "$out" 'dropping a constraint may remove a guarantee')"
+check "the edited migration reports ban-drop-column" "$(contains "$out" 'ban-drop-column')"
+check "it locates the dropped column on line 4" "$(contains "$out" "$historical_file:4:[0-9]")"
+check "the edited migration reports ban-drop-constraint" "$(contains "$out" 'ban-drop-constraint')"
+check "it locates the dropped constraint on line 1" "$(contains "$out" "$historical_file:1:[0-9]")"
 
 cp "$work/carry-base.sql" "$dir/$historical_file"
 migration_linter=$work/no-such-squawk

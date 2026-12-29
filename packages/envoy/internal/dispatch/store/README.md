@@ -59,7 +59,7 @@ That command exits 1 for a recorded version that its image has no file of, as af
 
 ## Migration guardrails
 
-The required `ci` job runs Squawk on added Envoy migrations.
+The required `ci` job uses Squawk to check new, non-baseline Envoy migrations in `migrations/` directories outside `testdata/`.
 A reviewed statement-local exception in a new migration uses Squawk's `-- squawk-ignore <rule>` comment on the line of the finding or the line before it.
 An exception in a new migration that removes, renames or changes a type also names a release ([Rolling releases](#rolling-releases)).
 The [Squawk driver](../../../scripts/squawk-migrations.sh) applies its historical exceptions to the linter's input by file, checksum, line and rule, leaving each migration's bytes intact.
