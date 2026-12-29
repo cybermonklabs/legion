@@ -196,7 +196,7 @@ var (
 )
 
 var (
-	DefinitionInput = both("DEFINITION_INPUT", http.StatusBadRequest, "No definition can be made of the Define: for example it names no words, too many or too long selections, neither or both of an ask and a document, an ask or document id that is not a UUID, a version outside 1 to 2147483647, a document with no words, or a version with an ask that is no decision block's.")
+	DefinitionInput = both("DEFINITION_INPUT", http.StatusBadRequest, "No definition can be made of the Define: for example it names no words, too many or too long selections, neither or both of an ask and a document, an ask or document id that is not a UUID, a version outside 1 to 2147483647, a file, an image or an agent conversation's upload, or a version with an ask that is no decision block's.")
 	// DefinitionNotFound means that the definition asked for is none of the caller's that they can
 	// still see: another person's answers it too, so an id tells nobody whose it is.
 	DefinitionNotFound = both("DEFINITION_NOT_FOUND", http.StatusNotFound, "The caller has no definition with that id. Another person's definition answers the same, so an id tells nobody whose it is.")
