@@ -49,6 +49,7 @@ func TestThePlanTreeAndATasksHeldStartAreStoredInNoColumn(t *testing.T) {
 		t.Fatalf("plan_tasks after the migrations holds %v, want no column of the task tree or of a task's held start", got)
 	}
 
+	execAll(t, store, taskRetrosWayBack(t))
 	for run := 1; run <= 2; run++ {
 		execAll(t, store, wayBackOf(t, noRoundCountVersion, noRoundCountRelease), wayBackOf(t, signOffTimeVersion, signOffTimeRelease), wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
 			wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease), wayBackOf(t, stepRunsVersion, stepRunsRelease))
