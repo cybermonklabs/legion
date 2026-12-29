@@ -20,12 +20,9 @@ A Go top-level test's time is its <testsuite time> (RUN to PASS, its parallel su
 when it never paused; when test.log shows `=== PAUSE <test>`, the suite time also counts the wait,
 so its time is the longest <testcase time> in its suite. A top-level test that calls t.Parallel()
 is so timed by its longest subtest, not by the wall time its parallel subtests take together. ci
-keeps no test.log of a passing attempt, and a log can be lost. Without it, the test is timed by the
-smaller of its suite time and the sum of its cases' times: Go leaves a test's pause, and its wait for
-its parallel subtests, out of that test's own time, and while a test that never paused runs, one of
-its cases is always timed. So the sum is no lower than the suite time of a test that never paused.
-It is a bound only: a test that paused is never timed below its longest case, but a paused test
-whose parallel subtests ran one after another is timed by their sum.
+keeps no test.log of a passing attempt, and a log can be lost. Without it, no pause can be read, so
+the test keeps its suite time: no reading of the report alone tells a pause from time a serial test
+spent that Go did not time (writing its output after its timer stopped, say).
 
 check(), which bazel/test-inventory.sh runs, compares the tree with the change base and refuses: a
 raise of a test target's size, timeout or shard_count (a deadline: tag counts for nothing); a raise
@@ -65,9 +62,7 @@ MOVED = re.compile(r"moved from (//\S+)(?: (.+))?")
 ATTEMPT_DIR = re.compile(r"run-\d+-shard-\d+-attempt-\d+|[0-9a-f]{64}|shard_\d+_of_\d+|run_\d+_of_\d+|test_attempts")
 REPORT = re.compile(r"test\.xml|attempt_\d+\.xml")
 LOG = re.compile(r"test\.log|attempt_\d+\.log")  # its path shows the layout too
-MISSING_LOG = ("test.log is missing, so a pause cannot be read: the smaller of its suite time and the sum of its "
-               "cases' times, which leave a pause out")
-ROUNDING = 0.005  # Go writes each case's time to the hundredth of a second: "--- PASS: TestX (1.23s)"
+MISSING_LOG = "test.log is missing, so a pause cannot be read: its suite time"
 SHARD_PART = r"_shard_\d+$"
 CACHED = " (a cached result: this job did not run it; the time is its earlier run's)"
 
@@ -115,12 +110,12 @@ def label_of(target):
 
 
 def rebuilt(tests):
-    """{label: tests} as cases without --bep finds rows: it rebuilds a report's label from its path
-    (//pkg/sub:x for pkg/sub/x, however the test spells it), so a row of a case covers each test whose
-    path rebuilds to the row's label."""
-    found = defaultdict(set)
+    """{label: {report path: test}} as cases without --bep finds rows: it rebuilds a report's label from
+    its path (//pkg/sub:x for pkg/sub/x, however the test spells it), so a row of a case covers the test
+    at each report path that rebuilds to the row's label."""
+    found = defaultdict(dict)
     for name in tests:
-        found[unshard(label_of(path_of(name)))].add(unshard(name))
+        found[unshard(label_of(path_of(name)))][unshard(path_of(name))] = unshard(name)
     return found
 
 
@@ -167,10 +162,8 @@ def go_times(root, log, threshold=LIMIT):
                 paused, read = read_paused(log), True
             if paused is not None:
                 whole = longest if top in paused else whole
-            else:  # no log: Go's own times bound it, when each case gives one
+            else:  # no log: no pause can be read, so its suite time stands
                 how = MISSING_LOG
-                if len(timed) == len(cases):
-                    whole = min(whole, sum(timed) + ROUNDING * len(timed))
         yield top, whole, how
 
 
@@ -674,8 +667,8 @@ def judge(dirs, rows, bep=None):
     print(f"slow tests: timed {timed} cases in {sum(kinds.values())} test.xml of {len(reports)} targets "
           f"(Go {kinds['go']}, Bun {kinds['bun']}, other runners' {kinds['other']}; not timed: Bazel's own {kinds['bazel']}); "
           f"{over} over {LIMIT} s, {len(refused)} refused, {len(unreadable)} unreadable, "
-          f"{unknown} without test.log (a Go test whose suite took over {LIMIT} s and over its longest case: "
-          "the smaller of its suite time and its cases' sum); "
+          f"{unknown} without test.log (a Go test whose suite took over {LIMIT} s and over its longest case, timed "
+          "by its suite time); "
           f"{target_timed} target(s) judged by an attempt's time; {failed_named} failed target(s) named, not judged; "
           f"{cached_targets} target(s) with at least one attempt from the cache")
     return 2 if not complete else 1 if refused else 2 if unreadable else 0  # a cut file leaves the run unknown
@@ -912,7 +905,8 @@ def check(graph, base_graph, head=None, base=None):
             elif case != TARGET:
                 old_label = base_labels[path_of(label), case]
                 covered = old_label if old_label in named_before else None
-                gained = rebuilt_now.get(label, set()) - rebuilt_before.get(old_label, set()) - ({label} & named_now)
+                gained = (rebuilt_now.get(label, {}).keys() - rebuilt_before.get(old_label, {}).keys()
+                          - ({path_of(label)} if label in named_now else set()))  # report paths, as cases finds them
                 if label in named_now and covered != label and not (
                         covered and covered not in named_now and label not in named_before):
                     reason = f"it named {old_label} there" if old_label != label else f"no test {label} was there"
@@ -920,7 +914,7 @@ def check(graph, base_graph, head=None, base=None):
                                     f"limit ({reason}, and a row covers the test its own label names); it now gives "
                                     f"it {seconds} s, which only a row this change moves may do: cut the case to "
                                     f"{LIMIT} s")
-                for test in sorted(gained):  # a test the row covers only where cases runs without --bep
+                for test in sorted(rebuilt_now[label][path] for path in gained):  # covered only without --bep
                     problems.append(f"{EXCEPTIONS}: {label} {case}: cases without --bep rebuilds the label {label} "
                                     f"from the report path of {test}, so this row now gives {test} {seconds} s, "
                                     "which it did not give there at the change base and which only a row this change "

@@ -108,24 +108,23 @@ class CaseTimes(unittest.TestCase):
         status, _ = self.judge({"logs/pkg/go_test/test.xml": report, "logs/pkg/go_test/test.log": log})
         self.assertEqual(status, 0)
 
-    def test_without_a_log_a_test_is_timed_by_its_suite_or_its_cases_sum_whichever_is_smaller(self):
-        # ci keeps no test.log of a passing attempt, so no `=== PAUSE` line says a test paused. Go leaves a
-        # test's pause, and its wait for its parallel subtests, out of that test's own time, and while a test
-        # that never paused runs, one of its cases is always timed. Go writes each time to the hundredth.
-        serial = go_report(70, ("TestSlow", 1), ("TestSlow/a", 40), ("TestSlow/b", 40))  # 81 s of cases in 70 s
-        paused = go_report(70, ("TestSlow", 1), ("TestSlow/a", 40))  # 41 s of cases in 70 s: it waited 29 s
-        at_limit = go_report(60.5, ("TestSlow", 0), ("TestSlow/a", 30), ("TestSlow/b", 30))  # 60.00 s, up to 15 ms more
+    def test_without_a_log_a_test_keeps_its_suite_time(self):
+        # ci keeps no test.log of a passing attempt, so no `=== PAUSE` line says a test paused. Go's own
+        # case times leave out a pause, but also time a serial test did not spend in its timer: a test whose
+        # output stalled after its 59.07 s case ended took 82.9 s from its RUN to its PASS.
+        serial = go_report(70, ("TestSlow", 1), ("TestSlow/a", 40), ("TestSlow/b", 40))
+        short_cases = go_report(70, ("TestSlow", 1), ("TestSlow/a", 40))  # paused, or time Go did not count
+        stalled = go_report(82.902, ("TestSlow", 59.07))
         attempt = [result("//pkg:go_test", testAttemptDurationMillis="76000")]
         for name, report, rows, bep, expected, line in (
                 ("subtests one after another", serial, "", None, 1, "TestSlow took 70.0 s, over 60 s"),
                 ("subtests one after another, no timestamp", serial.replace(' timestamp="2026-12-28T00:00:00Z"', ""),
                  "", None, 1, "TestSlow took 70.0 s, over 60 s"),
-                ("subtests one after another, listed", serial, LISTED, None, 0,
-                 "TestSlow took 70.0 s and is listed in bazel/slow-tests.tsv for 75 s"),
+                ("listed", serial, LISTED, None, 0, "TestSlow took 70.0 s and is listed in bazel/slow-tests.tsv for 75 s"),
                 ("its own time stands, not its attempt's", serial, LISTED, attempt, 0,
                  "TestSlow took 70.0 s and is listed in bazel/slow-tests.tsv for 75 s"),
-                ("paused", paused, "", None, 0, "(41.0 s)"),
-                ("a sum at the limit, with Go's rounding", at_limit, "", None, 1, "TestSlow took 60.0 s, over 60 s")):
+                ("cases that sum to less than the suite", short_cases, "", None, 1, "TestSlow took 70.0 s, over 60 s"),
+                ("output that stalled after its timer stopped", stalled, "", None, 1, "TestSlow took 82.9 s, over 60 s")):
             with self.subTest(name):
                 status, output = self.judge({"logs/pkg/go_test/test.xml": report}, rows, bep=bep)
                 self.assertEqual(status, expected, output)
@@ -147,17 +146,18 @@ class CaseTimes(unittest.TestCase):
                 status, output = self.judge({"logs/pkg/go_test/test.xml": timed_suites(before, serial)})
                 self.assertEqual(status, expected, output)
                 self.assertIn(line, output)
-        # A test that paused, with no other suite beside it, is timed by its cases.
+        # Nor does the lack of another suite beside it show that a test never paused: its suite time stands.
         report = timed_suites(("TestWait", 0, 70, (("TestWait", 0.001), ("TestWait/a", 40))),
                               ("TestSerial", 71, 20, (("TestSerial", 20),)))
         status, output = self.judge({"logs/pkg/go_test/test.xml": report})
-        self.assertEqual(status, 0, output)
-        self.assertIn("TestWait: test.log is missing", output)
+        self.assertEqual(status, 1, output)
+        self.assertIn("TestWait took 70.0 s, over 60 s", output)
+        self.assertIn("(test.log is missing, so a pause cannot be read: its suite time)", output)
 
     def test_a_paused_test_whose_parallel_subtests_ran_one_by_one_needs_its_log(self):
         # A go test run at -parallel=1: TestAParallel called t.Parallel() and so did its two 31.03 s subtests.
-        # Its log says it paused, so its longest case times it. Without the log, its cases cannot tell it from
-        # a serial test whose parallel subtests ran one by one, which takes their sum, so it is refused.
+        # Its log says it paused, so its longest case times it. Without the log nothing shows the pause: rules_go
+        # writes the same test.xml with or without the PAUSE event, so its suite time stands, and it is refused.
         report = timed_suites(("TestAParallel", 0, 62.062, (("TestAParallel", 0), ("TestAParallel/one", 31.03),
                                                              ("TestAParallel/two", 31.03))),
                               ("TestBFast", 0.003, 0, (("TestBFast", 0),)))
@@ -171,7 +171,7 @@ class CaseTimes(unittest.TestCase):
 
     def test_a_lost_log_of_a_flaky_targets_first_attempt_is_not_read_as_a_pause(self):
         # ci's collector copied attempt 1's test.xml but lost its test.log. TestSerial ran its parallel
-        # subtests partly one after the other: their times sum to more than its suite's, so its suite time stands.
+        # subtests partly one after the other, so without the log its suite time stands.
         for seconds, expected in ((61, 1), (59, 0)):
             with self.subTest(seconds=seconds):
                 report = (f'<testsuites><testsuite name="example.com/pkg" tests="3" time="{seconds}">'
@@ -1053,7 +1053,7 @@ class CaseTimes(unittest.TestCase):
         status, output = self.judge({"logs/pkg/go_test/test.xml": report},
                                     bep=[result("//pkg:go_test", status="FAILED"), summary("//pkg:go_test", "FAILED")])
         self.assertEqual(status, 1)
-        self.assertIn("TestTop took 104.0 s", output)  # a case with no time leaves no sum of its cases to bound it
+        self.assertIn("TestTop took 104.0 s", output)  # no log: its suite time stands
         self.assertIn("TestTop/b", output)
 
     def test_a_configuration_without_a_failed_summary_keeps_a_loose_report_judged(self):
@@ -1443,6 +1443,12 @@ class Limits(unittest.TestCase):
                  no_bep),
                 ("kept, and a test spelled the other way is new at its path", [keep, old_spelling], [keep],
                  respelled, respelled, no_bep),
+                # both spellings write pkg/sub/nested/test/test.xml, so cases without --bep finds the row there before
+                # and after
+                ("a package move at one path, its row kept in the spelling cases rebuilds",
+                 [rule("//pkg/sub:nested/test", "small", "short")], [rule("//pkg:sub/nested/test", "small", "short")],
+                 LISTED + "//pkg/sub/nested:test\tTestX\t75\tslow\n", LISTED + "//pkg/sub/nested:test\tTestX\t75\tslow\n",
+                 None),
                 ("a raise is still refused", [existing], [existing], raised, respelled, "its limit rose from 75 s to 76 s")):
             with self.subTest(name):  # a short test's limit is 60 s here, so no test of these is above it
                 self.assert_problem(self.check(head_rules, base_rules, {**SHORT_60, ROWS_FILE: head_rows},
