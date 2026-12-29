@@ -71,8 +71,7 @@ func (e *commitUnknownError) Unwrap() error { return e.err }
 
 func commitMarkingUnknown(ctx context.Context, tx committer) error {
 	err := tx.Commit(ctx)
-	var stepFailed *store.BeforeCommitError
-	if err == nil || pgconn.SafeToRetry(err) || errors.As(err, &stepFailed) {
+	if err == nil || store.CommitWasNotSent(err) {
 		return err
 	}
 	return &commitUnknownError{err: err}

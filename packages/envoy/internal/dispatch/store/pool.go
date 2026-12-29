@@ -2038,7 +2038,7 @@ func QueueExec(b *pgx.Batch, what, sql string, args ...any) {
 
 // Begin opens a transaction and marks the request as holding one. Under the context of a request
 // whose client has ended it, the transaction's Rollback rolls back on a context of its own
-// (Rollback), and its Commit rolls back the same way and answers that context's error, so the
+// (Rollback), and its Commit answers CommitNotSentError after the same rollback, so the
 // connection is kept; a write detached from the request (context.WithoutCancel), whose own
 // context does not end, commits.
 func (p *Pool) Begin(ctx context.Context) (pgx.Tx, error) {
@@ -2104,9 +2104,9 @@ type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
 
 // BeforeCommitError is the failure of a transaction's BeforeCommit step: the transaction rolled
 // back and its COMMIT was never sent, so nothing it wrote is stored. Err is the step's own failure,
-// which errors.Is and errors.As reach and whose message it keeps. A caller that must tell a write
-// that may have landed from one that did not reads it: a step the caller's deadline ended is
-// still a COMMIT that never ran, though pgx reports the step's statement as sent.
+// which errors.Is and errors.As reach and whose message it keeps. A step the caller's deadline
+// ended is still a COMMIT that never ran, though pgx reports the step's statement as sent. A caller
+// that must tell a write that may have landed from one that did not asks CommitWasNotSent.
 type BeforeCommitError struct {
 	Err error
 }
@@ -2114,6 +2114,26 @@ type BeforeCommitError struct {
 func (e *BeforeCommitError) Error() string { return e.Err.Error() }
 
 func (e *BeforeCommitError) Unwrap() error { return e.Err }
+
+// CommitNotSentError proves COMMIT was not sent, so none of the transaction's writes can commit.
+// Err retains the cause and its message for callers that also handle cancellation.
+type CommitNotSentError struct {
+	Err error
+}
+
+func (e *CommitNotSentError) Error() string { return e.Err.Error() }
+
+func (e *CommitNotSentError) Unwrap() error { return e.Err }
+
+// CommitWasNotSent reports whether a Commit error proves that COMMIT was never sent.
+// Use it only on a returned COMMIT error, not an arbitrary statement error: a BeforeCommit
+// step can send SQL and still fail before COMMIT. Cancellation alone proves nothing about
+// whether COMMIT reached the server, and this proof does not authorize a retry.
+func CommitWasNotSent(err error) bool {
+	var notSent *CommitNotSentError
+	var stepFailed *BeforeCommitError
+	return errors.As(err, &notSent) || errors.As(err, &stepFailed) || pgconn.SafeToRetry(err)
+}
 
 type beforeCommitKey struct{}
 type beforeRequestWriteCommitKey struct{}
@@ -2196,7 +2216,7 @@ func (t *trackedTx) Commit(ctx context.Context) error {
 	defer t.end()
 	if accesslog.ClientEnded(ctx) {
 		_ = Rollback(ctx, t.Tx)
-		return ctx.Err()
+		return &CommitNotSentError{Err: ctx.Err()}
 	}
 	if t.beforeCommit != nil && t.Tx.Conn().PgConn().TxStatus() == 'T' {
 		if err := t.beforeCommit(ctx, t.Tx); err != nil {
