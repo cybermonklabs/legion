@@ -278,3 +278,16 @@ describe("the session's heartbeat", () => {
     expect(rig.wait(SECOND / 2).since()).toEqual(["1 end", "1.25 end", "1.5 end"]);
   });
 });
+
+test("rule 14: a heartbeat that is refused or does not fit has its answer, so the host hears no silence", () => {
+  for (const [answer, notice] of [
+    [{ result: "refused", code: "bad_request" }, "presence-refused"],
+    [{ result: "unfit", field: "directory" }, "presence-unfit"],
+  ] as const) {
+    const rig = new Rig()
+      .answering(answer)
+      .on({ kind: "up" })
+      .wait(10 * MINUTE);
+    expect(rig.since().filter((what) => what.startsWith("presence"))).toEqual([notice]);
+  }
+});

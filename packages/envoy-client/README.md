@@ -334,6 +334,8 @@ The host names a role with its project.
 A session in which a process goes on names its last session as `previous` in its first `want`, since that one still counts as live and holds the role.
 The library names it in each claim until the role is held, and never after that.
 `holder` asks the service each time, and says `not-known` when 5 seconds bring no answer.
+A host that wants a role by force asks `holder` first, asks it again after `not-known`, and calls `take` only where the holder is somebody else.
+Once it hears `not-allowed`, that wish has ended.
 `release` lets a role go once the host has answered its open calls and the service their receipts, or after 10 seconds.
 These 10 seconds start again where a late claim gives the session the role anew, since its receipts must go first.
 It answers `taken` once that release is through and the session cannot have the role by it any more, also where the host has asked for the role again meanwhile, and `going-on` where 11 seconds do not bring that.

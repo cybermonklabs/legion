@@ -5,8 +5,9 @@ import {
   encodeRoleReceiptRequest,
   encodeRoleRefuseRequest,
   encodeRoleReleaseRequest,
+  type RoleLeaseHolder,
 } from "@legion/contracts/envoy-native";
-import type { RoleHost, RoleName, RoleNotice, RoleWord } from "../../../src/native/host";
+import type { RoleHost, RoleNotice, RoleWord } from "../../../src/native/host";
 import type { RoleRequest } from "../../../src/native/role";
 import { type RoleHolder, RoleMail, type RoleWire } from "../../../src/native/role-mail";
 import { decodeAnswer } from "./calls";
@@ -20,10 +21,13 @@ export function startRoleMail(outside: Outside, env: Env): Client {
     "not now": "not-now",
     never: { never: { kind: env.refusal } },
   };
-  const { names } = outside;
-  const letterOf = ({ project }: RoleName): Letter => (names.a.project === project ? "a" : "b");
+  const { names, letterOf } = outside;
   let rights: Rights = env.rights;
   const putOffs: Record<Letter, number> = { a: 0, b: 0 };
+  const asks: Record<Letter, number> = { a: 0, b: 0 };
+  const holds: Record<Letter, boolean> = { a: false, b: false };
+  const isUs = (holder: RoleLeaseHolder) =>
+    holder.session === env.session && holder.client_instance_id === env.process;
   let isOver = false;
   const wire: RoleWire = {
     send: (request, answer) => {
@@ -50,6 +54,7 @@ export function startRoleMail(outside: Outside, env: Env): Client {
   const host: RoleHost = {
     give: (item) => {
       const l = letterOf(item.role);
+      if (l === undefined) return;
       const answer = item.answer as (word: RoleWord) => void;
       const say = (word: Answer) => {
         if (word === "not now") putOffs[l] += 1;
@@ -66,7 +71,11 @@ export function startRoleMail(outside: Outside, env: Env): Client {
     },
     tell: (role, notice) => {
       const told = toldOf(notice);
-      if (told !== undefined) outside.tell(letterOf(role), told);
+      const l = letterOf(role);
+      if (told === undefined || l === undefined) return;
+      if (told === "not allowed") asks[l] += 1;
+      if (told !== "newer" && told !== "no answer") holds[l] = told === "held";
+      outside.tell(l, told);
     },
     tellSession: () => {},
   };
@@ -79,7 +88,6 @@ export function startRoleMail(outside: Outside, env: Env): Client {
     clock: outside.clock,
     random: () => 0.5,
   });
-  const asks: Record<Letter, number> = { a: 0, b: 0 };
   for (const l of env.roles) mail.want(names[l], env.previous);
   mail.up();
   return {
@@ -93,20 +101,23 @@ export function startRoleMail(outside: Outside, env: Env): Client {
       }
       const claimByForce = (holder: RoleHolder): void => {
         if (isOver || ask !== asks[l]) return;
-        if (holder === "not-known") void mail.holder(name).then(claimByForce);
-        else if (holder.result === "not_allowed") mail.take(name);
-        else if (holder.result === "lease" && holder.holder !== null) {
-          mail.take(name, holder.holder_epoch);
-        } else mail.want(name);
+        if (holder === "not-known") {
+          outside.asksWho(l);
+          void mail.holder(name).then(claimByForce);
+        } else if (holder.result !== "lease" || holder.holder === null) mail.want(name);
+        else if (!isUs(holder.holder)) mail.take(name, holder.holder_epoch);
+        else if (!holds[l]) mail.want(name);
       };
       void mail.holder(name).then(claimByForce);
     },
     release: (l) => {
       asks[l] += 1;
+      holds[l] = false;
       void mail.release(names[l], "release");
     },
     handBack: (l) => {
       asks[l] += 1;
+      holds[l] = false;
       void mail.release(names[l], "hand_back");
     },
     rights: (next) => {

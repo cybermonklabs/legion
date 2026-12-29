@@ -65,7 +65,9 @@ describe("each shared row is read as the Go library reads it", () => {
       else if (row.status === "malformed") expect(read).toEqual({ never: { kind: "unreadable" } });
       else {
         const { known } = read as { known: Record<string, unknown> };
-        expect(known).toMatchObject({ format: row.format, ...row.reads });
+        for (const [key, value] of Object.entries({ format: row.format, ...row.reads })) {
+          expect(known[key]).toStrictEqual(value);
+        }
         for (const key of row.omits ?? []) expect(known).not.toHaveProperty(key);
       }
     });
