@@ -24,11 +24,12 @@ import (
 )
 
 type idleRigTaskWork struct {
-	rig   *idleWakeRig
-	mu    sync.Mutex
-	held  map[string][]idleRigTaskGiven
-	runs  map[string]string
-	folds map[string]int
+	rig      *idleWakeRig
+	mu       sync.Mutex
+	held     map[string][]idleRigTaskGiven
+	runs     map[string]string
+	folds    map[string]int
+	launches map[string][]dispatch.WorkflowLaunch
 }
 
 type idleRigTaskGiven struct {
@@ -39,22 +40,38 @@ type idleRigTaskGiven struct {
 
 func newIdleRigTaskWork(r *idleWakeRig) *idleRigTaskWork {
 	r.t.Helper()
-	work := &idleRigTaskWork{rig: r, held: map[string][]idleRigTaskGiven{}, runs: map[string]string{}, folds: map[string]int{}}
+	work := &idleRigTaskWork{rig: r, held: map[string][]idleRigTaskGiven{}, runs: map[string]string{}, folds: map[string]int{},
+		launches: map[string][]dispatch.WorkflowLaunch{}}
 	front := httptest.NewServer(http.HandlerFunc(work.serve))
 	r.t.Cleanup(front.Close)
 	r.cfg.DispatchURL = front.URL
 	return work
 }
 
-func (w *idleRigTaskWork) launchOf(path string) (string, bool) {
+func (w *idleRigTaskWork) launchOf(path string) (string, string, uint64, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for run, issue := range w.runs {
-		if number, ok := strings.CutPrefix(path, run); ok && number != "" && strings.Trim(number, "0123456789") == "" {
-			return issue, true
+		tail, ours := strings.CutPrefix(path, run)
+		if !ours {
+			continue
 		}
+		number, err := strconv.ParseUint(tail, 10, 64)
+		if err != nil || number == 0 {
+			continue
+		}
+		attempt := strings.TrimSuffix(strings.TrimPrefix(run, "/api/v2/issues/"+issue+"/runs/"), "/launches/")
+		return issue, attempt, number, true
 	}
-	return "", false
+	return "", "", 0, false
+}
+
+// launchesOf answers the launches the rig confirmed for the attempt, as Dispatch's workflow names
+// every launch of an attempt it confirmed, with the binding and the placement it gave each one.
+func (w *idleRigTaskWork) launchesOf(issue, attempt string) []dispatch.WorkflowLaunch {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.launches[issue+"/"+attempt])
 }
 
 func (w *idleRigTaskWork) givenTo(issue string) []idleRigTaskGiven {
@@ -72,7 +89,7 @@ func (w *idleRigTaskWork) foldsOf(issue, attempt string) int {
 
 func (w *idleRigTaskWork) serve(rw http.ResponseWriter, req *http.Request) {
 	path, execution := strings.CutSuffix(req.URL.Path, "/execution")
-	issue, ours := w.launchOf(path)
+	issue, attempt, number, ours := w.launchOf(path)
 	key := issueOfDispatchPath(req.URL.Path)
 	switch {
 	case ours && execution && req.Method == http.MethodPut:
@@ -80,9 +97,9 @@ func (w *idleRigTaskWork) serve(rw http.ResponseWriter, req *http.Request) {
 	case ours && !execution && req.Method == http.MethodGet:
 		writeOutsideTaskTestJSON(w.rig.t, rw, map[string]any{"eligible": true})
 	case ours && !execution && req.Method == http.MethodPut:
-		w.confirmLaunch(issue, rw, req)
+		w.confirmLaunch(issue, attempt, number, rw, req)
 	case ours && !execution && req.Method == http.MethodDelete:
-		writeOutsideTaskTestJSON(w.rig.t, rw, report.Retirement{Result: req.URL.Query().Get("result"), Retired: true})
+		w.retireLaunch(issue, attempt, number, rw, req)
 	case req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v2/issues/"+key+"/workflow" && len(w.givenTo(key)) != 0:
 		w.serveWorkflow(key, rw, req)
 	case req.Method == http.MethodPost && key != "" && w.releaseOf(key, req.URL.Path) != "":
@@ -165,15 +182,59 @@ func (w *idleRigTaskWork) answerRelease(key, task, operation string, rw http.Res
 	writeOutsideTaskTestJSON(w.rig.t, rw, answer)
 }
 
-func (w *idleRigTaskWork) confirmLaunch(issue string, rw http.ResponseWriter, req *http.Request) {
+func (w *idleRigTaskWork) confirmLaunch(issue, attempt string, number uint64, rw http.ResponseWriter, req *http.Request) {
 	var binding report.Binding
 	if err := json.NewDecoder(req.Body).Decode(&binding); err != nil {
 		w.rig.t.Errorf("decode the launch binding of %s: %v", issue, err)
 		rw.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	writeOutsideTaskTestJSON(w.rig.t, rw, report.Confirmation{ReportWriteRoute: report.DurableWriteRoute,
-		Placement: &report.Placement{Workspace: "issue", PlaceKey: issue, Repository: liveRepo}})
+	placement := report.Placement{Workspace: "issue", PlaceKey: issue, Repository: liveRepo}
+	w.recordLaunch(issue, attempt, number, binding, placement)
+	writeOutsideTaskTestJSON(w.rig.t, rw, report.Confirmation{ReportWriteRoute: report.DurableWriteRoute, Placement: &placement})
+}
+
+func (w *idleRigTaskWork) recordLaunch(issue, attempt string, number uint64, binding report.Binding, placement report.Placement) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	key := issue + "/" + attempt
+	rows := w.launches[key]
+	at := slices.IndexFunc(rows, func(row dispatch.WorkflowLaunch) bool { return row.Number == number })
+	row := dispatch.WorkflowLaunch{Number: number}
+	if at >= 0 {
+		row = rows[at]
+	}
+	row.Session = cmp.Or(binding.Session, row.Session)
+	row.Agent = cmp.Or(binding.AgentKey, row.Agent)
+	row.BindingID = cmp.Or(binding.BindingID, row.BindingID)
+	row.Placement = &placement
+	row.ReportWriteRoute = report.DurableWriteRoute
+	if at >= 0 {
+		rows[at] = row
+	} else {
+		rows = append(rows, row)
+		slices.SortFunc(rows, func(a, b dispatch.WorkflowLaunch) int { return cmp.Compare(a.Number, b.Number) })
+	}
+	w.launches[key] = rows
+}
+
+func (w *idleRigTaskWork) retireLaunch(issue, attempt string, number uint64, rw http.ResponseWriter, req *http.Request) {
+	result := req.URL.Query().Get("result")
+	ended := time.Now().UTC()
+	w.mu.Lock()
+	rows := w.launches[issue+"/"+attempt]
+	for i, row := range rows {
+		if row.Number != number {
+			continue
+		}
+		row.Retired, row.EndResult = true, result
+		if row.EndedAt == nil {
+			row.EndedAt = &ended
+		}
+		rows[i] = row
+	}
+	w.mu.Unlock()
+	writeOutsideTaskTestJSON(w.rig.t, rw, report.Retirement{Result: result, Retired: true})
 }
 
 func (w *idleRigTaskWork) serveWorkflow(key string, rw http.ResponseWriter, req *http.Request) {
@@ -211,7 +272,7 @@ func (w *idleRigTaskWork) foldTasks(key string, snapshot *dispatch.WorkflowSnaps
 			TeamRun: task.team, Attempt: task.attempt, ReadinessRevision: task.revision, LaunchReady: true})
 		snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{ID: task.attempt, Task: task.key,
 			TaskKey: task.key, Definition: task.definition, TeamRun: task.team, TeamProject: w.rig.cfg.Project,
-			PlanID: plan.ID, Current: true})
+			PlanID: plan.ID, Current: true, Launches: w.launchesOf(key, task.attempt)})
 	}
 	w.mu.Lock()
 	for _, task := range given {
