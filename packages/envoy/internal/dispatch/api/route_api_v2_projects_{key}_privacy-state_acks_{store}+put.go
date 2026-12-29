@@ -19,7 +19,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope:   scopeProject, ProjectOf: projectPathProject,
 		Resource: "acks", Kind: kindItem, Key: "{store}",
 		NoRequestKey: true,
-		GoingExempt:  goingWritePrivacyAck,
+		GoingExempt:  "a listed store acknowledges the project's privacy revision itself, which no agent's command does",
 		Refusals:     []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, privacyStoreRefusal, privacyRevisionRefusal},
 	}
 })

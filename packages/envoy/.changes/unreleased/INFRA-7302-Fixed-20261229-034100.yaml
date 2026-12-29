@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Dispatch search on a PostgreSQL server without `pg_textsearch` now breaks a tie between hits of
+  different kinds by kind, then by id, as the search with `pg_textsearch` already does. Before, it
+  broke the tie by id. An issue and the spec document that one request writes with it have the same
+  time, and the document's id is random, so chance could change their `rank` values and the
+  document's place among other hits. Hits of different kinds with the same score and the same time
+  can change places.
+time: 2026-12-29T03:41:00Z
+custom:
+  Issue: INFRA-7302

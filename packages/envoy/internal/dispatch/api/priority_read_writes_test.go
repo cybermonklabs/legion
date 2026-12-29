@@ -9,7 +9,6 @@ import (
 	"maps"
 	"net/http"
 	"os"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -86,11 +85,8 @@ func seedSmallPriorityWriteFixture(t *testing.T, handler http.Handler, database 
 		seedPriorityIssue(t, handler, item.project, item.title, item.status, "", []string{item.id})
 	}
 	seedPriorityIssue(t, handler, "CORE", "Compiler in review", "needs_review", root, nil)
-	old, longAgo := seedPriorityIssue(t, handler, "CORE", "Compiler finished long ago", "", "", nil), time.Now().Add(-9*24*time.Hour)
-	ageSeededIssue(t, database, old, longAgo)
-	mustPriorityWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+old, map[string]any{"parent": root}, http.StatusOK)
-	moveTestIssue(t, handler, old, "done", "alice")
-	ageSeededIssue(t, database, old, longAgo)
+	old := seedPriorityIssue(t, handler, "CORE", "Compiler finished long ago", "done", root, nil)
+	ageSeededIssue(t, database, old, time.Now().Add(-9*24*time.Hour))
 	mustPriorityWrite(t, handler, http.MethodPost, "/api/v1/issues/"+child+"/claim", map[string]any{}, http.StatusOK)
 	mustPriorityWrite(t, handler, http.MethodPost, "/api/v1/issues/"+child+"/asks", map[string]any{"question": "Which compiler?"}, http.StatusCreated)
 	mustPriorityWrite(t, handler, http.MethodDelete, "/api/v1/priorities/retired", nil, http.StatusNoContent)
@@ -202,7 +198,7 @@ func comparePriorityWriteReads(t *testing.T, database *store.Store, reader http.
 	bytesMatch, countsMatch := true, true
 	v1 := map[bool][]byte{}
 	for _, form := range prioritytest.RouteForms {
-		got := readStoredPriorities(t, reader, trace, form)
+		got := readStoredPriorities(t, reader, trace, form.Target, form.Summary)
 		if form.V2 {
 			if differing := v2PartsDiffering(got, v1[form.Summary], form.Summary); len(differing) > 0 {
 				t.Errorf("GET %s answers otherwise than /api/v1's same form: %s", form.Target, strings.Join(differing, "; "))
@@ -212,7 +208,7 @@ func comparePriorityWriteReads(t *testing.T, database *store.Store, reader http.
 			v1[form.Summary] = got
 			if walked := walkedPrioritiesBytes(t, database, []string{}, form.Summary); !bytes.Equal(got, walked) {
 				t.Errorf("GET %s answers %d bytes over the stored membership and %d over the walk: %s",
-					form.Target, len(got), len(walked), firstJSONDifference(got, walked))
+					form.Target, len(got), len(walked), bodyDifference(string(got), string(walked)))
 				bytesMatch = false
 			}
 		}
@@ -227,20 +223,6 @@ func comparePriorityWriteReads(t *testing.T, database *store.Store, reader http.
 	if countsMatch {
 		t.Log("all four forms: counts match the Go computation")
 	}
-}
-
-func readStoredPriorities(t *testing.T, reader http.Handler, trace *speedTrace, form prioritytest.RouteForm) []byte {
-	t.Helper()
-	trace.take()
-	response := listRead(t, reader, form.Target, listReadOptions{counted: true})
-	if response.Code != http.StatusOK {
-		t.Fatalf("read %s: status=%d body=%.300s", form.Target, response.Code, response.Body.String())
-	}
-	statements, _ := trace.take()
-	if len(statements) == 0 || statements[len(statements)-1].sql != storedPrioritiesText(form.Summary) {
-		t.Fatalf("read %s did not end with its statement over the stored membership, of the %d the trace saw", form.Target, len(statements))
-	}
-	return response.Body.Bytes()
 }
 
 func v2PartsDiffering(v2, v1 []byte, summary bool) []string {
@@ -286,66 +268,6 @@ func v2PartsDiffering(v2, v1 []byte, summary bool) []string {
 		}
 	}
 	return differing
-}
-
-func firstJSONDifference(got, want []byte) string {
-	var a, b any
-	if err := json.Unmarshal(got, &a); err != nil {
-		return fmt.Sprintf("the answer is not JSON: %v", err)
-	}
-	if err := json.Unmarshal(want, &b); err != nil {
-		return fmt.Sprintf("the expected answer is not JSON: %v", err)
-	}
-	path, at, wanted := jsonDifference("$", a, b)
-	if path == "" {
-		return "the two answers hold the same values in other bytes"
-	}
-	describe := func(value any) string {
-		encoded, _ := json.Marshal(value)
-		return fmt.Sprintf("%.200s", encoded)
-	}
-	return fmt.Sprintf("%s (the server answers %s, want %s)", path, describe(at), describe(wanted))
-}
-
-func jsonDifference(path string, a, b any) (string, any, any) {
-	switch wanted := b.(type) {
-	case map[string]any:
-		got, isObject := a.(map[string]any)
-		if !isObject {
-			return path, a, b
-		}
-		keys := make([]string, 0, len(wanted)+len(got))
-		for key := range wanted {
-			keys = append(keys, key)
-		}
-		for key := range got {
-			keys = append(keys, key)
-		}
-		slices.Sort(keys)
-		for _, key := range slices.Compact(keys) {
-			if differs, at, want := jsonDifference(path+"."+key, got[key], wanted[key]); differs != "" {
-				return differs, at, want
-			}
-		}
-	case []any:
-		got, isList := a.([]any)
-		if !isList {
-			return path, a, b
-		}
-		for index := range min(len(got), len(wanted)) {
-			if differs, at, want := jsonDifference(fmt.Sprintf("%s[%d]", path, index), got[index], wanted[index]); differs != "" {
-				return differs, at, want
-			}
-		}
-		if len(got) != len(wanted) {
-			return fmt.Sprintf("%s[%d]", path, min(len(got), len(wanted))), len(got), len(wanted)
-		}
-	default:
-		if !reflect.DeepEqual(a, b) {
-			return path, a, b
-		}
-	}
-	return "", nil, nil
 }
 
 func appendLeavingThePairBehind(t testing.TB, q store.Queryer, issue, what string) int {

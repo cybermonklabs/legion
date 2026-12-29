@@ -2,12 +2,14 @@ import {
   type BrowserContext,
   expect,
   type Frame,
+  type Locator,
   type Page,
   type Request,
   test,
 } from "@playwright/test";
 
 import type { QueryActivity } from "../web/src/api/query-activity";
+import { chunkHolding, webDistOf } from "./harness-processes";
 
 export interface Traffic {
   readonly gets: string[];
@@ -288,4 +290,47 @@ export async function expectNothingLater(
       }
     }
   });
+}
+
+const tableSource = "packages/dispatch/web/src/components/DataTable.tsx";
+
+export function watchTableChunk(page: Page) {
+  const chunk = chunkHolding(webDistOf("a"), tableSource);
+  const requests: string[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === chunk) requests.push(request.url());
+  });
+  return {
+    chunk,
+    requests,
+    async clickList(list: Locator) {
+      await list.evaluate((button) => {
+        button.addEventListener("click", () => performance.mark("activate-list"), {
+          capture: true,
+          once: true,
+        });
+      });
+      await list.click();
+    },
+    async expectAfterListClick() {
+      expect(requests, `requests for ${chunk}, the script that holds ${tableSource}`).toHaveLength(
+        1
+      );
+      const [request] = requests;
+      if (request === undefined) throw new Error(`${chunk} was not requested`);
+      const { click, start } = await page.evaluate(
+        (url) => ({
+          click: performance.getEntriesByName("activate-list", "mark")[0]?.startTime,
+          start: performance.getEntriesByName(url, "resource")[0]?.startTime,
+        }),
+        request
+      );
+      if (click === undefined || start === undefined) {
+        throw new Error(`Missing click or request timing: click=${click}, request=${start}`);
+      }
+      expect(start, "the table request started after List was clicked").toBeGreaterThanOrEqual(
+        click
+      );
+    },
+  };
 }

@@ -22,6 +22,7 @@ type StoreSource struct {
 	q          store.Queryer
 	issue      string
 	actor      any
+	reads      model.Viewer
 	viewer     []byte
 	beforeTime *time.Time
 	beforeID   string
@@ -29,7 +30,7 @@ type StoreSource struct {
 }
 
 func NewStoreSource(q store.Queryer, issue string, who model.Actor, viewer model.Viewer) *StoreSource {
-	return &StoreSource{q: q, issue: issue, actor: refs.VisibilityArg(who), viewer: access.VisibilityArgument(viewer)}
+	return &StoreSource{q: q, issue: issue, actor: refs.VisibilityArg(who), reads: viewer, viewer: access.VisibilityArgument(viewer)}
 }
 
 // Visibility or retirement may change after a page, but its checkpoint must keep its place.
@@ -273,7 +274,7 @@ var readTreeSource = `select p.position,k.kind,k.id,k.order_key,
 	coalesce(d.type,n.supertag,k.kind),coalesce(n.state,'live'),coalesce(n.visibility,'project'),
 	coalesce(n.made_at,c.created_at,m.created_at,ask.created_at,a.created_at),
 	coalesce(n.made_by,c.author,m.author,ask.author,a.created_by),coalesce(n.attributes,'{}'::jsonb),
-	d.block_id,d.artifact_id::text,da.slug,d.position
+	d.block_id,d.artifact_id::text,da.slug,d.position,c.author
 	from ` + parentsInput + `
 	cross join lateral (select * from (select distinct * from (` + candidates + `) source) distinct_keys where order_key collate "C" > p.after collate "C" order by order_key collate "C" limit $14) k
 	left join graph_nodes n on n.kind=case when k.kind='lens_block' then 'block' else k.kind end and n.id=k.id
@@ -283,7 +284,7 @@ var readTreeSource = `select p.position,k.kind,k.id,k.order_key,
 	left join artifacts a on k.kind='artifact' and a.ref_key=k.id
 	left join document_blocks d on k.kind='block' and d.node_id=k.id
 	left join artifacts da on da.id=d.artifact_id
-	left join lateral (select t.text from document_block_texts t where t.artifact_id=d.artifact_id and t.block_id=d.block_id order by t.version desc limit 1) bt on true
+	left join lateral (select t.text from document_block_history t where t.artifact_id=d.artifact_id and t.block_id=d.block_id order by t.version desc limit 1) bt on true
 	order by p.position,k.order_key collate "C"`
 
 func (s *StoreSource) arguments(positions []Position) []any {
@@ -338,12 +339,12 @@ func (s *StoreSource) Children(ctx context.Context, positions []Position, limit 
 	for rows.Next() {
 		var i int
 		var child Child
-		var actor, attrs []byte
+		var actor, attrs, commentAuthor []byte
 		var block, document, slug *string
 		var position *int
 		var made *time.Time
 		n := &child.Node
-		if err := rows.Scan(&i, &n.Kind, &n.ID, &child.Order, &n.Text, &n.Supertag, &n.State, &n.Visibility, &made, &actor, &attrs, &block, &document, &slug, &position); err != nil {
+		if err := rows.Scan(&i, &n.Kind, &n.ID, &child.Order, &n.Text, &n.Supertag, &n.State, &n.Visibility, &made, &actor, &attrs, &block, &document, &slug, &position, &commentAuthor); err != nil {
 			return nil, fmt.Errorf("read tree node: %w", err)
 		}
 		p := positions[i-1]
@@ -358,6 +359,13 @@ func (s *StoreSource) Children(ctx context.Context, positions []Position, limit 
 			if who.Kind != "" {
 				n.Author = append(n.Author, who)
 			}
+		}
+		if len(commentAuthor) != 0 {
+			var author model.Actor
+			if err := json.Unmarshal(commentAuthor, &author); err != nil {
+				return nil, fmt.Errorf("decode the author of comment %s: %w", n.ID, err)
+			}
+			n.Text = refs.ShownCommentBody(s.reads, author, n.Text)
 		}
 		n.Attributes = make(map[string]string)
 		var values map[string]json.RawMessage

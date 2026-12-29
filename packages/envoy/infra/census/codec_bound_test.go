@@ -69,7 +69,7 @@ func TestCensusBuildRequiresTheExactTeardownMember(t *testing.T) {
 				reading.Servers[0].VarzAfter.Version = "2.99.0"
 				reading.Servers[0].VarzBefore.Version = "2.99.0"
 			}
-			reason := evaluate(reading, nil, nil, rule)
+			reason := evaluate(reading, nil, nil, &rule)
 			if variant == "listed and marked" {
 				require.Nil(t, reason)
 				return

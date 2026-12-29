@@ -3,6 +3,7 @@ package accesslog
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -35,6 +37,7 @@ type ledgerRig struct {
 func newLedgerRig(t *testing.T) *ledgerRig {
 	t.Helper()
 	logged := capture(t)
+	logtest.SetDefault(t, slog.NewTextHandler(logged, nil))
 	fake := clocktest.New(testMinute.Add(30 * time.Second))
 	registry := metrics.New()
 	shares := NewShares(registry, fake)
@@ -134,29 +137,29 @@ func TestEveryEntryPointThatWritesTheLineChargesItsCaller(t *testing.T) {
 		name        string
 		serve       func(shares *Shares, clk clock.Clock, w http.ResponseWriter, r *http.Request)
 		kind, key   string
-		lineCarries string
+		lineCarries []string
 	}{
 		{"Handler", func(shares *Shares, _ clock.Clock, w http.ResponseWriter, r *http.Request) {
 			Handler("/r", http.HandlerFunc(noteAndSpend), shares).ServeHTTP(w, r)
-		}, "person", "alice", "caller_kind=user caller=alice "},
+		}, "person", "alice", []string{"caller_kind=user", "caller=alice"}},
 		{"HandlerOn", func(shares *Shares, clk clock.Clock, w http.ResponseWriter, r *http.Request) {
 			HandlerOn("/r", http.HandlerFunc(noteAndSpend), clk, nil, shares).ServeHTTP(w, r)
-		}, "person", "alice", "caller_kind=user caller=alice "},
+		}, "person", "alice", []string{"caller_kind=user", "caller=alice"}},
 		{"HandlerFunc", func(shares *Shares, _ clock.Clock, w http.ResponseWriter, r *http.Request) {
 			HandlerFunc("/r", noteAndSpend, shares)(w, r)
-		}, "person", "alice", "caller_kind=user caller=alice "},
+		}, "person", "alice", []string{"caller_kind=user", "caller=alice"}},
 		{"HandlerFuncOn", func(shares *Shares, clk clock.Clock, w http.ResponseWriter, r *http.Request) {
 			HandlerFuncOn("/r", noteAndSpend, clk, nil, shares)(w, r)
-		}, "person", "alice", "caller_kind=user caller=alice "},
+		}, "person", "alice", []string{"caller_kind=user", "caller=alice"}},
 		{"Refused", func(shares *Shares, _ clock.Clock, w http.ResponseWriter, r *http.Request) {
 			Refused(w, r, spendOnly, shares)
-		}, "address", "192.0.2.1", "route=" + RefusedRoute + " "},
+		}, "address", "192.0.2.1", []string{"route=" + RefusedRoute}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			rig := newLedgerRig(t)
 			row.serve(rig.shares, rig.clock, httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 			got := line(t, rig.logged)
-			carries(t, got, row.lineCarries, "address="+"192.0.2.1 ")
+			carries(t, got, append(row.lineCarries, "address=192.0.2.1")...)
 			if read := accesslogtest.Timings(t, got); read[0] != spent.Milliseconds() {
 				t.Fatalf("the line's db_ms = %d, want %d", read[0], spent.Milliseconds())
 			}
@@ -339,7 +342,7 @@ func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 			note:        func(ctx context.Context) { Note(ctx, KindUser, "sami@d.example") },
 			kind:        "person",
 			key:         "sami@d.example",
-			lineCarries: []string{"caller_kind=user caller=sami@d.example "},
+			lineCarries: []string{"caller_kind=user", "caller=sami@d.example"},
 		},
 		{
 			name:    "a session noted after a personal token, by the session",
@@ -350,7 +353,7 @@ func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 			},
 			kind:        "session",
 			key:         "session-0123456789abcdef",
-			lineCarries: []string{"caller_kind=session caller=session-0123456789abcdef ", "credential=token:owner@d.example"},
+			lineCarries: []string{"caller_kind=session", "caller=session-0123456789abcdef", "credential=token:owner@d.example"},
 		},
 		{
 			name:    "a session noted after the shared token, by the session",
@@ -361,7 +364,7 @@ func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 			},
 			kind:        "session",
 			key:         "session-fedcba9876543210",
-			lineCarries: []string{"caller_kind=session caller=session-fedcba9876543210 ", "credential=shared-token"},
+			lineCarries: []string{"caller_kind=session", "caller=session-fedcba9876543210", "credential=shared-token"},
 		},
 		{
 			name:        "a personal token, by its id",
@@ -369,7 +372,7 @@ func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 			note:        func(ctx context.Context) { NoteToken(ctx, KindToken, "owner@d.example", "tok-personal-1") },
 			kind:        "token",
 			key:         "tok-personal-1",
-			lineCarries: []string{"caller_kind=token caller=owner@d.example "},
+			lineCarries: []string{"caller_kind=token", "caller=owner@d.example"},
 		},
 		{
 			name:        "a second personal token of the same owner, by its own id",
@@ -377,7 +380,7 @@ func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 			note:        func(ctx context.Context) { NoteToken(ctx, KindToken, "owner@d.example", "tok-personal-2") },
 			kind:        "token",
 			key:         "tok-personal-2",
-			lineCarries: []string{"caller_kind=token caller=owner@d.example "},
+			lineCarries: []string{"caller_kind=token", "caller=owner@d.example"},
 		},
 		{
 			name:    "a service-account token, by its jti",
@@ -387,7 +390,7 @@ func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 			},
 			kind:        "token",
 			key:         "11111111-2222-4333-8444-555555555555",
-			lineCarries: []string{"caller_kind=service caller=" + serviceSubject + " "},
+			lineCarries: []string{"caller_kind=service", "caller=" + serviceSubject},
 		},
 		{
 			name:    "a service-account token with no jti, by its pod uid",
@@ -397,7 +400,7 @@ func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 			},
 			kind:        "token",
 			key:         "33333333-4444-4555-8666-777777777777",
-			lineCarries: []string{"caller_kind=service caller=" + serviceSubject + " "},
+			lineCarries: []string{"caller_kind=service", "caller=" + serviceSubject},
 		},
 		{
 			name:        "a service-account token with neither jti nor pod uid, by the address",
@@ -405,7 +408,7 @@ func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 			note:        func(ctx context.Context) { NoteToken(ctx, KindService, serviceSubject, "") },
 			kind:        "address",
 			key:         "192.0.2.1",
-			lineCarries: []string{"caller_kind=service caller=" + serviceSubject + " ", "address=192.0.2.1 "},
+			lineCarries: []string{"caller_kind=service", "caller=" + serviceSubject, "address=192.0.2.1"},
 		},
 		{
 			name:        "a broker token that names no actor, by its session",
@@ -413,7 +416,7 @@ func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 			note:        func(ctx context.Context) { NoteBrokerToken(ctx, "alice@d.example", "ses_broker_1") },
 			kind:        "session",
 			key:         "ses_broker_1",
-			lineCarries: []string{"caller_kind=session caller=ses_broker_1 ", "credential=broker-token:alice@d.example"},
+			lineCarries: []string{"caller_kind=session", "caller=ses_broker_1", "credential=broker-token:alice@d.example"},
 			wantCaller:  [2]string{KindBrokerToken, "alice@d.example"},
 		},
 		{
@@ -422,8 +425,8 @@ func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 			note:        func(ctx context.Context) { NoteBrokerToken(ctx, "alice@d.example", "") },
 			kind:        "address",
 			key:         "192.0.2.1",
-			lineCarries: []string{"caller_kind=broker-token caller=alice@d.example ", "address=192.0.2.1 "},
-			lineForbids: []string{"credential="},
+			lineCarries: []string{"caller_kind=broker-token", "caller=alice@d.example", "address=192.0.2.1"},
+			lineForbids: []string{"credential"},
 			wantCaller:  [2]string{KindBrokerToken, "alice@d.example"},
 		},
 		{
@@ -435,7 +438,7 @@ func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 			},
 			kind:        "session",
 			key:         "ses_broker_2",
-			lineCarries: []string{"caller_kind=session caller=ses_broker_2 ", "credential=broker-token:alice@d.example"},
+			lineCarries: []string{"caller_kind=session", "caller=ses_broker_2", "credential=broker-token:alice@d.example"},
 			wantCaller:  [2]string{KindSession, "ses_broker_2"},
 		},
 		{
@@ -444,14 +447,14 @@ func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 			note:        func(ctx context.Context) { Note(ctx, KindSharedToken, "") },
 			kind:        "address",
 			key:         "192.0.2.1",
-			lineCarries: []string{`caller_kind=shared-token caller="" host=example.com address=192.0.2.1 `},
+			lineCarries: []string{"caller_kind=shared-token", "caller=", "host=example.com", "address=192.0.2.1"},
 		},
 		{
 			name:        "no credential, by the address",
 			request:     direct,
 			kind:        "address",
 			key:         "192.0.2.1",
-			lineCarries: []string{`caller_kind=anonymous caller="" host=example.com address=192.0.2.1 `},
+			lineCarries: []string{"caller_kind=anonymous", "caller=", "host=example.com", "address=192.0.2.1"},
 		},
 		{
 			name:        "a personal token whose id is empty, by the address",
@@ -459,7 +462,7 @@ func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 			note:        func(ctx context.Context) { NoteToken(ctx, KindToken, "owner@d.example", "") },
 			kind:        "address",
 			key:         "192.0.2.1",
-			lineCarries: []string{"caller_kind=token caller=owner@d.example ", "address=192.0.2.1 "},
+			lineCarries: []string{"caller_kind=token", "caller=owner@d.example", "address=192.0.2.1"},
 		},
 		{
 			name: "a request through a trusted proxy, by the client its X-Forwarded-For names",
@@ -475,7 +478,7 @@ func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 			},
 			kind:        "address",
 			key:         "198.51.100.8",
-			lineCarries: []string{"address=198.51.100.8 peer=10.0.0.5 "},
+			lineCarries: []string{"address=198.51.100.8", "peer=10.0.0.5"},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -500,7 +503,7 @@ func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 			got := line(t, logged)
 			carries(t, got, row.lineCarries...)
 			for _, forbid := range row.lineForbids {
-				if strings.Contains(got, forbid) {
+				if _, present := members(t, got)[forbid]; present {
 					t.Errorf("access-log line %q carries forbidden %q", got, forbid)
 				}
 			}

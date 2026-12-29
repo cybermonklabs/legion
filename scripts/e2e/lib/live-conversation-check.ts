@@ -5,6 +5,7 @@ import {
   isAgentStreamPiCardId,
 } from "@legion/contracts";
 import { isRenderableFrame } from "../../../packages/dispatch/web/src/features/agent-view/renderable-frame";
+import { dispatchLogLineRefusal } from "./dispatch-log-line";
 import { dispatchRequestLine, requestNumber } from "./dispatch-request-line";
 import {
   type AttachmentExpectation,
@@ -988,11 +989,7 @@ export function dispatchLogRefusals(log: string): string[] {
       const status = requestNumber(request.status);
       return status !== undefined && status >= 400 && status < 600;
     }
-    return (
-      line.includes("level=ERROR") ||
-      (line.includes("level=WARN") && /agent|frame|stream/i.test(line)) ||
-      /\bstatus=[45]\d\d\b/.test(line)
-    );
+    return dispatchLogLineRefusal(line);
   });
 }
 

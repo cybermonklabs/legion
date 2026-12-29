@@ -1,0 +1,12 @@
+kind: Removed
+body: >-
+  Dispatch task reviewers review the revision their task names and give their verdict in their
+  report. `POST /legion/v1/reviews/assign` and `POST /legion/v1/reviews/submit` still serve released
+  plugins across this upgrade, with their assignments and submission receipts preserved in the
+  daemon's database. The reviewer's restart at a moved review head, the completion's ancestry
+  compare of an attestation's inputs, the `task_attestation_read` outbox read, the workflow core's returns and forward-merge reads built
+  on them, the `ATTESTATION_STALE_READ` and `ATTESTATION_OLD_HEAD` refusals, and the outbox's
+  GitHub rate-limit deferral, which no outbox read is left to need.
+time: 2026-12-25T14:31:16Z
+custom:
+    Issue: INFRA-3570

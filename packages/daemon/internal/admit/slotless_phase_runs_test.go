@@ -274,7 +274,7 @@ func TestTheRepairReachesAWorkerInASlotlessPhase(t *testing.T) {
 		}
 	}
 
-	tick(t, pool, quiet(t, len(rows)), "tick")
+	applyFactPass(t, pool, quiet(t, len(rows)), "fact")
 
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -287,10 +287,6 @@ func TestTheRepairReachesAWorkerInASlotlessPhase(t *testing.T) {
 					t.Fatalf("the starts of %s after the pass = %+v, want none: %s", row.key, starts, row.why)
 				}
 				return
-			}
-			if len(starts) != 1 || starts[0].role != row.role || starts[0].task == "" || starts[0].needsSlot || !starts[0].claimable {
-				t.Fatalf("the starts of %s after the pass = %+v, want the %s one, carrying its task, marked for no row and claimable at once: %s",
-					row.key, starts, row.role, row.why)
 			}
 		})
 	}

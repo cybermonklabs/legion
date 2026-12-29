@@ -124,19 +124,19 @@ type observedCIRecord struct {
 	run, suite chan error
 }
 
-func (r observedCIRecord) Record(ctx context.Context, observation contracts.CIObservation) error {
-	err := r.CIRecorder.Record(ctx, observation)
+func (r observedCIRecord) Record(ctx context.Context, observation contracts.CIObservation) (cistore.Decision, error) {
+	decision, err := r.CIRecorder.Record(ctx, observation)
 	r.run <- err
-	return err
+	return decision, err
 }
 
-func (r observedCIRecord) RecordSuite(ctx context.Context, observation contracts.CIObservation) error {
-	err := r.CIRecorder.RecordSuite(ctx, observation)
+func (r observedCIRecord) RecordSuite(ctx context.Context, observation contracts.CIObservation) (cistore.Decision, error) {
+	decision, err := r.CIRecorder.RecordSuite(ctx, observation)
 	r.suite <- err
-	return err
+	return decision, err
 }
 
-func (r observedCIRecord) RecordHeld(ctx context.Context, observation contracts.CIObservation) ([]contracts.CIHead, error) {
+func (r observedCIRecord) RecordHeld(ctx context.Context, observation contracts.CIObservation) ([]cistore.HeldRecord, error) {
 	heads, err := r.CIRecorder.RecordHeld(ctx, observation)
 	r.run <- err
 	return heads, err

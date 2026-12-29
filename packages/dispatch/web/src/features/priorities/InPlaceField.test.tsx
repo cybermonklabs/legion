@@ -107,10 +107,11 @@ test.each([
 });
 
 test.each([
-  ["Use my text", ["Mine"], ["Mine"]],
-  ["Use this text", ["Mine", "Earlier mine"], ["Earlier mine"]],
-  ["Keep their text", ["Mine"], []],
-] as const)("%s hands the focus on at its press", async (name, initialKept, expected) => {
+  ["Use my text", "Use my text", ["Mine"], ["Mine"]],
+  ["Use this text", "Use this text", ["Mine", "Earlier mine"], ["Earlier mine"]],
+  ["Keep their text", "Keep their text", ["Mine"], []],
+  ["Keep their text, below several texts,", "Keep their text", ["Mine", "Earlier mine"], []],
+] as const)("%s hands the focus on at its press", async (_choice, name, initialKept, expected) => {
   const user = userEvent.setup();
   const writes: string[] = [];
   function Page() {

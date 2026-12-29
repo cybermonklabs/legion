@@ -94,7 +94,7 @@ test("the ask card lists every session that wrote to the ask and a human can unf
   }
 });
 
-test("the ask card lists the issue's subscribers and removing one cuts the issue subscription", async ({
+test("the ask card lists the issue's subscribers and marks one whose unsubscribe is requested", async ({
   browser,
 }) => {
   const watcher = "e2e-issue-watcher";
@@ -132,21 +132,24 @@ test("the ask card lists the issue's subscribers and removing one cuts the issue
     await expect(viaIssue.locator(`[title='${watcher}']`)).toHaveCount(1);
     await expect(viaIssue.getByRole("button", { name: "Unfollow" })).toHaveCount(0);
 
-    const unsubscribed = page.waitForRequest(
+    const requested = page.waitForRequest(
       (request) =>
         request.method() === "DELETE" &&
-        request.url().endsWith(`/api/v1/issues/${issue.key}/subscribers/${watcher}`)
+        request.url().endsWith(`/api/v2/issues/${issue.key}/subscribers/${watcher}`)
     );
     await viaIssue.getByRole("button", { name: "Unsubscribe" }).click();
     const dialog = page.getByRole("dialog", { name: "Unsubscribe" });
     await expect(dialog).toContainText(
-      `Unsubscribe Watcher (e2e) from ${issue.key}? They will be told.`
+      `Unsubscribe Watcher (e2e) from ${issue.key}? The agent's program ends the subscription when it gets your request, and tells the agent.`
     );
     await dialog.getByRole("button", { name: "Confirm" }).click();
-    await unsubscribed;
+    expect((await requested).headers()["idempotency-key"]).toBeTruthy();
 
-    await expect(recipients).toContainText("Reaches 1");
-    await expect(recipients.locator(`[title='${watcher}']`)).toHaveCount(0);
+    await expect(viaIssue.getByText("Unsubscribe requested", { exact: true })).toBeVisible();
+    await expect(viaIssue.getByRole("button", { name: "Unsubscribe" })).toHaveCount(0);
+    await expect(recipients).toContainText("No released agent program can confirm this yet");
+    await expect(recipients).toContainText("Reaches 2");
+    await expect(recipients.locator(`[title='${watcher}']`)).toHaveCount(1);
     await expect(recipients.locator(`[title='${asker.id}']`)).toHaveCount(1);
     await expect
       .poll(async () => (await getUnsubscribeCalls()).some((call) => call.session_id === watcher))
