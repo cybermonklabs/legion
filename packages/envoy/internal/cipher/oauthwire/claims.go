@@ -72,6 +72,20 @@ const (
 	ClaimActorUID          = "actor_uid"
 	ClaimOwner             = "owner"
 	ClaimBindingGeneration = "binding_generation"
+	// ClaimPath is the session's mail path that the token's request was told: the key the token
+	// answer's ExtraPath names it under too.
+	ClaimPath = ExtraPath
+	// ClaimPathProblem is the problem that the token's request was told beside ClaimPath.
+	ClaimPathProblem = ExtraPathProblem
+	// ClaimPrograms is what the session's program can run, as the token's request said it.
+	ClaimPrograms = FormPaths
+	// ClaimPersonSignInID is the row of the person's sign-in on a machine that minted the token.
+	ClaimPersonSignInID = "person_signin_id"
+	// ClaimRegistration is the registration of the pod's or the pane's session that admitted the
+	// token's request.
+	ClaimRegistration = "session_registration"
+	// ClaimBindingID is the actor binding that minted the token.
+	ClaimBindingID = "binding_id"
 	// ClaimLegionOwner is the owner of a session whose name a project's Legion daemon holds. It is
 	// a key of its own beside ClaimOwner, an actor's: a reader refuses ClaimOwner without a binding
 	// generation as malformed, and a broker of an earlier release, which ignores a key that it does
@@ -98,6 +112,8 @@ const (
 //   - Introspectors is a []string here and its names joined by one space when stored, in the order
 //     the setting names them. A nil Introspectors is a token bound to no account, which holds no
 //     claim.
+//   - Programs is a []string here and its paths joined by one space when stored. A nil Programs is a
+//     token whose request did not say, which holds no claim.
 //   - PersonPod is stored only when true; every other string only when set, CI and Act only when non-nil.
 //
 // WriteExtra is the one writer and ReadClaims the one reader. No code reads a claim by its key or
@@ -166,6 +182,22 @@ type Claims struct {
 	ActorUID          string   `json:"actor_uid,omitempty"`
 	Owner             string   `json:"owner,omitempty"`
 	BindingGeneration int64    `json:"binding_generation,omitempty"`
+	// Path and PathProblem are what the token's request was told of its session's mail path
+	// (sessionpath.Told), both "" where it was told nothing. A word of a later broker is kept as it
+	// is, so whoever judges the token refuses it.
+	Path string `json:"envoy_path,omitempty"`
+	// PathProblem is the problem told beside Path.
+	PathProblem string `json:"envoy_path_problem,omitempty"`
+	// Programs are the paths that the session's program can run, nil where the request did not say.
+	Programs []string `json:"envoy_paths,omitempty"`
+	// PersonSignInID is the id of the person's sign-in on a machine that minted the token, ""
+	// for every other token.
+	PersonSignInID string `json:"person_signin_id,omitempty"`
+	// Registration is the registration that admitted the token's request, as the JSON list of its
+	// kind, what holds it and the session, or "" for a token that rests on none.
+	Registration string `json:"session_registration,omitempty"`
+	// BindingID is the id of the actor binding that minted the token, "" for every other token.
+	BindingID string `json:"binding_id,omitempty"`
 	// LegionOwner is legion-<project token> for a session whose name a project's Legion daemon
 	// holds, as the token's trade read it from that daemon's exchange entry, and "" for every other
 	// (Authority).
@@ -280,6 +312,16 @@ func (c Claims) WriteExtra(extra map[string]any) {
 	} else {
 		delete(extra, ClaimBindingGeneration)
 	}
+	putString(extra, ClaimPath, c.Path, false)
+	putString(extra, ClaimPathProblem, c.PathProblem, false)
+	if c.Programs == nil {
+		delete(extra, ClaimPrograms)
+	} else {
+		extra[ClaimPrograms] = strings.Join(c.Programs, " ")
+	}
+	putString(extra, ClaimPersonSignInID, c.PersonSignInID, false)
+	putString(extra, ClaimRegistration, c.Registration, false)
+	putString(extra, ClaimBindingID, c.BindingID, false)
 	putString(extra, ClaimLegionOwner, c.LegionOwner, false)
 }
 
@@ -379,6 +421,19 @@ func ReadClaims(extra map[string]any) (Claims, error) {
 	} else if c.ActorUID != "" || c.Owner != "" {
 		bad.add(ClaimBindingGeneration, fmt.Errorf("is missing from an actor binding"))
 	}
+	readString(extra, ClaimPath, &c.Path, &bad)
+	readString(extra, ClaimPathProblem, &c.PathProblem, &bad)
+	if value, held := extra[ClaimPrograms]; held && value != nil {
+		words, ok := value.(string)
+		if !ok {
+			bad.add(ClaimPrograms, fmt.Errorf("is a %T, not a string", value))
+		} else {
+			c.Programs = append([]string{}, strings.Fields(words)...)
+		}
+	}
+	readString(extra, ClaimPersonSignInID, &c.PersonSignInID, &bad)
+	readString(extra, ClaimRegistration, &c.Registration, &bad)
+	readString(extra, ClaimBindingID, &c.BindingID, &bad)
 	readString(extra, ClaimLegionOwner, &c.LegionOwner, &bad)
 	if len(bad.Claims) > 0 {
 		return c, &bad
