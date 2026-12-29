@@ -10,7 +10,7 @@ import {
   session,
 } from "../../test/native/session-bench";
 import type { SessionEvent } from "../native/session";
-import { idle as rest, named, sent } from "../native/session-waits";
+import { named, idle as rest, sent } from "../native/session-waits";
 
 const silences = (rig: Rig) =>
   rig.acts.filter((act) => act.kind === "tell" && act.notice.kind === "mail-silent");
