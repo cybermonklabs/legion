@@ -259,7 +259,9 @@ func TestMergeEvidenceFollowsTheAuthorRule(t *testing.T) {
 	run("b", "author-b", "session-b", b, "", 0)
 	run("joined", "author-j", "session-j", head, "pass", pull)
 	run("joined-reviewed", "reviewer-j", "session-review-j", head, "pass", pull)
-	run("a-own", "owner", "session-a-again", head, "pass", pull)
+	// The plan gives neither a-own nor by-joiner a pull request, and the inputs they attest name none,
+	// so each binds to the repository alone, as the daemon binds such a check.
+	run("a-own", "owner", "session-a-again", head, "pass", 0)
 	snapshot := decodeBody[workflowstore.TaskWorkflow](t, wantStatus(t, "read the joined workflow",
 		rig.call(t, http.MethodGet, "/workflow", tourPerson("alice"), nil), http.StatusOK))
 	keyA, keyB, keyJoined := taskSlotIn(t, snapshot, "a").Key, taskSlotIn(t, snapshot, "b").Key, taskSlotIn(t, snapshot, "joined").Key
@@ -275,7 +277,7 @@ func TestMergeEvidenceFollowsTheAuthorRule(t *testing.T) {
 	if got := evidenceOfKind(evidenceFailingView(t, before, head), workflowstore.MissingIndependentPass); !slices.Equal(got, wantPasses) {
 		t.Fatalf("with A's pass from its own author alone the gate names the missing passes %+v; want %+v", got, wantPasses)
 	}
-	run("by-joiner", "author-j", "session-j-review", head, "pass", pull)
+	run("by-joiner", "author-j", "session-j-review", head, "pass", 0)
 	after, err := gate.ResultsAt(t.Context(), rig.issue.Key, head, repo, base, pull)
 	if err != nil {
 		t.Fatalf("the gate's answer after the joiner's check: %v", err)

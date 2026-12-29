@@ -6,11 +6,14 @@ import (
 	"go/ast"
 	"go/build/constraint"
 	"go/constant"
+	"go/parser"
 	"go/printer"
 	"go/token"
 	"go/types"
+	"io/fs"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -919,4 +922,50 @@ func agentSecretsParameter(params *ast.FieldList, index int) *ast.Field {
 		index -= count
 	}
 	return nil
+}
+
+func goFiles(roots []string, shallow bool, each func(at string, file *ast.File, fileSet *token.FileSet)) (read int, err error) {
+	fileSet := token.NewFileSet()
+	for _, root := range roots {
+		err = filepath.WalkDir(root, func(at string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if entry.IsDir() {
+				if at != root && (shallow || entry.Name() == "testdata" || entry.Name() == "node_modules") {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !strings.HasSuffix(at, ".go") || strings.HasSuffix(at, "_test.go") {
+				return nil
+			}
+			file, err := parser.ParseFile(fileSet, at, nil, parser.SkipObjectResolution)
+			if err != nil {
+				return err
+			}
+			read++
+			each(at, file, fileSet)
+			return nil
+		})
+		if err != nil {
+			return read, fmt.Errorf("walk %s: %w", root, err)
+		}
+	}
+	return read, nil
+}
+
+func importNames(file *ast.File, importPath string) map[string]bool {
+	names := map[string]bool{}
+	for _, spec := range file.Imports {
+		if written, _ := strconv.Unquote(spec.Path.Value); written != importPath {
+			continue
+		}
+		if spec.Name == nil {
+			names[path.Base(importPath)] = true
+		} else {
+			names[spec.Name.Name] = true
+		}
+	}
+	return names
 }
