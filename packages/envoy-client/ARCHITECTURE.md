@@ -10,8 +10,8 @@ pi-envoy, pi-dispatch, pi-legion, pi-shared and claude-envoy (the Claude Code an
 
 - Inbound delivery: the envelope renderer, divided into named steps (the envelope read, the Dispatch frame, the event card, its record and the bounded encoding), the session end of the listener's consumer relay ("Session consumers" in `packages/envoy/docs/architecture.md`), the delivery ledger, durable host records and the topic policy the hosts share.
   A host keeps only how it shows a card, warns and persists.
-  The Oh My Pi plugin keeps durable host records (`src/host/`).
-  The Claude Code and Codex plugins do not yet: they still answer a repeat from the delivery ledger.
+  The Oh My Pi and Codex plugins keep durable host records (`src/host/`).
+  The Claude Code plugin does not yet: it still answers a repeat from the delivery ledger.
   With records, a host adapter stores them and finds or confirms exact conversation rows, shared policy decides whether a delivery is handled, and the ledger's saved file or entries are read only to take them over.
 
 - Dispatch access: the HTTP client, the `dispatch` command, and what a host adds to a session's context.

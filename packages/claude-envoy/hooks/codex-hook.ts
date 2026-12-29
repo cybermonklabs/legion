@@ -80,7 +80,9 @@ async function sessionEnd(raw: unknown): Promise<void> {
   const records: { file: string; shared: boolean; record: CodexSessionRecord }[] = []
   for (const { file, shared } of files) {
     const record = await readCodexSessionRecord(file)
-    if (record?.session_id === input.session_id) records.push({ file, shared, record })
+    if (record === undefined) continue
+    // After a `/new` the process's own record names the newer thread while Codex still has the older one.
+    if (!shared || record.session_id === input.session_id) records.push({ file, shared, record })
   }
   if (records.length === 0) return
   let failure = ""

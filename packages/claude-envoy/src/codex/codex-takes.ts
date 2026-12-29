@@ -1,24 +1,38 @@
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { messageFor } from "@legion/envoy-client/errors"
-import { recordTakenMessage } from "../taken-messages"
+import type { HandledIdentity } from "@legion/envoy-client/host/identity"
+import { createStoreHold, type StoreHold } from "@legion/envoy-client/host/record-delivery"
+import type { HostRead, Unavailable } from "@legion/envoy-client/host/records"
+import { untilAborted } from "../claude-record-delivery"
+import { processExists } from "../session-identity"
+import { StartupDeferral } from "../startup-deferral"
 import {
   type CodexCommand,
   type CodexQueueAdmission,
+  type CodexQueueReader,
+  CodexQueueRefusedError,
   type CodexRelayBinding,
+  codexQueueReader,
   fitArgument,
   queueCodexRelayDelivery,
   queueMessage,
 } from "./codex-cli"
-import { type CodexInboxItem, codexInboxDirectory, recordQueued } from "./codex-inbox"
-import type { CodexTranscriptEvent } from "./codex-transcript"
+import { type CodexHeldInput, type CodexHostRecords, inputDigest } from "./codex-host-records"
+import {
+  type CodexInboxItem,
+  codexInboxDirectory,
+  QUEUE_RUN_MAX_MS,
+  recordQueued,
+} from "./codex-inbox"
+import { processStartTime } from "./codex-process-reads"
+import { codexThreadGone } from "./codex-session-record"
 
 export interface CodexTakes {
   queue(
     command: CodexCommand,
     thread: string,
     item: CodexInboxItem,
-    transcriptPath: string | null,
     relay?: {
       readonly deliveryKey?: string | undefined
       readonly signal: AbortSignal
@@ -26,23 +40,143 @@ export interface CodexTakes {
       readonly admission?: CodexQueueAdmission | undefined
     },
   ): Promise<void>
-  observe(event: CodexTranscriptEvent): void
+  /**
+   * Waits until it is certain who shows an item that a thread's own queue was given: `true` once a
+   * thread has shown it, `false` where Codex does not have it, so that the caller hands it to
+   * `thread`. `waits` runs when the answer does not come at once.
+   */
+  isWithCodex(
+    command: CodexCommand,
+    thread: string,
+    item: CodexInboxItem,
+    waits: () => void,
+  ): Promise<boolean>
 }
 
-export function codexTakes(stateDirectory: string, warn: (text: string) => void): CodexTakes {
+export interface CodexTakeRecords {
+  readonly sessionOf: (thread: string) => string
+  readonly of: (sessionId: string) => CodexHostRecords
+  /** The session's own hold. A queue run can come before the session's records run, and waits by itself then. */
+  readonly hold: (sessionId: string) => StoreHold | undefined
+  /** The Codex process that has this server's thread. */
+  readonly process: () => CodexHeldInput["process"]
+  readonly signal: AbortSignal
+}
+
+const RECORD_RETRY_MS = 250
+const LOOK_AGAIN_MS = 1_500
+const LOOK_AGAIN_MAX_MS = 10_000
+
+const itemIdentity = ({ identity, cardIdentity }: CodexInboxItem): HandledIdentity | undefined =>
+  identity ?? cardIdentity
+
+export function codexTakes(
+  stateDirectory: string,
+  warn: (text: string) => void,
+  records: CodexTakeRecords,
+): CodexTakes {
+  let told: string | undefined
+  const outageWait = async (reason: string): Promise<void> => {
+    if (reason !== told) warn(`a Codex queue run waits for its record — ${reason}`)
+    told = reason
+    await delay(RECORD_RETRY_MS, undefined, { signal: records.signal })
+  }
+  const unopened = createStoreHold({ awaitRetry: outageWait })
+  const ask = <Answer extends { readonly kind: string }>(
+    sessionId: string,
+    question: () => Promise<Answer | Unavailable>,
+  ): Promise<Answer> =>
+    (records.hold(sessionId) ?? unopened).ask(question, (work) =>
+      untilAborted(work, records.signal),
+    )
+  const untilSaved = async <Value>(
+    sessionId: string,
+    save: () => Promise<HostRead<Value>>,
+  ): Promise<Value> => {
+    for (;;) {
+      const saved = await ask(sessionId, save)
+      if (saved.kind === "found") return saved.value
+      await outageWait("it was not saved")
+    }
+  }
+
+  const running = new Set<string>()
+  /** The gifts whose queue run is known to be over: it ended here, or its input was seen in the queue. */
+  const stored = new Set<string>()
+  const refused = new Set<string>()
+
+  let reader: CodexQueueReader | undefined
+  let readers = 0
+  let unread: string | undefined
+  const closeReader = (): void => {
+    reader?.end()
+    reader = undefined
+  }
+
+  const findInput = async (
+    command: CodexCommand,
+    { thread, digest }: CodexHeldInput,
+    takesOut: boolean,
+  ): Promise<boolean> => {
+    const isIt = (input: string): boolean => inputDigest(input) === digest
+    reader ??= codexQueueReader(command)
+    return await (takesOut ? reader.take(thread, isIt) : reader.holds(thread, isIt))
+  }
+
+  /**
+   * Codex starts a turn with an input, then deletes the input from the queue, then writes its line.
+   * So this reads the queue, then the turn, then the line, and an input that moves meanwhile is seen.
+   * A turn that a kill left open in the rollout is older than the process that has the thread now.
+   */
+  const look = async (
+    command: CodexCommand,
+    thread: string,
+    held: CodexHeldInput,
+    identity: HandledIdentity,
+  ): Promise<"shown" | "open" | "nowhere"> => {
+    const { sessionId } = identity
+    const read = async () =>
+      (await ask(sessionId, () => records.of(sessionId).whereShown(identity, held.thread))).value
+    const isOther = held.thread !== thread
+    const takesOut =
+      isOther &&
+      ((await codexThreadGone(stateDirectory, held.thread, held.process)) ||
+        (await read()).turn?.state === "interrupted")
+    const isFound = await findInput(command, held, takesOut)
+    if (isFound) stored.add(held.id)
+    const { turn, isShown } = await read()
+    if (isShown) return "shown"
+    if ((isFound && !takesOut) || running.has(held.id)) return "open"
+    if (!stored.has(held.id) && Date.now() - held.at < QUEUE_RUN_MAX_MS) return "open"
+    if (turn?.state !== "running") return "nowhere"
+    const { pid } = isOther ? held.process : records.process()
+    const started = await processStartTime(pid)
+    const isAlive = started === undefined ? processExists(pid) : turn.at >= started
+    return isAlive ? "open" : "nowhere"
+  }
+
   return {
-    async queue(command, thread, item, transcriptPath, relay) {
+    async queue(command, thread, item, relay) {
       const argument = fitArgument(item.content, join(stateDirectory, "codex-long-messages"))
-      recordQueued(
-        codexInboxDirectory(stateDirectory, thread),
-        argument,
-        item,
-        undefined,
-        relay?.admission?.clientId,
-      )
-      if (item.take !== undefined && transcriptPath === null) {
-        warn("the Codex queue has no transcript path; no take can be recorded")
-      }
+      const clientId = relay?.admission?.clientId
+      const inbox = codexInboxDirectory(stateDirectory, thread)
+      const runId = recordQueued(inbox, argument, item, undefined, clientId)
+      const sessionId = records.sessionOf(thread)
+      const { identity } = item
+      const run =
+        identity !== undefined && runId !== undefined && identity.sessionId === sessionId
+          ? await untilSaved(sessionId, () =>
+              records.of(sessionId).recordRun(identity, argument, clientId, runId),
+            )
+          : undefined
+      const shown = relay === undefined ? itemIdentity(item) : undefined
+      const held =
+        shown?.sessionId === sessionId
+          ? await untilSaved(sessionId, () =>
+              records.of(sessionId).recordHeld(shown, argument, thread, records.process()),
+            )
+          : undefined
+      if (held !== undefined) running.add(held)
       try {
         if (relay === undefined) await queueMessage(command, thread, argument)
         else {
@@ -59,15 +193,69 @@ export function codexTakes(stateDirectory: string, warn: (text: string) => void)
             relay.admission,
           )
         }
+      } catch (error) {
+        if (error instanceof CodexQueueRefusedError) {
+          if (held !== undefined) refused.add(held)
+          if (run !== undefined) {
+            await ask(sessionId, () => records.of(sessionId).recordRunOutcome(run, "refused"))
+          }
+        }
+        throw error
       } finally {
+        if (held !== undefined) {
+          running.delete(held)
+          stored.add(held)
+        }
         await pastMillisecond(Date.now())
       }
+      if (run === undefined) return
+      const outcome = await records.of(sessionId).recordRunOutcome(run, "queued")
+      if (outcome.kind === "unavailable") {
+        warn(`could not record that Codex queued a message — ${outcome.reason}`)
+      }
     },
-    observe(event) {
-      if ((event.kind !== "user" && event.kind !== "event") || event.take === undefined) return
-      void recordTakenMessage(stateDirectory, event.take).catch((error: unknown) => {
-        warn(`could not record a Codex transcript take — ${messageFor(error)}`)
-      })
+    async isWithCodex(command, thread, item, waits) {
+      const identity = itemIdentity(item)
+      if (identity === undefined) return false
+      if (identity.sessionId !== records.sessionOf(thread)) {
+        throw new StartupDeferral("the plugin has not read which thread Codex went to")
+      }
+      let hasWaited = false
+      let wasNowhere = false
+      let pause = LOOK_AGAIN_MS
+      readers += 1
+      try {
+        for (;;) {
+          const held = await ask(identity.sessionId, () =>
+            records.of(identity.sessionId).heldInput(identity, refused),
+          )
+          if (held.kind === "absent") return hasWaited
+          let seen: "shown" | "open" | "nowhere" = "open"
+          try {
+            seen = await look(command, thread, held.value, identity)
+            unread = undefined
+          } catch (error) {
+            records.signal.throwIfAborted()
+            closeReader()
+            const reason = messageFor(error)
+            if (reason !== unread) warn(`a message waits for a look at Codex's queue — ${reason}`)
+            unread = reason
+          }
+          if (seen === "shown") return true
+          if (seen === "nowhere") {
+            if (wasNowhere) return false
+            pause = LOOK_AGAIN_MS
+          }
+          wasNowhere = seen === "nowhere"
+          hasWaited = true
+          waits()
+          await delay(pause, undefined, { signal: records.signal })
+          pause = Math.min(pause * 2, LOOK_AGAIN_MAX_MS)
+        }
+      } finally {
+        readers -= 1
+        if (readers === 0) closeReader()
+      }
     },
   }
 }

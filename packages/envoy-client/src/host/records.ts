@@ -199,6 +199,19 @@ export type HostRecordPayloads = {
       | undefined;
   };
   readonly "session-thread": { readonly thread: string };
+  /** A message given to the queue of a harness's own thread, saved before the harness gets it. */
+  readonly "queued-input": {
+    readonly identity: HandledIdentity;
+    readonly thread: string;
+    /** The digest of the exact input. */
+    readonly digest: string;
+    /** The harness process that had the thread, with the thread's generation where the process serves several. */
+    readonly process: {
+      readonly pid: number;
+      readonly started?: string | undefined;
+      readonly generation?: string | undefined;
+    };
+  };
 };
 export type HostRecordKind = keyof HostRecordPayloads;
 export type HostRecord<K extends HostRecordKind = HostRecordKind> = {
@@ -641,6 +654,26 @@ export const HostRecordSchema = z.discriminatedUnion("kind", [
       payload: z.object({ thread: text }).passthrough(),
     })
     .passthrough(),
+  z
+    .object({
+      ...envelope,
+      kind: z.literal("queued-input"),
+      payload: z
+        .object({
+          identity: HandledIdentitySchema,
+          thread: text,
+          digest: text,
+          process: z
+            .object({
+              pid: z.number().int().positive(),
+              started: text.optional(),
+              generation: z.string().optional(),
+            })
+            .passthrough(),
+        })
+        .passthrough(),
+    })
+    .passthrough(),
 ]);
 const optionalEnvelope = z
   .object({
@@ -665,6 +698,7 @@ const kinds: Readonly<Record<string, true>> = {
   "follow-change": true,
   "relay-position": true,
   "session-thread": true,
+  "queued-input": true,
 };
 
 export function sameBinding(left: Binding, right: Binding): boolean {
