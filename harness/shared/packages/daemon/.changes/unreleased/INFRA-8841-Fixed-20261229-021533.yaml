@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+    The review commits' merge base no longer starts Git three times for each read. The walk
+    reads its commits about one at a time, so a long-lived pull request merged with main started
+    Git about 11,000 times, and in a pod whose shared clone holds hundreds of packs one start takes
+    most of a second: a reviewer's start spent 9 to 30 minutes there. The review store now keeps
+    one `git cat-file --batch-check`, one `git cat-file --batch` and one
+    `git hash-object --stdin-paths` running for each preparation, diff or read. It reads and
+    verifies the same objects as before, and a missing object is still classified by a run of its
+    own.
+time: 2026-12-29T02:15:33Z
+custom:
+    Issue: INFRA-8841

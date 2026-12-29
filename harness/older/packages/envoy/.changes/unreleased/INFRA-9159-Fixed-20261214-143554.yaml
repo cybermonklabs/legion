@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `409 REQUEST_PENDING` identifies the waiting request, session ID and reason. It marks a
+  request as the asking session's even when neither side names a session on their shared enrollment.
+  `GET /v1/requests/{id}` and `agent-secrets status --json` include `session_id`, `reason`,
+  `secrets` and `created_at`. Cancellation still accepts a bodyless request from the same owner.
+time: 2026-12-14T14:35:54Z
+custom:
+    Issue: INFRA-9159

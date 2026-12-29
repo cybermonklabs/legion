@@ -1,0 +1,60 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "attempt": {
+      "type": "integer"
+    },
+    "body": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "command_outcome": {
+      "description": "Terminal outcome reported by the original session of an accepted direct command Send or Aside. Omit while the command is still running.",
+      "enum": [
+        "ran",
+        "refused",
+        "not_sent"
+      ],
+      "type": "string"
+    },
+    "error": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "in_reply_to_block": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "occurrence": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "quote": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "attempt"
+  ],
+  "type": "object"
+}

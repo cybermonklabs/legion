@@ -1,0 +1,24 @@
+{
+  "source": {
+    "kind": "seeded",
+    "scale": 0.01,
+    "seed_commit": "head",
+    "round_trip": {
+      "prepare_vectors": true,
+      "delete_parents": [
+        { "table": "issues", "id": "SEED1-71" },
+        { "table": "asks", "id": "7664a95e-75f2-4140-b742-6f653336ffaa" },
+        { "table": "comments", "id": "c5ba4a20-2b18-4525-9dd0-a538513b18ca" }
+      ]
+    }
+  },
+  "record_issue": "${env.COPY_RUN_RECORD_ISSUE}",
+  "builds": [
+    {
+      "name": "main",
+      "commit": "main",
+      "production_model": true,
+      "rows": { "DISPATCH_DEV_EMBEDDER": "1", "DISPATCH_DEV_SIGNIN": "1" }
+    }
+  ]
+}

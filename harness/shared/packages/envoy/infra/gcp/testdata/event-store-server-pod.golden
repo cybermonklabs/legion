@@ -1,0 +1,172 @@
+{
+  "metadata": {
+    "annotations": {
+      "envoy-infra.sjawhar.dev/config": "SHA-256 of eventstore.ConfigXML()",
+      "envoy-infra.sjawhar.dev/scripts": "SHA-256 of eventstore.AccessSync()"
+    },
+    "labels": {
+      "app.kubernetes.io/component": "event-store",
+      "app.kubernetes.io/instance": "event-store",
+      "app.kubernetes.io/name": "clickhouse"
+    }
+  },
+  "spec": {
+    "automountServiceAccountToken": false,
+    "containers": [
+      {
+        "env": [
+          {
+            "name": "CLICKHOUSE_REPLICA",
+            "valueFrom": {
+              "fieldRef": {
+                "fieldPath": "metadata.name"
+              }
+            }
+          },
+          {
+            "name": "CLICKHOUSE_SKIP_USER_SETUP",
+            "value": "1"
+          }
+        ],
+        "image": "example.invalid/clickhouse-server@sha256:3333333333333333333333333333333333333333333333333333333333333333",
+        "livenessProbe": {
+          "failureThreshold": 6,
+          "httpGet": {
+            "path": "/ping",
+            "port": 8123
+          },
+          "periodSeconds": 10,
+          "timeoutSeconds": 5
+        },
+        "name": "clickhouse",
+        "ports": [
+          {
+            "containerPort": 8123,
+            "name": "http"
+          },
+          {
+            "containerPort": 9000,
+            "name": "native"
+          }
+        ],
+        "readinessProbe": {
+          "failureThreshold": 3,
+          "httpGet": {
+            "path": "/ping",
+            "port": 8123
+          },
+          "periodSeconds": 10,
+          "timeoutSeconds": 5
+        },
+        "resources": {
+          "limits": {
+            "cpu": "2",
+            "memory": "8Gi"
+          },
+          "requests": {
+            "cpu": "2",
+            "memory": "8Gi"
+          }
+        },
+        "securityContext": {
+          "allowPrivilegeEscalation": false,
+          "capabilities": {
+            "drop": [
+              "ALL"
+            ]
+          }
+        },
+        "startupProbe": {
+          "failureThreshold": 60,
+          "httpGet": {
+            "path": "/ping",
+            "port": 8123
+          },
+          "periodSeconds": 10,
+          "timeoutSeconds": 5
+        },
+        "volumeMounts": [
+          {
+            "mountPath": "/var/lib/clickhouse",
+            "name": "data"
+          },
+          {
+            "mountPath": "/etc/clickhouse-server/config.d",
+            "name": "config",
+            "readOnly": true
+          },
+          {
+            "mountPath": "/etc/clickhouse-server/users.d",
+            "name": "users",
+            "readOnly": true
+          }
+        ]
+      },
+      {
+        "command": [
+          "/bin/sh",
+          "/etc/legion/event-store/access-sync.sh"
+        ],
+        "image": "example.invalid/clickhouse-server@sha256:3333333333333333333333333333333333333333333333333333333333333333",
+        "name": "access-sync",
+        "resources": {
+          "limits": {
+            "cpu": "100m",
+            "memory": "256Mi"
+          },
+          "requests": {
+            "cpu": "100m",
+            "memory": "256Mi"
+          }
+        },
+        "securityContext": {
+          "allowPrivilegeEscalation": false,
+          "capabilities": {
+            "drop": [
+              "ALL"
+            ]
+          }
+        },
+        "volumeMounts": [
+          {
+            "mountPath": "/etc/legion/event-store",
+            "name": "scripts",
+            "readOnly": true
+          }
+        ]
+      }
+    ],
+    "enableServiceLinks": false,
+    "securityContext": {
+      "fsGroup": 101,
+      "fsGroupChangePolicy": "OnRootMismatch",
+      "runAsGroup": 101,
+      "runAsNonRoot": true,
+      "runAsUser": 101,
+      "seccompProfile": {
+        "type": "RuntimeDefault"
+      }
+    },
+    "volumes": [
+      {
+        "configMap": {
+          "name": "event-store-config"
+        },
+        "name": "config"
+      },
+      {
+        "name": "users",
+        "secret": {
+          "defaultMode": 288,
+          "secretName": "event-store-users"
+        }
+      },
+      {
+        "configMap": {
+          "name": "event-store-scripts"
+        },
+        "name": "scripts"
+      }
+    ]
+  }
+}

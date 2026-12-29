@@ -1,0 +1,46 @@
+-- 20261110132532_github_rate_limits_struck_at.up.sql
+-- replaces: 20261110132532_github_rate_limits_struck_at.up.sql sha256:3d285f8dd0b209e28a54c23af3e11446f8196b74cdcf268829f27e72fea44c92
+-- replaces: 20261110132532_github_rate_limits_struck_at.up.sql sha256:634d642a8de8175f437e7249c45dad06e3e3ae71e8777b42cc1f2a1db8c84dbf
+--
+-- INFRA-1179: when a scope was last struck, which is the clock the doubling backoff resets by
+-- (internal/dispatch/githubapp/ratelimit, StrikeReset).
+--
+--   struck_at   the database's now() at the scope's last Strike, and null for a scope no strike
+--               has been recorded for. A strike within ratelimit.StrikeReset of it goes on the
+--               run -- one minute, two, four, up to 64 -- and one after that quiet hour is the
+--               first of a new run, at one minute again.
+--
+-- The release before this one resets the count by nothing at all: its Strike counts every
+-- strike of a scope until a Clear, and a Clear is reached solely by a sweep that found GitHub
+-- willing again within the one pass that was already backing off. A scope struck six times
+-- over a month met its next limit, unrelated to any of them, with the full 64-minute wait.
+-- The reset the release adds needs the time of the scope's last strike, and no column held
+-- it: updated_at is the row's last write by anything, and from this release's change to
+-- GitHub's secondary limits an installation's scope is both struck and recorded -- a secondary
+-- limit a GraphQL query meets is struck there, because GitHub shares that limit with the
+-- installation's REST calls, while every ordinary REST limit of that installation is recorded
+-- there with Record, which refreshes updated_at. Read from updated_at, the ordinary REST
+-- limits of a busy installation would hold its run of strikes open for ever, and a secondary
+-- limit days after the last one would wait up to 64 minutes for it. The count resets by an
+-- hour with no strike, which is what StrikeReset says it is, rather than by an hour with no
+-- write of any kind.
+--
+-- A row struck before this migration carries null here, so the first strike after the deploy
+-- starts that scope's run again. No backfill writes the column. A run restarted is the cheap
+-- direction -- it shortens the next wait by at most the doubling it
+-- has reached, and the strike after it doubles again, while a limit already in force is never
+-- shortened, since the statement takes greatest(l.until, ...).
+--
+-- A plain nullable add with no default is a catalog change that rewrites no row, so it holds
+-- github_rate_limits (one row per scope, of which a deployment has a handful) ACCESS EXCLUSIVE
+-- for milliseconds. The release before this one neither reads nor writes the column, so the two
+-- roll side by side (`internal/dispatch/store/README.md`), with one
+-- thing to know: the old build's Strike counts every strike until a Clear and writes struck_at
+-- not at all, so on a row the new build has already struck it leaves the new build's time
+-- standing rather than nulling it. During a roll, and during a rollback to that build, the old
+-- build's strikes do not move struck_at, and the new build's next strike reads a clock the old
+-- build's strikes never advanced: a run the old build was keeping going starts again at one
+-- minute if the new build's own last strike of that scope is an hour old. That costs one shorter
+-- wait, as the deploy itself does. Rolling back past this migration is an image rollback alone;
+-- the column left behind is read by nothing.
+alter table github_rate_limits add column struck_at timestamptz;

@@ -1,0 +1,37 @@
+{
+  "properties": {
+    "branch": {
+      "type": "string"
+    },
+    "commit": {
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "named",
+        "pull_request",
+        "branch"
+      ],
+      "type": "string"
+    },
+    "learned_at": {
+      "$ref": "#/components/schemas/BasisLearnedAt"
+    },
+    "merge_commit": {
+      "type": "string"
+    },
+    "merged": {
+      "type": "boolean"
+    },
+    "pull_request": {
+      "type": "integer"
+    },
+    "repo": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind"
+  ],
+  "type": "object"
+}

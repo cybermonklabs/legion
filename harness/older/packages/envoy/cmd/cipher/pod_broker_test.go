@@ -1,0 +1,110 @@
+//go:build unix
+
+package main
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
+)
+
+type podCall struct {
+	path  string
+	proof string
+	body  map[string]string
+	at    time.Time
+}
+
+type podBrokerOutage struct {
+	path   string
+	answer unreadablekeysettest.Answer
+	times  int
+}
+
+type podBrokerOption func(*podBrokerConfig)
+
+type podBrokerConfig struct {
+	now     func() time.Time
+	outages map[string]podBrokerOutage
+}
+
+func podBrokerClock(now func() time.Time) podBrokerOption {
+	return func(c *podBrokerConfig) { c.now = now }
+}
+
+func podBrokerOutages(outages ...podBrokerOutage) podBrokerOption {
+	return func(c *podBrokerConfig) {
+		for _, outage := range outages {
+			c.outages[outage.path] = outage
+		}
+	}
+}
+
+func servePodBroker(t *testing.T, enrollmentID string, options ...podBrokerOption) (*httptest.Server, func() []podCall) {
+	t.Helper()
+	config := podBrokerConfig{now: time.Now, outages: map[string]podBrokerOutage{}}
+	for _, option := range options {
+		option(&config)
+	}
+	var mu sync.Mutex
+	var calls []podCall
+	enrolled := map[string]bool{}
+	outageAnswers := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		body := map[string]string{}
+		_ = json.Unmarshal(raw, &body)
+		mu.Lock()
+		calls = append(calls, podCall{path: r.URL.Path, proof: r.Header.Get("Proof"), body: body, at: config.now()})
+		outage, down := config.outages[r.URL.Path]
+		down = down && (outage.times == 0 || outageAnswers[r.URL.Path] < outage.times)
+		if down {
+			outageAnswers[r.URL.Path]++
+		}
+		mu.Unlock()
+		if down {
+			outage.answer.Write(w)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/launcher-credentials/token":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"credential_id": "credential-for-the-pod",
+				"expires_at":    time.Now().Add(time.Hour),
+			})
+		case "/v1/enrollments":
+			mu.Lock()
+			live := enrolled[body["thumbprint"]]
+			enrolled[body["thumbprint"]] = true
+			mu.Unlock()
+			if live {
+				w.WriteHeader(http.StatusOK)
+			} else {
+				w.WriteHeader(http.StatusCreated)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"enrollment_id":    enrollmentID,
+				"lease_expires_at": time.Now().Add(time.Hour),
+				"slot":             nil,
+			})
+		case "/v1/enrollments/" + enrollmentID + "/renew":
+			_ = json.NewEncoder(w).Encode(map[string]any{"lease_expires_at": time.Now().Add(time.Hour)})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]string{"code": "NOT_FOUND", "error": r.URL.Path})
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv, func() []podCall {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]podCall(nil), calls...)
+	}
+}

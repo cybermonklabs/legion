@@ -1,0 +1,808 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/helper"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// If this test fails because it is brittle, delete it.
+func TestBuildSignerSelectsMode(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:48).
+	isolateChain(t)
+	t.Setenv("AGENT_SECRETS_KEY_DIR", "")
+	t.Setenv("AGENT_SECRETS_HELPER_SOCK", "")
+	if _, _, err := buildSigner(io.Discard); err == nil ||
+		!strings.Contains(err.Error(), "no broker identity for this process") ||
+		!strings.Contains(err.Error(), "AGENT_SECRETS_KEY_DIR") ||
+		!strings.Contains(err.Error(), "AGENT_SECRETS_HELPER_SOCK") {
+		t.Fatalf("no identity must name both variables: %v", err)
+	}
+
+	emptyDir := t.TempDir()
+	sock, _ := fakeHelper(t, helper.Response{OK: true, Proof: "eyJ.fake.proof"})
+	t.Setenv("AGENT_SECRETS_KEY_DIR", emptyDir)
+	t.Setenv("AGENT_SECRETS_HELPER_SOCK", sock)
+	_, signer, err := buildSigner(io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := signer.(*helperSigner); !ok {
+		t.Fatalf("a key dir without key.pem falls through to the helper: %T", signer)
+	}
+
+	t.Setenv("AGENT_SECRETS_HELPER_SOCK", "/x/h.sock")
+	if _, _, err := buildSigner(io.Discard); err == nil || !strings.Contains(err.Error(), "agent-secrets-helper at /x/h.sock") ||
+		strings.Contains(err.Error(), "no broker identity for this process") {
+		t.Fatalf("a named socket that is not there is a stopped helper, which stops the chain: %v", err)
+	}
+
+	t.Setenv("AGENT_SECRETS_KEY_DIR", newKeyDir(t))
+	id, signer, err := buildSigner(io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := signer.(*fileSigner); !ok {
+		t.Fatalf("key.pem present means file mode: %T", signer)
+	}
+	if id != testEnrollmentID {
+		t.Fatalf("enrollment id: got %q, want %q", id, testEnrollmentID)
+	}
+}
+
+func isolateChain(t *testing.T) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("AGENT_SECRETS_SIGNIN_DIR", "")
+	t.Setenv("AGENT_SECRETS_URL", "")
+	t.Setenv("AGENT_SECRETS_MACHINE_IDENTITY", "")
+}
+
+func TestBuildSignerNamesTheEnrollmentErrorDiagnostic(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:113).
+	dir := newKeyDir(t)
+	if err := os.Remove(filepath.Join(dir, "enrollment")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("AGENT_SECRETS_KEY_DIR", dir)
+	t.Setenv("AGENT_SECRETS_HELPER_SOCK", "")
+
+	if _, _, err := buildSigner(io.Discard); err == nil || strings.Contains(err.Error(), "enrollment.error") {
+		t.Fatalf("no enrollment.error file must not be mentioned: %v", err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "enrollment.error"), []byte("broker 503 DATABASE: postgres unreachable\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := buildSigner(io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "enrollment.error") || !strings.Contains(err.Error(), "postgres unreachable") {
+		t.Fatalf("a missing enrollment names the error file and its content: %v", err)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestBuildSignerFallsBackToTheRuntimeDirDefaults(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:138).
+	isolateChain(t)
+	t.Setenv("AGENT_SECRETS_KEY_DIR", "")
+	t.Setenv("AGENT_SECRETS_HELPER_SOCK", "")
+
+	runtime := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", runtime)
+	if _, _, err := buildSigner(io.Discard); err == nil || !strings.Contains(err.Error(), "no broker identity for this process") {
+		t.Fatalf("an empty runtime dir is no identity: %v", err)
+	}
+
+	copyKeyDir(t, newKeyDir(t), filepath.Join(runtime, "agent-secrets"))
+	id, signer, err := buildSigner(io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := signer.(*fileSigner); !ok || id != testEnrollmentID {
+		t.Fatalf("the default key dir means file mode: %T %q", signer, id)
+	}
+
+	hostRuntime := shortTempDir(t)
+	t.Setenv("XDG_RUNTIME_DIR", hostRuntime)
+	sock := filepath.Join(hostRuntime, "agent-secrets", "helper.sock")
+	fakeHelperAt(t, sock, helper.Response{OK: true, Proof: "eyJ.fake.proof"})
+	_, signer, err = buildSigner(io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hs, ok := signer.(*helperSigner); !ok || hs.sock != sock {
+		t.Fatalf("the default socket means helper mode on %s: %#v", sock, signer)
+	}
+}
+
+func copyKeyDir(t *testing.T, src, dst string) {
+	t.Helper()
+	if err := os.MkdirAll(dst, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"key.pem", "enrollment"} {
+		copyFile(t, filepath.Join(src, name), filepath.Join(dst, name))
+	}
+}
+
+func copyFile(t *testing.T, src, dst string) {
+	t.Helper()
+	data, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dst, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFileSignerMatchesWhatProofVerifyExpects(t *testing.T) {
+	t.Parallel()
+	key, err := proof.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	thumb, err := proof.Thumbprint(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer := &fileSigner{key: key, enrollmentID: "enr-round-trip"}
+	const method, url = http.MethodGet, "https://broker.example/v1/enrollments/self"
+	compact, err := signer.Sign(method, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier := &proof.Verifier{
+		Skew: time.Minute,
+		Lookup: func(ctx context.Context, enrollmentID string) (proof.Enrollment, bool, error) {
+			return proof.Enrollment{Thumbprint: thumb}, true, nil
+		},
+		Replay: func(ctx context.Context, jti string, expires time.Time) (bool, error) { return true, nil },
+	}
+	id, err := verifier.Verify(context.Background(), compact, method, url, time.Now())
+	if err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	if id.EnrollmentID != "enr-round-trip" {
+		t.Fatalf("verified enrollment id: got %q", id.EnrollmentID)
+	}
+}
+
+func fakeHelper(t *testing.T, canned helper.Response) (string, <-chan helper.Request) {
+	t.Helper()
+	sock := filepath.Join(shortTempDir(t), "h.sock")
+	return sock, fakeHelperAt(t, sock, canned)
+}
+
+func fakeHelperAt(t *testing.T, sock string, canned helper.Response) <-chan helper.Request {
+	t.Helper()
+	return fakeHelperAnswering(t, sock, func(int) helper.Response { return canned })
+}
+
+func fakeHelperAnswering(t *testing.T, sock string, answer func(call int) helper.Response) <-chan helper.Request {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	reqs := make(chan helper.Request, 8)
+	go func() {
+		for call := 0; ; call++ {
+			conn, err := ln.AcceptUnix()
+			if err != nil {
+				return
+			}
+			line, _ := bufio.NewReader(conn).ReadBytes('\n')
+			var req helper.Request
+			_ = json.Unmarshal(line, &req)
+			reqs <- req
+			data, _ := json.Marshal(answer(call))
+			_, _ = conn.Write(append(data, '\n'))
+			conn.Close()
+		}
+	}()
+	return reqs
+}
+
+func TestHelperSignerRefusesAnEmptyProof(t *testing.T) {
+	t.Parallel()
+	sock, _ := fakeHelper(t, helper.Response{OK: true})
+	if _, err := (&helperSigner{sock: sock}).Sign(http.MethodGet, "https://s/v1/enrollments/self"); err == nil ||
+		!strings.Contains(err.Error(), "no Proof header") {
+		t.Fatalf("a helper that answered OK with no proof = %v; want an error naming the missing Proof header", err)
+	}
+}
+
+func TestHelperSignerSignsTheTargetAndRefusesAHelperThatDropsIt(t *testing.T) {
+	t.Parallel()
+	key, err := proof.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	locations := []string{"https://github.com/acme-org/proofs", "https://github.com/acme-org/widgets"}
+	signed := func(locations []string) string {
+		t.Helper()
+		compact, err := record.Sign(key, "https://secrets.test", []record.AuthorizationDetail{
+			{Type: record.KindAgentSecret, Identifier: "GITHUB_READ", Actions: []string{"inject"}, Locations: locations},
+		}, "why", "", nil, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return compact
+	}
+
+	carried := signed(locations)
+	sock, reqs := fakeHelper(t, helper.Response{OK: true, RequestObject: carried})
+	ro, err := (&helperSigner{sock: sock}).SignRequestObject(cipheraddr.New("https://secrets.test"), []string{"GITHUB_READ"}, "why", nil, locations)
+	if err != nil || ro != carried {
+		t.Fatalf("sign-request of a target the helper signed: %v; want the helper's object back", err)
+	}
+	req, ok := testwait.Received(t, reqs)
+	if !ok {
+		t.Fatalf("the fake never saw a request, %s before the test binary's deadline", waitMargin())
+	}
+	if req.Op != "sign-request" || !reflect.DeepEqual(req.Locations, locations) {
+		t.Fatalf("request sent to the helper: %+v; want sign-request with the locations %q", req, locations)
+	}
+
+	older, _ := fakeHelper(t, helper.Response{OK: true, RequestObject: signed(nil)})
+	_, err = (&helperSigner{sock: older}).SignRequestObject(cipheraddr.New("https://secrets.test"), []string{"GITHUB_READ"}, "why", nil, locations)
+	var notSent *refusedBeforeCall
+	if !errors.As(err, &notSent) || !strings.Contains(err.Error(), "agent-secrets-helper at "+older) || !strings.Contains(err.Error(), "without its --target") {
+		t.Fatalf("a helper that signed no target = %v; want a refusal before anything is sent, naming the helper and --target", err)
+	}
+}
+
+func TestRegisterRefusesWithNoHelperSocket(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv at hostmode_test.go:380); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireOnTime, main.onTimeWithin).
+	runtimeDir := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
+	t.Setenv("AGENT_SECRETS_HELPER_SOCK", "")
+	var stdout, stderr bytes.Buffer
+	meter := testwait.StartStallMeter(t)
+	start := time.Now()
+	code := cmdRegister(nil, &stdout, &stderr)
+	requireOnTime(t, meter, "register with no helper socket, which should wait for nothing", start, 0)
+	if code != exitUsageError {
+		t.Fatalf("register with no helper socket: exit %d, want %d; stderr %q", code, exitUsageError, stderr.String())
+	}
+	sock := filepath.Join(runtimeDir, "agent-secrets", "helper.sock")
+	if msg := stderr.String(); !strings.Contains(msg, "AGENT_SECRETS_HELPER_SOCK is unset") || !strings.Contains(msg, sock) ||
+		!strings.Contains(msg, "an agent box has a key dir instead") {
+		t.Fatalf("the refusal names the variable, the default path and the box case: %q", msg)
+	}
+}
+
+func TestRegisterRefusesAWaitOutOfRange(t *testing.T) {
+	sock, reqs := fakeHelper(t, helper.Response{OK: true, RuntimeID: "rt", EnrollmentID: "e", State: "enrolled"})
+	t.Setenv("AGENT_SECRETS_HELPER_SOCK", sock)
+	longest := strconv.FormatInt(helper.MaxWaitSeconds, 10)
+	for _, wait := range []string{strconv.FormatInt(1<<62, 10), "9223372027", strconv.FormatInt(helper.MaxWaitSeconds+1, 10), "-1", "-11"} {
+		var stdout, stderr bytes.Buffer
+		code := cmdRegister([]string{"--wait", wait}, &stdout, &stderr)
+		line := stderr.String()
+		if code != exitUsageError || strings.Count(line, "\n") != 1 || !strings.Contains(line, "--wait") || !strings.Contains(line, "0 to "+longest) ||
+			!strings.Contains(line, valueNotPrinted) || strings.Contains(line, wait) {
+			t.Errorf("register --wait %s: exit %d, stderr %q; want %d and one line naming --wait and the range 0 to %s, and not the value", wait, code, line, exitUsageError, longest)
+		}
+		if len(reqs) != 0 {
+			t.Errorf("register --wait %s sent the helper %+v; want nothing", wait, <-reqs)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	cmdRegister([]string{"--wait", longest}, &stdout, &stderr)
+	req, ok := testwait.Received(t, reqs)
+	if !ok {
+		t.Fatalf("register --wait %s sent the helper nothing, %s before the test binary's deadline; stderr %q", longest, waitMargin(), stderr.String())
+	}
+	if int64(req.WaitSeconds) != helper.MaxWaitSeconds {
+		t.Fatalf("register --wait %s sent wait_seconds %d; want it unchanged", longest, req.WaitSeconds)
+	}
+}
+func TestRegisterExecWarnsWhenWaitedButNotEnrolled(t *testing.T) {
+	t.Parallel()
+	binary := buildAgentSecrets(t)
+	sock, _ := fakeHelper(t, helper.Response{OK: true, RuntimeID: "h:1:1", State: "enrolling", Error: "waiting on approver"})
+	cmd := exec.Command(binary, "register", "--wait", "1", "--exec", "--", "sh", "-c", "echo ran")
+	cmd.Env = append(os.Environ(), "AGENT_SECRETS_HELPER_SOCK="+sock)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil || strings.TrimSpace(string(out)) != "ran" {
+		t.Fatalf("the command must still run: %q %v (stderr %q)", out, err, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "not enrolled") || !strings.Contains(stderr.String(), "waiting on approver") {
+		t.Fatalf("a warning names the unfinished enrollment and its last error: %q", stderr.String())
+	}
+
+	cmd = exec.Command(binary, "register", "--exec", "--", "sh", "-c", "echo ran")
+	cmd.Env = append(os.Environ(), "AGENT_SECRETS_HELPER_SOCK="+sock)
+	stderr.Reset()
+	cmd.Stderr = &stderr
+	if out, err := cmd.Output(); err != nil || strings.TrimSpace(string(out)) != "ran" || stderr.Len() != 0 {
+		t.Fatalf("register --exec without --wait: %q %v, stderr %q", out, err, stderr.String())
+	}
+}
+
+func TestRegisterExecWithoutHelperWarnsAndStillExecs(t *testing.T) {
+	t.Parallel()
+	cmd := exec.Command(buildRecordingBackoff(t), "register", "--exec", "--", "sh", "-c", "echo ran")
+	cmd.Env = append(os.Environ(), "AGENT_SECRETS_HELPER_SOCK="+filepath.Join(shortTempDir(t), "absent.sock"), helperPatienceEnv+"=100ms")
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil || strings.TrimSpace(string(out)) != "ran" {
+		t.Fatalf("the command must still run: %q %v", out, err)
+	}
+	if !strings.Contains(stderr.String(), "unreachable") {
+		t.Fatalf("a warning names the unreachable helper: %q", stderr.String())
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestWhoamiAlwaysPrintsJSON(t *testing.T) {
+	t.Parallel()
+	binary := buildAgentSecrets(t)
+	broker, _ := fakeBroker(t)
+	defer broker.Close()
+	keyDir := newKeyDir(t)
+
+	selfOut, selfErr, selfCode := runAgentSecrets(t, binary, broker.URL, keyDir, nil, "self", "--json")
+	whoamiOut, whoamiErr, whoamiCode := runAgentSecrets(t, binary, broker.URL, keyDir, nil, "whoami")
+
+	if selfCode != 0 || whoamiCode != 0 {
+		t.Fatalf("exit codes: self=%d (stderr %q) whoami=%d (stderr %q)", selfCode, selfErr, whoamiCode, whoamiErr)
+	}
+	self, whoami := oneJSONObject(t, selfOut), oneJSONObject(t, whoamiOut)
+	if !mapsEqual(keySet(self), keySet(whoami)) {
+		t.Fatalf("bare whoami must print self --json's exact key set: self=%v whoami=%v", keySet(self), keySet(whoami))
+	}
+	for k, v := range self {
+		if k == "lease_expires_at" {
+			continue
+		}
+		if !reflect.DeepEqual(whoami[k], v) {
+			t.Fatalf("field %q: self=%v whoami=%v", k, v, whoami[k])
+		}
+	}
+	if _, err := time.Parse(time.RFC3339, whoami["lease_expires_at"].(string)); err != nil {
+		t.Fatalf("whoami lease_expires_at must parse as RFC3339: %v", err)
+	}
+}
+
+func TestSignWithoutEnrollmentUsesTheBoxsOwnIdentity(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv).
+	keyDir := newKeyDir(t)
+	t.Setenv("AGENT_SECRETS_KEY_DIR", keyDir)
+	t.Setenv("AGENT_SECRETS_HELPER_SOCK", "")
+
+	var stdout, stderr bytes.Buffer
+	const method, url = "GET", "https://broker.example/v1/enrollments/self"
+	code := cmdSign([]string{"--method", method, "--url", url}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("sign: exit %d, stderr %q", code, stderr.String())
+	}
+	compact := strings.TrimSpace(stdout.String())
+
+	key, err := loadKey(filepath.Join(keyDir, "key.pem"), keyDirFile(keyFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	thumb, err := proof.Thumbprint(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seenEnrollment string
+	verifier := &proof.Verifier{
+		Skew: time.Minute,
+		Lookup: func(ctx context.Context, enrollmentID string) (proof.Enrollment, bool, error) {
+			seenEnrollment = enrollmentID
+			return proof.Enrollment{Thumbprint: thumb}, true, nil
+		},
+		Replay: func(ctx context.Context, jti string, expires time.Time) (bool, error) { return true, nil },
+	}
+	if _, err := verifier.Verify(context.Background(), compact, method, url, time.Now()); err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	if seenEnrollment != testEnrollmentID {
+		t.Fatalf("signed enrollment id: got %q, want %q", seenEnrollment, testEnrollmentID)
+	}
+}
+
+func TestSignWithEnrollmentOverridesTheEnrollmentID(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv).
+	keyDir := newKeyDir(t)
+	t.Setenv("AGENT_SECRETS_KEY_DIR", keyDir)
+	t.Setenv("AGENT_SECRETS_HELPER_SOCK", "")
+
+	const otherEnrollment = "enr-other-box"
+	var stdout, stderr bytes.Buffer
+	const method, url = "GET", "https://broker.example/v1/enrollments/self"
+	code := cmdSign([]string{"--method", method, "--url", url, "--enrollment", otherEnrollment}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("sign --enrollment: exit %d, stderr %q", code, stderr.String())
+	}
+	compact := strings.TrimSpace(stdout.String())
+
+	key, err := loadKey(filepath.Join(keyDir, "key.pem"), keyDirFile(keyFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	thumb, err := proof.Thumbprint(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seenEnrollment string
+	verifier := &proof.Verifier{
+		Skew: time.Minute,
+		Lookup: func(ctx context.Context, enrollmentID string) (proof.Enrollment, bool, error) {
+			seenEnrollment = enrollmentID
+			return proof.Enrollment{Thumbprint: thumb}, true, nil
+		},
+		Replay: func(ctx context.Context, jti string, expires time.Time) (bool, error) { return true, nil },
+	}
+	if _, err := verifier.Verify(context.Background(), compact, method, url, time.Now()); err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	if seenEnrollment != otherEnrollment {
+		t.Fatalf("--enrollment must substitute the signed id: got %q, want %q", seenEnrollment, otherEnrollment)
+	}
+}
+
+func TestSignEnrollmentRefusedInHelperMode(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv).
+	t.Setenv("AGENT_SECRETS_KEY_DIR", "")
+	t.Setenv("AGENT_SECRETS_HELPER_SOCK", "/x/h.sock")
+	var stdout, stderr bytes.Buffer
+	code := cmdSign([]string{"--method", "GET", "--url", "https://s/v1/enrollments/self", "--enrollment", "enr-x"}, &stdout, &stderr)
+	if code == 0 {
+		t.Fatalf("--enrollment must be refused in helper mode")
+	}
+	if !strings.Contains(stderr.String(), "helper") {
+		t.Fatalf("refusal must explain helper mode signs only its own enrollment: %q", stderr.String())
+	}
+}
+
+// TestIdentity covers `agent-secrets identity`, the local test every caller that chooses between
+// the broker and secretsd asks: exit 0 for a box key dir holding key.pem or a fresh
+// enrollment.pending, and for a process the helper's sign op recognizes (OK: enrolled;
+// NOT_ENROLLED: enrolling); exit 1 otherwise. A helper that cannot be asked — a socket nothing
+// listens on, a socket absent although the helper's unit is installed, or no answer within 2 s —
+// is also exit 1, with a notice on stderr; with nothing there at all it is silent. A helper that
+// answers with a code this client does not know (one a later helper adds) is exit 1 with a
+// notice naming the code. It never prints to stdout, since callers run it in front of a command
+// whose stdout is the caller's.
+// Every case runs twice: once with the paths named by AGENT_SECRETS_KEY_DIR and
+// AGENT_SECRETS_HELPER_SOCK, once with both unset and the files at the $XDG_RUNTIME_DIR defaults.
+// identity runs on a fake clock that starts a day behind the wall clock (identityPaths), and
+// both verdicts that read the time read it: the marker stamped at its start is fresh and the one
+// stamped staleAge before it stale, whatever the wall clock says, and a helper that never answers
+// is given up on once the row moves the clock to the deadline the row expects, silentWait, which
+// the notice's "i/o timeout" says ended the read.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (main.runIdentityCase, main.identityCases' t.Setenv).
+func TestIdentity(t *testing.T) {
+	for _, mode := range []string{"named", "defaults"} {
+		for _, tc := range identityCases() {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				p := identityPaths(t, mode)
+				code, stdout, stderr := runIdentityCase(t, p, tc)
+				if code != tc.exit {
+					t.Fatalf("exit %d, want %d (stderr %q)", code, tc.exit, stderr)
+				}
+				if stdout != "" {
+					t.Fatalf("identity printed to stdout: %q", stdout)
+				}
+				want := ""
+				if tc.stderr != nil {
+					want = tc.stderr(mode, p)
+				}
+				if want != "" && !strings.Contains(stderr, want) {
+					t.Fatalf("stderr %q, want the notice %q", stderr, want)
+				}
+				if want == "" && stderr != "" {
+					t.Fatalf("stderr %q, want nothing", stderr)
+				}
+				if tc.silent && !strings.Contains(stderr, "i/o timeout") {
+					t.Fatalf("stderr %q, want the notice to say the read of the helper's answer ended at its deadline (i/o timeout)", stderr)
+				}
+			})
+		}
+	}
+
+	t.Run("arguments", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if code := cmdIdentity(clocktest.New(time.Now()), []string{"extra"}, &stdout, &stderr); code != exitUsageError {
+			t.Fatalf("identity with an argument: exit %d, want %d", code, exitUsageError)
+		}
+	})
+}
+
+func TestIdentityWithoutSourceAsksNothing(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv).
+	cases := append(identityCases(),
+		identityCase{name: "only a machine cache", setup: func(t *testing.T, p identityRowPaths) {
+			writeSessionFiles(t, filepath.Join(p.state, "agent-secrets", "machine"), "cached-enrollment")
+		}, exit: 1},
+		identityCase{name: "an old key-dir machine session", setup: func(t *testing.T, p identityRowPaths) {
+			writeSessionFiles(t, p.keyDir, "old-machine-enrollment")
+			if err := os.WriteFile(filepath.Join(p.keyDir, "machine-session"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, exit: 1},
+	)
+	for _, mode := range []string{"named", "defaults"} {
+		for _, tc := range cases {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				p := identityPaths(t, mode)
+				broker := newChainBroker(t, storeSettings("gcp", "agent-secrets-vm"))
+				t.Setenv("AGENT_SECRETS_URL", broker.URL())
+				metadata := gcptest.StartMetadataServer(t, "machine@example.iam.gserviceaccount.com")
+				if code, _, stderr := runIdentityCase(t, p, tc); code != tc.exit {
+					t.Fatalf("exit %d, want %d (stderr %q)", code, tc.exit, stderr)
+				}
+				if broker.callCount() != 0 || metadata.TotalRequests() != 0 {
+					t.Fatalf("identity asked the broker %d times and the metadata server %d times; it asks neither", broker.callCount(), metadata.TotalRequests())
+				}
+			})
+		}
+	}
+}
+
+const silentWait = 2 * time.Second
+
+const staleAge = 200 * time.Second
+
+type identityRowPaths struct {
+	home, keyDir, sock, state string
+	start                     time.Time
+}
+
+type identityCase struct {
+	name   string
+	setup  func(t *testing.T, p identityRowPaths)
+	exit   int
+	stderr func(mode string, p identityRowPaths) string
+	silent bool
+}
+
+func identityPaths(t *testing.T, mode string) identityRowPaths {
+	t.Helper()
+	runtime := shortTempDir(t)
+	p := identityRowPaths{home: t.TempDir(), state: t.TempDir(), start: time.Now().Add(-24 * time.Hour)}
+	t.Setenv("HOME", p.home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_RUNTIME_DIR", runtime)
+	t.Setenv("XDG_STATE_HOME", p.state)
+	if mode == "named" {
+		p.keyDir = filepath.Join(t.TempDir(), "keys")
+		p.sock = filepath.Join(shortTempDir(t), "h.sock")
+		t.Setenv("AGENT_SECRETS_KEY_DIR", p.keyDir)
+		t.Setenv("AGENT_SECRETS_HELPER_SOCK", p.sock)
+	} else {
+		p.keyDir = filepath.Join(runtime, "agent-secrets")
+		p.sock = filepath.Join(runtime, "agent-secrets", "helper.sock")
+		t.Setenv("AGENT_SECRETS_KEY_DIR", "")
+		t.Setenv("AGENT_SECRETS_HELPER_SOCK", "")
+	}
+	return p
+}
+
+func runIdentityCase(t *testing.T, p identityRowPaths, tc identityCase) (int, string, string) {
+	t.Helper()
+	var requests <-chan helper.Request
+	hangUp := func() {}
+	if tc.silent {
+		requests, hangUp = silentHelperAt(t, p.sock)
+	} else {
+		tc.setup(t, p)
+	}
+	clk := clocktest.New(p.start)
+	var code int
+	var stdout, stderr bytes.Buffer
+	done := make(chan struct{})
+	go func() {
+		code = cmdIdentity(clk, nil, &stdout, &stderr)
+		close(done)
+	}()
+	t.Cleanup(func() {
+		hangUp()
+		clk.Advance(silentWait)
+		testwait.Receive(t, "identity to return once its helper hung up and its clock passed the deadline", done)
+	})
+	if tc.silent {
+		if req := testwait.Receive(t, "the silent helper to read identity's request", requests); req.Op != "sign" || req.URL != identityProbeURL {
+			t.Fatalf("identity asked the helper %+v; want op sign for %s", req, identityProbeURL)
+		}
+		if armed, want := clk.Armed(), p.start.Add(silentWait); len(armed) != 1 || !armed[0].Equal(want) {
+			t.Fatalf("while the helper holds its request identity has armed %v on its clock; want only %s (%s after %s)", armed, want, silentWait, p.start)
+		}
+		select {
+		case <-done:
+			t.Fatalf("identity returned (exit %d, stderr %q) while the helper held its request, before its clock reached the deadline", code, stderr.String())
+		default:
+		}
+		clk.Advance(silentWait)
+	}
+	testwait.Receive(t, "identity to return", done)
+	if armed := clk.Armed(); len(armed) != 0 {
+		t.Fatalf("identity left %v armed on its clock after it returned; want nothing", armed)
+	}
+	return code, stdout.String(), stderr.String()
+}
+
+func identityCases() []identityCase {
+	type paths = identityRowPaths
+	unreachable := func(_ string, p paths) string {
+		return "agent-secrets: helper unreachable at " + p.sock + "; not an agent session"
+	}
+	namedOnly := func(mode string, p paths) string {
+		if mode == "named" {
+			return unreachable(mode, p)
+		}
+		return ""
+	}
+	return []identityCase{
+		{name: "key.pem", setup: func(t *testing.T, p paths) { copyKeyDir(t, newKeyDir(t), p.keyDir) }, exit: 0},
+		{name: "fresh marker", setup: func(t *testing.T, p paths) { writePendingMarkerAt(t, p.keyDir, p.start) }, exit: 0},
+		{name: "stale marker", setup: func(t *testing.T, p paths) { writePendingMarkerAt(t, p.keyDir, p.start.Add(-staleAge)) }, exit: 1, stderr: namedOnly},
+		{name: "helper OK", setup: func(t *testing.T, p paths) {
+			fakeHelperAt(t, p.sock, helper.Response{OK: true, Proof: "eyJ.fake.proof", EnrollmentID: "enr-h"})
+		}, exit: 0},
+		{name: "helper NOT_ENROLLED", setup: func(t *testing.T, p paths) {
+			fakeHelperAt(t, p.sock, helper.Response{Code: helper.CodeNotEnrolled, Error: "not enrolled yet"})
+		}, exit: 0},
+		{name: "helper NOT_A_SESSION", setup: func(t *testing.T, p paths) {
+			fakeHelperAt(t, p.sock, helper.Response{Code: helper.CodeNotASession, Error: "pid 5 is not inside a registered machine session"})
+		}, exit: 1},
+		{name: "helper answers an unknown code", setup: func(t *testing.T, p paths) {
+			fakeHelperAt(t, p.sock, helper.Response{Code: "SOME_LATER_CODE", Error: "a code this client predates"})
+		}, exit: 1, stderr: func(string, paths) string {
+			return "answered SOME_LATER_CODE: a code this client predates; not an agent session"
+		}},
+		{name: "nothing listening", setup: func(t *testing.T, p paths) { staleSocketAt(t, p.sock) }, exit: 1, stderr: unreachable},
+		{name: "unit installed, no socket", setup: func(t *testing.T, p paths) { installHelperUnit(t, p.home) }, exit: 1, stderr: unreachable},
+		{name: "unit under XDG_CONFIG_HOME, no socket", setup: func(t *testing.T, p paths) {
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(p.home, "xdg"))
+			installHelperUnit(t, p.home)
+			if _, err := os.Stat(filepath.Join(p.home, "xdg", "systemd", "user", "agent-secrets-helper.service")); err != nil {
+				t.Fatal(err)
+			}
+		}, exit: 1, stderr: unreachable},
+		{name: "helper never answers", silent: true, exit: 1, stderr: unreachable},
+		{name: "nothing", setup: func(t *testing.T, p paths) {}, exit: 1, stderr: namedOnly},
+	}
+}
+
+func staleSocketAt(t *testing.T, sock string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln.SetUnlinkOnClose(false)
+	ln.Close()
+}
+
+func silentHelperAt(t *testing.T, sock string) (requests <-chan helper.Request, hangUp func()) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var held []net.Conn
+	var hungUp bool
+	gone := make(chan struct{})
+	closeGone := sync.OnceFunc(func() { close(gone) })
+	hangUp = func() {
+		mu.Lock()
+		defer mu.Unlock()
+		hungUp = true
+		for _, c := range held {
+			c.Close()
+		}
+		closeGone()
+	}
+	reqs := make(chan helper.Request, 8)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, err := ln.AcceptUnix()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			if hungUp {
+				conn.Close()
+			} else {
+				held = append(held, conn)
+			}
+			mu.Unlock()
+			line, _ := bufio.NewReader(conn).ReadBytes('\n')
+			var req helper.Request
+			_ = json.Unmarshal(line, &req)
+			select {
+			case reqs <- req:
+			case <-gone:
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		ln.Close()
+		hangUp()
+		testwait.Receive(t, "the silent helper's accept loop to end", done)
+	})
+	return reqs, hangUp
+}
+
+func installHelperUnit(t *testing.T, home string) {
+	t.Helper()
+	unit := helper.UnitPath(func(k string) string {
+		return map[string]string{"HOME": home, "XDG_CONFIG_HOME": os.Getenv("XDG_CONFIG_HOME")}[k]
+	})
+	if err := os.MkdirAll(filepath.Dir(unit), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(unit, []byte("[Service]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRegisterExecLooksTheCommandUpBeforeItRegisters(t *testing.T) {
+	t.Parallel()
+	binary := buildAgentSecrets(t)
+	sock, requests := fakeHelper(t, helper.Response{OK: true, RuntimeID: "h:1:1", State: "enrolled"})
+	const missing = "agent-secrets-test-command-on-no-path"
+	cmd := exec.Command(binary, "register", "--exec", "--", missing)
+	cmd.Env = append(os.Environ(), "AGENT_SECRETS_HELPER_SOCK="+sock)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != exitNotFound || !strings.Contains(stderr.String(), missing) {
+		t.Fatalf("register --exec %s = %v, stderr %q; want exit %d naming the command", missing, err, stderr.String(), exitNotFound)
+	}
+	select {
+	case req := <-requests:
+		t.Fatalf("the helper was asked %+v for a command that is not on PATH; want nothing", req)
+	default:
+	}
+}

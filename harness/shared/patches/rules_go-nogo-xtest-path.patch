@@ -1,0 +1,19 @@
+index 4769dca..c7d6e7d 100644
+--- a/go/tools/builders/nogo.go
++++ b/go/tools/builders/nogo.go
+@@ -98,7 +98,14 @@ func nogo(args []string) error {
+ 	for _, file := range srcs.excluded {
+ 		ignoredFiles = append(ignoredFiles, file.filename)
+ 	}
+-	return runNogo(workDir, nogoPath, goSrcs, otherFiles, ignoredFiles, ignoreSrcs, facts, factsOnly, importPath, importcfgPath, goVersion, outFactsPath, outPath)
++	// An external test package is analyzed under its own path, p_test, as go vet analyzes it:
++	// importPath has the suffix taken off for display (effective_importpath_pkgpath), and under
++	// it the analyzers would read the test package as the package p it tests.
++	nogoPackagePath := importPath
++	if strings.HasSuffix(packagePath, "_test") && !strings.HasSuffix(importPath, "_test") {
++		nogoPackagePath = packagePath
++	}
++	return runNogo(workDir, nogoPath, goSrcs, otherFiles, ignoredFiles, ignoreSrcs, facts, factsOnly, nogoPackagePath, importcfgPath, goVersion, outFactsPath, outPath)
+ }
+ 
+ func runNogo(workDir string, nogoPath string, srcs, otherFiles, ignoredFiles, ignores []string, facts []archive, factsOnly bool, packagePath, importcfgPath, goVersion, outFactsPath, outDirPath string) error {

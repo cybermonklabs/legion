@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/cipherd/judge_dispatch_check.go
++++ b/packages/envoy/cmd/cipherd/judge_dispatch_check.go
+@@ -261,7 +261,7 @@ func checkJudgeDispatchAtStart(ctx context.Context, dispatch *judgeDispatchClien
+ 	if dispatch.timers == nil {
+ 		ctx, cancel = context.WithTimeout(ctx, 8*judgeDispatchTimeout)
+ 	} else {
+-		ctx, cancel = dispatch.timers.WithTimeout(ctx, 8*judgeDispatchTimeout)
++		ctx, cancel = context.WithTimeout(ctx, 8*judgeDispatchTimeout)
+ 	}
+ 	defer cancel()
+ 	if err := judgeCheckReads(ctx, dispatch.reader, issue, ask, func(resource string, status int) {

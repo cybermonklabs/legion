@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch session answers no longer include posts from projects the caller cannot read.
+time: 2026-12-21T16:33:29Z
+custom:
+    Issue: INFRA-1159

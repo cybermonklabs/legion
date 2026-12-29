@@ -1,0 +1,26 @@
+#!/bin/sh
+# access-sync: the event store's administrator, user default over loopback, every 30 s.
+# It makes the database events while the server has none, before Dispatch's first migration,
+# which needs it. It reloads users.xml once Legion's three roles exist and legion_read or
+# legion_dispatch does not hold its role yet: users.d grants a role only when the server reads the
+# file, and Dispatch's first migration makes the roles after the server starts.
+set -u
+q() {
+	clickhouse-client --host 127.0.0.1 --port 9000 --user default --query "$1"
+}
+trap 'exit 0' TERM INT
+while :; do
+	if [ "$(q "SELECT count() FROM system.databases WHERE name = 'events'" 2>/dev/null)" = 0 ]; then
+		q "CREATE DATABASE IF NOT EXISTS events ENGINE = Replicated('/clickhouse/databases/events', '{shard}', '{replica}')" &&
+			echo "access-sync: created the database events"
+	fi
+	roles=$(q "SELECT count() FROM system.roles WHERE name IN ('legion_reader', 'legion_dispatch_reader', 'legion_bus_writer')" 2>/dev/null)
+	held=$(q "SELECT count() FROM system.role_grants WHERE (user_name = 'legion_read' AND granted_role_name = 'legion_reader') OR (user_name = 'legion_dispatch' AND granted_role_name = 'legion_dispatch_reader')" 2>/dev/null)
+	if [ "$roles" = 3 ] && [ "$held" != 2 ]; then
+		q "SYSTEM RELOAD USERS" &&
+			echo "access-sync: reloaded users.xml, since the roles exist and the read logins held $held of their 2 roles"
+	fi
+	# In the background, so a TERM ends the script at once rather than after the pause.
+	sleep 30 &
+	wait $!
+done

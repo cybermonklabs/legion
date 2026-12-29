@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The listener's `session_gone` expiry count includes the messages of a session consumer whose
+  delete an earlier call left open, also when a later step of the call that finishes it fails.
+time: 2026-12-28T14:10:00Z
+custom:
+    Issue: INFRA-8286

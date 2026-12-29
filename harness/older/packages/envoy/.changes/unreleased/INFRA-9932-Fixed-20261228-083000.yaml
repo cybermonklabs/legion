@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The test of the ClickHouse migration that stores the timelines of done starting states again does the same checks in less time.
+  It ran out of its 60 s in CI when the machine was busy.
+time: 2026-12-28T08:30:00Z
+custom:
+  Issue: INFRA-9932
