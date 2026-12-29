@@ -346,11 +346,11 @@ func TestBothVersionAPIsEndEveryRunAtAMalformedPredecessorWithNoPlanTask(t *test
 	issue := createArtifactIssue(t, handler)
 	for _, fixture := range []struct {
 		name   string
-		clear  bool
+		saved  bool
 		starts string
 	}{
-		{name: "the-fills-empty-value", starts: `{"1": {"review": 1}, "2": {}, "3": {"review": 3}}`},
-		{name: "no-value", clear: true, starts: `{"1": {"review": 1}, "2": null, "3": {"review": 3}}`},
+		{name: "the-fills-record", starts: `{"1": {"review": 1}, "2": null, "3": {"review": 3}}`},
+		{name: "a-saves-empty-value", saved: true, starts: `{"1": {"review": 1}, "2": {}, "3": {"review": 3}}`},
 	} {
 		plan := createIssueDocument(t, handler, issue.Key, fixture.name+".md", noFillTask)
 		seedExec(t, database, "store a malformed version with no plan_task and a plan version after it, both with no value", `
@@ -358,10 +358,11 @@ func TestBothVersionAPIsEndEveryRunAtAMalformedPredecessorWithNoPlanTask(t *test
 		if _, err := (&store.TaskRunStartsFiller{}).Fill(testwait.Context(t), database.Pool, time.Now, time.Time{}); err != nil {
 			t.Fatalf("%s: fill the versions: %v", fixture.name, err)
 		}
-		if fixture.clear {
-			seedExec(t, database, "leave the malformed version with no value", `
-				update artifact_version_forms f set task_run_starts = null
-				from artifact_versions v where v.id = f.version_id and v.artifact_id = $1 and v.number = 2`, plan.ID)
+		if fixture.saved {
+			seedExec(t, database, "give the malformed version the empty value a save of its text stores", `
+				insert into artifact_version_forms (version_id, task_run_starts)
+				select id, '{}'::jsonb from artifact_versions where artifact_id = $1 and number = 2
+				on conflict (version_id) do update set task_run_starts = excluded.task_run_starts`, plan.ID)
 		}
 		var starts string
 		if err := database.Pool.QueryRow(testwait.Context(t), `

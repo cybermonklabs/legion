@@ -133,7 +133,7 @@ func readLoadPlan(path string) ([]loadPlanStep, error) {
 
 func runLoadPlan(ctx context.Context, tx pgx.Tx, steps []loadPlanStep) (int, int, error) {
 	statements, versions := 0, 0
-	added := make(map[string]int)
+	added := make(map[string]struct{})
 	for index, step := range steps {
 		if step.SQL != nil {
 			if err := runLoadStatement(ctx, tx, *step.SQL); err != nil {
@@ -157,22 +157,18 @@ func runLoadPlan(ctx context.Context, tx pgx.Tx, steps []loadPlanStep) (int, int
 			return 0, 0, fmt.Errorf("step %d, version %d of %s: %w", index+1, version.Number, version.ArtifactID, stepFailed(err))
 		}
 		versions++
-		if earliest, ok := added[version.ArtifactID]; !ok || version.Number < earliest {
-			added[version.ArtifactID] = version.Number
-		}
+		added[version.ArtifactID] = struct{}{}
 	}
 	if err := dispatchversions.CheckTransactionInserts(ctx, tx, versions); err != nil {
 		return 0, 0, err
 	}
 	for _, id := range slices.Sorted(maps.Keys(added)) {
-		// A loaded version can come before versions that an earlier load filled, so the runs from
-		// it on are computed again.
 		if _, err := tx.Exec(ctx, `
 			update public.artifact_version_forms f set task_run_starts = null
 			from artifact_versions v
-			where v.artifact_id = $1 and v.number >= $2 and f.version_id = v.id and f.task_run_starts is not null`,
-			id, added[id]); err != nil {
-			return 0, 0, fmt.Errorf("clear the task run starts of loaded document %s from version %d: %w", id, added[id], err)
+			where v.artifact_id = $1 and f.version_id = v.id and f.task_run_starts is not null`,
+			id); err != nil {
+			return 0, 0, fmt.Errorf("clear the task run starts of loaded document %s: %w", id, err)
 		}
 		if err := store.FillTaskRunStartsOfDocument(ctx, tx, id); err != nil {
 			return 0, 0, fmt.Errorf("record task run starts of loaded document %s: %w", id, err)

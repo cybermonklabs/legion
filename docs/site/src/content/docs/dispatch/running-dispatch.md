@@ -1679,9 +1679,10 @@ of 128 versions), so a server that takes over after another dies starts from wha
   waits for it. A version owes it while it has a text, an empty one included, and no stored value,
   is not recorded as unreadable, and is in a schema version that this build reads: a version in a
   newer schema is left, uncounted, to a build that reads it. The fill stores the value that a save
-  of the version stores, and never writes over a stored value: the runs of a version continue from
-  the stored value of the version before it, whether or not that version's text reads, and start
-  again where the version before it holds no stored value because it is unreadable or has no text.
+  of the version stores, except at a version whose text does not parse (below), and never writes
+  over a stored value: the runs of a version continue from the stored value of the version before
+  it, whether or not that version's text reads, and start again where the version before it holds
+  no stored value because it is unreadable or has no text.
   After an unreadable version that holds no value, a save of a version with a plan task stores no
   value, and the fill stores one. Each attempt selects the owed versions in the order of their
   document and number. A server keeps in memory where its last attempt's 30 seconds ended: just
@@ -1701,12 +1702,15 @@ of 128 versions), so a server that takes over after another dies starts from wha
   the runs of a version with a plan task. The batch runs again when a deadlock ends it, and when
   its write finds that, before the write, another writer stored a value for a version that the
   write gives a value or holds, or deleted such a version.
-  A version whose text the build cannot get, or whose text holds `plan_task` and does not parse, is
-  recorded in `task_run_starts_fill_unreadable` with the class of its error rather than its text:
-  the SQLSTATE where the build cannot get the text, and otherwise the class of the parse error, or
+  A version whose text the build cannot get, or whose text does not parse, is recorded in
+  `task_run_starts_fill_unreadable` with the class of its error rather than its text: the SQLSTATE
+  where the build cannot get the text, and otherwise the class of the parse error, or
   `unclassified`. The log names the first such version of each document that an attempt records
-  (`dispatch: record a version whose task run starts cannot be read`). A text without `plan_task`
-  reads, and its version stores an empty value. An attempt's first read comes from its first
+  (`dispatch: record a version whose task run starts cannot be read`). A text that does not parse
+  and holds no `plan_task` is recorded too, though a save stores an empty value for it: a server
+  of an earlier build reads the task identities of the version after it only while that version
+  holds no value. A text without `plan_task` that parses stores an empty value. An attempt's
+  first read comes from its first
   selection, with no version read or skipped before it in that selection; it takes one version
   alone. A read from a later selection is not a first read: one in a rerun of a batch, one after a
   selection that found no version to read, such as at the wrap past the last document, and one

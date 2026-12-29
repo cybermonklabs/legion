@@ -719,6 +719,8 @@ func TestAnUnreadableVersionWithNoValueIsRecordedAndTheNextVersionStartsAgain(t 
 		{"a text the build cannot get, then a plan_task text that does not parse",
 			[]runStartsVersion{runStartsTask("review"), {kind: runStartsCorrupt, tasks: []string{"review"}}, runStartsTask("review"), {kind: runStartsUnparsed}, runStartsTask("review")},
 			nil, "XX001,outside Proof schema"},
+		{"a text that does not parse and holds no plan_task, then a plan version",
+			[]runStartsVersion{runStartsTask("review"), {kind: runStartsWithoutMarker}, runStartsTask("review")}, nil, "outside Proof schema"},
 		{"recorded by an earlier pass",
 			[]runStartsVersion{runStartsTask("review").holding(`{"review": 1}`), {kind: runStartsUnparsed}, runStartsTask("review")}, []int{2}, "unreadable"},
 	} {
@@ -1066,18 +1068,18 @@ func TestAnUnreadableVersionIsReadOnceReportedOnceAndNotOwed(t *testing.T) {
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 	filler := &store.TaskRunStartsFiller{}
 	fill, err := fillRunStarts(t, testwait.Context(t), filler, db)
-	if err != nil || !fill.Ended || fill.Unreadable != 1 {
-		t.Fatalf("the fill returned %+v, %v; want its end with one unreadable version recorded", fill, err)
+	if err != nil || !fill.Ended || fill.Unreadable != 2 {
+		t.Fatalf("the fill returned %+v, %v; want its end with two unreadable versions recorded", fill, err)
 	}
 	reported := logs.Lines(runStartsRecordedLine)
-	if strings.Count(reported, "\n") != 1 || !strings.Contains(reported, "artifact="+broken) || !strings.Contains(reported, "version=2") {
-		t.Fatalf("reports of the unreadable version = %q, want one naming version 2 of %s", reported, broken)
+	if strings.Count(reported, "\n") != 2 || !strings.Contains(reported, "artifact="+broken+" version=2") || !strings.Contains(reported, "artifact="+taskless+" version=1") {
+		t.Fatalf("reports of the unreadable versions = %q, want one naming version 2 of %s and one naming version 1 of %s", reported, broken, taskless)
 	}
-	if got := runStartsShown(runStartsOutcomes(t, db, taskless)); !slices.Equal(got, []string{"{}", "{}"}) {
-		t.Errorf("the history with no plan_task text, one that does not parse among it, holds %v, want an empty value for each version", got)
+	if got := runStartsShown(runStartsOutcomes(t, db, taskless)); !slices.Equal(got, []string{"unreadable", "{}"}) {
+		t.Errorf("the history with no plan_task text, its first version one that does not parse, holds %v, want that version unreadable and an empty value for the next", got)
 	}
 	if runStartsOwed(t, db) {
-		t.Fatal("TaskRunStartsOwed reads true with only the recorded unreadable version lacking its value")
+		t.Fatal("TaskRunStartsOwed reads true with only the recorded unreadable versions lacking their values")
 	}
 
 	traced, trace := tracedRunStarts(t, db)

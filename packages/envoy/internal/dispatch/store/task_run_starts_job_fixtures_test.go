@@ -263,7 +263,7 @@ func expectedRunStarts(history []runStartsVersion, written map[int]string) []run
 		case stored != "":
 			out[i].starts = decodeRunStarts(stored)
 		case version.kind == runStartsBinary || version.kind == runStartsNewer:
-		case version.kind == runStartsUnparsed || version.kind == runStartsCorrupt:
+		case version.kind == runStartsUnparsed || version.kind == runStartsCorrupt || version.kind == runStartsWithoutMarker:
 			out[i].unreadable = true
 		case version.kind != runStartsTasks || len(version.tasks) == 0:
 			out[i].starts = map[string]int{}

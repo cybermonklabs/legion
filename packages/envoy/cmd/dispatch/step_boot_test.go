@@ -651,7 +651,7 @@ func TestAStepOffServerFillsPastUnreadableTaskVersions(t *testing.T) {
 		select jsonb_object_agg(v.number, f.task_run_starts)::text
 		from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
 		where v.artifact_id = $1`, doc)
-	const want = `{"1": {"review": 1}, "2": {"review": 1}, "3": {}, "4": {"review": 4}, "5": null, "6": {"review": 6}}`
+	const want = `{"1": {"review": 1}, "2": {"review": 1}, "3": null, "4": {"review": 4}, "5": null, "6": {"review": 6}}`
 	if got != want {
 		t.Errorf("stored starts by version = %s, want %s", got, want)
 	}
@@ -664,20 +664,22 @@ func TestAStepOffServerFillsPastUnreadableTaskVersions(t *testing.T) {
 	if got := migrateRead[string](t, db, `
 		select jsonb_agg(f.task_run_starts order by v.number)::text
 		from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
-		where v.artifact_id = $1`, taskless); got != `[{}, {}]` {
-		t.Errorf("taskless history starts = %s, want two empty maps", got)
+		where v.artifact_id = $1`, taskless); got != `[null, {}]` {
+		t.Errorf("taskless history starts = %s, want none for the version that does not parse and an empty map after it", got)
 	}
-	var reported []string
+	reported := map[string][]string{}
 	for _, line := range strings.Split(p.Output.String(), "\n") {
-		if strings.Contains(line, "ERROR") && strings.Contains(line, doc) {
-			reported = append(reported, line)
-		}
-		if strings.Contains(line, "ERROR") && strings.Contains(line, taskless) {
-			t.Errorf("unrelated taskless history was reported: %s", line)
+		for _, document := range []string{doc, taskless} {
+			if strings.Contains(line, "ERROR") && strings.Contains(line, document) {
+				reported[document] = append(reported[document], line)
+			}
 		}
 	}
-	if len(reported) != 1 || !strings.Contains(reported[0], "version=5") {
-		t.Errorf("want one ERROR naming the document and its one unreadable version 5, got %q", reported)
+	if lines := reported[doc]; len(lines) != 1 || !strings.Contains(lines[0], "version=3") {
+		t.Errorf("want one ERROR naming the document and its first unreadable version 3, got %q", lines)
+	}
+	if lines := reported[taskless]; len(lines) != 1 || !strings.Contains(lines[0], "version=1") {
+		t.Errorf("want one ERROR naming the taskless history and its unreadable version 1, got %q", lines)
 	}
 }
 

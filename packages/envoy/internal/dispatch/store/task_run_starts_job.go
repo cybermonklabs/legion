@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -129,9 +130,11 @@ type TaskRunStartsFiller struct {
 // Fill runs one pass of the fill. It stores the task run starts of each owed version (see
 // TaskRunStartsOwed) in the order of their document and number, each the value a save of that
 // version stores (versions.TaskRunStartsForWrite), and never over a stored value. A version whose
-// text cannot be reconstructed, or whose tasks cannot be parsed, is recorded unreadable with the
-// class of its error, never its text; the next version starts its runs again while the unreadable
-// version holds no value. A deadline or a cancel records nothing.
+// text cannot be reconstructed, or does not parse, is recorded unreadable with the class of its
+// error, never its text, and keeps no value, also where its text holds no plan_task and a save
+// stores an empty value: an earlier build's task-identity read ends a run at such a version only
+// while it holds no value. The next version starts its runs again while the unreadable version
+// holds no value. A deadline or a cancel records nothing.
 //
 // The pass starts where the filler's last pass ran out of time, or else at the first document. A
 // pass that started past the first document goes on, once it has read the last owed version, from
@@ -620,6 +623,12 @@ func (b *taskRunStartsBatch) computeOne(ctx context.Context, tx pgx.Tx, read tas
 	if err := stored.Admit(); err != nil {
 		b.computed[version.key] = nil
 		return false, nil
+	}
+	if !strings.Contains(read.text, versions.PlanTaskBlockType) {
+		if _, err := pmdoc.VersionSource(read.text); err != nil {
+			b.recordUnreadable(version, taskRunStartsParseClass(err))
+			return false, nil
+		}
 	}
 	previous := version.key.previous()
 	pending, restarts := b.pending(version, previous)
