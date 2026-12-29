@@ -141,19 +141,19 @@ func TestDirectPlanSelectionFollowsTheQualifiedNeedWriterSchema(t *testing.T) {
 		t.Cleanup(restore)
 	}
 
-	t.Run("staged need at version 25", func(t *testing.T) {
-		withWriter(t, 25)
+	t.Run("staged need at version 26", func(t *testing.T) {
+		withWriter(t, 26)
 		got := tour.serve(consumer.selection(t, candidate, 2, task))
 		assertPlanDependencyRefusal(t, got, "cannot introduce needs into other issues")
 		consumer.assertSelected(t, consumer.plan)
 	})
-	t.Run("enabled need at version 26", func(t *testing.T) {
-		withWriter(t, 26)
+	t.Run("enabled need at version 27", func(t *testing.T) {
+		withWriter(t, 27)
 		wantStatus(t, "select the same qualified need", tour.serve(consumer.selection(t, candidate, 2, task)), http.StatusOK)
 		consumer.assertSelected(t, candidate)
 	})
-	t.Run("retained need at version 25", func(t *testing.T) {
-		withWriter(t, 25)
+	t.Run("retained need at version 26", func(t *testing.T) {
+		withWriter(t, 26)
 		consumer.plan = candidate
 		editToVersion(t, tour.handler, consumer.issue.Document, 2, map[string]any{
 			"op": "replace", "find": "Carry out work.", "with": "Carry out the revised work.",
