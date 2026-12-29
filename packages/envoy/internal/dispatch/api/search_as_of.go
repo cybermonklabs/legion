@@ -375,6 +375,13 @@ const (
 	searchNearestOfAll   = "(x.embedding <=> $9::vector) + 0"
 )
 
+func searchNearest(whole searchKinds, kind int) string {
+	if whole&(1<<kind) != 0 {
+		return searchNearestOfAll
+	}
+	return searchNearestByIndex
+}
+
 func searchAsOfMeaningQueryComparing(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, whole, kinds searchKinds) string {
 	return searchQOpener(12, true) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, kinds) +
 		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, whole, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
@@ -382,17 +389,11 @@ func searchAsOfMeaningQueryComparing(versions store.TextVersions, ranksFirst boo
 
 func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, whole searchKinds, exclude string, seen int, kinds searchKinds) string {
 	project := meaningOneProjectJoined.candidateProject
-	nearest := func(kind int) string {
-		if whole&(1<<kind) != 0 {
-			return searchNearestOfAll
-		}
-		return searchNearestByIndex
-	}
 	issueThen := searchAsOfIssueThen(cut, "key", "project_key", "title", "status", "created_by", "updated_at")
 	issue := `meaning_issue_candidates as (
   select w.item as issue_key, w.item as id, w.kept->>'title' as issue_title, w.kept->>'status' as issue_status,
          (w.kept->>'updated_at')::timestamptz as updated_at, w.distance
-    from ` + searchAsOfWindows("issue", cut, `e.id`, scope, nearest(searchIssueKind), "", searchAsOfVisibleItem("issue", "e.id", seen),
+    from ` + searchAsOfWindows("issue", cut, `e.id`, scope, searchNearest(whole, searchIssueKind), "", searchAsOfVisibleItem("issue", "e.id", seen),
 		`jsonb_build_object('title', i.title, 'status', i.status, 'updated_at', i.updated_at)`, `
                 from (
                   with issue_row as materialized (
@@ -416,7 +417,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 	ask := searchAsOfKeptIssues("ask", cut, `w.kept->>'issue_key' as issue_key, null::uuid as artifact_id, null::uuid as block_artifact_id,
          null::jsonb as anchor, w.item as id, null::text as block_id, w.window_id, w.covers,
          null::text as owner_project, null::text as owner_slug, null::text as owner_name`,
-		searchAsOfPostWindows("ask_part", cut, scope, nearest(searchAskKind),
+		searchAsOfPostWindows("ask_part", cut, scope, searchNearest(whole, searchAskKind),
 			searchAsOfVisibleItem("ask", windowItemUUIDOf("x")+"::text", seen), `
                 select jsonb_build_object('issue_key', k.issue_key, 'created_at', k.created_at)
                 from public.asks k
@@ -426,7 +427,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 			searchAsOfAskWindowProject(cut, scope), searchWindowLimit)) + `,
 ` + searchMeaningAskProjection
 	message := searchAsOfKeptIssues("message", cut, `w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers`,
-		searchAsOfPostWindows("message_block", cut, scope, nearest(searchMessageKind),
+		searchAsOfPostWindows("message_block", cut, scope, searchNearest(whole, searchMessageKind),
 			searchAsOfVisibleItem("message", windowItemUUIDOf("x")+"::text", seen), `
                 select jsonb_build_object('issue_key', m.issue_key, 'created_at', m.created_at)
                 from public.messages m
