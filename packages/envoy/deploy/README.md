@@ -548,10 +548,10 @@ To recreate the stream without this race:
 3. From the system account, send the request `$SYS.REQ.SERVER.PING.JSZ` with the body `{"accounts":true,"streams":true}` and collect every server's reply. Each reply lists the streams its server holds under `data.account_details[].stream_detail[]`, each with its `name` and `created`.
 4. Wait until every server of the cluster has replied and each one that lists `ENVOY_CI_COPIES` shows the new stream's `created`. Then set `ENVOY_GITHUB_CI_COPIES=on` again and restart the webhook listeners.
 
-A webhook listener logs the WARN line `CI copy stream identity: a read answered the epoch of a replaced stream` and counts `envoy_listener_ci_copy_stale_epoch_answers_total` when a read sent more than 200 ms after a newer stream was created answered the epoch of the stream that the newer one replaced. It sees such an answer only when a read also answers the newer epoch. After a recreation that skipped the steps above, or after that line, clear the open debts that name an earlier epoch than the live stream's. Do not delete or create `ENVOY_CI_COPIES` from step 2 until step 6 ends.
+A webhook listener logs the WARN line `CI copy stream identity: a read answered the epoch of a replaced stream` and counts `envoy_listener_ci_copy_stale_epoch_answers_total` when a read sent more than 200 ms after a newer stream was created answered the epoch of the stream that the newer one replaced. It sees such an answer only when a read also answers the newer epoch. After a recreation that skipped the steps above, or after that line, clear the open debts that name an earlier epoch than the live stream's. Do not delete or create `ENVOY_CI_COPIES` from step 1 until step 6 ends.
 
-1. Wait until the consumer info of `ENVOY_CI_COPIES.dispatch-ci` shows 0 for both `num_pending` and `num_ack_pending`.
-2. Read the live stream's `created` from every server's `$SYS.REQ.SERVER.PING.JSZ` reply, as in the recreation steps above. Wait until every server that lists `ENVOY_CI_COPIES` shows the same `created`.
+1. Read the live stream's `created` from every server's `$SYS.REQ.SERVER.PING.JSZ` reply, as in the recreation steps above. Wait until at least one server lists `ENVOY_CI_COPIES` and every server that lists it shows the same `created`.
+2. Wait until the consumer info of `ENVOY_CI_COPIES.dispatch-ci` shows 0 for both `num_pending` and `num_ack_pending`.
 3. In one `psql` session, set that `created` and check that Dispatch's copy reader reads the stream of that `created`. A position's `stream_epoch` is the creation time of the stream that it reads, in Unix microseconds. The check drops the digits of `created` past the microsecond, as the epoch does. Continue only when `live` is `t`. When the check returns no row, or `live` is `f` or empty, the copy reader does not read that stream yet: wait, and do the check again.
 
    ```sql
@@ -578,7 +578,7 @@ A webhook listener logs the WARN line `CI copy stream identity: a read answered 
    ```
 
 5. The receipt of each listed debt names a stream that no longer exists, and Dispatch has not applied its delivery. Clearing a debt tells Dispatch that nothing is owed for that delivery: it does not apply the delivery, and Dispatch's record of that check can stay behind GitHub until the check's next delivery or a new push. So compare each listed check (`kind`, `object_id`, `context`) with GitHub first. To keep a debt open, delete its row from `listed`.
-6. Read `created` again as in step 2. If it is not the `created` that you set, stop, and start again at step 1 in a new session. Then, in the same session, clear the debts that are still in `listed`. The statement prints each debt that it cleared.
+6. Read `created` again as in step 1. If no server lists `ENVOY_CI_COPIES`, or a server that lists it shows another `created` than the one that you set, stop, and start again at step 1 in a new session. Then, in the same session, clear the debts that are still in `listed`. The statement prints each debt that it cleared.
 
    ```sql
    update ci_receipt_debts d set answered_through = d.raw_seq
@@ -595,7 +595,7 @@ A webhook listener logs the WARN line `CI copy stream identity: a read answered 
    returning d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.delivery_guid, d.stream_epoch, d.raw_seq;
    ```
 
-The statements of steps 4 and 6 do the check of step 3 again. So they match no row when Dispatch holds no position for `dispatch-ci-copies`, when its `stream_epoch` is null, or when its `stream_epoch` is not the epoch of the `created` that you set. They compare with the `created` that you set, not with the live stream: steps 2 and 6 read it from every server, and no recreation may run between them. They match only debts of an earlier epoch than that stream's, never a debt of that stream, and the statement of step 6 clears only debts that step 4 listed and that are still open. A stale receipt can also start covered, when an earlier receipt of the same check and epoch has already been answered past its sequence. It leaves no row to list, and that delivery's state reaches Dispatch only through the check's later deliveries.
+The statements of steps 4 and 6 do the check of step 3 again. So they match no row when Dispatch holds no position for `dispatch-ci-copies`, when its `stream_epoch` is null, or when its `stream_epoch` is not the epoch of the `created` that you set. They compare with the `created` that you set, not with the live stream: steps 1 and 6 read it from every server, and no recreation may run between them. They match only debts of an earlier epoch than that stream's, never a debt of that stream, and the statement of step 6 clears only debts that step 4 listed and that are still open. A stale receipt can also start covered, when an earlier receipt of the same check and epoch has already been answered past its sequence. It leaves no row to list, and that delivery's state reaches Dispatch only through the check's later deliveries.
 
 ### Per-message expiry
 
