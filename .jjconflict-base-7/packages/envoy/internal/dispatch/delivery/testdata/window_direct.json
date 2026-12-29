@@ -1,0 +1,52 @@
+{
+  "about": "GitHub's answer to the merge window reconcile's direct read, captured on 2026-11-29 by TestWindowReconcileLive (DISPATCH_WINDOW_LIVE=1) through gh's user token, not Dispatch's App installation token: `gh api graphql --include --input -`, with request on its standard input.",
+  "command": ["gh", "api", "graphql", "--include", "--input", "-"],
+  "request": {
+    "query": "query($owner:String!,$name:String!,$n0:Int!){repository(owner:$owner,name:$name){p0:pullRequest(number:$n0){number state headRefOid headRefName baseRefName isDraft isInMergeQueue stack{number baseRefName size} stackEntry{position} latestOpinionatedReviews(first:20){pageInfo{hasNextPage endCursor} nodes{databaseId state submittedAt author{login} commit{oid}}}}}rateLimit{cost remaining}}",
+    "variables": {
+      "n0": 6224,
+      "name": "legion",
+      "owner": "cybermonklabs"
+    }
+  },
+  "response": {
+    "data": {
+      "rateLimit": {
+        "cost": 1,
+        "remaining": 8512
+      },
+      "repository": {
+        "p0": {
+          "baseRefName": "main",
+          "headRefName": "ci/go-legs-daemon-rebalance",
+          "headRefOid": "6ae8c6facb9c8a3ff9c6ca923431cb1f5b441391",
+          "isDraft": false,
+          "isInMergeQueue": false,
+          "latestOpinionatedReviews": {
+            "nodes": [
+              {
+                "author": {
+                  "login": "legion-reviewer"
+                },
+                "commit": {
+                  "oid": "6ae8c6facb9c8a3ff9c6ca923431cb1f5b441391"
+                },
+                "databaseId": 6101774170,
+                "state": "APPROVED",
+                "submittedAt": "2026-11-29T06:37:50Z"
+              }
+            ],
+            "pageInfo": {
+              "endCursor": "MQ",
+              "hasNextPage": false
+            }
+          },
+          "number": 6224,
+          "stack": null,
+          "stackEntry": null,
+          "state": "MERGED"
+        }
+      }
+    }
+  }
+}

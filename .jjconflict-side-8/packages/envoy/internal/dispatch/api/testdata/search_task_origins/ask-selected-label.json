@@ -1,0 +1,5 @@
+{
+  "question": "Choose the task label.\n\n",
+  "options": [{"label": "- [x] <!-- -->\n\n# zqorigin selected"}],
+  "answer": {"selected": ["- [x] <!-- -->\n\n# zqorigin selected"], "text": "The selected label follows.\n\n"}
+}

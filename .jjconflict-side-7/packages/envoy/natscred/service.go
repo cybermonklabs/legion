@@ -105,6 +105,9 @@ func (c *serviceCredential) clk() clock.Clock {
 	return cmp.Or[clock.Clock](c.clock, clock.Real())
 }
 
+// Failed does nothing: each login reads the token again.
+func (c *serviceCredential) Failed(error) {}
+
 func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 	ctx, stop := untilClosed(ctx, nc)
 	defer stop()
