@@ -153,7 +153,9 @@ export function openBar({
     model_configured: false,
   };
   const linesAsked: LineAsked[] = [];
-  const lineAnswer: { current: (words: string) => Promise<{ line: string }> } = {
+  const lineAnswer: {
+    current: (words: string) => Promise<{ line: string; decided: boolean }>;
+  } = {
     current: () => Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "no such route" })),
   };
   const spies = [

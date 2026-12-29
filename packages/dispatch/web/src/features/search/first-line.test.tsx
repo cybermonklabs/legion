@@ -39,16 +39,18 @@ function leadId(): string {
   return lead()?.getAttribute("id") ?? "no row";
 }
 
-function answers(line: string): (words: string) => Promise<{ line: string }> {
-  return () => Promise.resolve({ line });
+type Answer = { line: string; decided: boolean };
+
+function answers(line: string, decided = true): (words: string) => Promise<Answer> {
+  return () => Promise.resolve({ decided, line });
 }
 
 function held(line: string): {
-  readonly answer: (words: string) => Promise<{ line: string }>;
+  readonly answer: (words: string) => Promise<Answer>;
   readonly give: () => void;
 } {
-  const gate = Promise.withResolvers<{ line: string }>();
-  return { answer: () => gate.promise, give: () => gate.resolve({ line }) };
+  const gate = Promise.withResolvers<Answer>();
+  return { answer: () => gate.promise, give: () => gate.resolve({ decided: true, line }) };
 }
 
 async function barWithLine(line: string, hits: readonly SearchResult[] = [hull]): Promise<Bar> {
@@ -164,6 +166,33 @@ test("the server is asked only after the words rest, and only once for the same 
       bar.linesAsked.map((asked) => asked.words),
       "the words asked after they were typed a second time"
     ).toEqual([CHANGE_WORDS]);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a line the server did not decide in time is asked again when the words come back", async () => {
+  const bar = openBar({ asks: true, hits: [hull] });
+  bar.lineAnswer.current = answers("ask", false);
+  try {
+    await typeWords(bar, CHANGE_WORDS);
+    await flush();
+    expect(leadId(), "the row on top for a line the server did not decide").toBe(
+      "search-option-ask"
+    );
+    expect(bar.linesAsked.map((asked) => asked.words)).toEqual([CHANGE_WORDS]);
+    bar.lineAnswer.current = answers("do");
+    await bar.user.clear(box());
+    await typeWords(bar, ASK_WORDS);
+    await flush();
+    await bar.user.clear(box());
+    await typeWords(bar, CHANGE_WORDS);
+    await flush();
+    expect(
+      bar.linesAsked.map((asked) => asked.words),
+      "the words asked after a line the server did not decide was typed again"
+    ).toEqual([CHANGE_WORDS, ASK_WORDS, CHANGE_WORDS]);
+    expect(leadId(), "the row on top once the second answer is in").toBe("search-option-do");
   } finally {
     bar.restore();
   }
