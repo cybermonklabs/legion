@@ -32,7 +32,7 @@ notable() { [ $(wc -w <<< "${PINS% ref=*}") = 3 ] && { echo "PROVES NOTHING: $1,
 tree() { local side=$1 sha=$2 c t; git fetch -q --no-tags $URL $sha 2>/dev/null; git cat-file -e "$sha^{commit}" || { echo "PROVES NOTHING: no $sha"; return 1; }
   git worktree remove --force /work/tmp/$side 2>/dev/null; rm -rf /work/tmp/$side; git worktree prune
   t=$(git merge-tree --write-tree $B $sha | head -1) && c=$(mc $t $B $sha) || { echo "PROVES NOTHING: $sha conflicts with $B"; return 1; }
-  git worktree add -q /work/tmp/$side $c && { [ $side != base ] || (cd /work/tmp/base && fix_build); }; overlay /work/tmp/$side || return 1
+  git worktree add -q /work/tmp/$side $c && { [ $side != base ] || (cd /work/tmp/base && fix_build); }; if [ -n "$REF" ] && [ $side != base ] && [ $side != exact ]; then cp $L/probe-serve/*_test.go /work/tmp/$side/$A/ || return 1; else overlay /work/tmp/$side || return 1; fi  # a head far ahead of the reference has no generator any more, and needs none
   if [ $side = final ] || [ $side = finaln ]; then python3 - /work/tmp/$side/$A/search_as_of.go <<'P' || return 1
 import re,sys
 p=sys.argv[1]; s=open(p).read()
@@ -69,9 +69,9 @@ ready() { local mt mb was ph; git fetch -q --no-tags $URL refs/heads/main && mt=
   if [ -n "$REF" ]; then git merge-base --is-ancestor $REF $H || { echo "PROVES NOTHING: $H does not hold the reference $REF"; return 1; }; B=$REF; fi
   local landed=$(git log --first-parent --format='%H %s' $M..$mt 2>/dev/null | grep -F '(#15601)' | tail -1 | cut -c1-40); if [ -z "$REF" ] && [ -n "$landed" ] && git merge-base --is-ancestor $landed $B; then B=$(git rev-parse $landed^); echo "NAMED REFERENCE: #15601 is on main as $landed, so answers are compared with the last main before it"; fi
   plans; echo "NAMED ROUND $T, fixture $F: head $H of $BRANCH, which holds main at $mb; answers are compared with main $B; kit $KITSHA; $(date -u +%T)"
-  ph=$(cat $L/probe/*.go | sha256sum | cut -c1-12); pp=$(cat $L/probe-par/*.go | sha256sum | cut -c1-12); was=$(cat $S/base 2>/dev/null); if [ "$was" != "$B $ph" ] || [ ! -e /work/tmp/bins/exact.test ]; then tree base $B && tree exact $B && echo "$B $ph" > $S/base || return 1; fi; migrate base || return 1
-  [ "$(cat $S/tree-rank 2>/dev/null)" = "$H $B $ph" ] || { tree rank $H && echo "$H $B $ph" > $S/tree-rank || return 1; }; if [ -n "$REF" ]; then forward rank || return 1; else migrate rank || return 1; fi
-  if [ -n "$P" ]; then git fetch -q --no-tags $URL $P; [ "$(cat $S/tree-par 2>/dev/null)" = "$P $B $ph $pp tabled" ] || { tree par $P && echo "$P $B $ph $pp tabled" > $S/tree-par || P=; }; fi; [ -z "$P" ] || { if [ -n "$REF" ]; then forward par; else migrate par; fi; } || P=
+  ph=$(cat $L/probe/*.go | sha256sum | cut -c1-12); ps=$(cat $L/probe-serve/*.go | sha256sum | cut -c1-12); pp=$(cat $L/probe-par/*.go | sha256sum | cut -c1-12); was=$(cat $S/base 2>/dev/null); if [ "$was" != "$B $ph" ] || [ ! -e /work/tmp/bins/exact.test ]; then tree base $B && tree exact $B && echo "$B $ph" > $S/base || return 1; fi; migrate base || return 1
+  [ "$(cat $S/tree-rank 2>/dev/null)" = "$H $B $ph $ps" ] || { tree rank $H && echo "$H $B $ph $ps" > $S/tree-rank || return 1; }; if [ -n "$REF" ]; then forward rank || return 1; else migrate rank || return 1; fi
+  if [ -n "$P" ]; then git fetch -q --no-tags $URL $P; [ "$(cat $S/tree-par 2>/dev/null)" = "$P $B $ph $pp $ps tabled" ] || { tree par $P && echo "$P $B $ph $pp $ps tabled" > $S/tree-par || P=; }; fi; [ -z "$P" ] || { if [ -n "$REF" ]; then forward par; else migrate par; fi; } || P=
   if [ -n "$PINS" ] && [ -z "$REF$P" ]; then echo 'PROVES NOTHING: a pinned round names two heads, or one and its reference'; return 1; fi
   if [ $(wc -w <<< "${PINS% ref=*}") = 3 ]; then [ -n "$P" ] || { echo 'PROVES NOTHING: two pinned heads are not built'; return 1; }; echo "NAMED HEADS $H and $P: $(git diff --stat $H $P -- . ':!*_test.go' | tail -1)"; git diff --name-status $H $P | sed 's/^/NAMED HEADS DIFFER /' | head -60
     diff -rq /work/tmp/rank/$A /work/tmp/par/$A | grep -E 'z_tester_|zz_|as_of_meaning_cost' | grep -v 'z_tester_fill_test.go' && { echo 'PROVES NOTHING: the rig is not the same in the two heads'; return 1; }; echo "NAMED HEADS: the tester's rig is the same in both"; fi
