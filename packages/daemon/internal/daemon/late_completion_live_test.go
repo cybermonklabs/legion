@@ -520,12 +520,9 @@ func (r *lateCompletionLive) unimportedClaimIsRefused() {
 	t := r.t
 	r.heldTurn(claim.RoleTester, phase.Testing, r.testerCall)
 	tester := r.workerToken(claim.RoleTester)
-	binding, _ := taskReportIdentity(t, r.testerCall.task)
+	binding := handoffTaskReport(t, r.testerCall)
 	if binding == nil {
 		t.Fatalf("the task the engine gave the tester of %s carried no report identity: %q", r.key, r.testerCall.task)
-	}
-	if _, carries := r.testerCall.input["task_report"]; carries {
-		t.Fatalf("the tester's first call carries a report identity: %v; want the completion the legacy route takes, with none", r.testerCall.input)
 	}
 	stood := r.reportInventory()
 	mark := time.Now()
