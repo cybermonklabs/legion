@@ -22,7 +22,7 @@ grant select (issue_key, id, task_id, task_key, started_at, plan_id, team_projec
   on public.workflow_task_attempt_keys to dispatch_reader;
 
 create table public.workflow_task_attempt_keys_fill (
-  singleton boolean primary key default true check (singleton),
+  singleton boolean primary key default true constraint workflow_attempt_key_fill_one_row check (singleton),
   after_issue_key text,
   after_id uuid,
   ceiling_issue_key text,
