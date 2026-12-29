@@ -287,15 +287,6 @@ func (g *GateReader) settleJoinedTaskMergesOnce(ctx context.Context, issue strin
 // carry at that merge commit, under the locks of the decision's owners, and the delivery stands. An
 // input the merge commit lacks, or a merge commit that changed after the read, leaves the delivery
 // held and records nothing.
-// settleMergedJoinedInputs proves, after the protected merge, the joined inputs that the merged
-// pull request does not hold yet (workflowstore.TaskWorkflow.UnheldJoinedInputs). It reads each
-// input's passed commit against the protected merge commit, the tree that landed, from the review
-// base of that input's launch, with the joined read the gate uses (joinedHeadContains), so it needs
-// no forward-merge read. The pull request's head is not enough: the landed tree can drop a file the
-// head still holds. Only when the merge commit preserves every one of them does it record their
-// carry at that merge commit, under the locks of the decision's owners, and the delivery stands. An
-// input the merge commit lacks, or a merge commit that changed after the read, leaves the delivery
-// held and records nothing.
 func (g *GateReader) settleMergedJoinedInputs(ctx context.Context, prior *workflowstore.TaskWorkflow, pull *workflowstore.TaskPull) error {
 	source := prior.MergeProducer(pull.Repository, pull.Number)
 	proofs := prior.UnheldJoinedInputs(source, pull)
@@ -381,9 +372,6 @@ func (g *GateReader) recordTaskCarry(ctx context.Context, issue, repo string, nu
 	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
 		return err
 	}
-	// The decision read its snapshot and GitHub outside this transaction. Under the locks of the
-	// issue and of each owner of a deciding report, lockMergeEvidence confirms that the stored rows
-	// still hold all the decision was made from.
 	// The decision read its snapshot and GitHub outside this transaction. Under the locks of the
 	// issue and of each owner of a deciding report, lockMergeEvidence confirms that the stored rows
 	// still hold all the decision was made from.
