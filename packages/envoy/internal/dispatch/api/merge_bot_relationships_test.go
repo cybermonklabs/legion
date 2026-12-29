@@ -295,7 +295,6 @@ func seedReadPullRequest(t *testing.T, database *store.Store, repo string, numbe
 	if err := database.SettleItemClaimMarks(t.Context(), ""); err != nil {
 		t.Fatal(err)
 	}
-	storetest.StoreWholeRead(t, database.Pool, repo, number)
 }
 
 func seedRelationshipHead(t *testing.T, database *store.Store, repo string, number int, head, issue string) {
