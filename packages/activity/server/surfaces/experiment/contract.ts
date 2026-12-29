@@ -13,22 +13,11 @@ const classTime = z.strictObject({ class: z.string().min(1), ms: milliseconds })
 const mergeKinds = ["proof", "proofChange", "other", "unknown"] as const;
 
 /**
- * What a merged pull request, or a commit pushed outside one, did, by the framework's rule,
- * judging each side of a changed file by its own path (a proof side is a `Proof.lean` not under
- * `LinuxProof/`; a copied file's only proof side is its new path, because the copy leaves its old
- * path as it was): `proof` when some proof file's count falls from its old side to its new side,
- * across a rename too, or a new proof side has none (a delivered proof, for a merge); `proofChange`
- * when it touches a proof side in any other way, such as a removal, a rename away from a proof
- * path, a new proof file with placeholders or a rising count; `other` when no side is a proof side
- * and the facts hold its file list in full; and `unknown` when its evidence is not complete or does
- * not agree with itself: for a merge, the facts give it no positive pull request number or no
- * exact merge time, name two pull requests for its merge commit or two merge commits for its pull
- * request, or give it two merge times; a proof side has no count, or its entry is not complete;
- * the facts do not say its file list is complete; or its files and evidence do not fit together
- * (an added file with an old path or an earlier count, a removed file with a new path or a later
- * count, a renamed or copied file with no old path, a modified file with no path, an unchanged
- * file whose count moves, a status the rule does not name, a list said to change no proof file
- * that holds a proof side, or a list said to be complete that holds none).
+ * The result of comparing a revision's Lean or Rocq proof declarations. A merge of kind `proof`
+ * adds a proof by completing work on a named declaration or a group of moved declarations.
+ * `proofChange` means the revision changes a proof without adding one. `other` means the verified
+ * files contain no proof declarations. `unknown` means the declaration comparison or required
+ * merge attribution could not be verified.
  */
 export type MergeKind = (typeof mergeKinds)[number];
 
@@ -71,6 +60,46 @@ const changedPathSchema = z.strictObject({
   path: z.string().min(1),
   reason: z.string().min(1).nullable(),
 });
+
+const changedPathsReasonSchema = z.enum([
+  "attribution",
+  "comparison_unavailable",
+  "count",
+  "declarations",
+  "files",
+  "fit",
+  "name",
+  "no_proof_paths",
+  "saved",
+]);
+
+export type ChangedPathsReason = z.infer<typeof changedPathsReasonSchema>;
+
+function revisionListing<Shape extends z.ZodRawShape>(shape: Shape) {
+  return z.union([
+    z.strictObject({
+      ...shape,
+      changedPaths: z.array(changedPathSchema).min(1),
+      changedPathsReason: z.never().optional(),
+    }),
+    z.strictObject({
+      ...shape,
+      changedPaths: z.null(),
+      changedPathsReason: changedPathsReasonSchema,
+    }),
+  ]);
+}
+
+const revisionIdentity = {
+  /** The repository's full name, as the read gives it, for audit only. */
+  repo: z.string().min(1),
+  /** The repository's GitHub ID, as the read gives it, for audit only. */
+  repositoryId: z.int().positive(),
+  /** The run key the read resolved for the experiment, for audit only. */
+  runKey: z.string().min(1),
+  sha: z.string().min(1),
+  kind: z.enum(mergeKinds),
+};
 
 /** One session of the selected experiments, with the issue and role that Legion gives it. */
 const sessionSchema = z.strictObject({
@@ -264,33 +293,24 @@ export const experimentSchema = z.strictObject({
         proofChanges: count.nullable(),
       })
     ),
+    /**
+     * Unread paths and paths where a complete read found a proof declaration. Filename-only
+     * evidence and missing declaration comparisons withhold every path of the revision.
+     * Compared observations that disagree within one repository name and registration
+     * contribute no paths. Other agreeing observations can supply paths for that revision.
+     * An agreeing complete read of a listed path gives a null per-file reason. Otherwise the
+     * path keeps the smallest nonempty provider reason in UTF-8 byte order, or the fallback.
+     * When there are no paths, `changedPaths` is null and `changedPathsReason` identifies why.
+     */
     pulls: z.array(
-      z.strictObject({
-        /** The repository's full name, as the read gives it, for audit only. */
-        repo: z.string().min(1),
-        /** The repository's GitHub ID, as the read gives it, for audit only. */
-        repositoryId: z.int().positive(),
-        /** The run key the read resolved for the merge's experiment, for audit only. */
-        runKey: z.string().min(1),
+      revisionListing({
+        ...revisionIdentity,
         /**
-         * The pull request the facts attribute the merge to; null when they give no positive
-         * number, or two pull requests for its merge commit.
+         * The pull request the facts attribute the merge to. Null when they give no positive
+         * number or give two pull requests for its merge commit.
          */
         number: count.nullable(),
-        /** The exact merge commit. */
-        sha: z.string().min(1),
         mergedAt: timestampSchema,
-        kind: z.enum(mergeKinds),
-        /**
-         * Unread paths and paths with a complete read that found a proof declaration. Earlier
-         * facts identify proof files by path. Conflicting observations of one repository name
-         * and registration contribute no paths. Multiple saved observations of a revision
-         * contribute no paths when their declaration evidence needs a fresh comparison.
-         * An agreeing complete read of a listed path gives a null reason. Otherwise the path
-         * uses the smallest nonempty provider reason in UTF-8 byte order or
-         * `the merge facts give no reason for this file`. The list is null without paths.
-         */
-        changedPaths: z.array(changedPathSchema).nullable(),
       })
     ),
     /**
@@ -299,17 +319,9 @@ export const experimentSchema = z.strictObject({
      * direct pushes with `committedAt` null. Direct pushes add nothing to the merge counts.
      */
     commits: z.array(
-      z.strictObject({
-        repo: z.string().min(1),
-        repositoryId: z.int().positive(),
-        runKey: z.string().min(1),
-        sha: z.string().min(1),
+      revisionListing({
+        ...revisionIdentity,
         committedAt: timestampSchema.nullable(),
-        kind: z.enum(mergeKinds),
-        /** The changed paths and reasons, with the same rule as `pulls`. */
-        changedPaths: z.array(changedPathSchema).nullable(),
-        /** Why a fresh read is needed before the saved file paths can be shown. */
-        changedPathsReason: z.string().min(1).optional(),
       })
     ),
   }),

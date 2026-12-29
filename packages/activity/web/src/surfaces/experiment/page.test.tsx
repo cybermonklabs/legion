@@ -711,6 +711,7 @@ test('each merge shows its kind in the words of framework-md v13, "Which merges 
     mergedAt: "2026-12-21T09:00:00.000Z",
     kind,
     changedPaths: null,
+    changedPathsReason: "no_proof_paths",
   }));
   const view = render(
     createElement(ExperimentPage, { experiment: experimentSchema.parse(experiment) })
@@ -941,8 +942,7 @@ test("each pull and direct push file shows only its own reason, after its path",
   view.unmount();
 });
 
-test("a direct push with withheld paths shows its own reason", () => {
-  const reason = "The fixture did not verify these push paths.";
+test("merge and direct push rows display their respective reasons for withheld paths", () => {
   const push = {
     repo,
     repositoryId,
@@ -952,22 +952,31 @@ test("a direct push with withheld paths shows its own reason", () => {
     changedPaths: null,
   } as const;
   const experiment = fixture({
+    kindsUnknown: true,
     commits: [
-      { ...push, sha: sha("c"), changedPathsReason: reason },
-      { ...push, sha: sha("d") },
+      { ...push, sha: sha("c"), changedPathsReason: "saved" },
+      { ...push, sha: sha("d"), changedPathsReason: "fit" },
     ],
   });
-  const view = render(createElement(ExperimentPage, { experiment }));
+  const view = render(
+    createElement(ExperimentPage, { experiment: experimentSchema.parse(experiment) })
+  );
   try {
-    const rows = [...view.container.querySelectorAll("#experiment-direct-pushes ~ ol li")];
-    expect(
-      rows.map((row) => {
-        const text = row.textContent ?? "";
-        return [text.includes("cccccccc"), text.includes("dddddddd"), text.includes(reason)];
-      })
-    ).toEqual([
-      [true, false, true],
-      [false, true, false],
+    const reasons = (selector: string) =>
+      [...view.container.querySelectorAll(`${selector} [data-changed-paths-reason]`)].map(
+        (element) => [
+          element.getAttribute("data-changed-paths-reason"),
+          Boolean(element.textContent?.trim()),
+        ]
+      );
+    expect(reasons("[aria-labelledby='experiment-delivered'] details ol")).toEqual([
+      ["comparison_unavailable", true],
+      ["comparison_unavailable", true],
+      ["comparison_unavailable", true],
+    ]);
+    expect(reasons("#experiment-direct-pushes ~ ol")).toEqual([
+      ["saved", true],
+      ["fit", true],
     ]);
   } finally {
     view.unmount();

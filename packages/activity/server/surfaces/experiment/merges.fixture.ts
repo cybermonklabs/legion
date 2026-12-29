@@ -1,7 +1,8 @@
 import type { Database } from "bun:sqlite";
 import { openModel } from "../../model";
 import { migrations } from "./index";
-import { project as fixtureProject } from "./merge-facts.fixture";
+import { compactMergeAnswer, decodeMergeFactRow, mergeFactsWriter } from "./merge-facts";
+import { project as fixtureProject, mergeRow, type Raw } from "./merge-facts.fixture";
 import { mergeFactsSurface, readMerges } from "./merges";
 
 export const at = (isoTime: string) => Date.parse(isoTime);
@@ -31,9 +32,6 @@ export const prepared = (
     failedAt,
     reason,
   ]);
-
-const segmentOf = (name: string, repositoryId: number | null, registration = "1") =>
-  JSON.stringify([repositoryId, name, registration]);
 
 export interface Coverage {
   experiment?: string;
@@ -95,7 +93,7 @@ export function covered(
       [
         experiment,
         since,
-        segmentOf(coverageRepo, repositoryId),
+        JSON.stringify([repositoryId, coverageRepo, "1", "proofs"]),
         repositoryId,
         coverageRepo,
         coveredFrom,
@@ -123,6 +121,13 @@ export function model({ read = true, cover = true }: { read?: boolean; cover?: b
   return db;
 }
 
+interface Declaration {
+  side: "before" | "after";
+  kind: "theorem" | "def";
+  name: string;
+  count: number;
+}
+
 export interface File {
   oldPath: string | null;
   newPath: string | null;
@@ -130,6 +135,8 @@ export interface File {
   before: number | null;
   after: number | null;
   complete?: 0 | 1;
+  declarationKind?: Declaration["kind"];
+  declarations?: readonly Declaration[];
 }
 export const modified = (path: string, before: number | null, after: number | null): File => ({
   oldPath: path,
@@ -169,92 +176,80 @@ export const moved =
 export const renamed = moved("renamed");
 export const copied = moved("copied");
 
-const hasProofSide = (files: readonly File[]) =>
-  files.some((file) =>
-    [file.oldPath, file.newPath].some(
-      (path) => path?.split("/").at(-1) === "Proof.lean" && !path.startsWith("LinuxProof/")
-    )
-  );
+const evidenceFor = (files: readonly File[]) =>
+  files.length === 0 ? "no_lean_or_rocq_file" : "declarations_complete";
 
-interface Place {
-  experiment?: string;
-  since?: number;
-  factRepo?: string;
-  repositoryId?: number | null;
+function declarationsOf(file: File): readonly Declaration[] {
+  if (file.declarations !== undefined) return file.declarations;
+  const name = (file.oldPath ?? file.newPath ?? "sample").replace(/[^A-Za-z0-9_]/g, "_");
+  const sides = [
+    ["before", file.oldPath, file.before],
+    ["after", file.newPath, file.after],
+  ] as const;
+  return sides.flatMap(([side, path, count]) =>
+    count !== null && (path?.endsWith(".lean") || path?.endsWith(".v"))
+      ? [{ side, kind: file.declarationKind ?? "theorem", name, count }]
+      : []
+  );
 }
 
-function files(
-  db: Database,
-  sha: string,
-  kind: string,
-  list: readonly File[],
-  {
-    experiment = experimentId,
-    since = from - 24 * hour,
-    factRepo = repo,
-    repositoryId = 4001,
-  }: Place = {}
-) {
-  for (const file of list)
-    db.run(
-      `INSERT INTO experiment_merge_files
-         (experiment_id, requested_since, segment, sha, kind, old_path, new_path, status,
-          sorry_before, sorry_after, complete)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        experiment,
-        since,
-        segmentOf(factRepo, repositoryId),
-        sha,
-        kind,
-        file.oldPath,
-        file.newPath,
-        file.status,
-        file.before,
-        file.after,
-        file.complete ?? 1,
-      ]
-    );
+export function declarationFiles(list: readonly File[]) {
+  return list.map((file) => ({
+    old_path: file.oldPath ?? "",
+    new_path: file.newPath ?? "",
+    status: file.status,
+    before_count: file.before,
+    after_count: file.after,
+    complete: file.complete ?? 1,
+    declarations: declarationsOf(file),
+  }));
+}
+
+function seedFacts(db: Database, experiment: string, since: number, rows: readonly Raw[]) {
+  const answer = compactMergeAnswer(
+    fixtureProject,
+    experiment,
+    since,
+    to + hour,
+    rows.map(decodeMergeFactRow)
+  );
+  if (!answer.consistent) throw new Error("Expected consistent merge facts fixture rows.");
+  mergeFactsWriter(db)(answer);
 }
 
 export function merge(
   db: Database,
   number: number | null,
-  mergedAt: string | number | null,
+  mergedAt: string | number | null | readonly [string, string],
   list: readonly File[],
   {
     sha = `sha-${number}`,
-    attribution = "matched",
-    evidence = hasProofSide(list) ? "complete" : "no_proof_path",
-    ...place
-  }: { sha?: string; attribution?: string; evidence?: string } & Place = {}
-) {
-  const {
     experiment = experimentId,
     since = from - 24 * hour,
     factRepo = repo,
     repositoryId = 4001,
-  } = place;
-  db.run(
-    `INSERT INTO experiment_merge_facts
-       (experiment_id, requested_since, segment, sha, kind, repository_id, repo, number,
-        merged_at, attribution, evidence, candidate_numbers)
-     VALUES (?, ?, ?, ?, 'merge', ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      experiment,
-      since,
-      segmentOf(factRepo, repositoryId),
-      sha,
+    evidence = evidenceFor(list),
+  }: {
+    sha?: string;
+    experiment?: string;
+    since?: number;
+    factRepo?: string;
+    repositoryId?: number;
+    evidence?: string;
+  } = {}
+) {
+  const files = declarationFiles(list);
+  const times = typeof mergedAt === "object" && mergedAt !== null ? mergedAt : [mergedAt];
+  const rows = times.map((time) =>
+    mergeRow(sha, number, typeof time === "number" ? new Date(time).toISOString() : time, {
+      experimentId: experiment,
+      repo: factRepo,
       repositoryId,
-      factRepo,
-      number,
-      typeof mergedAt === "string" ? at(mergedAt) : mergedAt,
-      attribution,
       evidence,
-      JSON.stringify(number === null ? [] : [number]),
-    ]
+      files,
+    })
   );
-  files(db, sha, "merge", list, place);
+  seedFacts(db, experiment, since, rows);
 }
 
 export function commit(
@@ -263,25 +258,18 @@ export function commit(
   prState: string,
   committedAt: string | null,
   list: readonly File[],
-  evidence = hasProofSide(list) ? "complete" : "no_proof_path"
+  evidence: string = evidenceFor(list)
 ) {
-  db.run(
-    `INSERT INTO experiment_merge_facts
-       (experiment_id, requested_since, segment, sha, kind, repository_id, repo, pr_state,
-        committed_at, evidence)
-     VALUES (?, ?, ?, ?, 'commit', 4001, ?, ?, ?, ?)`,
-    [
-      experimentId,
-      from - 24 * hour,
-      segmentOf(repo, 4001),
-      sha,
-      repo,
-      prState,
-      committedAt === null ? null : at(committedAt),
-      evidence,
-    ]
-  );
-  files(db, sha, "commit", list);
+  const row = mergeRow(sha, null, null, {
+    kind: "commit",
+    experimentId,
+    repo,
+    prState,
+    committedAt,
+    evidence,
+    files: declarationFiles(list),
+  });
+  seedFacts(db, experimentId, from - 24 * hour, [row]);
 }
 
 export const read = (

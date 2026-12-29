@@ -94,6 +94,11 @@ function previousModel(firstNumber: number | null, secondRepositoryId = 4001) {
   covered(db, { experiment, since });
   if (secondRepositoryId !== 4001)
     covered(db, { experiment, since, repositoryId: secondRepositoryId });
+  db.run(
+    `UPDATE experiment_merge_coverage SET segment = json_remove(segment, '$[3]')
+     WHERE experiment_id = ? AND requested_since = ?`,
+    [experiment, since]
+  );
   prepared(db, "g0", to);
   const insert = db.query(
     `INSERT INTO experiment_merge_facts
@@ -127,10 +132,12 @@ function previousModel(firstNumber: number | null, secondRepositoryId = 4001) {
   return db;
 }
 
-test("an older model with two unambiguous rows keeps its merge counts and publication", () => {
+test("an older model with two unambiguous rows keeps its merge count and publication", () => {
   const db = previousModel(8);
   const { delivered, source } = readMerges(db, [experiment], from, to, "g0", project);
-  expect(counts(delivered)).toEqual({ merges: 2, proofs: 0, unknown: 0 });
+  expect(counts(delivered)).toEqual({ merges: 2, proofs: null, unknown: 2 });
+  expect(delivered.pulls.map(({ changedPaths }) => changedPaths)).toEqual([null, null]);
+  expect(delivered.reason?.trim()).toBeTruthy();
   expect(delivered.pulls.map(({ number }) => number)).toEqual([8, 7]);
   expect([source.version, source.publishedAt]).toEqual(["v1", "2026-12-27T00:00:00.000Z"]);
 });
@@ -147,7 +154,7 @@ test("a saved ambiguous revision cannot certify a count until a refresh supplies
 test("a saved ambiguous revision cannot affect a pull request of a different repository", () => {
   const db = previousModel(null, 4002);
   const { delivered } = readMerges(db, [experiment], from, to, "g0", project);
-  expect(counts(delivered)).toEqual({ merges: 2, proofs: null, unknown: 1 });
+  expect(counts(delivered)).toEqual({ merges: 2, proofs: null, unknown: 2 });
   expect(delivered.pulls.map(({ repositoryId, number }) => [repositoryId, number])).toEqual([
     [4001, null],
     [4002, 7],
