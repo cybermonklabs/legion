@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
@@ -30,9 +29,9 @@ type timedLoadStore struct {
 	loading func()
 }
 
-func (s timedLoadStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+func (s timedLoadStore) LoadRoom(ctx context.Context, room string) (docs.StoredLoad, error) {
 	s.loading()
-	return s.VersionedStore.Load(ctx, room)
+	return s.VersionedStore.LoadRoom(ctx, room)
 }
 
 func (s timedLoadStore) LoadDocument(ctx context.Context, room string) (docs.LoadedDocument, error) {
