@@ -327,7 +327,6 @@ func TestFixedDurableCanBePreparedWhileTheOldNameIsBound(t *testing.T) {
 	if !old.PushBound || old.NumAckPending != 1 {
 		t.Fatalf("old durable is not bound with pending work: %+v", old)
 	}
-	// The seven settings that deploy/README.md gives the new consumer, and no other.
 	prepared, err := r.client.JS().AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Name: r.durable, Durable: r.durable, DeliverSubject: r.conn.NewInbox(),
 		AckPolicy: natsgo.AckExplicitPolicy, ReplayPolicy: natsgo.ReplayInstantPolicy,
 		DeliverPolicy: natsgo.DeliverByStartSequencePolicy, OptStartSeq: old.AckFloor.Stream + 1}, natsgo.Context(ctx))

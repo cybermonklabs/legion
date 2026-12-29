@@ -498,8 +498,6 @@ func LegionHandoffSubject(project, session string) string {
 const (
 	// HealthStarting: the pod does not serve yet.
 	HealthStarting = "starting"
-	// HealthNotReady (503): the pod has not bound its durable because its selection state refuses
-	// every call.
 	HealthNotReady = "not_ready"
 	// HealthHealthy (200): every dependency answers.
 	HealthHealthy = "healthy"
