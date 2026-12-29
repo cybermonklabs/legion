@@ -3,6 +3,7 @@ package mergebot_test
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -170,6 +171,38 @@ func TestStagingHalfTellsAMemberTurnedDraft(t *testing.T) {
 
 func TestStagingHalfRetiredOrStartedTellsEachDropsCause(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name, failed, cause  string
+		ci                   *mergebot.OwnCI
+		draft, unreadDefault bool
+		named                []int
+	}{
+		{"required ci", mergebot.CICheck, "check_not_passed: ci", nil, false, false, nil},
+		{"required ci-ok", mergebot.CIOKCheck, "ci_ok_not_passed", nil, false, false, nil},
+		{"numbered required check", "Compatibility with PR #42", "check_not_passed: Compatibility with PR #42", nil, false, false, nil},
+		{"own ci without stored provenance", "", "check_not_passed: ci", &mergebot.OwnCI{State: mergebot.OwnCINotPassed}, false, false, nil},
+		{"fixed draft reason", "", "draft", nil, true, false, []int{}},
+		{"fixed unread fact", "", "fact_not_read: default_branch", nil, false, true, []int{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pr := readyPull(3, 3)
+			in := botInput([]mergewindow.PullRequest{pr}, 4)
+			if tc.failed != "" {
+				in.Snapshot.RequiredChecks = []string{tc.failed}
+				in.Snapshot.PullRequests[0].FailedChecks = []string{tc.failed}
+			}
+			in.Snapshot.PullRequests[0].Draft = tc.draft
+			if tc.unreadDefault {
+				in.Snapshot.DefaultBranch = ""
+			}
+			in.Results[3] = mergebot.IssueResults{Read: true, CI: tc.ci}
+			g := mergebot.Build(in)
+			selected := mergebot.SelectStagingCandidates([]mergebot.Member{{Number: 3, Head: pr.Head}}, g, nil, nil)
+			if len(selected.Drops) != 1 || selected.Drops[0].Member.Number != 3 || selected.Drops[0].Cause != tc.cause || !reflect.DeepEqual(selected.Drops[0].Named, tc.named) {
+				t.Fatalf("drops = %+v from left-out members %+v; want #3 with %q and names %#v", selected.Drops, g.LeftOut, tc.cause, tc.named)
+			}
+		})
+	}
 	r := newStagingRig(t)
 	split := seedStagingSplit(t, r, [][]int{{1, 2}, {3, 4}})
 	r.group.Members = []mergebot.Member{{Number: 2, Head: "head-2"}, {Number: 4, Head: "head-4"}}

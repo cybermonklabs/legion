@@ -30,7 +30,8 @@ func leftOutDrop(m Member, l LeftOut) StagingDrop {
 	if l.Check == "" && l.Fact == "" && l.Behind != 0 {
 		return StagingDrop{Member: m, Cause: fmt.Sprintf("%s: #%d", l.Reason, l.Behind), Named: []int{l.Behind}}
 	}
-	cause, named := readinessFact(Readiness{Reason: l.Reason, Check: l.Check, Fact: l.Fact})
+	cause, named := readinessFact(Readiness{Reason: l.Reason, Check: l.Check, Fact: l.Fact,
+		Copied: l.Check != "" || l.Reason == LeftOutCIOKNotPassed})
 	return StagingDrop{Member: m, Cause: cause, Named: named}
 }
 

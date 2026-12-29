@@ -76,14 +76,17 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 
 func readinessFact(r Readiness) (fact string, named []int) {
 	switch {
-	case r.Check == CIOKCheck, r.Check == CICheck:
-		return string(r.Reason) + ": " + r.Check, []int{}
 	case r.Check != "":
-		return string(r.Reason) + ": " + r.Check, nil
+		fact = string(r.Reason) + ": " + r.Check
 	case r.Fact != "":
-		return string(r.Reason) + ": " + r.Fact, []int{}
+		fact = string(r.Reason) + ": " + r.Fact
+	default:
+		fact = string(r.Reason)
 	}
-	return string(r.Reason), []int{}
+	if r.Copied {
+		return fact, nil
+	}
+	return fact, []int{}
 }
 
 func memberAdmission(e mergewindow.Evaluation, number int, head string) (mergewindow.Admission, bool) {
