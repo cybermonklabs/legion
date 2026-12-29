@@ -1,0 +1,164 @@
+package store
+
+import (
+	"errors"
+	"fmt"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+const (
+	approvalStepKeyVersion = 20261229180000
+	approvalStepKeyRelease = "the release that keeps an approval for each step"
+
+	approvalKeyColumns = `select string_agg(a.attname, ',' order by k.n) from pg_index i
+		cross join lateral unnest(i.indkey) with ordinality k(attnum, n)
+		join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum
+		where i.indrelid = 'readmitted_approvals'::regclass and i.indisprimary`
+	approvalKeyState = `select 'approval ' || row(issue, step, artifact, approved_version, latest_version, claimed_by, held_by_claim, held_by_delivery)::text from readmitted_approvals
+		union all select 'mark ' || source || ' ' || event_id from processed_events
+		union all select 'version ' || version from schema_version where version >= 20261229143831
+		union all select 'key ' || (` + approvalKeyColumns + `) order by 1`
+	approvalReleaseBeforesUpsert = `insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version)
+		values ('LEGION-1', 'spec', 'artifact-spec', 2, 4) on conflict (issue) do update set step = excluded.step, artifact = excluded.artifact,
+		approved_version = excluded.approved_version, latest_version = excluded.latest_version`
+)
+
+func keptApprovalRowOf(root, step string) string {
+	return fmt.Sprintf(`insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version)
+		values ('%s', '%s', 'artifact-%s', 2, 3)`, root, step, step)
+}
+
+func processedMark(source, event, age string) string {
+	return fmt.Sprintf(`insert into processed_events (source, event_id, processed_at) values ('%s', '%s', now() - interval '%s')`, source, event, age)
+}
+
+func forgottenApprovalOf(row int, root, step string, run int) []string {
+	key := fmt.Sprintf("legion-outbox:%d", row)
+	return []string{processedMark("kept-told", key, "1 hour"), processedMark("kept-forgotten-recorded", key, "1 hour"),
+		processedMark("kept-forgotten", fmt.Sprintf("%s %s approval %s 2/3 run %d of artifact-%s", key, root, step, run, step), "1 hour")}
+}
+
+func publishedKey(row int, suffix, age string) string {
+	return processedMark("outbox-notice-published", fmt.Sprintf("legion-outbox:%d%s", row, suffix), age)
+}
+
+func together(groups ...any) []string {
+	var statements []string
+	for _, group := range groups {
+		switch group := group.(type) {
+		case string:
+			statements = append(statements, group)
+		case []string:
+			statements = append(statements, group...)
+		}
+	}
+	return statements
+}
+
+func TestTheApprovalStepKeyUpgradeKeepsEachRowAndItsCustody(t *testing.T) {
+	t.Parallel()
+	store := emptyStore(t)
+	migrateThrough(t, store, approvalStepKeyVersion-1)
+	execAll(t, store, approvalStepKeyIssues, keptApprovalRowOf("LEGION-1", "spec"), keptApprovalRowOf("LEGION-2", "criteria"),
+		`update readmitted_approvals set claimed_by = 12 where issue = 'LEGION-1'`,
+		`update readmitted_approvals set held_by_claim = 'legion-legion-legion-2-architect', held_by_delivery = 'outbox:3' where issue = 'LEGION-2'`)
+	const rows = `select row(issue, step, artifact, approved_version, latest_version, claimed_by, held_by_claim, held_by_delivery)::text from readmitted_approvals order by issue`
+	before := rowsAsText(t, store, rows)
+	if applied := migrateThrough(t, store, approvalStepKeyVersion); applied != 1 {
+		t.Fatalf("migrate through the approval's step key applied %d migrations, want this one", applied)
+	}
+	if got := rowsAsText(t, store, rows); !reflect.DeepEqual(got, before) {
+		t.Fatalf("the approvals after the upgrade = %q, want each as it was with its custody: %q", got, before)
+	}
+	if got, want := rowsAsText(t, store, approvalKeyColumns), []string{"issue,step"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the key after the upgrade = %v, want %v", got, want)
+	}
+	execAll(t, store, keptApprovalRowOf("LEGION-1", "criteria"))
+	if _, err := store.Pool().Exec(t.Context(), keptApprovalRowOf("LEGION-1", "criteria")); err == nil {
+		t.Fatal("a second approval of one step was taken, want the key to refuse it")
+	}
+}
+
+const approvalStepKeyIssues = `insert into issues (key, tree, project, title, phase, generation, tree_generation, status, rank, last_dispatch_seq)
+	values ('LEGION-1', 'LEGION-1', 'LEGION', 'a root', 'implementing', 5, 5, 'in_progress', 'A', 1),
+	('LEGION-2', 'LEGION-2', 'LEGION', 'another root', 'implementing', 5, 5, 'in_progress', 'B', 1)`
+
+func TestTheApprovalStepKeysWayBackRefusesTwoStepsThatCanStillBeOwed(t *testing.T) {
+	t.Parallel()
+	criteria, spec := keptApprovalRowOf("LEGION-1", "criteria"), keptApprovalRowOf("LEGION-1", "spec")
+	toldCriteria, toldSpec := forgottenApprovalOf(1, "LEGION-1", "criteria", 5), forgottenApprovalOf(12, "LEGION-1", "spec", 5)
+	timed := func(row int, age string) string { return publishedKey(row, ":1798557368012786", age) }
+	for _, tc := range []struct {
+		name    string
+		seed    []string
+		refused []string
+	}{
+		{name: "one step", seed: together(spec)},
+		{name: "one step of each of two roots", seed: together(spec, keptApprovalRowOf("LEGION-2", "criteria"))},
+		{name: "two rows", seed: together(criteria, spec), refused: []string{"LEGION-1", "criteria", "spec"}},
+		{name: "two rows, one held and one claimed", seed: together(criteria, spec,
+			`update readmitted_approvals set claimed_by = 9 where step = 'criteria'`,
+			`update readmitted_approvals set held_by_claim = 'legion-legion-legion-1-architect', held_by_delivery = 'outbox:3' where step = 'spec'`),
+			refused: []string{"LEGION-1", "criteria", "spec"}},
+		{name: "a row and a told approval", seed: together(spec, toldCriteria, timed(1, "6 days 23 hours")), refused: []string{"LEGION-1", "criteria", "legion-outbox:1"}},
+		{name: "two told approvals and no row", seed: together(toldCriteria, toldSpec, timed(1, "1 hour"), timed(12, "1 hour")),
+			refused: []string{"LEGION-1", "legion-outbox:1", "legion-outbox:12"}},
+		{name: "a row and a told approval of the same step", seed: together(spec, forgottenApprovalOf(1, "LEGION-1", "spec", 5), timed(1, "1 hour"))},
+		{name: "a row and a told approval of another root", seed: together(spec, forgottenApprovalOf(1, "LEGION-2", "criteria", 5), timed(1, "1 hour"))},
+		{name: "the told approval's message ended unread", seed: together(spec, toldCriteria, timed(1, "1 hour"), processedMark("kept-unread", "legion-outbox:1", "1 minute"))},
+		{name: "an admission decided on the told step since", seed: together(spec, toldCriteria, timed(1, "1 hour"),
+			processedMark("kept-approval-decided", "LEGION-1 criteria 6", "1 minute"))},
+		{name: "an admission decided on the other step since", seed: together(spec, toldCriteria, timed(1, "1 hour"),
+			processedMark("kept-approval-decided", "LEGION-1 spec 6", "1 minute")), refused: []string{"legion-outbox:1"}},
+		{name: "the admission of the message's own run decided", seed: together(spec, toldCriteria, timed(1, "1 hour"),
+			processedMark("kept-approval-decided", "LEGION-1 criteria 5", "2 hours")), refused: []string{"legion-outbox:1"}},
+		{name: "the publication's key is no longer kept", seed: together(spec, toldCriteria, timed(1, "7 days 1 hour"))},
+		{name: "a later attempt's key is still kept", seed: together(spec, toldCriteria, timed(1, "8 days"),
+			publishedKey(1, ":1798557368012786:refusal-1", "1 hour")), refused: []string{"legion-outbox:1"}},
+		{name: "only the key of row 12 is kept, and the message is of row 1", seed: together(spec, toldCriteria, timed(12, "1 hour"))},
+		{name: "a bare key has no age limit", seed: together(spec, toldCriteria, publishedKey(1, "", "30 days")), refused: []string{"legion-outbox:1"}},
+		{name: "a message that an earlier release told, with a row", seed: together(spec, processedMark("kept-told", "legion-outbox:1", "1 hour"), timed(1, "1 hour"))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store := emptyStore(t)
+			migrateThrough(t, store, approvalStepKeyVersion)
+			execAll(t, store, approvalStepKeyIssues)
+			execAll(t, store, tc.seed...)
+			before := rowsAsText(t, store, approvalKeyState)
+			_, err := store.Pool().Exec(t.Context(), wayBackOf(t, approvalStepKeyVersion, approvalStepKeyRelease))
+			if len(tc.refused) > 0 {
+				var refusal *pgconn.PgError
+				if !errors.As(err, &refusal) || refusal.Code != "P0001" {
+					t.Fatalf("the way back = %v, want it refused by its own check", err)
+				}
+				for _, named := range tc.refused {
+					if !strings.Contains(refusal.Message, named) {
+						t.Errorf("the refusal %q does not name %s", refusal.Message, named)
+					}
+				}
+				if got := rowsAsText(t, store, approvalKeyState); !reflect.DeepEqual(got, before) {
+					t.Fatalf("the store after the refusal = %q, want it unchanged: %q", got, before)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the way back = %v, want it to run", err)
+			}
+			if got, want := rowsAsText(t, store, approvalKeyColumns), []string{"issue"}; !reflect.DeepEqual(got, want) {
+				t.Fatalf("the key after the way back = %v, want %v", got, want)
+			}
+			execAll(t, store, approvalReleaseBeforesUpsert, wayBackOf(t, approvalStepKeyVersion, approvalStepKeyRelease))
+			if applied := migrateThrough(t, store, approvalStepKeyVersion); applied != 1 {
+				t.Fatalf("the roll forward applied %d migrations, want this one", applied)
+			}
+			if got, want := rowsAsText(t, store, approvalKeyColumns), []string{"issue,step"}; !reflect.DeepEqual(got, want) {
+				t.Fatalf("the key after the roll forward = %v, want %v", got, want)
+			}
+		})
+	}
+}

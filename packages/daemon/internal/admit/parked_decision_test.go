@@ -77,7 +77,7 @@ func readmitRoot(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 func readmit(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string) {
 	t.Helper()
 	apply(t, pool, admission, "readmitted", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
-		Status: "todo", Title: "root", Rank: "A", HandedOver: true}, admission.engine)
+		Status: "todo", StatusChanged: true, Title: "root", Rank: "A", HandedOver: true}, admission.engine)
 }
 
 // If this test fails because it is brittle, delete it.
