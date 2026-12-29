@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -24,18 +27,24 @@ func TestTheBatchedReadsAnswerOnARequestPool(t *testing.T) {
 	asks := map[string]string{}
 	for _, issue := range []string{seen, unseen} {
 		asks[issue] = decodeBody[model.Ask](t, sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{
-			"question": "Which way for " + issue + "?", "asked_of": brokerTestPerson, "actor": sessionActor(),
+			"question": "Which way for " + issue + "?", "asked_of": unlistedPerson, "actor": sessionActor(),
 		})).ID
 		sessionComment(t, rig.handler, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "It is urgent.", "ask_id": asks[issue]})
 	}
-	root := createThreadComment(t, rig.handler, seen, map[string]any{"body": "The first remark.\n\nThe second one."}, brokerTestPerson).ID
+	root := createThreadComment(t, rig.handler, seen, map[string]any{"body": "The first remark.\n\nThe second one."}, unlistedPerson).ID
 	sessionComment(t, rig.handler, "/api/v1/issues/"+seen+"/comments", map[string]any{"body": "Agreed.", "reply_to": root})
 	awaitBackgroundWrites(t, rig.served)
 	rig.makePrivate(t)
 	past := databaseCut(t, rig.database)
 
-	who := model.Actor{Kind: "user", ID: brokerTestPerson, Credential: personCredential, Proven: true}
-	viewer := model.Viewer{Person: brokerTestPerson, Sees: []string{brokerTestProject}, AnyPrivate: true}
+	who := model.Actor{Kind: "user", ID: unlistedPerson, Credential: personCredential, Proven: true}
+	viewer, err := access.Resolve(t.Context(), rig.database.Pool, who)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(viewer.Sees, []string{brokerTestProject}) || access.SeesEveryRow(viewer) {
+		t.Fatalf("the reader sees %+v, want %s alone", viewer, brokerTestProject)
+	}
 	who.Viewer = &viewer
 	owner, requests := rig.deps, rig.deps
 	owner.Store, requests.Store = rig.database, storetest.Request(t, rig.database)
@@ -66,6 +75,7 @@ func TestTheBatchedReadsAnswerOnARequestPool(t *testing.T) {
 			return string(answer)
 		}
 	}
+	clock := regexp.MustCompile(`"as_of":"[^"]*",?`)
 	for _, read := range []struct {
 		name    string
 		answer  func(context.Context, *server) string
@@ -83,11 +93,12 @@ func TestTheBatchedReadsAnswerOnARequestPool(t *testing.T) {
 				continue
 			}
 			t.Run(read.name+" "+when, func(t *testing.T) {
-				ctx := store.WithViewer(withReadViewer(t.Context(), &lazyViewer{caller: who, viewer: viewer, held: true}), store.Viewer{Person: brokerTestPerson, Sees: viewer.Sees})
+				held := withReadViewer(t.Context(), &lazyViewer{caller: who, viewer: viewer, held: true})
+				ctx := store.WithViewer(held, store.Viewer{Person: viewer.Person, Sees: viewer.Sees})
 				if cut {
 					ctx = asof.WithCut(ctx, past)
 				}
-				want, got := read.answer(ctx, system), read.answer(ctx, request)
+				want, got := clock.ReplaceAllString(read.answer(ctx, system), ""), clock.ReplaceAllString(read.answer(ctx, request), "")
 				if got != want {
 					t.Errorf("the request pool answers\n%s\nthe system pool\n%s", got, want)
 				}
