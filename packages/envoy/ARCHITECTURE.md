@@ -87,6 +87,9 @@ The three share one module, which pins their dependency versions, and one image;
   `docs.UnderWriteSchema` checks the schema after the step and repeats the whole step once if an install overtook it, discarding the first result and its staged effects.
   A second move returns a retryable 503 and stores none of the request.
   The issue-create duplicate gate's judgment and its seed use the same checked schema.
+  A repeated duplicate judgment uses the create's held transaction; it acquires no second pool connection.
+  A newly found duplicate discards the create before its independent refusal record is written.
+  Only failure to confirm that record permits the existing unchecked-create fallback in a fresh transaction.
 
 - The room is the only writer of its rendering; a resident read keeps a rebuilt rendering in its own cache entry and never writes it back into the room.
   A settlement overtaken before its stamp keeps its pending row and schedules another pass without counting a failure.
