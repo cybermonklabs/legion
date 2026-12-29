@@ -4,6 +4,8 @@ _CONVERSATION_TREE_SCALE = ["TestConversationReadsATreeOf500NodesInAnIssueOf5000
 
 _CONVERSATION_CHAIN_SCALE = ["TestConversationReadsAChainOf1000LevelsInAnIssueOf5000ItemsInTime"]
 
+_CONVERSATION_PLAN = ["TestTheConversationWalkReadsTheTreeByIndexAndNotTheIssue"]
+
 go_library(
     name = "issuetree",
     srcs = [
@@ -41,7 +43,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_CONVERSATION_TREE_SCALE + _CONVERSATION_CHAIN_SCALE),
+        anchored(_CONVERSATION_TREE_SCALE + _CONVERSATION_CHAIN_SCALE + _CONVERSATION_PLAN),
     ],  # keep
     data = [
         "//:go_work",  # keep
@@ -88,6 +90,20 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_CONVERSATION_CHAIN_SCALE),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "issuetree_conversation_plan_test",
+    size = "small",
+    timeout = "short",
+    of = "issuetree_test",
+    args = [
+        "-test.run",
+        anchored(_CONVERSATION_PLAN),
     ],
     deadline = 60,
     shared = True,
