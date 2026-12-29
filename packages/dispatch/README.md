@@ -70,6 +70,7 @@ It never undoes a scroll of the reader's own.
 
 Anchored comment and decision cards keep their wanted positions beside the document, moving down only to leave an 8 px gap below the preceding card.
 Each region stacks its cards in the order its caller passes them; the stack does not sort them into document order.
+From a pointer going down in the margin's list until its click has run, the cards keep their order and their wanted positions, and a comment, ask or decision that arrives waits; a card that grows still moves the ones below it.
 After a change reaches the page, the cards must not overlap after two completed rendering frames, and their Keep, Change and reply/open controls must remain topmost at their centres.
 
 While a decision card stays mounted, Dashboard's Waiting list keeps the nodes of its heading and text when the decisions read answers that decision unchanged, even when the names read changes.
@@ -420,8 +421,12 @@ step; the database's container stays.
 Its inputs are the harness's own. `DATABASE_URL`, when set, is used as given: it must be a single
 `postgres://` URL whose host (its `host` query parameter when it has one, as for libpq) is
 `127.0.0.1`, `localhost`, `[::1]` or a Unix socket directory, and it is emptied and reseeded on
-every start. Unset, the command runs `packages/envoy/scripts/dev-postgres.sh`, which creates,
-starts or reuses the `dispatch-pg` container, or refuses one whose image, shared memory size or
+every start.
+A URL that names several hosts, or holds a query key the command does not know, such as `hostaddr` or `service`, is refused.
+By default the command also starts the real secrets broker (`e2e/harness-real-broker.ts` decides that), which names its own database after the one in the URL's path.
+So that broker also refuses white space, the query key `dbname`, and a database name with anything but letters, digits, `_`, `.` and `-`.
+Before the path, it refuses a bracket without its partner, and a pair that is empty or holds `/`, `?` or another bracket: in a password, write a single bracket as `%5B` or `%5D`.
+With `DATABASE_URL` unset, the command runs `packages/envoy/scripts/dev-postgres.sh`, which creates, starts or reuses the `dispatch-pg` container, or refuses one whose image, shared memory size or
 server settings are incompatible ([Local Postgres](../../docs/site/src/content/docs/dispatch/server/local-postgres.md)).
 The command then creates database `dispatch_local` in it once.
 That script runs the container from its pinned image, pgvector on PostgreSQL 18 with `pg_textsearch` 1.5.1 preloaded.
@@ -434,7 +439,8 @@ The script refuses a `dispatch-pg` on any other image or major and prints the co
 The harness ports (`DISPATCH_E2E_PORT`, `FAKE_ENVOY_PORT`, `PLAIN_HTTP_PORT`, `FAKE_GITHUB_PORT`, `FAKE_BROKER_PORT`) are unset unless you need a fixed one:
 unset, the OS chooses each, so two instances never collide.
 Set, the port is used as given, and an occupied one fails with `address already in use`.
-psql runs without `PGHOSTADDR` (`e2e/psql.ts`), and a Ctrl-C ends a psql in flight too.
+The command drops `PGHOSTADDR`, `PGSERVICE`, `PGSERVICEFILE` and `DISPATCH_E2E_PG_RELAY_PORT` and sets `PGPORT` to 5432 where it is unset, so everything it starts connects to the URL's host, and to one port where the URL names none.
+A Ctrl-C ends a psql in flight too.
 
 `DISPATCH_E2E_SPEC_ROOTS` names the roots of The Spec for the server, which `e2e/run-server.sh`
 passes on as `DISPATCH_SPEC_ROOTS`.
@@ -444,7 +450,8 @@ To try the refusal of an approval request here, set it to the key of an issue th
 Then give a child of that issue a spec.
 
 A spec runs against the instance with the printed command, which sets
-`DISPATCH_E2E_REUSE_SERVERS=1`, the five ports and the same `DATABASE_URL`; each spec empties the
+`DISPATCH_E2E_REUSE_SERVERS=1`, the five ports, the same `DATABASE_URL` and, where you gave that
+URL, `PGPORT`; each spec empties the
 database and the
 fake Envoy, so restart the command to reseed it. `bun run build:web` while it runs refreshes the
 SPA, which the server reads from `web/dist` on each request. `docker rm -f -v dispatch-pg` removes
@@ -616,8 +623,10 @@ bun packages/dispatch/scripts/expert-path/expert-path-timing.ts \
 For a historical `--log-file` read, use a regular file and leave it unchanged until the report
 finishes. The reader scans it twice in file order: first for delivery joins and to check whether
 ask lists are needed, then to collect the evidence needed to rank requests. It refuses the report
-if the file changes across those reads. Go `slog` and JSON objects on separate lines stream during
-each scan. A Cloud Logging JSON array loads in full for each scan for compatibility.
+if the file changes across those reads. Go `slog` text lines and JSON objects on separate lines
+stream during each scan: a JSON object is a Cloud Logging entry, or a line Dispatch wrote on its
+own stderr, such as its access line (one JSON object whose message is its `message`). A Cloud
+Logging JSON array loads in full for each scan for compatibility.
 Include Dispatch request records and, for the listener interval, the accepted Envoy listener records in the same file.
 The reader uses the same metadata and exact joins without a Cloud Logging read.
 It uses only supported request routes, successful statuses and the recorded caller kind.
@@ -644,7 +653,7 @@ A monitoring batch the browser accepts on page exit can still be lost depending 
 The dashboard uses Datadog Browser RUM Slim: it records views, actions and vitals, but ships neither session replay nor profiling code.
 Dispatch starts without browser RUM if the set is incomplete or the site is unsupported.
 It logs one startup warning with the affected setting names, not their values.
-If all four settings and the test override are empty, Dispatch disables RUM without a warning.
+If all four settings are empty, Dispatch disables RUM without a warning.
 If the page has no RUM configuration, correct the settings and restart the Dispatch pods before measuring.
 
 A post-roll read covers one or more deployments of production's Dispatch, which a deployment file gives.
