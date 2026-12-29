@@ -186,40 +186,33 @@ func (p *planner) decisionAgreeChange() (string, map[string]any, string, error) 
 	if err != nil {
 		return "", nil, "", err
 	}
-	arguments := map[string]any{"issue": issue, "decision": block}
 	if found.yes("remove") {
-		arguments["remove"] = true
-		return "dispatch_decision_agree", arguments,
-			fmt.Sprintf("Take back agreement with the decision %s of %s.", block, issue), nil
+		return "", nil, "", ask("Dispatch keeps agreement with a decision and has no way to take it back. "+
+			"Should I agree with the decision %s of %s instead?", block, issue)
 	}
-	return "dispatch_decision_agree", arguments,
+	return "dispatch_decision_agree", map[string]any{"issue": issue, "decision": block},
 		fmt.Sprintf("Agree with the decision %s of %s.", block, issue), nil
 }
 
 func (p *planner) inboxMarkChange() (string, map[string]any, string, error) {
 	found, err := p.decide(map[string]any{}, map[string]agentloop.Question{
-		"arm": choice(map[string]string{
-			"read":   "`request` asks to mark the Inbox, or a thread of it, read",
-			"unread": "`request` asks to mark it unread again",
-		}, "What does `request` ask of the Inbox?"),
 		"one": noul("Does `request` ask about one thread of the Inbox rather than the whole Inbox?"),
 	})
 	if err != nil {
 		return "", nil, "", err
 	}
-	arm := found.pick("arm")
-	if arm == "" || found["arm"].Confidence <= likely {
-		return "", nil, "", ask("Should I mark it read or unread?")
-	}
-	arguments := map[string]any{"arm": arm}
 	if !found.yes("one") {
-		return "dispatch_inbox_mark", arguments, fmt.Sprintf("Mark the whole Inbox %s.", arm), nil
+		return "dispatch_inbox_mark", map[string]any{}, "Mark the whole Inbox read.", nil
 	}
-	if p.request.Issue == "" {
-		return "", nil, "", ask("Which thread of the Inbox do you mean?")
+	thread := markIdentifier.FindString(p.said)
+	if thread == "" {
+		thread = markQuoted(p.said)
 	}
-	arguments["kind"], arguments["item"] = "issue", p.request.Issue
-	return "dispatch_inbox_mark", arguments, fmt.Sprintf("Mark %s %s in the Inbox.", p.request.Issue, arm), nil
+	if thread == "" {
+		return "", nil, "", ask("Which thread of the Inbox do you mean? Give the identifier the Inbox lists.")
+	}
+	return "dispatch_inbox_mark", map[string]any{"item": thread},
+		fmt.Sprintf("Mark the thread %s of the Inbox read.", thread), nil
 }
 
 func (p *planner) unsubscribeChange() (string, map[string]any, string, error) {

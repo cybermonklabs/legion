@@ -69,17 +69,17 @@ func TestARequestForARecordBesideTheWorkPlansItsOwnOperation(t *testing.T) {
 		},
 		"the whole Inbox is marked read": {
 			words:   "mark my Inbox read",
-			choices: map[string]string{"mark_operation": "inbox_mark", "arm": "read"},
+			choices: map[string]string{"mark_operation": "inbox_mark"},
 			tool:    "dispatch_inbox_mark",
-			want:    `{"arm":"read"}`,
+			want:    `{}`,
 		},
-		"one thread of the Inbox is marked unread": {
-			words:   "mark this unread",
+		"one thread of the Inbox is marked read": {
+			words:   "mark the thread 7f0c2f44-0d8c-4a6b-8a2f-1f0c2f440d8c read",
 			issue:   "DEMO-1",
 			yes:     map[string]bool{"one": true},
-			choices: map[string]string{"mark_operation": "inbox_mark", "arm": "unread"},
+			choices: map[string]string{"mark_operation": "inbox_mark"},
 			tool:    "dispatch_inbox_mark",
-			want:    `{"arm":"unread","item":"DEMO-1","kind":"issue"}`,
+			want:    `{"item":"7f0c2f44-0d8c-4a6b-8a2f-1f0c2f440d8c"}`,
 		},
 		"a session stops following an issue": {
 			words:   "take f1e2d3c4-0000-4000-8000-000000000004 off DEMO-1",
@@ -178,11 +178,18 @@ func TestAMarkRequestAsksRatherThanGuesses(t *testing.T) {
 			choices: map[string]string{"mark_operation": "priority_update"},
 			want:    "Which priority do you mean",
 		},
-		"read or unread": {
-			words:   "do something with my Inbox",
-			choices: map[string]string{"mark_operation": "inbox_mark", "arm": "read"},
-			unsure:  map[string]bool{"arm": true},
-			want:    "Should I mark it read or unread",
+		"which thread of the Inbox is meant": {
+			words:   "mark that thread read",
+			yes:     map[string]bool{"one": true},
+			choices: map[string]string{"mark_operation": "inbox_mark"},
+			want:    "Which thread of the Inbox do you mean",
+		},
+		"agreement cannot be taken back": {
+			words:   "take back my agreement with the one-queue decision of DEMO-1",
+			issue:   "DEMO-1",
+			yes:     map[string]bool{"remove": true},
+			choices: map[string]string{"mark_operation": "decision_agree"},
+			want:    "has no way to take it back",
 		},
 		"which message is meant": {
 			words:   "delete that message",

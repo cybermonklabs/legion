@@ -33,7 +33,8 @@ const (
 	messageRepliesPath   = messagePath + "/replies"
 	messageDeliveryPath  = messagePath + "/deliveries"
 	deliveryStatePath    = messageDeliveryPath + "/{attempt}/state"
-	markArmArgumentHelp  = "read: the mark is read. unread: it is unread again. The Inbox shows it either way."
+	inboxThreadKind      = "thread"
+	markItemArgumentHelp = "The thread's identifier, as the Inbox lists it."
 	deliveryArgumentHelp = "btw: the agent reads it at its own pace. aside: it reads it next. steer: it stops for it."
 	interruptArgument    = "The identifier of the turn to stop, as the agent's conversation shows it."
 )
@@ -109,26 +110,22 @@ var markSpecs = []toolspec.DispatchTool{
 	{
 		Name: "dispatch_decision_agree",
 		Description: "Agree with a decision of an issue's document, as it stands. Name the issue and the " +
-			"decision's block. Set remove true to take agreement back.",
+			"decision's block.",
 		Arguments: []toolspec.ToolField{
 			{Name: "issue", Kind: toolspec.ToolFieldString, Required: true, Description: "The issue whose decision is agreed with."},
 			{Name: "decision", Kind: toolspec.ToolFieldString, Required: true,
 				Description: "The decision's block, as the document names it."},
-			{Name: "remove", Kind: toolspec.ToolFieldBoolean, Description: "True takes the agreement back."},
 		},
 		Example: json.RawMessage(`{"issue":"CORE-12","decision":"one-queue"}`),
 	},
 	{
 		Name: "dispatch_inbox_mark",
-		Description: "Mark a thread of your own Inbox read or unread. Name the kind and the identifier of " +
-			"the thread, or leave both out to mark every thread the Inbox shows.",
+		Description: "Mark a thread of your own Inbox read, up to the moment the row runs. Name the " +
+			"thread, or leave it out to mark every thread the Inbox shows.",
 		Arguments: []toolspec.ToolField{
-			{Name: "kind", Kind: toolspec.ToolFieldString, Description: `The thread's kind, such as "issue" or "ask".`},
-			{Name: "item", Kind: toolspec.ToolFieldString, Description: "The thread's identifier."},
-			{Name: "arm", Kind: toolspec.ToolFieldEnum, Required: true, Values: []string{"read", "unread"},
-				Description: markArmArgumentHelp},
+			{Name: "item", Kind: toolspec.ToolFieldString, Description: markItemArgumentHelp},
 		},
-		Example: json.RawMessage(`{"kind":"issue","item":"CORE-12","arm":"read"}`),
+		Example: json.RawMessage(`{"item":"01a2be39-e8b2-75ca-ad23-721d75814379"}`),
 	},
 	{
 		Name: "dispatch_unsubscribe",
@@ -239,7 +236,8 @@ var markWrites = map[string]fieldWrite{
 	"dispatch_inbox_mark": {
 		class: Mark, undo: NotUndone, event: "mark.written",
 		routes: []Route{
-			{Method: http.MethodPatch, Pattern: oneMarkPath, Path: map[string]string{"kind": "kind", "id": "item"}},
+			{Method: http.MethodPatch, Pattern: oneMarkPath, Path: map[string]string{"id": "item"},
+				PathValues: map[string]string{"kind": inboxThreadKind}},
 			{Method: http.MethodPatch, Pattern: marksPath},
 		},
 	},

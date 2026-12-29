@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 )
@@ -91,10 +92,6 @@ func markArgumentProblem(tool string, args map[string]any) error {
 		}
 		if words, ok := args["words"].([]any); !ok || len(words) == 0 {
 			return refusal("name the words to define")
-		}
-	case inboxMark:
-		if hasText(args["kind"]) != hasText(args["item"]) {
-			return refusal("name the thread's kind and its identifier, or neither")
 		}
 	case unsubscribe:
 		if hasText(args["issue"]) == hasText(args["artifact"]) {
@@ -215,18 +212,15 @@ func readMarkTarget(ctx context.Context, lookups Lookups, tool goingtools.Tool, 
 		name("issue", decision.IssueKey)
 		name("decision", decision.BlockID)
 		change.body = map[string]any{"text_sha256": decision.TextSHA256, "state": "kept"}
-		if remove, _ := args["remove"].(bool); remove {
-			change.body["state"] = "open"
-		}
 	case inboxMark:
 		change.mark = lookups.Person.ID
-		if kind := text("kind"); kind != "" {
-			name("kind", kind)
-			name("item", text("item"))
-			change.body = map[string]any{"arm": args["arm"]}
+		through := time.Now().UTC().Format(time.RFC3339)
+		if item := text("item"); item != "" {
+			name("item", item)
+			change.body = map[string]any{"read_through": through}
 			return nil
 		}
-		change.body = map[string]any{"filter": map[string]any{}, "set": args["arm"]}
+		change.body = map[string]any{"filter": map[string]any{}, "set": map[string]any{"read_through": through}}
 	case unsubscribe:
 		name("session", text("session"))
 		if reference := text("artifact"); reference != "" {
@@ -334,12 +328,11 @@ func observeMark(tool goingtools.Tool, args map[string]any, change fieldChange) 
 			map[string]any{"turn": args["turn"], "stopped": true}
 	case decisionAgree:
 		agreed := change.decision.KeptBy != ""
-		remove, _ := args["remove"].(bool)
-		return []string{"agreed"}, map[string]any{"agreed": agreed}, map[string]any{"agreed": !remove}
+		return []string{"agreed"}, map[string]any{"agreed": agreed}, map[string]any{"agreed": true}
 	case inboxMark:
-		named := hasText(args["kind"])
+		named := hasText(args["item"])
 		return []string{"mark"}, map[string]any{"thread": named},
-			map[string]any{"arm": args["arm"], "thread": named}
+			map[string]any{"read": true, "thread": named}
 	case unsubscribe:
 		return []string{"following"}, followingValue(true), followingValue(false)
 	case messageEdit:

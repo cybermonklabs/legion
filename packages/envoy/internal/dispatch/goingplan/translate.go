@@ -101,6 +101,9 @@ func Translate(ctx context.Context, lookups Lookups, row Row) ([]Call, error) {
 		}
 		path = strings.ReplaceAll(path, "{"+placeholder+"}", url.PathEscape(value))
 	}
+	for placeholder, value := range change.route.PathValues {
+		path = strings.ReplaceAll(path, "{"+placeholder+"}", url.PathEscape(value))
+	}
 	if strings.ContainsAny(path, "{}") {
 		return nil, fmt.Errorf("unbound route path %s", path)
 	}

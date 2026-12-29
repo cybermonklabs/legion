@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 )
 
 func markLookups(seen *[]string) Lookups {
@@ -51,6 +52,7 @@ func TestAMarkRowTakesThePersonsOwnRouteAndShowsWhatItWrites(t *testing.T) {
 		method    string
 		path      string
 		body      string
+		read      string
 	}{
 		"a priority is opened": {
 			tool: "dispatch_priority", arguments: `{"priority":"merge-queue","title":"The merge queue"}`,
@@ -101,14 +103,15 @@ func TestAMarkRowTakesThePersonsOwnRouteAndShowsWhatItWrites(t *testing.T) {
 			body: `{"text_sha256":"abc123","state":"kept"}`,
 		},
 		"one thread of the Inbox is marked read": {
-			tool: "dispatch_inbox_mark", arguments: `{"kind":"issue","item":"CORE-1","arm":"read"}`,
+			tool: "dispatch_inbox_mark", arguments: `{"item":"c0ffee00-0000-4000-8000-000000000001"}`,
 			item: "ada@example.com", fields: []string{"mark"},
-			method: "PATCH", path: "/api/v2/me/marks/issue/CORE-1", body: `{"arm":"read"}`,
+			method: "PATCH", path: "/api/v2/me/marks/thread/c0ffee00-0000-4000-8000-000000000001",
+			read: "read_through",
 		},
 		"the whole Inbox is marked read": {
-			tool: "dispatch_inbox_mark", arguments: `{"arm":"read"}`,
+			tool: "dispatch_inbox_mark", arguments: `{}`,
 			item: "ada@example.com", fields: []string{"mark"},
-			method: "PATCH", path: "/api/v2/me/marks", body: `{"filter":{},"set":"read"}`,
+			method: "PATCH", path: "/api/v2/me/marks", read: "set",
 		},
 		"a session stops following an issue": {
 			tool: "dispatch_unsubscribe", arguments: `{"session":"session-9","issue":"CORE-1"}`,
@@ -170,7 +173,9 @@ func TestAMarkRowTakesThePersonsOwnRouteAndShowsWhatItWrites(t *testing.T) {
 			if calls[0].Method != tc.method || calls[0].Path != tc.path {
 				t.Errorf("%s calls %s %s, want %s %s", tc.tool, calls[0].Method, calls[0].Path, tc.method, tc.path)
 			}
-			if tc.body == "" {
+			if tc.read != "" {
+				checkReadThrough(t, calls[0].Body, tc.read)
+			} else if tc.body == "" {
 				if calls[0].Body != nil {
 					t.Errorf("%s sends body %s, want none", tc.tool, calls[0].Body)
 				}
@@ -178,6 +183,26 @@ func TestAMarkRowTakesThePersonsOwnRouteAndShowsWhatItWrites(t *testing.T) {
 				checkE3JSON(t, "body", calls[0].Body, tc.body)
 			}
 		})
+	}
+}
+
+func checkReadThrough(t *testing.T, body json.RawMessage, where string) {
+	t.Helper()
+	var sent map[string]any
+	if err := json.Unmarshal(body, &sent); err != nil {
+		t.Fatalf("the Inbox mark sends %s, not an object: %v", body, err)
+	}
+	marks := sent
+	if where == "set" {
+		if filter, ok := sent["filter"].(map[string]any); !ok || len(filter) != 0 || len(sent) != 2 {
+			t.Fatalf("the whole-Inbox mark sends %s, want an empty filter and a set", body)
+		}
+		marks, _ = sent["set"].(map[string]any)
+	}
+	through, _ := marks["read_through"].(string)
+	at, err := time.Parse(time.RFC3339, through)
+	if len(marks) != 1 || err != nil || at.After(time.Now()) {
+		t.Fatalf("the Inbox mark sends %s, want read_through alone, an RFC3339 time not after now", body)
 	}
 }
 
@@ -211,10 +236,6 @@ func TestAMarkRowIsRefusedWithoutARecordTheHolderReadsOrAValueToWrite(t *testing
 		"a result that names no commit": {
 			tool: "dispatch_result", arguments: `{"issue":"CORE-1","check":"build","verdict":"pass"}`,
 			want: "recording a result needs an issue, a check, a verdict and a commit",
-		},
-		"an Inbox mark that names a kind and no thread": {
-			tool: "dispatch_inbox_mark", arguments: `{"kind":"issue","arm":"read"}`,
-			want: "name the thread's kind and its identifier, or neither",
 		},
 		"an unsubscribe that names both an issue and a document": {
 			tool:      "dispatch_unsubscribe",

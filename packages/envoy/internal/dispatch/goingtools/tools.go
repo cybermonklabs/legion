@@ -22,7 +22,9 @@ type Route struct {
 	Body         map[string]any
 	// BodyArguments maps a tool argument to a differently named JSON member.
 	BodyArguments map[string]string
-	UndoRoutes    []string
+	// PathValues fills a path placeholder with a value the route itself names, not an argument.
+	PathValues map[string]string
+	UndoRoutes []string
 }
 
 // Tool pairs the generated specification with the routes this registry binds to it.
