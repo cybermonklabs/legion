@@ -302,7 +302,7 @@ func diagnostic(id string, value float64, unit string) measure {
 func judgeDiagnostics(in judgeInput) []measure {
 	var out []measure
 	for _, p := range in.Window.ByScrape {
-		m := diagnostic(measureLastScrapeAfterWindow, p.AfterS, unitSeconds)
+		m := diagnostic(measureLastScrapeAfterWindow+"."+p.Address, p.AfterS, unitSeconds)
 		m.Reason = fmt.Sprintf("the process at %s (%s) logged no complete final metrics line, so its counters are those of its last scrape, %.0f s after the window's end; what it served after that, as it stopped, is not counted",
 			p.Address, p.Pod, p.AfterS)
 		out = append(out, m)

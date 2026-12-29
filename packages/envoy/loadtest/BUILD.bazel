@@ -89,7 +89,6 @@ go_test(
         "api_connections_test.go",
         "recovery_test.go",
         "register_test.go",
-        "sessions_listed_test.go",
     ],
     embed = [":loadtest_lib"],
     deps = [
@@ -608,6 +607,7 @@ go_test(
         "scrape_processes_test.go",
         "scrape_window_test.go",
         "search_times_test.go",
+        "sessions_listed_test.go",
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
         "shown_fixture_test.go",

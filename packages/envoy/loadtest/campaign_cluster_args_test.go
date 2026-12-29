@@ -159,7 +159,8 @@ if [ "$2" = services ]; then echo '{"items": [{"metadata": {"name": "c1-d1-c1-na
 labels=",app.kubernetes.io/part-of=dispatch-loadtest,dispatch-loadtest/run=lt-20261222t010101-ab12,"
 if [ "$1 $2" = "get pods" ]; then
   labels+="dispatch-loadtest/role=runner,job-name=c1-d1-c1-runner,"
-  found=c1-d1-c1-runner-x7k2p none=""
+  found="c1-d1-c1-runner-a1b2c c1-d1-c1-runner-x7k2p" none=""
+  [[ " $* " != *" --field-selector=status.phase=Running "* ]] || found=c1-d1-c1-runner-x7k2p
 else
   claim() { printf '{"metadata": {"name": "%s"}, "spec": {"resources": {"requests": {"storage": "%s"}}}}' "$1" "$2"; }
   found="{\"items\": [$(claim c1-d1-c1-nats-js-c1-d1-c1-nats-0 10Gi), $(claim c1-d1-c1-r2-nats-js-c1-d1-c1-r2-nats-0 20Gi), $(claim c1-d1-c1-r2-nats-js-c1-d1-c1-r2-nats-1 20Gi), $(claim other-nats-js-other-nats-0 40Gi)]}"

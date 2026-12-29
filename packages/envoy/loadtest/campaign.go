@@ -9005,7 +9005,7 @@ func campaignClaimRun(claim string, runs []string) string {
 var errCampaignNoRunner = errors.New("the run has no runner pod")
 
 func (k kubeCampaignCluster) runner(ctx context.Context, name string) (string, error) {
-	pods, err := k.kubectl(ctx, "get", "pods", "-l", "job-name="+name+"-runner", "-o", "jsonpath={.items[*].metadata.name}")
+	pods, err := k.kubectl(ctx, "get", "pods", "-l", "job-name="+name+"-runner", "--field-selector=status.phase=Running", "-o", "jsonpath={.items[*].metadata.name}")
 	if err != nil {
 		return "", err
 	}

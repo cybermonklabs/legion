@@ -481,7 +481,7 @@ func sampleWindow(windowStart, windowEnd time.Time, procs []dispatchProcess, int
 			last = good[len(good)-1].Series
 		}
 		complete := p.Final != nil && p.Final.Complete
-		if p.Ended && !complete && len(good) > 0 && !good[len(good)-1].At.Before(windowEnd.Add(finalScrapeDrain)) {
+		if (p.Ended || p.Final != nil) && !complete && len(good) > 0 && !good[len(good)-1].At.Before(windowEnd.Add(finalScrapeDrain)) {
 			at := good[len(good)-1].At
 			out.ByScrape = append(out.ByScrape, processByScrape{Address: p.Address, Pod: p.Pod, Last: at, AfterS: at.Sub(windowEnd).Seconds()})
 			p.Ended, p.Final = false, nil

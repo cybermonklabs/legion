@@ -58,6 +58,8 @@ func TestUnstampedCountsSurviveUnusableScrapes(t *testing.T) {
 		{name: "missing final", record: judgeProcessRecord{Ended: true, Scrapes: []processScrape{scrape(0, 10), scrape(1, 20)}}, wantCount: 10, unmeasured: true},
 		{name: "missing final, scraped after the drain", record: judgeProcessRecord{Ended: true, Scrapes: drained}, wantCount: 30, byScrape: true},
 		{name: "a log with no final, scraped after the drain", record: judgeProcessRecord{Ended: true, Scrapes: drained}, log: unstampedLog, wantCount: 30, byScrape: true},
+		{name: "a process still up whose log has no final, scraped after the drain", record: judgeProcessRecord{Scrapes: drained}, log: unstampedLog, wantCount: 30, byScrape: true},
+		{name: "a process still up whose log has no final, last scraped in the drain", record: judgeProcessRecord{Scrapes: before}, log: unstampedLog, wantCount: 30, unmeasured: true},
 		{name: "incomplete final, scraped after the drain", record: judgeProcessRecord{Ended: true, Scrapes: drained}, log: incompleteLog, wantCount: 30, byScrape: true},
 		{name: "missing final, last scraped in the drain", record: judgeProcessRecord{Ended: true, Scrapes: before}, wantCount: 30, unmeasured: true},
 		{name: "lost scrape", record: judgeProcessRecord{Scrapes: []processScrape{scrape(0, 10), scrape(3, 40)}}, wantCount: 30, unmeasured: true},
@@ -118,7 +120,7 @@ func TestUnstampedCountsSurviveUnusableScrapes(t *testing.T) {
 						t.Errorf("live.unstamped is %+v, want an ungated count of %d", m, wantUnstamped)
 					}
 					named := slices.ContainsFunc(measures, func(m measure) bool {
-						return m.ID == measureLastScrapeAfterWindow && *m.Value == finalScrapeDrain.Seconds() && strings.Contains(m.Reason, "10.0.0.1:8080")
+						return m.ID == measureLastScrapeAfterWindow+".10.0.0.1:8080" && *m.Value == finalScrapeDrain.Seconds() && strings.Contains(m.Reason, "10.0.0.1:8080")
 					})
 					if named != c.byScrape {
 						t.Errorf("the report names the process that its last scrape stands for: %t, want %t (%+v)", named, c.byScrape, window.ByScrape)
