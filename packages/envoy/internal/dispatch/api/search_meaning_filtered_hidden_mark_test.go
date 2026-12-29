@@ -1,0 +1,209 @@
+package api
+
+import (
+	"fmt"
+	"net/http"
+	"slices"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+const (
+	filteredAdded     = "FADDED"
+	filteredAddedRows = 3 * filteredDepth
+	filteredAddedAt   = 700
+	filteredAddedFar  = 250
+	filteredRowsBound = 32
+)
+
+func (w *filteredWorld) addNearestComments(t *testing.T, issue string) []string {
+	t.Helper()
+	comments := make([]string, filteredAddedRows)
+	for at := range comments {
+		comments[at] = searchComment(t, w.handler, issue, filteredAuthor, filteredCommentText(0, filteredAddedAt+at))
+	}
+	return comments
+}
+
+func (w *filteredWorld) addNearestDocuments(t *testing.T, project, issue string) []string {
+	t.Helper()
+	documents := make([]string, filteredAddedRows)
+	for at := range documents {
+		documents[at] = filteredUpload(t, w.handler, issue, filteredAuthor,
+			filteredDocumentName(project, 0, filteredAddedAt+at), filteredDocumentText(0, filteredAddedAt+at))
+	}
+	return documents
+}
+
+func (w *filteredWorld) addStatusComments(t *testing.T, hamming int) []string {
+	t.Helper()
+	rig := &privateProjectRig{brokerTokenRig: &brokerTokenRig{handler: w.handler, deps: w.deps, database: w.database, served: w.served}}
+	issue := w.issue(t, filteredNear, filteredStatus)
+	comments := make([]string, filteredAddedRows)
+	for at := range comments {
+		comments[at] = storeLegacyStatusComment(t, rig, issue, "Dispatch changed the issues below.\n\n- "+filteredHidden+
+			"-1 moved from `triage` to `done` (`include_children`) "+filteredMarker(hamming, filteredAddedAt+at))
+	}
+	return comments
+}
+
+func (w *filteredWorld) addCopiedStatusComments(t *testing.T, hamming int) {
+	t.Helper()
+	comments := w.addStatusComments(t, hamming)
+	w.settle(t)
+	for _, comment := range comments {
+		plantStatusCopy(t, w.database, comment)
+	}
+}
+
+func (w *filteredWorld) addPrivateProject(t *testing.T) {
+	t.Helper()
+	createInteractionIssue(t, w.handler, filteredAdded, "Filtered triage thread of "+filteredAdded, "")
+	issue := createSearchIssue(t, w.handler, filteredAdded, "Filtered backlog thread of "+filteredAdded, "")
+	setIssueStatus(t, w.handler, issue, filteredStatus)
+	w.addNearestComments(t, issue)
+	w.addNearestDocuments(t, filteredAdded, issue)
+	makeProjectPrivate(t, w.database, w.deps, filteredAdded)
+}
+
+func (w *filteredWorld) takeAdded(t *testing.T) {
+	t.Helper()
+	w.settle(t)
+	drainSearchItems(t, t.Context(), w.database)
+	graphs(t, w.database)
+	markMeaningVectorGraphsResident(t, w.database)
+	w.readRows(t)
+}
+
+func (w *filteredWorld) marksOf(t *testing.T, of filteredSearchOf, login string) string {
+	t.Helper()
+	reader, err := access.Resolve(t.Context(), w.database.Pool, model.BrowserActor(login))
+	if err != nil {
+		t.Fatalf("resolve what %s may read: %v", login, err)
+	}
+	of.reader = &reader
+	got := w.search(t, of)
+	if got.err != nil {
+		t.Fatalf("%s failed: %v", got.what, got.err)
+	}
+	var steps, counted []string
+	for _, step := range got.record.Steps {
+		if step.Name == searchStepFilteredPass || step.Name == searchStepColdDropped {
+			steps = append(steps, step.Name+" "+step.Path+" "+step.Outcome)
+		}
+	}
+	for series, count := range searchDegradedCounts(t, w.registry) {
+		if rise := count - got.before[series]; rise != 0 {
+			counted = append(counted, fmt.Sprintf("%s +%d", series, rise))
+		}
+	}
+	slices.Sort(counted)
+	return fmt.Sprintf("answer %q, record %q for %q, counters %v, steps %v",
+		got.answer.Degraded, deref(got.record.Degraded), deref(got.record.DegradedCause), counted, steps)
+}
+
+func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		add, twin func(t *testing.T, w *filteredWorld)
+		login     string
+		seen      bool
+	}{
+		{"a private project's", func(t *testing.T, w *filteredWorld) { w.addPrivateProject(t) }, nil, filteredAuthor, false},
+		{"control: a private project's, as its owner", func(t *testing.T, w *filteredWorld) { w.addPrivateProject(t) }, nil, "alice", true},
+		{"deleted", func(t *testing.T, w *filteredWorld) {
+			issue := w.issue(t, filteredNear, filteredStatus)
+			comments, documents := w.addNearestComments(t, issue), w.addNearestDocuments(t, filteredNear, issue)
+			w.settle(t)
+			for _, comment := range comments {
+				asOfWrite(t, w.handler, http.MethodDelete, "/api/v1/comments/"+comment, nil, filteredAuthor)
+			}
+			for _, document := range documents {
+				markDeleted(t, w.database, document, 1)
+			}
+		}, nil, filteredAuthor, false},
+		{"control: the deleted rows, kept", func(t *testing.T, w *filteredWorld) {
+			issue := w.issue(t, filteredNear, filteredStatus)
+			w.addNearestComments(t, issue)
+			w.addNearestDocuments(t, filteredNear, issue)
+		}, nil, filteredAuthor, true},
+		{"a status comment's hidden lines", func(t *testing.T, w *filteredWorld) { w.addStatusComments(t, 0) },
+			func(t *testing.T, w *filteredWorld) { w.addStatusComments(t, filteredAddedFar) }, filteredAuthor, false},
+		{"a status comment's hidden lines, with the copies of the release before",
+			func(t *testing.T, w *filteredWorld) { w.addCopiedStatusComments(t, 0) },
+			func(t *testing.T, w *filteredWorld) { w.addCopiedStatusComments(t, filteredAddedFar) }, filteredAuthor, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			subject, twin := newFilteredWorld(t), newFilteredWorld(t)
+			row.add(t, subject)
+			if row.twin != nil {
+				row.twin(t, twin)
+			}
+			subject.takeAdded(t)
+			twin.takeAdded(t)
+			compared, marked, differed := 0, 0, 0
+			compare := func(form string, of filteredSearchOf) {
+				t.Helper()
+				got, want := subject.marksOf(t, of, row.login), twin.marksOf(t, of, row.login)
+				compared++
+				if strings.Contains(want, searchCauseFilterBudget) {
+					marked++
+				}
+				if got == want {
+					return
+				}
+				differed++
+				if !row.seen {
+					t.Errorf("%s, T %d and R %d, is marked otherwise with the added rows:\n  %s\nwithout\n  %s", form, of.exact, of.rows, got, want)
+				}
+			}
+			for _, kind := range filteredKinds {
+				for _, filter := range filteredFilters {
+					named := filter
+					named.set = func(p *searchParameters) {
+						filter.set(p)
+						p.projects = []string{filteredNear, filteredAdded}
+					}
+					for _, scope := range []struct {
+						name   string
+						filter filteredFilter
+					}{{"in every project", filter}, {"in two projects named", named}} {
+						for _, w := range []*filteredWorld{subject, twin} {
+							seedExec(t, w.database, "forget the searches of the form before", `delete from search_records`)
+						}
+						form := fmt.Sprintf("a %s search with %s %s", kind, filter.name, scope.name)
+						of := filteredSearchOf{kind: kind, filter: scope.filter}
+						for _, of.exact = range []int64{1, 4} {
+							compare(form, of)
+						}
+						completes := sort.Search(filteredRowsBound, func(rows int) bool {
+							bounded := of
+							bounded.rows = 1 + int64(rows)
+							got := twin.search(t, bounded)
+							return len(got.passes) == 1 && got.passes[0].outcome == meaningFilteredComplete
+						})
+						if completes == 0 || completes == filteredRowsBound {
+							t.Fatalf("%s completes its count at R %d, want an R from 2 to %d", form, 1+completes, filteredRowsBound)
+						}
+						for _, of.rows = range []int64{int64(completes), 1 + int64(completes)} {
+							compare(form, of)
+						}
+					}
+				}
+			}
+			if marked == 0 || marked == compared {
+				t.Errorf("control: %d of %d searches without the added rows are marked %s, want some and not all", marked, compared, searchCauseFilterBudget)
+			}
+			if row.seen && differed == 0 {
+				t.Errorf("rows that %s may read changed the marks of none of %d searches", row.login, compared)
+			}
+			t.Logf("%d searches compared, %d marked %s without the added rows, %d differ with them", compared, marked, searchCauseFilterBudget, differed)
+		})
+	}
+}
