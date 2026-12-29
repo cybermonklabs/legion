@@ -1094,8 +1094,8 @@ func TestAnotherAccountsFixedTradeTakesNoNameALiveBindingHolds(t *testing.T) {
 // TestThePilotTakesItsOwnLegacyNameAfterItsPassLeavesTheHold takes the holder off the pilot's
 // binding, as a release before migration 0075 wrote it, and lapses its hold. The pilot's own
 // broker leaves the hold in its pass, since the binding names no holder, and its trade with the
-// registered key still takes the name with no expiry: a binding that names no holder refuses the
-// name to no one, and its registrar's own trade and registration repair it.
+// registered key still takes the name with no expiry: the hold names the pilot's own account, and
+// a claim of the account a hold already names keeps it, where no other identity may take it.
 func TestThePilotTakesItsOwnLegacyNameAfterItsPassLeavesTheHold(t *testing.T) {
 	t.Parallel()
 	f := pilotFixture(t)

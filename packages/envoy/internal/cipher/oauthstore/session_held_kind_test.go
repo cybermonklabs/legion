@@ -9,7 +9,7 @@ import (
 func TestTheRefusalNamesTheKindOfItsHolderAndNoIdentity(t *testing.T) {
 	for _, c := range []struct {
 		holder, claimant, want string
-		fixed                  bool
+		fixed, registered      bool
 	}{
 		{holder: personPrincipal, claimant: gracePrincipal, want: "another person"},
 		{holder: graceSignIn, claimant: personPrincipal, want: "another person's Dispatch sign-in"},
@@ -19,8 +19,12 @@ func TestTheRefusalNamesTheKindOfItsHolderAndNoIdentity(t *testing.T) {
 		{holder: workflowPrincipal, claimant: personPrincipal, want: "a GitHub Actions workflow"},
 		{holder: "named:ACME:ada@example.com", claimant: personPrincipal, want: "another identity"},
 		{holder: accountPrincipal, claimant: personPrincipal, fixed: true, want: "the identity the broker's configuration fixes it for"},
+		{holder: accountPrincipal, claimant: personPrincipal, fixed: true, registered: true,
+			want: "the identity a live actor binding registered it for"},
+		{holder: "", claimant: personPrincipal, fixed: true, registered: true,
+			want: "the identity that registered the name, which the registration that holds it did not record"},
 	} {
-		held := &oauthstore.SessionHeldError{Session: "s", Holder: c.holder, Fixed: c.fixed}
+		held := &oauthstore.SessionHeldError{Session: "s", Holder: c.holder, Fixed: c.fixed, Registered: c.registered}
 		if got := held.HolderKind(c.claimant); got != c.want {
 			t.Errorf("HolderKind of %q for %q = %q, want %q", c.holder, c.claimant, got, c.want)
 		}

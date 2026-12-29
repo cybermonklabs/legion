@@ -321,7 +321,8 @@ func TestAReservationLeavesANameALiveBindingHoldsForAnother(t *testing.T) {
 // another principal while a live actor binding names its own holder. The claim the settings fix
 // takes any name, so without this rule the other principal's trade would hold the name with no
 // expiry while the registration's binding is live, whatever the reservation pass did. A binding
-// that names no holder refuses nothing, since it does not say whose the name is.
+// that names no holder refuses the take as well, since it cannot say the name is the claimant's,
+// and the claimant here holds nothing of the name.
 func TestAFixedClaimTakesNoNameALiveBindingHoldsForAnother(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -332,7 +333,7 @@ func TestAFixedClaimTakesNoNameALiveBindingHoldsForAnother(t *testing.T) {
 	}{
 		{name: "a live binding of another holder", session: "claim-under-binding", holder: registered},
 		{name: "a live binding of another holder with no hold row", session: "claim-under-swept-binding", holder: registered, swept: true},
-		{name: "a live binding that names no holder", session: "claim-under-legacy-binding", holder: "", taken: true},
+		{name: "a live binding that names no holder", session: "claim-under-legacy-binding", holder: ""},
 		{name: "a live binding of the claiming principal", session: "claim-under-own-binding", holder: claiming, taken: true},
 		{name: "an ended binding", session: "claim-under-ended-binding", holder: registered, ended: true, taken: true},
 	} {
@@ -441,5 +442,112 @@ func TestAFixedClaimWaitingOnARegistrationTakesNoNameItRegistered(t *testing.T) 
 				t.Fatalf("after the claim %s is held by %q with no expiry = %t (%v); want %s with no expiry", row.session, principal, forever, err, pilot)
 			}
 		})
+	}
+}
+
+// TestNoClaimTakesALapsedNameALiveBindingHolds is the hole the strict reservation rule leaves
+// open. A name the settings reserve carries a live binding an earlier release registered, so it
+// names no holder; an older broker's pass gave its hold a 90-day expiry and the hold has lapsed.
+// The pass of this release leaves such a name alone, since a binding that names no holder cannot
+// say the name is the reserved account's, so nothing gives the hold its lack of an expiry back.
+// A third identity's trade then meets a lapsed hold, which every claim may take. It must not:
+// while a live actor binding of the name names a holder other than the claimant, among them one
+// that names none, no claim takes the name, whatever the hold's expiry says. The claimant that
+// already holds the name keeps it, and a registrar's own registration again names the holder and
+// is the repair. An ended binding holds nothing.
+func TestNoClaimTakesALapsedNameALiveBindingHolds(t *testing.T) {
+	ctx := context.Background()
+	const pilot, third = accountPrincipal, "account:system:serviceaccount:example-ns:example-third"
+	for _, row := range []struct {
+		name, session, holder, hold string
+		ended, swept, reserved      bool
+		taken                       bool
+	}{
+		{name: "the reserved name's live binding names no holder", session: "reserved-legacy", hold: pilot, reserved: true},
+		{name: "the live binding names another holder", session: "lapsed-named", holder: pilot, hold: pilot},
+		{name: "the sweep left no hold under a binding that names no holder", session: "swept-legacy", swept: true},
+		{name: "the claimant holds the lapsed name itself", session: "lapsed-own", hold: third, taken: true},
+		{name: "the binding has ended", session: "lapsed-ended", hold: pilot, ended: true, taken: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s, pool := newStore(t)
+			if row.reserved {
+				s.Reserved = map[string]string{row.session: pilot}
+			}
+			var holder *string
+			if row.holder != "" {
+				holder = &row.holder
+			}
+			if _, err := pool.Exec(ctx, `insert into oauth_actor_bindings (id, session, actor_uid, generation, registrar, owner, thumbprint, person, project_scope, projects, holder, ended_at)
+				values (gen_random_uuid(), $1, 'actor-uid', 1, $2, 'example-session', 'key-thumbprint', 'ada@example.com', 'named', '{ACME}', $3, case when $4 then now() else null end)`,
+				row.session, registrarA, holder, row.ended); err != nil {
+				t.Fatalf("write the binding of %s: %v", row.session, err)
+			}
+			if !row.swept {
+				if _, err := pool.Exec(ctx, `insert into oauth_session_bindings (session, principal, expires_at) values ($1, $2, now() - interval '1 second')`,
+					row.session, row.hold); err != nil {
+					t.Fatalf("write the lapsed hold of %s: %v", row.session, err)
+				}
+			}
+			_, err := s.BindSession(ctx, row.session, third, false, time.Now().Add(time.Hour))
+			var principal string
+			var lapsed bool
+			read := pool.QueryRow(ctx, `select principal, expires_at <= now() from oauth_session_bindings where session = $1`, row.session).Scan(&principal, &lapsed)
+			if row.taken {
+				if err != nil || read != nil || principal != third || lapsed {
+					t.Fatalf("the trade of %s = %v, and the name is held by %q, lapsed = %t (%v); want it taken by %s", row.session, err, principal, lapsed, read, third)
+				}
+				return
+			}
+			if !errors.Is(err, oauthstore.ErrSessionHeld) {
+				t.Fatalf("the third identity's trade of %s = %v; want ErrSessionHeld while the binding is live", row.session, err)
+			}
+			if !strings.Contains(err.Error(), row.session) {
+				t.Errorf("the refusal %q does not name the session %s", err, row.session)
+			}
+			if row.swept {
+				if !errors.Is(read, pgx.ErrNoRows) {
+					t.Fatalf("after the refused trade %s is held by %q (%v); want no hold row at all", row.session, principal, read)
+				}
+				return
+			}
+			if read != nil || principal != row.hold || !lapsed {
+				t.Fatalf("after the refused trade %s is held by %q, lapsed = %t (%v); want %s with its lapsed expiry", row.session, principal, lapsed, read, row.hold)
+			}
+		})
+	}
+}
+
+// TestTheRegistrarsOwnRegistrationRepairsABindingThatNamesNoHolder is the repair the rule above
+// leaves: the registrar registers the same generation and key again, which names the holder on the
+// binding and holds the name for it with no expiry, where a claim of the same account could not.
+func TestTheRegistrarsOwnRegistrationRepairsABindingThatNamesNoHolder(t *testing.T) {
+	ctx := context.Background()
+	s, pool := newStore(t)
+	const session, holder = "pilot-session", "google:pilot@example.com"
+	b := registeredActorBinding(t, s)
+	if changed, err := pool.Exec(ctx, `update oauth_actor_bindings set holder = null where id = $1`, b.ID); err != nil || changed.RowsAffected() != 1 {
+		t.Fatalf("model the binding an earlier release registered: %d rows, %v", changed.RowsAffected(), err)
+	}
+	if _, err := pool.Exec(ctx, `update oauth_session_bindings set expires_at = now() - interval '1 second' where session = $1`, session); err != nil {
+		t.Fatalf("lapse the hold: %v", err)
+	}
+	if _, err := s.BindSession(ctx, session, "account:system:serviceaccount:example-ns:example-third", false, time.Now().Add(time.Hour)); !errors.Is(err, oauthstore.ErrSessionHeld) {
+		t.Fatalf("a third identity's trade = %v; want ErrSessionHeld", err)
+	}
+	if _, _, err := s.RegisterActorBinding(ctx, oauthstore.ActorBinding{
+		Session: session, ActorUID: "actor-uid", Generation: 1, Registrar: registrarA, Owner: "example-session",
+		Thumbprint: "key-thumbprint", Person: "ada@example.com", ProjectScope: "named", Projects: []string{"ACME"},
+	}, holder); err != nil {
+		t.Fatalf("the registrar's own registration again: %v", err)
+	}
+	var named, holding string
+	if err := pool.QueryRow(ctx, `select coalesce(actor.holder, ''), binding.principal from oauth_actor_bindings actor
+		join oauth_session_bindings binding on binding.session = actor.session
+		where actor.session = $1 and actor.ended_at is null and binding.expires_at = 'infinity'::timestamptz`, session).Scan(&named, &holding); err != nil {
+		t.Fatalf("after the registration the binding and its hold read %v", err)
+	}
+	if named != holder || holding != holder {
+		t.Fatalf("after the registration the binding names %q and the name is held by %q; want %s in both, with no expiry", named, holding, holder)
 	}
 }

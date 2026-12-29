@@ -2180,15 +2180,18 @@ pilot's binding ends: a name a live registration holds is not the settings' to g
 pass whose own settings fix the name for another account does not take it while the binding is
 live, whatever has become of the hold, neither a hold that has lapsed nor a name whose hold the
 sweep deleted, and that account's own token exchange under the name is refused too, with
-`400 invalid_grant`. Both rules read the holder the registration recorded on the binding, so they
-hold for a binding this release registered. A binding an earlier release registered names no
-holder (migration 0075), and names nobody to protect: the pass leaves such a name alone, and a
-token exchange under the name is refused by nothing but the hold itself, as before this release.
-Its registrar's next registration of the same
-generation and key names the holder and brings both rules into force. It leaves the name and logs `broker: the token exchange left a session name the
+`400 invalid_grant`. While the binding is live no trade of any kind takes the name from the hold
+it finds, whatever that hold's expiry says, a hold that has lapsed and a name whose hold the sweep
+deleted among them: only the account the hold already names keeps it. Both rules read the holder
+the registration recorded on the binding, which every registration from this release writes. A
+binding an earlier release registered names no holder (migration 0075), so it says the name is
+nobody's: the pass leaves such a name alone, and no trade takes it either, which leaves the name
+to the account that holds it until the binding ends. Its registrar's own registration of the same
+generation and key again is the repair, and the one claim that proves the name is that account's:
+it names the holder, holds the name with no expiry, and brings both rules back into force. The
+pass leaves the name and logs `broker: the token exchange left a session name the
 configuration fixes with its holder until the entry claims it`, with the holder it read and an
-empty `holder` where no hold row is left. A binding that names no holder is left alone too, since
-it cannot say the name is that account's. Settings that move a session name from the pilot to
+empty `holder` where no hold row is left. Settings that move a session name from the pilot to
 another account therefore take effect only after the pilot's binding ends.
 While the binding is live, a
 broker that cannot tell whom the hold's holder acts for refuses a pane registration under the
