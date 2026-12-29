@@ -91,7 +91,7 @@ func (r *buildRig) lostRun(run jobRun) BuildRead {
 	return r.read()
 }
 
-func TestMergeBotBuildServiceWithoutWorker(t *testing.T) {
+func TestMergeBotBuildServiceWitnessesTheWorker(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
@@ -130,10 +130,8 @@ func TestMergeBotBuildServiceWithoutWorker(t *testing.T) {
 			if read.State != tc.want {
 				t.Fatalf("after all parts completed: state %v (%s), want %v", read.State, read.Reason, tc.want)
 			}
-			for _, kind := range []string{BuildJobWorker, BuildPodSeen, BuildPodEnd} {
-				if events := r.jr.kinds(kind); len(events) != 0 {
-					t.Fatalf("journal recorded worker observations: %+v", events)
-				}
+			for _, job := range append(plans, parts...) {
+				r.requireWorkerWitness(job)
 			}
 			if tc.want == BuildFailed {
 				if len(read.Failures.Jobs) != 1 || read.Failures.Jobs[0].Evidence.File == nil ||
@@ -376,7 +374,7 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		created := r.now
 		r.now = r.now.Add(70 * time.Minute)
 		r.mgr.edit(r.jobName(plan), func(j *fakeBuildJob) {
-			j.workload = BuildWorkload{Admitted: true, AdmittedAt: created.Add(61 * time.Minute)}
+			j.workload = BuildWorkload{Admitted: true, AdmittedAt: created.Add(61 * time.Minute), Cluster: rigWorker}
 		})
 		wantNoResult(t, r.read(), "past the limit")
 	})
@@ -427,7 +425,7 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		r.read()
 		plan := r.jobsOf(BuildRolePlan)[0]
 		r.mgr.edit(r.jobName(plan), func(j *fakeBuildJob) {
-			j.workload = BuildWorkload{Admitted: true}
+			j.workload = BuildWorkload{Admitted: true, Cluster: rigWorker}
 		})
 		wantNoResult(t, r.read(), "admitted without an admission timestamp")
 	})
@@ -469,7 +467,7 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		if _, err := r.tester.step(context.Background(), b, r.s, r.push, r.now, &causeCache{}); err == nil {
 			t.Fatal("the cut-off end reported no error")
 		}
-		r.tester = &BuildTester{Settings: r.tester.Settings, Manager: newFakeManager(), Bucket: r.bkt, Journal: r.jr,
+		r.tester = &BuildTester{Settings: r.tester.Settings, Manager: newFakeManager(), Workers: r.workers, Bucket: r.bkt, Journal: r.jr,
 			PublishTargetReports: r.tester.PublishTargetReports}
 		b.BuildTester = r.tester
 		r.stepBot(b)
@@ -530,7 +528,7 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		r.admit(plan)
 		r.publish(plan, jobRun{objects: r.planObjects()})
 		r.mgr.beforeWorkload = func() {
-			r.mgr.edit(r.jobName(plan), func(j *fakeBuildJob) { j.job.Complete = true })
+			r.finishJob(plan, jobRun{})
 			r.mgr.beforeWorkload = nil
 		}
 		if read := r.read(); read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != 0 || len(r.bkt.reads) != 0 {
@@ -1036,11 +1034,11 @@ func TestMergeBotBuildServiceLostCreateRejectsTheSameGeneratedJob(t *testing.T) 
 	if err != nil || !exists || !strings.HasPrefix(name, plan+"-") || job.UID == "" || job.Labels[rigLabel] != r.token(plan) {
 		t.Fatalf("the generated Job does not match the intent's name and token: %+v, %t, %v", job, exists, err)
 	}
+	r.publishForJob(plan, name, jobRun{objects: r.planObjects()})
 	r.mgr.edit(name, func(j *fakeBuildJob) {
-		j.workload = BuildWorkload{Admitted: true, AdmittedAt: r.now}
-		j.job.Complete = true
+		j.workload = BuildWorkload{Admitted: true, AdmittedAt: r.now, Cluster: rigWorker}
+		j.job.Complete, j.job.CompletedAt = true, r.now
 	})
-	r.publish(plan, jobRun{objects: r.planObjects()})
 
 	wantNoResult(t, r.read(), "outcome is unknown")
 	if len(r.jr.kinds(BuildJobCreated)) != 0 || len(r.bkt.reads) != 0 || len(r.mgr.deletes) != 0 {

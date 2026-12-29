@@ -63,6 +63,9 @@ func TestBuildJobRenderMakesEveryRunNameTheJobs(t *testing.T) {
 		m.Annotations["theorem.dev/run"] != "mbb-1-plan" || job.Spec.ActiveDeadlineSeconds != 3600 || job.Spec.Template.Metadata.Labels["legion-remote-test/run"] != "mbb-1-plan" {
 		t.Fatalf("metadata %+v, deadline %d", m, job.Spec.ActiveDeadlineSeconds)
 	}
+	if token := job.Spec.Template.Metadata.Labels["example.invalid/run-token"]; token != "token" {
+		t.Fatalf("pod template token = %q, want token", token)
+	}
 	claim := job.Spec.Template.Spec.InitContainers[0].Env
 	if claim[0].Value != "mbb-1-plan" || claim[1].Value != "out/legion/mbb-1-plan/one-shot-claim" {
 		t.Fatalf("the claim container's env %+v", claim)

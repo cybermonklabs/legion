@@ -16,6 +16,7 @@ import (
 type BuildTester struct {
 	Settings             BuildSettings
 	Manager              BuildManager
+	Workers              BuildWatchSource
 	Bucket               BuildBucket
 	Journal              BuildJournal
 	Log                  *slog.Logger
@@ -24,8 +25,9 @@ type BuildTester struct {
 	MainRunsAt       func(context.Context, string, string) ([]BuildRunRef, error)
 	PredecessorRunAt func(context.Context, Staging) (BuildRunRef, error)
 
-	mu       sync.Mutex
-	lastRead map[string]time.Time
+	mu        sync.Mutex
+	lastRead  map[string]time.Time
+	followers map[buildFollowerKey]context.CancelFunc
 }
 
 func (t *BuildTester) Kind() string { return TesterBuild }
