@@ -1,4 +1,6 @@
 {
+  "bridgeSessionVariable": "LEGION_CLAUDE_BRIDGE_SESSION",
+  "sourcesSuffix": ".envoy-sources.ndjson",
   "fresh": [
     "/usr/local/bin/claude",
     "-p",

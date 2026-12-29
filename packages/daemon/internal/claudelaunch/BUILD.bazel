@@ -27,6 +27,8 @@ go_test(
     tools = ["claude"],  # keep
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/claudebridge",
+        "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/testwait",
     ],
 )

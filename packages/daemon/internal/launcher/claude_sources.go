@@ -12,9 +12,13 @@ import (
 )
 
 func (k *claudeKeeper) captureSources(files ompsessions.KeeperFiles, transcript ompsessions.KeeperRow) ompsessions.KeeperSourceEvidence {
-	list := k.locals[files.Sources]
+	list, local := k.locals[files.Sources], k.locals[files.Transcript]
+	comparison := ompsessions.KeeperTranscriptDiverged
+	if local.err == nil {
+		comparison = k.transcript.compare(transcript.Content, local.content)
+	}
 	return ompsessions.KeeperSourceEvidence{KeeperRow: ompsessions.KeeperRow{Content: list.content, Written: list.written},
-		Comparison: k.transcript.compare(transcript.Content, k.locals[files.Transcript].content)}
+		Comparison: comparison, Unreadable: list.err != nil}
 }
 
 func (f *keptFile) compare(row, local []byte) ompsessions.KeeperTranscriptComparison {

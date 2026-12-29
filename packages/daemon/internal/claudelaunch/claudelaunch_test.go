@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/claudebridge"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 )
 
 var testPaths = Paths{Legion: "/opt/legion/bin/legion", Claude: "/usr/local/bin/claude", PluginDir: "/opt/legion/claude-envoy"}
@@ -45,9 +47,20 @@ func TestArgvIsTheStartThatThePluginKnows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var starts struct{ Fresh, Resumed []string }
+	var starts struct {
+		Fresh, Resumed        []string
+		BridgeSessionVariable string
+		SourcesSuffix         string
+	}
 	if err := json.Unmarshal(fixture, &starts); err != nil {
 		t.Fatal(err)
+	}
+	if claudebridge.SessionVariable != starts.BridgeSessionVariable {
+		t.Errorf("the bridge session variable = %q, want the fixture's %q", claudebridge.SessionVariable, starts.BridgeSessionVariable)
+	}
+	const transcript = "/state/claude/projects/-work/11111111-2222-4333-8444-555555555555.jsonl"
+	if got, want := ompsessions.KeeperSourcesPath(transcript), strings.TrimSuffix(transcript, ".jsonl")+starts.SourcesSuffix; got != want {
+		t.Errorf("the keeper's source path = %q, want the fixture's %q", got, want)
 	}
 	for _, start := range []struct {
 		name   string

@@ -217,7 +217,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
   - A Claude Code session into which `/teleport` pulled a cloud session.
 
-  - A Claude Code session of a Legion pod from before the launcher kept the list beside its transcript, one whose list the launcher once found gone, cut inside a line, going on with other lines, or cut short beside a transcript that was not saved whole, and one whose list two launchers saved (`packages/daemon/internal/launcher/claude.go`).
+  - A Claude Code session of a Legion pod whose source list the keeper cannot prove whole under the rule in [packages/daemon/ARCHITECTURE.md](../daemon/ARCHITECTURE.md#agents-workspaces-and-pods).
 
   - A Codex thread of a release before 0.155.0 or of a pre-release, one that a client resumes with a history of its own, one that `thread/revert` cut back, and one that starts with the source `clear`.
     One Codex process serves several threads, so nothing shows which of them a cleared one follows.

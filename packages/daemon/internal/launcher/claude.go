@@ -153,6 +153,7 @@ type claudeKeeper struct {
 type localFile struct {
 	content []byte
 	written time.Time
+	err     error
 }
 
 type rowWrite func(ctx context.Context, conn *ompsessions.Conn, path string, saved int64, content []byte, mtime time.Time) error
@@ -418,15 +419,15 @@ func (k *claudeKeeper) readLocals() {
 			limit = ompsessions.KeeperSourcesMaxBytes + 1
 		}
 		content, written, err := readHead(path, limit)
-		if err == nil {
-			k.locals[path] = localFile{content: content, written: written}
+		if !errors.Is(err, os.ErrNotExist) {
+			k.locals[path] = localFile{content: content, written: written, err: err}
 		}
 	}
 }
 
 func (k *claudeKeeper) unsaved(path string, row []byte) ([]byte, time.Time) {
 	local, there := k.locals[path]
-	if !there {
+	if !there || local.err != nil {
 		return nil, time.Time{}
 	}
 	f := k.transcript
@@ -612,6 +613,7 @@ func (k *claudeKeeper) saveFile(ctx context.Context, f *keptFile) error {
 	case readErr != nil:
 		return fmt.Errorf("read the row it moved to: %w", readErr)
 	case adopted:
+		f.recheck = true
 		return k.saveChanges(ctx, f)
 	}
 	return err

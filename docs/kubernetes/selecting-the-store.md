@@ -333,6 +333,7 @@ In the acquisition transaction, the keeper saves source evidence before it adds 
 It compares the original saved transcript and list with local bytes read before the transaction.
 A missing or shortened list beside unsaved transcript bytes becomes durably incomplete rather than being restored as whole.
 A transcript or list that diverges from its saved counterpart also makes the list incomplete.
+An unreadable local transcript, unlike an absent one, makes the source list durably incomplete before restore.
 An unfenced transcript write invalidates completeness too.
 A same-length rewrite by an old unfenced launcher is not detected by the length-only ownership record.
 These decisions survive a retry or a later takeover.
@@ -345,8 +346,7 @@ A phase record starts as `{}`.
 A source row that has never held a list contains only empty lines and is marked pending in ownership metadata.
 It remains unknown to readers until the hook writes its first valid list.
 An old empty source row is not pending: it stays incomplete.
-Readers skip exactly-empty padding lines, not malformed or unfinished source entries.
-Restored source files contain the entries without the database row's empty fencing lines.
+The launcher strips the database row's empty fencing lines before writing the source list locally.
 Each later owner write also leaves its row longer than before.
 The keeper's transaction ends after 10 seconds without a message from its launcher.
 Local files are read before it takes the locks, and content is sent in parts of at most 1 MiB.
@@ -357,7 +357,7 @@ The keeper reaches the session database through the generation's proxy socket un
 It checks for changes every two seconds, and at once when the plugin asks.
 Each pass runs synchronously with a ten-second timeout.
 It reads the transcript's new bytes first, then reads and saves the source list, then saves exactly those captured transcript bytes, followed by the two records.
-An adopted pending transcript write repeats that entire order; a rewrite or append during the source save is read on the next pass.
+An adopted pending transcript write rechecks its full prefix digest and repeats that entire order; a rewrite or append during the source save is read on the next pass.
 A source save without a confirmed answer leaves the transcript for the next pass.
 Each transcript write checks the source row's length against the launcher's last confirmed length in the same transaction, locking the source row before the transcript.
 The same check applies when confirming transcript bytes for a receipt.

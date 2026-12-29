@@ -331,8 +331,9 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A same-length rewrite by an old unfenced launcher is not detected by the length-only ownership record.
   In the same transaction the opening reconciles source evidence against the original saved transcript and list before adding whole local transcript lines.
   Missing, shortened or divergent source evidence beside retained unsaved transcript bytes becomes durably incomplete before those bytes enter the table.
+  An unreadable local transcript, unlike an absent one, makes the source list durably incomplete before restore.
   An ownership upgrade that first adds the source list, or a detected unfenced transcript write, also invalidates completeness.
-  The source callback reports local bytes and how the local transcript compares with its saved row; one reconciliation function decides valid prefixes, pending reservations and durable loss.
+  The source callback reports local bytes and how the local transcript compares with its saved row; `ReconcileKeeperSources` in `internal/ompsessions/keeper_sources.go` decides valid prefixes, pending reservations and durable loss.
   It uses bytes read before the transaction, so disk work holds no database lock.
   The opening then adds whole transcript and host-record lines that the row lacks, up to the first invalid UTF-8 or zero-byte line, and restores the rows before the agent starts.
   So the file begins with the exact bytes of its row, except where the two really differ and the local file is taken: the first save then replaces the row.
@@ -348,12 +349,12 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A start writes the saved records back where the local file is missing or does not begin with them.
   A running keeper neither saves nor confirms a file that is shorter than the saved records or differs from their last 4096 bytes.
   Every periodic, final or requested save reads the transcript's new bytes first, then reads and saves their source evidence, then saves exactly those captured transcript bytes before the records.
-  Adopting a pending transcript write repeats that entire read-and-save order.
+  Adopting a pending transcript write rechecks its full prefix digest and repeats that entire read-and-save order.
   A failed or unconfirmed source write leaves the transcript unchanged for that pass.
   Detecting a transcript rewrite ends its append state before the source write, so a failed source save cannot make a later pass append to the old beginning.
   Transcript writes and transcript-byte confirmations compare the source row's length with the launcher's last confirmed length in the same transaction, locking sources before the transcript.
   The plugin writes each source entry durably to disk before the words it describes, and the launcher relies on that ordering.
-  Source entries survive restore and append; source files omit the row's empty fencing lines, which source readers ignore.
+  Source entries survive restore and append; the launcher strips the row's empty fencing lines before writing source files locally.
   A never-written source reservation stays unknown until the hook's first valid list.
   A lost list gets a `complete:false` entry that cannot be erased by a later owned rewrite, adoption or takeover.
   Source-file reads are bounded at 1 MiB plus one byte; an oversized file retains known entries and records incomplete evidence.
