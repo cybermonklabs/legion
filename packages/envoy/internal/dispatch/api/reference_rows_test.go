@@ -697,7 +697,7 @@ func TestReferencedByRoutesHoldTheirRowsToTheGrantsOfTheirOwnSnapshot(t *testing
 					ran.Store(true)
 				}
 			}}
-			handler, database, deps, reference := referenceRowsParentFixture(t, testServerOptions{referenceReadHooks: hooks})
+			handler, database, deps, reference := referenceRowsParentFixture(t, testServerOptions{graphTestOptions: graphTestOptions{referenceReadHooks: hooks}})
 			seedMember(t, database, deps, erin, "full", "PRIV")
 			target := route + "?" + referenceRowsQuery(reference, "header").Encode()
 			read := func(login string) string {
