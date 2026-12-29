@@ -489,8 +489,6 @@ const lateNoImportedLaunch = "does not serve an imported launch"
 
 const lateAcceptedReport = "accepted"
 
-const lateDifferentFacts = "already holds different report facts"
-
 func (r *lateCompletionLive) implementation() map[string]any {
 	return map[string]any{"op": "handoff_complete", "summary": lateImplementSummary, "report": r.report("implement")}
 }
@@ -671,9 +669,19 @@ func (r *lateCompletionLive) finishedTesterRepeats() {
 		call.release()
 		result = call.awaitResult(t, 2*time.Minute)
 		r.note("the stand-in's turn called legion %s; the tool answered (error %t): %s", inputOf(call), result.isError, result.text)
-		if !result.isError || strings.Contains(result.text, lateNoCompletionPhase) || !strings.Contains(result.text, lateDifferentFacts) {
-			t.Fatalf("the finished tester's repeat, which carried the report identity its task named, was answered %q; want Dispatch's own refusal of a second report of that submission, which names %q, and not the phase a legacy claim is looked up by",
-				result.text, lateDifferentFacts)
+		if result.isError || strings.Contains(result.text, lateNoCompletionPhase) {
+			t.Fatalf("the finished tester's repeat, which carried the report identity its task named, was answered %q; want the receipt its launch already holds, answered again by the route that identity names, not the phase a legacy claim is looked up by",
+				result.text)
+		}
+		var replayed struct {
+			ID    string `json:"id"`
+			Issue string `json:"issue"`
+			Run   string `json:"run"`
+		}
+		if err := json.Unmarshal([]byte(result.text), &replayed); err != nil ||
+			replayed.ID != r.testReceipt.ID || replayed.Issue != r.key || replayed.Run != r.testerRetained.attempt {
+			t.Fatalf("the finished tester's repeat was answered %q (%v); want receipt %s of attempt %s of %s again, with no second report written",
+				result.text, err, r.testReceipt.ID, r.testerRetained.attempt, r.key)
 		}
 		r.sameInventory("the finished tester's repeat", stood)
 	} else {
@@ -720,9 +728,9 @@ func (r *lateCompletionLive) eachAnswerIsTheBranchs() {
 		if problem := answeredAsRefused("the finished tester's repeat", r.testerRepeat, r.head, "HANDOFF_ALREADY_RECORDED"); problem != "" {
 			wrong = append(wrong, problem)
 		}
-	case !r.testerRepeat.result.isError || strings.Contains(r.testerRepeat.result.text, lateNoCompletionPhase):
-		wrong = append(wrong, fmt.Sprintf("the finished tester's repeat answered %q, want the refusal of the route its report identity names",
-			r.testerRepeat.result.text))
+	case r.testerRepeat.result.isError || !strings.Contains(r.testerRepeat.result.text, r.testReceipt.ID):
+		wrong = append(wrong, fmt.Sprintf("the finished tester's repeat answered %q, want receipt %s again from the route its report identity names",
+			r.testerRepeat.result.text, r.testReceipt.ID))
 	}
 	if len(wrong) > 0 {
 		t.Fatal(strings.Join(wrong, "; "))
@@ -735,7 +743,7 @@ func (r *lateCompletionLive) eachAnswerIsTheBranchs() {
 	}
 	r.note("the tester's completion over the route the legacy claims use, while no imported launch served its claim: refused before the daemon, no report written")
 	r.note("the finished implementer's repeat: refused, no request the daemon answered, no report written beside receipt %s", r.implementReceipt.ID)
-	r.note("the finished tester's repeat: refused by the route its task named, no report written beside receipt %s", r.testReceipt.ID)
+	r.note("the finished tester's repeat: answered receipt %s again by the route its task named, with no second report written", r.testReceipt.ID)
 }
 
 func refusedBeforeTheDaemon(what string, answer lateAnswer) string {
