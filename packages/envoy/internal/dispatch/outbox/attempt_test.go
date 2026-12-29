@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -43,7 +43,7 @@ func (p *countingPublisher) Publish(item contracts.Envelope) error {
 	return p.fail
 }
 
-func (p *countingPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *countingPublisher) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
@@ -51,7 +51,7 @@ func (p *countingPublisher) PublishAsync(item contracts.Envelope) <-chan error {
 	return answered(p.Publish(item))
 }
 
-func (p *countingPublisher) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (p *countingPublisher) Request(_ string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
 	return answered(p.Publish(item))
 }
 
@@ -83,7 +83,7 @@ func TestAnUnreachableNATSReleasesTheBatchAndSendsNothingAfterIt(t *testing.T) {
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Next"},
 	})
-	unreachable := fmt.Errorf("bus: %w: waiting for NATS to reconnect: context deadline exceeded", bus.ErrUnavailable)
+	unreachable := fmt.Errorf("bus: %w: waiting for NATS to reconnect: context deadline exceeded", envoybustest.ErrUnavailable)
 	publisher := &countingPublisher{fail: unreachable}
 	outbox := outboxOn(database, publisher, broker)
 	timers := clocktest.New(time.Time{})
@@ -286,7 +286,7 @@ func publishOnce(t *testing.T, database *store.Store, publisher Publisher, event
 }
 
 func denial(subject string) error {
-	return fmt.Errorf("bus: %w to %q", bus.ErrPublishDenied, subject)
+	return fmt.Errorf("bus: %w to %q", envoybustest.ErrPublishDenied, subject)
 }
 
 func TestAnAttemptEndedAfterADenialReturnsBoth(t *testing.T) {
@@ -301,7 +301,7 @@ func TestAnAttemptEndedAfterADenialReturnsBoth(t *testing.T) {
 	}}
 
 	err := publishOnce(t, database, publisher, event)
-	if !errors.Is(err, bus.ErrPublishDenied) || !errors.Is(err, unreachable) {
+	if !errors.Is(err, envoybustest.ErrPublishDenied) || !errors.Is(err, unreachable) {
 		t.Fatalf("publish returned %v, want the role route's denial and the author route's connection failure", err)
 	}
 }
@@ -342,7 +342,7 @@ func TestEveryDenialNamesItsDestination(t *testing.T) {
 		{"claim", claim, []string{`publish route "role:reviewer"`, `publish claim change to "claimant"`}},
 	} {
 		err := publishOnce(t, database, publisher, tc.event)
-		if !errors.Is(err, bus.ErrPublishDenied) {
+		if !errors.Is(err, envoybustest.ErrPublishDenied) {
 			t.Fatalf("%s: publish returned %v, want a bus.ErrPublishDenied", tc.name, err)
 		}
 		for _, label := range tc.labels {
