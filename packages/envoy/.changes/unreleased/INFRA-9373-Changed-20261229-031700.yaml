@@ -38,7 +38,8 @@ body: |-
   A newer plugin beside a Dispatch from before release 1, as while the plugins are updated first:
   `dispatch comment --session` fails with 404 after a few tries, and `dispatch read`,
   `edit-comment` and `delete-comment` with `--comment <id>` fail for a post that is a message
-  there. `dispatch message` and `dispatch read --message` keep working.
+  there. `dispatch send-to-agent --session <id>` writes to one agent there, and `dispatch message`
+  and `dispatch read --message` keep working.
 time: 2026-12-29T03:17:00Z
 custom:
   Issue: INFRA-9373

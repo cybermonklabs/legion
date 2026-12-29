@@ -18,7 +18,6 @@ import {
   getMessage,
   listComments,
   listIssueAsks,
-  listIssueMessages,
   putIssueRoleHolders,
 } from "@legion/dispatch-e2e/api";
 import { until } from "@legion/test-fixtures/wait";
@@ -392,18 +391,6 @@ export async function captureSpec(file: string, runDir: string): Promise<void> {
       if (option.description) lines.push(option.description);
     }
     add(ask.id, "ask", ask.author, lines.join("\n"), ask.created_at, null);
-  }
-  for (const thread of await listIssueMessages(fixture.issue, reader)) {
-    for (const message of [thread.message, ...(thread.replies ?? [])]) {
-      add(
-        message.id,
-        "message",
-        message.author,
-        message.body,
-        message.created_at,
-        message.deleted_at
-      );
-    }
   }
   for (const comment of await listComments(fixture.issue, undefined, reader)) {
     add(
