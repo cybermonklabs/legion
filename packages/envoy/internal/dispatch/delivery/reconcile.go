@@ -198,7 +198,7 @@ func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time
 func (r *Reconcile) runOnce(ctx context.Context) {
 	caller := ctx
 	ctx, attempt := githubreads.Begin(ctx, githubreads.DeliveryReconcile)
-	ctx = withHistoryReads(ctx)
+	ctx = withWholeReads(ctx)
 	defer githubreads.Finish(caller, attempt, r.gitHubReads, nil)
 	now := r.clock.Now()
 	headErr := r.reconcilePullRequestHeads(ctx, now)
@@ -493,7 +493,7 @@ func rowsByPullRequest(prs []DeliveryPullRequest) [][]DeliveryPullRequest {
 	groups := make([][]DeliveryPullRequest, 0, len(prs))
 	at := make(map[pullRequestKey]int, len(prs))
 	for i := range prs {
-		key := historyReadKey(prs[i].Repo, prs[i].Number)
+		key := wholeReadKey(prs[i].Repo, prs[i].Number)
 		if group, found := at[key]; found {
 			groups[group] = append(groups[group], prs[i])
 			continue
@@ -511,7 +511,7 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, rows []DeliveryPu
 		slog.Warn("dispatch delivery: read attribution inputs", "repo", pr.Repo, "number", pr.Number, "error", err)
 		return nil
 	}
-	if failed := historyReadFailed(ctx, pr.Repo, pr.Number); failed != nil {
+	if failed := wholeReadOf(ctx, pr.Repo, pr.Number).deferral(); failed != nil {
 		r.leaveAttributionInputs(ctx, rows, failed)
 		return nil
 	}
@@ -534,8 +534,13 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, rows []DeliveryPu
 			slog.Warn("dispatch delivery: stopped reading attribution inputs: rate limit", "repo", pr.Repo, "number", pr.Number, "error", err)
 			return limited
 		}
-		if errors.Is(err, errBackfillBudgetSpent) || historyRefusedForGood(err) {
+		if errors.Is(err, errBackfillBudgetSpent) || errors.Is(err, errWholeReadNotApplied) || historyRefusedForGood(err) {
 			r.leaveAttributionInputs(ctx, rows, err)
+			if historyRefusedForGood(err) {
+				if refusalErr := r.attributor.applyHistoryRefusal(ctx, r.pool, r.events, pr.Repo, pr.Number); refusalErr != nil {
+					slog.Warn("dispatch delivery: store the refusal of a pull request's whole history", "repo", pr.Repo, "number", pr.Number, "error", refusalErr)
+				}
+			}
 			return nil
 		}
 		if errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, githubapp.ErrNoInstallation) {
@@ -557,6 +562,11 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, rows []DeliveryPu
 	for _, row := range rows {
 		if err := StoreAttributionInputs(ctx, r.pool, row.Repo, row.Number, row.UpdatedAt, inputs, sessions); err != nil {
 			slog.Warn("dispatch delivery: store attribution inputs", "repo", row.Repo, "number", row.Number, "error", err)
+		}
+	}
+	if mark := facts.wholeKeys; mark != nil {
+		if err := markWholeKeys(ctx, r.pool, pr.Repo, pr.Number, *mark, inputs.CommitKeys, inputs.CommitTrailerKeys); err != nil {
+			slog.Warn("dispatch delivery: mark the whole history's commit keys", "repo", pr.Repo, "number", pr.Number, "error", err)
 		}
 	}
 	return nil
@@ -603,7 +613,7 @@ func (r *Reconcile) completePartialPullRequests(ctx context.Context, rows []Deli
 		slog.Warn("dispatch delivery: partial pull request", "repo", pr.Repo, "number", pr.Number, "error", err)
 		return nil
 	}
-	if failed := historyReadFailed(ctx, pr.Repo, pr.Number); failed != nil {
+	if failed := wholeReadOf(ctx, pr.Repo, pr.Number).deferral(); failed != nil {
 		r.leavePartialPullRequests(ctx, rows, failed)
 		return nil
 	}
