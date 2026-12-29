@@ -93,6 +93,7 @@ SMALL_PARTS = {
 go_test(
     name = "mergestate_test",
     srcs = [
+        "callers_recovery_drive_test.go",
         "canonical_replay_test.go",
         "claim_clock_replay_test.go",
         "closed_identity_review_test.go",
@@ -127,7 +128,9 @@ go_test(
     shared_inner = True,
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/topology",

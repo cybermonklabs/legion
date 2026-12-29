@@ -14,6 +14,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -61,6 +62,12 @@ const (
 	// as two deployments' clocks can be.
 	lsfInFlightSkew = 3 * time.Second
 )
+
+func publishHandoverInWindow(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, previous, successor string) error {
+	ctx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, sendRequestBound(takeoverRecordWindow))
+	defer cancel()
+	return publishHandover(ctx, cfg, role, previous, successor)
+}
 
 // inFlightNoControl is why an in-flight control's planted reader holds nothing under fault, so the
 // control's outcome is none.
@@ -216,7 +223,7 @@ func TestLastSeqFaultTheHandoverRecord(t *testing.T) {
 				Name: lastSeqFirstListener,
 				Write: func(ctx context.Context, _ func()) error {
 					return race.claimAndPass(ctx, func(ctx context.Context) error {
-						return publishHandover(ctx, race.first, lsfTakenRole, lsfPrevious, lsfSuccessor)
+						return publishHandoverInWindow(ctx, race.first, lsfTakenRole, lsfPrevious, lsfSuccessor)
 					})
 				},
 				Owns: func(data []byte) bool {
@@ -228,7 +235,7 @@ func TestLastSeqFaultTheHandoverRecord(t *testing.T) {
 				SendDeadline: recordWindowGivesUp,
 				Name:         lastSeqSecondListener,
 				Write: func(ctx context.Context, _ func()) error {
-					return publishHandover(ctx, race.second, lsfTakenRole, lsfPrevious, lsfSuccessor)
+					return publishHandoverInWindow(ctx, race.second, lsfTakenRole, lsfPrevious, lsfSuccessor)
 				},
 				Owns: func(data []byte) bool {
 					record, ok := decodeLastSeqRecord(data)
@@ -359,7 +366,7 @@ func TestLastSeqFaultTheHandoverRecordInFlight(t *testing.T) {
 				Name: lastSeqFirstListener,
 				Write: func(ctx context.Context, _ func()) error {
 					return race.claimOnly(ctx, func(ctx context.Context) error {
-						return publishHandover(ctx, race.first, lsfTakenRole, lsfPrevious, lsfSuccessor)
+						return publishHandoverInWindow(ctx, race.first, lsfTakenRole, lsfPrevious, lsfSuccessor)
 					})
 				},
 				Owns: func(data []byte) bool {
@@ -372,7 +379,7 @@ func TestLastSeqFaultTheHandoverRecordInFlight(t *testing.T) {
 				Name:         lastSeqSecondListener,
 				Write: func(ctx context.Context, answered func()) error {
 					return race.claimAndHandOver(ctx, func(ctx context.Context) error {
-						return publishHandover(ctx, race.second, lsfTakenRole, lsfPrevious, lsfSuccessor)
+						return publishHandoverInWindow(ctx, race.second, lsfTakenRole, lsfPrevious, lsfSuccessor)
 					}, answered, true)
 				},
 				Owns: func(data []byte) bool {
