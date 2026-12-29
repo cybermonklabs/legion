@@ -1,0 +1,121 @@
+import { expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const commands = new URL("../../../skills/owner-proxy/scripts/lib/commands.ts", import.meta.url)
+  .pathname;
+const wakeLimit = new URL(
+  "../../../skills/owner-proxy/scripts/lib/wake-report-limit.ts",
+  import.meta.url
+).pathname;
+
+async function fixture(isolated: boolean, capped = false, updateOrigin = false) {
+  const dir = mkdtempSync(join(tmpdir(), "owner-proxy-write-boundary-"));
+  try {
+    const log = join(dir, "dispatch.log");
+    const originsPath = join(dir, "origins.log");
+    const state = join(dir, "state");
+    const script = join(dir, "run.ts");
+    writeFileSync(
+      join(dir, "dispatch"),
+      '#!/bin/sh\nprintf "%s\\n" "$*" >> "$FIXTURE_LOG"\nprintf "%s\\n" "$DISPATCH_URL" >> "$FIXTURE_ORIGINS"\nprintf "{}\\n"\n',
+      { mode: 0o700 }
+    );
+    writeFileSync(
+      join(dir, "agent-secrets"),
+      '#!/bin/sh\nwhile [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n',
+      { mode: 0o700 }
+    );
+    writeFileSync(
+      script,
+      `import { captureCommand } from ${JSON.stringify(commands)};
+import { withWakeReportLimit } from ${JSON.stringify(wakeLimit)};
+${updateOrigin ? 'process.env.DISPATCH_URL = "http://127.0.0.1:32111";' : ""}
+const execute = (cmd) => captureCommand(cmd, {timeoutMs: 1000});
+const run = async () => {
+const results = [];
+for (const command of [
+  ["dispatch", "api", "--path", "/api/v1/issues/PROBE-1"],
+  ["dispatch", "doc-edit", "--ref", "dispatch://PROBE/artifact/plain-md"],
+  ["dispatch", "comment", "--ref", "dispatch://PROBE-1"],
+  ["agent-secrets", "READER=DISPATCH_TOKEN", "--", "dispatch", "api", "--method=POST", "--path", "/api/v1/issues/PROBE-1/asks"],
+  ["dispatch", "api", "--method", "GET", "--method", "POST", "--path", "/api/v1/issues/PROBE-1/comments"],
+  ${capped ? '["dispatch", "comment", "--ref", "dispatch://PROBE-2"], ["dispatch", "comment", "--ref", "dispatch://PROBE-3"],' : ""}
+]) results.push((await execute(command)).code);
+return results;
+};
+console.log(JSON.stringify(${capped ? "await withWakeReportLimit(run)" : "await run()"}));
+`
+    );
+    const origin = isolated ? "http://127.0.0.1:32111" : "https://dispatch.example.invalid";
+    const child = Bun.spawnSync([process.execPath, script], {
+      cwd: dir,
+      env: {
+        PATH: `${dir}:${process.env.PATH}`,
+        XDG_STATE_HOME: state,
+        FIXTURE_LOG: log,
+        FIXTURE_ORIGINS: originsPath,
+        DISPATCH_URL: updateOrigin ? "https://dispatch.example.invalid" : origin,
+        OWNER_PROXY_ISOLATED_DISPATCH_ORIGIN: isolated ? origin : undefined,
+      },
+    });
+    expect(child.exitCode, child.stderr.toString()).toBe(0);
+    const calls = readFileSync(log, "utf8").trimEnd().split("\n");
+    const origins = readFileSync(originsPath, "utf8").trimEnd().split("\n");
+    const codes = JSON.parse(child.stdout.toString());
+    const journal = join(state, "legion", "owner-proxy", "reports.jsonl");
+    const refusals = existsSync(journal)
+      ? readFileSync(journal, "utf8")
+          .trimEnd()
+          .split("\n")
+          .map((line) => JSON.parse(line))
+      : [];
+    return { calls, codes, origins, refusals };
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+}
+
+test("the command boundary bars visible writes to an unattested Dispatch destination", async () => {
+  const { calls, codes, refusals } = await fixture(false);
+  expect(codes).toEqual([0, 0, 77, 77, 77]);
+  expect(calls).toEqual([
+    "api --path /api/v1/issues/PROBE-1",
+    "doc-edit --ref dispatch://PROBE/artifact/plain-md",
+  ]);
+  expect(refusals).toMatchObject([
+    { type: "destination_refused", destination: "dispatch://PROBE-1" },
+    { type: "destination_refused", destination: "/api/v1/issues/PROBE-1/asks" },
+    { type: "destination_refused", destination: "/api/v1/issues/PROBE-1/comments" },
+  ]);
+});
+
+test("the same command boundary permits the explicit isolated comment and ask", async () => {
+  const { calls, codes } = await fixture(true);
+  expect(codes).toEqual([0, 0, 0, 0, 0]);
+  expect(calls).toEqual([
+    "api --path /api/v1/issues/PROBE-1",
+    "doc-edit --ref dispatch://PROBE/artifact/plain-md",
+    "comment --ref dispatch://PROBE-1",
+    "api --method=POST --path /api/v1/issues/PROBE-1/asks",
+    "api --method GET --method POST --path /api/v1/issues/PROBE-1/comments",
+  ]);
+});
+
+test("all person-visible command paths share one attempted-post cap in a wake", async () => {
+  const { calls, codes, refusals } = await fixture(true, true);
+  expect(codes).toEqual([0, 0, 0, 0, 0, 78, 78]);
+  expect(calls).toHaveLength(5);
+  expect(refusals).toMatchObject([{ type: "report_posts_omitted", count: 2 }]);
+});
+
+test("the subprocess uses the same updated origin that passed admission", async () => {
+  const { codes, origins } = await fixture(true, false, true);
+  expect(codes).toEqual([0, 0, 0, 0, 0]);
+  expect(origins.slice(2)).toEqual([
+    "http://127.0.0.1:32111",
+    "http://127.0.0.1:32111",
+    "http://127.0.0.1:32111",
+  ]);
+});

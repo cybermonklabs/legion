@@ -68,7 +68,7 @@ export async function listWork(
   eligibleOverdue?: ReadonlySet<string>,
   remainsWithOwner?: (kind: string, item: string) => boolean
 ) {
-  const now = state.runtime.now.getTime();
+  const now = (state.runtime.clock?.() ?? state.runtime.now).getTime();
   const scopes = new Map(state.runtime.sources.map((scope) => [scope.kind, scope]));
   const judges = judgeActivity(state.records);
   if (state.runtime.judgeRunning) {

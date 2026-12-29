@@ -15,6 +15,7 @@ export async function sendWakeReport(
 ): Promise<void> {
   const attempt = await state.runtime.report(failure, previous).catch((error: unknown) => ({
     ownerDelivered: previous?.ownerDelivered ?? false,
+    locallyRecorded: previous?.locallyRecorded,
     askId: previous?.askId,
     pending: previous?.pending ?? reportTargets,
     errors: [error instanceof Error ? error.message : String(error)],
@@ -54,7 +55,15 @@ export function* pendingReports(records: readonly WakeEntry[]) {
         key: text(entry.attempted_key),
         session: text(entry.failure_session),
       },
-      previous: { ownerDelivered: entry.state === "reported", askId: text(entry.ask_id), pending },
+      previous: {
+        ownerDelivered:
+          typeof entry.owner_delivered === "boolean"
+            ? entry.owner_delivered
+            : entry.state === "reported",
+        locallyRecorded: entry.delivery_route === "local",
+        askId: text(entry.ask_id),
+        pending,
+      },
     };
   }
 }

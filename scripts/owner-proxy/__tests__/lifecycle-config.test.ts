@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -42,6 +42,9 @@ cat >> "$log"
             ...process.env,
             OMP_SESSION_ID: session,
             PATH: `${directory}:${process.env.PATH}`,
+            XDG_STATE_HOME: directory,
+            DISPATCH_URL: "http://127.0.0.1:32587",
+            OWNER_PROXY_ISOLATED_DISPATCH_ORIGIN: "http://127.0.0.1:32587",
             PROXY_FIXTURE_dispatch: join(directory, "dispatch.log"),
             PROXY_FIXTURE_envoy: join(directory, "envoy.log"),
             PROXY_FAIL_FIRST_NOTICE: failNotice ? "1" : "0",
@@ -61,6 +64,7 @@ cat >> "$log"
       const saved = readFileSync(ledger, "utf8");
       if (failNotice) {
         expect(saved).toContain('"delivery_pending":["owner"]');
+        expect(saved).toContain('"owner_delivered":false');
         expect(readFileSync(join(directory, "dispatch.log"), "utf8")).toBe(
           "fixture refused first comment\n"
         );
@@ -69,12 +73,18 @@ cat >> "$log"
       const delivered = readFileSync(join(directory, "dispatch.log"), "utf8");
       expect(call("wake", worker)).toMatchObject({ stopped: true });
       expect(readFileSync(join(directory, "dispatch.log"), "utf8")).toBe(delivered);
-      const message = readFileSync(join(directory, "envoy.log"), "utf8");
       expect(delivered.match(/^comment$/gm)).toEqual(["comment"]);
       expect(delivered).toContain("dispatch://ALERTS-91");
-      expect(message).toContain(parent);
-      expect(message.match(/^send$/gm)).toHaveLength(1);
-      expect(message).not.toContain(worker);
+      expect(existsSync(join(directory, "envoy.log"))).toBe(false);
+      const local = readFileSync(join(directory, "legion", "owner-proxy", "reports.jsonl"), "utf8");
+      expect(
+        local
+          .trimEnd()
+          .split("\n")
+          .map((line) => JSON.parse(line))
+      ).toMatchObject([
+        { type: "report", failure: { type: "config_error" }, destination: "dispatch://ALERTS-91" },
+      ]);
       writeFileSync(configPath, config);
       expect(call("status")).toMatchObject({ active: false, stopped: true, draining: false });
       expect(call("wake")).toMatchObject({ stopped: true, wake: null, work: [] });

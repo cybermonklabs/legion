@@ -46,14 +46,11 @@ export async function readDispatchEventIndex(
 ): Promise<EventIndexRow[]> {
   let prior = eventId(cursor, "event cursor");
   const query = `after=${prior}&limit=${EVENT_PAGE_SIZE}`;
+  const legacyRoute = `/api/v1/events/log?${query}`;
   const rows = fallback
-    ? await fallback.request(read, config, `/api/v1/events/log?${query}`, [
-        "owner",
-        "human turn",
-        "kind",
-        "project",
-      ])
+    ? await fallback.request(read, config, legacyRoute, ["owner", "human turn", "kind", "project"])
     : await read(config, `/api/v1/events/log?view=ids&${query}`);
+  const pageUrl = fallback?.receiptUrl(legacyRoute);
   if (!Array.isArray(rows) || rows.length > EVENT_PAGE_SIZE) {
     throw new Error("Dispatch event log did not return a page of IDs");
   }
@@ -73,7 +70,7 @@ export async function readDispatchEventIndex(
       type,
       ...(kind && { kind }),
       ...(project && { project }),
-      ...(fallback && kind && { shadowDetail: row }),
+      ...(pageUrl && kind && row && { shadowDetail: { row, pageUrl } }),
     };
   });
 }
@@ -93,8 +90,9 @@ async function readEvent(
   }
   const id = eventId(event.id, "event ID");
   const fallback = scope.dispatchFallback;
+  const shadow = fallback && (await shadowEventDetail(read, fallback, scope, event, kind));
   const value = fallback
-    ? await shadowEventDetail(read, fallback, scope, event, kind)
+    ? shadow?.row
     : await read(scope.config, `/api/v2/events/${id}?${scopedAskQuery(scope, kind)}`);
   if (value === undefined) return null;
   const detail = object(value);
@@ -140,6 +138,7 @@ async function readEvent(
     at: timestamp(detail.created_at, "event time"),
     item,
     state,
+    ...(state === "closed" && shadow && { closureRead: shadow.receipt }),
   };
   const actor = object(detail.actor);
   const answer = object(ask.answer);
@@ -167,9 +166,7 @@ async function readEvent(
           : selected === "Request changes"
             ? "changes_requested"
             : undefined;
-    const receipt = fallback
-      ? `/api/v1/events/log?after=${id - 1}&limit=1`
-      : `/api/v2/events/${id}`;
+    const receipt = result.closureRead?.event_url ?? `/api/v2/events/${id}`;
     if (outcome) result.answer = { at, receipt, outcome };
     if (outcome && author === scope.config.owner.email.toLowerCase() && !actor.act && !answer.act)
       result.ownerAnswer = answer;

@@ -93,7 +93,6 @@ for (const [loss, kind, project] of [
           owner: { email: "owner@example.com", github: "example-owner" },
           model: "fixture",
           ledger: ledgerPath,
-          report_to: "dispatch://EXAMPLE-1",
           kinds: {
             approvals: kind === "approvals" ? "decide" : "off",
             questions: kind === "questions" ? "decide" : "off",
@@ -170,8 +169,18 @@ for (const [loss, kind, project] of [
       expect((await invoke("wake", loss)).work).toMatchObject([{ mode: "shadow" }]);
       const records = await ledger.readDays();
       const lost = records.filter((entry) => entry.failure_type === "grant_lost");
-      expect(lost).toHaveLength(1);
-      expect(lost[0]?.message).toContain("Broker request write-2 is pending");
+      expect(lost).toMatchObject([{ delivery_route: "local", owner_delivered: false }]);
+      const log = readFileSync(
+        join(dir, "state", "legion", "owner-proxy", "reports.jsonl"),
+        "utf8"
+      );
+      const notices = log
+        .trimEnd()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(notices.filter((row) => row.failure?.type === "grant_lost")).toMatchObject([
+        { failure: { message: expect.stringContaining("Broker request write-2 is pending") } },
+      ]);
       expect(readFileSync(commands, "utf8").match(/^request WRITER\b/gm)).toHaveLength(2);
       writeSelf([
         { ...initial, grant_id: "next-grant", request_id: "write-2", expires_at: at(60 * 60_000) },

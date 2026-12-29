@@ -1,3 +1,5 @@
+import type { WakeEntry } from "./wake-state.ts";
+
 export const JUDGE_TIMEOUT_MS = 20 * 60_000;
 export const VERDICT_AFTER_FREE_MS = 30 * 60_000;
 export const VERDICT_AFTER_ARRIVAL_MS = 60 * 60_000;
@@ -26,6 +28,14 @@ export interface CapacityChange {
   limit?: number;
   kind?: string;
   occupied?: number;
+}
+
+export function recordedJudgeLimits(records: readonly WakeEntry[]) {
+  return records.flatMap(({ type, at, limit }) => {
+    if (type === "start") return [{ at: Date.parse(at), limit: DEFAULT_LIMIT }];
+    if (type === "stop") return [{ at: Date.parse(at), limit: 0 }];
+    return type === "wake" && typeof limit === "number" ? [{ at: Date.parse(at), limit }] : [];
+  });
 }
 
 export function capacityHistory(

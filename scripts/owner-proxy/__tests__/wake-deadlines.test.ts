@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import {
   runWake,
   type WakeEntry,
+  type WakeRuntime,
   type WakeScope,
 } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
 
@@ -28,10 +29,11 @@ function fixture(overrides: Partial<WakeScope> = {}) {
   const records: WakeEntry[] = [{ type: "start", kind: "proxy", id: "start", at: at(-10) }];
   return {
     records,
-    wake: (minute: number) =>
+    wake: (minute: number, options: Pick<WakeRuntime, "clock" | "dispatch"> = {}) =>
       runWake({
         now: new Date(at(minute)),
         records: [...records],
+        ...options,
         sources: [scope],
         append: async (fields) => {
           const entry = { ...fields, id: `record-${records.length}`, at: at(minute) };
@@ -112,6 +114,56 @@ test.each([
     expect(
       result.reports.filter((report) => report.item === item.item).map(({ type }) => type)
     ).toEqual([...notices]);
+  }
+);
+
+test.each(["reconcile", "waiting_read", "gap", "event"] as const)(
+  "reports first discovery after the verdict deadline via %s",
+  async (path) => {
+    let minute = 29;
+    const read = async () => {
+      minute = 31;
+      return { ok: true as const, count: 1, items: [item] };
+    };
+    const source: Partial<WakeScope> = {};
+    if (path === "reconcile") source.full = read;
+    if (path === "waiting_read") source.waiting = read;
+    if (path === "gap") {
+      let reads = 0;
+      source.waiting = async () =>
+        reads++ === 0 ? { ok: true, count: 0, items: [], emptyConfirmed: true } : read();
+    }
+    if (path === "event") {
+      source.fromEvent = async () => {
+        minute = 31;
+        return { id: 11, at: at(0), item, state: "waiting" };
+      };
+    }
+    const run = fixture(source);
+    const result = await run.wake(29, {
+      clock: () => new Date(at(minute)),
+      dispatch:
+        path === "gap" || path === "event"
+          ? {
+              head: async () => 10,
+              events: async () =>
+                path === "gap"
+                  ? [{ id: 12, type: "issue.updated" }]
+                  : [{ id: 11, type: "question.created", kind: "question" }],
+            }
+          : undefined,
+    });
+
+    expect(
+      result.reports.filter(({ type }) => type === "late_discovery" || type === "verdict_late")
+    ).toMatchObject([{ type: "late_discovery", item: item.item, at: at(31) }]);
+    expect(run.records.filter(({ type }) => type === "found")).toMatchObject([
+      { item: item.item, found_by: path, found_at: at(31) },
+    ]);
+    if (path === "waiting_read") expect(result.sources.questions?.at).toBe(at(31));
+    if (path === "gap") expect(result.sources.questions?.gap_read).toMatchObject({ at: at(31) });
+    expect((await run.wake(60)).reports).toEqual([]);
+    expect((await run.wake(62)).reports.map(({ type }) => type)).toEqual(["verdict_late"]);
   }
 );
 

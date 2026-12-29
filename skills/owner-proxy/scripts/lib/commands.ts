@@ -1,11 +1,15 @@
+import { dispatchVisibleDestination, withVisibleDispatchWrite } from "./dispatch-visible-write.ts";
 import { field } from "./json.ts";
 import type { CommandText, DocumentInsert } from "./record-doc.ts";
+import { appendRunReport } from "./run-report-file.ts";
+import { sendWakeReportPost } from "./wake-report-limit.ts";
 
 export interface CommandResult {
   code: number | null;
   stdout: string;
   stderr: string;
   timedOut: boolean;
+  dispatchPostOmitted?: boolean;
 }
 
 interface CaptureOptions {
@@ -13,12 +17,59 @@ interface CaptureOptions {
   cwd?: string;
   env?: Record<string, string | undefined>;
   stdin?: string;
+  summarizeDispatchOmissions?: (count: number) => Promise<void>;
 }
 
 export async function captureCommand(
   cmd: string[],
   options: CaptureOptions
 ): Promise<CommandResult> {
+  const destination = dispatchVisibleDestination(cmd);
+  if (!destination) return captureProcess(cmd, options);
+  const env = { ...(options.env ?? process.env) };
+  try {
+    return await withVisibleDispatchWrite(
+      destination,
+      async () => {
+        let result: CommandResult | undefined;
+        await sendWakeReportPost(
+          async () => {
+            result = await captureProcess(cmd, { ...options, env });
+          },
+          options.summarizeDispatchOmissions ??
+            ((count) =>
+              appendRunReport({
+                type: "report_posts_omitted",
+                at: new Date().toISOString(),
+                destination,
+                count,
+              }))
+        );
+        return (
+          result ?? {
+            code: 78,
+            stdout: "",
+            stderr: "Dispatch post omitted by the wake limit",
+            timedOut: false,
+            dispatchPostOmitted: true,
+          }
+        );
+      },
+      env
+    );
+  } catch (error) {
+    return { code: 77, stdout: "", stderr: String(error), timedOut: false };
+  }
+}
+
+export function captureDispatchLedgerCommand(
+  cmd: ["dispatch", "artifact" | "doc-edit", ...string[]],
+  options: CaptureOptions
+): Promise<CommandResult> {
+  return captureProcess(cmd, options);
+}
+
+async function captureProcess(cmd: string[], options: CaptureOptions): Promise<CommandResult> {
   const spawn = () =>
     Bun.spawn({
       cmd,

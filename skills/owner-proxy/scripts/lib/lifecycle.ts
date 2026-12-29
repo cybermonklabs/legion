@@ -1,10 +1,17 @@
 import { parseArgs } from "node:util";
+import { readDispatchEventHead } from "../kinds/dispatch/source.ts";
 import { captureCommand } from "./commands.ts";
-import { ConfigError, effectiveMode, KINDS, loadConfig, type ProxyConfig } from "./config.ts";
+import {
+  ConfigError,
+  effectiveMode,
+  KINDS,
+  type Kind,
+  loadConfig,
+  type ProxyConfig,
+} from "./config.ts";
 import { modeForGrantRequests } from "./config-mode.ts";
-import { newEntry, type ProxyEntry } from "./entry.ts";
+import { newEntry } from "./entry.ts";
 import { ownerProxyRole, proxySession, reportUsingLedger } from "./failure-report.ts";
-import { field } from "./json.ts";
 import { type Ledger, LedgerConflictError, openLedger } from "./ledger.ts";
 import { requestGrants } from "./lifecycle-grants.ts";
 import { runStartHooks, runStopHooks } from "./lifecycle-hooks.ts";
@@ -15,11 +22,13 @@ import {
   savedReportRoute,
   writeLedgerLocation,
 } from "./lifecycle-location.ts";
+import { readGrantProjectRepositories } from "./lifecycle-projects.ts";
 import { type LifecycleFields, lifecycleState, stopLifecycle } from "./lifecycle-state.ts";
 import { statusOf } from "./lifecycle-status.ts";
 import { pendingReports } from "./wake-reports.ts";
 
 export { registerStartHook, registerStopHook } from "./lifecycle-hooks.ts";
+export { readGrantProjectRepositories, readProjectRepositories } from "./lifecycle-projects.ts";
 export { lifecycleState, stopAction, stopWork } from "./lifecycle-state.ts";
 
 const TIMEOUT_MS = 30_000;
@@ -27,7 +36,7 @@ const TIMEOUT_MS = 30_000;
 function stopLedger(ledger: Ledger) {
   return {
     read: () => ledger.readDays(),
-    async append(fields: LifecycleFields, ifLatest?: string): Promise<ProxyEntry | null> {
+    async append(fields: LifecycleFields, ifLatest?: string) {
       const session = proxySession();
       try {
         return await ledger.append(newEntry({ ...fields, session, actor: session }), { ifLatest });
@@ -39,83 +48,68 @@ function stopLedger(ledger: Ledger) {
   };
 }
 
-export async function readProjectRepositories(): Promise<Record<string, string>> {
-  const result = await captureCommand(["dispatch", "api", "--path", "/api/v1/projects"], {
-    timeoutMs: TIMEOUT_MS,
-  });
-  if (result.code !== 0)
-    throw new Error(`Could not read project repositories: ${result.stderr.trim()}`);
-  const rows: unknown = JSON.parse(result.stdout);
-  if (!Array.isArray(rows))
-    throw new Error("Dispatch answered without a list of project repositories");
-  return Object.fromEntries(
-    rows.flatMap((row: unknown) => {
-      const key = field(row, "key");
-      const repo = field(row, "default_repo");
-      return typeof key === "string" && typeof repo === "string" ? [[key, repo]] : [];
-    })
-  );
-}
-
-export async function readGrantProjectRepositories(config: ProxyConfig) {
-  const needsProjectRepositories =
-    config.credentials.github &&
-    Object.values(config.projects).some(
-      ({ kinds }) => kinds?.code_owner_reviews !== undefined || kinds?.deployments !== undefined
-    );
-  return needsProjectRepositories ? await readProjectRepositories() : {};
-}
-
 export async function runStart(args: string[], configPath?: string) {
   parseArgs({ args });
   const config = loadConfig(configPath);
-  requireReportDestination(config);
+  await requireReportDestination(config);
   const ledger = openLedger(requireCurrentLedger(config));
   const records = await ledger.readDays();
-  const current = lifecycleState(records);
+  const { active, start: prior } = lifecycleState(records);
   const session = proxySession();
   const role = ownerProxyRole(config);
-  if (
-    current.active &&
-    current.start?.session === session &&
-    current.start.config_at === config.changed_at
-  ) {
-    writeLedgerLocation(config.path, config.ledger);
-    await runStartHooks(config);
-    return { started: current.start.id, role, grants: current.start.grants };
+  let start = prior;
+  if (!active || start?.session !== session || start.config_at !== config.changed_at) {
+    const mode = (kind: Kind, project?: string) =>
+      modeForGrantRequests(config, records, kind, project);
+    const grants = await requestGrants(
+      config,
+      mode,
+      (command) => captureCommand(command, { timeoutMs: TIMEOUT_MS }),
+      await readGrantProjectRepositories(config),
+      records
+    );
+    const live = [undefined, ...Object.keys(config.projects)].some(
+      (project) => mode("approvals", project) !== "off" || mode("questions", project) !== "off"
+    );
+    const resume = records.some(
+      ({ kind, type, event_cursor }) =>
+        kind === "proxy" &&
+        (type === "cursor" || (type === "start" && typeof event_cursor === "number"))
+    );
+    const boundary = !live
+      ? { dispatch_events_off: true }
+      : resume
+        ? {}
+        : await readDispatchEventHead(config).then(
+            (event_cursor) => ({ event_cursor }),
+            (error) => ({ event_cursor_error: String(error) })
+          );
+    const { owner, report_to, report_project } = config;
+    start = await ledger.append(
+      newEntry({
+        type: "start",
+        kind: "proxy",
+        state: "running",
+        session,
+        actor: session,
+        role,
+        grants,
+        ...boundary,
+        config_at: config.changed_at,
+        graph_records: config.graph.recordsProject
+          ? `dispatch://${config.graph.recordsProject}`
+          : undefined,
+        report_route: {
+          owner,
+          ...(report_to && { report_to }),
+          ...(report_project && { report_project }),
+        },
+      })
+    );
   }
-  const repos = await readGrantProjectRepositories(config);
-  const grants = await requestGrants(
-    config,
-    (kind, project) => modeForGrantRequests(config, records, kind, project),
-    (command) => captureCommand(command, { timeoutMs: TIMEOUT_MS }),
-    repos,
-    records
-  );
-  const { owner, report_to, report_project } = config;
-  const start = await ledger.append(
-    newEntry({
-      type: "start",
-      kind: "proxy",
-      state: "running",
-      session,
-      actor: session,
-      role,
-      grants,
-      config_at: config.changed_at,
-      graph_records: config.graph.recordsProject
-        ? `dispatch://${config.graph.recordsProject}`
-        : undefined,
-      report_route: {
-        owner,
-        ...(report_to && { report_to }),
-        ...(report_project && { report_project }),
-      },
-    })
-  );
   writeLedgerLocation(config.path, config.ledger);
   await runStartHooks(config);
-  return { started: start.id, role, grants };
+  return { started: start.id, role, grants: start.grants };
 }
 
 export async function stopForConfigError(configPath: string | undefined, error: unknown) {

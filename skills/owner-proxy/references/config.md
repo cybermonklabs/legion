@@ -33,9 +33,11 @@ kinds:
 | `sample` | Fraction of eligible items sent to the owner for an independent answer, from zero to one. Defaults to `0.10`. |
 | `shadow_minimum_answers` | Minimum answers by the owner for each kind's measurement. Defaults to 20 for `approvals` and `questions`, and 10 for `code_owner_reviews` and `deployments`. |
 | `review_at` | Daily review time in UTC in `HH:MMZ` form, `"03:00Z"` by default. |
-| `report_to` | Optional Dispatch issue reference for reports. Without it, report to the owner's Dispatch Inbox and notify the proxy session. |
-| `report_project` | Dispatch project key for report asks when `report_to` is absent and the ledger is a document or file. |
+| `report_to` | Optional Dispatch issue for an isolated sink test. The test must set `DISPATCH_URL` and `OWNER_PROXY_ISOLATED_DISPATCH_ORIGIN` to the same literal `http://127.0.0.1:<port>` origin. Leave this unset on deployed runs. |
+| `report_project` | Legacy Dispatch project for report asks. Leave this unset on deployed runs. |
 | `due` | Follow-through durations, by key. Defaults to `approval: 4h`, `answer: 4h`, `code_owner_review: 6h` and `deployment: 2h`. |
+
+Run failures are recorded in `${XDG_STATE_HOME:-$HOME/.local/state}/legion/owner-proxy/reports.jsonl`. The isolated sink test records each failure there before attempting its optional comment.
 
 Use positive integers followed by `s`, `m`, `h` or `d` for durations. The parsed config keeps the YAML key names and stores durations in milliseconds.
 

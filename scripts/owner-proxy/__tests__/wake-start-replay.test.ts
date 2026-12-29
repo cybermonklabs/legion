@@ -1,8 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import type {
-  EventIndexRow,
-  SourceEvent,
-} from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
+import type { SourceEvent } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
 import {
   runWake,
   type WakeEntry,
@@ -18,20 +15,40 @@ const question = {
   revision: 1,
   arrived,
 };
-const deployment = {
-  item: "https://github.com/example/service/actions/runs/5",
-  project: "EXAMPLE",
-  revision: 1,
-  arrived,
-};
+const deployment = { ...question, item: "https://github.com/example/service/actions/runs/5" };
 const closed: SourceEvent = {
   id: 12,
   at: arrived,
   item: question,
   state: "closed",
   ownerAnswer: "yes",
+  closureRead: {
+    event_url: "https://example/api/v1/events/log?after=11&limit=1000",
+    event_id: 12,
+    pre_close_url: "https://example/api/v1/asks/first?as_of=2026-12-29T09:57:59Z",
+  },
 };
-const start: WakeEntry = { type: "start", kind: "proxy", id: "start", at };
+const start = { type: "start", kind: "proxy", id: "start", at };
+const previousWake = { ...start, type: "wake", id: "prior", full: true };
+const empty = { ok: true as const, count: 0, items: [] };
+
+function nextTurn() {
+  const next = Promise.withResolvers<null>();
+  setImmediate(() => next.resolve(null));
+  return next.promise;
+}
+
+function deploymentReader(calls: string[]): WakeScope {
+  return {
+    kind: "deployments",
+    mode: () => "shadow",
+    waiting: async () => {
+      calls.push("deployments");
+      return { ok: true, count: 1, items: [deployment] };
+    },
+    full: async () => empty,
+  };
+}
 
 function fixture() {
   const records: WakeEntry[] = [];
@@ -40,12 +57,12 @@ function fixture() {
     kind: "questions",
     mode: () => "shadow",
     waiting: async () => {
-      calls.push("waiting:questions");
-      return { ok: true, count: 0, items: [] };
+      calls.push("questions");
+      return empty;
     },
     full: async () => {
-      calls.push("full:questions");
-      return { ok: true, count: 0, items: [] };
+      calls.push("full");
+      return empty;
     },
     fromEvent: async () => null,
   };
@@ -77,7 +94,7 @@ function fixture() {
 test("a wake reads and schedules only after a recorded start", async () => {
   const { runtime, records, calls, questions } = fixture();
   questions.waiting = async () => {
-    calls.push("waiting:questions");
+    calls.push("questions");
     return { ok: true, count: 1, items: [question] };
   };
   runtime.beforeWork = async () => {
@@ -91,33 +108,23 @@ test("a wake reads and schedules only after a recorded start", async () => {
 
   records.push(start);
   const started = await runWake(runtime);
-  expect(calls).toEqual(["head", "events:10", "waiting:questions", "full:questions", "beforeWork"]);
+  expect(calls).toEqual(["questions", "head", "full", "events:10", "beforeWork"]);
+  expect(records[1]).toMatchObject({ type: "cursor", cursor: 10, verified: false });
   expect(started.work).toMatchObject([{ item: question.item, slot: 0 }]);
 });
 
-test("stalled replay recovers waiting work and resumes at its saved cursor", async () => {
+test("stalled first replay starts at the saved start boundary", async () => {
   const { runtime, records, calls, questions } = fixture();
-  records.push(start, { type: "cursor", kind: "proxy", id: "cursor", at, cursor: 10 });
-  records.push({ type: "wake", kind: "proxy", id: "previous-wake", at, full: true });
-  runtime.sources = [
-    questions,
-    {
-      kind: "deployments",
-      mode: () => "shadow",
-      waiting: async () => {
-        calls.push("waiting:deployments");
-        return { ok: true, count: 1, items: [deployment] };
-      },
-      full: async () => ({ ok: true, count: 0, items: [] }),
-    },
-  ];
-  const rows: EventIndexRow[] = [
+  const eventRows = () => records.filter(({ event_id }) => event_id === 12);
+  records.push({ ...start, at: "2026-12-29T09:57:00.000Z", event_cursor: 10 }, start, previousWake);
+  runtime.sources = [questions, deploymentReader(calls)];
+  const rows = [
     { id: 11, type: "issue.updated" },
-    { id: 12, type: "ask.answered", kind: "question", project: "EXAMPLE" },
+    { id: 12, type: "ask.answered", kind: "question" },
     { id: 14, type: "issue.updated" },
   ];
   runtime.dispatch = {
-    head: async () => 10,
+    head: async () => 14,
     events: async (cursor) => {
       calls.push(`events:${cursor}`);
       return rows.filter(({ id }) => id > cursor);
@@ -131,10 +138,10 @@ test("stalled replay recovers waiting work and resumes at its saved cursor", asy
   };
 
   const timers: { delay: number; expire(): void }[] = [];
-  const captureTimer = new Proxy(globalThis.setTimeout, {
-    apply(target, receiver, args: [callback: TimerHandler, delay?: number, ...params: unknown[]]) {
+  const captureTimer = new Proxy(setTimeout, {
+    apply(target, receiver, args) {
       const [callback, delay, ...params] = args;
-      if (typeof callback === "function" && delay !== undefined && delay >= 1000) {
+      if (typeof callback === "function" && delay >= 1000) {
         timers.push({ delay, expire: () => Reflect.apply(callback, undefined, params) });
       }
       return Reflect.apply(target, receiver, args);
@@ -143,85 +150,86 @@ test("stalled replay recovers waiting work and resumes at its saved cursor", asy
   const clock = spyOn(globalThis, "setTimeout").mockImplementation(captureTimer);
   const wake = runWake(runtime);
   try {
-    await entered.promise;
+    await Promise.race([entered.promise, wake]);
+    expect(calls).toContain("events:10");
     const timer = timers.at(-1);
-    if (timer) {
-      expect(timer.delay).toBeLessThan(5 * 60_000);
-      timer.expire();
-    }
-    const nextTurn = Promise.withResolvers<null>();
-    setImmediate(() => nextTurn.resolve(null));
-    const firstWake = await Promise.race([wake, nextTurn.promise]);
+    expect(timer?.delay).toBeLessThan(5 * 60_000);
+    timer?.expire();
+    const firstWake = await Promise.race([wake, nextTurn()]);
     expect(firstWake?.cursor).toBe(11);
     expect(firstWake?.sources).toMatchObject({
       questions: { ok: true, gap_read: { ok: true } },
       deployments: { ok: true, count: 1 },
     });
     expect(firstWake?.work).toMatchObject([{ item: deployment.item, slot: 0 }]);
-    expect(firstWake?.reports).toContainEqual(
-      expect.objectContaining({
-        type: "source_unreadable",
-        message: expect.stringContaining("time limit"),
-      })
-    );
-    expect(records.findLast(({ type }) => type === "cursor")?.cursor).toBe(11);
-    expect(records.filter(({ event_id }) => event_id === 12).map(({ type }) => type)).toEqual([
-      "event_wait",
-    ]);
+    expect(firstWake?.reports[0]).toMatchObject({
+      type: "source_unreadable",
+      message: expect.stringContaining("time limit"),
+    });
+    const saved = records.findLast(({ type }) => type === "cursor");
+    expect(saved).toMatchObject({ cursor: 11, verified: true });
+    expect(eventRows().map(({ type }) => type)).toEqual(["event_wait"]);
   } finally {
     clock.mockRestore();
     detail.resolve(closed);
     await wake;
   }
 
-  expect(records.some(({ type, event_id }) => type === "handled" && event_id === 12)).toBe(false);
+  expect(eventRows()).toHaveLength(1);
   const resumed = await runWake(runtime);
   expect(resumed.cursor).toBe(14);
-  expect(calls.filter((call) => call.startsWith("events:"))).toEqual(["events:10", "events:11"]);
-  expect(
-    records.filter(({ type, event_id }) => type === "owner_answer" && event_id === 12)
-  ).toHaveLength(1);
+  expect(calls.join(" ")).toBe(
+    "questions deployments events:10 questions questions deployments events:11 questions"
+  );
+  expect(eventRows().slice(1)).toMatchObject([
+    { type: "owner_answer", closure_read: closed.closureRead },
+    { type: "handled", closure_read: closed.closureRead },
+  ]);
 });
 
-test("a blocked discovery append does not delay another source's waiting read", async () => {
-  const { runtime, records, calls, questions } = fixture();
-  records.push(start, { type: "wake", kind: "proxy", id: "previous-wake", at, full: true });
-  runtime.dispatch = undefined;
-  questions.waiting = async () => ({ ok: true, count: 1, items: [question] });
-  runtime.sources = [
-    questions,
-    {
-      kind: "deployments",
-      mode: () => "shadow",
-      waiting: async () => {
-        calls.push("waiting:deployments");
-        return { ok: true, count: 1, items: [deployment] };
-      },
-      full: async () => ({ ok: true, count: 0, items: [] }),
-    },
-  ];
-  const entered = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  const append = runtime.append;
-  runtime.append = async (fields) => {
-    if (fields.type === "found" && fields.item === question.item) {
-      entered.resolve();
-      await release.promise;
+test.each(["waiting_read", "event"] as const)(
+  "a blocked %s discovery append allows another waiting read",
+  async (path) => {
+    const { runtime, records, calls, questions } = fixture();
+    records.push(start, previousWake);
+    const waiting = { ...question, revision: path === "event" ? 0 : question.revision };
+    questions.waiting = async () => ({ ok: true, count: 1, items: [waiting] });
+    if (path === "event" && runtime.dispatch) {
+      let minute = 1;
+      runtime.clock = () => new Date(`2026-12-29T10:0${minute}:00.000Z`);
+      runtime.dispatch.events = async () => [{ id: 11, type: "ask.edited", kind: "question" }];
+      questions.fromEvent = async () => {
+        minute = 3;
+        return { id: 11, at: "2026-12-29T10:02:00.000Z", item: question, state: "waiting" };
+      };
+    } else {
+      runtime.dispatch = undefined;
     }
-    return append(fields);
-  };
-  const wake = runWake(runtime);
-  try {
-    await entered.promise;
-    expect(calls).toContain("waiting:deployments");
-    expect(records.filter(({ type }) => type === "found")).toHaveLength(0);
-  } finally {
-    release.resolve();
-    await wake;
+    runtime.sources = [questions, deploymentReader(calls)];
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const append = runtime.append;
+    runtime.append = async (fields) => {
+      if (fields.type === "found" && fields.found_by === path && fields.item === question.item) {
+        entered.resolve();
+        await release.promise;
+      }
+      return append(fields);
+    };
+    const wake = runWake(runtime);
+    try {
+      await entered.promise;
+      await nextTurn();
+      expect(calls).toContain("deployments");
+      expect(records.filter(({ type }) => type === "found")).toHaveLength(0);
+    } finally {
+      release.resolve();
+      await wake;
+    }
+    expect(records.filter(({ type }) => type === "found").map(({ item }) => item)).toEqual([
+      question.item,
+      deployment.item,
+    ]);
+    expect((await wake).work.map(({ item }) => item)).toEqual([deployment.item, question.item]);
   }
-  expect(records.filter(({ type }) => type === "found").map(({ item }) => item)).toEqual([
-    question.item,
-    deployment.item,
-  ]);
-  expect((await wake).work.map(({ item }) => item)).toEqual([deployment.item, question.item]);
-});
+);

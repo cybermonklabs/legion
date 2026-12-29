@@ -1,42 +1,46 @@
 import { expect, test } from "bun:test";
-import { shadowDispatchFallback } from "../../../skills/owner-proxy/scripts/kinds/dispatch/shadow-compat.ts";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
+import {
+  configuredShadowDispatchFallback,
+  type ShadowDispatchFallback,
+  shadowDispatchFallback,
+} from "../../../skills/owner-proxy/scripts/kinds/dispatch/shadow-compat.ts";
 import {
   createDispatchKindSources,
   readDispatchEventIndex,
 } from "../../../skills/owner-proxy/scripts/kinds/dispatch/source.ts";
-import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import { effectiveMode, type ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 
 const origin = "https://dispatch.example.org";
 const email = "owner@example.org";
 const config = { owner: { email, github: "owner" } } as ProxyConfig;
 const id = "3fb428e2-f3d7-481d-a0b3-112793c84b83";
 const at = "2026-12-29T10:00:00Z";
-const liveAsk = {
-  id,
-  kind: "question",
-  issue_key: "LIVE-1",
-  state: "open",
-  waiting_on: "human",
-  waiting_on_person: email,
-  created_at: at,
-  edited_at: null,
-  question: "Which check?",
-};
+const inbox = "/api/v1/inbox?assignee=me";
+const page = "/api/v1/events/log?after=40&limit=1000";
+const ask = { id, kind: "question", issue_key: "LIVE-1", created_at: at, edited_at: null };
+const liveAsk = { ...ask, state: "open", waiting_on: "human", waiting_on_person: email };
+const opened = { id: 41, type: "ask.opened", project: "LIVE", created_at: at, payload: liveAsk };
 
-test("the declared legacy origin records widened reads and only queues the owner's live human turns", async () => {
-  const receipts: unknown[] = [];
-  const calls: string[] = [];
-  const fallback = shadowDispatchFallback(
+function legacy(receipts: unknown[] = [], baseUrl = origin) {
+  return shadowDispatchFallback(
     origin,
-    origin,
+    baseUrl,
     () => undefined,
     async (receipt) => {
       receipts.push(receipt);
     }
   );
+}
+
+test("legacy reads queue only owner human turns in scope", async () => {
+  const receipts: unknown[] = [];
+  const calls: string[] = [];
+  const fallback = legacy(receipts);
   const read = async (_config: ProxyConfig, route: string) => {
     calls.push(route);
-    if (route === "/api/v1/inbox?assignee=me")
+    if (route === inbox)
       return [
         liveAsk,
         { ...liveAsk, waiting_on: "agent", issue_key: "LIVE-2" },
@@ -44,17 +48,7 @@ test("the declared legacy origin records widened reads and only queues the owner
         { ...liveAsk, kind: "approval", issue_key: "LIVE-4" },
         { ...liveAsk, issue_key: "OFF-1" },
       ];
-    if (route === "/api/v1/events/log?after=40&limit=1000")
-      return [
-        { id: 41, type: "ask.opened", project: "LIVE", created_at: at, payload: liveAsk },
-        {
-          id: 42,
-          type: "ask.opened",
-          project: "OFF",
-          created_at: at,
-          payload: { ...liveAsk, issue_key: "OFF-1" },
-        },
-      ];
+    if (route === page) return [opened, { ...opened, id: 42, project: "OFF" }];
     throw new Error(`Unexpected route ${route}`);
   };
   const [, questions] = createDispatchKindSources(read);
@@ -65,138 +59,143 @@ test("the declared legacy origin records widened reads and only queues the owner
     items: [{ item: `dispatch://LIVE-1/ask/${id}` }],
   });
   const [opening, excluded] = await readDispatchEventIndex(config, 40, read, fallback);
-  if (!opening || !excluded) throw new Error("The opening and excluded events must be read");
-  expect(await questions.fromEvents?.(opening, scope)).toMatchObject({
-    id: 41,
-    state: "waiting",
-  });
+  if (!opening || !excluded) throw new Error("Missing events");
+  expect(await questions.fromEvents?.(opening, scope)).toMatchObject({ id: 41, state: "waiting" });
   expect(await questions.fromEvents?.(excluded, scope)).toBeNull();
-  expect(calls).toEqual(["/api/v1/inbox?assignee=me", "/api/v1/events/log?after=40&limit=1000"]);
-  expect(receipts).toEqual([
-    expect.objectContaining({
+  expect(calls).toEqual([inbox, page]);
+  expect(receipts).toMatchObject([
+    {
       origin,
-      route: calls[0],
-      filters: expect.arrayContaining([
-        "owner",
-        "human turn",
-        "kind:question",
-        "exclude projects:OFF",
-      ]),
-    }),
-    expect.objectContaining({
-      origin,
-      route: calls[1],
-      filters: expect.arrayContaining(["owner", "human turn", "kind", "project"]),
-    }),
+      route: inbox,
+      filters: ["owner", "human turn", "kind:question", "exclude projects:OFF"],
+    },
+    { origin, route: page, filters: ["owner", "human turn", "kind", "project"] },
   ]);
 });
 
-test("the same declared route makes zero reads when a live project is in decide", async () => {
-  const fallback = shadowDispatchFallback(
-    origin,
-    origin,
-    () => "questions in LIVE",
-    async () => {
-      throw new Error("The refused read did not run");
-    }
-  );
+test("configured v1 guard refuses inherited decide", async () => {
+  const inherited = {
+    ...config,
+    changed_at: at,
+    kinds: { approvals: "off", questions: "decide", code_owner_reviews: "off", deployments: "off" },
+    projects: {},
+    shadow_minimum_answers: { questions: 20 },
+    credentials: { dispatch: { read: "READER", write: "WRITER" } },
+    graph: { mode: "off" },
+  } as ProxyConfig;
+  const record = (type: string, fields: Record<string, unknown>) =>
+    newEntry({ actor: email, session: "fixture", kind: "questions", type, at, ...fields });
+  const round = record("round", {
+    project: "LIVE",
+    state: "met",
+    owner_answers: 20,
+    at: "2026-06-01T00:00:00Z",
+  });
+  const start = record("start", { kind: "proxy" });
+  const reportedAt = "2026-06-02T00:00:00Z";
+  const records = [
+    round,
+    record("shadow_report", {
+      project: "LIVE",
+      round_id: round.id,
+      at: reportedAt,
+      answered_at: reportedAt,
+    }),
+    start,
+    record("grant_status", {
+      kind: "proxy",
+      start_id: start.id,
+      config_at: at,
+      write_holds: {},
+      write_grants: { WRITER: "grant" },
+      write_grant_expiries: { WRITER: null },
+    }),
+  ];
+  expect(effectiveMode(inherited, records, "questions")).toBe("shadow");
+  expect(effectiveMode(inherited, records, "questions", "LIVE")).toBe("decide");
+
+  const keys = ["OWNER_PROXY_SHADOW_DISPATCH_ORIGIN", "DISPATCH_URL"] as const;
+  const restore = captureEnvironment(keys);
+  let fallback: ShadowDispatchFallback | undefined;
+  try {
+    for (const key of keys) process.env[key] = origin;
+    fallback = configuredShadowDispatchFallback(
+      inherited,
+      () => records,
+      async (receipt) => record(receipt.type, receipt)
+    );
+  } finally {
+    restore();
+  }
   let reads = 0;
   const read = async () => {
     reads++;
-    return [liveAsk];
+    return [];
   };
   const [, questions] = createDispatchKindSources(read);
-  expect(await questions.readWaiting({ config, dispatchFallback: fallback })).toMatchObject({
-    ok: false,
-    error: expect.stringContaining(origin),
-  });
-  await expect(readDispatchEventIndex(config, 40, read, fallback)).rejects.toThrow(
-    "/api/v2/events/{id}"
-  );
+  const waiting = await questions.readWaiting({ config: inherited, dispatchFallback: fallback });
+  const events = await readDispatchEventIndex(inherited, 40, read, fallback).catch(String);
   expect(reads).toBe(0);
+  expect(waiting).toMatchObject({ ok: false, error: expect.stringContaining("questions in LIVE") });
+  expect(events).toContain("/api/v2/events/{id} before questions in LIVE");
 });
 
-test("the declared legacy origin must be the actual Dispatch origin", () => {
-  expect(() =>
-    shadowDispatchFallback(
-      origin,
-      "https://elsewhere.example.org",
-      () => undefined,
-      async () => {}
-    )
-  ).toThrow("origin");
+test("v1 requires the declared origin", () => {
+  expect(() => legacy([], "https://elsewhere.example.org")).toThrow("origin");
 });
 
-test("v1 replay handles a verified closure and records an unknown historical recipient", async () => {
+test("v1 replay recovers a native closure from the preceding microsecond", async () => {
   const receipts: unknown[] = [];
-  const fallback = shadowDispatchFallback(
-    origin,
-    origin,
-    () => undefined,
-    async (receipt) => {
-      receipts.push(receipt);
-    }
-  );
+  const fallback = legacy(receipts, `${origin}/dispatch/`);
+  const closedAt = "2026-12-29T10:00:01.226276Z";
+  const cut = "2026-12-29T10:00:01.226275Z";
+  const proof = `/api/v1/asks/${id}?as_of=2026-12-29T10%3A00%3A01.226275Z`;
+  const answer = { at: closedAt, user: email, text: "The second check" };
   const closed = {
-    ...liveAsk,
-    state: "answered",
-    waiting_on: undefined,
-    waiting_on_person: undefined,
-    answer: { at, user: email, text: "The second check" },
-  };
-  const unknown = { ...closed, id: "6b3f61d6-2c84-42be-9ca9-be9c8deda1c5" };
-  const event = {
+    ...opened,
+    id: 44,
     type: "ask.answered",
-    project: "LIVE",
-    created_at: at,
+    created_at: closedAt,
     actor: { kind: "user", id: email },
+    payload: { ...ask, state: "answered", answer },
   };
+  const otherId = "6b3f61d6-2c84-42be-9ca9-be9c8deda1c5";
+  const unproven = { ...closed, id: 45, payload: { ...closed.payload, id: otherId } };
   const read = async (_config: ProxyConfig, route: string, asOf?: string) => {
-    if (route === "/api/v1/events/log?after=43&limit=1000") {
-      return [
-        { ...event, id: 44, payload: closed },
-        { ...event, id: 45, payload: unknown },
-      ];
-    }
-    expect(asOf).toBe(at);
-    if (route.startsWith(`/api/v1/asks/${id}?as_of=`)) {
-      return { ask: { ...closed, waiting_on_person: email, waiting_on: "human" } };
-    }
-    if (route.startsWith(`/api/v1/asks/${unknown.id}?as_of=`)) return { ask: unknown };
-    throw new Error(`Unexpected route ${route}`);
+    if (route === page) return [opened, closed, unproven];
+    if (asOf === cut && (route === proof || route === proof.replace(id, otherId)))
+      return { ask: liveAsk };
   };
   const [, questions] = createDispatchKindSources(read);
-  const [first, second] = await readDispatchEventIndex(config, 43, read, fallback);
-  if (!first || !second) throw new Error("Both historical events must be read");
+  const [opening, first, second] = await readDispatchEventIndex(config, 40, read, fallback);
+  if (!opening || !first || !second) throw new Error("Missing events");
   const scope = { config, dispatchFallback: fallback };
+  expect(await questions.fromEvents?.(opening, scope)).toMatchObject({ id: 41, state: "waiting" });
   expect(await questions.fromEvents?.(first, scope)).toMatchObject({
     id: 44,
     state: "closed",
-    ownerAnswer: closed.answer,
-    answer: { receipt: "/api/v1/events/log?after=43&limit=1", outcome: "answered" },
+    ownerAnswer: answer,
+    answer: { receipt: `${origin}/dispatch${page}`, outcome: "answered" },
+    closureRead: {
+      event_url: `${origin}/dispatch${page}`,
+      event_id: 44,
+      pre_close_url: `${origin}/dispatch${proof}`,
+    },
   });
   expect(await questions.fromEvents?.(second, scope)).toBeNull();
   expect(receipts).toHaveLength(4);
   expect(receipts.at(-1)).toMatchObject({ state: "unknown", origin, event_id: 45 });
-  expect(JSON.stringify(receipts)).not.toContain(closed.answer.text);
+  expect(JSON.stringify(receipts)).not.toContain(answer.text);
 });
 
-test("a scoped miss never opens the v1 history, and a v1 payload cannot pass as scoped metadata", async () => {
+test("scoped misses and payloads never select v1", async () => {
   const calls: string[] = [];
   const [, questions] = createDispatchKindSources(async (_conf, route) => {
     calls.push(route);
     return undefined;
   });
-  expect(
-    await questions.fromEvents?.(
-      { id: 42, type: "ask.opened", project: "LIVE", kind: "question" },
-      { config }
-    )
-  ).toBeNull();
-  expect(calls).toEqual(["/api/v2/events/42?assignee=me&kind=ask"]);
-  await expect(
-    readDispatchEventIndex(config, 41, async () => [
-      { id: 42, type: "ask.opened", project: "LIVE", payload: liveAsk },
-    ])
-  ).rejects.toThrow("full events");
+  expect(await questions.fromEvents?.({ ...opened, kind: "question" }, { config })).toBeNull();
+  expect(calls).toEqual(["/api/v2/events/41?assignee=me&kind=ask"]);
+  const widened = readDispatchEventIndex(config, 40, async () => [opened]);
+  await expect(widened).rejects.toThrow("full events");
 });

@@ -22,7 +22,7 @@ async function fixture(mode: "shadow" | "decide" = "shadow") {
   const path = join(dir, "owner-proxy.yaml");
   const from = join(dir, "old.md");
   const to = join(dir, "new.md");
-  const config = (report = true) =>
+  const config = (report = false) =>
     writeFileSync(
       path,
       JSON.stringify({
@@ -68,7 +68,13 @@ async function fixture(mode: "shadow" | "decide" = "shadow") {
     }
     async function invoke(command: string) {
       const child = Bun.spawn([process.execPath, cli, command, "--config", path], {
-        env: { ...process.env, OMP_SESSION_ID: session, DISPATCH_URL: "http://127.0.0.1:1" },
+        env: {
+          ...process.env,
+          OMP_SESSION_ID: session,
+          DISPATCH_URL: "http://127.0.0.1:1",
+          OWNER_PROXY_ISOLATED_DISPATCH_ORIGIN: undefined,
+          XDG_STATE_HOME: dir,
+        },
         stdout: "pipe",
         stderr: "pipe",
       });
@@ -156,13 +162,13 @@ test("refuses cutover while a writer holds the selection lock and keeps the acti
   }
 }, 30_000);
 
-test("requires a report destination and refuses a conflicting target before moving the pointer", async () => {
+test("refuses an unchecked report destination and preserves a conflicting target", async () => {
   const rig = await fixture();
   try {
-    rig.config(false);
+    rig.config(true);
     expect(await rig.invoke("switch-ledger")).toMatchObject({
       code: 1,
-      answer: { error: expect.stringContaining("report_to") },
+      answer: { error: expect.stringContaining(reportTo) },
     });
     rig.config();
     const unrelated = await rig.target.append(

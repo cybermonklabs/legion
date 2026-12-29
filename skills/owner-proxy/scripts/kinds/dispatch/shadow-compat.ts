@@ -3,7 +3,7 @@ import type { ProxyEntry } from "../../lib/entry.ts";
 import type { WakeRuntime } from "../../lib/wake-state.ts";
 import type { EventIndexRow, SourceScope } from "../registry.ts";
 import { object, text, timestamp, type WireKind } from "./shape.ts";
-import type { DispatchRead } from "./transport.ts";
+import { type DispatchRead, precedingDispatchCut } from "./transport.ts";
 
 const ASK_EVENTS: Record<string, true> = {
   "ask.opened": true,
@@ -26,6 +26,7 @@ interface ShadowReadReceipt {
 }
 
 export interface ShadowDispatchFallback {
+  receiptUrl(route: string): string;
   request(
     read: DispatchRead,
     config: ProxyConfig,
@@ -36,7 +37,6 @@ export interface ShadowDispatchFallback {
   unknown(route: string, filters: readonly string[], event: number, reason: string): Promise<void>;
 }
 
-// Temporary compatibility for an explicitly declared pre-stack deployment.
 export function shadowDispatchFallback(
   declared: string | undefined,
   dispatchUrl: string | undefined,
@@ -44,7 +44,8 @@ export function shadowDispatchFallback(
   append: (receipt: ShadowReadReceipt) => Promise<void>
 ): ShadowDispatchFallback | undefined {
   if (declared === undefined) return undefined;
-  const origin = dispatchUrl ? new URL(dispatchUrl).origin : undefined;
+  const baseUrl = dispatchUrl?.replace(/\/+$/, "");
+  const origin = baseUrl ? new URL(baseUrl).origin : undefined;
   if (!origin || declared !== origin || !/^https?:\/\//.test(origin)) {
     throw new Error("OWNER_PROXY_SHADOW_DISPATCH_ORIGIN must equal the DISPATCH_URL origin");
   }
@@ -57,6 +58,12 @@ export function shadowDispatchFallback(
     }
   };
   return {
+    receiptUrl(route) {
+      const url = new URL(route.slice(1), `${baseUrl}/`);
+      url.username = "";
+      url.password = "";
+      return url.href;
+    },
     async request(read, config, route, filters, asOf) {
       requireShadow();
       await append({ origin, route, filters, state: "requested" });
@@ -71,7 +78,10 @@ export function shadowDispatchFallback(
 
 function decidingDispatchScope(config: ProxyConfig, records: readonly ProxyEntry[]) {
   if (config.graph.mode === "decide") return "graph_items";
-  const projects = Object.keys(config.projects);
+  const projects = new Set(Object.keys(config.projects));
+  for (const { type, project } of records) {
+    if (type === "round" && project) projects.add(project);
+  }
   for (const kind of KINDS) {
     if (effectiveMode(config, records, kind) === "decide") return kind;
     for (const project of projects) {
@@ -126,28 +136,33 @@ export async function shadowEventDetail(
   scope: SourceScope,
   event: EventIndexRow,
   kind: WireKind
-): Promise<unknown> {
-  const row = event.shadowDetail;
-  const ask = object(row?.payload);
+) {
+  const detail = event.shadowDetail;
+  const ask = object(detail?.row.payload);
   const id = text(ask?.id);
-  if (!row || !ask || !id || !UUID.test(id)) {
+  if (!detail || !ask || !id || !UUID.test(id)) {
     throw new Error(`Dispatch v1 event ${event.id} has no ask identifier`);
   }
   const known = waitingOnOwner(ask, scope.config);
-  if (known !== null) return known ? row : undefined;
+  const { row, pageUrl } = detail;
+  const receipt = { event_url: pageUrl, event_id: event.id };
+  if (known !== null) return known ? { row, receipt } : undefined;
   const at = timestamp(row.created_at, "event time");
-  const route = `/api/v1/asks/${id}?${new URLSearchParams({ as_of: at })}`;
-  const filters = [...shadowFilters(scope, kind), `at event:${event.id}`];
+  const closed = ask.state === "answered" || ask.state === "resolved";
+  const cut = closed ? precedingDispatchCut(at) : at;
+  const route = `/api/v1/asks/${id}?${new URLSearchParams({ as_of: cut })}`;
+  const filters = [...shadowFilters(scope, kind), `${closed ? "before" : "at"} event:${event.id}`];
   const historical = object(
-    object(await fallback.request(read, scope.config, route, filters, at))?.ask
+    object(await fallback.request(read, scope.config, route, filters, cut))?.ask
   );
   if (
     !historical ||
     historical.id !== id ||
     historical.kind !== kind ||
-    historical.state !== ask.state ||
+    historical.state !== (closed ? "open" : ask.state) ||
+    historical.created_at !== ask.created_at ||
     (historical.edited_at ?? null) !== (ask.edited_at ?? null) ||
-    object(historical.answer)?.at !== object(ask.answer)?.at
+    (!closed && object(historical.answer)?.at !== object(ask.answer)?.at)
   ) {
     await fallback.unknown(route, filters, event.id, "ask at the cut does not match the event");
     return undefined;
@@ -156,5 +171,12 @@ export async function shadowEventDetail(
   if (eligible === null) {
     await fallback.unknown(route, filters, event.id, "owner or turn unavailable at the cut");
   }
-  return eligible === true ? row : undefined;
+  if (eligible !== true) return;
+  return {
+    row,
+    receipt: {
+      ...receipt,
+      ...(closed && { pre_close_url: fallback.receiptUrl(route) }),
+    },
+  };
 }

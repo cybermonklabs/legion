@@ -8,8 +8,8 @@ import type {
 } from "../kinds/registry.ts";
 import type { Mode, ProxyConfig } from "./config.ts";
 import type { ProxyFailure, ReportAttempt, ReportProgress } from "./failure-report.ts";
-import { DEFAULT_LIMIT } from "./wake-queue.ts";
 import { sendWakeReport } from "./wake-reports.ts";
+import { SourceReadFailures } from "./wake-source-failures.ts";
 
 export type Discovery = "event" | "waiting_read" | "reconcile" | "gap";
 
@@ -38,6 +38,7 @@ export interface WakeScope {
 
 export interface WakeRuntime {
   now: Date;
+  clock?(): Date;
   records: readonly WakeEntry[];
   sources: readonly WakeScope[];
   dispatch?: {
@@ -73,14 +74,6 @@ export function itemKey(kind: string, item: string): string {
 
 export function lastOf(records: readonly WakeEntry[], type: string): WakeEntry | undefined {
   return records.findLast((entry) => entry.type === type);
-}
-
-export function recordedJudgeLimits(records: readonly WakeEntry[]) {
-  return records.flatMap(({ type, at, limit }) => {
-    if (type === "start") return [{ at: Date.parse(at), limit: DEFAULT_LIMIT }];
-    if (type === "stop") return [{ at: Date.parse(at), limit: 0 }];
-    return type === "wake" && typeof limit === "number" ? [{ at: Date.parse(at), limit }] : [];
-  });
 }
 
 export function sourceSnapshot(
@@ -119,6 +112,7 @@ export class WakeState {
   readonly found = new Map<string, WakeEntry>();
   readonly handledEvents = new Set<number>();
   readonly reports: ProxyFailure[] = [];
+  readonly sourceFailures = new SourceReadFailures();
   readonly at: string;
 
   constructor(readonly runtime: WakeRuntime) {
@@ -190,7 +184,8 @@ export class WakeState {
     scope: WakeScope,
     item: SourceItem,
     foundBy: Discovery,
-    eventId?: number
+    eventId?: number,
+    observedAt = (this.runtime.clock?.() ?? this.runtime.now).toISOString()
   ): Promise<void> {
     const mode = scope.mode(item.project);
     if (mode === "off") return;
@@ -217,6 +212,7 @@ export class WakeState {
         key: `missed_event:${noticeKey}`,
         kind: scope.kind,
         item: item.item,
+        at: observedAt,
         message: `The ${foundBy} read found ${item.item} without a delivered event.`,
       });
     }
@@ -230,8 +226,8 @@ export class WakeState {
       observed_at,
       observation_source,
       free_at: null,
-      found_at: this.at,
-      found_by: foundBy,
+      found_at: alreadyFound ? (existing.found_at ?? observedAt) : observedAt,
+      found_by: alreadyFound ? (existing.found_by ?? foundBy) : foundBy,
       event_id: eventId,
       reason,
       keys: item.keys,

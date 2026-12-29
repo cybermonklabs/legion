@@ -17,12 +17,12 @@ import {
 import { ConfigError, effectiveMode, KINDS, loadConfig, type ProxyConfig } from "./config.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { sendFailure } from "./failure-delivery.ts";
-import { deliverFailure, reportParent } from "./failure-report.ts";
+import { deliverFailure } from "./failure-report.ts";
 import { asObject } from "./json.ts";
 import { judgeDirectory } from "./judge-runtime.ts";
 import { openLedger } from "./ledger.ts";
 import { readGrantProjectRepositories, stopForConfigError } from "./lifecycle.ts";
-import { requireCurrentLedger } from "./lifecycle-location.ts";
+import { requireCurrentLedger, requireReportDestination } from "./lifecycle-location.ts";
 import { runWake, type WakeRuntime, type WakeScope } from "./wake-engine.ts";
 import { DISPATCH_KINDS } from "./wake-events.ts";
 import { refreshWriteGrants } from "./wake-grants.ts";
@@ -106,6 +106,7 @@ export async function wakeCommand(args: string[], configPath?: string) {
     await stopForConfigError(configPath, error);
     return { stopped: true, error: error.message };
   }
+  await requireReportDestination(config);
   const ledger = openLedger(requireCurrentLedger(config));
   let records = await ledger.readDays();
   const now = new Date();
@@ -115,12 +116,17 @@ export async function wakeCommand(args: string[], configPath?: string) {
     process.env.CLAUDE_CODE_SESSION_ID;
   const active = session ? { config, ledger, now, session } : undefined;
   const claimedGraphAsks = graphClaims(config, registeredKind("graph_items")?.source);
+  let writes: Promise<unknown> = Promise.resolve();
   const append: WakeRuntime["append"] = (fields) => {
     if (!session) throw new Error("The owner proxy has no parent session ID");
-    const persisted = JSON.parse(JSON.stringify(fields));
-    return ledger.append(
-      newEntry({ ...persisted, session, actor: fields.actor ?? `agent:${session}` })
-    );
+    const entry = newEntry({
+      ...JSON.parse(JSON.stringify(fields)),
+      session,
+      actor: fields.actor ?? `agent:${session}`,
+    });
+    const write = writes.then(() => ledger.append(entry));
+    writes = write.catch(() => {});
+    return write;
   };
   const dispatchFallback = configuredShadowDispatchFallback(config, () => records, append);
   const scopedSources = () =>
@@ -149,6 +155,7 @@ export async function wakeCommand(args: string[], configPath?: string) {
   const dispatchActive = sources.some(({ kind }) => DISPATCH_KINDS.some((name) => name === kind));
   const runtime: WakeRuntime = {
     now,
+    clock: () => new Date(),
     config,
     githubDelivery,
     judgeRunning,
@@ -173,10 +180,8 @@ export async function wakeCommand(args: string[], configPath?: string) {
     alwaysAsk: config.always_ask,
     append,
     session,
-    async report(failure, previous) {
-      const parent = await reportParent(config, ledger);
-      return deliverFailure(config, failure, parent, sendFailure, previous);
-    },
+    report: (failure, previous) =>
+      deliverFailure(config, failure, undefined, sendFailure, previous),
     dispatch: dispatchActive ? dispatchReplaySource(config, dispatchFallback) : undefined,
   };
   const result = await runWake(runtime);

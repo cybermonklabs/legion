@@ -36,12 +36,14 @@ function fixture(
   options: {
     records?: WakeEntry[];
     events?: EventIndexRow[];
+    eventError?: string;
     pageSize?: number;
     details?: SourceEvent[];
     waiting?: SourceResult[];
     full?: SourceResult;
     active?: boolean;
     now?: string;
+    clock?: WakeRuntime["clock"];
     alwaysAsk?: string[];
     judgeRunning?(session: string): boolean;
     source?: Partial<WakeScope>;
@@ -71,9 +73,10 @@ function fixture(
     },
     ...options.source,
   };
-  const execute = () =>
+  const execute = (now = options.now ?? at) =>
     runWake({
-      now: new Date(options.now ?? at),
+      now: new Date(now),
+      clock: options.clock,
       records: [...records],
       sources: options.active === false ? [] : [scope, ...(options.otherSources ?? [])],
       dispatch: {
@@ -84,6 +87,7 @@ function fixture(
         },
         events: async (cursor) => {
           calls.push(`events:${cursor}`);
+          if (options.eventError) throw new Error(options.eventError);
           const rows = options.events ?? [];
           if (options.pageSize === undefined) return rows;
           if (!records.some((entry) => entry.type === "cursor" && entry.cursor === cursor)) {
@@ -93,7 +97,7 @@ function fixture(
         },
       },
       append: async (fields) => {
-        const entry = { ...fields, id: String(records.length), at: options.now ?? at } as WakeEntry;
+        const entry = { ...fields, id: String(records.length), at: now } as WakeEntry;
         records.push(entry);
         return entry;
       },
@@ -414,19 +418,19 @@ describe("one owner-proxy wake", () => {
     const outcome = await run.execute();
     expect(outcome.cursor).toBe(12);
     expect(outcome.work.map(({ item }) => item)).toEqual([first.item]);
-    expect(run.calls).toEqual(["events:10", "events:11", "event:12", "events:12", "waiting"]);
+    expect(run.calls).toEqual(["waiting", "events:10", "events:11", "event:12", "events:12"]);
   });
 
   test("rereads a gapped source in the wake and reports the item recovered by that read", async () => {
     const run = fixture({
       events: [{ id: 12, type: "ask.opened", kind: "approval", project: "OTHER" }],
       waiting: [
-        { ok: true, count: 2, items: [first, second] },
+        { ok: true, count: 1, items: [first] },
         { ok: true, count: 2, items: [first, second] },
       ],
     });
     expect((await run.execute()).work.map(({ item }) => item)).toEqual([first.item, second.item]);
-    expect(run.calls).toEqual(["events:10", "waiting", "waiting"]);
+    expect(run.calls).toEqual(["waiting", "events:10", "waiting"]);
     expect(
       run.records.find((entry) => entry.type === "found" && entry.item === second.item)?.found_by
     ).toBe("gap");
@@ -470,6 +474,73 @@ describe("one owner-proxy wake", () => {
     expect(outcome.sources.questions?.ok).toBe(false);
     expect(outcome.work.map(({ item }) => item)).toEqual([first.item]);
     expect(run.notices).toContain("source_unreadable");
+  });
+
+  test("reports a common Dispatch read failure once with the failed read count", async () => {
+    const error = "The configured owner credential was rejected";
+    const failedAt = "2026-12-29T10:01:00.000Z";
+    const run = fixture({
+      records: [start, { ...first, type: "found", kind: "questions", id: "found", at }],
+      clock: () => new Date(failedAt),
+      eventError: error,
+      waiting: [{ ok: false, error }],
+      full: { ok: false, error },
+    });
+    const result = await run.execute();
+    expect(result.sources.questions).toMatchObject({
+      ok: false,
+      count: 0,
+      error,
+      at: failedAt,
+      reconcile: { ok: false, count: 0, error, at: failedAt },
+    });
+    expect(result.work.map(({ item }) => item)).toEqual([first.item]);
+    expect(run.notices).toEqual(["source_unreadable"]);
+    expect(result.reports[0]?.at).toBe(failedAt);
+    expect(result.reports[0]?.message).toContain(error);
+    expect(result.reports[0]?.message).toMatch(/\b3\b/);
+    expect(run.records.filter(({ type }) => type === "report")).toMatchObject([
+      { failure_at: failedAt },
+    ]);
+  });
+
+  test("reports a distinct read failure separately from a common Dispatch failure", async () => {
+    const error = "The configured owner credential was rejected";
+    const other = "The stored waiting-source cursor is invalid";
+    const run = fixture({
+      records: [start],
+      eventError: error,
+      waiting: [{ ok: false, error }],
+      full: { ok: false, error: other },
+    });
+    const result = await run.execute();
+    expect(run.notices).toEqual(["source_unreadable", "source_unreadable"]);
+    expect(result.reports[0]?.message).toContain(error);
+    expect(result.reports[0]?.message).toMatch(/\b2\b/);
+    expect(result.reports[1]?.message).toContain(other);
+  });
+
+  test("reports a source failing on consecutive wakes as a separate cause", async () => {
+    const error = "The configured owner credential was rejected";
+    const secondError = "The owner credential expired";
+    const run = fixture({
+      waiting: [
+        { ok: false, error },
+        { ok: false, error: secondError },
+      ],
+    });
+    await run.execute();
+    expect(run.notices).toEqual(["source_unreadable"]);
+    const result = await run.execute("2026-12-29T10:05:00.000Z");
+    expect(run.notices).toEqual([
+      "source_unreadable",
+      "source_unreadable",
+      "source_unreadable_twice",
+    ]);
+    expect(result.reports.map(({ message }) => message)).toEqual([
+      expect.stringContaining(secondError),
+      expect.stringContaining(secondError),
+    ]);
   });
 
   test("a source that confirms no waiting items recovers across consecutive wakes", async () => {
@@ -541,7 +612,7 @@ describe("one owner-proxy wake", () => {
       full: { ok: true, count: 1, items: [late] },
     });
     expect((await run.execute()).work.map(({ item }) => item)).toEqual([first.item]);
-    expect(run.calls).toEqual(["head", "events:10", "waiting", "full"]);
+    expect(run.calls).toEqual(["waiting", "head", "full", "events:10"]);
     expect(run.notices).toEqual(["source_unreadable", "missed_event", "late_discovery"]);
     expect(run.records.find((entry) => entry.type === "found")?.found_by).toBe("reconcile");
   });

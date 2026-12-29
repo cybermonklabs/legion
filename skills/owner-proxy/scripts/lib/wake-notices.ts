@@ -3,16 +3,11 @@ import {
   type CapacityChange,
   capacityHistory,
   firstFreeAt,
+  recordedJudgeLimits,
   VERDICT_AFTER_ARRIVAL_MS,
   VERDICT_AFTER_FREE_MS,
 } from "./wake-queue.ts";
-import {
-  itemKey,
-  recordedJudgeLimits,
-  stableRevision,
-  type WakeEntry,
-  type WakeState,
-} from "./wake-state.ts";
+import { itemKey, stableRevision, type WakeEntry, type WakeState } from "./wake-state.ts";
 import { judgeActivity } from "./wake-work.ts";
 
 export async function reportJudgmentFailures(state: WakeState): Promise<void> {
@@ -70,18 +65,15 @@ async function reportItemDeadline(
   item: DeadlineItem,
   key: string,
   due: number | undefined,
-  found: WakeEntry | undefined,
+  recoveryAt: number | undefined,
   written?: string
 ): Promise<void> {
   const clock = item.arrived ?? item.observed_at;
   if (!clock) return;
   const arrived = Date.parse(clock);
   const freeAt = item.free_at === null ? undefined : Date.parse(item.free_at);
-  const discovered =
-    found?.found_by === "reconcile" && typeof found.found_at === "string"
-      ? Date.parse(found.found_at)
-      : undefined;
-  const now = state.runtime.now.getTime();
+  const at = (state.runtime.clock?.() ?? state.runtime.now).toISOString();
+  const now = Date.parse(at);
   const queueWait = (freeAt ?? (written ? arrived : now)) - arrived;
   if (due === undefined && queueWait > VERDICT_AFTER_FREE_MS) {
     const minutes = Math.floor(queueWait / 60_000);
@@ -90,6 +82,7 @@ async function reportItemDeadline(
       key: `queue_wait:${key}`,
       kind: item.kind,
       item: item.item,
+      at,
       message:
         item.arrived === null
           ? `${item.item} was observed waiting for at least ${minutes} minutes before a judging slot.`
@@ -99,8 +92,8 @@ async function reportItemDeadline(
   const deadline =
     due !== undefined
       ? arrived + due
-      : discovered !== undefined
-        ? discovered + VERDICT_AFTER_FREE_MS
+      : recoveryAt !== undefined
+        ? recoveryAt + VERDICT_AFTER_FREE_MS
         : Math.min(
             arrived + VERDICT_AFTER_ARRIVAL_MS,
             (freeAt ?? Infinity) + VERDICT_AFTER_FREE_MS
@@ -115,6 +108,7 @@ async function reportItemDeadline(
       key: `verdict_late:${key}`,
       kind: item.kind,
       item: item.item,
+      at,
       message:
         item.arrived === null
           ? `${message} The deadline uses first observation since arrival is unknown.`
@@ -128,14 +122,11 @@ export async function reportDeadlines(state: WakeState, work: readonly WorkItem[
   const found = new Map<string, ItemRecord>();
   const free = new Map<string, string>();
   const completed = new Map<string, ItemRecord>();
+  const recovery = new Map<string, number>();
   const reported = new Set<unknown>();
   let history: CapacityChange[] | undefined;
   for (const entry of state.records) {
-    if (entry.type === "report") {
-      reported.add(entry.key);
-      reported.add(entry.failure_key);
-      continue;
-    }
+    if (entry.type === "report") reported.add(entry.key).add(entry.failure_key);
     if (!["found", "slot_free", "verdict"].includes(entry.type) || !itemRecord(entry)) continue;
     const revision = stableRevision(entry.revision);
     const identity = JSON.stringify([entry.kind, entry.item, entry.project, revision]);
@@ -146,20 +137,14 @@ export async function reportDeadlines(state: WakeState, work: readonly WorkItem[
     if (entry.type !== "found" || found.has(identity)) continue;
     found.set(identity, entry);
   }
-  for (const entry of found.values()) {
-    if (
-      entry.found_by !== "reconcile" ||
-      typeof entry.arrived !== "string" ||
-      typeof entry.found_at !== "string"
-    )
-      continue;
+  for (const [identity, entry] of found) {
+    if (typeof entry.found_at !== "string") continue;
+    const discovered = Date.parse(entry.found_at);
+    if (entry.found_by === "reconcile") recovery.set(identity, discovered);
+    if (typeof entry.arrived !== "string") continue;
     const scope = scopes.get(entry.kind);
     if (!scope || scope.mode(entry.project) === "off") continue;
-    const revision = stableRevision(entry.revision);
-    const key = `late_discovery:${JSON.stringify([itemKey(entry.kind, entry.item), revision])}`;
-    if (reported.has(key)) continue;
     const arrived = Date.parse(entry.arrived);
-    const discovered = Date.parse(entry.found_at);
     let deadline = arrived + (scope.verdictDueMs ?? VERDICT_AFTER_ARRIVAL_MS);
     if (
       scope.verdictDueMs === undefined &&
@@ -176,13 +161,16 @@ export async function reportDeadlines(state: WakeState, work: readonly WorkItem[
       );
     }
     if (discovered >= deadline) {
+      recovery.set(identity, discovered);
+      const key = `late_discovery:${JSON.stringify([itemKey(entry.kind, entry.item), stableRevision(entry.revision)])}`;
+      if (reported.has(key)) continue;
       await state.report({
         type: "late_discovery",
         key,
         kind: entry.kind,
         item: entry.item,
         at: entry.found_at,
-        message: `${entry.item} arrived at ${entry.arrived} and reconciliation found it at ${entry.found_at}, after its verdict deadline.`,
+        message: `${entry.item} arrived at ${entry.arrived} and was first found at ${entry.found_at}, after its verdict deadline.`,
       });
     }
   }
@@ -196,7 +184,7 @@ export async function reportDeadlines(state: WakeState, work: readonly WorkItem[
       item,
       key,
       scopes.get(item.kind)?.verdictDueMs,
-      found.get(identity)
+      recovery.get(identity)
     );
   }
   for (const [identity, entry] of completed) {
@@ -217,7 +205,7 @@ export async function reportDeadlines(state: WakeState, work: readonly WorkItem[
       },
       key,
       scope.verdictDueMs,
-      discovery,
+      recovery.get(identity),
       entry.at
     );
   }

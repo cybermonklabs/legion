@@ -5,9 +5,20 @@ export type DispatchRead = (config: ProxyConfig, path: string, asOf?: string) =>
 
 const REQUEST_TIMEOUT_MS = 60_000;
 
+function submillisecondMicros(value: string): number {
+  const digits = /[.,](\d+)(?:Z|[+-]\d\d:\d\d)$/.exec(value)?.[1] ?? "";
+  return Number(digits.padEnd(6, "0").slice(3, 6));
+}
+
 function cutKey(value: string): string {
-  const subsecond = /[.,](\d+)(?:Z|[+-]\d\d:\d\d)$/.exec(value)?.[1] ?? "";
-  return `${Date.parse(value)}:${subsecond.padEnd(6, "0").slice(3, 6)}`;
+  return `${Date.parse(value)}:${submillisecondMicros(value)}`;
+}
+
+export function precedingDispatchCut(value: string): string {
+  const micros = submillisecondMicros(value);
+  const milliseconds = Date.parse(value) - (micros === 0 ? 1 : 0);
+  const fraction = String(micros === 0 ? 999 : micros - 1).padStart(3, "0");
+  return `${new Date(milliseconds).toISOString().slice(0, -1)}${fraction}Z`;
 }
 
 export const readAsDispatchOwner: DispatchRead = async (config, path, asOf) => {

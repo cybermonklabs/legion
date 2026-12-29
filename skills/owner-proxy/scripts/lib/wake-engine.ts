@@ -4,7 +4,7 @@ import { replayEvents } from "./wake-events.ts";
 import { reportDeadlines, reportJudgmentFailures } from "./wake-notices.ts";
 import { administrativeAskFilter, applyOwnerHolds } from "./wake-owner-holds.ts";
 import { retryWakeReports } from "./wake-reports.ts";
-import { readSources, type SourceStatus } from "./wake-sources.ts";
+import { type SourceStatus, startSourceReads } from "./wake-sources.ts";
 import { lastOf, type WakeRuntime, WakeState } from "./wake-state.ts";
 import { listWork } from "./wake-work.ts";
 
@@ -55,7 +55,8 @@ export async function runWake(runtime: WakeRuntime): Promise<WakeResult> {
     if (source?.readGitHubEvent) {
       try {
         const item = await source.readGitHubEvent(delivery);
-        if (item) await state.discover(source, item, "event");
+        const observedAt = (runtime.clock?.() ?? runtime.now).toISOString();
+        if (item) await state.discover(source, item, "event", undefined, observedAt);
       } catch (error) {
         await state.report({
           kind: source.kind,
@@ -65,9 +66,9 @@ export async function runWake(runtime: WakeRuntime): Promise<WakeResult> {
       }
     }
   } else {
-    const replay = await replayEvents(state);
-    cursor = replay.cursor;
-    ({ sources, fullSources } = await readSources(state, replay.gap));
+    const reads = startSourceReads(state);
+    cursor = await replayEvents(state, reads.readGap, reads.firstSeen);
+    ({ sources, fullSources } = await reads.collect());
     await runtime.beforeWork?.(state);
     await reportJudgmentFailures(state);
   }

@@ -82,6 +82,9 @@ for (const route of routes) {
     const env = {
       PATH: bin,
       XDG_STATE_HOME: state,
+      XDG_CONFIG_HOME: join(dir, "config"),
+      DISPATCH_URL: "http://127.0.0.1:32683",
+      OWNER_PROXY_ISOLATED_DISPATCH_ORIGIN: "http://127.0.0.1:32683",
       OMP_SESSION_ID: "fixture-recovery",
       OWNER_PROXY_CONFIG: config,
       OWNER_PROXY_SKILL_DIR: judgeSkill,
