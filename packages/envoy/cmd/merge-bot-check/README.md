@@ -122,7 +122,9 @@ Both help forms accept `-h` and exit successfully without reading an API.
   token. The pull-request workflow must trigger on `pull_request`, and, under every profile but
   `trigger-removed`, on pushes to `automation/merge-bot/**`, with
   `branches: ['automation/merge-bot/**']` as the push trigger's whole filter; under
-  `trigger-removed` any push trigger fails. The merge bot tests a group by pushing it to
+  `trigger-removed` any push trigger fails.
+  `workflow_call` also lets the full pull-request check use this workflow without adding a staging job.
+  The merge bot tests a group by pushing it to
   `automation/merge-bot/<staging>/<n>` and judging that push's run, so a workflow with no such
   trigger fails, and so does a push trigger for any other branch, tag or path. GitHub lists a
   skipped job in a run, and the bot judges a staging run only when it lists `ci` alone, so `ci`

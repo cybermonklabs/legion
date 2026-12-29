@@ -1,8 +1,11 @@
-# Build affected targets and run affected small tests on each pull request and on each merge bot
-# staging push. main-cache.yaml tests pushes to main.
 name: CI
 
 on:
+  workflow_call:
+    inputs:
+      selection:
+        required: true
+        type: string
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   # The merge bot tests a group by pushing it to automation/merge-bot/<staging>/<n> and judging this
@@ -18,7 +21,7 @@ permissions:
 # cancellation of an in-progress run is disabled.
 # Each staging push has a group of its own, so no staging run cancels or replaces another.
 concurrency:
-  group: ${{ github.event_name == 'push' && format('ci-merge-bot-{0}', github.run_id) || github.run_attempt != '1' && format('ci-pr-{0}-rerun-{1}-{2}', github.event.pull_request.number, github.run_id, github.run_attempt) || github.event.pull_request.draft && format('ci-pr-{0}-draft', github.event.pull_request.number) || format('ci-pr-{0}', github.event.pull_request.number) }}
+  group: ${{ inputs.selection && format('{0}-', inputs.selection) || '' }}${{ github.event_name == 'push' && format('ci-merge-bot-{0}', github.run_id) || github.run_attempt != '1' && format('ci-pr-{0}-rerun-{1}-{2}', github.event.pull_request.number, github.run_id, github.run_attempt) || github.event.pull_request.draft && format('ci-pr-{0}-draft', github.event.pull_request.number) || format('ci-pr-{0}', github.event.pull_request.number) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
 
 jobs:
@@ -33,6 +36,8 @@ jobs:
     cache-mode: read
     timeout-minutes: 100
     env:
+      LEGION_PACKAGE_TESTS: ${{ github.event_name == 'pull_request' && inputs.selection != 'affected' && (inputs.selection || 'required') || '' }}
+      LEGION_REPORT_SUFFIX: ${{ inputs.selection == 'larger' && '-larger' || '' }}
       BAZELISK_SKIP_WRAPPER: ${{ github.event_name == 'pull_request' && '1' || '' }}
       # Empty: this job neither restores nor saves a repository cache, so Bazel would keep each archive
       # it downloads for no reader, beside the repository unpacked from it.
@@ -193,7 +198,7 @@ jobs:
           printf 'USE_BAZEL_VERSION=%s\n' "$bazel_version" >> "$GITHUB_ENV"
           for path in .github/actions/setup-bazel/action.yml .github/actions/remote-cache-drain/action.yml \
             bazel/stage-change-base.py bazel/check-inventory.sh bazel/test-inventory.sh .github/scripts/ci-selection-inputs.py \
-            .github/scripts/ci-oom-kills.sh bazel/tools/test-docker.sh; do
+            .github/scripts/ci-required.py .github/scripts/ci-oom-kills.sh bazel/tools/test-docker.sh; do
             base_entry=$(git ls-tree "$LEGION_BASE_SHA" -- "$path")
             head_entry=$(git ls-tree HEAD -- "$path")
             head_mode=${head_entry%% *}
@@ -288,6 +293,10 @@ jobs:
         timeout-minutes: 6
         run: |
           set -euo pipefail
+          if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
+            echo 'Full selection checks the test inventory.'
+            exit 0
+          fi
           : "${LEGION_BASE_SHA:?Missing CI comparison base}"
           if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
             exec bash bazel/check-inventory.sh
@@ -335,6 +344,11 @@ jobs:
       - name: Select affected targets with bazel-diff
         run: |
           set -euo pipefail
+          if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
+            python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-required.py" "$LEGION_BASE_SHA" "$TESTED_SHA" "$LEGION_PACKAGE_TESTS" > "$RUNNER_TEMP/affected-targets.txt"
+            printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
+            exit 0
+          fi
           scratch=$(mktemp -d "$RUNNER_TEMP/bazel-diff.XXXXXXXX")
           base_tree=$scratch/base
           # The runner discards this worktree and its output base after the job.
@@ -451,6 +465,7 @@ jobs:
             bazel() { command "${BAZEL:-bazel}" "$@"; }
           fi
           bazel_flags=(--config=ci --remote_download_minimal
+            --package_path=%workspace%
             --nobuild_runfile_links
             --skip_incompatible_explicit_targets
             "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA"
@@ -466,8 +481,16 @@ jobs:
           # A selection that the selector step did not complete for this head may miss a test, and
           # "no eligible tests" from it would pass. Without a complete one, test every target.
           if [[ "${LEGION_SELECTION_COMPLETE:-}" != "$TESTED_SHA" || ! -f "$selected" ]]; then
+            if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
+              echo '::error::Package selection did not complete for the tested commit.'
+              exit 1
+            fi
             echo '::warning::No complete selection of affected targets for this head; test every target.'
             printf '//...\n' > "$selected"
+          fi
+          if [[ -n ${LEGION_PACKAGE_TESTS:-} && ! -s $selected ]]; then
+            echo "No targets in the $LEGION_PACKAGE_TESTS package selection for these changes."
+            exit 0
           fi
           patterns="--target_pattern_file=$selected"
           sandbox_line=$(grep -F LEGION_TEST_SANDBOX "$HOME/.bazelrc" || true)
@@ -484,8 +507,12 @@ jobs:
           # them. The other runs build first, because the merge bot reads the failed targets of a staging
           # run from one of the two event files. The merge train runs this step with no event name.
           phases=(build test)
+          test_sizes=small
           keep_going=1
-          if [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
+          if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
+            phases=(test)
+            if [[ $LEGION_PACKAGE_TESTS == larger ]]; then test_sizes=medium,large,enormous; fi
+          elif [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
             phases=(test-build test build)
             keep_going=0
             # The Go workspace guard is a medium test, which the small tests' size filter leaves out.
@@ -518,16 +545,16 @@ jobs:
             else
               # Tests that start together share this runner's four processors, so fewer jobs than a build.
               bazel test "${bazel_flags[@]}" "$patterns" --jobs=8 --build_tests_only \
-                --test_tag_filters=-manual --test_size_filters=small --test_timeout=60,300,900,4200 \
+                --test_tag_filters=-manual --test_size_filters="$test_sizes" --test_timeout=60,300,900,4200 \
                 --build_event_json_file="$BEP_DIR/bep.json" \
                 --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
               # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
               # the complete selection above.
-              if [[ $status == 4 ]]; then status=0; fi
+              if [[ $status == 4 && -z ${LEGION_PACKAGE_TESTS:-} ]]; then status=0; fi
               # Saved now, because a build that fills the disk leaves a later step no room to write it.
               recorder="$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
               if [[ ${phases[-1]} == build && -f "$recorder" ]]; then
-                bash "$recorder" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB" ||
+                bash "$recorder" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB${LEGION_REPORT_SUFFIX:-}" ||
                   echo '::warning::The record of the tests could not be saved before the build.'
               fi
             fi
@@ -537,6 +564,31 @@ jobs:
             # No command starts after an interruption or the deadline. ci-build-and-test.sh reads the same codes.
             case $status in 8 | 12[4-9] | 1[3-9]? | 2??) break ;; esac
           done
+          if [[ $result == 0 && -n ${LEGION_PACKAGE_TESTS:-} ]]; then
+            python3 -I - "$selected" "$BEP_DIR/bep.json" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          expected = set(Path(sys.argv[1]).read_text().splitlines())
+          passed = set()
+          last = False
+          with open(sys.argv[2]) as events:
+              for line in events:
+                  event = json.loads(line)
+                  last = event.get('lastMessage') is True
+                  if 'testSummary' in event:
+                      label = event['id']['testSummary']['label']
+                      status = event['testSummary']['overallStatus']
+                      if status not in ('PASSED', 'FLAKY'):
+                          sys.exit(f'::error::{label} reported {status}')
+                      passed.add(label)
+          if not last:
+              sys.exit('::error::Incomplete Bazel test event file.')
+          if not expected or expected != passed:
+              sys.exit(f'::error::Missing test results: {sorted(expected - passed)}; unexpected: {sorted(passed - expected)}')
+          PY
+          fi
           exit "$result"
 
       - name: Release report disk reserve
@@ -707,7 +759,7 @@ jobs:
           CI_TEST_HEAD: ${{ github.event.pull_request.head.sha || github.event.after }}
         run: |
           if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
-            bash "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB"
+            bash "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB${LEGION_REPORT_SUFFIX:-}"
           elif [[ ! -f "$RUNNER_TEMP/bazel-bep/bep.json" && -f "$RUNNER_TEMP/bazel-bep/build.json" ]]; then
             mv -- "$RUNNER_TEMP/bazel-bep/build.json" "$RUNNER_TEMP/bazel-bep/bep.json"
           fi
@@ -715,7 +767,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: bazel-bep
+          name: bazel-bep${{ env.LEGION_REPORT_SUFFIX }}
           path: ${{ runner.temp }}/bazel-bep/
           retention-days: 14
           if-no-files-found: warn
