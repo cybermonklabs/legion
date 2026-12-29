@@ -513,11 +513,10 @@ fn the_command_compares_two_checkouts() {
     let (status, differ, said) = check_elsewhere(&["one=read:in.txt", "at=where:at.txt"]);
     assert_eq!((status, differ.len()), (Some(0), 0), "{differ:?} {said}");
     assert!(said.contains("1 units are kept"), "the one that asked where it is ran: {said}");
-    // Where nobody watches, only the plug-in's word says what a unit used, and no word of it names the place: then the
-    // kit alone finds that the output holds the place in letters that say it otherwise.
+    // Where nobody watches, this plug-in says nothing of what a unit used, so nothing of it is kept at all and the kit
+    // has nothing to compare.
     let (status, differ, said) = check_with(&[], &["one=read:in.txt", "at=where:at.txt"]);
-    assert_eq!((status, differ.len()), (Some(1), 1), "{differ:?} {said}");
-    assert_eq!(differ[0]["unit"], "at");
+    assert_eq!((status, differ.len()), (Some(2), 0), "nothing was compared: {differ:?} {said}");
     let (status, _, said) = check_elsewhere(&["at=shell:pwd"]);
     assert_eq!(status, Some(2), "nothing was compared: {said}");
 }
