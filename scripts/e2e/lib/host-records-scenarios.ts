@@ -15,6 +15,7 @@ import {
   manyRecords,
   messageKinds,
   repeated,
+  restart,
   sideQuestion,
   streamRestored,
   tag,
@@ -49,6 +50,12 @@ import {
 } from "./host-records-receipt-workload";
 import type { Relay } from "./host-records-relay-wire";
 import { releasedPluginStop } from "./host-records-released-plugin-stop";
+import {
+  claudeCorrectedWords,
+  claudeLateWhileDispatchIsAway,
+  claudeOtherModeAfterTheUpgrade,
+} from "./host-records-claude-later-copies";
+import { type RetrySession, retriedInTheOtherMode } from "./host-records-retry-in-the-other-mode";
 import { returnAndBack } from "./host-records-return";
 import { roleMessage } from "./host-records-role";
 import {
@@ -757,6 +764,21 @@ export class Scenarios {
       capture: (label) => host.capture(label),
     };
   }
+  private retryOf(host: Host): RetrySession {
+    return {
+      relay: this.relay,
+      id: host.id,
+      dir: host.dir,
+      tag,
+      works: async () => {
+        const busy = await startBusyTurn(this, host);
+        return () => this.model.release(busy);
+      },
+      rows: async (words) => matching(await host.stored("transcript"), host.id, words).map(rowText),
+      restart: () => restart(host),
+      capture: (label) => host.capture(label),
+    };
+  }
   /** The held turn follows a topic that the session follows already, since a new follow would wait for the records. */
   private async lineOf(host: Host, isTerminal: boolean): Promise<LineSession> {
     const topic = `notifications.team.host-records-line-${randomUUID()}`;
@@ -885,6 +907,15 @@ export class Scenarios {
       );
       return;
     }
+    const later = {
+      "corrected-words": claudeCorrectedWords,
+      "late-while-dispatch-is-away": claudeLateWhileDispatchIsAway,
+      "other-mode-after-the-upgrade": claudeOtherModeAfterTheUpgrade,
+    }[schedule.name.replace(BY_BRIDGE, "")];
+    if (later !== undefined) {
+      await this.inOwnSessions(() => later(this, dir, !schedule.name.endsWith(BY_BRIDGE)));
+      return;
+    }
     if (schedule.name === "cut-off-turn") {
       await this.inOwnSessions(() => cutOffTurns(this, dir));
       return;
@@ -918,6 +949,7 @@ export class Scenarios {
             "terminal-save",
             "outage-line",
             "line-stops-nothing",
+            "retry-in-the-other-mode",
             "records-silent",
             "records-damaged",
           ].includes(schedule.name)));
@@ -985,6 +1017,10 @@ export class Scenarios {
           break;
         case "later-attempts":
           await laterAttempts(this, host);
+          break;
+        case "retry-in-the-other-mode":
+        case `retry-in-the-other-mode${BY_BRIDGE}`:
+          await retriedInTheOtherMode(this.retryOf(host));
           break;
         case "nats-restore":
           await streamRestored(this, host);
