@@ -1306,7 +1306,7 @@ const CONVERSATION_SOURCES =
 const CONVERSATION_NODE_ANSWER =
   "The answer gives the node's address, state and revision. " +
   "A session's write starts proposed and waits for a person to accept it in the issue's Tree tab; a session's change of a settled node makes it proposed again. " +
-  "A stale --revision is refused with 409 NODE_CHANGED, and a done or canceled issue takes no write.";
+  "A stale --revision is refused with 409 NODE_CHANGED, and so is a change of words or a field a person wrote when the write names no --revision. A done or canceled issue takes no write.";
 
 const CHECK_WHENS = ["before_merge", "after_merge", "default_branch"] as const;
 
@@ -1320,7 +1320,9 @@ function conversationNodeRevision<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
   return z
     .string({ min: 1 })
     .describe(
-      "With --node: the revision the last write of the node printed. Dispatch refuses the write when the node changed since."
+      "With --node: the node's revision, as `dispatch read --issue KEY --view conversation` or the last write of the node printed it. " +
+        "Dispatch refuses the write with 409 NODE_CHANGED when the node changed since. " +
+        "Give it when you change the words or a field a person wrote: without it Dispatch refuses that change. It may be left out otherwise."
     )
     .optional();
 }

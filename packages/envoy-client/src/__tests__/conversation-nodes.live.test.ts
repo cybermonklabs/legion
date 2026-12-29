@@ -102,7 +102,9 @@ describe.skipIf(!dispatchStackEnabled)(
       ]);
       expect(stale.code).not.toBe(0);
       expect(stale.stderr + stale.stdout).toContain("NODE_CHANGED");
-      expect(stale.stderr + stale.stdout).toContain("send again with --revision");
+      expect(stale.stderr + stale.stdout).toContain(
+        `read it again with \`dispatch read --issue ${issue.key} --view conversation\` and name its revision`
+      );
 
       const unproven = await runAs(SESSION, "check", [
         "--issue",
