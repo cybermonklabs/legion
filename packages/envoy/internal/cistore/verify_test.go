@@ -568,6 +568,82 @@ func TestAFailedAuthorizationReadKeepsTheWaitDueWithinASecond(t *testing.T) {
 	}
 }
 
+type settlementCopyPublisher func(contracts.Envelope, func(string, bool, bool)) error
+
+func (publish settlementCopyPublisher) Publish(env contracts.Envelope) error {
+	return publish(env, func(string, bool, bool) {})
+}
+
+func (publish settlementCopyPublisher) PublishEachWithin(_ context.Context, env contracts.Envelope, ack func(string, bool, bool)) error {
+	return publish(env, ack)
+}
+
+func TestSettlementAckTimeoutDistinguishesCurrentAndFormerTopicRefusals(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []struct {
+		name      string
+		confirmed bool
+		emitted   uint64
+	}{
+		{name: "current topic refused"},
+		{name: "former topic refused", confirmed: true, emitted: 1},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
+			fake := verifyFake()
+			s, _, z, _, _ := answeredVerifyWait(t, fake)
+			logger := logging.New("test")
+			sends := 0
+			pub := settlementCopyPublisher(func(env contracts.Envelope, ack func(string, bool, bool)) error {
+				sends++
+				if sends == 1 {
+					return bus.ErrUnacknowledged
+				}
+				if scenario.confirmed {
+					ack(env.Topic, true, false)
+				}
+				return bus.ErrRefused
+			})
+			z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
+			fake.Advance(authorizationRetry)
+			z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
+			st, _ := recordRunsStored(t, s)
+			if sends != 2 || st.SettledEmitted != scenario.confirmed || st.Overflowed == scenario.confirmed || st.EmittedCount != scenario.emitted {
+				t.Fatalf("after %d sends the head is settled=%t overflowed=%t with %d emissions, want two sends, settled=%t overflowed=%t and %d emissions",
+					sends, st.SettledEmitted, st.Overflowed, st.EmittedCount, scenario.confirmed, !scenario.confirmed, scenario.emitted)
+			}
+		})
+	}
+}
+
+func TestSettlementAckTimeoutRefusalCannotMarkANewerGenerationOverflowed(t *testing.T) {
+	t.Parallel()
+	fake := verifyFake()
+	s, _, z, _, _ := answeredVerifyWait(t, fake)
+	logger := logging.New("test")
+	start, _ := recordRunsStored(t, s)
+	sends := 0
+	pub := settlementCopyPublisher(func(contracts.Envelope, func(string, bool, bool)) error {
+		sends++
+		if sends == 1 {
+			return bus.ErrUnacknowledged
+		}
+		change := recordRunsCheck("ci-ok", 2, "completed", "failure", "2026-11-22T00:07:00Z")
+		if _, err := s.Record(t.Context(), change); err != nil {
+			t.Fatalf("record a new run during the retry: %v", err)
+		}
+		return bus.ErrRefused
+	})
+	z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
+	fake.Advance(authorizationRetry)
+	z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
+	st, _ := recordRunsStored(t, s)
+	if sends != 2 || st.Generation <= start.Generation || st.Overflowed {
+		t.Fatalf("after %d sends the generation moved from %d to %d, overflowed=%t, want newer evidence without an overflow mark",
+			sends, start.Generation, st.Generation, st.Overflowed)
+	}
+}
+
 func answeredVerifyWait(t *testing.T, fake *clocktest.Fake) (*Store, *natsgo.Conn, *summarizer, *recPub, *Store) {
 	t.Helper()
 	url := testnats.URL(t)

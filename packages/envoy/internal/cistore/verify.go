@@ -122,6 +122,57 @@ func (s *Store) episodeRequest(ctx context.Context, key string, generation uint6
 	return entry.Revision(), nil
 }
 
+const settlementPublicationPrefix = "publication."
+
+type settlementPublication struct {
+	Requested       uint64             `json:"requested"`
+	MergeWindowHash string             `json:"merge_window_hash,omitempty"`
+	Envelope        contracts.Envelope `json:"envelope"`
+	revision        uint64
+}
+
+func (s *Store) preparedPublication(ctx context.Context, claimID string) (settlementPublication, error) {
+	entry, err := s.kv().GetFromLeader(ctx, settlementPublicationPrefix+claimID)
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return settlementPublication{}, nil
+	}
+	if err != nil {
+		return settlementPublication{}, err
+	}
+	var publication settlementPublication
+	if err := json.Unmarshal(entry.Value(), &publication); err != nil {
+		return settlementPublication{}, err
+	}
+	if publication.Requested == 0 || publication.Envelope.EventID != claimID {
+		return settlementPublication{}, errors.New("cistore: prepared settlement does not match the claim")
+	}
+	publication.revision = entry.Revision()
+	return publication, nil
+}
+
+func (s *Store) preparePublication(ctx context.Context, state State, requested uint64, env contracts.Envelope) (settlementPublication, error) {
+	publication := settlementPublication{
+		Requested: requested, MergeWindowHash: mergeWindowHash(state), Envelope: env,
+	}
+	data, err := json.Marshal(publication)
+	if err != nil {
+		return settlementPublication{}, err
+	}
+	publication.revision, err = s.kv().CreateWithin(ctx, settlementPublicationPrefix+state.Claim.ID, data)
+	return publication, err
+}
+
+func (s *Store) clearPublication(ctx context.Context, claimID string, publication settlementPublication) error {
+	if publication.revision == 0 {
+		return nil
+	}
+	err := s.kv().DeleteWithin(ctx, settlementPublicationPrefix+claimID, jetstream.LastRevision(publication.revision))
+	if errors.Is(err, nats.ErrKeyNotFound) || bus.IsCASConflict(err) {
+		return nil
+	}
+	return err
+}
+
 func (s *Store) refreshClaim(key string, generation uint64, hash, claimID string, claimedAt int64) (int64, bool, error) {
 	state, refreshed, err := s.casState(key, func(state *State) (bool, error) {
 		if !state.Claim.sameHolder(claimID, generation, claimedAt) || state.Claim.Hash != hash || state.Generation != generation {
@@ -386,6 +437,8 @@ type verifyWait struct {
 	timeouts   int
 	heldAt     int64
 	retryAt    int64
+	recovering bool
+	prepared   bool
 }
 
 func waitFor(state State, now int64) verifyWait {
@@ -399,6 +452,9 @@ func (w verifyWait) due(now int64) bool {
 func (w verifyWait) dueAt() int64 {
 	if w.requested == 0 {
 		return w.askedAt + 1
+	}
+	if w.prepared && w.retryAt != 0 {
+		return w.retryAt
 	}
 	at := w.askedAt + verifyTimeout.Milliseconds()
 	if w.retryAt != 0 && w.retryAt < at {
@@ -416,6 +472,23 @@ func claimHeldFor(r cachedRecord, wait verifyWait) bool {
 }
 
 func (z *summarizer) ask(ctx context.Context, logger *logging.Logger, key string, head contracts.CIHead, now int64, wait verifyWait) {
+	wait.askedAt = now
+	if wait.recovering {
+		read, cancel := z.store.clock.WithTimeout(ctx, RecordWait)
+		publication, err := z.store.preparedPublication(read, wait.claimID)
+		cancel()
+		if err != nil {
+			logger.Warn("checks prepared publication not read", slog.String("error", err.Error()), slog.String("sha", head.SHA))
+			z.keepWait(key, wait)
+			return
+		}
+		wait.recovering = false
+		if publication.revision != 0 {
+			wait.requested, wait.retryAt, wait.prepared = publication.Requested, now, true
+			z.keepWait(key, wait)
+			return
+		}
+	}
 	stream := z.waitStream(ctx, logger, head)
 	ctx, cancel := z.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
@@ -464,6 +537,11 @@ func (z *summarizer) checkVerify(ctx context.Context, pub Publisher, logger *log
 		return
 	}
 	if !st.ready {
+		if wait.prepared {
+			wait.askedAt, wait.retryAt = now, 0
+			z.keepWait(key, wait)
+			return
+		}
 		z.dropWait(ctx, key, wait)
 		if _, err := z.store.ReleaseClaim(key, wait.generation, wait.claimID, wait.claimedAt); err != nil {
 			logger.Warn("checks release failed", slog.String("error", err.Error()), slog.String("sha", st.SHA))
@@ -471,7 +549,7 @@ func (z *summarizer) checkVerify(ctx context.Context, pub Publisher, logger *log
 		return
 	}
 	wait.retryAt = 0
-	if st.VerifiedRev >= wait.requested && z.authorize(ctx, pub, logger, key, st.SHA, wait, now) {
+	if (wait.prepared || st.VerifiedRev >= wait.requested) && z.authorize(ctx, pub, logger, key, st.SHA, wait, now) {
 		return
 	}
 	if now < wait.dueAt() {
@@ -534,10 +612,18 @@ func (z *summarizer) authorize(ctx context.Context, pub Publisher, logger *loggi
 	switch z.publish(pub, logger, key, sha, wait.generation, wait.hash, wait.claimedAt, wait.requested, now) {
 	case publishEnded:
 		z.dropWait(ctx, key, wait)
+	case publishRetry:
+		wait.prepared = true
+		fallthrough
 	case publishUnread:
 		wait.retryAt = now + authorizationRetry.Milliseconds()
 		z.keepWait(key, wait)
 	default:
+		if wait.prepared {
+			wait.retryAt = now + authorizationRetry.Milliseconds()
+			z.keepWait(key, wait)
+			return true
+		}
 		return false
 	}
 	return true

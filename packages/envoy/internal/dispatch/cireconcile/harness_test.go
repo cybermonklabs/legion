@@ -231,6 +231,11 @@ func (h *harness) endBound() {
 
 func (h *harness) startListener(options ...cistore.Option) {
 	h.t.Helper()
+	h.startListenerWithPublisher(h.bus, options...)
+}
+
+func (h *harness) startListenerWithPublisher(publisher cistore.Publisher, options ...cistore.Option) {
+	h.t.Helper()
 	h.summary = &summaryWitness{records: map[string]scheduledRecord{}, ended: make(chan struct{})}
 	options = append([]cistore.Option{cistore.WithReplicas(1), cistore.WithTTL(time.Hour),
 		cistore.WithClock(clocktest.TimeoutsAtGiveUp(h.t, h.ciClock)), cistore.WithVerify(h.verify),
@@ -247,7 +252,7 @@ func (h *harness) startListener(options ...cistore.Option) {
 	loop, endLoop := context.WithCancel(h.ctx)
 	h.t.Cleanup(endLoop)
 	h.loopLogs = &syncBuffer{}
-	ended := cistore.StartSummaryLoop(loop, listener, h.bus, listenerDebounce, listenerTick,
+	ended := cistore.StartSummaryLoop(loop, listener, publisher, listenerDebounce, listenerTick,
 		metrics.New().NewGauge("held", ""), logging.NewWithWriter("loop", h.loopLogs))
 	h.stopLoop = func() {
 		endLoop()
