@@ -298,7 +298,6 @@ import {
   type ShownAttempt,
   STOP_NOT_SAVED,
   STOP_NOT_SAVED_COMMAND,
-  type StopOutcome,
   type StoppedUserTurn,
   StopUnreadError,
   stopOutcome,
@@ -3000,6 +2999,7 @@ function installPersonTurns(
       });
       return undefined;
     }
+    owner.records.took(identity);
     const kind = commandKind(turn.body);
     if (kind === undefined) {
       if (relayOpen(owner))
@@ -3458,6 +3458,12 @@ function newPendingInput(scope: {
   };
 }
 
+const LINE_OF_UNKNOWN_ATTEMPT: HandledOutcome = {
+  kind: "passed-over",
+  shown: false,
+  reason: "the conversation holds this message, and Dispatch does not say in which attempt",
+};
+
 function queuedCommand(view: RecordView, identity: HandledIdentity): CommandPayload | undefined {
   const key = wordsKey(identity);
   return [...view.commands.values()].find(
@@ -3548,9 +3554,23 @@ function* acceptPersonTurn(
     const key = handledAttemptKey(address.message_id, address.attempt);
     const scoped = answerKey(address);
     const canWithdraw = typeof vars.activeSessionContext?.withdrawQueued === "function";
-    const endAsStopped = (stopped: StopOutcome): void => {
+    const endAs = (ended: HandledOutcome): void => {
       releaseWaitingHandoff({ owner, claim });
-      void claim.settle(stopped);
+      void claim.settle(ended);
+    };
+    const readRecorded = async () => {
+      const mayOwnLine = await owner.records.mayOwnLine(identity);
+      const shown = await shownAttemptOf(owner, delivery).catch((error: unknown) => {
+        if (mayOwnLine && error instanceof StopUnreadError && error.refused) return undefined;
+        throw error;
+      });
+      const view = await owner.records.view();
+      if (!mayOwnLine) return { shown, view };
+      if (shown === undefined) return { shown, view, ended: LINE_OF_UNKNOWN_ATTEMPT };
+      if (shown.delivery.accepted_at == null) return { shown, view };
+      owner.records.took(identity);
+      const isTyped = !isCommand && queuedCommand(view, identity) === undefined;
+      return { shown, view, ended: isTyped ? await owner.records.shown(identity) : undefined };
     };
     const launches = (view: RecordView): boolean =>
       isCommand || decideCommand(view, identity, rendered.envelope?.issued_at).kind === "launch";
@@ -3574,16 +3594,12 @@ function* acceptPersonTurn(
       return undefined;
     }
     if (relayOpen(owner) && owner.attempts.has(key)) {
-      const { shown, view } = yield* awaited(
-        heldByRecords(owner, held, async () => ({
-          shown: await shownAttemptOf(owner, delivery),
-          view: await owner.records.view(),
-        }))
-      );
+      const { shown, view, ended } = yield* awaited(heldByRecords(owner, held, readRecorded));
       if (held.cancellation.signal.aborted) return undefined;
-      const stopped = shown === undefined ? undefined : stopOutcome(shown, session, delivery);
-      if (stopped !== undefined) {
-        endAsStopped(stopped);
+      const endedAs =
+        ended ?? (shown === undefined ? undefined : stopOutcome(shown, session, delivery));
+      if (endedAs !== undefined) {
+        endAs(endedAs);
         return undefined;
       }
       const queued = queuedCommand(view, identity);
@@ -3670,7 +3686,7 @@ function* acceptPersonTurn(
           }
           if (result !== undefined && "stopped" in result) {
             outcome.settledHere = true;
-            endAsStopped(result.stopped);
+            endAs(result.stopped);
             return;
           }
           outcome.accepted = result;
