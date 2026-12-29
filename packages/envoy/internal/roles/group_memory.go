@@ -5,7 +5,8 @@ import (
 	"sync"
 )
 
-// ErrOlderGroup is the error of an answer that GroupMemory does not let anybody follow.
+// ErrOlderGroup is the error of an answer that GroupMemory does not let anybody follow. For the roles of the
+// group it is as if the record were missing: nobody serves them, and nobody says that nothing waits.
 var ErrOlderGroup = errors.New("the leader names an older record of a group than this process has read, or none")
 
 // GroupMemory is the newest good record of each group that one process has read at the leader, over all its

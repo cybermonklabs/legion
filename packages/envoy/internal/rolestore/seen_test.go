@@ -1,7 +1,6 @@
 package rolestore_test
 
 import (
-	"errors"
 	"log/slog"
 	"strings"
 	"sync"
@@ -9,7 +8,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
@@ -160,8 +158,9 @@ func TestAnOlderGroupRecordIsNotFollowed(t *testing.T) {
 		t.Helper()
 		again := opens(r.cluster.Servers[1].URL(), seen)
 		for connection, stores := range map[string]roleservice.Stores{"the first": first, "a new": again} {
-			if got, err := stores.Groups.Read(testwait.Context(t)); !errors.Is(err, roles.ErrOlderGroup) {
-				t.Errorf("%s, over %s connection: the groups are %+v (%v)", when, connection, got, err)
+			got, err := stores.Groups.Read(testwait.Context(t))
+			if err != nil || got.Small.Side != roleservice.SideMissing || got.Rest.Side != roleservice.SideMissing || got.StoreTime.IsZero() {
+				t.Errorf("%s, over %s connection: the groups are %+v (%v), want no record and the time of the store", when, connection, got, err)
 			}
 		}
 	}

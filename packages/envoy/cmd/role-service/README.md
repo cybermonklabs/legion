@@ -420,7 +420,8 @@ So does one that could not follow the leases for 50 minutes, since a role can ha
 
 Each process also remembers the newest record of each group that it has read, over all its connections.
 Where the leader of `KV_envoy_role_groups` names an older one, or none, nobody follows it, since a group would else be served by two sides.
-Every act on a role then hears `unavailable`, and the log says `the leader names an older record of a group than this process has read, or none`.
+Such a record counts as a missing one: every act on a role of the group hears `unavailable`, and the owner of a suspended agent hears `waits`, since a listener may keep mail for it.
+The log says `the leader names an older record of a group than this process has read, or none`.
 
 1. Let each of the other servers lead the stream `KV_envoy_role_groups` in turn.
    The errors end once a server leads that holds the newest record.
