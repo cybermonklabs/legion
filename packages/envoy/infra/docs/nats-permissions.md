@@ -349,10 +349,12 @@ messages to any subject. The auth service and the GCP hubs deny it each of those
 apart, on a protected consumer unless the owner list keeps the call. That reach is why only
 a user no session shares holds them: `HostPermissions` and `DispatchPermissions` keep the
 per-durable scope of the base entries above. A listener connecting as one of those users keeps its
-own durable alone; the server refuses its consumer calls, so it refuses every registration that
-asks for consumer delivery `503 no_grant` (one probe and one refusal per ten-minute
-episode), writing nothing, and a session registering through it is not registered at all and
-receives nothing until that user's grant carries the session consumers.
+own durable alone, and answers every registration that asks for consumer delivery `503 no_grant`,
+writing nothing. A host's listener learns it from the server, which refuses its consumer calls (one
+probe and one refusal per ten-minute episode). A listener with `ENVOY_NO_SESSION_CONSUMER_GRANT=true`,
+as `gcp:Dispatch` runs it beside Dispatch, makes no call. A session registering through either is not
+registered at all and receives nothing until that user's grant carries the session consumers, and
+until that setting is unset where it was set.
 `PAUSE` and `RESET` are a relay's hand-over calls: a pause holds the consumer's deliveries while
 the old relay's pull request can still reach the server, and a reset gives back what the old
 relay took. nats-server answers `RESET` from v2.14.0 on. No listener of this release sends either;
@@ -819,8 +821,9 @@ client on the server gets, other listeners' durable push deliveries included. Se
 ## Broker service identities
 
 The auth service handles `operator`, `probe`, `jsread`, `stepdown`, `ossv-find`,
-`ossv-find-consumers`, `topology`, `consumer-age`, `consumer-drill`, `capture-read`, `audit-read`,
-`audit-drill`, `audit-drill-control`, `catchup-store`, `catchup-answer` and `proof-frontier` entries of `BROKER_NATS_SERVICES`; on a hub with the auth callout, none of those
+`ossv-find-consumers`, `topology`, `consumer-age`, `consumer-drill`, `capture-read`, `role-service`,
+`audit-read`, `audit-drill`, `audit-drill-control`, `catchup-store`, `catchup-answer` and
+`proof-frontier` entries of `BROKER_NATS_SERVICES`; on a hub with the auth callout, none of those
 entries configures a static user. List `operator` and
 `probe` at most once each, as `operator/-/*=<account>` and `probe/-/*=<account>`. List
 `jsread/-/*=<account>` for each account the deployment's Legion pods run under, and
@@ -856,9 +859,10 @@ answered with `natsgrant.ClickHouse`. A hub with static users admits the reader 
 service instead: a `gcp:NatsHub` or `gcp:ClusteredNatsHub` user with `clickHouse: true`
 ([The hub's users](nats-hub.md#the-hubs-users)) holds the same grant, and the reader connects
 by that user's seed. The CONNECT user selects the grant for the account's
-verified token: `stepdown` for a step-down entry, `capture-read` for a capture entry, `audit-drill`
-or `audit-drill-control` for a drill entry of that name, `catchup-store` and `catchup-answer` for the
-two entries of the read service, and `service` for the other service entries.
+verified token: `stepdown` for a step-down entry, `capture-read` for a capture entry,
+`role-service` for a role service entry, `audit-drill` or `audit-drill-control` for a drill entry of
+that name, `catchup-store` and `catchup-answer` for the two entries of the read service, and `service`
+for the other service entries.
 
 ### Operator grant
 
@@ -1179,6 +1183,40 @@ its choosing (`released`, above). The table includes CI events from all projects
 be held to projects: a `topology` entry takes no machine id and `*` alone, and the broker refuses
 one with a machine id or with `-` at its start, naming the entry. A broker older than this release
 refuses to start on a `topology` entry, as an entry of an unknown kind.
+
+### Role service grant
+
+`natsgrant.RoleService()` is the grant of [`envoy-role-service`](../../cmd/role-service/README.md), whose entry is `role-service/-/*=<account>`.
+It subscribes `envoy.roles.v1.send.>` in the queue `envoy-roles` alone, the monitoring subjects of that micro service (`$SRV.PING`, `$SRV.INFO` and `$SRV.STATS`), and its own inbox `_INBOX_envoy.role-service.>`.
+It publishes `envoy.roles.v1.pass.send`, by which it hands a send to a listener, and the role replies of each caller kind: `_INBOX_envoy.session.*.*.roles.>`, `_INBOX_envoy.dispatch.*.roles.>`, `_INBOX_envoy.daemon.*.roles.>` and `_INBOX_envoy.operator.*.roles.>`.
+It publishes on no other inbox of a caller, because Dispatch's outbox takes a message on its inbox for the stream's confirmation.
+It holds no JetStream request and no notification topic.
+
+Three other grants of the auth service name its subjects, and no static user that Envoy itself makes holds any of them.
+A deployment can write the rules of a static user itself.
+One whose rules admit these subjects can send, and hand a send over, in any caller's name, so keep `envoy.roles.v1.>` and `_INBOX_envoy.role-service.>` out of such rules.
+The three grants:
+
+- `natsgrant.RoleSession` adds to a session's grant the publish of its own send subject, `envoy.roles.v1.send.session.<session>.<context id>`, and the subscribe of its own role replies, `_INBOX_envoy.session.<session>.<context id>.roles.>`.
+  A session whose id holds a character outside `-/_=A-Za-z0-9`, such as `ses:a`, gets neither, and neither does a session about which the broker's answer names no authority.
+  Where the answer names one that the auth service cannot read, the session connects without them too, and the auth service logs a WARN with the session and the reason, at most one line a minute with the count.
+
+- `natsgrant.RoleDispatch` adds to a `dispatch` entry the publish of `envoy.roles.v1.send.dispatch.<machine id>`, and the subscribe of its role replies, `_INBOX_envoy.dispatch.<machine id>.roles.>`.
+  A machine id that is not one subject token, such as `a.b`, adds neither, so that Dispatch cannot send to a role.
+
+- `natsgrant.RolePassListener()` adds to a `listener` or `webhook-listener` entry of every project the subscribe of `envoy.roles.v1.pass.send`, in the queue `envoy-role-pass` alone, and the publish of `_INBOX_envoy.role-service.>`, where it answers.
+
+A `daemon` entry gets none of these grants, so a Legion daemon cannot send to the role service.
+Two `dispatch` entries may name one machine id, for example while Dispatch moves to another account: both accounts are that Dispatch, and each sends as it.
+
+To go back to a release from before the role service, go in this order:
+
+1. The callers, so that none sends to the role service.
+2. The role service.
+3. The listeners.
+4. `BROKER_NATS_SERVICES`: take the `role-service` entry out.
+5. The auth service.
+   An earlier release does not know the kind `role-service`, and refuses to start on it.
 
 ## Release and stream compatibility
 

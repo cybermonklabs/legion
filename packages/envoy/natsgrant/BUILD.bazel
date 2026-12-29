@@ -79,6 +79,7 @@ go_test(
         "protected_server_test.go",
         "protected_test.go",
         "role_leases_test.go",
+        "role_test.go",
         "room_subjects_test.go",
         "session_fixture_test.go",
         "session_stores_test.go",

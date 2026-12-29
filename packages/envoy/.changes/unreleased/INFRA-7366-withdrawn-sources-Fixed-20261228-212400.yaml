@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The stream of a finished answer (`GET /api/v2/going-requests/{id}/stream`) no longer replays
+  an answer whose model read a comment or a message that was deleted while the stream opened.
+  It asks for the withdrawal in the statement that checks the answer's sources.
+time: 2026-12-28T21:24:00Z
+custom:
+  Issue: INFRA-7366

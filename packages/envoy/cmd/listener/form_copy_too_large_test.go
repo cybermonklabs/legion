@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -130,7 +131,7 @@ func saidOfTheMessage(letter contracts.Envelope) (mayHaveIt string, dropped bool
 
 func requireOriginLetterKey(t *testing.T, letter contracts.Envelope, sentTo string) {
 	t.Helper()
-	if want := deadLetterKeyPrefix + "origin." + keyedEventID(sentTo+"\x00"+letter.SourceEventID); letter.DedupeKey != want {
+	if want := rolenotice.KeyPrefix + "origin." + id.Keyed(sentTo+"\x00"+letter.SourceEventID); letter.DedupeKey != want {
 		t.Errorf("the dead letter of %s, sent to %s, has the key %q, want %q, which its words do not change: a listener of another build sends the same letter under it", letter.SourceEventID, sentTo, letter.DedupeKey, want)
 	}
 }
@@ -192,7 +193,9 @@ func TestTheKeptWalkEndsAFormsCopyItCannotForwardAndTellsItsSender(t *testing.T)
 				}
 				frame := item
 				frame.KeptAt, frame.IssuedAt = nil, time.Now().Add(-2*lateFrameAge).UnixMilli()
-				if _, err := publish(ctx, subject, frame, msgID, keep); err != nil {
+				routed := keep
+				routed.Since = time.Time{}
+				if _, err := publish(ctx, subject, frame, msgID, routed); err != nil {
 					return nil, err
 				}
 				return forward(ctx, subject, item, msgID, timeout, keep)
