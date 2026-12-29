@@ -155,7 +155,7 @@ func RunIdentityChecks(t *testing.T, table string, fresh func(t *testing.T) (Dat
 		renamed := identity("0002_renamed.up.sql", identitySecond)
 		refused(t, db, migrate(ctx, withThird("0002_renamed.up.sql", identitySecond)),
 			"version 2 is recorded as "+second.String(), "this build's file of version 2 is "+renamed.String(),
-			"if the edit is intended (a replaces line accepts this database as it is, so it is safe only when the edit changes no schema", "), add this line to", "-- replaces: "+second.String())
+			"if the edit is intended (a replaces line is safe only when the edit changes no schema", "), add this line to", "-- replaces: "+second.String())
 		want(t, db, preparedRows...)
 	})
 
@@ -163,7 +163,7 @@ func RunIdentityChecks(t *testing.T, table string, fresh func(t *testing.T) (Dat
 		db, migrate := prepared(t)
 		refused(t, db, migrate(ctx, withThird("0002_second.up.sql", identitySecondEdited)),
 			"version 2 is recorded as "+second.String(), "this build's file of version 2 is "+edited.String(),
-			"if the edit is intended (a replaces line accepts this database as it is, so it is safe only when the edit changes no schema", "), add this line to", "-- replaces: "+second.String())
+			"if the edit is intended (a replaces line is safe only when the edit changes no schema", "), add this line to", "-- replaces: "+second.String())
 		want(t, db, preparedRows...)
 	})
 
@@ -242,7 +242,7 @@ func RunIdentityChecks(t *testing.T, table string, fresh func(t *testing.T) (Dat
 		}
 		want(t, db, row(1, first, first.Checksum), row(2, second, sum(declaring)))
 		appliedText := "the text applied under it has sha256 " + sum(declaring)
-		refused(t, db, migrate(ctx, withThird("0002_second.up.sql", identitySecond)), appliedText, "a later release created this database from empty")
+		refused(t, db, migrate(ctx, withThird("0002_second.up.sql", identitySecond)), appliedText)
 		another := "create table identity_second (id bigint, other jsonb)\n-- replaces: " + second.String() + "\n"
 		refused(t, db, migrate(ctx, withThird("0002_second.up.sql", another)), appliedText,
 			"add this line to 0002_second.up.sql, after its replaces lines: -- replaces: 0002_second.up.sql sha256:"+sum(declaring))

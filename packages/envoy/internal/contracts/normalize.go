@@ -907,6 +907,14 @@ const githubJobKind = "job"
 
 const githubMentionKind = "mention"
 
+// IsGithubMentionSubject reports whether subject is a repository's mention subject,
+// notifications.github.<owner>.<repo>.mention, to which GithubEnvelopes routes a copy of each
+// comment or review that mentions the trigger.
+func IsGithubMentionSubject(subject string) bool {
+	kind, more, ok := githubKindToken(subject)
+	return ok && !more && kind == githubMentionKind
+}
+
 const githubDefaultBranchKind = "default_branch"
 
 // GithubEventStreamsKind separates cipher's Event Streams from webhook deliveries.
@@ -970,6 +978,8 @@ func GithubPRNumber(value any) string {
 		return strconv.FormatInt(number, 10)
 	case uint64:
 		return strconv.FormatUint(number, 10)
+	case json.Number:
+		return GithubPRNumber(number.String())
 	case string:
 		if number == "" {
 			return ""
@@ -1339,6 +1349,7 @@ func githubPayload(event string, body map[string]any) string {
 			"head_ref":         nestedString(body, "pull_request", "head", "ref"),
 			"head_repo":        nestedString(body, "pull_request", "head", "repo", "full_name"),
 			"base_ref":         nestedString(body, "pull_request", "base", "ref"),
+			"base_sha":         nestedString(body, "pull_request", "base", "sha"),
 			"state":            nestedString(body, "pull_request", "state"),
 			"draft":            strconv.FormatBool(boolValue(nested(body, "pull_request", "draft"))),
 			"stack_read":       "true",
@@ -1348,6 +1359,12 @@ func githubPayload(event string, body map[string]any) string {
 			"merged_by":        nestedString(body, "pull_request", "merged_by", "login"),
 			"updated_at":       nestedString(body, "pull_request", "updated_at"),
 			"reason":           stringValue(body["reason"]),
+		}
+		if repositoryID := githubAuthorityID(nested(body, "pull_request", "base", "repo", "id")); repositoryID != "" {
+			data["pull_repository_id"] = repositoryID
+		}
+		if pullID := githubAuthorityID(nested(body, "pull_request", "id")); pullID != "" {
+			data["pull_request_id"] = pullID
 		}
 		addPullRequestBody(data, repo, nestedString(body, "pull_request", "body"))
 		if head := mapValue(nested(body, "pull_request", "head")); head != nil {
