@@ -3003,6 +3003,29 @@ test("a run's context carries the issues ticked on the page and the agent sessio
   expect(probedContext([`/agents/${session}/live`]).session).toBe(session);
 });
 
+test("a run's context carries the text the person selected, as the reference of its block", () => {
+  const holder = document.createElement("div");
+  const paragraph = document.createElement("p");
+  paragraph.setAttribute(BLOCK_ID_ATTRIBUTE, "r1");
+  paragraph.textContent = "The sextant sights the horizon.";
+  holder.append(paragraph);
+  document.body.append(holder);
+  const range = document.createRange();
+  const words = paragraph.firstChild ?? paragraph;
+  range.setStart(words, 0);
+  range.setEnd(words, (words.textContent ?? "").length);
+  window.getSelection()?.removeAllRanges();
+  window.getSelection()?.addRange(range);
+  try {
+    expect(probedContext(["/issues/LEGION-2/spec"]).block).toBe("dispatch://LEGION-2/spec#b-r1");
+    window.getSelection()?.removeAllRanges();
+    expect(probedContext(["/issues/LEGION-2/spec"]).block).toBe("");
+  } finally {
+    window.getSelection()?.removeAllRanges();
+    holder.remove();
+  }
+});
+
 test("issues selected on a list are not named in the words the bar acts on", () => {
   setSelectedIssues(["LEGION-1", "LEGION-2"]);
   const view = renderPalette({ entries: ["/projects/LEGION/issues"] });
