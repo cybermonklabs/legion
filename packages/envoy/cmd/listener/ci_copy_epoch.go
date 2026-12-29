@@ -151,9 +151,7 @@ func (w *epochWitness) saw(epoch int64, sent time.Time) (stale, newer int64) {
 	defer w.mu.Unlock()
 	switch {
 	case epoch == w.newest:
-		if sent.After(w.sent) {
-			w.sent = sent
-		}
+		w.sent = sent
 	case epoch > w.newest:
 		if w.newest > 0 && w.sent.After(time.UnixMicro(epoch).Add(staleAnswerSkew)) {
 			stale = w.newest
