@@ -8,8 +8,8 @@ import {
   getRunningCommand,
   type PiShellHandlerDeps,
   type PiShellState,
+  piShellCommandScope,
   piShellHandlerCallbacks,
-  piShellShutdownCallback,
   shellCommandMessage,
   stopAllCommands,
 } from "./pi-shell-adapter";
@@ -221,46 +221,39 @@ describe("Pi production adapter: createPiShellAdapter", () => {
     expect(outcome.result).toBeUndefined();
   });
 
-  test("Pi shutDownSession wiring: piShellShutdownCallback stops only the named session", async () => {
+  test("scope stopAll stops only the commands its instance started", async () => {
+    const scopeA = piShellCommandScope();
+    const scopeB = piShellCommandScope();
     const startedA = Promise.withResolvers<void>();
     const startedB = Promise.withResolvers<void>();
     const finishedIds: string[] = [];
     const stateA = piState("ses_pi_A", directory);
     const adapterA = createPiShellAdapter(stateA, {
-      onCommandStarted: () => {
-        startedA.resolve();
-      },
-      onCommandFinished: (sid) => {
-        finishedIds.push(sid);
-      },
+      onCommandStarted: () => startedA.resolve(),
+      onCommandFinished: (sid) => finishedIds.push(sid),
     });
     const stateB = piState("ses_pi_B", directory);
     const adapterB = createPiShellAdapter(stateB, {
-      onCommandStarted: () => {
-        startedB.resolve();
-      },
-      onCommandFinished: (sid) => {
-        finishedIds.push(sid);
-      },
+      onCommandStarted: () => startedB.resolve(),
+      onCommandFinished: (sid) => finishedIds.push(sid),
     });
 
-    const promiseA = executeShellCommand(adapterA, "ses_pi_A", "sleep 60", "!sleep 60", {
+    const promiseA = scopeA.executeCommand(adapterA, "ses_pi_A", "sleep 60", "!sleep 60", {
       limitMs: 30_000,
       messageId: "msg_pi_A",
     });
     await startedA.promise;
 
-    const promiseB = executeShellCommand(
+    const promiseB = scopeB.executeCommand(
       adapterB,
       "ses_pi_B",
       "sleep 1 && printf pi_B_output",
       "!sleep 1 && printf pi_B_output",
-      { limitMs: 10_000, messageId: "msg_pi_B" }
+      { limitMs: 10_000, messageId: "msg_pi_B" },
     );
     await startedB.promise;
 
-    const stopA = piShellShutdownCallback(() => "ses_pi_A");
-    stopA();
+    scopeA.stopAll();
 
     const outcomeA = await promiseA;
     expect(outcomeA.result?.status).toContain("stopped");
@@ -277,10 +270,8 @@ describe("Pi production adapter: createPiShellAdapter", () => {
     expect(finishedIds).toContain("ses_pi_B");
   });
 
-  test("Pi project switch: mutable sessionID closure stops only the departing session", async () => {
-    let sessionID = "ses_switch_A";
-    const stopRunningShellCommands = piShellShutdownCallback(() => sessionID);
-
+  test("scope stopAll after session switch stops both old and new session commands", async () => {
+    const scope = piShellCommandScope();
     const startedA = Promise.withResolvers<void>();
     const startedB = Promise.withResolvers<void>();
     const finishedIds: string[] = [];
@@ -297,65 +288,40 @@ describe("Pi production adapter: createPiShellAdapter", () => {
       onCommandFinished: (sid) => finishedIds.push(sid),
     });
 
-    const promiseA = executeShellCommand(adapterA, "ses_switch_A", "sleep 60", "!sleep 60", {
+    // Start a long command on session A through the scope
+    const promiseA = scope.executeCommand(adapterA, "ses_switch_A", "sleep 60", "!sleep 60", {
       limitMs: 30_000,
       messageId: "msg_switch_A",
     });
     await startedA.promise;
 
-    const promiseB = executeShellCommand(
-      adapterB,
-      "ses_switch_B",
-      "sleep 1 && printf switch_B_output",
-      "!sleep 1 && printf switch_B_output",
-      { limitMs: 10_000, messageId: "msg_switch_B" }
-    );
+    // Start a long command on session B through the same scope
+    const promiseB = scope.executeCommand(adapterB, "ses_switch_B", "sleep 60", "!sleep 60", {
+      limitMs: 30_000,
+      messageId: "msg_switch_B",
+    });
     await startedB.promise;
 
     expect(getRunningCommand("ses_switch_A")).toBeDefined();
     expect(getRunningCommand("ses_switch_B")).toBeDefined();
 
-    stopRunningShellCommands();
+    // Shutdown stops ALL commands the instance started, not just the current one
+    scope.stopAll();
 
     const outcomeA = await promiseA;
     expect(outcomeA.result?.status).toContain("stopped");
     expect(getRunningCommand("ses_switch_A")).toBeUndefined();
 
-    expect(getRunningCommand("ses_switch_B")).toBeDefined();
-
-    sessionID = "ses_switch_B";
-
     const outcomeB = await promiseB;
-    expect(outcomeB.result?.output).toContain("switch_B_output");
-    expect(outcomeB.result?.status).toBeUndefined();
-    expect(outcomeB.refusal).toBeUndefined();
-
-    const startedB2 = Promise.withResolvers<void>();
-    const adapterB2 = createPiShellAdapter(stateB, {
-      onCommandStarted: () => startedB2.resolve(),
-      onCommandFinished: (sid) => finishedIds.push(sid),
-    });
-    const promiseB2 = executeShellCommand(
-      adapterB2,
-      "ses_switch_B",
-      "printf post_switch_ok",
-      "!printf post_switch_ok",
-      { limitMs: 10_000, messageId: "msg_switch_B2" }
-    );
-    await startedB2.promise;
-    const outcomeB2 = await promiseB2;
-    expect(outcomeB2.result?.output).toContain("post_switch_ok");
-
-    stopRunningShellCommands();
+    expect(outcomeB.result?.status).toContain("stopped");
     expect(getRunningCommand("ses_switch_B")).toBeUndefined();
 
     expect(finishedIds).toContain("ses_switch_A");
     expect(finishedIds).toContain("ses_switch_B");
   });
 
-  test("new command accepted on the switched-to session after session_switch stops the old one", async () => {
-    let sessionID = "ses_old";
-    const stopRunningShellCommands = piShellShutdownCallback(() => sessionID);
+  test("new command accepted on the switched-to session after scope stops the old one", async () => {
+    const scope = piShellCommandScope();
 
     const startedOld = Promise.withResolvers<void>();
     const stateOld = piState("ses_old", directory);
@@ -363,33 +329,33 @@ describe("Pi production adapter: createPiShellAdapter", () => {
       onCommandStarted: () => startedOld.resolve(),
     });
 
-    const promiseOld = executeShellCommand(adapterOld, "ses_old", "sleep 60", "!sleep 60", {
+    const promiseOld = scope.executeCommand(adapterOld, "ses_old", "sleep 60", "!sleep 60", {
       limitMs: 30_000,
       messageId: "msg_old",
     });
     await startedOld.promise;
     expect(getRunningCommand("ses_old")).toBeDefined();
 
-    stopRunningShellCommands();
+    scope.stopAll();
 
     const outcomeOld = await promiseOld;
     expect(outcomeOld.result?.status).toContain("stopped");
     expect(getRunningCommand("ses_old")).toBeUndefined();
 
-    sessionID = "ses_new";
-
+    // A new scope can start a command on the new session after the old scope is cleared
+    const scope2 = piShellCommandScope();
     const startedNew = Promise.withResolvers<void>();
     const stateNew = piState("ses_new", directory);
     const adapterNew = createPiShellAdapter(stateNew, {
       onCommandStarted: () => startedNew.resolve(),
     });
 
-    const promiseNew = executeShellCommand(
+    const promiseNew = scope2.executeCommand(
       adapterNew,
       "ses_new",
       "printf switched_ok",
       "!printf switched_ok",
-      { limitMs: 10_000, messageId: "msg_new" }
+      { limitMs: 10_000, messageId: "msg_new" },
     );
     await startedNew.promise;
 
@@ -401,6 +367,7 @@ describe("Pi production adapter: createPiShellAdapter", () => {
   });
 
   test("shutdown-stopped command report is handed, not withheld", async () => {
+    const scope = piShellCommandScope();
     const startedA = Promise.withResolvers<void>();
     const startedB = Promise.withResolvers<void>();
 
@@ -414,23 +381,23 @@ describe("Pi production adapter: createPiShellAdapter", () => {
       onCommandStarted: () => startedB.resolve(),
     });
 
-    const promiseA = executeShellCommand(adapterA, "ses_hand_A", "sleep 60", "!sleep 60", {
+    const promiseA = scope.executeCommand(adapterA, "ses_hand_A", "sleep 60", "!sleep 60", {
       limitMs: 30_000,
       messageId: "msg_hand_A",
     });
     await startedA.promise;
 
-    const promiseB = executeShellCommand(
+    const promiseB = scope.executeCommand(
       adapterB,
       "ses_hand_B",
       "sleep 1 && printf hand_B_output",
       "!sleep 1 && printf hand_B_output",
-      { limitMs: 10_000, messageId: "msg_hand_B" }
+      { limitMs: 10_000, messageId: "msg_hand_B" },
     );
     await startedB.promise;
 
-    const stopA = piShellShutdownCallback(() => "ses_hand_A");
-    stopA();
+    // stopAll stops both A and B since they're in the same scope
+    scope.stopAll();
 
     const outcomeA = await promiseA;
     expect(outcomeA.result?.status).toContain("stopped");
@@ -439,10 +406,78 @@ describe("Pi production adapter: createPiShellAdapter", () => {
     expect(outcomeA.report).not.toContain("no longer the one open");
     expect(getRunningCommand("ses_hand_A")).toBeUndefined();
 
-    expect(getRunningCommand("ses_hand_B")).toBeDefined();
     const outcomeB = await promiseB;
-    expect(outcomeB.result?.output).toContain("hand_B_output");
+    expect(outcomeB.result?.status).toContain("stopped");
+    expect(outcomeB.report).toContain("The command was stopped");
     expect(outcomeB.report).not.toContain("not handed");
     expect(getRunningCommand("ses_hand_B")).toBeUndefined();
+  });
+
+  test("shutdown after session switch stops both sessions while another instance survives", async () => {
+    const instanceScope = piShellCommandScope();
+    const otherScope = piShellCommandScope();
+
+    const startedA = Promise.withResolvers<void>();
+    const startedB = Promise.withResolvers<void>();
+    const startedC = Promise.withResolvers<void>();
+
+    const stateA = piState("ses_A", directory);
+    const adapterA = createPiShellAdapter(stateA, {
+      onCommandStarted: () => startedA.resolve(),
+    });
+    const stateB = piState("ses_B", directory);
+    const adapterB = createPiShellAdapter(stateB, {
+      onCommandStarted: () => startedB.resolve(),
+    });
+    const stateC = piState("ses_C", directory);
+    const adapterC = createPiShellAdapter(stateC, {
+      onCommandStarted: () => startedC.resolve(),
+    });
+
+    // Instance starts command on session A
+    const promiseA = instanceScope.executeCommand(
+      adapterA, "ses_A", "sleep 60", "!sleep 60",
+      { limitMs: 30_000, messageId: "msg_A" },
+    );
+    await startedA.promise;
+
+    // Session switches to B; A's command is still running
+    const promiseB = instanceScope.executeCommand(
+      adapterB, "ses_B", "sleep 60", "!sleep 60",
+      { limitMs: 30_000, messageId: "msg_B" },
+    );
+    await startedB.promise;
+
+    // Another instance starts command on session C
+    const promiseC = otherScope.executeCommand(
+      adapterC, "ses_C", "sleep 1 && printf other_ok", "!sleep 1 && printf other_ok",
+      { limitMs: 10_000, messageId: "msg_C" },
+    );
+    await startedC.promise;
+
+    expect(getRunningCommand("ses_A")).toBeDefined();
+    expect(getRunningCommand("ses_B")).toBeDefined();
+    expect(getRunningCommand("ses_C")).toBeDefined();
+
+    // Instance shuts down: both A and B must be stopped and answered
+    instanceScope.stopAll();
+
+    const outcomeA = await promiseA;
+    expect(outcomeA.result?.status).toContain("stopped");
+    expect(outcomeA.report).toContain("The command was stopped");
+    expect(getRunningCommand("ses_A")).toBeUndefined();
+
+    const outcomeB = await promiseB;
+    expect(outcomeB.result?.status).toContain("stopped");
+    expect(outcomeB.report).toContain("The command was stopped");
+    expect(getRunningCommand("ses_B")).toBeUndefined();
+
+    // Other instance's command C survives
+    expect(getRunningCommand("ses_C")).toBeDefined();
+
+    const outcomeC = await promiseC;
+    expect(outcomeC.result?.output).toContain("other_ok");
+    expect(outcomeC.refusal).toBeUndefined();
+    expect(getRunningCommand("ses_C")).toBeUndefined();
   });
 });
