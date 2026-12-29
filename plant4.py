@@ -9,10 +9,11 @@ pad, inserts alone: later versions of existing comments, after every past time t
 4. each word of a query that is rare in production, and the two rarest of each branch of an OR, stand in as many texts as in production. Of those two a padding text holds only one, so it matches nothing.
 Every other word stands in every text, so in more than in production.
 All of it is in the index vectors, ahead of the text's own words. No body, item or meaning vector changes. REACH_SCALE gives a small database its share."""
-import collections, csv, json, os, re, subprocess, sys, urllib.parse as u
+import time, collections, csv, json, os, re, subprocess, sys, urllib.parse as u
 phase, dsn, path, out, F, K = sys.argv[1:7]; SHARE = float(os.environ.get('REACH_SCALE', 1)); part = lambda x: round(x * SHARE) if SHARE != 1 else x; ROWS, FILLERS = 1_463_182, 80
-def sql(*texts):
+def sql(*texts, tries=3):
     done = subprocess.run(['psql', dsn, '-X', '-q', '-v', 'ON_ERROR_STOP=1', '-At', '-F', '\t'], input='\n;\n'.join(texts) + '\n;\n', capture_output=True, text=True)
+    if done.returncode and tries and done.stderr.startswith('psql: error: connection to server'): time.sleep(1); return sql(*texts, tries=tries - 1)  # refused before any statement ran
     if done.returncode: sys.exit(f'PROVES NOTHING: {done.stderr[:500]}')
     return [line.split('\t') for line in done.stdout.splitlines() if line.strip()]
 quote = lambda s: "'" + s.replace("'", "''") + "'"; tsv = lambda name: [l.rstrip('\n').split('\t') for l in open(f'{K}/{name}')]; KINDS = ['issue', 'document', 'comment', 'ask', 'message']

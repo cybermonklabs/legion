@@ -2,10 +2,11 @@
 an agent with many deliveries among many other agents, documents of no issue with asks, three Verification documents with checks
 and results, the Inbox of one person, and one ask as production's slow ones, whose answer
 has 429,000 to 444,000 bytes on an issue with 329,061 events. All of it is older than the oldest past time that is read."""
-import datetime, json, re, subprocess, sys, urllib.parse as u, urllib.request as r
+import time, datetime, json, re, subprocess, sys, urllib.parse as u, urllib.request as r
 dsn, port, scale = sys.argv[1], sys.argv[2], sys.argv[3]; small = scale != '1'; events = 9_000 if small else 329_061; LOW, HIGH = 429_000, 444_000; SPAN, OLDEST = 74 * 86_400, 2_462_568
-def sql(*texts):
+def sql(*texts, tries=3):
     done = subprocess.run(['psql', dsn, '-X', '-v', 'ON_ERROR_STOP=1', '-At', '-F', '\t'], input='\n;\n'.join(texts) + '\n;\n', capture_output=True, text=True)  # on standard input: an argument holds 128 KiB at most
+    if done.returncode and tries and done.stderr.startswith('psql: error: connection to server'): time.sleep(1); return sql(*texts, tries=tries - 1)  # refused before any statement ran
     if done.returncode: sys.exit(f'PROVES NOTHING: {done.stderr[:400]} in {texts[-1][:160]}')
     return [line.split('\t') for line in done.stdout.splitlines()]
 newest, oldest = sql("select extract(epoch from max(created_at)), extract(epoch from min(created_at)) from public.events")[0]
