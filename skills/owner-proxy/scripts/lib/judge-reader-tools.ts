@@ -54,7 +54,8 @@ export function decisionReadPath(path: string, cut: string): string {
     );
   }
   url.searchParams.delete("as_of");
-  if (url.pathname.startsWith("/api/v1/me/")) url.searchParams.set("until", cut);
+  const history = url.pathname === "/api/v1/me/answers" || url.pathname === "/api/v1/me/reviews";
+  url.searchParams.set(history ? "until" : "as_of", cut);
   return `${url.pathname}${url.search}`;
 }
 
@@ -98,7 +99,8 @@ export default function readerTools(host: ReaderHost): void {
   const allowed = new Set<string>();
   host.on("tool_call", ({ toolName, input }) =>
     allowed.has(toolName) ||
-    (toolName === "read" && /^artifact:\/\/\d+(?::[\d,+-]+)?$/.test(input.path ?? "")) ||
+    (toolName === "read" &&
+      /^artifact:\/\/\d+(?::(?:raw|[\d,+-]+)){0,2}$/.test(input.path ?? "")) ||
     (toolName === "write" && input.path?.startsWith("xd://") && allowed.has(input.path.slice(5)))
       ? undefined
       : { block: true, reason: "Use one of the decision reader's read-only tools." }
@@ -170,7 +172,7 @@ export default function readerTools(host: ReaderHost): void {
     ["path"],
     async ({ path }) => {
       if (!path) throw new Error("Name the Dispatch API path");
-      return dispatchGet(decisionReadPath(path, cut), cut);
+      return dispatchGet(decisionReadPath(path, cut));
     }
   );
   register(

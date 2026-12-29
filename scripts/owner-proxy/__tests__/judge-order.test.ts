@@ -108,6 +108,18 @@ test("a revised verdict needs a new fact from the late evidence", async () => {
   expect(result.verdict).toEqual(before);
 });
 
+test("a quoted fact already present in the first reads cannot change a verdict", async () => {
+  const fact = 'The owner wrote "the second project opted in".';
+  const result = await judgeInStages({
+    initial: async () => before,
+    initialReads: () => JSON.stringify({ facts: [{ text: fact }] }),
+    persistBefore: async () => {},
+    readArgument: async () => fact,
+    final: async () => ({ verdict: after, new_fact: fact }),
+  });
+  expect(result.verdict).toEqual(before);
+});
+
 test("an argument cannot remove a mandatory hold", async () => {
   const result = await judgeInStages({
     initial: async () => after,

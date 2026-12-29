@@ -169,7 +169,7 @@ test("separate Bun processes preserve all records and refuse a single ID with di
   );
 });
 
-test("killing a process holding the file lock releases it without editing previous records", async () => {
+test("a held file lock rejects a write within its bound and releases when its holder dies", async () => {
   const path = tempPath();
   const ledger = openLedger(path);
   await ledger.append(found);
@@ -190,6 +190,8 @@ test("killing a process holding the file lock releases it without editing previo
   try {
     expect(new TextDecoder().decode((await reader.read()).value)).toBe("held\n");
     expect(Bun.spawnSync(["flock", "--nonblock", `${path}.lock`, "true"]).exitCode).toBe(1);
+    await expect(ledger.append(retry)).rejects.toThrow("The ledger file lock stayed busy");
+    expect(await ledger.readDays()).toEqual([found]);
     const writer = separateWriter(path, retry);
     lock.kill("SIGKILL");
     await lock.exited;
@@ -201,4 +203,4 @@ test("killing a process holding the file lock releases it without editing previo
     await lock.exited;
     await reader.cancel();
   }
-});
+}, 15_000);

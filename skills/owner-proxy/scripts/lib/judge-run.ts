@@ -15,6 +15,7 @@ import {
   stopIsCurrent,
 } from "./judge-work.ts";
 import { LedgerConflictError, openLedger } from "./ledger.ts";
+import { appendVerdict } from "./record.ts";
 
 async function runJudge(session: string) {
   const job = await loadJudgeJob(session);
@@ -64,18 +65,20 @@ async function runJudge(session: string) {
       return;
     }
     const { item, facts } = await prepareJudgeInputs(directory, job, config, records);
-    let initialReads = stringField(claim, "initial_reads");
+    const first = records.find(
+      (entry) => entry.type === "verdict_before" && matchesWork(entry, work)
+    );
+    let initialReads = stringField(first, "initial_reads");
     if (timeout() <= 0) throw new Error("Judgement exceeded its 20-minute time limit");
     model = judgeModel({ directory, session, model: config.model, timeoutMs: timeout() });
     const activeModel = model;
-    const fixed =
-      claim.type === "verdict_before"
-        ? {
-            verdict: claim.verdict_before as JudgeVerdict,
-            at: stringField(claim, "verdict_before_at"),
-            hash: stringField(claim, "verdict_before_hash"),
-          }
-        : undefined;
+    const fixed = first
+      ? {
+          verdict: first.verdict_before as JudgeVerdict,
+          at: stringField(first, "verdict_before_at"),
+          hash: stringField(first, "verdict_before_hash"),
+        }
+      : undefined;
     const result = await judgeInStages({
       initial: async () => {
         const previous = (await Bun.file(logPath).exists())
@@ -150,7 +153,8 @@ async function runJudge(session: string) {
     }
     const { verdict, ...prior } = result;
     const sampleDraw = Math.random();
-    await ledger.append(
+    await appendVerdict(
+      ledger,
       newEntry({
         ...fields,
         ...prior,
@@ -166,7 +170,7 @@ async function runJudge(session: string) {
         cost: activeModel.cost(),
         new_fact_link: result.new_fact ? item.item : undefined,
       }),
-      { ifLatest: latest.id }
+      latestRecords
     );
   } catch (error) {
     if (model) finished = await model.close();
