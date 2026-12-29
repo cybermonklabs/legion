@@ -54,6 +54,10 @@ func keptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, role 
 		}
 	}
 	cancel()
+	return keptLanesOf(role, subjects), err
+}
+
+func keptLanesOf(role string, subjects map[string]uint64) []keptLane {
 	lanes := make([]keptLane, 1, 1+len(subjects))
 	lanes[0].role = role
 	for subject, count := range subjects {
@@ -63,7 +67,7 @@ func keptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, role 
 		}
 	}
 	slices.SortFunc(lanes[1:], func(a, b keptLane) int { return cmp.Compare(a.keepFor, b.keepFor) })
-	return lanes, err
+	return lanes
 }
 
 func handOverKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, now func() time.Time, guard *keptRoleGuard) ([]keptLaneOutcome, error) {

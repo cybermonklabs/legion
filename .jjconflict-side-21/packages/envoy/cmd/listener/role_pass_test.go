@@ -362,6 +362,20 @@ func TestAHandOverToAControllerKeepsOnlyAProvedSessionsMessageLonger(t *testing.
 	}
 }
 
+func TestAControllersMessageFromASenderThatNoTokenProvesIsKeptForOneHour(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	role := contracts.ControllerRoleToken("infra")
+	item := passEnvelope(role, "agent", passSender, "unproven-"+id.New(), "a message whose sender nothing proves")
+	recorder := httptest.NewRecorder()
+	rig.mux.ServeHTTP(recorder, postJSON(publishRoute, routedBody(t, item, nil)))
+	readRouted(t, recorder).require(t, "the message to the controller", http.StatusAccepted)
+	rig.one(t, bus.KeptRoleSubject(role))
+	if longer := rig.copies(t, bus.KeptRoleForSubject(directControllerKeepWindow, role)); len(longer) != 0 {
+		t.Fatalf("the stream keeps %+v for %s, want nothing there", longer, directControllerKeepWindow)
+	}
+}
+
 func TestAHolderSeesTheProvenNameOfADaemonByEitherWay(t *testing.T) {
 	t.Parallel()
 	rig := newPassRig(t)
