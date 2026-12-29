@@ -606,6 +606,11 @@ The triggers that copy a change of `embeddings` take that key in shared mode bef
 The key is one for each owner and not for each window, because each key takes a place in PostgreSQL's shared lock table.
 Write vectors at READ COMMITTED, because a fixed snapshot can miss a copy that the fill committed while the writer waited for the key.
 
+Lock the rows of `embeddings` in the order of `kind` and `id` before a statement writes several of them, as `lockedInKeyOrder` in [`embedqueue/claim.go`](../embedqueue/claim.go) does.
+Two transactions that lock the same rows in different orders can each hold a row that the other waits for, and PostgreSQL ends one of them.
+An insert of several rows takes their keys in the same order, because another insert of the same key waits for it.
+A statement that locks with `skip locked` waits for no row and needs no order.
+
 Queue an owner repair for every owner that an attach moves, because a delete planned before the attach can miss the moved copy.
 Queue one for every owner that changes project too, because the delete and clear triggers read only the owner's project and the project that the row names.
 Keep `force_custom_plan` on the sync and the delete and clear triggers of `embeddings`, because a generic plan locks every partition before it prunes them.
