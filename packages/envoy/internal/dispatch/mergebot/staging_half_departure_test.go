@@ -94,11 +94,11 @@ func recordBuiltGroup(t *testing.T, r *stagingRig, in mergebot.Input) bool {
 	return recorded
 }
 
-func omitTwo(r *stagingRig, kind mergewindow.VerdictKind, line string) mergebot.Input {
+func omitTwo(r *stagingRig, kind mergewindow.VerdictKind, line string, named ...int) mergebot.Input {
 	in := r.readiness
 	in.Evaluation.Admissions = slices.DeleteFunc(slices.Clone(in.Evaluation.Admissions), func(a mergewindow.Admission) bool { return a.Number == 2 })
 	in.Evaluation.Heads = []mergewindow.HeadVerdict{{Head: "head-2", Conclusion: "failure",
-		PullRequests: []mergewindow.PullRequestVerdict{{Number: 2, Kind: kind, Line: line}}}}
+		PullRequests: []mergewindow.PullRequestVerdict{{Number: 2, Kind: kind, Line: line, Named: named}}}}
 	return in
 }
 
@@ -110,17 +110,19 @@ func TestStagingHalfTellsAMemberTheWindowDidNotAdmit(t *testing.T) {
 		name   string
 		kind   mergewindow.VerdictKind
 		line   string
+		named  []int
 		merged bool
 	}{
-		{"not judged", mergewindow.NotJudged, notJudgedLine("the checks of #11517 at 5d6e8bd"), false},
-		{"conflicts with main", mergewindow.ConflictsWithBase, "#2 conflicts with main: GitHub holds it until main is merged into it, and the window judges it then.", false},
-		{"merged", mergewindow.NotJudged, notJudgedLine("the checks of #11517 at 5d6e8bd"), true},
+		{"not judged", mergewindow.NotJudged, notJudgedLine("the checks of #11517 at 5d6e8bd"), nil, false},
+		{"conflicts with main", mergewindow.ConflictsWithBase, "#2 conflicts with main: GitHub holds it until main is merged into it, and the window judges it then.", []int{}, false},
+		{"waits for a layer", mergewindow.WaitsForLayer, "#2 waits for #11517, a layer below it.", []int{11517}, false},
+		{"merged", mergewindow.NotJudged, notJudgedLine("the checks of #11517 at 5d6e8bd"), nil, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			r := newStagingRig(t)
 			split := seedStagingSplit(t, r, [][]int{{1, 2}, {3, 4}})
-			if !recordBuiltGroup(t, r, omitTwo(r, row.kind, row.line)) {
+			if !recordBuiltGroup(t, r, omitTwo(r, row.kind, row.line, row.named...)) {
 				t.Fatal("the group without #2 was not recorded")
 			}
 			if row.merged {
@@ -139,6 +141,7 @@ func TestStagingHalfTellsAMemberTheWindowDidNotAdmit(t *testing.T) {
 				return
 			}
 			requireHalfDeparture(t, r, split.ID, 2, "head-2", row.line)
+			requireDeparturesName(t, r, map[int][]int{2: row.named})
 		})
 	}
 }
@@ -162,6 +165,7 @@ func TestStagingHalfTellsAMemberTurnedDraft(t *testing.T) {
 	}
 	r.step(t)
 	requireHalfDeparture(t, r, split.ID, 2, "head-2", "the merge window did not judge #2: it is a draft")
+	requireDeparturesName(t, r, map[int][]int{2: {}})
 }
 
 func TestStagingHalfRetiredOrStartedTellsEachDropsCause(t *testing.T) {

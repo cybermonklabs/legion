@@ -329,7 +329,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 				continue
 			}
 			if m, member := memberNumber(s.Members, left.Number); member {
-				held = append(held, stagingLeft(s, m, LeftNotReady, 0, string(left.Reason)))
+				held = append(held, stagingLeft(s, m, LeftNotReady, 0, string(left.Reason), []int{}))
 			}
 		}
 		if len(held) > 0 {
@@ -518,7 +518,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		for _, number := range named {
 			if m, ok := memberNumber(s.Members, number); ok {
 				target := namingTarget(cause, number)
-				l := stagingLeft(s, m, LeftOwnFailure, push.Run, target.Label)
+				l := stagingLeft(s, m, LeftOwnFailure, push.Run, target.Label, nil)
 				l.Log = target.Log
 				left = append(left, l)
 			}
@@ -544,15 +544,15 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	}
 }
 
-func stagingLeft(s Staging, m Member, reason string, run int64, test string) StagingLeft {
-	return StagingLeft{Repo: s.Repo, Staging: s.ID, Number: m.Number, Head: m.Head, IssueKey: m.Rank.IssueKey, Reason: reason, Run: run, Test: test}
+func stagingLeft(s Staging, m Member, reason string, run int64, test string, named []int) StagingLeft {
+	return StagingLeft{Repo: s.Repo, Staging: s.ID, Number: m.Number, Head: m.Head, IssueKey: m.Rank.IssueKey, Reason: reason, Run: run, Test: test, Named: named}
 }
 
 func stagingLefts(s Staging, numbers []int, reason string, run int64, test string) []StagingLeft {
 	var left []StagingLeft
 	for _, number := range numbers {
 		if m, ok := memberNumber(s.Members, number); ok {
-			left = append(left, stagingLeft(s, m, reason, run, test))
+			left = append(left, stagingLeft(s, m, reason, run, test, nil))
 		}
 	}
 	return left
@@ -569,7 +569,7 @@ func withLayersAbove(s Staging, left []StagingLeft, run int64) []StagingLeft {
 	}
 	for _, m := range s.Members {
 		if m.Lower != 0 && departed[m.Lower] && !departed[m.Number] {
-			left = append(left, stagingLeft(s, m, LeftLayerBelow, run, fmt.Sprintf("#%d", m.Lower)))
+			left = append(left, stagingLeft(s, m, LeftLayerBelow, run, fmt.Sprintf("#%d", m.Lower), []int{m.Lower}))
 			departed[m.Number] = true
 		}
 	}

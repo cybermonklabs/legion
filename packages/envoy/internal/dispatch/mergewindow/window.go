@@ -129,6 +129,7 @@ type PullRequestVerdict struct {
 	Wait                CapWait
 	LowerLayer          int
 	Line                string
+	Named               []int
 	// judgedNotJudged is whether the window judged this pull request Not judged and publishes it
 	// as a conflict with the default branch (render), so the decision journal can record the
 	// judgement rather than the published verdict (decisionsOf).
@@ -148,10 +149,14 @@ type PullRequestVerdict struct {
 // below it that each wait for the cap or are so counted, since that layer takes a place right after
 // them. A layer that waits for a layer below it that cannot be freed in the pass, or that is Not
 // judged, takes no next place and is not counted.
+//
+// counted is the numbers of the pull requests in Length, Given, Needed and Above, some of them
+// twice, and 0 for a queue entry that GitHub gave no pull request.
 type CapWait struct {
 	Length, Cap, Above int
 	Taken              []int
 	Given, Needed      int
+	counted            []int
 }
 
 // HeadVerdict is the check run one head gets: GitHub keeps one verdict for a commit, so the pull
@@ -1382,10 +1387,13 @@ func (w *window) render(h headJudgement) HeadVerdict {
 	}
 	for k, i := range h.members {
 		v := &verdict.PullRequests[k]
-		v.Line = w.line(i, *v, topNumbers)
+		var names lineNames
+		v.Line = w.line(i, *v, topNumbers, &names)
 		if h.queued >= 0 && (v.Kind == Held || v.Kind == NotJudged) {
 			v.Line += fmt.Sprintf(" This shared check cannot hold #%d while #%d is queued.", v.Number, queuedNumber)
+			names.add(queuedNumber)
 		}
+		v.Named = names.besides(v.Number)
 	}
 	verdict.Summary = summary(verdict.PullRequests)
 	return verdict

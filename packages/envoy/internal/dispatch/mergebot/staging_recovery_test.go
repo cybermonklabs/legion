@@ -30,7 +30,7 @@ func holdRecoveryPushes(r *stagingRig) {
 
 func recoveryLeft(t *testing.T, r *stagingRig) []mergebot.StagingLeft {
 	t.Helper()
-	rows, err := r.p.Query(t.Context(), `select number,head,reason,run,test from merge_bot_staging_left order by number`)
+	rows, err := r.p.Query(t.Context(), `select number,head,reason,run,test,named_pull_requests from merge_bot_staging_left order by number`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +38,7 @@ func recoveryLeft(t *testing.T, r *stagingRig) []mergebot.StagingLeft {
 	var left []mergebot.StagingLeft
 	for rows.Next() {
 		var row mergebot.StagingLeft
-		if err := rows.Scan(&row.Number, &row.Head, &row.Reason, &row.Run, &row.Test); err != nil {
+		if err := rows.Scan(&row.Number, &row.Head, &row.Reason, &row.Run, &row.Test, &row.Named); err != nil {
 			t.Fatal(err)
 		}
 		left = append(left, row)

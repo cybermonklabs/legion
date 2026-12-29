@@ -136,6 +136,7 @@ type verdictRow struct {
 	Fact          string `json:"fact,omitempty"`
 	Trunk         string `json:"trunk,omitempty"`
 	DefaultBranch string `json:"default_branch,omitempty"`
+	Named         []int  `json:"named"`
 }
 
 type queueGroupRow struct {
