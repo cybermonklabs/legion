@@ -317,7 +317,7 @@ func (h *DeliveryHub) readPipelineView(ctx context.Context, spec deliveryLiveSpe
 	if spec.at != nil {
 		read.at = *spec.at
 	}
-	if read.pipe, err = h.Server.readPipelinePopulation(ctx, read.settings, read.at); err != nil {
+	if read.pipe, err = h.Server.ReadPipelinePopulation(ctx, read.settings, read.at); err != nil {
 		return nil, err
 	}
 	computing := time.Now()
@@ -342,7 +342,7 @@ func (h *DeliveryHub) readDeliveryView(ctx context.Context, spec deliveryLiveSpe
 	if spec.preset > 0 {
 		from, to = now.Add(-spec.days()), now
 	}
-	if read.pop, err = h.Server.readDeliveryPopulation(ctx, read.settings, from, to, spec.query, spec.kind == deliveryLiveTimeline); err != nil {
+	if read.pop, err = h.Server.ReadDeliveryPopulation(ctx, read.settings, from, to, spec.query, spec.kind == deliveryLiveTimeline); err != nil {
 		return nil, err
 	}
 	read.issues = map[string]struct{}{}

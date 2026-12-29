@@ -98,7 +98,7 @@ func (s *Server) newNearCopyRowID() string {
 	return uuid.NewString()
 }
 
-func (s *Server) writeNearCopyCheck(ctx context.Context, q Queryer, row nearCopyCheckRow, check *nearCopyCheck) error {
+func (s *Server) WriteNearCopyCheck(ctx context.Context, q Queryer, row nearCopyCheckRow, check *nearCopyCheck) error {
 	if row.encodeErr != nil {
 		return row.encodeErr
 	}
@@ -135,7 +135,7 @@ func (s *Server) writeNearCopyCheckApart(ctx context.Context, row nearCopyCheckR
 		return fmt.Errorf("begin the near_copy_checks row %s: %w", row.id, err)
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
-	if err := s.writeNearCopyCheck(ctx, tx, row, check); err != nil {
+	if err := s.WriteNearCopyCheck(ctx, tx, row, check); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

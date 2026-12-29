@@ -210,7 +210,7 @@ type deliveryWaitingRow struct {
 	view delivery.DeliveryWaitingPRView
 }
 
-func (s *Server) readDeliveryPopulation(ctx context.Context, settings delivery.DeliverySettings, from, to time.Time, query url.Values, withWaiting bool) (deliveryPopulation, error) {
+func (s *Server) ReadDeliveryPopulation(ctx context.Context, settings delivery.DeliverySettings, from, to time.Time, query url.Values, withWaiting bool) (deliveryPopulation, error) {
 	return s.readDeliveryRows(ctx, settings, from, to, query, withWaiting, true)
 }
 
@@ -283,7 +283,7 @@ func (s *Server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 	if pop.titles, err = delivery.ResolveSessionTitles(ctx, pool, sessionIDs); err != nil {
 		return deliveryPopulation{}, err
 	}
-	if pop.issues, err = s.deliveryIssueFacts(ctx, issueKeys); err != nil {
+	if pop.issues, err = s.DeliveryIssueFacts(ctx, issueKeys); err != nil {
 		return deliveryPopulation{}, err
 	}
 	if pop.components, err = s.deliveryComponents(ctx, deliveryIssueProjects(pop.issues)); err != nil {
@@ -522,7 +522,7 @@ var deliveryIssueFactsQuery = `
 		where i.key = any($1)
 	`
 
-func (s *Server) deliveryIssueFacts(ctx context.Context, keys []string) (map[string]deliveryIssue, error) {
+func (s *Server) DeliveryIssueFacts(ctx context.Context, keys []string) (map[string]deliveryIssue, error) {
 	issues := make(map[string]deliveryIssue, len(keys))
 	if len(keys) == 0 {
 		return issues, nil

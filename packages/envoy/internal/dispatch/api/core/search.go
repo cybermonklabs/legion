@@ -753,7 +753,7 @@ func (s *Server) SearchBoundsAtACut() (meaning, keyword time.Duration) {
 	return bound - keyword, keyword
 }
 
-func (s *Server) searchBounds(ctx context.Context) (meaning, fallback time.Duration) {
+func (s *Server) SearchBounds(ctx context.Context) (meaning, fallback time.Duration) {
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		return s.SearchBoundsAtACut()
 	}
@@ -800,17 +800,17 @@ func searchFailed(ctx context.Context, err error) error {
 	}
 }
 
-func (s *Server) beginMeaningScan(ctx context.Context) (pgx.Tx, error) {
-	bound, _ := s.searchBounds(ctx)
-	return s.beginSearchScan(ctx, searchMeaningScan, bound)
+func (s *Server) BeginMeaningScan(ctx context.Context) (pgx.Tx, error) {
+	bound, _ := s.SearchBounds(ctx)
+	return s.BeginSearchScan(ctx, searchMeaningScan, bound)
 }
 
-func (s *Server) beginKeywordRead(ctx context.Context, parameters SearchParameters, bound time.Duration) (pgx.Tx, error) {
-	return s.beginSearchScan(ctx, parameters.readScan(searchKeywordScan), bound)
+func (s *Server) BeginKeywordRead(ctx context.Context, parameters SearchParameters, bound time.Duration) (pgx.Tx, error) {
+	return s.BeginSearchScan(ctx, parameters.readScan(searchKeywordScan), bound)
 }
 
-func (s *Server) beginMeaningRead(ctx context.Context, parameters SearchParameters, bound time.Duration) (pgx.Tx, error) {
-	return s.beginSearchScan(ctx, parameters.readScan(searchMeaningScan), bound)
+func (s *Server) BeginMeaningRead(ctx context.Context, parameters SearchParameters, bound time.Duration) (pgx.Tx, error) {
+	return s.BeginSearchScan(ctx, parameters.readScan(searchMeaningScan), bound)
 }
 
 func (p SearchParameters) readScan(scan []string) []string {
@@ -840,7 +840,7 @@ func searchScanSettings(scan []string, bound time.Duration) []string {
 	return append(settings, scan...)
 }
 
-func (s *Server) beginSearchScan(ctx context.Context, scan []string, bound time.Duration) (pgx.Tx, error) {
+func (s *Server) BeginSearchScan(ctx context.Context, scan []string, bound time.Duration) (pgx.Tx, error) {
 	settings := searchScanSettings(scan, bound)
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		tx, err := s.Deps.Store.Pool.Begin(ctx)
@@ -1448,7 +1448,7 @@ func (s *Server) RunSearch(ctx context.Context, origin searchorigin.Origin, para
 	case s.Deps.Embedder == nil:
 		trace.noteNoEmbedder()
 	default:
-		slots := s.meaningSearchSlots()
+		slots := s.MeaningSearchSlots()
 		held := true
 		switch {
 		case parameters.WaitForMeaning:
@@ -1462,7 +1462,7 @@ func (s *Server) RunSearch(ctx context.Context, origin searchorigin.Origin, para
 			}
 		case !slots.tryInteractive():
 			step := trace.Start(searchStepMeaningSlot)
-			err := slots.waitInteractive(ctx, s.meaningSlotWaitBound())
+			err := slots.waitInteractive(ctx, s.MeaningSlotWaitBound())
 			switch {
 			case errors.Is(err, errMeaningSlotsBusy):
 				step.end(SearchOutcomeTimedOut)
@@ -1510,7 +1510,7 @@ func (s *Server) RunSearch(ctx context.Context, origin searchorigin.Origin, para
 		response.Degraded = contracts.SearchDegradedIndexesBuilding
 	}
 	step = trace.Start(searchStepPostMarks)
-	err = s.stampSearchPostMarks(ctx, response.Results)
+	err = s.StampSearchPostMarks(ctx, response.Results)
 	step.EndWith(ctx, err)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
@@ -1523,12 +1523,12 @@ func (s *Server) runMeaningSearchWithFallback(ctx context.Context, parameters Se
 		return s.runHedgedMeaningSearch(ctx, parameters, embedding)
 	}
 	started := time.Now()
-	response, err := s.runMeaningSearch(ctx, parameters, embedding)
+	response, err := s.RunMeaningSearch(ctx, parameters, embedding)
 	if !errors.Is(searchFailed(ctx, err), ErrSearchTimedOut) || embedding.unavailable() {
 		return response, err
 	}
 
-	_, budget := s.searchBounds(ctx)
+	_, budget := s.SearchBounds(ctx)
 	fallbackCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	deadline, _ := fallbackCtx.Deadline()
@@ -1542,7 +1542,7 @@ func (s *Server) runMeaningSearchWithFallback(ctx context.Context, parameters Se
 	}
 	trace := SearchTraceOf(ctx)
 	fallback := trace.handOffStatement(SearchOutcomeTimedOut, searchStepKeywordFallback)
-	response, fallbackErr := s.runKeywordSearch(fallbackCtx, parameters, bound)
+	response, fallbackErr := s.RunKeywordSearch(fallbackCtx, parameters, bound)
 	fallback.end(searchKeywordFallbackOutcome(ctx, fallbackCtx, fallbackErr))
 	trace.noteMeaningTimeout()
 	if fallbackErr != nil && fallbackCtx.Err() == nil && !SearchStatementEnded(fallbackErr) {
@@ -1589,13 +1589,13 @@ func (s *Server) runHedgedMeaningSearch(ctx context.Context, parameters SearchPa
 			keywordCtx, cancel := clock.WithDeadline(keywordRead, deadline)
 			cancelKeyword = cancel
 			go func() {
-				response, err := s.runKeywordSearch(WithSearchTrace(keywordCtx, nil), parameters, bound)
+				response, err := s.RunKeywordSearch(WithSearchTrace(keywordCtx, nil), parameters, bound)
 				read <- hedgedKeywordRead{response: response, err: err, outcome: searchKeywordFallbackOutcome(ctx, keywordCtx, err)}
 			}()
 		})
 	}
 	hedge := clock.AfterFunc(s.Deps.SearchHedgeAfter, startKeyword)
-	response, err := s.runMeaningSearch(meaningCtx, parameters, embedding)
+	response, err := s.RunMeaningSearch(meaningCtx, parameters, embedding)
 	hedge.Stop()
 	if !errors.Is(searchFailed(ctx, err), ErrSearchTimedOut) || embedding.unavailable() {
 		start.Do(func() {})
@@ -1641,7 +1641,7 @@ type hedgedKeywordRead struct {
 	outcome  string
 }
 
-func (s *Server) stampSearchPostMarks(ctx context.Context, results []displaymodel.SearchResult) error {
+func (s *Server) StampSearchPostMarks(ctx context.Context, results []displaymodel.SearchResult) error {
 	var comments, messages []string
 	for _, result := range results {
 		switch result.Kind {
@@ -1704,7 +1704,7 @@ func (s *Server) runKeywordBusy(ctx context.Context, parameters SearchParameters
 
 func (s *Server) runKeywordFallback(ctx context.Context, parameters SearchParameters, shape string) (displaymodel.SearchResponse, error) {
 	parameters.noteShape(ctx, shape)
-	response, err := s.runKeywordSearch(ctx, parameters, s.StatementBound())
+	response, err := s.RunKeywordSearch(ctx, parameters, s.StatementBound())
 	if err == nil {
 		response.Degraded = contracts.SearchDegradedEmbedderUnavailable
 	}
@@ -1713,15 +1713,15 @@ func (s *Server) runKeywordFallback(ctx context.Context, parameters SearchParame
 
 func (s *Server) runKeywordsOnly(ctx context.Context, parameters SearchParameters) (displaymodel.SearchResponse, error) {
 	parameters.noteShape(ctx, searchShapeKeyword)
-	return s.runKeywordSearch(ctx, parameters, s.StatementBound())
+	return s.RunKeywordSearch(ctx, parameters, s.StatementBound())
 }
 
-func (s *Server) runKeywordSearch(ctx context.Context, parameters SearchParameters, bound time.Duration) (displaymodel.SearchResponse, error) {
+func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParameters, bound time.Duration) (displaymodel.SearchResponse, error) {
 	if err := requireSearchViewer(parameters.Viewer); err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
 	started := time.Now()
-	tx, err := s.beginKeywordRead(ctx, parameters, bound)
+	tx, err := s.BeginKeywordRead(ctx, parameters, bound)
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
@@ -1782,13 +1782,13 @@ func (p SearchParameters) keywordStatement() string {
 	return statements.keyword
 }
 
-func (s *Server) runMeaningSearch(ctx context.Context, parameters SearchParameters, embedding *queryEmbedding) (displaymodel.SearchResponse, error) {
+func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParameters, embedding *queryEmbedding) (displaymodel.SearchResponse, error) {
 	if err := requireSearchViewer(parameters.Viewer); err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
 	started := time.Now()
-	bound, _ := s.searchBounds(ctx)
-	tx, err := s.beginMeaningRead(ctx, parameters, bound)
+	bound, _ := s.SearchBounds(ctx)
+	tx, err := s.BeginMeaningRead(ctx, parameters, bound)
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}

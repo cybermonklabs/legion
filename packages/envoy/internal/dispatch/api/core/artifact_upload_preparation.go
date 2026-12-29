@@ -52,7 +52,7 @@ func (s *Server) PrepareArtifactUpload(w http.ResponseWriter, r *http.Request, p
 	case "application/json":
 		prepared.Input, prepared.ActorRead, prepared.Err = s.jsonArtifactUpload(r)
 	case "multipart/form-data":
-		prepared.Input, prepared.file, prepared.ActorRead, prepared.Err = s.multipartArtifactUpload(r)
+		prepared.Input, prepared.file, prepared.ActorRead, prepared.Err = s.MultipartArtifactUpload(r)
 		prepared.form = r.MultipartForm
 	}
 	if prepared.Err != nil {

@@ -58,7 +58,7 @@ type GoingGrant struct {
 	Token      *string    `json:"-" dispatch:"private"`
 }
 
-func (s *Server) goingGrantOf(r *http.Request, actor model.Actor, human bool) (GoingGrant, bool) {
+func (s *Server) GoingGrantOf(r *http.Request, actor model.Actor, human bool) (GoingGrant, bool) {
 	if actor.Act != nil && actor.Act.Agent == model.ActAgentCommandBar {
 		return GoingGrant{}, false
 	}
@@ -92,7 +92,7 @@ func (s *Server) gateRunGrant(route ApiRoute, next http.HandlerFunc) http.Handle
 		if !ok {
 			return
 		}
-		grant, named := s.goingGrantOf(r, actor, human)
+		grant, named := s.GoingGrantOf(r, actor, human)
 		if !named {
 			s.RefuseCaller(w, r, rule)
 			return
@@ -112,7 +112,7 @@ func (s *Server) gateSignedRunGrant(route ApiRoute, next http.HandlerFunc) http.
 		if !ok {
 			return
 		}
-		grant, named := s.goingGrantOf(r, actor, human)
+		grant, named := s.GoingGrantOf(r, actor, human)
 		if !named || grant.Kind == goingGrantToken {
 			s.RefuseCaller(w, r, route.Caller)
 			return

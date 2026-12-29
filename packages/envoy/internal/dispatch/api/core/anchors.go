@@ -33,7 +33,7 @@ func (s *Server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner Owner, inpu
 	if input.MarkID != nil && strings.TrimSpace(*input.MarkID) == "" {
 		return nil, "", nil, Errorf(apicode.InvalidAnchor, "anchor mark_id must not be empty")
 	}
-	artifact, err := s.loadAnchorArtifact(ctx, tx, owner, artifactRef)
+	artifact, err := s.LoadAnchorArtifact(ctx, tx, owner, artifactRef)
 	if err != nil {
 		return nil, "", nil, err
 	}
@@ -89,7 +89,7 @@ func (s *Server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner Owner, inpu
 	return &anchor, artifact.Name, nil, nil
 }
 
-func (s *Server) loadAnchorArtifact(ctx context.Context, tx pgx.Tx, owner Owner, artifactRef string) (model.Artifact, error) {
+func (s *Server) LoadAnchorArtifact(ctx context.Context, tx pgx.Tx, owner Owner, artifactRef string) (model.Artifact, error) {
 	return LiveArtifact(s.ReadAnchorArtifact(ctx, tx, owner, artifactRef))
 }
 

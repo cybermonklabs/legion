@@ -250,7 +250,7 @@ func ApplyAskPartIDs(asks []*model.Ask, partIDs []refs.AskIDs) {
 	}
 }
 
-func (s *Server) loadAskAnchorArtifact(
+func (s *Server) LoadAskAnchorArtifact(
 	ctx context.Context,
 	q Queryer,
 	artifactID string,

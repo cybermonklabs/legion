@@ -280,7 +280,7 @@ func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteR
 				}
 			}
 		}
-		if err := s.addRecordedWriteRecipients(ctx, event.Event, addRecipient); err != nil {
+		if err := s.AddRecordedWriteRecipients(ctx, event.Event, addRecipient); err != nil {
 			answer.Known = false
 		}
 		if len(pendingPeople) != 0 {
@@ -337,7 +337,7 @@ var inboxRecipientPersonQuery = `select ` + inboxsql.AskedOfPersonExpression + `
 var inboxRecipientVisibleQuery = `select exists (select 1 from asks a` + inboxsql.AskedOfPersonJoins + `
 	where a.id = $2 and ` + inboxsql.InboxListedAsks("$1", "$3") + ` and ` + inboxsql.AskedOfPersonExpression + ` = $4)`
 
-func (s *Server) addRecordedWriteRecipients(ctx context.Context, event model.Event, add func(model.WriteRecipient)) error {
+func (s *Server) AddRecordedWriteRecipients(ctx context.Context, event model.Event, add func(model.WriteRecipient)) error {
 	payload, _ := event.Payload.(map[string]any)
 	id, _ := payload["id"].(string)
 	if (event.Type == "comment.created" && id != "") || event.Type == "comment.delivery" {

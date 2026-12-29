@@ -23,7 +23,7 @@ type runningSubscription struct {
 	agentExit *core.NatsExitWait
 }
 
-func (running *runningSubscription) StopForAPI() {
+func (running *runningSubscription) Stop() {
 	running.cancel()
 	if running.agentExit == nil {
 		<-running.done
@@ -174,7 +174,7 @@ func (s *server) endLive(socket *core.LiveSocket, sub string, held *core.LiveSub
 	socket.Ending.Add(1)
 	go func() {
 		defer socket.Ending.Done()
-		held.Streamed.Running.StopForAPI()
+		held.Streamed.Running.Stop()
 	}()
 }
 

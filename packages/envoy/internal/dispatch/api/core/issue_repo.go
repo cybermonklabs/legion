@@ -41,20 +41,20 @@ func (r *repoScan) resolve(key string) (own, resolved *string, err error) {
 	return r.Own, r.Resolved, nil
 }
 
-func (r *repoScan) answer(key string) repositoryAnswer {
+func (r *repoScan) answer(key string) RepositoryAnswer {
 	_, resolved, err := r.resolve(key)
 	return answeredRepository(key, resolved, err)
 }
 
-func answeredRepository(issueKey string, repo *string, err error) repositoryAnswer {
+func answeredRepository(issueKey string, repo *string, err error) RepositoryAnswer {
 	if err != nil {
 		slog.Warn("dispatch: resolve the repository of a check's issue", "issue", issueKey, "error", err)
-		return repositoryAnswer{}
+		return RepositoryAnswer{}
 	}
-	return repositoryAnswer{Repo: repo, answered: true}
+	return RepositoryAnswer{Repo: repo, answered: true}
 }
 
-func CheckIssueRepository(ctx context.Context, q store.Queryer, issueKey string) repositoryAnswer {
+func CheckIssueRepository(ctx context.Context, q store.Queryer, issueKey string) RepositoryAnswer {
 	repo, err := refs.IssueRepository(ctx, q, issueKey)
 	return answeredRepository(issueKey, repo, err)
 }

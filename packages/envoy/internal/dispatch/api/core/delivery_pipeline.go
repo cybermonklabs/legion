@@ -34,7 +34,7 @@ type pipelinePopulation struct {
 	leadTimes       deliveryPopulation
 }
 
-func (s *Server) readPipelinePopulation(ctx context.Context, settings delivery.DeliverySettings, at time.Time) (pipelinePopulation, error) {
+func (s *Server) ReadPipelinePopulation(ctx context.Context, settings delivery.DeliverySettings, at time.Time) (pipelinePopulation, error) {
 	from := measures.WindowStart(at)
 	to := from.AddDate(0, 0, measures.ShownDayCount)
 	var pop pipelinePopulation

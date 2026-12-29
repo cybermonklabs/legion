@@ -142,13 +142,13 @@ func (f *fragmentRewrite) callbackDestination(t types.Type) string {
 	return ""
 }
 
-func (f *fragmentRewrite) serverPointer(t types.Type) bool {
+func (rw *rewriter) serverPointer(t types.Type) bool {
 	ptr, ok := t.(*types.Pointer)
 	if !ok {
 		return false
 	}
 	named, ok := types.Unalias(ptr.Elem()).(*types.Named)
-	return ok && f.p.declOf(named.Obj()) == f.server
+	return ok && rw.p.declOf(named.Obj()) == rw.server
 }
 
 func (f *fragmentRewrite) ownerOf(expr ast.Expr) *decl {

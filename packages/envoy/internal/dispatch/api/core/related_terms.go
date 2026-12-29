@@ -232,7 +232,7 @@ func BeginBounded(ctx context.Context, pool *store.Pool, bound time.Duration) (p
 	return tx, nil
 }
 
-func (s *Server) ensureSearchTermStats(project string) <-chan singleflight.Result {
+func (s *Server) EnsureSearchTermStats(project string) <-chan singleflight.Result {
 	return s.TermStats.DoChan(project, func() (any, error) {
 		ctx, cancel := context.WithTimeout(s.Lifetime, SearchTermStatsInterval)
 		defer cancel()
@@ -385,7 +385,7 @@ const (
 	priceUnknownTerms = false
 )
 
-func (s *Server) pickRelatedTerms(
+func (s *Server) PickRelatedTerms(
 	ctx context.Context, q Queryer, project, text, title string, exclude relatedExclusion, probe bool,
 ) (relatedTerms, error) {
 	var artifactID *string
@@ -420,7 +420,7 @@ func (s *Server) pickRelatedTerms(
 	if items != nil {
 		picked.Items = *items
 	} else if probe {
-		s.ensureSearchTermStats(project)
+		s.EnsureSearchTermStats(project)
 	}
 
 	candidates = slices.DeleteFunc(candidates, func(candidate relatedCandidate) bool {

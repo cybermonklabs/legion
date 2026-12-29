@@ -113,7 +113,7 @@ func (s *Server) requireSeenProject(w http.ResponseWriter, r *http.Request, call
 }
 
 func (s *Server) OwnerSubscribers(w http.ResponseWriter, r *http.Request, own Owner, bases ...string) ([]Subscriber, bool) {
-	listed, ok := s.subscribersOf(w, r, bases...)
+	listed, ok := s.SubscribersOf(w, r, bases...)
 	if !ok {
 		return nil, false
 	}
@@ -139,7 +139,7 @@ func (row *Subscriber) describe(session envoy.Session) {
 	row.LastSeen = session.LastSeen
 }
 
-func (s *Server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...string) ([]Subscriber, bool) {
+func (s *Server) SubscribersOf(w http.ResponseWriter, r *http.Request, bases ...string) ([]Subscriber, bool) {
 	if s.Deps.Envoy == nil {
 		WriteError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 		return nil, false

@@ -1492,7 +1492,7 @@ func (s *Server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 	}
 
 	var total int
-	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.inReadSnapshot,
+	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.InReadSnapshot,
 		func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
 			routesText, err := read.text(true)
 			if err != nil {
@@ -1517,7 +1517,7 @@ func (s *Server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 
 var ReadOneSnapshot = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 
-func (s *Server) inReadSnapshot(ctx context.Context, read func(tx pgx.Tx) error) error {
+func (s *Server) InReadSnapshot(ctx context.Context, read func(tx pgx.Tx) error) error {
 	return pgx.BeginTxFunc(ctx, s.Deps.Store.Pool, ReadOneSnapshot, read)
 }
 
@@ -1525,7 +1525,7 @@ const plainReadWorkMem = "32MB"
 
 const PlainReadSettings = `select set_config('plan_cache_mode', 'force_custom_plan', true), set_config('work_mem', '` + plainReadWorkMem + `', true)`
 
-func (s *Server) inPlainReadSnapshot(ctx context.Context, read func(tx pgx.Tx) error) error {
+func (s *Server) InPlainReadSnapshot(ctx context.Context, read func(tx pgx.Tx) error) error {
 	return pgx.BeginTxFunc(ctx, s.Deps.Store.Pool, ReadOneSnapshot, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, PlainReadSettings); err != nil {
 			return err
@@ -1592,7 +1592,7 @@ func (s *Server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 	ctx := r.Context()
 	var items []issueListItemV2
 	var total int
-	err := s.inPlainReadSnapshot(ctx, func(tx pgx.Tx) error {
+	err := s.InPlainReadSnapshot(ctx, func(tx pgx.Tx) error {
 		keysText, err := read.text(false, false)
 		if err != nil {
 			return err
@@ -1650,7 +1650,7 @@ func (s *Server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 func (s *Server) answerPlainRouteStatusListV2(w http.ResponseWriter, r *http.Request, read v2PlainRead) {
 	ctx := r.Context()
 	var total int
-	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.fetched, read.fetchErr, s.inPlainReadSnapshot,
+	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.fetched, read.fetchErr, s.InPlainReadSnapshot,
 		func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
 			routesText, err := read.text(false, true)
 			if err != nil {
@@ -1742,7 +1742,7 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 
 	var through int64
 	var complete bool
-	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.inReadSnapshot,
+	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.InReadSnapshot,
 		func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
 			routesText, err := read.text(true)
 			if err != nil {

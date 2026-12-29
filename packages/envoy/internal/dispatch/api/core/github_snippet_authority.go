@@ -20,7 +20,7 @@ func GitHubReaderReadKey(key githubauthority.ReaderKey) string {
 	return store.GitHubCacheKey(string(encoded))
 }
 
-func (c *gitHubSnippetFiles) WaitForClaim(ctx context.Context, key string) error {
+func (c *GitHubSnippetFiles) WaitForClaim(ctx context.Context, key string) error {
 	if c.lost != nil {
 		c.lost(key)
 	}

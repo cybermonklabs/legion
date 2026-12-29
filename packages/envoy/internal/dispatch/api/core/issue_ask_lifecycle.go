@@ -284,12 +284,12 @@ func (s *Server) queueRestoredAskEvents(ctx context.Context, tx pgx.Tx, ledger *
 }
 
 func (s *Server) SweepClosedIssueAsks(ctx context.Context, issueKey string, withdrawn []model.Ask, actor model.Actor) {
-	if err := s.sweepClosedIssueAsksTx(ctx, issueKey, withdrawn, actor); err != nil {
+	if err := s.SweepClosedIssueAsksTx(ctx, issueKey, withdrawn, actor); err != nil {
 		s.Log().Error("dispatch: sweep the ask blocks of a closed issue", "issue", issueKey, "error", docs.LoggedError(err))
 	}
 }
 
-func (s *Server) sweepClosedIssueAsksTx(ctx context.Context, issueKey string, withdrawn []model.Ask, actor model.Actor) error {
+func (s *Server) SweepClosedIssueAsksTx(ctx context.Context, issueKey string, withdrawn []model.Ask, actor model.Actor) error {
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		return err

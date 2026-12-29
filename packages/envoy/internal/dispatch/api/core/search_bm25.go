@@ -1113,7 +1113,7 @@ func (s *Server) prepareSearchOfThePresent(ctx context.Context) (store.SearchRea
 	if err != nil {
 		return store.SearchRead{}, err
 	}
-	return read, s.drainSearchItemsBeforeSearch(ctx)
+	return read, s.DrainSearchItemsBeforeSearch(ctx)
 }
 
 func (s *Server) searchRead(ctx context.Context) (store.SearchRead, error) {
@@ -1130,7 +1130,7 @@ func (s *Server) searchRead(ctx context.Context) (store.SearchRead, error) {
 	return read, nil
 }
 
-func (s *Server) drainSearchItemsBeforeSearch(ctx context.Context) error {
+func (s *Server) DrainSearchItemsBeforeSearch(ctx context.Context) error {
 	if s.Deps.SearchItemsWorkerRuns {
 		return nil
 	}

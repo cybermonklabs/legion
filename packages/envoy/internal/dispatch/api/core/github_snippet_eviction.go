@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (c *gitHubSnippetFiles) EvictInvalidated(ctx context.Context, pool *store.Pool) ([]string, error) {
+func (c *GitHubSnippetFiles) EvictInvalidated(ctx context.Context, pool *store.Pool) ([]string, error) {
 	c.init()
 	if c.compared != nil {
 		defer c.compared()
@@ -53,7 +53,7 @@ func (c *gitHubSnippetFiles) EvictInvalidated(ctx context.Context, pool *store.P
 	return removed, nil
 }
 
-func (c *gitHubSnippetFiles) evictLocked(repository string) {
+func (c *GitHubSnippetFiles) evictLocked(repository string) {
 	prefix := repository + "@"
 	ofRepository := func(key string) bool { return strings.HasPrefix(key, prefix) }
 	c.files.DeleteFunc(ofRepository)

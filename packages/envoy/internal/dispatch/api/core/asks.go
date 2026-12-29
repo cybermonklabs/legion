@@ -283,7 +283,7 @@ func (s *Server) OpenAsk(
 	}
 	var advice *WriteAdvice
 	if owner.IssueKey != nil && status != nil {
-		advice = s.writeAdvice(
+		advice = s.WriteAdvice(
 			r.Context(), tx, RouteName(r.Context()), *owner.IssueKey, actor, adviceAsks{excluded: []string{rowID}}, *status, "ask.opened", true,
 		)
 	}
@@ -372,7 +372,7 @@ func (s *Server) OpenAsk(
 	ask.Kind = kind
 	ask.AskedOf = askedOf
 	if anchor != nil {
-		ask.AnchorArtifact, err = s.loadAskAnchorArtifact(r.Context(), tx, anchor.ArtifactID)
+		ask.AnchorArtifact, err = s.LoadAskAnchorArtifact(r.Context(), tx, anchor.ArtifactID)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return model.Ask{}, nil, nil, false
@@ -422,7 +422,7 @@ func (s *Server) OpenAsk(
 	} else if owner.ArtifactID != nil {
 		source.artifactID = *owner.ArtifactID
 	}
-	suggestions := s.relatedCheckOf(r, RelatedInput{
+	suggestions := s.RelatedCheckOf(r, RelatedInput{
 		Text: ask.Question, Title: ask.Question, source: source, Question: true, record: true,
 	})
 	return ask, advice, suggestions, true
@@ -486,6 +486,11 @@ func ParseAskListState(r *http.Request) (string, error) {
 		return "", Errorf(apicode.InvalidAskState, "state must be all, open, or answered")
 	}
 	return state, nil
+}
+
+type AskRead struct {
+	Ask       ShapedAsk `json:"ask"`
+	AskThread `dispatch:"private"`
 }
 
 const (

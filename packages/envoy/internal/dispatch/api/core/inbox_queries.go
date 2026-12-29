@@ -232,7 +232,7 @@ func (s *Server) ReadAskThreadSides(ctx context.Context, tx pgx.Tx, who model.Ac
 	var routes *askRoutes
 	var roster *queuedRouteRoster
 	if routed {
-		roster = s.queueRouteRoster(&sides)
+		roster = s.QueueRouteRoster(&sides)
 		routes = &askRoutes{reaches: reaches, roster: roster}
 	}
 	if sides.Len() != 0 {

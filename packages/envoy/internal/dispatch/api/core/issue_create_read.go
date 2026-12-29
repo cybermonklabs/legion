@@ -42,7 +42,7 @@ func (s *Server) readIssueCreate(r *http.Request, caller IssueWriter, input Crea
 		return issueCreate{}, err
 	}
 	if input.Unassigned {
-		if create.assignee, _, err = s.parseIssueAssignee(ctx, input.Assignee, ""); err != nil {
+		if create.assignee, _, err = s.ParseIssueAssignee(ctx, input.Assignee, ""); err != nil {
 			return issueCreate{}, err
 		}
 		if create.assignee != nil {
@@ -128,7 +128,7 @@ func (s *Server) readIssueCreate(r *http.Request, caller IssueWriter, input Crea
 		}
 	}
 	if !input.Unassigned {
-		if create.assignee, _, err = s.parseIssueAssignee(ctx, input.Assignee, ""); err != nil {
+		if create.assignee, _, err = s.ParseIssueAssignee(ctx, input.Assignee, ""); err != nil {
 			return issueCreate{}, err
 		}
 	}

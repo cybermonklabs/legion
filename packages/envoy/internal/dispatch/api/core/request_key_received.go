@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 )
 
-type receivingBodies struct {
+type ReceivingBodies struct {
 	mu     sync.Mutex
 	bodies map[receivingKey][]*receivingBody
 }
@@ -20,7 +20,7 @@ type receivingBody struct {
 	length int64
 }
 
-func (b *receivingBodies) Start(login, key string, body io.ReadCloser, length int64) (counted io.ReadCloser, stop func()) {
+func (b *ReceivingBodies) Start(login, key string, body io.ReadCloser, length int64) (counted io.ReadCloser, stop func()) {
 	at := receivingKey{login: login, key: key}
 	receiving := &receivingBody{length: length}
 	b.mu.Lock()
@@ -42,7 +42,7 @@ func (b *receivingBodies) Start(login, key string, body io.ReadCloser, length in
 	return countedBody{ReadCloser: body, into: receiving, stop: stop}, stop
 }
 
-func (b *receivingBodies) Received(login, key string) (read, length int64, ok bool) {
+func (b *ReceivingBodies) Received(login, key string) (read, length int64, ok bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	bodies := b.bodies[receivingKey{login: login, key: key}]

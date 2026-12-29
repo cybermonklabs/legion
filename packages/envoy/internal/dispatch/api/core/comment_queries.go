@@ -72,7 +72,7 @@ func (s *Server) AnswerCommentList(w http.ResponseWriter, r *http.Request, who m
 	var err error
 	if page == nil {
 		var comments []model.Comment
-		comments, err = s.loadOwnerComments(r.Context(), s.Deps.Store.Pool, EveryReader, who, owner, artifactFilter)
+		comments, err = s.LoadOwnerComments(r.Context(), s.Deps.Store.Pool, EveryReader, who, owner, artifactFilter)
 		if err == nil {
 			_, err = s.CommentsAtTheCut(r.Context(), comments, ElementsOf(""), trees)
 		}
@@ -174,7 +174,7 @@ func (s *Server) commentListETag(who model.Actor, owner Owner, artifactFilter st
 	return s.ListETag(hash, trees)
 }
 
-func (s *Server) loadOwnerComments(ctx context.Context, q Queryer, who, scopeFor model.Actor, owner Owner, artifactFilter string) ([]model.Comment, error) {
+func (s *Server) LoadOwnerComments(ctx context.Context, q Queryer, who, scopeFor model.Actor, owner Owner, artifactFilter string) ([]model.Comment, error) {
 	comments, err := readOwnerComments(ctx, q, owner, artifactFilter)
 	if err != nil {
 		return nil, err

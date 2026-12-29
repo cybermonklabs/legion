@@ -32,7 +32,7 @@ import (
 
 const CiReadDeadline = 10 * time.Second
 
-func (s *Server) ciReadBound(ctx context.Context) (context.Context, context.CancelFunc) {
+func (s *Server) CiReadBound(ctx context.Context) (context.Context, context.CancelFunc) {
 	if s.CiReadHold != nil {
 		return s.CiReadHold(ctx)
 	}
@@ -125,7 +125,7 @@ func (d Deps) EventCIServing(ctx context.Context) (bool, error) {
 	return cievents.Serving(ctx, d.Store.Pool)
 }
 
-func (s *Server) deriveCIResults(ctx context.Context, reader *ComparisonReader, issueKey string, checks []displaymodel.CheckBlock, gate *CiGate) (map[string]map[ciHeadKey]*model.CheckCI, error) {
+func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, issueKey string, checks []displaymodel.CheckBlock, gate *CiGate) (map[string]map[ciHeadKey]*model.CheckCI, error) {
 	var proved []provedCI
 	for index := range checks {
 		if ValidCICheck(checks[index], HasOrdinaryResult(checks[index].Results)) {
@@ -848,7 +848,7 @@ type ciHeadRead struct {
 }
 
 func (s *Server) readCIHeads(ctx context.Context, heads []delivery.NewestHead, asked []string, ciMaps map[string]cichecks.Map, ordinaryHeads map[ciHeadKey]bool) []ciHeadRead {
-	ctx, cancel := s.ciReadBound(ctx)
+	ctx, cancel := s.CiReadBound(ctx)
 	defer cancel()
 	reads := make([]ciHeadRead, len(heads))
 	group, groupCtx := errgroup.WithContext(ctx)
@@ -858,7 +858,7 @@ func (s *Server) readCIHeads(ctx context.Context, heads []delivery.NewestHead, a
 			continue
 		}
 		group.Go(func() error {
-			reads[index] = s.readCIRuns(groupCtx, head, ciMaps[refs.RepoKey(head.Repo)].RunNames(asked))
+			reads[index] = s.ReadCIRuns(groupCtx, head, ciMaps[refs.RepoKey(head.Repo)].RunNames(asked))
 			return nil
 		})
 	}
@@ -902,12 +902,12 @@ func CiRepoScopeOf(repo string) string {
 	return scope
 }
 
-func (s *Server) readCIRuns(ctx context.Context, head delivery.NewestHead, names map[string]struct{}) ciHeadRead {
+func (s *Server) ReadCIRuns(ctx context.Context, head delivery.NewestHead, names map[string]struct{}) ciHeadRead {
 	owner, repo, err := refs.SplitGitHubRepo(head.Repo)
 	if err != nil {
 		return ciHeadRead{err: fmt.Errorf("the pull request row's %w", err)}
 	}
-	ctx, cancel := s.ciReadBound(ctx)
+	ctx, cancel := s.CiReadBound(ctx)
 	defer cancel()
 	read := s.readCIRunPages(ctx, owner, repo, head.HeadSHA, names)
 	if read.err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {

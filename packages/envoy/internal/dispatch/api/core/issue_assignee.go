@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (s *Server) parseIssueAssignee(ctx context.Context, raw json.RawMessage, issueKey string) (assignee *string, provided bool, err error) {
+func (s *Server) ParseIssueAssignee(ctx context.Context, raw json.RawMessage, issueKey string) (assignee *string, provided bool, err error) {
 	return DecodeTriState(raw, nil, func(raw json.RawMessage) (*string, error) {
 		var login string
 		if err := json.Unmarshal(raw, &login); err != nil {

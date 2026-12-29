@@ -23,7 +23,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	ID:        &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: "At a cut the route reads the ask at its newest state event at or before the cut, with the replies, the edits, the answers and the followers that it had then.", WriteNote: "The ask's anchor block is read through the document service. " + core.DocsCompactionNote},
 	Judge:     &core.JudgeAdmission{},
-	Shape:     core.RouteShape{Status: http.StatusOK, Response: askRead{}, Params: core.AsOfQuery{}},
+	Shape:     core.RouteShape{Status: http.StatusOK, Response: core.AskRead{}, Params: core.AsOfQuery{}},
 	AbsentFields: slices.Concat(asof.AskFields("/ask"), asof.RouteReachFields(""), asof.CommentFields("/replies/*"), []asof.AbsentField{
 		{Pointer: "/ask/anchor_block", Reason: asof.ReasonAnchorBlock},
 	}),

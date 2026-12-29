@@ -69,7 +69,7 @@ type rosterFetch struct {
 
 func (s *Server) ReadRouteRoster(ctx context.Context) (RouteRoster, error) {
 	var b pgx.Batch
-	read := s.queueRouteRoster(&b)
+	read := s.QueueRouteRoster(&b)
 	if b.Len() != 0 {
 		started := time.Now()
 		read.err = s.Deps.Store.Pool.SendBatch(ctx, &b).Close()
@@ -145,7 +145,7 @@ type queuedRouteRoster struct {
 	readTime time.Duration
 }
 
-func (s *Server) queueRouteRoster(b *pgx.Batch) *queuedRouteRoster {
+func (s *Server) QueueRouteRoster(b *pgx.Batch) *queuedRouteRoster {
 	if s.Deps.Envoy == nil {
 		return nil
 	}

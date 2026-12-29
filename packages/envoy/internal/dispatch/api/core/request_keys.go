@@ -397,7 +397,7 @@ func OutlivingTheClient(r *http.Request) context.Context {
 	return context.WithoutCancel(r.Context())
 }
 
-type recoveryPoint interface {
+type RecoveryPoint interface {
 	MessageRecovery | BroadcastRecovery | commentRecovery | StatusChangeRecovery | uploadRecovery | DefinitionRecovery | OutageRecovery | RunReportRecovery | IssueAdmissionRecovery
 }
 
@@ -406,7 +406,7 @@ const requestKeyRecoveryUpdate = `
 	where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $5 and status is null and recovery is null
 `
 
-func requestKeyRecoveryArgs[T recoveryPoint](ctx context.Context, point T) (args []any, keyed bool, err error) {
+func requestKeyRecoveryArgs[T RecoveryPoint](ctx context.Context, point T) (args []any, keyed bool, err error) {
 	claim, ok := ctx.Value(RequestKeyClaimKey{}).(RequestKeyClaim)
 	if !ok {
 		return nil, false, nil
@@ -418,7 +418,7 @@ func requestKeyRecoveryArgs[T recoveryPoint](ctx context.Context, point T) (args
 	return []any{claim.Login, claim.Key, claim.Attempt, encoded, claim.CreatedAt}, true, nil
 }
 
-func BindRequestKeyRecovery[T recoveryPoint](ctx context.Context, tx pgx.Tx, point T) error {
+func BindRequestKeyRecovery[T RecoveryPoint](ctx context.Context, tx pgx.Tx, point T) error {
 	args, keyed, err := requestKeyRecoveryArgs(ctx, point)
 	if err != nil || !keyed {
 		return err
@@ -433,7 +433,7 @@ func BindRequestKeyRecovery[T recoveryPoint](ctx context.Context, tx pgx.Tx, poi
 	return nil
 }
 
-func QueueRequestKeyRecovery[T recoveryPoint](ctx context.Context, b *store.WriteBatch, point T) error {
+func QueueRequestKeyRecovery[T RecoveryPoint](ctx context.Context, b *store.WriteBatch, point T) error {
 	args, keyed, err := requestKeyRecoveryArgs(ctx, point)
 	if err != nil || !keyed {
 		return err
@@ -447,7 +447,7 @@ func QueueRequestKeyRecovery[T recoveryPoint](ctx context.Context, b *store.Writ
 	return nil
 }
 
-func ReplayRecovered[T recoveryPoint](
+func ReplayRecovered[T RecoveryPoint](
 	s *Server, replay func(w http.ResponseWriter, r *http.Request, point T, stored []byte),
 ) KeyedReplay {
 	return func(w http.ResponseWriter, r *http.Request, held HeldRequestKey, stored []byte) {
@@ -470,7 +470,7 @@ func ReplayRecovered[T recoveryPoint](
 	}
 }
 
-func ReplayKeptOrRecovered[T recoveryPoint](
+func ReplayKeptOrRecovered[T RecoveryPoint](
 	s *Server, replay func(w http.ResponseWriter, r *http.Request, point T, stored []byte),
 ) KeyedReplay {
 	recover := ReplayRecovered(s, replay)

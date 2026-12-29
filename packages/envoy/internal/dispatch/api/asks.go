@@ -613,11 +613,6 @@ func parseAskListThread(r *http.Request) (bool, error) {
 	return true, nil
 }
 
-type askRead struct {
-	Ask            core.ShapedAsk `json:"ask"`
-	core.AskThread `dispatch:"private"`
-}
-
 func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.ActingReader(w, r)
 	if !ok || !core.RequireUUIDPath(w, r, "ask", apicode.AskIDInput) {
@@ -665,7 +660,7 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader := s.ReadDisplayTrees(ctx, trees)
-	read := askRead{AskThread: thread.shape(ask.ID, reader)}
+	read := core.AskRead{AskThread: thread.shape(ask.ID, reader)}
 	read.Ask.Ask = ask
 	read.Ask.Shape(reader)
 	reader.Resolve()

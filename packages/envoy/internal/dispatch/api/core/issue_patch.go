@@ -255,7 +255,7 @@ func (s *Server) readIssueWrite(ctx context.Context, call IssueWriteCall) (issue
 	if read.priority, read.priorityProvided, err = parseIssuePriority(input.Priority); err != nil {
 		return issueWriteRead{}, err
 	}
-	if read.assignee, read.assigneeProvided, err = s.parseIssueAssignee(ctx, input.Assignee, call.Key); err != nil {
+	if read.assignee, read.assigneeProvided, err = s.ParseIssueAssignee(ctx, input.Assignee, call.Key); err != nil {
 		return issueWriteRead{}, err
 	}
 	if read.parent, read.parentProvided, err = parseIssueParent(input.Parent); err != nil {

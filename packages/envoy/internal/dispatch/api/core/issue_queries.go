@@ -677,7 +677,7 @@ type IssueOpenAsk struct {
 }
 
 func (s *Server) LoadIssue(ctx context.Context, q Queryer, key string) (model.Issue, error) {
-	issue, _, err := s.loadIssueWithProgress(ctx, q, key)
+	issue, _, err := s.LoadIssueWithProgress(ctx, q, key)
 	return issue, err
 }
 
@@ -902,7 +902,7 @@ func ScanExternalLinks(rows pgx.Rows) ([]model.ExternalLink, error) {
 	return links, nil
 }
 
-func (s *Server) loadIssueWithProgress(ctx context.Context, q Queryer, key string) (model.Issue, model.IssueProgress, error) {
+func (s *Server) LoadIssueWithProgress(ctx context.Context, q Queryer, key string) (model.Issue, model.IssueProgress, error) {
 	issue, progress, err := ScanIssueRow(q.QueryRow(ctx, IssueRowStatementAt(ctx, true), key))
 	if err != nil {
 		return model.Issue{}, model.IssueProgress{}, err

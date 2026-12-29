@@ -188,7 +188,7 @@ func (s *Server) CreateStoredMessage(
 			return model.Message{}, nil, err
 		}
 		logins = events.ThreadLoginsOf(root)
-		advice = s.writeAdvice(
+		advice = s.WriteAdvice(
 			ctx, tx, RouteName(ctx), *issueKey, actor, adviceAsks{}, status, eventType, false,
 		)
 	}

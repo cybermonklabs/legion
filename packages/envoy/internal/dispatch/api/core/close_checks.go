@@ -361,7 +361,7 @@ func (s *Server) confirmCloseCheckComparisons(ctx context.Context, q Queryer, re
 		}
 	}
 	if len(read.commits) != 0 {
-		now := s.resultsNow()
+		now := s.ResultsNow()
 		for key, before := range read.commits {
 			current, err := before.stored.StillCurrent(ctx, q, key[0], key[2], now)
 			if err != nil {

@@ -350,13 +350,13 @@ func (s *Server) shutAllLiveSockets(code int, reason string) {
 	}
 }
 
-type liveSocketSet struct {
+type LiveSocketSet struct {
 	mu      sync.Mutex
 	open    map[*LiveSocket]struct{}
 	serving duty.Work
 }
 
-func (set *liveSocketSet) Add(socket *LiveSocket) bool {
+func (set *LiveSocketSet) Add(socket *LiveSocket) bool {
 	set.mu.Lock()
 	defer set.mu.Unlock()
 	if !set.serving.Begin(1) {
@@ -369,14 +369,14 @@ func (set *liveSocketSet) Add(socket *LiveSocket) bool {
 	return true
 }
 
-func (set *liveSocketSet) Remove(socket *LiveSocket) {
+func (set *LiveSocketSet) Remove(socket *LiveSocket) {
 	set.mu.Lock()
 	delete(set.open, socket)
 	set.mu.Unlock()
 	set.serving.Done()
 }
 
-func (set *liveSocketSet) all() []*LiveSocket {
+func (set *LiveSocketSet) all() []*LiveSocket {
 	set.mu.Lock()
 	defer set.mu.Unlock()
 	sockets := make([]*LiveSocket, 0, len(set.open))
@@ -386,7 +386,7 @@ func (set *liveSocketSet) all() []*LiveSocket {
 	return sockets
 }
 
-func (set *liveSocketSet) Wait() {
+func (set *LiveSocketSet) Wait() {
 	set.mu.Lock()
 	set.serving.Stop()
 	set.mu.Unlock()

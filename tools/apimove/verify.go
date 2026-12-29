@@ -56,6 +56,7 @@ func (l *loader) checkOutput(root string, output fileChanges) error {
 	}
 
 	staged := map[string][]string{l.path: nil}
+	existing := map[string]bool{}
 	for name := range output {
 		if !outputGoFile(name) {
 			continue
@@ -69,6 +70,18 @@ func (l *loader) checkOutput(root string, output fileChanges) error {
 			path += "/" + filepath.ToSlash(rel)
 		}
 		staged[path] = append(staged[path], name)
+		if path != l.path && l.exports[path] == "" {
+			if _, err := os.Stat(name); err == nil {
+				existing[path] = true
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	if len(existing) != 0 {
+		if err := l.loadExportPaths(sorted(existing)); err != nil {
+			return err
+		}
 	}
 
 	check := &outputChecker{

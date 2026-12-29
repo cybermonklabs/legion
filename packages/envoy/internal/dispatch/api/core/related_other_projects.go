@@ -54,13 +54,13 @@ func relatedOtherProjectsArguments(vector []float32, project, identity string, v
 		refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer)}
 }
 
-func (s *Server) relatedOtherProjects(
+func (s *Server) RelatedOtherProjects(
 	ctx context.Context, vector []float32, project, identity string, viewer model.Viewer,
 ) ([]displaymodel.SearchResult, error) {
 	if err := requireSearchViewer(viewer); err != nil {
 		return nil, err
 	}
-	slot := relatedMeaningSlot{slots: s.meaningSearchSlots()}
+	slot := relatedMeaningSlot{slots: s.MeaningSearchSlots()}
 	defer slot.release()
 	if err := slot.take(ctx); err != nil {
 		return nil, err
@@ -70,7 +70,7 @@ func (s *Server) relatedOtherProjects(
 			return nil, err
 		}
 	}
-	tx, err := s.beginMeaningScan(ctx)
+	tx, err := s.BeginMeaningScan(ctx)
 	if err != nil {
 		return nil, err
 	}

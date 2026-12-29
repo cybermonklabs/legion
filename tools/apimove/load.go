@@ -128,12 +128,18 @@ func (l *loader) loadExports(files []*file) error {
 	}
 	delete(imports, "unsafe")
 	delete(imports, "C")
-	args := append([]string{"-export", "-deps", "-f", "{{.ImportPath}}\t{{.Export}}"}, sorted(imports)...)
+	return l.loadExportPaths(sorted(imports))
+}
+
+func (l *loader) loadExportPaths(paths []string) error {
+	args := append([]string{"-export", "-deps", "-f", "{{.ImportPath}}\t{{.Export}}"}, paths...)
 	out, err := l.golist(args...)
 	if err != nil {
 		return err
 	}
-	l.exports = map[string]string{}
+	if l.exports == nil {
+		l.exports = map[string]string{}
+	}
 	for line := range strings.Lines(string(out)) {
 		if p, f, ok := strings.Cut(strings.TrimSuffix(line, "\n"), "\t"); ok && f != "" {
 			l.exports[p] = f

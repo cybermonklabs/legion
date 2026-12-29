@@ -70,6 +70,7 @@ func newRewrite(p *pkg, fset *token.FileSet, placements map[*decl]string) (*rewr
 			}
 			return true
 		})
+		rw.collectCoreTestAliasExports(d, export)
 	}
 	rw.collectLiteralExports(export)
 	embedded := map[types.Object]types.Object{}
@@ -264,6 +265,8 @@ func (rw *rewriter) fragment(d *decl) (renderedDecl, error) {
 			piece.preserveFieldVisibility(node)
 		case *ast.CallExpr:
 			piece.adaptArguments(node)
+		case *ast.ReturnStmt:
+			piece.wrapCoreTestServerReturn(node)
 		case *ast.SelectorExpr:
 			return piece.selection(node)
 		case *ast.Ident:
@@ -373,6 +376,9 @@ func (f *fragmentRewrite) identifier(id *ast.Ident) {
 	if d == nil {
 		return
 	}
+	if f.adaptCoreTestAlias(id) {
+		return
+	}
 	name := f.renamed(obj)
 	switch {
 	case d == f.server && obj.Name() == "server" && f.movingServer():
@@ -437,7 +443,10 @@ func (f *fragmentRewrite) selection(sel *ast.SelectorExpr) bool {
 		dest := f.dest[owner]
 		if selection.Kind() == types.MethodExpr {
 			if f.retainingMethodIdentity() || dest == "core" {
-				receiver := f.wrapperType(dest)
+				receiver := "server"
+				if dest != "core" || f.pkg != "api" || !isTestBridge(f.d) {
+					receiver = f.wrapperType(dest)
+				}
 				f.edit(sel.X.Pos(), sel.X.End(), "(*"+receiver+")")
 				if name != sel.Sel.Name {
 					f.edit(sel.Sel.Pos(), sel.Sel.End(), name)
@@ -514,18 +523,28 @@ func (f *fragmentRewrite) methodExpression(expr *ast.SelectorExpr, method *types
 }
 
 func (f *fragmentRewrite) typeName(t types.Type) string {
-	switch t := t.(type) {
-	case *types.Pointer:
-		return "*" + f.typeName(t.Elem())
-	case *types.Slice:
-		return "[]" + f.typeName(t.Elem())
-	case *types.Named:
-		obj := t.Obj()
+	return renderTypeName(t, func(obj *types.TypeName) string {
 		if d := f.p.declOf(obj); d != nil {
 			return qualified(f.qualify(f.dest[d]), f.renamed(obj))
 		}
+		return ""
+	}, f.qualifier)
+}
+
+func renderTypeName(t types.Type, named func(*types.TypeName) string, qualifier types.Qualifier) string {
+	switch t := t.(type) {
+	case *types.Pointer:
+		return "*" + renderTypeName(t.Elem(), named, qualifier)
+	case *types.Slice:
+		return "[]" + renderTypeName(t.Elem(), named, qualifier)
+	case *types.Map:
+		return "map[" + renderTypeName(t.Key(), named, qualifier) + "]" + renderTypeName(t.Elem(), named, qualifier)
+	case *types.Named:
+		if name := named(t.Obj()); name != "" {
+			return name
+		}
 	}
-	return types.TypeString(t, f.qualifier)
+	return types.TypeString(t, qualifier)
 }
 
 func (rw *rewriter) addServers(root string, out fileChanges) error {
@@ -536,6 +555,12 @@ func (rw *rewriter) addServers(root string, out fileChanges) error {
 	for _, d := range rw.p.decls {
 		if d.recv == "server" && rw.dest[d] != "core" {
 			need[rw.dest[d]] = true
+		}
+	}
+	for _, d := range rw.p.decls {
+		if _, fn := rw.coreTestAlias(d); fn != nil {
+			need["api"] = true
+			break
 		}
 	}
 	for _, pkg := range sorted(need) {

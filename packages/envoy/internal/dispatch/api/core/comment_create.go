@@ -670,7 +670,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner Owne
 		if record {
 			appending = ""
 		}
-		advice = s.writeAdvice(
+		advice = s.WriteAdvice(
 			r.Context(), tx, RouteName(r.Context()), *owner.IssueKey, actor, adviceAsks{}, *status, appending, false,
 		)
 		if record && advice != nil {

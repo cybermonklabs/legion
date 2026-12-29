@@ -97,7 +97,7 @@ func (s *Server) keepDecisionNode(ctx context.Context, tx pgx.Tx, actor model.Ac
 	if err != nil {
 		return model.DecisionKeep{}, model.Event{}, err
 	}
-	current, found, err := s.readDecisionNode(ctx, tx, actor, document, decision.BlockID)
+	current, found, err := s.ReadDecisionNode(ctx, tx, actor, document, decision.BlockID)
 	if err != nil {
 		return model.DecisionKeep{}, model.Event{}, err
 	}
@@ -170,7 +170,7 @@ func (s *Server) KeptDecision(ctx context.Context, who model.Actor, document mod
 	if document.IssueKey == nil {
 		return displaymodel.Decision{}, false, notFound
 	}
-	node, found, err := s.readDecisionNode(ctx, s.Deps.Store.Pool, who, document, blockID)
+	node, found, err := s.ReadDecisionNode(ctx, s.Deps.Store.Pool, who, document, blockID)
 	if err != nil {
 		return displaymodel.Decision{}, false, err
 	}
@@ -194,7 +194,7 @@ func (s *Server) KeptDecision(ctx context.Context, who model.Actor, document mod
 	}, false, nil
 }
 
-func (s *Server) readDecisionNode(ctx context.Context, q Queryer, who model.Actor, document model.Artifact, blockID string) (displaymodel.Decision, bool, error) {
+func (s *Server) ReadDecisionNode(ctx context.Context, q Queryer, who model.Actor, document model.Artifact, blockID string) (displaymodel.Decision, bool, error) {
 	if document.IssueKey == nil || document.Kind != "doc" {
 		return displaymodel.Decision{}, false, nil
 	}

@@ -563,7 +563,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	// (newNearCopyCheckRow), so the spec's hash and the candidates' encoding run outside the
 	// create's transaction id. Every other row is written after the commit.
 	if recordInTx {
-		if err := s.writeNearCopyCheck(r.Context(), tx, nearCopyRecord, outcome.Check); err != nil {
+		if err := s.WriteNearCopyCheck(r.Context(), tx, nearCopyRecord, outcome.Check); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -601,7 +601,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	}
 	// The check runs after the write commits, for the caller's own access (relatedCheckOf). Its
 	// result rides the advice even if the advice read fails.
-	suggestions := s.relatedCheckOf(r, RelatedInput{
+	suggestions := s.RelatedCheckOf(r, RelatedInput{
 		Project: input.Project,
 		Text:    input.Title + "\n" + markdown,
 		Title:   input.Title,
@@ -833,7 +833,7 @@ func (s *Server) respondWithExistingExternalIssue(
 			}
 		}
 	}
-	advice := s.writeAdvice(
+	advice := s.WriteAdvice(
 		r.Context(), adviceReadTx, RouteName(r.Context()), existingKey, actor, adviceAsks{}, existingStatus, "", false,
 	)
 	if err := adviceReadTx.Commit(r.Context()); err != nil {

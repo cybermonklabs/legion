@@ -16,10 +16,10 @@ const priorityLevels = 4
 
 const priorityShareReread = time.Minute
 
-type prioritySide int
+type PrioritySide int
 
 const (
-	prioritySideOfStatistics prioritySide = iota
+	prioritySideOfStatistics PrioritySide = iota
 	prioritySideKeep
 	prioritySideDrop
 )

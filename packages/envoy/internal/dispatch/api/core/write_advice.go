@@ -259,7 +259,7 @@ func (s *Server) runAdviceQueryHook(ctx context.Context, tx pgx.Tx, query string
 	return s.AdviceQueryHook(ctx, tx, query)
 }
 
-func (s *Server) writeAdvice(
+func (s *Server) WriteAdvice(
 	ctx context.Context,
 	tx pgx.Tx,
 	route string,

@@ -459,7 +459,7 @@ const MeaningSlotWait = 2 * time.Second
 // meaningSlotWaitBound is how long an interactive search waits in line for a meaning slot:
 // whatever the server was built with, else meaningSlotWait. Only a test sets the field, so a row
 // that does not mean to race the wait is not a race against 2 s of wall clock.
-func (s *Server) meaningSlotWaitBound() time.Duration {
+func (s *Server) MeaningSlotWaitBound() time.Duration {
 	return cmp.Or(s.SlotWait, MeaningSlotWait)
 }
 
@@ -476,7 +476,7 @@ type meaningSlots struct {
 
 // meaningSearchSlots is the process's one meaningSlots, which every route and direct server
 // caller shares; the first call makes it.
-func (s *Server) meaningSearchSlots() meaningSlots {
+func (s *Server) MeaningSearchSlots() meaningSlots {
 	s.MeaningSlotsOnce.Do(func() {
 		s.MeaningSlots = meaningSlots{
 			shared:      semaphore.NewWeighted(MeaningSearchLimit),
@@ -1715,7 +1715,7 @@ func (s *Server) Publish(ctx context.Context, committed ...model.Event) {
 		s.Deps.Events.Publish(event)
 	}
 	events.ObserveCommitted(ctx, committed...)
-	s.storeEventDisplayTrees(ctx, committed)
+	s.StoreEventDisplayTrees(ctx, committed)
 }
 
 // clock is the clock the server's timers run on and the deploy routes and every route that judges

@@ -99,12 +99,12 @@ func (s *Server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 	_, atCut := asof.CutFrom(ctx)
 	var artifact model.Artifact
 	var held bool
-	var repo repositoryAnswer
+	var repo RepositoryAnswer
 	var err error
 	if atCut {
 		artifact, held, err = s.VerificationDocument(ctx, s.Deps.Store.Pool, issueKey, "")
 	} else {
-		artifact, held, repo, err = s.verificationDocumentOfRead(ctx, issueKey)
+		artifact, held, repo, err = s.VerificationDocumentOfRead(ctx, issueKey)
 	}
 	if err != nil {
 		return IssueCheckResults{}, nil, err
@@ -150,12 +150,12 @@ func (s *Server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 			}
 			defer func() { <-s.ResultsReads }()
 		}
-		reader = newComparisonReader(s, at, readOnly, map[string]repositoryAnswer{issueKey: repo})
+		reader = NewComparisonReader(s, at, readOnly, map[string]RepositoryAnswer{issueKey: repo})
 		if gate != nil {
 			reader.gateHeads = gate.Heads
 		}
 		reader.learn(ctx, checks)
-		headCI, err := s.deriveCIResults(ctx, reader, issueKey, checks, gate)
+		headCI, err := s.DeriveCIResults(ctx, reader, issueKey, checks, gate)
 		if err != nil {
 			return IssueCheckResults{}, nil, err
 		}
@@ -356,14 +356,14 @@ var verificationDocumentOfReadQuery = `
 		select `+refs.IssueRepoColumns+` from issues i `+refs.IssueRepoJoin+` where i.key = $1
 	) issue_repo (own, resolved, too_deep) on true`, "$1", model.ArtifactRoleVerification) + roleHolderFirst
 
-func (s *Server) verificationDocumentOfRead(ctx context.Context, issueKey string) (model.Artifact, bool, repositoryAnswer, error) {
+func (s *Server) VerificationDocumentOfRead(ctx context.Context, issueKey string) (model.Artifact, bool, RepositoryAnswer, error) {
 	var repo repoScan
 	artifact, err := docs.ScanArtifact(s.Deps.Store.Pool.QueryRow(ctx, verificationDocumentOfReadQuery, issueKey), repo.targets()...)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return model.Artifact{}, false, repositoryAnswer{}, nil
+		return model.Artifact{}, false, RepositoryAnswer{}, nil
 	}
 	if err != nil {
-		return model.Artifact{}, false, repositoryAnswer{}, fmt.Errorf("read the Verification document of %s: %w", issueKey, err)
+		return model.Artifact{}, false, RepositoryAnswer{}, fmt.Errorf("read the Verification document of %s: %w", issueKey, err)
 	}
 	return artifact, true, repo.answer(issueKey), nil
 }

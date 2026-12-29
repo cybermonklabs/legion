@@ -36,7 +36,7 @@ type gitHubSnippetRead struct {
 	err  error
 }
 
-type gitHubSnippetFiles struct {
+type GitHubSnippetFiles struct {
 	once        sync.Once
 	mu          sync.Mutex
 	files       *bytelru.Cache[string, string]
@@ -50,7 +50,7 @@ type gitHubSnippetFiles struct {
 	compared    func()
 }
 
-func (c *gitHubSnippetFiles) init() {
+func (c *GitHubSnippetFiles) init() {
 	c.once.Do(func() {
 		c.files = bytelru.New[string, string](store.GitHubSnippetFilesBytes)
 		c.undrawable = bytelru.New[string, string](store.GitHubSnippetUndrawableBytes)
@@ -71,7 +71,7 @@ func gitHubCommitRef(ref string) bool {
 	return commitid.Valid(strings.ToLower(ref))
 }
 
-func (c *gitHubSnippetFiles) Read(ctx context.Context, github *githubapp.Client, pool *store.Pool, reader githubauthority.Reader, as githubapp.Credential, generation int64, owner, name, blob string, segments []string) (GitHubSnippetFile, error) {
+func (c *GitHubSnippetFiles) Read(ctx context.Context, github *githubapp.Client, pool *store.Pool, reader githubauthority.Reader, as githubapp.Credential, generation int64, owner, name, blob string, segments []string) (GitHubSnippetFile, error) {
 	c.init()
 	repository := owner + "/" + name
 	backing := store.GitHubSnippets{Pool: pool}
@@ -237,7 +237,7 @@ func (c *gitHubSnippetFiles) Read(ctx context.Context, github *githubapp.Client,
 	})
 }
 
-func (c *gitHubSnippetFiles) keepBranch(key string, answer gitHubSnippetBranch) {
+func (c *GitHubSnippetFiles) keepBranch(key string, answer gitHubSnippetBranch) {
 	if _, held := c.branches[key]; !held && len(c.branches) >= store.GitHubSnippetBranchesMax {
 		for kept, old := range c.branches {
 			if answer.at.Sub(old.at) >= store.GitHubSnippetBranchFresh {
@@ -254,7 +254,7 @@ func (c *gitHubSnippetFiles) keepBranch(key string, answer gitHubSnippetBranch) 
 	c.branches[key] = answer
 }
 
-func (c *gitHubSnippetFiles) Shared(
+func (c *GitHubSnippetFiles) Shared(
 	ctx context.Context,
 	key string,
 	kept func() (GitHubSnippetFile, bool, error),

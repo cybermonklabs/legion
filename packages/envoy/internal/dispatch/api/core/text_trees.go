@@ -308,7 +308,7 @@ func (s *Server) storeTreesDetached(ctx context.Context, write func(context.Cont
 
 const storeTreesTimeout = 30 * time.Second
 
-func (s *Server) storeEventDisplayTrees(ctx context.Context, events []model.Event) {
+func (s *Server) StoreEventDisplayTrees(ctx context.Context, events []model.Event) {
 	var texts []texttrees.ModeText
 	var subject string
 	for _, event := range events {

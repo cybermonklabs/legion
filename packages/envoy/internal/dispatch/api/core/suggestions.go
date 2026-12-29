@@ -107,7 +107,7 @@ func WithSuggestions(payload any, advice *WriteAdvice, suggestions *displaymodel
 	return withRawAdvice(payload, SuggestionsOnlyAdvice{Suggestions: suggestions})
 }
 
-func (s *Server) decisionBlockChecks(
+func (s *Server) DecisionBlockChecks(
 	ctx context.Context, artifact model.Artifact, blocks []docs.AddedAskBlock, actor model.Actor,
 	viewer func(context.Context) (model.Viewer, error),
 ) []decisionBlockCheck {
@@ -188,7 +188,7 @@ type RelatedInput struct {
 	Viewer        func(context.Context) (model.Viewer, error) `json:"-" dispatch:"private"`
 }
 
-func (s *Server) relatedCheckOf(r *http.Request, input RelatedInput) *displaymodel.Suggestions {
+func (s *Server) RelatedCheckOf(r *http.Request, input RelatedInput) *displaymodel.Suggestions {
 	input.Viewer = func(ctx context.Context) (model.Viewer, error) {
 		return s.CallerViewer(r.WithContext(ctx))
 	}
@@ -221,7 +221,7 @@ type relatedPick struct {
 
 func (s *Server) RelatedCheck(ctx context.Context, input RelatedInput) *displaymodel.Suggestions {
 	started := s.Clock().Now()
-	suggestions, record := s.runRelatedCheck(ctx, input, started)
+	suggestions, record := s.RunRelatedCheck(ctx, input, started)
 	record.totalMS = int(s.Clock().Now().Sub(started).Milliseconds())
 	if input.record {
 		s.recordRelatedChecks(ctx, relatedCheckRecord{source: input.source, suggestions: suggestions, record: record})
@@ -229,7 +229,7 @@ func (s *Server) RelatedCheck(ctx context.Context, input RelatedInput) *displaym
 	return suggestions
 }
 
-func (s *Server) runRelatedCheck(
+func (s *Server) RunRelatedCheck(
 	ctx context.Context, input RelatedInput, started time.Time,
 ) (*displaymodel.Suggestions, relatedRecord) {
 	bounded, cancel, allowance := s.relatedBounds(ctx)
@@ -280,7 +280,7 @@ func (s *Server) runRelatedCheck(
 	}
 
 	if record.project == "" {
-		project, err := s.resolveSuggestionProject(bounded, input.source)
+		project, err := s.ResolveSuggestionProject(bounded, input.source)
 		switch {
 		case err != nil && bounded.Err() != nil:
 			s.Log().Warn("dispatch: related-item check not made", "error", err)
@@ -310,7 +310,7 @@ func (s *Server) runRelatedCheck(
 	pick := &relatedPick{ready: make(chan struct{})}
 	keyword := make(chan relatedStage, 1)
 	s.GoReadWorker(func() {
-		pick.terms, pick.err = s.pickRelatedTerms(keywordCtx, s.Deps.Store.Pool, project, input.Text, input.Title, exclusion, probeUnknownTerms)
+		pick.terms, pick.err = s.PickRelatedTerms(keywordCtx, s.Deps.Store.Pool, project, input.Text, input.Title, exclusion, probeUnknownTerms)
 		close(pick.ready)
 		stage := relatedStage{err: pick.err}
 		switch {
@@ -353,7 +353,7 @@ func (s *Server) runRelatedCheck(
 		}
 		meaning = make(chan relatedStage, 1)
 		s.GoReadWorker(func() {
-			stage := s.relatedMeaningStage(meaningRead, crossRead, project, input.Text, viewer, pick, excluded, input.Trees)
+			stage := s.RelatedMeaningStage(meaningRead, crossRead, project, input.Text, viewer, pick, excluded, input.Trees)
 			stage.took = clk.Now().Sub(stagesStarted)
 			meaning <- stage
 		})
@@ -402,7 +402,7 @@ func (s *Server) runRelatedCheck(
 		}
 	}
 	if answered && answer.cross != nil {
-		answer.otherProjects = s.awaitCrossProject(meaningCtx, answer.cross)
+		answer.otherProjects = s.AwaitCrossProject(meaningCtx, answer.cross)
 		record.meaningMS = milliseconds(clk.Now().Sub(stagesStarted))
 	}
 	endMeaning()
@@ -433,7 +433,7 @@ func (s *Server) runRelatedCheck(
 		record.reason = reason
 	}
 
-	s.fillRelatedItems(bounded, input, answer.response.Results, suggestions)
+	s.FillRelatedItems(bounded, input, answer.response.Results, suggestions)
 	suggestions.Outcome = RelatedNone
 	if len(suggestions.Related) > 0 {
 		suggestions.Outcome = RelatedFound
@@ -441,7 +441,7 @@ func (s *Server) runRelatedCheck(
 	return suggestions, record
 }
 
-func (s *Server) relatedMeaningStage(
+func (s *Server) RelatedMeaningStage(
 	ctx, crossRead context.Context, project, text string, viewer model.Viewer, pick *relatedPick, excluded []string, trees bool,
 ) relatedStage {
 	failed := func(reason string, err error) relatedStage {
@@ -453,7 +453,7 @@ func (s *Server) relatedMeaningStage(
 		}
 		return relatedStage{reason: reason}
 	}
-	slot := relatedMeaningSlot{slots: s.meaningSearchSlots()}
+	slot := relatedMeaningSlot{slots: s.MeaningSearchSlots()}
 	defer slot.release()
 	if err := slot.take(ctx); err != nil {
 		return failed(RelatedReasonMeaningTimeout, err)
@@ -466,7 +466,7 @@ func (s *Server) relatedMeaningStage(
 	if crossRead != nil {
 		cross = make(chan []displaymodel.SearchResult, 1)
 		s.GoReadWorker(func() {
-			results, err := s.relatedOtherProjects(crossRead, vector, project, s.Deps.Embedder.Identity(), viewer)
+			results, err := s.RelatedOtherProjects(crossRead, vector, project, s.Deps.Embedder.Identity(), viewer)
 			if err != nil {
 				s.Log().Warn("dispatch: the related-item check offers no answered question of another project",
 					"reason", crossProjectDropReason(crossRead, err), "error", err)
@@ -508,7 +508,7 @@ func crossProjectDropReason(ctx context.Context, err error) string {
 	}
 }
 
-func (s *Server) awaitCrossProject(meaningCtx context.Context, cross <-chan []displaymodel.SearchResult) []displaymodel.SearchResult {
+func (s *Server) AwaitCrossProject(meaningCtx context.Context, cross <-chan []displaymodel.SearchResult) []displaymodel.SearchResult {
 	grace, endGrace := s.Clock().WithTimeout(meaningCtx, cmp.Or(s.CrossProjectWait, crossProjectGrace))
 	defer endGrace()
 	select {
@@ -536,13 +536,13 @@ func (s *Server) relatedKeywordSearch(
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
-	return s.relatedSearch(ctx, tx, relatedKeywordStatement, project, viewer, picked, excluded, trees)
+	return s.RelatedSearch(ctx, tx, relatedKeywordStatement, project, viewer, picked, excluded, trees)
 }
 
 func (s *Server) relatedMeaningSearch(
 	ctx context.Context, project string, picked relatedTerms, vector []float32, excluded []string, trees bool,
 ) (displaymodel.SearchResponse, error) {
-	tx, err := s.beginMeaningScan(ctx)
+	tx, err := s.BeginMeaningScan(ctx)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
@@ -551,7 +551,7 @@ func (s *Server) relatedMeaningSearch(
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
-	return s.relatedSearch(ctx, tx, relatedMeaningStatementFor(project), project, viewer, picked, excluded, trees,
+	return s.RelatedSearch(ctx, tx, relatedMeaningStatementFor(project), project, viewer, picked, excluded, trees,
 		embed.Literal(vector), searchMeaningFloor, s.Deps.Embedder.Identity())
 }
 
@@ -562,7 +562,7 @@ func relatedMeaningStatementFor(project string) relatedStatement {
 	return relatedMeaningScopedStatement
 }
 
-func (s *Server) relatedSearch(
+func (s *Server) RelatedSearch(
 	ctx context.Context, tx pgx.Tx, statement relatedStatement, project string, viewer model.Viewer, picked relatedTerms,
 	excluded []string, trees bool, meaning ...any,
 ) (displaymodel.SearchResponse, error) {
@@ -626,7 +626,7 @@ func milliseconds(d time.Duration) *int {
 	return &ms
 }
 
-func (s *Server) fillRelatedItems(
+func (s *Server) FillRelatedItems(
 	ctx context.Context, input RelatedInput, results []displaymodel.SearchResult, suggestions *displaymodel.Suggestions,
 ) {
 	candidates := make([]displaymodel.SearchResult, 0, len(results))
@@ -677,7 +677,7 @@ func fillOtherProjectItems(input RelatedInput, results []displaymodel.SearchResu
 	}
 }
 
-func (s *Server) resolveSuggestionProject(ctx context.Context, source suggestionSource) (string, error) {
+func (s *Server) ResolveSuggestionProject(ctx context.Context, source suggestionSource) (string, error) {
 	var project string
 	var err error
 	switch {

@@ -11,7 +11,7 @@ import (
 
 var errLiveSocketClosed = errors.New("dispatch: the live socket closed")
 
-type LiveSubscription interface{ StopForAPI() }
+type LiveSubscription interface{ Stop() }
 
 type LiveStreamer interface {
 	SendWait(ctx context.Context, frame any) error

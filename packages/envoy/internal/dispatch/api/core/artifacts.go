@@ -331,7 +331,7 @@ func MultipartJSONField[T any](r *http.Request, field string) (*T, error) {
 	return &read, nil
 }
 
-func (s *Server) multipartArtifactUpload(r *http.Request) (input artifactUploadInput, file multipart.File, actorRead bool, err error) {
+func (s *Server) MultipartArtifactUpload(r *http.Request) (input artifactUploadInput, file multipart.File, actorRead bool, err error) {
 	var queryErr error
 	if r.Form == nil {
 		queryErr = r.ParseForm()
@@ -818,7 +818,7 @@ func (s *Server) storeArtifact(
 	}
 	var advice *WriteAdvice
 	if target.IssueKey != nil && issueStatus != nil {
-		advice = s.writeAdvice(
+		advice = s.WriteAdvice(
 			r.Context(), tx, RouteName(r.Context()), *target.IssueKey, actor, adviceAsks{}, *issueStatus, "", false,
 		)
 	}
@@ -883,7 +883,7 @@ func (destination uploadDestination) standing() model.Version {
 }
 
 func (s *Server) uploadDestinationOf(ctx context.Context, q Queryer, target ArtifactTarget, name, kind string) (uploadDestination, error) {
-	artifact, err := s.findArtifactByNameOrSlug(ctx, q, target, name)
+	artifact, err := s.FindArtifactByNameOrSlug(ctx, q, target, name)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		if refusal := NewArtifactNameRefusal(name); refusal != nil {
@@ -2079,7 +2079,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 	}
 	var advice *WriteAdvice
 	if artifact.IssueKey != nil && status != nil {
-		advice = s.writeAdvice(
+		advice = s.WriteAdvice(
 			r.Context(), tx, RouteName(r.Context()), *artifact.IssueKey, actor, adviceAsks{}, *status, "", len(edit.AddedAskBlocks) > 0,
 		)
 	}
@@ -2123,7 +2123,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 	responsePayload.LostOps = lostOps(ledger, artifact.ID)
 	blocks := &editBlocks{
 		DecisionBlocksAdded: len(edit.AddedAskBlocks),
-		DecisionBlockChecks: s.decisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor,
+		DecisionBlockChecks: s.DecisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor,
 			func(ctx context.Context) (model.Viewer, error) { return s.CallerViewer(r.WithContext(ctx)) }),
 	}
 	if artifact.IssueKey == nil || advice == nil {
@@ -2410,7 +2410,7 @@ func (s *Server) LoadArtifactForRequest(ctx context.Context, q Queryer, r *http.
 }
 
 func (s *Server) loadArtifactOfPath(ctx context.Context, q Queryer, r *http.Request) (model.Artifact, error) {
-	return s.artifactForRequest(ctx, q, r, s.loadArtifactAtSlug, s.LoadArtifact,
+	return s.artifactForRequest(ctx, q, r, s.LoadArtifactAtSlug, s.LoadArtifact,
 		func(matched model.Artifact) (model.Artifact, error) { return s.LoadArtifact(ctx, q, matched.ID) })
 }
 
@@ -2679,7 +2679,7 @@ const artifactAtSlugSelect = `
 		select ` + docs.ArtifactColumns + `
 		from artifacts` + docs.ArtifactDeletionJoin + ` where `
 
-func (s *Server) loadArtifactAtSlug(ctx context.Context, q Queryer, target ArtifactTarget, slug string) (model.Artifact, error) {
+func (s *Server) LoadArtifactAtSlug(ctx context.Context, q Queryer, target ArtifactTarget, slug string) (model.Artifact, error) {
 	where, args := target.AtSlug(slug)
 	return s.LoadArtifactRow(ctx, q, q.QueryRow(ctx, artifactAtSlugSelect+where, args...))
 }
@@ -2757,7 +2757,7 @@ const (
 	artifactSlugTakenSQL = `select exists(select 1 from artifacts where ` + artifactOwnerKey + ` = $1 and slug = $2)`
 )
 
-func (s *Server) findArtifactByNameOrSlug(ctx context.Context, q Queryer, target ArtifactTarget, name string) (model.Artifact, error) {
+func (s *Server) FindArtifactByNameOrSlug(ctx context.Context, q Queryer, target ArtifactTarget, name string) (model.Artifact, error) {
 	artifact, err := LookupArtifactByNameOrSlug(ctx, q, target, name)
 	if err != nil {
 		return model.Artifact{}, err
