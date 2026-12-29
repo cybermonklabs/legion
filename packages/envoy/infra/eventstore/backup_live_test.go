@@ -174,13 +174,17 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	require.NoError(t, os.WriteFile(script, []byte(eventstore.BackupScript()), 0o644))
 	client := filepath.Join(t.TempDir(), "client.xml")
 	require.NoError(t, os.WriteFile(client, []byte(eventstore.BackupClientXML(backupPassword)), 0o600))
+	// A joining replica loads the final schema from Keeper rather than running every migration's DDL in lockstep.
+	joined := time.Now()
+	restorer.ready(t)
+	restorer.exec(t, "default", "", eventstoretest.CreateDatabase)
 	var names []string
 	for range 3 {
 		if len(names) != 0 {
 			afterTheSecondOf(t, names[len(names)-1])
 		}
 		before := bucket.names()
-		out, err := runBackup(t, script, source, client, endpoint, bucket.URL, 2)
+		out, err := runBackup(t, backupCommand(t, script, source, client, endpoint, bucket.URL, backupPrefix, 2))
 		require.NoError(t, err, "the backup script: %s", out)
 		made := slices.DeleteFunc(bucket.names(), func(n string) bool { return slices.Contains(before, n) })
 		require.Len(t, made, 1, "each run writes one object")
@@ -190,29 +194,37 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	require.Equal(t, names[1:], bucket.names(), "the prefix keeps the newest two backups and deletes the oldest")
 	require.Equal(t, 1, bucket.deletes(), "the job deleted one object")
 
-	// A joining replica loads the final schema from Keeper rather than running every migration's DDL in lockstep.
-	joined := time.Now()
-	restorer.ready(t)
-	restorer.exec(t, "default", "", eventstoretest.CreateDatabase)
-
-	last := names[len(names)-1]
-	for _, page := range []string{`{not valid JSON}`, `{"items": [{"name": "events/2026`, `{"items": [{"name": 7}]}`, ``} {
-		afterTheSecondOf(t, last)
-		bucket.setLaterPage(page)
-		before := bucket.names()
-		out, err := runBackup(t, script, source, client, endpoint, bucket.URL, 1)
-		require.Error(t, err, "a later page %q fails the run: %s", page, out)
-		require.NotContains(t, out, "DELETE", "the run deletes nothing, though the first page lists more backups than it keeps")
-		require.Equal(t, 1, bucket.deletes(), "no object was deleted after a later page %q", page)
-		made := slices.DeleteFunc(bucket.names(), func(n string) bool { return slices.Contains(before, n) })
-		require.Len(t, made, 1, "the run wrote its backup before it read the listing")
-		last = made[0]
+	type failing struct {
+		page, prefix, out string
+		seeded            []string
+		err               error
 	}
-	bucket.clearLaterPage()
+	var runs []*failing
+	var running sync.WaitGroup
+	for i, page := range []string{`{not valid JSON}`, `{"items": [{"name": "events/2026`, `{"items": [{"name": 7}]}`, ``} {
+		run := &failing{page: page, prefix: fmt.Sprintf("%slater-page-%d/", backupPrefix, i)}
+		for _, name := range names[:2] {
+			run.seeded = append(run.seeded, run.prefix+strings.TrimPrefix(name, backupPrefix))
+			bucket.copyObject(names[2], run.seeded[len(run.seeded)-1])
+		}
+		bucket.setLaterPage(run.prefix, page)
+		cmd := backupCommand(t, script, source, client, endpoint+strings.TrimPrefix(run.prefix, backupPrefix), bucket.URL, run.prefix, 1)
+		running.Go(func() { run.out, run.err = runBackup(t, cmd) })
+		runs = append(runs, run)
+	}
+	running.Wait()
+	for _, run := range runs {
+		require.Error(t, run.err, "a later page %q fails the run: %s", run.page, run.out)
+		require.NotContains(t, run.out, "DELETE", "the run deletes nothing, though the first page lists more backups than it keeps")
+		made := slices.DeleteFunc(bucket.names(), func(n string) bool { return !strings.HasPrefix(n, run.prefix) || slices.Contains(run.seeded, n) })
+		require.Len(t, made, 1, "the run wrote its backup before it read the listing")
+	}
+	require.Equal(t, 1, bucket.deletes(), "no object was deleted after a later page: %v", bucket.names())
+	bucket.clearLaterPages()
 	source.stop(t)
 
 	restorer.exec(t, "default", "", "SYSTEM SYNC DATABASE REPLICA events")
-	t.Logf("loading the schema on the second replica took %s, beside the backups' failing runs", time.Since(joined))
+	t.Logf("loading the schema on the second replica took %s, beside the backups' runs", time.Since(joined))
 	const later = 5
 	writer.exec(t, eventstore.BusWriterUser, passwords.BusWriter, fmt.Sprintf(
 		"INSERT INTO events.bus_in (stream, subject, body) SELECT 'ENVOY_NOTIFICATIONS', 'notifications.envoy.backup_test._', concat('{\"later\":', toString(number), '}') FROM numbers(%d)", later))
@@ -316,7 +328,7 @@ func insertRows(t *testing.T, s *server, password string) {
 		"INSERT INTO events.bus_in (stream, subject, body) SELECT 'ENVOY_NOTIFICATIONS', 'notifications.envoy.backup_test._', concat('{\"n\":', toString(number), '}') FROM numbers(1000)")
 }
 
-func runBackup(t *testing.T, script string, s *server, client, endpoint, api string, keep int) (string, error) {
+func backupCommand(t *testing.T, script string, s *server, client, url, api, prefix string, keep int) *exec.Cmd {
 	t.Helper()
 	bin := t.TempDir()
 	require.NoError(t, os.Symlink(s.binary, filepath.Join(bin, "clickhouse")))
@@ -326,13 +338,18 @@ func runBackup(t *testing.T, script string, s *server, client, endpoint, api str
 		eventstore.BackupHostEnv+"=127.0.0.1",
 		eventstore.BackupPortEnv+"="+fmt.Sprint(s.nativePort),
 		eventstore.BackupClientConfigEnv+"="+client,
-		eventstore.BackupURLEnv+"="+endpoint,
+		eventstore.BackupURLEnv+"="+url,
 		eventstore.BackupStorageAPIEnv+"="+api+"/storage/v1",
 		eventstore.BackupTokenURLEnv+"="+api+"/token",
 		eventstore.BackupBucketEnv+"="+backupBucket,
-		eventstore.BackupPrefixEnv+"="+backupPrefix,
+		eventstore.BackupPrefixEnv+"="+prefix,
 		eventstore.BackupKeepEnv+"="+fmt.Sprint(keep),
 	)
+	return cmd
+}
+
+func runBackup(t *testing.T, cmd *exec.Cmd) (string, error) {
+	t.Helper()
 	out, err := cmd.CombinedOutput()
 	t.Logf("the backup script: %s", out)
 	return string(out), err
