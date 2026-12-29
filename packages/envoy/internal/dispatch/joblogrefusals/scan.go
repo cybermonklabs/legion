@@ -251,6 +251,7 @@ func (s *scanner) line(n int, at time.Time, text []byte, inMarkStep bool) {
 			s.lose(text)
 			return
 		}
+		m.quoted = atoms([]byte(m.words), lineOwn([]byte(m.words)))
 		s.prints = append(s.prints, &print{line: n, at: at, step: s.step, text: string(stripped), credential: m.credential, request: m.request, mark: &m, file: inMarkStep})
 		return
 	}
@@ -260,16 +261,12 @@ func (s *scanner) line(n int, at time.Time, text []byte, inMarkStep bool) {
 		return
 	}
 	// The answer's own message, where GitHub's documented messages that are no rate limit's count:
-	// a JSON body's top-level "message"; none in gh's prints of a GraphQL answer's errors (gh api's
-	// "gh: " line with no HTTP status, gh's "GraphQL: " line); else the line, with only the
-	// top-level message of a JSON object it quotes.
+	// a JSON body's top-level "message"; else the line's (lineOwn).
 	var own []byte
-	switch {
-	case doc != 0:
+	if doc != 0 {
 		own = []byte(strings.Join(top, "\n"))
-	case bytes.HasPrefix(body, graphQLPrefix), ghEntries(body):
-	default:
-		own = ownOfLine(body)
+	} else {
+		own = lineOwn(body)
 	}
 	e := atoms(body, own)
 	if statusLine.Match(body) || headerLine.Match(body) || jsonMember.Match(body) {
@@ -339,6 +336,17 @@ func (s *scanner) absorb(p *print) {
 // neither as "gh: HTTP nnn".
 func ghEntries(body []byte) bool {
 	return bytes.HasPrefix(body, ghPrefix) && !ghStatus.Match(body) && !ghBareStatus.Match(body)
+}
+
+// lineOwn answers the own message of a line that is no JSON body's: none in gh's prints of a
+// GraphQL answer's errors (gh api's "gh: " line with no HTTP status, gh's "GraphQL: " line), else
+// the line with only the top-level message of a JSON object it quotes. A mark's words= are read by
+// it too: they are gh's line of the answer.
+func lineOwn(body []byte) []byte {
+	if bytes.HasPrefix(body, graphQLPrefix) || ghEntries(body) {
+		return nil
+	}
+	return ownOfLine(body)
 }
 
 // continues folds a line into gh api's print of a GraphQL answer's errors where it is that print's
@@ -873,8 +881,11 @@ func (s *scanner) groupHasCopy(find func(int) int, i int) bool {
 }
 
 // decideGroup answers the record of one answer's prints, or false where they decide no refusal.
+// Rule (A) comes before any mark's class: where GitHub's prints of the answer, or the words= a mark
+// quotes of it, show one of GitHub's six documented messages that are no rate limit's as the
+// answer's own message and no 429, the answer is no refusal, whatever class a mark names.
 func (s *scanner) decideGroup(group []int, how joined) (Record, bool) {
-	var e evidence
+	var e, quoted evidence
 	var markClass string
 	hasMark, identified, raw := false, false, false
 	record := Record{Credential: UnknownCredential, Line: s.prints[group[0]].line}
@@ -896,6 +907,7 @@ func (s *scanner) decideGroup(group []int, how joined) (Record, bool) {
 			continue
 		}
 		hasMark = true
+		quoted |= p.mark.quoted
 		identified = identified || p.mark.identified()
 		if markCredential == "" && p.mark.credential != UnknownCredential {
 			markCredential = p.mark.credential
@@ -906,6 +918,9 @@ func (s *scanner) decideGroup(group []int, how joined) (Record, bool) {
 	}
 	if markCredential != "" {
 		record.Credential = markCredential
+	}
+	if all := e | quoted; all&permissionWords != 0 && all&status429 == 0 {
+		return Record{}, false
 	}
 	class, ok := markClass, markClass != ""
 	if !ok {

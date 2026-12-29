@@ -23,8 +23,9 @@ body: |-
   a copy of a mark and the mark the mark step prints of the same line, a mark's `words=` and the
   print that holds them, or one message printed in two forms in one step. Each answer's class is
   decided once, by one rule over all its prints: a documented message that is no rate limit's
-  ("Resource not accessible by integration", "Must have admin rights"), a status other than 403 or
-  429, or URLs of hosts other than GitHub's, is no refusal; then a mark's class; then remaining 0 is
+  ("Resource not accessible by integration", "Must have admin rights") as the answer's own message
+  on a 403, whether GitHub's print or a mark's `words=` shows it, a status other than 403 or 429, or
+  URLs of hosts other than GitHub's, is no refusal; then a mark's class; then remaining 0 is
   primary, Retry-After secondary, a secondary limit's words secondary, the limit's sentence primary,
   git's words git_transport; any other refusal evidence is unclassified, never clean. A mark of a
   class this reader does not know yields to the class GitHub's words give. A run step's script
@@ -52,8 +53,11 @@ body: |-
 
   `envoy_dispatch_job_log_reads_total{result}` counts the rows finished; `gone`, `too_large`,
   `unread`, `marks_lost` and `no_receipt` mean refusals Dispatch could not count, so a census reads
-  UNKNOWN for those jobs' hours. Each download is one GitHub call under the caller kind
-  `ci_job_log`. The release adds the tables `ci_job_logs_owed` and `ci_job_log_downloads`.
+  UNKNOWN for those jobs' hours. `clean` is a log with no record whose receipt says `0 whole`;
+  `log_alone` is a log with no record of a job with no receipt step, a zero no receipt confirms,
+  which a census counts apart and never reads as complete. Each download is one GitHub call under
+  the caller kind `ci_job_log`. The release adds the tables `ci_job_logs_owed` and
+  `ci_job_log_downloads`.
 time: 2026-12-24T22:53:53Z
 custom:
   Issue: INFRA-3663

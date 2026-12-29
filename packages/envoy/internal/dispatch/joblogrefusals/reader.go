@@ -130,8 +130,8 @@ type Quota interface {
 // owner's HourlyCap downloads of the clock hour. A row a rate limit, its installation's budget at
 // QuotaFloor (read from Quota where it is set), or the cap kept from being read is given back
 // (Pass). A row owed no download is finished ResultNoReceipt with no GitHub call. A log reads
-// clean only where the job's receipt is "0 whole", or the job has no receipt step, and the log
-// holds no record (receiptGap).
+// clean only where the job's receipt is "0 whole" and the log holds no record (receiptGap); a log
+// with no record of a job with no receipt step reads ResultLogAlone.
 type Reader struct {
 	DB     DB
 	GitHub GitHub
@@ -146,8 +146,8 @@ type Reader struct {
 // at zero, so a reader of the series tells a reader that read no log from one that runs no reader.
 func ReadsCounter(registry *metrics.Registry) *metrics.Counter {
 	counter := registry.NewCounter("envoy_dispatch_job_log_reads_total",
-		"Workflow job logs Dispatch read for GitHub rate refusals, by result: refused, clean, gone, too_large, unread, marks_lost or no_receipt.")
-	for _, result := range []string{ResultRefused, ResultClean, ResultGone, ResultTooLarge, ResultUnread, ResultMarksLost, ResultNoReceipt} {
+		"Workflow job logs Dispatch read for GitHub rate refusals, by result: refused, clean, gone, too_large, unread, marks_lost, no_receipt or log_alone.")
+	for _, result := range []string{ResultRefused, ResultClean, ResultGone, ResultTooLarge, ResultUnread, ResultMarksLost, ResultNoReceipt, ResultLogAlone} {
 		counter.Declare([2]string{"result", result})
 	}
 	return counter
@@ -479,6 +479,9 @@ func (r *Reader) scan(ctx context.Context, token, owner, repo string, jobID int6
 	if len(records) > 0 {
 		return records, ResultRefused, nil
 	}
+	if receipt == nil {
+		return nil, ResultLogAlone, nil
+	}
 	return nil, ResultClean, nil
 }
 
@@ -487,7 +490,8 @@ func (r *Reader) scan(ctx context.Context, token, owner, repo string, jobID int6
 // receipt of "<n> whole" shows them whole where the log holds n records or more (each mark the
 // count step printed is a record; the log may hold refusals no script marked). A receipt of
 // "<n> lost" or "unknown", a missing receipt (ReceiptMissing) and a receipt this reader cannot
-// read do not. A job with no receipt step (nil) is known by its log alone.
+// read do not. A job with no receipt step (nil) is known by its log alone (ResultLogAlone where the
+// log holds no record).
 func receiptGap(receipt *string, records int) error {
 	if receipt == nil {
 		return nil

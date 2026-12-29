@@ -39,7 +39,7 @@ create table ci_job_logs_owed (
   job_started_at timestamptz,
   job_completed_at timestamptz,
   claimed_at timestamptz,
-  result text check (result in ('refused', 'clean', 'gone', 'too_large', 'unread', 'marks_lost', 'no_receipt')),
+  result text check (result in ('refused', 'clean', 'gone', 'too_large', 'unread', 'marks_lost', 'no_receipt', 'log_alone')),
   done_at timestamptz,
   check ((result is null) = (done_at is null))
 );

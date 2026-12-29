@@ -396,9 +396,9 @@
 // (joblogrefusals.Reader, ci_job_logs_owed) it finished, each once: a job the CI lane delivered
 // completed with the conclusion failure or timed_out, or whose refusal receipt counts a refusal,
 // says lost or says unknown, is downloaded and read; one that did not fail with no usable receipt
-// is not. Results: refused, clean (receipt 0 whole or no receipt step, and no record), gone,
-// too_large (64 MiB read), unread, marks_lost (read whole, but marks lost or the receipt lost,
-// unknown, missing or over the records) or no_receipt (never downloaded). Series start at zero.
+// is not. Results: refused, clean (receipt 0 whole, no record), log_alone (no receipt step, no
+// record; its zero is not complete), gone, too_large (64 MiB read), unread, marks_lost (read
+// whole; marks or receipt lost, unknown, missing or short) or no_receipt. Series start at zero.
 // A log that is gone, too_large, unread or no_receipt is never read again, so its refusals are
 // unknown, and a marks_lost job's are known only as far as its log names them: a census that counts
 // github_job_log_refusal lines reads UNKNOWN for the hours those jobs ran in, never zero. For each
