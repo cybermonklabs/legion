@@ -22,6 +22,7 @@ import os
 import pathlib
 import posix
 import stat
+import subprocess  # noqa: F401  # before `_posixsubprocess` gets a function of ours
 import sys
 import threading
 import types
@@ -138,6 +139,7 @@ _import_system: Any = importlib._bootstrap_external
 _FINDS = importlib.machinery.FileFinder.find_spec.__code__
 _path_time: Callable[[str], os.stat_result] | None = None
 NOTHING, SOMETHING = 0, -1
+KEEPS_COUNT = "resource_tracker import main"  # in the command of such a process
 
 
 def install(host: tuple[str, ...]) -> None:
@@ -154,6 +156,7 @@ def install(host: tuple[str, ...]) -> None:
     for name in ("stat", "lstat", "access", "readlink", "statvfs", "pathconf"):
         _put_before(name)
     _put_before_open()
+    _put_before_starts()
     _put_before_entries()
     _put_before_modules()
     _put_before_ends_of_imports()
@@ -656,6 +659,30 @@ def _put_before_open() -> None:
             _here.folder = None
 
     _stand_in("open", real, look)
+
+
+def _put_before_starts() -> None:
+    """Python tells nobody of the processes of `multiprocessing` and its like. Those of
+    `subprocess`, which has taken the function already, it tells."""
+    try:
+        import _posixsubprocess as starts
+    except ImportError:
+        return
+    real = starts.fork_exec
+
+    @functools.wraps(real)
+    def fork_exec(words: Any, *args: Any) -> int:
+        told = listening()
+        if told is not None:
+            try:
+                texts = [os.fsdecode(word) for word in words]
+                if not any(KEEPS_COUNT in text for text in texts):
+                    told.start(texts[0])
+            except Exception as error:
+                told.failed(error)
+        return real(words, *args)
+
+    starts.fork_exec = fork_exec
 
 
 def _put_before_entries() -> None:

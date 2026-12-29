@@ -12,6 +12,8 @@ import inspect
 import json
 import logging
 import marshal
+import multiprocessing
+import multiprocessing.forkserver
 import os
 import pathlib
 import pickle
@@ -33,7 +35,7 @@ from collections.abc import Callable, Iterable, Iterator
 import pytest
 
 import incremental_watch as watch
-from incremental_watch import _c_code, _explain, _hooks, _places, _stage
+from incremental_watch import _c_code, _explain, _hooks, _library, _places, _stage
 
 type Finish = Callable[..., watch.Record]
 OF_EACH = {"earlier", "earlier_variables", "earlier_searched", "began", "as_of", "got", "wrote_in"}
@@ -55,6 +57,7 @@ def stage(root: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Finis
     # Not of the C code that the tests' own libraries have.
     monkeypatch.setattr(_c_code, "_looked_at", {*sys.modules})
     monkeypatch.setattr(_c_code, "_owners", {})
+    monkeypatch.setattr(_stage, "_started", {})
     watch.install(own=[root / "host"])
 
     def run(
@@ -1917,6 +1920,23 @@ def test_a_file_that_it_wrote_and_saw_in_a_list_then_is_its_own(
     (root / "dir/one").write_text("")
     record = stage(lambda: (pathlib.Path("dir/one").write_text("new"), os.listdir("dir")))
     assert record["made_in"] == {"dir": ["one"]}
+
+
+@pytest.mark.parametrize("way", ["fork", "spawn", "forkserver"])
+def test_without_the_library_a_process_of_multiprocessing_is_said(way: str, stage: Finish) -> None:
+    def work() -> None:
+        with multiprocessing.get_context(way).Pool(1) as pool:
+            assert pool.map(os.path.basename, ["a/b"]) == ["b"]
+
+    name = "a process that it forked" if way == "fork" else sys.executable
+    said = _library.UNWATCHED.format(name, _library.NO_LIBRARY)
+    assert said in stage(work)["missed"]
+    after = [_stage._GOES_ON.format(sys.executable)] if way == "forkserver" else []
+    try:
+        assert stage(lambda: None)["missed"] == after
+    finally:
+        if way == "forkserver":
+            multiprocessing.forkserver._forkserver._stop()
 
 
 def test_a_program_that_goes_on_after_its_stage_is_said_for_the_next(stage: Finish) -> None:

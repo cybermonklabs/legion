@@ -519,10 +519,10 @@ def _start(root: str, scratch: str, aside: Iterable[str]) -> None:
 
 
 def _has_children() -> bool:
-    """Whether one goes on. One that is over and for which nobody waited does not."""
+    """Whether one goes on. One that is over and for which nobody waited does not, and that of
+    `multiprocessing` that only keeps count of things reads no file."""
     try:
-        if os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT) is None:
-            return True
+        os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT)
     except ChildProcessError:
         return False
     with _hooks.quiet():
@@ -533,9 +533,12 @@ def _is_child(process: str) -> bool:
     try:
         with open(f"/proc/{process}/stat") as file:
             state, parent = file.read().rpartition(")")[2].split()[:2]
+        if int(parent) != os.getpid() or state in {"Z", "X"}:
+            return False
+        with open(f"/proc/{process}/cmdline") as file:
+            return _hooks.KEEPS_COUNT not in file.read()
     except OSError:
         return False
-    return int(parent) == os.getpid() and state not in {"Z", "X"}
 
 
 def pause() -> None:
