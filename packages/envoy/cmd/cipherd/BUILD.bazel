@@ -11,6 +11,7 @@ go_library(
         "approvals.go",
         "approve.go",
         "boot.go",
+        "database_command.go",
         "edge_server.go",
         "issuer_keys.go",
         "judge_dispatch_check.go",

@@ -5,27 +5,17 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"os"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
-	"github.com/sjawhar/envoy/internal/redact"
 )
 
 const oldSessionsCommand = "old-sessions"
 
 func oldSessions(ctx context.Context, stdout, stderr io.Writer) int {
-	cfg, err := config.LoadDatabase(os.Getenv)
-	if err != nil {
-		fmt.Fprintf(stderr, "%s: %v\n", oldSessionsCommand, err)
-		return 2
-	}
-	database := "BROKER_DATABASE_URL " + redact.URL(cfg.DatabaseURL)
-	st, err := openStore(ctx, cfg)
-	if err != nil {
-		fmt.Fprintf(stderr, "%s: %s: %v\n", oldSessionsCommand, database, err)
-		return exitUnknown
+	st, database, code := commandStore(ctx, oldSessionsCommand, stderr)
+	if st == nil {
+		return code
 	}
 	defer st.Close()
 	old, err := oauthstore.New(st.Pool).CountOldSessions(ctx)

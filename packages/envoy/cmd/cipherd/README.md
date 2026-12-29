@@ -144,7 +144,7 @@ A repeat is a `GITHUB_READ` REST `GET` that GitHub answered `304`, or one of a U
 The operate page's "GitHub calls and repeats" has the rules.
 
 `envoy-broker` with no argument serves.
-It takes ten subcommands in place of serving; one of them, `envoy-broker versions`, is in the
+It takes subcommands in place of serving; one of them, `envoy-broker versions`, is in the
 operate page's "A migration recorded under another file", and `envoy-broker policy-addresses` is
 with the policy head below.
 `envoy-broker end-sessions <login>` ends every browser session that login holds on the approval
@@ -162,8 +162,8 @@ facts"): all of them, those no source names a principal for, those of several pr
 kind of principal and, for service accounts, each account.
 A session of several principals counts under each of them, and no line names a session.
 Like `revoke-dispatch-signins`, it reads no broker setting but `BROKER_DATABASE_URL`, binds no
-listener and applies no migration; a usage error or a refused `BROKER_DATABASE_URL` exits 2 and a
-database error 3.
+listener and applies no migration; a usage error or an unset `BROKER_DATABASE_URL` exits 2, and one
+that does not parse or a database error 3.
 `envoy-broker issuer-keys add`, `envoy-broker issuer-keys activate <id>` and
 `envoy-broker issuer-keys list` stage, activate and list the keys that sign and verify the
 broker's opaque tokens and codes, in the operate page's "Rotating the token-signing key": add

@@ -2417,7 +2417,7 @@ of the Workspace or out of `BROKER_SIGNIN_DOMAIN` first.
 
 ### Running a subcommand
 
-The broker takes ten subcommands, `end-sessions`, `versions` ([A migration recorded under
+The broker takes the subcommands `end-sessions`, `versions` ([A migration recorded under
 another file](#a-migration-recorded-under-another-file)), `revoke-dispatch-signins` (step 3 of
 rolling `BROKER_DISPATCH_SIGNIN` back, above), `old-sessions`, which counts the sessions the broker
 knew before it kept what each session's tokens were issued for, by kind of principal and by service

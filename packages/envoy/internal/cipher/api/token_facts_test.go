@@ -28,10 +28,10 @@ func TestNoEndOfALoginLosesWhatItsTokenWasIssuedFor(t *testing.T) {
 		}
 	}
 	for _, c := range []struct {
-		name            string
-		end             func(t *testing.T, rig *ciphertest.Rig, m *deviceMachine, tok *oauth2.Token, credentialID string) int
-		planted, status int
-		deletes         bool
+		name    string
+		end     func(t *testing.T, rig *ciphertest.Rig, m *deviceMachine, tok *oauth2.Token, credentialID string) int
+		planted int
+		deletes bool
 	}{
 		{"a revoke of the token", func(t *testing.T, rig *ciphertest.Rig, _ *deviceMachine, tok *oauth2.Token, _ string) int {
 			form := url.Values{"token": {tok.AccessToken}, "client_id": {oauthwire.ClientID}}
@@ -47,14 +47,14 @@ func TestNoEndOfALoginLosesWhatItsTokenWasIssuedFor(t *testing.T) {
 			}
 			response.Body.Close()
 			return response.StatusCode
-		}, http.StatusOK, http.StatusOK, false},
+		}, http.StatusOK, false},
 		{"a revoke of the login", func(t *testing.T, rig *ciphertest.Rig, _ *deviceMachine, _ *oauth2.Token, credentialID string) int {
 			status, _ := rig.Req(t, http.MethodPost, "/v1/launcher-credentials/"+credentialID+"/revoke-by-approver",
 				map[string]string{"Authorization": "Bearer " + rig.UIToken}, map[string]string{"approver": rig.Operator})
 			return status
-		}, http.StatusOK, http.StatusOK, false},
-		{"a logout of the machine", asMachine("revoke"), http.StatusOK, http.StatusOK, false},
-		{"a login that replaces it", asMachine("retire"), http.StatusInternalServerError, http.StatusNoContent, true},
+		}, http.StatusOK, false},
+		{"a logout of the machine", asMachine("revoke"), http.StatusOK, false},
+		{"a login that replaces it", asMachine("retire"), http.StatusInternalServerError, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -88,8 +88,8 @@ func TestNoEndOfALoginLosesWhatItsTokenWasIssuedFor(t *testing.T) {
 			if !c.deletes {
 				return
 			}
-			if status := c.end(t, rig, m, tok, credentialID); status != c.status {
-				t.Fatalf("once facts can be kept, it answered %d, want %d", status, c.status)
+			if status := c.end(t, rig, m, tok, credentialID); status != http.StatusNoContent {
+				t.Fatalf("once facts can be kept, it answered %d, want %d", status, http.StatusNoContent)
 			}
 			if rows, _, facts := state(); rows != 0 || facts != 1 {
 				t.Errorf("once facts can be kept, %d rows of the token and %d of its facts are left, want 0 and 1", rows, facts)

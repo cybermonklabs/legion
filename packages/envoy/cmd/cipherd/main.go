@@ -2023,20 +2023,17 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 	case issuerKeysCommand:
 		return runIssuerKeys(ctx, args[1:], stdout, stderr)
 	case versionsCommand:
-		if len(args) != 1 {
-			fmt.Fprintf(stderr, "broker: usage: broker %s, with no argument\n", versionsCommand)
+		if !noArgument(args, stderr) {
 			return 2
 		}
 		return versions(ctx, stdout, stderr)
 	case revokeDispatchSignInsCommand:
-		if len(args) != 1 {
-			fmt.Fprintf(stderr, "broker: usage: broker %s, with no argument\n", revokeDispatchSignInsCommand)
+		if !noArgument(args, stderr) {
 			return 2
 		}
 		return revokeDispatchSignIns(ctx, stdout, stderr)
 	case oldSessionsCommand:
-		if len(args) != 1 {
-			fmt.Fprintf(stderr, "broker: usage: broker %s, with no argument\n", oldSessionsCommand)
+		if !noArgument(args, stderr) {
 			return 2
 		}
 		return oldSessions(ctx, stdout, stderr)

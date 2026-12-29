@@ -37,6 +37,11 @@ func applyTokenFacts(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
+const (
+	fleetMachine  = "google:example-fleet@example-project.iam.gserviceaccount.com"
+	secondMachine = "google:example-box@example-project.iam.gserviceaccount.com"
+)
+
 func seedSessions(t *testing.T, pool *pgxpool.Pool, wideSession, widePrincipal string) {
 	t.Helper()
 	credential := newCredential(t, pool)
@@ -46,26 +51,49 @@ func seedSessions(t *testing.T, pool *pgxpool.Pool, wideSession, widePrincipal s
 		{`insert into pod_session_registrars (session_name, registrar, verified_account, verified_issuer) values ($1, 'system:serviceaccount:example-ns:example-daemon', $2, 'https://issuer.example')`,
 			"pod-registered", strings.TrimPrefix(accountPrincipal, "account:")},
 		{`insert into pod_session_registrars (session_name, registrar) values ($1, $2)`, "pod-unverified", "system:serviceaccount:example-ns:example-daemon"},
-		{`insert into pane_session_registrars (session_name, machine) values ($1, $2)`, "pane-registered", "google:example-fleet@example-project.iam.gserviceaccount.com"},
-		{`insert into enrollments (id, kind, runtime_id, thumbprint, launcher_credential_id, lease_expires_at, revoked_at, session_id, carry_principal)
-			values ($3, 'session', $1, $1, $4, now(), now(), $1, $2)`, "enrolled", personPrincipal, uuid.NewString(), credential},
-		{`insert into enrollments (id, kind, runtime_id, thumbprint, launcher_credential_id, lease_expires_at, revoked_at, session_id, carry_principal)
-			values ($3, 'pod', $1, $1, $4, now(), now(), $1, $2)`, "enrolled-by-a-daemon", accountPrincipal + " launched-by " + daemonPrincipal, uuid.NewString(), credential},
-		{`insert into enrollments (id, kind, runtime_id, thumbprint, launcher_credential_id, lease_expires_at, revoked_at, session_id, carry_principal)
-			values ($3, 'pod', $1, $1, $4, now(), now(), $1, $2)`, "enrolled-for-a-person", accountPrincipal + " pod-uid uid-1 person ada@example.com", uuid.NewString(), credential},
-		{`insert into enrollments (id, kind, runtime_id, thumbprint, launcher_credential_id, lease_expires_at, revoked_at, session_id, carry_principal)
-			values ($3, 'pod', $1, $1, $4, now(), now(), $1, $2)`, "enrolled-by-nobody", nil, uuid.NewString(), credential},
-		{`insert into enrollments (id, kind, runtime_id, thumbprint, launcher_credential_id, lease_expires_at, revoked_at, session_id, carry_principal)
-			values ($3, 'pod', 'no-session', 'no-session', $4, now(), now(), $1, $2)`, nil, accountPrincipal, uuid.NewString(), credential},
-		{`insert into enrollments (id, kind, runtime_id, thumbprint, launcher_credential_id, lease_expires_at, revoked_at, session_id, carry_principal)
-			values ($3, 'pod', $1, $1, $4, now(), now(), $1, $2)`, "bound", nil, uuid.NewString(), credential},
-		{`insert into requests (id, enrollment_id, reason, state, rules_version, lifetime_seconds, session_id)
-			select $2::uuid, id, 'a reason', 'cancelled', 'rules', 60, $1 from enrollments where runtime_id = 'no-session'`, "asked-for", uuid.NewString()},
-		{`insert into requests (id, enrollment_id, reason, state, rules_version, lifetime_seconds, session_id)
-			select $2::uuid, id, 'a reason', 'cancelled', 'rules', 60, $1 from enrollments where runtime_id = 'no-session'`, "enrolled", uuid.NewString()},
+		{`insert into pane_session_registrars (session_name, machine) values ($1, $2)`, "pane-registered", fleetMachine},
+		{`insert into pane_session_registrars (session_name, machine) values ($1, $2)`, "pane-of-two-machines", fleetMachine},
+		{`insert into oauth_pane_sessions (machine, session, jkt, generation, expires_at)
+			select machine, $1, 'a-key', 1, now() from unnest(array[$2, $3]) machine`, "pane-of-two-machines", fleetMachine, secondMachine},
+		{`insert into oauth_pod_sessions (pod_uid, session, expires_at) values ('uid-1', $1, now())`, "pod-session"},
+		{`insert into oauth_actor_bindings (id, session, actor_uid, generation, registrar, owner, thumbprint, person, project_scope, projects)
+			values ($2::uuid, $1, 'actor-1', 1, 'a-registrar', 'an-owner', '', 'ada@example.com', '', '{}')`, "actor-bound", uuid.NewString()},
+		{`insert into approve_grants (id, placeholder_sha256, credential_id, subject, session, principal, scopes, extra, entry_digest, expires_at)
+			values ($2::uuid, repeat('a', 64), $3, 'a-subject', $1, $4, '{}', '{}', repeat('d', 64), now())`, "approve-granted", uuid.NewString(), credential, personPrincipal},
+		{`insert into result_grants (id, placeholder_sha256, subject, session, principal, scopes, extra, entry_digest, expires_at)
+			values ($2::uuid, repeat('b', 64), 'a-subject', $1, $3, '{}', '{}', repeat('d', 64), now())`, "result-granted", uuid.NewString(), workflowPrincipal},
 	} {
 		if _, err := pool.Exec(t.Context(), row[0].(string), row[1:]...); err != nil {
 			t.Fatalf("seed %v: %v", row[1], err)
+		}
+	}
+	pod := strings.TrimPrefix(accountPrincipal, "account:")
+	for runtime, row := range map[string]struct{ kind, session, carry, subject, operator string }{
+		"enrolled":              {kind: "session", session: "enrolled", carry: personPrincipal},
+		"by-a-daemon":           {kind: "pod", session: "enrolled-by-a-daemon", carry: accountPrincipal + " launched-by " + daemonPrincipal},
+		"for-a-person":          {kind: "pod", session: "enrolled-for-a-person", carry: accountPrincipal + " pod-uid uid-1 person ada@example.com"},
+		"by-nobody":             {kind: "pod", session: "enrolled-by-nobody"},
+		"of-a-bound-name":       {kind: "pod", session: "bound"},
+		"pod-without-carry":     {kind: "pod", session: "pod-without-carry", subject: pod, operator: "grace@example.com"},
+		"moved-pod":             {kind: "pod", session: "moved-pod", subject: pod},
+		"moved-pod-now":         {kind: "pod", session: "moved-pod", carry: otherPrincipal},
+		"person-without-carry":  {kind: "session", session: "person-without-carry", subject: "signin:ada@example.com|example-box@example-project.iam.gserviceaccount.com#a-key", operator: strings.TrimPrefix(personPrincipal, "person:")},
+		"machine-without-carry": {kind: "session", session: "machine-without-carry", subject: strings.TrimPrefix(fleetMachine, "google:") + "#a-key"},
+		"instance-without-carry": {kind: "session", session: "instance-without-carry",
+			subject: strings.TrimPrefix(secondMachine, "google:") + "@example-project/us-west1-a/1234567890#a-key"},
+		"other-subject": {kind: "session", session: "subject-of-no-provider", subject: "a-subject-with-no-key"},
+		"no-session":    {kind: "pod", carry: accountPrincipal},
+	} {
+		if _, err := pool.Exec(t.Context(), `insert into enrollments (id, kind, runtime_id, thumbprint, launcher_credential_id, lease_expires_at, revoked_at, session_id, carry_principal, subject, operator)
+			values (gen_random_uuid(), $1, $2, $2, $3, now(), now(), nullif($4, ''), nullif($5, ''), nullif($6, ''), nullif($7, ''))`,
+			row.kind, runtime, credential, row.session, row.carry, row.subject, row.operator); err != nil {
+			t.Fatalf("seed the enrollment %s: %v", runtime, err)
+		}
+	}
+	for session, runtime := range map[string]string{"asked-for": "no-session", "asked-for-by-nobody": "by-nobody", "enrolled": "by-nobody"} {
+		if _, err := pool.Exec(t.Context(), `insert into requests (id, enrollment_id, reason, state, rules_version, lifetime_seconds, session_id)
+			select gen_random_uuid(), id, 'a reason', 'cancelled', 'rules', 60, $1 from enrollments where runtime_id = $2`, session, runtime); err != nil {
+			t.Fatalf("seed the request for %s: %v", session, err)
 		}
 	}
 	for signature, request := range map[string]string{
@@ -75,6 +103,7 @@ func seedSessions(t *testing.T, pool *pgxpool.Pool, wideSession, widePrincipal s
 	} {
 		storeToken(t, pool, accessTokens, signature, request)
 		storeToken(t, pool, narrowedTokens, signature, strings.ReplaceAll(request, `"token`, `"narrowed`))
+		storeToken(t, pool, "oauth_refresh_tokens", signature, strings.ReplaceAll(request, `"token`, `"refresh`))
 	}
 }
 
@@ -113,19 +142,35 @@ func TestTheMigrationMarksEverySessionTheBrokerKnowsWithItsPrincipals(t *testing
 	applyTokenFacts(t, pool)
 	want := []string{
 		wideSession + " " + widePrincipal,
-		"asked-for (none)",
+		"actor-bound (none)",
+		"approve-granted " + personPrincipal,
+		"asked-for " + accountPrincipal,
+		"asked-for-by-nobody (none)",
 		"bound " + workflowPrincipal,
 		"enrolled " + personPrincipal,
 		"enrolled-by-a-daemon " + accountPrincipal,
 		"enrolled-by-nobody (none)",
 		"enrolled-for-a-person " + accountPrincipal,
+		"instance-without-carry " + secondMachine,
+		"machine-without-carry " + fleetMachine,
 		"moved " + accountPrincipal,
 		"moved " + otherPrincipal,
+		"moved-pod " + accountPrincipal,
+		"moved-pod " + otherPrincipal,
 		"narrowed " + accountPrincipal,
 		"narrowed-of-nobody (none)",
-		"pane-registered google:example-fleet@example-project.iam.gserviceaccount.com",
+		"pane-of-two-machines " + fleetMachine,
+		"pane-of-two-machines " + secondMachine,
+		"pane-registered " + fleetMachine,
+		"person-without-carry " + personPrincipal,
 		"pod-registered " + accountPrincipal,
+		"pod-session (none)",
 		"pod-unverified (none)",
+		"pod-without-carry " + accountPrincipal,
+		"refresh " + accountPrincipal,
+		"refresh-of-nobody (none)",
+		"result-granted " + workflowPrincipal,
+		"subject-of-no-provider (none)",
 		"token " + accountPrincipal,
 		"token-of-nobody (none)",
 	}
@@ -146,9 +191,9 @@ func TestOldSessionsAreCountedByKindAndAccount(t *testing.T) {
 	s, pool := newStore(t)
 	if _, err := pool.Exec(t.Context(), `insert into sessions_before_token_facts (session, principal) values
 		('one', $1), ('two', $1), ('moved', $1), ('moved', $2), ('both', $1), ('both', $3), ('four', $3),
-		('five', 'consented:ada@example.com:credential'), ('six', 'google:example-fleet@example-project.iam.gserviceaccount.com'),
+		('five', 'consented:ada@example.com:credential'), ('six', $5),
 		('seven', $4), ('eight', 'something-else'), ('nine', null), ('ten', null)`,
-		accountPrincipal, otherPrincipal, personPrincipal, workflowPrincipal); err != nil {
+		accountPrincipal, otherPrincipal, personPrincipal, workflowPrincipal, fleetMachine); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.CountOldSessions(t.Context())
