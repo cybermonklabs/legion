@@ -95,7 +95,7 @@ creates anything.
 | `CIPHER_BASELINE_BINARY`, `CIPHER_BASELINE_COMMIT` | The baseline `cipherd` and its commit, held to the same rules. Tokens mode and airlock's `baseline` control need them. The baseline may not be `CIPHER_COMMIT`. Tokens mode builds the baseline's holder from that commit, so this checkout's history must hold it. |
 | `BROKER_TEST_DATABASE_URL` | A dedicated test Postgres server, `postgres://<user>[:<password>]@<host>:<port>/<database>`, whose login may create and drop databases. It is never passed as an argument (`lib/pg-url.sh`). |
 | `REVOCATION_CHECK_SUMMARY` | Where the JSON-lines summary is written: a path that does not exist yet, or an empty file. |
-| `REVOCATION_CHECK_CONTROL` | Optional: the negative control to run instead of the check. |
+| `REVOCATION_CHECK_CONTROL` | Optional: the negative control to run instead of the check (below). |
 | `REVOCATION_CHECK_RUN_SECONDS` | Optional: the bound on the probe's run. The defaults are 2400 for tokens, 1500 for airlock, 3600 for tenfold, 900 for production and 1200 for production-proof. |
 | `TMPDIR` | Where the work directory is made. |
 
@@ -140,3 +140,24 @@ CIPHER_BINARY="$CIPHER_BINARY" CIPHER_COMMIT="$(git rev-parse HEAD)" \
   REVOCATION_CHECK_SUMMARY="$TMPDIR/production-proof.jsonl" \
   bash scripts/revocation-check.sh production-proof
 ```
+
+### Negative controls
+
+`REVOCATION_CHECK_CONTROL` selects one. A control run must exit 1 with the rows named here failing.
+A failed probe test, or a build, setup or transport failure (`<mode>.probe-tests`, `<mode>.stack`,
+`<mode>.setup`), is not the negative witness.
+
+| Mode | `REVOCATION_CHECK_CONTROL` | What changes | Rows that must fail |
+| --- | --- | --- | --- |
+| tokens, tenfold | `receipt-validity` | The probe is built with `testdata/revocation-probe/controls/receipt-validity.patch`, applied to `internal/ciphertoken` through `go build -overlay`, and with `-X main.renewerValidity=receipt`. The probe's `ciphertoken.Verifier` and its batch renewer then count validity from the answer's arrival. | tokens: `tokens.validity.delay-3s`, `tokens.validity.delay-4.9s`, `tokens.validity.exhausted`. tenfold: `tenfold.*.revocation.scalar`, `tenfold.*.revocation.batch`. |
+| tokens | `json-jws` | The candidate's broker, and the `cipherd` the probe runs `issuer-keys` with, are built from this checkout with `controls/json-jws.patch`, applied to `internal/cipher/jws` through `go build -overlay`. They take `CIPHER_BINARY`'s place, and the identity row names them `<CIPHER_COMMIT> with controls/json-jws.patch`. The shared compact parser that `jws.Parse` and `jws.Verify` both call then parses with `jose.ParseSigned`, which takes either JSON serialization, in place of `jose.ParseSignedCompact`. The baseline broker and both holders are unchanged. | `tokens.proof.json-refused`, while `tokens.proof.compact-accepted` still passes. |
+| tokens | `edge-gate-verify` | The candidate's broker, and the `cipherd` the probe runs `issuer-keys` with, are built as for `json-jws`, with `controls/edge-gate-verify.patch` applied to `internal/cipher/record`. `record.ClaimedLoginHint` then reads the hint through `verifiedRequest`, so the edge's gate verifies the signature before it refuses: a Workspace request with a corrupted signature passes the gate, spends the address's bucket and is refused `REQUEST_INVALID` by the handler. | `tokens.edge.workspace-corrupt`. `tokens.edge.workspace-valid` fails with it, since the corrupted requests spent the bucket its burst needs. |
+| tokens | `edge-trust-hint` | The same, with `controls/edge-trust-hint.patch` applied to `internal/cipher/api`. The device handler then opens a device authorization for every request whose login hint the compact parse reads (`record.ClaimedLoginHint`), without calling `Deps.DeviceLogin`, which verifies the request object: a forged outside-Workspace request answers 200 and writes a row to `oauth_device_codes`. | `tokens.edge.outside-forged`. `tokens.edge.outside-valid` fails with it, since its login then writes no `credential_requests` row. Rows that approve a machine login opened under this build can fail too. |
+| tokens | `bucket-moves-back` | The candidate's broker, and the `cipherd` the probe runs `issuer-keys` with, are built as for `json-jws`, with `controls/bucket-moves-back.patch` applied to `internal/ratelimit`. A take or a change of rate stamped before a bucket's last update then moves that update back to its own stamp, so the next take refills the time between the two a second time, and concurrent senders from one address can be answered 200 faster than the bucket's 2,800 a second. | `tokens.bucket.bounded`. |
+| airlock | `baseline` | `CIPHER_BASELINE_BINARY` runs in the candidate's place. | One or more of `airlock.mint.*`, `airlock.evict.*` and `airlock.etag.grant-isolation`. |
+| airlock | `header-shim` | The probe adds `Cipher-Proxy-Values-Removed` to every 407 that has none, and deletes nothing. | `airlock.evict.http1` and `airlock.evict.http2`: the call after the eviction then carries a removal header that the `broker_airlock_value_entries` gauge did not fall by. `airlock.evict.unknown-placeholder`: its 407 then carries a removal header, where the row requires none (`airlock.go`, `unknownPlaceholderRow`). |
+| airlock | `watch-16s` | The candidate's broker is built from this checkout with `controls/watch-16s.patch`, applied to `internal/cipher/proxy` through `go build -overlay`, so its watch reads each carried grant every 16 s. The probe phases on that interval the same way, so the read after the revocation begins more than 15 s after its send. | `airlock.ws.revoked-closes`. |
+| tenfold | `shared-bucket` | Both brokers are built from this checkout with `controls/shared-bucket.patch`, so token reads spend the shared 50/s account bucket. | `tenfold.*.scalar.completed` and `tenfold.*.no-capacity-429`. |
+| tenfold | `undercounted-peak` | The probe is built with `controls/undercounted-peak.patch`, applied to `internal/ciphertoken` through `go build -overlay`. Each verifier's `LivePeak` then counts half the tokens it holds live at once, which is below the probe's floor. | `tenfold.capacity`. |
+| tenfold | `short-steady` | The probe is built with `controls/short-steady.patch`, applied to its own `tenfold.go` through `go build -overlay`. Each steady phase is then scheduled for 56 s, not 64. The offered, completed and renewals rows count against figures from the same constant, so they need not fail. | `tenfold.report`. |
+| tenfold | `introspect-503`, `introspect-timeout` | After the warm-up, the probe answers every hundredth unaffected introspection with 503, or holds it past its deadline. The offered schedule is kept. | `tenfold.*.scalar.completed`. |
