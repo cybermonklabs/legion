@@ -262,7 +262,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	if err := paneuser.PrepareStateDir(cfg.StateDir, paneModes, tmux.StateDirLayout(cfg.StateDir), log); err != nil {
 		return plan{}, fmt.Errorf("create state directory %s: %w", cfg.StateDir, err)
 	}
-	composer, err := prompts.NewForReview(cfg.StateDir, promptReview(cfg))
+	composer, err := prompts.NewFor(cfg.StateDir, prompts.Options{Review: promptReview(cfg)})
 	if err != nil {
 		return plan{}, fmt.Errorf("construct role prompts: %w", err)
 	}

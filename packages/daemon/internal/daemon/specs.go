@@ -562,7 +562,11 @@ func (s specs) rolePromptPaths(c supervise.Claim, resolved claimRole, mode promp
 		if err != nil {
 			return nil, err
 		}
-		return s.prompts.ComposeStep(resolved.def.Type, file).RolePromptPaths, nil
+		parts, err := s.prompts.ComposeStep(resolved.def.Type, file)
+		if err != nil {
+			return nil, fmt.Errorf("the role prompt of %s: %w", c.Token, err)
+		}
+		return parts.RolePromptPaths, nil
 	}
 	return nil, fmt.Errorf("the role prompt of %s: the plan of %s does not define the role %s", c.Token, c.Issue, c.Role)
 }
