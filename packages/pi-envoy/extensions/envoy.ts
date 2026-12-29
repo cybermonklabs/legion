@@ -1527,7 +1527,6 @@ function installEnvoyClient(scope: EnvoyExtensionSetup, vars: EnvoyExtensionStat
     active,
     requireEnvoy,
     passDeadlineMs,
-    delivered,
     registrationProof,
     recordOwner,
     continues,
