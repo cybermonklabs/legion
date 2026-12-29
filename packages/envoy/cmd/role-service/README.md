@@ -33,7 +33,9 @@ Each states its scope in `authority`, with `on_behalf_of` as the last member: `<
 - **A Legion daemon** needs a row in `ENVOY_ROLE_TRUSTED_SCOPES`.
   It is named by its project's token (`listenerwire.LegionProjectToken`), such as `infra` for the project `INFRA`, and a row with another name is refused.
   Its scope is `named` and names that one project, because the listener refuses any other from a daemon, and a row with another scope is refused.
-  The auth service gives no daemon the right to send yet, so NATS refuses its publish: the daemon's NATS client reports `Permissions Violation for Publish`, the send gets no answer, and this service logs nothing.
+  Its entry of the auth service has to be `daemon/-/-`, which gives it the right to send and to ask for each project of its account.
+  With `daemon/-/*` NATS refuses its publish: the daemon's NATS client reports `Permissions Violation for Publish`, the send gets no answer, and this service logs nothing.
+  The daemon calls this service where its `legion.yaml` sets `role_service` ([Sending role messages through the role service](../../../../docs/kubernetes/sending-role-messages-through-the-role-service.md)).
 
 - **An operator** needs a row too, but no entry of the auth service lets an operator publish a send.
 
@@ -64,7 +66,11 @@ A hub with no auth callout gets no role service: there each client could speak f
 | --- | --- | --- |
 | The role service | `role-service/-/*=<account>` | It takes sends, hands them over and answers them. |
 | A Dispatch | `dispatch/<machine id>/*=<account>`, the entry that it has already | It may send as `dispatch`, `<machine id>`. A machine id that holds a dot gives no right to send. |
+<<<<<<< 54597d47ff3d665d5df7e757c22a39ce7243d540
 | A Legion daemon | The entry that it has already, `daemon/-/*=<account>` or `daemon/-/-=<account>`. Leave it as it is: `daemon/-/-` lets the daemon read the events of private projects only where they are its own, and `daemon/-/*` does not hold it to them. | Nothing: the auth service gives no daemon the right to send yet. |
+=======
+| A Legion daemon | `daemon/-/-=<account>`. A daemon that has `daemon/-/*=<account>` needs `scoped_nats_intake: true` in its `legion.yaml` before the entry changes. | It may send as `daemon`, `<project token>`, and ask who holds a role, for each project of its account. `daemon/-/*` gives neither right. |
+>>>>>>> cb8c4c864fda51178dbda6f9ad8cbad93a602a63
 | A listener | `listener/<machine id>/*=<account>` or `webhook-listener/<machine id>/*=<account>`, the entry that it has already | It takes hand-overs. |
 
 A Dispatch and a session need no setting of the role service: the entry gives the one its right, and its own token the other.

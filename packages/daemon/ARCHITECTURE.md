@@ -370,12 +370,14 @@ A fact passes through one pipeline:
   A decision stays away while the approval that replaced it stands in its gate.
   The approval comes back only in the run of the tree that sent the catch-up: a new admission keeps the approval that stands by itself, and clears the gates that could say what replaced this one.
 
-- Each role message, and each question who holds a role that a sender or the clear of a session rests on, goes through `notify.Roles` to the one side that serves the roles.
-  The daemon builds it on the Envoy listener, for the outbox and for the clear of a session alike, in one place (`roles` in `internal/daemon/daemon_credentials.go`), and only that place chooses the side.
+- One side serves the roles of a stack for the daemon: the Envoy role service where `role_service` is set, else the Envoy listener.
+  Each role message, and each question who holds a role that a sender or the clear of a session rests on, goes to that side through `notify.Roles`.
+  One place chooses the side, for the outbox and for the clear of a session alike (`roles` in `internal/daemon/daemon_credentials.go`).
+  The daemon never tries the other side after a call that failed.
+  The first side can have the message although no answer came, the two sides share no record of a key, and a role's holder on one side is not its holder on the other, so a second try could deliver twice or clear a session that still holds its role.
   A sender asks it one thing about that side, `WaitsForAnswer`: whether a send without an answer can still reach its role.
-  The controller's check (`internal/controller/liveness.go`) asks the listener with a request of its own.
-  `internal/notify/role_answer.go` reads the answers of Envoy's role service, the other side that can serve roles, and nothing builds the daemon on that side.
-  The state topic, the worker topic and a direct message to a session are no role messages, and go to the listener.
+  The controller's check (`internal/controller/liveness.go`) asks the same side: the listener with a request of its own, and the role service through the senders' client.
+  The state topic, the worker topic and a direct message to a session are no role messages, and go to the listener on every stack.
 
 - A role message that its side keeps for a suspended agent (`stored`), or that it kept and nobody read (`ended`), is over: the daemon sends it no second time, and no record says that a session has it (`unreadEnd` in `internal/daemon/outbox.go`).
   A decision that such a message named stays owed, so a later catch-up names it again: told twice is better than lost.
