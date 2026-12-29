@@ -5,7 +5,6 @@ package main
 import (
 	"slices"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -102,7 +101,6 @@ func TestMailThatNamesAnotherSessionIsNoLossToOneThatHasCaughtUp(t *testing.T) {
 	other := rig.storeOnForm(t, formSubject(t, "INFRA", expiryNamed), "")
 	rig.pass(t, walkedAge)
 	rig.requireOwed(t, "after the walk", first)
-	rig.setClock(time.Now())
 	if frame := rig.attach(t, answerDone).receive(t, 1)[0]; frame.seq != first {
 		t.Fatalf("UNKNOWN: the session was sent the message at %d, want the one at %d", frame.seq, first)
 	}

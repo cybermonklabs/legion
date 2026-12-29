@@ -46,7 +46,7 @@ type slowReturn struct {
 
 func newSlowCreateRig(t *testing.T, options ...session.KnownSessionsOption) *slowCreateRig {
 	t.Helper()
-	url := testnats.URL(t)
+	url := expiryURL(t)
 	rig := &slowCreateRig{
 		fake: clocktest.New(time.Now()), tap: testnats.Connect(t, url),
 		reads: testnats.StartProxy(t, url), calls: testnats.StartProxy(t, url),

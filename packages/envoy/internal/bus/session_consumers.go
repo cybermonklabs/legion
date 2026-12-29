@@ -232,6 +232,8 @@ func (s *SessionConsumers) SetPullObserver(observer PullObserver) {
 
 func (s *SessionConsumers) SetAckWait(wait time.Duration) { s.ackWait = wait }
 
+func (s *SessionConsumers) SetPullHeartbeat(every time.Duration) { s.pullHeartbeat = every }
+
 func (s *SessionConsumers) SetBeforeNextPull(hold func(sessionID string)) {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()

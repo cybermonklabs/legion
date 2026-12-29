@@ -1144,7 +1144,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   What ends the state is a leader with a good copy, or a purge through that message, which comes last, since it can delete mail that another server still has.
 
 - **Which listener walks:** the one that saved the place last goes on walking, and it knows its own save by the revision that save returned.
-  Another listener leaves the walk to it until the place is one presence interval and one budget old (`expiryWalkLease`, 100 s), then claims it with a compare-and-swap before it reads a recipient, so of two that claim at once one walks.
+  Another listener leaves the walk to it until the place is one presence interval and one budget old by the server's time (`expiryWalkLease`, 100 s), then claims it with a compare-and-swap before it reads a recipient, so of two that claim at once one walks.
   Only a claim or a message passed renews the place, so a listener that hangs, or that a record stops, loses the walk to the next one.
   Every cycle ends with the sessions the listener runs, whoever walked and however the walk ended: it clears what they have settled since and records what they have lost.
   A session whose floor or record cannot be read or written holds back no other, and neither does one with very many topics, since nothing is read for a topic.
@@ -1239,25 +1239,27 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
 
 - **When an open set closes:** once the session has caught up, which is where no old message waits for its answer and the position has passed all old mail.
   For mail that lives 72 hours, three times belong together, and all three scale with the stream's `max_age`:
-  - The walk passes a message at 48 hours.
+  - The walk passes a message at 48 hours, by its listener's clock and by the server's time in the stream's answer (`expiryCycle.due`).
   - A message counts as old at 47 hours, an hour before. A listener's clock can be off by as much of that hour as the next time leaves.
   - "Caught up" is written only within 10 minutes of the server's time on the position (`session.ExpiryRead.WrittenAt`), since it ages: young mail grows old, the walk records it, and once the first of it is answered the open set alone stands for the rest.
     The listener compares the clocks after it has read the record, at each try of the write, so after a sleep of the machine it says no more that the session has caught up, and the next cycle asks anew.
     A clock that is further off the server's closes no set.
   It is not written either where the walk has passed a message that the judgement counts as young and the session has not answered all that the walk has passed (`sessionRelays.writtenExpiry`).
-  One listener walks for the sessions of every machine, and one whose clock runs more than an hour ahead takes that over: `leadExpiryWalk` compares its clock with a time that the other listener wrote.
-  It passes mail early and records the first message of a set for all behind it.
+  One listener walks for the sessions of every machine, and a listener whose clock alone is wrong neither passes mail early nor takes that walk from another: the saved place and its lease hold the server's time.
+  Mail is passed early only where the listener's clock and the server's are both more than an hour ahead, or by a listener of an earlier release, which asks its own clock alone.
+  Such a walk records the first message of a set for all behind it.
   The walk's saved place names when its last message was stored, so the session's own listener sees that and keeps the set open.
-  Two moments stay outside, and both need a clock that is wrong by more than that hour: before the listener's copy has the walk's new place, and on a virtual machine whose clock stood still with its host and is not set right yet.
+  Two moments stay outside: an early walk before the listener's copy has the walk's new place, and a virtual machine whose clock stood still with its host and is more than an hour behind.
   The server has dropped the connection of such a machine long before, so its write should not arrive.
   The listener knows a sequence that all old mail lies before: the stream's last one of up to 36 hours ago.
   This rests on one fact: a message that is stored after that sequence is young, because the stream stores each message with the server's own stamp and takes over none from elsewhere, and a restored stream has another identity.
   A source that brings mail with old stamps into the stream would break it, and a set could close over old mail that still waits (`sessionRelays.expiryYoung`).
-  On a consumer with one copy the server reports the last delivery as the position, however far it has looked, and a skip over exactly one message of another session is not stored either.
-  There a set stays open until later mail moves the position, which can end in a notice that is none, and never in a loss that nobody hears of.
-  With one copy, the default of `ENVOY_NATS_REPLICAS`, a session can be told of such a loss with nothing lost where its last message was over 48 hours old when it answered it, or expired unread.
-  In the first case it is told once, about a day later. In both it is told at most once more at each return after a stop, until it answers a new message.
-  The same holds after a young last message where the listener starts again within the minute after its answer, since the new relay does not know when that message was stored.
+  On a consumer with one copy the server reports the last delivery as the position, however far it has looked, and with more copies it does not store a skip over exactly one message of another session.
+  The pull's idle heartbeat says how far the consumer has looked (`bus.SessionLook`), every 15 s, and the listener adds the last one to the position (`bus.SessionPosition.After`).
+  A heartbeat carries no time, so it counts only where it came before the question for the position, and only where both name the same number of deliveries.
+  It passes a message that expired unread without a word, as the position does, so the rules above judge it too.
+  Until the first heartbeat a set stays open, which can end in a notice that is none, and never in a loss that nobody hears of.
+  Where a session's last mail expired before its relay ran, nothing shows what else left the stream until then: the session is told of its loss, and once more of a possible one.
 
 - **What leaves the stream while a set is open:** where the front passes the set's place before a position has moved it, a message can have expired before it was handed out.
   No message names such a possible loss, so it is recorded under `after:` with the stream's identity, together with the time at which it is due.
