@@ -252,6 +252,7 @@ interface WriteSpecBase<D, K> {
   readonly file?: File;
   readonly endsWithSession?: boolean;
   readonly keyed?: false;
+  readonly kept?: false;
   readonly takesPlaceOf?: number;
   readonly press?: WritePress;
   readonly unseen?: Unseen;
@@ -384,6 +385,7 @@ interface Entry {
   held: boolean;
   keeping: Keeping | undefined;
   unkept: boolean;
+  readonly keptNowhere?: true;
   outdated: boolean;
   takenUpFrom: { readonly key: string; readonly detail: unknown } | undefined;
   replaces: readonly string[];
@@ -527,6 +529,7 @@ export class Writes {
       follows: pressFollowsWrite(pressAtStart(spec.press), spec.kind.mayHaveLanded),
       held: false,
       inline: spec.inline ?? false,
+      ...(spec.kept === false ? { keptNowhere: true } : {}),
       keeping: undefined,
       out: false,
       outdated: false,
@@ -1388,7 +1391,7 @@ export class Writes {
     const state = keptState(write);
     if (write.login === undefined || state === undefined || entry.outdated) return;
     const standsFor = takenUpFrom !== undefined && takenUpFrom.detail === write.detail;
-    if (entry.unkept || entry.keeping?.key === write.key || standsFor) {
+    if (entry.keptNowhere || entry.unkept || entry.keeping?.key === write.key || standsFor) {
       this.#kept.keepNothing({ key: write.key, presentation: write.presentation, state });
       return;
     }
