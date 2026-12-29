@@ -46,15 +46,19 @@ import {
   type Definite,
   giveUp,
   heartbeat,
+  isGivenBack,
   isGone,
   kept,
   type Lease,
   type LeaseCall,
   type LeaseChange,
+  type NextCall,
+  NO_RESTS,
   newLease,
   nextCall,
   notAllowed,
   putOff,
+  type Rests,
   readAnswered,
   released,
   rightsChanged,
@@ -69,6 +73,7 @@ export const END_MS = 10_000;
 
 const ENDS_FIRST_MS = 5_000;
 const HOLDER_MS = 5_000;
+const ASKS_AGAIN_MS = 1_000;
 const SILENT_MS = 2 * 60_000;
 
 export type RoleRequest =
@@ -80,6 +85,13 @@ export type RoleRequest =
   | { readonly verb: "release"; readonly request: RoleReleaseRequest };
 
 export type RoleAnswer = RoleClaimAnswer | RoleLeaseRead | RoleCatchupAnswer | RoleEndAnswer;
+
+export interface EndTimes {
+  readonly host: number;
+  readonly receipts: number;
+}
+
+const NO_END: EndTimes = { host: Number.POSITIVE_INFINITY, receipts: Number.POSITIVE_INFINITY };
 
 export type RoleEvent =
   | { readonly kind: "want"; readonly previous?: string }
@@ -94,7 +106,7 @@ export type RoleEvent =
   | { readonly kind: "down" }
   | { readonly kind: "up" | "rights"; readonly beat?: boolean }
   | { readonly kind: "no-rights" }
-  | { readonly kind: "end" }
+  | { readonly kind: "end"; readonly until?: EndTimes }
   | { readonly kind: "time" };
 
 export type RoleAct =
@@ -140,12 +152,13 @@ export interface Role {
   readonly inputs: RoleInputs;
   readonly up: boolean;
   readonly barred: boolean;
-  readonly ending: boolean;
+  readonly until: EndTimes;
   readonly lease: Lease;
   readonly mail: HandOver;
   readonly calls: number;
   readonly leaseWait: Wait | undefined;
-  readonly rests: Readonly<Record<LeaseCall["verb"], number>>;
+  readonly rests: Rests;
+  readonly passedClaim: number | undefined;
   readonly readWait: Wait | undefined;
   readonly lastRead: { readonly call: number; readonly epoch: bigint } | undefined;
   readonly after: bigint;
@@ -170,12 +183,13 @@ export function newRole(inputs: RoleInputs): Role {
     inputs,
     up: false,
     barred: false,
-    ending: false,
+    until: NO_END,
     lease: newLease(inputs.me),
     mail: newHandOver(),
     calls: 0,
     leaseWait: undefined,
-    rests: { claim: 0, read: 0, release: 0 },
+    rests: NO_RESTS,
+    passedClaim: undefined,
     readWait: undefined,
     lastRead: undefined,
     after: 0n,
@@ -194,8 +208,10 @@ export function isSettled({ mail, lease }: Role): boolean {
   return hostIsDone(mail) && (mail.endings.length === 0 || !canStillHold(lease));
 }
 
-export function openCalls({ leaseWait, readWait, lastRead, endWaits }: Role): ReadonlySet<number> {
-  const calls = [leaseWait, readWait, lastRead, ...endWaits.values()].map((wait) => wait?.call);
+export function openCalls(role: Role): ReadonlySet<number> {
+  const { leaseWait, readWait, lastRead, endWaits, passedClaim } = role;
+  const waits = [leaseWait, readWait, lastRead, ...endWaits.values()];
+  const calls = [...waits.map((wait) => wait?.call), passedClaim];
   return new Set(calls.filter((call) => call !== undefined));
 }
 
@@ -223,14 +239,14 @@ class Step {
 
   take(event: RoleEvent): void {
     const now = this.#now;
-    const { lease, mail, ending } = this.#role;
+    const { lease, mail } = this.#role;
     const beaten = (isDue = false) => (isDue ? heartbeat(lease, now) : lease);
     switch (event.kind) {
       case "want":
-        if (!ending) this.#set({ lease: want(lease, now, event.previous) });
+        if (!lease.isClosing) this.#set({ lease: want(lease, now, event.previous) });
         break;
       case "take":
-        if (!ending) this.#set({ lease: take(lease, event.seen) });
+        if (!lease.isClosing) this.#set({ lease: take(lease, event.seen) });
         break;
       case "let-go":
         this.#set({
@@ -288,7 +304,7 @@ class Step {
         this.#recallAll();
         break;
       case "end":
-        this.#set({ ending: true, lease: closing(lease) });
+        this.#set({ until: event.until ?? NO_END, lease: closing(lease) });
         this.#stopReading();
         break;
       case "time":
@@ -307,6 +323,7 @@ class Step {
     const { leaseWait } = this.#role;
     this.#set({
       leaseWait: leaseWait && recall(leaseWait, this.#now),
+      passedClaim: undefined,
       lastRead: undefined,
     });
     this.#recallEndings();
@@ -366,6 +383,10 @@ class Step {
       this.#leaseAnswered(leaseWait, answer);
       return;
     }
+    if (this.#role.passedClaim === call) {
+      this.#passedClaimAnswered(answer as RoleClaimAnswer);
+      return;
+    }
     if (readWait?.call === call) {
       this.#pageAnswered(readWait, answer as RoleCatchupAnswer);
       return;
@@ -390,7 +411,8 @@ class Step {
       const rest = leaseWait.until;
       const { rests } = this.#role;
       const { verb } = lease.open ?? { verb: "read" };
-      this.#set({ leaseWait, lease: putOff(lease), rests: { ...rests, [verb]: rest } });
+      this.#set({ leaseWait, lease: putOff(lease, now), rests: { ...rests, [verb]: rest } });
+      if (verb === "read") this.#markQuestions(false);
       return;
     }
     this.#set({ leaseWait: undefined });
@@ -402,14 +424,28 @@ class Step {
         break;
       case "read": {
         const read = answer as Definite<RoleLeaseRead>;
+        if (lease.isClosing)
+          this.#set({ rests: { ...this.#role.rests, read: now + ASKS_AGAIN_MS } });
         this.#reply(({ asked }) => asked, read);
         this.#changeLease(readAnswered(lease, read, now, inputs.random));
+        if (this.#role.lease.unansweredClaims === 0) this.#set({ passedClaim: undefined });
         break;
       }
       case "release":
         this.#changeLease(released(lease, now));
         break;
     }
+  }
+
+  #passedClaimAnswered(answer: RoleClaimAnswer): void {
+    const { lease, inputs } = this.#role;
+    this.#set({ passedClaim: undefined });
+    if (answer.result === "unavailable") {
+      this.#set({ lease: { ...lease, unansweredClaims: Math.max(lease.unansweredClaims - 1, 0) } });
+      return;
+    }
+    this.#set({ leaseWait: undefined });
+    this.#changeLease(claimAnswered(lease, answer, this.#now, inputs.random));
   }
 
   #reply(which: (question: Question) => boolean, answer: Definite<RoleLeaseRead> | "not-known") {
@@ -516,26 +552,30 @@ class Step {
   }
 
   #callLease(): void {
-    const { up, ending, mail, leaseWait, rests, letGoBy, endsBy, questions } = this.#role;
+    const { up, until, mail, leaseWait, rests, letGoBy, endsBy, questions } = this.#role;
     const readDue = this.#role.lease.readDue || questions.some(({ asked }) => !asked);
     const lease: Lease = { ...this.#role.lease, readDue };
-    const settled = isSettled(this.#role) || this.#now >= letGoBy;
-    if (lease.leaving !== undefined && !settled) this.#due.push(letGoBy);
+    const isOwing = mail.endings.length > 0;
+    const goesBy = Math.min(letGoBy, isOwing ? until.receipts : until.host);
+    const settled = isSettled(this.#role) || this.#now >= goesBy;
+    if (lease.leaving !== undefined && !settled) this.#due.push(goesBy);
+    if (lease.isClosing && !isOwing && isGivenBack(lease) && lease.stray === undefined) return;
     const { open } = lease;
-    const next = nextCall(lease, this.#now, settled);
-    const first = open === undefined ? next.call : again(open, lease, this.#now, settled);
-    const isPaused = first?.verb === "read" && this.#now < rests.read;
-    const passing = isPaused ? nextCall({ ...lease, readDue: false }, this.#now, settled) : {};
-    const call = passing.call ?? first;
-    const passesAt = this.#passesAt(call, open);
-    const isOver = call === undefined && leaseWait?.call === undefined;
-    if (!isOver && this.#now < passesAt && !this.#canGo(leaseWait)) {
-      this.#due.push(passesAt);
-      return;
+    const next: NextCall =
+      open === undefined
+        ? nextCall(lease, this.#now, settled, rests)
+        : { call: again(open, lease, this.#now, settled) };
+    const { call } = next;
+    if (open !== undefined && !this.#canGo(leaseWait)) {
+      const passesAt = this.#passesAt(call, open);
+      if (this.#now < passesAt) {
+        this.#due.push(passesAt);
+        return;
+      }
     }
-    if (open === undefined && next.at !== undefined) this.#due.push(next.at);
+    if (next.at !== undefined) this.#due.push(next.at);
     const blocked = leaseWait ?? { since: this.#now, tries: 0, until: this.#now };
-    if (call === undefined) {
+    if (call === undefined && next.rest === undefined) {
       const isCutOff = !up && claimsOnceConnected(lease, this.#now);
       this.#set({
         lease: { ...this.#role.lease, open: undefined },
@@ -543,35 +583,39 @@ class Step {
       });
       return;
     }
-    const isHeld = lease.standing === "held" && lease.epoch !== undefined;
-    const forReceipts = !isHeld && mail.endings.length > 0;
-    if (ending && call.verb !== "release" && !forReceipts) return;
     if (!up) {
       this.#set({ leaseWait: blocked });
       return;
     }
-    const endsFirst =
-      call.verb === "release" && lease.leaving !== undefined && mail.endings.length > 0;
-    const rest = Math.max(rests[call.verb], endsFirst ? endsBy : 0);
-    if (this.#now < rest) {
+    const endsFirst = call?.verb === "release" && lease.leaving !== undefined && isOwing;
+    const rest = Math.max(
+      call === undefined ? (next.rest ?? 0) : rests[call.verb],
+      endsFirst ? Math.min(endsBy, until.receipts) : 0
+    );
+    if (call === undefined || this.#now < rest) {
       this.#set({ leaseWait: { ...blocked, call: undefined, until: rest, named: true } });
       this.#due.push(rest);
       return;
     }
     this.#set({ lease: sent(lease, call, this.#now) });
-    if (call.verb === "read") {
-      this.#set({ questions: questions.map((question) => ({ ...question, asked: true })) });
-    }
+    if (call.verb === "read") this.#markQuestions(true);
+    else if (open?.verb === "read") this.#markQuestions(false);
     const isAnother = open !== undefined && open.verb !== call.verb;
+    if (lease.isClosing && open?.verb === "claim") this.#set({ passedClaim: leaseWait?.call });
     const before = isAnother ? leaseWait && recall(leaseWait, this.#now) : leaseWait;
     this.#set({ leaseWait: this.#send(this.#leaseRequest(call), before) });
   }
 
-  #passesAt(call: LeaseCall | undefined, open: LeaseCall | undefined): number {
+  #markQuestions(asked: boolean): void {
+    this.#set({ questions: this.#role.questions.map((question) => ({ ...question, asked })) });
+  }
+
+  #passesAt(call: LeaseCall | undefined, open: LeaseCall): number {
     const { up, lease, leaseWait, rests } = this.#role;
     if (call === undefined || leaseWait === undefined || !up) return Infinity;
     if (leaseWait.call === undefined) return rests[call.verb];
-    if (open === undefined || open.verb === "release" || open.verb === call.verb) return Infinity;
+    if (open.verb === "release" || open.verb === call.verb) return Infinity;
+    if (lease.isClosing) return this.#now;
     return (open.verb === "read" ? lease.lookedAt : lease.claimedAt) + REPEAT_FIRST_MS;
   }
 
@@ -605,8 +649,8 @@ class Step {
   }
 
   #goesOn(): boolean {
-    const { ending, lease } = this.#role;
-    return !ending && lease.standing === "held" && lease.leaving === undefined;
+    const { lease } = this.#role;
+    return !lease.isClosing && lease.standing === "held" && lease.leaving === undefined;
   }
 
   #callRead(): void {

@@ -80,6 +80,7 @@ export interface LeaseWorld {
   readonly now: number;
   readonly lease: Lease;
   readonly wait: Wait | undefined;
+  readonly rests: LeaseSteps.Rests;
   readonly calls: number;
   readonly hold: Hold | undefined;
   readonly epoch: number;
@@ -112,6 +113,7 @@ function newLeaseWorld(library: LeaseLibrary): LeaseWorld {
     now: 0,
     lease: library.newLease(ME),
     wait: undefined,
+    rests: { claim: 0, read: 0, release: 0 },
     calls: 0,
     hold: undefined,
     epoch: 0,
@@ -321,11 +323,11 @@ function run(library: LeaseLibrary, before: LeaseWorld): LeaseWorld {
     if (open !== undefined && world.wait !== undefined && !isDue(world.wait, world.now)) {
       return world;
     }
-    const next = library.nextCall(world.lease, world.now, true);
+    const next = library.nextCall(world.lease, world.now, true, world.rests);
     const call = open === undefined ? next.call : library.again(open, world.lease, world.now, true);
     if (call === undefined) {
       const { host } = world.lease;
-      const isStuck = host.kind === "wish" && host.state === "due" && next.at === undefined;
+      const isStuck = host.kind === "wish" && host.state === "due" && (next.at ?? next.rest) === undefined;
       return isStuck ? failed(world, "a wish is due, and no call will ever go for it") : world;
     }
     sends += 1;
@@ -577,7 +579,8 @@ function leaseEvent(
             ...before,
             open: { ...open, isGone: true },
             wait: pause(NAMED_WAIT_MS, now, least, before.wait),
-            lease: library.putOff(lease),
+            lease: library.putOff(lease, now),
+            rests: { ...before.rests, [open.call.verb]: now + NAMED_WAIT_MS },
           };
     case "old request arrives": {
       const [first, ...late] = before.late;
@@ -604,12 +607,12 @@ function leaseEvent(
   }
 }
 
-function nextDue(library: LeaseLibrary, { lease, wait, now }: LeaseWorld): number | undefined {
+function nextDue(library: LeaseLibrary, { lease, wait, now, rests }: LeaseWorld): number | undefined {
   const due: number[] = [];
   if (lease.holderBy !== undefined) due.push(lease.holderBy);
   if (lease.open === undefined) {
-    const { at } = library.nextCall(lease, now, true);
-    if (at !== undefined) due.push(at);
+    const { at, rest } = library.nextCall(lease, now, true, rests);
+    for (const time of [at, rest]) if (time !== undefined) due.push(time);
   } else if (wait !== undefined) due.push(wait.until);
   const at = Math.min(...due);
   return Number.isFinite(at) ? Math.max(at, now) : undefined;

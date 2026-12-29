@@ -68,10 +68,12 @@ What stands behind it, the connection with its rights, is not written here yet.
 `step` has nine duties towards the lease, which the lease does not check:
 
 - It keeps one call open at most: `nextCall` says what goes while none is open, and `again` what goes in place of an open one that had no answer.
+  Only when the program ends does a `read` go beside a claim, and the answers to both count then.
 
 - Before that it asks `kept`, which keeps an epoch whose release has not gone out once the host wants the role again.
 
-- It says `putOff` where the service answers `unavailable`, so that this try no longer counts as one that can still arrive.
+- It says `putOff` where the service answers `unavailable`: that call is not open any more, cannot arrive any more, and is due again.
+  It gives `nextCall` the time until which each kind of call was told to wait.
 
 - It asks `concluded` in each step, and at the time that the lease's `holderBy` names, since `nextCall` does not give that time.
   That says what needs no further answer: a role that is gone, or a loss of which nobody could say within 5 seconds who has the role now.
@@ -91,6 +93,10 @@ What stands behind it, the connection with its rights, is not written here yet.
 
 - It acts on `mail`: at `hold` it reads the mailbox from the start under the epoch of the lease, and at `lose` it gives the host nothing more.
   At `drop` it also forgets the receipts that are owed, since another session has the role.
+
+- The lease knows whether it is sure who has the role.
+  It is not after a `superseded`, a `claim_again` or a `not_allowed`, until a `read` or the answer to a claim says it, since an older claim can have won meanwhile.
+  `release` answers `taken` only once it is sure, no claim of the library goes before the `read` after a `superseded` is answered, and an ending asks.
 
 - What is still to be asked about a role stays in its lease until a definite answer ends it.
   So no lost answer, new connection or change of rights can drop it.
@@ -149,7 +155,8 @@ What stands behind it, the connection with its rights, is not written here yet.
 - What the host has handled is owed until its receipt is answered or an answer names another holder.
   The word that an epoch is over says nothing about a message, so its receipt goes again under the next epoch of this session.
   Once the program ends, no claim goes out any more.
-  Where one that is out can have won, the library asks `read`, and sends what is owed under the epoch that it names.
+  Where something is owed, or the host has let the role go, and the library is not sure who has it, a `read` goes at once, whatever call is open.
+  It can overtake a claim that is out, so until that claim is 5 seconds old `no_lease` is not the last word, and the library asks again each second.
 
 - Nothing goes out under an epoch that is known as lost, neither a receipt nor a release.
   While a claim without an answer can have won a new one, a role on its way out asks `read` and nothing else.
@@ -158,9 +165,10 @@ What stands behind it, the connection with its rights, is not written here yet.
 
 - Before a role goes, each message that the host is done with has had its receipt or refusal under the epoch that goes, also where a late claim has just brought that epoch.
   Else the service gives the message to the next holder again.
-  It waits 10 seconds for them at most, and not at all where the rights refuse the role.
+  It waits 10 seconds for them at most, less where the program ends sooner, and not at all where the rights refuse the role.
   Behind a `read` or a claim without an answer it waits 5 seconds at most, and behind a pause that was named for another call not at all.
-  Such a pause holds back the same kind of call alone, so a claim passes a `read` that was told to wait.
+  Such a pause holds back the same kind of call alone: a claim passes a `read` that was told to wait, and a `read` such a claim.
+  Only a release that was told to wait holds back the other two.
   On a new connection the release waits up to 5 seconds for their answers, since one that overtakes them has the same effect.
 
 - A role that the host wants again before a release can have reached the service stays held, with no release at all.

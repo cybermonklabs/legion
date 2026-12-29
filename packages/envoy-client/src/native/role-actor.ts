@@ -24,6 +24,8 @@ export interface RoleActorOptions extends RoleInputs {
   readonly failed: (what: string, error: unknown) => void;
 }
 
+const NOT_SENT = { result: "unavailable", retry_after_ms: 0 } as const;
+
 export class RoleActor {
   readonly #options: RoleActorOptions;
   #role: Role;
@@ -96,6 +98,11 @@ export class RoleActor {
     const { host, name } = this.#options;
     switch (act.kind) {
       case "call":
+        if (!openCalls(this.#role).has(act.call)) break;
+        if (this.#role.lease.isClosing && act.request.verb === "claim") {
+          this.on({ kind: "answer", call: act.call, answer: NOT_SENT });
+          break;
+        }
         this.#attempt(act.request.verb, () => {
           const { call } = act;
           const drop = this.#options.send(act.request, (answer) =>
