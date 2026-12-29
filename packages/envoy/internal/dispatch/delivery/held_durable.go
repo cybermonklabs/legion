@@ -237,7 +237,6 @@ func (d *heldDurable) letGoOfLostHold() {
 	d.tuning.log.Warn(intakeHoldLost, "name", d.name)
 	d.stopDeliveringWithin(intakeHoldMargin)
 	d.hold, d.settled, d.subject = nil, nil, ""
-	d.forgetAckFloor()
 }
 
 func (d *heldDurable) stopDeliveringWithin(budget time.Duration) {
