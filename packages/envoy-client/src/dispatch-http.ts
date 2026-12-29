@@ -4007,6 +4007,8 @@ export class DispatchClient {
         method,
         headers: requestHeaders(requested, presented, this.#userAgent),
         signal: bound,
+        // Classify a failed connection as unsent before deciding to retry a read.
+        keepalive: false,
         ...(body === undefined ? {} : { body: body.content }),
       });
       moved();

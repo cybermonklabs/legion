@@ -59,6 +59,14 @@ describe("messageFor", () => {
 const bun14 = (code: string) => Object.assign(new TypeError("Unable to connect"), { code });
 const bun13 = (code: string) => Object.assign(new Error("Unable to connect"), { code });
 
+// These socket cases exercise the client's outcome when an injected transport
+// reuses a connection. The default Dispatch transport disables reuse.
+const pooledFetch = Object.assign(
+  (input: Parameters<typeof fetch>[0], init?: RequestInit) =>
+    fetch(input, { ...init, keepalive: true }),
+  { preconnect: fetch.preconnect }
+);
+
 describe("fetchFailed", () => {
   test.each([
     ["Bun 1.4, refused", bun14("ECONNREFUSED")],
@@ -145,7 +153,7 @@ describe("reachedNothing", () => {
     const server = keptAliveThen("refused");
     try {
       expect(await (await fetch(server.url)).text()).toBe("ok");
-      const client = new DispatchClient(server.origin, bearerCredential("secret"));
+      const client = new DispatchClient(server.origin, bearerCredential("secret"), pooledFetch);
       const error = await client
         .deleteComment("comment-1", { kind: "session", id: "session-1" })
         .catch((caught: unknown) => caught);
@@ -529,7 +537,7 @@ describe("an answer to the copy Bun sent again after its kept-alive connection c
     const server = keptAliveThen({ answer });
     try {
       expect(await (await fetch(server.url)).text()).toBe("ok");
-      const client = new DispatchClient(server.origin, bearerCredential("secret"), fetch, {
+      const client = new DispatchClient(server.origin, bearerCredential("secret"), pooledFetch, {
         retryNoRoute: false,
       });
       const error = await send(client).then(
@@ -744,7 +752,7 @@ describe("an answer to the copy Bun sent again after its kept-alive connection c
       });
       try {
         expect(await (await fetch(server.origin)).text()).toBe("ok");
-        const client = new DispatchClient(server.origin, bearerCredential("secret"), fetch, {
+        const client = new DispatchClient(server.origin, bearerCredential("secret"), pooledFetch, {
           retryNoRoute: false,
         });
         const error = await client
@@ -790,13 +798,17 @@ describe("an answer to the copy Bun sent again after its kept-alive connection c
     try {
       expect(await (await fetch(server.origin)).text()).toBe("ok");
       const credential = bearerCredential("secret");
-      const client = new DispatchClient(server.origin, {
-        ...credential,
-        headers: async (...args) => ({
-          ...(await credential.headers(...args)),
-          "If-Match": '"1", "2"',
-        }),
-      });
+      const client = new DispatchClient(
+        server.origin,
+        {
+          ...credential,
+          headers: async (...args) => ({
+            ...(await credential.headers(...args)),
+            "If-Match": '"1", "2"',
+          }),
+        },
+        pooledFetch
+      );
       const replacement = JSON.stringify({
         body: "One paragraph",
         blocks: [
@@ -853,7 +865,7 @@ describe("an answer to the copy Bun sent again after its kept-alive connection c
     try {
       expect(await (await fetch(server.origin)).text()).toBe("ok");
       const waits: number[] = [];
-      const client = new DispatchClient(server.origin, bearerCredential("secret"), fetch, {
+      const client = new DispatchClient(server.origin, bearerCredential("secret"), pooledFetch, {
         sleep: async (ms) => {
           waits.push(ms);
         },
@@ -895,7 +907,7 @@ describe("an answer to the copy Bun sent again after its kept-alive connection c
     });
     try {
       expect(await (await fetch(server.url)).text()).toBe("ok");
-      const client = new DispatchClient(server.origin, bearerCredential("secret"));
+      const client = new DispatchClient(server.origin, bearerCredential("secret"), pooledFetch);
       const error = await client.acceptCommentDelivery("comment-1", 1, { actor }).then(
         () => undefined,
         (caught: unknown) => caught
@@ -959,7 +971,8 @@ describe("an answer to the copy Bun sent again after its kept-alive connection c
             CIPHER_TOKEN_FILE: join(directory, "token"),
           },
           "session-1"
-        )
+        ),
+        pooledFetch
       );
       const error = await client.unfollowAsk("ask-1", "session-1", actor).then(
         () => undefined,
@@ -1007,7 +1020,7 @@ describe("an answer to the copy Bun sent again after its kept-alive connection c
     });
     try {
       expect(await (await fetch(`${server.origin}/warm`)).text()).toBe("ok");
-      const client = new DispatchClient(server.origin, bearerCredential(presented));
+      const client = new DispatchClient(server.origin, bearerCredential(presented), pooledFetch);
       const error = await client.sendRoute("DELETE", `/api/v1/me/agent-tokens/${id}`).then(
         () => undefined,
         (caught: unknown) => caught
@@ -1073,7 +1086,7 @@ describe("an answer to the copy Bun sent again after its kept-alive connection c
       });
       try {
         expect(await (await fetch(`${server.origin}/warm`)).text()).toBe("ok");
-        const client = new DispatchClient(server.origin, bearerCredential(presented));
+        const client = new DispatchClient(server.origin, bearerCredential(presented), pooledFetch);
         const error = await client
           .sendRoute(
             "PUT",

@@ -238,7 +238,12 @@ test.each([
     try {
       const throughProxy = Object.assign(
         (input: Parameters<typeof fetch>[0], init?: RequestInit) =>
-          fetch(input, { ...init, proxy: proxy.url, tls: { ca: certificate.dispatch.cert } }),
+          fetch(input, {
+            ...init,
+            keepalive: true,
+            proxy: proxy.url,
+            tls: { ca: certificate.dispatch.cert },
+          }),
         { preconnect: fetch.preconnect }
       );
       const client = new DispatchClient(
