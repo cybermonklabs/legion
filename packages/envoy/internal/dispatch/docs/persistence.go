@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -43,6 +44,7 @@ type PgVersioned struct {
 	closeMargin          time.Duration
 	logger               *slog.Logger
 	noteStored           atomic.Pointer[func(room string, head int64)]
+	roomSyncSends        atomic.Pointer[metrics.Counter]
 }
 
 func (p *PgVersioned) pgVersioned() *PgVersioned {
@@ -544,6 +546,7 @@ func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persis
 		if err := tx.Commit(ctx); err != nil {
 			return fmt.Errorf("commit checkpoint document prune: %w", err)
 		}
+		p.countDocumentChange()
 
 		tx, err = conn.Begin(ctx)
 		if err != nil {
@@ -562,6 +565,7 @@ func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persis
 		if err := tx.Commit(ctx); err != nil {
 			return fmt.Errorf("commit document prune: %w", err)
 		}
+		p.countDocumentChange()
 		return nil
 	})
 }
@@ -609,6 +613,7 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 	}); err != nil {
 		return RebuildReport{}, err
 	}
+	noteDocumentChanges(ctx, tx, 1)
 	if pending != nil {
 		*pending = pendingRoom{head: report.Head, deletes: pending.deletes, rebuilt: true, appended: 1, changed: true}
 	}
@@ -664,6 +669,7 @@ func (p *PgVersioned) Delete(ctx context.Context, room string) error {
 		if err := tx.Commit(ctx); err != nil {
 			return fmt.Errorf("commit delete document: %w", err)
 		}
+		p.countDocumentChange()
 		return nil
 	})
 }
