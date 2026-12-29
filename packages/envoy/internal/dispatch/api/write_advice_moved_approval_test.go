@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type movedApprovalState struct {
@@ -160,7 +161,7 @@ func TestMovedApprovalRequestRidesTheUploadAdviceWhenIssueAdviceFails(t *testing
 
 func TestMovedApprovalRequestRidesTheProjectDocumentAdvice(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, _, _ := newTestServer(t, testServerOptions{adviceBound: testwait.UntilGiveUp(t)})
 	createAdviceProject(t, handler, "PROJMOVED")
 	document := uploadDocument(t, handler, "/api/v1/projects/PROJMOVED", "notes.md", "# Notes\n\nOne.\n")
 	request := requestApproval(t, handler, document.Artifact.ID)
