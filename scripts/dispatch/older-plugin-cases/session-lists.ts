@@ -36,6 +36,7 @@ export interface PluginAtSend {
 
 export interface SessionLists {
   find(sessionId: string, format: string | undefined): SessionStanding;
+  programSeen(sessionId: string, format: string | undefined): Program;
   pluginAt(sessionId: string, sentAt: string): PluginAtSend;
 }
 
@@ -116,15 +117,13 @@ export function sessionLists(
       const list = onAttached ? "attached" : rules ? "with" : listed ? "without" : "none";
       return {
         list,
-        program: programOf(
-          listed?.plugin ?? then?.plugin ?? seen.get(sessionId)?.at(-1)?.plugin,
-          format
-        ),
+        program: programOf(listed?.plugin ?? then?.plugin, format),
         live: listed?.state === "live",
         rules: rules && !onAttached,
         rulesLoadedSince: rules && onAttached,
       };
     },
+    programSeen: (sessionId, format) => programOf(seen.get(sessionId)?.at(-1)?.plugin, format),
     pluginAt(sessionId, sentAt) {
       const sightings = seen.get(sessionId) ?? [];
       const last = sightings.filter(({ at }) => at <= Date.parse(sentAt)).at(-1);

@@ -284,6 +284,15 @@ describe("the session lists", () => {
     ]);
   });
 
+  test("give a comment's session no program that only a saved list knows", () => {
+    const saved = parseSessionList(
+      '[{"session_id":"e","plugin":"another-client","last_seen":1798455600000}]'
+    );
+    const withSaved = sessionLists([], [], saved);
+    expect(withSaved.find("e", undefined).program).toBe("unknown");
+    expect(withSaved.find("e", "codex").program).toBe("codex");
+  });
+
   test("take the program of an unlisted session from its transcript", () => {
     expect(lists.find("e", "codex").program).toBe("codex");
   });

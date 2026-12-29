@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import type { SQL } from "bun";
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "../../../packages/contracts/src/dispatch-api-constants.ts";
 import {
@@ -26,6 +29,7 @@ import {
 import type { ConversationRow } from "../older-plugin-cases/turns.ts";
 import { count as countAll } from "../older-plugin-cases.ts";
 
+const scratch = temporaryDirectory("older-plugin-direct-posts");
 const POST = "40000000-0000-4000-8000-000000000001";
 const OTHER = "40000000-0000-4000-8000-000000000002";
 const SESSION = "s-one";
@@ -388,6 +392,10 @@ describe("a direct post", () => {
     expect((await count([retried], [{ format: "claude", rows }])).posts).toMatchObject([
       { outcome: "in_claude_turn", notCertain: true, sentAt: SENT },
     ]);
+    const missedBefore = [IDLE, ...LATER, prompt(29, "Go on."), says(31)];
+    expect(
+      (await count([retried], [{ format: "claude", rows: missedBefore }])).posts
+    ).toMatchObject([{ outcome: "in_claude_turn", notCertain: true, sentAt: at(30) }]);
   });
 
   test("is judged without a person's Retry from after the window", async () => {
@@ -522,6 +530,14 @@ describe("the plugin of a session at a send", () => {
   test("gives the program too, where only a saved list holds the session", async () => {
     const { posts } = await count([direct()], [], [listed(-9, "33.7.0")]);
     expect(posts).toMatchObject([{ outcome: "no_transcript", program: "omp" }]);
+  });
+
+  test("is taken from the attached and the present list too", () => {
+    const lists = sessionLists([listed(-9, "33.5.5")], [listed(9, "33.5.5")]);
+    expect(lists.pluginAt(SESSION, SENT)).toEqual({
+      plugin: "@sjawhar/pi-envoy 33.5.5",
+      readsComments: "no",
+    });
   });
 
   test("is told apart where a list holds the session with no plugin's name", async () => {
@@ -664,10 +680,14 @@ test("only the turns of a session's own posts are kept", async () => {
 
 test("the whole count reads the database first, and prints no words and no digest of them", async () => {
   const steps: string[] = [];
+  const queries: string[] = [];
   const connect = () => {
     steps.push("database");
     const transaction = {
-      unsafe: async () => [{ records: JSON.stringify([direct({ createdAt: at(-60) })]) }],
+      unsafe: async (query: string) => {
+        queries.push(query);
+        return [{ records: JSON.stringify([direct({ createdAt: at(-60) })]) }];
+      },
     };
     const sql = {
       begin: (_mode: string, read: (reads: typeof transaction) => unknown) => read(transaction),
@@ -684,14 +704,19 @@ test("the whole count reads the database first, and prints no words and no diges
     },
   };
   const window = { from: SENT, to: at(60) };
-  const options = { releaseAt: SENT, countedAt: at(90), attached: [], now: [], saved: [] };
+  const saved = join(scratch, "saved.json");
+  writeFileSync(saved, JSON.stringify([listed(-9, "33.7.0")]));
+  const options = { releaseAt: SENT, countedAt: at(90), attached: [], now: [], saved: [saved] };
   const report = await countAll(
     { ...options, json: true, after: window, before: { from: at(-120), to: SENT } },
     connect,
     source
   );
   expect(steps.lastIndexOf("database")).toBeLessThan(steps.indexOf("transcripts"));
-  expect(report.after?.directPosts.posts).toMatchObject([{ outcome: "shown_once" }]);
+  expect(report.after?.directPosts.posts).toMatchObject([
+    { outcome: "shown_once", plugin: "@sjawhar/pi-envoy 33.7.0", readsComments: "yes" },
+  ]);
+  expect(queries.filter((query) => query.includes("from messages m"))).toHaveLength(2);
   expect(report.before.directPosts.posts).toEqual([]);
   for (const printed of [JSON.stringify(report), renderReport(report)]) {
     expect(printed).not.toContain(WORDS);

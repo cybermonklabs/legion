@@ -29,18 +29,15 @@ export const DIRECT_OUTCOMES = [
 ] as const;
 export type DirectOutcome = (typeof DIRECT_OUTCOMES)[number];
 
-interface Finding extends PluginAtSend {
-  readonly sentAt: string | null;
-  readonly notCertain: boolean;
-  readonly outcome: DirectOutcome;
-}
-
-export interface JudgedPost extends Finding {
+export interface JudgedPost extends PluginAtSend {
   readonly postId: string;
   readonly sessionId: string;
   readonly broadcast: boolean;
   readonly program: Program;
+  readonly sentAt: string | null;
   readonly shown: number;
+  readonly notCertain: boolean;
+  readonly outcome: DirectOutcome;
 }
 
 export interface DirectCount {
@@ -182,32 +179,37 @@ function timesShown(
   return times;
 }
 
+interface Finding {
+  readonly send: Send;
+  readonly laterTurn: boolean;
+  readonly outcome: DirectOutcome;
+}
+
 function notShown({ nextSendAt, sends }: SentPost, read: SecondRead | undefined): Finding {
-  const afterSend = ({ plugin, readsComments, sentAt }: Send): Finding => {
-    const send = { plugin, readsComments, sentAt };
-    if (read === undefined) return { ...send, notCertain: false, outcome: "no_transcript" };
-    if (sentAt === null) return { ...send, notCertain: false, outcome: "no_send_time" };
+  const afterSend = (send: Send): Finding => {
+    const { sentAt } = send;
+    if (read === undefined) return { send, laterTurn: false, outcome: "no_transcript" };
+    if (sentAt === null) return { send, laterTurn: false, outcome: "no_send_time" };
     const { conversation, session } = read;
     const rows = conversation.filter((row) => Date.parse(row.at) < nextSendAt);
     const turn = turnAfter(rows, Date.parse(sentAt), session.openCallAt);
-    const notRead = notReadAfter([turn], [sentAt], session.format);
-    if (turn.laterAt === undefined) {
-      return { ...send, notCertain: false, outcome: notRead ?? "no_later_turn" };
-    }
-    return { ...send, notCertain: notRead !== undefined, outcome: notRead ?? "missed" };
+    const laterTurn = turn.laterAt !== undefined;
+    const outcome =
+      notReadAfter([turn], [sentAt], session.format) ?? (laterTurn ? "missed" : "no_later_turn");
+    return { send, laterTurn, outcome };
   };
   const findings = sends.map(afterSend);
   const having = (outcome: DirectOutcome) => findings.filter((one) => one.outcome === outcome);
   const [missed] = having("missed").sort(
     (left, right) =>
-      WORST_FIRST.indexOf(left.readsComments) - WORST_FIRST.indexOf(right.readsComments)
+      WORST_FIRST.indexOf(left.send.readsComments) - WORST_FIRST.indexOf(right.send.readsComments)
   );
-  return (
+  const found =
     having("in_claude_turn")[0] ??
     missed ??
     having("expired")[0] ??
-    afterSend(sends.at(-1) ?? sends[0])
-  );
+    afterSend(sends.at(-1) ?? sends[0]);
+  return { ...found, laterTurn: findings.some(({ laterTurn }) => laterTurn) };
 }
 
 function findingOf(
@@ -218,17 +220,21 @@ function findingOf(
   const { sends } = post;
   if (shown === 0) {
     const finding = notShown(post, read);
-    return sameWordsLater === 0
-      ? finding
-      : { ...finding, notCertain: true, outcome: "same_words_later" };
+    return sameWordsLater === 0 ? finding : { ...finding, outcome: "same_words_later" };
   }
-  const { plugin, readsComments, sentAt } = sends.at(-1) ?? sends[0];
-  const send = { plugin, readsComments, sentAt };
-  if (shown > sends.length) return { ...send, notCertain: false, outcome: "shown_twice" };
-  return shown + sameWordsLater > sends.length
-    ? { ...send, notCertain: true, outcome: "same_words_again" }
-    : { ...send, notCertain: false, outcome: "shown_once" };
+  const outcome =
+    shown > sends.length
+      ? "shown_twice"
+      : shown + sameWordsLater > sends.length
+        ? "same_words_again"
+        : "shown_once";
+  return { send: sends.at(-1) ?? sends[0], laterTurn: false, outcome };
 }
+
+const isNotCertain = ({ laterTurn, outcome }: Finding): boolean =>
+  outcome === "same_words_later" ||
+  outcome === "same_words_again" ||
+  (laterTurn && (outcome === "in_claude_turn" || outcome === "expired"));
 
 export async function countDirectPosts(
   source: TranscriptSource,
@@ -261,13 +267,19 @@ export async function countDirectPosts(
         second?.conversation ?? []
       );
       for (const [one, counted] of times) {
+        const finding = findingOf(one, counted, second);
+        const { plugin, readsComments, sentAt } = finding.send;
         posts.push({
           postId: one.post.id,
           sessionId,
           broadcast: one.post.broadcast,
-          program: input.lists.find(sessionId, second?.session.format).program,
+          program: input.lists.programSeen(sessionId, second?.session.format),
+          plugin,
+          readsComments,
+          sentAt,
           shown: counted.shown,
-          ...findingOf(one, counted, second),
+          notCertain: isNotCertain(finding),
+          outcome: finding.outcome,
         });
       }
     }
