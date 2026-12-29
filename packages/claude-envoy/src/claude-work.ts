@@ -132,6 +132,9 @@ export class ClaudeWork {
       case "attachment":
         this.#attachment(row, at)
         break
+      case "queue-operation":
+        if (row["operation"] === "enqueue") this.#notified(text(row["content"]) ?? "", at)
+        break
     }
     if (!this.#changed) return
     this.#changed = false
@@ -306,6 +309,7 @@ export class ClaudeWork {
           toolCount: toolUses === undefined ? undefined : count(Number(toolUses)),
         }),
       )
+      this.#subagents.delivered(id)
     }
   }
 

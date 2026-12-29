@@ -177,6 +177,10 @@ export class Subagents {
     return true
   }
 
+  delivered(id: string): void {
+    if (this.ended(id)) this.#endedNow(id)
+  }
+
   stop(at: number): boolean {
     let stopped = false
     for (const row of this.#rows.values()) {

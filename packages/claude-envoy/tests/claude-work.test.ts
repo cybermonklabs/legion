@@ -258,6 +258,12 @@ const MISSING = {
   title: "Use a missing agent",
 } as const
 
+const QUEUED = tasks.findIndex(
+  (row) =>
+    row["type"] === "queue-operation" &&
+    row["operation"] === "enqueue" &&
+    String(row["content"]).includes("<tool-use-id>toolu_msg_007_1</tool-use-id>"),
+)
 const NOTIFIED = tasks.findIndex(
   (row) =>
     typeof fields(row["message"])?.["content"] === "string" && row["promptSource"] === "system",
@@ -280,7 +286,7 @@ test("each Agent call is a subagent that its result, a notification or TaskStop 
   const view = watching(BEFORE_ROWS)
   view.feed(resultOf(tasks, "toolu_msg_007_1"))
   expect(view.last().subagents).toContainEqual({ ...CHECK, state: "running" })
-  view.feed(tasks.slice(resultOf(tasks, "toolu_msg_007_1").length, NOTIFIED))
+  view.feed(tasks.slice(resultOf(tasks, "toolu_msg_007_1").length, QUEUED))
   expect(view.last().subagents).toEqual([
     COUNT,
     { ...CHECK, state: "running" },
@@ -293,8 +299,26 @@ test("a subagent that ended in an earlier turn leaves when a turn starts, and on
   const view = watching(BEFORE_ROWS)
   view.feed(tasks)
   expect(view.last().subagents).toEqual([
-    { ...CHECK, endedAt: at("21:24:18.436"), state: "completed", toolCount: 2 },
+    { ...CHECK, endedAt: at("21:24:18.361"), state: "completed", toolCount: 2 },
   ])
+  view.work.row(prompt("next", "21:25:00.000"))
+  expect(view.last().subagents).toEqual([])
+})
+
+test("a notification ends its subagent when Claude Code queues it, and the subagent stays through the turn its delivery starts", () => {
+  const ended = {
+    ...CHECK,
+    endedAt: at("21:24:18.361"),
+    state: "completed",
+    toolCount: 2,
+  } as const
+  const view = watching(BEFORE_ROWS)
+  view.feed(tasks.slice(0, QUEUED))
+  expect(view.last().subagents).toContainEqual({ ...CHECK, state: "running" })
+  view.feed(tasks.slice(QUEUED, QUEUED + 1))
+  expect(view.last().subagents).toContainEqual(ended)
+  view.feed(tasks.slice(QUEUED + 1))
+  expect(view.last().subagents).toEqual([ended])
   view.work.row(prompt("next", "21:25:00.000"))
   expect(view.last().subagents).toEqual([])
 })
@@ -332,11 +356,7 @@ test("a stopping host ends each subagent still running as incomplete, once", () 
 
 test("a host that starts after a subagent started shows it incomplete until its end is recorded", () => {
   const view = watching(AFTER_ROWS)
-  const notified = tasks.findIndex(
-    (row) =>
-      typeof fields(row["message"])?.["content"] === "string" && row["promptSource"] === "system",
-  )
-  view.feed(tasks.slice(0, notified))
+  view.feed(tasks.slice(0, QUEUED))
   expect(view.last().subagents.find(({ id }) => id === "toolu_msg_007_1")).toEqual({
     agent: "general-purpose",
     id: "toolu_msg_007_1",
@@ -345,9 +365,9 @@ test("a host that starts after a subagent started shows it incomplete until its 
     title: "Check the summary",
   })
   expect(view.last().subagents[0]).toEqual(COUNT)
-  view.feed(tasks.slice(notified))
+  view.feed(tasks.slice(QUEUED))
   expect(view.last().subagents.find(({ id }) => id === "toolu_msg_007_1")).toMatchObject({
-    endedAt: at("21:24:18.436"),
+    endedAt: at("21:24:18.361"),
     state: "completed",
     toolCount: 2,
   })
@@ -534,13 +554,13 @@ test("a subagent that SendMessage resumes runs again, and the notification of it
   }
   view.feed(resumed.slice(0, first + 1))
   expect(view.last().subagents).toEqual([
-    { ...row, endedAt: at("22:08:03.457"), state: "completed", toolCount: 1 },
+    { ...row, endedAt: at("22:08:03.450"), state: "completed", toolCount: 1 },
   ])
   view.feed(sent.slice(first + 1))
   expect(view.last().subagents).toEqual([{ ...row, state: "running", toolCount: 1 }])
   view.feed(resumed.slice(sent.length))
   expect(view.last().subagents).toEqual([
-    { ...row, endedAt: at("22:08:06.707"), state: "completed", toolCount: 2 },
+    { ...row, endedAt: at("22:08:06.697"), state: "completed", toolCount: 2 },
   ])
 })
 
@@ -587,7 +607,7 @@ test("a subagent that SendMessage resumes in a later turn comes back with its ti
   expect(view.last().subagents).toEqual([
     {
       ...row,
-      endedAt: at("22:08:06.707"),
+      endedAt: at("22:08:06.697"),
       startedAt: at("22:08:03.511"),
       state: "completed",
       toolCount: 2,
