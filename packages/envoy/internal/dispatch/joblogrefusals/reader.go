@@ -440,7 +440,8 @@ func (r *Reader) finish(ctx context.Context, job owed, records []Record, result 
 	}
 	if err != nil {
 		r.log().Warn(UnreadMsg, append(slices.Clip(fields), "result", result, "error", err.Error())...)
-	} else if job.receipt == nil {
+	}
+	if job.receipt == nil {
 		r.log().Info(LogAloneMsg, append(slices.Clip(fields), "result", result, "records", len(records))...)
 	}
 	tag, dbErr := r.DB.Exec(context.WithoutCancel(ctx), `update ci_job_logs_owed set result = $2, done_at = $3 where job_id = $1 and result is null`,
