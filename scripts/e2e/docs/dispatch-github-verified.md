@@ -143,7 +143,7 @@ The steps, by check:
 
 - `c-snippet`
 
-  `go-store`, `go test -tags testhooks -count=1 -v -timeout 300s -run 'GitHub|Refresh|Link|Migration|^TestEveryCheckConstraintHasAKind$|^TestEveryEnumerationCheckMatchesItsGoSet$|^TestEveryPredicateCheckAgreesWithItsGoCode$' -skip '^TestTheMigrationRefusesADatabaseItCannotRead$' ./internal/dispatch/store/ ./internal/dispatch/store/integration/`, which skips the one test its `Migration` also matches that `go-store-locale` runs on the same server (a serving commit without `store/integration` gets `./internal/dispatch/store/` alone);
+  `go-store`, `go test -tags testhooks -count=1 -v -timeout 300s -run 'GitHub|Refresh|Link|Migration|^TestTheCheckRowsAgreeWithTheirGoCode$|^TestEveryPredicateCheckAgreesWithItsGoCode$' -skip '^TestTheMigrationRefusesADatabaseItCannotRead$' ./internal/dispatch/store/ ./internal/dispatch/store/integration/`, which skips the one test its `Migration` also matches that `go-store-locale` runs on the same server (a serving commit without `store/integration` gets `./internal/dispatch/store/` alone);
   `go-store-locale`, `go test -tags testhooks -count=1 -v -run '^TestTheMigrationRefusesADatabaseItCannotRead$' ./internal/dispatch/store/`;
   `go-api-github`, `go test -tags testhooks -count=1 -v -run GitHub ./internal/dispatch/api/`;
   `go-api-read-class`, `go test -tags testhooks -count=1 -v -run 'EveryRead|ReadClass' ./internal/dispatch/api/`;

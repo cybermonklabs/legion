@@ -685,11 +685,12 @@ step file-store "$ordinary" "$dgv_work" file_store_start
 step file-store-ready "$ordinary" "$dgv_root" file_store_ready
 step chromium "$every" "$web" chromium_launch
 
-# $dispatch_tree is the serving commit, which may be from before store/integration.
+# $dispatch_tree is the serving commit, which may be from before store/integration, or hold the test of
+# the check rows under its old name.
 store_tests=(./internal/dispatch/store/)
 [ ! -d "$envoy/internal/dispatch/store/integration" ] || store_tests+=(./internal/dispatch/store/integration/)
 step go-store 'c-snippet, c-github-account' "$envoy" go_tests -count=1 -v -timeout 300s \
-  -run 'GitHub|Refresh|Link|Migration|^TestEveryCheckConstraintHasAKind$|^TestEveryEnumerationCheckMatchesItsGoSet$|^TestEveryPredicateCheckAgreesWithItsGoCode$' \
+  -run 'GitHub|Refresh|Link|Migration|^TestTheCheckRowsAgreeWithTheirGoCode$|^TestEveryPredicateCheckAgreesWithItsGoCode$' \
   -skip '^TestTheMigrationRefusesADatabaseItCannotRead$' "${store_tests[@]}"
 step go-store-locale 'c-snippet, c-github-account' "$envoy" go_tests -count=1 -v \
   -run '^TestTheMigrationRefusesADatabaseItCannotRead$' ./internal/dispatch/store/
