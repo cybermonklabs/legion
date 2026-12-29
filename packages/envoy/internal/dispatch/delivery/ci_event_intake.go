@@ -918,9 +918,7 @@ func (c *CIIntake) watch(ctx context.Context, from ciConsumerRead, messages ...b
 		c.tuning.log.Error(ciJumpUnproved, "durable", c.durable, "stream_epoch", checked.epoch, "reason", finding.unattributedReason,
 			"jumps", finding.unattributed, "delivered_seq", finding.frontier.seq, "delivered_consumer_seq", finding.frontier.consumerSeq)
 	}
-	if len(finding.gaps) > 0 && consumer.NumPending == 0 && consumer.NumAckPending == 0 {
-		c.open.forgetLostHandbacks()
-	}
+	c.forgetSettledHandbacks(finding, consumer)
 	for _, gap := range recorded {
 		// copies counts the copies of possible loss this row named first; a row whose copies are
 		// unknown counts once on the unknown-extent metric instead, and never proves loss.
@@ -943,6 +941,15 @@ func (c *CIIntake) watch(ctx context.Context, from ciConsumerRead, messages ...b
 	}
 	c.metrics.oldestPending.Set(oldest)
 	return nil
+}
+
+// forgetSettledHandbacks forgets the copies this lane handed back that a committed watch settled.
+// Every lane forgets all of them once a row is recorded while the broker holds nothing for any
+// reader.
+func (c *CIIntake) forgetSettledHandbacks(finding ciGapFinding, consumer bus.CIConsumerState) {
+	if len(finding.gaps) > 0 && consumer.NumPending == 0 && consumer.NumAckPending == 0 {
+		c.open.forgetLostHandbacks()
+	}
 }
 
 // readDedicatedCIStream does not retrieve messages by sequence. The copy stream contains only
