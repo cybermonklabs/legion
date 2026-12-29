@@ -493,6 +493,16 @@
 // (packages/envoy/infra/docs/gcp-dispatch-inputs.md, "Connection budget"). The dispatch_db_pool_*
 // series (Prometheus metrics, above) show the pools' use.
 //
+// # Keyword helper connections
+//
+// DISPATCH_KEYWORD_HELPER_CONNECTIONS is the most connections that the helpers of a process's keyword
+// reads hold together; at 0, the default, a keyword read has no helper. A process whose roles include
+// api refuses to start, and names the settings that are set, where that number, those of its meaning
+// slots and the ones that stay free for its other work are together above the shared pool's size.
+// What stays free is the most that the rest of the process can need at one time: the pool's floor
+// without the role worker, store.GraphBuildSharedPool with it, and store.DeferredMigrationSharedPool
+// where the worker also builds its deferred index migrations itself (DISPATCH_MIGRATE_STEP is not on).
+//
 // # Meaning slots
 //
 // A process has DISPATCH_MEANING_SLOTS meaning slots, or api.DefaultMeaningSlots with it unset, and

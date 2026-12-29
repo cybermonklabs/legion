@@ -163,6 +163,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	}
 	boot.ParentStatusRuleProjects, err = parentStatusRuleProjects(env)
 	problems.invalid("DISPATCH_PARENT_STATUS_RULE_PROJECTS", err)
+	checkKeywordHelperConnections(boot, problems)
 	identityMode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))
 	checkSignInSettings(boot, identityMode, problems)
 	var devSignIn bool
