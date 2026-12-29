@@ -178,7 +178,6 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 			writer = where.subject.Writer
 		}
 	}
-	keepKeyedFailure(ctx)
 	inputs := recordInputs(record)
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -271,9 +270,8 @@ func (s *server) replayDefinition(w http.ResponseWriter, r *http.Request, point 
 		return
 	}
 	if read.State == definitionDefining {
-		if err := s.resumeDefinition(r.Context(), point.DefinitionID, person.ID); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+		if err := s.resumeDefinition(r.Context(), point.DefinitionID, person.ID); err != nil && r.Context().Err() == nil {
+			s.log().Warn("dispatch: resume a stopped Define for a repeat of its request", "definition", point.DefinitionID, "error", err)
 		}
 		read, err = s.loadDefinition(r.Context(), point.DefinitionID, person.ID, viewer)
 		if err != nil {
@@ -363,7 +361,10 @@ func (s *server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 		return errors.New("no listener reaches the writer session")
 	}
 	target := "session:" + frame.writer
-	message := model.Message{ID: frame.id, Author: reviewerActor, Body: frame.body, Target: &target, CreatedAt: time.Now().UTC()}
+	message := model.Message{
+		ID: frame.id, Author: reviewerActor, Body: frame.body, Target: &target, CreatedAt: time.Now().UTC(),
+		Deliveries: []model.MessageDelivery{},
+	}
 	encoded, err := json.Marshal(struct {
 		Event    model.Event `json:"event"`
 		Delivery any         `json:"delivery"`

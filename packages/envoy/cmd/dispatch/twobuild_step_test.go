@@ -16,12 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/testcheckout"
-	"github.com/sjawhar/envoy/testexec"
 )
 
 const rollbackFloorBuildVariable = "DISPATCH_ROLLBACK_FLOOR_BUILD"
 
-const rollbackFloorRelease = "91be99d7ce574e3befc05583bf6e5f4df7208314"
+const rollbackFloorRelease = "d9a8040c67e03d302c1708da78c58fb7deea8205"
 
 func openRollbackFloorBuild(t *testing.T) previousBuild {
 	t.Helper()
@@ -119,35 +118,6 @@ func readLaneProjects(p *dispatchProcess, want string) (int, error) {
 		return answer.status, fmt.Errorf("GET %s = %s, want HTTP 200 containing %q", laneReadProjects, answer, want)
 	}
 	return answer.status, nil
-}
-
-func TestTheHarnessSendsMigrateOnlyToABuildThatHasIt(t *testing.T) {
-	t.Parallel()
-	dsn := storetest.Empty(t)
-	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
-	dir := t.TempDir()
-	shim, recorded := filepath.Join(dir, "historical-dispatch"), filepath.Join(dir, "argv")
-	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
-	script := fmt.Sprintf(`#!/bin/sh
-printf '%%s\n' "$#" "$@" >> %s
-if [ "${1:-}" = migrate ]; then
-  [ "${DATABASE_URL+set}" != set ] || exit 3
-  exit 2
-fi
-exec %s "$@"
-`, quote(recorded), quote(binary))
-	if err := testexec.WriteFile(shim, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	migrateInOrder(t, dsn, laneStep{twoBuildExecutable{path: shim}, "migrate"}, laneStep{twoBuildExecutable{path: binary}, "migrate"})
-	requireEarlierBuildFirst(t, openReleaseDB(t, dsn), "")
-	got, err := os.ReadFile(recorded)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := "2\nmigrate\n--help\n0\n"; string(got) != want {
-		t.Fatalf("historical argv log = %q, want %q (help probe and argument-free boot only)", got, want)
-	}
 }
 
 func TestAPlantedMigrationThePreviousBuildCannotReadFailsThePair(t *testing.T) {

@@ -744,9 +744,10 @@ const (
 //     the human tier is a person approving each one. Nor may the answer carry the read's own
 //     words, which for a Postgres connect error are the database's user, name and address. The
 //     line is grantReadFailed at ERROR, but for a read whose context, ctx, ended with
-//     context.Canceled: that is the caller's leaving and no failure of the broker's, so it writes
-//     grantReadCallerEnded at INFO instead. A read its bound ended (grantReads,
-//     context.DeadlineExceeded) is a store that did not answer in time, and keeps the ERROR line.
+//     context.Canceled: that is the caller's leaving or the watch's end of the call and no failure
+//     of the broker's, so it writes grantReadCallerEnded at INFO instead. A read its bound ended
+//     (grantReads, context.DeadlineExceeded) is a store that did not answer in time, and keeps the
+//     ERROR line.
 func (s *Server) grantRefusal(ctx context.Context, read string, err error) (int, string, string) {
 	var uncheckable *projectaccess.MemberKindUncheckable
 	switch {
@@ -801,7 +802,7 @@ func (s *Server) grantRefusal(ctx context.Context, read string, err error) (int,
 const grantReadFailed = "airlock proxy: a grant could not be read"
 
 // grantReadCallerEnded is the message of the line that read logs at INFO in grantReadFailed's
-// place when its caller went away first (grantRefusal).
+// place when its caller went away or the watch ended the call first (grantRefusal).
 const grantReadCallerEnded = "airlock proxy: the caller ended before a grant could be read"
 
 // holdUnreadable is the message of the line a check of the hold that decided nothing logs, with

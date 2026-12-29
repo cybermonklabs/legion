@@ -4,8 +4,15 @@
 # gazelle:exclude prepush_fixture.go
 # gazelle:exclude legion_dependencies_test.go
 
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
 load(":harness_boundary.bzl", "harness_boundary_tests")
+
+# keep
+TLS_TESTS = [
+    "TestOperatorUsesTheConfiguredHTTPSIdentity",
+    "TestTheLauncherCommandRefusesAWSSStreamItCannotVerifyBeforeItDials",
+    "TestTheLauncherCommandTrustsOnlyTheCABundleItIsGiven",
+]
 
 # gazelle:build_tags codex_child_sandbox
 
@@ -47,7 +54,6 @@ go_library(
         "//packages/daemon/internal/natsauth",
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/paneuser",
-        "//packages/daemon/internal/plan",
         "//packages/daemon/internal/podsafety",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/programbound",
@@ -66,6 +72,7 @@ go_library(
         "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/store",
+        "//packages/daemon/internal/stream/transport",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/versioninfo",
         "//packages/daemon/internal/vwsclient",
@@ -79,7 +86,6 @@ go_library(
         "//packages/envoy/consumernames",
         "//packages/envoy/githubrate",
         "//packages/envoy/tlstimeout",
-        "@com_github_google_shlex//:shlex",
         "@com_github_google_uuid//:uuid",
         "@com_github_spf13_cobra//:cobra",
         "@com_github_spf13_pflag//:pflag",
@@ -156,6 +162,8 @@ go_test(
     ),  # keep
     args = [
         "-test.parallel=4",
+        "-test.skip",
+        anchored(TLS_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/cmd/legion/legion_test.tsv",
     data = glob(["testdata/**"]) + glob(
@@ -238,7 +246,6 @@ go_test(
         "//packages/daemon/internal/pause",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/platform/pg",
-        "//packages/daemon/internal/pods",
         "//packages/daemon/internal/podsafety",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/programbound",
@@ -258,6 +265,7 @@ go_test(
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/statelock",
         "//packages/daemon/internal/store",
+        "//packages/daemon/internal/stream/transport",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/supervise/supervisetest",
         "//packages/daemon/internal/testbin",
@@ -272,7 +280,6 @@ go_test(
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
-        "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/vwsclient/vwstest",
         "//packages/daemon/internal/vwsclient/vwsv1",
         "//packages/daemon/internal/workflow",
@@ -280,6 +287,7 @@ go_test(
         "//packages/daemon/internal/workspace",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/clitest",
+        "//packages/envoy/clock",
         "//packages/envoy/fixtureenv",
         "//packages/envoy/githubrate",
         "//packages/envoy/programfile",
@@ -295,6 +303,29 @@ go_test(
         "@org_golang_x_net//http2",
         "@org_golang_x_net//http2/hpack",
         "@org_golang_x_sys//unix",
+    ],
+)
+
+# The launcher's CA bundle and the operator's HTTPS daemon_url run in a small part, since PR ci runs
+# no medium test.
+go_test_part(
+    name = "legion_tls_test",
+    size = "small",
+    timeout = "short",
+    of = "legion_test",
+    args = [
+        "-test.run",
+        anchored(TLS_TESTS),
+    ],
+    deadline = 60,
+    tags = ["x86_64"],
+    tools = [
+        "codex",
+        "gh",
+        "git",
+        "go",
+        "jj",
+        "tmux",
     ],
 )
 

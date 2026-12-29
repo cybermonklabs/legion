@@ -104,11 +104,10 @@ func TestTheWindowReadsADeliveryOnEitherFormOnceForItsSession(t *testing.T) {
 		t.Fatalf("count each session's deliveries: %v", err)
 	}
 	wantCounted := []answerswindow.Subject{
-		{Session: "AN." + other, InWindow: 1, BeforeWindow: 0},
 		{Session: "digit-session", InWindow: 1, BeforeWindow: 0},
 		{Session: "eq=session", InWindow: 1, BeforeWindow: 0},
 		{Session: "five-session", InWindow: 1, BeforeWindow: 0},
-		{Session: other, InWindow: 2, BeforeWindow: 0},
+		{Session: other, InWindow: 3, BeforeWindow: 0},
 		{Session: reader, InWindow: 4, BeforeWindow: 1},
 		{Session: subagent, InWindow: 1, BeforeWindow: 0},
 		{Session: "ten-session", InWindow: 1, BeforeWindow: 0},
@@ -121,7 +120,7 @@ func TestTheWindowReadsADeliveryOnEitherFormOnceForItsSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the window: %v", err)
 	}
-	want := answerswindow.Subjects{Since: since.UTC(), Old: wantCounted[5], Most: wantCounted[4], Fewest: wantCounted[0]}
+	want := answerswindow.Subjects{Since: since.UTC(), Old: wantCounted[4], Most: wantCounted[3], Fewest: wantCounted[0]}
 	if !reflect.DeepEqual(subjects, want) {
 		t.Errorf("Read answers %+v, want %+v", subjects, want)
 	}

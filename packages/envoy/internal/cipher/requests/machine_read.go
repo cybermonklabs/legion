@@ -34,7 +34,7 @@ import (
 // session grant's creation check,
 // followed by name=<the secret's name>, type=<its type>, class=<secrets.MintErrorClass of the
 // error>, attempts=<secrets.MintAttempts of the error: the attempts the upstream call the mint
-// failed at made, 1 to 3, and 0 for a failure that was no call's> and error=<the minter's
+// failed at made, 1 to 3, and 0 for any other failure> and error=<the minter's
 // message>, which never holds the stored value or a token. The session's answer is 502
 // MINT_FAILED; this line is the operator's. A mint whose caller went away before it failed, at a
 // release or at that check (context.Canceled), writes no line: that is the caller's leaving and no

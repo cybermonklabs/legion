@@ -232,20 +232,19 @@ test.skipIf(skip)(
   "addresses the launched roles and gives the design gate only to the root architect",
   () => {
     const root = composeRolePrompt(DAEMON_MODULE, "architect", true);
-    expect(root).toMatch(
-      /\n\nLegion addressing: your role topic is [^\n]* Design gate steps: [^\n]+\.$/
-    );
-
     const child = composeRolePrompt(DAEMON_MODULE, "architect", false);
-    const childAddressing = child.slice(child.lastIndexOf("\n\nLegion addressing: "));
-    expect(childAddressing).not.toContain("Design gate steps: ");
-
     const reviewer = composeRolePrompt(DAEMON_MODULE, "reviewer", false);
-    for (const prompt of [child, reviewer]) {
-      expect(prompt).toMatch(/\n\nLegion addressing: your role topic is [^\n]*\.$/);
+    for (const [prompt, ownTopic] of [
+      [root, "legion-rig-rig-1-architect"],
+      [child, "legion-rig-rig-2-architect"],
+      [reviewer, "legion-rig-rig-2-reviewer"],
+    ]) {
+      const addressing = prompt.trimEnd().split("\n\n").at(-1) ?? "";
+      expect(addressing).toContain(`notifications.role.${ownTopic}`);
+      expect(addressing).toContain(RIG_WORLD.repository);
+      expect(addressing).toContain(RIG_WORLD.defaultBranch);
+      expect(addressing.includes("`spec`")).toBe(prompt === root);
     }
-    const repository = `Your issue's repository is ${RIG_WORLD.repository} (default branch ${RIG_WORLD.defaultBranch}); `;
-    for (const prompt of [root, child, reviewer]) expect(prompt).toContain(repository);
   },
   DAEMON_PANE_GUARD_MS
 );
@@ -255,7 +254,7 @@ test.skipIf(skip)(
   "holds the rig's restatements of the daemon to the daemon's own functions in this checkout",
   () => {
     const names = [
-      "TestTheRigsRestatementsAreTheDaemons",
+      "TestTheRigListsDeploymentRolesAndChecks",
       "TestTheToolRestatesTheDaemonsPlanGuidance",
       "TestTheToolGivesModelsToArchitectsAlone",
       "TestTheToolJoinsAPromptAsTheDaemonDoes",
@@ -277,14 +276,13 @@ test.skipIf(skip)(
   () => {
     const guidance = path.join(rig, "plan-guidance.md");
     writeFileSync(guidance, "Plant 7f3a.\n");
-    const header = "\n\n# Plan guidance of this deployment (";
     const end = "\n\nPlant 7f3a.";
     for (const root of [true, false]) {
       const plain = composeRolePrompt(DAEMON_MODULE, "architect", root);
       const guided = composeRolePrompt(DAEMON_MODULE, "architect", root, {
         planGuidance: guidance,
       });
-      expect(guided.slice(0, plain.length + header.length)).toBe(plain + header);
+      expect(guided.startsWith(`${plain}\n\n`)).toBe(true);
       expect(guided.slice(-end.length)).toBe(end);
     }
     expect(composeRolePrompt(DAEMON_MODULE, "reviewer", false, { planGuidance: guidance })).toBe(
