@@ -14,20 +14,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func changeRow(t *testing.T, database *Store, statement string, args ...any) {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), statement, args...); err != nil {
-		t.Fatalf("%s: %v", statement, err)
-	}
-}
-
 func namesHoldingKey(t *testing.T, db *Store, key string) []string {
 	t.Helper()
 	tx := readerTx(t, db)
 	readerSQL(t, tx, "set local role "+readerProbeRole(t, tx))
 	rows, err := tx.Query(t.Context(), `with held(at, text) as (
 			select 'relation', relname::text from pg_class
-			union all select 'bound of ' || relname, pg_get_expr(relpartbound, oid) from pg_class where relispartition
+			union all select 'bound of ' || relname, pg_get_expr(relpartbound, 0) from pg_class where relispartition
 			union all select 'constraint', conname::text from pg_constraint
 			union all select 'definition of ' || conname, pg_get_constraintdef(oid) from pg_constraint
 			union all select 'index ' || indexrelid::regclass::text, pg_get_indexdef(indexrelid) from pg_index
@@ -63,13 +56,13 @@ const vectorRowSQL = `to_jsonb(v) - 'embedding' - 'embedding_prefix'`
 func seedPartitionedProject(t *testing.T, db *Store, key string, issues int) partitionedProject {
 	t.Helper()
 	p := partitionedProject{db: db, key: key, partition: "meaning_vectors_p_" + strings.ToLower(key), notes: "notes_" + strings.ToLower(key), first: map[string]string{}}
-	changeRow(t, db, `insert into projects (key, name, default_assignee) values ($1, $1, 'alice@example.test')`, key)
-	changeRow(t, db, `insert into issues (key, project_key, number, title, created_by, rank)
+	execFixture(t, t.Context(), db, "make the project", `insert into projects (key, name, default_assignee) values ($1, $1, 'alice@example.test')`, key)
+	execFixture(t, t.Context(), db, "make its issues", `insert into issues (key, project_key, number, title, created_by, rank)
 		select $1::text || '-' || n, $1::text, n, 'An issue', '{"kind":"user","id":"alice"}', lpad(n::text, 8, '0') from generate_series(1, $2::integer) n`, key, issues)
-	changeRow(t, db, `insert into embeddings (kind, id, text_snapshot, content_hash, embedding, model, embedded_at)
+	execFixture(t, t.Context(), db, "embed them", `insert into embeddings (kind, id, text_snapshot, content_hash, embedding, model, embedded_at)
 		select 'issue', key, 'test', 'hash', array_fill(0.01::real, array[1536])::vector, 'test', now() from issues where project_key = $1
 		on conflict (kind, id) do update set embedding = excluded.embedding, model = excluded.model`, key)
-	changeRow(t, db, `create table public.`+p.notes+` (id integer)`)
+	execFixture(t, t.Context(), db, "make a table with the key in its name", `create table public.`+p.notes+` (id integer)`)
 	rows, err := db.Pool.Query(t.Context(), `select id, (`+vectorRowSQL+`)::text from meaning_vectors v where project_key = $1`, key)
 	if err != nil {
 		t.Fatal(err)
@@ -93,19 +86,29 @@ func (p partitionedProject) jobs(t *testing.T) {
 
 func (p partitionedProject) record(t *testing.T, visibility string, revision int, state string) {
 	t.Helper()
-	changeRow(t, p.db, `with changed as (update projects set visibility = $2 where key = $1)
+	execFixture(t, t.Context(), p.db, "record the switch", `with changed as (update projects set visibility = $2 where key = $1)
 		insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
 		values ($1, $3, $4, 'alice@example.test', now())`, p.key, visibility, revision, state)
 }
 
 func (p partitionedProject) step(t *testing.T) {
 	t.Helper()
+	p.stepOf(t, 2)
+}
+
+func (p partitionedProject) stepOf(t *testing.T, batch int) {
+	t.Helper()
 	if err := pgx.BeginFunc(t.Context(), p.db.Pool, func(tx pgx.Tx) error {
-		_, err := dropMeaningVectorPartitionStep(t.Context(), tx, p.key, 2)
+		_, err := dropMeaningVectorPartitionStep(t.Context(), tx, p.key, batch)
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func (p partitionedProject) attached(t *testing.T) bool {
+	t.Helper()
+	return repairCount(t, p.db, `select count(*) from pg_inherits where inhparent = 'public.meaning_vectors'::regclass and inhrelid = to_regclass($1)`, "public."+p.partition) == 1
 }
 
 func (p partitionedProject) attach(t *testing.T) {
@@ -152,8 +155,8 @@ func (p partitionedProject) writeMeanwhile(t *testing.T) (embedded, deleted stri
 	if err := p.db.Pool.QueryRow(t.Context(), `select min(id), max(id) from public.`+p.partition).Scan(&embedded, &deleted); err != nil || embedded == deleted {
 		t.Fatalf("the detached partition holds the rows %q to %q (%v), want two", embedded, deleted, err)
 	}
-	changeRow(t, p.db, `update embeddings set embedding = array_fill(0.02::real, array[1536])::vector where kind = 'issue' and id = $1`, embedded)
-	changeRow(t, p.db, `delete from embeddings where kind = 'issue' and id = $1`, deleted)
+	execFixture(t, t.Context(), p.db, "write a vector meanwhile", `update embeddings set embedding = array_fill(0.02::real, array[1536])::vector where kind = 'issue' and id = $1`, embedded)
+	execFixture(t, t.Context(), p.db, "delete a source meanwhile", `delete from embeddings where kind = 'issue' and id = $1`, deleted)
 	p.repair(t)
 	return embedded, deleted
 }
@@ -199,14 +202,14 @@ func TestNoNameHoldsTheKeyOfAPrivateProject(t *testing.T) {
 	const inDefault = "meaning_vectors_default"
 	db := openLabelTestStore(t)
 	ctx := t.Context()
-	changeRow(t, db, `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
+	execFixture(t, t.Context(), db, "end the fill", `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
 
 	t.Run("made private under a preparation", func(t *testing.T) {
 		p := seedPartitionedProject(t, db, "MVSECRET", 4)
 		p.attach(t)
 		p.requireVectors(t, "before the move", p.partition, "", "")
 		p.holdsKey(t, "before the move", true)
-		if err := db.dropMeaningVectorPartition(ctx, p.key, dropMeaningVectorPartitionStep); !errors.Is(err, ErrProjectKeyNamed) {
+		if err := db.dropMeaningVectorPartition(ctx, p.key, meaningVectorMoveBatch); !errors.Is(err, errProjectNotHidden) {
 			t.Errorf("the partition of a public project was dropped: %v", err)
 		}
 		p.record(t, "private", 1, "preparing")
@@ -223,7 +226,7 @@ func TestNoNameHoldsTheKeyOfAPrivateProject(t *testing.T) {
 		p.jobs(t)
 		p.holdsKey(t, "after the job that comes when the preparation has ended", false)
 		p.requireVectors(t, "after the job that comes when the preparation has ended", inDefault, embedded, deleted)
-		if err := db.dropMeaningVectorPartition(ctx, p.key, dropMeaningVectorPartitionStep); err != nil {
+		if err := db.dropMeaningVectorPartition(ctx, p.key, meaningVectorMoveBatch); err != nil {
 			t.Errorf("a second drop: %v", err)
 		}
 		p.settled(t, "with a private project that has no partition", true)
@@ -236,13 +239,13 @@ func TestNoNameHoldsTheKeyOfAPrivateProject(t *testing.T) {
 	t.Run("private without a preparation, and the move stopped halfway", func(t *testing.T) {
 		p := seedPartitionedProject(t, db, "MVRESTORED", 6)
 		p.attach(t)
-		changeRow(t, db, `update projects set visibility = 'private' where key = $1`, p.key)
+		execFixture(t, t.Context(), db, "make the project private", `update projects set visibility = 'private' where key = $1`, p.key)
 		p.step(t)
 		p.step(t)
 		embedded, deleted := p.writeMeanwhile(t)
 		p.holdsKey(t, "with the move stopped halfway", true)
 		p.settled(t, "with the move stopped halfway", false)
-		if err := db.attachMissingMeaningVectorPartitions(ctx); err != nil {
+		if _, err := (&meaningVectorPass{store: db, batch: meaningVectorMoveBatch}).attachMissing(ctx); err != nil {
 			t.Fatal(err)
 		}
 		p.holdsKey(t, "control: after a job that only makes partitions", true)
@@ -254,7 +257,7 @@ func TestNoNameHoldsTheKeyOfAPrivateProject(t *testing.T) {
 
 	t.Run("made private after the job has listed it", func(t *testing.T) {
 		earlier, p := seedPartitionedProject(t, db, "MVEARLIER", 1), seedPartitionedProject(t, db, "MVLISTED", 2)
-		changeRow(t, db, `create function public.hide_listed() returns trigger language plpgsql as $$ begin
+		execFixture(t, t.Context(), db, "hide the listed project during the pass", `create function public.hide_listed() returns trigger language plpgsql as $$ begin
 				update public.projects set visibility = 'private' where key = 'MVLISTED';
 				return null;
 			end $$;
@@ -287,9 +290,9 @@ func TestNoNameHoldsTheKeyOfAPrivateProject(t *testing.T) {
 func TestTheVectorsOfAPrivateProjectAnswerFromTheDefaultPartition(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
-	changeRow(t, db, `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
+	execFixture(t, t.Context(), db, "end the fill", `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
 	p := seedPartitionedProject(t, db, "MVWHOLE", 3)
-	changeRow(t, db, `update embeddings e set embedding = (select array_agg(case when g <= 100 * i.number then 1 else 0.1 end::real order by g) from generate_series(1, 1536) g)::vector
+	execFixture(t, t.Context(), db, "tell the vectors apart", `update embeddings e set embedding = (select array_agg(case when g <= 100 * i.number then 1 else 0.1 end::real order by g) from generate_series(1, 1536) g)::vector
 		from issues i where i.key = e.id and e.kind = 'issue' and i.project_key = $1`, p.key)
 	nearest := func(stage, table string) {
 		t.Helper()
@@ -308,12 +311,12 @@ func TestTheVectorsOfAPrivateProjectAnswerFromTheDefaultPartition(t *testing.T) 
 	}
 	p.jobs(t)
 	nearest("public", p.partition)
-	changeRow(t, db, `update projects set visibility = 'private' where key = $1`, p.key)
+	execFixture(t, t.Context(), db, "make the project private", `update projects set visibility = 'private' where key = $1`, p.key)
 	p.settled(t, "with a private project whose move nobody began", false)
 	p.jobs(t)
 	p.holdsKey(t, "after the job that makes the whole move", false)
 	nearest("private", "meaning_vectors_default")
-	changeRow(t, db, `update projects set visibility = 'public' where key = $1`, p.key)
+	execFixture(t, t.Context(), db, "make the project public", `update projects set visibility = 'public' where key = $1`, p.key)
 	p.settled(t, "public again, before the job", false)
 	p.jobs(t)
 	p.holdsKey(t, "public again", true)
@@ -328,7 +331,7 @@ func TestAProjectMadePrivateWhileAGraphIsBuiltGetsNoGraph(t *testing.T) {
 			t.Parallel()
 			db := openLabelTestStore(t)
 			ctx := testwait.Context(t)
-			changeRow(t, db, `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
+			execFixture(t, t.Context(), db, "end the fill", `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
 			building, listed, public := seedPartitionedProject(t, db, "MVBUILDA", 2), seedPartitionedProject(t, db, "MVBUILDB", 2), seedPartitionedProject(t, db, "MVBUILDC", 2)
 			if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 				t.Fatal(err)
@@ -358,7 +361,7 @@ func TestAProjectMadePrivateWhileAGraphIsBuiltGetsNoGraph(t *testing.T) {
 				return waits, waits
 			})
 
-			changeRow(t, db, `update projects set visibility = 'private' where key = any($1)`, []string{building.key, listed.key})
+			execFixture(t, t.Context(), db, "make two projects private", `update projects set visibility = 'private' where key = any($1)`, []string{building.key, listed.key})
 			if otherServer {
 				if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 					t.Fatal(err)
@@ -395,7 +398,7 @@ func TestThePartitionOfOneHiddenProjectHoldsUpNoOther(t *testing.T) {
 		hidden.record(t, "public", 1, "preparing")
 	}
 	added := seedPartitionedProject(t, db, "MVNEW", 2)
-	changeRow(t, db, `create function public.cancel_preparation() returns trigger language plpgsql as $$ begin
+	execFixture(t, t.Context(), db, "cancel the preparation during the move", `create function public.cancel_preparation() returns trigger language plpgsql as $$ begin
 			insert into public.project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
 			values (new.project_key, 2, 'cancelled', 'alice@example.test', now()) on conflict do nothing;
 			return null;
