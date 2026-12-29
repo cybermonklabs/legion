@@ -159,7 +159,7 @@ func (d Drop) cause() string {
 	case d.Holder:
 		return "its " + d.expiryPeriod() + " ended before the session that holds the role now took it"
 	}
-	return "its " + d.expiryPeriod() + " ended, and Envoy found no live session that holds the role"
+	return "Envoy found no live session that holds the role after its " + d.expiryPeriod() + " ended"
 }
 
 // ReadRole tells the reader of a letter about a role where to see its holder, which the letter does
@@ -194,7 +194,7 @@ func (d Drop) causeText() string {
 	case d.Holder:
 		return "The " + d.expiryPeriod() + " ended before the session that holds the role now took the message."
 	}
-	return "The " + d.expiryPeriod() + " ended, and Envoy found no live session that holds the role."
+	return "Envoy found no live session that holds the role after the " + d.expiryPeriod() + " ended."
 }
 
 func (d Drop) earlierForward() string {

@@ -6,20 +6,19 @@ body: |-
   role now". Every dead letter about a role points to `envoy_role_get` and says that it names only
   the present holder. The dead letter of a direct message names the session that the sender
   addressed, also after a second hand-over, where it named the session that was replaced last. It
-  always says that a session that replaced the addressed one may have received the message. Where
-  Envoy knows that a session may have received the message, the letter says so, no longer says to look there, and asks
+  always says that a session that replaced the addressed one may have received the message. Where a
+  session may have received the message, the letter says so, no longer says to look there, and asks
   the sender to say in a repeat that it may repeat an earlier one. The letter now says this too for
   a copy that Envoy took from the subject of a session that held the role before, and for a repeat
   that Envoy keeps, or cannot keep for its size, after an earlier kept copy was handed over or had
   ended. Every letter asks for a new key, and for a shorter message where the size ended it. Where
   the keep time of a role message ended with no forward and the listener then finds no live session
-  that holds the role, the letter says that the time ended and Envoy found none.
-  The letter of a message that is too large with its `Envoy-Origin-Subject` header cuts an event id
-  longer than 128 bytes, so that a long id does not make the letter too large to send.
-  Repeated sends of a kept copy's letter reuse its recorded identifiers, and daemon reports keep
-  their existing identifiers. An unkept letter keeps its existing message id and key on the
-  session's agent subject; on the notice lane, each sending listener draws fresh identifiers.
-  The listener's log lines name the letter's event id.
+  that holds the role, the letter says that Envoy found none after that time. It said that no
+  session held the role in that time. The letter of a message that is too large with its
+  `Envoy-Origin-Subject` header cuts an event id longer than 128 bytes, so that a long id does not
+  make the letter too large to send.
+  Each letter keeps its message id and its dedupe key, so no sender gets a second one, and the
+  listener's log lines keep the ids.
 time: 2026-12-29T04:30:00Z
 custom:
     Issue: INFRA-9529
