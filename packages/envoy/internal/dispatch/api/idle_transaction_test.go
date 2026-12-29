@@ -417,19 +417,19 @@ func TestACommentOutwaitsItsDocument(t *testing.T) {
 	for _, wait := range []struct {
 		name string
 		want int
-		hold func(t *testing.T, documents *docs.Service, versioned *docs.PgVersioned, artifactID string, write func() *httptest.ResponseRecorder) (release func())
+		hold func(t *testing.T, documents *docs.Service, versioned *docs.PgVersioned, artifactID string, write func() error) (release func())
 	}{
-		{"load", http.StatusCreated, func(t *testing.T, documents *docs.Service, versioned *docs.PgVersioned, artifactID string, _ func() *httptest.ResponseRecorder) func() {
+		{"load", http.StatusCreated, func(t *testing.T, documents *docs.Service, versioned *docs.PgVersioned, artifactID string, _ func() error) func() {
 			if err := documents.Evict(context.Background(), artifactID); err != nil {
 				t.Fatalf("close the document's room: %v", err)
 			}
 			return versioned.HoldFoldsForTest()
 		}},
-		{"previous writer", http.StatusCreated, func(t *testing.T, documents *docs.Service, _ *docs.PgVersioned, artifactID string, write func() *httptest.ResponseRecorder) func() {
+		{"previous writer", http.StatusCreated, func(t *testing.T, documents *docs.Service, _ *docs.PgVersioned, artifactID string, write func() error) func() {
 			documents.SetWriterWaitForTest(time.Minute, shortIdleBound/3)
 			return holdPreviousWriter(t, documents, artifactID, write)
 		}},
-		{"previous writer past the wait's limit", http.StatusServiceUnavailable, func(t *testing.T, documents *docs.Service, _ *docs.PgVersioned, artifactID string, write func() *httptest.ResponseRecorder) func() {
+		{"previous writer past the wait's limit", http.StatusServiceUnavailable, func(t *testing.T, documents *docs.Service, _ *docs.PgVersioned, artifactID string, write func() error) func() {
 			documents.SetWriterWaitForTest(4*shortIdleBound, shortIdleBound/3)
 			return holdPreviousWriter(t, documents, artifactID, write)
 		}},
@@ -446,7 +446,9 @@ func TestACommentOutwaitsItsDocument(t *testing.T) {
 					"body": "On " + quote, "anchor": map[string]string{"artifact": "spec", "quote": quote},
 				}, "alice")
 			}
-			release := wait.hold(t, deps.Docs.(*docs.Service), versioned, issue.PrimaryArtifactID, func() *httptest.ResponseRecorder { return comment("Alpha paragraph") })
+			release := wait.hold(t, deps.Docs.(*docs.Service), versioned, issue.PrimaryArtifactID, func() error {
+				return insertLiveBlocks(database, deps.Docs, issue.PrimaryArtifactID, "Charlie paragraph.", model.Actor{Kind: "user", ID: "alice"})
+			})
 			answered := make(chan *httptest.ResponseRecorder, 1)
 			go func() { answered <- comment("Bravo paragraph") }()
 			testwait.Quiet(t, "the comment's answer", answered, 2*shortIdleBound, "the wait is what the comment's transaction sits idle for")
@@ -463,12 +465,12 @@ func TestACommentOutwaitsItsDocument(t *testing.T) {
 	}
 }
 
-func holdPreviousWriter(t *testing.T, documents *docs.Service, artifactID string, write func() *httptest.ResponseRecorder) (release func()) {
+func holdPreviousWriter(t *testing.T, documents *docs.Service, artifactID string, write func() error) (release func()) {
 	t.Helper()
 	if err := documents.ArmLiveWritePause(artifactID, docs.PauseAfterCommit); err != nil {
 		t.Fatalf("arm the pause after the previous write's commit: %v", err)
 	}
-	wrote := make(chan *httptest.ResponseRecorder, 1)
+	wrote := make(chan error, 1)
 	go func() { wrote <- write() }()
 	if err := documents.AwaitLiveWriteParked(testwait.Context(t), artifactID, docs.PauseAfterCommit); err != nil {
 		t.Fatalf("the previous write never parked between its commit and its publish: %v", err)
@@ -477,8 +479,8 @@ func holdPreviousWriter(t *testing.T, documents *docs.Service, artifactID string
 		if _, err := documents.ReleaseLiveWritePause(artifactID, docs.PauseAfterCommit); err != nil {
 			t.Errorf("release the previous write: %v", err)
 		}
-		if answer := testwait.Receive(t, "the previous write to finish", wrote); answer.Code != http.StatusCreated {
-			t.Errorf("the previous write: status=%d body=%s, want 201", answer.Code, answer.Body.String())
+		if err := testwait.Receive(t, "the previous write to finish", wrote); err != nil {
+			t.Errorf("the previous write: %v", err)
 		}
 	})
 	testcleanup.Add(t, release)
