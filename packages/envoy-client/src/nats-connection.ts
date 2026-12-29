@@ -104,7 +104,7 @@ export function natsConnectionOptions(input: {
     ...(websocket ? { wssOnly: true, ignoreClusterUpdates: true } : {}),
     name: input.name,
     ...natsAuthOptions(input.credential),
-    timeout: input.timing?.dialTimeoutMs ?? NATS_DIAL_TIMEOUT_MS,
+    timeout: NATS_DIAL_TIMEOUT_MS,
     reconnect: true,
     maxReconnectAttempts: -1,
     pingInterval: input.timing?.pingIntervalMs ?? NATS_PING_INTERVAL_MS,
