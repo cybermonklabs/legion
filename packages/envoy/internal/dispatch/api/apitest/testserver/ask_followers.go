@@ -1,0 +1,25 @@
+//go:build testhooks
+
+package testserver
+
+import (
+	"net/http"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+)
+
+func OpenAskAs(t *testing.T, handler http.Handler, issueKey, sessionID, question string) string {
+	t.Helper()
+	response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/asks", map[string]any{
+		"question": question,
+		"options":  []map[string]string{{"label": "Yes"}, {"label": "No"}},
+		"actor":    map[string]any{"kind": "session", "id": sessionID},
+	})
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create ask: status=%d body=%s", response.Code, response.Body.String())
+	}
+	return apitest.DecodeBody[struct {
+		ID string `json:"id"`
+	}](t, response).ID
+}

@@ -1,0 +1,9 @@
+//go:build testhooks
+
+package apitest
+
+import (
+	"regexp"
+)
+
+var SettingSelect = regexp.MustCompile(`(?is)^(?:\s|--[^\n]*|/\*.*?\*/)*select\s+set_config\s*\(`)
