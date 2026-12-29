@@ -122,6 +122,7 @@ type outbox struct {
 	hold                  func(record.OutboxRow) bool
 	beforeStartTask       func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
 	passedStartStop       func(ctx context.Context, row record.OutboxRow)
+	beforeStartRecord     func(ctx context.Context, row record.OutboxRow)
 	beforeStatusWrite     func(record.OutboxRow)
 	failFinish            func(record.OutboxRow) error
 	issueLocks            *issuelock.Locks
@@ -3304,6 +3305,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if payload.LevelResume() {
 				task.Entry = 0
 			}
+		}
+		if r.beforeStartRecord != nil {
+			r.beforeStartRecord(ctx, row)
 		}
 		if err := machine.StartedBy(ctx, row.ID, task); err != nil {
 			return fmt.Errorf("record the start of claim %s: %w", token, err)
