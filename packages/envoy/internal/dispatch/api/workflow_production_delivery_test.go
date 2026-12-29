@@ -177,11 +177,11 @@ func TestNativeProductionWaitsForExactProtectedMerge(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name            string
-		unprovenBase    string
+		retainedBase    string
 		providerHasDate bool
 	}{
-		{name: "prelaunch_merge_row", unprovenBase: "main", providerHasDate: true},
-		{name: "undated_merge_row", unprovenBase: "main"},
+		{name: "prelaunch_merge_row", retainedBase: "main", providerHasDate: true},
+		{name: "undated_merge_row", retainedBase: "main"},
 		{name: "provider_close_supplies_missing_base", providerHasDate: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -225,30 +225,55 @@ func TestNativeProductionWaitsForExactProtectedMerge(t *testing.T) {
 			}
 			seedExec(t, f.database, "retain a merged row without a provider close observation", `
 				update pull_request_heads set state = 'merged', base_ref = $3, merge_commit_sha = $4,
-					merged_at = $5 where repo = $1 and number = $2`, repository, number, tc.unprovenBase, merge, reportedMergeAt)
+					merged_at = $5 where repo = $1 and number = $2`, repository, number, tc.retainedBase, merge, reportedMergeAt)
 			checkKey := workflowstore.GeneratedProductionTaskKey(1, producer.TaskKey)
 			close := closeRig{routeTour: f.routeTour, project: legionProjectOf(issue), issue: issue, daemon: f.daemon}
 			awaitingProof := f.workflow(t)
-			if got := awaitingProof.Pull(repository, number); got == nil || got.State != "merged" || got.Head != head || got.Merge != merge || got.Base != tc.unprovenBase {
-				t.Fatalf("the pre-close observation is %+v, want exact pull %s#%d with base %q", got, repository, number, tc.unprovenBase)
+			baseKnown := tc.retainedBase != ""
+			if got := awaitingProof.Pull(repository, number); got == nil || got.State != "merged" || got.Head != head ||
+				got.Merge != merge || got.Base != tc.retainedBase || got.Protected != baseKnown {
+				t.Fatalf("stored pull %s#%d = %+v, want exact head %s, merge %s, base %q and protected=%t",
+					repository, number, got, head, merge, tc.retainedBase, baseKnown)
 			}
 			if n := close.events(t, delivery.FinalizedEventType); n != 0 {
 				t.Fatalf("the retained row already has %d provider finalizations; want none", n)
 			}
-			if taskAttemptIn(t, awaitingProof, attemptID).Delivered || slices.ContainsFunc(awaitingProof.Tasks, func(slot workflowstore.TaskSlot) bool {
-				return slot.Key == checkKey && (slot.Ready || slot.LaunchReady)
-			}) {
-				t.Error("a stored merge row without current provider close evidence credited the producer or made production runnable")
+			requireProduction := func(view workflowstore.TaskWorkflow, delivered bool) []workflowstore.TaskSlot {
+				t.Helper()
+				if got := taskAttemptIn(t, view, attemptID).Delivered; got != delivered {
+					t.Fatalf("producer protected delivery = %t, want %t for %s#%d", got, delivered, repository, number)
+				}
+				var production []workflowstore.TaskSlot
+				for _, slot := range view.Tasks {
+					if slot.Key == checkKey {
+						production = append(production, slot)
+					}
+					if slot.Role == "merger" && (slot.Ready || slot.LaunchReady || slot.Attempt != "") {
+						t.Errorf("the stored pull opened an unexpected merger: %+v", slot)
+					}
+				}
+				if delivered && (len(production) != 1 || !production[0].Ready) {
+					t.Fatalf("production slots = %+v, want one ready slot for %s", production, checkKey)
+				}
+				if !delivered && slices.ContainsFunc(production, func(slot workflowstore.TaskSlot) bool {
+					return slot.Ready || slot.LaunchReady || slot.Attempt != ""
+				}) {
+					t.Fatalf("production slots became runnable without a protected base: %+v", production)
+				}
+				return production
 			}
+			requireProduction(awaitingProof, baseKnown)
 			response := close.close(t, close.daemon, uuid.NewString(), close.revision(t))
-			if response.Code != http.StatusConflict {
-				t.Fatalf("verified close with no provider close evidence returned %d, want 409", response.Code)
+			if baseKnown {
+				wantCloseRefused(t, response, apicode.CloseCheckPending, checkKey)
+			} else {
+				wantCloseRefused(t, response, apicode.CloseDeliveryMissing, "work", "waiting for the protected merge")
 			}
 
 			seen := time.Now().UTC().Truncate(time.Microsecond)
 			pull.BaseRef, pull.State, pull.MergeCommitSHA = base, "merged", merge
 			pull.EventAt, pull.CheckedAt, pull.MergedAt = &seen, &seen, reportedMergeAt
-			if tc.unprovenBase == "" {
+			if tc.retainedBase == "" {
 				pull.MergedAt = &seen
 			}
 			observe()
@@ -264,18 +289,7 @@ func TestNativeProductionWaitsForExactProtectedMerge(t *testing.T) {
 				issue, delivery.FinalizedEventType, repository, number, head, merge, base).Scan(&exact); err != nil || exact != 1 {
 				t.Fatalf("exact protected provider finalizations = %d, want one: %v", exact, err)
 			}
-			var production []workflowstore.TaskSlot
-			for _, slot := range confirmed.Tasks {
-				if slot.Key == checkKey {
-					production = append(production, slot)
-				}
-				if slot.Role == "merger" && (slot.Ready || slot.LaunchReady || slot.Attempt != "") {
-					t.Errorf("protected work still needs a merger: %+v", slot)
-				}
-			}
-			if len(production) != 1 || !production[0].Ready {
-				t.Fatalf("production slots = %+v, want one ready slot for the confirmed merge", production)
-			}
+			production := requireProduction(confirmed, true)
 			attempt := takeGeneratedRolesTask(t, f, production[0])
 			worker := f.worker(t, "session-flow-merge-tester")
 			binding := uuid.NewString()
