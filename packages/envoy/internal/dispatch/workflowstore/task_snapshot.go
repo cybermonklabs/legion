@@ -2007,7 +2007,7 @@ func (w *TaskWorkflow) unfinishedChangeOf(slot *TaskSlot) (string, bool) {
 	}
 	result := w.TaskResultAttempt(slot)
 	return w.FixesDefect(slot), result == nil || !result.Delivered &&
-		(!result.PassStands || w.SeparatelyMerges(*task) && ResultPullRequest(result) != nil)
+		!result.PassStands
 }
 
 func (w *TaskWorkflow) IndependentOf(check, contribution *TaskAttempt) bool {
