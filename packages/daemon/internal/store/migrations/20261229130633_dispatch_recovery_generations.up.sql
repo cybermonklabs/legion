@@ -4,10 +4,15 @@
 -- row into the base and removing it from the generation happen in one transaction.
 --
 -- Before pinning a release that reads only the base tables, stop every daemon of the
--- database, finish folding each published generation, and discard unpublished work.
+-- database, finish folding each published generation, discard unpublished work, and
+-- drop what this migration made, so that the schema is the release before's again.
 --
 -- select public.fold_dispatch_recovery(id, 2147483647) from public.dispatch_recovery_generations where state = 'published';
--- delete from public.dispatch_recovery_generations;
+-- drop function if exists public.dispatch_mirror_rows(text[]);
+-- drop function if exists public.fold_dispatch_recovery(bigint, integer);
+-- drop view if exists public.published_dispatch_recovery_rows;
+-- drop table if exists public.dispatch_recovery_rows;
+-- drop table if exists public.dispatch_recovery_generations;
 create table dispatch_recovery_generations (
     id bigint generated always as identity primary key,
     project text not null,
