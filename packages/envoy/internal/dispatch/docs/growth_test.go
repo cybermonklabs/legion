@@ -371,8 +371,8 @@ func TestADocumentOverTheBoundWithItsTitlesReferencesIsStoredWithoutThem(t *test
 				}
 			}
 			lines := logs.Lines(rawTitlesMessage)
-			if strings.Count(lines, rawTitlesMessage) != 1 || !strings.Contains(lines, "artifact="+artifactID+" titles=1") || strings.Contains(lines, "u.test") {
-				t.Errorf("the log holds %q, want one line with the document and its one title", lines)
+			if strings.Count(lines, rawTitlesMessage) != 1 || !strings.Contains(lines, "artifact="+artifactID) || strings.Contains(lines, "u.test") {
+				t.Errorf("the log holds %q, want one line with the document and without its text", lines)
 			}
 			if held := titlesOf(liveTree(t, service, artifactID)); !slices.Equal(held, []string{row.title}) {
 				t.Errorf("the document holds the titles %q, want %q", held, row.title)
@@ -498,7 +498,7 @@ func TestAnEditBesideTitlesPastTwiceTheBoundWithTheirReferencesIsStored(t *testi
 		t.Fatalf("the edit = %.300v, want it taken", err)
 	}
 	requireStored("The end.")
-	if held := logs.Lines(rawTitlesMessage); strings.Count(held, fmt.Sprintf("artifact=%s titles=%d", artifactID, titles)) != 2 {
+	if held := logs.Lines(rawTitlesMessage); strings.Count(held, "artifact="+artifactID) != 2 {
 		t.Errorf("the log holds %q, want one line for each of the two versions", held)
 	}
 }
@@ -523,7 +523,7 @@ func TestEachUploadPastTheBoundLogsItsRawTitles(t *testing.T) {
 		if stored := latestVersionMarkdown(t, service, artifactID); stored != text {
 			t.Errorf("upload %d is stored as %d bytes opening %.60q, want the %d sent", upload, len(stored), stored, len(text))
 		}
-		if lines := strings.Count(logs.Lines(rawTitlesMessage), "artifact="+artifactID+" titles=1"); lines != upload {
+		if lines := strings.Count(logs.Lines(rawTitlesMessage), "artifact="+artifactID); lines != upload {
 			t.Errorf("after %d uploads the log holds %d lines on the document's title, want one for each version", upload, lines)
 		}
 	}

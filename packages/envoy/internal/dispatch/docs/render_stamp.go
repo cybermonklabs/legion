@@ -37,12 +37,12 @@ func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.Node) Ren
 }
 
 func logRawTitles(logger *slog.Logger, artifactID string, tree *pmdoc.Node, markdown string) {
-	titles, err := pmdoc.RawTitles(tree, markdown)
+	raw, err := pmdoc.RawTitles(tree, markdown)
 	if err != nil {
-		logTo(logger).Warn("dispatch: a version's titles were not counted", "artifact", artifactID, "error", err)
-	} else if titles > 0 {
+		logTo(logger).Warn("dispatch: how a version stores the line feeds of its titles is unknown", "artifact", artifactID, "error", err)
+	} else if raw {
 		logTo(logger).Warn("dispatch: a version stores the line feeds of its titles as they are, since the document is too large with their references",
-			"artifact", artifactID, "titles", titles)
+			"artifact", artifactID)
 	}
 }
 

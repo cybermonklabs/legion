@@ -22,8 +22,8 @@ func TestATitlesLineFeedReadsBackInEveryBlock(t *testing.T) {
 			continue
 		}
 		text := texts[index]
-		if held, certain := titlesAndOneWritten(doc); len(held) != 1 || held[0] != titles[index] || certain != titles[index] {
-			t.Errorf("%q reads with the titles %q, want %q", text, held, titles[index])
+		if held, certain := titlesOverLines(doc); !held || certain != titles[index] {
+			t.Errorf("%q reads with the title %q, want %q", text, certain, titles[index])
 		}
 		if rendered := mustRender(t, doc); rendered != text {
 			t.Errorf("Render() = %q, want %q", rendered, text)
@@ -72,16 +72,16 @@ func TestATitlesLineFeedsAreReferencesOnlyWhereTheDocumentHoldsThem(t *testing.T
 				if err != nil || referenced.b.Len() != MaxDocumentBytes+over {
 					t.Fatalf("with references the document is %d bytes (%v), want %d", referenced.b.Len(), err, MaxDocumentBytes+over)
 				}
-				want, titles := referenced.b.String(), 0
+				want := referenced.b.String()
 				if over > 0 {
-					want, titles = strings.ReplaceAll(want, titleLineFeed, "\n"), strings.Count(head.text, "](")
+					want = strings.ReplaceAll(want, titleLineFeed, "\n")
 				}
 				markdown, _, layout, err := RenderWithLayout(doc)
 				if err != nil || markdown != want {
 					t.Fatalf("RenderWithLayout() is %d bytes opening %.90q (%v), want %d opening %.90q", len(markdown), markdown, err, len(want), want)
 				}
-				if held, err := RawTitles(doc, markdown); err != nil || held != titles {
-					t.Errorf("RawTitles() = %d, %v, want %d", held, err, titles)
+				if raw, err := RawTitles(doc, markdown); err != nil || raw != (over > 0) {
+					t.Errorf("RawTitles() = %v, %v, want %v", raw, err, over > 0)
 				}
 				if layout.incremental == (over > 0) {
 					t.Errorf("a splice may start from this layout: %v", layout.incremental)
@@ -99,16 +99,16 @@ func TestRawTitlesAreToldFromTheSameWordsElsewhere(t *testing.T) {
 		{"with a line feed in a block of code", "[x](u \"a&#10;b\")\n\n```\n \"a\nb\"\n```\n\n"},
 		{"nowhere, where the references change the spelling beside them too", "\\_[x](u \"a&#10;&#10;b\")\\_\n\n"},
 	} {
-		for over, titles := range map[int]int{0: 0, 1: 1, 100: 1} {
+		for _, over := range []int{0, 1, 100} {
 			t.Run(fmt.Sprintf("%s, %d bytes over", head.name, over), func(t *testing.T) {
 				t.Parallel()
 				doc := grownTo(t, head.text, MaxDocumentBytes+over)
 				markdown := mustRender(t, doc)
-				if raw := strings.Contains(markdown, "[x](u \"a\n"); raw != (titles > 0) {
-					t.Fatalf("Render() opens %.60q, want its title with a raw line feed: %v", markdown, titles > 0)
+				if raw := strings.Contains(markdown, "[x](u \"a\n"); raw != (over > 0) {
+					t.Fatalf("Render() opens %.60q, want its title with a raw line feed: %v", markdown, over > 0)
 				}
-				if held, err := RawTitles(doc, markdown); err != nil || held != titles {
-					t.Errorf("RawTitles() = %d, %v, want %d", held, err, titles)
+				if raw, err := RawTitles(doc, markdown); err != nil || raw != (over > 0) {
+					t.Errorf("RawTitles() = %v, %v, want %v", raw, err, over > 0)
 				}
 			})
 		}
@@ -136,22 +136,22 @@ func TestRawTitlesAsksATitleThatIsWritten(t *testing.T) {
 				if strings.Contains(markdown, "[x](u \"a\nb\")") != (over > 0) || strings.Contains(markdown, "(u \"c") {
 					t.Fatalf("Render() opens %.90q, want the second title alone, with its line feed as it is: %v", markdown, over > 0)
 				}
-				if held, err := RawTitles(doc, markdown); err != nil || (held > 0) != (over > 0) {
-					t.Errorf("RawTitles() = %d, %v, want some: %v", held, err, over > 0)
+				if raw, err := RawTitles(doc, markdown); err != nil || raw != (over > 0) {
+					t.Errorf("RawTitles() = %v, %v, want %v", raw, err, over > 0)
 				}
 			})
 		}
 		t.Run(name+", alone", func(t *testing.T) {
 			t.Parallel()
 			doc := &Node{Type: "doc", Children: []*Node{cloneNode(unwritten), {Type: "paragraph", Children: []*Node{{Type: "text", Text: "z"}}}}}
-			if held, err := RawTitles(doc, mustRender(t, doc)); err != nil || held != 0 {
-				t.Errorf("RawTitles() = %d, %v, want 0 for a text that holds no title", held, err)
+			if raw, err := RawTitles(doc, mustRender(t, doc)); err != nil || raw {
+				t.Errorf("RawTitles() = %v, %v, want false for a text that holds no title", raw, err)
 			}
 		})
 	}
 }
 
-func TestARawTextFarBelowTheBoundCountsItsTitle(t *testing.T) {
+func TestARawTextFarBelowTheBoundIsToldByItsTitle(t *testing.T) {
 	t.Parallel()
 	doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
 		titledText("x", "a\n\nb"), {Type: "text", Text: "*" + strings.Repeat("~", 180_000) + "*"},
@@ -160,8 +160,8 @@ func TestARawTextFarBelowTheBoundCountsItsTitle(t *testing.T) {
 	if referenced := len(mustRenderReferenced(t, doc)); referenced <= MaxDocumentBytes || len(markdown) > MaxDocumentBytes/5 {
 		t.Fatalf("the document is %d bytes with references and stored as %d, want it past the bound and below a fifth of it", referenced, len(markdown))
 	}
-	if held, err := RawTitles(doc, markdown); err != nil || held != 1 {
-		t.Errorf("RawTitles() = %d, %v, want 1", held, err)
+	if raw, err := RawTitles(doc, markdown); err != nil || !raw {
+		t.Errorf("RawTitles() = %v, %v, want true", raw, err)
 	}
 }
 
