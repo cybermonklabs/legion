@@ -47,24 +47,6 @@ trip per event. That lets each destination take an issue's events in order whate
 backlog cases took about 1.6 times as long as with role routes published to the role's topic,
 and the burst cases about as long.
 
-## One commit of many events
-
-A run of three or more plain publishes to one destination of one owner goes as one fast batch
-(`laneRun`): its topic family, one session's copies, or the wakes of one dependent issue. A copy or
-a wake enters a run only once the topic publish of the owner's event before it has landed, so the
-first goes alone, and how many more go alone depends on when the outbox reads the topic's answers.
-
-`TestACommitOfManyEventsInOneLaneReachesTheBusWithinASecond` and the two tests beside it commit 50
-and 200 events of one issue in one transaction behind a round trip of 10 ms, and time the commit to
-the last acknowledgement. Measured on 2026-12-29 in a pod of 2 processors that other work shared.
-"Alone" is the outbox with its topic publishes in runs and every other publish alone.
-
-| Each event also goes to | Alone: 50 | Alone: 200 | In runs: 50 | In runs: 200 | Round trips of the 200 copies, alone and in runs |
-|---|---|---|---|---|---|
-| Nothing | | | 87 ms | 142 ms | |
-| A dependent issue, as a wake | 810 ms | 4,600 ms | 126 ms | 360 ms | 200, 8 |
-| A session | 1,395 ms | 3,283 ms | 112 ms | 371 ms | 200, 8 |
-
 ## Two real processes at the production step and ten times it
 
 The historical `TestTheOutboxLoadSteps` benchmark used real `envoy-dispatch` processes on one
