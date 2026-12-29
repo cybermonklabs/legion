@@ -86,6 +86,7 @@ export function Tabs<Id extends string>({
               onBeforeTabChange?.(activeTab);
               pointerCapturedScroll.current = true;
             }}
+            tabIndex={activeTab === tab.id ? 0 : -1}
             value={tab.id}
           >
             {tab.label}

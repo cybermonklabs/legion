@@ -57,15 +57,18 @@ test("a key that the page has handled on a tab does not move the focus again", (
   expect(document.activeElement).toBe(tab("Overview"));
 });
 
-test("the Tab key stops at the selected tab, wherever the arrows moved the focus", () => {
+test("the Tab key stops once, at the tab that had the focus last, and at another tab once that one is selected", () => {
   render(<Three />);
   const stops = () =>
     screen.getAllByRole("tab").flatMap((each) => (each.tabIndex === 0 ? [each.textContent] : []));
+  expect(stops()).toEqual(["Overview"]);
   act(() => tab("Overview").focus());
   fireEvent.keyDown(tab("Overview"), { key: "ArrowRight" });
-  expect(stops()).toEqual(["Overview"]);
-  fireEvent.click(tab("Notes"));
   expect(stops()).toEqual(["Notes"]);
+  act(() => tab("Notes").blur());
+  expect(stops()).toEqual(["Notes"]);
+  fireEvent.click(tab("Files"));
+  expect(stops()).toEqual(["Files"]);
 });
 
 test("Space presses a tab once, when the key goes down, however long it is held", () => {

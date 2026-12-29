@@ -13,6 +13,8 @@ import { usePaletteMark } from "./PaletteScope";
 interface TabsState {
   readonly selected: string;
   readonly select: (value: string) => void;
+  readonly stop: string;
+  readonly setStop: (value: string) => void;
   readonly tabId: string | undefined;
   readonly setTabId: (id: string | undefined) => void;
   readonly panelId: string | undefined;
@@ -54,14 +56,16 @@ export function Tabs<Value extends string>({
   const [chosen, setChosen] = useState<string>(defaultValue ?? "");
   const [tabId, setTabId] = useState<string>();
   const [panelId, setPanelId] = useState<string>();
+  const selected = value ?? chosen;
+  const [last, setLast] = useState({ selected, stop: selected });
+  const stop = last.selected === selected ? last.stop : selected;
+  const setStop = (next: string) => setLast({ selected, stop: next });
   const select = (next: string) => {
     setChosen(next);
     onValueChange?.(next as Value);
   };
   return (
-    <TabsContext
-      value={{ selected: value ?? chosen, select, tabId, setTabId, panelId, setPanelId }}
-    >
+    <TabsContext value={{ selected, select, stop, setStop, tabId, setTabId, panelId, setPanelId }}>
       <div {...props} />
     </TabsContext>
   );
@@ -105,8 +109,8 @@ export type TabProps = Omit<ComponentPropsWithRef<"button">, "disabled" | "type"
   readonly value: string;
 };
 
-export function Tab({ className, id, onClick, onKeyDown, value, ...props }: TabProps) {
-  const { panelId, select, selected, setTabId } = useTabs();
+export function Tab({ className, id, onClick, onFocus, onKeyDown, value, ...props }: TabProps) {
+  const { panelId, select, selected, setStop, setTabId, stop } = useTabs();
   const ownId = useId();
   const tabId = id ?? ownId;
   const active = value === selected;
@@ -114,6 +118,7 @@ export function Tab({ className, id, onClick, onKeyDown, value, ...props }: TabP
   return (
     <button
       aria-controls={active ? panelId : undefined}
+      tabIndex={value === stop ? 0 : -1}
       {...props}
       {...usePaletteMark()}
       aria-selected={active}
@@ -124,6 +129,10 @@ export function Tab({ className, id, onClick, onKeyDown, value, ...props }: TabP
         onClick?.(event);
         if (!active) select(value);
       }}
+      onFocus={(event) => {
+        onFocus?.(event);
+        setStop(value);
+      }}
       onKeyDown={(event) => {
         onKeyDown?.(event);
         if (event.defaultPrevented || event.key !== " ") return;
@@ -131,7 +140,6 @@ export function Tab({ className, id, onClick, onKeyDown, value, ...props }: TabP
         if (!event.repeat) event.currentTarget.click();
       }}
       role="tab"
-      tabIndex={active ? 0 : -1}
       type="button"
     />
   );
