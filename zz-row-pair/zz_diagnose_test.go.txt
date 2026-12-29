@@ -1,0 +1,119 @@
+package pmdoc_test
+
+import (
+	"fmt"
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+)
+
+func TestDiagnosePairs(t *testing.T) {
+	logged := []uint64{
+		36, 54, 111, 183, 201, 232, 257, 271, 335, 345, 449, 474, 480, 497, 543, 631, 648, 664, 670, 750, 756, 852, 937, 980,
+		1013, 1115, 1132, 1182, 1199, 1339, 1344, 1365, 1414, 1427,
+	}
+	var differ, differWithALineEnd []uint64
+	for seed := range uint64(1500) {
+		tables := pmdoctest.NewTables(seed)
+		before := tables.Table()
+		after, edit := tables.Edit(before)
+		pairBefore, pairAfter := pmdoc.ReadBackBlockPair(before, after)
+		wholeBefore, wholeAfter := pmdoc.ReadBackBlock(before), pmdoc.ReadBackBlock(after)
+		if wholeAfter.Block == nil && pairAfter.Block == nil {
+			continue
+		}
+		whole, pair := settledBy(before, after, wholeBefore, wholeAfter), settledBy(before, after, pairBefore, pairAfter)
+		same := whole.EqualWithBlockIDs(pair)
+		if !same {
+			differ = append(differ, seed)
+			if wholeAfter.Shape != nil {
+				differWithALineEnd = append(differWithALineEnd, seed)
+			}
+		}
+		if !same && len(differ) <= 3 || seed == 201 || seed == 1132 || seed == 345 {
+			fmt.Printf("=== seed %d, %s; the settled trees are the same: %v\n", seed, edit, same)
+			show("old table", before, nil)
+			show("new table", after, before)
+			for _, read := range []struct {
+				name  string
+				back  pmdoc.BlockReadBack
+				table *pmdoc.Node
+			}{{"whole read of the old table", wholeBefore, before}, {"whole read of the new table", wholeAfter, after}, {"pair read of the old table", pairBefore, before}, {"pair read of the new table", pairAfter, after}} {
+				fmt.Printf("%s: Read %v, Shape %v\n", read.name, read.back.Read, read.back.Shape)
+				show("  its Block", read.back.Block, read.table)
+			}
+			given, byWhole, byPair := alignments(after), alignments(whole), alignments(pair)
+			for _, id := range given.ids {
+				if byWhole.of[id] != byPair.of[id] {
+					fmt.Printf("DIFFERS cell %s: alignment %s in the new table, %s settled by the whole tables, %s by the pair\n", id, given.of[id], byWhole.of[id], byPair.of[id])
+				}
+			}
+		}
+	}
+	fmt.Printf("settled otherwise: %d seeds %v\n  of them with a whole table that is a misread: %v\n  the 34 seeds of the first run exactly: %v\n",
+		len(differ), differ, differWithALineEnd, slices.Equal(differ, logged))
+	if len(differ) > 0 {
+		t.Errorf("%d of 1500 pairs settle otherwise by the pair than by the whole tables", len(differ))
+	}
+}
+
+type aligned struct {
+	ids []string
+	of  map[string]string
+}
+
+func alignments(table *pmdoc.Node) aligned {
+	found := aligned{of: map[string]string{}}
+	pmdoc.Walk(table, func(node *pmdoc.Node) bool {
+		if attrs, ok := node.Attrs.Core.(pmdoc.TableCellAttrs); ok {
+			found.ids = append(found.ids, node.ID())
+			found.of[node.ID()] = alignment(attrs)
+		}
+		return true
+	})
+	return found
+}
+
+func alignment(attrs pmdoc.TableCellAttrs) string {
+	if value, held := attrs.Alignment.Get(); held {
+		return value
+	}
+	return "none"
+}
+
+func show(name string, table, other *pmdoc.Node) {
+	if table == nil {
+		fmt.Printf("%s: none\n", name)
+		return
+	}
+	fmt.Printf("%s: %d rows\n", name, len(table.Children))
+	for index, row := range table.Children {
+		from := ""
+		if other != nil && slices.Contains(other.Children, row) {
+			from = " (the same node as in the table)"
+		} else if other != nil && slices.ContainsFunc(other.Children, func(was *pmdoc.Node) bool { return was.EqualWithBlockIDs(row) }) {
+			from = " (equal to a row of the other table)"
+		}
+		fmt.Printf("  row %d%s:", index, from)
+		for _, cell := range row.Children {
+			attrs, _ := cell.Attrs.Core.(pmdoc.TableCellAttrs)
+			fmt.Printf(" | %s %s", cell.ID(), alignment(attrs))
+			for _, paragraph := range cell.Children {
+				for _, node := range paragraph.Children {
+					text := node.Text
+					if html, ok := node.Attrs.Core.(pmdoc.HTMLAttrs); ok {
+						text = html.Value.Value()
+					}
+					marks := ""
+					for _, mark := range node.Marks {
+						marks += "+" + mark.Type
+					}
+					fmt.Printf(" %s%s %q", node.Type, marks, text)
+				}
+			}
+		}
+		fmt.Println()
+	}
+}

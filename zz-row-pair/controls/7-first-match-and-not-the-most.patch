@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/pmdoc/block_runs.go
++++ b/packages/envoy/internal/dispatch/pmdoc/block_runs.go
+@@ -67,8 +67,6 @@
+ 		}
+ 		if shorter == len(ends) {
+ 			ends = append(ends, old)
+-		} else {
+-			ends[shorter] = old
+ 		}
+ 	}
+ 	last := -1

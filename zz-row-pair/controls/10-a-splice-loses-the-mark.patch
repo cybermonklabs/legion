@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/pmdoc/layout.go
++++ b/packages/envoy/internal/dispatch/pmdoc/layout.go
+@@ -285,7 +285,7 @@
+ 		return nil, nil
+ 	}
+ 	next := newLayout(blocks)
+-	next.spanCells, next.schema = l.spanCells, l.schema
++	next.spanCells = l.spanCells
+ 	s := &splicer{
+ 		l:        l,
+ 		markdown: markdown,

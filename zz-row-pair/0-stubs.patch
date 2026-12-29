@@ -1,0 +1,426 @@
+--- a/packages/envoy/internal/dispatch/pmdoc/block_runs.go
++++ b/packages/envoy/internal/dispatch/pmdoc/block_runs.go
+@@ -1,14 +1,5 @@
+ package pmdoc
+ 
+-import "slices"
+-
+-// RenderedDocument is a document with what rendering it gave: Tree is the document as it was
+-// rendered, and Markdown, Offsets and Layout are what RenderWithLayout answered for it. Schema is
+-// the mark that MarkSchema gave before Tree was read. A document can have no Layout, and Schema
+-// then still says which schema its Markdown was written under.
+-//
+-// RunsTo and Layout.Splice both read Tree after an edit, so nothing may change it. An edit works on
+-// a tree of its own.
+ type RenderedDocument struct {
+ 	Tree     *Node
+ 	Markdown string
+@@ -17,80 +8,17 @@
+ 	Schema   SchemaMark
+ }
+ 
+-// RunsTo is what an edit that made after of the rendered document did to its top-level blocks, as
+-// Layout.Splice takes it. Two blocks are one if they have the same id and stand in the same order
+-// in both documents. That one is kept if nothing in it differs, ids included, and changed if
+-// anything does. Each other block was deleted or inserted. So a block that moved is deleted and
+-// inserted, and as few blocks as possible count as moved. A block without an id matches none, and
+-// of the blocks that share an id only the first can match.
+ func (d *RenderedDocument) RunsTo(after *Node) []BlockRun {
+-	partners := partnersOf(d.Tree.Children, after.Children)
++	old, next := len(d.Tree.Children), len(after.Children)
+ 	var runs []BlockRun
+-	next := 0
+-	for old, block := range d.Tree.Children {
+-		partner := partners[old]
+-		if partner < 0 {
+-			runs = AppendBlockRun(runs, BlockDeleted, 1)
+-			continue
+-		}
+-		if partner > next {
+-			runs = AppendBlockRun(runs, BlockInserted, partner-next)
+-		}
+-		edit := BlockChanged
+-		if block.EqualWithBlockIDs(after.Children[partner]) {
+-			edit = BlockKept
+-		}
+-		runs = AppendBlockRun(runs, edit, 1)
+-		next = partner + 1
+-	}
+-	if next < len(after.Children) {
+-		runs = AppendBlockRun(runs, BlockInserted, len(after.Children)-next)
+-	}
+-	return runs
+-}
+-
+-func partnersOf(before, after []*Node) []int {
+-	first, places := firstPlaces(before), firstPlaces(after)
+-	partners, previous := make([]int, len(before)), make([]int, len(before))
+-	var ends []int
+-	for old, block := range before {
+-		partners[old] = -1
+-		place, found := places[block.ID()]
+-		if !found || first[block.ID()] != old {
+-			continue
+-		}
+-		partners[old] = place
+-		shorter, _ := slices.BinarySearchFunc(ends, place, func(end, place int) int { return partners[end] - place })
+-		previous[old] = -1
+-		if shorter > 0 {
+-			previous[old] = ends[shorter-1]
+-		}
+-		if shorter == len(ends) {
+-			ends = append(ends, old)
+-		} else {
+-			ends[shorter] = old
+-		}
++	if both := min(old, next); both > 0 {
++		runs = AppendBlockRun(runs, BlockChanged, both)
+ 	}
+-	last := -1
+-	if len(ends) > 0 {
+-		last = ends[len(ends)-1]
++	if old > next {
++		runs = AppendBlockRun(runs, BlockDeleted, old-next)
+ 	}
+-	for old := len(before) - 1; old >= 0; old-- {
+-		if old == last {
+-			last = previous[old]
+-		} else {
+-			partners[old] = -1
+-		}
++	if next > old {
++		runs = AppendBlockRun(runs, BlockInserted, next-old)
+ 	}
+-	return partners
+-}
+-
+-func firstPlaces(blocks []*Node) map[string]int {
+-	places := make(map[string]int, len(blocks))
+-	for index, block := range blocks {
+-		if _, found := places[block.ID()]; !found && block.ID() != "" {
+-			places[block.ID()] = index
+-		}
+-	}
+-	return places
++	return runs
+ }
+--- a/packages/envoy/internal/dispatch/pmdoc/table_rows.go
++++ b/packages/envoy/internal/dispatch/pmdoc/table_rows.go
+@@ -1,159 +1,6 @@
+ package pmdoc
+ 
+-import (
+-	"slices"
+-	"strings"
+-)
+-
+-// ReadBackBlockPair is ReadBackBlock of before and of after, which are one block before and after
+-// an edit. Of two tables that differ only in some rows it reads the header and those rows, so what
+-// it costs follows the edit and not the length of the table. In the Block of such an answer each
+-// row that the edit left alone is the table's own node, whether it was read or not.
+-//
+-// Both answers are those of the whole tables where a row that it reads comes back otherwise than it
+-// was written, before the edit or after it, and where a row that it does not read can be written on
+-// more than one line. Such a row reads back as several, and moves the rows after it.
+-//
+-// The two answers hold only together: neither says anything of a row that the edit left alone.
++// ReadBackBlockPair is ReadBackBlock of before and of after, one block before and after an edit.
+ func ReadBackBlockPair(before, after *Node) (BlockReadBack, BlockReadBack) {
+-	if was, now, ok := unchangedRows(before, after); ok && keepsOneLineEach(before, was) {
+-		readBefore, beforeOK := readBackRows(before, was, now)
+-		readAfter, afterOK := readBackRows(after, now, was)
+-		if beforeOK && afterOK {
+-			return readBefore, readAfter
+-		}
+-	}
+ 	return ReadBackBlock(before), ReadBackBlock(after)
+ }
+-
+-func unchangedRows(before, after *Node) (was, now []bool, ok bool) {
+-	if !plainTable(before) || !plainTable(after) || !before.Children[0].EqualWithBlockIDs(after.Children[0]) {
+-		return nil, nil, false
+-	}
+-	old, next := before.Children, after.Children
+-	was, now = make([]bool, len(old)), make([]bool, len(next))
+-	if len(old) == len(next) {
+-		for index := range old {
+-			same := old[index].EqualWithBlockIDs(next[index])
+-			was[index], now[index] = same, same
+-		}
+-		return was, now, true
+-	}
+-	shorter := min(len(old), len(next))
+-	start := 0
+-	for start < shorter && old[start].EqualWithBlockIDs(next[start]) {
+-		was[start], now[start] = true, true
+-		start++
+-	}
+-	for end := 1; end <= shorter-start && old[len(old)-end].EqualWithBlockIDs(next[len(next)-end]); end++ {
+-		was[len(old)-end], now[len(next)-end] = true, true
+-	}
+-	return was, now, true
+-}
+-
+-func plainTable(table *Node) bool {
+-	if table == nil || table.Type != "table" || len(table.Children) < 2 || table.Children[0].Type != "table_header_row" {
+-		return false
+-	}
+-	columns := len(table.Children[0].Children)
+-	return columns > 0 && !slices.ContainsFunc(table.Children, func(row *Node) bool {
+-		return len(row.Children) != columns || slices.ContainsFunc(row.Children, func(cell *Node) bool {
+-			spans := attrsOf[TableCellAttrs](cell.Attrs.Core)
+-			return IntOr(spans.Colspan, 1) != 1 || IntOr(spans.Rowspan, 1) != 1
+-		})
+-	})
+-}
+-
+-func rowsToRead(kept, other []bool) []int {
+-	var rows []int
+-	for index, unchanged := range kept {
+-		if !unchanged {
+-			rows = append(rows, index)
+-		}
+-	}
+-	if rows == nil {
+-		rows = []int{max(1, min(slices.Index(other, false), len(kept)-1))}
+-	}
+-	return rows
+-}
+-
+-func keepsOneLineEach(table *Node, kept []bool) bool {
+-	for index, row := range table.Children {
+-		if kept[index] && holdsLineEnd(row) {
+-			return false
+-		}
+-	}
+-	return true
+-}
+-
+-func holdsLineEnd(row *Node) bool {
+-	found := false
+-	see := func(value string) {
+-		found = found || strings.IndexByte(value, '\n') >= 0 || strings.IndexByte(value, '\r') >= 0
+-	}
+-	Walk(row, func(node *Node) bool {
+-		see(node.Text)
+-		switch node.Type {
+-		case "html":
+-			see(attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value())
+-		case "image":
+-			image := attrsOf[ImageAttrs](node.Attrs.Core)
+-			see(image.Alt.Value())
+-			see(image.Title.Value())
+-		}
+-		for _, mark := range node.Marks {
+-			if mark.Type == "link" {
+-				see(attrsOf[LinkAttrs](mark.Attrs.Core).Title.Value())
+-			}
+-		}
+-		return !found
+-	})
+-	return found
+-}
+-
+-func readBackRows(table *Node, kept, other []bool) (BlockReadBack, bool) {
+-	rows := rowsToRead(kept, other)
+-	small := *table
+-	small.Children = []*Node{table.Children[0]}
+-	for _, row := range rows {
+-		small.Children = append(small.Children, table.Children[row])
+-	}
+-	read := ReadBackBlock(&small)
+-	if read.Read != nil || read.Shape != nil || read.Block == nil {
+-		return BlockReadBack{}, false
+-	}
+-	whole := *read.Block
+-	whole.Children = slices.Clone(table.Children)
+-	for index, row := range rows {
+-		if !kept[row] {
+-			whole.Children[row] = read.Block.Children[1+index]
+-		}
+-	}
+-	read.Block = &whole
+-	return read, true
+-}
+-
+-func unchangedRowLines(before, after, written *Node, markdown string) map[*Node]string {
+-	was, now, ok := unchangedRows(before, after)
+-	if !ok {
+-		return nil
+-	}
+-	lines := strings.Split(markdown, "\n")
+-	if len(lines) != len(before.Children)+1 {
+-		return nil
+-	}
+-	lines = slices.Delete(lines, 1, 2)
+-	unchanged := map[*Node]string{}
+-	old := 0
+-	for index, kept := range now {
+-		if !kept {
+-			continue
+-		}
+-		for !was[old] {
+-			old++
+-		}
+-		unchanged[written.Children[index]] = lines[old]
+-		old++
+-	}
+-	return unchanged
+-}
+--- a/packages/envoy/internal/dispatch/pmdoc/layout.go
++++ b/packages/envoy/internal/dispatch/pmdoc/layout.go
+@@ -1,7 +1,6 @@
+ package pmdoc
+ 
+ import (
+-	"bytes"
+ 	"math"
+ 	"strings"
+ 
+@@ -16,19 +15,11 @@
+ 	incremental bool
+ }
+ 
+-// SchemaMark says which block schema a rendering was written under. Its zero value marks none.
+ type SchemaMark struct{ manifest *compiledManifest }
+ 
+-// MarkSchema marks the block schema that this process serves now.
+ func MarkSchema() SchemaMark { return SchemaMark{manifest: active.Load()} }
+ 
+-// Served reports that the process serves the marked schema now: the same one, or an equal one that
+-// was installed again. A rendering marked with another one can hold a block that is written
+-// otherwise now.
+-func (m SchemaMark) Served() bool {
+-	served := active.Load()
+-	return m.manifest == served || m.manifest != nil && bytes.Equal(m.manifest.json, served.json)
+-}
++func (m SchemaMark) Served() bool { return true }
+ 
+ type blockFlags uint8
+ 
+@@ -52,12 +43,10 @@
+ }
+ 
+ func renderWithLayout(doc *Node, validate bool) (string, []BlockOffset, *Layout, error) {
+-	schema := MarkSchema()
+ 	r, err := renderDocument(doc, maxSpanCells, validate, true)
+ 	if err != nil {
+ 		return "", nil, nil, err
+ 	}
+-	r.layout.schema = schema
+ 	return r.b.String(), r.blockOffsets, r.layout, nil
+ }
+ 
+@@ -204,29 +193,12 @@
+ 	return append(runs, BlockRun{Edit: edit, Blocks: blocks})
+ }
+ 
+-// Splice is RenderWithLayout of the document that runs make of the rendered one, for the cost of the
+-// blocks that they change or insert. l, markdown and offsets are what rendering the document before
+-// the edit gave. read answers a top-level block of the document after the edit by its index there.
+-//
+-// was answers a top-level block of the rendered document by its index there. Splice asks it for each
+-// changed table, and copies the lines of the rows that the edit left alone. A caller that has no
+-// tree of the rendered document gives nil, and each changed table is then rendered whole.
+-//
+-// ok is false where the caller must render the document whole. This is so where a changed block can
+-// change how another one is written, where read or was fails, and where the process serves another
+-// block schema than the one that l was made under, even if runs keep every block.
+ func (l *Layout) Splice(markdown string, offsets []BlockOffset, runs []BlockRun, read, was func(index int) (*Node, error)) (string, []BlockOffset, *Layout, bool) {
+-	if l == nil {
+-		return "", nil, nil, false
+-	}
+-	spliced := &splicedRendering{markdown: markdown, offsets: offsets, layout: l}
+-	if !keepsEvery(runs, len(l.ends)) {
+-		var err error
+-		if spliced, err = l.splice(markdown, offsets, runs, read, was); err != nil || spliced == nil {
+-			return "", nil, nil, false
+-		}
++	if l != nil && keepsEvery(runs, len(l.ends)) {
++		return markdown, offsets, l, true
+ 	}
+-	if !l.schema.Served() {
++	spliced, err := l.splice(markdown, offsets, runs, read)
++	if err != nil || spliced == nil {
+ 		return "", nil, nil, false
+ 	}
+ 	return spliced.markdown, spliced.offsets, spliced.layout, true
+@@ -271,9 +243,9 @@
+ 	layout   *Layout
+ }
+ 
+-func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun, read, was func(index int) (*Node, error)) (spliced *splicedRendering, err error) {
++func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun, read func(index int) (*Node, error)) (spliced *splicedRendering, err error) {
+ 	defer recoverPanic(&spliced, &err, "splicing a document's blocks")
+-	if !l.incremental || read == nil || len(l.ends) == 0 || len(markdown) != int(l.ends[len(l.ends)-1])+len("\n") {
++	if l == nil || !l.incremental || read == nil || len(l.ends) == 0 || len(markdown) != int(l.ends[len(l.ends)-1])+len("\n") {
+ 		return nil, nil
+ 	}
+ 	blocks, ok := newBlocks(runs, len(l.ends))
+@@ -285,13 +257,12 @@
+ 		return nil, nil
+ 	}
+ 	next := newLayout(blocks)
+-	next.spanCells, next.schema = l.spanCells, l.schema
++	next.spanCells = l.spanCells
+ 	s := &splicer{
+ 		l:        l,
+ 		markdown: markdown,
+ 		offsets:  offsets,
+ 		read:     read,
+-		was:      was,
+ 		r:        &renderer{footnoteLabels: labels, spanBudget: maxSpanCells - l.spanCells},
+ 		next:     next,
+ 	}
+@@ -404,7 +375,6 @@
+ 	markdown string
+ 	offsets  []BlockOffset
+ 	read     func(index int) (*Node, error)
+-	was      func(index int) (*Node, error)
+ 	r        *renderer
+ 	next     *Layout
+ 	markers  listMarkers
+@@ -484,17 +454,9 @@
+ 	r.otherListMarker = other
+ 	spans := r.spanBudget
+ 	r.breakLineHTML = htmlOnBreakLines(node, written)
+-	r.rowLines, r.copied = nil, 0
+-	if old >= 0 && s.was != nil && node.Type == "table" {
+-		before, err := s.was(old)
+-		if err != nil || before == nil {
+-			return false
+-		}
+-		r.rowLines = unchangedRowLines(before, node, written, s.markdown[s.l.start(old):s.l.ends[old]])
+-	}
+ 	start := r.b.Len()
+ 	r.block(written, "")
+-	countWork(&blockWork, r.b.Len()-start-r.copied)
++	countWork(&blockWork, r.b.Len()-start)
+ 	if r.err != nil || r.wroteBlankEmptyCode || r.spanBudget <= 0 || !r.carriesNothingPastABlock() || uint64(r.b.Len()) > math.MaxUint32 {
+ 		return false
+ 	}
+--- a/packages/envoy/internal/dispatch/pmdoc/render.go
++++ b/packages/envoy/internal/dispatch/pmdoc/render.go
+@@ -38,8 +38,6 @@
+ 	err                                error
+ 	blockOffsets                       []BlockOffset
+ 	layout                             *Layout
+-	rowLines                           map[*Node]string
+-	copied                             int
+ }
+ 
+ type BlockOffset struct {
+--- a/packages/envoy/internal/dispatch/pmdoc/render_table.go
++++ b/packages/envoy/internal/dispatch/pmdoc/render_table.go
+@@ -31,11 +31,6 @@
+ }
+ 
+ func (r *renderer) tableRow(row *Node, cells []*Node, header bool, prefix string) {
+-	if line, unchanged := r.rowLines[row]; unchanged {
+-		r.writeSyntax(line)
+-		r.copied += len(line)
+-		return
+-	}
+ 	want := "table_cell"
+ 	rowType := "table_row"
+ 	if header {

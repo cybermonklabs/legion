@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/pmdoc/layout.go
++++ b/packages/envoy/internal/dispatch/pmdoc/layout.go
+@@ -494,7 +494,7 @@
+ 	}
+ 	start := r.b.Len()
+ 	r.block(written, "")
+-	countWork(&blockWork, r.b.Len()-start-r.copied)
++	countWork(&blockWork, r.b.Len()-start)
+ 	if r.err != nil || r.wroteBlankEmptyCode || r.spanBudget <= 0 || !r.carriesNothingPastABlock() || uint64(r.b.Len()) > math.MaxUint32 {
+ 		return false
+ 	}

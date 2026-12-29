@@ -1,0 +1,96 @@
+--- a/packages/envoy/internal/dispatch/pmdoc/table_rows.go
++++ b/packages/envoy/internal/dispatch/pmdoc/table_rows.go
+@@ -8,17 +8,15 @@
+ // ReadBackBlockPair is ReadBackBlock of before and of after, which are one block before and after
+ // an edit. Of two tables that differ only in some rows it reads the header and those rows, so what
+ // it costs follows the edit and not the length of the table. In the Block of such an answer each
+-// row that the edit left alone is the table's own node, whether it was read or not.
++// other row is the table's own node. Where a row that it reads comes back otherwise than it was
++// written, before the edit or after it, both answers are those of the whole tables.
+ //
+-// Both answers are those of the whole tables where a row that it reads comes back otherwise than it
+-// was written, before the edit or after it, and where a row that it does not read can be written on
+-// more than one line. Such a row reads back as several, and moves the rows after it.
+-//
+-// The two answers hold only together: neither says anything of a row that the edit left alone.
++// The two answers are true together: a row that both tables hold unread may be one that does not
++// read back, so an answer says nothing about its table beside any other.
+ func ReadBackBlockPair(before, after *Node) (BlockReadBack, BlockReadBack) {
+-	if was, now, ok := unchangedRows(before, after); ok && keepsOneLineEach(before, was) {
+-		readBefore, beforeOK := readBackRows(before, was, now)
+-		readAfter, afterOK := readBackRows(after, now, was)
++	if was, now, ok := unchangedRows(before, after); ok {
++		readBefore, beforeOK := readBackRows(before, rowsToRead(was, now))
++		readAfter, afterOK := readBackRows(after, rowsToRead(now, was))
+ 		if beforeOK && afterOK {
+ 			return readBefore, readAfter
+ 		}
+@@ -77,42 +75,7 @@
+ 	return rows
+ }
+ 
+-func keepsOneLineEach(table *Node, kept []bool) bool {
+-	for index, row := range table.Children {
+-		if kept[index] && holdsLineEnd(row) {
+-			return false
+-		}
+-	}
+-	return true
+-}
+-
+-func holdsLineEnd(row *Node) bool {
+-	found := false
+-	see := func(value string) {
+-		found = found || strings.IndexByte(value, '\n') >= 0 || strings.IndexByte(value, '\r') >= 0
+-	}
+-	Walk(row, func(node *Node) bool {
+-		see(node.Text)
+-		switch node.Type {
+-		case "html":
+-			see(attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value())
+-		case "image":
+-			image := attrsOf[ImageAttrs](node.Attrs.Core)
+-			see(image.Alt.Value())
+-			see(image.Title.Value())
+-		}
+-		for _, mark := range node.Marks {
+-			if mark.Type == "link" {
+-				see(attrsOf[LinkAttrs](mark.Attrs.Core).Title.Value())
+-			}
+-		}
+-		return !found
+-	})
+-	return found
+-}
+-
+-func readBackRows(table *Node, kept, other []bool) (BlockReadBack, bool) {
+-	rows := rowsToRead(kept, other)
++func readBackRows(table *Node, rows []int) (BlockReadBack, bool) {
+ 	small := *table
+ 	small.Children = []*Node{table.Children[0]}
+ 	for _, row := range rows {
+@@ -124,10 +87,9 @@
+ 	}
+ 	whole := *read.Block
+ 	whole.Children = slices.Clone(table.Children)
++	whole.Children[0] = read.Block.Children[0]
+ 	for index, row := range rows {
+-		if !kept[row] {
+-			whole.Children[row] = read.Block.Children[1+index]
+-		}
++		whole.Children[row] = read.Block.Children[1+index]
+ 	}
+ 	read.Block = &whole
+ 	return read, true
+--- a/packages/envoy/internal/dispatch/pmdoc/pmdoctest/tables.go
++++ b/packages/envoy/internal/dispatch/pmdoc/pmdoctest/tables.go
+@@ -206,8 +206,7 @@
+ }
+ 
+ func (t *Tables) split() *pmdoc.Node {
+-	splits := LineEnds()
+-	return splits[t.minted%len(splits)]
++	return LineEnds()[0]
+ }
+ 
+ // LineEnds is one inline node of each kind that a table cell writes on two lines, so that its row

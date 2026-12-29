@@ -1,0 +1,95 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
+
+func document(rows int, edit func(rows []string) []string, first, last string) *pmdoc.Node {
+	lines := make([]string, rows)
+	for row := range rows {
+		lines[row] = fmt.Sprintf("| row %d | %s |", row, strings.Repeat("words of a **long** cell, with `code` ", 20))
+	}
+	lines = edit(lines)
+	id := 0
+	doc, err := pmdoc.ParseWithBlockIDs("# Title\n\n"+first+"\n\n| a | b |\n| --- | --- |\n"+strings.Join(lines, "\n")+"\n\nBetween.\n\n"+last+"\n\n- item\n",
+		func() string { id++; return fmt.Sprintf("b-%d", id) })
+	if err != nil {
+		panic(err)
+	}
+	return doc
+}
+
+func main() {
+	const rows = 687
+	same := func(rows []string) []string { return rows }
+	before := document(rows, same, "First.", "Last.")
+	carry := func(after *pmdoc.Node) *pmdoc.Node {
+		for index, block := range after.Children {
+			block.Attrs.BlockID = before.Children[index].Attrs.BlockID
+		}
+		var old = map[string]*pmdoc.Node{}
+		for _, row := range before.Children[2].Children {
+			old[row.Children[0].Children[0].Children[0].Text] = row
+		}
+		table := after.Children[2]
+		for index, row := range table.Children {
+			if was := old[row.Children[0].Children[0].Children[0].Text]; was != nil && was.Equal(row) {
+				table.Children[index] = was
+			} else {
+				row.Attrs.BlockID = pmdoc.Some(fmt.Sprintf("new-%d", index))
+			}
+		}
+		return after
+	}
+	mark := pmdoc.MarkSchema()
+	started := time.Now()
+	markdown, offsets, layout, err := pmdoc.RenderWithLayout(before)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Printf("document of %d bytes, whole render %v\n", len(markdown), time.Since(started).Round(time.Microsecond))
+	rendered := &pmdoc.RenderedDocument{Tree: before, Markdown: markdown, Offsets: offsets, Layout: layout, Schema: mark}
+	for _, edit := range []struct {
+		name  string
+		after *pmdoc.Node
+	}{
+		{"one cell", carry(document(rows, func(rows []string) []string { rows[40] = "| row 40 | changed |"; return rows }, "First.", "Last."))},
+		{"an added row", carry(document(rows, func(rows []string) []string {
+			return append(rows[:41:41], append([]string{"| added | row |"}, rows[41:]...)...)
+		}, "First.", "Last."))},
+		{"two blocks", carry(document(rows, same, "First, changed.", "Last, changed."))},
+	} {
+		after := edit.after
+		runs := rendered.RunsTo(after)
+		started = time.Now()
+		got, _, _, ok := layout.Splice(markdown, offsets, runs,
+			func(i int) (*pmdoc.Node, error) { return after.Children[i], nil },
+			func(i int) (*pmdoc.Node, error) { return rendered.Tree.Children[i], nil })
+		splice := time.Since(started)
+		started = time.Now()
+		_, _, _, _ = layout.Splice(markdown, offsets, runs, func(i int) (*pmdoc.Node, error) { return after.Children[i], nil }, nil)
+		without := time.Since(started)
+		want, err := pmdoc.Render(after)
+		fmt.Printf("%s: runs %v (1 kept, 2 changed, 3 inserted, 4 deleted); spliced %v, same as the whole render %v (%v); %v, and %v without the old table\n",
+			edit.name, runs, ok, got == want, err, splice.Round(time.Microsecond), without.Round(time.Microsecond))
+		if edit.name == "two blocks" {
+			continue
+		}
+		started = time.Now()
+		was, now := pmdoc.ReadBackBlockPair(before.Children[2], after.Children[2])
+		pair := time.Since(started)
+		started = time.Now()
+		wholeWas, wholeNow := pmdoc.ReadBackBlock(before.Children[2]), pmdoc.ReadBackBlock(after.Children[2])
+		fmt.Printf("  read back: pair %v, whole %v; refusals %v %v and %v %v; %d rows\n", pair.Round(time.Microsecond), time.Since(started).Round(time.Microsecond),
+			was.Shape, now.Shape, wholeWas.Shape, wholeNow.Shape, len(now.Block.Children))
+	}
+	wrong := document(3, func(rows []string) []string { return rows }, "First.", "Last.")
+	_, _, _, ok := layout.Splice(markdown+"x", offsets, rendered.RunsTo(wrong), func(i int) (*pmdoc.Node, error) { return wrong.Children[i], nil }, nil)
+	fmt.Println("markdown that is not the layout's: spliced", ok)
+	was, now := pmdoc.ReadBackBlockPair(before.Children[1], before.Children[2])
+	fmt.Println("a paragraph and a table as a pair:", was.Read, was.Shape, now.Read, now.Shape, len(now.Block.Children))
+}

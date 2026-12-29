@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/pmdoc/table_rows.go
++++ b/packages/envoy/internal/dispatch/pmdoc/table_rows.go
+@@ -16,7 +16,7 @@
+ //
+ // The two answers hold only together: neither says anything of a row that the edit left alone.
+ func ReadBackBlockPair(before, after *Node) (BlockReadBack, BlockReadBack) {
+-	if was, now, ok := unchangedRows(before, after); ok && keepsOneLineEach(before, was) {
++	if was, now, ok := unchangedRows(before, after); ok {
+ 		readBefore, beforeOK := readBackRows(before, was, now)
+ 		readAfter, afterOK := readBackRows(after, now, was)
+ 		if beforeOK && afterOK {
