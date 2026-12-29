@@ -1586,6 +1586,33 @@ def test_threads_that_find_the_functions_at_once_do_not_race(stage: Stage, progr
     assert len([1 for text in stage.kinds("r") if "/thread-" in text]) == 20 * 20
 
 
+@uses("dlopen")
+def test_a_dlopen_finds_by_the_runpath_and_origin_of_its_caller(stage: Stage, tmp_path: pathlib.Path):
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "inner.c").write_text("int inner(void) { return 7; }\n")
+    (tmp_path / "outer.c").write_text(
+        "#include <dlfcn.h>\n"
+        "int outer(void) {\n"
+        '    return !!dlopen("libinner.so", RTLD_NOW) + 2 * !!dlopen("$ORIGIN/sub/libinner.so", RTLD_NOW);\n'
+        "}\n"
+    )
+    (tmp_path / "main.c").write_text(
+        "#include <dlfcn.h>\n#include <stdio.h>\n"
+        "int main(void) {\n"
+        '    void *outer = dlopen("./libouter.so", RTLD_NOW);\n'
+        '    int (*f)(void) = outer ? (int (*)(void))dlsym(outer, "outer") : 0;\n'
+        '    printf("%d\\n", f ? f() : -1);\n'
+        "}\n"
+    )
+    compile_c(tmp_path / "sub/libinner.so", "-shared", "-fPIC", tmp_path / "inner.c")
+    runpath = "-Wl,--enable-new-dtags,-rpath,$ORIGIN/sub"
+    compile_c(tmp_path / "libouter.so", "-shared", "-fPIC", runpath, tmp_path / "outer.c")
+    compile_c(tmp_path / "main", tmp_path / "main.c")
+    assert subprocess.run([tmp_path / "main"], cwd=tmp_path, capture_output=True, text=True).stdout == "3\n"
+    assert stage.run(tmp_path / "main", cwd=tmp_path).stdout == "3\n"
+    assert str(tmp_path / "libouter.so") in map(os.path.normpath, stage.kinds("r"))
+
+
 @uses("open")
 def test_notes_that_have_no_place_are_lost_and_the_program_goes_on(
     stage: Stage, programs, tmp_path: pathlib.Path
@@ -1722,14 +1749,8 @@ SYSTEM = Limit("a file of the system or of what is installed")
 LIMITS = " ".join((CRATE / "incremental_watch/__init__.py").read_text().split())
 
 # The findings whose repairs are to fill the cells that fail.
-SOL11 = "sol 11: a search along PATH notes no place where the program was not"
-SOL12 = "sol 12: a program that is not there notes nothing where it is started"
 SOL13 = "sol 13: the library does not stand in for this function"
 FINDING2 = "finding 2: syscall() with this number notes nothing"
-WALK = "a walk from a path that is not there notes nothing"
-CHDIR = "chdir notes nothing"
-DLOPEN = "a dlopen that failed notes nothing"
-DLMOPEN = "dlmopen is not named"
 UNLISTED = "a limit that incremental_watch/__init__.py does not list"
 
 
@@ -1820,7 +1841,7 @@ cell("opendir scandir", "error", asks("file"))
 cell("scandirat64", "yes", Note("d", "dir"), to_come=SOL13)
 cell("scandirat64", "no", asks("absent"), to_come=SOL13)
 cell("ftw ftw64 nftw nftw64 old_nftw old_nftw64 fts_read fts64_read", "yes", Note("d", "dir"), Note("d", "dir/sub"))
-cell("ftw fts_read", "no", asks("absent"), to_come=WALK)
+cell("ftw fts_read", "no", asks("absent"))
 cell("getdents64 syscall-getdents64", "yes", Note("d", "dir"))
 cell("syscall-getdents", "yes", Note("d", "dir"), to_come=FINDING2)
 cell("getdirentries getdirentries64", "yes", Note("d", "dir"), to_come=SOL13)
@@ -1852,26 +1873,26 @@ cell("truncate", "no", asks("absent"), to_come=SOL13)
 cell("truncate", "error", asks("dir"), to_come=SOL13)
 cell("syscall-truncate", "yes", Note("w", "file"), to_come=FINDING2)
 cell("syscall-truncate", "no", asks("absent"), to_come=FINDING2)
-cell("chdir syscall-chdir", "yes", asks("dir"), to_come=CHDIR)
-cell("chdir syscall-chdir", "no", asks("absent"), to_come=CHDIR)
-cell("chdir", "error", asks("file"), to_come=CHDIR)
+cell("chdir syscall-chdir", "yes", asks("dir"))
+cell("chdir syscall-chdir", "no", asks("absent"))
+cell("chdir", "error", asks("file"))
 cell("fchdir", "yes", asks("dir"))
 cell("chroot", "error", NO_FILE)
 
 cell("execve execv execl execle execveat syscall-execve syscall-execveat fexecve execvp", "yes", Note("XS", "prog"))
-cell("execve execv execl execveat syscall-execve execvp", "no", asks("absent"), to_come=SOL12)
+cell("execve execv execl execveat syscall-execve execvp", "no", asks("absent"))
 cell("execve posix_spawn", "error", RIGHTS)
-cell("execvp-path execvpe-path execlp-path", "yes", Note("XS", "bin2/prog2"), asks("bin1/prog2"), to_come=SOL11)
-cell("posix_spawnp-path old_posix_spawnp-path", "yes", Note("S", "bin2/prog2"), asks("bin1/prog2"), to_come=SOL11)
+cell("execvp-path execvpe-path execlp-path", "yes", Note("XS", "bin2/prog2"), asks("bin1/prog2"))
+cell("posix_spawnp-path old_posix_spawnp-path", "yes", Note("S", "bin2/prog2"), asks("bin1/prog2"))
 cell("execvp-path posix_spawnp-path", "no", Note("p", "absent"))
 cell("posix_spawn old_posix_spawn", "yes", Note("S", "prog"))
-cell("posix_spawn old_posix_spawn", "no", asks("absent"), to_come=SOL12)
+cell("posix_spawn old_posix_spawn", "no", asks("absent"))
 cell("system popen", "yes", Note("C", "/bin/sh"), Note("XS", "prog"))
-cell("system popen", "no", asks("absent"), to_come=SOL12)
+cell("system popen", "no", asks("absent"))
 cell("dlopen", "yes", Note("rb", "lib.so"))
-cell("dlopen", "no", asks("absent.so"), to_come=DLOPEN)
-cell("dlopen", "error", Note("rb", "plain"), to_come=DLOPEN)
-cell("dlmopen", "yes", Note("U", "*"), to_come=DLMOPEN)
+cell("dlopen", "no", asks("absent.so"))
+cell("dlopen", "error", Note("rb", "plain"))
+cell("dlmopen", "yes", Note("U", "*"))
 cell("getenv secure_getenv", "yes", Note("v", "WATCH_SET"))
 cell("getenv secure_getenv", "no", Note("v", "WATCH_ABSENT"))
 cell("__secure_getenv", "yes", Note("v", "WATCH_SET"), to_come=SOL13)

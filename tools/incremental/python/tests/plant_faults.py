@@ -340,6 +340,66 @@ FAULTS = {
         "if (unnamed && answer >= 0 && 0) note_at",
         "cell_of_the_table and tmpfile and yes",
     ),
+    "a place along PATH where no program was notes nothing": (
+        "if (got == -ENOENT || got == -ENOTDIR) failed_at((int)-got, 0, 0, AT_FDCWD, into, NULL);\n"
+        "            else note_at('l', 0, AT_FDCWD, into, NULL);",
+        "(void)got;",
+        "cell_of_the_table and path and yes",
+    ),
+    "a failed exec notes nothing": (
+        "    if (me) failed_at(before, 0, 0, AT_FDCWD, path, NULL);\n    errno = before;",
+        "    errno = before;",
+        "cell_of_the_table and (execve or execv or execl) and no",
+    ),
+    "a failed spawn notes nothing": (
+        "if (answer && path && listening()) failed_at(answer, 0, 0, AT_FDCWD, path, NULL);",
+        "(void)0;",
+        "cell_of_the_table and posix_spawn and no",
+    ),
+    "a walk from a path that is not there notes nothing": (
+        "if (answer == -1) failed_at(errno, 0, 0, AT_FDCWD, path_, NULL);",
+        "(void)path_;",
+        "cell_of_the_table and ftw and no",
+    ),
+    "fts notes no entry that it could not look at": (
+        "    FTSENT *e = real_(f);\n"
+        "    if (e && e->fts_info == FTS_D) note_at('d', LISTS, AT_FDCWD, e->fts_accpath, NULL);\n"
+        "    else if (e && ",
+        "    FTSENT *e = real_(f);\n"
+        "    if (e && e->fts_info == FTS_D) note_at('d', LISTS, AT_FDCWD, e->fts_accpath, NULL);\n"
+        "    else if (0 && ",
+        "cell_of_the_table and fts_read and no",
+    ),
+    "chdir notes nothing where it worked": (
+        "        note_at('l', 0, AT_FDCWD, left, from);",
+        "        (void)from;",
+        "cell_of_the_table and chdir and yes",
+    ),
+    "chdir names the directory from the one that it went into": (
+        "        note_at('l', 0, AT_FDCWD, left, from);",
+        "        note_at('l', 0, AT_FDCWD, path, from);",
+        "cell_of_the_table and chdir and yes",
+    ),
+    "a failed chdir notes nothing": (
+        "} else if (answer < 0) failed_at(error, 0, 0, AT_FDCWD, path, from);",
+        "}",
+        "cell_of_the_table and chdir and (no or error)",
+    ),
+    "dlopen looks at nothing first": (
+        "if (!listening() || !file || !strchr(file, '/') || strchr(file, '$')) return;",
+        "if (1) return;",
+        "cell_of_the_table and dlopen and (no or error)",
+    ),
+    "dlopen goes on to the real one from its own return address": (
+        '"    jmp *%rax\\n"\n        ".size dlopen, .-dlopen\\n"',
+        '"    sub $8, %rsp\\n    call *%rax\\n    add $8, %rsp\\n    ret\\n"\n        ".size dlopen, .-dlopen\\n"',
+        "runpath_and_origin",
+    ),
+    "dlmopen into another namespace is not named": (
+        "else if (listening() && file && strchr(file, '/')) say_whole('U'",
+        "else if (0 && file && strchr(file, '/')) say_whole('U'",
+        "cell_of_the_table and dlmopen",
+    ),
 }
 
 
