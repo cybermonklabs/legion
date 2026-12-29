@@ -43,7 +43,9 @@ func TestPruneKeepsRecentAndNewestOfUTCDays(t *testing.T) {
 			wantRetired = append(wantRetired, codegraphbases.RetiredEntry{Generation: entry.Generation, RunSequence: entry.RunSequence, LeftAt: now})
 		}
 	}
-	index := codegraphbases.Index{Engine: oldEngine, Entries: entries, Withdrawn: []string{entries[0].Generation}}
+	index := codegraphbases.Index{
+		Engine: oldEngine, Entries: entries, Withdrawn: []string{entries[0].Generation}, Retired: []codegraphbases.RetiredEntry{},
+	}
 	fake.putJSON(publicationWest, publicationIndex(engine), index, now)
 
 	if err := Prune(t.Context(), store, publicationWest, publicationRepo, publicationRepositoryID, engine, now); err != nil {
@@ -166,7 +168,9 @@ func TestBucketGCScopesConditionalDeleteToListedObjectVersion(t *testing.T) {
 		"v1/github.com/example/widget/repositories/987654321/engines/" + engine.Hash + "/generations/" + publicationGeneration(1) + "/manifest.json",
 		publicationRunPrefix + engine.Hash + "/other-job/" + fixturePodUID + ".json",
 	}
-	fake.putJSON(publicationWest, publicationIndex(engine), codegraphbases.Index{Engine: engine}, old)
+	fake.putJSON(publicationWest, publicationIndex(engine), codegraphbases.Index{
+		Engine: engine, Entries: []codegraphbases.Entry{}, Withdrawn: []string{}, Retired: []codegraphbases.RetiredEntry{},
+	}, old)
 	for _, object := range unrelated[1:] {
 		fake.put(publicationWest, object, []byte("unrelated"), old)
 	}
