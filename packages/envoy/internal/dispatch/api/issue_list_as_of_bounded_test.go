@@ -327,7 +327,7 @@ func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 		vacuumCutTables(t, database)
 	})
 
-	cutBulk{project: project, first: next, count: 2000, title: `'An issue that changes after the cut ' || n`, states: []cutBulkState{
+	cutBulk{project: project, first: next + children, count: 2000, title: `'An issue that changes after the cut ' || n`, states: []cutBulkState{
 		{at: cut.Literal() + ` - interval '3 hours'`, parent: `null`, blocked: `'{}'::text[]`},
 		{at: cut.Literal() + ` + interval '1 second'`, parent: `null`, blocked: `'{}'::text[]`},
 	}}.write(t, database, template)
