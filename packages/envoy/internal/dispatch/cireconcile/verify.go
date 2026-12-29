@@ -1244,7 +1244,7 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 		r.doneReading(ctx, writer, request)
 		return true
 	}
-	c := counts{paced: true, calledBefore: r.verifyPassCalls > 0}
+	c := counts{paced: r.verifyPassCalls < 0, calledBefore: r.verifyPassCalls > 0}
 	read := r.readRequested(ctx, writer, head, request.Created, &standing, failed.jobsFailures+1 >= rerunJobsTries, &c, nil)
 	r.readRequestCalls.Add(int64(c.restRequests))
 	r.verifyPassCalls += c.restRequests
