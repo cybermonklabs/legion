@@ -253,7 +253,7 @@ func TestTheTestOfATextAtACutCostsNoMoreInAProjectOfMoreIssues(t *testing.T) {
 	}
 }
 
-func TestASearchOfOneProjectAtACutWalksNoApproximateIndex(t *testing.T) {
+func TestTheSearchThatComparesAWholeProjectWalksNoApproximateIndex(t *testing.T) {
 	t.Parallel()
 	built := newCutReadsCorpus(t, cutReadsCounts, false)
 	at := store.TextVersions{Cut: built.cut.Time()}
@@ -276,11 +276,58 @@ func TestASearchOfOneProjectAtACutWalksNoApproximateIndex(t *testing.T) {
 		slices.Sort(indexes)
 		return slices.Compact(indexes)
 	}
-	if every := walked("", searchAsOfMeaningQuery(at, true, 0)); len(every) != 3 {
-		t.Fatalf("with no sort the search of every project walks %v, want the vector index of each kind: this corpus shows nothing", every)
+	if byIndex := walked(built.project, searchAsOfMeaningScopedQuery(at, true, 0)); len(byIndex) != 3 {
+		t.Fatalf("with no sort the search of one project walks %v, want the vector index of each kind: this corpus shows nothing", byIndex)
 	}
-	if one := walked(built.project, searchAsOfMeaningScopedQuery(at, true, 0)); len(one) != 0 {
-		t.Errorf("with no sort the search of one project walks %v, want no approximate index to serve its order", one)
+	if whole := walked(built.project, searchAsOfMeaningWholeQuery(at, true, 0)); len(whole) != 0 {
+		t.Errorf("with no sort the search that compares the whole project walks %v, want no approximate index to serve its order", whole)
+	}
+}
+
+func TestASearchAtACutComparesAProjectWholeUpToItsLimit(t *testing.T) {
+	t.Parallel()
+	built := newUnsharedCutReadsCorpus(t, cutReadsCounts)
+	database, cut := built.database, built.cut
+	seedExec(t, database, "embed a tenth of the project's texts after the cut", `
+		update embeddings set embedded_at = $2::timestamptz + interval '1 hour'
+		where project_key = $1 and id in (select id from embeddings where project_key = $1 order by md5(id) limit (select count(*) / 10 from embeddings where project_key = $1))`, built.project, cut.Time())
+	held := map[string]int{}
+	rows, err := database.Pool.Query(t.Context(), `select kind, count(*) from embeddings where project_key = $1 and embedded_at <= $2 group by kind`, built.project, cut.Time())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var kind string
+		var count int
+		if err := rows.Scan(&kind, &count); err != nil {
+			t.Fatal(err)
+		}
+		held[kind] = count
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	most := max(held["issue"], held["ask_part"], held["message_block"])
+	if held["issue"] == most || held["issue"] == 0 {
+		t.Fatalf("the project holds %v texts at the cut, want issues to be some and not the most", held)
+	}
+	statements := &statementCounter{}
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, tracer: statements, embedder: &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}})
+	for _, search := range []struct {
+		name, kinds string
+		limit       int
+		whole       bool
+	}{
+		{"as many texts as the limit", "", most, true}, {"one text more than the limit", "", most - 1, false},
+		{"issues alone, as many as the limit", "&kind=issue", held["issue"], true}, {"issues alone, one more than the limit", "&kind=issue", held["issue"] - 1, false},
+	} {
+		served.searchWholeTexts = search.limit
+		target := withAsOf(t, "/api/v1/search/results?project="+built.project+"&q="+url.QueryEscape(searchAtCutQuery)+search.kinds, cut)
+		sent := searchStatementSent(t, statements, handler, target, cut.String(), "statement that ranks by meaning",
+			func(sql string) bool { return strings.Contains(sql, string(searchNearestByIndex)) }, func(displaymodel.SearchResponse) string { return "" })
+		if whole := strings.Contains(sent.SQL, string(searchNearestOfAll)); whole != search.whole {
+			t.Errorf("%s: the search compares the whole project: %t, want %t", search.name, whole, search.whole)
+		}
 	}
 }
 

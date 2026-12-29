@@ -46,6 +46,7 @@ type searchParameters struct {
 	reading        *searchReading
 	engine         *searchEngine
 	versions       *store.TextVersions
+	wholeProject   bool
 	missingIndexes store.SearchIndexSet
 	builtin        bool
 	who            model.Actor

@@ -2034,6 +2034,9 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	}
 	var statement, shape string
 	if parameters.versions != nil {
+		if parameters.wholeProject, err = s.searchComparesWhole(ctx, tx, parameters); err != nil {
+			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+		}
 		statement, shape = meaningStatementAtACut(parameters)
 	} else {
 		filtered := parameters.filtered()
@@ -2122,6 +2125,9 @@ func meaningStatementForSeveral(statements *searchStatements, filtered bool) (st
 
 func meaningStatementAtACut(parameters searchParameters) (statement, shape string) {
 	versions, ranksFirst := *parameters.versions, parameters.ranksFirstAtACut()
+	if parameters.wholeProject {
+		return searchAsOfMeaningWholeQuery(versions, ranksFirst, parameters.kinds), searchShapeMeaningAsOfScoped
+	}
 	if parameters.project != "" {
 		return searchAsOfMeaningScopedQuery(versions, ranksFirst, parameters.kinds), searchShapeMeaningAsOfScoped
 	}
