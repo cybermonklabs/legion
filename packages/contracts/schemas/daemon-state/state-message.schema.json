@@ -650,13 +650,9 @@
         "linger_hours",
         "production_check_hours",
         "pod_update_grace_minutes",
-        "stalled_tree_notice_hours",
-        "worker_silence_minutes",
-        "worker_background_hours",
         "pod_update_max_open_rounds",
         "pod_update_rounds_per_minute",
         "controller",
-        "controller_turn_bound_minutes",
         "controller_session_max_age_hours",
         "consumer_names",
         "capabilities",
@@ -680,6 +676,7 @@
           "type": "string"
         },
         "blocker_merge_ends_wait": {
+          "const": true,
           "type": "boolean"
         },
         "capabilities": {
@@ -692,9 +689,6 @@
           "type": "string"
         },
         "controller_session_max_age_hours": {
-          "type": "number"
-        },
-        "controller_turn_bound_minutes": {
           "type": "number"
         },
         "controller_wake_interval_seconds": {
@@ -860,9 +854,6 @@
         "slow_command_timeout_seconds": {
           "type": "integer"
         },
-        "stalled_tree_notice_hours": {
-          "type": "number"
-        },
         "state_dir": {
           "type": "string"
         },
@@ -878,9 +869,6 @@
             "null"
           ]
         },
-        "worker_background_hours": {
-          "type": "number"
-        },
         "worker_boot_registration_deadline_intervals": {
           "type": "integer"
         },
@@ -889,15 +877,6 @@
         },
         "worker_rpc_timeout_seconds": {
           "type": "integer"
-        },
-        "worker_silence_minutes": {
-          "type": "number"
-        },
-        "worker_stall_backstop_hours": {
-          "additionalProperties": {
-            "type": "number"
-          },
-          "type": "object"
         },
         "worker_stop_timeout_seconds": {
           "type": "integer"
@@ -1103,6 +1082,9 @@
             "string"
           ],
           "format": "date-time"
+        },
+        "revision": {
+          "type": "integer"
         },
         "setting": {
           "type": "string"

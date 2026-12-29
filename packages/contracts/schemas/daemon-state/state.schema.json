@@ -662,6 +662,21 @@
       },
       "type": "object"
     },
+    "ApiCloseWaitInFlight": {
+      "required": [
+        "inFlight"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "inFlight": {
+          "items": {
+            "$ref": "#/definitions/ApiCloseWaitHeadView"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "ApiCloseWaitIssueView": {
       "required": [
         "key",
@@ -781,71 +796,79 @@
       "type": "object"
     },
     "ApiCloseWaitView": {
-      "required": [
-        "nextChanges"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "beneath": {
-          "items": {
-            "$ref": "#/definitions/ApiCloseWaitIssueView"
+      "type": "object",
+      "anyOf": [
+        {
+          "required": [
+            "nextChanges"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "beneath": {
+              "items": {
+                "$ref": "#/definitions/ApiCloseWaitIssueView"
+              },
+              "type": "array"
+            },
+            "checks": {
+              "items": {
+                "$ref": "#/definitions/ApiCloseWaitCheckView"
+              },
+              "type": "array"
+            },
+            "defects": {
+              "items": {
+                "$ref": "#/definitions/ApiCloseWaitDefectView"
+              },
+              "type": "array"
+            },
+            "inFlight": {
+              "items": {
+                "$ref": "#/definitions/ApiCloseWaitHeadView"
+              },
+              "type": "array"
+            },
+            "nextChanges": {
+              "type": "integer"
+            },
+            "openChildren": {
+              "items": {
+                "$ref": "#/definitions/ApiCloseWaitIssueView"
+              },
+              "type": "array"
+            },
+            "production": {
+              "$ref": "#/definitions/ApiCloseWaitProductionView"
+            },
+            "productionChecks": {
+              "items": {
+                "$ref": "#/definitions/ApiCloseWaitProductionView"
+              },
+              "type": "array"
+            },
+            "pullRequests": {
+              "items": {
+                "$ref": "#/definitions/ApiCloseWaitPullRequestView"
+              },
+              "type": "array"
+            },
+            "since": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "unapproved": {
+              "$ref": "#/definitions/ApiCloseWaitUnapprovedView"
+            },
+            "unread": {
+              "$ref": "#/definitions/ApiCloseWaitUnreadView"
+            }
           },
-          "type": "array"
+          "type": "object"
         },
-        "checks": {
-          "items": {
-            "$ref": "#/definitions/ApiCloseWaitCheckView"
-          },
-          "type": "array"
-        },
-        "defects": {
-          "items": {
-            "$ref": "#/definitions/ApiCloseWaitDefectView"
-          },
-          "type": "array"
-        },
-        "inFlight": {
-          "items": {
-            "$ref": "#/definitions/ApiCloseWaitHeadView"
-          },
-          "type": "array"
-        },
-        "nextChanges": {
-          "type": "integer"
-        },
-        "openChildren": {
-          "items": {
-            "$ref": "#/definitions/ApiCloseWaitIssueView"
-          },
-          "type": "array"
-        },
-        "production": {
-          "$ref": "#/definitions/ApiCloseWaitProductionView"
-        },
-        "productionChecks": {
-          "items": {
-            "$ref": "#/definitions/ApiCloseWaitProductionView"
-          },
-          "type": "array"
-        },
-        "pullRequests": {
-          "items": {
-            "$ref": "#/definitions/ApiCloseWaitPullRequestView"
-          },
-          "type": "array"
-        },
-        "since": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "unapproved": {
-          "$ref": "#/definitions/ApiCloseWaitUnapprovedView"
-        },
-        "unread": {
-          "$ref": "#/definitions/ApiCloseWaitUnreadView"
+        {
+          "$ref": "#/definitions/ApiCloseWaitInFlight"
         }
-      },
-      "type": "object"
+      ]
     },
     "ApiConsumerLagView": {
       "required": [
@@ -1461,12 +1484,6 @@
         "architect": {
           "$ref": "#/definitions/ApiClaimView"
         },
-        "architectStalls": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
         "assignments": {
           "items": {
             "$ref": "#/definitions/ApiAssignmentView"
@@ -1564,9 +1581,6 @@
         },
         "podHold": {
           "$ref": "#/definitions/ApiPodHoldView"
-        },
-        "podReleaseRecords": {
-          "$ref": "#/definitions/ApiPodReleaseRecordsView"
         },
         "priority": {
           "$ref": "#/definitions/ApiPriorityView"
@@ -1943,88 +1957,6 @@
       },
       "type": "object"
     },
-    "ApiNoReaderNoticeView": {
-      "required": [
-        "outboxId",
-        "queued",
-        "attempts"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "attempts": {
-          "type": "integer"
-        },
-        "deliveredAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "lastError": {
-          "type": "string"
-        },
-        "nextAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "outboxId": {
-          "type": "integer"
-        },
-        "outcome": {
-          "type": "string"
-        },
-        "queued": {
-          "type": "boolean"
-        }
-      },
-      "type": "object"
-    },
-    "ApiNoReaderObservationView": {
-      "required": [
-        "podUid",
-        "operation",
-        "evidence",
-        "observedAt",
-        "architectNotice"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "architectNotice": {
-          "$ref": "#/definitions/ApiNoReaderNoticeView"
-        },
-        "controllerNotice": {
-          "$ref": "#/definitions/ApiNoReaderNoticeView"
-        },
-        "evidence": {
-          "items": {
-            "type": "string"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        "lastEvidence": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "lastReadAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "observedAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "operation": {
-          "type": "string"
-        },
-        "podUid": {
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
     "ApiP0BoundLiveView": {
       "required": [
         "bound",
@@ -2339,85 +2271,6 @@
         },
         "reason": {
           "type": "string"
-        }
-      },
-      "type": "object"
-    },
-    "ApiPodReleaseConfirmationView": {
-      "required": [
-        "id",
-        "podUid",
-        "caller",
-        "confirmedBy",
-        "reason",
-        "confirmedAt",
-        "startedRow"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "caller": {
-          "$ref": "#/definitions/ApiPauseActorView"
-        },
-        "confirmedAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "confirmedBy": {
-          "type": "string"
-        },
-        "id": {
-          "type": "integer"
-        },
-        "podUid": {
-          "type": "string"
-        },
-        "reason": {
-          "type": "string"
-        },
-        "source": {
-          "type": "string"
-        },
-        "startedRow": {
-          "type": "integer"
-        },
-        "turnStart": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "usedAct": {
-          "type": "string"
-        },
-        "usedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
-      },
-      "type": "object"
-    },
-    "ApiPodReleaseRecordsView": {
-      "required": [
-        "observations",
-        "confirmations"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "confirmations": {
-          "items": {
-            "$ref": "#/definitions/ApiPodReleaseConfirmationView"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        "observations": {
-          "items": {
-            "$ref": "#/definitions/ApiNoReaderObservationView"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
         }
       },
       "type": "object"
@@ -3031,13 +2884,9 @@
         "linger_hours",
         "production_check_hours",
         "pod_update_grace_minutes",
-        "stalled_tree_notice_hours",
-        "worker_silence_minutes",
-        "worker_background_hours",
         "pod_update_max_open_rounds",
         "pod_update_rounds_per_minute",
         "controller",
-        "controller_turn_bound_minutes",
         "controller_session_max_age_hours",
         "consumer_names",
         "capabilities",
@@ -3061,6 +2910,7 @@
           "type": "string"
         },
         "blocker_merge_ends_wait": {
+          "const": true,
           "type": "boolean"
         },
         "capabilities": {
@@ -3073,9 +2923,6 @@
           "type": "string"
         },
         "controller_session_max_age_hours": {
-          "type": "number"
-        },
-        "controller_turn_bound_minutes": {
           "type": "number"
         },
         "controller_wake_interval_seconds": {
@@ -3241,9 +3088,6 @@
         "slow_command_timeout_seconds": {
           "type": "integer"
         },
-        "stalled_tree_notice_hours": {
-          "type": "number"
-        },
         "state_dir": {
           "type": "string"
         },
@@ -3259,9 +3103,6 @@
             "null"
           ]
         },
-        "worker_background_hours": {
-          "type": "number"
-        },
         "worker_boot_registration_deadline_intervals": {
           "type": "integer"
         },
@@ -3270,15 +3111,6 @@
         },
         "worker_rpc_timeout_seconds": {
           "type": "integer"
-        },
-        "worker_silence_minutes": {
-          "type": "number"
-        },
-        "worker_stall_backstop_hours": {
-          "additionalProperties": {
-            "type": "number"
-          },
-          "type": "object"
         },
         "worker_stop_timeout_seconds": {
           "type": "integer"
@@ -3778,6 +3610,13 @@
         "task": {
           "type": "string"
         },
+        "taskAttempt": {
+          "type": "string"
+        },
+        "taskLaunch": {
+          "minimum": 0,
+          "type": "integer"
+        },
         "waitingOn": {
           "type": "string"
         },
@@ -3939,6 +3778,9 @@
             "string"
           ],
           "format": "date-time"
+        },
+        "revision": {
+          "type": "integer"
         },
         "setting": {
           "type": "string"
@@ -4264,6 +4106,9 @@
           "type": "string"
         },
         "podUid": {
+          "type": "string"
+        },
+        "taskRepository": {
           "type": "string"
         }
       },

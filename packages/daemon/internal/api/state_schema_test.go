@@ -25,9 +25,11 @@ func TestStateSchemaHooksDescribeActualMarshalVariants(t *testing.T) {
 		TaskCountsView{}, TaskCountsView{roundsShown: true},
 		PhaseView{}, PhaseView{roundsShown: true},
 		PullRequestView{}, SetPullRequestView{},
+		Issue{CloseWait: &CloseWaitView{InFlight: []CloseWaitHeadView{{}}}},
+		Issue{CloseWait: &CloseWaitView{InFlight: []CloseWaitHeadView{{}}}, pullRequestsForCaller: true},
 		WaitingLineView{}, WaitingLineView{LegacyRootRank: "rank", showRootRank: true},
 		CheckView{},
-		Settings{}, Settings{reviewRoundCapShown: true},
+		Settings{}, Settings{reviewRoundCapShown: true}, Settings{blockerMergeEndsWaitShown: true},
 		PriorityView(record.NoPriority), PriorityView(record.P0), PriorityView(record.P3),
 		record.AdmissionBlock{}, record.AdmissionRank{}, record.BlockedIssue{},
 		StartWaitView{Role: claim.RoleImplementer, Token: "claim"}, StartWaitView{Role: claim.RoleImplementer, asRole: true},
@@ -62,6 +64,7 @@ func TestStateSchemaHooksRejectImpossibleCustomWireValues(t *testing.T) {
 		{"start wait extra field", StartWaitView{}, `{"role":"implementer","token":"claim","extra":true}`},
 		{"start wait missing token", StartWaitView{}, `{"role":"implementer"}`},
 		{"task rounds", TaskCountsView{}, `{"pass":1,"rounds":2}`},
+		{"close wait with its checks and no next changes", CloseWaitView{}, `{"checks":[]}`},
 		{"worker rounds", PhaseView{}, `{"claim":{"session":"","state":"","pluginContract":0},"pass":1,"rounds":2}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

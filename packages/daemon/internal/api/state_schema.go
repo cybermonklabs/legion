@@ -38,12 +38,7 @@ func (RepositoriesView) JSONSchemaAnyOf() []any {
 
 func (RepositoriesView) PrepareJSONSchema(schema *jsonschema.Schema) error {
 	stateWireNonNull(schema, "live", "withoutWebhookApp", "caches")
-	live := *schema
-	live.AnyOf = nil
-	schema.AnyOf = append([]jsonschema.SchemaOrBool{live.ToSchemaOrBool()}, schema.AnyOf...)
-	schema.Properties = nil
-	schema.Required = nil
-	schema.AdditionalProperties = nil
+	stateWireFirstForm(schema)
 	return nil
 }
 
@@ -52,13 +47,27 @@ func (repositoriesAt152) PrepareJSONSchema(schema *jsonschema.Schema) error {
 	return nil
 }
 
+func (CloseWaitView) JSONSchemaAnyOf() []any {
+	return []any{closeWaitInFlight{}}
+}
+
+func (CloseWaitView) PrepareJSONSchema(schema *jsonschema.Schema) error {
+	stateWireFirstForm(schema)
+	return nil
+}
+
+func (closeWaitInFlight) PrepareJSONSchema(schema *jsonschema.Schema) error {
+	stateWireNonNull(schema, "inFlight")
+	return nil
+}
+
 func (TaskCountsView) PrepareJSONSchema(schema *jsonschema.Schema) error {
-	stateWireStandIn(schema, "rounds", roundsStandIn)
+	stateWireStandIn(schema, "rounds", jsonschema.Integer, roundsStandIn)
 	return nil
 }
 
 func (PhaseView) PrepareJSONSchema(schema *jsonschema.Schema) error {
-	stateWireStandIn(schema, "rounds", roundsStandIn)
+	stateWireStandIn(schema, "rounds", jsonschema.Integer, roundsStandIn)
 	return nil
 }
 
@@ -70,7 +79,8 @@ func (WaitingLineView) PrepareJSONSchema(schema *jsonschema.Schema) error {
 }
 
 func (Settings) PrepareJSONSchema(schema *jsonschema.Schema) error {
-	stateWireStandIn(schema, "review_round_cap", reviewRoundCapStandIn)
+	stateWireStandIn(schema, "review_round_cap", jsonschema.Integer, reviewRoundCapStandIn)
+	stateWireStandIn(schema, "blocker_merge_ends_wait", jsonschema.Boolean, blockerMergeEndsWaitStandIn)
 	return nil
 }
 
@@ -97,9 +107,18 @@ func stateWireOptional(schema *jsonschema.Schema, names ...string) {
 	schema.Required = slices.DeleteFunc(schema.Required, func(name string) bool { return slices.Contains(names, name) })
 }
 
-func stateWireStandIn(schema *jsonschema.Schema, name string, value int) {
+func stateWireFirstForm(schema *jsonschema.Schema) {
+	form := *schema
+	form.AnyOf = nil
+	schema.AnyOf = append([]jsonschema.SchemaOrBool{form.ToSchemaOrBool()}, schema.AnyOf...)
+	schema.Properties = nil
+	schema.Required = nil
+	schema.AdditionalProperties = nil
+}
+
+func stateWireStandIn(schema *jsonschema.Schema, name string, kind jsonschema.SimpleType, value any) {
 	standIn := jsonschema.Schema{}
-	standIn.AddType(jsonschema.Integer)
+	standIn.AddType(kind)
 	standIn.WithConst(value)
 	if schema.Properties == nil {
 		schema.Properties = map[string]jsonschema.SchemaOrBool{}
