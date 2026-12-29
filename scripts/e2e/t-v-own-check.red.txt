@@ -15,6 +15,10 @@ go packages/envoy/internal/dispatch/cichecks ^TestParseRefusesEachRule$ packages
 go packages/envoy/internal/dispatch/cichecks ^TestReadHeadsReadsTheVersionEachHeadRowNames$ packages/envoy/internal/dispatch/cichecks/read_heads_test.go
 go packages/envoy/internal/dispatch/delivery ^TestWindowCheckResultListsKeepIndependentContracts$ packages/envoy/internal/dispatch/delivery/window_bot_facts_test.go
 go packages/envoy/internal/dispatch/delivery ^TestLegacyWindowCheckResultListsKeepIndependentContracts$ packages/envoy/internal/dispatch/delivery/window_bot_facts_test.go
+go packages/envoy/internal/dispatch/delivery ^TestWindowUsesCurrentHeadCheckFacts$ packages/envoy/internal/dispatch/delivery/window_facts_test.go
+go packages/envoy/internal/dispatch/delivery ^TestTheLegacyFailedChecksColumnLeavesOutSelfPostedStatuses$ packages/envoy/internal/dispatch/delivery/window_checks_test.go
+go packages/envoy/internal/dispatch/cievents ^TestAGapInTheStatusesOfASelfPostedCheckHidesNothingOfItsRuns$ packages/envoy/internal/dispatch/cievents/window_test.go
+go packages/envoy/internal/dispatch/cievents ^TestRedecideSelfPostedDecidesTheSelfPostedNamesOfAStoredViewByTheirRunsAlone$ packages/envoy/internal/dispatch/cievents/window_test.go
 go packages/envoy/internal/dispatch/mergewindow ^TestParseApprovalCheckRefusesTheWindowsOwnNames$ packages/envoy/internal/dispatch/mergewindow/approval_source_test.go
 go packages/envoy/internal/dispatch/mergewindow ^TestTheQueueCapIsKeptUnderEitherWindowName$ packages/envoy/internal/dispatch/mergewindow/queuecap_test.go
 go packages/envoy/cmd/merge-bot-check ^TestRequiredSetFromFile$/^(no-review-no-check|verification-not-required-on-main|verification-not-required-in-ruleset)$ packages/envoy/cmd/merge-bot-check/required_set_test.go

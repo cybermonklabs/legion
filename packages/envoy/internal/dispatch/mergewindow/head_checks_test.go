@@ -79,6 +79,8 @@ func TestTheWindowHoldsAPullRequestUntilDispatchVerificationPasses(t *testing.T)
 		t.Fatalf("no admission entry for #%d", number)
 		return ""
 	}
+	// approved is the readiness line of a pull request the window holds ready on its approval.
+	const approved = "approved at h70"
 	passes := func(p *mergewindow.PullRequest) {
 		p.PassedChecks = append(p.PassedChecks, verification)
 		p.SuccessfulChecks = append(p.SuccessfulChecks, verification)
@@ -91,8 +93,8 @@ func TestTheWindowHoldsAPullRequestUntilDispatchVerificationPasses(t *testing.T)
 			t.Errorf("readiness = %q, want prefix %q", got, missing)
 		}
 		passes(&s.PullRequests[0])
-		if got := readiness(t, s); strings.HasPrefix(got, "not ready") {
-			t.Errorf("readiness with a passing %s = %q, want ready", verification, got)
+		if got := readiness(t, s); got != approved {
+			t.Errorf("readiness with a passing %s = %q, want %q", verification, got, approved)
 		}
 	})
 	t.Run("b: review mode", func(t *testing.T) {
@@ -102,8 +104,8 @@ func TestTheWindowHoldsAPullRequestUntilDispatchVerificationPasses(t *testing.T)
 			t.Errorf("readiness = %q, want %q", got, want)
 		}
 		passes(&s.PullRequests[0])
-		if got := readiness(t, s); strings.HasPrefix(got, "not ready") {
-			t.Errorf("readiness with a passing %s = %q, want ready", verification, got)
+		if got := readiness(t, s); got != approved {
+			t.Errorf("readiness with a passing %s = %q, want %q", verification, got, approved)
 		}
 	})
 	for _, botHeadChecks := range []bool{true, false} {
@@ -118,8 +120,8 @@ func TestTheWindowHoldsAPullRequestUntilDispatchVerificationPasses(t *testing.T)
 				t.Errorf("readiness with a run of another App = %q, want prefix %q", got, missing)
 			}
 			p.CheckRuns[0].App = dispatchApp
-			if got := readiness(t, s); strings.HasPrefix(got, "not ready") {
-				t.Errorf("readiness with a passing run of Dispatch's App = %q, want ready", got)
+			if got := readiness(t, s); got != approved {
+				t.Errorf("readiness with a passing run of Dispatch's App = %q, want %q", got, approved)
 			}
 		})
 	}

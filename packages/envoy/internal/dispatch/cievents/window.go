@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/checknames"
@@ -108,14 +109,60 @@ func WindowView(h Head, verdictAppID string) WindowChecks {
 	view.MergeStatuses(statuses)
 	names := slices.Concat(slices.Collect(maps.Keys(view.Passed)), slices.Collect(maps.Keys(view.Failed)), slices.Collect(maps.Keys(view.Running)))
 	for _, name := range names {
-		if gap, touched := h.Touched(name); touched {
+		for _, gap := range h.Touching(name) {
+			if gap.FromStatus && checknames.DispatchWritten(name) {
+				// A status of a check that Dispatch's or Legion's own processes post is no evidence
+				// of it (spec R32), so a gap in the statuses of its name hides nothing of its runs.
+				continue
+			}
 			delete(view.Passed, name)
 			delete(view.Failed, name)
 			delete(view.Running, name)
-			view.NotPassed[name] = "unread: " + gap.words()
+			view.NotPassed[name] = unreadPrefix + gap.words()
+			break
 		}
 	}
 	return view
+}
+
+// unreadPrefix begins the NotPassed detail of a name a gap of the record touches.
+const unreadPrefix = "unread: "
+
+// RedecideSelfPosted takes the decision of each name checknames.DispatchWritten holds that v holds
+// a status of from that name's runs alone (AppRuns), as WindowView now takes it. A view stored before
+// statuses of those names were left out (spec R32) can still hold such a name passed, failed or
+// running by its status; a reader of a stored view calls this before it reads the four sets. A name
+// that a gap left unread stays unread, the safe side, until the record is projected again; a name
+// with no run is in no set.
+func (v *WindowChecks) RedecideSelfPosted() {
+	for _, status := range v.Statuses {
+		name := status.Context
+		if !checknames.DispatchWritten(name) || strings.HasPrefix(v.NotPassed[name], unreadPrefix) {
+			continue
+		}
+		for _, set := range []map[string]string{v.Passed, v.Failed, v.Running, v.NotPassed} {
+			delete(set, name)
+		}
+		var runs []RunRef
+		for _, run := range v.AppRuns {
+			if run.Name == name {
+				runs = append(runs, run)
+			}
+		}
+		if len(runs) == 0 {
+			continue
+		}
+		if v.Passed == nil {
+			v.Passed = map[string]string{}
+		}
+		if v.Failed == nil {
+			v.Failed = map[string]string{}
+		}
+		if v.Running == nil {
+			v.Running = map[string]string{}
+		}
+		v.decide(runs)
+	}
 }
 
 func (v *WindowChecks) decide(runs []RunRef) {

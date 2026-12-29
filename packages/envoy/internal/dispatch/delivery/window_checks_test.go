@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
@@ -610,4 +611,26 @@ func (w *eventWindowTest) requireDecision(stage string, wantPass, wantUnread boo
 		return
 	}
 	w.t.Fatal("window returned no persisted facts for #7")
+}
+
+// A legacy window checks row's failed_checks leaves out a failed status of a check that Dispatch's
+// or Legion's own processes post, as the window reads it (spec R32), and keeps every other failed
+// or cancelled check and failed status, and a failed run of such a name.
+func TestTheLegacyFailedChecksColumnLeavesOutSelfPostedStatuses(t *testing.T) {
+	t.Parallel()
+	s := cistore.Summary{Statuses: []cistore.StatusRef{
+		{Context: "Dispatch verification", State: "failure"},
+		{Context: "legion-verdict", State: "error"},
+		{Context: "lint", State: "failure"},
+		{Context: "docs", State: "success"},
+	}}
+	s.Failed.Checks = []string{"build", "merge-window"}
+	s.Cancelled.Checks = []string{"e2e"}
+	want := []string{"build", "e2e", "lint", "merge-window"}
+	if got := legacyWindowFailedChecks(s); !slices.Equal(got, want) {
+		t.Fatalf("legacyWindowFailedChecks = %v, want %v", got, want)
+	}
+	if got := s.FailedChecks(); !slices.Contains(got, "Dispatch verification") {
+		t.Fatalf("the summary's own FailedChecks = %v, want it to keep every failed status (the control)", got)
+	}
 }

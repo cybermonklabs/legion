@@ -1,5 +1,5 @@
-// Package verification holds the setting of the repositories where Dispatch writes its own
-// verification check, Dispatch verification (spec R23).
+// Package verification holds the setting of the repositories where Dispatch is to write its own
+// verification check, Dispatch verification (spec R23). No writer reads it yet.
 package verification
 
 import (
@@ -17,8 +17,8 @@ type RepoEntry struct {
 	Repo, Project string
 }
 
-// RepoEntries holds the repositories where Dispatch writes its verification check, in input order.
-// Nil, from a blank setting, is no repository: the writer writes no check anywhere.
+// RepoEntries holds the repositories where Dispatch is to write its verification check, in input order.
+// Nil, from a blank setting, is no repository.
 type RepoEntries []RepoEntry
 
 // Project returns the configured project for repo, ignoring the case of the repository name.

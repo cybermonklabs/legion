@@ -362,6 +362,21 @@ func mergeWindowStatuses(held, incoming []cistore.StatusRef, statusesOnly bool) 
 	return statuses
 }
 
+// legacyWindowFailedChecks is the failed_checks column of a legacy window checks row: every failed
+// or cancelled check and failed status of s, sorted (Summary.FailedChecks), less a status of a check
+// that Dispatch's or Legion's own processes post, which the window reads as nothing (spec R32,
+// windowCheckResults). A failed run of such a name is still in it.
+func legacyWindowFailedChecks(s cistore.Summary) []string {
+	statuses := make([]cistore.StatusRef, 0, len(s.Statuses))
+	for _, status := range s.Statuses {
+		if !checknames.DispatchWritten(status.Context) {
+			statuses = append(statuses, status)
+		}
+	}
+	s.Statuses = statuses
+	return s.FailedChecks()
+}
+
 func recordLegacyWindowObservation(ctx context.Context, db windowDB, repo string, number int, head string, in cistore.Summary, then func(pgx.Tx) error) (bool, error) {
 	if head == "" {
 		return false, errors.New("window checks observation names no head")
@@ -378,7 +393,7 @@ func recordLegacyWindowObservation(ctx context.Context, db windowDB, repo string
 	}
 	tag, err := tx.Exec(ctx, `
 		insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks) values ($1, $2, $3, $4, $5)
-		on conflict (repo, number, head_sha) do nothing`, repo, number, head, encoded, first.FailedChecks())
+		on conflict (repo, number, head_sha) do nothing`, repo, number, head, encoded, legacyWindowFailedChecks(first))
 	if err != nil {
 		return false, err
 	}
@@ -405,7 +420,7 @@ func recordLegacyWindowObservation(ctx context.Context, db windowDB, repo string
 	}
 	if _, err := tx.Exec(ctx, `
 		update pull_request_window_checks set settlement = $4, failed_checks = $5, unread = false, updated_at = now()
-		where repo = $1 and number = $2 and head_sha = $3`, repo, number, head, encoded, view.FailedChecks()); err != nil {
+		where repo = $1 and number = $2 and head_sha = $3`, repo, number, head, encoded, legacyWindowFailedChecks(view)); err != nil {
 		return false, err
 	}
 	return true, commitWindowObservation(ctx, tx, then)

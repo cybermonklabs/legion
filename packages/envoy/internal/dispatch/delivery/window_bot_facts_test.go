@@ -187,6 +187,13 @@ func TestWindowCheckResultListsKeepIndependentContracts(t *testing.T) {
 	}
 	touched := windowRecord(1, windowRecordRun{"deploy", 1, "success"})
 	touched.Missing = []cievents.Gap{{SuiteID: 1, Name: "deploy", Reason: cievents.GapUnresolved}}
+	statusGap := windowRecord(1, windowRecordRun{"Dispatch verification", 1, "success"}, windowRecordRun{"lint", 2, "success"})
+	statusGap.Missing = []cievents.Gap{
+		{Name: "Dispatch verification", Reason: cievents.GapBodyOmitted, FromStatus: true},
+		{Name: "lint", Reason: cievents.GapBodyOmitted, FromStatus: true},
+	}
+	runGap := windowRecord(1, windowRecordRun{"Dispatch verification", 1, "success"})
+	runGap.Missing = []cievents.Gap{{SuiteID: 1, Name: "Dispatch verification", Reason: cievents.GapUnresolved}}
 	for _, row := range []struct {
 		name     string
 		record   cievents.Head
@@ -230,6 +237,12 @@ func TestWindowCheckResultListsKeepIndependentContracts(t *testing.T) {
 			want:   lists{failed: []string{"action"}},
 		},
 		{name: "a name a gap of the record touches is in no list", record: touched, want: lists{failed: []string{}}},
+		{
+			name:   "a gap in the statuses of a self-posted check hides nothing of its run, and still hides an ordinary check",
+			record: statusGap,
+			want:   lists{failed: []string{}, passed: []string{"Dispatch verification"}, strict: []string{"Dispatch verification"}},
+		},
+		{name: "a gap in the runs of a self-posted check still hides it", record: runGap, want: lists{failed: []string{}}},
 		{
 			name:   "a status of a self-posted check counts for nothing",
 			record: windowRecord(1),

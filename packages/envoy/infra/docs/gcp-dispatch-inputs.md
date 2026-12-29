@@ -53,10 +53,11 @@ A non-empty list requires the digest-pinned `mergeWindowImage` and is refused wi
 The component refuses invalid repository names and any entry that contains commas or whitespace.
 Dispatch lowercases the names and ignores duplicates.
 
-`verificationRepos` is an optional list of the repositories where Dispatch writes its own check run, `Dispatch verification`, as the GitHub App `DISPATCH_APP_ID` names.
+`verificationRepos` is an optional list of the repositories where Dispatch is to write its own check run, `Dispatch verification`, as the GitHub App `DISPATCH_APP_ID` names.
+Dispatch reads and checks the list at startup, but writes no such check yet: its writer comes in a later release.
 Each item is one `owner/name=PROJECT` entry, such as `acme/widgets=WIDG`: the repository is one `mergeWindowRepos` names, compared without regard to case, and `PROJECT` is the Dispatch project key that owns the repository's pull requests no issue owns.
 The component renders the items in `DISPATCH_VERIFICATION_REPOS`, in order and separated by commas, and Dispatch keeps the first entry of a repository named more than once.
-An empty list is the default: the component omits the variable and Dispatch writes no verification check.
+An empty list is the default: the component omits the variable.
 Preview refuses each item Dispatch's startup would refuse, with the same parser, naming the item: a repository outside `mergeWindowRepos`, an invalid repository name or project key, a blank item and an item holding a comma.
 A non-empty list is refused with `clusterOnly`.
 

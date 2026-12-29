@@ -260,9 +260,9 @@ type Querier interface {
 // ReadHeads reads, in one statement, the version that each repository's head row names
 // (ci_check_map_heads joined to ci_check_maps), its renames and workflows included, keyed by the
 // lower-cased owner/name; a repository with no head row, or whose head row the importer retired, is
-// absent, and the empty Map applies to it. So is a repository whose version names the window's or
-// the bot's own check where Parse refuses one, as an importer that did not refuse it stored it. No
-// repository sends no statement.
+// absent, and the empty Map applies to it. So is a repository whose version names, where Parse
+// refuses one, a check that Dispatch's or Legion's own processes post (checknames.DispatchWritten),
+// as an importer that did not refuse it stored it. No repository sends no statement.
 func ReadHeads(ctx context.Context, q Querier, repos []string) (map[string]Map, error) {
 	heads := map[string]Map{}
 	if len(repos) == 0 {
