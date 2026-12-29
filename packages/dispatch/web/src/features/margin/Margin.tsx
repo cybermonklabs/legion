@@ -1,3 +1,4 @@
+import { IconButton } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import { useLocation } from "react-router-dom";
 
@@ -200,14 +201,13 @@ export function Margin({
           collapsed={railShown}
           desktopControl={
             isCompactViewport || onCollapsedChange === undefined ? undefined : (
-              <button
-                aria-label="Hide margin"
-                className={`min-h-11 min-w-11 rounded-lg text-sm font-medium ${railHoverBg}`}
-                onClick={() => onCollapsedChange(true)}
-                type="button"
-              >
-                <span aria-hidden="true">›</span>
-              </button>
+              <span className="flex h-11 items-center">
+                <IconButton
+                  icon="chevron-right"
+                  label="Hide margin"
+                  onClick={() => onCollapsedChange(true)}
+                />
+              </span>
             )
           }
           model={model}
