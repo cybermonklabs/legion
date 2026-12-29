@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -635,6 +637,13 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		if allowed, err := w.taskLaunchAllowed(ctx, issue); !allowed || err != nil {
 			return err
+		}
+		if len(attempt.PriorMergeURLs) != 0 {
+			notice := record.Notice{Kind: "next-change-workspace", Role: claim.RoleArchitect, Phase: phase.Implementing,
+				Reason: "The next-change workspace has no recorded merged head."}
+			if err := w.outbox.enqueueNotice(ctx, issue, notice.Kind, notice); err != nil {
+				return err
+			}
 		}
 		if adoptQueued {
 			if err := m.AdoptQueuedTaskDelivery(ctx, queued.ID, delivery); err != nil {

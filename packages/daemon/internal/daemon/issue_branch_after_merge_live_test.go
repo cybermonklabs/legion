@@ -136,6 +136,7 @@ func TestIssueBranchAfterMergeLive(t *testing.T) {
 	if nextArtifact := f.publishPlan("next-plan", team, issue.Key, markdown); nextArtifact != artifact {
 		t.Fatalf("the next change used a different plan document: %s, want %s", nextArtifact, artifact)
 	}
+	recordOutboxWrites(t, f.home.pool)
 	plan := uuid.NewString()
 	f.selectAs("authorize-next-change", team, issue.Key, plan,
 		composedPlanBody("owner", artifact, 2, implementation, side, review, remedy), http.StatusOK)
@@ -200,6 +201,15 @@ func TestIssueBranchAfterMergeLive(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			checkNextChangeWorkingCopy(t, f.gitHome.Dir(), binary, issue.Key, branch, base, head, squash, later.Merge, name)
 		})
+	}
+	const workspaceNotice = "next-change-workspace"
+	notices := writtenNotices(t, f.home.pool, issue.Key, workspaceNotice)
+	composedCapture(t, "next-change-workspace-notices.json", map[string]any{
+		"issue": issue.Key, "attempt": next.start.Attempt, "launch": next.start.Launch,
+		"kind": workspaceNotice, "count": len(notices), "notices": notices,
+	})
+	if len(notices) != 0 {
+		t.Fatalf("next-change launch %s/%d delivered its brief but queued %d %s notices for %s, want none", next.start.Attempt, next.start.Launch, len(notices), workspaceNotice, issue.Key)
 	}
 	f.finish([]composedWorkerStart{worker.start, sideWorker.start, reviewer.start, next.start}, []report.Receipt{work, sideReport, failure})
 }
