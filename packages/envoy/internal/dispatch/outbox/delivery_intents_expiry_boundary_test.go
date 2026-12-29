@@ -263,7 +263,8 @@ func TestExpiredPreviouslyTriedMessageSettlesWithoutAnotherSend(t *testing.T) {
 // from its write, it settles failed, naming those hours, and is not sent; an hour short of them it
 // is sent. An ordinary post an hour past them is still inside its window and is sent. So is an
 // issue comment's mention, which has neither form: a comment with no connected_only to ask by, whose
-// text is words, whatever it says.
+// text is words, whatever it says. So is a message with connected_only whose attempt an older build
+// left as long ago with no intent: its day counts from its adoption.
 func TestAPostForARunningSessionIsNotSentAfterItsFirstDay(t *testing.T) {
 	t.Parallel()
 	direct := func(route, body string, connectedOnly bool) func(*testing.T, *relayRig, string) string {
@@ -297,7 +298,8 @@ func TestAPostForARunningSessionIsNotSentAfterItsFirstDay(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, %d hours after the write", path, hours), func(t *testing.T) {
 				t.Parallel()
 				session := func(index int) string { return fmt.Sprintf("s-running-%d", index) }
-				answers := map[string]string{}
+				const leftSession = "s-left"
+				answers := map[string]string{leftSession: answersStored}
 				for index := range posts {
 					answers[session(index)] = answersStored
 				}
@@ -318,8 +320,27 @@ func TestAPostForARunningSessionIsNotSentAfterItsFirstDay(t *testing.T) {
 						}
 					}
 				}
+				left := rig.baseDirectMessage(t, leftSession, marked)
+				execOne(t, rig, "take away the intent that an older build does not write", `delete from delivery_intents where post_id = $1`, left)
+				execOne(t, rig, "mark and age the attempt that an older build left", `
+					update comment_deliveries set connected_only = 'connected_only',
+					       created_at = now() - make_interval(hours => $2), claimed_at = now() - make_interval(hours => $2)
+					where comment_id = $1
+				`, left, hours)
 				t.Cleanup(runOn(t, New(rig.deps(t))))
 
+				adopted := testwait.Until(t, "the outbox to adopt the attempt that an older build left", func() (model.DeliveryIntent, bool) {
+					intents := intentsOfPost(t, rig.database, left)
+					if len(intents) == 0 {
+						return model.DeliveryIntent{}, false
+					}
+					return intents[0], true
+				})
+				if got, sends := awaitIntentSettled(t, rig.database, adopted.ID), listener.sendsUnder(adopted.DedupeID); !adopted.ConnectedOnly ||
+					len(sends) != 1 || sends[0].answered != sendStored || got.State != model.IntentSent {
+					t.Errorf("the message with connected_only that an older build left: sends = %v, adopted %+v, settled %+v; want one stored send",
+						sends, adopted, got)
+				}
 				for index, post := range posts {
 					got := awaitIntentSettled(t, rig.database, intents[index].ID)
 					sends, attempt := listener.sendsUnder(got.DedupeID), commentAttempt(t, rig.database, got.PostID, got.Target, 1)

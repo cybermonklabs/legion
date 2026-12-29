@@ -8,7 +8,7 @@ package releaseonepin
 // payload by (readDispatchPayload in packages/contracts), which DispatchPayloadIsEvent checks.
 const dispatchFrameSchemaJSON = `{
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$comment": "Frozen copy of the schema that renderDispatchFrameSchema (scripts/gen-go-dispatch-frame.ts) wrote at commit 139570488b6ac2583777eec74c682ee9706fa088, RELEASE_ONE_BASE_COMMIT in packages/envoy/scripts/dispatch-build-pins.txt. No generator writes it; copy it again from the new commit when that pin moves.",
+  "$comment": "Frozen copy of the schema that renderDispatchFrameSchema (scripts/gen-go-dispatch-frame.ts) wrote at commit fac7369e9a8212b19f6fe207f10ebb61f20bb2bf, RELEASE_ONE_BASE_COMMIT in packages/envoy/scripts/dispatch-build-pins.txt. No generator writes it; copy it again from the new commit when that pin moves.",
   "$defs": {
     "event": {
       "type": "object",
@@ -798,6 +798,12 @@ const dispatchFrameSchemaJSON = `{
                 ]
               },
               "created_at": {
+                "type": "string"
+              },
+              "first_tried_at": {
+                "type": "string"
+              },
+              "stopped_at": {
                 "type": "string"
               }
             },

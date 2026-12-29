@@ -91,9 +91,9 @@ func roleMentionListener(t *testing.T, registry *roleMentionRegistry) *httptest.
 }
 
 // A resend of a pending role mention's attempt keeps the holder its create-time resolution pinned:
-// the relay rechecks that pinned session alone when it sends (mentionResolutionFor) - never the
-// role again, so a holder that changed meanwhile is not sent the comment.
-func TestAPendingRoleMentionsResendKeepsTheCreateTimeHolder(t *testing.T) {
+// the relay rechecks that pinned session alone when it sends (mentionResolutionFor) - never the role
+// again, so a holder that changed meanwhile is not sent that attempt.
+func TestAResentRoleMentionKeepsTheCreateTimeHolder(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
 	registry := &roleMentionRegistry{holder: "s1", s1Live: true}
@@ -125,11 +125,11 @@ func TestAPendingRoleMentionsResendKeepsTheCreateTimeHolder(t *testing.T) {
 	settled := settledCommentDeliveriesOn(t, database, comment.ID, fake, &registry.calls)
 	if attempt := settled[0]; attempt.Attempt != 1 || attempt.SessionID == nil || *attempt.SessionID != "s1" ||
 		attempt.State != "sent" {
-		t.Fatalf("pending role resend = %#v, want original-holder attempt 1", attempt)
+		t.Fatalf("resent role attempt = %#v, want original-holder attempt 1", attempt)
 	}
 	if seen := registry.seen(); seen.lookups != 1 || seen.sessionReads != 1 || len(seen.sent) != 1 ||
 		seen.sent[0]["target_session"] != "s1" {
-		t.Fatalf("pending role resend = lookups:%d session reads:%d sends:%#v, want the pin rechecked once, no role re-resolution and no s2 delivery",
+		t.Fatalf("resent role attempt = lookups:%d session reads:%d sends:%#v, want the pin rechecked once, no role re-resolution and no s2 delivery",
 			seen.lookups, seen.sessionReads, seen.sent)
 	}
 
@@ -138,10 +138,10 @@ func TestAPendingRoleMentionsResendKeepsTheCreateTimeHolder(t *testing.T) {
 	settled = settledCommentDeliveriesOn(t, database, comment.ID, fake, &registry.calls)
 	if attempt := settled[0]; attempt.Attempt != 1 || attempt.SessionID == nil || *attempt.SessionID != "s1" ||
 		attempt.State != "failed" || attempt.Error == nil || *attempt.Error != contracts.NoLiveSession+" s1" {
-		t.Fatalf("absent original holder resend = %#v, want the pin kept on a failed no-live-session attempt", attempt)
+		t.Fatalf("resend to an absent original holder = %#v, want the pin kept on a failed no-live-session attempt", attempt)
 	}
 	if seen := registry.seen(); seen.lookups != 1 || seen.sessionReads < 1 || len(seen.sent) != 0 {
-		t.Fatalf("absent original holder resend = lookups:%d session reads:%d sends:%#v, want the pin rechecked on each try, no role re-resolution and no send attempt",
+		t.Fatalf("resend to an absent original holder = lookups:%d session reads:%d sends:%#v, want the pin rechecked on each try, no role re-resolution and no send attempt",
 			seen.lookups, seen.sessionReads, seen.sent)
 	}
 }
@@ -153,12 +153,12 @@ func TestAPendingRoleMentionsResendKeepsTheCreateTimeHolder(t *testing.T) {
 // the recheck came back empty - that recheck can only report the same session or nothing, and
 // the listener being unreachable is the outage LEGION-244 exists to survive. Overwriting the
 // row's session_id unconditionally with the recheck's result would lock the recipient out of the
-// reply for the life of the comment, since this attempt settles "failed" right here.
+// reply for the life of the comment: this attempt settles "failed" right here.
 //
 // The recheck's 502 is a listener outage's answer, which the relay tries again through the
 // take-over window before it settles: the server runs on a fake clock the test moves through each
-// backoff of that window (relayOutOfItsRetriesOn), and the stand-in counts every call it serves, so
-// no move cuts one short.
+// backoff of that window, and the stand-in counts every call it serves, so no move cuts one short.
+// Every other request is answered at once, with the fake standing still.
 func TestStrandedAttemptResentDuringAListenerOutageKeepsThePinAndAcceptsTheReply(t *testing.T) {
 	t.Parallel()
 	var registryUnavailable atomic.Bool
@@ -228,20 +228,19 @@ func TestStrandedAttemptResentDuringAListenerOutageKeepsThePinAndAcceptsTheReply
 // TestStrandedRoleAttemptResentDuringAnOutageKeepsThePinAndTheFirstReply: a role mention's attempt
 // is already pinned to the session that held the role when it was resolved, and it is sent again
 // after the role has since moved to a different holder while that pinned session is briefly
-// unreachable, so the resend's recheck of the pin fails without ever consulting the role. recordCommentIntentResolution must keep the original recipient - the same
-// rule the message path already gets from recordPendingMessageDelivery's coalesce
-// (commentRelay.prepare and messageRelay.prepare: a resumed attempt keeps
-// its recipient, and only whether that recipient can still receive the mode is re-derived) -
-// rather than treat a failed recheck as grounds to re-resolve the role and hand the attempt to
-// whoever holds it now: the original recipient is who the listener's key names. The role's new
-// holder, live, may answer an attempt sent for the role (lookUpRoleHolderReply), and since the
-// original recipient answered first, its reply is the attempt's reply and the new holder's is
-// answered with it.
+// unreachable, so the resend's recheck of the pin fails without ever consulting the role.
+// recordCommentIntentResolution must keep the original recipient (commentRelay.prepare: a resumed
+// attempt keeps its recipient, and only whether that recipient can still receive the mode is
+// re-derived) rather than treat a failed recheck as grounds to re-resolve the role and hand the
+// attempt to whoever holds it now: the original recipient is who the listener's key names. The
+// role's new holder, live, may answer an attempt sent for the role (lookUpRoleHolderReply), and
+// since the original recipient answered first, its reply is the attempt's reply and the new
+// holder's is answered with it.
 //
 // The recheck's "no live session" is a listener take-over's answer, which the relay tries again
 // through the take-over window before it settles: the server runs on a fake clock the test moves
-// through each backoff of that window (relayOutOfItsRetriesOn), and the stand-in counts every call
-// it serves, so no move cuts one short.
+// through each backoff of that window, and the stand-in counts every call it serves, so no move
+// cuts one short. Every other request is answered at once, with the fake standing still.
 func TestStrandedRoleAttemptResentDuringAnOutageKeepsThePinAndTheFirstReply(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(time.Now())
@@ -304,11 +303,12 @@ func TestStrandedRoleAttemptResentDuringAnOutageKeepsThePinAndTheFirstReply(t *t
 	}
 }
 
-// TestAPendingMentionsResendRechecksCapabilityAgainstCurrentRegistration: a resend of a pending
-// attempt is refused when the pinned session has since lost the requested delivery mode. The
-// comment is created while s1 advertises steer, and s1's live registration drops steer before the
-// resend, so a "sent" recorded from the earlier registration fails.
-func TestAPendingMentionsResendRechecksCapabilityAgainstCurrentRegistration(t *testing.T) {
+// TestAResentMentionRechecksCapabilityAgainstCurrentRegistration proves a resend of a still-pending
+// attempt refuses when the pinned session has since lost the requested delivery mode. The comment
+// is created while s1 advertises steer and the attempt is left pending; before the relay sends it
+// again, s1's live registration drops steer. The attempt records the refusal a fresh send would,
+// not a stale "sent" from a capability check that ran before the session's registration changed.
+func TestAResentMentionRechecksCapabilityAgainstCurrentRegistration(t *testing.T) {
 	t.Parallel()
 	capabilities := []string{"steer"}
 	sessionReads := 0
@@ -351,11 +351,11 @@ func TestAPendingMentionsResendRechecksCapabilityAgainstCurrentRegistration(t *t
 	strandIntentsOf(t, database, comment.ID)
 	settled := settledCommentDeliveries(t, database, comment.ID)
 	if len(settled) != 1 {
-		t.Fatalf("the resent comment's attempts = %#v, want its one", settled)
+		t.Fatalf("the comment's attempts = %#v, want its one", settled)
 	}
 	if attempt := settled[0]; attempt.Attempt != 1 || attempt.State != "failed" || attempt.Error == nil ||
 		*attempt.Error != "session s1 (planner) does not advertise steer" || sends != 0 {
-		t.Fatalf("pending resend reused stale capability: session reads=%d sends=%d attempt=%#v", sessionReads, sends, attempt)
+		t.Fatalf("resend reused a stale capability: session reads=%d sends=%d attempt=%#v", sessionReads, sends, attempt)
 	}
 }
 
@@ -411,11 +411,11 @@ func TestInitialCommentDeliveryRechecksCapabilityAgainstCurrentRegistration(t *t
 	}
 }
 
-// The relay's resend of an attempt that already carries a resolution keeps it (mentionResolutionFor):
-// the routing decision of an attempt number stays fixed, so a role that found a holder between the
-// first try and this one is not resolved again under that number, and the attempt settles with the
-// error its first resolution recorded.
-func TestAPendingUnresolvedMentionsResendKeepsTheOriginalError(t *testing.T) {
+// An attempt that already carries a resolution keeps it when the relay sends it again
+// (mentionResolutionFor): the routing decision of an attempt number stays fixed, so a role that found
+// a holder between the first try and this one is not resolved again under that number, and the
+// attempt settles with the error its first resolution recorded.
+func TestAResentUnresolvedMentionKeepsTheOriginalError(t *testing.T) {
 	t.Parallel()
 	roleAvailable := false
 	roleLookups := 0
@@ -458,15 +458,15 @@ func TestAPendingUnresolvedMentionsResendKeepsTheOriginalError(t *testing.T) {
 	strandIntentsOf(t, database, comment.ID)
 	settled := settledCommentDeliveries(t, database, comment.ID)
 	if len(settled) != 1 {
-		t.Fatalf("the resent comment's attempts = %#v, want its one", settled)
+		t.Fatalf("the comment's attempts = %#v, want its one", settled)
 	}
 	if attempt := settled[0]; attempt.Attempt != 1 || attempt.SessionID != nil ||
 		attempt.Delivery != "steer" || attempt.State != "failed" || attempt.Error == nil ||
 		*attempt.Error != "no holder for role reviewer" {
-		t.Fatalf("pending unresolved resend = %#v, want the original failed resolution", attempt)
+		t.Fatalf("resend of an unresolved attempt = %#v, want the original failed resolution", attempt)
 	}
 	if roleLookups != 1 || sends != 0 {
-		t.Fatalf("pending unresolved resend = lookups:%d sends:%d, want no fresh decisions or sends", roleLookups, sends)
+		t.Fatalf("resend of an unresolved attempt = lookups:%d sends:%d, want no fresh decisions or sends", roleLookups, sends)
 	}
 }
 

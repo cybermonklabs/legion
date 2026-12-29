@@ -14,9 +14,7 @@ import (
 )
 
 type deployedMention struct {
-	handler  http.Handler
 	database *store.Store
-	served   *server
 	listener *mentionListener
 	comment  string
 }
@@ -67,14 +65,15 @@ func aMentionThePreviousBuildDelivered(t *testing.T, body string) deployedMentio
 		waitBackgroundOf(t, deployed)
 	})
 	return deployedMention{
-		handler: mux, database: database, served: deployed, listener: state, comment: comment.ID,
+		database: database, listener: state, comment: comment.ID,
 	}
 }
 
-// A mention the previous build delivered is handed to its session once where this build resends the
-// attempt that build left behind: the resend goes under the key the frame that landed went under, so
-// the recipient's host drops it and the attempt records a duplicate. The attempt to adopt is old
-// before the outbox starts: an outbox adopts when it takes its hold, and then once a minute.
+// A mention the previous build delivered is handed to its session once when this build's relay
+// adopts and resends the attempt that build left behind: the resend goes under the key the frame
+// that landed went under, so the recipient's host drops it and the attempt records a duplicate. The
+// attempt is old before the outbox starts: an outbox adopts when it takes its hold, and then once a
+// minute.
 func TestAMentionThePreviousBuildDeliveredIsDroppedAsARepeatAfterTheDeploy(t *testing.T) {
 	t.Parallel()
 	const body = "The build that sent this one is gone."

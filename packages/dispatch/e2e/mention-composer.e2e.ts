@@ -621,12 +621,10 @@ test("E7b and Retry: removing a prefilled mention creates a plain reply, and ret
   }
 });
 
-test("a Retry of a mention that was delivered reaches the agent again, as a new attempt", async ({
-  browser,
-}) => {
+test("a Retry of a delivered mention reaches the session again", async ({ browser }) => {
   await setLiveSessions([planner]);
   await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Repeated mention" });
+  const issue = await createIssue({ project: "CORE", title: "Retried mention" });
   const comment = await createComment(issue.key, {
     body: "@Planner take a look",
     delivery: "steer",
@@ -636,24 +634,21 @@ test("a Retry of a mention that was delivered reaches the agent again, as a new 
     (await listComments(issue.key))
       .find(({ id }) => id === comment.id)
       ?.deliveries?.map(({ attempt, duplicate, state }) => ({ attempt, duplicate, state }));
+  const first = { attempt: 1, duplicate: false, state: "sent" };
   await expect
-    .poll(attempts, {
-      message: "the mention's first attempt was not recorded sent",
-      timeout: 0,
-    })
-    .toEqual([{ attempt: 1, duplicate: false, state: "sent" }]);
+    .poll(attempts, { message: "the mention's first attempt was not recorded sent", timeout: 0 })
+    .toEqual([first]);
   await retryCommentDelivery(comment.id, { delivery: "steer", target: "session:planner" });
   await expect
-    .poll(attempts, { message: "the Retry's own attempt was not recorded sent", timeout: 0 })
-    .toEqual([
-      { attempt: 1, duplicate: false, state: "sent" },
-      { attempt: 2, duplicate: false, state: "sent" },
-    ]);
+    .poll(attempts, { message: "the Retry's attempt was not recorded sent", timeout: 0 })
+    .toEqual([first, { attempt: 2, duplicate: false, state: "sent" }]);
   const key = `${comment.id}:session:planner:steer`;
-  expect((await getSentMessages()).map((sent) => sent["idempotency_key"])).toEqual([
-    key,
-    `${key}:2`,
-  ]);
+  await expect
+    .poll(() => getSentMessages())
+    .toMatchObject([
+      { idempotency_key: key, target_session: "planner" },
+      { idempotency_key: `${key}:2`, target_session: "planner" },
+    ]);
 
   const alice = await asUser(browser, "alice");
   try {
@@ -661,7 +656,9 @@ test("a Retry of a mention that was delivered reaches the agent again, as a new 
     await page.goto(`/issues/${issue.key}/conversation`);
     const deliveries = page.getByRole("list", { name: "Mention deliveries" });
     await expect(deliveries.getByRole("listitem")).toHaveCount(2);
+    await expect(deliveries).toContainText("sent");
     await expect(deliveries).not.toContainText("Delivered by an earlier send");
+    await expect(deliveries.getByRole("button", { name: "Retry" })).toHaveCount(0);
   } finally {
     await alice.close();
   }

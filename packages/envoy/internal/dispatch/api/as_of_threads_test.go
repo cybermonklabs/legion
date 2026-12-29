@@ -1271,6 +1271,104 @@ const unaskedOwners = `
 	insert into artifacts (project_key, slug, name, kind, created_by, created_at)
 	select $1, 'unasked-' || number, 'No ask is on it', 'doc', '{"kind":"user","id":"alice"}', $3 from written`
 
+const askedOnEachIssue = `
+	with ask as (
+		select gen_random_uuid() as id, i.key, $2::timestamptz + i.number * interval '1 microsecond' as at, '{"kind":"session","id":"another-agent"}'::jsonb as author
+		from issues i where i.project_key = $1
+	), opened as (
+		insert into asks (id, issue_key, author, question, created_at) select id, key, author, 'A question?', at from ask
+	)
+	insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
+	select key, (select coalesce(max(e.seq), 0) + 1 from events e where e.issue_key = key), 'ask.opened', author,
+		jsonb_build_object('id', id, 'issue_key', key, 'author', author, 'question', 'A question?', 'options', '[]'::jsonb, 'created_at', at, 'state', 'open'),
+		false, at, at
+	from ask`
+
+// TestACopiedAskAtACutNamesItsSource: the text at a cut of a document that copies an ask block from
+// another document of its issue, or of its project where neither is on an issue, names the ask it
+// copies, open as it was then, though the ask was answered since.
+func TestACopiedAskAtACutNamesItsSource(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{clock: clock.Real(), settle: 20 * time.Millisecond})
+	issue := createInteractionIssue(t, handler, "COPY", "The documents of an issue", "").Key
+	for _, owner := range []string{"/api/v1/issues/" + issue, "/api/v1/projects/COPY"} {
+		source := uploadDocument(t, handler, owner, "source.md", "Context\n\n"+waveAsk).Artifact.ID
+		awaitIndexedAskBlock(t, handler, source, "wave", "How many regions take the first wave?")
+		var wave string
+		if err := database.Pool.QueryRow(t.Context(), `select id::text from asks where block_artifact_id = $1`, source).Scan(&wave); err != nil {
+			t.Fatalf("read the ask of the source on %s: %v", owner, err)
+		}
+		copied := uploadDocument(t, handler, owner, "copy.md", documentMarkdown(t, handler, source)).Artifact.ID
+		awaitTextShows(t, handler, copied, "its open source", contains(`state="open" copied_from="`+wave+`"`), nil)
+		settleServed(t, served)
+		cut := databaseCut(t, database)
+		awaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
+		answerDecisionBlock(t, handler, wave, "alice", []string{"Two"}, "", nil)
+		awaitTextShows(t, handler, copied, "its answered source", contains(`state="answered"`, `copied_from="`+wave+`"`), nil)
+		then := textRead(t, handler, withAsOf(t, "/api/v1/artifacts/"+copied+"/text", cut), true)
+		asks := askLines(decodeBody[struct {
+			Asks []model.TextAsk `json:"asks"`
+		}](t, then).Asks)
+		if then.Code != http.StatusOK || !strings.Contains(asks, `#wave state="open" copied_from="`+wave+`"`) {
+			t.Errorf("the text of a copy on %s as of the cut: status=%d with these asks, want its block open and copied from %s:\n%s", owner, then.Code, wave, asks)
+		}
+	}
+}
+
+// TestADocumentsTextAtACutBuildsNoAskOfAnotherIssue: the text of a document that holds an ask block,
+// and the text of a copy of that document on the same issue, read at a cut no more rows of any table
+// once another project has thousands more asks, one on each of its issues, and as many more issues
+// and documents, some of each before the cut and some after it, and write no temporary file. The
+// issue has 300 asks of its own that no document holds: with a few alone, the planner looks each up
+// by its key whether or not the statement holds it to that. The first count is of a database that
+// already holds thousands of each.
+func TestADocumentsTextAtACutBuildsNoAskOfAnotherIssue(t *testing.T) {
+	t.Parallel()
+	recorder := &eventReads{}
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{tracer: recorder, clock: clock.Real(), settle: 20 * time.Millisecond})
+	issue := createInteractionIssue(t, handler, "TEXT", "A text with an ask", "Context\n\n"+waveAsk)
+	wave := indexedDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"wave": "How many regions take the first wave?"})["wave"]
+	copied := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "copy.md", documentMarkdown(t, handler, issue.PrimaryArtifactID)).Artifact.ID
+	awaitTextShows(t, handler, copied, "its open source", contains(`copied_from="`+wave+`"`), nil)
+	createInteractionIssue(t, handler, "OTHER", "Another project's first issue", "")
+	settleServed(t, served)
+	exec := func(statement string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), statement, args...); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	exec(askedQuestions, issue.Key, 300, databaseClock(t, database).Add(-time.Hour), "asks-here", false)
+	cut := databaseCut(t, database)
+	awaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
+	want := map[string]string{
+		"/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text?blocks=true": `"asks":[{"block_id":"wave","state":"open"}]`,
+		"/api/v1/artifacts/" + copied + "/text?blocks=true":                  `"asks":[{"block_id":"wave","state":"open","copied_from":"` + wave + `"`,
+	}
+	read := func(target string) rowsRead {
+		t.Helper()
+		took := recorder.readAtTheCut(t, handler, database, target, cut)
+		if !strings.Contains(took.answer, want[target]) {
+			t.Fatalf("GET %s as of the cut answers other asks than %s: %s", target, want[target], took.answer)
+		}
+		if took.temporary > 0 {
+			t.Errorf("GET %s as of the cut wrote %.0f blocks to temporary files, want none", target, took.temporary)
+		}
+		return took
+	}
+	const added = 1000
+	requireNoMoreWork(t, slices.Sorted(maps.Keys(want)), 0, read, func() {
+		t.Helper()
+		for _, from := range []time.Time{cut.Time().Add(-10 * time.Minute), cut.Time().Add(time.Millisecond)} {
+			exec(unaskedOwners, "OTHER", added, from)
+			exec(askedOnEachIssue, "OTHER", from)
+		}
+		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 // TestAnAnswersPollWithASinceAfterTheCutAnswersNothing: an agent's answers poll whose since is
 // later than the cut answers no items as of the cut (decision 12), since nothing after the cut
 // exists at it: a since between the cut and now, where the present read lists the message sent

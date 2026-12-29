@@ -27,7 +27,7 @@ const (
 	frozenSchemaFile = "packages/contracts/fixtures/base-dispatch-frame-schema.json"
 	baseReaderFile   = "packages/envoy/internal/contracts/dispatch_frame.go"
 	basePackages     = "packages/envoy/internal/dispatch/"
-	baseSendersFile  = basePackages + "model/model.go"
+	baseSendersFile  = basePackages + "model/posts_model.go"
 )
 
 type frozenCopy struct {
@@ -57,16 +57,23 @@ func frozenCopies(t *testing.T) []frozenCopy {
 	}
 }
 
-// senderPredicates is the part of the base's model file that base_senders.go copies.
+// senderPredicates is the two parts of the base's model file that base_senders.go copies: each runs
+// from the first of its lines to the declaration that follows it.
 func senderPredicates(t *testing.T, base []byte) []byte {
 	t.Helper()
-	const first, after = "// OwnerlessCommentSQL is ", "// LaterReleaseSendsAloneSQL is "
-	_, rest, begun := bytes.Cut(base, []byte("\n"+first))
-	part, _, ended := bytes.Cut(rest, []byte("\n"+after))
-	if !begun || !ended {
-		t.Fatalf("the base's model file holds no part from %q to %q", first, after)
+	copied := []byte("package releaseonepin\n")
+	for _, part := range []struct{ first, after string }{
+		{"// OwnerlessCommentSQL is ", "// MentionAbandonedSQL is "},
+		{"// LaterReleasePostSQL is ", "// laterReleaseSendsAloneSQL is "},
+	} {
+		_, rest, begun := bytes.Cut(base, []byte("\n"+part.first))
+		text, _, ended := bytes.Cut(rest, []byte("\n"+part.after))
+		if !begun || !ended {
+			t.Fatalf("the base's model file holds no part from %q to %q", part.first, part.after)
+		}
+		copied = append(append(copied, "\n"+part.first...), text...)
 	}
-	return append([]byte("package releaseonepin\n\n"+first), part...)
+	return copied
 }
 
 // If this test fails because it is brittle, delete it.

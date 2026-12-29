@@ -87,9 +87,9 @@ func (s *server) tryIntent(
 	}
 	switch {
 	case state.firstOfPair != "":
-		return s.relayFirstOfPair(ctx, intent, attempt.createdAt(), state.firstOfPair, turn, fence)
+		return s.relayFirstOfPair(ctx, intent, state.firstOfPair, turn, fence)
 	case state.heldByOther:
-		return s.deferHeldIntent(ctx, intent, attempt.createdAt(), state.heldUntil, fence)
+		return s.deferHeldIntent(ctx, intent, state.heldUntil, fence)
 	case state.done:
 		return settle(relaySettle{intentState: state.doneState, failure: state.doneError})
 	case state.refuseReason != "":
@@ -139,6 +139,7 @@ func (s *server) tryIntent(
 	state.firstTried = firstTried
 	if outcome.failure == "" {
 		outcome = s.sendResolvedDelivery(ctx, prepared)
+		outcome.observeDelivered(fence)
 	}
 	fence.Answered()
 
@@ -156,6 +157,9 @@ func (s *server) tryIntent(
 	answer, err := attempt.answer(ctx, outcome, state)
 	if err != nil {
 		return model.IntentOutcome{}, err
+	}
+	if answer.secondarySend {
+		answer.outcome.observeDelivered(fence)
 	}
 	if answer.cutoff != nil {
 		settled, err := settle(relaySettle{claim: answer.claim, updateAttempt: true, answeredOnly: true})
@@ -182,8 +186,7 @@ func (s *server) tryIntent(
 }
 
 func (s *server) relayFirstOfPair(
-	ctx context.Context, intent model.DeliveryIntent, attemptCreatedAt time.Time, firstID string,
-	turn *model.SendTurn, fence model.Fence,
+	ctx context.Context, intent model.DeliveryIntent, firstID string, turn *model.SendTurn, fence model.Fence,
 ) (model.IntentOutcome, error) {
 	first, waiting, err := loadPendingIntent(ctx, s.deps.Store.Pool, firstID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -193,7 +196,7 @@ func (s *server) relayFirstOfPair(
 		return model.IntentOutcome{}, err
 	}
 	if waiting {
-		return s.deferHeldIntent(ctx, intent, attemptCreatedAt, *first.NextAttemptAt, fence)
+		return s.deferHeldIntent(ctx, intent, *first.NextAttemptAt, fence)
 	}
 	// Two relays of one intent both send it, so the first intent is relayed only where no other
 	// relay of the outbox runs it; where one does, this intent is left pending, and a later relay
@@ -276,11 +279,12 @@ func (s relayAttemptState) deadline(intent model.DeliveryIntent, attemptCreatedA
 }
 
 type relayAnswer struct {
-	outcome  sendOutcome
-	claim    attemptClaim
-	answered listenerAnswered
-	handOn   bool
-	cutoff   error
+	outcome       sendOutcome
+	claim         attemptClaim
+	answered      listenerAnswered
+	handOn        bool
+	cutoff        error
+	secondarySend bool
 }
 
 type relaySettle struct {
@@ -529,16 +533,8 @@ func intentMayRetry(outcome sendOutcome) bool {
 }
 
 func (s *server) deferHeldIntent(
-	ctx context.Context, intent model.DeliveryIntent, attemptCreatedAt, until time.Time, fence model.Fence,
+	ctx context.Context, intent model.DeliveryIntent, until time.Time, fence model.Fence,
 ) (model.IntentOutcome, error) {
-	now, err := s.relayNow(ctx)
-	if err != nil {
-		return model.IntentOutcome{}, err
-	}
-	wake := until
-	if bound := intent.RetryDeadline(attemptCreatedAt, now); bound.After(now) && bound.Before(wake) {
-		wake = bound
-	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return model.IntentOutcome{}, err
@@ -548,7 +544,7 @@ func (s *server) deferHeldIntent(
 		update delivery_intents
 		set next_attempt_at = $2
 		where id = $1 and state = 'pending' and (next_attempt_at is null or next_attempt_at <= now())
-	`, intent.ID, wake); err != nil {
+	`, intent.ID, until); err != nil {
 		return model.IntentOutcome{}, err
 	}
 	if err := fence.Lock(ctx, tx); err != nil {

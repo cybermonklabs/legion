@@ -356,6 +356,7 @@ func (c *commentRelay) answer(ctx context.Context, outcome sendOutcome, state re
 					sessionID: session, delivery: c.target.Delivery, body: c.send.body, urgency: c.send.urgency, frame: c.send.frame,
 				}, c.intent.DedupeID, c.send.wanted, outcome.failure)
 				answered.sessionID, answered.resolveError = &session, nil
+				answer.secondarySend = true
 			}
 		}
 		answer.handOn = held

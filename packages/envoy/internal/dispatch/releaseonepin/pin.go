@@ -8,13 +8,13 @@
 // internal/contracts/dispatch_frame.go but for its package clause), reading the base's frame schema
 // (base_payload_schema.go). LaterReleasePostSQL and the predicates beside it are the base's own words
 // for the rows it leaves to this release (base_senders.go, a part of the base's
-// internal/dispatch/model/model.go), and GuardSkips is where its senders use them.
+// internal/dispatch/model/posts_model.go), and GuardSkips is where its senders use them.
 package releaseonepin
 
-const PayloadReaderCommit = "139570488b6ac2583777eec74c682ee9706fa088"
+const PayloadReaderCommit = "fac7369e9a8212b19f6fe207f10ebb61f20bb2bf"
 
 // FrameSchema includes the fixture's pin comment so the frame check can compare its bytes with
 // the schema this reader uses.
 const FrameSchema = dispatchFrameSchemaJSON
 
-const BaseSendersCommit = "139570488b6ac2583777eec74c682ee9706fa088"
+const BaseSendersCommit = "fac7369e9a8212b19f6fe207f10ebb61f20bb2bf"

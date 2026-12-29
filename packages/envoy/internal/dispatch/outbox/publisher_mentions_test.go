@@ -84,7 +84,8 @@ func seedIntents(t *testing.T, database *store.Store, event model.Event, comment
 			addressee, reason, delivery, dedupe_id, state, settled_at)
 		select 'comment', d.comment_id, d.target, d.attempt, $1, 'issue:' || c.issue_key, $2,
 		       coalesce(d.session_id, split_part(d.target, ':', 2)), 'mention', d.delivery,
-		       d.comment_id::text || ':' || d.target || ':' || m.delivery || case when d.attempt > 1 then ':' || d.attempt else '' end, d.state,
+		       d.comment_id::text || ':' || d.target || ':' || m.delivery
+		           || case when d.attempt > 1 then ':' || d.attempt else '' end, d.state,
 		       case when d.state <> 'pending' then now() end
 		from comment_deliveries d
 		join comments c on c.id = d.comment_id
@@ -669,6 +670,7 @@ func TestTheCopyOfAFailedMentionCarriesTheMentionsDedupeKey(t *testing.T) {
 		commentID string
 		viaRoute  bool
 		seed      func(t *testing.T, database *store.Store, commentID string)
+		stored    func(t *testing.T, database *store.Store, commentID string)
 		wantKey   string
 	}{
 		{
@@ -704,6 +706,53 @@ func TestTheCopyOfAFailedMentionCarriesTheMentionsDedupeKey(t *testing.T) {
 			},
 			wantKey: "agent.mentioned.00000000-0000-0000-0004-000000000003:session:mentioned:steer:2",
 		},
+		{
+			name:      "a failed attempt 2 that an older build keyed as the first",
+			commentID: "00000000-0000-0000-0004-000000000004",
+			seed: func(t *testing.T, database *store.Store, commentID string) {
+				seedDelivery(t, database, commentID, "session:mentioned", "mentioned", "failed")
+				seedDelivery(t, database, commentID, "session:mentioned", "mentioned", "failed")
+			},
+			stored: func(t *testing.T, database *store.Store, commentID string) {
+				seedExec(t, database, "the key an older build gave each attempt", `
+					update delivery_intents set dedupe_id = $2 where post_id = $1
+				`, commentID, model.CommentMentionIdempotencyKey(commentID, "session:mentioned", "steer", 1))
+			},
+			wantKey: "agent.mentioned.00000000-0000-0000-0004-000000000004:session:mentioned:steer",
+		},
+		{
+			// Another text may have reached the session under the message's key.
+			name:      "a failed attempt whose intent carries the message's key",
+			commentID: "00000000-0000-0000-0004-000000000005",
+			seed: func(t *testing.T, database *store.Store, commentID string) {
+				seedDelivery(t, database, commentID, "role:reviewer", "mentioned", "failed")
+			},
+			stored: func(t *testing.T, database *store.Store, commentID string) {
+				seedExec(t, database, "the message's key of the attempt", `
+					update delivery_intents set dedupe_id = $2 where post_id = $1
+				`, commentID, model.MessageIdempotencyKey(commentID, "steer"))
+			},
+			wantKey: "agent.mentioned.00000000-0000-0000-0004-000000000005:role:reviewer:steer",
+		},
+		{
+			// Neither the sweep nor the adoption takes the first attempt any more, so nothing settles it.
+			name:      "an older build's attempt past the window, beside another session's failed Retry",
+			commentID: "00000000-0000-0000-0004-000000000006",
+			seed: func(t *testing.T, database *store.Store, commentID string) {
+				seedDelivery(t, database, commentID, "role:reviewer", "mentioned", "pending")
+				seedDelivery(t, database, commentID, "role:reviewer", "new-holder", "failed")
+			},
+			stored: func(t *testing.T, database *store.Store, commentID string) {
+				seedExec(t, database, "the age of the older build's attempt", `
+					update comment_deliveries set created_at = now() - interval '73 hours', claimed_at = now() - interval '73 hours'
+					where comment_id = $1 and attempt = 1
+				`, commentID)
+				seedExec(t, database, "the intent that build did not write", `
+					delete from delivery_intents where post_id = $1 and attempt = 1
+				`, commentID)
+			},
+			wantKey: eventKey,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := poolguard.WithTransactionTracking(context.Background())
@@ -728,6 +777,9 @@ func TestTheCopyOfAFailedMentionCarriesTheMentionsDedupeKey(t *testing.T) {
 				Payload: payload, Notify: true, CreatedAt: fixtureTime,
 			}
 			seedIntents(t, database, event, tc.commentID)
+			if tc.stored != nil {
+				tc.stored(t, database, tc.commentID)
+			}
 			publisher := &recordingPublisher{}
 			deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
 			if err := publish(ctx, deps, event, "", routing{route: &route, claimant: claimant}, map[string]struct{}{}); err != nil {

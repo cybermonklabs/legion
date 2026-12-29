@@ -592,15 +592,16 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  * How long a repeated delivery is recognised, in milliseconds: the window in which a sender's
  * resend of one delivery attempt reaches its recipient once.
  *
- * Dispatch keys a comment mention's send by comment, target and the mode the comment recorded on
- * that mention (`<comment>:<target>:<the mention's mode>`, whatever mode an attempt goes in), with
- * the attempt's number after it from the second attempt on. An attempt that a build before
- * release 1 opened of a message keeps the message's key, `<message>:<mode>`. The listener makes the
- * key, scoped to the recipient (`agent.<session>.<key>`), the envelope's `dedupe_key`. When
- * Dispatch sends an attempt again because it did not learn what became of the first send, the
- * resend repeats that frame's dedupe key, and only that: the listener mints a new `event_id` for
- * every send. A Retry, by a person or a session, opens an attempt of its own under a key of its
- * own, so nothing below drops it. Two things recognise a repeat inside this window. The notification
+ * Dispatch keys a comment mention's send by comment, target, the mode the comment recorded on that
+ * mention and, from the second attempt on, the attempt's number
+ * (`<comment>:<target>:<the mention's mode>[:<attempt>]`, whatever mode the attempt went in). An
+ * attempt that a build before release 1 opened of a message keeps the message's key,
+ * `<message>:<mode>`. The listener makes that key, scoped to the recipient
+ * (`agent.<session>.<key>`), the envelope's `dedupe_key`. When Dispatch sends an attempt again
+ * because it did not learn what became of the first send, the resend repeats that frame's dedupe
+ * key, and only that: the listener mints a new `event_id` for every send. A Retry, by a person or a
+ * session and in any mode, opens an attempt with a key of its own, so it reaches the session again.
+ * Two things recognise the repeat inside this window. The notification
  * stream recognises a repeat of every send or publish that names its `idempotency_key` on the
  * listener's routes, whatever the key's form, and of every key that names its event
  * (`dedupeKeyNamesItsEvent` in `envelope.ts`, which every Dispatch key does). Each host recognises

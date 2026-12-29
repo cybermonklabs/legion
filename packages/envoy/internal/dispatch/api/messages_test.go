@@ -1779,14 +1779,21 @@ func TestSendThatFailedBeforeLandingStillDeliversOnRetry(t *testing.T) {
 	}
 }
 
-// A Retry through a message route in another mode, of a post to a session and of one to a role,
-// opens an attempt of its own and leaves the stranded one's row and mode as they were. Once the
-// Retry was sent, the relay settles the stranded attempt failed with its own comment.delivery
-// receipt, and sends nothing for it.
+// A Retry through a message route in another mode, of a post to a session and of one to a role
+// whose stranded attempt names its session or none, opens an attempt of its own and leaves the
+// stranded one's row and mode as they were. Once the Retry was sent, the relay settles the stranded
+// attempt failed with its own comment.delivery receipt, and sends nothing for it.
 func TestAMessageRoutesRetryLeavesTheStrandedAttemptUnsent(t *testing.T) {
 	t.Parallel()
-	for _, target := range []string{"session:s1", "role:planner"} {
-		t.Run(target, func(t *testing.T) {
+	for _, row := range []struct {
+		name, target string
+		unnamed      bool
+	}{
+		{name: "session:s1", target: "session:s1"},
+		{name: "role:planner", target: "role:planner"},
+		{name: "role:planner, whose attempt names no session", target: "role:planner", unnamed: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			var listenerState struct {
 				sync.Mutex
 				sends []struct{ key, session string }
@@ -1822,9 +1829,9 @@ func TestAMessageRoutesRetryLeavesTheStrandedAttemptUnsent(t *testing.T) {
 			handler, database := newTargetedMessageHandler(t, listener.URL)
 			issue := createInteractionIssue(t, handler, "TEST", "A retry in another mode", "before")
 
-			body := "Steer first, then ask about it instead (" + target + ")."
+			body := "Steer first, then ask about it instead (" + row.target + ")."
 			created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
-				"body": body, "target": target, "delivery": "steer",
+				"body": body, "target": row.target, "delivery": "steer",
 			}, "alice")
 			if created.Code != http.StatusCreated {
 				t.Fatalf("create targeted message: status=%d body=%s", created.Code, created.Body.String())
@@ -1832,6 +1839,11 @@ func TestAMessageRoutesRetryLeavesTheStrandedAttemptUnsent(t *testing.T) {
 			message := decodeBody[model.Message](t, created)
 
 			strandMessageAttempt(t, database, message.ID)
+			if row.unnamed {
+				seedExec(t, database, "the attempt before its send named a session", `
+					update comment_deliveries set session_id = null where comment_id = $1
+				`, message.ID)
+			}
 
 			retry := dispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+message.ID+"/deliveries", map[string]any{
 				"delivery": "btw",
@@ -1872,7 +1884,7 @@ func TestAMessageRoutesRetryLeavesTheStrandedAttemptUnsent(t *testing.T) {
 			if len(sends) != 2 {
 				t.Fatalf("sends = %#v, want the message's and the Retry's", sends)
 			}
-			if sends[0].key != model.CommentMentionIdempotencyKey(message.ID, target, "steer", 1) || sends[1].key != model.CommentMentionIdempotencyKey(message.ID, target, "steer", 2) {
+			if sends[0].key != model.CommentMentionIdempotencyKey(message.ID, row.target, "steer", 1) || sends[1].key != model.CommentMentionIdempotencyKey(message.ID, row.target, "steer", 2) {
 				t.Fatalf("send keys = %#v, want one key per attempt", sends)
 			}
 			if sends[1].session != "s1" {

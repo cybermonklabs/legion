@@ -15,17 +15,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A mention whose send landed and then missed the listener client's window is recorded failed, and
-// a person's Retry of it is delivered although the first send landed: it goes under the key of
-// attempt 2, so the listener stores a second frame, whose card shows the attempt's number. The
-// listener client's window, and the take-over's tries, run on the server's clock, a fake the test
-// moves through each held call's window (settledCommentDeliveriesOn), so no answer the stand-in
-// gives in time is cut by a window a loaded machine ran out. The mention's first send's window ends
-// CallWindow past its start on that clock, past the test server's take-over window
-// (testTakeoverWindow), so the take-over makes no second try under the same key and the attempt is
-// recorded failed at once (TestAListenerTakeOverIsWaitedOutAndARefusalSettlesAtOnce covers the
-// same-key tries).
-func TestARetryOfAMentionThatLandedIsDeliveredAgain(t *testing.T) {
+// A mention whose send landed and then missed the listener client's window is recorded failed. Every
+// try of that attempt goes under its one key, so the stream recognises each repeat, and the Retry's
+// attempt has a key of its own and is a fresh delivery. The listener client's window, and the
+// take-over's tries, run on the server's clock, a fake the test moves through each held call's window
+// (settledCommentDeliveriesOn), so no answer the stand-in gives in time is cut by a window a loaded
+// machine ran out. The mention's first send's window ends CallWindow past its start on that clock,
+// past the test server's take-over window (testTakeoverWindow), so the take-over makes no second try
+// under the same key and the attempt is recorded failed at once
+// (TestAListenerTakeOverIsWaitedOutAndARefusalSettlesAtOnce covers the same-key tries).
+func TestARetryOfAMentionWhoseReceiptWasMissedIsDeliveredAgain(t *testing.T) {
 	t.Parallel()
 	var calls listenerCalls
 	var listenerState struct {
@@ -102,12 +101,12 @@ func TestARetryOfAMentionThatLandedIsDeliveredAgain(t *testing.T) {
 	delivered := len(listenerState.delivered)
 	listenerState.Unlock()
 	original := comment.ID + ":session:s1:steer"
-	tries, last := keys[:len(keys)-1], keys[len(keys)-1]
-	if len(tries) == 0 || slices.ContainsFunc(tries, func(key string) bool { return key != original }) || last != original+":2" {
-		t.Fatalf("mention send keys = %#v, want each try of attempt 1 under %q and the Retry under %q", keys, original, original+":2")
+	if len(keys) < 2 || keys[len(keys)-1] != original+":2" ||
+		slices.ContainsFunc(keys[:len(keys)-1], func(key string) bool { return key != original }) {
+		t.Fatalf("mention send keys = %#v, want every send of attempt 1 under %q and the Retry's under that and its number", keys, original)
 	}
 	if delivered != 2 {
-		t.Fatalf("the listener delivered %d distinct keys %#v, want the mention and its Retry", delivered, keys)
+		t.Fatalf("the listener delivered %d distinct keys %#v, want the first attempt and the Retry", delivered, keys)
 	}
 
 	var state string

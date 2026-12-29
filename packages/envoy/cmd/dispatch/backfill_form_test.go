@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -141,24 +143,6 @@ func leaveAnswerUnsettled(t *testing.T, database *store.Store, written string) s
 		t.Fatalf("the server left %d settlements owed and %d versions, want alice's answer owed one and no version 2", owed, versions)
 	}
 	return artifactID
-}
-
-func backfillJoinedWrite(t *testing.T, database *store.Store, service *docs.Service, write func(context.Context, pgx.Tx) error) {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	joined, ledger := service.Join(ctx, tx)
-	defer ledger.Discard()
-	if err := write(joined, tx); err != nil {
-		t.Fatal(err)
-	}
-	if err := ledger.Commit(ctx); err != nil {
-		t.Fatalf("commit: %v", err)
-	}
 }
 
 func backfillVersions(t *testing.T, database *store.Store, artifactID string) int {

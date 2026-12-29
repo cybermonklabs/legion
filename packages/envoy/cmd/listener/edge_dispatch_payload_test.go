@@ -426,6 +426,86 @@ func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *te
 	})
 }
 
+type directPostChange func(event *model.Event, payload, delivery map[string]any)
+
+func directPost(t *testing.T, changes ...directPostChange) []byte {
+	t.Helper()
+	sessionID, target := payloadSession, "session:"+payloadSession
+	payload := map[string]any{
+		"id": commentID, "issue_key": nil, "artifact_id": nil, "artifact_name": "", "direct_session_id": payloadSession,
+		"broadcast_id": nil, "author": payloadPerson, "body": "Look at the build.", "body_truncated": false,
+		"reply_to": nil, "answers": nil, "ask_id": nil, "thread_root_id": commentID, "created_at": payloadCreated,
+		"edited_at": nil, "deleted_at": nil, "deleted_by": nil,
+		"mentions":    []model.Mention{{Target: target, Delivery: "steer", SessionID: &sessionID}},
+		"deliveries":  []model.CommentDelivery{{CommentID: commentID, Target: target, Attempt: 1, Delivery: "steer", SessionID: &sessionID, State: "sent"}},
+		"reply_block": nil,
+	}
+	delivery := map[string]any{"attempt": 1, "mode": "steer", "comment_id": commentID, "target": target}
+	event := model.Event{ID: 41, Seq: 7, Type: "comment.created", Actor: payloadPerson, Notify: true,
+		CreatedAt: payloadCreated, Payload: payload}
+	for _, edit := range changes {
+		if edit != nil {
+			edit(&event, payload, delivery)
+		}
+	}
+	key := contracts.AgentSendDedupeKey(payloadSession, model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
+	return sent(t, event, delivery, key, "")
+}
+
+func payloadSet(name string, value any) directPostChange {
+	return func(_ *model.Event, payload, _ map[string]any) { payload[name] = value }
+}
+
+func deliverySet(name string, value any) directPostChange {
+	return func(_ *model.Event, _, delivery map[string]any) { delivery[name] = value }
+}
+
+func directPostReply(_ *model.Event, payload, _ map[string]any) {
+	payload["reply_to"], payload["answers"], payload["thread_root_id"] = parentID, parentID, parentID
+}
+
+func carriedDirectPost(event *model.Event, payload, delivery map[string]any) {
+	sessionID, target := payloadSession, "session:"+payloadSession
+	event.ID, event.Seq, event.Notify, event.CreatedAt = 0, 0, false, payloadCreated
+	payload["deliveries"] = []model.CommentDelivery{
+		{CommentID: commentID, Target: target, Attempt: 1, Delivery: "steer", SessionID: &sessionID, State: "failed"},
+		{CommentID: commentID, Target: target, Attempt: 2, Delivery: "steer", SessionID: &sessionID, State: "pending"},
+	}
+	delivery["attempt"] = 2
+}
+
+type directPostFrame struct {
+	name  string
+	frame directPostChange
+}
+
+func directPostFrames() []directPostFrame {
+	sessionID, target := payloadSession, "session:"+payloadSession
+	sideQuestion := func(id, body string, attempts []model.CommentDelivery) directPostChange {
+		return func(event *model.Event, payload, delivery map[string]any) {
+			event.Actor, event.Notify = payloadReviewer, false
+			payload["id"], payload["thread_root_id"], delivery["comment_id"] = id, id, id
+			payload["author"], payload["body"] = payloadReviewer, body
+			payload["mentions"] = []model.Mention{{Target: target, Delivery: "btw", SessionID: &sessionID}}
+			payload["deliveries"] = attempts
+			delivery["mode"] = "btw"
+		}
+	}
+	return []directPostFrame{
+		{"the post that starts the session's conversation", nil},
+		{"a reply in the conversation", directPostReply},
+		{"a broadcast's copy to the session", payloadSet("broadcast_id", broadcastID)},
+		{"an Ask Rewrite side question", sideQuestion(commentID, "Which word reads plainer here?", []model.CommentDelivery{
+			{CommentID: commentID, Target: target, Attempt: 1, Delivery: "btw", SessionID: &sessionID, State: "sent"},
+		})},
+		{"a Define side question, which records no attempt", func(event *model.Event, payload, delivery map[string]any) {
+			sideQuestion(definitionID, "What does lease mean here?", []model.CommentDelivery{})(event, payload, delivery)
+			event.ID, event.Seq, event.CreatedAt = 0, 0, time.Time{}
+		}},
+		{"the attempt of a carried direct message", carriedDirectPost},
+	}
+}
+
 // TestTheEdgePassesADirectPostToItsOwnSession holds the edge's frame rule to a post to one
 // session, which Dispatch writes as a comment with no issue and no document
 // (directPostSession): its targeted comment.created frame on the session's own agent subject, in
@@ -462,81 +542,18 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 	other := "ses_w"
 	issue := "PRIV-1"
 	topic := "notifications.dispatch.document.PRIV.spec.comment.created"
-	type change = func(event *model.Event, payload, delivery map[string]any)
-	post := func(changes ...change) []byte {
-		payload := map[string]any{
-			"id": commentID, "issue_key": nil, "artifact_id": nil, "artifact_name": "", "direct_session_id": payloadSession,
-			"broadcast_id": nil, "author": payloadPerson, "body": "Look at the build.", "body_truncated": false,
-			"reply_to": nil, "answers": nil, "ask_id": nil, "thread_root_id": commentID, "created_at": payloadCreated,
-			"edited_at": nil, "deleted_at": nil, "deleted_by": nil,
-			"mentions":    []model.Mention{{Target: target, Delivery: "steer", SessionID: &sessionID}},
-			"deliveries":  []model.CommentDelivery{{CommentID: commentID, Target: target, Attempt: 1, Delivery: "steer", SessionID: &sessionID, State: "sent"}},
-			"reply_block": nil,
-		}
-		delivery := map[string]any{"attempt": 1, "mode": "steer", "comment_id": commentID, "target": target}
-		event := model.Event{ID: 41, Seq: 7, Type: "comment.created", Actor: payloadPerson, Notify: true,
-			CreatedAt: payloadCreated, Payload: payload}
-		for _, edit := range changes {
-			if edit != nil {
-				edit(&event, payload, delivery)
-			}
-		}
-		return sent(t, event, delivery, key, "")
-	}
-	payloadSet := func(name string, value any) change {
-		return func(_ *model.Event, payload, _ map[string]any) { payload[name] = value }
-	}
-	payloadDrop := func(name string) change {
+	post := func(changes ...directPostChange) []byte { return directPost(t, changes...) }
+	payloadDrop := func(name string) directPostChange {
 		return func(_ *model.Event, payload, _ map[string]any) { delete(payload, name) }
 	}
-	deliverySet := func(name string, value any) change {
-		return func(_ *model.Event, _, delivery map[string]any) { delivery[name] = value }
-	}
-	deliveryDrop := func(name string) change {
+	deliveryDrop := func(name string) directPostChange {
 		return func(_ *model.Event, _, delivery map[string]any) { delete(delivery, name) }
-	}
-	sideQuestion := func(id, body string, attempts []model.CommentDelivery) change {
-		return func(event *model.Event, payload, delivery map[string]any) {
-			event.Actor, event.Notify = payloadReviewer, false
-			payload["id"], payload["thread_root_id"], delivery["comment_id"] = id, id, id
-			payload["author"], payload["body"] = payloadReviewer, body
-			payload["mentions"] = []model.Mention{{Target: target, Delivery: "btw", SessionID: &sessionID}}
-			payload["deliveries"] = attempts
-			delivery["mode"] = "btw"
-		}
-	}
-	reply := func(_ *model.Event, payload, _ map[string]any) {
-		payload["reply_to"], payload["answers"], payload["thread_root_id"] = parentID, parentID, parentID
-	}
-	carried := func(event *model.Event, payload, delivery map[string]any) {
-		event.ID, event.Seq, event.Notify, event.CreatedAt = 0, 0, false, payloadCreated
-		payload["deliveries"] = []model.CommentDelivery{
-			{CommentID: commentID, Target: target, Attempt: 1, Delivery: "steer", SessionID: &sessionID, State: "failed"},
-			{CommentID: commentID, Target: target, Attempt: 2, Delivery: "steer", SessionID: &sessionID, State: "pending"},
-		}
-		delivery["attempt"] = 2
-	}
-	frames := []struct {
-		name  string
-		frame change
-	}{
-		{"the post that starts the session's conversation", nil},
-		{"a reply in the conversation", reply},
-		{"a broadcast's copy to the session", payloadSet("broadcast_id", broadcastID)},
-		{"an Ask Rewrite side question", sideQuestion(commentID, "Which word reads plainer here?", []model.CommentDelivery{
-			{CommentID: commentID, Target: target, Attempt: 1, Delivery: "btw", SessionID: &sessionID, State: "sent"},
-		})},
-		{"a Define side question, which records no attempt", func(event *model.Event, payload, delivery map[string]any) {
-			sideQuestion(definitionID, "What does lease mean here?", []model.CommentDelivery{})(event, payload, delivery)
-			event.ID, event.Seq, event.CreatedAt = 0, 0, time.Time{}
-		}},
-		{"the attempt of a carried direct message", carried},
 	}
 	withheld := []struct {
 		name     string
 		subject  string
 		envelope string
-		change   change
+		change   directPostChange
 		want     frameVerdict
 	}{
 		{"on another session's subject", contracts.LegacyAgentSubject(other), "", nil, unread},
@@ -608,7 +625,7 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 		want    frameVerdict
 	}
 	var cases []verdictCase
-	for _, frame := range frames {
+	for _, frame := range directPostFrames() {
 		cases = append(cases,
 			verdictCase{frame.name, own, post(frame.frame), framePasses()},
 			verdictCase{frame.name + ", on the session's new-form subject", contracts.AgentSubject("PRIV", payloadSession), post(frame.frame), framePasses()},
@@ -625,14 +642,14 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 		}
 	}
 	cases = append(cases,
-		verdictCase{"the attempt of a carried broadcast copy", own, post(carried, payloadSet("broadcast_id", broadcastID)), framePasses()},
-		verdictCase{"the attempt of a carried reply", own, post(carried, reply), framePasses()},
-		verdictCase{"the attempt of a carried direct message to another session", own, post(carried, func(_ *model.Event, payload, delivery map[string]any) {
+		verdictCase{"the attempt of a carried broadcast copy", own, post(carriedDirectPost, payloadSet("broadcast_id", broadcastID)), framePasses()},
+		verdictCase{"the attempt of a carried reply", own, post(carriedDirectPost, directPostReply), framePasses()},
+		verdictCase{"the attempt of a carried direct message to another session", own, post(carriedDirectPost, func(_ *model.Event, payload, delivery map[string]any) {
 			payload["direct_session_id"] = other
 			delivery["target"] = "session:" + other
 		}), unread},
 		verdictCase{"the attempt of a carried post to a role, on the role's subject", contracts.RoleSubject("PRIV", "tester"),
-			post(carried, func(_ *model.Event, payload, delivery map[string]any) {
+			post(carriedDirectPost, func(_ *model.Event, payload, delivery map[string]any) {
 				payload["direct_session_id"] = nil
 				payload["mentions"] = []model.Mention{{Target: "role:PRIV:tester", Delivery: "steer"}}
 				payload["deliveries"] = []model.CommentDelivery{{CommentID: commentID, Target: "role:PRIV:tester", Attempt: 1, Delivery: "steer", State: "pending"}}
@@ -670,7 +687,7 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 	} {
 		for _, row := range []struct {
 			name, origin string
-			change       change
+			change       directPostChange
 			want         frameVerdict
 		}{
 			{"a post to the session", own, nil, framePasses()},

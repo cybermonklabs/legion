@@ -378,6 +378,13 @@ func requireCommittedIntents(t *testing.T, database *store.Store, post string, c
 	return intents
 }
 
+func seedExec(t *testing.T, database *store.Store, what, statement string, args ...any) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), statement, args...); err != nil {
+		t.Fatalf("seed %s: %v", what, err)
+	}
+}
+
 func ageIntent(t *testing.T, database *store.Store, id string, age time.Duration) {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), `

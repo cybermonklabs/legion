@@ -178,6 +178,24 @@ func movedCensusStore(t *testing.T) *store.Store {
 	return db
 }
 
+func backfillJoinedWrite(t *testing.T, database *store.Store, service *docs.Service, write func(context.Context, pgx.Tx) error) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	joined, ledger := service.Join(ctx, tx)
+	defer ledger.Discard()
+	if err := write(joined, tx); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+}
+
 // drainMovedCensusBlockIndex runs block-index ticks until none indexes or owes a document.
 func drainMovedCensusBlockIndex(t *testing.T, service *docs.Service) {
 	t.Helper()

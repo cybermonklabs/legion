@@ -17,9 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// eventReader is one caller of the event log and of the live socket: how it reads a path, the
+// directPostReader is one caller of the event log and of the live socket: how it reads a path, the
 // headers it opens the socket with, and whether main gives it a direct message's events.
-type eventReader struct {
+type directPostReader struct {
 	name   string
 	read   func(t *testing.T, path string) *httptest.ResponseRecorder
 	socket func(t *testing.T) http.Header
@@ -83,16 +83,16 @@ func TestTheEventLogAndTheLiveSocketGiveADirectPostsEventsAsADirectMessages(t *t
 	socketURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/live?web_build=dev"
 	seedMember(t, rig.database, rig.served.deps, accessRestricted, string(model.MemberRestricted), "")
 
-	browser := func(name, login string, given bool) eventReader {
-		return eventReader{name: name, given: given,
+	browser := func(name, login string, given bool) directPostReader {
+		return directPostReader{name: name, given: given,
 			read: func(t *testing.T, path string) *httptest.ResponseRecorder {
 				return dispatchRequest(t, rig.handler, http.MethodGet, path, nil, login)
 			},
 			socket: func(*testing.T) http.Header { return asUser(login) },
 		}
 	}
-	bearer := func(name, token string) eventReader {
-		return eventReader{name: name, given: true,
+	bearer := func(name, token string) directPostReader {
+		return directPostReader{name: name, given: true,
 			read: func(t *testing.T, path string) *httptest.ResponseRecorder {
 				return rig.asSession(t, token, http.MethodGet, path, nil)
 			},
@@ -107,7 +107,7 @@ func TestTheEventLogAndTheLiveSocketGiveADirectPostsEventsAsADirectMessages(t *t
 	rig.broker.Says(bobsToken, bobs)
 	sToken := rig.sessionToken(directSession, false)
 	bob := browser("a person who cannot read the private project", "bob", true)
-	readers := []eventReader{
+	readers := []directPostReader{
 		browser("the person who wrote the post", "alice", true),
 		bob,
 		browser("a restricted member", accessRestricted, false),

@@ -9,6 +9,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // TestTheReferenceReadsTreatADirectPostAsADirectMessage: a reference read of a direct post answers
@@ -86,6 +89,37 @@ func TestTheReferenceReadsTreatADirectPostAsADirectMessage(t *testing.T) {
 		if len(answer.Targets) != 1 || !answer.Targets[0].Gone || strings.TrimSpace(answer.Targets[0].Name) != "" {
 			t.Errorf("reference-targets read by %s names the direct post %+v, want it gone", reader.name, answer.Targets)
 		}
+	}
+}
+
+// TestBlockTextsLeavesOutADirectPostsBlock: the batched read of block texts holds no text of a
+// direct post's block, even for a person, and holds the text of an issue comment's.
+func TestBlockTextsLeavesOutADirectPostsBlock(t *testing.T) {
+	t.Parallel()
+	rig := newDirectPostRig(t)
+	ctx := context.Background()
+	text := func(comment string) (string, bool) {
+		t.Helper()
+		var node string
+		if err := rig.database.Pool.QueryRow(ctx,
+			`select node_id from comment_blocks where comment_id = $1 order by block_id limit 1`, comment).Scan(&node); err != nil {
+			t.Fatalf("read the node of a block of comment %s: %v", comment, err)
+		}
+		target := refs.Target{Kind: refs.ItemComment.BlockKind(), ID: node}
+		texts, _, err := refs.BlockTexts(ctx, rig.database.Pool, model.Actor{Kind: "user", ID: "alice"}, []refs.Target{target})
+		if err != nil {
+			t.Fatalf("read the text of block %s: %v", node, err)
+		}
+		read, held := texts[target]
+		return read, held
+	}
+	if read, held := text(rig.post(t, "v1", directSession, directText("A direct post in blocks"))); held {
+		t.Errorf("the direct post's block reads %q, want no text", read)
+	}
+	onIssue := directText("An issue's comment in blocks")
+	comment := postID(t, rig.answeredComment(t, "/api/v1/issues/"+rig.issue+"/comments", map[string]any{"body": onIssue}))
+	if read, held := text(comment); !held || read != onIssue {
+		t.Errorf("the issue comment's block reads %q (held %t), want %q", read, held, onIssue)
 	}
 }
 

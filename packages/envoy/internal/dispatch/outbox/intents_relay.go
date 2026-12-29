@@ -161,6 +161,14 @@ func intentFence(deps Deps, holder uuid.UUID, intent model.DeliveryIntent) model
 		}
 		return func() { relaying.release(id) }, true
 	}}
+	if intent.EventCreatedAt != nil {
+		fence.OnDelivered = func(destination string) {
+			switch destination {
+			case sendSession, sendRoleForward, sendRoleKept:
+				deps.observeSend(destination, *intent.EventCreatedAt, deps.now())
+			}
+		}
+	}
 	if deps.afterIntentSend != nil {
 		fence.OnAnswered = func() { deps.afterIntentSend(intent) }
 	}

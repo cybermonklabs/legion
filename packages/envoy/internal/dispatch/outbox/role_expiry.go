@@ -424,7 +424,7 @@ func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy) (event *ba
 		return nil, false, err
 	}
 	if targets := intentTargetsOf(found.intentsOfEvent(held.eventID)); len(targets) > 0 {
-		taken, event.item.MentionDedupeKeys, err = decideKeptIntentCopy(ctx, deps, payloadString(event.event.Payload, "id"), held.role, targets)
+		taken, event.item.MentionDedupeKeys, err = decideKeptIntentCopy(ctx, deps, payloadString(event.event.Payload, "id"), held.eventID, held.role, targets)
 	}
 	return event, taken, err
 }

@@ -798,9 +798,7 @@ func requireReleaseOneOtherModeGoesOut(t *testing.T, roll *releaseOneRoll, base 
 // it is then. The listener takes the one to a session that is gone and hands it to the agent's daemon;
 // the one to a role reaches the session that holds the role by then, and not the holder before it.
 //
-// Production changes that fail it: a bridge that gives an untried attempt on a session no session on
-// the message side, and the base takes it over in the new mode and waits; a copy back that names a
-// session on an attempt that waits.
+// Production change that fails it: a copy back that names a session on an attempt that waits.
 //
 // If this test fails because it is brittle, delete it.
 func TestABaseRetryOfARetryReleaseOneNeverTried(t *testing.T) {

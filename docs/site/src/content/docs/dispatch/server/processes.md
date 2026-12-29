@@ -208,6 +208,8 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
     So does a mention that an edit on the earlier build adds to a carried issue post (`PATCH /api/v1/comments/{id}`), since the earlier build relays no intent of a carried post.
     After a rollback each waits until this build serves again, and an intent that no build relays before its bound (`model.IntentBoundSQL`) is recorded `failed`, which its author can retry.
     The earlier build holds back no session's copy of a comment for a delivery that it leaves to this build, because that delivery can still fail, so the session can be shown the comment twice.
+    The release before leaves these deliveries out of `envoy_dispatch_outbox_oldest_unsent_seconds`, so while a process of it holds the outbox, the gauge does not show how long one of them has waited; this build's gauge counts every pending delivery.
+    The prune of the release before keeps the row of a direct or carried post in `kept_delivery_expiries` past its retention, because this build reads the row to settle the attempts that the kept copy carried.
 
   - The earlier build's message readers, such as its Agents page, show no post, reply, answer, edit or dismissal that this build writes.
     Each of those stays on the comment, and the earlier build shows a message as it was last written there, or as deleted.
@@ -219,16 +221,21 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   - Every route of the earlier build that takes a comment id refuses a direct post, moved or new, for every caller with `403 THREAD_FORBIDDEN`, so a read of one that reaches the earlier build fails where the same read on this build succeeds.
     That refusal of a write names no key and is not stored, so the client does not take it as final, and the same key still runs the write on this build.
 
-  - A repeat of a message or broadcast that this build wrote answers `503 RECOVERY_UNREADABLE` on the earlier build: send it again under the same key until a process of this build answers, because a new key would send the post a second time.
+  - A repeat of a message or broadcast that this build wrote answers `503 RECOVERY_UNREADABLE` on the release before and closes its connection, so that the next try can reach another process: send it again under the same key until a process of this build answers, because a new key would send the post a second time.
 
   - While the copy runs, a write of the earlier build to a message whose comment a batch of the copy is making waits for that batch to commit; each batch is sized to take about half a second, and a batch after a slower one is half its size ([store README](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md), "Every stored message is a comment with the same id").
 
   - A write that Postgres aborts on a lock cycle between the two builds over one moved post answers an error and changes nothing, and its writer's retry applies it once.
 
-  - A session's take of a direct post that reaches only processes of the earlier build within the take's minute gets no route, so the session shows the post as a card.
+  - Where a session was sent a direct post as a comment, its take that reaches only processes of the earlier build within the take's minute gets no route, so the session shows the post as a card.
 
-  - An answer to a direct post, a broadcast copy or a side question that reaches only processes of the earlier build through the client's no-route waits (1, 2 and 4 seconds) is not stored, and the plugin's write fails as any write that meets an older build fails.
+  - Where a session was sent a direct post, a broadcast copy or a side question as a comment, its answer that reaches only processes of the earlier build through the client's no-route waits (1, 2 and 4 seconds) is not stored, and the plugin's write fails as any write that meets an older build fails.
     A plugin of the earlier release answers such a post at the comment reply route, which the earlier build refuses.
+
+  - Where a session was sent a direct post of this build as a message, it takes and answers the post at a message route.
+    The release before answers `503 RECOVERY_UNREADABLE` there and closes its connection, and no key keeps that answer, so the session's next try can reach a process of this build.
+    With no process of this build left, the session's tries end and nothing is stored.
+    Once a project is private, a session that only the shared token names gets `404 MESSAGE_NOT_FOUND` there instead, as it does for a direct message that the release before holds.
 
   - A page of the earlier build shows its update banner, unless the person dismissed it, on each `comment.*` event of a direct post and on each event type this build adds (`comment.accepted`, `comment.withdrawn`), and refetches nothing for a direct post's event, which names no issue, document or project.
 

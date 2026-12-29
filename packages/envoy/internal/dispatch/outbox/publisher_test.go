@@ -136,7 +136,7 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 		if delivered.has(dest.subject) || dest.intent != nil {
 			continue
 		}
-		send := &chainSend{dest: dest}
+		send := &chainSend{event: single, dest: dest}
 		if dest.postIntentComment != "" {
 			decided, err := decideIntentCopy(ctx, deps, send)
 			if err != nil {

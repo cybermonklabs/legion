@@ -31,7 +31,7 @@ func (rig *relayRig) directPost(t *testing.T, session, body string) string {
 // false where the pass does not read it.
 func dueIntentOf(t *testing.T, outbox *Outbox, id string) (model.DeliveryIntent, bool) {
 	t.Helper()
-	intents, err := outbox.loadDuePassIntents(context.Background(), true)
+	intents, err := outbox.loadDuePassIntents(context.Background(), true, nil)
 	if err != nil {
 		t.Fatalf("read the due delivery intents: %v", err)
 	}
@@ -321,7 +321,7 @@ func TestAnAttemptWithAnIntentOfEachKindIsPublishedOnce(t *testing.T) {
 			}
 			twinID := writeCommentTwin(t, rig.database, base.ID, row.claim, row.commit)
 			for range 2 {
-				intents, err := outbox.loadDuePassIntents(ctx, true)
+				intents, err := outbox.loadDuePassIntents(ctx, true, nil)
 				if err != nil {
 					t.Fatalf("read the due intents: %v", err)
 				}
@@ -411,7 +411,7 @@ func TestAPairsFirstIntentIsRelayedOnceUnderTheGuard(t *testing.T) {
 			message := requireCommittedIntents(t, rig.database, post, 1)[0]
 			comment := intentByID(t, rig.database,
 				writeCommentTwin(t, rig.database, message.ID, "claimed_at", "created_at + interval '1 second'"))
-			due, err := box.loadDuePassIntents(ctx, false)
+			due, err := box.loadDuePassIntents(ctx, false, nil)
 			if err != nil {
 				t.Fatalf("read the due delivery intents: %v", err)
 			}
@@ -536,7 +536,7 @@ func TestAPassRelaysAPairsFirstIntentAloneAndSettlesTheOtherNext(t *testing.T) {
 				first, other = comment, message
 			}
 
-			full, failed, fenced, _ := box.relayDueIntents(ctx, unfenced{}, false)
+			again, failed, fenced, _ := box.relayDueIntents(ctx, unfenced{}, false)
 			if failed || fenced {
 				t.Fatalf("the intent pass failed=%v fenced=%v", failed, fenced)
 			}
@@ -554,7 +554,7 @@ func TestAPassRelaysAPairsFirstIntentAloneAndSettlesTheOtherNext(t *testing.T) {
 			if left := intentByID(t, rig.database, other.ID); left.State != model.IntentPending {
 				t.Errorf("the pass relayed the intent committed later, %+v, want it left to the next pass", left)
 			}
-			if !full {
+			if !again {
 				t.Fatalf("the pass is not due again at once, want the next pass to settle the intent it left")
 			}
 

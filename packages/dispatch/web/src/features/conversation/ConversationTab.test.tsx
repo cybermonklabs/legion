@@ -92,7 +92,7 @@ import { seedUnread } from "../threads/replies-fixture";
 import { writesOf } from "../writes/write-store";
 import { ConversationTab } from "./ConversationTab";
 import { conversationCommentsQuery } from "./conversation-comments";
-import { retryGuidance } from "./delivery";
+import { duplicateText, retryGuidance } from "./delivery";
 import { heldSends } from "./held-sends";
 import { threadReplySendKey } from "./usePhoneThread";
 
@@ -814,6 +814,16 @@ test("a mention its session answered with an error offers Retry, as one that rea
           target: "session:reviewer",
         }),
       ]),
+      mentioned("comment-3", "writer", [
+        mentionAttempt({
+          comment_id: "comment-3",
+          duplicate: true,
+          error: null,
+          session_id: "writer",
+          state: "sent",
+          target: "session:writer",
+        }),
+      ]),
     ],
   });
   const queryClient = newQueryClient();
@@ -829,6 +839,7 @@ test("a mention its session answered with an error offers Retry, as one that rea
       "/agents/worker/live"
     );
     screen.getByText(wholeText(`session:reviewer… · failed · reviewer failed. ${retryGuidance}`));
+    screen.getByText(new RegExp(duplicateText));
     expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(2);
     view.unmount();
 

@@ -181,9 +181,13 @@ func DeliveryClaimSinceSQL(param string) string {
 }
 
 func mentionLaterAttemptSQL(row, condition string) string {
+	return mentionLaterAttemptOfSQL(row+`.comment_id`, row+`.target`, row+`.attempt`, condition)
+}
+
+func mentionLaterAttemptOfSQL(comment, target, attempt, condition string) string {
 	return `(exists (select 1 from comment_deliveries later
-		where later.comment_id = ` + row + `.comment_id and later.target = ` + row + `.target
-		  and later.attempt > ` + row + `.attempt and ` + condition + `))`
+		where later.comment_id = ` + comment + ` and later.target = ` + target + `
+		  and later.attempt > ` + attempt + ` and ` + condition + `))`
 }
 
 // MentionAttemptStandsSQL is true of the comment_deliveries row named row when no later attempt
@@ -194,11 +198,12 @@ func mentionLaterAttemptSQL(row, condition string) string {
 // attempt whose frame the session plainly received (replyComment in internal/dispatch/api). The
 // mention is this attempt's to send again all the same - the sweep owes it
 // (OwedMentionAttemptSQL), a sender bound to it sends it, and the outbox waits on it as the
-// mention's (MentionAttemptIsTheMentionsSQL) - because the comment may have reached nobody. Should
-// that failed later attempt have landed, the recipient is shown the comment again. Only a later attempt that delivered the comment takes the send
-// over for good (MentionAttemptDeliveredLaterSQL); while a later attempt is still pending
-// neither is settled, and the attempt it overtook is left pending for whichever of the two
-// outcomes follows (claimCommentDeliveryAttempt in internal/dispatch/api).
+// mention's (MentionAttemptIsTheMentionsSQL) - because the comment may have reached nobody.
+// Should that failed later attempt have landed, the recipient is shown the comment again. Only a
+// later attempt that delivered the comment takes the send over for good
+// (MentionAttemptDeliveredLaterSQL); while a later attempt is still pending neither is settled,
+// and the attempt it overtook is left pending for whichever of the two outcomes follows
+// (claimCommentDeliveryAttempt in internal/dispatch/api).
 func MentionAttemptStandsSQL(row string) string {
 	return `(not ` + mentionLaterAttemptSQL(row, `later.state <> 'failed'`) + `)`
 }
@@ -210,7 +215,14 @@ func MentionAttemptStandsSQL(row string) string {
 // (supersedeCommentDelivery in internal/dispatch/api), and the delivery sweep settles every such
 // attempt left pending and claim-free (settleSupersededMentions), so none stays pending for good.
 func MentionAttemptDeliveredLaterSQL(row string) string {
-	return mentionLaterAttemptSQL(row, `later.state in `+DeliveryTakenStatesSQL)
+	return MentionDeliveredAfterSQL(row+`.comment_id`, row+`.target`, row+`.attempt`)
+}
+
+// MentionDeliveredAfterSQL is MentionAttemptDeliveredLaterSQL of the attempt that the SQL
+// expressions comment, target and attempt name, for a row that is no comment_deliveries row, such
+// as an attempt's intent.
+func MentionDeliveredAfterSQL(comment, target, attempt string) string {
+	return mentionLaterAttemptOfSQL(comment, target, attempt, `later.state in `+DeliveryTakenStatesSQL)
 }
 
 // MentionAttemptIsTheMentionsSQL is true of a pending attempt the delivery sweep owes, or will owe
