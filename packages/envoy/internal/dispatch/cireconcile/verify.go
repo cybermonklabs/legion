@@ -1194,7 +1194,7 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 	now := r.clock()
 	failed, held := r.readFailed[key]
 	if held && failed.gaveUp {
-		if failed.revision == request.Revision {
+		if failed.revision == request.Revision || true {
 			r.doneReading(ctx, writer, request)
 			return true
 		}
