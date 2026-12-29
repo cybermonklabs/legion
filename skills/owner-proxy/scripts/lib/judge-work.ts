@@ -4,6 +4,8 @@ import { type ProxyEntry, utcTime } from "./entry.ts";
 import { asObject } from "./json.ts";
 import type { Revision } from "./judge-packet.ts";
 
+export { stopIsCurrent } from "./ledger.ts";
+
 export const JUDGE_TIMEOUT_MS = 20 * 60_000;
 
 export type JudgeKind = "approvals" | "questions" | "code_owner_reviews" | "deployments";
@@ -106,12 +108,6 @@ export function judgeFields(job: JudgeJob): Record<string, unknown> {
     judge_session: job.session,
     started: job.started,
   };
-}
-
-export function stopIsCurrent(entries: ProxyEntry[]): boolean {
-  return (
-    entries.findLast((entry) => entry.type === "start" || entry.type === "stop")?.type === "stop"
-  );
 }
 
 export function judgeDue(work: JudgeWork): string {
