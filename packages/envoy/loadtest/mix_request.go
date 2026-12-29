@@ -57,6 +57,13 @@ func newMixDrawer(s *mixSetup, ids []string, nonce int64, marker func() int64) *
 	return d
 }
 
+func (d *mixDrawer) senders(e *mixEntry) []string {
+	if e.Kind == kindWrite {
+		return d.s.registeredIDs(d.ids)
+	}
+	return d.ids
+}
+
 func (s *mixSetup) drawn(e *mixEntry) bool {
 	return s.opt.phaseCopies == 0 || e.Kind == kindWrite
 }
@@ -100,7 +107,7 @@ func (d *mixDrawer) pick(u float64) *mixEntry {
 func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 	s := d.s
 	e := d.pick(r.Float64())
-	req := e.drawCaller(r, d.ids, s.pools.people)
+	req := e.drawCaller(r, d.senders(e), s.pools.people)
 	var b strings.Builder
 	holes := s.holes[e.Name]
 	hi := 0
@@ -183,8 +190,8 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 		case resolveNumber:
 			value = cmp.Or(src, "1")
 		case resolveSession:
-			if len(d.ids) > 0 {
-				value = d.ids[r.IntN(len(d.ids))]
+			if ids := d.s.registeredIDs(d.ids); len(ids) > 0 {
+				value = ids[r.IntN(len(ids))]
 			}
 		}
 		b.WriteString(url.PathEscape(value))
