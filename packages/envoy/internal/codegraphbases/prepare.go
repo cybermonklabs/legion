@@ -261,7 +261,7 @@ func localManifest(dir, repo string, repositoryID int64, engine, generation stri
 	}
 	manifest, err := installedManifest(dir, repo, engine, generation)
 	if err != nil {
-		return Manifest{}, err
+		return manifest, err
 	}
 	if manifest.RepositoryID != repositoryID {
 		return Manifest{}, fmt.Errorf("%w: base %s has repository ID %d, expected %d", ErrBaseMissing, generation, manifest.RepositoryID, repositoryID)
@@ -324,7 +324,7 @@ func installedManifestIdentity(dir, repo, engine, generation string) (Manifest, 
 		return Manifest{}, fmt.Errorf("%s: invalid identity for %s with engine %s", path, repo, engine)
 	}
 	if manifest.RepositoryID == 0 {
-		return Manifest{}, fmt.Errorf("%s: %w", path, errUnboundInstalledManifest)
+		return manifest, fmt.Errorf("%s: %w", path, errUnboundInstalledManifest)
 	}
 	if !validRepositoryID(manifest.RepositoryID) {
 		return Manifest{}, fmt.Errorf("%s: invalid repository ID %d", path, manifest.RepositoryID)
@@ -793,10 +793,15 @@ func (c Consumer) advanceNewest(repo string, repositoryID int64, engine, regiona
 		}
 		base := filepath.Join(dir, "bases", prior)
 		manifest, err := localManifest(base, repo, repositoryID, engine, prior)
-		if err != nil && !errors.Is(err, ErrBaseMissing) && !errors.Is(err, errUnboundInstalledManifest) {
-			return err
-		}
-		if err == nil {
+		if errors.Is(err, errUnboundInstalledManifest) {
+			manifest.RepositoryID = repositoryID
+			if _, err := installedSelection(base, engine, manifest); err != nil {
+				return err
+			}
+			if _, err := installedSourceBucket(base); err != nil {
+				return err
+			}
+		} else if err == nil {
 			entry, err := installedSelection(base, engine, manifest)
 			if err != nil {
 				return err
@@ -823,6 +828,8 @@ func (c Consumer) advanceNewest(repo string, repositoryID int64, engine, regiona
 					return nil
 				}
 			}
+		} else if !errors.Is(err, ErrBaseMissing) {
+			return err
 		}
 	}
 	return atomicWrite(path, []byte(selected.id+"\n"), 0600)

@@ -36,6 +36,9 @@ func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generat
 		if err != nil {
 			return FixturePublication{}, fmt.Errorf("enumerate sealed fixture repositories: %w", err)
 		}
+		if len(repos) == 0 {
+			return FixturePublication{}, fmt.Errorf("UNKNOWN: no repository subtrees enumerated under %s", engineStore)
+		}
 		var matches []string
 		for _, candidate := range repos {
 			if err := ctx.Err(); err != nil {
