@@ -46,7 +46,7 @@ test("a dense disclosure button keeps a 44 px press square by touch without a 44
   expect(button.className).toContain("any-pointer-coarse:before:min-h-11");
 });
 
-test("a disclosure button of the inherited tone takes the type and colour of the line it sits in", () => {
+test("a disclosure button of the inherited tone takes the type and colour of the line it sits in, its triangle too", () => {
   render(
     <h2 className="text-xs text-ink-muted-strong">
       <DisclosureButton open={false} tone="inherit">
@@ -58,4 +58,7 @@ test("a disclosure button of the inherited tone takes the type and colour of the
   expect(button.classList.contains("text-sm")).toBe(false);
   expect(button.classList.contains("text-empty-state")).toBe(false);
   expect(button.lastElementChild?.className).toBe("truncate");
+  const triangle = button.firstElementChild;
+  expect(triangle?.getAttribute("fill")).toBe("currentColor");
+  expect([...(triangle?.classList ?? [])].filter((name) => name.includes("text-"))).toEqual([]);
 });

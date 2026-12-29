@@ -4,6 +4,7 @@
 import type { Issue } from "../web/src/api/types";
 import { CONTROL } from "../web/src/components/control-names";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
+import { writer } from "./agent-name";
 import {
   type FakeSession,
   listedSession,
@@ -2118,6 +2119,99 @@ test("the issues table box makes no unnamed Tab stop @firefox", async ({ browser
 
     const stops = await walkTabStops(page, { bound: 500 });
     expectNoUnnamedScrollStop({ "project issues table at 1280": stops });
+  } finally {
+    await context.close();
+  }
+});
+
+const LONG_AUTHOR =
+  "Dispatch list migration agent for headings, tables and the controls a reader presses on the project List";
+
+/** The contrast of two drawn colours, by the WCAG ratio, taken from `rgb()` values the browser
+ *  computes. */
+function contrastOf(one: readonly number[], two: readonly number[]): number {
+  const light = (colour: readonly number[]) => {
+    const parts = colour.slice(0, 3).map((value) => {
+      const part = value / 255;
+      return part <= 0.03928 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * (parts[0] ?? 0) + 0.7152 * (parts[1] ?? 0) + 0.0722 * (parts[2] ?? 0);
+  };
+  const [bright = 0, dim = 0] = [light(one), light(two)].sort((a, b) => b - a);
+  return Math.round(((bright + 0.05) / (dim + 0.05)) * 10) / 10;
+}
+
+// SLOW(>=2s): three issues seeded under one long author name, the project List read at two widths
+// and in both colour schemes.
+test("a grouped heading with a long name keeps its count beside it on one line, and its fold triangle reads as well as its words", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  for (const title of ["Parser rollout", "Ship the parser", "Retire the old parser"]) {
+    await createIssue({ project: "CORE", title }, writer("e2e-long-author", LONG_AUTHOR));
+  }
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+  try {
+    const page = await context.newPage();
+    await page.goto("/projects/CORE/issues?group=author");
+    const toggle = page.locator("[data-list-group-toggle]").first();
+    await expect(toggle).toBeVisible();
+    await expect(toggle.locator("[title]").first()).toHaveAttribute("title", LONG_AUTHOR);
+    for (const size of [
+      { height: 900, width: 1440 },
+      { height: 844, width: 390 },
+    ]) {
+      await page.setViewportSize(size);
+      const at = `${size.width}x${size.height}`;
+      const read = await toggle.evaluate((control) => ({
+        count: [...control.querySelectorAll("span")]
+          .filter((span) => (span.textContent ?? "").includes("issues"))
+          .map((span) => ({
+            lines: span.getClientRects().length,
+            text: (span.textContent ?? "").trim(),
+          })),
+        toggle: Math.round(control.getBoundingClientRect().height),
+      }));
+      expect(read.count.length, `${at}: the heading draws no count beside its name`).toBe(1);
+      expect(
+        read.count[0]?.lines,
+        `${at}: the count "${read.count[0]?.text}" takes ${read.count[0]?.lines} lines`
+      ).toBe(1);
+      expect(
+        read.toggle,
+        `${at}: the heading's toggle is ${read.toggle} px high`
+      ).toBeLessThanOrEqual(28);
+    }
+    await page.setViewportSize({ height: 900, width: 1440 });
+    for (const scheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      const paint = await toggle.evaluate((control) => {
+        const numbers = (value: string) =>
+          value
+            .replace(/^[a-z]+\(|\)$/g, "")
+            .split(/[\s,/]+/)
+            .map(Number);
+        const behind = (node: Element | null): number[] => {
+          if (node === null) return [255, 255, 255];
+          const paper = getComputedStyle(node).backgroundColor;
+          return paper === "rgba(0, 0, 0, 0)" || paper === "transparent"
+            ? behind(node.parentElement)
+            : numbers(paper);
+        };
+        const triangle = control.querySelector("svg");
+        return {
+          background: behind(control),
+          triangle: triangle === null ? null : numbers(getComputedStyle(triangle).color),
+          words: numbers(getComputedStyle(control).color),
+        };
+      });
+      expect(paint.triangle, `${scheme}: the heading draws no triangle`).not.toBeNull();
+      const onLine = contrastOf(paint.triangle ?? [], paint.background);
+      expect(
+        onLine,
+        `${scheme}: the triangle has ${onLine} to 1 on the heading's grey, where its words have ${contrastOf(paint.words, paint.background)} to 1`
+      ).toBeGreaterThanOrEqual(3);
+    }
   } finally {
     await context.close();
   }

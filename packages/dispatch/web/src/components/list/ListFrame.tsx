@@ -182,7 +182,7 @@ export function ListGroupRow(props: TableGroupRow | ListGroupHeading): ReactNode
             open={expanded}
             tone="inherit"
           >
-            <span className="truncate">{label}</span>
+            <TruncatedText title={label}>{label}</TruncatedText>
           </DisclosureButton>
         </h2>
       </li>
@@ -208,7 +208,7 @@ function TableGroupLine({
     <tr {...HAND_OFF_CONTAINER} className={surfaceMutedBg} data-index={index} ref={measure}>
       <td className="h-9 px-2 py-0" colSpan={columns}>
         <div
-          className="sticky left-0 flex flex-wrap items-center gap-x-4 gap-y-1"
+          className="sticky left-0 flex flex-wrap items-center gap-x-4 gap-y-1 any-pointer-coarse:gap-y-2"
           style={{ width }}
         >
           <span className={`flex min-w-0 font-semibold ${textPrimaryOnCanvas}`}>
@@ -222,10 +222,18 @@ function TableGroupLine({
             >
               {title === null ? null : <TruncatedText title={title}>{title}</TruncatedText>}
               {continued ? (
-                <span className={`font-normal ${textMutedOnSurfaceMuted}`}>(continued)</span>
+                <span
+                  className={`shrink-0 font-normal whitespace-nowrap ${textMutedOnSurfaceMuted}`}
+                >
+                  (continued)
+                </span>
               ) : null}
               {count === undefined ? null : (
-                <span className={`font-normal ${textMutedOnSurfaceMuted}`}>{count}</span>
+                <span
+                  className={`shrink-0 font-normal whitespace-nowrap ${textMutedOnSurfaceMuted}`}
+                >
+                  {count}
+                </span>
               )}
             </DisclosureButton>
           </span>

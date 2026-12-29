@@ -423,21 +423,22 @@ test("under a finger at 1280 px the +N label control takes a 44 px press that re
       Math.min(press.width, press.height),
       `the "+2" control takes a press of ${press.width}x${press.height} px under a finger`
     ).toBeGreaterThanOrEqual(44);
-    const reached = await page
+    const chips = page
       .getByTestId("issue-labels")
       .locator("span")
-      .filter({ hasText: /^label-/ })
-      .evaluateAll((chips, square) => {
-        const reaches = (box: DOMRect) => {
-          const x = box.left + box.width / 2;
-          const y = box.top + box.height / 2;
-          return x >= square.left && x <= square.right && y >= square.top && y <= square.bottom;
-        };
-        return chips
-          .filter((chip) => reaches(chip.getBoundingClientRect()))
-          .map((chip) => (chip.textContent ?? "").trim());
-      }, press);
-    expect(reached, `the "+2" press reaches the middle of ${reached.join(", ")}`).toEqual([]);
+      .filter({ hasText: /^label-/ });
+    await expect(chips, "the header draws another number of label chips").toHaveCount(10);
+    const covered = await chips.evaluateAll((drawn, square) => {
+      const over = (box: DOMRect) =>
+        box.left < square.right &&
+        box.right > square.left &&
+        box.top < square.bottom &&
+        box.bottom > square.top;
+      return drawn
+        .filter((chip) => over(chip.getBoundingClientRect()))
+        .map((chip) => (chip.textContent ?? "").trim().slice(0, 12));
+    }, press);
+    expect(covered, `the "+2" press covers ${covered.join(", ")}`).toEqual([]);
     await more.tap();
     await expect(page.getByText(labels[11] ?? "", { exact: true })).toBeVisible();
   } finally {

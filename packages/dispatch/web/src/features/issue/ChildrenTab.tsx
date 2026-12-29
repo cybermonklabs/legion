@@ -51,7 +51,7 @@ export function ChildrenTab({ issue }: { issue: IssueDetails }): ReactNode {
             <Timestamp at={child.active_at} />
             {(child.external_links ?? []).length === 0 ? null : (
               <CappedGroup
-                className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1"
+                className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1 xl:any-pointer-coarse:gap-y-2"
                 label="links"
                 name="child-links"
               >

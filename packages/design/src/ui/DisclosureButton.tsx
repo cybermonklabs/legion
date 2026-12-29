@@ -28,7 +28,7 @@ export function DisclosureButton({
     >
       <svg
         aria-hidden="true"
-        className={`size-2.5 shrink-0 text-text-disabled group-hover:text-text-muted ${open ? "rotate-90" : ""}`}
+        className={`size-2.5 shrink-0 ${tone === "inherit" ? "" : "text-text-disabled group-hover:text-text-muted"} ${open ? "rotate-90" : ""}`}
         fill="currentColor"
         viewBox="0 0 10 10"
       >
