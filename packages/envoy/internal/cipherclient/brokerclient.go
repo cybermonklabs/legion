@@ -214,6 +214,8 @@ func New(cfg Config) (*Client, error) {
 	switch {
 	case brokerURL.Empty():
 		return nil, errors.New("brokerclient: no broker URL")
+	case ProxiedLocalhost(brokerURL.Raw()):
+		return nil, fmt.Errorf("brokerclient: the broker URL %w", ErrProxiedLocalhost)
 	case cfg.Key == nil:
 		return nil, errors.New("brokerclient: no DPoP key: a trade is judged on a proof of the caller's own key")
 	case cfg.Subject == nil:
