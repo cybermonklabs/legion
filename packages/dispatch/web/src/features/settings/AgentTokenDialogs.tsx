@@ -1,5 +1,5 @@
 import { Button, Field, Input } from "@legion/design/ui";
-import { type FormEvent, type ReactNode, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useId, useRef, useState } from "react";
 
 import type { AgentToken, DispatchTokenScope } from "../../api/types";
 import { heldChoice, heldField } from "../../components/held-press";
@@ -159,6 +159,7 @@ export function NewTokenDialog({
 }): ReactNode {
   const labelRef = useRef<HTMLInputElement>(null);
   const dateRef = useRef<HTMLInputElement>(null);
+  const dateHeldId = useId();
   const [name, setName] = useState("");
   const [scopes, setScopes] = useState<readonly DispatchTokenScope[]>(NEW_TOKEN_SCOPES);
   const [projects, setProjects] = useState<string[]>([]);
@@ -250,12 +251,16 @@ export function NewTokenDialog({
           // biome-ignore lint/plugin: a native date input; the shared design's migration replaces it
           <input
             {...heldField(minting)}
+            aria-describedby={minting ? dateHeldId : undefined}
             aria-invalid={date !== "" && expiry === undefined ? true : undefined}
             aria-label="Expiry date"
             className={`block min-h-11 rounded-lg border px-3 py-2 text-sm outline-none refused:opacity-50 ${inputClasses(true)} ${textPrimaryOnSurface}`}
             max={range.max}
             min={range.min}
-            onChange={(event) => setDate(event.target.value)}
+            onChange={(event) => {
+              if (!minting) setDate(event.target.value);
+            }}
+            readOnly={false}
             ref={dateRef}
             required
             type="date"
@@ -263,9 +268,12 @@ export function NewTokenDialog({
           />
         ) : null}
         {expiry === undefined ? null : (
-          <p className={`text-sm ${textSecondaryOnSurface}`}>
+          <p className={`text-sm ${textSecondaryOnSurface}`} id={dateHeldId}>
             Expires{" "}
             <span className={`font-semibold ${textPrimaryOnSurface}`}>{fullDate(expiry)}</span>
+            {minting && choice === "date"
+              ? ". The date cannot change while the token is being created."
+              : null}
           </p>
         )}
       </fieldset>

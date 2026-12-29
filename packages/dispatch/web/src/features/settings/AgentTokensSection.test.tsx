@@ -2632,9 +2632,17 @@ test("Enter in the Expiry date box of a new token keeps the focus in the box whi
       name: "Expiry date",
       sent: () => createAgentToken.mock.calls.length,
     });
-    expect(date.readOnly).toBe(true);
-    await user.type(date, dateValue(new Date(Date.now() + 20 * DAY_MS)));
+    expect(date).toHaveAttribute("aria-disabled", "true");
+    expect(date.readOnly).toBe(false);
+    expect(date).toHaveAccessibleDescription(
+      /The date cannot change while the token is being created\.$/
+    );
+    await user.type(date, dateValue(new Date(Date.now() + 20 * DAY_MS)), {
+      initialSelectionEnd: picked.length,
+      initialSelectionStart: 0,
+    });
     expect(date).toHaveValue(picked);
+    expect(date).toHaveFocus();
     expect(within(dialog).getByRole("button", { name: "Creating token…" })).toHaveAttribute(
       "aria-busy",
       "true"
