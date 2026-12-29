@@ -196,40 +196,48 @@ func writeRepositoryBranch(ctx context.Context, pool *store.Pool, broker *events
 ) error {
 	ctx, cancel := context.WithTimeout(ctx, repositoryBranchWriteLimit)
 	defer cancel()
-	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return err
-	}
-	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
-		return err
-	}
-	if err := store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: repositoryBranchLockKey, Arg: repo}); err != nil {
-		return err
-	}
-	var changed bool
-	if err := tx.QueryRow(ctx, recordRepositoryBranchQuery, repo, branch, readAt).Scan(&changed); err != nil {
-		return err
-	}
-	var windowChanged bool
-	if writeWindow != nil {
-		windowChanged, err = writeWindow(ctx, tx)
-		if err != nil {
-			return err
-		}
-	}
 	var corrected []model.Event
-	if broker != nil && (changed || windowChanged) {
-		corrected, err = appendFinalizedEvents(ctx, tx, broker, finalizedCorrections, repo)
-		if err != nil {
+	if err := pool.InBackground(ctx, store.BackgroundStep{
+		Name: "repository-branches", Subject: repo,
+		Options: pgx.TxOptions{IsoLevel: pgx.ReadCommitted},
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+			if err := duty.CheckFence(ctx, tx); err != nil {
+				return err
+			}
+			corrected, err = writeRepositoryBranchInTx(ctx, tx, broker, repo, branch, readAt, writeWindow)
 			return err
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
+		},
+		Work: func(context.Context, pgx.Tx) error { return nil },
+	}); err != nil {
 		return err
 	}
 	for _, event := range corrected {
 		broker.Publish(event)
 	}
 	return nil
+}
+
+func writeRepositoryBranchInTx(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo, branch string, readAt time.Time,
+	writeWindow func(context.Context, pgx.Tx) (bool, error),
+) ([]model.Event, error) {
+	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
+		return nil, err
+	}
+	if err := store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: repositoryBranchLockKey, Arg: repo}); err != nil {
+		return nil, err
+	}
+	var changed, windowChanged bool
+	if err := tx.QueryRow(ctx, recordRepositoryBranchQuery, repo, branch, readAt).Scan(&changed); err != nil {
+		return nil, err
+	}
+	if writeWindow != nil {
+		var err error
+		if windowChanged, err = writeWindow(ctx, tx); err != nil {
+			return nil, err
+		}
+	}
+	if broker == nil || !changed && !windowChanged {
+		return nil, nil
+	}
+	return appendFinalizedEvents(ctx, tx, broker, finalizedCorrections, repo)
 }
