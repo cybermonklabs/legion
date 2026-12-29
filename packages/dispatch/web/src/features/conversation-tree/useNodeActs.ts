@@ -16,7 +16,7 @@ import {
   nodeAddress,
   sendNodeOperations,
 } from "./conversation-wire";
-import type { StoredNode } from "./tree-lines";
+import { editRequest, type StoredNode } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
 
 export const REQUIREMENT_HAS_CHECKS = "REQUIREMENT_HAS_CHECKS";
@@ -44,6 +44,7 @@ export interface EditSession {
 interface Press {
   readonly act: ActKind;
   readonly ops: readonly NodeOperation[];
+  readonly request?: WriteRequest;
   readonly rows: readonly string[];
   readonly step?: UndoStep;
   readonly session?: EditSession;
@@ -170,7 +171,10 @@ export function useNodeActs({
     issue: issueKey,
     label: (press: Press) => TREE_WORDS.writeLabel[press.act],
     method: "POST",
-    write: (press: Press, bounds) => sendNodeOperations(issueKey, press.ops, bounds),
+    write: (press: Press, bounds) =>
+      press.request === undefined
+        ? sendNodeOperations(issueKey, press.ops, bounds)
+        : api.send(press.request, bounds).then(() => null),
     onSuccess: (answer: NodeOperationsAnswer | null, press: Press) => {
       hold(press.rows, false);
       if (answer !== null) {
@@ -289,6 +293,28 @@ export function useNodeActs({
 
   const save = useCallback(
     (session: EditSession, text: string) => {
+      const own = session.stored;
+      if (own !== undefined) {
+        const request = editRequest(own, text);
+        const back = editRequest(own, session.original);
+        if (request === undefined) return;
+        session.sent = text;
+        send({
+          act: "text",
+          ops: [],
+          request,
+          rows: [session.row],
+          session,
+          step: {
+            addresses: [session.address],
+            kind: "text",
+            ...(back === undefined ? {} : { request: back }),
+            rows: [session.row],
+            text: session.original,
+          },
+        });
+        return;
+      }
       const op: NodeOperation = {
         node: session.address,
         op: "text",
@@ -358,6 +384,10 @@ export function useNodeActs({
         ops: step.addresses.map((address) => withRevision({ node: address, op: "delete" })),
         rows: step.rows,
       });
+      return;
+    }
+    if (step.request !== undefined) {
+      send({ act: "undo", ops: [], request: step.request, rows: step.rows });
       return;
     }
     const ops: NodeOperation[] = step.addresses.map((address) =>

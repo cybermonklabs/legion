@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, waitFor, within } from "@testing-library/react";
+import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 
@@ -18,6 +18,7 @@ import {
   READER,
   sampleAsks,
   sampleNodes,
+  treeNode,
 } from "./tree-fixtures";
 import { TREE_WORDS } from "./tree-words";
 
@@ -43,6 +44,7 @@ interface Store {
   held: Promise<void> | undefined;
   deleted?: string[];
   asked?: string[];
+  reworded?: { readonly id: string; readonly words: string }[];
   refuseDelete?: ApiError;
 }
 

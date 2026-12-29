@@ -24,6 +24,7 @@ import {
   answerRowId,
   askedBy,
   assembleTree,
+  closedOf,
   firstLine,
   hereOf,
   isOpenQuestion,
@@ -31,6 +32,7 @@ import {
   isRemoved,
   type TreeRow,
   treeMap,
+  wroteBy,
 } from "./assemble";
 import { type ConversationNode, conversationTreeKey } from "./conversation-wire";
 import { useKeepTreePlace } from "./keep-tree-place";
@@ -398,23 +400,44 @@ export default function ConversationTreeTab({
     [acts]
   );
 
+  /** Whose words a press on Edit, or e, opens in place: a proposal, and the reader's own post or
+      question, which Dispatch rewords while the question is still open. */
+  const mayEdit = useCallback(
+    (row: TreeRow): boolean => {
+      if (!mayWrite || isRemoved(row.state)) return false;
+      if (isProposalKind(row.kind)) return row.address !== undefined;
+      if (!wroteBy(row, reader)) return false;
+      if (row.node.kind === "comment") return true;
+      return (
+        row.node.kind === "ask" && row.node.answer === undefined && closedOf(row) === undefined
+      );
+    },
+    [mayWrite, reader]
+  );
+
   const startEdit = useCallback(
     (row: TreeRow) => {
-      if (!mayWrite || !isProposalKind(row.kind) || row.address === undefined) return;
-      if (isRemoved(row.state)) return;
+      if (!mayEdit(row)) return;
+      const own: StoredNode | undefined =
+        row.node.kind === "comment" || row.node.kind === "ask"
+          ? { id: row.node.id, kind: row.node.kind }
+          : undefined;
+      const address = own === undefined ? row.address : storedAddress(issueKey, own);
+      if (address === undefined) return;
       sessions.current.set(row.id, {
-        address: row.address,
+        address,
         original: row.text,
         refused: undefined,
         revision: row.node.revision,
         row: row.id,
         saved: false,
         sent: row.text,
+        ...(own === undefined ? {} : { stored: own }),
       });
       setSelected(row.id);
       setEditing({ draft: row.text, row: row.id });
     },
-    [mayWrite]
+    [issueKey, mayEdit]
   );
 
   const placeFor = useCallback(
@@ -794,9 +817,7 @@ export default function ConversationTreeTab({
     if (mayWrite && kindsAt(row.id).length > 0) {
       items.push({ act: "write", keys: "Enter", words: TREE_WORDS.menu.write });
     }
-    if (mayWrite && isProposalKind(row.kind) && !isRemoved(row.state)) {
-      items.push({ act: "edit", keys: "e", words: TREE_WORDS.menu.edit });
-    }
+    if (mayEdit(row)) items.push({ act: "edit", keys: "e", words: TREE_WORDS.menu.edit });
     if (row.children.length > 0) {
       items.push({
         act: "fold",
