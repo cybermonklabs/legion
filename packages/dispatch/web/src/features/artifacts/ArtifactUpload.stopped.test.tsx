@@ -769,3 +769,86 @@ test("an upload answered KEY_COMMITTED lets go of the staged file, says it was s
     ownerArtifactText.mockRestore();
   }
 });
+
+test("a file chosen after a refused upload carries no failure of the file before it", async () => {
+  const user = userEvent.setup();
+  const ownerArtifactText = spyOn(api, "ownerArtifactText").mockRejectedValue(
+    new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" })
+  );
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
+    new ApiError(400, { code: "ARTIFACT_INPUT", error: "bad.md could not be read" })
+  );
+  const view = renderHarness();
+
+  try {
+    const bad = new File(["bad"], "bad.md", { type: "text/markdown" });
+    const good = new File(["good"], "good.md", { type: "text/markdown" });
+    await user.upload(screen.getByLabelText("Upload artifact"), [bad]);
+    await screen.findByText("bad.md");
+    await user.click(screen.getByRole("button", { name: "Upload" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("bad.md could not be read");
+
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await user.upload(screen.getByLabelText("Upload artifact"), [good]);
+    await screen.findByText("good.md");
+
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(uploadArtifact).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
+    ownerArtifactText.mockRestore();
+  }
+});
+
+test("an upload refused before its key was read, after a lost answer, says it may be stored and reads the artifacts again", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const ownerArtifactText = spyOn(api, "ownerArtifactText").mockRejectedValue(
+    new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" })
+  );
+  const forbidden = new ApiError(
+    403,
+    { code: "FORBIDDEN", error: "This attempt was forbidden" },
+    undefined,
+    undefined,
+    true
+  );
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockImplementation(
+    (_owner, _input, bounds) => {
+      bounds?.sent?.({ method: "POST", path: "/api/v1/issues/CORE-1/artifacts" });
+      return Promise.reject(uploadArtifact.mock.calls.length > 1 ? forbidden : unreachable);
+    }
+  );
+
+  const view = renderHarness();
+  const invalidate = spyOn(view.queryClient, "invalidateQueries");
+
+  try {
+    const file = new File(["content"], "notes.md", { type: "text/markdown" });
+    await user.upload(screen.getByLabelText("Upload artifact"), [file]);
+    await tick(0);
+    await user.click(screen.getByRole("button", { name: "Upload" }));
+    await untilAttempted(uploadArtifact, 1);
+    await tick(1_000);
+    await untilAttempted(uploadArtifact, 2);
+    await tick(0);
+
+    const [first, second] = uploadArtifact.mock.calls;
+    expect(second?.[2].key).toBe(first?.[2].key);
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Dispatch has not confirmed the upload: it may have been stored. Pressing Upload again " +
+        "retries it. With a Retry, it can be stored twice."
+    );
+    expect(invalidate.mock.calls.map(([filters]) => filters?.queryKey)).toContainEqual([
+      "artifacts",
+      "CORE-1",
+    ]);
+  } finally {
+    view.unmount();
+    invalidate.mockRestore();
+    uploadArtifact.mockRestore();
+    ownerArtifactText.mockRestore();
+    realClock();
+  }
+});

@@ -41,9 +41,9 @@ import {
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
-import { retriesUnderItsKey, stoppedWriteNote } from "../writes/keyed-write";
+import { endedWithoutVerdict, retriesUnderItsKey, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
-import { endedStopped, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { endedUnseen, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { STOPPED_UPLOAD_WORDS, UPLOAD_FAILED_TEXT } from "./upload-words";
 
 export const CLOSED_ISSUE_UPLOAD_REFUSAL = "This issue is closed. Reopen it to upload.";
@@ -439,6 +439,9 @@ export function useArtifactUpload(
     inline: true,
     label: ({ file }) => `Upload of ${file.name || "a file"}`,
     onSettled: () => pressGuard.release(),
+    onError: (error) => {
+      if (endedWithoutVerdict(error)) void refreshOwnerArtifacts(queryClient, owner);
+    },
     onMutate: pressOfWrite,
     onSuccess: async (result, _input, press) => {
       void refreshOwnerArtifacts(queryClient, owner);
@@ -478,6 +481,7 @@ export function useArtifactUpload(
       chosenBase.current = undefined;
       setPendingFile(null);
       setSummary("");
+      if (upload.isError && !endedWithoutVerdict(upload.error)) upload.reset();
     },
     confirm: () => {
       const file = pendingFile;
@@ -612,6 +616,7 @@ export function ArtifactUploadStaging({
 }
 
 export function ArtifactUploadStatus({ upload }: { upload: ArtifactUpload }): ReactNode {
+  const staged = upload.pendingFile !== null && upload.pendingFile === upload.refusedFile;
   if (upload.isPending) {
     return (
       <p className={`w-full text-sm ${textMutedOnSurface}`} role="status">
@@ -620,8 +625,8 @@ export function ArtifactUploadStatus({ upload }: { upload: ArtifactUpload }): Re
     );
   }
   if (upload.isError) {
-    const staged = upload.pendingFile !== null && upload.pendingFile === upload.refusedFile;
-    const stopped = endedStopped(upload)
+    if (upload.pendingFile !== null && !staged) return null;
+    const stopped = endedUnseen(upload)
       ? stoppedWriteNote(
           "the upload",
           "stored",

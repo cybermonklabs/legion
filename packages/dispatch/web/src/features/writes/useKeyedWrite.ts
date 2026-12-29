@@ -35,6 +35,7 @@ import {
 import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/focus-place";
 import { newSendKey } from "../../lib/send-key";
 import {
+  endedWithoutVerdict,
   refusedByDispatch,
   retriesUnderItsKey,
   SendStoppedError,
@@ -242,10 +243,18 @@ export function endedStopped<
   return write.error instanceof SendStoppedError && write.method !== undefined;
 }
 
+export function endedUnseen<
+  W extends { readonly error: unknown; readonly method: WriteMethod | undefined },
+>(write: W): write is W & { readonly error: Error; readonly method: WriteMethod } {
+  return (
+    write.error instanceof Error && endedWithoutVerdict(write.error) && write.method !== undefined
+  );
+}
+
 export function stoppedNote<
   W extends { readonly error: unknown; readonly method: WriteMethod | undefined },
 >(write: W, what: string, made: string): string | undefined {
-  return endedStopped(write)
+  return endedUnseen(write)
     ? stoppedWriteNote(what, made, { method: write.method, stopped: write.error })
     : undefined;
 }
@@ -531,7 +540,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   );
   const newest = mutation.variables;
   const newestMethod =
-    newest !== undefined && mutation.error instanceof SendStoppedError
+    newest !== undefined && endedWithoutVerdict(mutation.error)
       ? methodOf(newest.variables)
       : undefined;
   const unseenBefore = unseenUnderANewKey(mutation.error);
