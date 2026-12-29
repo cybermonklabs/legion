@@ -312,10 +312,9 @@ func (r *taskRetryRig) awaitNext(what string) (store.SavedTaskLaunch, supervise.
 	}
 	next, c := r.latest(), r.claim(r.token)
 	if made := r.launches() - r.spawned; made != 1 || next.Launch != r.took.Launch+1 || next.Claim != r.token ||
-		next.BindingID == r.binding || r.first().EndedAt == nil || c.Pending == nil || c.Pending.TaskLaunch == nil ||
-		*c.Pending.TaskLaunch != next.TaskLaunch {
+		next.BindingID == r.binding || r.first().EndedAt == nil || next.EndedAt != nil || next.ProcessGeneration != c.Generation {
 		r.t.Fatalf("%s: the retry of %s did not start exactly one next launch of its task over the ended launch %d. %s; "+
-			"want one runtime launch, launch %d of the same attempt with a binding of its own, and the worker holding its delivery",
+			"want one runtime launch, launch %d of the same attempt with a binding of its own, and the worker running it at its process generation",
 			what, r.token, r.took.Launch, r.say("after the retry"), r.took.Launch+1)
 	}
 	return next, c
@@ -325,7 +324,8 @@ func (r *taskRetryRig) keeps(next store.SavedTaskLaunch, successor supervise.Cla
 	c := r.claim(r.token)
 	return r.launches()-r.spawned == 1 && r.latest().Launch == next.Launch && c.Generation == successor.Generation &&
 		c.Locator != nil && c.Locator.Incarnation == successor.Locator.Incarnation && c.State != supervise.StateQueued &&
-		c.Pending != nil && c.Pending.ID == next.BindingID && len(taskRetryStopsOf(r, successor.Locator.Incarnation)) == 0
+		r.latest().BindingID == next.BindingID && r.latest().EndedAt == nil && r.latest().ProcessGeneration == successor.Generation &&
+		len(taskRetryStopsOf(r, successor.Locator.Incarnation)) == 0
 }
 
 func taskRetryStopsOf(r *taskRetryRig, incarnation string) []string {
