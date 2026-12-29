@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  With `Dispatch-Trees: 1`, the frame that ends an answer of the search bar carries `text_tree`, the
+  display tree of the whole answer, from `GET /api/v2/going-requests/{id}/stream` and from a
+  references read of its run (`GET /api/v1/references` and `GET /api/v2/references`). The tree keeps
+  each single line break inside a paragraph as a break, as the page draws it while the answer is
+  written. An answer that failed or was stopped after it showed text has the tree too, and so does a
+  reader that resumes the stream. An answer with no text and a withdrawn answer have none. A read
+  without the header answers as before.
+time: 2026-12-28T19:28:00Z
+custom:
+    Issue: INFRA-7366
