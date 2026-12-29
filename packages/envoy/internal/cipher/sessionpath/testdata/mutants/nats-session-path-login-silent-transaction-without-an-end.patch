@@ -1,0 +1,14 @@
+# nats-session-path-login-silent-transaction-without-an-end: the server keeps a connection that says nothing within a transaction for ever, and with it the lock of the migrations.
+# package: ./internal/cipher/logindb/
+# must fail: TestTheServerEndsASilentMigrationByItself
+--- a/packages/envoy/internal/cipher/logindb/logindb.go
++++ b/packages/envoy/internal/cipher/logindb/logindb.go
+@@ -183,7 +183,7 @@
+ 
+ const (
+ 	dialLimit         = 2 * time.Second
+-	idleInTransaction = time.Minute
++	idleInTransaction = time.Duration(0)
+ )
+ 
+ // leaveDeadConnections has a pool find out that a connection is dead, and give up its place.
