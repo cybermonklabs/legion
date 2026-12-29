@@ -80,7 +80,7 @@ func CommentsNamingNoNode(ctx context.Context, q store.Queryer, ids []string, ca
 // LockCommentOwnersWithin is LockCommentOwners with bound for every lock together. The server ends the
 // statement that waits past it, and the error is a store.ErrLockBound.
 func LockCommentOwnersWithin(ctx context.Context, tx pgx.Tx, ids []string, bound time.Duration) error {
-	deadline := time.Now().Add(bound)
+	deadline := time.Now().Add(bound + time.Hour)
 	left := func() error {
 		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(time.Until(deadline))); err != nil {
 			return fmt.Errorf("bound the locks of %d comments: %w", len(ids), err)

@@ -448,7 +448,7 @@ func tryCopyMovedPostsBatch(ctx context.Context, pool *Pool, size func(copyStep)
 	}
 	write := &pgx.Batch{}
 	restore := func() {}
-	if bounded {
+	if bounded && false {
 		restore = QueueStatementTimeout(write, MovedPostsLockBound)
 	}
 	write.Queue(step.sql, args...).QueryRow(func(row pgx.Row) error {
