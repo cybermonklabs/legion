@@ -1000,10 +1000,10 @@ func newLegacyGateRigServing(t *testing.T, verification string, routes []gitHubR
 		Handle: proxy.ServeHTTP,
 	})
 	options.browserPeers = true
-	handler, _, _, served := newRegisteredTestServer(t, options)
+	handler, _, _, served := newStepTestServer(t, options)
 	issue := issueInRepository(t, handler, "GATE", "acme/widgets", "The gate's answer at a head")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
-	r := gateRig{handler: handler, served: served, gate: NewGateReader(served.deps, nil), legacy: legacy, issue: issue.Key, repo: "acme/widgets", requests: requests}
+	r := gateRig{handler: handler, stepHandler: handler, served: served, gate: NewGateReader(served.deps, nil), legacy: legacy, issue: issue.Key, repo: "acme/widgets", requests: requests}
 	r.head(t, 70, "legion/work", headCommit, nil)
 	return r
 }

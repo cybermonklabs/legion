@@ -815,8 +815,15 @@ func TestParentlessRootDisplayStagesOnOrdinaryPatch(t *testing.T) {
 						t.Run(route.version+"/"+stage, func(t *testing.T) {
 							root := rig.issue(t, []string{"legion"}, "", "in_progress")
 							holders := []issueRoleHolder{architectOf(rootArchitect)}
-							requireTaken(t, "publish the architect while proven sessions are off", legacyDaemon.send(t, http.MethodPut,
-								"/api/v1/issues/"+root+"/role-holders", map[string]any{"holders": holders}), http.StatusOK)
+							// A publication that proves no daemon session is refused now (ROLE_HOLDER_NOT_PROVEN), so
+							// the legacy holder is published by the daemon and then stored as such a publication left it.
+							requireRefused(t, legacyDaemon.send(t, http.MethodPut, "/api/v1/issues/"+root+"/role-holders",
+								map[string]any{"holders": holders}), http.StatusForbidden, "ROLE_HOLDER_NOT_PROVEN")
+							rig.publishRoles(t, root, holders...)
+							if tag, err := rig.database.Pool.Exec(t.Context(), `update issue_role_session_holders set daemon_proven = false
+								where issue_key = $1 and session = $2`, root, rootArchitect); err != nil || tag.RowsAffected() != 1 {
+								t.Fatalf("seed the legacy holder: rows=%d, err=%v", tag.RowsAffected(), err)
+							}
 							requireDisplayHolder(t, rig, root, rootArchitect, "architect", false)
 							requireRootDisplayRefused(t, rig, root, route, architect, stage)
 

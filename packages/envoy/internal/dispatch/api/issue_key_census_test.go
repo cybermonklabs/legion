@@ -168,9 +168,13 @@ func issueKeyPathCases(t *testing.T, tour *routeTour) []issueKeyCase {
 		}
 		route := tour.stepRoute(t, step)
 		row := issueKeyRow{route: route.Method + " " + route.Pattern, field: "{" + param + "}", status: http.StatusNotFound}
+		// A daemon write's own missing-key probe names the caller that reaches its handler
+		// (tourMissing.As): the person-scoped twin of a daemon's broker token holds no legion-status,
+		// so the router would refuse it before the handler reads the key.
+		var missingAs func(*testing.T, *routeTour, string) tourCaller
 		for _, missing := range step.Missing {
 			if missing.Param == param {
-				row.code = missing.Code.Name()
+				row.code, missingAs = missing.Code.Name(), missing.As
 			}
 		}
 		if answer, declared := issueKeyPathAnswers[row.route]; declared && row.code == "" {
@@ -195,7 +199,11 @@ func issueKeyPathCases(t *testing.T, tour *routeTour) []issueKeyCase {
 			unborn := nextIssueKey(t, issues.tour.database, projectOfKey(t, request.Path[param]))
 			request.Path = maps.Clone(request.Path)
 			request.Path[param] = unborn
-			request.As = issues.reachingCaller(t, request.As)
+			if missingAs != nil {
+				request.As = missingAs(t, issues.tour, unborn)
+			} else {
+				request.As = issues.reachingCaller(t, request.As)
+			}
 			issues.run(t, issues.tour.served, row, route, request, unborn)
 			if v1 == nil {
 				return

@@ -370,7 +370,7 @@ func TestTheMergeBotGateReadsTheOneSelection(t *testing.T) {
 	options.store, options.ciRecord = storetest.Open(t), newCIRecordRig(t)
 	evidence := &countedEvidence{inner: cievents.StoreReader{Queryer: options.store.Pool}, reads: map[string]int{}}
 	options.ciEvidence, options.dispatchChecks = evidence, cievents.DispatchChecks{Approval: ciApprovalCheck}
-	handler, database, _, served := newRegisteredTestServer(t, options)
+	handler, database, _, served := newStepTestServer(t, options)
 	probeGitHubOf(t, served, repo)
 	issue := issueInRepository(t, handler, "GATE", repo, "The gate's one selection").Key
 	uploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md",
@@ -386,7 +386,7 @@ func TestTheMergeBotGateReadsTheOneSelection(t *testing.T) {
 	deliverCIRuns(t, options.ciRecord, repo, headCommit, []map[string]any{approval})
 	requireCIRecordGaps(t, database, repo, headCommit, cievents.Gap{SuiteID: 82, Reason: cievents.GapSuiteRunning})
 
-	r := gateRig{handler: handler, served: served, gate: NewGateReader(served.deps, nil),
+	r := gateRig{handler: handler, stepHandler: handler, served: served, gate: NewGateReader(served.deps, nil),
 		github: &ciEachHeadGitHub{record: options.ciRecord, counter: github}, issue: issue, repo: repo}
 	recordAssigneeGateAcceptance(t, r, headCommit)
 	readsOf := func() int {
