@@ -55,6 +55,8 @@ const (
 	brokerTestAddress = "203.0.113.9:40001"
 )
 
+func longestValidFor() *int64 { return new(int64(oauthwire.MaxValidFor / time.Second)) }
+
 func liveNamedToken(jkt string) ciphertoken.Introspection {
 	return liveNamedTokenAt(jkt, time.Now())
 }
@@ -68,7 +70,7 @@ func liveNamedTokenAt(jkt string, now time.Time) ciphertoken.Introspection {
 		Projects:     []string{brokerTestProject},
 		Scope:        "dispatch.write",
 		ExpiresAt:    now.Add(time.Hour).Unix(),
-		ValidFor:     new(int64(8)),
+		ValidFor:     longestValidFor(),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -96,7 +98,7 @@ func serviceOnlyToken(jkt string) ciphertoken.Introspection {
 		ProjectScope: ciphertoken.ProjectScopePerson,
 		Scope:        "dispatch.write",
 		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
-		ValidFor:     new(int64(8)),
+		ValidFor:     longestValidFor(),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -110,7 +112,7 @@ func liveJobNamedToken(jkt string) ciphertoken.Introspection {
 		ProjectScope: ciphertoken.ProjectScopeNamed,
 		Projects:     []string{brokerTestProject},
 		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
-		ValidFor:     new(int64(8)),
+		ValidFor:     longestValidFor(),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -138,7 +140,7 @@ func readOnlyToken(jkt string) ciphertoken.Introspection {
 		ProjectScope: ciphertoken.ProjectScopeNone,
 		Scope:        ciphertoken.ScopeRead,
 		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
-		ValidFor:     new(int64(8)),
+		ValidFor:     longestValidFor(),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -195,7 +197,7 @@ func machineLoginToken(jkt string) ciphertoken.Introspection {
 		Active:     true,
 		Scope:      "machine",
 		ExpiresAt:  time.Now().Add(time.Hour).Unix(),
-		ValidFor:   new(int64(8)),
+		ValidFor:   longestValidFor(),
 		ClientID:   "agent-secrets-helper",
 		Thumbprint: jkt,
 	}

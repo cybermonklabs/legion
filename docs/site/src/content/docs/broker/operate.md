@@ -264,8 +264,8 @@ A held token stays active and held, with validity calculated by the same rule.
 An inactive answer remains `{"active":false}`, and an unavailable hold check remains `503 HOLD_UNCHECKABLE`.
 The old response members and token lifetimes do not change, so deployed readers can still read the answer.
 Deploy a producer that writes validity before strict Dispatch and listener readers.
-The six-second change itself permits either rollout order, mixed broker copies and broker rollback:
-readers accept historical integer values from 0 to 8, then use `min(valid_for, 6 seconds)`.
+After that, either side can deploy first, and mixed broker copies and a broker rollback work:
+readers accept whole numbers from 0 to 8, then use `min(valid_for, 6 seconds)`.
 Strict readers, including NATS session admission, reject missing or invalid validity as broker unavailable.
 Each holder adds that usable duration to its own monotonic send time, not receipt time or a difference between hosts' clocks.
 The opener, every resumed waiter and every cached use share that flight's deadline.
