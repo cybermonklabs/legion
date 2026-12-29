@@ -11,8 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -133,7 +132,7 @@ func TestATakeoverBeforeTheFinalLockMakesTheRecordRollBack(t *testing.T) {
 		const role = "expiry-takeover-cannot-keep"
 		rig.silent(t, contracts.RoleTopicPrefix+role)
 		event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-		deps := rig.withIssueMessages(t, rig.publisherOn(failingKeeps{Client: rig.client, role: role, err: bus.ErrRefused}))
+		deps := rig.withIssueMessages(t, rig.publisherOn(failingKeeps{Client: rig.client, role: role, err: envoybustest.ErrRefused}))
 		armed := armTakeover(t, rig.database, &deps)
 		outbox := holding(t, deps)
 		owedExpiry(t, rig.database, event.ID, role, 1, 999991, nil)
@@ -158,12 +157,12 @@ func TestAnExpiryRecordWaitingOnTheOwnerLockKeepsThePublisherHold(t *testing.T) 
 	ctx := testwait.Context(t)
 	fake := clocktest.New(time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC))
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := bus.Connect([]string{url}, bus.WithWindowClock(fake))
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client, err := envoybustest.Connect([]string{url}, envoybustest.WithWindowClock(fake))
 	if err != nil {
 		t.Fatalf("connect the outbox's NATS client: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	t.Cleanup(func() { envoybustest.Close(t, client) })
 	rig := newRoleRigOn(t, url, client, testnats.Connect(t, url))
 	database, move := databaseMoment(t, rig.database, fake)
 	record := &backendPID{matches: func(sql string) bool {

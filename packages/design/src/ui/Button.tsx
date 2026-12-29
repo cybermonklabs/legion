@@ -2,9 +2,11 @@ import { type ComponentPropsWithRef, type ReactNode, useId } from "react";
 import { CONTROL_FACE, CONTROL_SQUARE, CONTROL_TARGET } from "./control-size";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
+import { usePaletteMark } from "./PaletteScope";
+import { useTooltipsOn } from "./TooltipsOff";
 
 type StandardButtonVariant = "primary" | "secondary" | "ghost";
-type OwnLookVariant = "secondary-compact" | "link" | "link-danger";
+type OwnLookVariant = "secondary-compact" | "secondary-small" | "link" | "link-danger";
 export type ButtonVariant = StandardButtonVariant | OwnLookVariant;
 
 const VARIANT: Readonly<Record<StandardButtonVariant, string>> = {
@@ -16,10 +18,14 @@ const VARIANT: Readonly<Record<StandardButtonVariant, string>> = {
 const COMPACT_SECONDARY =
   "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:text-text-disabled";
 
+const SMALL_SECONDARY =
+  "inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center gap-1.5 rounded-[7px] border px-2.5 text-xs leading-5 font-medium md:min-h-0 md:min-w-0 md:py-px border-border bg-surface text-text-muted aria-disabled:opacity-50";
+
 const TEXT_LINK = `${CONTROL_TARGET} inline-flex shrink-0 cursor-pointer select-none items-center justify-center whitespace-nowrap text-sm font-medium not-aria-disabled:hover:underline aria-disabled:cursor-default aria-disabled:opacity-60`;
 
 const OWN_LOOK: Readonly<Record<OwnLookVariant, string>> = {
   "secondary-compact": COMPACT_SECONDARY,
+  "secondary-small": SMALL_SECONDARY,
   link: `${TEXT_LINK} text-primary dark:text-accent`,
   "link-danger": `${TEXT_LINK} text-danger`,
 };
@@ -28,12 +34,17 @@ export function buttonLook(variant: StandardButtonVariant, square: boolean): str
   return `${CONTROL_TARGET} ${square ? CONTROL_SQUARE : `${CONTROL_FACE} px-3`} inline-flex shrink-0 cursor-pointer select-none items-center justify-center gap-2 whitespace-nowrap rounded-md border text-sm font-medium aria-disabled:cursor-default aria-disabled:opacity-60 ${VARIANT[variant]}`;
 }
 
+interface ShownReason {
+  readonly id: string;
+  readonly words: string;
+}
+
 export type PressProps = Omit<
   ComponentPropsWithRef<"button">,
   "children" | "className" | "disabled" | "style" | "type"
 > & {
   readonly variant?: StandardButtonVariant;
-  readonly refused?: string;
+  readonly refused?: string | ShownReason;
   readonly pending?: boolean;
   readonly type?: "button" | "submit";
 };
@@ -46,6 +57,7 @@ export function PressButton({
   type = "button",
   onClick,
   "aria-describedby": describedBy,
+  title,
   children,
   ...props
 }: Omit<PressProps, "variant"> &
@@ -54,20 +66,22 @@ export function PressButton({
     | { readonly square: false; readonly variant?: ButtonVariant }
   ) & { readonly children: ReactNode }) {
   const standard = variant === "primary" || variant === "secondary" || variant === "ghost";
-  const reasonId = useId();
-  const held = pending || refused !== undefined;
-  const description = [describedBy, refused === undefined ? undefined : reasonId]
-    .filter((id) => id !== undefined)
-    .join(" ");
+  const ownReasonId = useId();
+  const reason = typeof refused === "string" ? { id: ownReasonId, words: refused } : refused;
+  const tooltips = useTooltipsOn();
+  const held = pending || reason !== undefined;
+  const nativeFocus = variant === "secondary-compact" || variant === "secondary-small";
+  const description = [describedBy, reason?.id].filter((id) => id !== undefined).join(" ");
   return (
     <>
       <button
         {...props}
+        {...usePaletteMark()}
         aria-busy={pending || undefined}
         aria-describedby={description === "" ? undefined : description}
         aria-disabled={held || undefined}
         className={standard ? buttonLook(variant, square) : OWN_LOOK[variant]}
-        data-design-focus={variant === "secondary-compact" ? undefined : ""}
+        data-design-focus={nativeFocus ? undefined : ""}
         onClick={(event) => {
           if (held) {
             event.preventDefault();
@@ -75,15 +89,16 @@ export function PressButton({
           }
           onClick?.(event);
         }}
+        title={tooltips ? (reason?.words ?? title) : undefined}
         type={type}
       >
         {children}
       </button>
-      {refused === undefined ? null : (
-        <span className="sr-only" id={reasonId}>
+      {typeof refused === "string" ? (
+        <span className="sr-only" id={ownReasonId}>
           {refused}
         </span>
-      )}
+      ) : null}
     </>
   );
 }

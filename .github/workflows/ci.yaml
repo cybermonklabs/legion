@@ -13,12 +13,12 @@ on:
 permissions:
   contents: read
 
-# A new head cancels an older first attempt. Reruns use a separate group so an old rerun cannot
-# replace a pending run for the current head: GitHub replaces a waiting run even when cancellation
-# of an in-progress run is disabled.
+# A ready pull request's new head cancels an older first attempt. Reruns use a separate group so an
+# old rerun cannot replace a pending run for the current head: GitHub replaces a waiting run even when
+# cancellation of an in-progress run is disabled.
 # Each staging push has a group of its own, so no staging run cancels or replaces another.
 concurrency:
-  group: ${{ github.event_name == 'push' && format('ci-merge-bot-{0}', github.run_id) || github.run_attempt != '1' && format('ci-pr-{0}-rerun-{1}-{2}', github.event.pull_request.number, github.run_id, github.run_attempt) || format('ci-pr-{0}', github.event.pull_request.number) }}
+  group: ${{ github.event_name == 'push' && format('ci-merge-bot-{0}', github.run_id) || github.run_attempt != '1' && format('ci-pr-{0}-rerun-{1}-{2}', github.event.pull_request.number, github.run_id, github.run_attempt) || github.event.pull_request.draft && format('ci-pr-{0}-draft', github.event.pull_request.number) || format('ci-pr-{0}', github.event.pull_request.number) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
 
 jobs:
@@ -220,13 +220,6 @@ jobs:
           host-go: 'true'
           export-go-env: 'true'
           restore-repository-cache: 'false'
-          # A same-repository run without a cache setting fails and names it. A fork's run and a run
-          # Dependabot starts (its secret store holds no cache setting) run uncached, as forks do.
-          require-remote-cache: 'true'
-          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
-          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
-          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
-          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
 
       - name: Use the pull request build toolchain
         if: github.event_name == 'pull_request'
@@ -457,7 +450,6 @@ jobs:
             "$GITHUB_WORKSPACE/.github/scripts/ci-oom-kills.sh" > "$RUNNER_TEMP/oom-kills-before"
             bazel() { command "${BAZEL:-bazel}" "$@"; }
           fi
-          # A remote cache lookup holds a job slot without reserving local execution resources.
           bazel_flags=(--config=ci --remote_download_minimal
             --nobuild_runfile_links
             --skip_incompatible_explicit_targets
@@ -469,7 +461,7 @@ jobs:
             "--build_metadata=COMMIT_SHA=$TESTED_SHA"
             --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion
             "--repository_cache=$BAZEL_REPOSITORY_CACHE"
-            --jobs=64)
+            --jobs=100)
           selected="$RUNNER_TEMP/affected-targets.txt"
           # A selection that the selector step did not complete for this head may miss a test, and
           # "no eligible tests" from it would pass. Without a complete one, test every target.
@@ -496,6 +488,10 @@ jobs:
           if [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
             phases=(test-build test build)
             keep_going=0
+            # The Go workspace guard is a medium test, which the small tests' size filter leaves out.
+            if grep -qxE '(@{0,2}//bazel/go:check_go_work_sum|//\.\.\.)' "$selected"; then
+              phases=(test-build test guard build)
+            fi
           fi
           result=0
           for phase in "${phases[@]}"; do
@@ -513,6 +509,12 @@ jobs:
                 --config=test-env "${sandbox_line#test }" --config=ci-test-env \
                 --build_event_json_file="$BEP_DIR/build.json" \
                 --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst" || status=$?
+            elif [[ $phase == guard ]]; then
+              # The deadline inventory reads only a command that starts with bazel.
+              export ci_bazel_phase=guard
+              bazel test "${bazel_flags[@]}" //bazel/go:check_go_work_sum --build_tests_only --test_tag_filters=-manual \
+                --test_timeout=60,300,900,4200 --build_event_json_file="$BEP_DIR/go-work-sum-bep.json" || status=$?
+              unset ci_bazel_phase
             else
               # Tests that start together share this runner's four processors, so fewer jobs than a build.
               bazel test "${bazel_flags[@]}" "$patterns" --jobs=8 --build_tests_only \
@@ -568,12 +570,6 @@ jobs:
         timeout-minutes: 4
         run: |
           set -euo pipefail
-          capture_cache_access() {
-            [[ "$GITHUB_JOB" == ci ]] || return 0
-            bash "$GITHUB_WORKSPACE/.github/actions/setup-bazel/remote-cache.sh" capture ||
-              printf '%s\n' '::warning::Could not record the Bazel cache access trace.'
-          }
-          trap capture_cache_access EXIT
           export BEP_DIR="$RUNNER_TEMP/bazel-bep"
           # Run after a failure or step timeout as well as after a successful Bazel exit.
           if [[ -s "$RUNNER_TEMP/oom-kills-before" ]]; then
@@ -585,10 +581,8 @@ jobs:
           export TESTLOGS
           python3 -I - <<'PY'
           import hashlib
-          import http.client
           import json
           import os
-          import re
           import shutil
           from pathlib import Path
           from concurrent.futures import ThreadPoolExecutor
@@ -597,41 +591,6 @@ jobs:
           dest = Path(os.environ['BEP_DIR'])
           outputs = Path(os.environ['TESTLOGS']).resolve().parents[1]
           reports = {'test.log', 'test.xml'}
-          cache_uri = re.compile(r'bytestream://127\.0\.0\.1:9092/blobs/([0-9a-f]{64})/([0-9]+)')
-
-          def copy_cached_report(uri, report):
-              match = cache_uri.fullmatch(uri)
-              if not match:
-                  return False
-              digest, size = match.groups()
-              report.parent.mkdir(parents=True, exist_ok=True)
-              partial = report.with_suffix('.part')
-              for retry in (True, False):
-                  cache = http.client.HTTPConnection('127.0.0.1', 9093, timeout=30)
-                  try:
-                      try:
-                          cache.request('GET', f'/cas/{digest}')
-                          response = cache.getresponse()
-                      except TimeoutError as error:
-                          if not retry:
-                              error.add_note(f'Bazel cache timed out fetching {report.relative_to(dest)} ({digest})')
-                              raise
-                          continue
-                      with response:
-                          if response.status != 200:
-                              print(f'::warning::Test report {report.name} unavailable: HTTP {response.status}')
-                              return False
-                          with partial.open('wb') as output:
-                              shutil.copyfileobj(response, output)
-                      with partial.open('rb') as output:
-                          actual = hashlib.file_digest(output, 'sha256').hexdigest()
-                      if partial.stat().st_size != int(size) or actual != digest:
-                          raise ValueError(f'Bazel cache returned the wrong bytes for {report.name}')
-                      partial.replace(report)
-                      return True
-                  finally:
-                      cache.close()
-                      partial.unlink(missing_ok=True)
 
           def report_key(identity):
               return (identity['label'], *(identity.get(key, 1) for key in ('run', 'shard', 'attempt')))
@@ -695,14 +654,14 @@ jobs:
                           report.parent.mkdir(parents=True, exist_ok=True)
                           shutil.copyfile(source, report)
                           copied = True
-                  if not copied and not copy_cached_report(uri, report):
+                  if not copied:
                       print(f'::warning::No {name} available for {label} (run {run}, shard {shard}, attempt {attempt})')
                       continue
                   if name == 'test.xml':
                       xml = (uri, report.relative_to(dest).as_posix())
               return xml
 
-          # Fetch independent XML blobs concurrently without downloading passing logs.
+          # Copy independent XML reports concurrently and keep logs for failed attempts.
           with ThreadPoolExecutor(max_workers=12) as workers:
               xml_index = dict(row for row in workers.map(collect, attempts) if row is not None)
           (dest / 'test-xml-index.json').write_text(json.dumps(xml_index, sort_keys=True) + '\n')

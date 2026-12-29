@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  When you read in the middle of a conversation and the Activity pane opens by itself for the
+  session's first to-do list or subagent, the text in the middle of the view stays where it is.
+  Before, that text could move down when the middle of the view was between two paragraphs or at the
+  top of one. The text also stays when a dialog or a picture is open over the view, when a long title
+  leaves no room for the Activity button in the first row of the header, when you come back to the
+  view after a while, and when the connection comes back after a break.
+time: 2026-12-28T23:28:24Z
+custom:
+  Issue: LINUX-2501

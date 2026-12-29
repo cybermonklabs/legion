@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
@@ -530,18 +531,10 @@ func (r *pushRig) requireNoneLanded(t *testing.T) {
 
 func restartRigServer(t *testing.T, s *rigServer) *rigServer {
 	t.Helper()
-	s.srv.Shutdown()
-	s.srv.WaitForShutdown()
+	s.stop()
 	opts, err := natsserver.ProcessConfigFile(s.path)
 	require.NoError(t, err)
 	opts.NoSigs = true
-	srv, err := natsserver.NewServer(opts)
-	require.NoError(t, err)
-	go srv.Start()
-	t.Cleanup(func() {
-		srv.Shutdown()
-		srv.WaitForShutdown()
-	})
-	require.True(t, srv.ReadyForConnections(testwait.UntilGiveUp(t)), "the server did not start again")
-	return &rigServer{srv: srv, url: srv.ClientURL(), path: s.path, head: s.head}
+	srv, stop := testnats.StartOptions(t, opts)
+	return &rigServer{srv: srv, stop: stop, url: srv.ClientURL(), path: s.path, head: s.head}
 }

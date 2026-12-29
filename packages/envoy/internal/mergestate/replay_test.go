@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/modelreplay"
 )
 
@@ -126,7 +127,7 @@ type ghPull struct {
 	computed  bool
 }
 
-func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
+func TestMain(m *testing.M) { os.Exit(testwait.Run(m)) }
 
 func newWorld(t *testing.T) *world {
 	conn := testnats.Connect(t, testnats.URL(t))
@@ -170,7 +171,7 @@ func (s replaySubscribers) Subscriptions() ([]Subscription, error) {
 	return out, nil
 }
 
-func (w *world) MergeStates(ctx context.Context, asked []PullRequest) (Read, error) {
+func (w *world) MergeStates(ctx context.Context, _ int64, asked []PullRequest) (Read, error) {
 	if err := CheckPulls(asked); err != nil {
 		return Read{}, err
 	}
@@ -279,7 +280,7 @@ func (w *world) step(state modelreplay.State) error {
 		}
 	case "readPass":
 		w.readStarted, w.readRelease, w.readDone = make(chan struct{}), make(chan struct{}), make(chan struct{})
-		reader := Reader{Bucket: func() (Bucket, error) { return w.bucket, nil }, GitHub: w, Now: func() time.Time { return w.clock }, Log: slog.New(slog.DiscardHandler)}
+		reader := Reader{Bucket: func() (Bucket, error) { return w.bucket, nil }, GitHub: w, Installation: byOwner, Now: func() time.Time { return w.clock }, Log: slog.New(slog.DiscardHandler)}
 		go func() { reader.Pass(ctx); close(w.readDone) }()
 		select {
 		case <-w.readStarted:

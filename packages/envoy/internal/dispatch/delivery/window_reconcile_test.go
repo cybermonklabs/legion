@@ -234,6 +234,11 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
+		selection := windowFixtureQuery(t, w, body.Query)
+		if selection == nil {
+			return
+		}
+		repositoryFields := selection.at("repository")
 		scope := fmt.Sprintf("%v/%v", body.Variables["owner"], body.Variables["name"])
 		rollup := strings.Contains(body.Query, "statusCheckRollup")
 		readinessRollup := strings.Contains(body.Query, "readinessHead:statusCheckRollup") ||
@@ -289,7 +294,7 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		if state.reply != nil && state.reply(w, req.URL.Path, body.Query) {
 			return
 		}
-		data := map[string]any{"rateLimit": map[string]any{"cost": 1, "remaining": 4999}}
+		data := selection.projectObject(map[string]any{"rateLimit": map[string]any{"cost": 1, "remaining": 4999}}, nil)
 		var errs []any
 		if state.limitedInstallation != 0 && !state.limitRules && installationIDFromToken(req) == state.limitedInstallation {
 			w.Header().Set("X-RateLimit-Remaining", "0")
@@ -314,33 +319,30 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 			if base == "" {
 				base = "base"
 			}
-			data["repository"] = map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables),
+			data["repository"] = repositoryFields.projectObject(map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables),
 				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": base}},
-				"mergeQueue":       map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": append([]any{}, state.queue...)}}}
+				"mergeQueue":       map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": append([]any{}, state.queue...)}}}, nil)
 		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.reviewsRefused:
 			state.reviewPages++
 			mustEncode(t, w, map[string]any{"data": nil, "errors": []any{state.refusal()}})
 			return
 		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.reviewsGone:
 			state.reviewPages++
-			data["repository"] = map[string]any{"pullRequest": nil}
+			data["repository"] = repositoryFields.projectObject(map[string]any{"pullRequest": nil}, state.readers)
 		case strings.Contains(body.Query, "pullRequest(number:$number)"):
 			state.reviewPages++
 			number, _ := body.Variables["number"].(float64)
 			page := map[string]any{"hasNextPage": false}
-			nodes := windowWritersOnly(body.Query, state.nextReviews[int(number)], state.readers)
+			nodes := state.nextReviews[int(number)]
 			if state.reviewsPastBound {
 				page = map[string]any{"hasNextPage": state.reviewPages < windowReviewPages, "endCursor": fmt.Sprintf("page-%d", state.reviewPages)}
 				nodes = []any{}
 			}
-			pull := map[string]any{"latestOpinionatedReviews": map[string]any{"pageInfo": page, "nodes": nodes}}
-			if strings.Contains(body.Query, "headRefOid") {
-				pull["headRefOid"] = state.reviewPageHead
-			}
-			data["repository"] = map[string]any{"pullRequest": pull}
+			pull := map[string]any{"headRefOid": state.reviewPageHead, "latestOpinionatedReviews": map[string]any{"pageInfo": page, "nodes": nodes}}
+			data["repository"] = repositoryFields.projectObject(map[string]any{"pullRequest": pull}, state.readers)
 		case strings.Contains(body.Query, "pullRequests(states:OPEN"):
 			state.listReads++
-			if !strings.Contains(body.Query, "stack{") {
+			if strings.Contains(body.Query, "mergeable") && !strings.Contains(body.Query, "stack{") {
 				t.Error("the list does not ask for the pull request's stack")
 			}
 			if fmt.Sprintf("%v/%v", body.Variables["owner"], body.Variables["name"]) == state.failListOf {
@@ -350,13 +352,17 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 			cursor, _ := body.Variables["cursor"].(string)
 			start, _ := strconv.Atoi(cursor)
 			end := min(start+100, len(state.pulls))
-			nodes := make([]any, end-start)
+			source := make([]any, end-start)
 			for i, pull := range state.pulls[start:end] {
-				node := windowWritersPull(body.Query, pull, state.readers)
-				if pull["readinessHead"] != nil {
-					node = maps.Clone(node)
-					delete(node, "readinessHead")
-				}
+				source[i] = pull
+			}
+			repository := repositoryFields.projectObject(map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables),
+				"pullRequests": map[string]any{"totalCount": len(state.pulls), "pageInfo": map[string]any{"hasNextPage": end < len(state.pulls), "endCursor": strconv.Itoa(end)}, "nodes": source}}, state.readers)
+			list, _ := repository["pullRequests"].(map[string]any)
+			nodes, _ := list["nodes"].([]any)
+			for i, value := range nodes {
+				pull := state.pulls[start+i]
+				node, _ := value.(map[string]any)
 				if number, _ := pull["number"].(int); state.nodeRefused[number] != "" {
 					refused, refusal := state.refuseNode(node, state.nodeRefused[number], "repository", "pullRequests", "nodes", i)
 					if refused != nil {
@@ -368,7 +374,6 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 				if number, read := windowListRead(node); read {
 					state.initialReads[number]++
 				}
-				nodes[i] = node
 			}
 			if state.stackRefused && len(nodes) > 0 && nodes[0] != nil {
 				refused := maps.Clone(nodes[0].(map[string]any))
@@ -382,15 +387,17 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 				nodes[0] = refused
 				errs = append(errs, state.refusal("repository", "pullRequests", "nodes", 0, "approvalCheck"))
 			}
-			data["repository"] = map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables),
-				"pullRequests": map[string]any{"totalCount": len(state.pulls), "pageInfo": map[string]any{"hasNextPage": end < len(state.pulls), "endCursor": strconv.Itoa(end)}, "nodes": nodes}}
+			data["repository"] = repository
 		case strings.Contains(body.Query, "node(id:$id)"):
 			if state.readinessReviewNode != nil && body.Variables["id"] == state.readinessReviewNode["id"] {
-				data["node"] = state.readinessReviewNode
+				node := maps.Clone(state.readinessReviewNode)
+				node["__typename"] = "PullRequestReview"
+				maps.Copy(data, selection.projectObject(map[string]any{"node": node}, nil))
 			}
 		case strings.Contains(body.Query, "object(oid:$oid)"):
 			key := fmt.Sprintf("%v:%v", body.Variables["oid"], body.Variables["after"])
-			data["repository"] = map[string]any{"object": map[string]any{"statusCheckRollup": state.readinessPages[key]}}
+			object := map[string]any{"__typename": "Commit", "statusCheckRollup": state.readinessPages[key]}
+			data["repository"] = repositoryFields.projectObject(map[string]any{"object": object}, nil)
 		case state.directRefused || state.refuseDirectReads > 0 && strings.Contains(body.Query, "latestOpinionatedReviews("):
 			if !state.directRefused {
 				state.refuseDirectReads--
@@ -403,29 +410,34 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 			return
 		default:
 			state.directReads++
-			repository := map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables)}
+			repository := repositoryFields.projectObject(map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables)}, nil)
 			for i, n := range windowAliasNumbers(body.Variables) {
 				state.initialReads[n]++
 				alias := fmt.Sprintf("p%d", i)
 				if state.omitDirect[n] {
 					continue
 				}
+				field := repositoryFields.field(alias)
+				if field.name != "pullRequest" {
+					continue
+				}
+				fields := field.children
 				if field := state.nodeRefused[n]; field != "" {
 					pull := state.direct[n]
 					if pull == nil {
 						pull = windowTestPull(n, "main")
 					}
-					refused, refusal := state.refuseNode(windowWritersPull(body.Query, pull, state.readers), field, "repository", alias)
+					refused, refusal := state.refuseNode(fields.projectObject(pull, state.readers), field, "repository", alias)
 					repository[alias], errs = refused, append(errs, refusal)
 					continue
 				}
 				if pull, found := state.direct[n]; found {
-					repository[alias] = windowWritersPull(body.Query, pull, state.readers)
+					repository[alias] = fields.projectObject(pull, state.readers)
 					continue
 				}
 				if strings.Contains(body.Query, "statusCheckRollup") {
 					if i := slices.IndexFunc(state.pulls, func(p map[string]any) bool { return p["number"] == n }); i >= 0 {
-						repository[alias] = state.pulls[i]
+						repository[alias] = fields.projectObject(state.pulls[i], state.readers)
 						continue
 					}
 				}
@@ -1099,6 +1111,7 @@ func TestWindowPassCountsEachAnswer(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/WIDGETS"
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true}, repo)
+	seedProjectRepository(t, t.Context(), r.pool, deliveryProject, "Delivery", deliveryRepo)
 	fake.spelling = "acme/widgets"
 	fake.rulesETag = `"rules-v1"`
 	fake.restRetry = true
@@ -1529,6 +1542,10 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 	if err := json.Unmarshal(direct, &directAnswer); err != nil || directAnswer.Data.Repository["p0"] == nil {
 		t.Fatalf("decode the captured direct read: %v", err)
 	}
+	var capturedPull map[string]any
+	if err := json.Unmarshal(directAnswer.Data.Repository["p0"], &capturedPull); err != nil {
+		t.Fatal(err)
+	}
 	if len(pulls) == 0 || len(queued.Data.Repository.Queue.Entries.Nodes) == 0 {
 		t.Fatalf("the captures hold %d listed and %d queued pull requests, want some of each", len(pulls), len(queued.Data.Repository.Queue.Entries.Nodes))
 	}
@@ -1541,19 +1558,15 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
+		selection := windowFixtureQuery(t, w, body.Query)
+		if selection == nil {
+			return
+		}
 		switch {
 		case strings.Contains(body.Query, "mergeQueue"):
 			_, _ = w.Write(queue)
 		case strings.Contains(body.Query, "pullRequests(states:OPEN"):
-			data := maps.Clone(lastPage["data"].(map[string]any))
-			repository := maps.Clone(data["repository"].(map[string]any))
-			list := maps.Clone(repository["pullRequests"].(map[string]any))
-			source := list["nodes"].([]any)
-			nodes := make([]any, len(source))
-			for i, node := range source {
-				nodes[i] = windowWritersPull(body.Query, node.(map[string]any), nil)
-			}
-			list["nodes"], repository["pullRequests"], data["repository"] = nodes, list, repository
+			data := selection.projectObject(lastPage["data"].(map[string]any), nil)
 			mustEncode(t, w, map[string]any{"data": data})
 		case strings.Contains(body.Query, "object(expression:"):
 			_, _ = w.Write(codeOwners)
@@ -1563,7 +1576,7 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 			for i, n := range windowAliasNumbers(body.Variables) {
 				alias := fmt.Sprintf("p%d", i)
 				if n == merged {
-					repository[alias] = directAnswer.Data.Repository["p0"]
+					repository[alias] = selection.at("repository", alias).projectObject(capturedPull, nil)
 					continue
 				}
 				repository[alias] = nil

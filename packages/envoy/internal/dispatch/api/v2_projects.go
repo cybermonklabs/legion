@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -240,6 +241,9 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.publish(r.Context(), events...)
+	if repoNamed {
+		s.recordProjectRepository(r.Context(), repo)
+	}
 	patched, err := s.readProjectsV2(r, &key, 1, 0, body.DefaultAssignee != nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -350,27 +354,10 @@ func (s *server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusOK, pageOf(sources, pageQuery{}))
 		return
 	}
-	named := make([]string, 0, len(repos))
-	for _, raw := range repos {
-		owner, name, err := parseSourceRepo(raw)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if repo := owner + "/" + name; !slices.Contains(named, repo) {
-			named = append(named, repo)
-		}
-	}
-	held, err := querySources(r.Context(), s.deps.Store.Pool, `where project_key = $1 and repo = any($2) order by id`, key, named)
+	held, err := namedArchitectureSources(r.Context(), s.deps.Store.Pool, key, repos)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
-	}
-	for _, repo := range named {
-		if !slices.ContainsFunc(held, func(source model.ArchitectureSource) bool { return source.Repo == repo }) {
-			writeSourceNotFound(w, r, key, repo)
-			return
-		}
 	}
 	sources := make([]model.ArchitectureSource, 0, len(held))
 	for _, source := range held {
@@ -386,6 +373,29 @@ func (s *server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 		sources = append(sources, synced)
 	}
 	WriteJSON(w, http.StatusOK, pageOf(sources, pageQuery{}))
+}
+
+func namedArchitectureSources(ctx context.Context, q queryer, key string, repos []string) ([]model.ArchitectureSource, error) {
+	named := make([]string, 0, len(repos))
+	for _, raw := range repos {
+		owner, name, err := parseSourceRepo(raw)
+		if err != nil {
+			return nil, err
+		}
+		if repo := owner + "/" + name; !slices.Contains(named, repo) {
+			named = append(named, repo)
+		}
+	}
+	held, err := querySources(ctx, q, `where project_key = $1 and repo = any($2) order by id`, key, named)
+	if err != nil {
+		return nil, err
+	}
+	for _, repo := range named {
+		if !slices.ContainsFunc(held, func(source model.ArchitectureSource) bool { return source.Repo == repo }) {
+			return nil, sourceNotFoundError(key, repo)
+		}
+	}
+	return held, nil
 }
 
 type relatedSearchV2Query struct {

@@ -15,7 +15,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -262,6 +264,76 @@ func TestARetryForwardsPastEachWithdrawnFrameOfItsChain(t *testing.T) {
 	requireAnswered(t, "a retry on yet another listener", rig.send(rig.routesOf(listenerURL, "a-third-machine"), http.MethodPost, "/v1/messages/publish", withdrawn.body), a)
 	if n := copiesOf(rig.stored(agent), withdrawn.eventID); n != 3 {
 		t.Fatalf("%s's subject holds %d forwards of %s after the last retry, want still 3", a, n, withdrawn.eventID)
+	}
+}
+
+func TestAKeyConflictAfterAForwardThatMayBeStoredSaysMaybeStored(t *testing.T) {
+	t.Parallel()
+	rig, _ := newLateForwardRig(t)
+	const a, b, c, role, other = "ses_lateretry_maybe_a", "ses_lateretry_maybe_b", "ses_lateretry_maybe_c", "lateretry-maybe", "lateretry-maybe-other"
+	const message = "a key a sender reused for a role that moves"
+	withdrawn := withdrawLateForwardTo(t, rig, a, b, role, message)
+	comeBack(t, rig, a, role, message, withdrawn.seq, false)
+	rig.relayed(c, answerDone)
+	rig.claim(rig.mux, c, other)
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(withdrawn.body), &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["topic"] = contracts.RoleTopicPrefix + other
+	body, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lost atomic.Bool
+	rig.afterStoreOf(func(_ contracts.Envelope, ack bus.StoredAck) (bus.StoredAck, error) {
+		if !lost.CompareAndSwap(false, true) {
+			return ack, nil
+		}
+		if _, _, err := rig.harness.registry.SetRole(a, lateForwardMachine, other, false); err != nil {
+			t.Errorf("give role %s to %s: %v", other, a, err)
+		}
+		return bus.StoredAck{}, fmt.Errorf("%w: nats: connection closed", bus.ErrUnacknowledged)
+	})
+	answer := rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", string(body))
+	var refusal listenerwire.APIError
+	if err := json.Unmarshal(answer.Body.Bytes(), &refusal); err != nil || answer.Code != http.StatusServiceUnavailable || refusal.Code != listenerwire.CodeMaybeStored {
+		t.Fatalf("the send answered %d %s, want 503 %s: its forward to %s is stored", answer.Code, answer.Body, listenerwire.CodeMaybeStored, c)
+	}
+	if answer := rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", string(body)); answer.Code != http.StatusConflict {
+		t.Fatalf("control: the same send to %s with no earlier forward answered %d %s, want 409: its key is another role's", a, answer.Code, answer.Body)
+	}
+}
+
+func TestARetryThatFindsItsLostForwardWithdrawnRefusesAsOneThatStoredNothing(t *testing.T) {
+	t.Parallel()
+	rig, _ := newLateForwardRig(t)
+	const a, b, role = "ses_lateretry_settled_a", "ses_lateretry_settled_b", "lateretry-settled"
+	const message = "a retry whose first answer is lost and whose role is then released"
+	withdrawn := withdrawLateForwardTo(t, rig, a, b, role, message)
+	comeBack(t, rig, a, role, message, withdrawn.seq, true)
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(withdrawn.body), &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["keep"] = false
+	body, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stores atomic.Int64
+	rig.afterStoreOf(func(_ contracts.Envelope, ack bus.StoredAck) (bus.StoredAck, error) {
+		if stores.Add(1) == 1 {
+			return bus.StoredAck{}, fmt.Errorf("%w: nats: connection closed", bus.ErrUnacknowledged)
+		}
+		if _, err := rig.harness.registry.Remove(testwait.Context(t), a, []string{contracts.RoleTopicPrefix + role}, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
+			t.Errorf("release role %s: %v", role, err)
+		}
+		return ack, nil
+	})
+	answer := rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", string(body))
+	if stores.Load() != 2 || answer.Code != http.StatusNotFound {
+		t.Fatalf("after %d forwards the retry answered %d %s, want 404 after 2: the forward whose answer was lost is the withdrawn one, and no session holds the role", stores.Load(), answer.Code, answer.Body)
 	}
 }
 
@@ -817,7 +889,7 @@ func TestADeadLetterNamesTheMessagesKeyAndAsksForANewOne(t *testing.T) {
 	} {
 		at := stored
 		at.MsgID = tc.msgID
-		letter, _ := keptRoleDeadLetter(role, at, tc.item, dropped, keptRoleDrop{reason: deadLetterExpired})
+		letter, _ := keptRoleDeadLetter(role, at, tc.item, dropped, rolenotice.Drop{Reason: rolenotice.Expired})
 		for _, want := range []string{"The key of the message is " + idempotencyKey + ".", "send it as a new message with a new key"} {
 			if !strings.Contains(letter.Payload, want) {
 				t.Fatalf("%s: the dead letter does not say %q:\n%s", tc.name, want, letter.Payload)

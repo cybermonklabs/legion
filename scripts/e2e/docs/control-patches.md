@@ -32,7 +32,8 @@ The startup-aggregate controls' message matches a failure whatever caused it, so
 A control builds again only this repository's own packages.
 Third-party packages, the standard library and the build's own Go tools are the ones that a build without the control makes.
 `_MAIN_IMPORTPATHS` in [`rules_go-control-patch-config.patch`](../../../bazel/patches/rules_go-control-patch-config.patch) tells the two apart by import path, so a new Go module with another prefix needs a line there.
-Without it, a control that reaches its library through that module fails: with `the test passed against the mutant`, with `package conflict error` at the link, or in rules_go's analysis.
+Without it, the module's packages build without this repository's build tags.
+A control that reaches its library through that module fails: with `the test passed against the mutant`, with `package conflict error` at the link, or in rules_go's analysis.
 
 ## The controls with a test
 
@@ -46,7 +47,8 @@ Without it, a control that reaches its library through that module fails: with `
 | | `pod-name` | The receiver's `pod-name` target above |
 | [`composed-workflows.sh`](composed-workflows.md) | `drop-client-issue` | `//packages/daemon/internal/dispatch:control_composed_workflows_drop_client_issue` |
 | | `remove-issue` | `//packages/envoy/internal/dispatch/pmdoc:control_composed_workflows_remove_issue` |
-| | `v87-drop-owner-hint` | `//packages/daemon/internal/prompts:control_composed_workflows_v87_drop_owner_hint` |
+| | `accept-dependency-cycle`, `access-bypass`, `drop-removal-notice`, `management-fence`, `parent-approval` | `//packages/envoy/internal/dispatch/api:control_composed_workflows_*` |
+| | `live-manager` | `//packages/envoy/internal/dispatch/workflowstore:control_composed_workflows_live_manager` |
 
 ## The controls without a test
 

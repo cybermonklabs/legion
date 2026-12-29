@@ -417,7 +417,7 @@ func (d *intakeDelivery) checkMissed(msg *natsgo.Msg) {
 }
 
 func (d *intakeDelivery) holdCovers() bool {
-	return d.hold == nil || d.holdClock.Now().Before(d.hold.Deadline())
+	return (d.hold == nil || d.holdClock.Now().Before(d.hold.Deadline())) && !fencedOut(d.handling)
 }
 
 func (d *intakeDelivery) mayAnswer() bool {

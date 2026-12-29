@@ -190,6 +190,7 @@ func TestAKeyReusedForAnotherRequestIsRefused(t *testing.T) {
 		t.Fatalf("first: status=%d body=%s", first.Code, first.Body.String())
 	}
 	before := databaseFingerprint(t, rig.database)
+	want := contracts.IdempotencyKeyHeader + ` "reused" was already used for a different request; this request was not run: a changed request needs a new key`
 	for name, request := range map[string]struct {
 		target string
 		body   any
@@ -201,9 +202,9 @@ func TestAKeyReusedForAnotherRequestIsRefused(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			response := keyedRequest(t, rig.handler, http.MethodPost, request.target, request.body, "alice", "reused")
 			code, text := refusalOf(t, response)
-			if response.Code != http.StatusUnprocessableEntity || code != contracts.IdempotencyKeyReused ||
-				!strings.Contains(text, "POST /test/a/writes") || !strings.Contains(text, "this request was not run") {
-				t.Fatalf("status=%d code=%s error=%q, want 422 %s naming POST /test/a/writes", response.Code, code, text, contracts.IdempotencyKeyReused)
+			if response.Code != http.StatusUnprocessableEntity || code != contracts.IdempotencyKeyReused || text != want {
+				t.Fatalf("status=%d code=%s error=%q, want 422 %s and %q, which name nothing of the first request",
+					response.Code, code, text, contracts.IdempotencyKeyReused, want)
 			}
 		})
 	}
@@ -1175,7 +1176,7 @@ func TestAReadErrorAfterCIDiscoveryKeepsTheRefresh(t *testing.T) {
 			standIn.fake.answers(openPullAt(91, issue))
 			forgetCommitPullReads(t, served)
 			checks.set(headCommit, completedRun(91, ciCheckRun, "success"))
-			fault := &failingStatement{marker: "select text from document_block_texts where artifact_id = $1 and block_id = $2 and version = $3"}
+			fault := &failingStatement{marker: "select text from document_block_history where artifact_id = $1 and block_id = $2 and version = $3"}
 			served.deps.Store = storetest.TracedStore(t, database, fault)
 			ctx := t.Context()
 			switch route {

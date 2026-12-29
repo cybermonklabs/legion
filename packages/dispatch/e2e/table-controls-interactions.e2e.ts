@@ -3438,7 +3438,7 @@ test("Unfollow and Unsubscribe on an Inbox card's recipients keep the keyboard f
       writes.path =
         label === "Unfollow"
           ? `/api/v1/asks/${ask.id}/followers/${replier.id}`
-          : `/api/v1/issues/${issue.key}/subscribers/${watcher}`;
+          : `/api/v2/issues/${issue.key}/subscribers/${watcher}`;
       await page.goto("/");
       await expect(inboxRow(page, ask.id)).toBeVisible();
       const card = await askCard(page, ask.id);
@@ -3467,7 +3467,7 @@ test("Unfollow and Unsubscribe on an Inbox card's recipients keep the keyboard f
         );
       }
       for (const route of writes.held.splice(0)) await route.continue();
-      await expect(chip).toHaveCount(0);
+      await expect(opener).toHaveCount(0);
     }
   }
   expect(wrong, wrong.join("; ")).toEqual([]);
@@ -3506,9 +3506,9 @@ test("Change answer opens the answer form with its first choice whole in the win
       } else {
         await change.click();
       }
-      const form = turn.locator("form").filter({ has: page.getByRole("radio", { name: "Ship" }) });
+      const form = turn.locator(`[data-ask-answer-form="${ask.id}"]`);
       await expect(form, `${at}: Change answer opened no answer form`).toBeVisible();
-      const ship = form.getByRole("radio", { name: "Ship" });
+      const ship = turn.getByRole("radio", { name: "Ship" });
       const whole = await expect
         .poll(() =>
           ship.evaluate((node) => {
@@ -4761,7 +4761,7 @@ test("at 390 the Inbox selection bar replaces the reading strip, and clearing it
   ).toBe(true);
   await scroller.evaluate((box) => box.blur());
   await expect(scroller).not.toBeFocused();
-  await scroller.click({ position: { x: 4, y: 60 } });
+  await scroller.click({ position: { x: 4, y: sight.bottom - sight.top - 4 } });
   await expect(scroller).toBeFocused();
   expect(
     await scroller.evaluate((box) => box.matches(":focus-visible")),

@@ -13,6 +13,8 @@ import (
 
 const ReconnectRecheck = reconnectRecheck
 
+const LeaderReadTry = leaderReadTry
+
 const (
 	ConnectRetryWait     = connectRetryWait
 	RecoveryFirstBackoff = recoveryFirstBackoff

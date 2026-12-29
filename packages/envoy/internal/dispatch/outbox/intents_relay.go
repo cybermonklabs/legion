@@ -152,6 +152,14 @@ func (r *relayingIntents) release(id string) {
 // with no outbox - holds nothing.
 func intentFence(deps Deps, holder uuid.UUID, intent model.DeliveryIntent) model.Fence {
 	var fence model.Fence
+	if intent.EventCreatedAt != nil {
+		fence.OnDelivered = func(destination string) {
+			switch destination {
+			case sendSession, sendRoleForward, sendRoleKept:
+				deps.observeSend(destination, *intent.EventCreatedAt, deps.now())
+			}
+		}
+	}
 	if deps.afterIntentSend != nil {
 		fence.OnAnswered = func() { deps.afterIntentSend(intent) }
 	}

@@ -85,7 +85,7 @@ func ghRecordReadChild(environ []string, wrapper string, repo ghrepo.Repository,
 			return leakguard.GhReadChild{}, err
 		}
 	}
-	if err := ghConfigShape(dir); err != nil {
+	if _, err := relays.configs.judged(dir); err != nil {
 		return leakguard.GhReadChild{}, err
 	}
 	gh := env["LEGION_GH_PATH"]
@@ -118,7 +118,7 @@ func ghGuardRead(env map[string]string, relays *ghRelays, onRead func(ghrepo.Rep
 		if err := ghUnsetRefusal(readEnv); err != nil {
 			return leakguard.GhReadChild{}, err
 		}
-		_, wrapper, err := ghRunnable(readEnv)
+		_, wrapper, err := ghRunnable(readEnv, &relays.configs)
 		if err != nil {
 			return leakguard.GhReadChild{}, err
 		}

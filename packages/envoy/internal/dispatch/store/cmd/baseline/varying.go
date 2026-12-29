@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // kind is a kind of value that differs between two replays of a set: the functions whose call in
@@ -179,7 +180,7 @@ func kindsOf(migrations []pgmigrate.Migration, varying map[column][]key) (map[co
 }
 
 func checkKind(ctx context.Context, databaseURL, label string, c column, k varyingKind, keys []key) ([]finding, error) {
-	conn, err := connect(ctx, databaseURL)
+	conn, err := testdb.Connect(ctx, urlFlag, databaseURL)
 	if err != nil {
 		return nil, err
 	}

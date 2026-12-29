@@ -399,9 +399,10 @@ function shardWeightsFile(): string | undefined {
 }
 
 export default defineConfig({
-  build: process.env[supervisedStackVariable]
-    ? { external: ["**/packages/contracts/dist/**"] }
-    : undefined,
+  build:
+    process.env[supervisedStackVariable] || process.env.DISPATCH_E2E_LAYOUT_SHARD === "1"
+      ? { external: ["**/packages/contracts/dist/**"] }
+      : undefined,
   captureGitInfo: { commit: false, diff: false },
   metadata: process.env.DISPATCH_E2E_LEG_ROWS_DIR ? { ci: {} } : undefined,
   testDir: ".",
