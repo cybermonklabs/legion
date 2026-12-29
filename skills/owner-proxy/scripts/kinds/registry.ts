@@ -72,6 +72,7 @@ export interface Source {
   readFull(scope: SourceScope): Promise<SourceResult>;
   fromEvents?(event: EventIndexRow, scope: SourceScope): Promise<SourceEvent | null>;
   readGitHubEvent?(scope: SourceScope, delivery: GitHubReviewDelivery): Promise<SourceItem | null>;
+  scopeWork?(scope: SourceScope): (item: string, project: string) => Promise<boolean>;
 }
 
 export type WorkReason = "new" | "changed" | "resume" | "intent" | "overdue" | "teach" | "review";

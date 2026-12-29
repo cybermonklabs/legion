@@ -30,6 +30,7 @@ export interface WakeScope {
   full(): Promise<SourceResult>;
   fromEvent?(event: EventIndexRow): Promise<SourceEvent | null>;
   readGitHubEvent?(delivery: GitHubReviewDelivery): Promise<SourceItem | null>;
+  allowsWork?(item: string, project: string): Promise<boolean>;
   cap?: number;
   verdictDueMs?: number;
 }
@@ -175,6 +176,7 @@ export class WakeState {
     const existing = this.latest.get(key);
     const alreadyFound =
       existing?.revision !== undefined &&
+      (!scope.allowsWork || existing.project === item.project) &&
       stableRevision(existing.revision as JsonValue) === stableRevision(item.revision);
     if (alreadyFound && existing.type !== "found") return;
     const reason = existing ? "changed" : "new";

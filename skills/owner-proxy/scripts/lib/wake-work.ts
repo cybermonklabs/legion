@@ -101,6 +101,7 @@ export async function listWork(
   const inFlight: WorkItem[] = [];
   const followThrough: WorkItem[] = [];
   const queue = [];
+  const unreadableScopes = new Set<string>();
   for (const [key, entry] of candidates) {
     if (
       typeof entry.item !== "string" ||
@@ -118,6 +119,20 @@ export async function listWork(
     const judgeSession = typeof entry.judge_session === "string" ? entry.judge_session : undefined;
     if (!reason || (reason === "overdue" && eligibleOverdue && !eligibleOverdue.has(entry.id)))
       continue;
+    if (scope.allowsWork) {
+      if (unreadableScopes.has(entry.kind)) continue;
+      try {
+        if (!(await scope.allowsWork(entry.item, entry.project))) continue;
+      } catch (error) {
+        unreadableScopes.add(entry.kind);
+        await state.report({
+          type: "source_unreadable",
+          kind: entry.kind,
+          message: `The ${entry.kind} queued work scope could not be read: ${String(error)}`,
+        });
+        continue;
+      }
+    }
     const freeAt =
       recordedSlots.get(keyForRevision(entry)) ??
       (typeof found.free_at === "string" ? found.free_at : null);

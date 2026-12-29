@@ -52,6 +52,7 @@ function scopeSource(
     full: () => source.readFull(scope),
     fromEvent: fromEvent ? (event) => fromEvent(event, scope) : undefined,
     readGitHubEvent: readGitHubEvent ? (delivery) => readGitHubEvent(scope, delivery) : undefined,
+    allowsWork: source.scopeWork?.(scope),
   };
 }
 

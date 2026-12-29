@@ -192,6 +192,76 @@ describe("one owner-proxy wake", () => {
     ]);
   });
 
+  test.each([true, false])(
+    "applies current repository scope to saved GitHub work (%s)",
+    async (allowed) => {
+      const entry = {
+        type: "found",
+        kind: "code_owner_reviews",
+        id: "old-review",
+        at,
+        item: "https://github.com/example/service/pull/1",
+        project: "github:example/service",
+        arrived: waited,
+        revision: 1,
+      };
+      const checked: string[][] = [];
+      const run = fixture({
+        records: [...fakeRecords, entry],
+        source: {
+          kind: "code_owner_reviews",
+          readGitHubEvent: async () => null,
+          allowsWork: async (item, project) => {
+            checked.push([item, project]);
+            return allowed;
+          },
+        },
+        githubDelivery: {
+          repository: "example/service",
+          number: 1,
+          at,
+          action: "review_requested",
+        },
+      });
+      const result = await run.execute();
+      expect(result.work.map(({ entry_id }) => entry_id)).toEqual(allowed ? [entry.id] : []);
+      expect(checked).toEqual([[entry.item, entry.project]]);
+      expect(run.records.some(({ type }) => type === "slot_free")).toBe(allowed);
+    }
+  );
+
+  test("a GitHub item discovered under a new binding gets fresh work", async () => {
+    const item = {
+      item: "https://github.com/example/service/pull/1",
+      project: "SAMPLE",
+      arrived: waited,
+      revision: 1,
+    };
+    const run = fixture({
+      records: [
+        ...fakeRecords,
+        {
+          ...item,
+          project: "github:example/service",
+          type: "retry",
+          kind: "code_owner_reviews",
+          id: "old-review",
+          at,
+          judge_session: "old-judge",
+        },
+      ],
+      source: {
+        kind: "code_owner_reviews",
+        readGitHubEvent: async () => item,
+        allowsWork: async (_, project) => project === item.project,
+      },
+      githubDelivery: { repository: "example/service", number: 1, at, action: "review_requested" },
+    });
+    expect((await run.execute()).work).toMatchObject([
+      { item: item.item, project: "SAMPLE", reason: "changed", judge_session: undefined },
+    ]);
+  });
+
   test("leaves durable administrative questions with the owner while judging other questions", async () => {
     const run = fixture({
       records: [
