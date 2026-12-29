@@ -433,6 +433,7 @@ export function AskBody({
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const [askerOpen, setAskerOpen] = useState(false);
+  const [recipientsHeld, setRecipientsHeld] = useState(false);
   const rewriting = useAskRewrite({
     ask: displayedAsk,
     inBlock,
@@ -512,7 +513,9 @@ export function AskBody({
         ? ASK_FORM_WORDS.save_answer
         : undefined;
   const labelShown = !askBackBox && reasonRequired;
-  const recipients = <AskReaches ask={displayedAsk} thread={threadQuery.data} />;
+  const recipients = (
+    <AskReaches ask={displayedAsk} onHeld={setRecipientsHeld} thread={threadQuery.data} />
+  );
   const answerActions = ({
     reasonId,
     refusedPress,
@@ -722,7 +725,11 @@ export function AskBody({
           field={(props, reasons) => (
             <>
               {inFoot &&
-              (labelShown || reasons != null || replySent || props.body.trim() !== "") ? (
+              (labelShown ||
+                reasons != null ||
+                replySent ||
+                recipientsHeld ||
+                props.body.trim() !== "") ? (
                 <div
                   className="mb-1 flex min-h-5 flex-wrap items-center justify-between gap-x-2 text-sm"
                   data-ask-box-head=""
@@ -735,7 +742,7 @@ export function AskBody({
                   </span>
                   <span className="flex min-w-0 flex-wrap items-center justify-end gap-x-2">
                     {reasons}
-                    {props.body.trim() === "" ? null : recipients}
+                    {props.body.trim() === "" && !recipientsHeld ? null : recipients}
                     {replySent && props.body.trim() === "" ? (
                       <ReplySent className={tooltips ? textSecondaryOnSurface : pageMutedText} />
                     ) : null}

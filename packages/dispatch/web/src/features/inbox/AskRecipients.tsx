@@ -1,6 +1,6 @@
 import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useContext, useState } from "react";
+import { type ReactNode, useContext, useEffect, useState } from "react";
 
 import { api, askFollowerRequest, type WriteBounds } from "../../api/client";
 import { useReadBound } from "../../api/read-bound";
@@ -82,6 +82,7 @@ export interface AskRecipientsProps {
   claimant: string | null;
   disclosure?: boolean;
   followers: readonly AskFollower[];
+  onHeld?: (held: boolean) => void;
   owner: AskOwner;
   removeFollower?: (askId: string, sessionId: string, bounds: WriteBounds) => Promise<void>;
   route: string | null;
@@ -174,9 +175,11 @@ type Confirming = { askId: string; sessionId: string } & (
 
 export function AskReaches({
   ask,
+  onHeld,
   thread,
 }: {
   ask: AskOwner & Pick<Ask, "id">;
+  onHeld?: (held: boolean) => void;
   thread: AskRead | undefined;
 }): ReactNode {
   return (
@@ -185,6 +188,7 @@ export function AskReaches({
       claimant={thread?.claimant ?? null}
       disclosure
       followers={thread?.followers ?? []}
+      onHeld={onHeld}
       owner={ask}
       route={thread?.route ?? null}
       routeHolder={thread?.route_holder ?? null}
@@ -198,6 +202,7 @@ export function AskRecipients({
   claimant,
   disclosure = false,
   followers,
+  onHeld,
   owner,
   removeFollower = removeAskFollower,
   route,
@@ -232,6 +237,7 @@ export function AskRecipients({
   });
   const counted = !readsSubscribers || (!subscribersQuery.isPending && !subscribersQuery.isError);
   const [confirming, setConfirming] = useState<Confirming | undefined>(undefined);
+  const [holdsFocus, setHoldsFocus] = useState(false);
   const asksAnother =
     confirming !== undefined &&
     (confirming.askId !== askId ||
@@ -263,16 +269,27 @@ export function AskRecipients({
   const unsubscribeHeld = useHeldThroughAnswer(unsubscribe.isPending);
   const unfollowing = unfollow.variables;
   const unsubscribing = unsubscribe.variables;
+  const shown =
+    followers.length > 0 ||
+    issueRows.length > 0 ||
+    subscribers.length > 0 ||
+    subscribersQuery.isError ||
+    [unfollow, unsubscribe].some((press) => press.isPending || press.isError);
+  const held =
+    shown &&
+    (holdsFocus ||
+      confirming !== undefined ||
+      unfollowHeld ||
+      unsubscribeHeld ||
+      unfollow.isError ||
+      unsubscribe.isError);
+  useEffect(() => {
+    if (!held) return;
+    onHeld?.(true);
+    return () => onHeld?.(false);
+  }, [held, onHeld]);
 
-  if (
-    followers.length === 0 &&
-    issueRows.length === 0 &&
-    subscribers.length === 0 &&
-    !subscribersQuery.isError &&
-    ![unfollow, unsubscribe].some((press) => press.isPending || press.isError)
-  ) {
-    return null;
-  }
+  if (!shown) return null;
 
   const followerLabel = (sessionId: string): string =>
     text.cached.sessionText(sessionId, undefined);
@@ -309,7 +326,14 @@ export function AskRecipients({
 
   const heading = counted ? reachLabel({ count, unknownRoute }) : "Recipients";
   return (
-    <section aria-label="Recipients" className={disclosure ? "min-w-0" : undefined}>
+    <section
+      aria-label="Recipients"
+      className={disclosure ? "min-w-0" : undefined}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setHoldsFocus(false);
+      }}
+      onFocus={() => setHoldsFocus(true)}
+    >
       {disclosure ? (
         // biome-ignore lint/plugin/native-control: the Reaches disclosure, the card's ghost control (dsGhostControl: 8 px inset, 28 px tall, 36 px on touch) with main's chevron; the design DisclosureButton draws another look and a triangle, and Button takes only a string child
         <button

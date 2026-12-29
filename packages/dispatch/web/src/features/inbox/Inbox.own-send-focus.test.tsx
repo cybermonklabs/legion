@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
-import { act, screen, waitFor, within } from "@testing-library/react";
+// biome-ignore lint/style/noRestrictedImports: the reply box emptied by a writer other than the reader while the reader's focus stays in Reaches, which user-event has no form for
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
@@ -969,13 +970,36 @@ function followedAskReads(rows: readonly InboxRow[]) {
   });
 }
 
+function followedX(): InboxRow {
+  return askX({
+    thread: {
+      answers: [],
+      claimant: null,
+      edits: [],
+      followers: [X_FOLLOWER],
+      replies: [],
+      route: null,
+      route_holder: null,
+      route_status: null,
+      route_status_reason: null,
+    },
+  });
+}
+
+function reachesIn(pane: HTMLElement): HTMLElement | null {
+  return pane.querySelector<HTMLElement>("[data-ask-reaches]");
+}
+
 async function removeRecipient(
   user: UserEvent,
   pane: HTMLElement,
   list: string,
   remove: "Unfollow" | "Unsubscribe"
 ): Promise<void> {
-  const reaches = pane.querySelector<HTMLElement>("[data-ask-reaches]");
+  const box = within(pane).getByLabelText("Your answer");
+  await user.click(box);
+  await user.paste("Noted.");
+  const reaches = reachesIn(pane);
   if (reaches === null) throw new Error("X's card draws no recipients control");
   await user.click(reaches);
   const recipients = within(pane).getByRole("region", { name: "Recipients" });
@@ -984,6 +1008,13 @@ async function removeRecipient(
   await user.click(
     within(screen.getByRole("dialog", { name: remove })).getByRole("button", { name: "Confirm" })
   );
+  await within(listed).findByRole("button", {
+    name: remove === "Unfollow" ? "Unfollowing…" : "Unsubscribing…",
+  });
+  act(() => {
+    fireEvent.change(box, { target: { value: "" } });
+  });
+  expect(box).toHaveValue("");
 }
 
 const LIVE_PRESSES: Record<LivePressKind, (ys: readonly InboxRow[]) => LivePress> = {
@@ -1017,19 +1048,7 @@ const LIVE_PRESSES: Record<LivePressKind, (ys: readonly InboxRow[]) => LivePress
     };
   },
   "an Unfollow out in the ask card": (ys) => {
-    const x = askX({
-      thread: {
-        answers: [],
-        claimant: null,
-        edits: [],
-        followers: [X_FOLLOWER],
-        replies: [],
-        route: null,
-        route_holder: null,
-        route_status: null,
-        route_status_reason: null,
-      },
-    });
+    const x = followedX();
     const removed = Promise.withResolvers<void>();
     const removeAskFollower = spyOn(api, "removeAskFollower").mockReturnValue(removed.promise);
     const getAsk = followedAskReads([x, ...ys]);
@@ -1423,6 +1442,109 @@ test.each(Object.keys(LIVE_PRESSES) as LivePressKind[])(
   "%s in the reading column beside a row the reader stepped to and came back from by a pick, its row taken by another tab's live read, leaves the focus on the body and scrolls nothing",
   async (kind) => {
     await livePressThenTakenElsewhere(kind, "column", "two rows", true);
+  }
+);
+
+async function followedXInTheColumn(user: UserEvent) {
+  const narrow = widenToReadingPane();
+  const x = followedX();
+  const removal = Promise.withResolvers<void>();
+  const removeAskFollower = spyOn(api, "removeAskFollower").mockReturnValue(removal.promise);
+  const getAsk = followedAskReads([x]);
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([x]);
+  const getIssue = mockIssueReads();
+  const { unmount } = renderInbox("/", { main: true });
+  await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
+  await user.click(shortRow("ask-a"));
+  const pane = await screen.findByTestId("inbox-pane");
+  const box = await within(pane).findByLabelText("Your answer");
+  await afterFrameAndTasks();
+  expect(reachesIn(pane)).toBeNull();
+  await user.click(box);
+  await user.paste("Noted.");
+  const reaches = reachesIn(pane);
+  if (reaches === null) throw new Error("X's card draws no recipients control");
+  await user.click(reaches);
+  return {
+    box,
+    pane,
+    reaches,
+    removal,
+    removeAskFollower,
+    restore: () => {
+      unmount();
+      narrow();
+      getIssue.mockRestore();
+      getInbox.mockRestore();
+      getAsk.mockRestore();
+      removeAskFollower.mockRestore();
+    },
+  };
+}
+
+test("in the reading column's foot, Reaches stays above the box under the focus when the box empties", async () => {
+  const user = userEvent.setup();
+  const { box, pane, reaches, restore } = await followedXInTheColumn(user);
+  try {
+    expect(reaches).toHaveFocus();
+    act(() => {
+      fireEvent.change(box, { target: { value: "" } });
+    });
+    await afterFrameAndTasks();
+    expect(box).toHaveValue("");
+    expect({ focused: reaches.matches(":focus"), shown: reachesIn(pane) === reaches }).toEqual({
+      focused: true,
+      shown: true,
+    });
+    expect(within(pane).getByRole("list", { name: "Followers" })).toBeVisible();
+
+    await user.click(box);
+    await afterFrameAndTasks();
+    expect(reachesIn(pane)).toBeNull();
+  } finally {
+    restore();
+  }
+});
+
+test.each(["lands", "is refused"] as const)(
+  "in the reading column's foot, Reaches stays above the box with its Unfollow out when the reader empties the box, and after the Unfollow %s",
+  async (outcome) => {
+    const user = userEvent.setup();
+    const { box, pane, removal, removeAskFollower, restore } = await followedXInTheColumn(user);
+    try {
+      const followers = within(pane).getByRole("list", { name: "Followers" });
+      await user.click(within(followers).getByRole("button", { name: "Unfollow" }));
+      await user.click(
+        within(screen.getByRole("dialog", { name: "Unfollow" })).getByRole("button", {
+          name: "Confirm",
+        })
+      );
+      await waitFor(() => expect(removeAskFollower).toHaveBeenCalledTimes(1));
+      await user.clear(box);
+      await afterFrameAndTasks();
+      expect(box).toHaveFocus();
+      expect(reachesIn(pane)).not.toBeNull();
+      expect(within(followers).getByRole("button", { name: "Unfollowing…" })).toBeVisible();
+
+      await act(async () => {
+        if (outcome === "lands") removal.resolve();
+        else removal.reject(new ApiError(409, { error: "Dispatch refused the unfollow." }));
+        await removal.promise.catch(() => undefined);
+      });
+      await afterFrameAndTasks();
+      if (outcome === "lands") {
+        await waitFor(() => expect(reachesIn(pane)).toBeNull());
+      } else {
+        expect(reachesIn(pane)).not.toBeNull();
+        expect(
+          within(within(pane).getByRole("region", { name: "Recipients" })).getByRole("button", {
+            name: "Retry",
+          })
+        ).toBeVisible();
+      }
+    } finally {
+      restore();
+    }
   }
 );
 
