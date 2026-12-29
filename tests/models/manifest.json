@@ -2236,9 +2236,16 @@
                 "answer-before-the-logs-last-message",
                 "answer-names-a-later-copy",
                 "answer-names-no-stores",
-                "answer-without-the-newest-number",
+                "answer-without-the-newest-number"
+              ]
+            },
+            {
+              "name": "compare-faults",
+              "part": "scripted",
+              "members": [
                 "answered-mark-is-not-compared",
-                "slice-starts-without-comparison"
+                "slice-starts-without-comparison",
+                "lost-wake-never-read-back"
               ]
             },
             {
@@ -2247,7 +2254,13 @@
               "members": [
                 "list-of-a-lost-log-counts",
                 "missing-list-is-not-noticed",
-                "renewal-ignores-an-unknown-mark",
+                "renewal-ignores-an-unknown-mark"
+              ]
+            },
+            {
+              "name": "own-end-faults",
+              "part": "scripted",
+              "members": [
                 "own-end-names-no-sign-in",
                 "own-end-of-a-lost-log",
                 "own-end-read-before-the-mark"
@@ -2257,7 +2270,6 @@
               "name": "wake-faults",
               "part": "scripted",
               "members": [
-                "lost-wake-never-read-back",
                 "slice-knows-no-mark-without-the-store",
                 "owner-forgets-its-answers",
                 "place-names-no-mailbox",
@@ -2395,12 +2407,18 @@
               "part": "scripted",
               "members": [
                 "answer-without-the-id",
-                "end-without-its-condition",
-                "end-judged-before-the-key",
-                "end-before-the-agent-has-signed-in",
                 "freeze-by-an-old-process",
                 "mark-written-again-under-its-id",
                 "old-end-hits-the-next-mark"
+              ]
+            },
+            {
+              "name": "end-faults",
+              "part": "scripted",
+              "members": [
+                "end-without-its-condition",
+                "end-judged-before-the-key",
+                "end-before-the-agent-has-signed-in"
               ]
             },
             {
@@ -2408,10 +2426,16 @@
               "part": "scripted",
               "members": [
                 "owner-never-reads-all",
+                "starting-agent-is-not-marked-again"
+              ]
+            },
+            {
+              "name": "order-faults",
+              "part": "scripted",
+              "members": [
                 "mark-read-before-complete",
                 "silence-read-before-the-mark",
-                "complete-before-the-marks",
-                "starting-agent-is-not-marked-again"
+                "complete-before-the-marks"
               ]
             }
           ]
