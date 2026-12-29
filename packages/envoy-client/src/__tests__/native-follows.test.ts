@@ -1045,6 +1045,46 @@ test.each([
   expect(state.news.flatMap(({ news }) => [...news.takenOn, ...news.takenOff])).toEqual([]);
 });
 
+test.each([
+  { what: "before the host saved its topics", changes: [] },
+  { what: "between those and the new list", changes: [follow("t", "T"), follow("u", "U")] },
+])("rule 13: a program that stops $what recovers from another log again", ({ changes }) => {
+  let state = newFollows({
+    changes,
+    isNew: false,
+    savedList: { at: { logId: "l1", listSeq: 10n }, topics: ["T", "U"] },
+    listWasAsked: true,
+  });
+  expect(nextList(state, 0)).toMatchObject({ start: true, whole: false, base: { log_id: "l1" } });
+  state = answer(state, { status: "changed", list: list(3, ["U"], "l2") });
+  expect(state.whole).toBe("wanted");
+  expect(state.news).toEqual([]);
+  state = wholeList(state, [follow("t", "T"), follow("u", "U")]);
+  state = answer(state, { status: "changed", list: list(3, ["U"], "l2") });
+  expect(state.news.map(({ news }) => [news.takenOn, news.takenOff])).toEqual([
+    [[{ topic: "T", reason: "changed_elsewhere" }], []],
+  ]);
+  state = saved(state);
+  expect(nextList(state, 0)).toMatchObject({ start: true, whole: false, base: { log_id: "l2" } });
+  state = saved(answer(state, stored(list(4, ["U"], "l2"))));
+  expect(nextList(state, 0)?.add).toEqual(["T", "U"]);
+});
+
+test("rule 13: a start on another log without the mark takes the list in and adds nothing", () => {
+  let state = newFollows({
+    changes: [],
+    isNew: false,
+    savedList: { at: { logId: "l1", listSeq: 10n }, topics: ["T", "U"] },
+  });
+  state = answer(state, { status: "changed", list: list(3, ["U"], "l2") });
+  expect(state.whole).toBe("none");
+  expect(state.news.map(({ news }) => [news.takenOn, news.takenOff])).toEqual([
+    [[], [{ topic: "T", reason: "changed_elsewhere" }]],
+  ]);
+  state = saved(state);
+  expect(nextList(state, 0)?.add ?? []).toEqual([]);
+});
+
 test("rule 13: a stored list with a lower number is taken as it is", () => {
   const known = newFollows({
     changes: [follow("v", "V")],
