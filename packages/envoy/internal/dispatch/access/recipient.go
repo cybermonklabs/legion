@@ -221,27 +221,24 @@ func writerCredential(table, target string) string {
 // knows the list of any other post of an earlier build, so its writer counts as one held to the post's own project.
 func writerProjects(table, target string) string {
 	_, project := writerKeys(table)
-	tokenList := func(state string) string {
+	list := func(state, otherwise string) string {
 		return `case when nullif(` + project + `, '') is null and item.` + writerActor(table) + `->'act' ? 'token_id'
 			then (select token.projects from public.agent_tokens token
 				where token.id::text = item.` + writerActor(table) + `->'act'->>'token_id'` + state + `)
-			else array_remove(array[nullif(` + project + `, '')], null) end`
+			else ` + otherwise + ` end`
 	}
 	kinds := `'` + model.IntentPostMessage + `', '` + model.IntentPostBroadcast + `'`
 	switch table {
 	case "events":
-		return tokenList(` and token.revoked_at is null`)
+		return list(` and token.revoked_at is null`, `array_remove(array[nullif(`+project+`, '')], null)`)
 	case "comments":
 		kinds = `'` + model.IntentPostComment + `'`
 	}
 	return `coalesce(
-			(select coalesce(sent.writer_projects, case
-					when nullif(` + project + `, '') is null and not coalesce(item.` + writerActor(table) + `->'act' ? 'token_id', false)
-					then array[coalesce(item.project_key, '')] end)
-				from public.delivery_intents sent
+			(select sent.writer_projects from public.delivery_intents sent
 				where sent.post_kind in (` + kinds + `) and sent.post_id = item.id
 				order by sent.target = ` + target + ` desc, sent.attempt limit 1),
-			` + tokenList("") + `)`
+			` + list("", `array[coalesce(nullif(`+project+`, ''), item.project_key, '')]`) + `)`
 }
 
 // RecipientStoredHasProject reports whether a stored row names any project.

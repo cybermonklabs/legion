@@ -416,7 +416,7 @@ func TestAStoredPostReachesOnlyASessionThatItsAuthorSees(t *testing.T) {
 		reaches, reachesOpen bool
 	}{
 		{"a notice of the server", `{"kind":"system","id":"dispatch"}`, true, true},
-		{"a member's post of an earlier build", `{"kind":"user","id":"` + recipientInsider + `"}`, true, true},
+		{"a member's post of an earlier build", `{"kind":"user","id":"` + recipientInsider + `"}`, false, true},
 		{"an outsider's post of an earlier build", `{"kind":"user","id":"` + recipientOutside + `"}`, false, true},
 		{"a limited member's post of an earlier build", `{"kind":"user","id":"` + recipientLimited + `"}`, false, true},
 		{"a post by a member's token of two other projects", byToken(false, "OPEN", "SEALED"), false, true},
