@@ -89,7 +89,8 @@ export async function runStart(args: string[], configPath?: string) {
     config,
     (kind, project) => modeForGrantRequests(config, records, kind, project),
     (command) => captureCommand(command, { timeoutMs: TIMEOUT_MS }),
-    repos
+    repos,
+    records
   );
   const { owner, report_to, report_project } = config;
   const start = await ledger.append(

@@ -52,6 +52,7 @@ export async function refreshWriteGrants(
   const latest = { ...asObject(previous?.last_live_grants) };
   const holds: Partial<Record<Kind, string>> = {};
   const usable: Record<string, string> = {};
+  const expiries: Record<string, string | null> = {};
   const denied: Array<{
     secret: string;
     reason: string;
@@ -64,6 +65,7 @@ export async function refreshWriteGrants(
       previous?.config_at === config.changed_at &&
       isDeepStrictEqual(holds, previous.write_holds) &&
       isDeepStrictEqual(usable, previous.write_grants) &&
+      isDeepStrictEqual(expiries, previous.write_grant_expiries) &&
       isDeepStrictEqual(latest, previous.last_live_grants)
     )
       return;
@@ -74,6 +76,7 @@ export async function refreshWriteGrants(
       config_at: config.changed_at,
       write_holds: holds,
       write_grants: usable,
+      write_grant_expiries: expiries,
       last_live_grants: latest,
     });
   };
@@ -91,7 +94,7 @@ export async function refreshWriteGrants(
     });
     return;
   }
-  const plan = planGrants(config, mode, repos);
+  const plan = planGrants(config, mode, repos, records);
   const observed = await liveGrants(start, records, plan.size > 0, state.runtime.session);
   const now = state.runtime.now.valueOf();
   const receipts = observed.grants?.filter((grant) => expires(grant) > now) ?? [];
@@ -104,6 +107,7 @@ export async function refreshWriteGrants(
       checked.set(secret, grant);
       latest[secret] = grant.grant_id;
       usable[secret] = grant.grant_id;
+      expiries[secret] = grant.expires_at;
       continue;
     }
     const unknown = observed.grants === null || unavailable;

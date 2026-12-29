@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Mode, ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import { effectiveModeResult } from "../../../skills/owner-proxy/scripts/lib/config-mode.ts";
+import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import {
   deliverFailure,
   type ReportDelivery,
@@ -63,6 +65,63 @@ const failure = {
 };
 const parent = "saved-parent-session";
 
+test("a checked grant for another secret does not authorize a project approval", () => {
+  const config: ProxyConfig = {
+    ...baseConfig,
+    kinds: { ...baseConfig.kinds, approvals: "decide" },
+  };
+  const actor = { actor: "fixture", session: "fixture" };
+  const round = newEntry({
+    ...actor,
+    type: "round",
+    kind: "approvals",
+    project: "LOCAL",
+    state: "met",
+    at: "2025-12-30T00:00:00.000Z",
+    owner_answers: 20,
+  });
+  const report = newEntry({
+    ...actor,
+    type: "shadow_report",
+    kind: round.kind,
+    project: round.project,
+    round_id: round.id,
+    at: "2025-12-30T00:00:01.000Z",
+    answered_at: "2025-12-31T00:00:00.000Z",
+  });
+  const start = newEntry({ ...actor, type: "start", kind: "proxy", at: config.changed_at });
+  const status = newEntry({
+    ...actor,
+    type: "grant_status",
+    kind: "proxy",
+    at: config.changed_at,
+    start_id: start.id,
+    config_at: config.changed_at,
+    write_holds: {},
+    write_grants: { RELEASE_WRITER: "another-grant" },
+  });
+  const scope = (grantStatus: typeof status) =>
+    effectiveModeResult(config, [round, report, start, grantStatus], "approvals", "LOCAL");
+
+  expect(scope(status).mode).toBe("shadow");
+  const checked = {
+    ...status,
+    write_grants: { DISPATCH_APPROVER: "dispatch-grant" },
+    write_grant_expiries: { DISPATCH_APPROVER: new Date(Date.now() + 60_000).toISOString() },
+  };
+  expect(scope(checked).mode).toBe("decide");
+  expect(effectiveModeResult(config, [round, report, checked], "approvals", "LOCAL").mode).toBe(
+    "shadow"
+  );
+  expect(
+    scope({ ...checked, write_grant_expiries: { DISPATCH_APPROVER: config.changed_at } }).mode
+  ).toBe("shadow");
+  expect(scope({ ...checked, write_grant_expiries: undefined }).mode).toBe("shadow");
+  expect(scope({ ...checked, write_grant_expiries: { DISPATCH_APPROVER: null } }).mode).toBe(
+    "decide"
+  );
+});
+
 test("start requests each live secret and permission once across kinds and repository organizations", async () => {
   const requested: string[][] = [];
   const mode = (kind: keyof typeof baseConfig.kinds, project?: string): Mode => {
@@ -81,7 +140,8 @@ test("start requests each live secret and permission once across kinds and repos
         timedOut: false,
       };
     },
-    { SANDBOX: "release-org/service" }
+    { SANDBOX: "release-org/service" },
+    []
   );
   expect(grants).toEqual([
     { secret: "DISPATCH_APPROVER", permission: "read", request_id: "request-1", state: "pending" },
@@ -183,7 +243,8 @@ test.each([
           timedOut: false,
         };
       },
-      { ONE: "release-org/service", TWO: "Release-Org/Service" }
+      { ONE: "release-org/service", TWO: "Release-Org/Service" },
+      []
     );
     expect(seen).toEqual([...expected]);
   }
@@ -212,7 +273,8 @@ test("an excluded review repository requests neither GitHub nor linked Dispatch 
         timedOut: false,
       };
     },
-    { ONE: "release-org/service", TWO: "release-org/service" }
+    { ONE: "release-org/service", TWO: "release-org/service" },
+    []
   );
   expect(seen).toEqual([]);
 });

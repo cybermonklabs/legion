@@ -1,6 +1,7 @@
 import type { Kind, Mode, ProxyConfig } from "./config.ts";
+import { credentialFor } from "./config-credentials.ts";
 import type { ProxyEntry } from "./entry.ts";
-import { asObject } from "./json.ts";
+import { asObject, field, stringField } from "./json.ts";
 
 export type EffectiveModeResult = { mode: Mode; reason?: string };
 
@@ -98,6 +99,7 @@ export function effectiveModeResult(
 ): EffectiveModeResult {
   const measured = measuredMode(config, records, kind, project);
   if (measured.mode !== "decide") return measured;
+  const dispatch = kind === "approvals" || kind === "questions";
   let status: ProxyEntry | undefined;
   let started = false;
   for (let index = records.length - 1; index >= 0; index--) {
@@ -110,11 +112,21 @@ export function effectiveModeResult(
       break;
     }
   }
-  if (!started) return measured;
+  if (!started)
+    return dispatch ? { mode: "shadow", reason: "The owner proxy has not started" } : measured;
   if (!status)
     return { mode: "shadow", reason: "Write grants have not been checked for this start" };
   const reason = asObject(status.write_holds)?.[kind];
-  return typeof reason === "string" ? { mode: "shadow", reason } : measured;
+  if (typeof reason === "string") return { mode: "shadow", reason };
+  if (dispatch) {
+    const secret = credentialFor(config, "dispatch", "write");
+    if (!secret || !stringField(status.write_grants, secret))
+      return { mode: "shadow", reason: "No verified Dispatch write grant for this start" };
+    const expiry = field(status.write_grant_expiries, secret);
+    if (expiry !== null && !(typeof expiry === "string" && Date.parse(expiry) > Date.now()))
+      return { mode: "shadow", reason: "Dispatch write grant expired or has no verified expiry" };
+  }
+  return measured;
 }
 
 export function effectiveMode(

@@ -1,6 +1,7 @@
 import { sourceScopeForMode } from "../kinds/registry.ts";
 import type { CommandResult } from "./commands.ts";
 import { credentialFor, type Kind, type Mode, type ProxyConfig } from "./config.ts";
+import type { ProxyEntry } from "./entry.ts";
 import { indexProjectRepositories, projectInScope } from "./github-projects.ts";
 
 type Permission = "read" | "write";
@@ -29,10 +30,18 @@ export type GrantPlan = ReadonlyMap<
 export function planGrants(
   config: ProxyConfig,
   mode: (kind: Kind, project?: string) => Mode,
-  projectRepos: Readonly<Record<string, string>>
+  projectRepos: Readonly<Record<string, string>>,
+  records: readonly ProxyEntry[]
 ): GrantPlan {
   const requests = new Map<string, { permissions: Set<Permission>; writeKinds: Set<Kind> }>();
-  const projects = [undefined, ...Object.keys(config.projects)];
+  const dispatchProjects = new Set<string | undefined>([
+    undefined,
+    ...Object.keys(config.projects),
+  ]);
+  for (const { type, kind, project } of records) {
+    if (type === "round" && (kind === "approvals" || kind === "questions") && project)
+      dispatchProjects.add(project);
+  }
   function add(source: "dispatch" | "github", modes: Mode[], organization?: string, kind?: Kind) {
     const configuredOrg =
       organization && typeof config.credentials.github === "object"
@@ -53,7 +62,7 @@ export function planGrants(
   for (const kind of ["approvals", "questions"] as const) {
     add(
       "dispatch",
-      projects.map((project) => mode(kind, project)),
+      Array.from(dispatchProjects, (project) => mode(kind, project)),
       undefined,
       kind
     );
@@ -144,10 +153,11 @@ export async function requestGrants(
   config: ProxyConfig,
   mode: (kind: Kind, project?: string) => Mode,
   run: (command: string[]) => Promise<CommandResult>,
-  projectRepos: Readonly<Record<string, string>>
+  projectRepos: Readonly<Record<string, string>>,
+  records: readonly ProxyEntry[]
 ): Promise<GrantRequest[]> {
   const grants: GrantRequest[] = [];
-  for (const [secret, { permissions }] of planGrants(config, mode, projectRepos)) {
+  for (const [secret, { permissions }] of planGrants(config, mode, projectRepos, records)) {
     grants.push(...(await requestGrant(config, secret, permissions, run)));
   }
   return grants;
