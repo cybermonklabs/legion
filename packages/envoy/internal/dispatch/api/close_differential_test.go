@@ -92,7 +92,7 @@ func closeDifferentialDecisions(ctx context.Context, s *server, key string, cold
 		if err != nil {
 			return diffStored{}, err
 		}
-		decision, err := s.decideFromStorage(ctx, pool, key, read, snapshot.Stored, read.run.keys)
+		decision, err := s.decideFromStorage(ctx, pool, key, read, snapshot.Stored, read.run.keys, nil)
 		return diffStored{when: when, changed: changed, decision: decision}, err
 	}
 	var decisions []diffStored
