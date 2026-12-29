@@ -282,7 +282,7 @@ func Through(target int) func(version int) bool {
 
 // ExecBaseline is Exec for a baseline's statements: it pins tx (Pin), runs them while the lock watch
 // reads what tx's backend waits for, and pins tx again, all under l's Timeout and
-// MigrationStatementTimeout, as Exec runs a migration that declares no bound of its own (Load
+// StatementTimeout, as Exec runs a migration that declares no bound of its own (Load
 // refuses a baseline that declares one), but takes no first lock (takeFirstLocks). Every table the
 // baseline touches is one it creates, which the first lock skips, and a runner runs it only on a
 // database whose version table it reads empty again under its advisory lock; where an object it
