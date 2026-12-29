@@ -10,6 +10,8 @@ body: |-
   A subagent at work gets its direct messages also when Oh My Pi does not count it among the agents
   of its parent's session. A message for a subagent that is being brought back waits until that has
   ended.
+  A parent that runs with `--no-session` now asks Oh My Pi to bring back its parked subagent for a
+  message.
 time: 2026-12-28T20:41:34Z
 custom:
   Issue: INFRA-7052
