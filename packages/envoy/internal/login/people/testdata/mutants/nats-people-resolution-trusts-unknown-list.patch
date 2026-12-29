@@ -1,0 +1,14 @@
+# nats-people-resolution-trusts-unknown-list: missing or superseded authority grants project absence.
+# package: ./internal/login/people/
+# must fail: TestLossResolutionUsesAdmittedAuthority
+--- a/packages/envoy/internal/login/people/cuts.go
++++ b/packages/envoy/internal/login/people/cuts.go
+@@ -140,7 +140,7 @@
+ 				}
+ 			}
+ 			if current == nil {
+-				return true
++				return false
+ 			}
+ 			subject := current.Subject
+ 			if !slices.Contains(subject.Granted, project) {

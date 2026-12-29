@@ -1,0 +1,14 @@
+# nats-people-resolution-omits-member: a full member's admitted authority survives a membership loss.
+# package: ./internal/login/people/
+# must fail: TestLossResolutionUsesAdmittedAuthority
+--- a/packages/envoy/internal/login/people/cuts.go
++++ b/packages/envoy/internal/login/people/cuts.go
+@@ -128,7 +128,7 @@
+ 		case KindHold:
+ 			return slices.Contains(labels, personLabel) || current != nil && strings.EqualFold(current.Subject.Person, row.Record)
+ 		case KindMember:
+-			if current != nil {
++			if false && current != nil {
+ 				return strings.EqualFold(current.Subject.Person, row.Record) && current.Subject.Member != rights.MemberLimited
+ 			}
+ 			return slices.Contains(labels, personLabel)
