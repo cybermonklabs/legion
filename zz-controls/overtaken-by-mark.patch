@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/relay_comment_intent.go	2026-12-29 09:44:33.206369220 +0000
++++ b/packages/envoy/internal/dispatch/api/relay_comment_intent.go	2026-12-29 09:44:33.208369216 +0000
+@@ -120,7 +120,7 @@
+ 	case documentGone:
+ 		state.refuseReason = undeliverableDocumentGone
+ 	case deliveredLater:
+-		state.refuseReason = mentionSupersededText(state.nothingLeft(c.intent))
++		state.refuseReason = mentionSupersededText(state.firstTry(c.intent) == nil)
+ 		c.superseded = true
+ 	}
+ 	return state, nil

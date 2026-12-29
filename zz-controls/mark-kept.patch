@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/relay_intent.go	2026-12-29 09:44:33.732368356 +0000
++++ b/packages/envoy/internal/dispatch/api/relay_intent.go	2026-12-29 09:44:33.740368342 +0000
+@@ -168,7 +168,7 @@
+ 			if undoErr := attempt.undoStopped(ctx); undoErr != nil {
+ 				return model.IntentOutcome{}, undoErr
+ 			}
+-			if first {
++			if false {
+ 				if _, err := s.deps.Store.Pool.Exec(ctx, clearFirstTrySQL, intent.ID); err != nil {
+ 					return model.IntentOutcome{}, err
+ 				}
