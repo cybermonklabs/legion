@@ -66,6 +66,7 @@ import {
   project,
   pullsOf,
   repos,
+  repositoryIDs,
   resultsOf,
   verificationOf,
 } from "./results-many-heads-fixture";
@@ -76,6 +77,12 @@ const controlDelayMs = 130;
 const clientBoundMs = 60_000;
 const releasedClients = ["latest", "21.93.0", "21.56.0"] as const;
 const wordsClient = "21.104.0";
+
+const expectedPullIdentities = [
+  ["acme/many-heads-own", 401, 81_001, 810_010_401],
+  ["acme/many-heads-linked-a", 501, 81_002, 810_020_501],
+  ["acme/many-heads-linked-b", 601, 81_003, 810_030_601],
+] as const;
 
 const [mode, ...args] = process.argv.slice(2);
 const agentToken = process.env.RESULTS_MANY_HEADS_AGENT_TOKEN ?? "";
@@ -440,6 +447,21 @@ async function feedCIRecord(stack: Stack, manifest: Manifest): Promise<string> {
       return applied === String(posted.length) ? "" : `${applied} of ${posted.length} applied`;
     }
   );
+  for (const [repo, number, repositoryID] of expectedPullIdentities) {
+    const run = manifest.ci_runs.find((each) => each.repo === repo && each.number === number);
+    if (run === undefined) throw new Error(`no CI run for ${repo}#${number}`);
+    const stored = await psql(
+      databaseUrl,
+      `select r.repository_id, s.repository_id from ci_check_runs r
+       join ci_check_suites s on s.check_suite_id = r.check_suite_id
+       where r.check_run_id = ${run.id}`
+    );
+    if (stored !== `${repositoryID}|${repositoryID}`) {
+      throw new Error(
+        `${repo}#${number} CI check run and suite stored ${stored || "no row"}, want ${repositoryID}|${repositoryID}`
+      );
+    }
+  }
   if (
     (await psql(
       databaseUrl,
@@ -482,7 +504,7 @@ async function seed(stack: Stack): Promise<void> {
         {
           actions: "read",
           contents: "read",
-          database_id: installations[repo],
+          database_id: repositoryIDs[repo],
           default_branch: "main",
           installation_id: installations[repo],
           pull_requests: "read",
@@ -490,6 +512,12 @@ async function seed(stack: Stack): Promise<void> {
       ])
     )
   );
+  for (const [repo, , repositoryID] of expectedPullIdentities) {
+    const seeded = await fixture(stack, "GET", `/repos/${repo}`);
+    if (seeded.id !== repositoryID) {
+      throw new Error(`initial GitHub repo ${repo} has ID ${seeded.id}, want ${repositoryID}`);
+    }
+  }
   await asPerson("POST", "/api/v1/projects", {
     key: project,
     name: "Ten heads in three repositories",
@@ -528,9 +556,11 @@ async function seed(stack: Stack): Promise<void> {
       .filter((pull) => pull.repo !== own)
       .map((pull) => ({ url: `https://github.com/${pull.repo}/pull/${pull.number}` })),
   });
-  const announced = pulls.filter((pull) => pull.announced);
+  const announced = pulls
+    .filter((pull) => pull.announced)
+    .map((pull) => ({ ...pull, envelope: envelopeOf(pull) }));
   for (const pull of announced) {
-    await publishPullRequestEnvelope(nats, pull.repo, envelopeOf(pull), "results-many-heads-pr");
+    await publishPullRequestEnvelope(nats, pull.repo, pull.envelope, "results-many-heads-pr");
   }
   note(
     `published ${announced.length} pull_request envelopes; ${pulls.length - announced.length} open pull requests are announced by none`
@@ -551,15 +581,49 @@ async function seed(stack: Stack): Promise<void> {
   const rows = (
     await psql(
       databaseUrl,
-      `select repo, number, head_sha, coalesce(issue_key, 'nobody') from pull_request_heads where repo in (${repoList})`
+      `select repo, number, head_sha, coalesce(issue_key, 'nobody'),
+              to_jsonb(h) ?| array['pull_repository_id', 'pull_request_id'],
+              to_jsonb(h)->>'pull_repository_id', to_jsonb(h)->>'pull_request_id'
+       from pull_request_heads h where repo in (${repoList})`
     )
   ).split("\n");
   for (const pull of announced) {
     const row = rows.find((line) => line.startsWith(`${pull.repo}|${pull.number}|`));
     const issue = pull.repo !== own ? "nobody" : pull.issue === "main" ? key : mergedOnlyKey;
-    if (row !== `${pull.repo}|${pull.number}|${pull.head}|${issue}`) {
+    if (
+      row?.split("|").slice(0, 4).join("|") !== `${pull.repo}|${pull.number}|${pull.head}|${issue}`
+    ) {
       throw new Error(
         `${pull.repo}#${pull.number} is stored as ${row ?? "nothing"}, want ${pull.head} credited to ${issue}`
+      );
+    }
+  }
+  for (const [repo, number, repositoryID, pullID] of expectedPullIdentities) {
+    const pull = announced.find((each) => each.repo === repo && each.number === number);
+    if (pull === undefined) throw new Error(`no announced pull ${repo}#${number}`);
+    const row = rows.find((line) => line.startsWith(`${repo}|${number}|`));
+    const [, , , , storesIdentity, storedRepo, storedPull] = row?.split("|") ?? [];
+    if (storesIdentity === "f") {
+      const { envelope } = pull;
+      if (
+        envelope.pull_repository_id !== String(repositoryID) ||
+        envelope.pull_request_id !== String(pullID)
+      ) {
+        throw new Error(
+          `${repo}#${number} envelope carries IDs ${envelope.pull_repository_id}/${envelope.pull_request_id}, want ${repositoryID}/${pullID}`
+        );
+      }
+    } else if (storedRepo !== String(repositoryID) || storedPull !== String(pullID)) {
+      throw new Error(
+        `${repo}#${number} stored IDs ${storedRepo}/${storedPull}, want ${repositoryID}/${pullID}`
+      );
+    }
+    const seeded = await fixture(stack, "GET", `/repos/${repo}/pulls/${number}`);
+    const baseRepo = objectOf(objectOf(seeded.base).repo);
+    const headRepo = objectOf(objectOf(seeded.head).repo);
+    if (seeded.id !== pullID || baseRepo.id !== repositoryID || headRepo.id !== repositoryID) {
+      throw new Error(
+        `fake GitHub ${repo}#${number} gave pull ID ${seeded.id} and base/head repository IDs ${baseRepo.id}/${headRepo.id}, want ${pullID} and ${repositoryID}/${repositoryID}`
       );
     }
   }
@@ -1619,6 +1683,18 @@ async function runCell(id: string, stack: Stack): Promise<void> {
     }
   }
   const verdict = judge(cell, stack.cell_dir, reads, rows, manifest);
+  if (id === "c2-full") {
+    const stored = await psql(
+      databaseUrl,
+      `select pull_repository_id, pull_request_id from pull_request_heads
+       where repo = 'acme/many-heads-own' and number = 404`
+    );
+    if (stored !== "81001|810010404") {
+      verdict.problems.push(
+        `GitHub discovery of acme/many-heads-own#404 stored ${stored || "no row"}, want 81001|810010404`
+      );
+    }
+  }
   const stored: StoredCell = {
     cpus: provenance.cpus,
     credentials: rows,

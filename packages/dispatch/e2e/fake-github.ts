@@ -51,6 +51,7 @@ interface FakePull {
   readonly head_repo?: string;
   readonly base_repo?: string;
   readonly base_ref?: string;
+  readonly base_sha?: string;
   readonly updated_at?: string;
   readonly merge_commit_sha?: string;
   readonly merged_at?: string;
@@ -134,6 +135,7 @@ function pullResponse(fullName: string, number: number, pull: FakePull) {
     base: {
       ref: pull.base_ref ?? "main",
       repo: { archived: false, ...repositoryNamed(pull.base_repo ?? fullName) },
+      ...(pull.base_sha === undefined ? {} : { sha: pull.base_sha }),
     },
     body: pull.body ?? "",
     created_at: pull.created_at ?? "2026-01-01T00:00:00Z",

@@ -62,8 +62,10 @@ const session = "check-states-publish-e2e";
 const project = "ACME";
 const issue = "ACME-1";
 const repo = "acme/app";
-const repositoryID = 512;
+const installationID = 512;
+const repositoryID = 512_001;
 const pullRequest = 70;
+const pullRequestID = 512_001_070;
 const H1 = "a1".repeat(20);
 const H2 = "a2".repeat(20);
 const mainHead = "a0".repeat(20);
@@ -277,7 +279,7 @@ async function publishPullRequest(fields: Record<string, string>): Promise<strin
     merged: "false",
     number: String(pullRequest),
     pull_repository_id: String(repositoryID),
-    pull_request_id: String(pullRequest),
+    pull_request_id: String(pullRequestID),
     repo,
     state: "open",
     title: `${issue} the check states proof's pull request`,
@@ -523,6 +525,15 @@ async function headStoredWithEnvelopes(after: number, head: string, what: string
   const accepts = (stored: Stored | undefined): stored is Stored => stored !== undefined;
   const stored = await awaitStates(head, headChecks, accepts, "both stored", what);
   await checkHeadEnvelopes(after, await sentinel(what), head, stored, what);
+  const identity = await sql(
+    `select number, pull_repository_id, pull_request_id
+     from pull_request_heads where repo = '${repo}' and number = ${pullRequest} and head_sha = '${head}'`
+  );
+  if (identity !== "70|512001|512001070") {
+    failLater(
+      `${what} stored ${identity || "no row"} for ${repo}#70 at ${head}, want 70|512001|512001070 (number, repository ID, pull ID)`
+    );
+  }
 }
 
 async function checkTestHandoff(
@@ -651,7 +662,7 @@ async function runCase(name: CaseName, body: () => Promise<void>): Promise<void>
         contents: "read",
         database_id: repositoryID,
         default_branch: "main",
-        installation_id: 512,
+        installation_id: installationID,
         pull_requests: "read",
         pulls: {},
       },

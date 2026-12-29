@@ -3,12 +3,23 @@ export const own = "acme/many-heads-own";
 const linkA = "acme/many-heads-linked-a";
 const linkB = "acme/many-heads-linked-b";
 export const repos = [own, linkA, linkB] as const;
+type Repository = (typeof repos)[number];
 
 export const installations: Readonly<Record<string, number>> = {
   [linkA]: 802,
   [linkB]: 803,
   [own]: 801,
 };
+
+export const repositoryIDs: Readonly<Record<Repository, number>> = {
+  [linkA]: 81_002,
+  [linkB]: 81_003,
+  [own]: 81_001,
+};
+
+function pullID(pull: Pull): number {
+  return repositoryIDs[pull.repo] * 10_000 + pull.number;
+}
 
 const ciRun = "proof";
 
@@ -20,7 +31,7 @@ function sha(label: string): string {
 
 export interface Pull {
   readonly issue: IssueRole;
-  readonly repo: string;
+  readonly repo: Repository;
   readonly number: number;
   readonly state: "open" | "merged" | "closed";
   readonly announced: boolean;
@@ -386,7 +397,7 @@ export function githubSeedOf(
       commit_pulls: commitPulls,
       commits: [mainHead, ...withheld],
       contents: "read",
-      database_id: installations[repo],
+      database_id: repositoryIDs[repo],
       default_branch: "main",
       installation_id: installations[repo],
       pull_requests: "read",
@@ -400,6 +411,7 @@ export function githubSeedOf(
             head_ref: each.head_ref,
             head_repo: each.repo,
             head_sha: each.head,
+            id: pullID(each),
             merge_commit_sha: each.merge_commit,
             merged: each.state === "merged",
             merged_at: each.merged_at,
@@ -415,7 +427,7 @@ export function githubSeedOf(
 }
 
 export interface CIRun {
-  readonly repo: string;
+  readonly repo: Repository;
   readonly number: number;
   readonly head: string;
   readonly id: number;
@@ -455,7 +467,7 @@ export function ciDeliveriesOf(
   const repository = {
     default_branch: "main",
     full_name: run.repo,
-    id: (installations[run.repo] ?? 0) * 1000,
+    id: repositoryIDs[run.repo],
     name,
     owner: { login: owner },
   };
@@ -548,8 +560,8 @@ export function envelopeOf(pull: Pull): Record<string, string> {
     kind: "pr",
     merged: pull.state === "merged" ? "true" : "false",
     number: String(pull.number),
-    pull_repository_id: String(installations[pull.repo]),
-    pull_request_id: String(pull.number),
+    pull_repository_id: String(repositoryIDs[pull.repo]),
+    pull_request_id: String(pullID(pull)),
     repo: pull.repo,
     state: pull.state === "open" ? "open" : "closed",
     title: pull.title,
