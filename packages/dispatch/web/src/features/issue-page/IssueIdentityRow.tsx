@@ -24,7 +24,7 @@ export function IssueIdentityRow({
 }): ReactNode {
   const details = useMarginDrawer();
   return (
-    <div className="flex min-h-[22px] min-w-0 flex-nowrap items-center gap-x-2.5">
+    <div className="flex min-h-[22px] min-w-0 flex-nowrap items-center gap-x-1.5 sm:gap-x-2.5">
       <ShellNavigationButton className={pageHeaderControl} />
       <ShellSearchButton className={pageHeaderControl} />
       <div
@@ -37,7 +37,7 @@ export function IssueIdentityRow({
           ›
         </span>
         {parent === null ? null : (
-          <>
+          <span className="hidden min-w-0 md:contents">
             {}
             <Link
               className={`min-w-0 max-w-24 truncate underline underline-offset-2 ${linkHoverText}`}
@@ -49,7 +49,7 @@ export function IssueIdentityRow({
             <span aria-hidden="true" className="shrink-0" {...pageChrome}>
               ›
             </span>
-          </>
+          </span>
         )}
         <span className={`shrink-0 font-semibold ${pageInkText}`} {...authorText}>
           {issueKey}

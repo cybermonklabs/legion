@@ -122,6 +122,7 @@ interface Shown {
 }
 
 interface Start {
+  readonly carries?: boolean;
   readonly choices?: Choices;
   readonly context?: RunContext;
   readonly continues: string | undefined;
@@ -362,6 +363,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
 
   const start = ({
     after,
+    carries = false,
     choices,
     context = input.context,
     continues,
@@ -392,18 +394,15 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     const asked =
       after === undefined
         ? startChangeRun({ context, continues, key, line, words }, input.login)
-        : after.then((stopped) =>
-            startChangeRun(
-              {
-                context,
-                continues: continues === undefined ? undefined : (stopped ?? continues),
-                key,
-                line,
-                words,
-              },
-              input.login
-            )
-          );
+        : after.then((stopped) => {
+            const held = continues === undefined && !carries ? undefined : (stopped ?? continues);
+            if (held === undefined && turns.length > 1) {
+              setShown((current) =>
+                current?.ticket === ticket ? { ...current, lostEarlier: true } : current
+              );
+            }
+            return startChangeRun({ context, continues: held, key, line, words }, input.login);
+          });
     ticket.ending = asked.then(
       async (made) => {
         if (!ticket.cancelled) return undefined;
@@ -490,6 +489,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       setDraft("");
       start({
         after: shown.stopped ? shown.ticket.ending : undefined,
+        carries: shown.stopped,
         choices: shown.choices,
         context: shown.context,
         continues: shown.ticket.continues,
