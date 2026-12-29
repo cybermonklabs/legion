@@ -3,7 +3,13 @@ import type { AgentStreamFrame, AgentStreamSubagent } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
+import {
+  type Location,
+  MemoryRouter,
+  type NavigateFunction,
+  useLocation,
+  useNavigate,
+} from "react-router-dom";
 
 import {
   type FakeLiveSocket,
@@ -59,6 +65,10 @@ const CHILD_PROMPT = said("u-child", "user", "Map the relay", 1_000);
 const CHILD_ANSWER = said("a-child", "assistant", "The relay passes pages through.", 2_000);
 const CHILD_LATER = said("a-child-2", "assistant", "It checks the session id too.", 3_000);
 const CHILD_OLDER = said("a-child-0", "assistant", "Reading the relay's tests first.", 900);
+const CURSOR_B = "child.BBBBBBBBBBBBBBBBBBBBBB";
+const B_ANSWER = said("a-b", "assistant", "The parser is written.", 2_100);
+const OTHER = "01a0e090-4848-7473-acc5-fc96e6a646d4";
+const ENTRIES = ["/agents", `/agents/${SESSION}/live`];
 
 function scout(fields: Partial<AgentStreamSubagent> = {}): AgentStreamSubagent {
   return {
@@ -69,6 +79,10 @@ function scout(fields: Partial<AgentStreamSubagent> = {}): AgentStreamSubagent {
     transcriptCursor: CURSOR,
     ...fields,
   };
+}
+
+function writer(fields: Partial<AgentStreamSubagent> = {}): AgentStreamSubagent {
+  return scout({ id: "Writer", title: "Write the parser", transcriptCursor: CURSOR_B, ...fields });
 }
 
 function subagents(seq: number, ...rows: AgentStreamSubagent[]): AgentStreamFrame {
@@ -89,6 +103,8 @@ const spies: { mockRestore: () => void }[] = [];
 const clients: QueryClient[] = [];
 let sockets: FakeLiveSockets;
 let navigate: NavigateFunction | undefined;
+let shown: Location | undefined;
+let width: PropertyDescriptor | undefined;
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -107,26 +123,51 @@ afterEach(() => {
   }
   sockets.restore();
   navigate = undefined;
+  shown = undefined;
+  if (width !== undefined) Object.defineProperty(HTMLElement.prototype, "clientWidth", width);
+  width = undefined;
 });
 
 function Navigation(): null {
   navigate = useNavigate();
+  shown = useLocation();
   return null;
 }
 
-function subscription(socket: FakeLiveSocket): string {
+function wide(): void {
+  width = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+    configurable: true,
+    get: () => 1_400,
+  });
+}
+
+function subscription(socket: FakeLiveSocket, session = SESSION): string {
   const sent = socket
     .subscribes()
-    .filter((frame) => frame.view.kind === "agent")
+    .filter(({ view }) => view.kind === "agent" && view.session_id === session)
     .at(-1);
   if (sent === undefined) throw new Error("no live view was subscribed");
   return sent.sub;
 }
 
-function openLiveView(read: (before: string) => PageAnswer | Promise<PageAnswer>) {
-  const { listAgentStates, listAgents } = answerRegistry([agent]);
-  const history = spyOn(api, "getAgentStreamHistory").mockImplementation(async (_session, before) =>
-    read(before)
+function openLiveView(
+  read: (before: string) => PageAnswer | Promise<PageAnswer>,
+  entries: readonly (string | { pathname: string; state: unknown })[] = ENTRIES,
+  sessions: readonly string[] = [SESSION]
+) {
+  const { listAgentStates, listAgents } = answerRegistry(
+    sessions.map((session_id, index) => ({
+      ...agent,
+      session_id,
+      title: `Planner ${index || ""}`.trim(),
+    }))
+  );
+  const history = spyOn(api, "getAgentStreamHistory").mockImplementation(
+    async (session, before) => ({
+      ...(await read(before)),
+      session_id: session,
+    })
   );
   spies.push(
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "sami" }),
@@ -144,38 +185,65 @@ function openLiveView(read: (before: string) => PageAnswer | Promise<PageAnswer>
   });
   clients.push(client);
   render(
-    <MemoryRouter initialEntries={["/agents", `/agents/${SESSION}/live`]} initialIndex={1}>
+    <MemoryRouter initialEntries={[...entries]} initialIndex={entries.length - 1}>
       <QueryClientProvider client={client}>
         <Navigation />
-        <AgentConversationPage front sessionId={SESSION} />
+        {sessions.map((session) => (
+          <div data-testid={`view-${session}`} key={session}>
+            <AgentConversationPage front sessionId={session} />
+          </div>
+        ))}
       </QueryClientProvider>
     </MemoryRouter>
   );
   const socket = sockets.latest();
   act(() => socket.open());
   act(() => {
-    const sub = subscription(socket);
-    socket.receive({ type: "agent", sub, event: "responder", data: { responding: true, v: 1 } });
-    socket.receive({
-      type: "agent",
-      sub,
-      event: "replay",
-      data: { earlier: null, frames: [PARENT_TURN], session_id: SESSION, v: 1 },
-    });
+    for (const session of sessions) {
+      const sub = subscription(socket, session);
+      socket.receive({ type: "agent", sub, event: "responder", data: { responding: true, v: 1 } });
+      socket.receive({
+        type: "agent",
+        sub,
+        event: "replay",
+        data: { earlier: null, frames: [PARENT_TURN], session_id: session, v: 1 },
+      });
+    }
   });
-  const frame = (next: AgentStreamFrame) =>
+  const frame = (next: AgentStreamFrame, session = SESSION) =>
     act(() =>
-      socket.receive({ type: "agent", sub: subscription(socket), event: "frame", data: next })
+      socket.receive({
+        type: "agent",
+        sub: subscription(socket, session),
+        event: "frame",
+        data: next,
+      })
     );
   const reads = () => history.mock.calls.map((call) => call[1]);
   return { frame, reads };
 }
 
-async function openFromPill(title: string | RegExp): Promise<HTMLElement> {
-  await userEvent.click(await screen.findByRole("button", { name: /subagent/u }));
+async function openFromPill(
+  title: string | RegExp,
+  where: HTMLElement = document.body
+): Promise<HTMLElement> {
+  await userEvent.click(await within(where).findByRole("button", { name: /subagent/u }));
   const list = await screen.findByRole("dialog", { name: "Subagents" });
   await userEvent.click(within(list).getByRole("button", { name: title }));
-  return screen.findByRole("region", { name: /Transcript of Map the relay/u });
+  return within(where).findByRole("region", { name: /Transcript of Map the relay/u });
+}
+
+async function paneRow(name: RegExp): Promise<HTMLElement> {
+  const pane = await screen.findByRole("complementary", { name: "Activity" });
+  return within(pane).getByRole("button", { name });
+}
+
+function transcript(where: HTMLElement = document.body): HTMLElement | null {
+  return within(where).queryByRole("region", { name: /Transcript of/u });
+}
+
+function markOf(location: Location | undefined): unknown {
+  return (location?.state as Record<string, unknown> | null)?.agentSubagent;
 }
 
 function rows(where: HTMLElement): string[] {
@@ -267,17 +335,28 @@ describe("a subagent's transcript", () => {
     await within(child).findByText("Reading the relay's tests first.");
     expect(view.reads()).toEqual([CURSOR, EARLIER]);
     expect(rows(child)[0]).toBe("Reading the relay's tests first.");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(transcript()).toBeNull());
   });
 
   test("a subagent with no recorded turns says so in words, for one that runs and one that ended", async () => {
     const view = openLiveView(() => page([]));
     view.frame(subagents(1, scout()));
     const child = await openFromPill(/Map the relay/u);
-    expect(
-      await within(child).findByText(/Nothing is recorded for this subagent yet/u)
-    ).toBeVisible();
+    expect(await within(child).findByText(/No transcript is recorded yet/u)).toBeVisible();
     view.frame(subagents(2, scout({ state: "completed" })));
-    expect(await within(child).findByText("Nothing is recorded for this subagent.")).toBeVisible();
+    expect(await within(child).findByText("No transcript is recorded.")).toBeVisible();
+  });
+
+  test("in a list whose other subagents carry a transcript, a subagent with none says that no transcript is recorded", async () => {
+    const view = openLiveView(() => page([]));
+    view.frame(subagents(1, scout(), writer({ transcriptCursor: undefined })));
+    await userEvent.click(await screen.findByRole("button", { name: /subagent/u }));
+    const list = await screen.findByRole("dialog", { name: "Subagents" });
+    const [opens, none] = within(list).getAllByTestId("agent-subagent");
+    expect(opens).not.toHaveTextContent("No transcript is recorded");
+    expect(none).toHaveTextContent(/Write the parser.*No transcript is recorded/u);
+    expect(within(list).queryByRole("button", { name: /Write the parser/u })).toBeNull();
   });
 
   test("a read that gets no answer or fails says so in words, and Try again reads the page again", async () => {
@@ -304,6 +383,91 @@ describe("a subagent's transcript", () => {
     await within(child).findByText("The relay passes pages through.");
     expect(within(child).queryByRole("button", { name: "Try again" })).toBeNull();
     expect(view.reads()).toEqual([CURSOR, CURSOR, CURSOR]);
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(transcript()).toBeNull());
+  });
+
+  test("a second subagent opened over the first shows none of the first's rows, and one Escape from where the press left focus reaches the parent's own history entry", async () => {
+    wide();
+    const second = Promise.withResolvers<PageAnswer>();
+    const view = openLiveView((before) =>
+      before === CURSOR ? page([CHILD_PROMPT, CHILD_ANSWER]) : second.promise
+    );
+    view.frame(subagents(1, scout(), writer()));
+    const parentEntry = shown?.key;
+    await userEvent.click(await paneRow(/Map the relay/u));
+    await screen.findByText("The relay passes pages through.");
+
+    await userEvent.click(await paneRow(/Write the parser/u));
+    const writing = await screen.findByRole("region", { name: "Transcript of Write the parser" });
+    expect(rows(writing)).toEqual([]);
+    await act(async () => second.resolve(page([B_ANSWER])));
+    await within(writing).findByText("The parser is written.");
+    expect(writing).toContainElement(document.activeElement as HTMLElement);
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(transcript()).toBeNull());
+    expect(shown?.key).toBe(parentEntry);
+  });
+
+  test("a row pressed twice opens one history entry, so one press of the way back reaches the parent's own", async () => {
+    wide();
+    const view = openLiveView(() => page([CHILD_PROMPT, CHILD_ANSWER]));
+    view.frame(subagents(1, scout()));
+    const parentEntry = shown?.key;
+    await userEvent.dblClick(await paneRow(/Map the relay/u));
+    const child = await screen.findByRole("region", { name: /Transcript of Map the relay/u });
+    await userEvent.click(within(child).getByRole("button", { name: /^Back to/u }));
+    await waitFor(() => expect(transcript()).toBeNull());
+    expect(shown?.key).toBe(parentEntry);
+  });
+
+  test("after a reload on a subagent's own history entry, opening it again and going back reaches the parent", async () => {
+    const view = openLiveView(
+      () => page([CHILD_PROMPT, CHILD_ANSWER]),
+      [
+        ...ENTRIES,
+        {
+          pathname: `/agents/${SESSION}/live`,
+          state: { agentSubagent: { id: "Scout", session: SESSION } },
+        },
+      ]
+    );
+    view.frame(subagents(1, scout()));
+    expect(transcript()).toBeNull();
+    const child = await openFromPill(/Map the relay/u);
+    await userEvent.click(within(child).getByRole("button", { name: /^Back to/u }));
+    await waitFor(() => expect(transcript()).toBeNull());
+    expect(markOf(shown)).toBeUndefined();
+  });
+
+  test("with a subagent open in each of two views, going back in one and then in the other leaves both closed", async () => {
+    const view = openLiveView(() => page([CHILD_PROMPT, CHILD_ANSWER]), ENTRIES, [SESSION, OTHER]);
+    view.frame(subagents(1, scout()), SESSION);
+    view.frame(subagents(1, scout()), OTHER);
+    const left = screen.getByTestId(`view-${SESSION}`);
+    const right = screen.getByTestId(`view-${OTHER}`);
+    const inLeft = await openFromPill(/Map the relay/u, left);
+    const inRight = await openFromPill(/Map the relay/u, right);
+    await userEvent.click(within(inLeft).getByRole("button", { name: /^Back to/u }));
+    await waitFor(() => expect(transcript(left)).toBeNull());
+    expect(transcript(right)).not.toBeNull();
+    await userEvent.click(within(inRight).getByRole("button", { name: /^Back to/u }));
+    await waitFor(() => expect(transcript(right)).toBeNull());
+    expect(transcript(left)).toBeNull();
+  });
+
+  test("a subagent that leaves the session's list shows no clock and no running state, says that it left the list, and its transcript is read once more", async () => {
+    const view = openLiveView(() => page([CHILD_PROMPT, CHILD_ANSWER]));
+    view.frame(subagents(1, scout({ startedAt: Date.now() - 60_000 })));
+    const child = await openFromPill(/Map the relay/u);
+    await within(child).findByText("The relay passes pages through.");
+    expect(within(child).getByTestId("agent-subagent-bar")).toHaveTextContent(/running 1m/u);
+
+    view.frame(subagents(2));
+    await waitFor(() => expect(view.reads()).toEqual([CURSOR, CURSOR]));
+    const bar = within(child).getByTestId("agent-subagent-bar");
+    expect(bar).toHaveTextContent("No longer in the session's list");
+    expect(bar).not.toHaveTextContent(/running|1m/u);
   });
 
   test("a subagent whose session sends no cursor is a plain row, as before", async () => {
@@ -312,6 +476,7 @@ describe("a subagent's transcript", () => {
     await userEvent.click(await screen.findByRole("button", { name: /subagent/u }));
     const list = await screen.findByRole("dialog", { name: "Subagents" });
     expect(within(list).getByTestId("agent-subagent")).toHaveTextContent("Map the relay");
+    expect(within(list).getByTestId("agent-subagent")).not.toHaveTextContent("transcript");
     expect(within(list).queryByRole("button", { name: /Map the relay/u })).toBeNull();
     expect(view.reads()).toEqual([]);
   });

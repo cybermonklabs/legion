@@ -62,7 +62,7 @@ import { useLiveViews } from "./live-views";
 import { useColumnWidth } from "./reasoning-body";
 import { SessionSettings, SessionSwitchLines } from "./SessionSettings";
 import { SubagentTranscript } from "./SubagentTranscript";
-import { SubagentOpener, useOpenedSubagent } from "./subagent-opener";
+import { SubagentOpener, sendsTranscripts, useOpenedSubagent } from "./subagent-opener";
 import {
   HIDDEN_WITH_KEYBOARD,
   KEYBOARD_VIEW_CLASSES,
@@ -413,11 +413,19 @@ export function AgentConversationPage({
   const noDelivery = noDeliveryLine(agent?.capabilities ?? []);
   const footerRef = useRef<HTMLDivElement>(null);
   const footerRow = useRef<HTMLDivElement>(null);
-  const opened = useOpenedSubagent(sessionId, subagents, footerRow);
+  const viewRef = useRef<HTMLDivElement>(null);
+  const holdParent = useCallback(() => lineHold.current?.(), []);
+  const opened = useOpenedSubagent({
+    front,
+    holdParent,
+    returnTo: footerRow,
+    root: viewRef,
+    sessionId,
+    subagents,
+  });
   const { child } = opened;
   const threadFront = front && child === null;
   useFootInset(footerRef, threadFront, "page");
-  const viewRef = useRef<HTMLDivElement>(null);
   useKeyboardOverlay(viewRef, front);
 
   const top = (
@@ -641,7 +649,7 @@ export function AgentConversationPage({
       ref={viewRef}
     >
       {top}
-      <SubagentOpener.Provider value={opened.open}>
+      <SubagentOpener.Provider value={sendsTranscripts(subagents) ? opened.open : null}>
         <div className="flex min-h-0 flex-1 gap-4" ref={setPanes}>
           <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
             <div
@@ -656,10 +664,15 @@ export function AgentConversationPage({
               {thread}
             </div>
             {child === null ? null : (
-              <ErrorBoundary region="this subagent's transcript" resetKey={child.transcriptCursor}>
+              <ErrorBoundary
+                key={child.transcriptCursor}
+                region="this subagent's transcript"
+                resetKey={child.transcriptCursor}
+              >
                 <SubagentTranscript
                   back={opened.back}
                   front={front}
+                  listed={opened.listed}
                   sessionId={sessionId}
                   subagent={child}
                   viewRef={opened.viewRef}

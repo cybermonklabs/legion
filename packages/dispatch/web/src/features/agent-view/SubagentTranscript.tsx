@@ -6,7 +6,7 @@ import {
 import type { AgentStreamSubagent } from "@legion/contracts";
 import { agentStreamSubagentEnded } from "@legion/contracts/agent-stream";
 import { Button, TextButton } from "@legion/design/ui";
-import { type KeyboardEvent, type ReactNode, type RefObject, useMemo } from "react";
+import { type ReactNode, type RefObject, useMemo } from "react";
 
 import { TruncatedText } from "../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -30,8 +30,8 @@ const READ_WORDS: Readonly<Record<Exclude<SubagentRead, "read">, string>> = {
 function emptyWords(read: SubagentRead, ended: boolean): string {
   if (read !== "read") return READ_WORDS[read];
   return ended
-    ? "Nothing is recorded for this subagent."
-    : "Nothing is recorded for this subagent yet. Its turns show here as it writes them.";
+    ? "No transcript is recorded."
+    : "No transcript is recorded yet. Its turns show here as it writes them.";
 }
 
 function noPlace(): void {}
@@ -50,25 +50,28 @@ function LockMark(): ReactNode {
 export function SubagentTranscript({
   back,
   front,
+  listed,
   sessionId,
   subagent,
   viewRef,
 }: {
   back: () => void;
   front: boolean;
+  listed: boolean;
   sessionId: string;
   subagent: AgentStreamSubagent & { readonly transcriptCursor: string };
   viewRef: RefObject<HTMLElement | null>;
 }): ReactNode {
   const { agent, state, title, transcriptCursor } = subagent;
   const ended = agentStreamSubagentEnded(subagent);
+  const known = listed || ended;
   const look = SUBAGENT_LOOKS[state];
-  const now = useNow(!ended && subagent.startedAt !== undefined);
-  const ran = ranWords(subagent, now);
+  const now = useNow(listed && !ended && subagent.startedAt !== undefined);
+  const ran = known ? ranWords(subagent, now) : undefined;
   const transcript = useSubagentTranscript(
     sessionId,
     transcriptCursor,
-    JSON.stringify(subagent),
+    `${listed}\n${JSON.stringify(subagent)}`,
     front
   );
   const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
@@ -94,17 +97,11 @@ export function SubagentTranscript({
   const contentIds = useMemo(() => messages.map(messageKey), [messages]);
   const { historyMessages } = transcript.conversation;
   const failed = transcript.read === "failed" || transcript.read === "no-answer";
-  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.key !== "Escape" || event.defaultPrevented) return;
-    event.preventDefault();
-    back();
-  };
   return (
     <section
       aria-label={`Transcript of ${title}`}
       className="flex min-h-0 min-w-0 flex-1 flex-col outline-none"
       data-testid="agent-subagent-transcript"
-      onKeyDown={onKeyDown}
       ref={viewRef}
       tabIndex={-1}
     >
@@ -126,15 +123,16 @@ export function SubagentTranscript({
           </span>
         </span>
         <span className="flex min-w-0 flex-1 basis-40 items-center gap-2">
-          <StateMark mark={look.mark} />
+          {known ? <StateMark mark={look.mark} /> : null}
           <TruncatedText className={`text-sm font-semibold ${textPrimaryOnCanvas}`} title={title}>
             {title}
           </TruncatedText>
         </span>
         <span className={`shrink-0 text-xs ${textMutedOnCanvas}`}>
           {agent === undefined ? null : `${agent} · `}
-          <span className={look.tone}>{look.word}</span>
+          {known ? <span className={look.tone}>{look.word}</span> : null}
           {ran === undefined ? null : ` ${ran}`}
+          {listed ? null : `${known ? " · " : ""}No longer in the session's list`}
         </span>
       </div>
       <AssistantRuntimeProvider runtime={runtime}>
