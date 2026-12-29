@@ -1464,3 +1464,28 @@ func TestACarriedBaseMessageToAnUnknownSessionIsQueued(t *testing.T) {
 		})
 	}
 }
+
+func publishedBy(t *testing.T, deps Deps) []contracts.Envelope {
+	t.Helper()
+	recorder, ok := deps.AgentPublisher.(*AgentPublishRecorder)
+	if !ok {
+		t.Fatalf("the test server publishes through %T, not a recorder", deps.AgentPublisher)
+	}
+	return recorder.Published()
+}
+
+func assertQueuedEnvelope(
+	t *testing.T, envelope contracts.Envelope, session string, message model.Message, mentionMode string, attempt int, mode string,
+) {
+	t.Helper()
+	wantKey := contracts.AgentSendDedupeKey(session, model.CommentMentionIdempotencyKey(message.ID, "session:"+session, mentionMode, attempt))
+	if envelope.Topic != contracts.LegacyAgentSubject(session) || envelope.DedupeKey != wantKey || envelope.Source != "dispatch" {
+		t.Fatalf("queued envelope on %q under %q from %q, want %q under %q from dispatch",
+			envelope.Topic, envelope.DedupeKey, envelope.Source, contracts.LegacyAgentSubject(session), wantKey)
+	}
+	frame := decodeDeliveryFrame(t, map[string]any{"payload": envelope.Payload})
+	if frame.Event.Type != "comment.created" || frame.Event.Payload.ID != message.ID ||
+		frame.Delivery.Attempt != attempt || frame.Delivery.Mode != mode {
+		t.Fatalf("queued frame = %s, want post %s's attempt %d in %s", envelope.Payload, message.ID, attempt, mode)
+	}
+}

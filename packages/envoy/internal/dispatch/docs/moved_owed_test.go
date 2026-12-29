@@ -5,33 +5,10 @@ package docs
 import (
 	"context"
 	"fmt"
-	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-// countedEmbedder embeds every text and counts each text it was asked to embed.
-type countedEmbedder struct {
-	mu    sync.Mutex
-	texts map[string]int
-}
-
-func (e *countedEmbedder) Identity() string     { return "counted" }
-func (e *countedEmbedder) Limits() embed.Limits { return new(embed.BedrockClient).Limits() }
-
-func (e *countedEmbedder) Embed(_ context.Context, texts []string, _ embed.InputType) ([][]float32, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	vectors := make([][]float32, len(texts))
-	for index, text := range texts {
-		e.texts[text]++
-		vectors[index] = make([]float32, embed.Dimension)
-		vectors[index][0] = 1
-	}
-	return vectors, nil
-}
 
 // auditIndexes installs on database a trigger only this test holds, which records each write that
 // sets body_sha256 on a comment's or a message's block state with dispatch.mirroring off: an index
