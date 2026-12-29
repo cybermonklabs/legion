@@ -256,12 +256,6 @@ export const statusOf = (page: Page) => page.locator("[data-issue-status]");
 export async function accept(issue: Tracked, example: Example): Promise<void> {
   const api = await dispatchApi();
   await api.createComment(issue.key, { body: example.acceptance }, agent(issue.key, "architect"));
-  await api.patchIssue(issue.key, { status: "retro" }, DAEMON);
-}
-
-export async function enterVerifying(issue: Tracked): Promise<void> {
-  const api = await dispatchApi();
-  await api.patchIssue(issue.key, { status: "in_progress" }, DAEMON);
 }
 
 export async function closeOnChecks(issue: Tracked): Promise<void> {
@@ -277,7 +271,6 @@ export async function finish(issue: Tracked, example: Example): Promise<void> {
   await approve(await requestSpecApproval(issue, example));
   await linkPullRequest(issue, example);
   await accept(issue, example);
-  await enterVerifying(issue);
   await closeOnChecks(issue);
 }
 
