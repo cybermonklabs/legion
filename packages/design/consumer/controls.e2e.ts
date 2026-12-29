@@ -381,6 +381,33 @@ test("a checkbox, radio and switch change by keyboard and pointer", async ({ pag
   await expect(high).toBeFocused();
 });
 
+test("a tick leaves the checkbox of a table row where it stands, with the tick in its middle", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const box = page.getByRole("checkbox", { name: "Select INFRA-1" });
+  const place = () =>
+    box.evaluate((node) => {
+      const row = node.closest("tr")?.getBoundingClientRect();
+      const { height, top } = node.getBoundingClientRect();
+      return { height, inRow: top - (row?.top ?? Number.NaN), rowHeight: row?.height };
+    });
+  const empty = await place();
+  await box.click();
+  await expect(box).toBeChecked();
+  expect(await place()).toEqual(empty);
+  const offCentre = await box.evaluate((node) => {
+    const tick = node.querySelector("svg")?.getBoundingClientRect();
+    const own = node.getBoundingClientRect();
+    if (tick === undefined) return null;
+    return [
+      tick.left + tick.width / 2 - (own.left + own.width / 2),
+      tick.top + tick.height / 2 - (own.top + own.height / 2),
+    ].map((off) => Math.abs(off) < 0.01);
+  });
+  expect(offCentre).toEqual([true, true]);
+});
+
 async function pressSendKey(page: Page, browserName: string, held: "Control" | "Meta") {
   if (browserName !== "chromium") {
     await page.keyboard.press(`${held}+Enter`);
