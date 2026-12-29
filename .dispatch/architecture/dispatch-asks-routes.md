@@ -1,6 +1,20 @@
 ---
 title: Dispatch routes of asks
 parent: dispatch-asks
-depends_on: {dispatch-asks: build, dispatch-usecases: build, dispatch-documents: build, dispatch-refs: build, dispatch-projects: build, dispatch-platform: build, dispatch-store: build, dispatch-model: build, dispatch-text: build, dispatch-pmdoc: build, dispatch-api: build, dispatch-lib: build, clock: build, contracts: build}
+depends_on:
+  clock: build
+  contracts: build
+  dispatch-api: build
+  dispatch-asks: build
+  dispatch-documents: build
+  dispatch-lib: build
+  dispatch-model: build
+  dispatch-platform: build
+  dispatch-pmdoc: build
+  dispatch-projects: build
+  dispatch-refs: build
+  dispatch-store: build
+  dispatch-text: build
+  dispatch-usecases: build
 paths: [packages/envoy/internal/dispatch/asks/routes]
 ---
