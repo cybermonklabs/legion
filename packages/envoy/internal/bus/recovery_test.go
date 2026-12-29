@@ -934,6 +934,35 @@ func TestDisconnectHookRunsBeforeTheReconnectHook(t *testing.T) {
 	}
 }
 
+func TestDisconnectHooksRunOnlyForTheClientsOwnConnection(t *testing.T) {
+	t.Parallel()
+	_, uri := startNATS(t)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+
+	replaced := client.Connection()
+	report := replaced.DisconnectErrHandler()
+	replaced.SetDisconnectErrHandler(nil)
+	replaced.Close()
+	current := testwait.Until(t, "the client to replace its closed connection", func() (*natsgo.Conn, bool) {
+		conn := client.Connection()
+		return conn, conn != replaced && conn.IsConnected()
+	})
+	var ran atomic.Int32
+	client.AddDisconnectHook(func() { ran.Add(1) })
+	report(replaced, nil)
+	if got := ran.Load(); got != 0 {
+		t.Fatalf("the replaced connection's late disconnect ran the hook %d times, want 0", got)
+	}
+	current.DisconnectErrHandler()(current, nil)
+	if got := ran.Load(); got != 1 {
+		t.Fatalf("the client's own disconnect ran the hook %d times, want 1", got)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // its rows read every goroutine of the process (callbackDispatchersIdle).

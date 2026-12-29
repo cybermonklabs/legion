@@ -154,8 +154,11 @@ func (c *Client) AddDisconnectHook(hook func()) {
 	c.reconnectHooksMu.Unlock()
 }
 
-func (c *Client) onDisconnect() {
+func (c *Client) onDisconnect(nc *nats.Conn) {
 	c.connectionChanged()
+	if nc != c.Connection() {
+		return
+	}
 	c.reconnectHooksMu.Lock()
 	hooks := slices.Clone(c.disconnectHooks)
 	c.reconnectHooksMu.Unlock()

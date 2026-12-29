@@ -294,7 +294,7 @@ func peerClosedWrite(err error) bool {
 
 type connectCallbacks struct {
 	reconnected  func(*nats.Conn)
-	disconnected func()
+	disconnected func(*nats.Conn)
 	closed       func(*nats.Conn, <-chan struct{})
 	asyncErr     func(*nats.Conn, error)
 	state        func(*nats.Conn, bool)
@@ -319,7 +319,7 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 	opts.DisconnectedErrCB = func(nc *nats.Conn, err error) {
 		note(nc, false)
 		if callbacks.disconnected != nil {
-			callbacks.disconnected()
+			callbacks.disconnected(nc)
 		}
 		if err != nil {
 			lines.hand(slog.LevelInfo, "envoy nats disconnected", slog.String("name", name), slog.String("error", natsconn.ConnectionClass(err)))
