@@ -28,7 +28,6 @@ use incremental::views;
 use incremental::{Error, Result};
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
@@ -223,10 +222,8 @@ impl Shared {
         let node = &self.graph.nodes[node];
         let mut asks = vec![own("inputs", &node.name), own("below", &node.name)];
         if let Some(module) = node.module {
-            let module = &self.project.modules[module];
-            let file = |path: &Path| Question::File(self.project.name(path).to_string_lossy().into_owned());
-            asks.push(file(&module.source));
-            asks.extend(self.project.lib(module).needs.iter().map(|need| file(Path::new(need))));
+            let source = self.project.name(&self.project.modules[module].source);
+            asks.push(Question::File(source.to_string_lossy().into_owned()));
         }
         Asks { asks, complete: Complete::No("what a compile reads is known only when it ended".to_owned()) }
     }

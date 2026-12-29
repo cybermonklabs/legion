@@ -66,8 +66,6 @@ pub struct Lib {
     pub postpone_compile: bool,
     /// Why its modules can not be compiled here as Lake does.
     pub unsupported: Option<String>,
-    /// Files on which the library depends.
-    pub needs: Vec<String>,
     /// What identifies a compile, without what the source and the imports decide.
     pub identity: Value,
     pub identity_flags: Vec<String>,

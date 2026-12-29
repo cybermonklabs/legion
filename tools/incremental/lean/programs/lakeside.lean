@@ -69,6 +69,14 @@ def unsupported? (ws : Workspace) (m : Lake.Module) : Option String :=
     some s!"its package is at {m.pkg.dir} and would write {file}, and the engine keeps only files below the project"
   else none
 
+/-- A file that this library needs and that is not there. `lake build` compiles none of its modules then. What a compile reads
+of such a file is in its record like any other read, so nothing else hangs on it. -/
+def lacks? (ws : Workspace) (m : Lake.Module) : IO (Option String) := do
+  for key in m.lib.config.needs do
+    if let some path := inputPath? ws m.lib key then
+      unless ← path.pathExists do return some s!"its library needs {path}, which is not there"
+  return none
+
 /-- Why the plug-in does not build the native code of this library as Lake does: objects or libraries that it links
 beside its modules' own, or the LLVM backend. -/
 def nativeUnsupported? (lib : LeanLib) : Option String :=
@@ -300,8 +308,7 @@ def load (cache : FilePath) : IO Json := do
           ("lean_args", toJson (m.weakLeanArgs ++ m.leanArgs)), ("options", toJson m.leanOptions),
           ("in_server", toJson (importsAtServerLevel true m.leanOptions (m.weakLeanArgs ++ m.leanArgs))),
           ("elab_in_server", toJson (m.leanOptions.values.find? `Elab.inServer matches some (.ofBool true))),
-          ("postpone_compile", toJson m.postponeCompile), ("unsupported", toJson (unsupported? ws m)),
-          ("needs", toJson (lib.config.needs.filterMap (inputPath? ws lib ·) |>.map (·.toString))),
+          ("postpone_compile", toJson m.postponeCompile), ("unsupported", toJson (unsupported? ws m <|> (← lacks? ws m))),
           ("identity", identity), ("identity_flags", toJson flags), ("identity_flags_module", toJson flagsModule),
           ("native", ← nativeOf lib)]
         libIndex := libIndex.insert key (libs.size - 1)

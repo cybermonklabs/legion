@@ -2,7 +2,7 @@
 //! refuses two of them together, and whether a record there says all that its compile read.
 
 use crate::contrib::{self, UNVOUCHED, flag};
-use crate::dec::{ANONYMOUS, Digest, with_last};
+use crate::dec::{ANONYMOUS, Digest, prefixes, with_last};
 use crate::graph::{Edge, Graph, Node, side_by_side};
 use crate::project::{Project, sha256};
 use incremental::Result;
@@ -35,6 +35,8 @@ struct Known {
     is_doubtful: [bool; 2],
     /// See [`Heads::shape`], once somebody asked for it.
     shape: Option<String>,
+    /// The names that stand above one of those that it declares, once somebody asked for them.
+    above: Option<Vec<u64>>,
 }
 
 /// What the starts of the records say, by the places of the modules.
@@ -50,6 +52,8 @@ pub struct Heads {
     many: HashMap<u64, Vec<u32>, Same>,
     /// The names of which the import can refuse two declarations, where that is known.
     suspects: Option<Vec<u64>>,
+    /// The modules that declare a name below one of the suspects, once somebody asked for them.
+    under: Option<HashMap<u64, Vec<usize>, Same>>,
     /// The modules whose records do not say all that their compile read, for the two kinds of importers.
     doubtful: [BTreeSet<usize>; 2],
 }
@@ -81,8 +85,8 @@ pub struct Below {
     pub has_lean: bool,
     /// Whether some record there does not say all that its compile read. Then nobody can say what the importer sees.
     pub is_doubtful: bool,
-    /// Where two modules there declare a name of which the import can refuse two declarations: all by which it does so or not,
-    /// as one digest ([`Heads::clash`]).
+    /// Where the import compares two declarations of one name there, and can refuse them: all by which it does so or not, as
+    /// one digest ([`Heads::clash`]). A compile that ended was not refused, so where nothing is compared nothing changed.
     pub clash: Option<String>,
 }
 
@@ -135,6 +139,7 @@ fn known(bytes: &[u8], stamp: Stamp) -> Result<Known> {
         is_sealed: head.flags & flag::SEALED != 0,
         is_doubtful: [head.reads_past(false)? || is_part, head.reads_past(true)? || is_part],
         shape: None,
+        above: None,
     })
 }
 
@@ -157,6 +162,7 @@ impl Heads {
             names: HashMap::default(),
             many: HashMap::default(),
             suspects: None,
+            under: None,
             doubtful: Default::default(),
         }
     }
@@ -205,7 +211,7 @@ impl Heads {
     }
 
     fn take(&mut self, node: usize, known: Known) {
-        self.suspects = None;
+        (self.suspects, self.under) = (None, None);
         let number = u32::try_from(node).expect("there are not so many modules");
         for (name, _) in self.of[node].take().into_iter().flat_map(|before| before.declared) {
             match self.many.get_mut(&name) {
@@ -266,6 +272,42 @@ impl Heads {
         found
     }
 
+    /// Whether the import compares two declarations of one of these names: not where one import of the importer had all modules
+    /// that declare the name, or one below it, and compared them itself (`Lake.Usage.Closure.skips`). `covered` is of
+    /// [`covered`], and `under` says which modules declare a name below one of these.
+    fn compares(&self, is_below: &[bool], covered: &[u64], under: &HashMap<u64, Vec<usize>, Same>) -> bool {
+        self.suspects.iter().flatten().any(|name| {
+            let holders = self.many[name].iter().map(|holder| *holder as usize).filter(|holder| is_below[*holder]);
+            let holders: Vec<usize> = holders.collect();
+            let lower = under.get(name).into_iter().flatten().copied().filter(|one| is_below[*one]);
+            holders.len() > 1 && holders.iter().copied().chain(lower).fold(!0, |common, one| common & covered[one]) == 0
+        })
+    }
+
+    /// The modules that declare a name below one of the suspects. For this the whole records are read, but only in a project
+    /// where the import could refuse something.
+    fn find_under(&mut self, project: &Project, graph: &Graph) -> Result<()> {
+        if self.under.is_some() {
+            return Ok(());
+        }
+        let is_new = |node: &usize| self.of[*node].as_ref().is_some_and(|known| known.above.is_none());
+        let new: Vec<usize> = (0..self.of.len()).filter(is_new).collect();
+        let found = side_by_side(new.len(), |at| above(&std::fs::read(record_of(project, graph, new[at])).ok()?).ok());
+        for (node, names) in new.iter().zip(found) {
+            let names = names.ok_or_else(|| wrong(graph, *node, &"it can not be read"))?;
+            self.of[*node].as_mut().expect("it was read").above = Some(names);
+        }
+        let mut under: HashMap<u64, Vec<usize>, Same> = HashMap::default();
+        for (node, known) in self.of.iter().enumerate() {
+            let Some(names) = known.as_ref().and_then(|known| known.above.as_ref()) else { continue };
+            for name in self.suspects.iter().flatten().filter(|name| names.binary_search(name).is_ok()) {
+                under.entry(*name).or_default().push(node);
+            }
+        }
+        self.under = Some(under);
+        Ok(())
+    }
+
     /// What of a module says which declarations of others an import compares: its import lines, since two that one import of
     /// the importer had together are not compared again, and the names that it declares, since one below a name of two others
     /// has these two compared all the same.
@@ -316,7 +358,14 @@ impl Heads {
                 let doubtful = &self.doubtful[usize::from(graph.nodes[*node].is_strict)];
                 below.is_doubtful = doubtful.iter().any(|one| is_below[*one]);
                 let clashing = self.clashing(&is_below);
-                if !clashing.is_empty() {
+                let mut is_compared = !clashing.is_empty();
+                // What a file with the `module` header has of each module is not the whole of it.
+                if is_compared && !graph.nodes[*node].is_module {
+                    self.find_under(project, graph)?;
+                    let covered = covered(&graph.nodes, *node, &order);
+                    is_compared = self.compares(&is_below, &covered, self.under.as_ref().expect("it was found"));
+                }
+                if is_compared {
                     let record =
                         |one| std::fs::read(record_of(project, graph, one)).map_err(|error| wrong(graph, one, &error));
                     below.clash = Some(self.clash(&graph.nodes, &order, &clashing, record)?);
@@ -342,6 +391,43 @@ impl Heads {
         });
         found
     }
+}
+
+/// The names above those that a record declares, each once.
+fn above(record: &[u8]) -> Result<Vec<u64>> {
+    let mut all = Vec::new();
+    for (_, name) in contrib::read(record)?.given {
+        let mut names = prefixes(name)?;
+        names.pop();
+        all.extend(names);
+    }
+    all.sort_unstable();
+    all.dedup();
+    Ok(all)
+}
+
+/// For each module below one without the `module` header, a bit for each of the first 64 imports of that one which loaded all of
+/// the module, and so compared what it declares with all else that it loaded (`Lake.Usage.Closure.covered`). `order` is that in
+/// which they are loaded.
+fn covered(nodes: &[Node], node: usize, order: &[usize]) -> Vec<u64> {
+    // Which of them loaded something of each module, and which all.
+    let (mut some, mut all) = (vec![0_u64; nodes.len()], vec![0_u64; nodes.len()]);
+    let mut plain = 0;
+    for (at, edge) in nodes[node].imports.iter().take(64).enumerate() {
+        some[edge.node] |= 1 << at;
+        all[edge.node] |= 1 << at;
+        if !nodes[edge.node].is_module {
+            plain |= 1 << at;
+        }
+    }
+    for one in order.iter().rev() {
+        for edge in &nodes[*one].imports {
+            let passed = some[*one] & if edge.public { !0 } else { all[*one] };
+            some[edge.node] |= passed;
+            all[edge.node] |= (passed & plain) | if edge.all { all[*one] } else { 0 };
+        }
+    }
+    some.iter().zip(&all).map(|(some, all)| some & all).collect()
 }
 
 fn wrong(graph: &Graph, node: usize, why: &dyn std::fmt::Display) -> incremental::Error {
@@ -383,6 +469,7 @@ mod tests {
             names: HashMap::default(),
             many: HashMap::default(),
             suspects: None,
+            under: None,
             doubtful: Default::default(),
         }
     }
@@ -421,6 +508,40 @@ mod tests {
         assert_ne!(then, clash(IMPORTS, declared, &ORDER, "record"));
         assert_ne!(then, clash(IMPORTS, DECLARED, &[0, 3, 2, 1, 4, 5], "record"));
         assert_ne!(then, clash(IMPORTS, DECLARED, &ORDER, "another record"));
+    }
+
+    /// Whether a module that imports the last three of [`IMPORTS`], or these, compares the axioms. The modules in `under` declare
+    /// a name below them.
+    fn compares(imports: [&[usize]; 6], importer: &[usize], under: &[usize]) -> bool {
+        let mut heads = unread(6);
+        DECLARED.iter().enumerate().for_each(|(at, names)| heads.take(at, declares(names)));
+        heads.suspects();
+        let edge = |node: &usize| Edge { node: *node, all: false, public: true, meta: false };
+        let mut nodes = nodes(imports);
+        nodes.push(Node { imports: importer.iter().map(edge).collect(), ..Node::default() });
+        let mut under_name: HashMap<u64, Vec<usize>, Same> = HashMap::default();
+        under_name.insert(NAME, under.to_vec());
+        heads.compares(&[true; 6], &covered(&nodes, 6, &ORDER), &under_name)
+    }
+
+    #[test]
+    fn what_one_import_had_together_is_not_compared_again() {
+        assert!(!compares(IMPORTS, &[3, 4, 5], &[]));
+        assert!(!compares(IMPORTS, &[3, 4, 5], &[0, 5]));
+        // The last one drops an axiom, which another module still imports.
+        let mut imports = IMPORTS;
+        imports[5] = &[0, 2];
+        assert!(compares(imports, &[3, 4, 5], &[]));
+        // A module that the last one does not import declares a name below that of the axioms.
+        assert!(compares(IMPORTS, &[3, 4, 5], &[4]));
+        // Nobody had both.
+        assert!(compares(IMPORTS, &[3, 4], &[]));
+        // Lean counts the first 64 imports only.
+        let mut many = [3; 65];
+        many[64] = 5;
+        assert!(compares(IMPORTS, &many, &[]));
+        (many[63], many[64]) = (5, 3);
+        assert!(!compares(IMPORTS, &many, &[]));
     }
 
     #[test]
