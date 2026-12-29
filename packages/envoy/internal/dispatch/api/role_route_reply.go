@@ -9,7 +9,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -35,7 +37,7 @@ func (s *server) roleHolderReplyOf(r *http.Request, actor model.Actor, id, query
 	}
 	var route string
 	var attemptSession *string
-	err := s.deps.Store.Pool.QueryRow(r.Context(), query, append([]any{id}, args...)...).Scan(&route, &attemptSession)
+	err := s.Deps.Store.Pool.QueryRow(r.Context(), query, append([]any{id}, args...)...).Scan(&route, &attemptSession)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return roleHolderReply{}, nil
 	}
@@ -50,7 +52,7 @@ func (s *server) roleHolderReplyOf(r *http.Request, actor model.Actor, id, query
 }
 
 func (s *server) callerPrincipal(r *http.Request) (string, error) {
-	actor, resolved, err := s.brokerCredentialActor(r)
+	actor, resolved, err := s.BrokerCredentialActor(r)
 	if err != nil {
 		return "", err
 	}
@@ -63,14 +65,14 @@ func (s *server) callerPrincipal(r *http.Request) (string, error) {
 func (s *server) lookUpRoleHolderReply(ctx context.Context, route string, attemptSession *string, actor model.Actor, actsFor string) (roleHolderReply, error) {
 	verdict := roleHolderReply{route: route}
 	parsed, err := model.ParseRoute(route)
-	if err != nil || s.deps.Envoy == nil || (attemptSession != nil && *attemptSession == actor.ID) {
+	if err != nil || s.Deps.Envoy == nil || (attemptSession != nil && *attemptSession == actor.ID) {
 		return verdict, nil
 	}
 	switch parsed.Kind {
 	case "role":
-		holder, err := s.deps.Envoy.Role(ctx, parsed.ID)
+		holder, err := s.Deps.Envoy.Role(ctx, parsed.ID)
 		if errors.Is(err, dispatchenvoy.ErrUnavailable) {
-			return verdict, errorf(apicode.EnvoyUnavailable,
+			return verdict, core.Errorf(apicode.EnvoyUnavailable,
 				"the Envoy listener did not say who holds %s, so Dispatch cannot tell whether this session may answer this delivery: %s", route, err.Error())
 		}
 		verdict.named = err == nil && holder.SessionID == actor.ID && holder.State == dispatchenvoy.StateLive
@@ -78,13 +80,13 @@ func (s *server) lookUpRoleHolderReply(ctx context.Context, route string, attemp
 		if attemptSession == nil {
 			return verdict, nil
 		}
-		successors, err := s.deps.Envoy.Successors(ctx, *attemptSession)
+		successors, err := s.Deps.Envoy.Successors(ctx, *attemptSession)
 		if errors.Is(err, dispatchenvoy.ErrUnavailable) {
-			return verdict, errorf(apicode.EnvoyUnavailable,
+			return verdict, core.Errorf(apicode.EnvoyUnavailable,
 				"the Envoy listener did not say which sessions replaced %s, so Dispatch cannot tell whether this session may answer this delivery: %s", *attemptSession, err.Error())
 		}
 		if err == nil && successors.ReadPending {
-			return verdict, errorf(apicode.EnvoyUnavailable,
+			return verdict, core.Errorf(apicode.EnvoyUnavailable,
 				"the Envoy listener cannot yet read which sessions replaced %s, so Dispatch cannot tell whether this session may answer this delivery", *attemptSession)
 		}
 		verdict.named = err == nil && slices.Contains(successors.Successors, actor.ID) && actsForSuccessorPrincipal(actor, actsFor, successors.Principal)

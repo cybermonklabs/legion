@@ -3,18 +3,19 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:       http.MethodGet,
 	Pattern:      "/api/v1/agents/{session_id}/artifacts/{slug}",
-	Caller:       callerRule{Kind: callerSignedIn},
-	Sight:        sightUntilPrivate,
+	Caller:       core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:        core.SightUntilPrivateForAPI,
 	Description:  "Read an agent's conversation's file or image and its versions by slug.",
-	Handler:      (*server).getArtifact,
-	Successor:    successorIs(http.MethodGet, "/agents/{session_id}/artifacts?slug={slug}"),
-	Read:         readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the route reads the conversation's file or image as it stood at the cut: its name and the versions made by then. One made after the cut, or removed after it, is 404 ARTIFACT_NOT_FOUND: a removal deletes its artifact row."},
-	Shape:        routeShape{Status: http.StatusOK, Response: artifactRead{}, Params: asOfQuery{}},
+	Handler:      (*core.Server).GetArtifact,
+	Successor:    core.SuccessorIs(http.MethodGet, "/agents/{session_id}/artifacts?slug={slug}"),
+	Read:         core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: "At a cut the route reads the conversation's file or image as it stood at the cut: its name and the versions made by then. One made after the cut, or removed after it, is 404 ARTIFACT_NOT_FOUND: a removal deletes its artifact row."},
+	Shape:        core.RouteShape{Status: http.StatusOK, Response: core.ArtifactRead{}, Params: core.AsOfQuery{}},
 	AbsentFields: asof.DocumentFields(""),
 })

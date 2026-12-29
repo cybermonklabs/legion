@@ -4,13 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/machine-logins", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
-		Sight: sightOwn,
-		Read:  s.declaredRead("GET /api/v1/machine-logins"),
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/machine-logins", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightOwnForAPI,
+		Read:  s.DeclaredRead("GET /api/v1/machine-logins"),
 		Description: "The machine logins the caller may revoke that can still reach a secret, from the secrets " +
 			"broker, newest first: every service's login, whoever approved it, the caller's own machines' and the " +
 			"caller's own pods', unexpired, or expired with a session still running. A person's pod login is " +
@@ -21,11 +22,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"caller Dispatch calls a restricted member is listed their own machines' and pods' logins alone, and so " +
 			"is any caller while the broker cannot ask Dispatch what kind of member the caller is, unless the broker " +
 			"kept the caller as a full member within the hour. Needs the person " +
-			"scope. " + brokerPageText + ". " + brokerRelayText + ".",
-		Handler:  s.listMachineLoginsV2,
-		Resource: "machine-logins", Kind: kindCollection, Key: "{id}",
-		Query:    brokerListV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[wire.LauncherCredentialResp]{}, Refusals: brokerRefusalAnswers(brokerMachineLoginsCall)},
-		Refusals: listRefusals(brokerRefusals(nil, brokerMachineLoginsCall)...),
+			"scope. " + core.BrokerPageText + ". " + core.BrokerRelayText + ".",
+		Handler:  (&server{Server: s}).listMachineLoginsV2,
+		Resource: "machine-logins", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Query:    core.BrokerListV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[wire.LauncherCredentialResp]{}, Refusals: core.BrokerRefusalAnswers(brokerMachineLoginsCall)},
+		Refusals: core.ListRefusals(core.BrokerRefusals(nil, brokerMachineLoginsCall)...),
 	}
 })

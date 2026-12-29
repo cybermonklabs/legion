@@ -2,21 +2,25 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodDelete,
 	Pattern: "/api/v1/me/agent-tokens/{id}",
-	Caller:  callerRule{Kind: callerPersonApprove},
-	Sight:   sightOwn,
+	Caller:  core.CallerRule{Kind: core.CallerPersonApproveForAPI},
+	Sight:   core.SightOwnForAPI,
 	Description: "Revoke a personal agent token, read-only or not; a revoked token answers 401 TOKEN_REVOKED." +
 		" A token that does not exist or belongs to a different person returns 404 NOT_FOUND. The " +
 		"BROWSER_SIGN_IN_REQUIRED refusal for a confirmed box sign-in token does not apply to revocation.",
-	Handler:     (*server).revokeAgentToken,
-	GoingExempt: goingWriteNoToolYet,
-	Successor:   successorIs(http.MethodDelete, "/me/agent-tokens/{id}"),
-	WriteClass:  scopeSession,
-	ID:          &idRoute{Reason: "a personal agent token id"},
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).revokeAgentToken(arg0, arg1)
+	},
+	GoingExempt: core.GoingWriteNoToolYet,
+	Successor:   core.SuccessorIs(http.MethodDelete, "/me/agent-tokens/{id}"),
+	WriteClass:  core.ScopeSessionForAPI,
+	ID:          &core.IdRoute{Reason: "a personal agent token id"},
 	ApproveOnly: true,
-	Shape:       routeShape{Status: http.StatusNoContent},
+	Shape:       core.RouteShape{Status: http.StatusNoContent},
 })
