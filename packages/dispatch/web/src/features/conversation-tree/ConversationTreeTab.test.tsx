@@ -758,7 +758,7 @@ test("Shift+Tab takes a requirement out from under the question it stands in, ov
   });
 });
 
-test("a requirement under a question of the issue itself has no way out, and a post never moves", async () => {
+test("a requirement under a question of the issue itself has no way out, and a reply moves nowhere", async () => {
   const given = server();
   await withTree(given, async ({ row, user }) => {
     const rule = row(R1);
@@ -774,7 +774,68 @@ test("a requirement under a question of the issue itself has no way out, and a p
     await waitFor(() => expect(post.getAttribute("aria-selected")).toBe("true"));
     await user.keyboard("{Tab}");
     expect(given.sent.length).toBe(before);
-    expect(post.textContent).toContain(TREE_WORDS.reports.writeMoveHeld);
+    expect(post.textContent).toContain(TREE_WORDS.reports.standsNowhere);
+  });
+});
+
+const OWN_POST = "c-own-post";
+const OWN_CHECK = "2d7f8b40-6c19-4ae5-91d3-7b0e4f5a8c21";
+
+/** The reader's own post under a requirement, with a check of that requirement above it: the two
+    places the server takes a post, so it moves both ways. */
+function nodesWithOwnPostUnderARule(): ConversationPage {
+  const page = samplePage();
+  const rule = page.nodes.find((node) => node.id === IDS.r3);
+  if (rule === undefined) throw new Error("the sample tree holds no requirement under a post");
+  const check = treeNode(
+    {
+      attributes: { negative_control: "The reader's lease is dropped and the run holds." },
+      id: OWN_CHECK,
+      kind: "check",
+      made_at: "2026-12-21T10:15:00Z",
+      revision: "58",
+      serves: [`dispatch://requirement/${IDS.r3}`],
+      state: "proposed",
+      text: "A reader with no lease is refused.",
+    },
+    rule
+  );
+  const own = treeNode(
+    {
+      author: [READER],
+      id: OWN_POST,
+      kind: "comment",
+      made_at: "2026-12-21T10:16:00Z",
+      text: "I read this one every morning.",
+    },
+    rule
+  );
+  return { ...page, nodes: [...page.nodes, check, own] };
+}
+
+test("the reader's own post under a requirement moves under the check above it and back out, each through the server", async () => {
+  const given = server();
+  given.page = nodesWithOwnPostUnderARule();
+  await withTree(given, async ({ row, user }) => {
+    const own = row(`comment/${OWN_POST}`);
+    act(() => own.focus());
+    await waitFor(() => expect(own.getAttribute("aria-selected")).toBe("true"));
+    await user.keyboard("{Tab}");
+    await waitFor(() => expect(given.sent.at(-1)?.[0]?.op).toBe("move"));
+    expect(given.sent.at(-1)?.[0]).toMatchObject({
+      node: `dispatch://${KEY}/comment/${OWN_POST}`,
+      op: "move",
+      under: `dispatch://check/${OWN_CHECK}`,
+    });
+
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => expect(given.sent.length).toBeGreaterThan(1));
+    expect(given.sent.at(-1)?.[0]).toMatchObject({
+      after: `dispatch://check/${OWN_CHECK}`,
+      node: `dispatch://${KEY}/comment/${OWN_POST}`,
+      op: "move",
+      under: `dispatch://requirement/${IDS.r3}`,
+    });
   });
 });
 

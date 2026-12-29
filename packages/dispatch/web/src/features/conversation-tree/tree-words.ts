@@ -52,7 +52,7 @@ export const TREE_WORDS = {
     notYours: "This row is not yours to move.",
     standsNowhere: "It cannot stand there.",
     topLevel: "It is already at the top.",
-    writeMoveHeld: "Dispatch cannot move a post or a question yet; a requirement or a check moves.",
+    writeMoveHeld: "This row moves with the one it belongs to.",
   },
   here: "you are here",
   requirements: (count: number) => `${count} ${count === 1 ? "requirement" : "requirements"}`,

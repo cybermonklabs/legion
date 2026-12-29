@@ -73,7 +73,8 @@ export interface NodeActs {
   /** Takes the row away: a proposal through node-operations, a post or a question through its own
    *  route, with the write that puts it back where it stood. */
   drop(row: TreeRow, gone: WriteRequest | undefined, again: WriteRequest | undefined): void;
-  move(row: TreeRow, to: NodePlace, back: NodePlace): void;
+  /** Moves the row's node to its new place, with the place it came from for Ctrl+Z. */
+  move(row: TreeRow, address: string, to: NodePlace, back: NodePlace): void;
   reject(row: TreeRow): void;
   /** What a key or a menu item could not do, said on the row the reader is on. */
   say(row: string, words: string | undefined): void;
@@ -302,13 +303,12 @@ export function useNodeActs({
   );
 
   const move = useCallback(
-    (row: TreeRow, to: NodePlace, back: NodePlace) => {
-      if (row.address === undefined) return;
+    (row: TreeRow, address: string, to: NodePlace, back: NodePlace) => {
       send({
         act: "move",
-        ops: placeOps(row.address, to),
+        ops: placeOps(address, to),
         rows: [row.id],
-        step: { addresses: [row.address], kind: "move", place: back, rows: [row.id] },
+        step: { addresses: [address], kind: "move", place: back, rows: [row.id] },
       });
     },
     [placeOps, send]
