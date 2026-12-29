@@ -238,7 +238,7 @@ func (d *socketEventDelivery) workflowRecordVisible(event model.Event) (bool, er
 	}
 	var visible bool
 	err = d.server.deps.Store.Pool.QueryRow(d.ctx, workflowRecordVisibilitySQL("$3")+`select `+workflowRecordVisibleSQL+`
-		from events e left join issues i on i.key = e.issue_key
+		from events e
 		where e.id = $1 and e.created_at = $2
 	`, event.ID, event.CreatedAt, credential).Scan(&visible)
 	if errors.Is(err, pgx.ErrNoRows) {
