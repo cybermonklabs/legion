@@ -170,6 +170,9 @@ func (r *runner) take(ctx context.Context, q launcherwire.TurnRequest) (launcher
 		changed := r.changed
 		r.mu.Unlock()
 		if answer != nil {
+			if since, waits := r.journal.WaitsSince(q.Message); waits {
+				time.Sleep(min(time.Until(since.Truncate(time.Millisecond).Add(time.Millisecond)), time.Millisecond))
+			}
 			return answer, true
 		}
 		select {

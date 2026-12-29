@@ -812,6 +812,9 @@ func TestAMessageWaitsSinceTheTurnThatItCameIn(t *testing.T) {
 	r.at = start.Add(3 * time.Minute)
 	r.end(r.begin("message-2"), launcherwire.EndReasonInterrupted)
 	want("after a turn of its own that did not show it", "message-2", start)
+	r.must(r.Stop(r.begin("message-4")))
+	want("after a stop", "message-2", start)
+	want("after a stop of its own turn", "message-4", r.at)
 }
 
 func TestTheLimitKeepsTheNewestEndOfTheConversation(t *testing.T) {

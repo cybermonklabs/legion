@@ -410,6 +410,9 @@ func (j *Journal) Read(turn, message string) error {
 // launcher first recorded a message that has no proof yet. No earlier part of the conversation can
 // show that message. It returns false for a message with a proof and for one that the journal does not
 // know.
+//
+// A conversation keeps whole milliseconds. So the launcher answers for the message only in a later one,
+// and what a plugin writes there after the answer is later than this time.
 func (j *Journal) WaitsSince(message string) (time.Time, bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -455,7 +458,8 @@ func (j *Journal) Stop(turn string) error {
 		s.Open.Stopped = true
 		for id, m := range s.Messages {
 			if m.Proof == "" && (m.Turn == turn || m.Deferred) {
-				s.Messages[id] = entry{Turn: m.Turn, Deferred: true, Stopped: true, At: now}
+				m.Deferred, m.Stopped, m.At = true, true, now
+				s.Messages[id] = m
 			}
 		}
 		return nil
