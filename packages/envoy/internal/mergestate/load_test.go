@@ -175,8 +175,7 @@ type loadBucket struct {
 	revision uint64
 	keys     []string
 	values   map[string]memValue
-	// writes, when set, is woken by each write that wakes a reader, as WatchWrites does in Dispatch.
-	writes *Writes
+	writes   *Writes
 }
 
 func (b *loadBucket) wrote(key string, value []byte) {

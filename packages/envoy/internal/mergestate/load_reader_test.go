@@ -81,7 +81,6 @@ func (p *loadProcess) isDead() bool {
 	return p.dead
 }
 
-// runLoadReader runs a reader as Dispatch does: woken by each write that wakes it (WatchWrites).
 func runLoadReader(ctx context.Context, p *loadProcess, shared *loadShared) {
 	reader := &Reader{Bucket: func() (Bucket, error) { return p, nil }, GitHub: p, Installation: byOwner, Log: slog.New(slog.DiscardHandler),
 		Wake: p.load.bucket.writes.Changed}

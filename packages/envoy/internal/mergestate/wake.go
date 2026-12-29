@@ -38,9 +38,6 @@ func (w *Writes) Wrote() {
 	}
 }
 
-// wakes answers whether a write leaves a record that can fall due with no later write: one that owes
-// a read or waits to confirm one, that no reader has claimed, and that is still open. The reader
-// dates every other wait from its own listing.
 func wakes(key string, value []byte) bool {
 	if !IsKey(key) {
 		return false
@@ -122,9 +119,6 @@ func watchWrites(ctx context.Context, client Watched, changed <-chan struct{}, w
 	}, wrote)
 }
 
-// followWrites calls wrote for each update that wakes the reader, until ctx ends, updates closes, or
-// changed tells of a new connection. A change that again answers the same connection only renews
-// changed.
 func followWrites(ctx context.Context, updates <-chan jetstream.KeyValueEntry, changed <-chan struct{}, again func() (<-chan struct{}, bool), wrote func()) error {
 	for {
 		select {

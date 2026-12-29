@@ -142,11 +142,6 @@ func (r *Reader) pass(ctx context.Context) (next time.Time, found health) {
 	return r.now(), found
 }
 
-// idle answers when to pass again when no pull request can be asked now. A reader that no write
-// wakes passes again at the latest after PassInterval, as before Wake. One that Wake wakes passes
-// again when the first listed record falls due by the clock alone, or an installation's rest ends,
-// and at the latest after IdleInterval: every other way for a record to fall due is a write, and the
-// write wakes it.
 func (r *Reader) idle(now, rested time.Time) time.Time {
 	longest := PassInterval
 	if r.Wake != nil {
@@ -169,8 +164,6 @@ func (r *Reader) idle(now, rested time.Time) time.Time {
 		if in := r.of[rec.repository()]; in != 0 {
 			at = later(at, later(r.rest[in], r.start))
 		} else if !at.After(now) {
-			// Due with no installation known: the lookup stopped at its timeout or has not run on this
-			// listing, and the next listing looks it up.
 			at = now.Add(PassInterval)
 		}
 		if at.Before(next) {

@@ -153,8 +153,6 @@ func (r Record) Due(now time.Time) bool {
 	return r.Owed || (r.First != nil && t >= r.First.At+ConfirmWait.Milliseconds())
 }
 
-// dueAt answers the first time from now on that Due answers true unless the record is written first,
-// and false when only a write can make it due.
 func (r Record) dueAt(now time.Time) (time.Time, bool) {
 	if r.Resolved || r.MovedTo != nil || r.Closed || !r.Owed && r.First == nil {
 		return time.Time{}, false

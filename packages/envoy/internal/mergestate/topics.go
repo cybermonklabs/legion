@@ -14,9 +14,6 @@ func (r *Reader) ResolveTopics(ctx context.Context) {
 	r.resolveTopics(ctx)
 }
 
-// resolveTopics is ResolveTopics, and answers when to look again: after PassInterval for a reader
-// that no write wakes, and for one that Wake wakes, when the first topic falls due by the clock
-// alone, at the latest after IdleInterval.
 func (r *Reader) resolveTopics(ctx context.Context) time.Time {
 	now := r.now()
 	soon := now.Add(PassInterval)

@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// countingBucket counts the listings of one filter, as unwritableBucket does.
 type countingBucket struct {
 	*loadBucket
 	counts string
@@ -162,7 +161,7 @@ func TestAReaderWhoseWakeIsLostStillReadsWithinItsIdleInterval(t *testing.T) {
 		if loadWait(ctx, quiet) != nil {
 			return
 		}
-		r.owe(pull) // No Wrote: the watch missed this write.
+		r.owe(pull)
 		if loadWait(ctx, IdleInterval+PassInterval) != nil {
 			return
 		}
@@ -248,7 +247,7 @@ func TestWritesClosesOneChannelForEachWrite(t *testing.T) {
 	if second := writes.Changed(); second == first {
 		t.Error("the next reader was given the channel the last write closed")
 	}
-	writes.Wrote() // A write with nobody waiting must not panic on a closed channel.
+	writes.Wrote()
 }
 
 func TestTheWriteWatchFollowsANewConnectionAndEndsWithTheOld(t *testing.T) {
@@ -395,7 +394,6 @@ func TestAWebhookWakesTheReaderThroughTheBucket(t *testing.T) {
 		reader.Run(reading, func(context.Context) (Hold, error) { return wakeHold{lost: make(chan struct{})}, nil })
 	}()
 	defer func() { stopReading(); <-done }()
-	// A reader with the hold waits QueryTimeout before its first query, and that wait is not a pass.
 	testwait.Until(t, "the reader to take the hold and finish its first pass", func() (string, bool) {
 		return "no query yet", len(github.queries()) == 0
 	})
