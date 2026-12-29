@@ -62,7 +62,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var repositoryRoles func(ctx context.Context, issue string, names []string) ([]stepplan.PlanRole, map[string]stepplan.Refusal, error)
 	var wakeTaskIssue func(context.Context, string) error
 	var taskRetryIssues func(context.Context, claim.Token) ([]string, error)
-	var endStoppedTaskLaunch func(context.Context, claim.Token, claim.TaskLaunch, claim.TaskLaunchProof) error
+	var endStoppedTaskLaunch func(context.Context, claim.Token, claim.TaskLaunch, claim.TaskLaunchProof, int64, uint64) error
 	if workflow != nil {
 		catchUps = workflow.catchUps
 		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants

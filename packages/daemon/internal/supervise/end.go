@@ -223,12 +223,12 @@ const (
 )
 
 // StopHolds reports whether the stop mark that a person's or the controller's stop wrote still holds. A stop
-// writes StoppedStartRow as the outbox's last row id at the stop (Deps.StopRow), or the claim's own last start
-// row when that is later or no row id was read, and -1 for a claim with neither. A start row at or below the
-// mark was queued before the stop: running it raises LastStartRow to no more than the mark, so the mark still
-// holds and the start is refused (R36, "No older queued start, wait or retry starts stopped work"). A start row
-// written after the stop raises LastStartRow past the mark and lifts it, as does an asked retry or an asked
-// fresh session, which clear it. While it holds, the message wake, a person's answer, the boot and admission's
+// writes StoppedStartRow as an outbox row id it takes past every id handed out before it (Deps.StopRow), or the
+// claim's own last start row when that is later or no row id was taken, and -1 for a claim with neither. A start
+// row at or below the mark was queued before the stop: running it raises LastStartRow to no more than the mark,
+// so the mark still holds and the start is refused (R36, "No older queued start, wait or retry starts stopped
+// work"). A start row written after the stop raises LastStartRow past the mark and lifts it, as does an asked
+// retry or an asked fresh session. While it holds, the message wake, a person's answer, the boot and admission's
 // owed entry write no start for the claim.
 func (c Claim) StopHolds() bool {
 	return c.StoppedStartRow != 0 && c.LastStartRow <= max(c.StoppedStartRow, 0)

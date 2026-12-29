@@ -462,9 +462,9 @@ type Deps struct {
 	PauseLaunchOwed         func(ctx context.Context, c Claim, pause int64, write func(context.Context) error) error
 	Worker                  func(context.Context) context.Context
 	BoundWrite              func(ctx context.Context, acquire, write time.Duration) (context.Context, context.CancelFunc)
-	// StopRow reads the outbox's last row id when a person or the controller stops a claim. The stop writes it
-	// as Claim.StoppedStartRow, so a start row queued before the stop does not start the stopped claim (R36).
-	// Nil reads no row: the mark then holds back only rows up to the claim's own last start row.
+	// StopRow takes an outbox row id of its own when a person or the controller stops a claim. The stop writes
+	// it as Claim.StoppedStartRow, so a start row queued before the stop does not start the stopped claim (R36).
+	// Nil takes no row: the mark then holds back only rows up to the claim's own last start row.
 	StopRow func(ctx context.Context) (int64, error)
 	// LiftStop lowers the stored stop mark to 0 for a start written after the stop (Machine.liftStop). A claim
 	// write keeps the greater of the stored mark and its own, so that a save from a snapshot older than a stop

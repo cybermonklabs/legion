@@ -45,22 +45,19 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 			return 0, "", false, false
 		}
 		if taskHeld {
-			binding := ""
+			retry := supervise.TaskRetry{Launch: launch, Generation: c.Generation, StoppedRow: c.StoppedStartRow,
+				Stopped: c.StopHolds()}
 			if launch != nil {
-				binding = c.Pending.ID
+				retry.Binding = c.Pending.ID
 			}
 			if launch != nil && c.StopHolds() && s.endStoppedTaskLaunch != nil {
-				if err := s.endStoppedTaskLaunch(r.Context(), token, *launch, c.Pending.TaskLaunchProof); err != nil {
-					s.logRequestFailure(r, err, "api: end the launch the stop of a task worker ended", "claim", token,
-						"issue", launch.Issue, "launch", launch.Launch)
-					s.refuse(w, r, http.StatusInternalServerError,
-						fmt.Sprintf("could not end the launch %d of %s that the stop of %s ended: %v", launch.Launch, launch.Issue, token, err))
+				if err := s.endTheStoppedLaunch(r.Context(), c, *launch); err != nil {
+					s.operationFailure(w, r, by, "retry", token, err)
 					return 0, "", false, false
 				}
 			}
 			ctx, decided := s.decision(r, token)
-			err := m.PrepareTaskRetry(ctx, supervise.TaskRetry{Launch: launch, Binding: binding, Generation: c.Generation,
-				StoppedRow: c.StoppedStartRow})
+			err := m.PrepareTaskRetry(ctx, retry)
 			decided()
 			if err != nil {
 				s.operationFailure(w, r, by, "retry", token, err)
@@ -93,6 +90,15 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 		}
 	}
 	return s.machineRetry(w, r, m, token, fresh, forgot, by)
+}
+
+func (s *server) endTheStoppedLaunch(ctx context.Context, c supervise.Claim, launch claim.TaskLaunch) error {
+	err := s.endStoppedTaskLaunch(ctx, c.Token, launch, c.Pending.TaskLaunchProof, c.StoppedStartRow, c.Generation)
+	if errors.Is(err, store.ErrTaskCustodyChanged) {
+		return &supervise.RefusedError{State: c.State, Request: "retry the task launch", Err: fmt.Errorf(
+			"%w; its stop and launch stay as they are: read the claim's state (`read_state`, or `legion claims list`), then send the retry again", err)}
+	}
+	return err
 }
 
 func (s *server) taskHeldRetry(r *http.Request, c supervise.Claim, fresh bool) (*claim.TaskLaunch, []string, bool, error) {
