@@ -313,9 +313,9 @@ describe("a direct post's write receipt", () => {
 
   test("a row tagged for another post does not credit a take of the same key", () => {
     const other = { type: "message", message: { role: "user", timestamp: 9, tag: "post-b" } };
-    expect(
-      heldPostRows([promise("post-a"), take("post-a", 9), other], [open("post-a")]).size
-    ).toBe(0);
+    expect(heldPostRows([promise("post-a"), take("post-a", 9), other], [open("post-a")]).size).toBe(
+      0
+    );
   });
 
   test("the row search parses no entry another extension wrote", () => {

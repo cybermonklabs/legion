@@ -21,6 +21,7 @@ import {
   USER_TURN_ORIGIN_ENTRY,
 } from "../src/transcript-messages";
 import { MESSAGE_TAKEN_ENTRY } from "../src/untaken-messages";
+import { WRITE_RECEIPT_ENTRY } from "../src/write-receipts";
 import type { EnvoyModule } from "../test/envoy-module";
 import { createPi, rowLogSink, useExtensionHarness } from "../test/extension-harness";
 import { writeLongSession } from "../test/long-session";
@@ -52,6 +53,7 @@ const ENVOY_KINDS = [
   STALE_ASKS_PROMPTED_ENTRY,
   STOP_WITHDRAWN_ENTRY,
   USER_TURN_ORIGIN_ENTRY,
+  WRITE_RECEIPT_ENTRY,
 ];
 
 type Register = (name: string, rule: unknown) => void;
