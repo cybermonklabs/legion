@@ -62,6 +62,7 @@ import {
   safeRetryGuidance,
 } from "../conversation/delivery";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
+import { UNSUBSCRIBE_SENDING } from "../issue/unsubscribe-words";
 import {
   DESKTOP_WIDTH,
   issue as drawerIssue,
@@ -536,6 +537,10 @@ test("Unsubscribe's Retry takes no press while the write it sent again is out", 
       retry,
       "Unsubscribe's Retry reads busy while its write is out, as a read's Retry does"
     ).not.toHaveAttribute("aria-busy");
+    expect(
+      retry,
+      "Unsubscribe's Retry does not say why it takes no press"
+    ).toHaveAccessibleDescription(UNSUBSCRIBE_SENDING);
     await userEvent.click(retry);
     expect(
       unsubscribeIssueSession,
@@ -656,6 +661,10 @@ test("a first read of the subscribers that failed keeps its line and its Retry, 
       );
     });
     expect(retry, "Retry turned disabled while the read it sent again is out").toBeEnabled();
+    expect(
+      retry,
+      "Retry does not say that it takes no press while the read it sent again is out"
+    ).toHaveAttribute("aria-disabled", "true");
     expect(document.activeElement, "Retry lost the focus while the read it sent again is out").toBe(
       retry
     );
@@ -1529,6 +1538,7 @@ test("a comment's facts pin it, resolve its thread and accept its suggestion", a
     const resolve = control(CONTROL_LABELS.resolve);
     expect(resolve).toHaveProperty("disabled", false);
     expect(resolve?.getAttribute("aria-busy")).toBe("true");
+    expect(resolve?.getAttribute("aria-disabled")).toBe("true");
     expect(document.activeElement, "the focus fell to the page with the facts' Retry").toBe(
       resolve
     );
