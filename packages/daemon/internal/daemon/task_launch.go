@@ -392,10 +392,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			}
 			continue
 		}
-		a, recorded := taskAttemptOf(snapshot, other.Attempt)
-		if recorded && a.Current && !taskReportReceipted(a, other) {
-			return nil
-		}
 	}
 	if role == claim.RoleMerger && issue == snapshot.Issue {
 		if exists && m.View().State == supervise.StateWorking {
