@@ -30,7 +30,7 @@ use incremental::{Error, Result};
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Instant;
 
 /// Goes up with each change of what a key means, of what a module's compile gets, or of what is recorded of it.
@@ -84,8 +84,18 @@ struct Shared {
     loads: HashMap<usize, Arc<[Load]>>,
     /// See [`lists::led_by_meta`].
     is_led: Vec<bool>,
+    steady: OnceLock<Vec<Steady>>,
     heads: Mutex<Heads>,
     compiler: Box<dyn Compiler>,
+}
+
+/// Answers about a module that rest on nothing but the project as it was loaded, so they stay the same for this run.
+#[derive(Default)]
+struct Steady {
+    /// The digest of [`Shared::asks`].
+    asks: String,
+    /// See [`Shared::inputs`].
+    inputs: Option<String>,
 }
 
 /// The plug-in for one project.
@@ -255,6 +265,14 @@ impl Shared {
         }
         let of = if of.len() == 1 { of.remove(0) } else { json!(of) };
         Some(sha256(of.to_string().as_bytes()))
+    }
+
+    fn steady(&self, node: usize) -> &Steady {
+        let of = |node: usize| match self.graph.nodes[node].module {
+            Some(_) => Steady { asks: digest_of(&self.asks(node)), inputs: self.inputs(node) },
+            None => Steady::default(),
+        };
+        &self.steady.get_or_init(|| side_by_side(self.graph.nodes.len(), of))[node]
     }
 
     /// Whether the toolchain is the one that its manifest lists. Which one that is stands in the inputs of each module.
@@ -492,7 +510,17 @@ impl Lake {
             loads.extend((0..graph.nodes.len()).filter(|node| graph.nodes[*node].module.is_some()).filter_map(of));
         }
         let step_of = steps.iter().map(|step| step.name.clone()).zip(0..).collect();
-        let shared = Arc::new(Shared { project, graph, steps, step_of, loads, is_led, heads, compiler });
+        let shared = Arc::new(Shared {
+            project,
+            graph,
+            steps,
+            step_of,
+            loads,
+            is_led,
+            steady: OnceLock::new(),
+            heads,
+            compiler,
+        });
         let ((work, next), (say, ran)) = (channel::<Work>(), channel());
         let next = Arc::new(Mutex::new(next));
         for _ in 0..jobs.max(1) {
@@ -586,27 +614,27 @@ impl Lake {
         &self.shared.graph
     }
 
+    fn asks_of(&self, unit: &str) -> Asks {
+        match self.shared.work(unit) {
+            Some(Work::Module(node)) => self.shared.asks(node),
+            Some(Work::Step(step)) => {
+                Asks { asks: vec![own("native", &self.shared.steps[step].name)], complete: Complete::Unsaid }
+            }
+            None => Asks::default(),
+        }
+    }
+
     fn known(&self, question: &Question) -> Given {
         let shared = &self.shared;
         let answer = |text: Option<String>| Given::Answer(text.map_or(Answer::Unknown, Answer::Found));
         match question {
-            Question::Units(None) => {
-                let units = serde_json::to_value(shared.units()).expect("units are JSON");
-                // Nobody compares it.
-                full(Some(Answer::Found("the units".to_owned())), Some(units))
-            }
-            Question::Units(Some(_)) => full(None, Some(json!([]))),
-            Question::Asks(name) => {
-                let asks = match shared.work(name) {
-                    Some(Work::Module(node)) => shared.asks(node),
-                    Some(Work::Step(step)) => {
-                        let step = &shared.steps[step];
-                        Asks { asks: vec![own("native", &step.name)], complete: Complete::Unsaid }
-                    }
-                    None => Asks::default(),
-                };
-                full(None, Some(serde_json::to_value(asks).expect("questions are JSON")))
-            }
+            // Nobody compares it. The units themselves come by [`Plugin::units`].
+            Question::Units(_) => answer(Some("the units".to_owned())),
+            // What it asks comes by [`Plugin::asks`].
+            Question::Asks(name) => answer(Some(match shared.node(name) {
+                Some(node) => shared.steady(node).asks.clone(),
+                None => digest_of(&self.asks_of(name)),
+            })),
             Question::MayKeep(name) => {
                 let is_refused = |work: &Work| matches!(work, Work::Module(node) if shared.refused(*node).is_some());
                 answer(shared.work(name).filter(|work| !is_refused(work)).map(|_| "yes".to_owned()))
@@ -616,7 +644,7 @@ impl Lake {
             }
             Question::Own(kind, _) if kind == "toolchain" => Given::Answer(shared.toolchain()),
             Question::Own(kind, name) if kind == "inputs" => {
-                answer(shared.node(name).and_then(|node| shared.inputs(node)))
+                answer(shared.node(name).and_then(|node| shared.steady(node).inputs.clone()))
             }
             Question::Own(kind, path) if kind == opens::OPENS => {
                 Given::Answer(opens::answer(&shared.project.root.join(path)))
@@ -644,9 +672,9 @@ fn not_done(unit: &str) -> Ran {
     }
 }
 
-fn full(answer: Option<Answer>, value: Option<serde_json::Value>) -> Given {
-    let (text, file) = (None, None);
-    Given::Full(Full { answer, text, value, file, by_asker: false, rests_on: Vec::new(), complete: Complete::Unsaid })
+/// The answer that the engine gives itself where such a value comes as JSON. It stands in the records.
+fn digest_of(asks: &Asks) -> String {
+    sha256(serde_json::to_string(asks).expect("questions are JSON").as_bytes())
 }
 
 impl Plugin for Lake {
@@ -711,6 +739,14 @@ impl Plugin for Lake {
         Ok(answers.collect())
     }
 
+    fn units(&mut self, of: Option<&str>) -> Option<Vec<Unit>> {
+        Some(if of.is_none() { self.shared.units() } else { Vec::new() })
+    }
+
+    fn asks(&mut self, unit: &str) -> Option<Asks> {
+        Some(self.asks_of(unit))
+    }
+
     fn differs(&mut self, two: Vec<Two>) -> Result<Vec<Option<Vec<Group>>>> {
         Ok(side_by_side(two.len(), |at| self.shared.differs(&two[at])))
     }
@@ -762,5 +798,22 @@ impl Plugin for Lake {
 
     fn restart(&mut self) -> Result<()> {
         Err(Error::new("a compile has no time limit, so it can not be ended"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The records name it, so another one would compile the whole project once.
+    #[test]
+    fn what_a_module_asks_has_the_digest_that_the_engine_gives_the_json_value() {
+        let doubt = Complete::No("a \"doubt\" about \u{e9}\n".to_owned());
+        let asks =
+            vec![own("inputs", "A.\u{ab}b c\u{bb}"), own("toolchain", ""), Question::File("A/b \\ c.lean".to_owned())];
+        for complete in [doubt, Complete::Unsaid, Complete::Yes] {
+            let asks = Asks { asks: asks.clone(), complete };
+            assert_eq!(digest_of(&asks), sha256(serde_json::to_value(&asks).unwrap().to_string().as_bytes()));
+        }
     }
 }

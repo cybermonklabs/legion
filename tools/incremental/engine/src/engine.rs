@@ -701,6 +701,12 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// The units that the plug-in gave with its answer to this question, or beside it ([`Plugin::units`]).
+    fn listed_units(&mut self, question: QuestionNo, of: Option<&str>) -> Result<Option<Vec<Unit>>> {
+        let units: Option<Vec<Unit>> = self.read(question)?;
+        Ok(units.or_else(|| self.plugin.as_deref_mut()?.units(of)))
+    }
+
     /// The units of the project, or those that a unit makes.
     pub fn units(&mut self, of: Option<&str>) -> Result<Vec<Unit>> {
         let _span = profile::Span::new(profile::Class::Units);
@@ -708,8 +714,8 @@ impl<'a> Engine<'a> {
         self.today.begin(self.began()?, self.ended(), self.world.looks_number());
         self.find(None, &[question])?;
         self.listed.insert(of.map(str::to_owned), self.answer(None, question).clone());
-        let units: Option<Vec<Unit>> = self.read(question)?;
-        let units = units
+        let units = self
+            .listed_units(question, of)?
             .ok_or_else(|| Error::new(format!("{} has no value", text(self.store.facts.questions.get(question)))))?;
         self.take_lists(&units)?;
         Ok(units)
@@ -932,7 +938,8 @@ impl<'a> Engine<'a> {
             if let Some(standpoint) = unit.standpoint.as_ref().filter(|_| names_a_load && unit.asker.is_some()) {
                 refuse_standpoint(&unit.unit, standpoint)?;
             }
-            let asks: Asks = self.read(first[1])?.unwrap_or_default();
+            let asks: Option<Asks> = self.read(first[1])?;
+            let asks = asks.or_else(|| self.plugin.as_deref_mut()?.asks(&unit.unit)).unwrap_or_default();
             let asker = unit.asker.as_deref().map(|asker| self.today.asker(asker));
             let known = asks.asks.iter().map(|question| self.number(question.clone()));
             let questions: Vec<QuestionNo> = first.iter().copied().chain(known).collect();
@@ -2123,7 +2130,7 @@ impl<'a> Engine<'a> {
         self.world.moved();
         self.today.begin(self.now()?, self.ended(), None);
         self.find(None, &[&questions[..], &[listed]].concat())?;
-        let units: Vec<Unit> = self.read(listed)?.unwrap_or_default();
+        let units = self.listed_units(listed, None)?.unwrap_or_default();
         let needs = self.needs_settled(&units);
         let mut seen = Map::default();
         let (today, from) = self.sources();

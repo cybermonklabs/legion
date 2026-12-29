@@ -2,8 +2,8 @@
 
 use crate::clock::Clock;
 use crate::message::{
-    Answer, Asked, Asker, Complete, Do, Full, Given, Group, Handed, Load, Named, Observer, Output, Part, Question, Ran,
-    Reply, Request, SPEAKS, Two,
+    Answer, Asked, Asker, Asks, Complete, Do, Full, Given, Group, Handed, Load, Named, Observer, Output, Part,
+    Question, Ran, Reply, Request, SPEAKS, Two, Unit,
 };
 use crate::profile::{self, Class, Span};
 use crate::start::{ACCEPTED, PLUG_IN, Plain, Seen, Start, Started};
@@ -46,6 +46,15 @@ pub trait Plugin {
     /// Today's answers, in the order of the questions. `values` holds what the plug-in asked for and what the questions
     /// rested on before.
     fn answer(&mut self, asker: Option<&str>, questions: Vec<Question>, values: Vec<Handed>) -> Result<Vec<Given>>;
+    /// The units of the project, or those that a unit makes, where its answer to [`Question::Units`] has no value. A plug-in
+    /// in this process has them as they are, and a value would only be made to be taken apart again.
+    fn units(&mut self, _of: Option<&str>) -> Option<Vec<Unit>> {
+        None
+    }
+    /// What is known of this unit before it runs, where its answer to [`Question::Asks`] has no value, for the same reason.
+    fn asks(&mut self, _unit: &str) -> Option<Asks> {
+        None
+    }
     /// Today's answers for several askers, for each in the order of its questions.
     fn answer_many(&mut self, asks: Vec<Asker>) -> Result<Vec<Vec<Given>>> {
         asks.into_iter().map(|one| self.answer(Some(&one.asker), one.questions, Vec::new())).collect()
