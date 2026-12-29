@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `scripts/e2e/nats-callout-sessions.sh` removes its scratch directory, which holds the model keys
+  with `--real-hosts`, also where the processes of a client could not be read. `dev-stack.sh
+  --callout` gives natsd its ports in one place.
+time: 2026-12-29T03:08:00Z
+custom:
+  Issue: INFRA-9025

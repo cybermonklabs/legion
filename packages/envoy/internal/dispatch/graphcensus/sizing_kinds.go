@@ -3,15 +3,14 @@ package graphcensus
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -563,15 +562,15 @@ func storeKinds() []StoreKind {
 const sizingAuthors = `(select null::text, null::text, null::timestamptz where false) stored (kind, id, at)`
 
 // reachesANode is true of a topic the outbox reads as a node of the store (outbox's
-// nodeOfSubject): a role's topic with a name after the prefix, or a session's topic on either form
-// of its copy that names a session (model.SessionOfTopicSQL), and that name inside the store's
-// address bound, since the outbox leaves out a delivered_to whose far end is past it
-// (outbox.deliveredGraph). topic is the SQL expression that holds the topic. The role prefix is
-// ASCII, so the bytes past it are the name's.
+// nodeOfSubject): a role's topic that names a claim (subjectnames.RoleClaimSQL), or a session's
+// topic on any form of its copy that names a session (subjectnames.AgentSessionSQL), and that name
+// inside the store's address bound, since the outbox leaves out a delivered_to whose far end is
+// past it (outbox.deliveredGraph). topic is the SQL expression that holds the topic.
 func reachesANode(topic string) string {
-	role := `(` + topic + ` like '` + contracts.RoleTopicPrefix + `_%' and octet_length(` + topic + `) - ` +
-		strconv.Itoa(len(contracts.RoleTopicPrefix)) + ` <= ` + addressBound + `)`
-	return `(` + role + ` or coalesce(octet_length(` + model.SessionOfTopicSQL(topic) + `) between 1 and ` + addressBound + `, false))`
+	reaches := func(name string) string {
+		return `coalesce(octet_length(` + name + `) between 1 and ` + addressBound + `, false)`
+	}
+	return `(` + reaches(subjectnames.RoleClaimSQL(topic)) + ` or ` + reaches(subjectnames.AgentSessionSQL(topic)) + `)`
 }
 
 // sizingWritesWith is the sets of rows several terms count over, each read once for every term

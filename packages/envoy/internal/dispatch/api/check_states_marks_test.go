@@ -936,7 +936,7 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		standIn, client := newReconcileStandIn(t)
 		standIn.answer(eachHeadH1, http.StatusNotFound)
 		rig.suiteRequested(t, 70, eachHeadH1, 701)
-		rig.record(70, eachHeadH1, checkStatesJob, 701, "completed", "success")
+		rig.recordSuccess(70, eachHeadH1, checkStatesJob, 701, func() { rig.awaitRecordProcessed(t, 70, eachHeadH1) })
 		verifyRead(t, rig.reconciler(t, client, nil), standIn, eachHeadH1, 0)
 		rig.awaitRecordProcessed(t, 70, eachHeadH1)
 		wantEachMarked(t, rig, linked, 2, "the run's write, its suite's completion and the refused verify")
@@ -951,7 +951,7 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		settleOwed(t, rig.checkStatesRig)
 		start := lastMark(t, rig.database)
 		rig.record(70, eachHeadH1, checkStatesJob, 701, "in_progress", "")
-		rig.awaitDueMark(t, rig.issue)
+		rig.awaitRecordProcessed(t, 70, eachHeadH1)
 		recordKey := cistore.Key(ciSettlementOwner, ciSettlementName, "70", eachHeadH1)
 		latest, err := rig.listener.bucket().Get(testnats.Context(t), recordKey)
 		if err != nil {
@@ -978,7 +978,7 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		}
 		settleOwed(t, rig.checkStatesRig)
 		before := lastMark(t, rig.database)
-		rig.record(70, eachHeadH1, checkStatesJob, 701, "completed", "success")
+		rig.recordSuccess(70, eachHeadH1, checkStatesJob, 701, func() {})
 		verifyKey := "verify." + recordKey
 		testwait.Until(t, "the listener's verify request of the former head H1", func() (bool, bool) {
 			held := rig.listener.holds(verifyKey)
@@ -1053,7 +1053,7 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		standIn, client := newReconcileStandIn(t)
 		standIn.concluded(eachHeadH1, 701, "success")
 		rig.suiteRequested(t, 70, eachHeadH1, 701)
-		rig.record(70, eachHeadH1, checkStatesJob, 701, "completed", "success")
+		rig.recordSuccess(70, eachHeadH1, checkStatesJob, 701, func() { rig.awaitRecordProcessed(t, 70, eachHeadH1) })
 		verifyRead(t, rig.reconciler(t, client, nil), standIn, eachHeadH1, 0)
 		rig.awaitSettlement(t, 70, 1)
 		rig.awaitSettled(t, 70, eachHeadH1)
@@ -1064,7 +1064,7 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		t.Parallel()
 		rig, linked := ciRecordWrites(t, checkStatesRigOptions{})
 		rig.suiteRequested(t, 70, eachHeadH1, 701)
-		rig.record(70, eachHeadH1, checkStatesJob, 701, "completed", "success")
+		rig.recordSuccess(70, eachHeadH1, checkStatesJob, 701, func() { rig.awaitRecordProcessed(t, 70, eachHeadH1) })
 		rig.awaitSettlement(t, 70, 1)
 		rig.awaitSettled(t, 70, eachHeadH1)
 		rig.awaitRecordProcessed(t, 70, eachHeadH1)

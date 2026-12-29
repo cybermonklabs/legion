@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -143,8 +144,6 @@ func TestSeedFinishTimeoutEndsAWaitOnABlockedCount(t *testing.T) {
 	}
 }
 
-// sessionAnswering holds the answers to each query in order. A query with none left waits until its
-// context ends.
 type sessionAnswering map[string][]any
 
 type scannedRow func(dest any) error
@@ -179,20 +178,20 @@ func TestSeedFinishTimeoutEndsACountThatStopsAnswering(t *testing.T) {
 		session sessionAnswering
 		want    string
 	}{
-		{"a later poll", sessionAnswering{sqlUnpublishedEvents: {int64(3)}}, "the outbox still holds 3 unpublished events"},
+		{"a later poll", sessionAnswering{sqlUnpublishedEvents: {int64(3)}}, "at the last answer, the outbox still holds 3 unpublished events"},
 		{"the count after the delete", sessionAnswering{
 			sqlUnpublishedEvents: {int64(0)}, sqlBlockIndexTables: {false}, sqlRequestKeysTable: {true},
 		}, sqlRequestKeysCount},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			fin := seedFinisher{timeout: 100 * time.Millisecond, poll: time.Millisecond, lg: log.New(io.Discard, "", 0)}
-			ended := make(chan error, 1)
-			go func() { ended <- fin.finish(t.Context(), c.session) }()
-			err := testwait.Receive(t, "seed-finish to end its wait on "+c.name, ended)
-			if err == nil || !strings.Contains(err.Error(), c.want) {
-				t.Errorf("seed-finish ended with %v, want %q named", err, c.want)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				fin := seedFinisher{timeout: 100 * time.Millisecond, poll: time.Millisecond, lg: log.New(io.Discard, "", 0)}
+				err := fin.finish(t.Context(), c.session)
+				if err == nil || !strings.Contains(err.Error(), c.want) {
+					t.Errorf("seed-finish ended with %v, want %q named", err, c.want)
+				}
+			})
 		})
 	}
 }

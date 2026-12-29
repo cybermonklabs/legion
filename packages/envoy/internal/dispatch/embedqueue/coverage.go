@@ -209,6 +209,7 @@ var insertMissingIssues = `
 	select $1::text, item.id, item.text, item.hash, embeddings_owner_project_key($1::text, item.id)
 	from (` + issueItems + `) item
 	where not exists (select 1 from embeddings e where e.kind = $1::text and e.id = item.id)
+	order by item.id
 	limit $2
 	on conflict (kind, id) do nothing`
 
@@ -216,26 +217,31 @@ var insertMissingIssues = `
 // current text (text changed with the trigger off, as a restore or replication does) at that
 // text, starting the row's wait and attempts again as embeddings_enqueue does on a text change;
 // a text with nothing to embed is repaired too, and scanPending then settles the row.
-// It is a compare-and-swap: the stale CTE captures each row's content_hash as seen, and the
-// update writes only where the row still holds seen. Under READ COMMITTED an update that finds
-// its row changed since the statement's snapshot re-checks its WHERE against the newest version,
-// so a trigger write committing after the read makes the update skip that row, keeping the
-// trigger's text, hash, claim and counters. The CTE takes no row lock (FOR UPDATE would re-read
-// the newest version into seen and defeat the check).
+// It is a compare-and-swap: the stale CTE captures each row's content_hash as seen, and the locked
+// CTE keeps only the rows that still hold seen. Under READ COMMITTED a row lock that finds its row
+// changed since the statement's snapshot re-checks its conditions against the newest version, so a
+// trigger write committing after the read makes the repair skip that row, keeping the trigger's
+// text, hash, claim and counters. The stale CTE itself takes no row lock, which would re-read the
+// newest version into seen and defeat the check.
 var repairStaleIssues = `
 	with stale as (
-		select e.kind, e.id, e.content_hash as seen, item.text, item.hash
+		select e.kind, e.id, e.content_hash as seen, item.hash
 		from (` + issueRows + `) item
 		join embeddings e on e.kind = $1::text and e.id = item.id
 		where e.content_hash <> item.hash
 		limit $2
+	),
+	locked as materialized (
+		select e.kind, e.id, stale.hash
+		from stale join embeddings e on e.kind = stale.kind and e.id = stale.id and e.content_hash = stale.seen
+		` + lockedInKeyOrder + `
 	)
 	update embeddings e
-	set text_snapshot = stale.text, content_hash = stale.hash, attempt_count = 0,
+	set text_snapshot = item.text, content_hash = locked.hash, attempt_count = 0,
 	    confirmed_failures = 0, dead = false, dead_model = null, next_attempt_at = now(),
 	    pending_since = now()
-	from stale
-	where e.kind = stale.kind and e.id = stale.id and e.content_hash = stale.seen`
+	from locked join (` + issueRows + `) item on item.id = locked.id
+	where e.kind = locked.kind and e.id = locked.id`
 
 // recordIssueSources records the source (issueSource) of up to $1 issues whose current source is
 // not the one recorded, or that have none recorded, and whose embeddings row holds the issue's
@@ -657,52 +663,6 @@ func recheckCoverage(ctx context.Context, deps Deps) (identityRun, error) {
 	return steps, nil
 }
 
-// runCoverage runs the coverage pass (Cover) once at start, then repeats the identity and
-// recordIssueSources steps after each duty.Jittered(identityRecheckInterval) wait, for as long as
-// the process runs. Writes reach the queue through their triggers in their own transactions, so
-// the rest of the pass - what no trigger saw - has nothing new to find until the next boot.
-//
-// The identity steps do have something new to find at any moment: a process of the configuration
-// before a rolling deploy keeps embedding until it stops, and every vector it commits is one
-// this identity must drop. Nothing else would drop it. The scan loop selects only rows whose
-// embedded_hash is distinct from content_hash, which such a row's is not, and search compares a
-// stored vector only with a query vector of its own identity, so that item would be matched by
-// nothing until some later boot's pass. A run that finds no such row is evidence about the
-// moment it looked and about no later one, which is why the loop keeps looking rather than
-// stopping at the first clean run.
-//
-// So does the record step. Every edit of an issue's title or spec, and every new text its
-// trigger writes, changes the issue's inputs from the ones recorded, and until a run records the
-// new inputs the refresh of the issue's state row (search_coverage_issue_refresh) builds and
-// hashes its text at each write of those inputs and at each recount that finds the issue stale,
-// where recording them only at boot would let that cost grow for as long as the process lives.
-//
-// What that costs, while there is nothing to do, is activeIdentity's reads - the one
-// embedder_active row and the live server processes - and two statements more: foreignRows, six
-// probes that each read one descent of an index of embeddings, whatever the covered kinds hold,
-// and recordIssueSources, which reads every issue's inputs (the latest primary version's id and
-// xmin, never its markdown) and its recorded source, and builds and hashes the text only of an
-// issue whose inputs are not the recorded ones: with nothing to do, none (about 5 ms over 335
-// issues on a test Postgres, where hashing every issue's text took 150 ms). A run that finds a
-// row of another identity pays two statements per kind on top, each repeated until it changes
-// nothing, and only while such rows remain and this process's embedder holds the active identity.
-// Six probes of two indexes of embeddings every ten minutes are the right price for what they buy:
-// without them a vector another identity commits after this process's boot pass is matched by no
-// search and reached by no scan for as long as this process lives.
-//
-// A run that skipped the steps because the embedder had not answered runs them again as soon as
-// it does (Deps.proven: the queue's first successful embed), not ten minutes later; one that
-// skipped them because this process's identity is not the active one has nothing of its own to
-// wait for, and looks again on the timer, since the identity it is configured with becomes
-// active once no live process carries the one before it. A failed run is logged and tried again
-// after identityRecheckInterval, a failed boot pass as the whole pass since it may have failed
-// before its later steps: every step is idempotent and safe beside a live write, so nothing is
-// lost by waiting. A boot pass whose report alone failed has done every step, so it does not
-// fail (coverPass). The context ending returns at once. The wait between runs is a timer on the
-// queue's clock (Deps.Clock).
-//
-// After each pass that succeeded it reports the wait it settles into to a test of this package
-// (reportParked).
 func runCoverage(ctx context.Context, deps Deps) {
 	c := deps.clock()
 	pass := coverPass

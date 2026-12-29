@@ -402,7 +402,6 @@
 ["TestARoomALateSettlementLoadedStaysForAWriterThatTookItUp"]	300
 ["TestARoomALateSettlementLoadedStaysForAWriterThatTookItUpWhileItLoaded"]	300
 ["TestARoomAnswerTooLargeForOneNotificationIsSplitIntoParts"]	300
-["TestARoomAppendWhoseUnlockDoesNotFreeTheLockClosesItsConnection"]	300
 ["TestARoomBehindTheHeadKeepsWritingAndCatchesUp"]	300
 ["TestARoomChangeAfterAWritesReadCostsItsVersionNoRender"]	300
 ["TestARoomCloseCompactionFoldsOnlyTheRowsOlderThanTheTail"]	300
@@ -436,7 +435,7 @@
 ["TestARoomWritesAgainAfterASupersededSettlementAppendsItsRepair"]	300
 ["TestARoomWritesAgainAfterItsOwnBrowserAppend"]	300
 ["TestARoomWritesAgainAfterItsSettlementAppendsARepair"]	300
-["TestARoomsAppendBatchHoldsItsXidForItsWritesPipelineAlone"]	300
+["TestARoomsAppendBatchHoldsItsXidForItsWritesAndItsCommitAlone"]	300
 ["TestARoomsAwarenessFiresItsObserversWithItsLockReleased"]	300
 ["TestARoomsHeldUpdatesStayBoundedAcrossManyAppendsAndAnUpload"]	300
 ["TestARoomsParkedOnlyCommitIsStoredAndReplaysFromItsLog"]	300
@@ -895,7 +894,6 @@
 ["TestClosingAnIssueOnATrackedContextPersistsEveryDocumentsCredit"]	300
 ["TestClosingAnIssueOnOneProcessClosesEveryProcessesRoomsAndReopeningMakesThemWritable"]	300
 ["TestClosingAnIssueReleasesItsUnsettledDocuments"]	300
-["TestColdLoadTimeoutIsServiceUnavailable"]	300
 ["TestColdReadAfterAnEditSeesTheEdit"]	300
 ["TestColdReadCacheEvictsTheLeastRecentlyReadDocument"]	300
 ["TestColdReadDoesNotLeakCallerMutations"]	300

@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+    The merge bot no longer leaves a `merge-bot` success on a pull request that it did not merge when the process that posted it had lost the merge window's lease.
+    Right before each success, the bot asks the database whether its merge intent still stands and whether another pass has taken the lease. It posts the success only if the intent stands and no pass has taken the lease. If the database gives no answer, it tries to take back what it has posted for that merge, and a later landing step does so if it cannot.
+    Where a process stopped or lost the lease between the intent and the record of its posts, the next landing step takes back each success as soon as it shows on GitHub. For a success that does not show, it waits until two minutes after the intent. That landing merges nothing more until then. A success that comes still later stands until the next start of the process takes it back.
+    A process that lost the lease records nothing more of the landing that the new holder runs: it fails, finishes and discards no landing, plans and records no failure posts, starts no stack merge and writes no `drained` row. Its sweeps post no failure on heads that the new holder may merge. It still records what GitHub did with its own merges.
+    A merge that landed on another commit than the one the bot read is recorded together with the stop of its landing. No later pass merges the next unit on that commit, also where the process stopped or lost the lease in between.
+    Where GitHub refused a merge, or failed a stack merge, and the process then stopped or lost the lease, the next landing step stops the landing and does not try that merge again. If the bot sees that a refused pull request merged in another way before it posts the failure, the landing goes on.
+    While a roll from an older release runs, a process of that release does not check first. The newer process still takes its late success back.
+time: 2026-12-29T04:00:00Z
+custom:
+    Issue: INFRA-7369
