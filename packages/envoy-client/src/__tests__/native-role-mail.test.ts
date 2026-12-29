@@ -45,6 +45,7 @@ class Rig {
   onGive: RoleHost["give"] = () => {};
   onTell: (role: string, kind: string) => void = () => {};
   onSend: () => void = () => {};
+  onBeat: () => void = () => {};
   onDrop: (verb: RoleRequest["verb"]) => void = () => {};
   onLog: () => void = () => {};
   random = () => 0;
@@ -91,6 +92,7 @@ class Rig {
         },
         close: () => {},
         beat: (end, answer) => {
+          this.onBeat();
           const beat = {
             end,
             at: this.clock.now(),
@@ -1007,6 +1009,29 @@ describe("a word of the host from inside a callback", () => {
     expect(rig.since()).toContain("end");
   });
 
+  for (const kind of ["up", "rights"] as const) {
+    test(`rule 9: no message from before a break reaches the host where ${kind} finds the connection gone again`, async () => {
+      const rig = new Rig().holds(1, 2, 3);
+      rig.given[1]?.answer("not-now");
+      rig.given[2]?.answer("not-now");
+      if (kind === "up") rig.mail.down();
+      rig.onSend = () => {
+        rig.onSend = () => {};
+        throw new Error("the socket is gone");
+      };
+      rig.onLog = () => {
+        rig.onLog = () => {};
+        rig.mail.down();
+        rig.since();
+        rig.given[0]?.answer("not-now");
+      };
+      rig.mail[kind]();
+      expect(rig.logged).toHaveLength(1);
+      await rig.wait(MINUTE);
+      expect(rig.since()).toEqual([]);
+    });
+  }
+
   test("rule 9: a connection that breaks at the first role it reaches brings no call of the next", async () => {
     const rig = new Rig().holds();
     rig.mail.want(TESTER);
@@ -1152,6 +1177,32 @@ describe("the program's end", () => {
       expect(rig.sent.map(text)).toContain(isKnown ? "release 7" : "release 8");
     });
   }
+
+  test("E5: a heartbeat that finds the connection gone again does not end the recovery", async () => {
+    const rig = new Rig().holds(1);
+    rig.mail.down();
+    rig.given[0]?.answer("handled");
+    void rig.mail.release(REVIEWER, "release");
+    void rig.mail.close(SECOND);
+    await rig.wait(700);
+    rig.onBeat = () => {
+      rig.onBeat = () => {};
+      throw new Error("the socket is gone");
+    };
+    rig.onLog = () => {
+      rig.onLog = () => {};
+      rig.mail.down();
+    };
+    rig.since();
+    rig.mail.heartbeatUp();
+    expect(rig.logged).toHaveLength(1);
+    await rig.wait(200);
+    expect(rig.since()).toEqual([]);
+    rig.mail.up();
+    rig.answer("receipt", DONE);
+    await rig.wait(1);
+    expect(rig.sent.map(text)).toContain("release 7");
+  });
 
   test("E5: receipt and release still go before the end on a connection that comes late", async () => {
     const rig = new Rig().holds(1);
