@@ -617,7 +617,11 @@ run_nats_mutant() {
 		run_named_test "$COPY" "$package" "${bins[$package]}" "$log" "$test" "" "$deadline"
 		CALLOUTD_ROOT=""
 		case "$RESULT" in
-		failed) caught+="${caught:+, }$package $test" ;;
+		failed)
+			caught+="${caught:+, }$package $test"
+			echo "FAILING: $name $test"
+			grep -E -A 14 '^[[:space:]]+[A-Za-z0-9_]+\.go:[0-9]+:' "$log" | head -n 24 | cut -c1-420 | sed 's/^/  | /' || true
+			;;
 		"no verdict")
 			unknown+="${unknown:+, }$package $test ($RESULT$REASON)"
 			unknown_log="${unknown_log:-$log}"
