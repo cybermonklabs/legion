@@ -85,6 +85,7 @@ const tables = [
   "doc_room_state",
   "artifact_versions",
   "artifact_version_forms",
+  "artifact_version_pass_owed",
   "artifacts",
   "issue_external_links",
   "issues",
@@ -294,6 +295,10 @@ const rewrites = [
   {
     table: "podview_metric_refreshes",
     set: "attempted_at = '-infinity', held_until = '-infinity'",
+  },
+  {
+    table: "artifact_version_pass_sweep",
+    set: "after_artifact = NULL, marked = 0, finished_at = now(), left_rows = NULL, left_at = NULL",
   },
 ];
 
