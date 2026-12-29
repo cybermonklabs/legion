@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -22,7 +23,7 @@ import (
 func correctionDeleteRoutes(t *testing.T) map[refs.ItemKind]string {
 	t.Helper()
 	routes := map[refs.ItemKind]string{}
-	for _, declared := range api.RouteRegistriesDeclarationsForTest(api.PackageRegistriesForTest()) {
+	for _, declared := range core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()) {
 		if declared.Method != http.MethodDelete || declared.ID == nil || !strings.HasSuffix(declared.Pattern, "/{id}") {
 			continue
 		}
@@ -258,7 +259,7 @@ func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 	}
 
 	events := decodedIssueEvents(t, handler, issue.Key)
-	if len(events) >= api.MaxEventPageForTest {
+	if len(events) >= core.MaxEventPageForTest {
 		t.Fatalf("the issue's events fill a whole page (%d), so the read may leave correction events out", len(events))
 	}
 	documentLog := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/events", nil, "alice")
@@ -269,7 +270,7 @@ func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 		Type    string
 		Payload map[string]any
 	}](t, documentLog)
-	if len(documentEvents) >= api.MaxEventPageForTest {
+	if len(documentEvents) >= core.MaxEventPageForTest {
 		t.Fatalf("the project document's events fill a whole page (%d), so the read may leave correction events out", len(documentEvents))
 	}
 	read := 0

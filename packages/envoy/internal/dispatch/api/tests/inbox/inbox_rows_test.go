@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -79,26 +79,26 @@ func TestInboxRowsCarryTheirIssuesStatus(t *testing.T) {
 		for _, item := range readUnifiedInboxAs(t, handler, "alice", "").Items {
 			switch {
 			case item.Ask != nil && item.Ask.ID == askID:
-				got["unified ask"] = api.DerefForTest(item.Ask.Issue.Status)
+				got["unified ask"] = core.DerefForTest(item.Ask.Issue.Status)
 			case item.Thread != nil && item.Thread.ThreadID == root.ID:
-				got["unified thread"] = api.DerefForTest(item.Thread.IssueStatus)
+				got["unified thread"] = core.DerefForTest(item.Thread.IssueStatus)
 			}
 		}
-		got["reply"] = api.DerefForTest(apitest.ReplyRow(t, apitest.GetMyReplies(t, handler, "alice", ""), root.ID).IssueStatus)
+		got["reply"] = core.DerefForTest(apitest.ReplyRow(t, apitest.GetMyReplies(t, handler, "alice", ""), root.ID).IssueStatus)
 		listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
 		if listed.Code != http.StatusOK {
 			t.Fatalf("inbox: status=%d body=%s", listed.Code, listed.Body.String())
 		}
-		for _, ask := range apitest.DecodeBody[[]api.InboxAskForTest](t, listed) {
+		for _, ask := range apitest.DecodeBody[[]core.InboxAskForTest](t, listed) {
 			if ask.ID == askID {
-				got["v1 ask"] = api.DerefForTest(ask.Issue.Status)
+				got["v1 ask"] = core.DerefForTest(ask.Issue.Status)
 			}
 		}
 		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/asks/"+askID, nil, "alice")
 		if read.Code != http.StatusOK {
 			t.Fatalf("read ask: status=%d body=%s", read.Code, read.Body.String())
 		}
-		got["v2 ask"] = api.DerefForTest(apitest.DecodeBody[api.AskV2ForTest](t, read).Issue.Status)
+		got["v2 ask"] = core.DerefForTest(apitest.DecodeBody[core.AskV2ForTest](t, read).Issue.Status)
 		want := map[string]string{"unified ask": status, "unified thread": status, "reply": status, "v1 ask": status, "v2 ask": status}
 		if !maps.Equal(got, want) {
 			t.Fatalf("issue status on the rows = %v, want %v", got, want)

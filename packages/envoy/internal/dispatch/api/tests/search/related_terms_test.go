@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -27,16 +28,16 @@ func relatedTermsServer(t *testing.T) (http.Handler, *store.Store, *api.ServerFo
 	return handler, database, served
 }
 
-func pickTerms(t *testing.T, srv *api.ServerForTest, project, text string, exclude api.RelatedExclusionForTest) api.RelatedTermsForTest {
+func pickTerms(t *testing.T, srv *api.ServerForTest, project, text string, exclude core.RelatedExclusionForTest) core.RelatedTermsForTest {
 	t.Helper()
-	picked, err := api.ServerPickRelatedTermsForTest(srv, context.Background(), api.ServerDepsForTest(srv).Store.Pool, project, text, text, exclude, api.ProbeUnknownTermsForTest)
+	picked, err := api.ServerPickRelatedTermsForTest(srv, context.Background(), api.ServerDepsForTest(srv).Store.Pool, project, text, text, exclude, core.ProbeUnknownTermsForTest)
 	if err != nil {
 		t.Fatalf("pick related terms: %v", err)
 	}
 	return picked
 }
 
-func termLexemes(picked api.RelatedTermsForTest) []string {
+func termLexemes(picked core.RelatedTermsForTest) []string {
 	lexemes := make([]string, len(picked.Terms))
 	for index, term := range picked.Terms {
 		lexemes[index] = term.Lexeme
@@ -44,13 +45,13 @@ func termLexemes(picked api.RelatedTermsForTest) []string {
 	return lexemes
 }
 
-func pickedTerm(picked api.RelatedTermsForTest, lexeme string) (api.RelatedTermForTest, bool) {
+func pickedTerm(picked core.RelatedTermsForTest, lexeme string) (core.RelatedTermForTest, bool) {
 	for _, term := range picked.Terms {
 		if term.Lexeme == lexeme {
 			return term, true
 		}
 	}
-	return api.RelatedTermForTest{}, false
+	return core.RelatedTermForTest{}, false
 }
 
 func addIssueComment(t *testing.T, handler http.Handler, issueKey, body string) {
@@ -78,9 +79,9 @@ func TestRelatedTermsCapAt25(t *testing.T) {
 	for index := 0; len(words) < 10000; index++ {
 		words = append(words, filler[index%len(filler)])
 	}
-	picked := pickTerms(t, srv, "CAP", strings.Join(words, " "), api.RelatedExclusionForTest{})
-	if len(picked.Terms) != api.RelatedTermLimitForTest {
-		t.Fatalf("picked %d terms %v, want %d of the 30 rare words", len(picked.Terms), termLexemes(picked), api.RelatedTermLimitForTest)
+	picked := pickTerms(t, srv, "CAP", strings.Join(words, " "), core.RelatedExclusionForTest{})
+	if len(picked.Terms) != core.RelatedTermLimitForTest {
+		t.Fatalf("picked %d terms %v, want %d of the 30 rare words", len(picked.Terms), termLexemes(picked), core.RelatedTermLimitForTest)
 	}
 }
 
@@ -95,11 +96,11 @@ func TestRelatedTermsDropAWordInMoreThanATenthOfTheProject(t *testing.T) {
 		apitest.CreateSearchIssue(t, handler, "COMMON", "The "+word+" ledger", "")
 	}
 	items := testserver.RefreshTermStats(t, database, "COMMON")
-	if items/10 <= api.RelatedCommonFloorForTest {
-		t.Fatalf("the project has %d items, too few for a tenth of it to pass %d", items, api.RelatedCommonFloorForTest)
+	if items/10 <= core.RelatedCommonFloorForTest {
+		t.Fatalf("the project has %d items, too few for a tenth of it to pass %d", items, core.RelatedCommonFloorForTest)
 	}
 
-	picked := pickTerms(t, srv, "COMMON", "widget zephyr quokka marimba obsidian", api.RelatedExclusionForTest{})
+	picked := pickTerms(t, srv, "COMMON", "widget zephyr quokka marimba obsidian", core.RelatedExclusionForTest{})
 	if _, ok := pickedTerm(picked, "widget"); ok {
 		t.Fatalf("picked %v, want no 'widget': it is in 110 of %d items", termLexemes(picked), items)
 	}
@@ -120,7 +121,7 @@ func TestRelatedTermsDropNumbersAndHexRuns(t *testing.T) {
 	apitest.CreateSearchIssue(t, handler, "NOISE", title, "")
 	testserver.RefreshTermStats(t, database, "NOISE")
 
-	picked := pickTerms(t, srv, "NOISE", title, api.RelatedExclusionForTest{})
+	picked := pickTerms(t, srv, "NOISE", title, core.RelatedExclusionForTest{})
 	for _, noise := range []string{"20261027", "deadbeefcafe1234", "1.2.3"} {
 		if _, ok := pickedTerm(picked, noise); ok {
 			t.Fatalf("picked %v, want no %q", termLexemes(picked), noise)
@@ -140,11 +141,11 @@ func TestRelatedTermsLeaveOutAWordOnlyTheExcludedSourceHolds(t *testing.T) {
 	apitest.CreateSearchIssue(t, handler, "OWN", "Gizmo inventory", "")
 	testserver.RefreshTermStats(t, database, "OWN")
 
-	unexcluded := pickTerms(t, srv, "OWN", "quixotic gizmo", api.RelatedExclusionForTest{})
+	unexcluded := pickTerms(t, srv, "OWN", "quixotic gizmo", core.RelatedExclusionForTest{})
 	if term, ok := pickedTerm(unexcluded, "quixot"); !ok || term.DF != 3 {
 		t.Fatalf("with nothing excluded picked %+v, want 'quixot' at df 3 (issue, spec, comment)", unexcluded.Terms)
 	}
-	excluded := pickTerms(t, srv, "OWN", "quixotic gizmo", *api.NewRelatedExclusionForTest(api.RelatedExclusionFieldsForTest{IssueKey: source}))
+	excluded := pickTerms(t, srv, "OWN", "quixotic gizmo", *core.NewRelatedExclusionForTest(core.RelatedExclusionFieldsForTest{IssueKey: source}))
 	if got := termLexemes(excluded); !slices.Equal(got, []string{"gizmo"}) {
 		t.Fatalf("excluding %s picked %v, want only 'gizmo'", source, got)
 	}
@@ -160,7 +161,7 @@ func TestRelatedTermsProbeLexemesWrittenSinceTheRefresh(t *testing.T) {
 	apitest.CreateSearchIssue(t, handler, "PROBE", "Flamingo enclosure", "")
 	document := testserver.CreateProjectDocument(t, handler, "PROBE", "Island notes", "# Notes\nZanzibar ferries.\n")
 
-	picked := pickTerms(t, srv, "PROBE", "flamingo pelican zanzibar crane", api.RelatedExclusionForTest{})
+	picked := pickTerms(t, srv, "PROBE", "flamingo pelican zanzibar crane", core.RelatedExclusionForTest{})
 	for _, lexeme := range []string{"flamingo", "zanzibar"} {
 		if term, ok := pickedTerm(picked, lexeme); !ok || term.DF != 1 {
 			t.Fatalf("picked %+v, want %q probed at df 1", picked.Terms, lexeme)
@@ -173,7 +174,7 @@ func TestRelatedTermsProbeLexemesWrittenSinceTheRefresh(t *testing.T) {
 		t.Fatal("stats present = false, want true: the project was refreshed")
 	}
 
-	excluded := pickTerms(t, srv, "PROBE", "flamingo pelican zanzibar crane", *api.NewRelatedExclusionForTest(api.RelatedExclusionFieldsForTest{ArtifactID: document.ID}))
+	excluded := pickTerms(t, srv, "PROBE", "flamingo pelican zanzibar crane", *core.NewRelatedExclusionForTest(core.RelatedExclusionFieldsForTest{ArtifactID: document.ID}))
 	if _, ok := pickedTerm(excluded, "zanzibar"); ok {
 		t.Fatalf("excluding the document picked %v, want no 'zanzibar': only it holds the word", termLexemes(excluded))
 	}
@@ -191,7 +192,7 @@ func TestRelatedTermsProbeAProjectWithNoStatisticsAndStartItsRefresh(t *testing.
 		t.Fatalf("drop the statistics the seeding check's refresh wrote: %v", err)
 	}
 
-	picked := pickTerms(t, srv, "FRESH", "lighthouse beacon", api.RelatedExclusionForTest{})
+	picked := pickTerms(t, srv, "FRESH", "lighthouse beacon", core.RelatedExclusionForTest{})
 	if picked.StatsPresent || picked.Items != 0 {
 		t.Fatalf("stats present=%v items=%d, want probe mode", picked.StatsPresent, picked.Items)
 	}
@@ -220,7 +221,7 @@ func TestRelatedTermsHoldToTheMatchBudget(t *testing.T) {
 		t.Fatalf("seed statistics: %v", err)
 	}
 
-	picked := pickTerms(t, srv, "BUDGET", "alpha bravo charlie", api.RelatedExclusionForTest{})
+	picked := pickTerms(t, srv, "BUDGET", "alpha bravo charlie", core.RelatedExclusionForTest{})
 	if got := termLexemes(picked); !slices.Equal(got, []string{"charli", "bravo"}) {
 		t.Fatalf("picked %v, want charli and bravo (df 1,600) and not alpha, which would make 3,600", got)
 	}
@@ -244,7 +245,7 @@ func seedTermStats(t *testing.T, database *store.Store, project string, items in
 	}
 }
 
-func summedDF(picked api.RelatedTermsForTest) int {
+func summedDF(picked core.RelatedTermsForTest) int {
 	sum := 0
 	for _, term := range picked.Terms {
 		sum += term.DF
@@ -259,12 +260,12 @@ func TestRelatedTermsSkipAWordPastTheMatchBudgetAndKeepTheRarerOnes(t *testing.T
 	seedTermStats(t, database, "SKIP", 20000, map[string]int{"deploy": 1800, "rollout": 1500, "quokka": 1, "xanthan": 2})
 
 	text := "Quokka xanthan" + strings.Repeat(" deploy", 30) + strings.Repeat(" rollout", 20)
-	picked := pickTerms(t, srv, "SKIP", text, api.RelatedExclusionForTest{})
+	picked := pickTerms(t, srv, "SKIP", text, core.RelatedExclusionForTest{})
 	if got, want := termLexemes(picked), []string{"deploy", "quokka", "xanthan"}; !slices.Equal(got, want) {
 		t.Fatalf("picked %v, want %v: rollout (df 1,500) after deploy (1,800) passes 3,000 and is skipped", got, want)
 	}
-	if sum := summedDF(picked); sum > api.RelatedMatchBudgetForTest {
-		t.Fatalf("chosen terms' summed df = %d, past the budget %d", sum, api.RelatedMatchBudgetForTest)
+	if sum := summedDF(picked); sum > core.RelatedMatchBudgetForTest {
+		t.Fatalf("chosen terms' summed df = %d, past the budget %d", sum, core.RelatedMatchBudgetForTest)
 	}
 }
 
@@ -275,7 +276,7 @@ func TestRelatedTermsSkipASingleWordPastTheMatchBudget(t *testing.T) {
 	seedTermStats(t, database, "LONE", 100000, map[string]int{"alpha": 5000, "quokka": 1, "xanthan": 2})
 
 	text := "Quokka xanthan" + strings.Repeat(" alpha", 50)
-	picked := pickTerms(t, srv, "LONE", text, api.RelatedExclusionForTest{})
+	picked := pickTerms(t, srv, "LONE", text, core.RelatedExclusionForTest{})
 	if got, want := termLexemes(picked), []string{"quokka", "xanthan"}; !slices.Equal(got, want) {
 		t.Fatalf("picked %v, want %v: alpha (df 5,000) passes the budget alone and is skipped", got, want)
 	}
@@ -336,18 +337,18 @@ func TestRelatedTermsQueryCastsAndMatchesTheItemsHoldingTheChosenWords(t *testin
 	other := apitest.CreateSearchIssue(t, handler, "CAST", "Glacier survey", "")
 	testserver.RefreshTermStats(t, database, "CAST")
 
-	picked := pickTerms(t, srv, "CAST", "Walruses crossing the tundra, 2026", api.RelatedExclusionForTest{})
+	picked := pickTerms(t, srv, "CAST", "Walruses crossing the tundra, 2026", core.RelatedExclusionForTest{})
 	if term, _ := pickedTerm(picked, "walrus"); term.Surface != "Walruses" {
 		t.Fatalf("walrus's surface = %q, want the text's own 'Walruses'", term.Surface)
 	}
 	const seen = 9
-	rows, err := database.Pool.Query(context.Background(), api.RelatedQOpenerForTest(seen)+api.SearchQueryBodyForTest(testserver.SearchKeywordLegsSQL, api.SearchFusedSQLForTest, "", seen),
-		picked.TSQuery, "CAST", api.SearchMaxLimitForTest, "", api.HeadlineOptionsForTest, 0, contracts.SearchKindDepth, api.SearchFusionKForTest,
+	rows, err := database.Pool.Query(context.Background(), core.RelatedQOpenerForTest(seen)+core.SearchQueryBodyForTest(testserver.SearchKeywordLegsSQL, core.SearchFusedSQLForTest, "", seen),
+		picked.TSQuery, "CAST", api.SearchMaxLimitForTest, "", core.HeadlineOptionsForTest, 0, contracts.SearchKindDepth, core.SearchFusionKForTest,
 		refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(apitest.EveryProjectViewer), false, nil)
 	if err != nil {
 		t.Fatalf("run the keyword body under the related q: %v", err)
 	}
-	response, err := api.ScanSearchRowsForTest(rows, "", api.SearchMaxLimitForTest, 0, false)
+	response, err := core.ScanSearchRowsForTest(rows, "", api.SearchMaxLimitForTest, 0, false)
 	rows.Close()
 	if err != nil {
 		t.Fatalf("scan the keyword results: %v", err)
@@ -374,7 +375,7 @@ func TestRelatedTermsSurfacesComeFromTheTitleAlone(t *testing.T) {
 
 	title := "Walruses on the move"
 	text := title + "\nThey cross the tundra each spring."
-	picked, err := api.ServerPickRelatedTermsForTest(srv, context.Background(), api.ServerDepsForTest(srv).Store.Pool, "SURF", text, title, api.RelatedExclusionForTest{}, api.ProbeUnknownTermsForTest)
+	picked, err := api.ServerPickRelatedTermsForTest(srv, context.Background(), api.ServerDepsForTest(srv).Store.Pool, "SURF", text, title, core.RelatedExclusionForTest{}, core.ProbeUnknownTermsForTest)
 	if err != nil {
 		t.Fatalf("pick related terms: %v", err)
 	}
@@ -383,7 +384,7 @@ func TestRelatedTermsSurfacesComeFromTheTitleAlone(t *testing.T) {
 	if !pickedWalrus || !pickedTundra || walrus.Surface != "Walruses" || tundra.Surface != "" {
 		t.Fatalf("terms %+v, want walrus written 'Walruses' as the title has it and tundra, only in the spec, with no surface", picked.Terms)
 	}
-	untitled, err := api.ServerPickRelatedTermsForTest(srv, context.Background(), api.ServerDepsForTest(srv).Store.Pool, "SURF", text, "", api.RelatedExclusionForTest{}, api.ProbeUnknownTermsForTest)
+	untitled, err := api.ServerPickRelatedTermsForTest(srv, context.Background(), api.ServerDepsForTest(srv).Store.Pool, "SURF", text, "", core.RelatedExclusionForTest{}, core.ProbeUnknownTermsForTest)
 	if err != nil {
 		t.Fatalf("pick related terms with no title: %v", err)
 	}
@@ -397,7 +398,7 @@ func TestRelatedTermsSayATextHoldsNoLexeme(t *testing.T) {
 	handler, _, srv := relatedTermsServer(t)
 	apitest.CreateSuggestionProject(t, handler, "EMPTY")
 	for _, text := range []string{"", "   ", "the and of it"} {
-		picked := pickTerms(t, srv, "EMPTY", text, api.RelatedExclusionForTest{})
+		picked := pickTerms(t, srv, "EMPTY", text, core.RelatedExclusionForTest{})
 		if !picked.NoLexemes || len(picked.Terms) != 0 {
 			t.Fatalf("text %q picked %+v, want no lexemes", text, picked)
 		}
@@ -431,7 +432,7 @@ func TestRelatedTermsTokenizeATextAsADocumentVersionsVectorIsBuilt(t *testing.T)
 			stored, markdown, alphas, host, joined)
 	}
 
-	picked := pickTerms(t, srv, "ORDER", markdown, api.RelatedExclusionForTest{})
+	picked := pickTerms(t, srv, "ORDER", markdown, core.RelatedExclusionForTest{})
 	if term, ok := pickedTerm(picked, host); !ok || term.DF != 1 {
 		t.Fatalf("picked %+v, want %q at df 1, the lexeme the stored vector holds", picked.Terms, host)
 	}

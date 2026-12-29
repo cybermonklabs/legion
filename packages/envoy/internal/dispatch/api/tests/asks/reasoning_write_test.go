@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -53,15 +54,15 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 		}
 		return proving, recorded
 	}
-	write := func(t *testing.T, proving, recorded model.Actor, nodes ...api.ReasoningNodeForTest) ([]graphstore.Node, error) {
+	write := func(t *testing.T, proving, recorded model.Actor, nodes ...core.ReasoningNodeForTest) ([]graphstore.Node, error) {
 		t.Helper()
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin the write: %v", err)
 		}
 		defer tx.Rollback(ctx)
-		written, err := api.WriteReasoningNodesForTest(ctx, tx, *api.NewReasoningWriteForTest(api.ReasoningWriteFieldsForTest{
-			ReasoningCaller: *api.NewReasoningCallerForTest(api.ReasoningCallerFieldsForTest{Proving: proving, Recorded: recorded}), Issue: issue.Key, At: time.Now().UTC(), Nodes: nodes,
+		written, err := core.WriteReasoningNodesForTest(ctx, tx, *core.NewReasoningWriteForTest(core.ReasoningWriteFieldsForTest{
+			ReasoningCaller: *core.NewReasoningCallerForTest(core.ReasoningCallerFieldsForTest{Proving: proving, Recorded: recorded}), Issue: issue.Key, At: time.Now().UTC(), Nodes: nodes,
 		}))
 		if err != nil {
 			return nil, err
@@ -71,14 +72,14 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 		}
 		return written, nil
 	}
-	lens := func(visibility string, kinds ...string) api.ReasoningNodeForTest {
+	lens := func(visibility string, kinds ...string) core.ReasoningNodeForTest {
 		id := uuid.NewString()
-		node := *api.NewReasoningNodeForTest(api.ReasoningNodeFieldsForTest{
+		node := *core.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{
 			Kind: graphstore.KindLens, Id: id, Visibility: visibility,
 			ParentKind: graphstore.KindIssue, ParentID: issue.Key,
 		})
 		for _, kind := range kinds {
-			(*api.ReasoningNodeTuplesForTest(&node)) = append((*api.ReasoningNodeTuplesForTest(&node)), graphstore.Tuple{
+			(*core.ReasoningNodeTuplesForTest(&node)) = append((*core.ReasoningNodeTuplesForTest(&node)), graphstore.Tuple{
 				FromKind: graphstore.KindLens, FromID: id, Kind: graphstore.TupleHasKind, ToKind: graphstore.KindLensKind, ToID: kind,
 			})
 		}
@@ -115,7 +116,7 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 		}
 		recorder := httptest.NewRecorder()
 		api.ServerWriteHandlerErrorForTest(served, recorder, nil, err)
-		body := apitest.DecodeBody[api.ErrorBodyForTest](t, recorder)
+		body := apitest.DecodeBody[core.ErrorBodyForTest](t, recorder)
 		if recorder.Code != status || body.Code != code || !graphstoretest.NamesAsAWord(body.Error, names...) {
 			t.Errorf("the refusal answers %d %s %q, want %d %s naming %q", recorder.Code, body.Code, body.Error, status, code, names)
 		}
@@ -124,9 +125,9 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 	t.Run("a project lens and its finding on a cookie", func(t *testing.T) {
 		proving, recorded := actorsOf(t, "X-Dispatch-User", "alice", "")
 		node := lens("", "trade-off")
-		findingID := graphstore.KindLens + "/" + api.ReasoningNodeIdForTest(&node) + "#first"
-		finding := *api.NewReasoningNodeForTest(api.ReasoningNodeFieldsForTest{
-			Kind: "block", Id: findingID, ParentKind: graphstore.KindLens, ParentID: api.ReasoningNodeIdForTest(&node),
+		findingID := graphstore.KindLens + "/" + core.ReasoningNodeIdForTest(&node) + "#first"
+		finding := *core.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{
+			Kind: "block", Id: findingID, ParentKind: graphstore.KindLens, ParentID: core.ReasoningNodeIdForTest(&node),
 			Tuples: []graphstore.Tuple{{FromKind: "block", FromID: findingID,
 				Kind: "text", ToKind: graphstore.KindValue, ToID: "The first finding."}},
 		})
@@ -134,16 +135,16 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 		if err != nil {
 			t.Fatalf("write the lens: %v", err)
 		}
-		if len(written) != 2 || written[0].ID != api.ReasoningNodeIdForTest(&node) || written[1].ID != api.ReasoningNodeIdForTest(&finding) {
+		if len(written) != 2 || written[0].ID != core.ReasoningNodeIdForTest(&node) || written[1].ID != core.ReasoningNodeIdForTest(&finding) {
 			t.Fatalf("the write answers %+v, want the lens and its finding", written)
 		}
-		requireNode(t, graphstore.KindLens, api.ReasoningNodeIdForTest(&node), graphstore.VisibilityProject, recorded)
-		requireNode(t, "block", api.ReasoningNodeIdForTest(&finding), graphstore.VisibilityProject, recorded)
-		requireFarEnds(t, database, graphstore.KindLens, api.ReasoningNodeIdForTest(&node), graphstore.TuplePartOf, "issue/"+issue.Key)
-		requireFarEnds(t, database, graphstore.KindLens, api.ReasoningNodeIdForTest(&node), graphstore.TupleHasKind, "lens_kind/trade-off")
-		requireFarEnds(t, database, "block", api.ReasoningNodeIdForTest(&finding), graphstore.TuplePartOf, "lens/"+api.ReasoningNodeIdForTest(&node))
-		requireFarEnds(t, database, graphstore.KindLens, api.ReasoningNodeIdForTest(&node), graphstore.TupleAuthoredBy, "person/alice")
-		requireFarEnds(t, database, "block", api.ReasoningNodeIdForTest(&finding), graphstore.TupleAuthoredBy, "person/alice")
+		requireNode(t, graphstore.KindLens, core.ReasoningNodeIdForTest(&node), graphstore.VisibilityProject, recorded)
+		requireNode(t, "block", core.ReasoningNodeIdForTest(&finding), graphstore.VisibilityProject, recorded)
+		requireFarEnds(t, database, graphstore.KindLens, core.ReasoningNodeIdForTest(&node), graphstore.TuplePartOf, "issue/"+issue.Key)
+		requireFarEnds(t, database, graphstore.KindLens, core.ReasoningNodeIdForTest(&node), graphstore.TupleHasKind, "lens_kind/trade-off")
+		requireFarEnds(t, database, "block", core.ReasoningNodeIdForTest(&finding), graphstore.TuplePartOf, "lens/"+core.ReasoningNodeIdForTest(&node))
+		requireFarEnds(t, database, graphstore.KindLens, core.ReasoningNodeIdForTest(&node), graphstore.TupleAuthoredBy, "person/alice")
+		requireFarEnds(t, database, "block", core.ReasoningNodeIdForTest(&finding), graphstore.TupleAuthoredBy, "person/alice")
 		if !nodeHeld(t, database, graphstore.KindPerson, "alice") {
 			t.Error("the write states alice's authored_by and holds no node of her")
 		}
@@ -159,11 +160,11 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 		if _, err := write(t, proving, recorded, node); err != nil {
 			t.Fatalf("write the lens: %v", err)
 		}
-		made := requireNode(t, graphstore.KindLens, api.ReasoningNodeIdForTest(&node), graphstore.VisibilityProject, recorded)
+		made := requireNode(t, graphstore.KindLens, core.ReasoningNodeIdForTest(&node), graphstore.VisibilityProject, recorded)
 		if made.MadeBy.ID != session || made.MadeBy.Owner == nil || *made.MadeBy.Owner != "bob" {
 			t.Errorf("the lens is made by %+v, want session %s of bob's token", made.MadeBy, session)
 		}
-		requireFarEnds(t, database, graphstore.KindLens, api.ReasoningNodeIdForTest(&node), graphstore.TupleAuthoredBy, "session/"+session)
+		requireFarEnds(t, database, graphstore.KindLens, core.ReasoningNodeIdForTest(&node), graphstore.TupleAuthoredBy, "session/"+session)
 		if !nodeHeld(t, database, graphstore.KindSession, session) {
 			t.Errorf("the write states the lens's authored_by to %s and holds no node of it", session)
 		}
@@ -178,11 +179,11 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 		if _, err := write(t, proving, recorded, node); err != nil {
 			t.Fatalf("write the lens: %v", err)
 		}
-		made := requireNode(t, graphstore.KindLens, api.ReasoningNodeIdForTest(&node), graphstore.VisibilityAuthor, proving)
+		made := requireNode(t, graphstore.KindLens, core.ReasoningNodeIdForTest(&node), graphstore.VisibilityAuthor, proving)
 		if made.MadeBy.ID != "" || made.MadeBy.Owner == nil || *made.MadeBy.Owner != "bob" {
 			t.Errorf("the author-only lens is made by %+v, want bob's token", made.MadeBy)
 		}
-		requireFarEnds(t, database, graphstore.KindLens, api.ReasoningNodeIdForTest(&node), graphstore.TupleAuthoredBy, "person/bob")
+		requireFarEnds(t, database, graphstore.KindLens, core.ReasoningNodeIdForTest(&node), graphstore.TupleAuthoredBy, "person/bob")
 		if !nodeHeld(t, database, graphstore.KindPerson, "bob") {
 			t.Error("the write states the lens's authored_by to bob and holds no node of him")
 		}
@@ -193,7 +194,7 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 		node := lens(graphstore.VisibilityAuthor, "trade-off")
 		_, err := write(t, proving, recorded, node)
 		requireRefusal(t, err, http.StatusForbidden, "AUTHOR_NAMES_NOBODY")
-		requireNothingStored(t, graphstore.KindLens, api.ReasoningNodeIdForTest(&node))
+		requireNothingStored(t, graphstore.KindLens, core.ReasoningNodeIdForTest(&node))
 	})
 
 	t.Run("a project lens on the shared bearer", func(t *testing.T) {
@@ -206,11 +207,11 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 		if _, err := write(t, proving, recorded, node); err != nil {
 			t.Fatalf("write the lens: %v", err)
 		}
-		made := requireNode(t, graphstore.KindLens, api.ReasoningNodeIdForTest(&node), graphstore.VisibilityProject, recorded)
+		made := requireNode(t, graphstore.KindLens, core.ReasoningNodeIdForTest(&node), graphstore.VisibilityProject, recorded)
 		if made.MadeBy.Kind != "session" || made.MadeBy.ID != session {
 			t.Errorf("the lens is made by %+v, want the session %s its body names", made.MadeBy, session)
 		}
-		requireFarEnds(t, database, graphstore.KindLens, api.ReasoningNodeIdForTest(&node), graphstore.TupleAuthoredBy, "session/"+session)
+		requireFarEnds(t, database, graphstore.KindLens, core.ReasoningNodeIdForTest(&node), graphstore.TupleAuthoredBy, "session/"+session)
 		if !nodeHeld(t, database, graphstore.KindSession, session) {
 			t.Errorf("the write states the lens's authored_by to %s and holds no node of it", session)
 		}
@@ -222,14 +223,14 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 	t.Run("the pointers a request states", func(t *testing.T) {
 		proving, recorded := actorsOf(t, "X-Dispatch-User", "alice", "")
 		strayKind := lens("")
-		(*api.ReasoningNodeTuplesForTest(&strayKind)) = []graphstore.Tuple{{
-			FromKind: graphstore.KindLens, FromID: api.ReasoningNodeIdForTest(&strayKind), Kind: graphstore.TupleHasKind,
+		(*core.ReasoningNodeTuplesForTest(&strayKind)) = []graphstore.Tuple{{
+			FromKind: graphstore.KindLens, FromID: core.ReasoningNodeIdForTest(&strayKind), Kind: graphstore.TupleHasKind,
 			ToKind: graphstore.KindConstraint, ToID: uuid.NewString(),
 		}}
 		_, err := write(t, proving, recorded, strayKind)
 		requireRefusal(t, err, http.StatusBadRequest, "INVALID_POINTER",
 			graphstore.TupleHasKind, graphstore.KindLens, graphstore.KindConstraint, graphstore.KindLensKind)
-		requireNothingStored(t, graphstore.KindLens, api.ReasoningNodeIdForTest(&strayKind))
+		requireNothingStored(t, graphstore.KindLens, core.ReasoningNodeIdForTest(&strayKind))
 
 		twoKinds := lens("", "trade-off", "inversion")
 		_, err = write(t, proving, recorded, twoKinds)
@@ -237,34 +238,34 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 		if !errors.Is(err, graphstore.ErrLensKindAsserted) {
 			t.Errorf("a lens of two kinds is refused %v, want graphstore.ErrLensKindAsserted and not the 409 of a pre-mortem's kept kind", err)
 		}
-		requireNothingStored(t, graphstore.KindLens, api.ReasoningNodeIdForTest(&twoKinds))
+		requireNothingStored(t, graphstore.KindLens, core.ReasoningNodeIdForTest(&twoKinds))
 	})
 
 	t.Run("each attribute a row carries is a value tuple of its node", func(t *testing.T) {
 		proving, recorded := actorsOf(t, "X-Dispatch-User", "alice", "")
 		premortem := lens("", graphstore.LensKindPreMortem)
-		(*api.ReasoningNodeAttributesForTest(&premortem)) = graphstore.LensAttributes{Verdict: "Ship it with the index built first."}
-		risk := *api.NewReasoningNodeForTest(api.ReasoningNodeFieldsForTest{
-			Kind: graphstore.KindRisk, Id: uuid.NewString(), ParentKind: graphstore.KindLens, ParentID: api.ReasoningNodeIdForTest(&premortem),
+		(*core.ReasoningNodeAttributesForTest(&premortem)) = graphstore.LensAttributes{Verdict: "Ship it with the index built first."}
+		risk := *core.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{
+			Kind: graphstore.KindRisk, Id: uuid.NewString(), ParentKind: graphstore.KindLens, ParentID: core.ReasoningNodeIdForTest(&premortem),
 			Attributes: graphstore.RiskAttributes{
 				Heading:      "The migration locks the table.",
 				EarlyWarning: "Writes queue behind the build.",
 				Prevention:   "Build the index concurrently.",
 			},
 		})
-		standard := *api.NewReasoningNodeForTest(api.ReasoningNodeFieldsForTest{
+		standard := *core.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{
 			Kind: graphstore.KindConstraint, Id: uuid.NewString(), ParentKind: graphstore.KindIssue, ParentID: issue.Key,
 			Attributes: graphstore.ConstraintAttributes{Standard: "RFC 9110", Reference: "section 15.5.20"},
 		})
-		measured := *api.NewReasoningNodeForTest(api.ReasoningNodeFieldsForTest{
+		measured := *core.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{
 			Kind: graphstore.KindConstraint, Id: uuid.NewString(), ParentKind: graphstore.KindIssue, ParentID: issue.Key,
 			Attributes: graphstore.ConstraintAttributes{
 				Measurement: "p95 read latency", Value: "120 ms", TakenWhere: "the staging pod",
 			},
 		})
-		findingID := graphstore.KindLens + "/" + api.ReasoningNodeIdForTest(&premortem) + "#held"
-		finding := *api.NewReasoningNodeForTest(api.ReasoningNodeFieldsForTest{
-			Kind: "block", Id: findingID, ParentKind: graphstore.KindLens, ParentID: api.ReasoningNodeIdForTest(&premortem),
+		findingID := graphstore.KindLens + "/" + core.ReasoningNodeIdForTest(&premortem) + "#held"
+		finding := *core.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{
+			Kind: "block", Id: findingID, ParentKind: graphstore.KindLens, ParentID: core.ReasoningNodeIdForTest(&premortem),
 			Tuples: []graphstore.Tuple{{FromKind: "block", FromID: findingID,
 				Kind: graphstore.AttributeText, ToKind: graphstore.KindValue, ToID: "The index is the risk."}},
 		})
@@ -272,7 +273,7 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 			t.Fatalf("write the reasoning nodes: %v", err)
 		}
 		for _, written := range []struct {
-			node   api.ReasoningNodeForTest
+			node   core.ReasoningNodeForTest
 			values map[string]string
 		}{
 			{premortem, map[string]string{graphstore.AttributeVerdict: "Ship it with the index built first."}},
@@ -289,22 +290,22 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 			{finding, map[string]string{graphstore.AttributeText: "The index is the risk."}},
 		} {
 			node := written.node
-			stored, found, err := graphstore.ReadAnyNode(ctx, database.Pool, api.ReasoningNodeKindForTest(&node), api.ReasoningNodeIdForTest(&node))
+			stored, found, err := graphstore.ReadAnyNode(ctx, database.Pool, core.ReasoningNodeKindForTest(&node), core.ReasoningNodeIdForTest(&node))
 			if err != nil || !found {
-				t.Fatalf("read %s/%s: found %t, %v", api.ReasoningNodeKindForTest(&node), api.ReasoningNodeIdForTest(&node), found, err)
+				t.Fatalf("read %s/%s: found %t, %v", core.ReasoningNodeKindForTest(&node), core.ReasoningNodeIdForTest(&node), found, err)
 			}
-			if api.ReasoningNodeKindForTest(&node) != "block" && stored.Attributes != (*api.ReasoningNodeAttributesForTest(&node)) {
-				t.Errorf("%s/%s's row carries %+v, want %+v", api.ReasoningNodeKindForTest(&node), api.ReasoningNodeIdForTest(&node), stored.Attributes, (*api.ReasoningNodeAttributesForTest(&node)))
+			if core.ReasoningNodeKindForTest(&node) != "block" && stored.Attributes != (*core.ReasoningNodeAttributesForTest(&node)) {
+				t.Errorf("%s/%s's row carries %+v, want %+v", core.ReasoningNodeKindForTest(&node), core.ReasoningNodeIdForTest(&node), stored.Attributes, (*core.ReasoningNodeAttributesForTest(&node)))
 			}
 			for attribute, value := range written.values {
-				history, err := graphstore.History(ctx, database.Pool, api.ReasoningNodeKindForTest(&node), api.ReasoningNodeIdForTest(&node), attribute)
+				history, err := graphstore.History(ctx, database.Pool, core.ReasoningNodeKindForTest(&node), core.ReasoningNodeIdForTest(&node), attribute)
 				if err != nil {
-					t.Fatalf("read the history of %s on %s/%s: %v", attribute, api.ReasoningNodeKindForTest(&node), api.ReasoningNodeIdForTest(&node), err)
+					t.Fatalf("read the history of %s on %s/%s: %v", attribute, core.ReasoningNodeKindForTest(&node), core.ReasoningNodeIdForTest(&node), err)
 				}
 				if len(history) != 1 || history[0].ToKind != graphstore.KindValue || history[0].ToID != value ||
 					!history[0].Asserted || !history[0].Who.SameCredential(recorded) || history[0].SourceEvent != graphstore.NoEvent {
 					t.Errorf("the history of %s on %s/%s is %+v, want one asserted value %q by the node's writer at the sentinel",
-						attribute, api.ReasoningNodeKindForTest(&node), api.ReasoningNodeIdForTest(&node), history, value)
+						attribute, core.ReasoningNodeKindForTest(&node), core.ReasoningNodeIdForTest(&node), history, value)
 				}
 			}
 		}
@@ -317,15 +318,15 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 			t.Fatalf("write the two lenses: %v", err)
 		}
 		pointer := graphstore.Tuple{
-			FromKind: graphstore.KindLens, FromID: api.ReasoningNodeIdForTest(&triggered), Kind: graphstore.TupleTriggeredBy,
-			ToKind: graphstore.KindLens, ToID: api.ReasoningNodeIdForTest(&trigger), At: time.Now().UTC(), Who: recorded, SourceEvent: graphstore.NoEvent, Asserted: true,
+			FromKind: graphstore.KindLens, FromID: core.ReasoningNodeIdForTest(&triggered), Kind: graphstore.TupleTriggeredBy,
+			ToKind: graphstore.KindLens, ToID: core.ReasoningNodeIdForTest(&trigger), At: time.Now().UTC(), Who: recorded, SourceEvent: graphstore.NoEvent, Asserted: true,
 		}
 		for attempt := range 2 {
 			tx, err := database.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatalf("begin append %d: %v", attempt+1, err)
 			}
-			if err := api.WriteReasoningPointerForTest(store.WithRun(ctx, uuid.NewString()), tx, *api.NewReasoningPointerForTest(api.ReasoningPointerFieldsForTest{Issue: issue.Key, Action: api.PointerAppendForTest, Pointer: pointer})); err != nil {
+			if err := core.WriteReasoningPointerForTest(store.WithRun(ctx, uuid.NewString()), tx, *core.NewReasoningPointerForTest(core.ReasoningPointerFieldsForTest{Issue: issue.Key, Action: core.PointerAppendForTest, Pointer: pointer})); err != nil {
 				_ = tx.Rollback(ctx)
 				t.Fatalf("append %d of the triggered_by: %v", attempt+1, err)
 			}
@@ -333,11 +334,11 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 				t.Fatalf("commit append %d: %v", attempt+1, err)
 			}
 		}
-		history, err := graphstore.History(ctx, database.Pool, graphstore.KindLens, api.ReasoningNodeIdForTest(&triggered), graphstore.TupleTriggeredBy)
+		history, err := graphstore.History(ctx, database.Pool, graphstore.KindLens, core.ReasoningNodeIdForTest(&triggered), graphstore.TupleTriggeredBy)
 		if err != nil {
 			t.Fatalf("read the triggered_by history: %v", err)
 		}
-		changed, err := graphstore.History(ctx, database.Pool, graphstore.KindLens, api.ReasoningNodeIdForTest(&triggered), graphstore.TupleChangedByRun)
+		changed, err := graphstore.History(ctx, database.Pool, graphstore.KindLens, core.ReasoningNodeIdForTest(&triggered), graphstore.TupleChangedByRun)
 		if err != nil {
 			t.Fatalf("read the changed_by_run history: %v", err)
 		}
@@ -345,7 +346,7 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 			t.Errorf("two appends of one triggered_by left %d triggered_by and %d changed_by_run tuples, want one of each: %+v %+v",
 				len(history), len(changed), history, changed)
 		}
-		requireFarEnds(t, database, graphstore.KindLens, api.ReasoningNodeIdForTest(&triggered), graphstore.TupleTriggeredBy, "lens/"+api.ReasoningNodeIdForTest(&trigger))
+		requireFarEnds(t, database, graphstore.KindLens, core.ReasoningNodeIdForTest(&triggered), graphstore.TupleTriggeredBy, "lens/"+core.ReasoningNodeIdForTest(&trigger))
 	})
 
 	if eventsAfter := apitest.CountRows(t, database, `select count(*) from events`); eventsAfter != eventsBefore {

@@ -10,9 +10,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -35,7 +35,7 @@ func frozenSpecV3(t *testing.T, requestV3 bool) {
 	t.Helper()
 	rig := testserver.NewTaskWorkflowRig(t)
 	apitest.AssignIssue(t, rig.Handler, rig.Issue.Key, "alice")
-	apitest.PublishGatedSteps(t, rig.Handler, api.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})
+	apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})
 	version := func(number int, words string) {
 		t.Helper()
 		body := ":::requirement{#limit}\n" + words + "\n:::\n"

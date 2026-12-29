@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -109,13 +110,13 @@ func TestADeletedDocumentsRefusalNamesWhoAndWhen(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 11, 30, 14, 23, 32, 0, time.UTC)
 	document := model.Artifact{ID: "0193b4c2-7d1e-7a00-8000-000000000001", Slug: "design-md", Name: "design.md", Kind: "doc"}
-	if refusal := api.ArtifactDeletedErrorForTest(document); refusal != nil {
+	if refusal := core.ArtifactDeletedErrorForTest(document); refusal != nil {
 		t.Fatalf("the refusal of a live document = %v, want none", refusal)
 	}
 	document.DeletedAt, document.DeletedBy = &at, &model.Actor{Kind: "session", ID: "ses-other"}
 	response := httptest.NewRecorder()
-	api.ServerWriteHandlerErrorForTest((&api.ServerForTest{}), response, httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/"+document.ID, nil),
-		api.ArtifactDeletedErrorForTest(document))
+	api.ServerWriteHandlerErrorForTest((&api.ServerForTest{Server: &core.Server{}}), response, httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/"+document.ID, nil),
+		core.ArtifactDeletedErrorForTest(document))
 	body := apitest.DecodeBody[struct {
 		Code      string      `json:"code"`
 		DeletedAt time.Time   `json:"deleted_at"`

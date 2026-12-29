@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -36,7 +37,7 @@ func TestAReplayWhoseAnswerNeverComesEndsAtTheReplayTimeout(t *testing.T) {
 		viewer, leave := context.WithCancel(t.Context())
 		defer leave()
 		go func() {
-			replay := api.ServerReplayAgentStreamForTest((api.NewServerForTest(api.ServerFieldsForTest{Deps: api.Deps{Clock: fake}})), viewer, withheldReplay{asked: asked}, "ses_withheld_replay")
+			replay := api.ServerReplayAgentStreamForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Clock: fake}})), viewer, withheldReplay{asked: asked}, "ses_withheld_replay")
 			done <- api.AgentStreamReplayStateForTest(&replay)
 		}()
 		replaying := testwait.Receive(t, "the replay to ask the session", asked)

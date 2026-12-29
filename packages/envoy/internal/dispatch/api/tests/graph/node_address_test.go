@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -35,24 +36,24 @@ func TestFindNodeUnderIssueDecodesTheStoreAddress(t *testing.T) {
 
 	lens, risk, privateRisk, otherLens := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 	finding := graphstore.KindLens + "/" + lens + "#finding"
-	writeReasoning := func(issue string, nodes ...api.ReasoningNodeForTest) {
+	writeReasoning := func(issue string, nodes ...core.ReasoningNodeForTest) {
 		t.Helper()
 		testserver.WriteReasoningAs(t, fixture.Database, issue, author, nodes...)
 	}
 	writeReasoning(fixture.Issue,
-		*api.NewReasoningNodeForTest(api.ReasoningNodeFieldsForTest{Kind: graphstore.KindLens, Id: lens, ParentKind: refs.BlockNodeKind, ParentID: fixture.First,
+		*core.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{Kind: graphstore.KindLens, Id: lens, ParentKind: refs.BlockNodeKind, ParentID: fixture.First,
 			Tuples: []graphstore.Tuple{{FromKind: graphstore.KindLens, FromID: lens, Kind: graphstore.TupleHasKind,
 				ToKind: graphstore.KindLensKind, ToID: graphstore.LensKindPreMortem}}}),
-		*api.NewReasoningNodeForTest(api.ReasoningNodeFieldsForTest{Kind: refs.BlockNodeKind, Id: finding, ParentKind: graphstore.KindLens, ParentID: lens,
+		*core.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{Kind: refs.BlockNodeKind, Id: finding, ParentKind: graphstore.KindLens, ParentID: lens,
 			Tuples: []graphstore.Tuple{{FromKind: refs.BlockNodeKind, FromID: finding, Kind: graphstore.AttributeText,
 				ToKind: graphstore.KindValue, ToID: "A finding of the pre-mortem."}}}),
-		*api.NewReasoningNodeForTest(api.ReasoningNodeFieldsForTest{Kind: graphstore.KindRisk, Id: risk, ParentKind: graphstore.KindLens, ParentID: lens,
+		*core.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{Kind: graphstore.KindRisk, Id: risk, ParentKind: graphstore.KindLens, ParentID: lens,
 			Attributes: graphstore.RiskAttributes{Heading: "A risk everyone reads."}}),
-		*api.NewReasoningNodeForTest(api.ReasoningNodeFieldsForTest{Kind: graphstore.KindRisk, Id: privateRisk, Visibility: graphstore.VisibilityAuthor,
+		*core.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{Kind: graphstore.KindRisk, Id: privateRisk, Visibility: graphstore.VisibilityAuthor,
 			ParentKind: graphstore.KindLens, ParentID: lens, Attributes: graphstore.RiskAttributes{Heading: "A risk she keeps."}}),
 	)
-	writeReasoning(other.Key, *api.NewReasoningNodeForTest(api.ReasoningNodeFieldsForTest{Kind: graphstore.KindLens, Id: otherLens, ParentKind: graphstore.KindIssue, ParentID: other.Key}))
-	run, err := api.ServerRecordGoingRequestForTest(testserver.DirectServer(api.Deps{Store: fixture.Database}), ctx, reader, "PRIV", "What stands under this issue?")
+	writeReasoning(other.Key, *core.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{Kind: graphstore.KindLens, Id: otherLens, ParentKind: graphstore.KindIssue, ParentID: other.Key}))
+	run, err := api.ServerRecordGoingRequestForTest(testserver.DirectServer(core.Deps{Store: fixture.Database}), ctx, reader, "PRIV", "What stands under this issue?")
 	if err != nil {
 		t.Fatalf("record the reader's run: %v", err)
 	}
@@ -132,17 +133,17 @@ func TestFindNodeUnderIssueDecodesTheStoreAddress(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			node, err := api.FindNodeUnderIssue(ctx, pool, test.who, test.key, test.id)
-			var refused *api.ApiErrorForTest
+			var refused *core.ApiErrorForTest
 			if !errors.As(err, &refused) {
 				t.Fatalf("FindNodeUnderIssue(%q, %q) = %s %s, %v; want a 404", test.key, test.id, node.Kind, node.ID, err)
 			}
-			var want *api.ApiErrorForTest
-			if !errors.As(api.NodeNotFoundForTest(test.key, test.id), &want) {
+			var want *core.ApiErrorForTest
+			if !errors.As(core.NodeNotFoundForTest(test.key, test.id), &want) {
 				t.Fatalf("nodeNotFound(%q, %q) is no apiError", test.key, test.id)
 			}
-			if api.ApiErrorCodeForTest(refused).V1Status() != http.StatusNotFound || api.ApiErrorCodeForTest(refused).V1Name() != "NOT_FOUND" || api.ApiErrorMessageForTest(refused) != api.ApiErrorMessageForTest(want) {
+			if core.ApiErrorCodeForTest(refused).V1Status() != http.StatusNotFound || core.ApiErrorCodeForTest(refused).V1Name() != "NOT_FOUND" || core.ApiErrorMessageForTest(refused) != core.ApiErrorMessageForTest(want) {
 				t.Fatalf("FindNodeUnderIssue(%q, %q) refused %d %s %q, want nodeNotFound's 404 NOT_FOUND %q",
-					test.key, test.id, api.ApiErrorCodeForTest(refused).V1Status(), api.ApiErrorCodeForTest(refused).V1Name(), api.ApiErrorMessageForTest(refused), api.ApiErrorMessageForTest(want))
+					test.key, test.id, core.ApiErrorCodeForTest(refused).V1Status(), core.ApiErrorCodeForTest(refused).V1Name(), core.ApiErrorMessageForTest(refused), core.ApiErrorMessageForTest(want))
 			}
 		})
 	}

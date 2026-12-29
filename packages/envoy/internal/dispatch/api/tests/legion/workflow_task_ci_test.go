@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -37,7 +38,7 @@ func TestTaskCIFailuresShareTheActiveJoinFix(t *testing.T) {
 	review := rig.Take(t, "review", team)
 	reviewer := rig.Worker(t, "session-reviewer")
 	reviewBinding := rig.Confirm(t, review, team, reviewer)
-	settler := api.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(rig.Served)), nil, testserver.CheckStatesTestSchedule, api.CheckStatesHooksForTest{})
+	settler := api.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(rig.Served)), nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
 	publish := func(checks ...string) {
 		t.Helper()
 		head := *api.NewHeadStatesForTest(api.HeadStatesFieldsForTest{Repo: repo, Head: apitest.TaskWorkflowHead, PullRequests: []int{number}, Checks: checks})

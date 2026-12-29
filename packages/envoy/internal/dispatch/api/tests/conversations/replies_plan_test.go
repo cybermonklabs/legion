@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -153,7 +154,7 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 				agentArgs(cursorAt)},
 			{"Mark all read", api.InboxReadReplyThreadsForTest, "user_threads", "", "user_threads_unread_covering", filteredReplyArgs},
 		}
-		explain := func(t *testing.T, conn api.QueryerForTest, read read) json.RawMessage {
+		explain := func(t *testing.T, conn core.QueryerForTest, read read) json.RawMessage {
 			t.Helper()
 			var raw []byte
 			if err := conn.QueryRow(ctx, "explain (format json) "+read.sql, read.args...).Scan(&raw); err != nil {

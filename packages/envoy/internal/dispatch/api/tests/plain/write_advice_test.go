@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -104,12 +105,12 @@ Which transport?
 
 func TestWriteAdviceOmitsDecisionBlocksWhenMarkdownCannotBeParsed(t *testing.T) {
 	t.Parallel()
-	blocks := api.ReadDocumentBlocksForTest(":::callout{#broken}\nUnclosed\n")
+	blocks := core.ReadDocumentBlocksForTest(":::callout{#broken}\nUnclosed\n")
 	if blocks != nil {
 		t.Fatalf("invalid markdown document blocks = %#v, want absent", blocks)
 	}
-	encoded, err := json.Marshal(api.WithAdviceForTest(map[string]bool{"ok": true}, api.NewWriteAdviceForTest(api.WriteAdviceFieldsForTest{
-		IssueStatus: "triage", YourOpenAsks: []api.AdviceAskForTest{}, DocumentBlocks: blocks,
+	encoded, err := json.Marshal(core.WithAdviceForTest(map[string]bool{"ok": true}, core.NewWriteAdviceForTest(core.WriteAdviceFieldsForTest{
+		IssueStatus: "triage", YourOpenAsks: []core.AdviceAskForTest{}, DocumentBlocks: blocks,
 	})))
 	if err != nil {
 		t.Fatalf("marshal advice: %v", err)
@@ -141,13 +142,13 @@ func TestAnAdvisedResponseWritesTheAdviceAfterThePayloadsOwnFields(t *testing.T)
 		{"fields", map[string]any{"key": "ACME-1", "ok": true}, `{"key":"ACME-1","ok":true,"advice":{"decision_blocks":2}}`},
 		{"no field", struct{}{}, `{"advice":{"decision_blocks":2}}`},
 	} {
-		encoded, err := json.Marshal(api.WithRawAdviceForTest(row.payload, advice))
+		encoded, err := json.Marshal(core.WithRawAdviceForTest(row.payload, advice))
 		if err != nil || string(encoded) != row.want {
 			t.Errorf("%s: %s, %v; want %s", row.name, encoded, err, row.want)
 		}
 	}
 	for _, payload := range []any{[]int{1}, "text", nil} {
-		if encoded, err := json.Marshal(api.WithRawAdviceForTest(payload, advice)); err == nil {
+		if encoded, err := json.Marshal(core.WithRawAdviceForTest(payload, advice)); err == nil {
 			t.Errorf("payload %#v: %s, want a refusal", payload, encoded)
 		}
 	}
@@ -155,7 +156,7 @@ func TestAnAdvisedResponseWritesTheAdviceAfterThePayloadsOwnFields(t *testing.T)
 
 func TestReadDocumentBlocksReadsPastCode(t *testing.T) {
 	t.Parallel()
-	blocks := api.ReadDocumentBlocksForTest("Context\n\n```md\n:::ask{urgency=\"med\"}\n```\n\n:::ask{urgency=\"med\"}\nShip it?\n:::\n\nThen write :::callout{kind=\"note\"} as text.\n")
+	blocks := core.ReadDocumentBlocksForTest("Context\n\n```md\n:::ask{urgency=\"med\"}\n```\n\n:::ask{urgency=\"med\"}\nShip it?\n:::\n\nThen write :::callout{kind=\"note\"} as text.\n")
 	if blocks == nil || blocks.DecisionBlocks != 1 || blocks.UnparsedOpeners == nil || blocks.UnparsedOpeners.Count != 1 {
 		t.Fatalf("blocks = %#v (unparsed %#v), want one ask block and the one opening after it", blocks, blocks.UnparsedOpeners)
 	}
@@ -165,7 +166,7 @@ func TestReadDocumentBlocksQuotesLongOpenings(t *testing.T) {
 	t.Parallel()
 	name := strings.Repeat("n", 90)
 	colons := strings.Repeat(":", 90)
-	blocks := api.ReadDocumentBlocksForTest("Write :::" + name + "{a=\"b\"} and " + colons + "ask{} as text.\n")
+	blocks := core.ReadDocumentBlocksForTest("Write :::" + name + "{a=\"b\"} and " + colons + "ask{} as text.\n")
 	if blocks == nil || blocks.UnparsedOpeners == nil || blocks.UnparsedOpeners.Count != 2 ||
 		!strings.Contains(blocks.UnparsedOpeners.Examples[0], ":::"+name+"{") || !strings.Contains(blocks.UnparsedOpeners.Examples[1], colons+"ask{") {
 		t.Fatalf("blocks = %#v, want both long openings quoted whole", blocks)
@@ -403,7 +404,7 @@ func appendAdviceSystemEvent(t *testing.T, database *store.Store, issueKey strin
 	}
 	defer tx.Rollback(context.Background())
 	broker := events.NewBroker()
-	if _, err := broker.Append(context.Background(), tx, api.OwnerEventForTest(api.IssueOwnerForTest(issueKey),
+	if _, err := broker.Append(context.Background(), tx, core.OwnerEventForTest(core.IssueOwnerForTest(issueKey),
 		"system.test", model.Actor{Kind: "system", ID: "test-system"}, map[string]bool{"ok": true},
 	)); err != nil {
 		t.Fatalf("append system event: %v", err)

@@ -8,7 +8,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -93,7 +94,7 @@ func TestAReasonedCancellationNotifiesTheOpenIssueOfItsOwnProjectBeneathAClosedC
 	for _, key := range []string{f.grandchild, closed} {
 		f.rig.MoveAsPerson(t, key, "done")
 	}
-	testserver.WantClosed(t, f.reasonedClose(t), api.CloseOutcomeClosedForTest)
+	testserver.WantClosed(t, f.reasonedClose(t), core.CloseOutcomeClosedForTest)
 	payload := apitest.NewestEventPayload[map[string]any](t, f.rig.Database, "issue.closed", f.child)
 	if mark, ok := payload["close"].(map[string]any); !ok || mark["disposition"] != "cancelled" {
 		t.Fatalf("premise: the reasoned close of %s recorded close %v, want disposition cancelled", f.child, payload["close"])

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -87,7 +88,7 @@ func TestSocketsOpeningAsDispatchShutsDownCloseWithServiceRestart(t *testing.T) 
 
 	returned := make(chan struct{})
 	go func() {
-		api.LiveSocketSetWaitForTest(api.ServerLiveSocketsForTest(rig.Served))
+		core.LiveSocketSetWaitForTest(api.ServerLiveSocketsForTest(rig.Served))
 		close(returned)
 	}()
 	close(start)
@@ -113,7 +114,7 @@ func TestSocketsOpeningAsDispatchShutsDownCloseWithServiceRestart(t *testing.T) 
 	if len(last) != pages {
 		t.Fatalf("%d pages opened a socket after the wait returned, want every one (%d)", len(last), pages)
 	}
-	if open := api.LiveSocketSetAllForTest(api.ServerLiveSocketsForTest(rig.Served)); len(open) != 0 {
+	if open := core.LiveSocketSetAllForTest(api.ServerLiveSocketsForTest(rig.Served)); len(open) != 0 {
 		t.Fatalf("%d sockets in the server's set after its wait returned", len(open))
 	}
 	for i, client := range serving {

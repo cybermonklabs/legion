@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -37,7 +38,7 @@ func TestCIReadBoundHasDeadline(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
 	deadline := fake.Now().Add(10 * time.Second)
-	bound, cancel := api.ServerCiReadBoundForTest(testserver.DirectServer(api.Deps{Clock: fake}), context.Background())
+	bound, cancel := api.ServerCiReadBoundForTest(testserver.DirectServer(core.Deps{Clock: fake}), context.Background())
 	defer cancel()
 	if armed := fake.Armed(); len(armed) != 1 || !armed[0].Equal(deadline) {
 		t.Fatalf("ciReadBound armed %v on the server's clock at %s, want the one deadline %s",

@@ -14,7 +14,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
@@ -42,7 +43,7 @@ func adviceCountWant(events []adviceCountEvent) int {
 		switch {
 		case event.actor == "person":
 			count = 0
-		case event.actor == "caller" && slices.Contains(api.SessionWriteTypesForTest, event.kind):
+		case event.actor == "caller" && slices.Contains(core.SessionWriteTypesForTest, event.kind):
 			count++
 		}
 	}
@@ -141,7 +142,7 @@ func TestSessionWritesSinceHumanAnswersEveryShapeUpToItsCap(t *testing.T) {
 
 	for index, shape := range shapes {
 		var got int
-		if err := database.Pool.QueryRow(ctx, api.SessionWritesSinceHumanQueryForTest, adviceCountArguments(keys[index])...).Scan(&got); err != nil {
+		if err := database.Pool.QueryRow(ctx, core.SessionWritesSinceHumanQueryForTest, adviceCountArguments(keys[index])...).Scan(&got); err != nil {
 			t.Fatalf("the count on %s (%s): %v", keys[index], shape.name, err)
 		}
 		if want := adviceCountWant(shape.events); got != want {
@@ -218,7 +219,7 @@ func TestSessionWritesSinceHumanReadsThroughItsIndexes(t *testing.T) {
 	busy := func(writes int) []adviceCountEvent {
 		var events []adviceCountEvent
 		for index := range writes {
-			events = append(events, adviceCountEvent{"caller", api.SessionWriteTypesForTest[index%len(api.SessionWriteTypesForTest)]},
+			events = append(events, adviceCountEvent{"caller", core.SessionWriteTypesForTest[index%len(core.SessionWriteTypesForTest)]},
 				adviceCountEvent{"other", "comment.created"}, adviceCountEvent{"caller", "artifact.version"})
 		}
 		return events
@@ -248,9 +249,9 @@ func TestSessionWritesSinceHumanReadsThroughItsIndexes(t *testing.T) {
 			plan json.RawMessage
 		}{
 			{"the generic plan", explaintest.AnalyzedGenericPlan(t, ctx, connection,
-				fmt.Sprintf("advice_count_%d", issueNumber), api.SessionWritesSinceHumanQueryForTest, parameters, literals, withSeqScansOff...)},
-			{"the plan for its values", explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, api.SessionWritesSinceHumanQueryForTest, withSeqScansOff, arguments...)},
-			{"the plan for its values with the default settings", explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, api.SessionWritesSinceHumanQueryForTest, nil, arguments...)},
+				fmt.Sprintf("advice_count_%d", issueNumber), core.SessionWritesSinceHumanQueryForTest, parameters, literals, withSeqScansOff...)},
+			{"the plan for its values", explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, core.SessionWritesSinceHumanQueryForTest, withSeqScansOff, arguments...)},
+			{"the plan for its values with the default settings", explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, core.SessionWritesSinceHumanQueryForTest, nil, arguments...)},
 		}
 		for _, plan := range plans {
 			subject := fmt.Sprintf("the count on %s under %s", issue, plan.name)

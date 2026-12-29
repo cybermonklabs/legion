@@ -5,13 +5,13 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 const privacyStoresSetting = "DISPATCH_PRIVACY_STORES"
 
-func privacyStores(raw string, issuers []oidc.NamedIssuer, issuersJudged bool) (api.PrivacyStores, error) {
+func privacyStores(raw string, issuers []oidc.NamedIssuer, issuersJudged bool) (core.PrivacyStores, error) {
 	var names, entries []string
 	for index, item := range strings.Split(raw, ",") {
 		item = strings.TrimSpace(item)
@@ -33,7 +33,7 @@ func privacyStores(raw string, issuers []oidc.NamedIssuer, issuersJudged bool) (
 	if err != nil {
 		return nil, err
 	}
-	stores := make(api.PrivacyStores, len(subjects))
+	stores := make(core.PrivacyStores, len(subjects))
 	for index, subject := range subjects {
 		name := names[index]
 		if previous, held := stores[subject]; held && previous != name {
@@ -44,12 +44,12 @@ func privacyStores(raw string, issuers []oidc.NamedIssuer, issuersJudged bool) (
 	return stores, nil
 }
 
-func serviceSubjects(setting string, entries []string, issuers []oidc.NamedIssuer) ([]api.ServiceSubject, error) {
+func serviceSubjects(setting string, entries []string, issuers []oidc.NamedIssuer) ([]core.ServiceSubject, error) {
 	if err := serviceSubjectShapes(setting, entries); err != nil {
 		return nil, err
 	}
 	named := len(issuers) > 0 && issuers[0].Name != ""
-	var subjects []api.ServiceSubject
+	var subjects []core.ServiceSubject
 	for _, text := range entries {
 		subject, issuer, names := strings.Cut(text, "=")
 		switch {
@@ -60,7 +60,7 @@ func serviceSubjects(setting string, entries []string, issuers []oidc.NamedIssue
 		case names && !slices.ContainsFunc(issuers, func(held oidc.NamedIssuer) bool { return held.Name == issuer }):
 			return nil, fmt.Errorf("%s names the issuer %q in the entry %q, which DISPATCH_OIDC_ISSUER does not hold: its issuers are %s", setting, issuer, text, oidc.IssuerNames(issuers))
 		}
-		subjects = append(subjects, api.ServiceSubject{Issuer: issuer, Subject: subject})
+		subjects = append(subjects, core.ServiceSubject{Issuer: issuer, Subject: subject})
 	}
 	return subjects, nil
 }

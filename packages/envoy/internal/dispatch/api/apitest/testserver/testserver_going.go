@@ -4,10 +4,11 @@ package testserver
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type goingTestOptions struct {
-	Answerer    api.Answerer
+	Answerer    core.Answerer
 	AnswerModel string
 }
 

@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -31,5 +31,5 @@ func WriteRule7Issue(t *testing.T, rig TaskWorkflowRig, issue string, body map[s
 func NewRule7Issue(t *testing.T, rig TaskWorkflowRig, title string) string {
 	t.Helper()
 	return apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "create "+title, apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
-		"/api/v1/issues", map[string]any{"project": api.LegionProjectOfForTest(rig.Issue.Key), "title": title, "force": true}, "alice"), http.StatusCreated)).Key
+		"/api/v1/issues", map[string]any{"project": core.LegionProjectOfForTest(rig.Issue.Key), "title": title, "force": true}, "alice"), http.StatusCreated)).Key
 }

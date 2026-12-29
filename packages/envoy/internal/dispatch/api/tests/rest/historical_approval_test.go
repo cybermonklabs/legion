@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -44,7 +45,7 @@ func TestTheHistoricalApprovalReadKeepsItsAnswer(t *testing.T) {
 	type snapshot struct {
 		name     string
 		cut      asof.Cut
-		requests map[string]api.OpenApprovalRequestForTest
+		requests map[string]core.OpenApprovalRequestForTest
 		answers  []apitest.AsOfAnswer
 	}
 	reads := []struct{ route, target string }{
@@ -57,8 +58,8 @@ func TestTheHistoricalApprovalReadKeepsItsAnswer(t *testing.T) {
 	capture := func(name, turn string, documents int) {
 		t.Helper()
 		world.Settle(t)
-		requests := historicalApprovalRequests(t, database, api.OpenApprovalAsksStatementForTest, ids)
-		if got := requests[issue.PrimaryArtifactID]; api.OpenApprovalRequestIdForTest(&got) == "" || api.OpenApprovalRequestWaitingOnForTest(&got) != turn || len((*api.OpenApprovalRequestDocumentsForTest(&got))) != documents {
+		requests := historicalApprovalRequests(t, database, core.OpenApprovalAsksStatementForTest, ids)
+		if got := requests[issue.PrimaryArtifactID]; core.OpenApprovalRequestIdForTest(&got) == "" || core.OpenApprovalRequestWaitingOnForTest(&got) != turn || len((*core.OpenApprovalRequestDocumentsForTest(&got))) != documents {
 			t.Fatalf("%s: spec request = %#v, want turn %s and %d named documents", name, got, turn, documents)
 		}
 		if _, found := requests[verification.ID]; found != (documents == 2) {
@@ -114,7 +115,7 @@ func TestTheHistoricalApprovalReadKeepsItsAnswer(t *testing.T) {
 		update issues i set last_seq = e.seq from logged e where i.key = e.issue_key`, opened.ID); err != nil {
 		t.Fatalf("write a legacy first-document-only approval: %v", err)
 	}
-	if current := historicalApprovalRequests(t, database, api.OpenApprovalAsksStatementForTest, []string{verification.ID}); len(current) != 0 {
+	if current := historicalApprovalRequests(t, database, core.OpenApprovalAsksStatementForTest, []string{verification.ID}); len(current) != 0 {
 		t.Fatalf("legacy writer kept secondary membership: %#v", current)
 	}
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -134,14 +135,14 @@ func TestTheHistoricalApprovalReadKeepsItsAnswer(t *testing.T) {
 	apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/reviews",
 		map[string]any{"state": "approved"}, "alice")
 	world.Settle(t)
-	if current := historicalApprovalRequests(t, database, api.OpenApprovalAsksStatementForTest, ids); len(current) != 0 {
+	if current := historicalApprovalRequests(t, database, core.OpenApprovalAsksStatementForTest, ids); len(current) != 0 {
 		t.Fatalf("answered request still open now: %#v", current)
 	}
-	if got := historicalApprovalRequests(t, database, apitest.BoundAtCut(t, api.OpenApprovalAsksAtCutStatementForTest, beforeOpening), ids); len(got) != 0 {
+	if got := historicalApprovalRequests(t, database, apitest.BoundAtCut(t, core.OpenApprovalAsksAtCutStatementForTest, beforeOpening), ids); len(got) != 0 {
 		t.Errorf("before opening: requests = %#v, want none", got)
 	}
-	legacy := historicalApprovalRequests(t, database, apitest.BoundAtCut(t, api.OpenApprovalAsksAtCutStatementForTest, legacyCut), ids)
-	if got := legacy[issue.PrimaryArtifactID]; len(legacy) != 1 || api.OpenApprovalRequestIdForTest(&got) != opened.ID || !api.OpenApprovalRequestDocumentsUnknownForTest(&got) {
+	legacy := historicalApprovalRequests(t, database, apitest.BoundAtCut(t, core.OpenApprovalAsksAtCutStatementForTest, legacyCut), ids)
+	if got := legacy[issue.PrimaryArtifactID]; len(legacy) != 1 || core.OpenApprovalRequestIdForTest(&got) != opened.ID || !core.OpenApprovalRequestDocumentsUnknownForTest(&got) {
 		t.Errorf("legacy cut: requests = %#v, want the first document with unknown documents", legacy)
 	}
 
@@ -151,7 +152,7 @@ func TestTheHistoricalApprovalReadKeepsItsAnswer(t *testing.T) {
 				name, statement string
 				arguments       []string
 			}{
-				{"document IDs", api.OpenApprovalAsksAtCutStatementForTest, ids},
+				{"document IDs", core.OpenApprovalAsksAtCutStatementForTest, ids},
 				{"issue keys", inboxsql.OpenApprovalAsksAtCutFor(`array(select id::text from artifacts where issue_key = any($1::text[]) and kind = 'doc')`), []string{issue.Key}},
 			} {
 				got := historicalApprovalRequests(t, database, apitest.BoundAtCut(t, form.statement, before.cut), form.arguments)
@@ -170,15 +171,15 @@ func TestTheHistoricalApprovalReadKeepsItsAnswer(t *testing.T) {
 	}
 }
 
-func historicalApprovalRequests(t testing.TB, database *store.Store, statement string, arguments []string) map[string]api.OpenApprovalRequestForTest {
+func historicalApprovalRequests(t testing.TB, database *store.Store, statement string, arguments []string) map[string]core.OpenApprovalRequestForTest {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), statement, arguments)
 	if err != nil {
 		t.Fatalf("read approval requests: %v", err)
 	}
 	defer rows.Close()
-	requests := map[string]api.OpenApprovalRequestForTest{}
-	if err := api.ScanOpenApprovalRequestsForTest(rows, requests); err != nil {
+	requests := map[string]core.OpenApprovalRequestForTest{}
+	if err := core.ScanOpenApprovalRequestsForTest(rows, requests); err != nil {
 		t.Fatalf("scan approval requests: %v", err)
 	}
 	return requests
@@ -195,7 +196,7 @@ func TestTheHistoricalApprovalReadReadsOnlyMatchingAsks(t *testing.T) {
 	})
 	apitest.RequestApproval(t, world.Handler, issue.PrimaryArtifactID)
 	cut := apitest.CutAfterSettling(t, database, func() { world.Settle(t) })
-	statement := apitest.BoundAtCut(t, api.OpenApprovalAsksAtCutStatementForTest, cut)
+	statement := apitest.BoundAtCut(t, core.OpenApprovalAsksAtCutStatementForTest, cut)
 	ids := []string{issue.PrimaryArtifactID}
 	want := historicalApprovalRequests(t, database, statement, ids)
 	if len(want) != 1 {
@@ -324,32 +325,32 @@ func TestThePresentApprovalReadKeepsItsAnswerWithManyTargets(t *testing.T) {
 				arguments       []string
 				matches         []string
 			}{
-				{"nil", api.OpenApprovalAsksStatementForTest, nil, nil},
-				{"empty", api.OpenApprovalAsksStatementForTest, []string{}, nil},
-				{"unrelated", api.OpenApprovalAsksStatementForTest, []string{unrelated.Artifact.ID}, nil},
-				{"missing", api.OpenApprovalAsksStatementForTest, missing[:1], nil},
-				{"wide missing", api.OpenApprovalAsksStatementForTest, missing, nil},
-				{"primary", api.OpenApprovalAsksStatementForTest, []string{issue.PrimaryArtifactID}, []string{issue.PrimaryArtifactID}},
-				{"secondary", api.OpenApprovalAsksStatementForTest, []string{verification.Artifact.ID}, []string{verification.Artifact.ID}},
-				{"both repeated", api.OpenApprovalAsksStatementForTest,
+				{"nil", core.OpenApprovalAsksStatementForTest, nil, nil},
+				{"empty", core.OpenApprovalAsksStatementForTest, []string{}, nil},
+				{"unrelated", core.OpenApprovalAsksStatementForTest, []string{unrelated.Artifact.ID}, nil},
+				{"missing", core.OpenApprovalAsksStatementForTest, missing[:1], nil},
+				{"wide missing", core.OpenApprovalAsksStatementForTest, missing, nil},
+				{"primary", core.OpenApprovalAsksStatementForTest, []string{issue.PrimaryArtifactID}, []string{issue.PrimaryArtifactID}},
+				{"secondary", core.OpenApprovalAsksStatementForTest, []string{verification.Artifact.ID}, []string{verification.Artifact.ID}},
+				{"both repeated", core.OpenApprovalAsksStatementForTest,
 					[]string{verification.Artifact.ID, issue.PrimaryArtifactID, verification.Artifact.ID, issue.PrimaryArtifactID},
 					[]string{issue.PrimaryArtifactID, verification.Artifact.ID}},
-				{"wide secondary repeated", api.OpenApprovalAsksStatementForTest,
+				{"wide secondary repeated", core.OpenApprovalAsksStatementForTest,
 					wide(verification.Artifact.ID, verification.Artifact.ID), []string{verification.Artifact.ID}},
-				{"wide both repeated", api.OpenApprovalAsksStatementForTest,
+				{"wide both repeated", core.OpenApprovalAsksStatementForTest,
 					wide(verification.Artifact.ID, issue.PrimaryArtifactID, verification.Artifact.ID),
 					[]string{issue.PrimaryArtifactID, verification.Artifact.ID}},
 				{"gate secondary", inboxsql.GateOpenAsks, []string{issue.Key, issue.Key, "ACME-999999"}, []string{verification.Artifact.ID}},
 				{"gate missing", inboxsql.GateOpenAsks, []string{"ACME-999999"}, nil},
 			} {
-				want := map[string]api.OpenApprovalRequestForTest{}
+				want := map[string]core.OpenApprovalRequestForTest{}
 				if open {
 					for _, id := range targets.matches {
 						for _, document := range documents {
 							if document.ArtifactID == id {
-								expected := *api.NewOpenApprovalRequestForTest(api.OpenApprovalRequestFieldsForTest{Id: ask.ID, Author: ask.Author, WaitingOn: turn})
+								expected := *core.NewOpenApprovalRequestForTest(core.OpenApprovalRequestFieldsForTest{Id: ask.ID, Author: ask.Author, WaitingOn: turn})
 								if len(documents) > 1 {
-									(*api.OpenApprovalRequestDocumentsForTest(&expected)) = documents
+									(*core.OpenApprovalRequestDocumentsForTest(&expected)) = documents
 								}
 								want[id] = expected
 							}

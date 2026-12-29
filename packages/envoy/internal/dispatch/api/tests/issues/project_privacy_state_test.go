@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -48,7 +49,7 @@ func TestThePrivacyStateAnswersOnlyListedStores(t *testing.T) {
 	t.Parallel()
 	issuer := apitest.NewServiceTokenIssuer(t)
 	options := testserver.TestServerOptions{
-		Oidc: issuer.Verifier(t), AccessAccounts: []api.ServiceSubject{{Subject: apitest.ServiceTokenSubject}}, PrivacyStores: testserver.PrivacyTestStores(),
+		Oidc: issuer.Verifier(t), AccessAccounts: []core.ServiceSubject{{Subject: apitest.ServiceTokenSubject}}, PrivacyStores: testserver.PrivacyTestStores(),
 	}
 	f := testserver.NewAccessFixture(t, options)
 	f.Project(t, "PHASE")
@@ -110,7 +111,7 @@ func TestThePrivacyStateAnswersOnlyListedStores(t *testing.T) {
 
 	t.Run("the access account reads when listed as a store", func(t *testing.T) {
 		options.PrivacyStores = testserver.PrivacyTestStores()
-		options.PrivacyStores[api.ServiceSubject{Subject: apitest.ServiceTokenSubject}] = "broker"
+		options.PrivacyStores[core.ServiceSubject{Subject: apitest.ServiceTokenSubject}] = "broker"
 		control := testserver.NewAccessFixture(t, options)
 		control.Project(t, "PHASE")
 		testserver.SeedPrivacyPreparation(t, control, "PHASE", "preparing", 8)
@@ -206,7 +207,7 @@ func TestNoRouteWritesAPreparationBeforeTheSwitch(t *testing.T) {
 			map[string]any{"visibility": "private"}, apitest.AccessOwner), http.StatusConflict, apicode.PrivateSwitchUnavailable)
 	}
 	seen := 0
-	for _, route := range api.ServerRoutesForTest((api.NewServerForTest(api.ServerFieldsForTest{Deps: f.Deps}))) {
+	for _, route := range api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: f.Deps}))) {
 		path := testserver.ReadOnlyProbePath(route.Pattern)
 		if strings.HasSuffix(path, "/privacy-state/acks/x") {
 			path = strings.TrimSuffix(path, "/x") + "/archive"

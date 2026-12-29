@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -48,7 +49,7 @@ func TestDispatchAgentSubscriptionsStopWaitingAtExitDeadline(t *testing.T) {
 	deadline := time.Now().Add(time.Second)
 	var continued time.Time
 	testnats.AnswersWithin(t, 10*time.Second, "shutdown to continue past the live sockets with the NATS write still held", func() error {
-		api.NatsExitWaitArmForTest(api.ServerNatsExitForTest(rig.Served), deadline)
+		core.NatsExitWaitArmForTest(api.ServerNatsExitForTest(rig.Served), deadline)
 		api.ServerWaitBackgroundForTest(rig.Served)
 		continued = time.Now()
 		return nil
@@ -57,7 +58,7 @@ func TestDispatchAgentSubscriptionsStopWaitingAtExitDeadline(t *testing.T) {
 	if late := continued.Sub(deadline); late < 0 || late > time.Second {
 		t.Errorf("shutdown continued %s after the exit deadline, want between 0 and 1s", late)
 	}
-	if open := api.LiveSocketSetAllForTest(api.ServerLiveSocketsForTest(rig.Served)); len(open) != 0 {
+	if open := core.LiveSocketSetAllForTest(api.ServerLiveSocketsForTest(rig.Served)); len(open) != 0 {
 		t.Errorf("shutdown continued with %d live socket handlers still running", len(open))
 	}
 	for _, client := range clients {
@@ -93,7 +94,7 @@ func TestDispatchHealthyAgentSubscriptionsFinishBeforeShutdownContinues(t *testi
 	ids, continued := make(chan uint64, 1), make(chan bool, 1)
 	go func() {
 		ids <- goroutinetest.ID()
-		api.NatsExitWaitArmForTest(api.ServerNatsExitForTest(rig.Served), time.Now().Add(apitest.PastTheRun))
+		core.NatsExitWaitArmForTest(api.ServerNatsExitForTest(rig.Served), time.Now().Add(apitest.PastTheRun))
 		api.ServerWaitBackgroundForTest(rig.Served)
 		select {
 		case <-source.ended:
@@ -119,7 +120,7 @@ func TestDispatchHealthyAgentSubscriptionsFinishBeforeShutdownContinues(t *testi
 	if !testwait.Receive(t, "shutdown to continue after the agent subscription ends", continued) {
 		t.Fatal("shutdown continued before the agent subscription returned")
 	}
-	if open := api.LiveSocketSetAllForTest(api.ServerLiveSocketsForTest(rig.Served)); len(open) != 0 {
+	if open := core.LiveSocketSetAllForTest(api.ServerLiveSocketsForTest(rig.Served)); len(open) != 0 {
 		t.Errorf("shutdown continued with %d live socket handlers still running", len(open))
 	}
 	if warning := logged.Lines(agentSubscriptionExitWarning); warning != "" {
