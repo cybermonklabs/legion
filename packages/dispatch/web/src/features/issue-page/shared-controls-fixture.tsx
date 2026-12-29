@@ -33,6 +33,7 @@ import {
 } from "../../theme/classes";
 import { PAGE_PALETTE, rolesSetBy } from "../../theme/page-palette-fixture";
 import { focusVisibleRing } from "../../theme/shell-classes";
+import { handOnPeople } from "../ask-body/hand-on-people";
 import { ProofDocument } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
 import { DefinePopover } from "../inbox/DefinePopover";
@@ -475,24 +476,17 @@ export function rewriteBadges(): ReactNode {
   );
 }
 
-export function HandOnPickerOpen({
-  assignee,
-  waitingOn,
-}: {
-  assignee: string;
-  waitingOn: string;
-}): ReactNode {
+export function HandOnPickerOpen({ ask, assignee }: { ask: Ask; assignee: string }): ReactNode {
   const anchor = useRef<HTMLSpanElement>(null);
   return (
     <>
       <span ref={anchor} />
       <PeoplePicker
+        {...handOnPeople(ask, assignee)}
         anchorRef={anchor}
-        assignee={assignee}
-        label="Hand this question to"
-        onClose={() => undefined}
+        onOpenChange={() => undefined}
         onPick={() => undefined}
-        waitingOn={waitingOn}
+        open
       />
     </>
   );
