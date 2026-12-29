@@ -60,12 +60,15 @@ Both help forms accept `-h` and exit successfully without reading an API.
 
 ## The released writer and its executed inputs
 
-Each release of the repository this command ships from holds `merge-bot-check-amd64.tar.gz` and
+Each Envoy release of the repository this command ships from holds `merge-bot-check-amd64.tar.gz` and
 `merge-bot-check-arm64.tar.gz`. Each holds the static binary `merge-bot-check` and its
 `THIRD_PARTY_NOTICES`, and the release's `SHA256SUMS` lists its SHA-256. The archive is for
 Dispatch's build-service part Jobs to download by that digest and run the writer from, so that a
 staging commit that breaks the writer's own build still gets its failed-target file. To check an
 archive by hand:
+
+`$RELEASE` below is such an Envoy release; the repository publishes releases of other packages
+that carry no checker archive.
 
 ```sh
 gh release download "$RELEASE" --repo OWNER/REPO \
