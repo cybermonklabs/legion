@@ -2,9 +2,11 @@ import copy
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import unittest
+from unittest.mock import patch
 
 from changelog_publication import check_artifacts, check_checkout, publication_inventory
 from release_workflows_test import (
@@ -24,11 +26,63 @@ SITES = {
     "claude_envoy": (0, "publish", "claude_release", None),
     "envoy_infra": (2, "publish", "infra_release", "infra_release_files"),
 }
+CALLER_JOBS = ("publish", "envoy_publish", "infra_publish")
+FALSE_CONDITIONS = (("literal-false", False), ("constant-false", "${{ 1 == 2 }}"))
+SOURCE_STEPS = {
+    ("release.yaml", "image_source"): ("source",),
+    ("worker-image.yaml", "publish"): ("source",),
+    ("worker-image.yaml", "publish_worker"): ("source", "legion_source"),
+    ("release-envoy-listener.yaml", "publish_indexes"): ("source",),
+    ("release-envoy-listener.yaml", "publish"): ("source",),
+    ("release-envoy-infra.yaml", "publish"): ("source",),
+}
+JOB_LABELS = {
+    (PLANNING, "plan_releases"): "release planning job",
+    (PLANNING, "reserve_releases"): "release reservation job",
+    ("release.yaml", "plan_and_reserve"): "release caller must plan and reserve",
+    ("worker-image.yaml", "publish"): "worker publishing job",
+    ("worker-image.yaml", "publish_worker"): "Legion publishing job",
+    ("release-envoy-listener.yaml", "publish_indexes"): "Listener commit-index job",
+    ("release-envoy-listener.yaml", "publish"): "Listener release job",
+    ("release-envoy-infra.yaml", "publish"): "infrastructure release job",
+}
 
 
 def step_named(job, name):
     [step] = [item for item in job["steps"] if item.get("id") == name]
     return step
+
+
+def jobs_reached_by_needs(workflow, job_id):
+    pending = [job_id]
+    visited = set()
+    while pending:
+        name = pending.pop()
+        if name in visited:
+            continue
+        visited.add(name)
+        job = workflow["jobs"][name]
+        yield name, job
+        needs = job.get("needs", [])
+        pending.extend([needs] if isinstance(needs, str) else needs)
+
+
+def publication_jobs(fixtures, family):
+    plan, _, release, publishers = fixtures
+    index, publisher_job, _, _ = SITES[family]
+    filename = WORKFLOWS_BY_SITE[index]
+    for name, document, root in (
+        (PLANNING, plan, "reserve_releases"),
+        ("release.yaml", release, CALLER_JOBS[index]),
+        (filename, publishers[index], publisher_job),
+    ):
+        for job_id, job in jobs_reached_by_needs(document, root):
+            yield name, job_id, job
+
+
+def job_diagnostic(filename, job_id):
+    label = JOB_LABELS.get((filename, job_id))
+    return rf"\b{job_id}\b" + (f"|{re.escape(label)}" if label else "")
 
 
 class ReleasePublicationWiringTest(unittest.TestCase):
@@ -164,6 +218,86 @@ class ReleasePublicationWiringTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, f"must export {output}=true"):
                     check_artifacts(workflow, inventory, release, publishers)
 
+    def assert_refuses_publication(self, fixtures, target, change, diagnostic):
+        with patch.dict(target, change), self.assertRaisesRegex(ValueError, diagnostic):
+            check_artifacts(*fixtures)
+
+    def test_each_family_rejects_disabled_publication_sources(self):
+        fixtures = self.fixtures()
+        self.assertEqual(set(check_artifacts(*fixtures)), set(SITES))
+        for family in SITES:
+            for filename, job_id, job in publication_jobs(fixtures, family):
+                for step_id in SOURCE_STEPS.get((filename, job_id), ()):
+                    step = step_named(job, step_id)
+                    for fault, condition in FALSE_CONDITIONS:
+                        with self.subTest(family=family, workflow=filename, job=job_id, step=step_id, fault=fault):
+                            self.assert_refuses_publication(fixtures, step, {"if": condition}, rf"\b{step_id}\b")
+
+    def test_each_family_rejects_disabled_publication_jobs_and_their_needs(self):
+        fixtures = self.fixtures()
+        self.assertEqual(set(check_artifacts(*fixtures)), set(SITES))
+        for family in SITES:
+            for filename, job_id, job in publication_jobs(fixtures, family):
+                for fault, condition in FALSE_CONDITIONS:
+                    with self.subTest(family=family, workflow=filename, job=job_id, fault=fault):
+                        self.assert_refuses_publication(fixtures, job, {"if": condition}, job_diagnostic(filename, job_id))
+
+    def test_rejects_unknown_and_malformed_publication_conditions(self):
+        fixtures = self.fixtures()
+        _, _, release, publishers = fixtures
+        listener = step_named(publishers[1]["jobs"]["publish"], "source")
+        for fault, condition in (
+            ("unknown context value", "${{ github.unrecognized_release_gate }}"),
+            ("malformed expression", "${{ success( }}"),
+        ):
+            for label, target in (("source", listener), ("image_source", release["jobs"]["image_source"])):
+                with self.subTest(fault=fault, target=label):
+                    self.assert_refuses_publication(fixtures, target, {"if": condition}, rf"\b{label}\b")
+
+    def test_rejects_disconnected_publication_outcomes_and_outputs(self):
+        fixtures = self.fixtures()
+        _, _, release, publishers = fixtures
+        listener = step_named(publishers[1]["jobs"]["publish"], "source")
+        write_current = "'%s\\n' \"$result\""
+        self.assertEqual(listener["run"].count(write_current), 1)
+        write_other_key = "'checked=%s\\n' \"${result#current=}\""
+        package = step_named(publishers[0]["jobs"]["publish"], "pi_envoy_package")
+        self.assertEqual(package["if"].count("steps.source.outcome"), 1)
+        for label, target, field, value in (
+            ("source", listener, "run", listener["run"].replace(write_current, write_other_key)),
+            ("pi_envoy_package", package, "if", package["if"].replace("steps.source.outcome", "steps.unrelated.outcome")),
+            ("image_source", release["jobs"]["image_source"]["outputs"], "commit", "${{ steps.source.outputs.revision }}"),
+        ):
+            with self.subTest(target=label, field=field):
+                self.assert_refuses_publication(fixtures, target, {field: value}, rf"\b{label}\b")
+
+    def test_rejects_disconnected_transitive_publication_needs(self):
+        fixtures = self.fixtures()
+        _, _, release, _ = fixtures
+        for job_id, prerequisite in (
+            ("worker_image", "image_source"),
+            ("dist_build", "worker_image_test"),
+            ("envoy_image_build", "image_source"),
+            ("postgres_fixture_build", "image_source"),
+        ):
+            with self.subTest(job=job_id, missing_need=prerequisite):
+                job = release["jobs"][job_id]
+                needs = job["needs"].copy()
+                needs.remove(prerequisite)
+                self.assert_refuses_publication(fixtures, job, {"needs": needs}, rf"\b{job_id}\b")
+
+    def test_rejects_listener_source_after_its_notes_download(self):
+        fixtures = self.fixtures()
+        _, _, _, publishers = fixtures
+        job = publishers[1]["jobs"]["publish"]
+        source = step_named(job, "source")
+        download = step_named(job, "download_legion_envoy_notes")
+        steps = job["steps"].copy()
+        self.assertLess(steps.index(source), steps.index(download))
+        steps.remove(source)
+        steps.insert(steps.index(download) + 1, source)
+        self.assert_refuses_publication(fixtures, job, {"steps": steps}, r"\bsource\b")
+
 
 class ReleaseReservationWiringTest(ReleaseWorkflowTestCase):
     def guard_source(self):
@@ -282,6 +416,52 @@ class ReleasePlannedNotesTest(ReleaseWorkflowTestCase):
                 self.assertTrue(done, run.ledger("failure"))
         return done, tag
 
+    def test_listener_source_skip_leaves_a_reserved_plan_without_a_release(self):
+        family = "legion_envoy"
+        filename = "release-envoy-listener.yaml"
+        job = "envoy_publish/publish"
+        tag = "legion-envoy-v22.3.4"
+        notes = b"## Listener fixture\n\nThese bytes must reach the release.\n\n\n"
+        steps = ("source", "listener_notes", "download_legion_envoy_notes", "listener_checksums",
+                 "listener_release", "listener_latest", "listener_pin")
+        for arm, condition in (*FALSE_CONDITIONS, ("clean", None)):
+            with self.subTest(arm=arm):
+                listener = copy.deepcopy(load_workflow(filename))
+                if condition is not None:
+                    step_named(listener["jobs"]["publish"], "source")["if"] = condition
+                with patch("release_workflows_test.load_workflow", side_effect=lambda name: (
+                    listener if name == filename else load_workflow(name)
+                )):
+                    run = WorkflowRun(arm, self.world(arm), skipped=set(FAMILIES) - {family},
+                                      notes={family: notes}, real_notes_jobs=(job,),
+                                      on_before_job={job: lambda run: run.base.update(FIXTURE_LISTENER_LATEST="missing")})
+
+                _, inputs = run.saved_calls["envoy_publish"]
+                row = json.loads(inputs["release_plan"])
+                self.assertEqual((row["state"], row["tag"], row["notes"], row["notes_sha256"]),
+                                 ("reserved", tag, "true", hashlib.sha256(notes).hexdigest()))
+                self.assertEqual(run.ledger("reserve"), [("reserve", tag)])
+                self.assertEqual(run.artifacts["envoy-release-notes"], {"release-notes.md": notes})
+                self.assertEqual(run.job_results["envoy_publish/publish_indexes"]["result"], "success")
+                self.assertEqual(run.job_results[job]["result"], "success", run.ledger("failure"))
+                outcomes = {name: run.step_results[job][name]["outcome"] for name in steps}
+                creates = run.ledger("gh-release-create-attempt", "gh-release-create")
+                downloaded = run.root / "envoy_publish__publish/temp/notes/legion_envoy/release-notes.md"
+                receipt = run.root / f"events.{tag}.md"
+                if condition is None:
+                    self.assertEqual(outcomes, dict.fromkeys(steps, "success"))
+                    self.assertEqual(creates, [("gh-release-create-attempt", tag), ("gh-release-create", tag)])
+                    self.assertEqual(downloaded.read_bytes(), notes)
+                    self.assertEqual(receipt.read_bytes(), notes)
+                    self.assertTrue((run.world.releases / tag).is_file())
+                else:
+                    self.assertEqual(outcomes, dict.fromkeys(steps, "skipped"))
+                    self.assertEqual(creates, [])
+                    self.assertFalse(downloaded.exists())
+                    self.assertFalse(receipt.exists())
+                    self.assertFalse((run.world.releases / tag).exists())
+                    self.assertEqual(run.ledger("pin-attempt", "pin"), [])
+
     def test_planned_bytes_and_tag_at_each_publication_boundary(self):
         bodies = {family: f"# {family}\n\nSecond line".encode() + ending
                   for family, ending in zip(SITES, (b"", b"\n\n\n", b"\n", b"\n", b"\n", b"\n", b"\n\n"), strict=True)}
@@ -313,6 +493,7 @@ class ReleasePlannedNotesTest(ReleaseWorkflowTestCase):
             self.assertTrue(done, run.ledger("failure"))
             self.assertEqual(tag, FAMILIES[family][0] + FAMILIES[family][1])
             self.assertEqual(run.ledger("gh-release-create-attempt").count(("gh-release-create-attempt", tag)), 1)
+            self.assertEqual(run.ledger("gh-release-create").count(("gh-release-create", tag)), 1)
             self.assert_clean_notes(run, family, tag, planned)
         self.assertEqual(len(run.ledger("gh-release-create-attempt")), len(SITES))
 
