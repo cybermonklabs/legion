@@ -582,9 +582,9 @@ Dispatch B, each in two parts so that a slow machine stays inside the target's 6
 The `_assets` part opens the visits that together load every script and stylesheet of the page's
 build, and fails for a file that none of them loads. The `_rest` part opens the visits marked
 `addsNoAsset` in `e2e/two-builds.multiprocess.e2e.ts`. Each part fails for a route that has no
-visit. A new visit without the mark runs in `_assets`. Mark it where unmarked visits load each of
-its files in any build, so not where the visit looks for a chunk of its own. The
-`e2e_multiprocess_two_builds_3` suite selects `e2e_multiprocess_two_builds_3_roll_to_a`
+visit. A new visit runs in `_assets` until it is marked. Mark it only when the unmarked visits also
+load every file it loads, whichever builds A and B are. A visit that looks for a chunk of its own
+stays unmarked. The `e2e_multiprocess_two_builds_3` suite selects `e2e_multiprocess_two_builds_3_roll_to_a`
 and `e2e_multiprocess_two_builds_3_roll_to_b`. The latter also tests tab focus and the
 404 response for a missing asset.
 Each target uses Bazel's declared Chromium and starts its own PostgreSQL from Bazel's declared binaries.
