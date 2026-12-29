@@ -52,7 +52,7 @@ func (e *Engine) carryVersion(ctx context.Context, tx pgx.Tx, key string, carry 
 	if err := e.store.CarryPlan(ctx, tx, key, carry.from, started.Generation, true); err != nil {
 		return err
 	}
-	if err := e.store.MarkEndedUnmerged(ctx, tx, key, started.Generation, carry.unmerged); err != nil {
+	if err := e.store.MarkEndedUnmerged(ctx, tx, key, started.Generation, nil); err != nil {
 		return err
 	}
 	if err := e.store.CarryRunRules(ctx, tx, key, carry.from, started.Generation); err != nil {
