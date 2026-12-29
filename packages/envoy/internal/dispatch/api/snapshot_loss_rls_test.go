@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -240,6 +242,21 @@ func TestAnUnchangedSetOfRoleHoldersGoesByTheGrantsOfItsSnapshot(t *testing.T) {
 	}
 }
 
+type beforeTheSnapshot struct {
+	armed atomic.Bool
+	act   func()
+}
+
+func (h *beforeTheSnapshot) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if _, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried &&
+		strings.HasPrefix(data.SQL, "begin isolation level repeatable read") && h.armed.CompareAndSwap(true, false) {
+		h.act()
+	}
+	return ctx
+}
+
+func (*beforeTheSnapshot) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
 func newListedTour(t *testing.T, database *store.Store, request bool, tracer pgx.QueryTracer) *routeTour {
 	t.Helper()
 	broker := ciphertokentest.NewStubBroker(t)
@@ -258,7 +275,7 @@ func TestAnotherProjectsHoldShowsNoRoleHoldersOfALostIssue(t *testing.T) {
 	seedIssueWriteProjects(t, database)
 	seedIssueWriteRow(t, database, "PRIV-1", "", "triage", "A", nil)
 	seedIssueWriteRow(t, database, "PUB-1", "", "triage", "B", nil)
-	hook := &afterTheViewerRead{}
+	hook := &beforeTheSnapshot{}
 	tour := newListedTour(t, database, true, hook)
 	makeProjectPrivateTo(t, database, tour.served.deps.Events, "PRIV", "bob")
 	caller := newBrokerCaller(t)
@@ -297,11 +314,10 @@ func TestAnotherProjectsHoldShowsNoRoleHoldersOfALostIssue(t *testing.T) {
 		}
 		before := stored()
 		for _, session := range []string{held, other} {
-			hook.ran.Store(false)
 			hook.armed.Store(true)
 			lost := put("PUB-1", shape, session)
-			if code, _ := refusalOf(t, lost); !hook.ran.Load() || lost.Code != http.StatusNotFound || code != "ISSUE_NOT_FOUND" || strings.Contains(lost.Body.String(), held) {
-				t.Errorf("%s of %s once its project is lost (%t): %d %s, want 404 ISSUE_NOT_FOUND", shape, session, hook.ran.Load(), lost.Code, lost.Body)
+			if code, _ := refusalOf(t, lost); hook.armed.Load() || lost.Code != http.StatusNotFound || code != "ISSUE_NOT_FOUND" || strings.Contains(lost.Body.String(), held) {
+				t.Errorf("%s of %s once its project is lost (%t): %d %s, want 404 ISSUE_NOT_FOUND", shape, session, !hook.armed.Load(), lost.Code, lost.Body)
 			}
 			if after := stored(); after != before {
 				t.Errorf("%s of %s once its project is lost stores %s, want %s", shape, session, after, before)

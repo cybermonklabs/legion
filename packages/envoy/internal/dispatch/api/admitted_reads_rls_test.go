@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -143,6 +144,11 @@ func TestAResultsLaterResolutionStillFindsALinkedRepositorysCommit(t *testing.T)
 						w.WriteHeader(http.StatusUnprocessableEntity)
 						fmt.Fprintf(w, `{"message":"No commit found for SHA: %s"}`, commit)
 					},
+				}, gitHubRoute{
+					pattern: "GET /repos/" + linked + "/pulls/5",
+					handler: func(w http.ResponseWriter, _ *http.Request) {
+						fmt.Fprintf(w, `{"number":5,"state":"open","merged":false,"head":{"sha":%q,"ref":"work"},"base":{"ref":"main"}}`, commit)
+					},
 				})
 				rig.verification(t, siblingChecks)
 				linkPullRequests(t, rig.handler, rig.issue, "https://github.com/"+linked+"/pull/5")
@@ -151,6 +157,9 @@ func TestAResultsLaterResolutionStillFindsALinkedRepositorysCommit(t *testing.T)
 				if strings.Contains(check, "%s") {
 					check = fmt.Sprintf(check, rig.issue)
 				}
+				artifacts := "/api/v1/issues/" + rig.issue + "/artifacts"
+				edit := map[string]any{"name": "verification.md", "content": test.later,
+					"precondition": uploadBaseNamed(t, rig.handler, artifacts, "verification.md")}
 				if private {
 					rig.hideFrom(t, worker)
 				}
@@ -163,7 +172,7 @@ func TestAResultsLaterResolutionStillFindsALinkedRepositorysCommit(t *testing.T)
 				func() {
 					defer close(release)
 					testwait.Receive(t, "the first resolution to ask the issue's own repository for the commit", held)
-					uploadAs(t, rig.handler, rig.issue, "verification.md", test.later, "bob")
+					wantStatus(t, "edit the checks", dispatchRequest(t, rig.handler, http.MethodPost, artifacts, edit, "bob"), http.StatusCreated)
 				}()
 				answer := wantStatus(t, "resolve the commit again", testwait.Receive(t, "the later resolution to answer", answered), test.status)
 				if test.status != http.StatusCreated {
@@ -178,13 +187,15 @@ func TestAResultsLaterResolutionStillFindsALinkedRepositorysCommit(t *testing.T)
 	}
 }
 
+var oneEventID = regexp.MustCompile(`"event_ids":\[[0-9]+\]`)
+
 func TestAProjectWriteCountsTheOpenQuestionsOfItsListedProject(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedIssueWriteProjects(t, database)
 	seedExec(t, database, "another project", `insert into projects (key, name, default_assignee) values ('ELSE', 'ELSE', 'alice')`)
-	for key, status := range map[string]string{"PRIV-1": "todo", "PRIV-2": "done", "ELSE-1": "todo"} {
-		seedIssueWriteRow(t, database, key, "", status, key, nil)
+	for rank, issue := range map[string][2]string{"A": {"PRIV-1", "todo"}, "B": {"PRIV-2", "done"}, "C": {"ELSE-1", "todo"}} {
+		seedIssueWriteRow(t, database, issue[0], "", issue[1], rank, nil)
 	}
 	seedExec(t, database, "open questions on the issues", `insert into asks (issue_key, author, question)
 		select unnest(array['PRIV-1', 'PRIV-1', 'PRIV-2', 'ELSE-1', 'ELSE-1', 'ELSE-1', 'ELSE-1']), '{"kind":"user","id":"alice"}', 'Which way?'`)
@@ -214,14 +225,20 @@ func TestAProjectWriteCountsTheOpenQuestionsOfItsListedProject(t *testing.T) {
 		name, method, target string
 		as                   tourCaller
 		body                 any
+		before               bool
 		stored               string
 	}{
-		{"the gated steps by a session", http.MethodPatch, "/api/v2/projects/PRIV", bySession, steps(ofSession, "spec"), "{spec} f"},
-		{"the gated steps by the daemon", http.MethodPatch, "/api/v2/projects/PRIV", byDaemon, steps(daemonSessionOf("PRIV"), "criteria", "spec"), "{criteria,spec} f"},
-		{"the proven sessions on", http.MethodPut, "/api/v1/projects/PRIV/proven-sessions", bySettings, nil, "{criteria,spec} t"},
-		{"the proven sessions off", http.MethodDelete, "/api/v1/projects/PRIV/proven-sessions", bySettings, nil, "{criteria,spec} f"},
+		{"the gated steps by a session", http.MethodPatch, "/api/v2/projects/PRIV", bySession, steps(ofSession, "spec"), false, "{spec} f"},
+		{"the gated steps by the daemon", http.MethodPatch, "/api/v2/projects/PRIV", byDaemon, steps(daemonSessionOf("PRIV"), "criteria", "spec"), false, "{criteria,spec} f"},
+		{"the proven sessions on", http.MethodPut, "/api/v1/projects/PRIV/proven-sessions", bySettings, nil, false, "{} t"},
+		{"the proven sessions off", http.MethodDelete, "/api/v1/projects/PRIV/proven-sessions", bySettings, nil, true, "{} f"},
 	} {
-		answer := request.sendAs(t, write.as, write.method, write.target, write.body)
+		send := func(tour *routeTour) (*httptest.ResponseRecorder, string) {
+			seedExec(t, database, "the settings before the write", `update projects set gated_steps = '{}', proven_sessions = $1 where key = 'PRIV'`, write.before)
+			answer := tour.sendAs(t, write.as, write.method, write.target, write.body)
+			return answer, oneEventID.ReplaceAllString(answer.Body.String(), `"event_ids":[one]`)
+		}
+		answer, body := send(request)
 		requireTaken(t, write.name, answer, http.StatusOK)
 		if open := decodeBody[struct {
 			OpenAsks int `json:"open_asks"`
@@ -232,8 +249,8 @@ func TestAProjectWriteCountsTheOpenQuestionsOfItsListedProject(t *testing.T) {
 		if err := database.Pool.QueryRow(t.Context(), stored).Scan(&now); err != nil || now != write.stored {
 			t.Errorf("%s stores %q (%v), want %q", write.name, now, err, write.stored)
 		}
-		if whole := owner.sendAs(t, write.as, write.method, write.target, write.body); whole.Code != answer.Code || whole.Body.String() != answer.Body.String() {
-			t.Errorf("%s answers %s, and %d %s on the owner's pool", write.name, answer.Body, whole.Code, whole.Body)
+		if whole, wanted := send(owner); whole.Code != answer.Code || body != wanted {
+			t.Errorf("%s answers %s, and %d %s on the owner's pool", write.name, body, whole.Code, wanted)
 		}
 	}
 	for _, tour := range []*routeTour{request, owner} {
