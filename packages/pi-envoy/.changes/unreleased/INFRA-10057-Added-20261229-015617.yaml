@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  A person's Send that the session takes as its turn now promises Dispatch a write receipt, and the
+  session sends it once the Send's user row is in its session file: the row is on the session's
+  record and Oh My Pi has written the file. The receipt is not sent at the take, nor for a row the
+  host never saved; a restart on the same file sends it for a row it finds there. A slash or
+  shell command asks for no receipt, and against a Dispatch that answers no `write_receipt` the
+  session sends none.
+time: 2026-12-29T01:56:17Z
+custom:
+  Issue: INFRA-10057
