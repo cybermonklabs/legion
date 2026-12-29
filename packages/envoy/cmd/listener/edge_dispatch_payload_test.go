@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/visible"
 )
 
 const (
@@ -685,7 +686,7 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 		{"the edge's rule", func(scope copyScope) frameVerdict { return edgeFrameVerdict(nil, projects, scope) }},
 		{"the rule for private projects", func(scope copyScope) frameVerdict {
 			return privateFrameVerdict(sessionScope{known: true, projects: []string{"INFRA"}},
-				func() ([]string, bool) { return projects, true }, scope)
+				visible.PrivateList{State: visible.ListWhole, Projects: projects}, scope)
 		}},
 	} {
 		for _, row := range []struct {

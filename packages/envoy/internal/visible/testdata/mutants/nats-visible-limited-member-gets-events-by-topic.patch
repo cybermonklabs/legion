@@ -1,0 +1,18 @@
+# nats-visible-limited-member-gets-events-by-topic: an event of GitHub, Slack, a team or a meeting that only its topic shows counts as the session's own mail.
+# package: ./internal/visible/
+# must fail: TestJudge/limited-github-topic-on-own-subject
+# must fail: TestJudge/limited-github-topic-on-own-subject-of-an-own-project
+# must fail: TestJudge/limited-slack-topic-on-own-subject
+# must fail: TestJudge/limited-meeting-topic-on-own-subject
+# must fail: TestJudge/limited-team-topic-on-own-subject
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -289,7 +289,7 @@
+ 
+ func (c Copy) isOf(kind eventKind) bool {
+ 	return slices.Contains(kind.sources, c.Text.Source) || slices.ContainsFunc(kind.topics, func(prefix string) bool {
+-		return strings.HasPrefix(c.Subject, prefix) || strings.HasPrefix(c.Origin, prefix) || strings.HasPrefix(c.Text.Topic, prefix)
++		return strings.HasPrefix(c.Subject, prefix) || strings.HasPrefix(c.Origin, prefix)
+ 	})
+ }
+ 

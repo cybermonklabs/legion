@@ -160,6 +160,11 @@ func TestThePrivateRuleCutsWhatItsReaderMayNotSee(t *testing.T) {
 	if seen := string(verdict.data(quoting)); verdict.action != framePass || !strings.Contains(seen, "This reply stays visible.") || strings.Contains(seen, "A quoted secret.") {
 		t.Errorf("without the list, a reply in the session's own project: action %d, reason %q, frame %s", verdict.action, verdict.reason, seen)
 	}
+
+	uncuttable := []byte(strings.Replace(string(quoting), "{", `{"x":1,"X":2,`, 1))
+	if verdict := relays.privateWithholds("ses_without", bus.SessionMessage{Subject: replied, Data: uncuttable}); verdict != frameDrops(withheldAmbiguousKey) {
+		t.Errorf("without the list, a reply whose quote cannot be cut out: action %d, reason %q, want a drop for %q", verdict.action, verdict.reason, withheldAmbiguousKey)
+	}
 }
 
 func TestPrivateProjectFramesOnAnAgentSubjectAreWithheld(t *testing.T) {

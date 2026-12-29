@@ -47,8 +47,11 @@ type Verdict struct {
 	// Then it is the text without the quote. The listener gives that out. A caller that stores a copy, or
 	// hands it out only once, waits instead, since it would lose the quote for good.
 	Data []byte
-	// Err says why a Withheld text cannot be placed in a project. It is nil where the session's rights
-	// do not allow the copy.
+	// Err says why the text cannot be placed in a project, or why nothing can be cut out of it. It is nil
+	// where the session's rights do not allow the copy.
+	//
+	// With NotNow it means that the copy goes out only if it turns out that nothing has to be cut. The
+	// listener drops the copy for it. A caller that stores a copy waits, as with every NotNow.
 	Err error
 }
 
@@ -120,8 +123,9 @@ type Copy struct {
 	// the projects that name a Slack channel, a team or a meeting, public ones too, and the project of an
 	// event whose text was too large to keep, so that a word stands in its place.
 	Projects []string
-	// ProjectsUnread is true where the caller could not tell those projects.
-	ProjectsUnread bool
+	// ProjectsKnown is true where the caller could tell those projects, also where there are none. Where
+	// it is false the copy waits, unless no such project could change the answer.
+	ProjectsKnown bool
 	// TopicClosed is true where the deployment does not let this program follow the copy's topic.
 	TopicClosed bool
 }
@@ -134,9 +138,11 @@ type Copy struct {
 //
 // Of the projects that name a channel, a team or a meeting, one of a limited member's own is enough. The
 // others may be public, but a private one that the rights do not name still withholds the event.
+//
+// An instruction of the daemon is told by the copy's subjects alone, since any sender can write its topic
+// into a text.
 func Judge(reader Reader, private PrivateList, copied Copy) Verdict {
-	input := native.ParseAgentInputSubject(copied.Subject)
-	if input.Class == native.AgentInputInFamily && slices.Contains(reader.Replaced, input.Input.Session) {
+	if copied.isInputTo(reader.Replaced) {
 		return Verdict{Answer: AnotherSession}
 	}
 	if copied.TopicClosed || !reader.ScopeOpensMail {
@@ -145,8 +151,8 @@ func Judge(reader Reader, private PrivateList, copied Copy) Verdict {
 	named, err := copied.projects(reader)
 	ofNone := err == nil && len(named)+len(copied.Projects) == 0
 	worst := reader.seesProjectsOf(copied, private)
-	if reader.Member != FullMember {
-		worst = max(worst, reader.seesBesideProjects(copied, ofNone && !copied.ProjectsUnread))
+	if reader.Member != FullMember && (copied.isOf(githubEvents) || ofNone && copied.ProjectsKnown && !reader.isAddressedBy(copied.Subject)) {
+		worst = max(worst, reader.seesBeyondRights())
 	}
 	for _, project := range named {
 		worst = max(worst, reader.sees(project, private))
@@ -154,7 +160,7 @@ func Judge(reader Reader, private PrivateList, copied Copy) Verdict {
 	if err != nil {
 		worst = max(worst, reader.seesEvery(private))
 	}
-	if copied.ProjectsUnread {
+	if !copied.ProjectsKnown {
 		worst = max(worst, min(unread, reader.seesEvery(private)))
 	}
 	switch worst {
@@ -183,7 +189,10 @@ func cut(reader Reader, private PrivateList, text frameprojects.Text) Verdict {
 		quoteWaits = sees == unread
 		return sees == seen
 	})
+	mayGoOutWhole := waits || quoteWaits || reader.Member == FullMember && private.State != ListWhole
 	switch {
+	case err != nil && mayGoOutWhole:
+		return Verdict{Answer: NotNow, Err: err}
 	case err != nil:
 		return Verdict{Answer: Withheld, Err: err}
 	case waits:
@@ -205,10 +214,13 @@ const (
 )
 
 func (r Reader) sees(project string, private PrivateList) sight {
+	return r.seesWhere(project, private, r.seesBeyondRights())
+}
+
+func (r Reader) seesWhere(project string, private PrivateList, public sight) sight {
 	named := r.names(project)
-	beyond := r.seesBeyondRights()
 	switch {
-	case !named && beyond == hidden:
+	case !named && public == hidden:
 		return hidden
 	case private.State == ListPartial:
 		return unread
@@ -217,7 +229,7 @@ func (r Reader) sees(project string, private PrivateList) sight {
 	case private.State != ListWhole:
 		return unread
 	case !slices.Contains(private.Projects, project):
-		return beyond
+		return public
 	case r.RightsKnown:
 		return hidden
 	}
@@ -250,12 +262,15 @@ func (r Reader) seesEvery(private PrivateList) sight {
 }
 
 func (r Reader) seesProjectsOf(copied Copy, private PrivateList) sight {
+	worst, public := seen, r.seesBeyondRights()
 	if copied.isOf(channelEvents) {
-		r.Member = FullMember
+		if copied.ProjectsKnown && !slices.ContainsFunc(copied.Projects, r.names) {
+			worst = public
+		}
+		public = seen
 	}
-	worst := seen
 	for _, project := range copied.Projects {
-		worst = max(worst, r.sees(project, private))
+		worst = max(worst, r.seesWhere(project, private, public))
 	}
 	return worst
 }
@@ -274,17 +289,22 @@ var (
 
 func (c Copy) isOf(kind eventKind) bool {
 	return slices.Contains(kind.sources, c.Text.Source) || slices.ContainsFunc(kind.topics, func(prefix string) bool {
-		return strings.HasPrefix(c.Subject, prefix) || strings.HasPrefix(c.Origin, prefix)
+		return strings.HasPrefix(c.Subject, prefix) || strings.HasPrefix(c.Origin, prefix) || strings.HasPrefix(c.Text.Topic, prefix)
 	})
 }
 
-func (r Reader) seesBesideProjects(copied Copy, ofNone bool) sight {
-	addressed := r.is(SessionOf(copied.Subject)) || strings.HasPrefix(copied.Subject, contracts.RoleTopicPrefix)
-	ofOthers := copied.isOf(channelEvents) && !copied.ProjectsUnread && !slices.ContainsFunc(copied.Projects, r.names)
-	if copied.isOf(githubEvents) || ofOthers || ofNone && !addressed {
-		return r.seesBeyondRights()
+func (c Copy) isInputTo(sessions []string) bool {
+	if len(sessions) == 0 {
+		return false
 	}
-	return seen
+	return slices.ContainsFunc([]string{c.Subject, c.Origin}, func(subject string) bool {
+		input := native.ParseAgentInputSubject(subject)
+		return input.Class == native.AgentInputInFamily && slices.Contains(sessions, input.Input.Session)
+	})
+}
+
+func (r Reader) isAddressedBy(subject string) bool {
+	return r.is(SessionOf(subject)) || strings.HasPrefix(subject, contracts.RoleTopicPrefix)
 }
 
 func (r Reader) is(session string) bool {

@@ -1,0 +1,16 @@
+# nats-visible-unknown-channel-shown: a message whose projects the caller could not tell counts as one of no project.
+# package: ./internal/visible/
+# must fail: TestJudge/channel-not-known
+# must fail: TestJudge/projects-not-stated
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -159,9 +159,6 @@
+ 	}
+ 	if err != nil {
+ 		worst = max(worst, reader.seesEvery(private))
+-	}
+-	if !copied.ProjectsKnown {
+-		worst = max(worst, min(unread, reader.seesEvery(private)))
+ 	}
+ 	switch worst {
+ 	case hidden:

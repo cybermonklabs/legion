@@ -44,14 +44,14 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 			return framePasses()
 		}
 	}
-	return privateFrameVerdict(held, m.private.current, messageScope(sessionID, msg))
-}
-
-func privateFrameVerdict(held sessionScope, current func() (private []string, readable bool), scope copyScope) frameVerdict {
 	var private visible.PrivateList
-	if projects, readable := current(); readable {
+	if projects, readable := m.private.current(); readable {
 		private = visible.PrivateList{State: visible.ListWhole, Projects: projects}
 	}
+	return privateFrameVerdict(held, private, messageScope(sessionID, msg))
+}
+
+func privateFrameVerdict(held sessionScope, private visible.PrivateList, scope copyScope) frameVerdict {
 	reader := visible.Reader{Session: scope.reader, Projects: held.projects, RightsKnown: held.known, Member: visible.FullMember, ScopeOpensMail: true}
 	verdict := visible.Judge(reader, private, scope.copied())
 	switch {
@@ -60,11 +60,10 @@ func privateFrameVerdict(held sessionScope, current func() (private []string, re
 	case verdict.Answer == visible.Cut, verdict.Answer == visible.NotNow && verdict.Data != nil:
 		projected := json.RawMessage(verdict.Data)
 		return frameVerdict{action: framePass, projected: &projected}
+	case verdict.Err != nil:
+		return frameUnread(verdict.Err)
 	case verdict.Answer == visible.NotNow:
 		return frameGivesBack()
-	}
-	if verdict.Err != nil {
-		return frameUnread(verdict.Err)
 	}
 	return frameDrops(withheldPrivateProject)
 }

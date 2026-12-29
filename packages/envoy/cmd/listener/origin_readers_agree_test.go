@@ -23,7 +23,8 @@ func agreementOrigins(previous string) []string {
 		issue := project + "-1.comment.created"
 		rests = append(rests, project, project+".reviewer", project+"."+previous, project+"."+issue, issue, project+".a.b.c",
 			claimed, project+"."+claimed, contracts.NoProject+"."+claimed, token+".agents."+previous,
-			"role."+project+".reviewer", "role."+claimed, "for.2h0m0s.role."+project+".reviewer", contracts.DispatchIssueTopicPrefix+project+"."+issue)
+			"role."+project+".reviewer", "role."+claimed, "for.2h0m0s.role."+project+".reviewer", contracts.DispatchIssueTopicPrefix+project+"."+issue,
+			token+"."+native.AgentInputSegment+"."+native.AgentInputVersion+"."+previous+"."+native.AgentInputInstruction)
 	}
 	for _, repository := range []string{"acme.pub", "acme.secret", "_._", "_.secret", "acme._"} {
 		rests = append(rests, repository, repository+".pr.7.opened", previous+"."+repository+".7", contracts.GithubTopicPrefix+repository+".push")
@@ -45,7 +46,9 @@ func agreementOrigins(previous string) []string {
 func subjectReading(subject string) string {
 	form, isForm := contracts.PerSessionFormOf(subject)
 	project, repository, named := contracts.SubjectProject(subject)
-	return fmt.Sprintf("%t %+v %q %q %t %q %q", isForm, form, project, repository, named, contracts.SubjectProjects(subject), visible.SessionOf(subject))
+	family, _, _ := strings.Cut(strings.TrimPrefix(subject, "notifications."), ".")
+	return fmt.Sprintf("%t %+v %q %q %t %q %q %q %+v", isForm, form, project, repository, named, contracts.SubjectProjects(subject), visible.SessionOf(subject),
+		family, native.ParseAgentInputSubject(subject))
 }
 
 type firsts map[string]bool
@@ -95,12 +98,12 @@ func agreementItems(t *testing.T, reader, previous string, bodies []agreementBod
 	return append(items, personsMessage(t, previous, "", topics[0]), personsMessage(t, reader, "", topics[0]))
 }
 
-// The size rule of the bus decides that a copy may lose its origin, and the private-project rule and the
+// The size rule of the bus decides that a copy may lose its origin, and the rule of internal/visible and the
 // edge rule judge the copy without it, each by code of its own: a copy that one of them withholds for its
-// origin must be one whose origin the size rule keeps. The three rules read an origin through
-// subjectReading, and the edge rule reads the repository of a merge-state origin from the copy's payload.
-// So the test judges each origin with the first copy of every topic, role mark and payload, and each copy
-// with the first origin of every reading, and leaves out the other pairs.
+// origin must be one whose origin the size rule keeps. The rules read an origin through subjectReading, and
+// the edge rule reads the repository of a merge-state origin from the copy's payload. So the test judges
+// each origin with the first copy of every topic, role mark and payload, and each copy with the first origin
+// of every reading, and leaves out the other pairs.
 func TestTheSizeRuleDropsNoOriginThatAReaderWithholdsACopyFor(t *testing.T) {
 	t.Parallel()
 	const reader, previous = "ses_agreement_reader", "ses_agreement_previous"
@@ -109,6 +112,16 @@ func TestTheSizeRuleDropsNoOriginThatAReaderWithholdsACopyFor(t *testing.T) {
 		"ACME": {repositories: []string{"acme/pub"}, readAt: at},
 	}}
 	text := agreementBody{"agent", "text"}
+	private := visible.PrivateList{State: visible.ListWhole, Projects: []string{"PRIV"}}
+	successor := visible.Reader{Session: reader, Replaced: []string{previous}, Projects: projects, RightsKnown: true, Member: visible.LimitedMember, ScopeOpensMail: true}
+	limited := func(channel []string) func(copyScope) bool {
+		return func(scope copyScope) bool {
+			copied := scope.copied()
+			copied.Projects = channel
+			answer := visible.Judge(successor, private, copied).Answer
+			return answer != visible.Whole && answer != visible.Cut
+		}
+	}
 	origins, seen := agreementOrigins(previous), firsts{}
 	readings := slices.DeleteFunc(slices.Clone(origins), func(origin string) bool { return !seen.add("origin", subjectReading(origin)) })
 	for _, rule := range []struct {
@@ -117,9 +130,10 @@ func TestTheSizeRuleDropsNoOriginThatAReaderWithholdsACopyFor(t *testing.T) {
 		withholds func(copyScope) bool
 	}{
 		{"the private-project rule", []agreementBody{text}, func(scope copyScope) bool {
-			private := func() ([]string, bool) { return []string{"PRIV"}, true }
 			return privateFrameVerdict(sessionScope{projects: projects, known: true}, private, scope).action != framePass
 		}},
+		{"a limited member that replaced a session", []agreementBody{text}, limited(nil)},
+		{"a limited member that replaced a session, with a channel of its own project", []agreementBody{text}, limited(projects)},
 		{"the edge rule", []agreementBody{text, {"github", `{"kind":"merge_state","repo":"acme/pub"}`}, {"github", `{"kind":"merge_state","repo":"acme/secret"}`}}, func(scope copyScope) bool {
 			return edgeFrameVerdict(repositories, projects, scope).action != framePass
 		}},

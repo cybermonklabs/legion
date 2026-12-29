@@ -1,0 +1,15 @@
+# nats-visible-scope-not-asked: rights that open no mail get it all the same.
+# package: ./internal/visible/
+# must fail: TestJudge/scope-without-mail
+# must fail: TestOnlyNamedProjectsOpenAPrivateOneWhateverTheScope/none
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -145,7 +145,7 @@
+ 	if copied.isInputTo(reader.Replaced) {
+ 		return Verdict{Answer: AnotherSession}
+ 	}
+-	if copied.TopicClosed || !reader.ScopeOpensMail {
++	if copied.TopicClosed {
+ 		return Verdict{Answer: Withheld}
+ 	}
+ 	named, err := copied.projects(reader)
