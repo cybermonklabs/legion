@@ -3,6 +3,7 @@
 begin;
 set local session_replication_role = replica;
 set local work_mem = '512MB';
+set local maintenance_work_mem = '4GB';
 insert into public.projects select (jsonb_populate_record(p, jsonb_build_object('key', 'PADDOC', 'name', 'Documents that fill the table'))).* from public.projects p order by key limit 1;
 {drop}
 create temp table source on commit drop as
@@ -12,10 +13,12 @@ create temp table source on commit drop as
 create temp table made on commit drop as
   select g as nth, md5('padding document ' || g)::uuid as id, (select min(created_at) from public.events) - ({extra} - g) * interval '1 millisecond' as at,
     (select string_agg(p.words, ' ' order by p.first) from corpus.papers p where (g - p.first + {extra}) % {extra} < p.many) as words from generate_series(0, {extra} - 1) g;
+analyze source;
+analyze made;
 insert into public.artifacts (id, slug, name, kind, created_by, created_at, project_key)
   select id, 'padding-' || nth, 'padding-' || nth || '.md', 'doc', jsonb_build_object('kind', 'session', 'id', 'fixture-agent'), at, 'PADDOC' from made;
 insert into public.artifact_versions (id, artifact_id, number, markdown, authors, created_at, search)
-  select md5('version ' || m.id)::uuid, m.id, 1, coalesce(m.words || E'\n\n', '') || s.said, '[]', m.at, case when m.words is null then s.search else public.search_vector('', public.search_document_text(m.words || E'\n\n' || s.said)) end from made m join source s on s.nth = m.nth % s.many;
+  select md5('version ' || m.id)::uuid, m.id, 1, coalesce(m.words || E'\n\n', '') || s.said, '[]', m.at, case when m.words is null then s.search else public.search_vector('', public.search_document_text(m.words || E'\n\n' || s.said)) end from made m join source s on s.nth = m.nth % (select count(*) from source);
 insert into public.document_search (artifact_id, number, created_at, search)
   select v.artifact_id, v.number, v.created_at, v.search from made m join public.artifact_versions v on v.artifact_id = m.id;
 {create};

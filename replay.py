@@ -29,7 +29,7 @@ if sys.argv[1] == 'steps':  # steps <replay.json> <time.jsonl> <records.tsv> <ou
     sys.exit(0)
 mode, rows, out = sys.argv[1], json.load(open(sys.argv[2])), open(sys.argv[3], 'a'); ports = {a.split('=')[0]: a.split('=')[1].split('+') for a in sys.argv[4:]}; servers = [[n, p[0]] for n, p in ports.items()]  # name=port+port: one build in two processes, which take the requests in turns
 extra = lambda row: int(row['n']) > 1000  # a supplementary row: read as the others, and in no percentile of production's rows
-DEADLINE = 10
+DEADLINE = int(os.environ.get('DEADLINE', 10))  # what a timed search may take; one that is asked for its answer alone has longer
 def get(port, path, timeout=900, headers={}):
     try:
         with r.urlopen(r.Request(f'http://127.0.0.1:{port}{path}', headers=headers), timeout=timeout) as a: return a.status, a.read().decode(), a.headers.get('Z-Elapsed')
