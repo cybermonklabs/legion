@@ -631,6 +631,14 @@ test("GP1: a receipt for a gap alone has a place to name, also where the answere
   expect(standingPlace(cut(state))).toBeUndefined();
 });
 
+test("section 5: a first page that ends below the answered place shows that the place went back", () => {
+  let state = complete(page(newMailbox("s"), [copy(1), copy(2)], 2).state, "m1", true);
+  state = acknowledge(complete(state, "m2", true), spot(2), [], false, "m1");
+  state = page(cut(state), [], 1).state;
+  expect(standingPlace(state)).toEqual(spot(1));
+  expect(isSafe(state, [], new Map(), standingPlace(state))).toBe(true);
+});
+
 test("LO1: live copies from a store left in this run cannot switch the mailbox back", () => {
   let state = otherMailbox(complete(page(newMailbox("s"), [copy(5)], 5).state, "m5", true), "m2");
   state = page(state, [copy(2, "m5"), copy(3)], 3).state;

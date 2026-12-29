@@ -238,14 +238,16 @@ export function takePage(
     state.store !== undefined && state.store !== page.mailbox_id
       ? move(state, page.mailbox_id)
       : state;
-  if (
+  const { answered } = current;
+  const isOutdated =
     from === undefined &&
-    current.answered !== undefined &&
-    page.copies.some(
-      (copy) => copy.seq <= (current.answered?.seq ?? 0n) && !current.done.has(copy.message_id)
-    )
-  ) {
-    const { answered, ...unanswered } = current;
+    answered !== undefined &&
+    (through.seq < answered.seq ||
+      page.copies.some(
+        ({ seq, message_id }) => seq <= answered.seq && !current.done.has(message_id)
+      ));
+  if (isOutdated) {
+    const { answered: _, ...unanswered } = current;
     current = unanswered;
   }
   const number = from === undefined || through.seq > current.number.seq ? through : current.number;
