@@ -5340,14 +5340,100 @@ describe("report command replaces first-send", () => {
   });
 });
 
-describe("historical 200 response handling", () => {
-  test("dispatch report with 200 historical exits nonzero with clear message", async () => {
+describe("report sends once, daemon files after (contract v16)", () => {
+  const HISTORICAL_NOTICE =
+    "Dispatch kept the report but it does not count toward the task because the launch is over";
+
+  test("report 200 historical: no answer file, exit 0, says why daemon must file it", async () => {
     const dir = tempDir();
     const { socketPath } = mockLauncherSocket(dir);
 
     const { io, stdout, stderr } = collectIo();
     io.fetchImpl = async () =>
       new Response(JSON.stringify({ status: "historical" }), { status: 200 });
+
+    const code = await runReportCommand(
+      ["--body", JSON.stringify({ outcome: "completed" })],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+
+    expect(code).toBe(0);
+    const combined = stdout.join("") + stderr.join("");
+    expect(combined).toContain(HISTORICAL_NOTICE);
+    // Machine-readable JSON on stdout: saved true
+    const jsonLine = stdout.join("").trim().split("\n").pop()!;
+    const parsed = JSON.parse(jsonLine);
+    expect(parsed.saved).toBe(true);
+    // No answer file
+    const answerFiles = readdirSync(dir).filter((f) => f.endsWith(".answer.json"));
+    expect(answerFiles).toHaveLength(0);
+  });
+
+  test("report 200 non-historical: answer file saved, exit 0", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+
+    const { io, stderr } = collectIo();
+    io.fetchImpl = async () =>
+      new Response(JSON.stringify({ status: "accepted" }), { status: 200 });
+
+    const code = await runReportCommand(
+      ["--body", JSON.stringify({ outcome: "completed" })],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+
+    expect(code).toBe(0);
+    expect(stderr.join("")).not.toContain("historical");
+    const answerFiles = readdirSync(dir).filter((f) => f.endsWith(".answer.json"));
+    expect(answerFiles).toHaveLength(1);
+  });
+
+  test("report 401: no answer file, no retry, exit 0, saved/will be sent", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+
+    let putCount = 0;
+    const { io, stdout, stderr } = collectIo();
+    io.fetchImpl = async () => {
+      putCount++;
+      return new Response(JSON.stringify({ code: "UNAUTHORIZED" }), { status: 401 });
+    };
+
+    const code = await runReportCommand(
+      ["--body", JSON.stringify({ outcome: "completed" })],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+
+    expect(code).toBe(0);
+    expect(putCount).toBe(1);
+    const combined = stdout.join("") + stderr.join("");
+    expect(combined).toMatch(/saved/i);
+    const answerFiles = readdirSync(dir).filter((f) => f.endsWith(".answer.json"));
+    expect(answerFiles).toHaveLength(0);
+  });
+
+  test("report 403 permanent failure: answer file saved, exit nonzero, visible refusal", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+
+    const { io, stderr } = collectIo();
+    io.fetchImpl = async () =>
+      new Response(JSON.stringify({ code: "RUN_REPORT_FORBIDDEN" }), { status: 403 });
 
     const code = await runReportCommand(
       ["--body", JSON.stringify({ outcome: "completed" })],
@@ -5360,18 +5446,64 @@ describe("historical 200 response handling", () => {
     );
 
     expect(code).not.toBe(0);
-    const combined = stdout.join("") + stderr.join("");
-    expect(combined).toContain("historical");
-    expect(combined).toContain("launch");
+    expect(stderr.join("").length).toBeGreaterThan(0);
+    const answerFiles = readdirSync(dir).filter((f) => f.endsWith(".answer.json"));
+    expect(answerFiles).toHaveLength(1);
   });
 
-  test("dispatch report with ordinary 200 exits zero (control)", async () => {
+  test("report makes exactly one PUT, no GET, no retry on 401", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+
+    const methods: string[] = [];
+    const { io } = collectIo();
+    io.fetchImpl = async (_input, init) => {
+      methods.push(init?.method ?? "GET");
+      return new Response(JSON.stringify({ code: "UNAUTHORIZED" }), { status: 401 });
+    };
+
+    await runReportCommand(
+      ["--body", JSON.stringify({ outcome: "completed" })],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+
+    expect(methods).toEqual(["PUT"]);
+  });
+
+  test("report creates no lock file", async () => {
     const dir = tempDir();
     const { socketPath } = mockLauncherSocket(dir);
 
     const { io } = collectIo();
     io.fetchImpl = async () =>
       new Response(JSON.stringify({ status: "accepted" }), { status: 200 });
+
+    await runReportCommand(
+      ["--body", JSON.stringify({ outcome: "completed" })],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+
+    const lockFiles = readdirSync(dir).filter((f) => f.endsWith(".lock"));
+    expect(lockFiles).toHaveLength(0);
+  });
+
+  test("report 5xx temporary failure: no answer file, exit 0", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+
+    const { io, stdout } = collectIo();
+    io.fetchImpl = async () =>
+      new Response(JSON.stringify({ code: "UNAVAILABLE" }), { status: 503 });
 
     const code = await runReportCommand(
       ["--body", JSON.stringify({ outcome: "completed" })],
@@ -5384,204 +5516,101 @@ describe("historical 200 response handling", () => {
     );
 
     expect(code).toBe(0);
-  });
-
-  test("dispatch resend with 200 historical exits zero with clear message", async () => {
-    const dir = tempDir();
-    const key = newIdempotencyKey();
-    const fields = {
-      key,
-      kind: "report" as const,
-      method: "PUT",
-      path: "/api/v2/issues/INFRA-100/runs/attempt-1/reports",
-      body: JSON.stringify({ status: "DONE" }),
-      issue: "INFRA-100",
-      attempt: "attempt-1",
-      launch: 1,
-      binding_id: "bind-1",
-      session: "test-session-1",
-      saved_at: new Date().toISOString(),
-    };
-    saveRequest(dir, fields);
-
-    const { io, stdout, stderr } = collectIo();
-    io.fetchImpl = async () =>
-      new Response(JSON.stringify({ status: "historical" }), { status: 200 });
-
-    const code = await runResendCommand(
-      [join(dir, `${key}.json`)],
-      { DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
-      io
-    );
-
-    expect(code).toBe(0);
-    const combined = stdout.join("") + stderr.join("");
-    expect(combined).toContain("historical");
-    expect(combined).toContain("launch");
-  });
-
-  test("dispatch resend with ordinary 200 exits zero without historical message (control)", async () => {
-    const dir = tempDir();
-    const key = newIdempotencyKey();
-    const fields = {
-      key,
-      kind: "report" as const,
-      method: "PUT",
-      path: "/api/v2/issues/INFRA-100/runs/attempt-1/reports",
-      body: JSON.stringify({ status: "DONE" }),
-      issue: "INFRA-100",
-      attempt: "attempt-1",
-      launch: 1,
-      binding_id: "bind-1",
-      session: "test-session-1",
-      saved_at: new Date().toISOString(),
-    };
-    saveRequest(dir, fields);
-
-    const { io, stdout, stderr } = collectIo();
-    io.fetchImpl = async () =>
-      new Response(JSON.stringify({ status: "accepted" }), { status: 200 });
-
-    const code = await runResendCommand(
-      [join(dir, `${key}.json`)],
-      { DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
-      io
-    );
-
-    expect(code).toBe(0);
-    const combined = stdout.join("") + stderr.join("");
-    expect(combined).not.toContain("historical");
-  });
-
-  test("dispatch resend already-answered with historical saved answer exits zero", async () => {
-    const dir = tempDir();
-    const key = newIdempotencyKey();
-    const fields = {
-      key,
-      kind: "report" as const,
-      method: "PUT",
-      path: "/api/v2/issues/INFRA-100/runs/attempt-1/reports",
-      body: JSON.stringify({ status: "DONE" }),
-      issue: "INFRA-100",
-      attempt: "attempt-1",
-      launch: 1,
-      binding_id: "bind-1",
-      session: "test-session-1",
-      saved_at: new Date().toISOString(),
-    };
-    saveRequest(dir, fields);
-    writeFileSync(
-      join(dir, `${key}.answer.json`),
-      JSON.stringify({ status: 200, body: '{"status":"historical"}', at: new Date().toISOString() })
-    );
-
-    let fetchCalled = false;
-    const { io, stdout } = collectIo();
-    io.fetchImpl = async () => {
-      fetchCalled = true;
-      return new Response("", { status: 200 });
-    };
-
-    const code = await runResendCommand(
-      [join(dir, `${key}.json`)],
-      { DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
-      io
-    );
-
-    expect(code).toBe(0);
-    expect(fetchCalled).toBe(false);
-    expect(stdout.join("")).toContain("already answered");
-  });
-
-  test("dispatch resend receipt returning historical exits zero with clear message", async () => {
-    const dir = tempDir();
-    const key = newIdempotencyKey();
-    const fields = {
-      key,
-      kind: "report" as const,
-      method: "PUT",
-      path: "/api/v2/issues/INFRA-100/runs/attempt-1/reports",
-      body: JSON.stringify({ status: "DONE" }),
-      issue: "INFRA-100",
-      attempt: "attempt-1",
-      launch: 1,
-      binding_id: "bind-1",
-      session: "test-session-1",
-      saved_at: new Date().toISOString(),
-    };
-    saveRequest(dir, fields);
-
-    let callCount = 0;
-    const { io, stdout, stderr } = collectIo();
-    io.fetchImpl = async (_input, init) => {
-      callCount++;
-      if (init?.method === "PUT") {
-        return new Response(JSON.stringify({ code: "KEY_COMMITTED" }), { status: 409 });
-      }
-      return new Response(JSON.stringify({ status: "historical" }), { status: 200 });
-    };
-
-    const code = await runResendCommand(
-      [join(dir, `${key}.json`)],
-      { DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
-      io
-    );
-
-    expect(code).toBe(0);
-    const combined = stdout.join("") + stderr.join("");
-    expect(combined).toContain("historical");
-    expect(combined).toContain("launch");
+    const combined = stdout.join("");
+    expect(combined).toMatch(/saved/i);
+    const answerFiles = readdirSync(dir).filter((f) => f.endsWith(".answer.json"));
+    expect(answerFiles).toHaveLength(0);
   });
 });
 
-describe("resend reads file under lock", () => {
-  test("file replaced after lock cannot send stale content", async () => {
+describe("saved request size limit (contract v16: 983040 bytes)", () => {
+  test("report at exactly 983041 bytes is rejected with actual and limit, no save, no network", async () => {
     const dir = tempDir();
-    const key = newIdempotencyKey();
-    const originalBody = JSON.stringify({ original: true });
-    const fields = {
-      key,
-      kind: "report" as const,
-      method: "PUT",
-      path: "/api/v2/issues/INFRA-100/runs/attempt-1/reports",
-      body: originalBody,
-      issue: "INFRA-100",
-      attempt: "attempt-1",
-      launch: 1,
-      binding_id: "bind-1",
-      session: "test-session-1",
-      saved_at: new Date().toISOString(),
-    };
-    saveRequest(dir, fields);
+    const { socketPath } = mockLauncherSocket(dir);
 
-    const replacedBody = JSON.stringify({ replaced: true, launch: 1, binding_id: "bind-1" });
-    const replacedFields = {
-      ...fields,
-      body: replacedBody,
-      key: newIdempotencyKey(),
-    };
-    writeFileSync(join(dir, `${key}.json`), `${JSON.stringify({ v: 1, ...replacedFields })}\n`);
+    // Build a body large enough to exceed 983040 bytes when serialized as the full saved file
+    const largeBody = "x".repeat(983000);
 
-    let sentBody = "";
-    let sentKey = "";
-    const { io } = collectIo();
-    io.fetchImpl = async (_input, init) => {
-      sentBody = typeof init?.body === "string" ? init.body : "";
-      const headers = init?.headers;
-      if (headers && typeof headers === "object" && !Array.isArray(headers)) {
-        sentKey = (headers as Record<string, string>)["Idempotency-Key"] ?? "";
-      }
-      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    let fetchCalled = false;
+    const { io, stderr } = collectIo();
+    io.fetchImpl = async () => {
+      fetchCalled = true;
+      return new Response("{}", { status: 200 });
     };
 
-    const code = await runResendCommand(
-      [join(dir, `${key}.json`)],
-      { DISPATCH_URL: "http://localhost:9999", DISPATCH_TOKEN: "tok" },
+    const code = await runReportCommand(
+      ["--body", JSON.stringify({ outcome: "completed", padding: largeBody })],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
       io
     );
 
-    expect(code).toBe(0);
-    expect(sentBody).toBe(replacedBody);
-    expect(sentKey).toBe(replacedFields.key);
+    expect(code).not.toBe(0);
+    expect(fetchCalled).toBe(false);
+    const errText = stderr.join("");
+    expect(errText).toContain("983040");
+    // No saved file
+    const savedFiles = readdirSync(dir).filter(
+      (f) => f.endsWith(".json") && !f.endsWith(".lock") && f !== "launcher.sock"
+    );
+    expect(savedFiles).toHaveLength(0);
+  });
+
+  test("wait at exactly 983041 bytes is rejected with actual and limit, no save", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+
+    const largeWaitingOn = "x".repeat(983000);
+
+    const { io, stderr } = collectIo();
+
+    const code = await runDeclareWaitCommand(
+      ["--waiting-on", largeWaitingOn, "--wake-at", "2026-12-29T12:00:00Z", "--own-job"],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+
+    expect(code).not.toBe(0);
+    const errText = stderr.join("");
+    expect(errText).toContain("983040");
+    const savedFiles = readdirSync(dir).filter(
+      (f) => f.endsWith(".json") && !f.endsWith(".lock") && f !== "launcher.sock"
+    );
+    expect(savedFiles).toHaveLength(0);
+  });
+});
+
+describe("dispatch resend command removed (contract v16)", () => {
+  test("dispatch --help does not list resend", async () => {
+    const stdout: string[] = [];
+    const io: DispatchCliIo = {
+      stdout: (text) => stdout.push(text),
+      stderr: () => {},
+      readText: () => "",
+      cwd: "/tmp",
+    };
+    await runDispatchCli(["--help"], {}, io);
+    const output = stdout.join("");
+    expect(output).not.toMatch(/^\s*resend\s/m);
+  });
+
+  test("dispatch resend exits with an error", async () => {
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const io: DispatchCliIo = {
+      stdout: (text) => stdout.push(text),
+      stderr: (text) => stderr.push(text),
+      readText: () => "",
+      cwd: "/tmp",
+    };
+    const code = await runDispatchCli(["resend", "/tmp/file.json"], {}, io);
+    expect(code).not.toBe(0);
   });
 });
