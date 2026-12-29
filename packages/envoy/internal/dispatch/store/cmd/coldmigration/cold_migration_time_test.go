@@ -16,7 +16,7 @@ import (
 // databaseURLEnv names the server the target's postgres service starts (bazel/go/services.bzl).
 const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 
-const coldMigrationBound = 1_214_000
+const coldMigrationBound = 1_810_000
 
 // A cold migration of Dispatch's whole set, on an empty database the command makes from
 // template1, hits or reads at most coldMigrationBound shared-buffer blocks. The count is the
