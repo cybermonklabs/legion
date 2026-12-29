@@ -1793,6 +1793,7 @@ func TestAnArchitectsCloseIsRefusedForWhatItsPostHolds(t *testing.T) {
 			want: []string{"the reason holds an ask block", "body block 2 (ask) holds an ask block, which nobody can answer where it stands",
 				"ask the question in the issue's own document, as an ask block there, or open an ask with `dispatch ask`"},
 			absent: []string{"shorten", "quot"}},
+		{name: "a reason whose canonical JSON exceeds one MiB", reason: strings.Repeat(strings.Repeat("&", 30000)+"\n\n", 7), code: "CLOSE_REASON_TOO_LONG", takenAlone: true, postTaken: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fact := intake.CloseRoot{Issue: "LEGION-208", Reason: tc.reason}

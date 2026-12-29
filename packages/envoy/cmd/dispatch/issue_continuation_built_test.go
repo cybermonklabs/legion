@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -225,11 +226,9 @@ func continuationTablesDigest(t *testing.T, database *store.Store) string {
 
 func waitForBuiltAccessLine(t *testing.T, process *dispatchProcess, userAgent string) string {
 	t.Helper()
-	needle := "user_agent=" + userAgent
-	msgNeedle := `msg="` + accesslog.Message + `"`
 	return testwait.Until(t, "access-log line for "+userAgent, func() (string, bool) {
-		for line := range strings.SplitSeq(process.Output.String(), "\n") {
-			if strings.Contains(line, msgNeedle) && strings.Contains(line, needle) {
+		for _, line := range accesslogtest.Lines(process.Output.String()) {
+			if accesslogtest.Field(line, "user_agent") == userAgent {
 				return line, true
 			}
 		}
@@ -1632,18 +1631,15 @@ func v2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T, part i
 	})
 
 	once("capture access-log lines for first, later, last, 400 and 410", func(t *testing.T) {
-		wantField := []string{
-			"continuation=" + accesslog.ContinuationFirst,
-			"continuation=" + accesslog.ContinuationLater,
-			"continuation=" + accesslog.ContinuationLater,
-			"continuation=" + accesslog.ContinuationLater,
-			"continuation=" + accesslog.ContinuationLater,
+		wantPage := []string{
+			accesslog.ContinuationFirst, accesslog.ContinuationLater, accesslog.ContinuationLater,
+			accesslog.ContinuationLater, accesslog.ContinuationLater,
 		}
 		var lines []string
 		for i, ua := range capturedUAs {
 			line := waitForBuiltAccessLine(t, process, ua)
-			if !strings.Contains(line, wantField[i]) {
-				t.Fatalf("access-log line for %s lacks %s:\n%s", ua, wantField[i], line)
+			if page := accesslogtest.Field(line, "continuation"); page != wantPage[i] {
+				t.Fatalf("access-log line for %s names the continuation %q, want %q:\n%s", ua, page, wantPage[i], line)
 			}
 			if strings.Contains(line, "not-a-valid-token") {
 				t.Fatalf("access-log line for %s leaked a page_token value:\n%s", ua, line)
