@@ -530,8 +530,14 @@ func joinedSchemaError(err error, start func() error) error {
 
 type pointerCallerKey struct{}
 
-func WithPointerCaller(ctx context.Context, caller model.Actor) context.Context {
-	return context.WithValue(ctx, pointerCallerKey{}, caller)
+type pointerCaller struct {
+	actor  model.Actor
+	reader func(context.Context) (model.Actor, error)
+}
+
+// Resolve the viewer only for a missing target so malformed requests can fail before database access.
+func WithPointerCaller(ctx context.Context, caller model.Actor, reader func(context.Context) (model.Actor, error)) context.Context {
+	return context.WithValue(ctx, pointerCallerKey{}, pointerCaller{actor: caller, reader: reader})
 }
 
 // BlockIndexOwedError refuses a new pointer at a block that the index does not hold, of a document
@@ -551,12 +557,12 @@ func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree
 		if err != nil {
 			return pmdoc.BlockWriting{}, nil, err
 		}
-		caller, _ := ctx.Value(pointerCallerKey{}).(model.Actor)
-		writing, found, err := refs.BlockTargets(ctx, tx, artifactID, address, offsetBlocks(offsets), pointers, caller)
+		caller, _ := ctx.Value(pointerCallerKey{}).(pointerCaller)
+		writing, found, err := refs.BlockTargets(ctx, tx, artifactID, address, offsetBlocks(offsets), pointers, caller.actor)
 		if err != nil {
 			return pmdoc.BlockWriting{}, nil, err
 		}
-		return writing, found, refuseOwedTargets(ctx, tx, writing.Document, pointers, found, caller)
+		return writing, found, refuseOwedTargets(ctx, tx, writing.Document, pointers, found, caller.reader)
 	}); err != nil {
 		return err
 	}
@@ -569,8 +575,8 @@ func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree
 	})
 }
 
-func refuseOwedTargets(ctx context.Context, tx pgx.Tx, written string, pointers []pmdoc.BlockPointer, found map[string]pmdoc.BlockTarget, caller model.Actor) error {
-	if caller.Viewer == nil {
+func refuseOwedTargets(ctx context.Context, tx pgx.Tx, written string, pointers []pmdoc.BlockPointer, found map[string]pmdoc.BlockTarget, readerOf func(context.Context) (model.Actor, error)) error {
+	if readerOf == nil {
 		// A write that the server makes for itself carries no caller, and nobody sends it again.
 		return nil
 	}
@@ -583,7 +589,11 @@ func refuseOwedTargets(ctx context.Context, tx pgx.Tx, written string, pointers 
 			continue
 		}
 		asked[document] = true
-		block, owed, err := refs.OwedBlockNode(ctx, tx, caller, nodeID)
+		reader, err := readerOf(ctx)
+		if err != nil {
+			return err
+		}
+		block, owed, err := refs.OwedBlockNode(ctx, tx, reader, nodeID)
 		if err != nil {
 			return err
 		}
