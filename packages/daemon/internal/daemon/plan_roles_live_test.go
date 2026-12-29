@@ -124,10 +124,10 @@ func (l *planRolesLive) refused(text, reason string) {
 	l.note("register_plan of version 1 of %s on %s: %d %s; %s holds no plan rows", plan, l.key, status, strings.TrimSpace(body), l.key)
 }
 
-func checkDocumentedTaskGraph(t *testing.T, live *planRolesLive, root string) {
-	t.Helper()
+func TestRegisterPublishedTaskPlanAsPerson(t *testing.T) {
+	t.Parallel()
 	const concepts = "docs/site/src/content/docs/legion/concepts.md"
-	doc, err := os.ReadFile(filepath.Join(root, concepts))
+	doc, err := os.ReadFile(filepath.Join(liveCheckout(t), concepts))
 	if err != nil {
 		t.Fatalf("read %s from the test checkout: %v", concepts, err)
 	}
@@ -144,19 +144,28 @@ func checkDocumentedTaskGraph(t *testing.T, live *planRolesLive, root string) {
 		t.Fatalf("%s has no end to its plan example", concepts)
 	}
 
-	id := live.document("plan.md", strings.ReplaceAll(markdown, "WIDGETS-42", live.key)+"\n")
-	status, body := live.registerPlan(id, 1)
+	r, _ := newTypedPlanRig(t)
+	id := r.document("plan.md", strings.ReplaceAll(markdown, "WIDGETS-42", r.key)+"\n")
+	status, body := r.registerPlan(id, 1)
 	if status != http.StatusOK {
 		t.Fatalf("register the documented plan %s version 1 = %d %s", id, status, body)
 	}
 	var snapshot dispatch.WorkflowSnapshot
-	if err := live.personRead("/api/v2/issues/"+live.key+"/workflow", &snapshot); err != nil {
+	if err := r.personRead("/api/v2/issues/"+r.key+"/workflow", &snapshot); err != nil {
 		t.Fatalf("read the selected documented plan: %v", err)
 	}
 	selected := snapshot.Plan
-	if selected == nil || selected.ArtifactID == nil || *selected.ArtifactID != id ||
+	if snapshot.Issue != r.key || selected == nil || selected.ID == "" || selected.Source != "owner" ||
+		selected.ArtifactID == nil || *selected.ArtifactID != id ||
 		selected.Version == nil || *selected.Version != 1 || len(selected.Tasks) != 5 {
 		t.Fatalf("selected documented plan = %+v, want the five tasks of document %s version 1", selected, id)
+	}
+	var artifact struct {
+		RefKey string `json:"ref_key"`
+	}
+	r.person(http.MethodGet, "/api/v1/artifacts/"+id, nil, http.StatusOK, &artifact)
+	if artifact.RefKey == "" {
+		t.Fatalf("documented plan %s returned no artifact reference", id)
 	}
 	want := []struct {
 		id, role, agent string
@@ -175,9 +184,10 @@ func checkDocumentedTaskGraph(t *testing.T, live *planRolesLive, root string) {
 			t.Fatalf("selected documented plan has no task %s: %+v", expected.id, selected.Tasks)
 		}
 		task := selected.Tasks[index]
-		if task.BlockID == "" || task.Role != expected.role || task.Agent != expected.agent ||
+		block := artifact.RefKey + "#" + expected.id + "@1"
+		if task.BlockID != block || task.Role != expected.role || task.Agent != expected.agent ||
 			!slices.Equal(task.Needs, expected.needs) || !slices.Equal(task.Attests, expected.attests) {
-			t.Fatalf("task %s = %+v, want role %q, agent %q, needs %v and attests %v", task.ID, task, expected.role, expected.agent, expected.needs, expected.attests)
+			t.Fatalf("task %s = %+v, want block %s, role %q, agent %q, needs %v and attests %v", task.ID, task, block, expected.role, expected.agent, expected.needs, expected.attests)
 		}
 		if !reflect.DeepEqual(task.Merges, expected.merges) {
 			t.Fatalf("task %s did not retain the documented separate-merge choice", task.ID)
