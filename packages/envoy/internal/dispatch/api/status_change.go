@@ -175,6 +175,10 @@ type statusChangeStep struct {
 	lastSeq int
 }
 
+func (step statusChangeStep) closes() bool {
+	return step.changesStatus() && *step.statusAfter == "done"
+}
+
 type statusChangePlan struct {
 	named    model.Issue
 	steps    []statusChangeStep
@@ -435,6 +439,8 @@ type statusChangeRun struct {
 	moved       []statusChangeMove
 	closeReads  map[string]*closeCheckRead
 	closing     []string
+	settled     map[string]bool
+	counts      *closeWindowCounts
 }
 
 func (run *statusChangeRun) steps(ctx context.Context, steps []statusChangeStep) ([]statusChangeEntry, error) {
@@ -449,8 +455,14 @@ func (run *statusChangeRun) steps(ctx context.Context, steps []statusChangeStep)
 		claim = &held
 	}
 	for index, step := range steps {
+		group := len(ran) == 0 && len(run.closing) > 1
+		if group {
+			if err := run.confirmAgain(ctx); err != nil {
+				return ran, err
+			}
+		}
 		call := run.call(step, fence, claim)
-		if len(ran) == 0 && len(run.closing) > 1 && call.closeRead != nil {
+		if group && step.closes() {
 			call.step.readClose = run.readAgainInGroup(step.key)
 		}
 		written, err := s.writeIssue(ctx, call)
@@ -639,7 +651,7 @@ func (run *statusChangeRun) call(step statusChangeStep, fence *issueWriteFence, 
 	call := issueWriteCall{
 		writer:      run.writer,
 		key:         step.key,
-		closeRead:   run.closeReads[step.key],
+		closeRead:   run.settledRead(step.key),
 		outliving:   run.outliving,
 		adviceRoute: run.adviceRoute,
 		step: &issueWriteCallStep{
@@ -680,6 +692,13 @@ func (run *statusChangeRun) call(step statusChangeStep, fence *issueWriteFence, 
 		}
 	}
 	return call
+}
+
+func (run *statusChangeRun) settledRead(key string) *closeCheckRead {
+	if !run.settled[key] {
+		return nil
+	}
+	return run.closeReads[key]
 }
 
 func statusChangeCallerName(actor model.Actor) string {

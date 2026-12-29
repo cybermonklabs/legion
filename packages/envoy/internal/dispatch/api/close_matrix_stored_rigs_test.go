@@ -612,6 +612,8 @@ func TestAGroupCloseConfirmsEveryIssueAgainAfterAReadStoresABranchAnswer(t *test
 			writeKnownMergeOnBase(t, database, closeCheckRepo, 31, childHead, child, "main", childMerge)
 			writeKnownMergeOnBase(t, database, closeCheckRepo, 32, readerHead, reader, "main", readerMerge)
 			writeBranchAnswer(t, database, closeCheckRepo, "main", landed, false)
+			closeHolds(t, database, closeCheckRepo, landed, childMerge, true)
+			closeHolds(t, database, closeCheckRepo, landed, readerMerge, true)
 			closeCheckResult(t, handler, child, "c9", "pass", childPass)
 			closeCheckResult(t, handler, child, "c9", "fail", landed)
 			retracted := recordAfterMerge(t, handler, reader, "r9", "tester", "pass", readerPass)
@@ -685,6 +687,7 @@ func TestAGroupCloseCountsTheStaleWindowsOfEachIssue(t *testing.T) {
 	closeCheckDocument(t, handler, parent, ciCheckBlock("k9", `when="after_merge"`))
 	writeKnownMergeOnBase(t, database, closeCheckRepo, 33, parentHead, parent, "main", merge)
 	writeBranchAnswer(t, database, closeCheckRepo, "main", landed, false)
+	closeHolds(t, database, closeCheckRepo, landed, merge, true)
 	closeCheckResult(t, handler, parent, "k9", "pass", passed)
 	closeCheckResult(t, handler, parent, "k9", "pass", landed)
 	if stands := checkOf(t, readResults(t, handler, parent), "k9").PassStands; stands.Answer != model.PassStandsYes {

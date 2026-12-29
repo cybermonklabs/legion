@@ -361,7 +361,11 @@ func (f *liveFacts) Holds(ctx context.Context, repo, commit, merge string) deliv
 		return answer
 	}
 	s := f.server
-	return keepAnswer(&request.holds, key, s.branches.CommitHolds(ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), repo, commit, merge, s.resultsNow(), f.readOnly))
+	answer, stored := s.branches.CommitHolds(ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), repo, commit, merge, s.resultsNow(), f.readOnly)
+	if stored {
+		f.storedShared = true
+	}
+	return keepAnswer(&request.holds, key, answer)
 }
 
 func (f *liveFacts) LacksHold(string, string, string) bool {

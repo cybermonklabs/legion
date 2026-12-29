@@ -662,7 +662,7 @@ func closeCheckReason(check displaymodel.CheckBlock) string {
 
 func (run *statusChangeRun) readClosingChecks(ctx context.Context, steps []statusChangeStep) error {
 	for _, step := range steps {
-		if !step.changesStatus() || *step.statusAfter != "done" {
+		if !step.closes() {
 			continue
 		}
 		read, err := run.server.readCloseChecks(ctx, step.key, run.closeEdit(step.key), run.change.dryRun)
@@ -682,7 +682,7 @@ func (run *statusChangeRun) readClosingChecks(ctx context.Context, steps []statu
 		if read.refusal == nil {
 			continue
 		}
-		if err := run.confirmClosingChecks(ctx, []string{step.key}); err != nil {
+		if err := run.confirmClosingChecks(ctx, []string{step.key}, newCloseWindowCounts()); err != nil {
 			return err
 		}
 	}
@@ -697,38 +697,51 @@ func (run *statusChangeRun) closeEdit(key string) *delivery.CloseBasisEdit {
 }
 
 func (run *statusChangeRun) settleClosingChecks(ctx context.Context, steps []statusChangeStep) error {
+	run.settled = make(map[string]bool, len(run.closeReads))
 	for _, step := range steps {
+		if !step.closes() {
+			continue
+		}
 		if run.closeReads[step.key] != nil {
 			run.server.settleIssueBeforeClose(run.outliving, step.key)
-			run.closing = append(run.closing, step.key)
+			run.settled[step.key] = true
 		}
+		run.closing = append(run.closing, step.key)
 	}
-	return run.confirmClosingChecks(ctx, run.closing)
+	run.counts = newCloseWindowCounts()
+	return run.confirmClosingChecks(ctx, run.closing, run.counts)
 }
 
 func (run *statusChangeRun) readAgainInGroup(key string) func(ctx context.Context) (*closeCheckRead, error) {
 	return func(ctx context.Context) (*closeCheckRead, error) {
-		read, err := run.server.readCloseChecks(ctx, key, run.closeEdit(key), false)
-		if err != nil || read == nil || !read.storedShared {
-			return read, err
-		}
-		run.closeReads[key] = read
-		if err := run.confirmClosingChecks(ctx, run.closing); err != nil {
+		if err := run.confirmAgain(ctx, key); err != nil {
 			return nil, err
 		}
 		return run.closeReads[key], nil
 	}
 }
 
+func (run *statusChangeRun) confirmAgain(ctx context.Context, keys ...string) error {
+	for _, key := range keys {
+		run.closeReads[key] = nil
+	}
+	for _, key := range run.closing {
+		if run.closeReads[key] == nil {
+			run.counts.confirmed[key] = 0
+		}
+	}
+	return run.confirmClosingChecks(ctx, run.closing, run.counts)
+}
+
 const statusChangeCloseConfirmations = 1 + closeCheckAttempts
 
-func (run *statusChangeRun) confirmClosingChecks(ctx context.Context, keys []string) error {
+func (run *statusChangeRun) confirmClosingChecks(ctx context.Context, keys []string, counts *closeWindowCounts) error {
 	s := run.server
 	pool, err := s.readyPool()
 	if err != nil {
 		return err
 	}
-	return s.closeWindows(ctx, keys, run.closeReads, statusChangeCloseConfirmations, func(ctx context.Context, key string, read *closeCheckRead) error {
+	return s.closeWindows(ctx, keys, run.closeReads, statusChangeCloseConfirmations, counts, func(ctx context.Context, key string, read *closeCheckRead) error {
 		if read == nil {
 			reread, err := s.readCloseChecks(ctx, key, run.closeEdit(key), false)
 			run.closeReads[key] = reread
@@ -742,33 +755,43 @@ func (run *statusChangeRun) confirmClosingChecks(ctx context.Context, keys []str
 	})
 }
 
-func (s *server) closeWindows(ctx context.Context, keys []string, reads map[string]*closeCheckRead, windows int,
+type closeWindowCounts struct {
+	confirmed, stale map[string]int
+	tried, shared    int
+}
+
+func newCloseWindowCounts() *closeWindowCounts {
+	return &closeWindowCounts{confirmed: map[string]int{}, stale: map[string]int{}}
+}
+
+func (s *server) closeWindows(ctx context.Context, keys []string, reads map[string]*closeCheckRead, windows int, counts *closeWindowCounts,
 	attempt func(ctx context.Context, key string, read *closeCheckRead) error) error {
-	confirmed, stale := make([]int, len(keys)), make([]int, len(keys))
-	tried, shared := 0, 0
-	due := func(at int) bool { return at == 0 || at < shared }
-	for slices.ContainsFunc(confirmed, due) {
-		for index, key := range keys {
-			if !due(confirmed[index]) {
+	due := func(key string) bool {
+		at := counts.confirmed[key]
+		return at == 0 || at < counts.shared
+	}
+	for slices.ContainsFunc(keys, due) {
+		for _, key := range keys {
+			if !due(key) {
 				continue
 			}
-			if stale[index] == windows {
+			if counts.stale[key] == windows {
 				return closeCheckInputsChanged(key)
 			}
-			tried++
+			counts.tried++
 			given := reads[key]
 			err := attempt(ctx, key, given)
 			if read := reads[key]; given == nil && read != nil && read.storedShared {
-				shared = tried
+				counts.shared = counts.tried
 			}
 			switch {
 			case errors.Is(err, errStaleCloseChecks):
-				reads[key], confirmed[index] = nil, 0
-				stale[index]++
+				reads[key], counts.confirmed[key] = nil, 0
+				counts.stale[key]++
 			case err != nil:
 				return err
 			default:
-				confirmed[index] = tried
+				counts.confirmed[key] = counts.tried
 			}
 		}
 	}
