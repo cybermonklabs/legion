@@ -19,17 +19,20 @@ type runAt struct {
 }
 
 type factRuns struct {
-	ends          map[runAt]StepEnd
-	closed        map[string]bool
-	handOffs      []handOff
-	after         []afterStart
-	settled       bool
-	owesSlot      bool
-	parentChanged bool
-	endedRuns     map[string]bool
-	carried       map[string][]record.Defect
-	slotStarts    []string
-	backward      map[string]string
+	ends                map[runAt]StepEnd
+	closed              map[string]bool
+	handOffs            []handOff
+	after               []afterStart
+	settled             bool
+	owesSlot            bool
+	parentChanged       bool
+	endedRuns           map[string]bool
+	carried             map[string][]record.Defect
+	slotStarts          []string
+	backward            map[string]string
+	taskPullObservation string
+	listedResumeIssue   string
+	listedResumeSeq     int64
 }
 
 type afterStart struct {
@@ -89,6 +92,11 @@ func DispatchParentChangedInFact(ctx context.Context) bool {
 	return runs != nil && runs.parentChanged
 }
 
+func DispatchResumeAtListedSeq(ctx context.Context, key string, seq int64) bool {
+	runs, _ := ctx.Value(factRunsKey{}).(*factRuns)
+	return runs != nil && seq > 0 && runs.listedResumeIssue == key && runs.listedResumeSeq == seq
+}
+
 func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)
 	if !ok || runs.settled {
@@ -100,7 +108,8 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	for {
 		var own []string
 		for _, key := range slices.Concat(record.IssuesWritten(ctx), runs.named(), runs.handedOffIssues()) {
-			if !settled[key] && !slices.Contains(own, key) {
+			// The pull request source wrote the issue's mirror, and Dispatch owns its advancement.
+			if key != runs.taskPullObservation && !settled[key] && !slices.Contains(own, key) {
 				own = append(own, key)
 			}
 		}
@@ -427,8 +436,7 @@ func (e *Engine) changeAfterRunEnds(ctx context.Context, tx pgx.Tx, runs *factRu
 		return nil
 	}
 	delete(runs.endedRuns, key)
-	_, err := e.startChangeIfDue(ctx, tx, key)
-	return err
+	return nil
 }
 
 func (e *Engine) endStoppedRun(ctx context.Context, tx pgx.Tx, s TaskScope, step standing) error {
@@ -485,7 +493,7 @@ func (e *Engine) runOver(ctx context.Context, tx pgx.Tx, runs *factRuns, run run
 	if err != nil || !over || run.place.Kind != record.PlaceRetro {
 		return over, err
 	}
-	retro, err := e.store.RunRetro(ctx, tx, run.issue, run.generation)
+	retro, err := e.store.RetroOfTask(ctx, tx, record.TaskRetroKey{Issue: run.issue, Generation: run.generation, Task: run.place.Task})
 	if err != nil {
 		return false, err
 	}
@@ -513,6 +521,12 @@ func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, runs *factRun
 	}
 	if root == nil || !root.Lingers() {
 		return false, nil
+	}
+	if now.StoppedBy == "" {
+		spared, err := e.store.SparedThroughLinger(ctx, tx, *root)
+		if err != nil || spared[now.Key] {
+			return false, err
+		}
 	}
 	if !s.awaitsMerge() {
 		return true, nil
