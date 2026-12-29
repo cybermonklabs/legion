@@ -1872,17 +1872,6 @@ func (r *stepModelsLive) watchStop(stop stepModelsStop) {
 				watch.failed, watch.why = "the stopped launch's read", err.Error()
 				return
 			}
-			if len(watch.notes) == 0 && len(watch.reads) == 0 {
-				for i := range snapshot.Attempts {
-					if snapshot.Attempts[i].ID != stop.attempt {
-						continue
-					}
-					for j := range snapshot.Attempts[i].Launches {
-						snapshot.Attempts[i].Launches[j].EndedAt = nil
-						snapshot.Attempts[i].Launches[j].Retired = true
-					}
-				}
-			}
 			answered := time.Now().UTC()
 			seen, state, assertion, why := stepModelsStoppedLaunch(stop, snapshot)
 			seen.Claim, seen.AskedAt, seen.AnsweredAt = string(stop.token), asked, answered
