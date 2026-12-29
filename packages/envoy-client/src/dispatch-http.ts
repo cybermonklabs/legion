@@ -1385,7 +1385,7 @@ const GATEWAY_PAGE = "which looks like a proxy or gateway page rather than Dispa
 
 function gatewayAdvice(writes: boolean, status: number, mayHaveReachedDispatch: boolean): string {
   if (writes && mayHaveReachedDispatch) {
-    return "the write may have reached Dispatch: check whether it took effect before retrying it";
+    return "the write may or may not have reached Dispatch: check whether it took effect before retrying it";
   }
   const retry = gatewayClears(status)
     ? "a retry may succeed"

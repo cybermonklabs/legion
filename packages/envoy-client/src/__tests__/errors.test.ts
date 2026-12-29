@@ -313,8 +313,8 @@ test.each([
         if (proved) {
           expect(message).toMatch(/did not forward the write to Dispatch/i);
         } else {
-          expect(message).toMatch(/may have reached Dispatch/i);
-          expect(message).toMatch(/check whether it took effect before retrying/i);
+          expect(message).toMatch(/\bmay (?:or may not )?have reached Dispatch\b/i);
+          expect(message).toMatch(/\bcheck\b.*\bbefore retrying\b/i);
           expect(message).not.toContain("did not reach Dispatch");
         }
       }
