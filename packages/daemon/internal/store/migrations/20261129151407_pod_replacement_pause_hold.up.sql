@@ -13,7 +13,9 @@
 --
 -- The release before names each column of pod_replacements it writes and reads none of this one,
 -- so a rollback to that release needs nothing of this migration. A rollback past 20261125023100,
--- whose way back drops pod_replacements, runs this way back first.
+-- whose way back drops pod_replacements, runs this way back first, in the grouped transaction
+-- that the header of 20261123050533_idle_release_keeps_no_workspace.up.sql gives, with its
+-- full-crossing and partial-crossing rules.
 -- It drops the column and deletes this migration's version row, so a roll forward adds the column
 -- again once 20261125023100 has made the table again.
 --

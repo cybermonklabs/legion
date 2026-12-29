@@ -33,6 +33,14 @@
 -- migration, drops it. Run the way back below with every daemon of the database stopped, before
 -- the earlier image is pinned. Each row it drops is a notice the architect is not sent: read
 -- those rows and tell each architect first.
+-- The runbook is docs/kubernetes/the-ways-back-a-rollback-runs.md. With every daemon stopped,
+-- before the runbook's step 5 runs the ways back, read those rows with select issue, pod_uid,
+-- record from pod_replacements and tell each issue's architect, through Dispatch, what the row's
+-- read found: the daemon writes a row until it stops, and the read and the Dispatch message need no
+-- daemon. This migration asks for nothing in the runbook's step 6, and nothing after its step 7 has
+-- started the earlier daemons. The grouped transaction that the inner comment of the way back below
+-- names, and its full-crossing and partial-crossing rules, are in the header of
+-- 20261123050533_idle_release_keeps_no_workspace.up.sql.
 -- It deletes this migration's version row, so a roll forward runs it again.
 --
 -- -- Only past 20261123050533, or when the target holds 20261125023041 but not this migration.

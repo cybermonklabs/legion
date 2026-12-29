@@ -37,6 +37,13 @@
 -- and it fails every read of the project's state. The way back runs with the daemon stopped, before
 -- that image is pinned. psql answers DELETE with the number of count rows the statement deleted,
 -- not the number of notices.
+-- The trimmer itself needs no statement either: runtime.kubernetes.volume_trim is a key an earlier
+-- loader refuses by name, so take the block out of legion.yaml before pinning that image, and a pod
+-- of the earlier release's own worker image runs no trimmer at all. The runbook is
+-- docs/kubernetes/the-ways-back-a-rollback-runs.md. The way back runs at the runbook's step 5, with
+-- every daemon stopped. The key comes out of legion.yaml at the runbook's step 6, before its step 7
+-- pins the earlier image. This migration asks for nothing before the runbook's step 2 stops the
+-- daemons, and nothing after its step 7 has started the earlier daemons.
 --
 -- with dropped as (
 --   delete from outbox where kind = 'notice' and payload->>'kind' = 'volume-near-full'

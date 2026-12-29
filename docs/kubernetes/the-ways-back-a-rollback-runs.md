@@ -95,6 +95,17 @@ It refuses with `<tag> holds no store migration` where `<tag>` names no release,
 
 7. Pin the earlier image only then, and start the daemons.
 
+**Steps that belong to no migration.**
+A release that adds no store migration can still ask for a step, which no migration's header can carry because no such header exists.
+These two are keys of `legion.yaml` that an earlier release refuses by name, so its daemon does not start while the key stands.
+They need no running daemon: take them at step 6, with every daemon still stopped, before step 7 pins the earlier image.
+They ask for nothing before step 2 and nothing after step 7.
+
+- A rollback below contract 144, cybermonklabs/legion#4021, the release that guards an issue pod's memory, takes `runtime.kubernetes.memory_guard` out of `legion.yaml` before the earlier image is pinned, since a release before it refuses the key by name, and runs no SQL.
+  It adds no store migration, and the note its guard sends is a `role_message` outbox row, a kind a release before it already decodes.
+
+- A rollback past the controller memory guard, contract 217, also takes `controller_pod` out of `legion.yaml`; a microVM controller pod returns to gVisor at that image's first launch that replaces it.
+
 **What stays recorded.**
 A migration that carries no way back, and one whose way back keeps its version row, stays in `schema_version` after the rollback.
 The earlier release's `Migrate` applies only the migrations it holds that the store lacks, and the roll forward finds such a version recorded and applies nothing of it again, so what that migration added stays in place across both.
