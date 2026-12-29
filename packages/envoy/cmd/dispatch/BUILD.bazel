@@ -818,7 +818,11 @@ go_test(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apicode",  # keep
         "//packages/envoy/internal/dispatch/api/apitest",
+<<<<<<< 0bda8adc0c5079f81e4881b73332f6e0f4d7c8da
         "//packages/envoy/internal/dispatch/api/callerheadertest",
+=======
+        "//packages/envoy/internal/dispatch/api/continuation",
+>>>>>>> 6a5aff9fbb0d99fac5205be7dd5585f881d7333f
         "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/asks",
@@ -881,6 +885,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/podview",
         "//packages/envoy/internal/dispatch/prclose",
+        "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/push",
         "//packages/envoy/internal/dispatch/push/webpush/webpushtest",
