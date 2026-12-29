@@ -363,6 +363,24 @@ func TestAProposalAdvancesTheHeadButLeavesItsDigest(t *testing.T) {
 	}
 }
 
+func TestATupleTheRecordDoesNotWriteLeavesTheDigest(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	requirement := f.requirement(graphstore.StateSettled, person)
+	settled := f.answer(f.issue(1))
+	requireHead(t, f, "a settled requirement", 1, settled)
+	if err := f.write(nil, []graphstore.Tuple{
+		f.tuple(graphstore.KindRequirement, requirement, "informed_by", graphstore.KindComment, f.source, person),
+	}); err != nil {
+		t.Fatalf("name a comment that informed the requirement: %v", err)
+	}
+	requireHead(t, f, "an informed_by tuple of the settled requirement", 2, settled)
+	query := f.query(f.issue(1))
+	if len(query.Requirements) != 1 || !slices.ContainsFunc(query.Requirements[0].Tuples, func(tuple specquery.Tuple) bool { return tuple.Kind == "informed_by" }) {
+		t.Fatalf("the query holds no informed_by tuple of the requirement (%d requirements): the write this test rests on did not happen", len(query.Requirements))
+	}
+}
+
 func TestOnlyAWriteOfARequirementOrACheckMakesAHead(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -411,9 +429,20 @@ func TestEveryAttributeOfARequirementOrACheckHasAPlaceInTheRecord(t *testing.T) 
 			t.Fatalf("the %s block has %d attributes and the record orders %d: the check reads nothing", kind, len(attributes), len(order))
 		}
 		for _, attribute := range attributes {
-			if !slices.Contains(order, attribute.Name) {
+			if !slices.Contains(order, attribute.Name) && !slices.Contains(specquery.RecordedTupleKinds(), attribute.Name) {
 				t.Errorf("the %s attribute %s has no place in specquery.AttributeOrder: append it there, after the attributes the order already holds, so no record that holds none of its values changes",
 					kind, attribute.Name)
+			}
+		}
+	}
+}
+
+func TestNoRecordedAttributeNameIsARecordedTupleKind(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{graphstore.KindRequirement, graphstore.KindCheck} {
+		for _, name := range specquery.AttributeOrder(kind) {
+			if slices.Contains(specquery.RecordedTupleKinds(), name) {
+				t.Errorf("the %s value %s and the recorded tuple kind %s share a name, so a value and a tuple can write the same bytes in the record", kind, name, name)
 			}
 		}
 	}
@@ -433,10 +462,16 @@ func TestTheRecordWritesEachSettledNodeByTheLengthOfEachField(t *testing.T) {
 	proposed := check
 	proposed.ID, proposed.State = "k2", "proposed"
 	query := specquery.Query{Issue: "SPEC-1", Requirements: []specquery.Node{requirement}, Checks: []specquery.Node{proposed, check}}
-	want := "2 r111 requirement2 c11 n8 Keep it.8 of_issue6 SPEC-17 part_of2 c1" +
+	want := "2 r111 requirement2 c11 n8 Keep it." +
 		"2 k15 check2 r10 7 surface3 cli7 Run it.6 serves2 r1"
 	if got := string(specquery.Record(query)); got != want {
 		t.Errorf("the record is\n%q\nwant\n%q", got, want)
+	}
+	informed := query
+	informed.Requirements = []specquery.Node{requirement}
+	informed.Requirements[0].Tuples = append(slices.Clone(requirement.Tuples), specquery.Tuple{Kind: "informed_by", ToKind: "comment", ToID: "c2"})
+	if got := string(specquery.Record(informed)); got != want {
+		t.Errorf("an informed_by tuple of a settled requirement changes the record to\n%q\nwant it as it was,\n%q", got, want)
 	}
 	moved := check
 	moved.Values = []specquery.Value{{Name: "run", Value: "cli"}}

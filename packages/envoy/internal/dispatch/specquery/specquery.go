@@ -41,18 +41,26 @@ const (
 var baseAttributes = []string{"visibility", "state", "project", "parties"}
 
 // AttributeOrder is the order of a kind's values in Definition's record: the block schema's order
-// of the requirement and check attributes when the definition was set, so a later reorder of the
-// schema moves no digest. A new attribute is appended, which leaves every record that holds no
-// value of it as it was; any other change of this order is a new Definition.
+// of the requirement and check attributes the graph holds as values when the definition was set,
+// so a later reorder of the schema moves no digest. A new attribute is appended, which leaves every
+// record that holds no value of it as it was; any other change of this order is a new Definition.
+// A check's `serves` is a tuple of the graph, which the record writes as one (RecordedTupleKinds).
 func AttributeOrder(kind string) []string { return slices.Clone(attributeOrder[kind]) }
 
 var attributeOrder = map[string][]string{
 	kindRequirement: {"kind", "under", "supports", "about", "base", "removes"},
 	kindCheck: {
-		"serves", "surface", "run", "when", "negative_control", "ci_check", "subject", "program", "ci_repo", "branches",
+		"surface", "run", "when", "negative_control", "ci_check", "subject", "program", "ci_repo", "branches",
 		"statement", "procedure", "runner", "selector", "job", "time_limit", "base", "removes",
 	},
 }
+
+// RecordedTupleKinds is the kinds of the tuples out of a node that Definition's record writes: a
+// check's `serves` alone. The node's parent has a field of its own, and its issue, author and
+// provenance tuples leave the record, so a change of them alone moves no digest.
+func RecordedTupleKinds() []string { return slices.Clone(recordedTupleKinds) }
+
+var recordedTupleKinds = []string{tupleServes}
 
 // Value is one value a node holds now, by its attribute's name.
 type Value struct{ Name, Value string }
@@ -282,8 +290,8 @@ func sortChecks(checks, requirements []Node) {
 // creation time, then id, and then each settled check that serves no settled requirement, by
 // creation time, then id. No proposal moves a settled node's place. Each node writes its id, its
 // supertag, its parent's id, its rank, each of its values as its name and its value, its text, and
-// each of its tuples as its kind and the id at its far end. Each field is its length in bytes,
-// one space, and its bytes.
+// each of its tuples of RecordedTupleKinds as its kind and the id at its far end. Each field is its
+// length in bytes, one space, and its bytes.
 func Record(query Query) []byte {
 	var record []byte
 	var checks []Node
@@ -328,8 +336,10 @@ func appendNode(record []byte, node Node) []byte {
 	}
 	record = appendField(record, node.Text)
 	for _, tuple := range node.Tuples {
-		record = appendField(record, tuple.Kind)
-		record = appendField(record, tuple.ToID)
+		if slices.Contains(recordedTupleKinds, tuple.Kind) {
+			record = appendField(record, tuple.Kind)
+			record = appendField(record, tuple.ToID)
+		}
 	}
 	return record
 }
