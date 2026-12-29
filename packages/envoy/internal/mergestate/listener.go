@@ -327,6 +327,9 @@ func (l *Listener) scanOne(p PullRequest) error {
 		}
 		r.InterestUntil = ms(now.Add(3 * ScanInterval))
 		if r.OwedSeq == 0 || (fresh && r.Standing == nil) {
+			if p.TopicOnly && r.OwedSeq == 0 {
+				r.Incarnation = id.New()
+			}
 			r.Owe("")
 			r.Resolved = false
 			if p.TopicOnly {

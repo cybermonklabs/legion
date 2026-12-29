@@ -245,6 +245,11 @@ counterexample. The model adds no periodic GitHub polling to repair a lost base 
   after the lease expires, including a session that leaves before the first scan.
 - A fresh session and a listener's first scan refresh an existing clean record. Confirmation
   of a returning conflict restores `Standing` even when that head's original session was told.
+  Discovery resolves a topic record only while it holds the incarnation discovery listed, so a
+  topic record made again during a discovery is looked up again
+  (`TestADiscoveryOfARemovedTopicRecordDoesNotResolveTheNewOne`); that costs one more lookup
+  and one more read of each clean record of the topic
+  (`TestAMainRewriteDuringDiscoveryCostsOneMoreDiscoveryAndRead`).
 - A close of a known pull request blocks its stale standing copy. With no subscriber, its
   cleanup read has an expired lease and makes no GitHub call until a later subscriber renews it.
 - A head or base push also updates a known record while no session subscribes. Its read has
