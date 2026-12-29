@@ -483,6 +483,7 @@ filegroup(
         "codex-host.sh",
         "held-port.py",
         "host-tools.sh",
+        "process-tree.sh",
         ":credential_guard",
     ],
     visibility = ["//scripts:__pkg__"],
