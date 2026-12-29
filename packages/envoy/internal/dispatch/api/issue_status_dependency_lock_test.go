@@ -108,36 +108,14 @@ func TestAStatusWriteTakesTheDependencyLockOnlyWhenItCanOpenOrCloseAnIssue(t *te
 // the locks and reopens it.
 func TestAReopenOfAnIssueClosedAfterItsPlanIsRefusedAndItsRetryReopens(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	plan := &statementHook{request: "the reopen", sql: "), i.status from issues i where i.key = $1"}
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, tracer: plan})
 	key := createListedIssues(t, handler, "CORE", 1)[0]
 	setIssueStatus(t, handler, key, "todo")
-	ctx := t.Context()
-	holder, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
+	plan.after = func() {
+		seedExec(t, database, "close the issue once the write has planned", `update issues set status = 'done', closed_at = now() where key = $1`, key)
 	}
-	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-	if err := store.LockOwner(ctx, holder, store.IssueOwner(key)); err != nil {
-		t.Fatalf("hold the owner of %s: %v", key, err)
-	}
-	writer, pid := oneConnectionHandler(t, deps)
-	request := newDispatchRequest(t, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "in_progress"}, "alice")
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		response := httptest.NewRecorder()
-		writer.ServeHTTP(response, request)
-		answered <- response
-	}()
-	if response, early := storetest.WaitForQueuedBehind(t, holder, pid, answered); early {
-		t.Fatalf("the write answered %d %s before it waited on the owner of %s", response.Code, response.Body.String(), key)
-	}
-	if _, err := holder.Exec(ctx, `update issues set status = 'done', closed_at = now() where key = $1`, key); err != nil {
-		t.Fatalf("close %s while the write waits: %v", key, err)
-	}
-	if err := holder.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	refused := awaitResponse(t, answered)
+	refused := dispatchRequest(t, plan.on(handler), http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "in_progress"}, "alice")
 	if refused.Code != http.StatusConflict || refusalCode(refused.Body.Bytes()) != apicode.ParentContended.V1Name() ||
 		!strings.Contains(refused.Body.String(), "so its reopen was not locked") {
 		t.Fatalf("the unplanned reopen of %s: HTTP %d %s, want 409 PARENT_CONTENDED naming the unlocked reopen", key, refused.Code, refused.Body)
