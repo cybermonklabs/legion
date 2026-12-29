@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -206,5 +208,295 @@ func TestTheAsksOfADocumentPastTheBoundCanStillBeAnsweredAndResolved(t *testing.
 	if held := blockAskOn(t, service, artifactID, "resolved"); held.State != "resolved" || held.Resolution == nil ||
 		held.Resolution.Kind != "resolved" || held.Resolution.Reason != "Waived." {
 		t.Errorf("the ask of resolved = %s %+v, want resolved with the reason Waived.", held.State, held.Resolution)
+	}
+}
+
+const rawTitlesMessage = "stores the line feeds of its titles as they are"
+
+func titlesOf(tree *pmdoc.Node) []string {
+	var titles []string
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if image, ok := node.Attrs.Core.(pmdoc.ImageAttrs); ok {
+			titles = append(titles, image.Title.Value())
+		}
+		for _, mark := range node.Marks {
+			if link, ok := mark.Attrs.Core.(pmdoc.LinkAttrs); ok {
+				titles = append(titles, link.Title.Value())
+			}
+		}
+		return true
+	})
+	return titles
+}
+
+func titledTree(t *testing.T, markdown string) *pmdoc.Node {
+	t.Helper()
+	tree, err := pmdoc.ParseRendering(markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pmdoc.EnsureBlockIDs(tree)
+	return tree
+}
+
+func rebuildFrom(t *testing.T, service *Service, artifactID, markdown string) {
+	t.Helper()
+	if err := service.Evict(context.Background(), artifactID); err != nil {
+		t.Fatal(err)
+	}
+	corruptStoredHistory(t, service.store, artifactID)
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		_, _, err := service.RebuildDocument(ctx, artifactID, &markdown, editingSession, nil)
+		return err
+	}); err != nil {
+		t.Fatalf("the rebuild = %v, want it taken", err)
+	}
+}
+
+func TestATitlesLineFeedIsStoredOnEveryWritePath(t *testing.T) {
+	t.Parallel()
+	const titled = `[x](https://u.test "a&#10;b") ![x](https://u.test "a&#10;b") [x](https://u.test "a&#10;&#10;b") ![x](https://u.test "a&#10;&#10;b")`
+	const blocks = titled + "\n\n# " + titled + "\n\n| h |\n| --- |\n| " + titled + " |\n\n- " + titled + "\n\n> " + titled + "\n"
+	const beside = "Beside.\n\n" + blocks
+	insert := func(t *testing.T, service *Service, artifactID string) {
+		if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: blocks}}, editingSession, nil); err != nil {
+			t.Fatalf("the edit = %v, want it taken", err)
+		}
+	}
+	typed := func(t *testing.T, service *Service, artifactID string) {
+		editLiveTree(t, service, artifactID, func(live *pmdoc.Node) *pmdoc.Node {
+			live.Children = append(live.Children, titledTree(t, blocks).Children...)
+			return live
+		})
+	}
+	settled := settleCurrentGeneration
+	for _, path := range []struct {
+		name         string
+		write, store func(t *testing.T, service *Service, artifactID string)
+		want         string
+	}{
+		{"an upload", func(t *testing.T, service *Service, artifactID string) {
+			if _, err := joinedReplaceText(service, artifactID, blocks, editingSession); err != nil {
+				t.Fatalf("the upload = %v, want it taken", err)
+			}
+		}, settled, blocks},
+		{"an edit", insert, settled, beside},
+		{"a browser's edit, settled", typed, settled, beside},
+		{"a browser's edit, in a snapshot", typed, func(t *testing.T, service *Service, artifactID string) {
+			snapshotAndCommitVersion(t, service, artifactID, editingSession)
+		}, beside},
+		{"a browser's edit, in a named version", typed, func(t *testing.T, service *Service, artifactID string) {
+			if err := joinedWrite(service, func(ctx context.Context) error {
+				_, err := service.NamedVersion(ctx, artifactID, "Named.", editingSession)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}, beside},
+		{"a rebuild", func(t *testing.T, service *Service, artifactID string) {
+			rebuildFrom(t, service, artifactID, blocks)
+		}, settled, blocks},
+	} {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, "Beside.\n")
+			service := newTestServiceOn(t, database)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, "Beside.\n")
+			path.write(t, service, artifactID)
+			path.store(t, service, artifactID)
+			if stored := latestVersionMarkdown(t, service, artifactID); stored != path.want {
+				t.Errorf("the stored version is\n%s\nwant\n%s", stored, path.want)
+			}
+			if held := titlesOf(liveTree(t, service, artifactID)); len(held) != 20 || held[0] != "a\nb" || held[19] != "a\n\nb" {
+				t.Errorf("the document holds the titles %q, want 20 with their line feeds", held)
+			}
+			if _, err := pmdoc.ParseForWrite(path.want, nil); err != nil {
+				t.Errorf("an upload of the stored text is refused: %v", err)
+			}
+		})
+	}
+}
+
+func TestADocumentOverTheBoundWithItsTitlesReferencesIsStoredWithoutThem(t *testing.T) {
+	t.Parallel()
+	prose := strings.Repeat("word ", (pmdoc.MaxDocumentBytes-300)/len("word "))
+	replace := func(find, with string) func(*testing.T, *Service, string, string) {
+		return func(t *testing.T, service *Service, artifactID, _ string) {
+			if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: find, With: with}}, editingSession, nil); err != nil {
+				t.Fatalf("the edit = %v, want it taken", err)
+			}
+		}
+	}
+	type path struct {
+		name  string
+		write func(t *testing.T, service *Service, artifactID, over string)
+	}
+	paths := []path{
+		{"an edit", replace("The end.", "The end..")},
+		{"a browser's edit", func(t *testing.T, service *Service, artifactID, _ string) {
+			editLiveTree(t, service, artifactID, replaceRun("The end.", "The end.."))
+		}},
+	}
+	whole := append([]path{
+		{"an upload", func(t *testing.T, service *Service, artifactID, over string) {
+			if _, err := joinedReplaceText(service, artifactID, over, editingSession); err != nil {
+				t.Fatalf("the upload = %v, want it taken", err)
+			}
+		}},
+		{"a rebuild", func(t *testing.T, service *Service, artifactID, over string) {
+			rebuildFrom(t, service, artifactID, over)
+		}},
+	}, paths...)
+	for _, shape := range []struct {
+		name, head, title string
+		readsBack         bool
+		paths             []path
+	}{
+		{"one line feed in a paragraph", "[x](https://u.test \"a&#10;b\")\n\n", "a\nb", true, whole},
+		{"a blank line in a paragraph", "[x](https://u.test \"a&#10;&#10;b\")\n\n", "a\n\nb", false, paths},
+		{"a heading", "# [x](https://u.test \"a&#10;b\")\n\n", "a\nb", false, paths},
+		{"a table cell", "| h |\n| --- |\n| [x](https://u.test \"a&#10;b\") |\n\n", "a\nb", false, paths},
+	} {
+		filler := strings.Repeat("w", pmdoc.MaxDocumentBytes-len(shape.head+prose+"\n\nThe end.\n"))
+		within, over := shape.head+prose+filler+"\n\nThe end.\n", shape.head+prose+filler+"\n\nThe end..\n"
+		raw := strings.ReplaceAll(over, "&#10;", "\n")
+		for _, path := range shape.paths {
+			t.Run(shape.name+", "+path.name, func(t *testing.T) {
+				t.Parallel()
+				logs, logger := testLogger(slog.LevelWarn)
+				database := storetest.Open(t)
+				artifactID := createDocument(t, database, within)
+				service := newTestServiceOnTo(t, database, logger)
+				service.settle = time.Hour
+				seedServiceText(t, service, artifactID, within)
+				path.write(t, service, artifactID, over)
+				settleCurrentGeneration(t, service, artifactID)
+				stored := latestVersionMarkdown(t, service, artifactID)
+				if stored != raw {
+					t.Errorf("the stored version is %d bytes opening %.60q, want %d opening %.60q", len(stored), stored, len(raw), raw)
+				}
+				if read, err := pmdoc.ParseRendering(stored); shape.readsBack && (err != nil || !slices.Equal(titlesOf(read), []string{shape.title})) {
+					t.Errorf("the stored version reads with the titles %q (%v), want %q", titlesOf(read), err, shape.title)
+				}
+				lines := logs.Lines(rawTitlesMessage)
+				if strings.Count(lines, rawTitlesMessage) != 1 || !strings.Contains(lines, "artifact="+artifactID+" titles=1") || strings.Contains(lines, "u.test") {
+					t.Errorf("the log holds %q, want one line with the document and its one title", lines)
+				}
+				if held := titlesOf(liveTree(t, service, artifactID)); !slices.Equal(held, []string{shape.title}) {
+					t.Errorf("the document holds the titles %q, want %q", held, shape.title)
+				}
+				replace("The end..", "The end.")(t, service, artifactID, "")
+				settleCurrentGeneration(t, service, artifactID)
+				if stored := latestVersionMarkdown(t, service, artifactID); stored != within {
+					t.Errorf("the shorter document is stored as %d bytes opening %.60q, want %d opening %.60q", len(stored), stored, len(within), within)
+				}
+				if again := logs.Lines(rawTitlesMessage); again != lines {
+					t.Errorf("the shorter document's version logs %q", strings.TrimPrefix(again, lines))
+				}
+			})
+		}
+	}
+}
+
+func TestADocumentOverTheBoundIsWeighedWithoutItsTitlesReferences(t *testing.T) {
+	t.Parallel()
+	prose := strings.Repeat("word ", pmdoc.MaxDocumentBytes/len("word ")) + "word\n"
+	_, titled := SeedRendering("[x](https://u.test \"a&#10;b\")\n\n" + prose)
+	_, plain := SeedRendering("[x](https://u.test \"a b\")\n\n" + prose)
+	if !errors.Is(titled, ErrDocumentTooLarge) || plain == nil || titled.Error() != plain.Error() {
+		t.Fatalf("a new document too large without its title's reference is refused as %v, and with a space there as %v", titled, plain)
+	}
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "First.\n\nTwenty-eight letters go here.\n")
+	editLiveTree(t, service, artifactID, replaceRun("First.", strings.TrimSpace(prose)))
+	edit := func(with string) error {
+		_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Twenty-eight letters go here.", With: with}}, editingSession, nil)
+		return err
+	}
+	if err := edit("[x](https://u.test \"a&#10;b\") and more words"); !errors.Is(err, ErrDocumentTooLarge) {
+		t.Errorf("an edit that makes the document longer = %v, want it refused", err)
+	}
+	if err := edit("[xy](https://u.test \"a&#10;b\")"); err != nil {
+		t.Errorf("an edit that is longer only by its title's reference = %v, want it taken", err)
+	}
+}
+
+func TestAnEditPastTheElementLimitIsWeighedAsItsTitlesStandWithoutReferences(t *testing.T) {
+	t.Parallel()
+	const titled = "[x](https://u.test \"a&#10;&#10;b&#10;&#10;c&#10;&#10;d\")\n\n"
+	const last = "The end.\n"
+	headings := strings.Repeat("# a\n\n", pmdoc.MaxDocumentElements/4+100)
+	for _, row := range []struct {
+		name, with string
+		taken      bool
+	}{
+		{"heavier than the title, lighter than its broken block", "*b* *c* *d*", true},
+		{"heavier than its broken block", strings.Repeat("*b* ", 20) + "c", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			after := headings + last + "\n" + row.with + "\n"
+			raw := weighRendering(strings.ReplaceAll(titled, "&#10;", "\n")+headings+last, after)
+			if referenced := weighRendering(titled+headings+last, after); referenced == nil || (raw == nil) != row.taken {
+				t.Fatalf("with references the edit is weighed as %v and without them as %v, want it refused and taken=%v", referenced, raw, row.taken)
+			}
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, "First.\n")
+			tree := titledTree(t, titled+headings+last)
+			tree.Children[0].Attrs.BlockID = pmdoc.Some("titled")
+			editLiveTree(t, service, artifactID, func(*pmdoc.Node) *pmdoc.Node { return tree })
+			settleCurrentGeneration(t, service, artifactID)
+			_, err := joinedApplyOps(service, artifactID, []model.EditOp{
+				{Op: "insert", After: "The end.", Markdown: row.with},
+				{Op: "delete", Block: "titled"},
+			}, editingSession, nil)
+			if !row.taken {
+				if !errors.Is(err, ErrDocumentTooLarge) || !strings.Contains(err.Error(), raw.Error()) {
+					t.Fatalf("the edit = %v, want %v", err, raw)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the edit = %v, want it taken", err)
+			}
+			settleCurrentGeneration(t, service, artifactID)
+			if stored := latestVersionMarkdown(t, service, artifactID); stored != after {
+				t.Errorf("the stored version is %d bytes ending %q, want %d ending %q", len(stored), stored[max(0, len(stored)-40):], len(after), after[len(after)-40:])
+			}
+		})
+	}
+}
+
+func TestAnEditBesideATitlePastTwiceTheBoundWithItsReferencesIsStored(t *testing.T) {
+	t.Parallel()
+	title := strings.TrimSuffix(strings.Repeat("a\n", 400_000), "\n")
+	logs, logger := testLogger(slog.LevelWarn)
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "First.\n\nThe end..\n")
+	service := newTestServiceOnTo(t, database, logger)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "First.\n\nThe end..\n")
+	editLiveTree(t, service, artifactID, func(live *pmdoc.Node) *pmdoc.Node {
+		live.Children[0].Children = []*pmdoc.Node{{Type: "text", Text: "x", Marks: []pmdoc.Mark{{Type: "link", Attrs: pmdoc.MarkAttrs{Core: pmdoc.LinkAttrs{Href: pmdoc.Some("https://u.test"), Title: pmdoc.Some(title)}}}}}}
+		return live
+	})
+	requireStored := func(end string) {
+		t.Helper()
+		settleCurrentGeneration(t, service, artifactID)
+		if stored, want := latestVersionMarkdown(t, service, artifactID), "[x](https://u.test \""+title+"\")\n\n"+end+"\n"; stored != want {
+			t.Errorf("the stored version is %d bytes ending %q, want %d ending %q", len(stored), stored[max(0, len(stored)-20):], len(want), end)
+		}
+	}
+	requireStored("The end..")
+	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "The end..", With: "The end."}}, editingSession, nil); err != nil {
+		t.Fatalf("the edit = %.300v, want it taken", err)
+	}
+	requireStored("The end.")
+	if lines := logs.Lines(rawTitlesMessage); strings.Count(lines, "artifact="+artifactID+" titles=1") != 2 {
+		t.Errorf("the log holds %q, want one line for each of the two versions", lines)
 	}
 }

@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"bytes"
 	"math"
 	"strings"
 
@@ -288,6 +289,9 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	}
 	s.r.b.WriteString("\n")
 	if len(s.offsets) > 0 || uint64(s.r.b.Len()) > math.MaxUint32 {
+		return nil, nil
+	}
+	if s.r.b.Len() > MaxDocumentBytes && bytes.Contains(s.r.b.Bytes(), []byte(titleLineFeed)) {
 		return nil, nil
 	}
 	answered := s.r.blockOffsets

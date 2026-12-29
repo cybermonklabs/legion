@@ -293,7 +293,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 }
 
 func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID string, g growth, written renderedTree, judge *batchWrite) ([]pmdoc.StoredMisread, error) {
-	if err := refuseGrowth(g); err != nil {
+	if err := refuseGrowth(g, written.tree); err != nil {
 		return nil, err
 	}
 	prior := g.anchors.before
@@ -2433,6 +2433,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 	if err != nil {
 		return versionWriteResult{}, err
 	}
+	logRawTitles(s.logger, artifactID, tree, markdown)
 	if err := RecordTaskProgress(ctx, tx, artifactID, tree); err != nil {
 		return versionWriteResult{}, err
 	}

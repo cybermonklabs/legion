@@ -1,0 +1,142 @@
+package pmdoc
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+func TestATitlesLineFeedReadsBackInEveryBlock(t *testing.T) {
+	t.Parallel()
+	var texts, titles []string
+	for _, place := range []string{"%s\n", "# %s\n", "| h |\n| --- |\n| %s |\n", "- %s\n", "> %s\n"} {
+		for _, shape := range []string{`[x](https://u.test "%s")`, `![x](https://u.test "%s")`} {
+			for _, title := range []string{"a\nb", "a\n\nb", "a\n# b"} {
+				written := strings.ReplaceAll(title, "\n", "&#10;")
+				texts, titles = append(texts, fmt.Sprintf(place, fmt.Sprintf(shape, written))), append(titles, title)
+			}
+		}
+	}
+	for index, doc := range parseAsTheEngine(t, texts) {
+		if doc == nil {
+			continue
+		}
+		text := texts[index]
+		if held := titlesOverLines(doc); len(held) != 1 || held[0] != titles[index] {
+			t.Errorf("%q reads with the titles %q, want %q", text, held, titles[index])
+		}
+		if rendered := mustRender(t, doc); rendered != text {
+			t.Errorf("Render() = %q, want %q", rendered, text)
+		}
+		if _, err := ParseForWrite(text, nil); err != nil {
+			t.Errorf("an upload of %q is refused: %v", text, err)
+		}
+	}
+}
+
+func titledDocument(t *testing.T, head string, bytes int) *Node {
+	t.Helper()
+	const line = "The harbour gate opens at eight and closes when the last boat of the evening is in.\n\n"
+	left := bytes - len(head) - len("\n")
+	text := head + strings.Repeat(line, left/len(line)-1)
+	text += strings.Repeat("a", bytes-len(text)-len("\n")) + "\n"
+	doc, err := ParseRendering(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	EnsureBlockIDs(doc)
+	return doc
+}
+
+func grownTo(t *testing.T, head string, bytes int) *Node {
+	t.Helper()
+	doc := titledDocument(t, head, MaxDocumentBytes/2)
+	doc.Children[len(doc.Children)-1].Children[0].Text += strings.Repeat("a", bytes-len(mustRender(t, doc)))
+	return doc
+}
+
+func TestATitlesLineFeedsAreReferencesOnlyWhereTheDocumentHoldsThem(t *testing.T) {
+	t.Parallel()
+	for _, head := range []struct{ name, text string }{
+		{"a link", "[x](https://u.test \"a&#10;b\")\n\n"},
+		{"an image and a link over two texts", "![x](https://u.test \"a&#10;b\") [x *y*](https://u.test \"c&#10;d\")\n\n"},
+		{"a run written again for its angle", "[x](https://u.test \"a&#10;b\") \\<https://v.test>\n\n"},
+		{"a run no first spelling reads back", "[x](https://u.test \"a&#10;b\") p &#126;\\\\&#97;*&#126;* a*a*~*~*~*~\n\n"},
+		{"a blank line, a heading and a cell", "[x](https://u.test \"a&#10;&#10;b\")\n\n# ![x](https://u.test \"a&#10;b\")\n\n| h |\n| --- |\n| [x](https://u.test \"a&#10;b\") |\n\n"},
+	} {
+		for _, over := range []int{0, 1} {
+			t.Run(fmt.Sprintf("%s, %d bytes over", head.name, over), func(t *testing.T) {
+				t.Parallel()
+				doc := grownTo(t, head.text, MaxDocumentBytes+over)
+				referenced, err := renderTitles(doc, maxSpanCells, true, false, false)
+				if err != nil || referenced.b.Len() != MaxDocumentBytes+over {
+					t.Fatalf("with references the document is %d bytes (%v), want %d", referenced.b.Len(), err, MaxDocumentBytes+over)
+				}
+				want, titles := referenced.b.String(), 0
+				if over > 0 {
+					want, titles = strings.ReplaceAll(want, titleLineFeed, "\n"), strings.Count(head.text, "](")
+				}
+				markdown, _, layout, err := RenderWithLayout(doc)
+				if err != nil || markdown != want {
+					t.Fatalf("RenderWithLayout() is %d bytes opening %.90q (%v), want %d opening %.90q", len(markdown), markdown, err, len(want), want)
+				}
+				if held := RawTitles(doc, markdown); held != titles {
+					t.Errorf("RawTitles() = %d, want %d", held, titles)
+				}
+				if layout.incremental == (over > 0) {
+					t.Errorf("a splice may start from this layout: %v", layout.incremental)
+				}
+			})
+		}
+	}
+}
+
+func TestAnEditPastTheBoundIsJudgedInTheSpellingItIsStoredIn(t *testing.T) {
+	t.Parallel()
+	for _, title := range []string{"a&#10;b", "a&#10;&#10;b", "a&#10;&#10;<div>&#10;&#10;b"} {
+		for _, place := range []string{"%s\n\n", "# %s\n\n", "| h |\n| --- |\n| %s |\n\n", "- %s\n\n"} {
+			head := fmt.Sprintf(place, "[x](https://u.test \""+title+"\")")
+			t.Run(head, func(t *testing.T) {
+				t.Parallel()
+				before := grownTo(t, head, MaxDocumentBytes)
+				after := cloneNode(before)
+				after.Children[len(after.Children)-1].Children[0].Text += "b"
+				verdict, err := RefuseMisreadStored(before, mustRender(t, before), after, mustRender(t, after))
+				if err != nil || verdict.Refusal != nil {
+					t.Errorf("RefuseMisreadStored() = %v, %v, want an edit beside the title taken", verdict.Refusal, err)
+				}
+				if err := RefuseMisreadWrite(before, after); err != nil {
+					t.Errorf("RefuseMisreadWrite() = %v, want an edit beside the title taken", err)
+				}
+			})
+		}
+	}
+	const broken = "[x](https://u.test \"a&#10;&#10;b\")\n\n"
+	after := grownTo(t, broken, MaxDocumentBytes+1)
+	before := cloneNode(after)
+	before.Children = before.Children[1:]
+	if verdict, err := RefuseMisreadStored(before, mustRender(t, before), after, mustRender(t, after)); err != nil || verdict.Refusal == nil {
+		t.Errorf("RefuseMisreadStored() = %v, %v, want an edit that adds a title the text does not read back refused", verdict.Refusal, err)
+	}
+}
+
+func TestASpliceThatTakesATitledDocumentOverTheBoundRendersItWhole(t *testing.T) {
+	t.Parallel()
+	doc := titledDocument(t, "[x](https://u.test \"a&#10;b\")\n\n", MaxDocumentBytes)
+	markdown, offsets, layout, err := RenderWithLayout(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := len(doc.Children) - 1
+	for _, row := range []struct {
+		text    string
+		splices bool
+	}{{"b", false}, {"", true}} {
+		edited := cloneNode(doc.Children[last])
+		edited.Children[0].Text += row.text
+		spliced, _, _, ok := layout.Splice(markdown, offsets, []BlockRun{{BlockKept, last}, {BlockChanged, 1}}, func(int) (*Node, error) { return edited, nil })
+		if ok != row.splices || ok && spliced != markdown {
+			t.Errorf("a splice that adds %q answers %d bytes, %v; want %v", row.text, len(spliced), ok, row.splices)
+		}
+	}
+}

@@ -253,6 +253,9 @@ func (l *Ledger) QueueVersion(ctx context.Context, artifactID, markdown string, 
 	if err := l.writes.Refusal(); err != nil {
 		return model.Version{}, err
 	}
+	if rendered := l.writtenRendering(artifactID); rendered.markdown == markdown {
+		logRawTitles(l.logger(), artifactID, rendered.tree, markdown)
+	}
 	return queueVersionInsert(withLedger(ctx, l), l.writes.Tx(), artifactID, markdown, authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, markdown), schemaVersion)
 }
 
