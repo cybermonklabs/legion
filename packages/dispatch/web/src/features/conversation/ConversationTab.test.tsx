@@ -3106,9 +3106,7 @@ test("a change of the delivery targets' rows draws no text of a targeted message
 
   try {
     const unsupported = wholeText("Planner does not support Send — use BTW.");
-    await waitFor(() =>
-      expect(screen.getAllByText(unsupported, { selector: "p" })).toHaveLength(2)
-    );
+    await waitFor(() => expect(screen.getAllByText(unsupported)).toHaveLength(2));
     bodies.mockClear();
 
     stub.lists.agents = [agent("s1", "Planner", ["btw", "steer"])];

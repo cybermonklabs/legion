@@ -3,7 +3,7 @@ import {
   type DeliveryAttemptState,
 } from "@legion/contracts/dispatch-api-constants";
 import { Button } from "@legion/design/ui";
-import type { ReactNode } from "react";
+import { type ReactNode, useId } from "react";
 
 import type { Actor, AgentStateRow, MessageDeliveryMode } from "../../api/types";
 import { armHeldClick } from "../../components/held-press";
@@ -191,7 +191,11 @@ function DeliveryModeRetry({
   readonly targetName: AgentPart;
 }): ReactNode {
   const agentText = useAgentText(targetName);
-  const reason = refusal === undefined ? undefined : `${agentText.part(targetName)} ${refusal}`;
+  const reasonId = useId();
+  const reason =
+    refusal === undefined
+      ? undefined
+      : { id: reasonId, words: `${agentText.part(targetName)} ${refusal}` };
   return (
     <div>
       <Button
@@ -206,7 +210,10 @@ function DeliveryModeRetry({
         {children}
       </Button>
       {refusal === undefined ? null : (
-        <p className={`mt-1 text-xs xl:any-pointer-coarse:mt-2 ${textMutedOnSurface}`}>
+        <p
+          className={`mt-1 text-xs xl:any-pointer-coarse:mt-2 ${textMutedOnSurface}`}
+          id={reasonId}
+        >
           <AgentParts parts={[targetName, ` ${refusal}`]} />
         </p>
       )}

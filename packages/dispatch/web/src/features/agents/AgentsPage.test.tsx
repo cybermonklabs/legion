@@ -1930,7 +1930,7 @@ test("Use Send instead is refused when the target does not advertise steer", asy
     expect(heldNotDisabled(retry, "Use Send instead")).toBe(true);
     expect(retry).toHaveAccessibleDescription(reason);
     expect(retry).toHaveAttribute("title", reason);
-    await within(planner).findByText(wholeText(reason), { selector: "p" });
+    await within(planner).findByText(wholeText(reason));
     expect(within(planner).getByRole("button", { name: "Retry" })).not.toHaveAttribute(
       "aria-disabled"
     );

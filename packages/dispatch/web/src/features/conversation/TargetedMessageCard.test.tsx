@@ -143,7 +143,7 @@ test("Retry is refused with a visible reason when the recipient dropped the atte
     expect(heldNotDisabled(retry, "Retry")).toBe(true);
     expect(retry).toHaveAccessibleDescription(reason);
     expect(retry).toHaveAttribute("title", reason);
-    expect(screen.getByText(reason, { selector: "p" })).toBeTruthy();
+    expect(screen.getByText(reason)).toBeTruthy();
     await user.click(retry);
     expect(sent).toEqual([]);
   } finally {
@@ -181,7 +181,7 @@ for (const [capabilities, reason] of [
   test(`a session advertising ${capabilities.join(" and ")} reads "${reason}"`, () => {
     const view = render(card({ attempts: [attempt({ delivery: "aside" })], capabilities }));
     try {
-      expect(screen.getByText(reason, { selector: "p" })).toBeTruthy();
+      expect(screen.getByText(reason)).toBeTruthy();
       expect(screen.getByRole("button", { name: "Use Send instead" })).toHaveAccessibleDescription(
         reason
       );

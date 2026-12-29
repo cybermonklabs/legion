@@ -417,7 +417,7 @@ test("a failed attempt's retry row holds a mode the recipient does not take, and
     const refused = within(row).getByRole<HTMLButtonElement>("button", { name: "Use BTW instead" });
     await waitFor(() => expect(heldNotDisabled(refused, "Use BTW instead")).toBe(true));
     expect(refused).toHaveAccessibleDescription(reason);
-    expect(within(row).getByText(wholeText(reason), { selector: "p" })).toBeTruthy();
+    expect(within(row).getByText(wholeText(reason))).toBeTruthy();
     expect(within(row).getByRole("button", { name: "Retry" })).not.toHaveAttribute("aria-disabled");
   } finally {
     page.view.unmount();
