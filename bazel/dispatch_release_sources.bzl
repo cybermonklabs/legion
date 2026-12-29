@@ -1,7 +1,7 @@
 """One repository for each pinned Dispatch release, whose :release target fetches its offline build inputs."""
 
 load(":dispatch_pins.bzl", "read_dispatch_pins")
-load(":dispatch_release_archives.bzl", "DISPATCH_CI_ARCHIVE_FLOOR", "DISPATCH_CI_ARCHIVE_ROOT", "DISPATCH_CI_ARCHIVES")
+load(":dispatch_release_archives.bzl", "DISPATCH_CI_ARCHIVES", "DISPATCH_CI_ARCHIVE_FLOOR", "DISPATCH_CI_ARCHIVE_ROOT")
 
 def _dispatch_release_impl(rctx):
     rctx.file("BUILD.bazel", rctx.attr.build, executable = False)
@@ -47,6 +47,9 @@ def _release_commit(release, pins):
     return pins[release.pin] if release.pin else release.commit
 
 def _matching_archive(release, commit, platform):
+    if release.pin == "PREVIOUS_RELEASE_COMMIT":
+        # The selected rollback release must pass the source action's ancestry check.
+        return None
     archive = DISPATCH_CI_ARCHIVES.get(release.name) if platform else None
     variant = "with-pi-shared" if release.include_pi_shared else "without-pi-shared"
     if archive and archive.commit == commit and archive.variant == variant:
@@ -70,13 +73,13 @@ _release_recipes = repository_rule(
 
 def _dispatch_release_sources_impl(mctx):
     pins, platform = _release_inputs(mctx)
-    floor = pins["FLOOR_COMMIT"]
     recipes = []
     for module in mctx.modules:
         if not module.is_root:
             continue
         for release in module.tags.release:
             commit = _release_commit(release, pins)
+
             # Resolved pins here would change the shared metadata repository's definition on each roll.
             recipes.append(json.encode({
                 "name": release.name,
@@ -105,7 +108,7 @@ def _dispatch_release_sources_impl(mctx):
                 build = _release_target(
                     "dispatch_release_source",
                     commit = commit,
-                    floor = floor,
+                    floor = pins["ROLLBACK_FLOOR_COMMIT"] if release.pin == "PREVIOUS_RELEASE_COMMIT" else pins["FLOOR_COMMIT"],
                     include_pi_shared = release.include_pi_shared,
                     remote = "https://github.com/cybermonklabs/legion.git",
                 ),
