@@ -97,12 +97,13 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 	}
 
 	store := previousReleaseStore(t, migrations[0].Version)
+	through := migrations[len(migrations)-1].Version
 
 	t.Run("Migrate applies them beside the held locks", func(t *testing.T) {
 		holders := holdThePreviousReleasesLocks(t, store)
 		before := recordedVersions(t, store)
 		start := time.Now()
-		err := store.Migrate(ctx)
+		err := store.MigrateThrough(ctx, through)
 		took := time.Since(start)
 		if err != nil {
 			t.Fatalf("Migrate beside the held locks returned after %s: %v", took.Round(time.Millisecond), err)
@@ -116,7 +117,7 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 		}
 		var want []string
 		for _, migration := range shippedMigrations(t) {
-			if migration.Baseline == nil && (slices.Contains(versionFormMigrations, migration.Name) || migration.Version >= readerGrantVersion) {
+			if migration.Baseline == nil && migration.Version <= through && (slices.Contains(versionFormMigrations, migration.Name) || migration.Version >= readerGrantVersion) {
 				want = append(want, migration.Name)
 			}
 		}

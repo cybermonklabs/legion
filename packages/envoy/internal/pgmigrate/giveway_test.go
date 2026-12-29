@@ -735,9 +735,12 @@ func TestARunRetriesADeadlockWithASessionThatGivesWay(t *testing.T) {
 			runnerPID := runner.PgConn().PID()
 			drop := Migration{Version: 2, Name: "0002_drop.up.sql", SQL: "drop index concurrently if exists t_other", NonTransactional: true}
 			locking := Locking{GiveWayTo: giveWayApplication, GiveWayKey: giveWayKey, Deadline: giveUp(t)}.ForRun()
+			fake := clocktest.New(time.Unix(0, 0).UTC())
+			retry := locking
+			retry.Clock = clocktest.WithNow(fake, time.Now)
 			var attempts []error
 			done := goUntilCleanup(t, ctx, func(ctx context.Context) error {
-				return locking.RetryLockTimeouts(ctx, drop.Name, func(ctx context.Context) error {
+				return retry.RetryLockTimeouts(ctx, drop.Name, func(ctx context.Context) error {
 					err := locking.ExecNonTransactional(ctx, runner, drop, nil)
 					attempts = append(attempts, err)
 					return err
@@ -754,7 +757,6 @@ func TestARunRetriesADeadlockWithASessionThatGivesWay(t *testing.T) {
 			if err := writer.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
-			err = testwait.Receive(t, "the run's drop to return", done)
 			builtErr := testwait.Receive(t, "S's build to return", built)
 			var pgErr *pgconn.PgError
 			if errors.As(builtErr, &pgErr) && pgErr.Code == "40P01" {
@@ -766,6 +768,9 @@ func TestARunRetriesADeadlockWithASessionThatGivesWay(t *testing.T) {
 			if got := indexState(t, ctx, admin, "t_s"); !got.Valid {
 				t.Fatalf("t_s = %+v, want it valid", got)
 			}
+			awaitRetryPause(t, fake, done, "the pause after the lost deadlock", fake.Now().Add(LockTimeoutRetryPause))
+			fake.Advance(LockTimeoutRetryPause)
+			err = testwait.Receive(t, "the run's drop to return", done)
 			requireRetriedAfterDeadlock(t, err, attempts, sPID, row.gaveWay)
 			if got := indexState(t, ctx, admin, "t_other"); got != (relation{}) {
 				t.Fatalf("t_other = %+v, want it dropped", got)
@@ -774,16 +779,6 @@ func TestARunRetriesADeadlockWithASessionThatGivesWay(t *testing.T) {
 	}
 }
 
-// A transactional migration's attempt that deadlocks with a session of GiveWayTo is tried again,
-// in its first lock or in its statements. In the first lock, J, holding GiveWayKey, holds SHARE
-// UPDATE EXCLUSIVE on t; the first lock takes a and waits on t; J then waits on a. In the
-// statements, J holds SHARE on a; the first lock takes t alone, since an insert's table is not
-// first-locked, and the insert waits on a; J then waits on t. The runner waited first, so its
-// deadlock check comes first, and its lock watch dials 3 s late, after that check, so it cancels
-// nothing. The deadlock aborts the attempt's transaction, and the runner reads the deadlock on a
-// connection it dials (dialedGiveWayDeadlock). The control is J under another application_name: the
-// run tries the attempt again too, after a plain 40P01 that names no session of GiveWayTo.
-//
 //nolint:paralleltest // which backend Postgres picks as the deadlock's victim depends on whose deadlock_timeout check runs first, and other tests' load on the server would change that order
 func TestATransactionalAttemptThatDeadlocksWithTheJobIsTriedAgain(t *testing.T) {
 	type shape struct {
@@ -824,18 +819,27 @@ func TestATransactionalAttemptThatDeadlocksWithTheJobIsTriedAgain(t *testing.T) 
 				runnerPID, jPID := runner.PgConn().PID(), j.PgConn().PID()
 				migration := Migration{Version: 2, Name: "0002_two.up.sql", SQL: at.sql}
 				locking := Locking{GiveWayTo: giveWayApplication, GiveWayKey: giveWayKey, Deadline: giveUp(t)}.ForRun()
+				var watchStopped <-chan struct{}
+				locking.watchOptions = append(locking.watchOptions, func(w *watch) {
+					stopped := make(chan struct{})
+					watchStopped = stopped
+					w.stopDecided = func() { close(stopped) }
+				})
 				locking.WatchConn = func(ctx context.Context) (*pgx.Conn, func(), error) {
 					select {
-					case <-time.After(3 * time.Second):
+					case <-watchStopped:
 					case <-ctx.Done():
 						return nil, nil, ctx.Err()
 					}
 					conn, err := pgx.Connect(ctx, url)
 					return conn, nil, err
 				}
+				fake := clocktest.New(time.Unix(0, 0).UTC())
+				retry := locking
+				retry.Clock = clocktest.WithNow(fake, time.Now)
 				var attempts []error
 				done := goUntilCleanup(t, ctx, func(ctx context.Context) error {
-					return locking.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
+					return retry.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
 						tx, err := runner.Begin(ctx)
 						if err != nil {
 							return err
@@ -867,6 +871,8 @@ func TestATransactionalAttemptThatDeadlocksWithTheJobIsTriedAgain(t *testing.T) 
 				if err := jTx.Rollback(ctx); err != nil {
 					t.Fatal(err)
 				}
+				awaitRetryPause(t, fake, done, "the pause after the lost deadlock", fake.Now().Add(LockTimeoutRetryPause))
+				fake.Advance(LockTimeoutRetryPause)
 				err = testwait.Receive(t, "the run to return", done)
 				if gaveWay := requireRetriedAfterDeadlock(t, err, attempts, jPID, row.gaveWay); gaveWay != nil && gaveWay.Timeout != at.bound(locking) {
 					t.Fatalf("the first attempt's *GiveWayDeadlockError has the bound %v, want the %s's, %v", gaveWay.Timeout, at.name, at.bound(locking))
