@@ -51,19 +51,21 @@ class _Load:
         # The modules that it looked for, and where, each with the libraries that wanted it.
         self.modules: dict[tuple[str, str], dict[str, None]] = {}
         self.since = time.monotonic_ns(), time.time_ns()
+        self.was_relative = False
         self.scratch: str | None = None
         self.notes: str | None = None
         self._until = until
         self._own = own
-        self._libraries: dict[str, bool] = {}
+        self._libraries: dict[str, bool | None] = {}  # None for code that is of neither
 
     def note(self, kind: str, path: str, *, is_python: bool = True) -> None:
-        if (below := self._from_root(path)) is not None:
-            self.uses[kind][below] = None
-            if is_python:
-                self.by_libraries.update(
-                    dict.fromkeys((kind, below, by) for by in self._asked_by())
-                )
+        if (below := self._from_root(path)) is None:
+            return
+        if is_python:
+            if (libraries := self._asked_by()) is None:
+                return
+            self.by_libraries.update(dict.fromkeys((kind, below, by) for by in libraries))
+        self.uses[kind][below] = None
 
     def _from_root(self, path: str) -> str | None:
         """The path below the root, also where a link leads there from another place. No stage makes
@@ -80,20 +82,25 @@ class _Load:
         is_made = _INSTALLED not in inside and "/__pycache__/" not in inside
         return inside.rstrip("/") if is_made else None
 
-    def _asked_by(self) -> tuple[str, ...]:
-        """The source files of the libraries whose code asks now, below the import of the
-        project."""
-        found = set[str]()
+    def _asked_by(self) -> tuple[str, ...] | None:
+        """The source files of the libraries whose code asks now, below the import of the project.
+        None where no code of the project is on the way there: then the host asks for itself. What
+        a library asks that the host calls, it asks for the host."""
+        found, is_for_project = set[str](), False
         frame = sys._getframe(2)
         while frame is not None and (name := frame.f_code.co_filename) != self._until:
-            if name not in self._libraries:
-                keeps_nothing = name.startswith(("<", _HERE, *STANDARD_LIBRARY, *self._own))
-                is_project = name.startswith(self.under) and _INSTALLED not in name
-                self._libraries[name] = not (keeps_nothing or is_project)
-            if self._libraries[name]:
-                found.add(name)
+            if name.startswith(self._own):
+                found.clear()
+            elif name not in self._libraries:
+                keeps_nothing = name.startswith(("<", _HERE, *STANDARD_LIBRARY))
+                is_project = name.startswith((self.under, self._real)) and _INSTALLED not in name
+                self._libraries[name] = None if keeps_nothing else not is_project
+            if (is_library := self._libraries.get(name)) is not None:
+                found.update([name] if is_library else [])
+                is_for_project |= not is_library
             frame = frame.f_back
-        return tuple(sorted(found))
+        # Of another thread nobody can tell who started it.
+        return tuple(sorted(found)) if is_for_project or frame is None else None
 
     def read(self, path: str) -> None:
         self.note("file", path)
@@ -104,10 +111,10 @@ class _Load:
         self.note("file", path)
 
     def append(self, path: str, *, is_log: bool) -> None:
-        if not is_log:
+        if not is_log and self._asked_by() is not None:
             _missed[_hooks.AT_ITS_END.format(self._places.short(path))] = None
 
-    def list(self, path: str) -> None:
+    def list(self, path: str, like: str | None = None) -> None:
         self.note("dir", path)
 
     def ask(self, path: str) -> None:
@@ -115,9 +122,10 @@ class _Load:
 
     def look_for(self, folder: str, module: str, names: Collection[str] | None = None) -> None:
         """A new file in the directory is another answer only where it is one of the module."""
-        if module != PACKAGES and (below := self._from_root(folder)) is not None:
-            asked = self.modules.setdefault((below, module), {})
-            asked.update(dict.fromkeys(self._asked_by()))
+        if module == PACKAGES or (below := self._from_root(folder)) is None:
+            return
+        if (libraries := self._asked_by()) is not None:
+            self.modules.setdefault((below, module), {}).update(dict.fromkeys(libraries))
 
     def names_of_modules(self) -> None:
         """Once the load is over, what is there for each is what the import system found."""
@@ -126,6 +134,9 @@ class _Load:
             self.note("link", path, is_python=False)
             self.by_libraries.update(dict.fromkeys(("link", path, by) for by in self.modules[look]))
         self.modules.clear()
+
+    def is_from_here(self) -> None:
+        self.was_relative |= self._asked_by() is not None
 
     def found(self, path: str, what: int) -> None: ...
     def make(self, path: str) -> None: ...
@@ -140,7 +151,7 @@ class _Load:
     def all_variables(self) -> None: ...
 
     def start(self, program: str) -> None:
-        if self.scratch is None:
+        if self.scratch is None and self._asked_by() is not None:
             _missed[_library.UNWATCHED.format(program, _library.NO_LIBRARY)] = None
 
     def network(self, address: object) -> None: ...
@@ -242,7 +253,7 @@ def _end_notes(load: _Load) -> None:
         if kind == "I":
             _missed[_library.MODULES.format(text)] = None
         if kind == "a":
-            load.append(normal(text), is_log=False)
+            _missed[_hooks.AT_ITS_END.format(load._places.short(normal(text)))] = None
         if kind == "i":
             folder, _, module = normal(text).rpartition("/")
             load.modules.setdefault((folder, module), {})
@@ -267,6 +278,12 @@ def questions() -> tuple[list[dict[str, str]], tuple[int, int]]:
 def load_missed() -> list[str]:
     """What nobody watched in the load, each in words for the user."""
     return list(_missed)
+
+
+def load_was_relative() -> bool:
+    """Whether the project's code or a library's gave a path from the working directory. Then a load
+    from another one can read other files."""
+    return _load is not None and _load.was_relative
 
 
 def asked_by_libraries() -> list[tuple[str, str, str]]:

@@ -20,6 +20,7 @@ import operator
 import os
 import pathlib
 import posix
+import re
 import stat
 import subprocess  # noqa: F401  # before `_posixsubprocess` gets a function of ours
 import sys
@@ -94,7 +95,9 @@ class Listener(Protocol):
     def hand_on(self, path: str) -> None:
         """What is in the file goes on under another name."""
 
-    def list(self, path: str) -> None: ...
+    def list(self, path: str, like: str | None = None) -> None:
+        """`like` is a regular expression, where only the names that it matches are taken."""
+
     def ask(self, path: str) -> None: ...
     def look_for(self, folder: str, module: str, names: Collection[str] | None = None) -> None:
         """`names` are those in the directory, where somebody knows them."""
@@ -102,6 +105,10 @@ class Listener(Protocol):
     def found(self, path: str, what: int) -> None:
         """What a look found at a path of which `read` or `ask` told: `NOTHING`, `SOMETHING`, or the
         number of its inode."""
+
+    def is_from_here(self) -> None:
+        """The path that it is told next was given from the working directory. Only for one that
+        hears all."""
 
     def make(self, path: str) -> None: ...
     def remove(self, path: str) -> None: ...
@@ -347,6 +354,32 @@ def _is_removal() -> bool:
     return frame.f_code.co_filename.startswith(STANDARD_LIBRARY)
 
 
+def _names_like() -> str | None:
+    """Which names of the list are taken where `glob` lists one directory for one name, as in
+    `glob.glob("data/*.csv")` or `pathlib.Path("data").glob("*.csv")`."""
+    frame: types.FrameType | None = caller(2)
+    if frame.f_code.co_filename == listening.__code__.co_filename:
+        frame = frame.f_back  # what stands before `os.scandir`
+    if frame is None or frame.f_code.co_filename != glob.__file__:
+        return None
+    if frame.f_code.co_name == "select_wildcard":
+        pattern = getattr(frame.f_locals.get("match"), "__self__", None)
+        if not isinstance(pattern, re.Pattern) or frame.f_locals.get("dir_only"):
+            return None
+        text = pattern.pattern
+        return text if isinstance(text, str) and not pattern.flags & re.IGNORECASE else None
+    while frame is not None and frame.f_code.co_name in {"_iterdir", "_listdir"}:
+        frame = frame.f_back
+    if frame is None or frame.f_code.co_name != "_glob1":
+        return None
+    given = frame.f_locals
+    pattern = given["pattern"]
+    is_plain = isinstance(pattern, str) and given["dir_fd"] is None and not given["dironly"]
+    if not is_plain:
+        return None
+    return glob.translate(pattern, include_hidden=given["include_hidden"] or pattern[0] == ".")
+
+
 def _is_for_packages() -> bool:
     """It lists each place of `sys.path`, and asks for its time before it takes that list again."""
     return caller(2).f_code.co_filename.endswith(_OF_PACKAGES)
@@ -392,10 +425,11 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
                     return
                 path = posix.readlink(f"/proc/self/fd/{path}")
             if not _is_import() and (told.hears_all or not _asker().startswith(own)):
+                path = _whole_from(None, path or ".")
                 if not _is_for_packages():
-                    told.list(whole(path or "."))
+                    told.list(path, _names_like())
                 else:
-                    told.look_for(whole(path or "."), PACKAGES)
+                    told.look_for(path, PACKAGES)
         elif event == "os.mkdir":
             path = _whole_from(given[2], given[0])
             if there(path, follow=False) is None:
@@ -596,6 +630,9 @@ def _whole_from(folder: int | None, path: str | bytes) -> str:
     """The path, where it can be one from an open directory. None is none, and so is a number below
     zero, as Python and the library tell it."""
     if folder is None or folder < 0:
+        told = listener
+        if told is not None and told.hears_all and not os.path.isabs(path):
+            told.is_from_here()
         return whole(path)
     return whole(os.path.join(posix.readlink(f"/proc/self/fd/{folder}"), os.fsdecode(path)))
 

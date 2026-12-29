@@ -73,6 +73,7 @@ from incremental_watch._load import (
     load_goes_on,
     load_is_over,
     load_missed,
+    load_was_relative,
     questions,
 )
 from incremental_watch._places import modules_like_pythons
@@ -100,6 +101,7 @@ __all__ = [
     "load_goes_on",
     "load_is_over",
     "load_missed",
+    "load_was_relative",
     "missed_in",
     "modules_like_pythons",
     "pause",
