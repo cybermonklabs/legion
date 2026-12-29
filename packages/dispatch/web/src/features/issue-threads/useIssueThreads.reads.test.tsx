@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn } from "bun:test";
+import { afterEach, expect, jest, spyOn } from "bun:test";
 import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -14,9 +14,12 @@ import { HttpResponse, http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { installIntersectionObserver } from "../../__tests__/intersection-observer";
+import { jump, realClock } from "../../__tests__/fake-clock";
+import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
+import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import { installResizeObserver } from "../../__tests__/scroll-box";
+import { answerIssueStates } from "../../__tests__/send-answers";
 import { test } from "../../__tests__/unmounting-test";
 import { ApiError, api } from "../../api/client";
 import {
@@ -24,15 +27,18 @@ import {
   handoffsQuery,
   inboxQuery,
   myRepliesOwnerQuery,
+  userStateQuery,
   whoAmIQuery,
 } from "../../api/queries";
 import type {
   AskRead,
   CommentRead,
+  DispatchEvent,
   Handoff,
   HandoffSummary,
   MyReplyRow,
   MyReplyThreadRow,
+  UserIssueState,
 } from "../../api/types";
 import { dashboardRepliesQuery } from "../dashboard/unread-replies";
 import askBody from "../issue-page/threads/fixtures/ask.json";
@@ -135,6 +141,9 @@ function seededClient(seed: {
     client.setQueryData(commentQuery(read.comment.id).queryKey, read);
   }
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  client.setQueryData(userStateQuery().queryKey, {});
+  client.setQueryData(["events", ISSUE.key, "head"], []);
+  client.setQueryData(["events", ISSUE.key, "unread-boundary", 0], []);
   return client;
 }
 
@@ -1274,4 +1283,106 @@ test("a scroll draws the held rows on the screen and two screens above it before
     Element.prototype.getBoundingClientRect = measure;
     control.restore();
   }
+});
+function issueEvent(seq: number, created_at: string): DispatchEvent {
+  return {
+    actor: { id: "bob", kind: "user" },
+    created_at,
+    id: seq,
+    issue_key: ISSUE.key,
+    notify: false,
+    payload: {},
+    seq,
+    type: "comment.created",
+  } as DispatchEvent;
+}
+
+function issueState(lastReadSeq: number): UserIssueState {
+  return { dismissed: [], last_read_seq: lastReadSeq, pinned: false, seq: 0 };
+}
+
+function drawThreads(client: QueryClient, search = "") {
+  return render(
+    <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1${search}`]}>
+      <QueryClientProvider client={client}>
+        <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
+test("All's newest row on screen for a second marks the issue read through its newest event, and Waiting on me marks nothing", async () => {
+  const viewport = installIntersectionObserver();
+  const putIssueState = answerIssueStates().mockImplementation(async (_key, input) =>
+    issueState(input.last_read_seq ?? 0)
+  );
+  try {
+    const client = seededClient({
+      comments: [commentThread("c-5", 5), commentThread("c-4", 4)],
+      replies: [unread("message", "healthy-message")],
+    });
+    client.setQueryData(userStateQuery().queryKey, { [ISSUE.key]: issueState(1) });
+    client.setQueryData(["events", ISSUE.key, "unread-boundary", 7], []);
+    client.setQueryData(["events", ISSUE.key, "head"], [issueEvent(7, "2026-11-26T12:05:00Z")]);
+    client.setQueryData(["events", ISSUE.key, "unread-boundary", 1], []);
+    const view = drawThreads(client);
+    await waitFor(() => expect(document.querySelector("[data-issue-threads-read]")).not.toBeNull());
+    const mark = document.querySelector("[data-issue-threads-read]");
+    if (mark === null) throw new Error("the list holds no read mark");
+    await waitFor(() => expect(viewport.observed()).toContain(mark));
+    jest.useFakeTimers();
+    try {
+      await dwellOn(viewport, mark, { height: 1 });
+      await jump(1_000);
+    } finally {
+      realClock();
+    }
+    expect(putIssueState.mock.calls).toEqual([[ISSUE.key, { last_read_seq: 7 }, keyedAttempt]]);
+    view.unmount();
+
+    drawThreads(client, "&section=waiting");
+    await waitFor(() =>
+      expect(document.querySelector('[data-inbox-row="reply:healthy-message"]')).not.toBeNull()
+    );
+    expect(document.querySelector("[data-issue-threads-read]")).toBeNull();
+  } finally {
+    putIssueState.mockRestore();
+    viewport.restore();
+  }
+});
+
+test("away from the top of the list, Jump to latest counts the rows since the issue was read and takes the reader back to the newest", async () => {
+  const client = seededClient({
+    comments: [commentThread("c-5", 5), commentThread("c-4", 4), commentThread("c-3", 3)],
+  });
+  client.setQueryData(
+    ["events", ISSUE.key, "unread-boundary", 0],
+    [issueEvent(2, "2026-11-26T12:04:00Z")]
+  );
+  drawThreads(client);
+  await waitFor(() =>
+    expect(document.querySelector('[data-inbox-row="reply:c-3"]')).not.toBeNull()
+  );
+  const scroller = document.querySelector<HTMLElement>("[data-issue-threads-scroller]");
+  if (scroller === null) throw new Error("the tab has no list scroller");
+  const scrolledTo: unknown[] = [];
+  scroller.scrollTo = ((options: unknown) => scrolledTo.push(options)) as typeof scroller.scrollTo;
+  expect(screen.queryByRole("button", { name: /^Jump to latest/u })).toBeNull();
+
+  Object.defineProperty(scroller, "scrollTop", { configurable: true, value: 600 });
+  act(() => {
+    scroller.dispatchEvent(new Event("scroll"));
+  });
+  const jumpTo = await screen.findByRole("button", { name: "Jump to latest · 2 new" });
+  act(() => jumpTo.click());
+
+  expect(scrolledTo).toEqual([{ top: 0 }]);
+  expect(document.activeElement).toBe(document.querySelector('[data-inbox-row="reply:c-5"]'));
+  Object.defineProperty(scroller, "scrollTop", { configurable: true, value: 0 });
+  act(() => {
+    scroller.dispatchEvent(new Event("scroll"));
+  });
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: /^Jump to latest/u })).toBeNull()
+  );
 });

@@ -15,7 +15,8 @@ import {
 import { flushSync } from "react-dom";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 
-import { whoAmIQuery } from "../../api/queries";
+import { api } from "../../api/client";
+import { userStateQuery, whoAmIQuery } from "../../api/queries";
 import type { MyReplyRow } from "../../api/types";
 import {
   compactInboxRowAge,
@@ -23,7 +24,10 @@ import {
   InboxRowShell,
 } from "../../components/list/InboxRowFrame";
 import { QueryError } from "../../components/QueryError";
+import { useFloatEdges } from "../../hooks/useColumnEdges";
+import { useFootInset } from "../../hooks/useFootInset";
 import { FIRST_CARDS, type NearCards, useCardNear, useNearCards } from "../../lib/near-cards";
+import { compareTimestamps } from "../../lib/timestamps";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, linkHoverText, linkText } from "../../theme/shell-classes";
 import { AskShortRow } from "../inbox/AskShortRow";
@@ -42,6 +46,8 @@ import {
   PANE_MIN_WIDTH,
   useListWidth,
 } from "../inbox/useInboxLayout";
+import { stateForIssue } from "../issue/pins";
+import { useIssueReadMark } from "../issue-page/use-issue-read-mark";
 import { buildIssuePath, THREADS_TAB } from "../refs/page-routes";
 import { isEditableTarget } from "../shell/keymap";
 import { INBOX_PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
@@ -85,6 +91,32 @@ function useBox(): [
 const LIST_SCROLLER = "[data-issue-threads-scroller]";
 
 const LIST = "[data-issue-threads-list]";
+
+const SCROLLER = "[data-issue-threads-scroller]";
+
+const AWAY_PX = 48;
+
+function useAwayFromTop(box: HTMLElement | null): boolean {
+  const [away, setAway] = useState(false);
+  useEffect(() => {
+    if (box === null) return;
+    const scrolled = (event: Event) => {
+      if (!(event.target instanceof HTMLElement) || !event.target.matches(SCROLLER)) return;
+      setAway(event.target.scrollTop > AWAY_PX);
+    };
+    box.addEventListener("scroll", scrolled, { capture: true, passive: true });
+    return () => box.removeEventListener("scroll", scrolled, { capture: true });
+  }, [box]);
+  return away;
+}
+
+function useUnreadFrom(issueKey: string): string | undefined {
+  const lastReadSeq = stateForIssue(useQuery(userStateQuery()).data, issueKey).last_read_seq;
+  return useQuery({
+    queryFn: () => api.getIssueEvents(issueKey, { after: lastReadSeq, limit: 1 }),
+    queryKey: ["events", issueKey, "unread-boundary", lastReadSeq],
+  }).data?.[0]?.created_at;
+}
 
 function listOf(box: HTMLElement): HTMLElement | null {
   return box.querySelector<HTMLElement>(`${LIST} > ul`) ?? box.querySelector<HTMLElement>(LIST);
@@ -516,6 +548,32 @@ export default function ThreadsTab({
   );
   useFocusKeptInList(box, shown.map(threadsRowId));
   const inFocus = useRowInFocus(box);
+  const rowAt = (row: ThreadsRow) => (row.kind === "handoff" ? row.handoff.created_at : atOf(row));
+  const newestId = list.rows.reduce<{ readonly at: string; readonly id: string } | undefined>(
+    (newest, entry) => {
+      const at = rowAt(entry.row);
+      return newest === undefined || compareTimestamps(at, newest.at) > 0
+        ? { at, id: threadsRowId(entry.row) }
+        : newest;
+    },
+    undefined
+  )?.id;
+  const readsNewest =
+    view.section === "all" &&
+    !list.pending &&
+    shown[0] !== undefined &&
+    threadsRowId(shown[0]) === newestId;
+  const markRead = useIssueReadMark(issueKey, readsNewest);
+  const unreadFrom = useUnreadFrom(issueKey);
+  const fresh =
+    unreadFrom === undefined
+      ? 0
+      : shown.filter((row) => compareTimestamps(rowAt(row), unreadFrom) >= 0).length;
+  const away = useAwayFromTop(box);
+  const jumpShown = away && (record === undefined || columns) && shown.length > 0;
+  const jumpRef = useRef<HTMLDivElement>(null);
+  useFootInset(jumpRef, jumpShown && phone, "top");
+  useFloatEdges(jumpRef, jumpShown && phone);
   const shownRecords = shown.flatMap((row) => {
     const shownRecord = recordOf(threadsRowId(row));
     return shownRecord === undefined ? [] : [shownRecord];
@@ -614,6 +672,9 @@ export default function ThreadsTab({
   );
   const listRows = (
     <div data-issue-threads-list="" tabIndex={-1}>
+      {readsNewest ? (
+        <div aria-hidden="true" className="-mb-px h-px" data-issue-threads-read="" ref={markRead} />
+      ) : null}
       {shown.length === 0 ? (
         <div className="flex flex-col gap-3">
           <p className={`text-sm ${textMutedOnCanvas}`} data-issue-threads-empty="">
@@ -650,6 +711,31 @@ export default function ThreadsTab({
         </div>
       ) : null}
       {listRows}
+      {jumpShown ? (
+        <div
+          className={
+            phone
+              ? "pointer-events-none fixed right-[var(--column-end,1.5rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] z-(--layer-popup) flex justify-end [--foot-floor:5rem]"
+              : "pointer-events-none sticky bottom-3 flex justify-end"
+          }
+          ref={jumpRef}
+        >
+          <div className="pointer-events-auto rounded-md shadow-lg">
+            <Button
+              data-issue-threads-jump=""
+              onClick={() => {
+                box?.querySelector<HTMLElement>(SCROLLER)?.scrollTo({ top: 0 });
+                box
+                  ?.querySelector<HTMLElement>(`${LIST} [data-inbox-row]`)
+                  ?.focus({ preventScroll: true });
+              }}
+              variant="primary"
+            >
+              {`Jump to latest${fresh === 0 ? "" : ` · ${fresh} new`}`}
+            </Button>
+          </div>
+        </div>
+      ) : null}
     </>
   );
   const controls = (
