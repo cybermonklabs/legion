@@ -3,6 +3,7 @@
 //! The content of a file is the digest of its bytes, and `… x` where it may be executed. The content of a directory is
 //! `tree …`, with the digest of a list that has the name and the content of each entry.
 
+use crate::apart::apart;
 use crate::message::{Answer, Question};
 use crate::place::{Below, Places};
 use crate::profile::{self, Class, Span};
@@ -18,7 +19,7 @@ use std::io::{self, ErrorKind, Read, Write as _};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Once, PoisonError, RwLock};
+use std::sync::{Once, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
 /// The answer for something that is there and may not be read.
@@ -58,8 +59,8 @@ pub struct World {
     learned: Cell<bool>,
     /// The answer to each [`Question::Load`], as the engine found it.
     loads: RefCell<BTreeMap<String, Answer>>,
-    /// The questions about files that somebody had open for writing when they were looked at.
-    written_to: RefCell<HashSet<Question>>,
+    /// The questions about files that were there and not read when they were looked at, each with why ([`World::why_not_read`]).
+    not_read: RefCell<HashMap<Question, String>>,
 }
 
 /// Looks that are used again: one for each path and fact, shared by all units, while nothing that the run does writes.
@@ -300,7 +301,7 @@ impl World {
             fresh: Cell::new(None),
             learned: Cell::new(false),
             loads: RefCell::default(),
-            written_to: RefCell::default(),
+            not_read: RefCell::default(),
         }
     }
 
@@ -576,16 +577,16 @@ impl World {
             }
             Err(error) => {
                 if error.kind() == ErrorKind::ResourceBusy {
-                    self.written_to.borrow_mut().insert(question.clone());
+                    self.not_read.borrow_mut().insert(question.clone(), error.to_string());
                 }
                 Answer::Unknown
             }
         })
     }
 
-    /// Whether somebody had what this question asks about open for writing when it was looked at, so that it has no answer.
-    pub fn was_written_to(&self, question: &Question) -> bool {
-        self.written_to.borrow().contains(question)
+    /// Why what this question asks about was there and not read when it was looked at, so that it has no answer.
+    pub fn why_not_read(&self, question: &Question) -> Option<String> {
+        self.not_read.borrow().get(question).cloned()
     }
 
     /// How what the question asks is since a moment. `is_known` says that its answer was looked up at that moment and is the
@@ -762,36 +763,58 @@ fn is_never_opened(path: &Path) -> bool {
     !held.is_empty() && file(path).is_some_and(|this| held.iter().any(|one| file(one) == Some(this)))
 }
 
+/// What is said of a file that somebody had open for writing.
+pub const WRITTEN_TO: &str = "was open for writing when it was read, so what it holds later can be another thing";
+
+/// Why nobody can tell whether a file is written to, where that was found first.
+static CANNOT_TELL: OnceLock<String> = OnceLock::new();
+
 /// Opens a file to read it, and says whether somebody has it open for writing: what is read of it can be another thing than
 /// what it holds later, and its time does not show that. A read of a file of somebody else, about which the kernel answers
 /// nobody else, is as one of a file that nobody writes to. So is one on a file system that can't tell, which is said once.
-/// Fails for a file that this process may not open ([`never_open`]).
-pub fn open(path: &Path) -> io::Result<(File, bool)> {
-    static SAID: Once = Once::new();
-    if is_never_opened(path) {
-        return Err(ErrorKind::ResourceBusy.into());
-    }
+fn open(path: &Path) -> io::Result<(File, bool)> {
     let file = File::open(path)?;
     let is_written_to = is_open_for_writing(&file).unwrap_or_else(|error| {
         if error != libc::EACCES {
             let error = io::Error::from_raw_os_error(error);
-            SAID.call_once(|| {
-                eprintln!("nobody can tell whether a file is written to while it is read: {}: {error}", path.display());
-            });
+            CANNOT_TELL.get_or_init(|| format!("{}: {error}", path.display()));
         }
         false
     });
     Ok((file, is_written_to))
 }
 
-/// The digest of a file of the store, which is also copied to `to`.
-pub fn copy(from: &Path, to: Option<&Path>) -> io::Result<String> {
-    copy_from(File::open(from)?, to, &mut |_| {})
+/// Runs `read`, which opens the file and closes it again, as [`apart`] does. Fails for a file that this process may not open
+/// ([`never_open`]).
+fn reading<T: Send>(path: &Path, read: impl FnOnce() -> io::Result<T> + Send) -> io::Result<T> {
+    static SAID: Once = Once::new();
+    let _span = Span::new(Class::Hash);
+    if is_never_opened(path) {
+        return Err(io::Error::new(ErrorKind::ResourceBusy, "is a file that the host has open and that is never read"));
+    }
+    let found = apart(path, read);
+    // The thread that reads has no error output.
+    if let Some(what) = CANNOT_TELL.get() {
+        SAID.call_once(|| eprintln!("nobody can tell whether a file is written to while it is read: {what}"));
+    }
+    found
 }
 
-/// The digest of a file, which is also copied to `to`. `see` sees each part of its bytes.
-pub fn copy_from(mut from: File, to: Option<&Path>, see: &mut dyn FnMut(&[u8])) -> io::Result<String> {
-    let _span = Span::new(Class::Hash);
+/// The digest of a file of the store, which is also copied to `to`. The store can share the file with the project.
+pub fn copy(from: &Path, to: Option<&Path>) -> io::Result<String> {
+    reading(from, || copy_from(File::open(from)?, to, &mut |_| {}))
+}
+
+/// The digest of a file, which is also copied to `to`, and whether somebody has it open for writing. `see` sees each part of
+/// its bytes.
+pub fn take_in(path: &Path, to: &Path, see: &mut (dyn FnMut(&[u8]) + Send)) -> io::Result<(String, bool)> {
+    reading(path, || {
+        let (file, is_written_to) = open(path)?;
+        Ok((copy_from(file, Some(to), see)?, is_written_to))
+    })
+}
+
+fn copy_from(mut from: File, to: Option<&Path>, see: &mut (dyn FnMut(&[u8]) + Send)) -> io::Result<String> {
     let mut to = to.map(File::create).transpose()?;
     let mut hash = Sha256::new();
     let mut part = vec![0; 1 << 17];
@@ -846,13 +869,14 @@ pub enum Object<'a> {
 }
 
 impl Object<'_> {
-    /// Its digest. Fails with [`ErrorKind::ResourceBusy`] where somebody writes to the file, or can ([`open`]).
+    /// Its digest. Fails with [`ErrorKind::ResourceBusy`] where somebody writes to the file, or can, and where this process has
+    /// it open and can't read it without a loss. The error says which.
     pub fn digest(&self) -> io::Result<String> {
         match self {
-            Self::File(path) => match open(path)? {
-                (_, true) => Err(ErrorKind::ResourceBusy.into()),
+            Self::File(path) => reading(path, || match open(path)? {
+                (_, true) => Err(io::Error::new(ErrorKind::ResourceBusy, WRITTEN_TO)),
                 (file, false) => copy_from(file, None, &mut |_| {}),
-            },
+            }),
             Self::List(bytes) => Ok(digest(bytes)),
         }
     }

@@ -455,11 +455,11 @@ impl Store {
         let digest = match object {
             Object::File(path) => {
                 search.begin();
-                let (file, is_written_to) = world::open(path)?;
+                let (digest, is_written_to) = world::take_in(path, &scratch, &mut |part| search.part(part))?;
                 if is_written_to {
                     self.written_to.borrow_mut().push(path.to_owned());
                 }
-                world::copy_from(file, Some(&scratch), &mut |part| search.part(part))?
+                digest
             }
             Object::List(bytes) => {
                 search.whole(bytes);

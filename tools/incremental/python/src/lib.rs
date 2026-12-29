@@ -15,7 +15,7 @@ use incremental::plugin::{Event, Plugin, watched};
 use incremental::profile::{self, Class, Span};
 use incremental::start::{Pipes, Plain, Start, Started, Watch, recorder};
 use incremental::store::{Maker, Store};
-use incremental::world::World;
+use incremental::world::{self, World};
 use incremental::{Error, Result};
 use pyo3::create_exception;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -25,6 +25,7 @@ use pythonize::{depythonize, pythonize};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -526,6 +527,25 @@ fn never_open(paths: Vec<PathBuf>) {
     paths.into_iter().for_each(world::never_open);
 }
 
+/// The digest of a file's bytes, read as the engine reads each file: this process loses no lock of `fcntl(2)` by it, as it
+/// does when it opens the file itself and closes it. `None` where the file is there and was not read ([`world::never_open`]),
+/// and with `unwritten` also where somebody has it open for writing.
+#[pyfunction]
+#[pyo3(signature = (path, *, unwritten = false))]
+fn file_digest(py: Python, path: PathBuf, unwritten: bool) -> PyResult<Option<String>> {
+    let read = || {
+        if unwritten {
+            world::Object::File(&path).digest()
+        } else {
+            world::copy(&path, None)
+        }
+    };
+    match py.detach(read) {
+        Err(error) if error.kind() == ErrorKind::ResourceBusy => Ok(None),
+        found => Ok(Some(found?)),
+    }
+}
+
 /// Notes a run of `settle` in which nothing ran and nothing was put back, for [`unchanged`]: `asked` is what `settle` was
 /// given and what the host answered ([`unchanged::Asked`]), and `read` what the host read since `read_since`. False where
 /// something that it read changed since, or can have.
@@ -667,6 +687,7 @@ fn incremental_python(module: &Bound<PyModule>) -> PyResult<()> {
     module.add("ReadTooEarly", module.py().get_type::<ReadTooEarly>())?;
     module.add_function(wrap_pyfunction!(pickle_digests, module)?)?;
     module.add_function(wrap_pyfunction!(noted, module)?)?;
+    module.add_function(wrap_pyfunction!(file_digest, module)?)?;
     module.add_function(wrap_pyfunction!(never_open, module)?)?;
     module.add_function(wrap_pyfunction!(note_unchanged, module)?)?;
     module.add_function(wrap_pyfunction!(unchanged_since, module)?)?;

@@ -1,5 +1,6 @@
 //! `incremental`: runs a piece of work again only when something it used changed.
 
+use incremental::apart::{self, Opens};
 use incremental::drive::{End, Now, drive, rerun, status};
 use incremental::engine::Engine;
 use incremental::kit::{change_what_the_plug_in_read, in_another_place, unwaited};
@@ -528,6 +529,8 @@ fn collect(options: &Options) -> Result<()> {
 fn main() -> ExitCode {
     let began = Instant::now();
     profile::begin();
+    // Nobody else has a file open in this process.
+    apart::set(Opens::Here);
     let mut given = std::env::args_os().skip(1);
     let command = given.next();
     let done = options(given).and_then(|options| match command.as_deref().and_then(|command| command.to_str()) {

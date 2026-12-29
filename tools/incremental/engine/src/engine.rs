@@ -16,16 +16,13 @@ use crate::store::{Maker, Record, Store, Withdrawal, Withdrawn, output};
 use crate::today::{
     Answers, AskedBy, AskerNo, Back, Counts, Difference, Found, Key, Made, Settled, Sources, Today, found,
 };
-use crate::world::{Moment, Since, Stamps, World};
+use crate::world::{Moment, Since, Stamps, WRITTEN_TO, World};
 use crate::{Early, Error, On, Result};
 use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
-
-/// Why nobody knows what a file holds, said after its name.
-const WRITTEN_TO: &str = "was open for writing when it was read, so what it holds later can be another thing";
 
 /// Why a record is not used for which nobody vouches.
 const UNSEEN: &str = "nobody saw all that its run did";
@@ -1942,8 +1939,10 @@ impl<'a> Engine<'a> {
         let facts = &self.store.facts;
         for note in notes.iter().flat_map(|list| list.iter()) {
             let question = facts.question(*note);
-            if facts.notes.get(*note).answer == Answer::Unknown && self.world.was_written_to(question) {
-                miss(format!("{} {WRITTEN_TO}", text(question)));
+            if facts.notes.get(*note).answer == Answer::Unknown
+                && let Some(why) = self.world.why_not_read(question)
+            {
+                miss(format!("{} {why}", text(question)));
             }
         }
         for note in &before {

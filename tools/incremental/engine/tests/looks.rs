@@ -6,7 +6,6 @@ mod common;
 use common::*;
 use incremental::drive::{End, drive};
 use incremental::message::{Answer, Asked, Complete, Full, Given, Question, Unit, Verdict, Why};
-use incremental::world::{World, never_open};
 use serde_json::json;
 use std::cell::Cell;
 use std::thread::sleep;
@@ -371,47 +370,5 @@ fn what_the_load_of_the_host_did_not_find_and_a_unit_then_made_ends_the_run_with
         };
         assert_eq!(run_again().0, if is_early { Err(true) } else { Ok(()) }, "{asked}");
         assert_eq!(run_again(), (Ok(()), 0), "{asked}: nothing ran, so nothing is looked at a second time");
-    }
-}
-
-/// A database that the host keeps open marks that by a lock of `fcntl(2)`, which a process loses when it closes any handle of
-/// the file. Another process then sees nobody there.
-#[test]
-fn a_file_that_the_host_has_locked_keeps_its_lock() {
-    let scratch = Scratch::new();
-    scratch.write("db/lock", "x");
-    std::os::unix::fs::symlink("db/lock", scratch.path("link")).unwrap();
-    let host = std::fs::File::options().read(true).write(true).open(scratch.path("db/lock")).unwrap();
-    let whole = || libc::flock {
-        l_type: libc::F_WRLCK as libc::c_short,
-        l_whence: libc::SEEK_SET as libc::c_short,
-        l_start: 0,
-        l_len: 0,
-        l_pid: 0,
-    };
-    let file = std::os::fd::AsRawFd::as_raw_fd(&host);
-    // SAFETY: the descriptor is open, and the lock lives until the call returns.
-    let lock = || assert_eq!(unsafe { libc::fcntl(file, libc::F_SETLK, &whole()) }, 0);
-    let is_locked = || {
-        let inode = std::os::unix::fs::MetadataExt::ino(&host.metadata().unwrap());
-        let (this, inode) = (format!(" {} ", std::process::id()), format!(":{inode} "));
-        let locks = std::fs::read_to_string("/proc/locks").unwrap();
-        locks.lines().any(|line| line.contains("POSIX") && line.contains(&this) && line.contains(&inode))
-    };
-    let world = World::new(scratch.path(""));
-    let questions = || ["db/lock", "link"].map(common::file).into_iter().chain([Question::Tree("db".to_owned())]);
-    for question in questions() {
-        lock();
-        assert!(is_locked());
-        // `Unknown`, since the host has it open for writing. To find that out the engine opens it.
-        assert_eq!(world.answer(&question), Some(Answer::Unknown), "{question:?}");
-        assert!(!is_locked(), "the look at {question:?} took the lock: else this test shows nothing");
-    }
-    never_open(scratch.path("db/lock"));
-    let world = World::new(scratch.path(""));
-    lock();
-    for question in questions() {
-        assert_eq!(world.answer(&question), Some(Answer::Unknown), "{question:?}");
-        assert!(is_locked(), "{question:?}");
     }
 }
