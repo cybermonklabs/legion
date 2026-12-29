@@ -239,6 +239,41 @@ test("the panels' script comes before the reader acts, so a panel opens in the f
   }
 });
 
+// SLOW(>=2s): the page is drawn, then two letters are typed while its script is held.
+test("letters typed at a list's button before the panels' script has come stand in its search, and the next one follows them @webkit @firefox", async ({
+  browser,
+}) => {
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const panels = await holdPanels(page);
+    await page.goto("/projects/CORE/issues");
+    await expect(page.getByText("First opening row")).toBeVisible();
+    await panels.asked;
+    const funnel = page.getByRole("button", { name: /^Filter Status/u });
+    await funnel.focus();
+    await page.keyboard.press("d");
+    await page.keyboard.press("o");
+    await expect(funnel).toHaveAttribute("aria-expanded", "true");
+    const search = page.getByRole("combobox", { name: "Search Status" });
+    await expect(search).toHaveCount(0);
+
+    panels.release();
+    await expect(search).toHaveValue("do");
+    await expect(search).toBeFocused();
+    await page.keyboard.press("n");
+    await expect(search).toHaveValue("don");
+    await expect(
+      page.getByRole("listbox", { name: "Status options" }).getByRole("option")
+    ).toHaveText([/^Done/u]);
+    await page.keyboard.press("Escape");
+    await expect(search).toHaveCount(0);
+    await expect(funnel).toBeFocused();
+  } finally {
+    await context.close();
+  }
+});
+
 async function refusePanels(page: Page): Promise<{ loads: () => number; trigger: Locator }> {
   let loads = 0;
   page.on("request", (request) => {
