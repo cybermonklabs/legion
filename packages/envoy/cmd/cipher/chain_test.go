@@ -552,7 +552,7 @@ func TestUseCommandUnderTheServiceBrokerNamingNoSessionStopsBeforeTheMachine(t *
 	broker := newChainBroker(t, settings)
 	r := newChainRig(t, binary, broker)
 	metadata := r.withMetadata()
-	says := `pid 5 runs under omp's service broker (pid 4), which runs the services of every omp session in its project, so it signs only as the session of the omp process that asked for the service, which its own OMP_SERVICE_REQUESTER names, and that process (pid 3) is in no session registered with this helper`
+	says := `pid 5 runs under omp's service broker (pid 4), which runs the services of several omp sessions, so it signs only as the session of the omp process that asked for the service, which its own OMP_SERVICE_REQUESTER names, and that process (pid 3) is in no session registered with this helper`
 	sock, _ := fakeHelper(t, helper.Response{Code: helper.CodeServiceSession, Error: says})
 	r.env["AGENT_SECRETS_HELPER_SOCK"] = sock
 	code, stdout, stderr := r.use()
