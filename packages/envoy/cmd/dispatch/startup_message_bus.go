@@ -50,6 +50,13 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 			natsClient.Close()
 			state.exitBoot()
 		}
+		if boot.Roles.Has(dispatchroles.Worker) && !boot.TestHooksEnabled {
+			if _, err := bus.OpenKeyValue(state.ctx, natsClient.Connection(), natsClient.JS(), bus.LegionAgentBucket); err != nil {
+				slog.Error("dispatch: refusing the start: the legion agents' bucket did not open", "error", err)
+				natsClient.Close()
+				state.exitBoot()
+			}
+		}
 		closeNATS = func() { closeNATSOnExit(clk, "publisher", natsClient.Close) }
 		presence = newStreamPresence(streamState, bus.MissingStore(bus.Stream, natsClient.StreamsOperatorMade(), false, natsgo.ErrStreamNotFound))
 		runner.startJob(jobNATSStreamPresence, func() { presence.follow(state.ctx, natsClient, clk, logger) })
