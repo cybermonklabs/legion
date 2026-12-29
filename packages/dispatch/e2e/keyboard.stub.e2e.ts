@@ -24,7 +24,7 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/asks/d62e19a3-d1d2-4ef5-a18d-f04224563edc",
+    request: "GET //stub/api/v1/asks/61f37765-59fd-4669-881a-5a6d8698663e",
     row: "j/k move the reading column's selection, digits pick its options, Enter and Escape move between row and answer, y copies the ask's reference, o opens the issue",
   },
   {

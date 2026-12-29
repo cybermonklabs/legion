@@ -52,10 +52,13 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { COMMENT, formTree, withoutFormComments } from "../refs/task-form-drawing-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
+import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import { ANSWER_PREVIEW_CHARS } from "./AskHitStatus";
+import { setSelectedIssues } from "./bar-scope";
 import { SearchPalette } from "./SearchPalette";
 import { searchAnswer } from "./search-fixture";
 import { optionId } from "./search-model";
+import { useBarScope } from "./useBarScope";
 import { KEYSTROKE_DEBOUNCE_MS, MEANING_PAUSE_MS } from "./useTieredSearch";
 
 beforeAll(async () => {
@@ -2671,9 +2674,9 @@ async function askAfterAPause(answerCard: boolean) {
   }
 }
 
-test("with the answer card preview off, a paused question draws no card and reads no capability", async () => {
+test("with the answer card preview off, a paused question draws no card and reads the capability only for changes", async () => {
   const off = await askAfterAPause(false);
-  expect(off.capabilityReads).toBe(0);
+  expect(off.capabilityReads).toBe(1);
   expect(off.card).toBeNull();
   expect(off.note).toBeNull();
 });
@@ -2682,6 +2685,72 @@ test("with the answer card preview on, the same question reads the capability an
   const on = await askAfterAPause(true);
   expect(on.capabilityReads).toBe(1);
   expect(on.note?.textContent).toBe("Answers are off on this Dispatch: it has no answering model.");
+});
+
+async function askAServerThatSays(
+  capabilityAnswer: Record<string, unknown>
+): Promise<{ card: HTMLElement | null; note: HTMLElement | null; slot: HTMLElement | null }> {
+  const user = userOnFakeClock();
+  window.localStorage.setItem(ANSWER_CARD_KEY, "on");
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
+    answer: { configured: true, model: "stand-in" },
+    can_change: true,
+    model_configured: true,
+    ...capabilityAnswer,
+  });
+  const asked = spyOn(api, "createGoingRequest").mockImplementation(
+    () => new Promise(() => undefined)
+  );
+  const view = renderPalette({ queryClient: signedInClient() });
+  try {
+    await searchFor(user, "where does the astrolabe log stand");
+    await tick(MEANING_PAUSE_MS);
+    await settle();
+    return {
+      card: screen.queryByTestId("going-answer"),
+      note: screen.queryByTestId("going-cannot-answer"),
+      slot: screen.queryByTestId("going-answer-slot"),
+    };
+  } finally {
+    window.localStorage.removeItem(ANSWER_CARD_KEY);
+    search.mockRestore();
+    capability.mockRestore();
+    asked.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+}
+
+test("a server that says nothing about answering still draws the answer card", async () => {
+  const said = await askAServerThatSays({});
+  expect(said.slot).not.toBeNull();
+  expect(said.note).toBeNull();
+});
+
+test("a server that says it answers nothing draws no answer box at all", async () => {
+  const said = await askAServerThatSays({ can_answer: false });
+  expect(said.slot).toBeNull();
+  expect(said.card).toBeNull();
+  expect(said.note).toBeNull();
+});
+
+test("the bar with no run keeps a Close for a reader with no keyboard", async () => {
+  const closed = jest.fn();
+  const view = renderPalette({ onClose: closed });
+  try {
+    const close = document.querySelector("[data-bar-close]");
+    if (close === null) throw new Error("the bar has no way out");
+    expect(close.className).toContain("touch-floor:flex");
+    expect(close.className).toContain("hidden");
+    await userOnFakeClock().click(
+      within(close as HTMLElement).getByRole("button", { name: "Close" })
+    );
+    expect(closed).toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    view.queryClient.clear();
+  }
 });
 
 async function underThePreview<T>(answerCard: boolean, run: () => Promise<T>): Promise<T> {
@@ -2860,4 +2929,298 @@ test("with the answer card preview off, links in a hit's snippet and in its ask'
 
 test("with the answer card preview on, links in a hit's snippet and in its ask's answer read as text", async () => {
   expect(await linkLooks(true)).toEqual({ answer: "text", snippet: "text" });
+});
+
+test("the box says what it takes, and Shift+Enter writes a new line where Enter would open a row", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const view = renderPalette();
+
+  try {
+    const box = await searchFor(user, "astrolabe");
+    expect(box).toHaveAttribute("placeholder", "Search");
+    await user.keyboard("{Shift>}{Enter}{/Shift}diagram");
+    expect(box.value).toBe("astrolabe\ndiagram");
+    expect(screen.getByTestId("current-route").textContent).toBe("/");
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("Backspace inside the words deletes a letter, and at their start widens the scope", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const getIssue = spyOn(api, "getIssue").mockResolvedValue({
+    ...issueFixture,
+    key: "LEGION-2",
+    number: 2,
+    project: "LEGION",
+    title: "Navigation instruments",
+  });
+  const view = renderPalette({ entries: ["/issues/LEGION-2/spec"] });
+  const chip = () => screen.getByTestId("search-scope").textContent;
+
+  try {
+    const box = await searchFor(user, "astrolabe");
+    await user.keyboard("{Backspace}");
+    expect(box.value).toBe("astrolab");
+    expect(chip()).toContain("Acting on LEGION-2");
+    await user.keyboard("{ArrowLeft>8/}{Backspace}");
+    expect(box.value).toBe("astrolab");
+    expect(chip()).toContain("Acting on the project LEGION");
+  } finally {
+    search.mockRestore();
+    getIssue.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("plain words offer no search forms, and a quote offers them", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(results));
+  const view = renderPalette();
+  const forms = () => screen.queryByRole("list", { name: "What the words can do" });
+
+  try {
+    await searchFor(user, "brass astrolabe");
+    expect(forms()).toBeNull();
+    await searchFor(user, '"brass astrolabe');
+    expect(forms()).not.toBeNull();
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("a hit's second line shows only when its words add to the title above it", async () => {
+  const user = userOnFakeClock();
+  const repeats: SearchResult = {
+    href: "/issues/LEGION-3",
+    id: "LEGION-3",
+    kind: "issue",
+    owner: { key: "LEGION-3", kind: "issue", status: "todo", title: "Instrument research" },
+    rank: 2,
+    snippet: "<mark>Instrument</mark> research",
+  };
+  const adds: SearchResult = {
+    href: "/issues/LEGION-4",
+    id: "LEGION-4",
+    kind: "issue",
+    owner: { key: "LEGION-4", kind: "issue", status: "todo", title: "Instrument history" },
+    rank: 1,
+    snippet: "The <mark>instrument</mark> maker's log from the first voyage",
+  };
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer([repeats, adds]));
+  const view = renderPalette();
+  const hiddenLine = (name: RegExp) =>
+    screen.getByRole("option", { name }).querySelector(".sr-only")?.textContent ?? null;
+
+  try {
+    await searchFor(user, "instrument");
+    expect(hiddenLine(/^issue Instrument research/)).toContain("Instrument research");
+    expect(hiddenLine(/^issue The instrument maker's log/)).toBeNull();
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+function onAPhone(): () => void {
+  const matchMedia = window.matchMedia;
+  window.matchMedia = ((query: string) =>
+    ({
+      addEventListener: () => undefined,
+      matches: query === PHONE_VIEWPORT_QUERY,
+      media: query,
+      removeEventListener: () => undefined,
+    }) as unknown as MediaQueryList) as typeof window.matchMedia;
+  return () => {
+    window.matchMedia = matchMedia;
+  };
+}
+
+const instrumentOwner = {
+  key: "LEGION-4",
+  kind: "issue" as const,
+  status: "todo",
+  title: "Instrument history",
+};
+
+const instrumentLog: SearchResult = {
+  href: "/issues/LEGION-4",
+  id: "LEGION-4",
+  kind: "issue",
+  owner: instrumentOwner,
+  rank: 1,
+  snippet: "The <mark>instrument</mark> maker's log from the first voyage",
+};
+
+const instrumentLost: SearchResult = {
+  href: "/issues/LEGION-4#comment-1",
+  id: "comment-1",
+  kind: "comment",
+  owner: instrumentOwner,
+  rank: 2,
+  snippet: "A second <mark>instrument</mark> was lost at sea",
+};
+
+const instrumentCase: SearchResult = {
+  href: "/issues/LEGION-5",
+  id: "LEGION-5",
+  kind: "issue",
+  owner: { key: "LEGION-5", kind: "issue", status: "todo", title: "Instrument case" },
+  rank: 3,
+  snippet: "Instrument case",
+};
+
+const ALL_HITS_ROW = "search-option-all-hits";
+
+test("on a phone an issue shows its first hit alone, so its title and at most one second line", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(
+    searchAnswer([instrumentLog, instrumentLost])
+  );
+  const desktop = onAPhone();
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "instrument");
+    expect(screen.getByRole("option", { name: /maker's log/ })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: /lost at sea/ })).toBeNull();
+  } finally {
+    desktop();
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+function ScopeProbe(): ReactNode {
+  const scope = useBarScope();
+  return <output data-testid="scope-context">{JSON.stringify(scope.context)}</output>;
+}
+
+function probedContext(entries: readonly string[]): Record<string, unknown> {
+  const view = renderPalette({ control: <ScopeProbe />, entries: [...entries] });
+  try {
+    return JSON.parse(screen.getByTestId("scope-context").textContent ?? "{}") as Record<
+      string,
+      unknown
+    >;
+  } finally {
+    view.unmount();
+    view.queryClient.clear();
+  }
+}
+
+test("a run's context carries the issues ticked on the page and the agent session it shows", () => {
+  setSelectedIssues(["LEGION-1", "LEGION-2"]);
+  try {
+    expect(probedContext(["/projects/LEGION/issues"]).issues).toEqual(["LEGION-1", "LEGION-2"]);
+  } finally {
+    setSelectedIssues([]);
+  }
+  const onAList = probedContext(["/projects/LEGION/issues"]);
+  expect(onAList.issues).toEqual([]);
+  expect(onAList.session).toBe("");
+  const session = "01a2c13c-25fe-72f3-997c-fe1d775a159c";
+  expect(probedContext([`/agents/${session}/live`]).session).toBe(session);
+});
+
+test("issues selected on a list are not named in the words the bar acts on", () => {
+  setSelectedIssues(["LEGION-1", "LEGION-2"]);
+  const view = renderPalette({ entries: ["/projects/LEGION/issues"] });
+  try {
+    const scope = screen.getByTestId("search-scope").textContent;
+    expect(scope).toContain("Acting on the project LEGION");
+    expect(scope).not.toContain("LEGION-1");
+  } finally {
+    setSelectedIssues([]);
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("on a phone a last row shows every hit with the first hidden one chosen, by arrow keys and Enter or by a tap, until new words", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(
+    searchAnswer([instrumentLog, instrumentLost, instrumentCase])
+  );
+  const desktop = onAPhone();
+  const view = renderPalette();
+
+  try {
+    const input = await searchFor(user, "instrument");
+    expect(optionIds()).toEqual([optionId(instrumentLog), optionId(instrumentCase), ALL_HITS_ROW]);
+    expect(screen.getByRole("option", { name: "Show all 3 hits" }).id).toBe(ALL_HITS_ROW);
+
+    await user.keyboard("{ArrowUp}");
+    expect(input).toHaveAttribute("aria-activedescendant", ALL_HITS_ROW);
+    await user.keyboard("{Enter}");
+    expect(optionIds()).toEqual([
+      optionId(instrumentLog),
+      optionId(instrumentLost),
+      optionId(instrumentCase),
+    ]);
+    expect(input).toHaveAttribute("aria-activedescendant", optionId(instrumentLost));
+
+    await user.type(input, "s");
+    await tick(150);
+    await waitFor(() =>
+      expect(optionIds()).toEqual([optionId(instrumentLog), optionId(instrumentCase), ALL_HITS_ROW])
+    );
+    await user.click(screen.getByRole("option", { name: "Show all 3 hits" }));
+    expect(optionIds()).toEqual([
+      optionId(instrumentLog),
+      optionId(instrumentLost),
+      optionId(instrumentCase),
+    ]);
+    expect(input).toHaveAttribute("aria-activedescendant", optionId(instrumentLost));
+  } finally {
+    desktop();
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("on a phone with no hidden hit, and on a desktop, the list has no row to show all hits", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(
+    searchAnswer([instrumentLog, instrumentCase])
+  );
+  const desktop = onAPhone();
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "instrument");
+    expect(optionIds()).toEqual([optionId(instrumentLog), optionId(instrumentCase)]);
+  } finally {
+    desktop();
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+
+  const wide = spyOn(api, "search").mockResolvedValue(
+    searchAnswer([instrumentLog, instrumentLost, instrumentCase])
+  );
+  const wideView = renderPalette();
+  try {
+    await searchFor(user, "instrument");
+    expect(optionIds()).toEqual([
+      optionId(instrumentLog),
+      optionId(instrumentLost),
+      optionId(instrumentCase),
+    ]);
+  } finally {
+    wide.mockRestore();
+    wideView.unmount();
+    wideView.queryClient.clear();
+  }
 });

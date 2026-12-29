@@ -43,6 +43,12 @@ const abortsUnanswered = knownMisses(
     project: "stub-phone",
     request: "GET //stub/api/v1/search?q=astrolabe",
     row: "phone search rows are at least 44px, do not overflow, and a comment result opens Conversation @phone @phone-only",
+  },
+  {
+    project: "stub-phone",
+    request:
+      "POST //stub/api/v1/search-records/39b0877a-9a1c-49d9-af22-e4ab623f4c8b/opened-hits body:d827a102ce8b5feef78c657cd57e02bd3af683acab5b5abfc7c1a5c500b84b09",
+    row: "phone search rows are at least 44px, do not overflow, and a comment result opens Conversation @phone @phone-only",
   }
 );
 
@@ -111,23 +117,33 @@ phoneTest(
 
     const dialog = page.getByRole("dialog", { name: "Search" });
     const options = dialog.getByRole("option");
+    const touchTargets = async (count: number, list: string) => {
+      for (let index = 0; index < count; index += 1) {
+        const box = await options.nth(index).boundingBox();
+        expect(box, `${list} option ${index} has a layout box`).not.toBeNull();
+        expect(
+          box?.height ?? 0,
+          `${list} option ${index} is a touch target`
+        ).toBeGreaterThanOrEqual(44);
+      }
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
+      ).toBe(true);
+    };
+    const compactRows = 3;
+    await expect(options).toHaveCount(compactRows);
+    await expect(options.last()).toHaveAccessibleName("Show all 4 hits");
+    await expect(dialog.getByRole("option", { name: /^ask / })).toHaveCount(0);
+    await touchTargets(compactRows, "compact");
+
+    await options.last().tap();
     const hits = 4;
     await expect(options).toHaveCount(hits);
     await expect(dialog.getByRole("option", { name: /^issue / })).toHaveCount(1);
     await expect(dialog.getByRole("option", { name: /^ask / })).toContainText(
       "Chose On the chart table"
     );
-    for (let index = 0; index < hits; index += 1) {
-      const box = await options.nth(index).boundingBox();
-      expect(box, `result option ${index} has a layout box`).not.toBeNull();
-      expect(box?.height ?? 0, `result option ${index} is a touch target`).toBeGreaterThanOrEqual(
-        44
-      );
-    }
-    expect(
-      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
-    ).toBe(true);
-
+    await touchTargets(hits, "full");
     await dialog.getByRole("option", { name: /^comment / }).click();
     await expect(page).toHaveURL(
       new RegExp(`/issues/${scene.commentIssueKey}/comments/${scene.commentID}$`)

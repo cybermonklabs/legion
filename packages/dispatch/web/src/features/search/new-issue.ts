@@ -7,6 +7,11 @@ function firstCriterion(words: string): string {
   return `:::check{}\n${words}\n:::\n`;
 }
 
+function titleAndSpec(words: string): { readonly spec: string; readonly title: string } {
+  const [title = "", ...rest] = words.trim().split(/\r?\n/u);
+  return { spec: rest.join("\n").trim(), title: title.trim() };
+}
+
 export interface NewIssueWrite {
   readonly firstMessage: boolean;
   readonly project: string;
@@ -42,9 +47,15 @@ export async function fileNewIssue(
   writes: Writes,
   { firstMessage, project, settings, words }: NewIssueWrite
 ): Promise<FiledIssue | undefined> {
-  const issue = await press(writes, `New issue “${words}”`, "POST", (bounds) =>
+  const { spec, title } = titleAndSpec(words);
+  const issue = await press(writes, `New issue “${title}”`, "POST", (bounds) =>
     api.createIssue(
-      { project, title: words, ...(settings.label === "" ? {} : { labels: [settings.label] }) },
+      {
+        project,
+        title,
+        ...(spec === "" ? {} : { spec }),
+        ...(settings.label === "" ? {} : { labels: [settings.label] }),
+      },
       bounds
     )
   );

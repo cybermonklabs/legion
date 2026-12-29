@@ -109,16 +109,36 @@ export function PressButton({
   );
 }
 
-export type ButtonProps = Omit<PressProps, "variant"> & { readonly children: string } & (
+export type ButtonProps = Omit<PressProps, "variant"> & {
+  readonly children: string;
+  readonly enterKey?: boolean;
+} & (
     | { readonly variant?: StandardButtonVariant; readonly icon?: IconName }
     | { readonly variant: OwnLookVariant; readonly icon?: never }
   );
 
-export function Button({ children, icon, ...props }: ButtonProps) {
+const ENTER_KEY_MARK = "M12.5 3.5v4a2 2 0 0 1-2 2H4M6.5 7 4 9.5 6.5 12";
+
+export function Button({ children, icon, enterKey = false, ...props }: ButtonProps) {
   return (
     <PressButton {...props} square={false}>
       {icon === undefined ? null : <Icon name={icon} />}
       {children}
+      {enterKey ? (
+        <svg
+          aria-hidden="true"
+          className="hidden size-4 shrink-0 pointer-fine:block"
+          data-enter-key=""
+          fill="none"
+          stroke="currentColor"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          strokeWidth={1.5}
+          viewBox="0 0 16 16"
+        >
+          <path d={ENTER_KEY_MARK} />
+        </svg>
+      ) : null}
     </PressButton>
   );
 }

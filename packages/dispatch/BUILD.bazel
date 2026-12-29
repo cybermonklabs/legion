@@ -1397,6 +1397,303 @@ bun_script_test(
     tools = _HOST_BROWSER_TOOLS + ["tar"],
 )
 
+bun_script_test(
+    name = "e2e_going_plan_turns",
+    size = "small",
+    before = _SEALED_BROWSER_BEFORE,
+    command = _BUILT + ["e2e/going-turns-ci.sh"],
+    data = _BUILT_DATA + [
+        "e2e/going-plan-turns.e2e.ts",
+        "e2e/going-turns-ci.sh",
+        ":e2e_harness_data",
+        ":layout_postgres_template",
+    ],
+    directory = "packages/dispatch",
+    env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
+    env_inherit = [
+        "DISPATCH_E2E_PG_CONNECTIONS",
+        "DISPATCH_E2E_PG_IMAGE",
+        "HOME",
+    ],
+    overlay = API_GENERATED,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "x86_64",
+    ],
+    tools = _HOST_BROWSER_TOOLS + ["tar"],
+)
+
+bun_script_test(
+    name = "e2e_going_plan_wait",
+    size = "small",
+    before = _SEALED_BROWSER_BEFORE,
+    command = _BUILT + ["e2e/going-wait-ci.sh"],
+    data = _BUILT_DATA + [
+        "e2e/going-plan-wait.e2e.ts",
+        "e2e/going-wait-ci.sh",
+        ":e2e_harness_data",
+        ":layout_postgres_template",
+    ],
+    directory = "packages/dispatch",
+    env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
+    env_inherit = [
+        "DISPATCH_E2E_PG_CONNECTIONS",
+        "DISPATCH_E2E_PG_IMAGE",
+        "HOME",
+    ],
+    overlay = API_GENERATED,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "x86_64",
+    ],
+    tools = _HOST_BROWSER_TOOLS + ["tar"],
+)
+
+bun_script_test(
+    name = "e2e_going_bar_phone",
+    size = "small",
+    before = _SEALED_BROWSER_BEFORE,
+    command = _BUILT + ["e2e/going-phone-ci.sh"],
+    data = _BUILT_DATA + [
+        "e2e/going-bar-phone.e2e.ts",
+        "e2e/going-phone-ci.sh",
+        ":e2e_harness_data",
+        ":layout_postgres_template",
+    ],
+    directory = "packages/dispatch",
+    env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
+    env_inherit = [
+        "DISPATCH_E2E_PG_CONNECTIONS",
+        "DISPATCH_E2E_PG_IMAGE",
+        "HOME",
+    ],
+    overlay = API_GENERATED,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "x86_64",
+    ],
+    tools = _HOST_BROWSER_TOOLS + ["tar"],
+)
+
+bun_script_test(
+    name = "e2e_going_plan_choices",
+    size = "small",
+    before = _SEALED_BROWSER_BEFORE,
+    command = _BUILT + ["e2e/going-choices-ci.sh"],
+    data = _BUILT_DATA + [
+        "e2e/going-plan-choices.e2e.ts",
+        "e2e/going-choices-ci.sh",
+        ":e2e_harness_data",
+        ":layout_postgres_template",
+    ],
+    directory = "packages/dispatch",
+    env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
+    env_inherit = [
+        "DISPATCH_E2E_PG_CONNECTIONS",
+        "DISPATCH_E2E_PG_IMAGE",
+        "HOME",
+    ],
+    overlay = API_GENERATED,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "x86_64",
+    ],
+    tools = _HOST_BROWSER_TOOLS + ["tar"],
+)
+
+bun_script_test(
+    name = "e2e_going_plan_carry",
+    size = "small",
+    before = _SEALED_BROWSER_BEFORE,
+    command = _BUILT + ["e2e/going-carry-ci.sh"],
+    data = _BUILT_DATA + [
+        "e2e/going-plan-carry.e2e.ts",
+        "e2e/going-carry-ci.sh",
+        ":e2e_harness_data",
+        ":layout_postgres_template",
+    ],
+    directory = "packages/dispatch",
+    env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
+    env_inherit = [
+        "DISPATCH_E2E_PG_CONNECTIONS",
+        "DISPATCH_E2E_PG_IMAGE",
+        "HOME",
+    ],
+    overlay = API_GENERATED,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "x86_64",
+    ],
+    tools = _HOST_BROWSER_TOOLS + ["tar"],
+)
+
+bun_script_test(
+    name = "e2e_going_stop_id",
+    size = "small",
+    before = _SEALED_BROWSER_BEFORE,
+    command = _BUILT + ["e2e/going-stop-id-ci.sh"],
+    data = _BUILT_DATA + [
+        "e2e/going-stop-id.e2e.ts",
+        "e2e/going-stop-id-ci.sh",
+        ":e2e_harness_data",
+        ":layout_postgres_template",
+    ],
+    directory = "packages/dispatch",
+    env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
+    env_inherit = [
+        "DISPATCH_E2E_PG_CONNECTIONS",
+        "DISPATCH_E2E_PG_IMAGE",
+        "HOME",
+    ],
+    overlay = API_GENERATED,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "x86_64",
+    ],
+    tools = _HOST_BROWSER_TOOLS + ["tar"],
+)
+
+bun_script_test(
+    name = "e2e_going_plan_reopen",
+    size = "small",
+    before = _SEALED_BROWSER_BEFORE,
+    command = _BUILT + ["e2e/going-reopen-ci.sh"],
+    data = _BUILT_DATA + [
+        "e2e/going-plan-reopen.e2e.ts",
+        "e2e/going-reopen-ci.sh",
+        ":e2e_harness_data",
+        ":layout_postgres_template",
+    ],
+    directory = "packages/dispatch",
+    env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
+    env_inherit = [
+        "DISPATCH_E2E_PG_CONNECTIONS",
+        "DISPATCH_E2E_PG_IMAGE",
+        "HOME",
+    ],
+    overlay = API_GENERATED,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "x86_64",
+    ],
+    tools = _HOST_BROWSER_TOOLS + ["tar"],
+)
+
+bun_script_test(
+    name = "e2e_going_plan_kept",
+    size = "small",
+    before = _SEALED_BROWSER_BEFORE,
+    command = _BUILT + ["e2e/going-kept-ci.sh"],
+    data = _BUILT_DATA + [
+        "e2e/going-plan-kept.e2e.ts",
+        "e2e/going-kept-ci.sh",
+        ":e2e_harness_data",
+        ":layout_postgres_template",
+    ],
+    directory = "packages/dispatch",
+    env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
+    env_inherit = [
+        "DISPATCH_E2E_PG_CONNECTIONS",
+        "DISPATCH_E2E_PG_IMAGE",
+        "HOME",
+    ],
+    overlay = API_GENERATED,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "x86_64",
+    ],
+    tools = _HOST_BROWSER_TOOLS + ["tar"],
+)
+
+bun_script_test(
+    name = "e2e_going_plan_follow",
+    size = "small",
+    before = _SEALED_BROWSER_BEFORE,
+    command = _BUILT + ["e2e/going-follow-ci.sh"],
+    data = _BUILT_DATA + [
+        "e2e/going-plan-follow.e2e.ts",
+        "e2e/going-follow-ci.sh",
+        ":e2e_harness_data",
+        ":layout_postgres_template",
+    ],
+    directory = "packages/dispatch",
+    env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
+    env_inherit = [
+        "DISPATCH_E2E_PG_CONNECTIONS",
+        "DISPATCH_E2E_PG_IMAGE",
+        "HOME",
+    ],
+    overlay = API_GENERATED,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "x86_64",
+    ],
+    tools = _HOST_BROWSER_TOOLS + ["tar"],
+)
+
+bun_script_test(
+    name = "e2e_going_plan_stop",
+    size = "small",
+    before = _SEALED_BROWSER_BEFORE,
+    command = _BUILT + ["e2e/going-stop-ci.sh"],
+    data = _BUILT_DATA + [
+        "e2e/going-plan-stop.e2e.ts",
+        "e2e/going-stop-ci.sh",
+        ":e2e_harness_data",
+        ":layout_postgres_template",
+    ],
+    directory = "packages/dispatch",
+    env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
+    env_inherit = [
+        "DISPATCH_E2E_PG_CONNECTIONS",
+        "DISPATCH_E2E_PG_IMAGE",
+        "HOME",
+    ],
+    overlay = API_GENERATED,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "x86_64",
+    ],
+    tools = _HOST_BROWSER_TOOLS + ["tar"],
+)
+
+bun_script_test(
+    name = "e2e_going_plan_card",
+    size = "small",
+    before = _SEALED_BROWSER_BEFORE,
+    command = _BUILT + ["e2e/going-card-row-ci.sh"],
+    data = _BUILT_DATA + [
+        "e2e/going-plan-card.e2e.ts",
+        "e2e/going-card-row-ci.sh",
+        ":e2e_harness_data",
+        ":layout_postgres_template",
+    ],
+    directory = "packages/dispatch",
+    env = _UTF8_LOCALE | _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
+    env_inherit = [
+        "DISPATCH_E2E_PG_CONNECTIONS",
+        "DISPATCH_E2E_PG_IMAGE",
+        "HOME",
+    ],
+    overlay = API_GENERATED,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "x86_64",
+    ],
+    tools = _HOST_BROWSER_TOOLS + ["tar"],
+)
+
 _RELEASE_WEB_WALK_A = "every route renders with its page from Dispatch A and every asset from Dispatch B"
 
 _RELEASE_WEB_WALK_B = "every route renders with its page from Dispatch B and every asset from Dispatch A"

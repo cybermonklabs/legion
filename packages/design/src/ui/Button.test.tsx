@@ -190,3 +190,13 @@ test("a button draws its icon before its label, hidden from assistive technology
   expect(icon?.getAttribute("data-icon")).toBe("order");
   expect(icon?.getAttribute("aria-hidden")).toBe("true");
 });
+
+test("a button that Enter also presses draws the Enter key after its words, outside its name", () => {
+  const { container } = render(<Button enterKey>Approve 2 changes</Button>);
+  expect(screen.getByRole("button", { name: "Approve 2 changes" })).toBeTruthy();
+  const mark = container.querySelector("[data-enter-key]");
+  expect(mark?.getAttribute("aria-hidden")).toBe("true");
+  expect(mark?.getAttribute("class")).toContain("pointer-fine:block");
+  render(<Button>Reject</Button>);
+  expect(screen.getByRole("button", { name: "Reject" }).querySelector("[data-enter-key]")).toBeNull();
+});
