@@ -67,6 +67,7 @@ func compareFloors(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snapsho
 		asked:
 			for _, r := range floorRequesters {
 				r.ProjectStates = states
+			lifetimes:
 				for _, lifetime := range []policy.Lifetime{{Seconds: 1}, {Session: true}} {
 					if err := ctx.Err(); err != nil {
 						return err
@@ -76,7 +77,8 @@ func compareFloors(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snapsho
 						answer := open.Authorize(cedarpolicy.Request{Action: policy.ActionUse, Name: name, ResourceType: kind, Requester: r,
 							Groups: in.Groups, Lifetime: lifetime, Decision: decision, Withheld: withheld})
 						if err := cedarAnswerError(answer); err != nil {
-							return fmt.Errorf("floor of %s: %w", name, err)
+							report.unanswered("floor of "+name, err)
+							continue lifetimes
 						}
 						if answer.Kind == decision {
 							left = append(left, decision)

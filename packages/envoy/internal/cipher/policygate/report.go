@@ -48,6 +48,7 @@ type Inputs struct {
 	// still the one that is served.
 	SourcePrefix, SecondSourcePrefix string
 
+	recordedPersons   int // How many of Persons, from the first, only the records name.
 	controlCredential string
 	controlJudgeWays  bool // The control asks under each setting of the judge (judgeWays).
 	changeMint        func(mintAsk) mintAsk
@@ -73,6 +74,14 @@ type Case struct {
 	Variant    string            `json:"variant,omitempty"`
 
 	sort string // What Printed prints for Principal (principalSort, accountOfSettings). Without it, it prints none.
+	// shown is what Printed prints for Variant, where that and Principal tell how one caller asked.
+	shown *string
+}
+
+// askedBy is a case of the caller r, of which Printed prints neither who that is nor how it asked. shown is the
+// part of its variant that is the same for every caller.
+func askedBy(r policy.Requester, shown string) Case {
+	return Case{Principal: principalLabel(r), shown: &shown}
 }
 
 type Difference struct {
@@ -81,6 +90,10 @@ type Difference struct {
 	Before   string `json:"before"`
 	After    string `json:"after"`
 	Expected string `json:"expected,omitempty"`
+
+	// answers is what Printed prints for Before, After and Expected, where those tell the lifetime that one
+	// caller asked for.
+	answers *[3]string
 }
 
 type ComparisonRefusal struct {
@@ -175,6 +188,8 @@ type Report struct {
 	// saying which kinds its own cases say nothing about, so that the per-kind counts beside it
 	// are read as the counts of the kinds a caller can be.
 	AppOperationKindsNotCompared []string `json:"app_operation_kinds_not_compared,omitempty"`
+
+	withoutAnswer []string // The part of Unknown that unanswered wrote.
 }
 
 func (r *Report) RejectOwners(problems []policy.OwnerProblem) {
@@ -312,6 +327,9 @@ func Run(ctx context.Context, in Inputs, controls bool) (report Report, err erro
 	if err := comparePermitHeads(change.Put, &report); err != nil {
 		return report, err
 	}
+	if in.PersonGroup == "" {
+		in.recordedPersons = len(in.Persons)
+	}
 	in.Persons = append(slices.Clone(in.Persons), readGroups(ctx, in, snapshot.Groups(), &report)...)
 	principals := gatePrincipals(ctx, in, change.Put, &report)
 	for _, gate := range []comparison{compareCredentialRows, compareFloors, compareRequests, compareAppOperations, compareDecisions} {
@@ -357,7 +375,7 @@ func Run(ctx context.Context, in Inputs, controls bool) (report Report, err erro
 					Before: reason, After: "unserved credential-only row missing or invalid"})
 				continue
 			}
-			differences, err := unservedApprovals(ctx, compiled, in.Groups, principals, app, reason)
+			differences, err := unservedApprovals(ctx, compiled, in.Groups, principals, app, reason, &report)
 			if err != nil {
 				return report, err
 			}
@@ -388,7 +406,7 @@ func isCredentialOnly(in Inputs, row policyrev.CredentialRow) bool {
 	return unserved && row.Attributes.Kind == policy.TypeGitHubApp && row.Attributes.AppID == "" && !in.Served(row.Name)
 }
 
-func unservedApprovals(ctx context.Context, compiled *cedarpolicy.Compiled, groups record.Groups, principals []policy.Requester, app policyrev.CredentialRow, reason string) ([]Difference, error) {
+func unservedApprovals(ctx context.Context, compiled *cedarpolicy.Compiled, groups record.Groups, principals []policy.Requester, app policyrev.CredentialRow, reason string, report *Report) ([]Difference, error) {
 	var differences []Difference
 	for _, principal := range principals {
 		if err := ctx.Err(); err != nil {
@@ -404,12 +422,13 @@ func unservedApprovals(ctx context.Context, compiled *cedarpolicy.Compiled, grou
 				answer := compiled.Authorize(cedarpolicy.Request{Action: policy.ActionUse, Name: app.Name, ResourceType: "Credential",
 					Requester: principal, Groups: groups, Lifetime: life, Decision: kind})
 				if err := cedarAnswerError(answer); err != nil {
-					return nil, fmt.Errorf("unserved App %s: %w", app.Name, err)
+					report.unanswered("unserved App "+app.Name, err)
+					continue
 				}
 				if answer.Kind == kind {
-					differences = append(differences, Difference{Gate: "unserved", Case: Case{
-						Credential: app.Name, Principal: principalLabel(principal), sort: principalSort(principal), Operation: string(policy.ActionUse),
-					}, Before: reason, After: kind})
+					c := askedBy(principal, "")
+					c.Credential, c.Operation = app.Name, string(policy.ActionUse)
+					differences = append(differences, Difference{Gate: "unserved", Case: c, Before: reason, After: kind})
 					break
 				}
 			}
@@ -422,6 +441,28 @@ type comparison func(context.Context, Inputs, *cedarpolicy.Snapshot, []policy.Re
 
 func (r *Report) missingPopulation(reason string) {
 	r.Unknown = append(r.Unknown, reason)
+}
+
+// unanswered says that a question of what has no answer, once for each reason and never for whom. The run goes
+// on, so that no caller's question hides what the others show.
+func (r *Report) unanswered(what string, err error) {
+	reasons := []string{err.Error()}
+	if failed, ok := errors.AsType[failedPolicies](err); ok {
+		reasons = reasons[:0]
+		for _, id := range failed {
+			reasons = append(reasons, failedPolicies{id}.Error()) // Each by itself: which ones fail together depends on the caller.
+		}
+	}
+	for _, reason := range reasons {
+		r.addUnanswered(what + ": " + reason)
+	}
+}
+
+func (r *Report) addUnanswered(reason string) {
+	if !slices.Contains(r.withoutAnswer, reason) {
+		r.withoutAnswer = append(r.withoutAnswer, reason)
+		r.missingPopulation(reason)
+	}
 }
 
 // unreadGroup records a group the gate could not read. A group the comparison consults is

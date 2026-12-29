@@ -209,6 +209,26 @@ func TestGateComparesTheFloorOfAnAppNobodyIsServed(t *testing.T) {
 	}
 }
 
+// TestAFloorWithoutAnAnswerHidesNoDifference: Cedar cannot evaluate a policy that only a floor's question about the
+// App itself reaches. The comparisons after the floors still run, so the owner's lost permit shows beside it.
+func TestAFloorWithoutAnAnswerHidesNoDifference(t *testing.T) {
+	in, _ := termFixture(t, decisionOwner, "", "", nil, policy.ProjectPrivate, false, nil, policytest.ProfilesFile(`{"name":"EXAMPLE_READ","source":"EXAMPLE_APP",`+scopedGitHub+`}`))
+	in.Convert = func(of cedarconvert.Inputs) (policyrev.PolicyChange, error) {
+		change, err := cedarconvert.Convert(of)
+		if err == nil {
+			dropPolicy(t, &change.Put, usePermit+"1")
+			change.Put.Policies = append(change.Put.Policies, policyrev.PolicyRow{ID: "changed/fails", Effect: "forbid",
+				Text: `forbid (principal, action == Action::"use", resource == Credential::"` + decisionApp + `") when { 9223372036854775807 + 1 > 0 };`})
+		}
+		return change, err
+	}
+	r, err := Run(t.Context(), in, false)
+	lost := func(d Difference) bool { return d.Gate == "decisions" && strings.HasPrefix(d.Before, policy.Automatic) }
+	if want := []string{"floor of EXAMPLE_APP: Cedar evaluation failed for policies changed/fails"}; err != nil || r.ExitCode() != 1 || !slices.ContainsFunc(r.Differences, lost) || !slices.Equal(r.Unknown, want) {
+		t.Fatalf("exit %d, %v, differences %+v, unknown %q; want 1, the lost permit, and unknown %q", r.ExitCode(), err, r.Differences, r.Unknown, want)
+	}
+}
+
 // TestRunMakesTheChecksNoDecisionShows: what these checks read changes no request and no decision of
 // today, so only a whole run shows that each of them is made.
 func TestRunMakesTheChecksNoDecisionShows(t *testing.T) {
@@ -259,5 +279,45 @@ func TestRunMakesTheChecksNoDecisionShows(t *testing.T) {
 				t.Errorf("a whole run says nothing of the profile whose source is not listed: %q", report.Unknown)
 			}
 		})
+	}
+}
+
+// TestAFloorIsComparedForTheLifetimeThatGetsAnAnswer: Cedar cannot evaluate a policy for one of the two lifetimes
+// that a floor is asked for. The other one is still compared, whichever comes first.
+func TestAFloorIsComparedForTheLifetimeThatGetsAnAnswer(t *testing.T) {
+	const second, session = `!context.session`, `context.session`
+	for _, tc := range []struct{ name, unanswered, answered string }{
+		{"no answer for a second", second, session},
+		{"no answer for a session", session, second},
+	} {
+		for _, differs := range []bool{false, true} {
+			in, _ := termFixture(t, decisionOwner, "", "", nil, policy.ProjectPrivate, false, nil, policytest.ProfilesFile(`{"name":"EXAMPLE_READ","source":"EXAMPLE_APP",`+scopedGitHub+`}`))
+			in.Convert = func(of cedarconvert.Inputs) (policyrev.PolicyChange, error) {
+				change, err := cedarconvert.Convert(of)
+				forbid := func(id, when string) {
+					change.Put.Policies = append(change.Put.Policies, policyrev.PolicyRow{ID: id, Effect: "forbid",
+						Text: `forbid (principal, action == Action::"use", resource == Credential::"` + decisionApp + `") when { ` + when + ` };`})
+				}
+				forbid("changed/fails", tc.unanswered+` && 9223372036854775807 + 1 > 0`)
+				if differs {
+					forbid("changed/automatic", tc.answered+` && context.decision == "automatic"`)
+				}
+				return change, err
+			}
+			exit, want := 3, []string(nil)
+			if differs {
+				exit, want = 1, []string{"EXAMPLE_APP floor: automatic, judge, person, then judge, person"}
+			}
+			r, err := Run(t.Context(), in, false)
+			var got []string
+			for _, d := range r.Differences {
+				got = append(got, d.Case.Credential+" "+d.Case.Variant+": "+d.Before+", then "+d.After)
+			}
+			unknown := []string{"floor of EXAMPLE_APP: Cedar evaluation failed for policies changed/fails"}
+			if err != nil || r.ExitCode() != exit || !slices.Equal(got, want) || !slices.Equal(r.Unknown, unknown) {
+				t.Errorf("%s, a difference for the other %t: exit %d, %v, differences %q, unknown %q; want exit %d, differences %q and unknown %q",
+					tc.name, differs, r.ExitCode(), err, got, r.Unknown, exit, want, unknown)
+			}
+		}
 	}
 }

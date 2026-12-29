@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -270,8 +271,48 @@ func projectFacts(ctx context.Context, in Inputs, r policy.Requester, projects [
 	return r, err == nil
 }
 
+// pairedCallers are sessions that act for one of people as a service, for each App where today's rules answer
+// the two together as they answer neither alone: one of them owns the App, and its requesters list names the
+// other. Without them only a recorded session could show such an answer.
+func pairedCallers(in Inputs, people map[string]bool) []policy.Requester {
+	var paired []policy.Requester
+	for _, name := range slices.Sorted(maps.Keys(in.Set.Secrets)) {
+		s := in.Set.Secrets[name]
+		if s.Requesters == "" || !policy.ActsAsGitHubApp(s.Type()) {
+			continue
+		}
+		_, services, _ := policy.SplitRequesters(s.Requesters)
+		if s.Owner != policy.OwnerShared && !policy.ValidPersonOwner(s.Owner) && !policy.ValidGroupOwner(s.Owner) {
+			services = append(services, s.Owner)
+		}
+		answer := func(person, service string) policy.Decision {
+			// The project stands open here. The comparisons ask each caller in every state of it.
+			d, err := in.Set.Evaluate(name, policy.Requester{Operator: person, Service: service, ProjectStates: map[string]policy.ProjectState{s.Project: policy.ProjectPublic}})
+			if err != nil {
+				return policy.Decision{} // The comparisons ask the person alone too, and report it.
+			}
+			return policy.Decision{Outcome: d.Outcome, Approver: d.Approver}
+		}
+		for _, person := range slices.Sorted(maps.Keys(people)) {
+			for _, service := range services {
+				if both := answer(person, service); !reflect.DeepEqual(both, answer(person, "")) && !reflect.DeepEqual(both, answer("", service)) {
+					paired = append(paired, policy.Requester{Holder: "policy-gate:session:" + person + "+" + service, Operator: person, Service: service})
+				}
+			}
+		}
+	}
+	return paired
+}
+
+// gatePrincipals is every caller that the comparisons ask as. First come those that the settings, the profiles
+// file, the secret store and the conversion give, and the made-up ones: these are the same whatever is
+// recorded. Then come the recorded sessions, and whoever only the records name. Each of them is compared, and
+// a difference that one of them alone shows is one of the run's.
 func gatePrincipals(ctx context.Context, in Inputs, rows policyrev.Rows, report *Report) []policy.Requester {
 	people, services, workloads := principalPopulations(in, rows)
+	unrecorded := in
+	unrecorded.Principals, unrecorded.Persons = nil, in.Persons[in.recordedPersons:]
+	knownPeople, knownServices, knownWorkloads := principalPopulations(unrecorded, rows)
 	keys := appProjects(in, rows.Credentials)
 	projects := slices.Sorted(maps.Keys(keys))
 	var principals []policy.Requester
@@ -298,19 +339,22 @@ func gatePrincipals(ctx context.Context, in Inputs, rows policyrev.Rows, report 
 			appendKnown(p)
 		}
 	}
-	for _, p := range in.Principals {
+	appendNamed := func(people, services, workloads map[string]bool) {
+		for _, email := range slices.Sorted(maps.Keys(people)) {
+			appendResolved(policyPrincipal{"Person", email}.requester())
+			// This session differs from the person's own login only in its Cedar entity kind.
+			appendResolved(policy.Requester{Holder: "policy-gate:session:" + email, Operator: email})
+		}
+		for _, name := range slices.Sorted(maps.Keys(services)) {
+			appendResolved(policyPrincipal{"Service", name}.requester())
+		}
+		for _, name := range slices.Sorted(maps.Keys(workloads)) {
+			appendResolved(policyPrincipal{"Workload", name}.requester())
+		}
+	}
+	appendNamed(knownPeople, knownServices, knownWorkloads)
+	for _, p := range pairedCallers(in, knownPeople) {
 		appendResolved(p)
-	}
-	for _, email := range slices.Sorted(maps.Keys(people)) {
-		appendResolved(policyPrincipal{"Person", email}.requester())
-		// This session differs from the person's own login only in its Cedar entity kind.
-		appendResolved(policy.Requester{Holder: "policy-gate:session:" + email, Operator: email})
-	}
-	for _, name := range slices.Sorted(maps.Keys(services)) {
-		appendResolved(policyPrincipal{"Service", name}.requester())
-	}
-	for _, name := range slices.Sorted(maps.Keys(workloads)) {
-		appendResolved(policyPrincipal{"Workload", name}.requester())
 	}
 	report.Sources["named_people"] = Count(len(people))
 	report.Sources["named_services"] = Count(len(services))
@@ -354,6 +398,16 @@ func gatePrincipals(ctx context.Context, in Inputs, rows policyrev.Rows, report 
 		}
 	}
 	report.Sources["outsiders"] = Count(len(principals) - outsiderStart)
+	recordedStart := len(principals)
+	for _, p := range in.Principals {
+		appendResolved(p)
+	}
+	onlyRecorded := func(all, known map[string]bool) map[string]bool {
+		maps.DeleteFunc(all, func(name string, _ bool) bool { return known[name] })
+		return all
+	}
+	appendNamed(onlyRecorded(people, knownPeople), onlyRecorded(services, knownServices), onlyRecorded(workloads, knownWorkloads))
+	report.Sources["recorded callers"] = Count(len(principals) - recordedStart)
 	report.Sources["principals"] = Count(len(principals))
 	return principals
 }

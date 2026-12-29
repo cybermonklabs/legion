@@ -82,9 +82,10 @@ func (q *requestComparison) heldGrants(ctx context.Context, report *Report) (map
 					variant += " " + fieldAsIfOn
 				}
 			}
+			c := Case{Credential: app, Profile: held.Name, Operation: string(policy.ActionUse), Variant: variant}
 			r, given := q.withAppProject(holder, held.Name)
 			if given {
-				variant += " in its App's project"
+				c.Variant, c.shown = variant+" in its App's project", &variant
 			}
 			kind := held.DecisionKind()
 			today, err := broker.AnswersHeldName(q.in.Set, held, r)
@@ -100,8 +101,7 @@ func (q *requestComparison) heldGrants(ctx context.Context, report *Report) (map
 				report.missingPopulation(fmt.Sprintf("the release of a %s of %s, decided by %s", variant, held.Name, kindWord(kind)))
 			}
 			if lost || err == nil && !today.Ended && today.Released != after {
-				report.Differences = append(report.Differences, Difference{Gate: heldGrantsRoute,
-					Case:   Case{Credential: app, Profile: held.Name, Operation: string(policy.ActionUse), Variant: variant},
+				report.Differences = append(report.Differences, Difference{Gate: heldGrantsRoute, Case: c,
 					Before: releaseWord(kind, today.Released), After: releaseWord(kind, after)})
 			}
 			if err != nil || !today.Released {
@@ -326,7 +326,7 @@ func (q *requestComparison) compareHeldRequests(ctx context.Context, sides reque
 		today := q.today(sides, c)
 		run(c)
 		for i, g := range held {
-			test := Case{Credential: sides.before.source, Profile: sides.before.name, Request: c.req, Variant: "held-grant/" + g.grant.Kind + "/" + c.variant}
+			test := Case{Credential: sides.before.source, Profile: sides.before.name, Request: c.req, Variant: "held-grant/" + g.grant.Kind + "/" + c.variant, shown: &c.variant}
 			report.compare(requestsRoute, test, today, answers[i], false)
 		}
 	}

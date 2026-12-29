@@ -350,7 +350,7 @@ func TestGateAsksTheRequestsOfAHeldGrant(t *testing.T) {
 	}
 }
 
-// A project whose state cannot be read stops the run, and the words of a refusal hold no login.
+// A project whose state cannot be read is an unknown input, and the words of a refusal hold no login.
 func TestGateReportsAHeldGrantItCannotAnswer(t *testing.T) {
 	in := decisionFixture(t, decisionOwner, policy.TierAgent, map[string]string{policy.TagProject: "PRIV"}, policytest.ProfilesFile(decisionProfile))
 	rows := decisionRows(t, in)
@@ -656,8 +656,10 @@ func TestGateReportsAHeldNarrowedGrantThatAnUnreadGroupLeavesOpen(t *testing.T) 
 // Without the state of an App's project today's policy cannot answer, and the reason names no project.
 func TestGateNamesNoProjectWhoseStateItCannotRead(t *testing.T) {
 	in := decisionFixture(t, decisionOwner, policy.TierAgent, map[string]string{policy.TagProject: "PRIV"}, policytest.ProfilesFile(decisionProfile))
-	_, err := Run(t.Context(), in, false)
-	if err == nil || strings.Contains(err.Error(), "PRIV") || !strings.Contains(err.Error(), policy.ErrNoProjectState.Error()) {
-		t.Fatalf("the run ended with %v; want the missing state, and not the name of the project", err)
+	report, err := Run(t.Context(), in, false)
+	missing := func(u string) bool { return strings.HasSuffix(u, policy.ErrNoProjectState.Error()) }
+	named := func(u string) bool { return strings.Contains(u, "PRIV") }
+	if err != nil || report.ExitCode() != 3 || !slices.ContainsFunc(report.Unknown, missing) || slices.ContainsFunc(report.Unknown, named) {
+		t.Fatalf("exit %d, %v, unknown %q; want 3 and the missing state, and not the name of the project", report.ExitCode(), err, report.Unknown)
 	}
 }

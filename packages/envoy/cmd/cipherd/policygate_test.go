@@ -12,10 +12,13 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -525,9 +528,15 @@ func TestPolicyGateHoldsTheAppFieldToItsSpecifiedAnswers(t *testing.T) {
 				f.deps.convert = changed
 				report = fullReport(t, f.run(t, 1))
 				if !slices.ContainsFunc(report.Differences, func(d policygate.Difference) bool {
-					return d.Case.Operation == string(policy.ActionAppField) && d.Case.Credential == app && d.Case.Principal == "a person" && d.Before == before && d.After == after
+					return d.Case.Operation == string(policy.ActionAppField) && d.Case.Credential == app && d.Case.Principal == "" && d.Before == before && d.After == after
 				}) {
 					t.Fatalf("recorded history %t: the changed conversion of %s for %s is not named: %+v", recorded, app, person, report.Differences)
+				}
+				// The report does not say who asked. It is the person as such, and not only a session of theirs.
+				if found := f.collected(t, false).Differences; !slices.ContainsFunc(found, func(d policygate.Difference) bool {
+					return d.Case.Operation == string(policy.ActionAppField) && d.Case.Credential == app && d.Case.Principal == "person:"+person && d.Before == before && d.After == after
+				}) {
+					t.Fatalf("recorded history %t: the changed conversion of %s does not differ for the person %s: %+v", recorded, app, person, found)
 				}
 			}
 		})
@@ -754,7 +763,7 @@ func TestPolicyGateComparesTheJudgeCapWithTheJudgeOnAndOff(t *testing.T) {
 	for _, tc := range []struct {
 		url, variant string
 		enabled      int
-	}{{"", "with a judge 601s", 0}, {"https://model.example", "601s", 1}} {
+	}{{"", "with a judge", 0}, {"https://model.example", "", 1}} {
 		f.env["BROKER_JUDGE_MODEL_URL"] = tc.url
 		var report policygate.Report
 		if err := checkJudgeSummary(f.run(t, 1), tc.enabled).Decode(&report); err != nil {
@@ -762,9 +771,17 @@ func TestPolicyGateComparesTheJudgeCapWithTheJudgeOnAndOff(t *testing.T) {
 		}
 		if !slices.ContainsFunc(report.Differences, func(d policygate.Difference) bool {
 			return d.Case.Profile == "WIDGETS_APP" && d.Case.Variant == tc.variant &&
-				d.Before == "lifetime bound 600s" && d.After == "judge by ada@example.com for 601s"
+				d.Before == "lifetime bound 600s" && d.After == "judge by ada@example.com"
 		}) {
 			t.Fatalf("judge enabled %d: the changed cap produced no mismatch %q: %+v", tc.enabled, tc.variant, report.Differences)
+		}
+		// The report does not give the lifetime. It is the first one over the cap.
+		asked := strings.TrimSpace(tc.variant + " 601s")
+		if found := f.collected(t, false).Differences; !slices.ContainsFunc(found, func(d policygate.Difference) bool {
+			return d.Case.Profile == "WIDGETS_APP" && d.Case.Variant == asked &&
+				d.Before == "lifetime bound 600s" && d.After == "judge by ada@example.com for 601s"
+		}) {
+			t.Fatalf("judge enabled %d: the changed cap does not differ at %q: %+v", tc.enabled, asked, found)
 		}
 	}
 }
@@ -777,6 +794,56 @@ func TestPolicyGateWidenedConverterFails(t *testing.T) {
 		return cedarconvert.Convert(in)
 	}
 	f.run(t, 1)
+}
+
+// TestPolicyGateReportsADifferenceBesideAnUnknownInput: a difference decides the exit code, also when an input
+// is unknown, and each output of the command still says both.
+func TestPolicyGateReportsADifferenceBesideAnUnknownInput(t *testing.T) {
+	t.Parallel()
+	f := policyGateFixture(t)
+	f.deps.convert = func(in cedarconvert.Inputs) (policyrev.PolicyChange, error) {
+		in.Legacy.Repositories = map[string][]string{gateFixtureAccount: {"acme/*"}}
+		return cedarconvert.Convert(in)
+	}
+	f.directory(t, func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{"members":[]}`) })
+	const unread = "persons group people@example.com: no members read"
+	for _, mode := range []string{"--report", "standard output", "--numbered"} {
+		// Each run has a directory of its own, so that a file which it does not write is missing.
+		dir := t.TempDir()
+		f.deps.termination = filepath.Join(dir, "termination")
+		file := filepath.Join(dir, "report.json")
+		var args []string
+		switch mode {
+		case "--report":
+			args = []string{mode, file}
+		case "--numbered":
+			args = []string{mode}
+		}
+		summary, full, _ := strings.Cut(f.run(t, 1, args...), "\n")
+		var line struct {
+			Differences int      `json:"differences"`
+			Unknown     []string `json:"unknown"`
+			ExitCode    int      `json:"exit_code"`
+		}
+		if err := json.Unmarshal([]byte(summary), &line); err != nil || line.Differences != 1 || !slices.Contains(line.Unknown, unread) || line.ExitCode != 1 {
+			t.Errorf("%s: the summary does not say both and exit 1: %v, %s", mode, err, summary)
+		}
+		text, err := []byte(full), error(nil)
+		switch mode {
+		case "--report":
+			text, err = os.ReadFile(file)
+		case "--numbered":
+			text, err = policygate.ReadReportLines(strings.NewReader(full))
+		}
+		var report policygate.Report
+		if err = errors.Join(err, json.Unmarshal(text, &report)); err != nil || len(report.Differences) == 0 || !slices.Contains(report.Unknown, unread) || report.ExitCode() != 1 {
+			t.Errorf("%s: the full report does not say both and exit 1: %v, %s", mode, err, text)
+		}
+		// The receipt has every number of the summary, which says both.
+		if termination, err := os.ReadFile(f.deps.termination); err != nil || string(termination) != gateReceipt(t, []byte(summary)) {
+			t.Errorf("%s: the termination log is %q, %v; want the receipt of %s", mode, termination, err, summary)
+		}
+	}
 }
 
 func (f *gateFixture) directory(t *testing.T, handler http.HandlerFunc) {
@@ -988,6 +1055,116 @@ func (f gateFixture) seedConfiguration(t *testing.T, version int) {
 	candidate.ConfigurationDigest = digest
 	candidate.Snapshot = json.RawMessage(`{"descriptor":` + string(data) + `}`)
 	commitRevisions(t, f.db, candidate)
+}
+
+// TestPolicyGateComparesTheOwnerOfAPrivateProjectWithoutARecord: no recorded session names the App's private
+// project, and its owner is still compared as one who is in it. So nothing printed changes once one session of the
+// owner that names it is recorded, or three sessions of three persons, with the conversion as it is and with the
+// owner's automatic permit lost.
+// Dispatch is asked about persons by their login, and never by the holder of a session that the gate makes up.
+func TestPolicyGateComparesTheOwnerOfAPrivateProjectWithoutARecord(t *testing.T) {
+	t.Parallel()
+	const owner = "ada@example.com"
+	for _, lost := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the automatic permit lost: %t", lost), func(t *testing.T) {
+			t.Parallel()
+			f := policyGateFixture(t)
+			dispatch := f.projectAccess(t)
+			dispatch.SetRow("PRIV", projectaccesstest.Row{Visibility: "private", Owner: owner})
+			secret := policytest.TypeSecret("WIDGETS_APP", owner, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
+			secret.Tags[policy.TagProject], secret.Tags[policy.TagRequesters] = "PRIV", owner
+			f.secrets(t, secret)
+			target, err := url.Parse(dispatch.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var mu sync.Mutex
+			var asked []string
+			forward := &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) { r.SetURL(target) }}
+			front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				asked = append(asked, r.URL.Path+" "+strings.Join(r.URL.Query()["person"], " "))
+				mu.Unlock()
+				forward.ServeHTTP(w, r)
+			}))
+			t.Cleanup(front.Close)
+			f.env["BROKER_PROJECT_ACCESS_URL"] = front.URL
+			exit := 0
+			if lost {
+				exit = 1
+				f.deps.convert = func(in cedarconvert.Inputs) (policyrev.PolicyChange, error) {
+					change, err := cedarconvert.Convert(in)
+					if err != nil {
+						return change, err
+					}
+					before := len(change.Put.Policies)
+					change.Put.Policies = slices.DeleteFunc(change.Put.Policies, func(p policyrev.PolicyRow) bool { return p.ID == "converted/WIDGETS_APP/use/WIDGETS_APP/1" })
+					if len(change.Put.Policies) != before-1 {
+						return change, errors.New("the conversion wrote no automatic permit of the App")
+					}
+					return change, nil
+				}
+			}
+			printed := func(sessions policygate.Count) (report policygate.Report, text string) {
+				t.Helper()
+				file := filepath.Join(t.TempDir(), "report.json")
+				f.run(t, exit, "--controls", "--report", file)
+				data, err := os.ReadFile(file)
+				if err = errors.Join(err, json.Unmarshal(data, &report)); err != nil {
+					t.Fatal(err)
+				}
+				report.Duration = 0
+				if data, err = json.Marshal(report); err != nil {
+					t.Fatal(err)
+				}
+				if n := f.collected(t, false).Sources["recorded callers"]; n < sessions || sessions == 0 && n != 0 {
+					t.Fatalf("%d recorded callers were compared for %d recorded sessions", n, sessions)
+				}
+				return report, string(data)
+			}
+
+			report, without := printed(0)
+			automatic := slices.ContainsFunc(report.Differences, func(d policygate.Difference) bool {
+				return d.Gate == "decisions" && strings.HasPrefix(d.Before, policy.Automatic)
+			})
+			if len(report.Unknown) != 0 || report.ProfileCases["requests/WIDGETS_APP"] == 0 || automatic != lost {
+				t.Fatalf("the owner is not compared in the App's project: %s", without)
+			}
+			own := slices.ContainsFunc(report.Controls, func(c policygate.ControlResult) bool { return c.Name == "change-requester" && c.Caught && !c.Fixture })
+			if !lost && !own {
+				t.Errorf("the App's own owner did not show the changed requester: %+v", report.Controls)
+			}
+
+			f.recordEnrollment(t)
+			if _, err := f.db.Pool.Exec(t.Context(), `update enrollments set operator = $1, projects = '{PRIV}'`, owner); err != nil {
+				t.Fatal(err)
+			}
+			if _, one := printed(1); one != without {
+				t.Errorf("a recorded session of the owner changes what is printed:\n%s\nwithout it:\n%s", one, without)
+			}
+			if _, err := f.db.Pool.Exec(t.Context(), `with more as (
+					insert into enrollments (id, kind, runtime_id, operator, thumbprint, launcher_credential_id, lease_expires_at, projects)
+					select gen_random_uuid(), e.kind, person, person, person, e.launcher_credential_id, e.lease_expires_at, e.projects
+					from enrollments e, unnest($1::text[]) person returning id
+				), asked as (
+					insert into requests (id, enrollment_id, reason, state, rules_version, lifetime_seconds)
+					select gen_random_uuid(), id, 'fixture', 'granted', 'fixture', 60 from more returning id
+				) insert into request_secrets (request_id, name, decision, source) select id, 'WIDGETS_APP', 'automatic', 'fixture' from asked`,
+				[]string{"bruno@example.com", "cleo@example.com"}); err != nil {
+				t.Fatal(err)
+			}
+			if _, three := printed(3); three != without {
+				t.Errorf("three recorded sessions change what is printed:\n%s\nwithout them:\n%s", three, without)
+			}
+
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.ContainsFunc(asked, func(q string) bool { return strings.HasSuffix(q, " "+owner) }) ||
+				slices.ContainsFunc(asked, func(q string) bool { return strings.Contains(q, "policy-gate:session") }) {
+				t.Errorf("Dispatch was asked %q; want the owner's login, and no made-up holder", asked)
+			}
+		})
+	}
 }
 
 func TestPolicyGateRefusesAnotherConfiguration(t *testing.T) {

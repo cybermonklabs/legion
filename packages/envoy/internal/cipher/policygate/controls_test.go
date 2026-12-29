@@ -80,6 +80,26 @@ func TestPolicyGateOutsiderControlsDependOnPolicyCensus(t *testing.T) {
 	}
 }
 
+// A question that a control could not ask is reported, as one of the comparison itself is. Without that, a
+// control could pass by what it could not ask.
+func TestPolicyGateReportsAQuestionThatAControlCouldNotAsk(t *testing.T) {
+	in := requestFixture(t, "FIRST_APP")
+	in.Convert = func(of cedarconvert.Inputs) (policyrev.PolicyChange, error) {
+		change, err := cedarconvert.Convert(of)
+		if err == nil {
+			change.Put.Policies = append(change.Put.Policies, policyrev.PolicyRow{ID: "changed/fails", Effect: "forbid",
+				Text: `forbid (principal, action == Action::"use", resource) when { principal in Person::"` + controlPerson + `" && !(context.target has path) && 9223372036854775807 + 1 > 0 };`})
+		}
+		return change, err
+	}
+	const want = "converted decision on POLICY_GATE_CONTROL_APP: Cedar evaluation failed for policies changed/fails"
+	for _, controls := range []bool{false, true} {
+		if r, err := Run(t.Context(), in, controls); err != nil || r.ExitCode() == 0 || slices.Contains(r.Unknown, want) != controls {
+			t.Errorf("controls %t: exit %d, %v, unknown %q; want no exit 0, and %q with the controls alone", controls, r.ExitCode(), err, r.Unknown, want)
+		}
+	}
+}
+
 func TestPolicyGateControlsUseFallbackWhenNoApps(t *testing.T) {
 	in := Inputs{Inputs: cedarconvert.Inputs{Set: policy.NewSet(nil)}}
 	got, err := Run(t.Context(), in, true)

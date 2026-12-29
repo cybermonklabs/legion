@@ -74,7 +74,7 @@ func TestGatePrincipalDeduplicationPreservesWorkloadIdentity(t *testing.T) {
 		holder  string
 		present bool
 	}{
-		{"person-copy-a", true}, {"person-copy-b", false}, {"workload-a", true}, {"workload-b", true},
+		{"person:" + requestOwner, true}, {"person-copy-a", false}, {"person-copy-b", false}, {"workload-a", true}, {"workload-b", true},
 	} {
 		if got := slices.ContainsFunc(principals, func(p policy.Requester) bool { return p.Holder == tc.holder }); got != tc.present {
 			t.Errorf("principal %s: present = %t, want %t", tc.holder, got, tc.present)

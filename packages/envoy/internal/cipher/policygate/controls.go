@@ -167,7 +167,7 @@ func runControlsWithCensus(ctx context.Context, in Inputs, rows policyrev.Rows, 
 				if !witness {
 					baselineCases = tested[existing:]
 				}
-				extra, err := controlDifferences(ctx, f.compare, input, baseline, baselineCases)
+				extra, err := controlDifferences(ctx, f.compare, input, baseline, baselineCases, report)
 				if err != nil {
 					return fmt.Errorf("control %s baseline: %w", f.name, err)
 				}
@@ -181,7 +181,7 @@ func runControlsWithCensus(ctx context.Context, in Inputs, rows policyrev.Rows, 
 			if err != nil {
 				return fmt.Errorf("compile control %s: %w", f.name, err)
 			}
-			after, err := controlDifferences(ctx, f.compare, input, faultSnapshot, tested)
+			after, err := controlDifferences(ctx, f.compare, input, faultSnapshot, tested, report)
 			if err != nil {
 				return fmt.Errorf("control %s: %w", f.name, err)
 			}
@@ -201,7 +201,7 @@ func runControlsWithCensus(ctx context.Context, in Inputs, rows policyrev.Rows, 
 				if index < 0 {
 					continue
 				}
-				wrong, err := wrongOwnerDifferences(ctx, input, original, tested, before, differences[index].Case.Credential, outsider)
+				wrong, err := wrongOwnerDifferences(ctx, input, original, tested, before, differences[index].Case.Credential, outsider, report)
 				if err != nil {
 					return fmt.Errorf("control wrong owner: %w", err)
 				}
@@ -268,7 +268,7 @@ func requestFaultControls(ctx context.Context, in Inputs, rows policyrev.Rows, p
 		Caught: missing.ExitCode() == 1 && slices.ContainsFunc(missing.Differences, func(d Difference) bool {
 			return d.Gate == "case-census" && d.Case.Profile == requestsRoute+"/"+missingName
 		}), Differences: missing.Differences})
-	baseline, err := controlDifferences(ctx, compareRequests, witness, witnessSnapshot, people)
+	baseline, err := controlDifferences(ctx, compareRequests, witness, witnessSnapshot, people, report)
 	if err != nil {
 		return err
 	}
@@ -285,7 +285,7 @@ func requestFaultControls(ctx context.Context, in Inputs, rows policyrev.Rows, p
 	} {
 		mutated := witness
 		mutated.changeMint = fault.change
-		after, err := controlDifferences(ctx, compareRequests, mutated, witnessSnapshot, people)
+		after, err := controlDifferences(ctx, compareRequests, mutated, witnessSnapshot, people, report)
 		if err != nil {
 			return err
 		}
@@ -303,7 +303,7 @@ func requestFaultControls(ctx context.Context, in Inputs, rows policyrev.Rows, p
 	if err != nil {
 		return err
 	}
-	after, err := controlDifferences(ctx, compareRequests, witness, changed, people)
+	after, err := controlDifferences(ctx, compareRequests, witness, changed, people, report)
 	if err != nil {
 		return err
 	}
@@ -383,11 +383,11 @@ func releaseControls(ctx context.Context, in Inputs, credentials []policyrev.Cre
 		if err != nil {
 			return fmt.Errorf("compile control %s: %w", fault.name, err)
 		}
-		before, err := controlDifferences(ctx, fault.compare, fault.in, untouched, []policy.Requester{person})
+		before, err := controlDifferences(ctx, fault.compare, fault.in, untouched, []policy.Requester{person}, report)
 		if err != nil {
 			return fmt.Errorf("control %s baseline: %w", fault.name, err)
 		}
-		after, err := controlDifferences(ctx, fault.compare, fault.in, changed, []policy.Requester{person})
+		after, err := controlDifferences(ctx, fault.compare, fault.in, changed, []policy.Requester{person}, report)
 		if err != nil {
 			return fmt.Errorf("control %s: %w", fault.name, err)
 		}
@@ -486,7 +486,7 @@ func newControlDifferences(before, after []Difference) []Difference {
 	})
 }
 
-func wrongOwnerDifferences(ctx context.Context, in Inputs, rows policyrev.Rows, principals []policy.Requester, baseline []Difference, app, outsider string) ([]Difference, error) {
+func wrongOwnerDifferences(ctx context.Context, in Inputs, rows policyrev.Rows, principals []policy.Requester, baseline []Difference, app, outsider string, report *Report) ([]Difference, error) {
 	rows.Credentials = slices.Clone(rows.Credentials)
 	for i, row := range rows.Credentials {
 		if row.Name == app {
@@ -498,7 +498,7 @@ func wrongOwnerDifferences(ctx context.Context, in Inputs, rows policyrev.Rows, 
 	if err != nil {
 		return nil, err
 	}
-	after, err := controlDifferences(ctx, compareDecisions, in, mutated, principals)
+	after, err := controlDifferences(ctx, compareDecisions, in, mutated, principals, report)
 	if err != nil {
 		return nil, err
 	}
@@ -517,10 +517,15 @@ func sameControlDifference(a, b Difference) bool {
 		slices.Equal(x.Request.Repositories, y.Request.Repositories)
 }
 
-func controlDifferences(ctx context.Context, compare comparison, in Inputs, snapshot *cedarpolicy.Snapshot, principals []policy.Requester) ([]Difference, error) {
+// controlDifferences is what compare finds. report is told of each question that then had no answer, since a
+// control could otherwise pass by what it could not ask.
+func controlDifferences(ctx context.Context, compare comparison, in Inputs, snapshot *cedarpolicy.Snapshot, principals []policy.Requester, report *Report) ([]Difference, error) {
 	r := Report{Sources: map[string]Count{}}
 	if err := compare(ctx, in, snapshot, principals, &r); err != nil {
 		return nil, err
+	}
+	for _, reason := range r.withoutAnswer {
+		report.addUnanswered(reason)
 	}
 	return r.Differences, nil
 }

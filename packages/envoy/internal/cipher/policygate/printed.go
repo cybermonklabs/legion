@@ -24,8 +24,8 @@ var comparedTotals = []string{requestsRoute, "app-operations", "decisions", "by-
 // whose name is printed.
 const accountOfSettings = "an account of the settings"
 
-// principalSort is what is printed of a requester: what sort of caller it is, and nothing that tells it
-// from another of the sort.
+// principalSort is what is printed of a requester that the gate makes up for each run (floorRequesters): what
+// sort of caller it is.
 func principalSort(r policy.Requester) string {
 	var sort string
 	switch {
@@ -46,9 +46,12 @@ func principalSort(r policy.Requester) string {
 
 // Printed is r as it may be printed: it does not tell whether the records hold a session, a person or a live
 // grant that both sides treat alike, how many, or whose. A total that is in neither list above is left out,
-// and the cases of a profile are 1. A difference names the sort of its principal. One that was expected, or
-// that a control made, names only its App and profile: nobody has to act on it, and its other parts can be
-// those of one recorded session. Equal entries are then one. The exit code is the same as r's.
+// and the cases of a profile are 1. A difference of a caller says which answer changed, and neither who asked
+// nor how: with which projects, which names withheld and for how long. The recorded callers and the gate's own
+// ones so give the same text, also where a recorded one alone shows the difference. One that was expected, or
+// that a control made, names only its App and profile, since nobody has to act on it. Equal entries are then
+// one. The exit code is the same as r's. A live grant that the conversion stops is named as one, without its
+// holder, since its session loses it.
 func (r Report) Printed() Report {
 	r.Sources = maps.Clone(r.Sources)
 	for name, n := range r.Sources {
@@ -83,6 +86,12 @@ func printedDifferences(differences []Difference, whole bool) []Difference {
 	}
 	byText := make(map[string]Difference, len(differences))
 	for _, d := range differences {
+		if d.Case.shown != nil {
+			d.Case.Principal, d.Case.Variant, d.Case.shown = "", *d.Case.shown, nil
+		}
+		if d.answers != nil {
+			d.Before, d.After, d.Expected, d.answers = d.answers[0], d.answers[1], d.answers[2], nil
+		}
 		switch {
 		case !whole:
 			d = Difference{Gate: d.Gate, Case: Case{Credential: d.Case.Credential, Profile: d.Case.Profile}, Expected: d.Expected}

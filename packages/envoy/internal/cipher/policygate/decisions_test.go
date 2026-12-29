@@ -534,7 +534,7 @@ func TestDecisionGateAsksWithTheAppItselfWithheld(t *testing.T) {
 	}
 	rows.Profiles = append(rows.Profiles, policyrev.ProfileRow{Name: first, Credential: second, GitHub: github, Allow: json.RawMessage("null")})
 	other := func(d Difference) bool {
-		return d.Case.Credential != first || !strings.HasPrefix(d.Case.Variant, "source withheld ") ||
+		return d.Case.Credential != first || !strings.Contains(d.Case.Variant, "source withheld ") ||
 			!strings.HasPrefix(d.Before, "person by ") || !strings.HasPrefix(d.After, "automatic for ")
 	}
 	if found := differences(rows); len(found) == 0 || slices.ContainsFunc(found, other) {

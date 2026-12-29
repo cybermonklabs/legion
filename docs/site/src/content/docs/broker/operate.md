@@ -3525,6 +3525,7 @@ or by `result` and `differs`, and defines no digest or canonicalizer of its own.
 
 Before converting GitHub App credentials to Cedar, run the gate from the released broker image with the settings and read access of the broker that serves those credentials.
 It does not change the database or the secret store, apply migrations, or start a listener.
+It uses that broker's store, database, group and project readers, but not its NATS or sign-in files.
 For a profile with no repository list, unless its `value` is `app`, it samples repositories with a metadata-only GitHub installation token and asks GitHub to revoke the token after the read.
 It samples up to two repositories per installation and reports the reason if it cannot read the sample.
 The gate generates the cases that it compares: GitHub requests on a grant's profile, App operations on a caller's binding, and by-name credential decisions.
@@ -3572,9 +3573,16 @@ It exits 3 and prints no report if the log has no undamaged copy of one of the l
 Exit 0 means that the report is whole, not that the gate passed: the verdict is the `exit_code` of the summary.
 The report lists the cases by route and profile, apart from the fault controls.
 The summary and the full report leave out each total that recorded sessions, people or live grants can change, and show each comparison and each compared profile as 1.
-A difference names the sort of its caller, such as `a person` or `a service`, and not the caller.
+A difference says which answer changes, for which App and profile.
+It does not name the caller, and it does not say which projects or withheld names the caller had.
+It gives a lifetime only if the two answers differ in nothing else.
 The one caller that a difference names is an account from the settings.
-A recorded session or a live grant can still show through a difference or an unknown input that it causes.
+Only the check of what a later permit could allow names the sort of its caller, such as `a person`, because the gate makes up those callers for each run.
+A difference that only a recorded session shows has the same text as that difference has for a caller that the gate makes up.
+It still adds a line and makes the gate exit 1.
+An unknown input that only a recorded session causes shows too, and makes the gate exit 3 if there is no cause for exit 1.
+A line about the release of a live grant says that it is about one, and does not name the holder.
+A line about a request that a live grant could make has the same text as for a session that asks now.
 The summary and the full report also give the running time, as `duration_ms` and `duration_ns`, and more records can make it longer.
 Keep the summary, the full report, standard error and saved logs private.
 They can name credentials, profiles, repositories, groups, owners and accounts from the settings, and a failure can give an installation and GitHub's error.
@@ -3622,6 +3630,7 @@ It names no project, issue or target.
 So it does not see a limit that exempts a requester by name, a request for its project, issue or target, or only a longer grant.
 For an App in a project, the gate also asks each by-name decision as if the project were public, as if it were private and the session named it, and as if it were private and the session did not name it.
 It also asks each decision as if the session named another private project.
+If a service owns an App and the App's `requesters` tag names a person, or the other way round, it also asks as a session that is both.
 It checks that each converted permit names one action and one App or profile.
 The full report lists under `not_converted` each GitHub profile that the conversion leaves out for a known reason.
 There are three such reasons: the broker does not serve its App today; its secret is a `github-installations` secret, the one other type a GitHub profile fits; or the broker refuses the profile by its name alone.
@@ -3649,6 +3658,8 @@ Each of these is unknown whether or not the database has stored decisions or liv
 A database with no stored decisions and no live grants is not an unknown input: the gate can exit 0 on it if it reads every required input.
 An input is also unknown if a comparison did not reach the converted policy: a proxied profile has an allow row that no compared request can use and that is not in `unreachable_rows`, or a request that today's broker admits was not asked about each repository that it names.
 The same applies if the gate cannot read the names of each live grant, or cannot tell what a release of one would answer.
+If a decision or a floor gets no answer, the report says so once for each reason, without the caller. If a release gets none, the report says so once. The gate still compares the other answers.
+If Cedar cannot evaluate a policy for a compared request or App operation, the answer there is `error`, and that is a difference.
 The check that a request was asked about each repository leaves out a profile whose `value` is `app`, the request with an invalid path, and a request for which the report already has a difference.
 A group only another kind of secret names is listed under `unread_groups` and does not block.
 The gate uses `BROKER_JUDGE_MODEL_URL` from the serving configuration to tell whether the broker routes eligible requests to a judge.

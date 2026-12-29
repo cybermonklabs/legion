@@ -97,18 +97,21 @@ func privateContext(projects map[string]bool) string {
 	return unusedPrincipal("policy-gate-private-context", projects)
 }
 
-// asked is one requester as a further question puts it, and how the variant of that question starts.
+// asked is one requester as a further question puts it, how the variant of that question starts, and the
+// lifetimes it is asked for.
 type asked struct {
-	variant string
-	r       policy.Requester
+	variant   string
+	r         policy.Requester
+	lifetimes []decisionLifetime
 }
 
 // furtherQuestions is r in every state that the project of a name can be in, and r as a session that
 // names a private project of somebody else. A project can turn private or public after the conversion,
 // and a session can name another project tomorrow. So a permit that lost its project condition, or its
 // limit on such a session, is shown here though nothing about today's answer changed. A state that r is in
-// already is left out: the plain question asks it.
-func furtherQuestions(r policy.Requester, projects []string, private string) []asked {
+// already is left out: the plain question asks it. A session can be given the project or name another today, and
+// a recorded one that is gets the plain question. So these two are asked for each of lifetimes, as that one is.
+func furtherQuestions(r policy.Requester, projects []string, private string, lifetimes []decisionLifetime) []asked {
 	var questions []asked
 	if len(projects) != 0 {
 		for _, q := range []struct {
@@ -121,7 +124,11 @@ func furtherQuestions(r policy.Requester, projects []string, private string) []a
 			{"in a public project ", policy.ProjectPublic, false},
 		} {
 			if !standsIn(r, projects, q.state, q.given) {
-				questions = append(questions, asked{q.variant, inProjects(r, projects, q.state, q.given)})
+				seconds := oneSecond
+				if q.given {
+					seconds = lifetimes
+				}
+				questions = append(questions, asked{q.variant, inProjects(r, projects, q.state, q.given), seconds})
 			}
 		}
 	}
@@ -130,5 +137,5 @@ func furtherQuestions(r policy.Requester, projects []string, private string) []a
 	maps.Copy(other.ProjectStates, r.ProjectStates)
 	other.ProjectStates[private] = policy.ProjectPrivate
 	other.Named = append(slices.Clone(r.Named), private)
-	return append(questions, asked{"while it names another private project ", other})
+	return append(questions, asked{"while it names another private project ", other, lifetimes})
 }

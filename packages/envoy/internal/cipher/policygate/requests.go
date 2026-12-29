@@ -229,8 +229,7 @@ type requestGrant struct {
 }
 
 type reportedGrant struct {
-	principal      string
-	sort           string // principalSort
+	principal      policy.Requester
 	representative int
 	variant        string // how the variants of its cases start: how it differs from the grant of today's settings
 }
@@ -373,10 +372,7 @@ func compareRequests(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snaps
 		if !ok {
 			continue
 		}
-		grants, reps, err := requestGrants(in, snapshot, secret, principals, identityClasses)
-		if err != nil {
-			return err
-		}
+		grants, reps := requestGrants(in, snapshot, secret, principals, identityClasses, report)
 		if len(grants) == 0 {
 			report.missingPopulation("admitted principals for GitHub profile " + name)
 			continue
@@ -404,8 +400,9 @@ func compareRequests(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snaps
 // grant and a judge's can meet different forbids, and a withheld name is a person's to give also where the
 // App is otherwise served at once. A principal whose session does not name the App's private project is asked
 // as if it did: otherwise only a recorded session could get a grant of it, and the result would say that
-// there is one. Principals whom no policy tells apart share a representative in reps.
-func requestGrants(in Inputs, snapshot *cedarpolicy.Snapshot, secret policy.Secret, principals []policy.Requester, identityClasses []int) (grants []reportedGrant, reps []requestGrant, err error) {
+// there is one. Principals whom no policy tells apart share a representative in reps. report is told of each
+// question that has no answer.
+func requestGrants(in Inputs, snapshot *cedarpolicy.Snapshot, secret policy.Secret, principals []policy.Requester, identityClasses []int, report *Report) (grants []reportedGrant, reps []requestGrant) {
 	seen := map[grantClass]int{}
 	add := func(principal policy.Requester, identity int, grant ghrequest.Grant, variant string) {
 		class := grantClass{identity, grant}
@@ -415,7 +412,7 @@ func requestGrants(in Inputs, snapshot *cedarpolicy.Snapshot, secret policy.Secr
 			seen[class] = index
 			reps = append(reps, requestGrant{principal, grant})
 		}
-		grants = append(grants, reportedGrant{principal: principalLabel(principal), sort: principalSort(principal), representative: index, variant: variant})
+		grants = append(grants, reportedGrant{principal: principal, representative: index, variant: variant})
 	}
 	ways := judgeWays(in, snapshot, secret.Name)
 	for i, principal := range principals {
@@ -431,7 +428,8 @@ func requestGrants(in Inputs, snapshot *cedarpolicy.Snapshot, secret policy.Secr
 		for _, way := range ways {
 			grant, ok, err := admittedGrant(in, secret, asks, way.judge)
 			if err != nil {
-				return nil, nil, err
+				report.unanswered("legacy decision on "+secret.Name, err)
+				continue
 			}
 			if !ok || slices.Contains(given, grant) {
 				continue
@@ -448,14 +446,15 @@ func requestGrants(in Inputs, snapshot *cedarpolicy.Snapshot, secret policy.Secr
 		principal.Withheld = append(slices.Clone(principal.Withheld), secret.Name)
 		grant, ok, err := admittedGrant(in, secret, principal, in.JudgeEnabled)
 		if err != nil {
-			return nil, nil, err
+			report.unanswered("legacy decision on "+secret.Name, err)
+			continue
 		}
 		if ok {
 			add(principal, -1, grant, withheldVariant(true))
 			break
 		}
 	}
-	return grants, reps, nil
+	return grants, reps
 }
 
 // inOwnProject is r with secret's project given to its session, where that project is private and it is not.
@@ -474,7 +473,7 @@ func admittedGrant(in Inputs, secret policy.Secret, principal policy.Requester, 
 		decision, err = legacyDecision(in.Set, secret, principal, decisionLifetime{seconds: decision.MaxSeconds}, judge)
 	}
 	if err != nil {
-		return ghrequest.Grant{}, false, fmt.Errorf("profile %s, asked by %s: %w", secret.Name, principalSort(principal), err)
+		return ghrequest.Grant{}, false, err
 	}
 	if decision.Kind == "judge" && in.Set.Withholds(principal, secret.Name) {
 		decision.Kind = "person"
@@ -508,7 +507,8 @@ func (q *requestComparison) compare(ctx context.Context, sides requestSides, gra
 		reached, found := questions.take(c.req.Repositories), len(report.Differences)
 		for _, g := range grants {
 			report.count(requestsRoute, name)
-			test := Case{Principal: g.principal, sort: g.sort, Credential: app, Profile: name, Request: c.req, Variant: g.variant + c.variant}
+			test := askedBy(g.principal, c.variant)
+			test.Credential, test.Profile, test.Request, test.Variant = app, name, c.req, g.variant+c.variant
 			report.compare(requestsRoute, test, old, answers[g.representative], c.variant == invalidPath)
 		}
 		switch {

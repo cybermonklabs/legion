@@ -818,8 +818,8 @@ func fatal(err error) {
 // minter databaseSignIn answers, which for an IAM-form BROKER_DATABASE_URL loads the AWS
 // configuration before the database is opened. It migrates nothing: the server migrates after
 // this, and the end-sessions, versions, revoke-dispatch-signins, old-sessions, issuer-keys,
-// policy-head and policy-addresses subcommands must not. All eight open the store here, so each
-// subcommand reaches the same database and signs in to it the same way as the server.
+// policy-head, policy-addresses and policy gate subcommands must not. All nine open the store here,
+// so each subcommand reaches the same database and signs in to it the same way as the server.
 func openStore(ctx context.Context, cfg config.Config) (*store.Store, error) {
 	opts, err := signInOptions(ctx, cfg.DatabaseIAM)
 	if err != nil {
@@ -2025,8 +2025,9 @@ func checkSignInClient(ctx context.Context, signIn approval.SignIn, arm oidc.Wai
 // (oldSessionsCommand, old_sessions.go), `issuer-keys`
 // (issuerKeysCommand, issuer_keys.go), `profiles check` (profilesCommand, profilescheck.go),
 // `approvals count` (approvalsCommand, approvals.go), `policy-config` (policyConfigCommand,
-// policyconfig.go), `policy-head` (policyHeadCommand, policyhead.go) and `policy-addresses`
-// (policyAddressesCommand, policyaddresses.go).
+// policyconfig.go), `policy-head` (policyHeadCommand, policyhead.go), `judge-dispatch-check`
+// (judgeDispatchCheckCommand, judge_dispatch_check.go), `policy-addresses`
+// (policyAddressesCommand, policyaddresses.go) and `policy gate` (runPolicyGate, policygate.go).
 const (
 	endSessionsCommand = "end-sessions"
 	versionsCommand    = "versions"
