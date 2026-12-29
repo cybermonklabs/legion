@@ -762,4 +762,4 @@ test("a stop closes the mod link before it ends the session, so the error of a c
   expect(run.stderr()).not.toContain("session deregistration failed")
   expect(replies).toEqual([expect.stringContaining("mod link closed")])
   expect(await recordedTakes(run.stateDirectory, sessionId)).toEqual(new Set([messageId]))
-}, 600_000)
+})

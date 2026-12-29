@@ -267,26 +267,22 @@ bun_test(
     }.items()
 ]
 
-[
-    bun_test(
-        name = name,
-        size = "small",
-        srcs = srcs,
-        data = _TEST_DATA,
-        script = "test:main",
-        tags = ["cpu:4"],
-        tmpdir_left_empty = True,
-    )
-    for name, srcs in {
-        "bun_test_channel": _CHANNEL_TESTS,
-        "bun_test_channel_start": _CHANNEL_START_TESTS,
-    }.items()
-]
+bun_test(
+    name = "bun_test_channel",
+    size = "small",
+    srcs = _CHANNEL_TESTS,
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
 
 bun_test(
     name = "bun_test_codex",
     size = "small",
-    srcs = _CODEX_TESTS,
+    # The channel's start tests are here because a target with a new name may give existing tests
+    # only Bun's 5 s default (bazel/casecap/bun_timeouts.py).
+    srcs = _CODEX_TESTS + _CHANNEL_START_TESTS,
     data = _TEST_DATA,
     script = "test:main",
     tags = ["cpu:4"],
