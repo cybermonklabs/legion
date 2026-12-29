@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The passes that index documents, comments, messages and asks for links and search, and that renew the text shown beside a reference, take no database connection while they wait for a busy issue or document. They let comments and other writes go first for at most 5 s, so on a busy issue a new link or search result can come a little later. The series `envoy_dispatch_background_*` count these passes under the steps `block-index` and `reference-excerpts`.
+time: 2026-12-29T18:17:00Z
+custom:
+  Issue: INFRA-7423
