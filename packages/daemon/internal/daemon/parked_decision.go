@@ -256,7 +256,7 @@ func (r *outbox) spentKept(ctx context.Context, root string, claims int64, key s
 }
 
 func (r *outbox) endedUnread(ctx context.Context, row record.OutboxRow, notice record.Notice) (bool, error) {
-	if notice.CatchUp.Kept == nil {
+	if notice.CatchUp.Kept != nil || row.ID != 0 {
 		return false, nil
 	}
 	_, key := notice.Published(row.ID)
