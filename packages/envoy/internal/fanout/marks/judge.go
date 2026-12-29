@@ -54,7 +54,9 @@ func (w *work) settles(ctx context.Context) (isUnread bool, err error) {
 	w.stores, w.next = w.slice.Stores(), w.known
 	w.next.compared, w.next.hasPassed = nil, true
 	w.noAnswer = w.readsAnswer(ctx)
-	w.id = w.answer.ID
+	if w.id = w.answer.ID; w.id == "" {
+		w.id = w.known.waitsID
+	}
 	if isSilent {
 		err := w.judges(ctx)
 		return err == nil, err
@@ -62,15 +64,16 @@ func (w *work) settles(ctx context.Context) (isUnread bool, err error) {
 	if w.reading, err = w.store.Read(ctx, w.of.Owner, w.of.Session); err != nil {
 		return false, errors.Join(err, w.judges(ctx))
 	}
-	standing, mark := w.reading.Judge(nil)
-	switch standing {
-	case marks.Stands:
+	standing, mark := w.reading.Judge(w.owners)
+	w.next.isMissing = w.reading.Mark.Data == nil && !w.reading.Mark.IsUnreadable
+	switch {
+	case standing == marks.Stands:
 		w.finds(mark)
-	case marks.Unknown:
+	case standing != marks.Unknown:
+		return false, w.gone(ctx)
+	case !w.next.isMissing:
 		w.isUnreadable = true
 		w.next.id, w.next.at, w.next.stands = "", time.Time{}, false
-	default:
-		return false, w.gone(ctx)
 	}
 	return false, w.judges(ctx)
 }
@@ -103,6 +106,9 @@ func (w *work) finds(standing native.Mark) {
 	if w.known.id != standing.ID {
 		w.next.waitsFor = Position{}
 	}
+	if w.known.waitsID != standing.ID {
+		w.next.waitsID, w.next.waitsSince = "", time.Time{}
+	}
 	w.next.id, w.next.at, w.next.stands = standing.ID, standing.At, true
 }
 
@@ -123,7 +129,7 @@ func (w *work) judges(ctx context.Context) error {
 		w.next.waitsID, w.next.waitsSince = w.answer.ID, w.answer.Since
 	case notWritten != nil:
 		w.next.compared = nil
-	case isReady && notJudged == nil:
+	case w.answer.State == native.AnswerStateRefused:
 		w.next.waitsID, w.next.waitsSince = "", time.Time{}
 	}
 	w.keeps(isReady || w.noAnswer != nil)
@@ -132,8 +138,10 @@ func (w *work) judges(ctx context.Context) error {
 
 func (w *work) isAnswered() bool { return w.answer.ID == w.id }
 
+func (w *work) hasWaited() bool { return w.id != "" && w.known.waitsID == w.id }
+
 func (w *work) passes(ctx context.Context) (err error) {
-	if w.noAnswer != nil || w.isAnswered() {
+	if w.noAnswer != nil || w.isAnswered() || w.hasWaited() {
 		return nil
 	}
 	w.next.hasPassed = false
@@ -176,7 +184,7 @@ func (w *work) judge(ctx context.Context) (isReady bool, err error) {
 			w.verdict = &native.Answer{ID: w.id, State: native.AnswerStateRefused, Reason: native.AnswerRefusalNotOwner}
 		}
 	case isAnswered && w.answer.State != native.AnswerStateNone:
-	case w.isUnreadable || !w.isListed() || isAnswered && w.answer.UpTo.Stores != digest:
+	case w.hasWaited() || w.isUnreadable || !w.isListed() || isAnswered && w.answer.UpTo.Stores != digest:
 		w.waits()
 	default:
 		newest, isKnown := w.slice.Newest(w.of.Session)
@@ -210,7 +218,7 @@ func (w *work) isListed() bool {
 
 func (w *work) waits() {
 	since := w.now()
-	if w.known.waitsID == w.id {
+	if w.hasWaited() {
 		since = w.known.waitsSince
 	}
 	w.verdict = &native.Answer{ID: w.id, State: native.AnswerStateWaits, Since: since}

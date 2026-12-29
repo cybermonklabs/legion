@@ -236,6 +236,12 @@ _FAULTS = [
         "the mark of a1 has ended",
     ),
     (
+        "fan-out-forgets-a-lost-mark",
+        "//packages/envoy/internal/fanout/marks",
+        "TestLoss2TheMarksAreLostWhileTheOwnerIsStopped",
+        "fan-out says under the lost mark that mail waits",
+    ),
+    (
         "handover-tells-nobody",
         ":markcheck",
         "TestSuspend8AHandoverInAnotherSliceWakesTheSuccessor",

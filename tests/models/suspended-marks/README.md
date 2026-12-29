@@ -163,7 +163,8 @@ The third case that the design accepts, a loss of the role service's leases toge
   The code asks the log for its identity again before it ends a mark.
 
 - A call that gets no answer.
-  In the code it holds back its own mark alone, for 5 seconds.
+  In the code it holds back its own mark for 5 seconds, and any other for no longer than that.
+  Where the session's record gives no answer, a new copy wakes the agent, though it may have handled that copy.
   In the model it is a process that stands still between two steps, or that stops.
 
 - Several sessions of one owner.

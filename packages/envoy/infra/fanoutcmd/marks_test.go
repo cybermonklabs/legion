@@ -139,6 +139,7 @@ func TestMarksEndFailsWhereItReadsAnotherMarkBack(t *testing.T) {
 	require.Equal(t, 1, code, stdout)
 	require.Contains(t, stdout, "the store holds: mark.alpha.ses_a, stands since")
 	require.Contains(t, stderr, "does not read back as it was written")
+	require.Contains(t, stderr, "ses_a is still suspended")
 }
 
 func TestMarksEndWritesNothingWhereItCannotReadTheMark(t *testing.T) {
@@ -153,6 +154,7 @@ func TestMarksEndWritesNothingWhereItCannotReadTheMark(t *testing.T) {
 	require.Equal(t, 1, code, stdout)
 	require.Positive(t, relay.Sent())
 	require.Contains(t, stderr, "read the mark of ses_a under alpha")
+	require.Contains(t, stderr, "if ses_a is suspended, it still is")
 	require.Empty(t, stdout)
 	standing, _ := h.standing(t, "alpha", "ses_a")
 	require.Equal(t, marks.Stands, standing)
@@ -172,9 +174,51 @@ func TestMarksEndSaysThatAFullStoreRefusesTheEnd(t *testing.T) {
 	code, stdout, stderr := h.run(t, "end", "alpha", "ses_a")
 	require.Equal(t, 1, code, stdout)
 	require.Contains(t, stderr, "maximum bytes exceeded")
+	require.Contains(t, stderr, "ses_a is still suspended")
 	require.NotContains(t, stdout, "the store holds")
 	standing, _ := h.standing(t, "alpha", "ses_a")
 	require.Equal(t, marks.Stands, standing)
+}
+
+func TestMarksEndWritesNothingOverAMarkThatHasChanged(t *testing.T) {
+	const id = "22222222222222222222222222222222"
+	for name, row := range map[string]struct {
+		changes func(t *testing.T, h hub)
+		code    int
+		stands  marks.Standing
+	}{
+		"the agent is suspended anew": {func(t *testing.T, h hub) { h.mark(t, "alpha", "ses_a", id) }, 1, marks.Stands},
+		"the owner has ended it": {func(t *testing.T, h hub) {
+			reading, err := h.store.Read(testwait.Context(t), "alpha", "ses_a")
+			require.NoError(t, err)
+			_, err = h.store.End(testwait.Context(t), reading, native.MarkEndResumed, time.Now())
+			require.NoError(t, err)
+		}, 0, marks.Ended},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := startHub(t)
+			h.mark(t, "alpha", "ses_a", "11111111111111111111111111111111")
+			relay := testnats.StartPublishRewriteRelayOn(t, h.url, "$KV."+native.MarksBucket+".mark.alpha.ses_a", func(request []byte) ([]byte, error) {
+				row.changes(t, h)
+				return request, nil
+			})
+			command := h
+			command.url = relay.URL()
+
+			code, stdout, stderr := command.run(t, "end", "alpha", "ses_a")
+			require.Equal(t, row.code, code, stdout)
+			standing, mark := h.standing(t, "alpha", "ses_a")
+			require.Equal(t, row.stands, standing)
+			require.NotEqual(t, native.MarkEndOperator, mark.Reason)
+			if row.stands == marks.Stands {
+				require.Equal(t, id, mark.ID)
+				require.Contains(t, stderr, "ses_a is still suspended")
+			} else {
+				require.Contains(t, stdout, "the store holds: mark.alpha.ses_a, ended at ")
+				require.NotContains(t, stderr, "suspended")
+			}
+		})
+	}
 }
 
 // An operator's user takes its replies on its own prefix alone.

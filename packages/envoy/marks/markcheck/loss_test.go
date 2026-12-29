@@ -324,11 +324,18 @@ func TestLoss2TheMarksAreLostWhileTheOwnerIsStopped(t *testing.T) {
 	c.holdsRole("c2", roleOf("c2"))
 	crashed.set(func(a *agent) { a.isAway = true })
 	c.owner.ends()
+	answered := c.mail(ownerA, "a2")
+	require.Equal(t, native.AnswerStateNone, answered.State)
 	c.lose(marksStore)
 	tells()
 	c.eventuallyTakes(roleOf("c2"), claimer)
 	c.keepsRoles(errMarked, "a1", "a2", "a3")
 	c.started(other, "c1")
+	c.publishes(directPrefix+"a2", "while the marks are lost")
+	testwait.Eventually(t, "fan-out says under the lost mark that mail waits", func() bool {
+		answer := c.mail(ownerA, "a2")
+		return answer != nil && answer.ID == answered.ID && answer.State == native.AnswerStateWaits
+	})
 	c.owner = c.startOwner("owner-2", ownerA, c.owner.book, func(o *owner) { o.hasNoRoom.Store(true) })
 	c.marksAgain(c.owner, "a1", "a2", "a3")
 }

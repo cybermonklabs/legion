@@ -122,7 +122,7 @@ type owner struct {
 
 func (w *world) startOwner(name, ownerName string, b *book, options ...func(*owner)) *owner {
 	w.t.Helper()
-	o := &owner{w: w, name: name, owner: ownerName, server: w.cluster.URL(), book: b, brought: map[string]bool{}}
+	o := &owner{w: w, name: name, owner: ownerName, server: w.cluster.URL(), book: b, brought: map[string]bool{}, missed: map[native.MarkKeyName]int64{}}
 	for _, option := range options {
 		option(o)
 	}

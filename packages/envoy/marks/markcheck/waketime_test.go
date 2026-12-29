@@ -27,8 +27,8 @@ import (
 const (
 	standingMarks = 21700
 	wokenAtOnce   = 1000
-	busiest       = 300
-	messageBytes  = 1670
+	busiest       = 700
+	messageBytes  = 3250
 )
 
 //nolint:paralleltest // it measures times, which another case beside it would change

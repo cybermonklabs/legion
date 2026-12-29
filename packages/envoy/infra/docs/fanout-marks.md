@@ -20,9 +20,9 @@ If the owner still runs and still holds an agent as suspended, it starts the age
 
 For each session the command prints the mark that it read and writes the end on the condition that the mark is still that one.
 Then it reads the mark back and prints what the store holds.
-Where a mark has changed before the write, it writes nothing for that session.
+Where the store has no room for the end, or the mark has changed before the write, it writes nothing for that session.
 Where the owner has set the next mark before it is read back, that mark stands.
-In both cases the command goes on with the next session and exits 1 at the end: run it again.
+As long as a mark stands, the command says that the session is still suspended, goes on with the next one and exits 1 at the end: run it again.
 
 ## Close the wait for an owner that is gone
 

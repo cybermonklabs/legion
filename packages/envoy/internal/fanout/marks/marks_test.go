@@ -923,6 +923,125 @@ func TestAWakeThatIsWrittenAgainKeepsItsTime(t *testing.T) {
 	}
 }
 
+func TestAWakeIsWrittenAgainWhateverElseCannotBeRead(t *testing.T) {
+	t.Parallel()
+	for name, left := range map[string]func(*rig) []byte{
+		"nothing is left":                    func(*rig) []byte { return nil },
+		"what stood before the wake is back": func(r *rig) []byte { return r.encoded(r.none(first, 7)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			bubble(t, func(r *rig) {
+				r.frozen()
+				r.slice.record.IsUnfinished = true
+				r.marks.ListChanged(session)
+				r.works()
+				require.Equal(r, r.waits(first), r.answer())
+				for _, call := range []string{"record", "moves", "log end", "first held"} {
+					r.slice.fail(call, errNoLeader)
+				}
+				r.stores(mailOf(session), left(r))
+				r.compares()
+				require.Equal(r, r.waits(first), r.answer())
+			})
+		})
+	}
+}
+
+func TestAMarkThatWasLostWithItsStoreKeepsItsAnswerUntilItsOwnerIsComplete(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		comes func(r *rig)
+		want  func(r *rig) *native.Answer
+	}{
+		"the owner marks it again": {func(r *rig) { r.goesOn(time.Minute); r.store.put(session, r.mark(second)) }, func(r *rig) *native.Answer { return r.waits(second) }},
+		"the owner has ended it": {func(r *rig) {
+			mark := r.mark(first)
+			mark.State, mark.Reason = native.MarkStateEnded, native.MarkEndResumed
+			r.store.put(session, mark)
+		}, func(*rig) *native.Answer { return nil }},
+		"the owner is complete without it": {func(r *rig) {
+			r.store.mu.Lock()
+			defer r.store.mu.Unlock()
+			r.store.isRecovering = false
+		}, func(*rig) *native.Answer { return nil }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			bubble(t, func(r *rig) {
+				watch := watched(r.T, storeNews{r.store}, r.slice)
+				watch.Attach(r.marks, ownsAll)
+				r.frozen()
+				r.store.loses()
+				r.marks.MarkChanged(owner, session)
+				r.passes(marks.ReadAnewAfter * marks.CompareEvery)
+				require.Equal(r, r.none(first, 7), r.answer(), "its agent may sleep")
+				require.Equal(r, marks.Measure{Standing: 1, Oldest: now}, r.marks.Measure())
+				r.arrives()
+				r.works()
+				require.Equal(r, r.waits(first), r.answer())
+				require.Equal(r, r.now, r.marks.Measure().WaitsSince)
+				row.comes(r)
+				r.passes(marks.AskEvery + time.Second)
+				require.Equal(r, row.want(r), r.answer())
+			})
+		})
+	}
+}
+
+func TestAnAnswerThatIsLostWhileItsMarkCannotBeRead(t *testing.T) {
+	t.Parallel()
+	for name, unread := range map[string]func(*rig){
+		"the store is silent": (*rig).silent,
+		"the store was lost":  func(r *rig) { r.store.loses() },
+		"the mark is damaged": func(r *rig) { r.store.unreadable = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			bubble(t, func(r *rig) {
+				r.frozen()
+				r.arrives()
+				r.works()
+				waits := r.answer()
+				unread(r)
+				r.goesOn(59 * time.Minute)
+				r.stores(mailOf(session), nil)
+				r.marks.ListChanged(session)
+				r.works()
+				require.Equal(r, waits, r.answer())
+				require.Equal(r, waits.Since, r.marks.Measure().WaitsSince)
+			})
+			bubble(t, func(r *rig) {
+				r.frozen()
+				r.arrives()
+				r.works()
+				r.slice.record.Place.Number = r.copies()
+				r.set(second)
+				r.works()
+				require.Equal(r, r.none(second, r.copies()), r.answer())
+				unread(r)
+				r.stores(mailOf(session), nil)
+				r.marks.ListChanged(session)
+				r.works()
+				require.Nil(r, r.answer(), "the wait was that of the mark before")
+			})
+		})
+	}
+}
+
+func TestAWaitIsMeasuredAlsoWhileItsAnswerCannotBeRead(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(r *rig) {
+		r.frozen()
+		r.arrives()
+		r.works()
+		r.slice.fail("read mail", errNoLeader)
+		r.marks.ListChanged(session)
+		r.failsWith(errNoLeader)
+		require.Equal(r, r.now, r.marks.Measure().WaitsSince)
+	})
+}
+
 func TestNoWaitIsMeasuredUnderARefusedMark(t *testing.T) {
 	t.Parallel()
 	bubble(t, func(r *rig) {
@@ -1176,7 +1295,7 @@ func TestTheSliceIsAskedUnderNoLock(t *testing.T) {
 		}
 		asked.Add(1)
 	}}
-	under = marks.New(slice, slice, r.store, time.Now)
+	under = marks.New(slice, slice, r.store, nil, time.Now)
 	under.CompareEvery = 10 * time.Millisecond
 	go under.Run(t.Context(), func(err error) { t.Error(err) })
 	r.slice.passed = 9

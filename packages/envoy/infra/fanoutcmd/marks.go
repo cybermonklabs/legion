@@ -32,8 +32,9 @@ const marksEndUsage = `usage: envoy-infra fanout marks end --servers <urls> (--t
   ends the mark of each session named, whose owner does not end it: the session loses the roles that
     the mark kept, and its owner starts its agent if it still runs. For each it prints the mark that
     it read, writes the end on the condition that the mark is still that one, reads it back and
-    prints what the store holds. One whose mark stands again by then fails. It goes on after one that
-    fails, and exits 1 then.
+    prints what the store holds. Where the store refuses the end, or the mark stands again by then,
+    it says that the session is still suspended: run it again. It goes on after one that fails, and
+    exits 1 then.
 ` + marksConnectUsage
 
 const marksCompleteUsage = `usage: envoy-infra fanout marks complete --owner-is-gone --servers <urls> (--token-file <path> | --seed-file <path>) [--inbox-prefix <prefix>] <owner>
@@ -142,7 +143,7 @@ func endMarks(ctx context.Context, call marksCall) int {
 func endMark(ctx context.Context, call marksCall, owner, session string) int {
 	reading, err := call.store.Read(ctx, owner, session)
 	if err != nil {
-		return call.fail(err)
+		return call.fail(fmt.Errorf("%w. Nothing was written: if %s is suspended, it still is", err, session))
 	}
 	fmt.Fprintf(call.stdout, "read: %s\n", describe(reading))
 	standing, _ := reading.Judge(marks.Owners{owner: {}})
@@ -156,9 +157,21 @@ func endMark(ctx context.Context, call marksCall, owner, session string) int {
 		return call.fail(fmt.Errorf("%s has no mark in this store, and complete.%s does not name it: the owner writes its marks again when it starts, and marks complete is for an owner that is gone", session, owner))
 	}
 	if _, err := call.store.End(ctx, reading, native.MarkEndOperator, time.Now()); err != nil {
-		return call.fail(err)
+		return refusedEnd(ctx, call, owner, session, err)
 	}
 	return readBack(ctx, call, owner, session)
+}
+
+func refusedEnd(ctx context.Context, call marksCall, owner, session string, refusal error) int {
+	reading, err := call.store.Read(ctx, owner, session)
+	if err != nil {
+		return call.fail(fmt.Errorf("%w. Whether %s is still suspended is not known: %w", refusal, session, err))
+	}
+	if standing, _ := reading.Judge(marks.Owners{owner: {}}); standing.Counts() {
+		return call.fail(fmt.Errorf("%w. %s is still suspended (%s): run the command again", refusal, session, describe(reading)))
+	}
+	fmt.Fprintf(call.stdout, "the store holds: %s\n", describe(reading))
+	return 0
 }
 
 func writeComplete(ctx context.Context, call marksCall) int {
@@ -196,10 +209,15 @@ func readBack(ctx context.Context, call marksCall, owner, session string) int {
 		return call.fail(fmt.Errorf("the write was taken, and could not be read back: %w", err))
 	}
 	fmt.Fprintf(call.stdout, "the store holds: %s\n", describe(reading))
-	if standing, _ := reading.Judge(marks.Owners{owner: {}}); session != "" && standing != marks.Ended || session == "" && !reading.IsComplete() {
-		return call.fail(errors.New("the write was taken, and the key does not read back as it was written: another write followed, or the server cannot read it"))
+	standing, _ := reading.Judge(marks.Owners{owner: {}})
+	if session == "" && reading.IsComplete() || session != "" && standing == marks.Ended {
+		return 0
 	}
-	return 0
+	problem := "the write was taken, and the key does not read back as it was written: another write followed, or the server cannot read it"
+	if session != "" && standing.Counts() {
+		problem += ". " + session + " is still suspended: run the command again"
+	}
+	return call.fail(errors.New(problem))
 }
 
 func describe(reading markstore.Reading) string {

@@ -297,6 +297,28 @@ type fakeStore struct {
 	values     map[name]markstore.Value
 	revision   uint64
 	unreadable bool
+	// isRecovering says that the store was lost, and that its owner has not put its marks right yet.
+	isRecovering bool
+}
+
+func (s *fakeStore) complete() markstore.Value {
+	names := "marks-1"
+	if s.isRecovering {
+		names = "marks-0"
+	}
+	value, err := native.EncodeComplete(native.Complete{Store: names})
+	if err != nil {
+		panic(err)
+	}
+	return markstore.Value{Data: value, Revision: 1}
+}
+
+// loses has the servers lose the store, which starts empty.
+func (s *fakeStore) loses() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	clear(s.values)
+	s.isRecovering = true
 }
 
 func (s *fakeStore) Read(ctx context.Context, owner, session string) (markstore.Reading, error) {
@@ -306,7 +328,7 @@ func (s *fakeStore) Read(ctx context.Context, owner, session string) (markstore.
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	reading := markstore.Reading{Owner: owner, Session: session, Mark: s.values[name{Owner: owner, Session: session}]}
+	reading := markstore.Reading{Owner: owner, Session: session, Store: "marks-1", Complete: s.complete(), Mark: s.values[name{Owner: owner, Session: session}]}
 	if s.unreadable {
 		reading.Mark = markstore.Value{IsUnreadable: true}
 	}
@@ -370,7 +392,7 @@ func bubble(t *testing.T, body func(r *rig)) {
 // takesOver puts the marks of the slice's next owner in the place of the present ones. They have not started yet.
 func (r *rig) takesOver() {
 	r.stops()
-	r.marks = marks.New(r.slice, r.slice, r.store, r.clock)
+	r.marks = marks.New(r.slice, r.slice, r.store, rules.Owners{owner: {}}, r.clock)
 	ctx, stop := context.WithCancel(context.Background())
 	var running sync.WaitGroup
 	running.Go(func() {

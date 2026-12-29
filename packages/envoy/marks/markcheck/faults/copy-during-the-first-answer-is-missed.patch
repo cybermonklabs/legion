@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/marks/marks.go
 +++ b/packages/envoy/internal/fanout/marks/marks.go
-@@ -150,7 +150,10 @@
+@@ -164,7 +164,10 @@
  func (m *Marks) NewestRose(session string) {
  	m.mu.Lock()
  	defer m.mu.Unlock()

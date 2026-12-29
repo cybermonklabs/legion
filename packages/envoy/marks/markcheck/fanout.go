@@ -107,7 +107,7 @@ func (f *fanout) takesOver(index int) {
 		defer cancel()
 		return s.takeOver(ctx) == nil
 	})
-	s.marks = fanoutmarks.New(s, s, s.store, time.Now)
+	s.marks = fanoutmarks.New(s, s, s.store, bothOwners, time.Now)
 	f.slices[index] = s
 	f.runs = append(f.runs, f.w.start(f.w.ages.tick, s.step))
 	if f.w.withoutMarks {

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/marks"
 	"github.com/sjawhar/envoy/marks/markstore"
 )
 
@@ -50,6 +51,7 @@ type Marks struct {
 	slice   Slice
 	records Records
 	store   Store
+	owners  marks.Owners
 	now     func() time.Time
 
 	mu       sync.Mutex
@@ -68,6 +70,7 @@ type mark struct {
 	id          string
 	at          time.Time
 	stands      bool
+	isMissing   bool
 	waitsID     string
 	waitsSince  time.Time
 	asks, asked uint64
@@ -82,10 +85,11 @@ type comparison struct {
 	list   List
 }
 
-// New returns the marks of slice in store. now is the clock of the answers.
-func New(slice Slice, records Records, store Store, now func() time.Time) *Marks {
+// New returns the marks of slice in store. owners are those of ENVOY_MARK_OWNERS: a mark of theirs that is missing may
+// stand for as long as the complete key of its owner does not name the store. now is the clock of the answers.
+func New(slice Slice, records Records, store Store, owners marks.Owners, now func() time.Time) *Marks {
 	return &Marks{CompareEvery: CompareEvery, ReadAnewAfter: ReadAnewAfter, slice: &boundedSlice{Slice: slice},
-		records: &boundedRecords{records: records}, store: &boundedStore{store: store}, now: now, sessions: map[string]map[string]*mark{},
+		records: &boundedRecords{records: records}, store: &boundedStore{store: store}, owners: owners, now: now, sessions: map[string]map[string]*mark{},
 		due:  [classes]map[Name]struct{}{{}, {}, {}},
 		busy: map[Name]class{}, failed: map[Name]class{}, unread: map[Name]class{}, waiting: map[Name]class{}, idle: make(chan struct{})}
 }
@@ -122,6 +126,16 @@ func (m *Marks) Answered(keys []native.MarkKeyName) {
 	for _, key := range keys {
 		if m.sessions[key.Session][key.Owner] == nil {
 			m.learns(Name{key.Owner, key.Session}, change)
+		}
+	}
+}
+
+func (m *Marks) ownerCompleted(owner string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for session, of := range m.sessions {
+		if known := of[owner]; known != nil && known.isMissing {
+			m.makeDue(Name{owner, session}, background)
 		}
 	}
 }

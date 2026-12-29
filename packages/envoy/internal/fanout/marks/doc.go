@@ -21,7 +21,9 @@
 //
 // Work on one mark can end the mark, write its answer and note how long mail waits. A failure of one keeps back no
 // other, and all are told. So a store of marks that has no room for an end hides no wake: the mark is judged as one
-// without a list. A wake that is written again keeps its time, since an alert reads how long mail has waited.
+// without a list. "Mail waits" stays true until the mark ends. Where the servers have lost it, it is written again under
+// its mark and with its time, since an alert reads how long mail has waited, and nothing else has to be read for that. No
+// other mark takes that time over.
 //
 // A copy above the one that "nothing waits" names makes that answer wrong. Where the session's record cannot be read,
 // mail waits then, though the agent may have handled that copy before it was frozen: a start for nothing costs less
@@ -38,7 +40,7 @@
 //
 // Each call that waits for a server ends after 5 seconds. Once one has got no answer, no more than two of its kind are
 // under way until one gets its answer, and all others fail at once. So a store that hangs holds back the marks that
-// need it, for one deadline all others too, and then those alone.
+// need it, and any other for one deadline at most.
 //
 // # While the store of marks is silent
 //
@@ -46,6 +48,10 @@
 // read allows: nothing is ended or refused, and a mark without an answer gets none. So an end, a move or another owner
 // says that mail waits, as a missing list does: its agent may be frozen, and nobody else would start it. A mark that
 // cannot be read counts the same, and mail waits under it at once.
+//
+// A mark that is missing after a loss of the store is judged like that too, until the complete key of its owner names
+// the present store: the owner may only not have written it again yet. The Watch reads that key with each question, and
+// then the marks that are still missing are gone, with their answers.
 //
 // The first marks that meet the silence find it out by their own deadline. From the Watch's next question on, nothing
 // asks the store but the Watch. While the bucket's keys cannot be listed either, a slice that has just started may not

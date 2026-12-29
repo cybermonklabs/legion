@@ -194,6 +194,9 @@ func (w *Watch) Ask(ctx context.Context) error {
 			failures = append(failures, fmt.Errorf("read the complete key of %s: %w", owner, err))
 		}
 		w.completes(owner, err == nil, reading.IsComplete())
+		if err == nil && reading.IsComplete() {
+			w.gives(func(m *Marks, _ func(string) bool) { m.ownerCompleted(owner) })
+		}
 	}
 	return errors.Join(failures...)
 }
